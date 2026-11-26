@@ -21,17 +21,32 @@ skip()
 	exit 77
 }
 
-[ -d "$SOURCES/fex/.git" ] || [ -f "$SOURCES/fex/.git" ] ||
-	skip "the FEX source is not prepared"
+# The FEX checkout itself, reached here through an absolute link as a source
+# root often is: the fixture is a copy of that checkout alone, and no edit it
+# makes can reach the original.
+[ -d "$SOURCES/fex/.git" ] || skip "the FEX source is not prepared"
+ln -s "$(CDPATH= cd -- "$SOURCES" && pwd -P)" "$TEST_ROOT/linked-sources"
+SOURCES="$TEST_ROOT/linked-sources"
+FEX=$(CDPATH= cd -- "$SOURCES/fex" && pwd -P)
 xcrun --sdk iphonesimulator --show-sdk-path >/dev/null 2>&1 ||
 	skip "no iOS Simulator SDK"
 "$ROOT_DIR/dependencies/prepare.sh" --product ios-x86 --root "$SOURCES" \
 	--verify >/dev/null 2>&1 || skip "the FEX source does not verify"
 
-# A copy of the prepared sources, whose cephes build file carries an edit that
-# Git status cannot see and that fails the build if it is read.
+original_state()
+{
+	git -C "$FEX" rev-parse HEAD 'HEAD^{tree}'
+	git -C "$FEX" status --porcelain --untracked-files=all --ignored
+	git -C "$FEX" ls-files -v | grep -v '^H ' || true
+	cksum "$FEX/External/cephes/CMakeLists.txt"
+}
+ORIGINAL_BEFORE=$(original_state)
+
+# A copy of that checkout, whose cephes build file carries an edit that Git
+# status cannot see and that fails the build if it is read.
 COPY="$TEST_ROOT/sources"
-cp -R "$SOURCES" "$COPY"
+mkdir "$COPY"
+cp -R "$FEX" "$COPY/fex"
 git -C "$COPY/fex" update-index --skip-worktree External/cephes/CMakeLists.txt
 printf '\n%s\n' 'message(FATAL_ERROR "the working directory was built")' \
 	>>"$COPY/fex/External/cephes/CMakeLists.txt"
@@ -50,6 +65,8 @@ env CC=/usr/bin/false CXX=/usr/bin/false CFLAGS=-DFROM_THE_CALLER \
 "$ROOT_DIR/dependencies/build-ios-x86.sh" --platform ios-simulator \
 	--prefix "$PREFIX" --verify-only >/dev/null ||
 	fail "the built prefix does not verify"
+[ "$(original_state)" = "$ORIGINAL_BEFORE" ] ||
+	fail "the test changed the original FEX checkout"
 grep -q "$(git -C "$COPY/fex" rev-parse 'HEAD^{tree}')" \
 	"$PREFIX/share/uml-dependencies/source-trees.tsv" ||
 	fail "the receipt does not record the verified tree"
