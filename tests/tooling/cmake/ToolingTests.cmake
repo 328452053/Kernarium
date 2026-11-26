@@ -40,12 +40,28 @@ uml_add_tooling_test(
 
 # The XCFramework, Kernarium framework and Kernarium app packaging run this
 # check on every iOS product; the fixtures show it finds FEXCore as a symbol,
-# an archive member, a nested framework and a stripped allocation name.
+# an archive member, a nested framework and a stripped allocation name, and
+# that --allow-numerics, which the x86_64 runtime alone gets, accepts FEX's
+# numeric library and nothing else of FEXCore.
 uml_add_tooling_test(
     NAME ios-products-carry-no-fexcore
     COMMAND ${Python3_EXECUTABLE} -B
         ${PROJECT_SOURCE_DIR}/tests/tooling/cmake/test_check_no_fexcore.py
         --checker ${PROJECT_SOURCE_DIR}/scripts/check-no-fexcore.py
+    LABELS audit;package
+    TIMEOUT 120)
+
+# Only the iOS x86_64 runtime carries the x86-64 gadget engine. The packaging
+# scripts run this check on every other framework and, with --present, on the
+# x86_64 runtime; the fixtures show it finds the engine as a C++ namespace, a
+# gadget routine, SoftFloat or FEX's numeric library, in an object, an archive
+# member and a nested framework, and that the runtime's own x86 JIT tier
+# accessors and a source path are not the engine.
+uml_add_tooling_test(
+    NAME ios-products-carry-no-x86-engine
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/cmake/test_check_no_x86_engine.py
+        --checker ${PROJECT_SOURCE_DIR}/scripts/check-no-x86-engine.py
     LABELS audit;package
     TIMEOUT 120)
 

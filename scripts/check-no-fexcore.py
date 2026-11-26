@@ -5,6 +5,10 @@
 The x86-64 JIT embeds FEXCore and is a macOS product only. Every Mach-O
 binary and static archive below each path must name no FEXCore symbol and
 hold none of FEXCore's own allocation names, which survive symbol stripping.
+
+The x86-64 gadget engine links FEX's 128-bit numeric library, whose C++
+namespace is FEXCore::cephes_128bit. --allow-numerics accepts the symbols of
+that namespace, for the iOS x86_64 runtime alone, and nothing else of FEXCore.
 """
 
 from __future__ import annotations
@@ -12,6 +16,7 @@ from __future__ import annotations
 __import__("sys").dont_write_bytecode = True
 
 import argparse
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -30,6 +35,10 @@ MAGICS = (
 # The names FEXCore gives its code and backend mappings.
 MARKERS = (b"FEXMemJIT", b"FEXMem_CPUBackend")
 NM_TIMEOUT_SECONDS = 300
+# FEX's numeric library, the one FEXCore namespace the x86-64 gadget engine
+# uses: ZN7FEXCore13cephes_128bit is FEXCore::cephes_128bit, after the one or
+# two underscores a Mach-O symbol adds.
+NUMERICS = re.compile(r"^_{1,2}ZN7FEXCore13cephes_128bit")
 
 
 def binaries(root: Path) -> list[Path]:
@@ -45,7 +54,7 @@ def binaries(root: Path) -> list[Path]:
     return found
 
 
-def problems(path: Path, nm: list[str]) -> list[str]:
+def problems(path: Path, nm: list[str], allow_numerics: bool) -> list[str]:
     found = []
     data = path.read_bytes()
     for marker in MARKERS:
@@ -68,6 +77,7 @@ def problems(path: Path, nm: list[str]) -> list[str]:
         line.split()[0]
         for line in listed.stdout.splitlines()
         if line.split() and "FEXCore" in line.split()[0]
+        and not (allow_numerics and NUMERICS.match(line.split()[0]))
     ]
     if symbols:
         found.append(
@@ -84,6 +94,12 @@ def main() -> int:
         default="xcrun nm",
         help="nm command that lists Mach-O files and archives",
     )
+    parser.add_argument(
+        "--allow-numerics",
+        action="store_true",
+        help="accept the FEXCore::cephes_128bit symbols of the x86-64 "
+        "gadget engine",
+    )
     parser.add_argument("paths", nargs="+", type=Path)
     arguments = parser.parse_args()
 
@@ -99,7 +115,7 @@ def main() -> int:
             failures.append(f"{root}: holds no Mach-O binary or archive")
         for path in found:
             checked += 1
-            failures.extend(problems(path, nm))
+            failures.extend(problems(path, nm, arguments.allow_numerics))
     if failures:
         print("\n".join(failures), file=sys.stderr)
         return 1

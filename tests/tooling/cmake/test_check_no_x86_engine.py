@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Check that the iOS x86-64 engine check finds the engine however packaged."""
+
+from __future__ import annotations
+
+__import__("sys").dont_write_bytecode = True
+
+import argparse
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+
+TIMEOUT_SECONDS = 120
+CLEAN = (
+    "int kernarium_fixture(int value) { return value + 1; }\n"
+    # The runtime's x86 JIT tier accessors are not the engine, and a path
+    # naming the engine's directory is no symbol.
+    'const char *kernarium_path() { return "darwin/cpu/x86_64/"; }\n'
+    "namespace uml::runtime { struct Context { int x86_jit_tier() const; }; "
+    "int Context::x86_jit_tier() const { return 1; } }\n"
+)
+# The C++ engine namespace, a gadget routine and SoftFloat, each alone.
+CPP_ENGINE = (
+    "namespace uml::cpu::x86_64 { int decode(int value) { return value; } }\n"
+    "int kernarium_fixture(int value) {\n"
+    "  return uml::cpu::x86_64::decode(value);\n"
+    "}\n"
+)
+GADGET = (
+    'extern "C" int uml_x86_64_gadget_fixture(int value) { return value; }\n'
+    "int kernarium_fixture(int value) {\n"
+    "  return uml_x86_64_gadget_fixture(value);\n"
+    "}\n"
+)
+SOFTFLOAT = (
+    'extern "C" int softfloat_raiseFlags(int value) { return value; }\n'
+    "int kernarium_fixture(int value) { return softfloat_raiseFlags(value); }\n"
+)
+NUMERICS = (
+    "namespace FEXCore::cephes_128bit { int Kernel(int value) "
+    "{ return value; } }\n"
+    "int kernarium_fixture(int value) {\n"
+    "  return FEXCore::cephes_128bit::Kernel(value);\n"
+    "}\n"
+)
+
+
+def run(command: list[str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        command,
+        check=False,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        timeout=TIMEOUT_SECONDS,
+    )
+
+
+def compile_object(root: Path, name: str, source: str) -> Path:
+    source_path = root / f"{name}.cpp"
+    source_path.write_text(source, encoding="utf-8")
+    output = root / f"{name}.o"
+    built = run([
+        "xcrun", "--sdk", "iphoneos", "clang++", "-std=c++20",
+        "-target", "arm64-apple-ios26.0", "-c", str(source_path),
+        "-o", str(output),
+    ])
+    if built.returncode != 0:
+        raise SystemExit(f"could not compile {name}:\n{built.stdout}")
+    return output
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--checker", type=Path, required=True)
+    options = parser.parse_args()
+
+    failures = []
+    with tempfile.TemporaryDirectory(prefix="uml-no-x86-engine-") as directory:
+        root = Path(directory)
+        clean = compile_object(root, "clean", CLEAN)
+        engine = compile_object(root, "engine", CPP_ENGINE)
+        gadget = compile_object(root, "gadget", GADGET)
+        softfloat = compile_object(root, "softfloat", SOFTFLOAT)
+        numerics = compile_object(root, "numerics", NUMERICS)
+        archive = root / "libplanted.a"
+        archived = run([
+            "xcrun", "libtool", "-static", "-o", str(archive),
+            str(clean), str(gadget),
+        ])
+        if archived.returncode != 0:
+            raise SystemExit(f"could not archive the fixture:\n{archived.stdout}")
+        # A framework binary nested in an application bundle.
+        bundle = root / "Fixture.app" / "Frameworks" / "Fixture.framework"
+        bundle.mkdir(parents=True)
+        shutil.copyfile(engine, bundle / "Fixture")
+        (root / "Fixture.app" / "Info.plist").write_text("", encoding="utf-8")
+        empty = root / "Empty.app"
+        empty.mkdir()
+        (empty / "Info.plist").write_text("", encoding="utf-8")
+
+        absent = "carry no x86-64 engine"
+        cases = (
+            ("clean object", [clean], 0, "1 binaries " + absent),
+            ("C++ engine", [engine], 1, "x86-64 engine symbol"),
+            ("gadget routine", [gadget], 1, "x86-64 engine symbol"),
+            ("SoftFloat", [softfloat], 1, "x86-64 engine symbol"),
+            ("numeric library", [numerics], 1, "x86-64 engine symbol"),
+            ("archive member", [archive], 1, "x86-64 engine symbol"),
+            ("nested framework", [root / "Fixture.app"], 1,
+             "x86-64 engine symbol"),
+            ("bundle without binaries", [empty], 1, "no Mach-O binary"),
+            ("missing path", [root / "absent"], 1, "does not exist"),
+            ("engine required, found", ["--present", engine], 0,
+             "carry the x86-64 engine"),
+            ("engine required, SoftFloat found", ["--present", softfloat], 0,
+             "carry the x86-64 engine"),
+            ("engine required, clean", ["--present", clean], 1,
+             "names no x86-64 engine symbol"),
+            ("engine required, one clean of two", ["--present", engine, clean],
+             1, "names no x86-64 engine symbol"),
+        )
+        for label, paths, expected, message in cases:
+            checked = run([
+                sys.executable, "-B", str(options.checker),
+                *map(str, paths),
+            ])
+            if checked.returncode != expected or message not in checked.stdout:
+                failures.append(
+                    f"{label}: status {checked.returncode}, expected "
+                    f"{expected} with {message!r}:\n{checked.stdout}"
+                )
+
+    if failures:
+        raise SystemExit("\n".join(failures))
+    print("the iOS x86-64 engine check passed its 13 cases")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
