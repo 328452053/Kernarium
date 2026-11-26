@@ -36,7 +36,8 @@ guest pages, and embeds those two. A third, `KRuntime_X86_64_6_18_4K` (guest
 flavour `KERNARIUM_RUNTIME_GUEST_LINUX_X86_64`, runtime API 49), is the x86_64
 kernel slice, for an application that runs x86-64 userspace: it boots as the
 Linux runtime does, from the x86_64 boot base and an image of x86-64
-userspace, and executes the gadget engine alone. It carries no FEXCore, only
+userspace, or by the [image boot](#image-boot) with a data disk of its own, has the
+hardware keyboard, mouse and pointer, and executes the gadget engine alone. It carries no FEXCore, only
 the numeric libraries the engine takes from FEX (SoftFloat and Cephes), and no
 other framework carries the x86-64 engine. `package-ios-frameworks.sh
 --runtimes x86_64` packages it. The names stay stable across patch releases
@@ -160,6 +161,35 @@ device groups, getty and display-manager policy, network and resolver belong
 to the image. The KDE, Phrog and postmarketOS images Kernarium boots carry
 that setup ([`tools/rootfs/desktop`](../tools/rootfs/desktop/README.md)); the
 unified `rootfs.erofs` carries none of it and boots to its own defaults.
+
+### Image boot
+
+A request names one of three shapes by the paths it fills in, and a request of
+two, of none, or of a shape the loaded runtime does not boot fails the run with
+a line that says which: the Linux shape above (`rootfs_path`, `overlay_path`),
+the Android shape (`android_release_path`, `android_data_disk_path`), and the
+image shape (`image_path`, `image_init`, `data_disk_path`, `data_gib`,
+`seed_path`), which either Linux runtime boots. An image boot is for an image
+that brings its own init and its own persistent storage: the guest has no boot
+ramdisk and no overlay of the runtime's, and its kernel mounts the EROFS image
+read-only as the root and runs `image_init` (the kernel's own search when it is
+null). The guest has exactly three block devices, in order: the image (`ubda`),
+the data disk (`ubdb`) and an optional read-only seed image (`ubdc`). The
+runtime passes no `systemd.unit`, `quiet` or other policy argument: what the
+image does at boot is its own.
+
+The runtime creates a data disk that is absent as a sparse GPT of `data_gib`
+GiB (32 when 0; a stated capacity is 16 through 2048), with one
+`kernarium-data` partition and the marker that tells the image's init to format
+it ([block devices](../darwin/device/block/README.md#sparse-gpt-disks-and-the-image-data-disk)
+own the layout, which is the one `tools/rootfs/steam-x86_64/boot.py` makes). It
+grows a disk that exists when `data_gib` is larger, keeps it when it is not, and
+never shrinks, formats or rewrites one: a disk with another table, or one a
+guest still holds, fails the start. Growing the filesystem into a grown
+partition, formatting and seeding it are the image's own init's. The
+application owns where the files are, which capacity to ask for and the notice
+to show when a start fails; the image, the seed and the data disk are
+different files with absolute paths the kernel command line can carry.
 
 ## Automation runs
 
@@ -298,15 +328,16 @@ Kernarium attaches:
   host's), and prints the ROTATE_AND_CROP settings that reach the cameras and
   the process's footprint when a capture session opens, closes and after each
   still. The Linux runtime keeps both entries and never calls back;
-- an Android-only hardware keyboard, mouse and pointer
-  ([the devices](../darwin/device/input/README.md)), the last Virtio devices,
+- a hardware keyboard, mouse and pointer for the Android and the x86-64 Linux
+  runtime ([the devices](../darwin/device/input/README.md)), the last Virtio
+  devices,
   unplugged until the application plugs them (`set_input_connected`) and then
   fed with `send_keyboard_usage`, `send_pointer` and `send_mouse`; the guest's
   lock lights and pointer capture come back through
   `set_input_status_callback` (runtime API 33), and so does whether the guest
   has registered the keyboard and the pointer (runtime API 35), off again at a
-  guest restart and at the run's end. The Linux runtime keeps the entries and
-  answers `-ENODEV`. Kernarium itself uses none of them;
+  guest restart and at the run's end. The arm64 Linux runtime keeps the entries
+  and answers `-ENODEV`. Kernarium itself uses none of them;
 - a Virtio-GPU Metal framebuffer; and
 - the guest's `ttyS0` stream mirrored to a terminal view.
 

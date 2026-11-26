@@ -67,7 +67,8 @@ the end of the usable area, with a 128-entry table and, at 1 KiB into the
 partition, the marker that tells the guest's init to format it. The host never
 formats or rewrites such a disk: an existing disk that is not exactly this
 layout (apart from its two random GUIDs, which it keeps) is an error, a larger
-request grows it in place of its partition's end, and a smaller one keeps it.
+request grows the disk and its partition to the new end, and a smaller one
+keeps the disk as it is.
 It is byte-compatible with the disks `tools/rootfs/steam-x86_64/boot.py` makes
 with sgdisk, from 4 to 2048 GiB; the golden files in
 `tests/unit/block/data-disk-golden` come from that writer.
