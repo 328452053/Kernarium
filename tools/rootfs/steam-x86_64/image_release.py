@@ -129,9 +129,21 @@ def read_manifest_bytes(path: Path) -> bytes:
     return data
 
 
-def load_manifest(release_root: Path) -> dict:
+class Manifest(dict):
+    """A validated release manifest and the SHA-256 of the exact bytes it was parsed from.
+
+    The file is read once: the descriptor binds this digest, so it is the digest of the
+    manifest that was checked, not of whatever the path holds when it is read again.
+    """
+
+    sha256: str
+
+
+def load_manifest(release_root: Path) -> Manifest:
     data = read_manifest_bytes(release_root / MANIFEST)
-    return validate_manifest(contract_checks.parse_json_object(data, "the release manifest", error))
+    manifest = Manifest(validate_manifest(contract_checks.parse_json_object(data, "the release manifest", error)))
+    manifest.sha256 = hashlib.sha256(data).hexdigest()
+    return manifest
 
 
 def file_record(value: object, label: str) -> None:
@@ -474,8 +486,10 @@ def verify_semantics(release_root: Path, manifest: dict, digests: dict[str, str]
 
 
 def verify_release(release_root: Path, repository: Path, *, descriptor: Path | None = None,
-                   semantic: bool = True) -> dict:
-    """Check a release against the tracked tree, or against an accepted descriptor."""
+                   semantic: bool = True) -> Manifest:
+    """Check a release against the tracked tree, or against an accepted descriptor.
+
+    The manifest returned carries the digest of the bytes that were checked."""
     if not release_root.is_absolute():
         fail("release source must be an absolute local path")
     if not release_root.is_dir() or release_root.is_symlink():
@@ -490,7 +504,7 @@ def verify_release(release_root: Path, repository: Path, *, descriptor: Path | N
         values = read_acceptance(descriptor)
         if values is None:
             fail("no release is accepted: the descriptor names none")
-        verify_acceptance(manifest, values, sha256_file(release_root / MANIFEST))
+        verify_acceptance(manifest, values, manifest.sha256)
     if semantic:
         verify_semantics(release_root, manifest, digests, repository if descriptor is None else None)
     return manifest

@@ -10,7 +10,9 @@ from __future__ import annotations
 
 __import__("sys").dont_write_bytecode = True
 
+import contextlib
 import hashlib
+import io
 import json
 from pathlib import Path
 import re
@@ -798,6 +800,48 @@ class Acceptance(ReleaseCase):
         self.assertEqual(result.stdout, image_release.render_acceptance(
             image_release.load_manifest(self.release), image_release.sha256_file(self.release / "release-manifest.json")))
         self.assertFalse((self.repo / ".build/deckarium/releases").exists())
+
+    def changes_after_the_first_read(self):
+        """The manifest is replaced by another valid one right after the first time its bytes are read."""
+        original = image_release.read_manifest_bytes
+        reads = []
+
+        def read(path: Path) -> bytes:
+            data = original(path)
+            reads.append(path)
+            if len(reads) == 1:
+                altered = json.loads(data)
+                altered["published_at_utc"] = "2026-11-27T00:00:00Z"
+                path.write_text(json.dumps(altered, indent=2, sort_keys=True) + "\n")
+            return data
+
+        return mock.patch.object(image_release, "read_manifest_bytes", read)
+
+    def test_the_digest_is_that_of_the_manifest_bytes_that_were_checked(self) -> None:
+        first = (self.release / "release-manifest.json").read_bytes()
+        self.fixture.accept(self.release)
+        descriptor = self.repo / image_release.DESCRIPTOR
+        with self.changes_after_the_first_read():
+            manifest = image_release.verify_release(self.release, self.repo, descriptor=descriptor)
+        self.assertEqual(manifest.sha256, hashlib.sha256(first).hexdigest())
+        self.assertNotEqual((self.release / "release-manifest.json").read_bytes(), first)
+        self.assertEqual(image_release.load_manifest(self.release).sha256,
+                         image_release.sha256_file(self.release / "release-manifest.json"))
+
+    def test_print_acceptance_never_names_the_digest_of_another_read(self) -> None:
+        with self.changes_after_the_first_read(), failure(self, "MANIFEST_SHA256"):
+            self.fixture.accepter.print_acceptance(self.release, self.repo)
+
+    def test_staging_a_release_judges_its_acceptance_by_the_bytes_it_checked(self) -> None:
+        self.fixture.accept(self.release)
+        stager = self.fixture.stager
+        output = self.root / "staged"
+        printed = io.StringIO()
+        with self.changes_after_the_first_read(), contextlib.redirect_stdout(printed):
+            self.assertEqual(stager.main(["--release", str(self.release), "--repository", str(self.repo),
+                                          "--output", str(output)]), 0)
+        self.assertIn("staged", printed.getvalue())
+        self.assertNotIn("not accepted", printed.getvalue(), "the descriptor names the digest of the bytes that were checked")
 
     def test_a_remote_source_is_refused(self) -> None:
         for source in ("https://example.invalid/release", "host:/release", "user@host/release", "relative"):
