@@ -15,8 +15,10 @@ every non-x86 ELF.
   nothing else: the files of every package the pinned `steam_client_steamrt64`
   manifest names, with that manifest and the updater's list of installed files
   beside them, so the client finds its installation complete and downloads
-  nothing until Valve publishes a newer client. Every release carries both;
-  there is no form without a seed.
+  nothing until Valve publishes a newer client. The assembly writes below the
+  seed's root only: a package or runtime member that would pass through a link
+  out of it fails the build. Every release carries both; there is no form
+  without a seed.
 
 The images are built for the accepted 4 KiB x86-64 kernel (a separate artifact,
 `kernel/mainline-6.18/slices/x86_64/artifacts/accepted-4k.env`; the release

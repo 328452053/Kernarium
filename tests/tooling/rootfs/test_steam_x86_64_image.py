@@ -757,6 +757,144 @@ class Assemble(unittest.TestCase):
                 assemble.extract_package(archive, Path(directory))
 
 
+class Containment(unittest.TestCase):
+    """The assembly runs as root on third-party archives: nothing may be written outside the seed."""
+
+    def setUp(self) -> None:
+        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.steam = self.directory / "steam"
+        self.steam.mkdir()
+        self.outside = self.directory / "outside"
+        self.outside.mkdir()
+
+    def zip(self, members) -> Path:
+        archive = self.directory / "pkg.zip"
+        with zipfile.ZipFile(archive, "w") as package:
+            for name, data, mode in members:
+                info = zipfile.ZipInfo(name)
+                info.external_attr = (mode << 16) | (0x10 if mode == 0o040755 else 0)
+                package.writestr(info, data)
+        return archive
+
+    def tar(self, members) -> Path:
+        archive = self.directory / "runtime.tar"
+        with tarfile.open(archive, "w") as runtime:
+            for name, kind, data in members:
+                info = tarfile.TarInfo(name)
+                if kind == "file":
+                    info.size, info.mode = len(data), 0o750
+                    runtime.addfile(info, __import__("io").BytesIO(data))
+                    continue
+                info.type = {"dir": tarfile.DIRTYPE, "link": tarfile.SYMTYPE, "hard": tarfile.LNKTYPE}[kind]
+                info.mode = 0o755
+                if kind != "dir":
+                    info.linkname = data
+                runtime.addfile(info)
+        return archive
+
+    def nothing_outside(self) -> None:
+        self.assertEqual(list(self.outside.iterdir()), [])
+
+    def test_a_member_is_not_written_through_a_link_that_leaves_the_seed(self) -> None:
+        for target in (str(self.outside), "../outside", "../../outside/deeper"):
+            for member in ("a/payload", "a\\payload", "a/b/payload", "a\\b\\payload"):
+                with self.subTest(target=target, member=member):
+                    (self.steam / "a").unlink(missing_ok=True)
+                    archive = self.zip([("a", target, 0o120777), (member, b"x", 0o100644)])
+                    with self.assertRaisesRegex(RuntimeError, r"payload would be written outside the seed"):
+                        assemble.extract_package(archive, self.steam)
+                    self.nothing_outside()
+
+    def test_a_link_to_an_absolute_path_is_data_and_writes_nothing(self) -> None:
+        archive = self.zip([("a", str(self.outside), 0o120777), ("b", "/nonexistent/anywhere", 0o120777)])
+        assemble.extract_package(archive, self.steam)
+        self.assertEqual(os.readlink(self.steam / "a"), str(self.outside))
+        self.assertEqual(os.readlink(self.steam / "b"), "/nonexistent/anywhere")
+        self.nothing_outside()
+
+    def test_a_member_may_be_written_through_a_link_inside_the_seed(self) -> None:
+        archive = self.zip([("real\\", b"", 0o040755), ("alias", "real", 0o120777),
+                            ("alias/file", b"x", 0o100644), ("alias\\other", b"y", 0o100644)])
+        assemble.extract_package(archive, self.steam)
+        self.assertEqual((self.steam / "real/file").read_bytes(), b"x")
+        self.assertEqual((self.steam / "real/other").read_bytes(), b"y")
+        self.nothing_outside()
+
+    def test_a_dot_entry_names_the_seed_and_writes_nothing(self) -> None:
+        assemble.extract_package(self.zip([("./", b"", 0o040755), ("f", b"x", 0o100644)]), self.steam)
+        self.assertEqual(sorted(path.name for path in self.steam.iterdir()), ["f"])
+
+    def test_the_seed_root_must_not_be_a_link(self) -> None:
+        linked = self.directory / "linked"
+        linked.symlink_to(self.outside)
+        with self.assertRaisesRegex(RuntimeError, "seed root is a link"):
+            assemble.extract_package(self.zip([("f", b"x", 0o100644)]), linked)
+        with self.assertRaisesRegex(RuntimeError, "seed root is a link"):
+            assemble.extract_runtime(self.tar([("f", "file", b"x")]), linked)
+        self.nothing_outside()
+
+    def test_the_runtime_is_not_written_through_a_link_that_leaves_the_seed(self) -> None:
+        for target in (str(self.outside), "../outside"):
+            with self.subTest(target=target):
+                (self.steam / "a").unlink(missing_ok=True)
+                archive = self.tar([("a", "link", target), ("a/payload", "file", b"x")])
+                with self.assertRaisesRegex(RuntimeError, r"a/payload would be written outside the seed"):
+                    assemble.extract_runtime(archive, self.steam)
+                self.nothing_outside()
+
+    def test_the_runtime_keeps_its_modes_and_its_links(self) -> None:
+        archive = self.tar([(".", "dir", b""), ("real", "dir", b""), ("alias", "link", "real"),
+                            ("alias/file", "file", b"x"), ("abs", "link", str(self.outside)),
+                            ("copy", "hard", "real/file"), ("solo", "file", b"s")])
+        assemble.extract_runtime(archive, self.steam)
+        self.assertEqual((self.steam / "real/file").read_bytes(), b"x")
+        self.assertEqual((self.steam / "solo").stat().st_mode & 0o7777, 0o750)
+        self.assertEqual(os.readlink(self.steam / "abs"), str(self.outside))
+        self.assertEqual((self.steam / "copy").stat().st_ino, (self.steam / "real/file").stat().st_ino)
+        self.nothing_outside()
+
+    def test_the_runtime_refuses_names_and_hard_links_that_leave_the_seed(self) -> None:
+        for members, message in (
+                ([("/absolute", "file", b"x")], "unsafe path /absolute"),
+                ([("../escape", "file", b"x")], "unsafe path ../escape"),
+                ([("a/../../escape", "file", b"x")], "unsafe path"),
+                ([("hard", "hard", str(self.outside / "secret"))], "unsafe path"),
+                ([("hard", "hard", "../outside/secret")], "unsafe path"),
+                ([("a", "link", str(self.outside)), ("hard", "hard", "a/secret")], "links outside the seed")):
+            with self.subTest(members=members):
+                (self.steam / "a").unlink(missing_ok=True)
+                write(self.outside / "secret", "s")
+                with self.assertRaisesRegex(RuntimeError, message):
+                    assemble.extract_runtime(self.tar(members), self.steam)
+                self.assertEqual([path.name for path in self.outside.iterdir()], ["secret"])
+                (self.outside / "secret").unlink()
+                self.assertFalse(list(self.steam.glob("escape")))
+
+    def test_a_package_that_makes_a_written_name_a_link_out_of_the_seed_is_refused(self) -> None:
+        inputs_root = self.directory / "inputs"
+        (inputs_root / "steam-packages").mkdir(parents=True)
+        ibus = "steamrt64/pv-runtime/steam-runtime-steamrt/p/files/lib/x86_64-linux-gnu/libibus-1.0.so.5.0.1"
+        for name in ("package", ".steam-enable-steamrt64-client", "compatibilitytools.d", "lib"):
+            with self.subTest(name=name):
+                archive = inputs_root / "steam-packages" / "a.zip"
+                with zipfile.ZipFile(archive, "w") as package:
+                    for member, data, mode in (("steamrt64/steam", b"\x7fELFx", 0o100755), (ibus, b"i", 0o100644),
+                                               (name, "../outside/" + name, 0o120777)):
+                        info = zipfile.ZipInfo(member)
+                        info.external_attr = mode << 16
+                        package.writestr(info, data)
+                runtime = inputs_root / "steam-runtime.tar.xz"
+                with tarfile.open(runtime, "w:xz"):
+                    pass
+                (inputs_root / "inputs.json").write_text(json.dumps({
+                    "steam_channel": "", "steam_manifest_name": "steam_client_steamrt64",
+                    "payloads": [{"file": str(archive), "sha256": lockfile.sha256_file(archive)}]}))
+                steam = self.directory / f"seed-{name.strip('.')}"
+                with self.assertRaisesRegex(RuntimeError, "resolves outside the seed"):
+                    assemble.assemble(inputs_root, steam)
+                self.nothing_outside()
+
+
 class Licences(unittest.TestCase):
     def test_licence_names_come_from_the_machine_readable_header(self) -> None:
         text = "Format: x\n\nFiles: *\nLicense: GPL-2+ or MIT\n\nLicense: BSD-3-clause\n Text.\n"
