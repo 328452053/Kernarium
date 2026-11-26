@@ -12,6 +12,7 @@ polkitd
 pkexec
 ca-certificates
 sudo
+passwd
 procps
 lsof
 util-linux

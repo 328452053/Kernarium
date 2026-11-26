@@ -33,6 +33,15 @@ uml_add_tooling_test(
     LABELS rootfs;steam;x86_64;audit
     TIMEOUT 120)
 
+# prepare-base.sh against stub tools: the builder root's resolver, the reuse of
+# the base root and the base's required commands.
+uml_add_tooling_test(
+    NAME rootfs-steam-x86-64-prepare-base
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_steam_x86_64_prepare_base.py
+    LABELS rootfs;steam;x86_64;audit
+    TIMEOUT 120)
+
 uml_add_tooling_test(
     NAME rootfs-steam-x86-64-resolver
     COMMAND ${Python3_EXECUTABLE} -B

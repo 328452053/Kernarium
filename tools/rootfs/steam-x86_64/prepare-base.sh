@@ -4,41 +4,88 @@
 # The base root is what the image ships; the builder root is that root plus
 # the development packages the splash renderer, the VA-API backend and the
 # guest graphics runtime build against.
+# Usage: prepare-base.sh INPUTS POLICY [RESOLVER]
+# RESOLVER is the host file the builder root reads names through.
 set -euo pipefail
 inputs=$1
 policy=$2
+resolver=${3:-/etc/resolv.conf}
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 base=$inputs/base-root
 builder=$inputs/builder-root
+fail()
+{
+	printf '%s\n' "prepare-base.sh: $*" >&2
+	exit 1
+}
 # A prepared pair is reused only for the policy that made it, so a changed
 # package list or snapshot is never silently kept.
 if [ -f "$inputs/base.tar.zst" ] && [ -f "$inputs/builder.tar.zst" ]; then
-	test "$(cat "$inputs/.roots-policy" 2>/dev/null)" = "$policy" || {
-		printf '%s\n' 'prepare-base.sh: the prepared roots belong to another lock; remove them first' >&2
-		exit 1
-	}
+	test "$(cat "$inputs/.roots-policy" 2>/dev/null)" = "$policy" ||
+		fail 'the prepared roots belong to another lock; remove them first'
 	exit 0
 fi
+# The builder resolves names through the host's resolver and apt cannot, so a
+# host without one stops here and not after the base root is built.
+grep -q '^nameserver' "$resolver" 2>/dev/null || fail "the host resolver file has no nameserver: $resolver"
 sudo -n rm -rf -- "$base" "$builder"
-include=$(paste -sd, "$inputs/base.list")
-mapfile -t sources < "$inputs/debian-sources.list"
-# mmdebstrap installs the base set and Essential in one apt run; gamescope
-# comes from trixie-backports, which the source lines carry as not automatic.
-sudo -n mmdebstrap --mode=root --variant=minbase --architectures=amd64 \
-	--include="$include" \
-	--customize-hook='chroot "$1" env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends -t trixie-backports gamescope' \
-	trixie "$base" "${sources[@]}"
-test -z "$(sudo -n chroot "$base" dpkg --audit)"
-test -z "$(sudo -n chroot "$base" dpkg --print-foreign-architectures)"
-sudo -n chroot "$base" dpkg-query -W -f='${binary:Package}\t${Version}\n' | sort > "$inputs/base.packages.tsv"
-sudo -n tar --zstd -cf "$inputs/base.tar.zst.partial" -C "$base" .
-sudo -n chown "$(id -u):$(id -g)" "$inputs/base.tar.zst.partial"
-mv "$inputs/base.tar.zst.partial" "$inputs/base.tar.zst"
+
+# The commands the image build and the guest's boot run inside this root. A
+# package list that lacks one fails here and not when the image is sealed.
+check_base_commands()
+{
+	missing=
+	for command in agetty blkid e2fsck getent ldconfig ldd locale-gen mkfs.ext4 mount mountpoint \
+		passwd pgrep python3 runuser sudo systemctl timeout udevadm useradd usermod; do
+		found=
+		for directory in usr/bin usr/sbin; do
+			if sudo -n test -e "$base/$directory/$command"; then found=1; fi
+		done
+		[ -n "$found" ] || missing="$missing $command"
+	done
+	[ -z "$missing" ] || fail "the base root lacks:$missing"
+}
+
+# The base root is kept once built, for this policy, so a failure in the
+# builder does not repeat the base's download and installation.
+if [ -f "$inputs/base.tar.zst" ] && [ -f "$inputs/base.packages.tsv" ] &&
+	[ "$(cat "$inputs/.base-policy" 2>/dev/null)" = "$policy" ]; then
+	printf '%s\n' 'prepare-base.sh: the base root of this lock is already built'
+else
+	rm -f "$inputs/.base-policy" "$inputs/base.tar.zst" "$inputs/base.packages.tsv"
+	include=$(paste -sd, "$inputs/base.list")
+	sources=()
+	while IFS= read -r line; do sources+=("$line"); done < "$inputs/debian-sources.list"
+	# mmdebstrap installs the base set and Essential in one apt run; gamescope
+	# comes from trixie-backports, which the source lines carry as not automatic.
+	sudo -n mmdebstrap --mode=root --variant=minbase --architectures=amd64 \
+		--include="$include" \
+		--customize-hook='chroot "$1" env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends -t trixie-backports gamescope' \
+		trixie "$base" "${sources[@]}"
+	test -z "$(sudo -n chroot "$base" dpkg --audit)"
+	test -z "$(sudo -n chroot "$base" dpkg --print-foreign-architectures)"
+	check_base_commands
+	sudo -n chroot "$base" dpkg-query -W -f='${binary:Package}\t${Version}\n' | sort > "$inputs/base.packages.tsv"
+	sudo -n tar --zstd -cf "$inputs/base.tar.zst.partial" -C "$base" .
+	sudo -n chown "$(id -u):$(id -g)" "$inputs/base.tar.zst.partial"
+	mv "$inputs/base.tar.zst.partial" "$inputs/base.tar.zst"
+	printf '%s\n' "$policy" > "$inputs/.base-policy"
+fi
+
 # The builder is the runtime closure plus its development packages. It never
 # becomes part of the image.
 sudo -n mkdir "$builder"
 sudo -n tar --zstd -xf "$inputs/base.tar.zst" -C "$builder"
-sudo -n cp -L /etc/resolv.conf "$builder/etc/resolv.conf"
+# The image's own resolv.conf is a link into /run that dangles outside a
+# running system, and a copy never writes through such a link. It is set
+# aside for the host's file and put back before the root is archived, so the
+# host's resolver is never part of the builder root.
+saved=
+if [ -L "$builder/etc/resolv.conf" ] || [ -e "$builder/etc/resolv.conf" ]; then
+	sudo -n mv -- "$builder/etc/resolv.conf" "$builder/etc/resolv.conf.image"
+	saved=1
+fi
+sudo -n cp -L -- "$resolver" "$builder/etc/resolv.conf"
 sudo -n tee "$builder/usr/sbin/policy-rc.d" >/dev/null <<'POLICY'
 #!/bin/sh
 exit 101
@@ -47,6 +94,10 @@ sudo -n chmod +x "$builder/usr/sbin/policy-rc.d"
 "$here/run-in-root.sh" "$builder" env DEBIAN_FRONTEND=noninteractive apt-get update
 "$here/run-in-root.sh" "$builder" env DEBIAN_FRONTEND=noninteractive \
 	apt-get install -y --no-install-recommends $(cat "$inputs/builder.list")
+sudo -n rm -f -- "$builder/etc/resolv.conf"
+if [ -n "$saved" ]; then
+	sudo -n mv -- "$builder/etc/resolv.conf.image" "$builder/etc/resolv.conf"
+fi
 test -z "$(sudo -n chroot "$builder" dpkg --audit)"
 sudo -n chroot "$builder" dpkg-query -W -f='${binary:Package}\t${Version}\n' | sort > "$inputs/builder.packages.tsv"
 sudo -n chroot "$builder" apt-get clean

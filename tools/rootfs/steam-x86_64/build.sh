@@ -145,14 +145,18 @@ sudo -n rm -rf "$builder/va-v4l2/build"
 	'cd /splash; cmake --preset steam-sdk -B /splash-build; cmake --build /splash-build'
 sudo -n install -m 0755 "$builder/splash-build/kernarium-screen" "$root/usr/local/libexec/kernarium-screen"
 sudo -n chroot "$root" ldd /usr/local/libexec/kernarium-screen > "$work_dir/kernarium-screen.ldd"
-! grep -q 'not found' "$work_dir/kernarium-screen.ldd"
+if grep -q 'not found' "$work_dir/kernarium-screen.ldd"; then
+	fail "the splash renderer needs libraries the image lacks: $(grep 'not found' "$work_dir/kernarium-screen.ldd" | tr -d '\t' | tr '\n' ' ')"
+fi
 "$here/run-in-root.sh" "$builder" env CCACHE_DISABLE=1 sh -eu -c \
 	'cd /va-v4l2; cmake --preset guest -B /va-v4l2-build; cmake --build /va-v4l2-build;
 	 /va-v4l2-build/uml_va_v4l2_tests'
 sudo -n install -D -m 0644 "$builder/va-v4l2-build/uml_drv_video.so" \
 	"$root/usr/lib/x86_64-linux-gnu/dri/uml_drv_video.so"
 sudo -n chroot "$root" ldd /usr/lib/x86_64-linux-gnu/dri/uml_drv_video.so > "$work_dir/uml_drv_video.ldd"
-! grep -q 'not found' "$work_dir/uml_drv_video.ldd"
+if grep -q 'not found' "$work_dir/uml_drv_video.ldd"; then
+	fail "the VA-API backend needs libraries the image lacks: $(grep 'not found' "$work_dir/uml_drv_video.ldd" | tr -d '\t' | tr '\n' ' ')"
+fi
 sudo -n rm -rf "$builder"
 
 # The maintained Vulkan guest owns its own architecture-aware importer.
