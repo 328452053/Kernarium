@@ -99,7 +99,9 @@ init and its storage preparation, the Gamescope session and its supervisor, the
 the V4L2 decoder, Steam's controllers and the host's pointer (a touchscreen to
 Gamescope, which only then moves its cursor; the launcher moves the cursor out
 of Gamescope's parking pixel so the keyboard reaches Big Picture before any
-click). `enabled-units.txt` lists the units
+click). A further rule keeps the runtime's absolute "Kernarium Pointer" from
+libinput, so the runtime's relative mouse is the only mouse Gamescope sees.
+`enabled-units.txt` lists the units
 the build enables; the gamepad relay's unit joins it with its file under
 `overlay/etc/systemd/system/`. `splash/` is the C++20 Kernarium boot and
 installation renderer. The audit (`verify-image.py`) requires Gamescope, the

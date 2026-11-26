@@ -128,6 +128,10 @@ def check_contract(root: Path) -> None:
     if not tablet.is_file() or not all(
             word in tablet.read_text() for word in ("Darwin UML VNC Tablet", 'ENV{ID_INPUT_TOUCHSCREEN}="1"')):
         raise RuntimeError("the udev rule that makes the host's pointer a touchscreen is absent or incomplete")
+    runtime_pointer = root / "etc/udev/rules.d/70-uml-kernarium-pointer.rules"
+    if not runtime_pointer.is_file() or not all(
+            word in runtime_pointer.read_text() for word in ("Kernarium Pointer", "LIBINPUT_IGNORE_DEVICE")):
+        raise RuntimeError("the udev rule that keeps the runtime's absolute pointer from libinput is absent or incomplete")
     unit = root / "etc/systemd/system/steam-shutdown.service"
     script = root / "usr/local/libexec/steam-shutdown"
     if (not unit.is_file() or "ExecStop=/usr/local/libexec/steam-shutdown" not in unit.read_text()

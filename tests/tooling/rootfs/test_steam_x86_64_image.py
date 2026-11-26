@@ -319,6 +319,15 @@ class ImageContract(unittest.TestCase):
         rules.unlink()
         self.refused("makes the host's pointer a touchscreen")
 
+    def test_the_runtime_pointer_rule_is_required(self) -> None:
+        rules = self.root / "etc/udev/rules.d/70-uml-kernarium-pointer.rules"
+        for content in ("# nothing\n", 'ATTRS{name}=="Kernarium Pointer"\n', 'ENV{LIBINPUT_IGNORE_DEVICE}="1"\n'):
+            with self.subTest(content=content):
+                rules.write_text(content)
+                self.refused("keeps the runtime's absolute pointer from libinput")
+        rules.unlink()
+        self.refused("keeps the runtime's absolute pointer from libinput")
+
     def test_the_shutdown_unit_and_script_are_required(self) -> None:
         script = self.root / "usr/local/libexec/steam-shutdown"
         script.write_text("#!/bin/sh\nexit 0\n")
@@ -429,6 +438,13 @@ class Overlay(unittest.TestCase):
         for word in ('ATTRS{name}=="Darwin UML VNC Tablet"', 'ENV{ID_INPUT_MOUSE}=""',
                      'ENV{ID_INPUT_TOUCHSCREEN}="1"'):
             self.assertIn(word, rules)
+
+    def test_the_runtimes_absolute_pointer_is_kept_from_libinput(self) -> None:
+        rules = (OVERLAY / "etc/udev/rules.d/70-uml-kernarium-pointer.rules").read_text()
+        self.assertEqual([line for line in rules.splitlines() if not line.startswith("#")],
+                         ['ACTION=="add|change", SUBSYSTEM=="input", ATTRS{name}=="Kernarium Pointer", '
+                          'ENV{LIBINPUT_IGNORE_DEVICE}="1"'])
+        self.assertTrue(rules.startswith("# SPDX-License-Identifier: GPL-2.0-or-later\n"))
 
     def test_the_place_for_the_gamepad_relay_is_documented(self) -> None:
         text = (ROOT / PRODUCER / "enabled-units.txt").read_text()
