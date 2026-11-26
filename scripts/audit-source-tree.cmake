@@ -48,7 +48,7 @@ endfunction()
 function(uml_audit_implementation_fragments ROOT OUT_VIOLATIONS)
     set(COMPOSER "${ROOT}/darwin/cpu/arm64/gadgets/program_builder.cpp")
     set(CXX_GLOBS)
-    foreach(TREE IN ITEMS Andarium darwin GuestHost Kernarium tests)
+    foreach(TREE IN ITEMS Andarium Deckarium darwin GuestHost Kernarium tests)
         foreach(EXTENSION IN ITEMS cpp cc cxx h hh hpp ipp m mm)
             list(APPEND CXX_GLOBS "${ROOT}/${TREE}/*.${EXTENSION}")
         endforeach()
@@ -99,8 +99,8 @@ function(uml_audit_guest_runner_imports ROOT OUT_VIOLATIONS)
 endfunction()
 
 # First-party CMake files and Xcode projects (Kernarium's project.pbxproj and
-# the JSON project.xcproj of Andarium, or of Kernarium once converted) are each
-# read once for three rules.
+# the JSON project.xcproj of Andarium and Deckarium, or of Kernarium once
+# converted) are each read once for three rules.
 #
 # A darwin/ implementation source is compiled only by the CMake owner beneath
 # darwin/ that lists it. Any other target reaches it through a product that
@@ -127,7 +127,7 @@ function(uml_audit_build_files ROOT OUT_VIOLATIONS)
     set(_source "darwin/[A-Za-z0-9_./-]+\\.(cpp|cxx|cc|mm|m|S|s)")
     set(_violations)
     set(_cmake_globs)
-    foreach(_scope IN ITEMS Andarium android cmake darwin dependencies
+    foreach(_scope IN ITEMS Andarium android cmake darwin Deckarium dependencies
             GuestHost kernel Kernarium scripts tests tools)
         list(APPEND _cmake_globs
             "${ROOT}/${_scope}/*CMakeLists.txt" "${ROOT}/${_scope}/*.cmake")
@@ -149,7 +149,7 @@ function(uml_audit_build_files ROOT OUT_VIOLATIONS)
         endif()
         string(TOLOWER "${_text}" _normalized_text)
         if(_relative MATCHES
-           "^(CMakeLists\\.txt$|(Andarium|android|cmake|darwin|dependencies|GuestHost|kernel|Kernarium|tests)/)"
+           "^(CMakeLists\\.txt$|(Andarium|android|cmake|darwin|Deckarium|dependencies|GuestHost|kernel|Kernarium|tests)/)"
            AND NOT _relative STREQUAL "cmake/UmlTesting.cmake" AND
            _normalized_text MATCHES "(^|[\r\n])[ \t]*add_test[ \t\r]*\\(")
             list(APPEND _violations
@@ -192,7 +192,8 @@ function(uml_audit_build_files ROOT OUT_VIOLATIONS)
     set(_json_path
         "[ \t\r\n{,][\"']?path[\"']?[ \t\r\n]*:[ \t\r\n]*[\"']([^\"'\n]*/)?${_source}[\"']")
     file(GLOB_RECURSE _json_projects LIST_DIRECTORIES false
-        "${ROOT}/Andarium/*.xcproj" "${ROOT}/Kernarium/*.xcproj")
+        "${ROOT}/Andarium/*.xcproj" "${ROOT}/Deckarium/*.xcproj"
+        "${ROOT}/Kernarium/*.xcproj")
     foreach(_path IN LISTS _json_projects)
         file(READ "${_path}" _text)
         string(REGEX MATCHALL "${_json_path}" _references "${_text}")
@@ -217,7 +218,7 @@ endfunction()
 # brackets.
 function(uml_audit_shell_cd ROOT OUT_VIOLATIONS)
     set(_globs)
-    foreach(_scope IN ITEMS Andarium android cmake darwin dependencies
+    foreach(_scope IN ITEMS Andarium android cmake darwin Deckarium dependencies
             GuestHost kernel Kernarium scripts tests tools)
         list(APPEND _globs "${ROOT}/${_scope}/*.sh")
     endforeach()
@@ -261,13 +262,13 @@ endfunction()
 
 # Darwin reserves x18 as the platform register and clears it whenever it
 # interrupts a thread, so a value kept there is lost at a random preemption.
-# No first-party host source (darwin/, Kernarium/, Andarium/ and the GuestHost/
-# source the apps share) names it outside a comment: not assembly or an
-# assembly contract, not inline assembly, and not a generator that writes
+# No first-party host source (darwin/, Kernarium/, Andarium/, Deckarium/ and the
+# GuestHost/ source the apps share) names it outside a comment: not assembly
+# or an assembly contract, not inline assembly, and not a generator that writes
 # either. What a JIT composes at run time is for the emitted-code unit tests.
 function(uml_audit_platform_register ROOT OUT_VIOLATIONS)
     set(_globs)
-    foreach(_tree IN ITEMS Andarium darwin GuestHost Kernarium)
+    foreach(_tree IN ITEMS Andarium Deckarium darwin GuestHost Kernarium)
         foreach(_extension IN ITEMS
                 S s inc c cc cpp cxx h hh hpp ipp inl m mm py)
             list(APPEND _globs "${ROOT}/${_tree}/*.${_extension}")
@@ -302,8 +303,8 @@ file(GLOB ROOT_C_SOURCES LIST_DIRECTORIES false
     "${SOURCE_ROOT}/Makefile")
 set(C_SOURCES ${ROOT_C_SOURCES})
 foreach(FIRST_PARTY_SCOPE IN ITEMS
-        Andarium cmake darwin dependencies GuestHost kernel Kernarium scripts
-        tests tools)
+        Andarium cmake darwin Deckarium dependencies GuestHost kernel Kernarium
+        scripts tests tools)
     if(NOT IS_DIRECTORY "${SOURCE_ROOT}/${FIRST_PARTY_SCOPE}")
         continue()
     endif()
