@@ -2680,6 +2680,15 @@ int runtimeRun(
                     error.what());
                 return -UML_EMULATOR_INVALID_ARGUMENT;
             }
+            /* A record named through a name the file system ignores (case)
+             * is one file with the data disk only now that it is there; the
+             * recorder has not opened anything yet. */
+            if (kernarium::imageboot::sessionRecordNamesADisk(*image)) {
+                std::fprintf(
+                    stderr, "Kernarium: %s\n",
+                    kernarium::imageboot::sessionRecordRefusal);
+                return -UML_EMULATOR_INVALID_ARGUMENT;
+            }
             request.image = std::move(*image);
         } else {
             const char* const rootfs = boot->rootfs_path;

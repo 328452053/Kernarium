@@ -187,7 +187,83 @@ struct ImageRequest {
     std::uint32_t dataGiB {};
     /* Empty for none. */
     std::string seed;
+    /* The session record the request names, as stated; empty for none. */
+    std::string sessionRecord;
 };
+
+namespace detail {
+
+/* Where `given` leads when something opens it for writing, for a name that is
+ * not there yet too: made absolute against the working directory, a link
+ * followed even when it leads nowhere (opening it creates what it names), and
+ * every directory that exists resolved, so that a symlinked parent (/var for
+ * /private/var) makes no second name. The part that is not there is kept as
+ * written. */
+[[nodiscard]] inline std::filesystem::path resolvedName(
+    const std::filesystem::path& given)
+{
+    namespace fs = std::filesystem;
+    std::error_code failure;
+    fs::path path = fs::absolute(given, failure);
+    if (failure)
+        return given.lexically_normal();
+    for (int hop = 0; hop < 40; ++hop) {
+        const auto status = fs::symlink_status(path, failure);
+        if (failure || status.type() != fs::file_type::symlink)
+            break;
+        const auto target = fs::read_symlink(path, failure);
+        if (failure)
+            break;
+        path = (target.is_absolute() ? target : path.parent_path() / target)
+                   .lexically_normal();
+    }
+    const auto resolved = fs::weakly_canonical(path, failure);
+    return failure ? path.lexically_normal() : resolved;
+}
+
+/* Whether two paths are one file: the same name, the same file as the file
+ * system sees it (links, hard links, a name that differs in case where the
+ * volume ignores it) when both exist, or, when one is not there yet, the same
+ * name once its existing directories are resolved. A name that differs only in
+ * a way the file system ignores is seen to be one file only when both exist
+ * (see sessionRecordNamesADisk). */
+[[nodiscard]] inline bool sameFile(
+    const std::string& left, const std::string& right)
+{
+    if (left.empty() || right.empty())
+        return false;
+    std::error_code failure;
+    const std::filesystem::path first {left};
+    const std::filesystem::path second {right};
+    if (first.lexically_normal() == second.lexically_normal())
+        return true;
+    if (std::filesystem::equivalent(first, second, failure) && !failure)
+        return true;
+    return resolvedName(first) == resolvedName(second);
+}
+
+} // namespace detail
+
+/* Why a session record may not be one of the request's files. */
+inline constexpr const char* sessionRecordRefusal =
+    "session_record_path must not name the image, the data disk or the seed "
+    "image";
+
+/* Whether the session record of `request` is its image, its data disk or its
+ * seed. The runtime opens the record for writing and cuts it to nothing before
+ * the guest starts, so a disk of the guest must never be it. Asked twice: when
+ * the request is read, where a data disk that is not there yet is compared by
+ * its resolved name, and again once the data disk is made, because a name that
+ * differs from the record's only in a way the file system ignores (case, on a
+ * volume that ignores it) is one file only when both exist. */
+[[nodiscard]] inline bool sessionRecordNamesADisk(const ImageRequest& request)
+{
+    if (request.sessionRecord.empty())
+        return false;
+    return detail::sameFile(request.sessionRecord, request.image) ||
+        detail::sameFile(request.sessionRecord, request.dataDisk) ||
+        detail::sameFile(request.sessionRecord, request.seed);
+}
 
 /* Reads the image fields of a request of the image shape. Returns nothing,
  * with the one-line reason in `error`, when a path is not an absolute path the
@@ -195,7 +271,9 @@ struct ImageRequest {
  * image that the command line can carry, a capacity is outside the range, two
  * of the three disks are one path, or the session record is one of them (the
  * recorder opens its file for writing and truncates it). No file is created or
- * changed; the paths that exist are compared as the file system sees them. */
+ * changed; the paths that exist are compared as the file system sees them, and
+ * the ones that do not by where their existing directories lead. The caller
+ * asks sessionRecordNamesADisk again once the data disk is made. */
 [[nodiscard]] inline std::optional<ImageRequest> readImageRequest(
     const kernarium_runtime_boot* boot, std::string& error)
 {
@@ -259,37 +337,22 @@ struct ImageRequest {
         return std::nullopt;
     }
     /* One file would be two of the guest's disks. A name that already exists
-     * is compared as the file system sees it. */
-    const auto same = [](const std::string& left, const std::string& right) {
-        if (left.empty() || right.empty())
-            return false;
-        std::error_code failure;
-        const std::filesystem::path first {left};
-        const std::filesystem::path second {right};
-        if (first.lexically_normal() == second.lexically_normal())
-            return true;
-        return std::filesystem::equivalent(first, second, failure) && !failure;
-    };
-    if (same(request.image, request.dataDisk) ||
-        same(request.image, request.seed) ||
-        same(request.dataDisk, request.seed)) {
+     * is compared as the file system sees it, one that does not by where its
+     * existing directories lead. */
+    if (detail::sameFile(request.image, request.dataDisk) ||
+        detail::sameFile(request.image, request.seed) ||
+        detail::sameFile(request.dataDisk, request.seed)) {
         error = "image_path, data_disk_path and seed_path must name three "
                 "different files";
         return std::nullopt;
     }
     /* The record is the runtime's own file, opened for writing and cut to
-     * nothing before the guest starts; a disk of the guest must never be it. A
-     * record that is not yet there, or a relative one, is compared at the path
-     * the recorder would open. */
-    if (const char* const record = sessionRecordPath(boot); record != nullptr) {
-        std::error_code failure;
-        const auto recordPath = std::filesystem::absolute(
-            std::filesystem::path {text(record)}, failure);
-        const std::string where = failure ? text(record) : recordPath.string();
-        if (same(where, request.image) || same(where, request.dataDisk) ||
-            same(where, request.seed)) {
-            error = "session_record_path must not name the image, the data "
-                    "disk or the seed image";
+     * nothing before the guest starts; a disk of the guest must never be it. */
+    if (const char* const record = sessionRecordPath(boot);
+        record != nullptr && record[0] != '\0') {
+        request.sessionRecord = text(record);
+        if (sessionRecordNamesADisk(request)) {
+            error = sessionRecordRefusal;
             return std::nullopt;
         }
     }

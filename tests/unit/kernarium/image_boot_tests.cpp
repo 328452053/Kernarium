@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <cstdio>
 #include <cstring>
 #include <limits>
 #include <memory>
@@ -537,6 +538,128 @@ void theSessionRecordIsNeverOneOfTheDisks()
     require(readImageRequest(boot, error).has_value());
 }
 
+/* The record named through another name of a data disk that is not there yet:
+ * a symlinked directory, a relative name in one, a link that leads nowhere
+ * (opening it creates the file it names). Both names are absent when the
+ * request is read, so only where each leads can tell. */
+void aSessionRecordIsNotADiskThroughAnotherNameOfAFileNotThereYet()
+{
+    const uml::testing::ScratchSubdirectory scratch {"uml-image-boot-tests.XXXXXX"};
+    const auto image = scratch.path() / "image.erofs";
+    {
+        std::ofstream stream {image};
+        stream << "x";
+    }
+    const auto real = scratch.path() / "real";
+    const auto linked = scratch.path() / "linked";
+    fs::create_directory(real);
+    fs::create_directory_symlink(real, linked);
+    const auto disk = real / "data.img";
+    require(!fs::exists(disk));
+    const auto refused = [&](const std::string& record) {
+        auto boot = imageRequest(image.c_str(), disk.c_str());
+        boot.session_record_path = record.c_str();
+        std::string error;
+        const auto request = readImageRequest(boot, error);
+        return !request && contains(error, "session_record_path");
+    };
+    const auto accepted = [&](const std::string& record) {
+        auto boot = imageRequest(image.c_str(), disk.c_str());
+        boot.session_record_path = record.c_str();
+        std::string error;
+        return readImageRequest(boot, error).has_value();
+    };
+    /* Another file, in the same directory, through the same link: fine. */
+    require(accepted((real / "record").string()));
+    require(accepted((linked / "record").string()));
+
+    /* (a) The same directory through a link. */
+    require(refused((linked / "data.img").string()));
+    if (scratch.path().string().starts_with("/var/"))
+        require(refused("/private" + disk.string()));
+
+    /* (b) A relative name, from a working directory that is that link. */
+    {
+        struct WorkingDirectory {
+            fs::path saved = fs::current_path();
+            ~WorkingDirectory() { std::error_code ignored; fs::current_path(saved, ignored); }
+        } guard;
+        fs::current_path(linked);
+        require(refused("data.img"));
+        require(refused("./data.img"));
+        require(accepted("record"));
+        fs::current_path(scratch.path());
+        require(refused("linked/data.img"));
+        require(refused("real/../linked/data.img"));
+        require(accepted("linked/record"));
+    }
+
+    /* (c) A link that leads nowhere yet, absolute, relative, or one of a chain. */
+    const auto absolute = scratch.path() / "absolute-link";
+    const auto relative = scratch.path() / "relative-link";
+    const auto chained = scratch.path() / "chained-link";
+    fs::create_symlink(disk, absolute);
+    fs::create_symlink("real/data.img", relative);
+    fs::create_symlink("relative-link", chained);
+    require(!fs::exists(absolute) && !fs::exists(disk));
+    for (const auto& name : {absolute, relative, chained})
+        require(refused(name.string()));
+    const auto elsewhere = scratch.path() / "elsewhere-link";
+    fs::create_symlink(scratch.path() / "real" / "other.img", elsewhere);
+    require(accepted(elsewhere.string()));
+
+    /* Once the disk is there, the same names are one file with it by the file
+     * system's own account, which is what the runtime asks again after it made
+     * the disk. */
+    uml::block::prepareImageDataDisk(disk, 16);
+    for (const auto& name : {(linked / "data.img").string(), absolute.string(),
+                             relative.string(), chained.string()}) {
+        ImageRequest request;
+        request.image = image.string();
+        request.dataDisk = disk.string();
+        request.sessionRecord = name;
+        require(sessionRecordNamesADisk(request));
+    }
+    ImageRequest other;
+    other.image = image.string();
+    other.dataDisk = disk.string();
+    other.sessionRecord = (real / "record").string();
+    require(!sessionRecordNamesADisk(other));
+}
+
+/* Case on a volume that ignores it: two names of a file that is not there yet
+ * differ, and are one file only once it is, which the second question sees. */
+void aSessionRecordThatDiffersInCaseIsADiskOnceTheDiskIsMade()
+{
+    const uml::testing::ScratchSubdirectory scratch {"uml-image-boot-tests.XXXXXX"};
+    if (pathconf(scratch.path().c_str(), _PC_CASE_SENSITIVE) != 0) {
+        std::fputs("skipped: the volume of the scratch directory is case "
+                   "sensitive, so a name that differs in case is another file\n",
+                   stderr);
+        return;
+    }
+    const auto image = scratch.path() / "image.erofs";
+    {
+        std::ofstream stream {image};
+        stream << "x";
+    }
+    const auto disk = scratch.path() / "data.img";
+    const auto record = scratch.path() / "DATA.IMG";
+    auto boot = imageRequest(image.c_str(), disk.c_str());
+    const auto recordName = record.string();
+    boot.session_record_path = recordName.c_str();
+    std::string error;
+    /* Neither is there: the first question cannot know. */
+    auto request = readImageRequest(boot, error);
+    require(request.has_value());
+    require(!sessionRecordNamesADisk(*request));
+    uml::block::prepareImageDataDisk(disk, 16);
+    require(sessionRecordNamesADisk(*request));
+    /* And the next start is refused when the request is read. */
+    require(!readImageRequest(boot, error));
+    require(contains(error, "session_record_path"));
+}
+
 void theKernelArgumentsNameTheThreeDisksInOrder()
 {
     ImageRequest request;
@@ -585,6 +708,10 @@ int main()
          anOptionalFieldLeftOutOfAFullRequestIsTheDefault},
         {"the-session-record-is-never-one-of-the-disks",
          theSessionRecordIsNeverOneOfTheDisks},
+        {"a-session-record-is-not-a-disk-through-another-name-of-a-file-not-there-yet",
+         aSessionRecordIsNotADiskThroughAnotherNameOfAFileNotThereYet},
+        {"a-session-record-that-differs-in-case-is-a-disk-once-the-disk-is-made",
+         aSessionRecordThatDiffersInCaseIsADiskOnceTheDiskIsMade},
         {"the-kernel-arguments-name-the-three-disks-in-order",
          theKernelArgumentsNameTheThreeDisksInOrder},
     };
