@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import signal
+import stat
 import subprocess
 import time
 
@@ -204,6 +205,19 @@ def centre_parked_pointer() -> None:
         xlib.XCloseDisplay(display)
 
 
+def installed(binary: Path) -> bool:
+    """Whether `binary` is a client the session can run: a regular, non-empty, executable file.
+
+    A directory is what the storage stage leaves where it cannot place Valve's
+    installer, and executing one ends the session with status 126.
+    """
+    try:
+        info = binary.stat()
+    except OSError:
+        return False
+    return stat.S_ISREG(info.st_mode) and info.st_size > 0 and bool(info.st_mode & 0o111)
+
+
 def start(argv: list[str]) -> subprocess.Popen:
     """Start a child in its own session and process group, so the whole group can be stopped."""
     return subprocess.Popen(argv, start_new_session=True)
@@ -269,7 +283,7 @@ def main() -> int:
         while restarts < 4:
             if screen.poll() is not None:
                 screen = start([SCREEN_COMMAND, "--status", str(state)])
-            if not (steam / "steamrt64/steam").exists():
+            if not installed(steam / "steamrt64/steam"):
                 # The storage stage could not place Valve's installer (it logs why).
                 display("Steam's installer is not on your data disk. Free some space and restart.")
                 time.sleep(OFFLINE_RETRY_SECONDS)

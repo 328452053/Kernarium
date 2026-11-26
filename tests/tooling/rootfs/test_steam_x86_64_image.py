@@ -795,7 +795,7 @@ class SessionLauncher(unittest.TestCase):
         self.log = self.directory / ".local/share/Steam/logs/bootstrap_log.txt"
         self.log.parent.mkdir(parents=True)
         self.client = self.directory / ".local/share/Steam/steamrt64/steam"
-        write(self.client, "installer")
+        self.place_client()
         self.signalled: list[tuple[int, int]] = []
         self.clock = 0.0
         self.sleeps: list[tuple[float, str]] = []
@@ -816,6 +816,11 @@ class SessionLauncher(unittest.TestCase):
         self.enterContext(mock.patch.object(session_launcher, "big_picture_visible", self.big_picture_visible))
         self.enterContext(mock.patch.object(session_launcher, "signal_group", self.signal_group))
         self.enterContext(mock.patch.object(session_launcher, "centre_parked_pointer", lambda: None))
+
+    def place_client(self) -> None:
+        """The installer as the storage stage places it: a regular file the user may execute."""
+        write(self.client, "installer")
+        self.client.chmod(0o755)
 
     def big_picture_visible(self) -> bool:
         return self.visible_after is not None and self.current is not None and self.current.polls > self.visible_after
@@ -1081,12 +1086,66 @@ class SessionLauncher(unittest.TestCase):
         def sleep(seconds: float) -> None:
             waits.append((seconds, (self.runtime / "kernarium-install.status").read_text()))
             if len(waits) == 2:
-                write(self.client, "installer")  # the data disk got room again
+                self.place_client()  # the data disk got room again
 
         with mock.patch.object(session_launcher.time, "sleep", sleep):
             self.assertEqual(session_launcher.main(), 0)
         self.assertIn("installer is not on your data disk", waits[0][1])
         self.assertEqual(self.started, ["screen", "steam"], "steam only once its binary exists")
+
+    def test_only_a_regular_executable_file_is_started_as_the_installer(self) -> None:
+        """A directory is what the storage stage leaves when it cannot place the installer; running it ends in 126."""
+        def a_directory() -> None:
+            self.client.unlink()
+            self.client.mkdir()
+
+        def an_empty_file() -> None:
+            self.client.write_text("")
+            self.client.chmod(0o755)
+
+        def a_file_without_execute_permission() -> None:
+            self.client.chmod(0o644)
+
+        def a_link_to_a_directory() -> None:
+            self.client.unlink()
+            (self.client.parent / "elsewhere").mkdir()
+            self.client.symlink_to("elsewhere")
+
+        def a_dangling_link() -> None:
+            self.client.unlink()
+            self.client.symlink_to("nothing")
+
+        for name, broken in {"a directory": a_directory, "an empty file": an_empty_file,
+                             "a file nobody may execute": a_file_without_execute_permission,
+                             "a link to a directory": a_link_to_a_directory, "a dangling link": a_dangling_link}.items():
+            with self.subTest(name):
+                shutil.rmtree(self.client.parent, ignore_errors=True)
+                self.place_client()
+                broken()
+                self.started.clear()
+                self.sleeps.clear()
+                self.runs = [{"visible_after": 0, "polls": 2, "code": 0}]
+                waits = []
+
+                def sleep(seconds: float, waits: list = waits) -> None:
+                    waits.append((seconds, (self.runtime / "kernarium-install.status").read_text()))
+                    if len(waits) == 2:
+                        shutil.rmtree(self.client.parent)
+                        self.place_client()
+
+                with mock.patch.object(session_launcher.time, "sleep", sleep):
+                    self.assertEqual(session_launcher.main(), 0)
+                self.assertIn("installer is not on your data disk", waits[0][1])
+                self.assertEqual(self.started, ["screen", "steam"], "steam only once a usable binary exists")
+
+    def test_a_link_to_an_executable_file_is_a_client(self) -> None:
+        elsewhere = self.client.parent / "elsewhere"
+        self.client.rename(elsewhere)
+        elsewhere.chmod(0o755)
+        self.client.symlink_to("elsewhere")
+        self.runs = [{"visible_after": 0, "polls": 2, "code": 0}]
+        self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(self.started, ["screen", "steam"])
 
     def test_a_stalled_x_server_is_not_the_end_of_the_session(self) -> None:
         for error in (subprocess.TimeoutExpired("xwininfo", 5), FileNotFoundError("xwininfo")):
@@ -1172,7 +1231,7 @@ class SessionLauncherProcesses(unittest.TestCase):
         fake_screen = directory / "fake-screen"
         fake_screen.write_text(f'#!/bin/sh\nsleep 300 &\necho "screen $$ $!" >> "{pids}"\nwait\n')
         (steam_dir / "steamrt64/steam").write_text("x")
-        for script in (fake_steam, fake_screen):
+        for script in (fake_steam, fake_screen, steam_dir / "steamrt64/steam"):
             script.chmod(0o755)
         environment = {"PATH": os.environ["PATH"], "HOME": str(home), "XDG_RUNTIME_DIR": str(directory / "run")}
         diagnostics = self.enterContext(errors.open("wb"))
