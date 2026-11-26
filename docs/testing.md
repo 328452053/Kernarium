@@ -246,8 +246,11 @@ guest. The runners take `--engine jit` for the macOS-only x86-64 JIT and
 `UML_TEST_JIT_TIER=N` for the
 [tiered engine](../darwin/cpu/x86_64/jit/README.md#tiered-execution); a change
 that reaches either engine runs both. The
-[Steam producer](../tools/rootfs/steam-x86_64/README.md) owns the gaming image
-and its audit.
+[Deckarium image producer](../tools/rootfs/steam-x86_64/README.md) owns the
+gaming image, its audit and its release: the `rootfs-steam-x86-64-*` tooling
+tests cover the lock, the audit, the storage stage, publishing, accepting and
+staging, and `check-embedded-artifacts.py --deckarium-image`, on synthetic trees
+and without a guest or the network.
 
 ## Apple builds and Kernarium
 
