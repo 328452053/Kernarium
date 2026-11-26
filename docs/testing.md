@@ -257,11 +257,16 @@ cmake --preset ios-simulator && cmake --build --preset ios-simulator
 scripts/build-xcframework.sh
 ```
 
-Kernarium has runtime presets for Linux and Android on the iOS device
-(`kernarium-ios-device*`) and the iOS Simulator (`kernarium-ios-simulator*`).
+Kernarium has runtime presets for Linux, Android and x86-64 userspace
+(`kernarium-ios-*-x86_64*`, which need the `ios-x86` dependency prefix) on the
+iOS device (`kernarium-ios-device*`) and the iOS Simulator
+(`kernarium-ios-simulator*`).
 `Kernarium/scripts/package-ios-frameworks.sh` packages the selected runtime and
-graphics slices for Xcode (`--sdk device|simulator`). No Simulator product is
-built for x86_64, so a generic Simulator destination needs
+graphics slices for Xcode (`--sdk device|simulator`, `--runtimes
+all|android|x86_64`; the stock applications embed the two arm64 runtimes, the
+`x86_64` set is for an application that runs x86-64 userspace). No Simulator
+product is built for an Intel host (the x86_64 architecture, which is not the
+x86_64 runtime: that is arm64 code), so a generic Simulator destination needs
 `EXCLUDED_ARCHS=x86_64` on the `xcodebuild` command line. KosmicKrisp has a
 device slice only; the app targets embed it with
 `Kernarium/scripts/embed-device-framework.sh`. Both projects sign with the team
@@ -2141,7 +2146,8 @@ and a fixed port outside a slot.
 
 The x86 gadget engine's external campaign is the pinned FEX `x86-conformance`
 suite (x86-64 and i386 modes); for the gadget engine FEX is a test input only,
-and FEXCore is linked into nothing but the macOS-only x86-64 JIT. Materialize
+and FEXCore is linked into nothing but the macOS-only x86-64 JIT (the iOS
+x86_64 runtime links only FEX's SoftFloat and Cephes libraries). Materialize
 each mode with `tools/fex-tests/build-asm-corpus.py` (generated data stays
 outside the repository) and run it with `tools/fex-tests/run-asm-corpus.py`;
 the JIT takes the same campaign through `uml_x86_64_fex_asm_jit_runner`. The
@@ -2153,7 +2159,8 @@ with no decoder or semantic failures. The macOS unit tree also holds the JIT to
 `ctest -N -L x86-64` lists the other x86-64 unit tests, whose headers say what
 they check; the `x86-64-jit-*` tests exist only on macOS, and the
 `ios-products-carry-no-fexcore` tooling test keeps FEXCore out of every iOS
-product.
+product, and `ios-products-carry-no-x86-engine` keeps the gadget engine out of
+every iOS binary but the x86_64 runtime.
 
 ## Performance and external campaigns
 

@@ -25,6 +25,33 @@ find_tool()
 	fail "required build tool is unavailable: $*"
 }
 
+# stage_source_tree REPOSITORY DESTINATION TREE: write the committed contents of
+# the tree TREE of REPOSITORY, the tree that verification accepted, into the
+# empty DESTINATION. What a builder compiles is those bytes and never the
+# working directory, in which an edit that Git status does not show (an
+# ignored file, an assumed-unchanged one, or a change made after verification)
+# would be built under a receipt that records the verified tree, and never what
+# a checkout of the tree would write under the live repository's attributes and
+# configuration (an encoding, an end-of-line conversion, a filter), which
+# stage-source-tree.py does not apply. REPOSITORY must still be at TREE, or the
+# verification the caller ran no longer describes it; no replacement ref
+# counts in that check or in the staging, which hashes every object it reads
+# against the ID that named it. PYTHON is the caller's.
+stage_source_tree()
+{
+	stage_repository=$1
+	stage_destination=$2
+	stage_expected=$3
+	stage_actual=$(git --no-replace-objects -C "$stage_repository" \
+		rev-parse 'HEAD^{tree}') ||
+		fail "cannot read the tree of $stage_repository"
+	[ "$stage_actual" = "$stage_expected" ] ||
+		fail "$stage_repository is at tree $stage_actual, not the verified $stage_expected"
+	"${PYTHON:-python3}" -B "$ROOT_DIR/dependencies/stage-source-tree.py" \
+		"$stage_repository" "$stage_expected" "$stage_destination" ||
+		fail "cannot stage the tree $stage_expected of $stage_repository"
+}
+
 # publish_verified STAGE DESTINATION VERIFY LABEL: verify the stage with the
 # VERIFY function and rename it to DESTINATION, which must not exist. A
 # destination that a concurrent build published first (publish-prefix.py

@@ -16,15 +16,24 @@ get_target_property(_kernarium_artifact_family
     "${UML_ACTIVE_KERNEL_ARTIFACT_TARGET}" UML_ARTIFACT_FAMILY)
 get_target_property(_kernarium_kernel_image
     "${UML_ACTIVE_KERNEL_ARTIFACT_TARGET}" UML_KERNEL_IMAGE)
-# The import verified the artifact as release series 6.18 with 4 KiB pages.
+# The import verified the artifact as release series 6.18 with 4 KiB pages, and
+# as the slice this configuration names: the x86_64 slice runs x86-64 userspace
+# on the gadget engine and has a flavour of its own.
+set(KERNARIUM_RUNTIME_X86_64_GUEST 0)
 if(_kernarium_artifact_family STREQUAL "android-6.18")
     set(KERNARIUM_RUNTIME_ANDROID_GUEST 1)
     set(KERNARIUM_RUNTIME_GUEST_FLAVOR
         KERNARIUM_RUNTIME_GUEST_ANDROID)
 elseif(_kernarium_artifact_family STREQUAL "mainline-6.18")
     set(KERNARIUM_RUNTIME_ANDROID_GUEST 0)
-    set(KERNARIUM_RUNTIME_GUEST_FLAVOR
-        KERNARIUM_RUNTIME_GUEST_LINUX)
+    if(UML_MAINLINE_KERNEL_SLICE STREQUAL "x86_64")
+        set(KERNARIUM_RUNTIME_X86_64_GUEST 1)
+        set(KERNARIUM_RUNTIME_GUEST_FLAVOR
+            KERNARIUM_RUNTIME_GUEST_LINUX_X86_64)
+    else()
+        set(KERNARIUM_RUNTIME_GUEST_FLAVOR
+            KERNARIUM_RUNTIME_GUEST_LINUX)
+    endif()
 else()
     message(FATAL_ERROR
         "KernariumRuntime requires the mainline-6.18 or Android 17 artifact")
@@ -38,6 +47,9 @@ set(KERNARIUM_KERNEL_PAGE_VARIANT 4K)
 if(KERNARIUM_RUNTIME_ANDROID_GUEST)
     set(KERNARIUM_RUNTIME_FRAMEWORK_NAME
         "KRuntime_Android_${KERNARIUM_KERNEL_RELEASE_COMPONENT}_${KERNARIUM_KERNEL_PAGE_VARIANT}")
+elseif(KERNARIUM_RUNTIME_X86_64_GUEST)
+    set(KERNARIUM_RUNTIME_FRAMEWORK_NAME
+        "KRuntime_X86_64_${KERNARIUM_KERNEL_RELEASE_COMPONENT}_${KERNARIUM_KERNEL_PAGE_VARIANT}")
 else()
     set(KERNARIUM_RUNTIME_FRAMEWORK_NAME
         "KRuntime_${KERNARIUM_KERNEL_RELEASE_COMPONENT}_${KERNARIUM_KERNEL_PAGE_VARIANT}")
@@ -154,12 +166,16 @@ target_link_options(KernariumRuntime PRIVATE
 target_link_options(KernariumRuntime PRIVATE
     "LINKER:-sectcreate,__TEXT,__uml_elf,${_kernarium_kernel_image}"
     "LINKER:-sectalign,__TEXT,__uml_elf,0x4000")
-# A Linux guest boots the accepted aarch64 base archive and the generic
-# per-run /init, carried beside the kernel as uml-darwin carries them. Android
-# boots its own ramdisk.
+# A Linux guest boots the accepted base archive of its userspace architecture
+# and the generic per-run /init, carried beside the kernel as uml-darwin
+# carries them. Android boots its own ramdisk.
 if(NOT KERNARIUM_RUNTIME_ANDROID_GUEST)
     include("${PROJECT_SOURCE_DIR}/tools/rootfs/boot-ramdisk/BootBase.cmake")
-    uml_select_boot_base(aarch64 _kernarium_boot_base)
+    if(KERNARIUM_RUNTIME_X86_64_GUEST)
+        uml_select_boot_base(x86_64 _kernarium_boot_base)
+    else()
+        uml_select_boot_base(aarch64 _kernarium_boot_base)
+    endif()
     set(_kernarium_boot_init
         "${PROJECT_SOURCE_DIR}/tools/rootfs/boot-ramdisk/init")
     target_link_options(KernariumRuntime PRIVATE
@@ -172,6 +188,9 @@ add_dependencies(KernariumRuntime
     "${UML_ACTIVE_KERNEL_ARTIFACT_TARGET}"
     uml_dependency_prefix_verify)
 add_dependencies(KernariumRuntime uml_ios_network_prefix_verify)
+if(KERNARIUM_RUNTIME_X86_64_GUEST)
+    add_dependencies(KernariumRuntime uml_ios_x86_prefix_verify)
+endif()
 set_property(TARGET KernariumRuntime APPEND PROPERTY LINK_DEPENDS
     "${_kernarium_kernel_image}")
 # The framework's Info.plist (Info.plist.in) names and versions it, as the

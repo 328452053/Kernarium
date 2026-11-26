@@ -25,7 +25,14 @@
 #
 # --runtimes android packages the Android runtime alone, for Andarium, whose
 # builds need not build the Linux runtime (--automation, which packages it,
-# conflicts with it). The output directory is shared: Kernarium needs the
+# conflicts with it). --runtimes x86_64 packages the x86-64 Linux runtime
+# alone, KRuntime_X86_64_6_18_4K, with the graphics frameworks and nothing the
+# arm64 runtimes carry (no HostBattery, HostVideoEncoder or AOT framework);
+# --automation then names its automation build, which boots host payloads as
+# the Linux one does, and --android-automation conflicts with it. Only that
+# runtime carries the x86-64 gadget engine: every other framework is checked
+# to carry none of it, and none carries FEXCore, which the x86-64 JIT embeds
+# and only macOS runs. The output directory is shared: Kernarium needs the
 # default full set, so package that again before building Kernarium.
 #
 # No packaged framework keeps the linker's debug map: it names the object files
@@ -70,7 +77,7 @@ AUTOMATION=0
 ANDROID_AUTOMATION=0
 RUNTIMES=all
 SDKS=
-USAGE="usage: package-ios-frameworks.sh [--sdk device|simulator]... [--automation] [--android-automation] [--runtimes all|android]"
+USAGE="usage: package-ios-frameworks.sh [--sdk device|simulator]... [--automation] [--android-automation] [--runtimes all|android|x86_64]"
 while [ "$#" -gt 0 ]; do
 	case "$1" in
 	--sdk)
@@ -102,7 +109,11 @@ android)
 	[ "$AUTOMATION" -eq 0 ] ||
 		fail "--automation packages the Linux runtime; it conflicts with --runtimes android"
 	;;
-*) fail "--runtimes takes all or android: $RUNTIMES" ;;
+x86_64)
+	[ "$ANDROID_AUTOMATION" -eq 0 ] ||
+		fail "--android-automation packages the Android runtime; it conflicts with --runtimes x86_64"
+	;;
+*) fail "--runtimes takes all, android or x86_64: $RUNTIMES" ;;
 esac
 
 find_tool()
@@ -138,6 +149,9 @@ find_tool DSYMUTIL dsymutil
 
 RUNTIME_4K="KRuntime_6_18_4K"
 
+# The x86-64 Linux runtime carries its own accepted x86_64 kernel artifact.
+RUNTIME_X86_64_4K="KRuntime_X86_64_6_18_4K"
+
 # The Android runtime carries an independently accepted Android kernel
 # artifact. Rootfs release updates do not rename this framework and kernel-only
 # updates do not invalidate an existing guest bundle.
@@ -163,6 +177,15 @@ SIMULATOR_ANDROID_TREE=kernarium-runtime-ios-simulator-android-4k
 [ "$ANDROID_AUTOMATION" -eq 0 ] ||
 	SIMULATOR_ANDROID_TREE=kernarium-runtime-ios-simulator-android-4k-automation
 SIMULATOR_RUNTIME_4K="$ROOT_DIR/.build/$SIMULATOR_RUNTIME_TREE/Kernarium/Runtime/$RUNTIME_4K.framework"
+# The x86-64 runtime trees: --automation selects the automation build.
+X86_64_TREE=kernarium-runtime-ios-device-x86_64-4k
+SIMULATOR_X86_64_TREE=kernarium-runtime-ios-simulator-x86_64-4k
+if [ "$AUTOMATION" -eq 1 ]; then
+	X86_64_TREE=$X86_64_TREE-automation
+	SIMULATOR_X86_64_TREE=$SIMULATOR_X86_64_TREE-automation
+fi
+DEVICE_RUNTIME_X86_64="$ROOT_DIR/.build/$X86_64_TREE/Kernarium/Runtime/$RUNTIME_X86_64_4K.framework"
+SIMULATOR_RUNTIME_X86_64="$ROOT_DIR/.build/$SIMULATOR_X86_64_TREE/Kernarium/Runtime/$RUNTIME_X86_64_4K.framework"
 SIMULATOR_RUNTIME_ANDROID="$ROOT_DIR/.build/$SIMULATOR_ANDROID_TREE/Kernarium/Runtime/$RUNTIME_ANDROID_4K.framework"
 SIMULATOR_GPU_PREFIX=${KERNARIUM_SIMULATOR_GPU_PREFIX:-"$ROOT_DIR/.build/dependencies/apple-gpu-vulkan-experiment/ios-simulator-arm64"}
 SIMULATOR_GPU="$SIMULATOR_GPU_PREFIX/Frameworks"
@@ -198,37 +221,71 @@ if has_sdk simulator; then
 fi
 
 if has_sdk device; then
-	[ -d "$DEVICE_RUNTIME_ANDROID" ] ||
-		fail "missing framework slice: $DEVICE_RUNTIME_ANDROID"
-	[ "$RUNTIMES" = android ] || [ -d "$DEVICE_RUNTIME_4K" ] ||
-		fail "missing framework slice: $DEVICE_RUNTIME_4K"
-	[ -f "$HOST_BATTERY" ] || fail "missing host battery archive: $HOST_BATTERY"
-	# The encoder archive is a static library of the runtime tree; it is built
-	# here when the runtime itself has not linked it yet.
-	"$CMAKE" --build "$ANDROID_RUNTIME_TREE" --target uml_video_encoder ||
-		fail "could not build the host video encoder archive"
-	[ -f "$HOST_VIDEO_ENCODER" ] || fail "missing host video encoder archive: $HOST_VIDEO_ENCODER"
+	if [ "$RUNTIMES" = x86_64 ]; then
+		[ -d "$DEVICE_RUNTIME_X86_64" ] ||
+			fail "missing framework slice: $DEVICE_RUNTIME_X86_64"
+	else
+		[ -d "$DEVICE_RUNTIME_ANDROID" ] ||
+			fail "missing framework slice: $DEVICE_RUNTIME_ANDROID"
+		[ "$RUNTIMES" = android ] || [ -d "$DEVICE_RUNTIME_4K" ] ||
+			fail "missing framework slice: $DEVICE_RUNTIME_4K"
+		[ -f "$HOST_BATTERY" ] || fail "missing host battery archive: $HOST_BATTERY"
+		# The encoder archive is a static library of the runtime tree; it is
+		# built here when the runtime itself has not linked it yet.
+		"$CMAKE" --build "$ANDROID_RUNTIME_TREE" --target uml_video_encoder ||
+			fail "could not build the host video encoder archive"
+		[ -f "$HOST_VIDEO_ENCODER" ] || fail "missing host video encoder archive: $HOST_VIDEO_ENCODER"
+	fi
 	for framework in $GPU_FRAMEWORKS; do
 		[ -d "$DEVICE_GPU/$framework.framework" ] ||
 			fail "missing framework slice: $DEVICE_GPU/$framework.framework"
 	done
 fi
 if has_sdk simulator; then
-	[ -d "$SIMULATOR_RUNTIME_ANDROID" ] ||
-		fail "missing framework slice: $SIMULATOR_RUNTIME_ANDROID"
-	[ "$RUNTIMES" = android ] || [ -d "$SIMULATOR_RUNTIME_4K" ] ||
-		fail "missing framework slice: $SIMULATOR_RUNTIME_4K"
+	if [ "$RUNTIMES" = x86_64 ]; then
+		[ -d "$SIMULATOR_RUNTIME_X86_64" ] ||
+			fail "missing framework slice: $SIMULATOR_RUNTIME_X86_64"
+	else
+		[ -d "$SIMULATOR_RUNTIME_ANDROID" ] ||
+			fail "missing framework slice: $SIMULATOR_RUNTIME_ANDROID"
+		[ "$RUNTIMES" = android ] || [ -d "$SIMULATOR_RUNTIME_4K" ] ||
+			fail "missing framework slice: $SIMULATOR_RUNTIME_4K"
+	fi
 	for framework in $GL_FRAMEWORKS; do
 		[ -d "$SIMULATOR_GPU/$framework.framework" ] ||
 			fail "missing framework slice: $SIMULATOR_GPU/$framework.framework"
 	done
-	[ -f "$SIMULATOR_HOST_BATTERY" ] ||
-		fail "missing host battery archive: $SIMULATOR_HOST_BATTERY"
-	"$CMAKE" --build "$SIMULATOR_ANDROID_RUNTIME_TREE" --target uml_video_encoder ||
-		fail "could not build the host video encoder archive"
-	[ -f "$SIMULATOR_HOST_VIDEO_ENCODER" ] ||
-		fail "missing host video encoder archive: $SIMULATOR_HOST_VIDEO_ENCODER"
+	if [ "$RUNTIMES" != x86_64 ]; then
+		[ -f "$SIMULATOR_HOST_BATTERY" ] ||
+			fail "missing host battery archive: $SIMULATOR_HOST_BATTERY"
+		"$CMAKE" --build "$SIMULATOR_ANDROID_RUNTIME_TREE" --target uml_video_encoder ||
+			fail "could not build the host video encoder archive"
+		[ -f "$SIMULATOR_HOST_VIDEO_ENCODER" ] ||
+			fail "missing host video encoder archive: $SIMULATOR_HOST_VIDEO_ENCODER"
+	fi
 fi
+
+# Every runtime selected is compiled for the API version of the header: the
+# application's loader refuses any other at launch, for the flavour that is
+# selected. A tree that was not built again since the header moved is refused
+# here, and named, rather than staged beside the others.
+set --
+if has_sdk device; then
+	case "$RUNTIMES" in
+	x86_64) set -- "$@" "$DEVICE_RUNTIME_X86_64" ;;
+	android) set -- "$@" "$DEVICE_RUNTIME_ANDROID" ;;
+	*) set -- "$@" "$DEVICE_RUNTIME_4K" "$DEVICE_RUNTIME_ANDROID" ;;
+	esac
+fi
+if has_sdk simulator; then
+	case "$RUNTIMES" in
+	x86_64) set -- "$@" "$SIMULATOR_RUNTIME_X86_64" ;;
+	android) set -- "$@" "$SIMULATOR_RUNTIME_ANDROID" ;;
+	*) set -- "$@" "$SIMULATOR_RUNTIME_4K" "$SIMULATOR_RUNTIME_ANDROID" ;;
+	esac
+fi
+"$PYTHON" -B "$ROOT_DIR/scripts/check-runtime-api-version.py" "$@" ||
+	fail "a runtime is not compiled for the runtime API version of KernariumRuntime.h"
 
 # links_aot BINARY: whether a runtime binary loads the ahead-of-time framework.
 links_aot()
@@ -238,7 +295,11 @@ links_aot()
 AOT_DEVICE=0
 AOT_SIMULATOR=0
 if has_sdk device; then
-	if links_aot "$DEVICE_RUNTIME_ANDROID/$RUNTIME_ANDROID_4K"; then
+	if [ "$RUNTIMES" = x86_64 ]; then
+		if links_aot "$DEVICE_RUNTIME_X86_64/$RUNTIME_X86_64_4K"; then
+			fail "$RUNTIME_X86_64_4K links the ahead-of-time framework, which only the Android runtime may"
+		fi
+	elif links_aot "$DEVICE_RUNTIME_ANDROID/$RUNTIME_ANDROID_4K"; then
 		AOT_DEVICE=1
 		[ -d "$DEVICE_AOT" ] || fail "missing framework slice: $DEVICE_AOT"
 	fi
@@ -247,7 +308,11 @@ if has_sdk device; then
 	fi
 fi
 if has_sdk simulator; then
-	if links_aot "$SIMULATOR_RUNTIME_ANDROID/$RUNTIME_ANDROID_4K"; then
+	if [ "$RUNTIMES" = x86_64 ]; then
+		if links_aot "$SIMULATOR_RUNTIME_X86_64/$RUNTIME_X86_64_4K"; then
+			fail "$RUNTIME_X86_64_4K links the ahead-of-time framework, which only the Android runtime may"
+		fi
+	elif links_aot "$SIMULATOR_RUNTIME_ANDROID/$RUNTIME_ANDROID_4K"; then
 		AOT_SIMULATOR=1
 		[ -d "$SIMULATOR_AOT" ] || fail "missing framework slice: $SIMULATOR_AOT"
 	fi
@@ -317,17 +382,25 @@ PACKAGED_SLICES=
 has_sdk device && PACKAGED_SLICES="$PACKAGED_SLICES ios-arm64:2"
 has_sdk simulator && PACKAGED_SLICES="$PACKAGED_SLICES ios-arm64-simulator:7"
 RUNTIME_FRAMEWORKS="$RUNTIME_ANDROID_4K"
-if [ "$RUNTIMES" = all ]; then
-	RUNTIME_FRAMEWORKS="$RUNTIME_4K $RUNTIME_ANDROID_4K"
-	create_xcframework "$RUNTIME_4K" \
-		"$(device_slice "$DEVICE_RUNTIME_4K")" \
-		"$(simulator_slice "$SIMULATOR_RUNTIME_4K")" \
-		"$DEVICE_RUNTIME_4K.dSYM" "$SIMULATOR_RUNTIME_4K.dSYM"
+if [ "$RUNTIMES" = x86_64 ]; then
+	RUNTIME_FRAMEWORKS="$RUNTIME_X86_64_4K"
+	create_xcframework "$RUNTIME_X86_64_4K" \
+		"$(device_slice "$DEVICE_RUNTIME_X86_64")" \
+		"$(simulator_slice "$SIMULATOR_RUNTIME_X86_64")" \
+		"$DEVICE_RUNTIME_X86_64.dSYM" "$SIMULATOR_RUNTIME_X86_64.dSYM"
+else
+	if [ "$RUNTIMES" = all ]; then
+		RUNTIME_FRAMEWORKS="$RUNTIME_4K $RUNTIME_ANDROID_4K"
+		create_xcframework "$RUNTIME_4K" \
+			"$(device_slice "$DEVICE_RUNTIME_4K")" \
+			"$(simulator_slice "$SIMULATOR_RUNTIME_4K")" \
+			"$DEVICE_RUNTIME_4K.dSYM" "$SIMULATOR_RUNTIME_4K.dSYM"
+	fi
+	create_xcframework "$RUNTIME_ANDROID_4K" \
+		"$(device_slice "$DEVICE_RUNTIME_ANDROID")" \
+		"$(simulator_slice "$SIMULATOR_RUNTIME_ANDROID")" \
+		"$DEVICE_RUNTIME_ANDROID.dSYM" "$SIMULATOR_RUNTIME_ANDROID.dSYM"
 fi
-create_xcframework "$RUNTIME_ANDROID_4K" \
-	"$(device_slice "$DEVICE_RUNTIME_ANDROID")" \
-	"$(simulator_slice "$SIMULATOR_RUNTIME_ANDROID")" \
-	"$DEVICE_RUNTIME_ANDROID.dSYM" "$SIMULATOR_RUNTIME_ANDROID.dSYM"
 if [ -n "$AOT_FRAMEWORKS" ]; then
 	# The framework holds no debug information, so its dSYM is the binary's
 	# identity alone, which an archive's symbol collection expects.
@@ -439,13 +512,19 @@ create_archive_xcframework()
 	[ -f "$STAGE/$name.xcframework/Info.plist" ] ||
 		fail "$name XCFramework was not created"
 }
-create_archive_xcframework HostBattery "$HOST_BATTERY_HEADER" -- \
-	"$(device_slice "$HOST_BATTERY")" \
-	"$(simulator_slice "$SIMULATOR_HOST_BATTERY")"
-# shellcheck disable=SC2086
-create_archive_xcframework HostVideoEncoder $HOST_VIDEO_ENCODER_HEADERS -- \
-	"$(device_slice "$HOST_VIDEO_ENCODER")" \
-	"$(simulator_slice "$SIMULATOR_HOST_VIDEO_ENCODER")"
+# The x86-64 runtime serves no KernariumTests, so it packages neither.
+HOST_ARCHIVES="HostBattery:libuml_host_battery HostVideoEncoder:libuml_video_encoder"
+if [ "$RUNTIMES" = x86_64 ]; then
+	HOST_ARCHIVES=
+else
+	create_archive_xcframework HostBattery "$HOST_BATTERY_HEADER" -- \
+		"$(device_slice "$HOST_BATTERY")" \
+		"$(simulator_slice "$SIMULATOR_HOST_BATTERY")"
+	# shellcheck disable=SC2086
+	create_archive_xcframework HostVideoEncoder $HOST_VIDEO_ENCODER_HEADERS -- \
+		"$(device_slice "$HOST_VIDEO_ENCODER")" \
+		"$(simulator_slice "$SIMULATOR_HOST_VIDEO_ENCODER")"
+fi
 
 packaged_frameworks()
 {
@@ -478,7 +557,7 @@ for slice_platform in $PACKAGED_SLICES; do
 			fail "$framework is built for platform $binary_platform, not the $slice slice's $platform"
 	done
 	# Each archive's objects are built for the slice's own platform.
-	for archive in HostBattery:libuml_host_battery HostVideoEncoder:libuml_video_encoder; do
+	for archive in $HOST_ARCHIVES; do
 		library="$STAGE/${archive%%:*}.xcframework/$slice/${archive##*:}.a"
 		[ -f "$library" ] || fail "missing packaged host archive: $library"
 		archive_platforms=$("$OTOOL" -l "$library" | awk '
@@ -528,33 +607,43 @@ for slice_platform in $PACKAGED_SLICES; do
 	ios-arm64) preset=kernarium-ios-device ;;
 	*) preset=kernarium-ios-simulator ;;
 	esac
-	if [ "$RUNTIMES" = all ]; then
-		binary="$STAGE/$RUNTIME_4K.xcframework/$slice/$RUNTIME_4K.framework/$RUNTIME_4K"
+	# The Linux runtime, or the x86-64 one, which boots a host payload as the
+	# Linux one does.
+	linux_runtime=
+	linux_preset=$preset
+	[ "$RUNTIMES" != all ] || linux_runtime=$RUNTIME_4K
+	if [ "$RUNTIMES" = x86_64 ]; then
+		linux_runtime=$RUNTIME_X86_64_4K
+		linux_preset=$preset-x86_64
+	fi
+	if [ -n "$linux_runtime" ]; then
+		binary="$STAGE/$linux_runtime.xcframework/$slice/$linux_runtime.framework/$linux_runtime"
 		if LC_ALL=C grep -a -q KERNARIUM_BOOT_PAYLOAD "$binary"; then
 			[ "$AUTOMATION" -eq 1 ] ||
-				fail "$RUNTIME_4K is an automation runtime; package it with --automation"
+				fail "$linux_runtime is an automation runtime; package it with --automation"
 		else
 			[ "$AUTOMATION" -eq 0 ] ||
-				fail "$RUNTIME_4K is a release runtime; build the $preset-automation preset"
+				fail "$linux_runtime is a release runtime; build the $linux_preset-automation preset"
 		fi
 		# The settings that start the background job with the guest and delay
 		# the GPU hold are in the automation runtimes alone.
 		if LC_ALL=C grep -a -q KERNARIUM_BACKGROUND_JOB_AT_START "$binary"; then
 			[ "$AUTOMATION" -eq 1 ] ||
-				fail "$RUNTIME_4K carries the background job setting; only an automation runtime may"
+				fail "$linux_runtime carries the background job setting; only an automation runtime may"
 		else
 			[ "$AUTOMATION" -eq 0 ] ||
-				fail "$RUNTIME_4K is an automation runtime without the background job setting; rebuild it"
+				fail "$linux_runtime is an automation runtime without the background job setting; rebuild it"
 		fi
 		if LC_ALL=C grep -a -q KERNARIUM_BACKGROUND_HOLD_DELAY_MS "$binary"; then
 			[ "$AUTOMATION" -eq 1 ] ||
-				fail "$RUNTIME_4K carries the GPU hold delay setting; only an automation runtime may"
+				fail "$linux_runtime carries the GPU hold delay setting; only an automation runtime may"
 		else
 			[ "$AUTOMATION" -eq 0 ] ||
-				fail "$RUNTIME_4K is an automation runtime without the GPU hold delay setting; rebuild it"
+				fail "$linux_runtime is an automation runtime without the GPU hold delay setting; rebuild it"
 		fi
 	fi
 
+	[ "$RUNTIMES" != x86_64 ] || continue
 	binary="$STAGE/$RUNTIME_ANDROID_4K.xcframework/$slice/$RUNTIME_ANDROID_4K.framework/$RUNTIME_ANDROID_4K"
 	if LC_ALL=C grep -a -q KERNARIUM_ANDROID_ADB_AUTH "$binary"; then
 		[ "$ANDROID_AUTOMATION" -eq 1 ] ||
@@ -589,9 +678,27 @@ if has_sdk device; then
 	done
 fi
 
-# The x86-64 JIT and the FEXCore it embeds are macOS-only.
-"$PYTHON" -B "$ROOT_DIR/scripts/check-no-fexcore.py" "$STAGE" ||
-	fail "a packaged iOS framework carries FEXCore"
+# The x86-64 JIT and the FEXCore it embeds are macOS-only. The x86-64 gadget
+# engine links FEX's numeric library, whose namespace is FEXCore's, so that
+# runtime is held to FEXCore apart from it; it alone carries the engine, which
+# every other framework is checked to lack and the runtime itself to have.
+for packaged in "$STAGE"/*.xcframework; do
+	packaged_name=${packaged##*/}
+	packaged_name=${packaged_name%.xcframework}
+	if [ "$packaged_name" = "$RUNTIME_X86_64_4K" ]; then
+		"$PYTHON" -B "$ROOT_DIR/scripts/check-no-fexcore.py" \
+			--allow-numerics "$packaged" ||
+			fail "$packaged_name carries FEXCore"
+		"$PYTHON" -B "$ROOT_DIR/scripts/check-no-x86-engine.py" \
+			--present "$packaged" ||
+			fail "$packaged_name carries no x86-64 engine"
+	else
+		"$PYTHON" -B "$ROOT_DIR/scripts/check-no-fexcore.py" "$packaged" ||
+			fail "$packaged_name carries FEXCore"
+		"$PYTHON" -B "$ROOT_DIR/scripts/check-no-x86-engine.py" "$packaged" ||
+			fail "$packaged_name carries the x86-64 engine"
+	fi
+done
 
 # The AOT runtime's diagnostics build is for tests only.
 "$PYTHON" -B "$ROOT_DIR/scripts/check-no-aot-diagnostics.py" "$STAGE" ||
@@ -621,6 +728,8 @@ case $publish in
 esac
 if [ "$RUNTIMES" = android ]; then
 	printf '%s\n' "published Android runtime XCFrameworks: $OUTPUT"
+elif [ "$RUNTIMES" = x86_64 ]; then
+	printf '%s\n' "published x86-64 runtime XCFrameworks: $OUTPUT"
 elif [ "$AUTOMATION" -eq 1 ] || [ "$ANDROID_AUTOMATION" -eq 1 ]; then
 	printf '%s\n' "published Kernarium automation XCFrameworks: $OUTPUT"
 else

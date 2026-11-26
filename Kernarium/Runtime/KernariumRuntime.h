@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define KERNARIUM_RUNTIME_API_VERSION 48U
+#define KERNARIUM_RUNTIME_API_VERSION 49U
 
 #if defined(__OBJC__)
 @class MTKView;
@@ -19,10 +19,16 @@ extern "C" {
 #endif
 
 /* What the framework's embedded kernel boots. One framework carries exactly
- * one flavour, because the kernel ELF is fixed in its signed carrier. */
+ * one flavour, because the kernel ELF is fixed in its signed carrier.
+ *
+ * KERNARIUM_RUNTIME_GUEST_LINUX_X86_64 (runtime API 49) is a Linux guest whose
+ * userspace is x86-64, run on the gadget engine. It boots as a Linux guest
+ * does, from rootfs_path and overlay_path, and its framework is named
+ * KRuntime_X86_64_*. */
 enum {
     KERNARIUM_RUNTIME_GUEST_LINUX = 0,
     KERNARIUM_RUNTIME_GUEST_ANDROID = 1,
+    KERNARIUM_RUNTIME_GUEST_LINUX_X86_64 = 2,
 };
 
 /* The send_touch coordinates are absolute positions in the guest's
@@ -108,8 +114,13 @@ enum {
     KERNARIUM_RUNTIME_ANDROID_CAMERA_LIVE = 1,
 };
 
-/* A boot request. Linux guests supply rootfs_path and overlay_path. Android
- * guests supply the release directory (guest/system.img, the read-only system
+/* A boot request. Linux guests supply rootfs_path and overlay_path; the
+ * overlay is a disposable disk, which the generic boot formats whole and
+ * mounts as the guest's writable layer, so a disk that must persist is never
+ * passed there (an image boot mode with a data disk of its own is a later
+ * step).
+ *
+ * Android guests supply the release directory (guest/system.img, the read-only system
  * disk; guest/partition-layout.json; boot/kernel-command-line.txt), the path of
  * the instance's writable data disk, and the desired boot mode. The runtime
  * creates a data disk that is absent, sized android_data_gib GiB or the
