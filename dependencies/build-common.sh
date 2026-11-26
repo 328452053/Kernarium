@@ -34,19 +34,22 @@ find_tool()
 # a checkout of the tree would write under the live repository's attributes and
 # configuration (an encoding, an end-of-line conversion, a filter), which
 # stage-source-tree.py does not apply. REPOSITORY must still be at TREE, or the
-# verification the caller ran no longer describes it. PYTHON is the caller's.
+# verification the caller ran no longer describes it; no replacement ref
+# counts in that check or in the staging, which hashes every object it reads
+# against the ID that named it. PYTHON is the caller's.
 stage_source_tree()
 {
 	stage_repository=$1
 	stage_destination=$2
 	stage_expected=$3
-	stage_actual=$(git -C "$stage_repository" rev-parse 'HEAD^{tree}') ||
+	stage_actual=$(git --no-replace-objects -C "$stage_repository" \
+		rev-parse 'HEAD^{tree}') ||
 		fail "cannot read the tree of $stage_repository"
 	[ "$stage_actual" = "$stage_expected" ] ||
 		fail "$stage_repository is at tree $stage_actual, not the verified $stage_expected"
 	"${PYTHON:-python3}" -B "$ROOT_DIR/dependencies/stage-source-tree.py" \
-		"$stage_repository" "$stage_actual" "$stage_destination" ||
-		fail "cannot stage the tree $stage_actual of $stage_repository"
+		"$stage_repository" "$stage_expected" "$stage_destination" ||
+		fail "cannot stage the tree $stage_expected of $stage_repository"
 }
 
 # publish_verified STAGE DESTINATION VERIFY LABEL: verify the stage with the

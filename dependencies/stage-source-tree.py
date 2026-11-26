@@ -6,10 +6,16 @@ A checkout applies the live repository's attributes and configuration to what
 it writes: a working-tree encoding, an end-of-line conversion, an ident
 expansion or a smudge filter changes bytes the tree does not hold, and a
 different checkout of the same tree then builds a different library. This
-reads each blob as it is stored and writes those bytes, with the mode (644 or
-755) and the link target the tree records, so the result is a function of the
-tree alone. A submodule entry becomes an empty directory, as a checkout leaves
-it.
+reads each object as it is stored and writes those bytes, with the mode (644
+or 755) and the link target the tree records, so the result is a function of
+the tree alone. A submodule entry becomes an empty directory, as a checkout
+leaves it.
+
+The tree ID is the caller's verified ID, and nothing the repository says about
+an object is trusted by name. Replacement refs are off for every read, and
+every object that is read, the tree, each subtree and each blob, is hashed
+and must match the ID that named it: a replacement ref, a graft, an alternate
+object store or a damaged object cannot change what is staged.
 """
 
 from __future__ import annotations
@@ -17,14 +23,16 @@ from __future__ import annotations
 __import__("sys").dont_write_bytecode = True
 
 import argparse
+import hashlib
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
 
 
-# Nothing of the caller's or the host's Git configuration reaches these
-# commands, though none of them reads an attribute.
+# Nothing of the caller's or the host's Git configuration reaches the reader,
+# which reads no attribute, and no replacement ref applies to it.
 ENVIRONMENT = {
     key: value
     for key, value in os.environ.items()
@@ -34,91 +42,130 @@ ENVIRONMENT.update(
     GIT_CONFIG_GLOBAL=os.devnull,
     GIT_CONFIG_SYSTEM=os.devnull,
     GIT_CONFIG_NOSYSTEM="1",
+    GIT_NO_REPLACE_OBJECTS="1",
     GIT_TERMINAL_PROMPT="0",
 )
-GIT_TIMEOUT_SECONDS = 600
+OBJECT_ID = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
+ALGORITHMS = {40: hashlib.sha1, 64: hashlib.sha256}
+FILE_MODES = {b"100644": 0o644, b"100755": 0o755}
 
 
-def git(repository: Path, *arguments: str) -> bytes:
-    return subprocess.run(
-        ["git", "-C", str(repository), *arguments],
-        check=True,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        env=ENVIRONMENT,
-        timeout=GIT_TIMEOUT_SECONDS,
-    ).stdout
+class Objects:
+    """The objects of one repository, each verified against its ID."""
+
+    def __init__(self, repository: Path) -> None:
+        self.reader = subprocess.Popen(
+            [
+                "git", "--no-replace-objects", "-C", str(repository),
+                "cat-file", "--batch",
+            ],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            env=ENVIRONMENT,
+        )
+        assert self.reader.stdin is not None
+        assert self.reader.stdout is not None
+
+    def close(self) -> None:
+        self.reader.stdin.close()
+        self.reader.stdout.close()
+        self.reader.wait()
+
+    def read(self, name: str, kind: bytes) -> bytes:
+        """The content of the KIND object NAME, which must hash to NAME."""
+        self.reader.stdin.write(name.encode("ascii") + b"\n")
+        self.reader.stdin.flush()
+        header = self.reader.stdout.readline().split()
+        if len(header) != 3 or header[0] != name.encode("ascii"):
+            raise SystemExit(f"cannot read the {kind.decode()} {name}")
+        if header[1] != kind:
+            raise SystemExit(
+                f"{name} is a {header[1].decode(errors='replace')}, "
+                f"not a {kind.decode()}"
+            )
+        size = int(header[2])
+        data = self.reader.stdout.read(size)
+        if len(data) != size or self.reader.stdout.read(1) != b"\n":
+            raise SystemExit(f"the {kind.decode()} {name} was cut short")
+        digest = ALGORITHMS[len(name)](
+            kind + b" " + str(size).encode("ascii") + b"\0" + data
+        ).hexdigest()
+        if digest != name:
+            raise SystemExit(
+                f"the {kind.decode()} {name} does not match its object ID "
+                f"(its content hashes to {digest})"
+            )
+        return data
 
 
-def entries(repository: Path, tree: str) -> list[tuple[str, str, str, str]]:
-    """(mode, type, object, path) of every entry below TREE."""
-    listed = git(repository, "ls-tree", "-r", "-z", "--full-tree", tree)
+def tree_entries(data: bytes, width: int) -> list[tuple[bytes, bytes, str]]:
+    """(mode, name, object ID) of each entry of a tree object's content."""
     found = []
-    for record in listed.split(b"\0"):
-        if not record:
-            continue
-        header, _, path = record.partition(b"\t")
-        mode, kind, name = header.decode("ascii").split(" ")
-        found.append((mode, kind, name, os.fsdecode(path)))
+    offset = 0
+    while offset < len(data):
+        space = data.index(b" ", offset)
+        end = data.index(b"\0", space)
+        identifier = data[end + 1:end + 1 + width]
+        if len(identifier) != width:
+            raise SystemExit("a tree object ends inside an entry")
+        found.append((data[offset:space], data[space + 1:end], identifier.hex()))
+        offset = end + 1 + width
     return found
 
 
-def checked(path: str) -> Path:
-    """PATH as a relative path that stays below the destination."""
-    parts = Path(path).parts
+def checked(name: bytes) -> str:
+    """The entry NAME as a single path component that stays in its directory."""
+    component = os.fsdecode(name)
     if (
-        not parts
-        or Path(path).is_absolute()
-        or ".." in parts
-        or ".git" in parts
+        not component
+        or "/" in component
+        or component in (".", "..")
+        or component.lower() == ".git"
     ):
-        raise SystemExit(f"the tree names an unsafe path: {path!r}")
-    return Path(*parts)
+        raise SystemExit(f"the tree names an unsafe path: {component!r}")
+    return component
+
+
+def stage_tree(
+    objects: Objects, name: str, directory: Path, trail: str
+) -> int:
+    count = 0
+    width = len(name) // 2
+    for mode, entry, identifier in tree_entries(
+        objects.read(name, b"tree"), width
+    ):
+        component = checked(entry)
+        path = f"{trail}{component}"
+        target = directory / component
+        if os.path.lexists(target):
+            raise SystemExit(f"the tree names {path} twice")
+        if mode == b"40000":
+            target.mkdir()
+            count += stage_tree(objects, identifier, target, f"{path}/")
+        elif mode == b"160000":
+            target.mkdir()
+        elif mode == b"120000":
+            os.symlink(os.fsdecode(objects.read(identifier, b"blob")), target)
+            count += 1
+        elif mode in FILE_MODES:
+            target.write_bytes(objects.read(identifier, b"blob"))
+            target.chmod(FILE_MODES[mode])
+            count += 1
+        else:
+            raise SystemExit(f"{path}: an unexpected mode {mode.decode()}")
+    return count
 
 
 def stage(repository: Path, tree: str, destination: Path) -> int:
+    if not OBJECT_ID.match(tree):
+        raise SystemExit(f"{tree!r} is not a full tree object ID")
     if not destination.is_dir() or any(destination.iterdir()):
         raise SystemExit(f"{destination} is not an empty directory")
-    wanted = entries(repository, tree)
-    reader = subprocess.Popen(
-        ["git", "-C", str(repository), "cat-file", "--batch"],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        env=ENVIRONMENT,
-    )
-    assert reader.stdin is not None and reader.stdout is not None
-    count = 0
+    objects = Objects(repository)
     try:
-        for mode, kind, name, path in wanted:
-            relative = checked(path)
-            target = destination / relative
-            target.parent.mkdir(parents=True, exist_ok=True)
-            if kind == "commit":
-                target.mkdir(exist_ok=True)
-                continue
-            if kind != "blob":
-                raise SystemExit(f"{path}: an unexpected {kind} entry")
-            reader.stdin.write(name.encode("ascii") + b"\n")
-            reader.stdin.flush()
-            header = reader.stdout.readline().split()
-            if len(header) != 3 or header[1] != b"blob":
-                raise SystemExit(f"{path}: cannot read blob {name}")
-            data = reader.stdout.read(int(header[2]))
-            if len(data) != int(header[2]) or reader.stdout.read(1) != b"\n":
-                raise SystemExit(f"{path}: blob {name} was cut short")
-            if mode == "120000":
-                os.symlink(os.fsdecode(data), target)
-            elif mode in ("100644", "100755"):
-                target.write_bytes(data)
-                target.chmod(0o755 if mode == "100755" else 0o644)
-            else:
-                raise SystemExit(f"{path}: an unexpected mode {mode}")
-            count += 1
+        return stage_tree(objects, tree, destination, "")
     finally:
-        reader.stdin.close()
-        reader.stdout.close()
-        reader.wait()
-    return count
+        objects.close()
 
 
 def main() -> int:
