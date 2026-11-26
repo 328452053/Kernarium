@@ -13,11 +13,14 @@ __import__("sys").dont_write_bytecode = True
 import calendar
 import contextlib
 import ctypes
+import errno
 import hashlib
 import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -1100,33 +1103,86 @@ class StorageStage(unittest.TestCase):
             self.assertEqual(storage.bind_user_var(self.data, var), ["log"])
         copy.assert_not_called()
 
-    def stage(self) -> tuple[Path, Path]:
-        """The image's installer on a stand-in image directory, and where it must land."""
+    def stage(self) -> Path:
+        """The image's installer on a stand-in image directory; where it must land is returned."""
         image_directory = self.directory / "image"
         write(image_directory / "installer/steamrt64/steam", "installer")
         self.enterContext(mock.patch.object(storage, "IMAGE", image_directory))
         self.enterContext(mock.patch.object(storage, "INSTALLER", image_directory / "installer"))
         self.enterContext(mock.patch.object(storage, "STATUS", self.directory / "status"))
-        return image_directory / "installer/steamrt64/steam", self.data / storage.STEAM / "steamrt64/steam"
+        self.owned: list[tuple[int, int, int]] = []
+        self.enterContext(mock.patch.object(storage.os, "fchown", lambda fd, uid, gid: self.owned.append((fd, uid, gid))))
+        self.log = self.enterContext(mock.patch("builtins.print"))
+        # No case of this class may block PID 1 in the guest: each one is bounded here.
+        signal.setitimer(signal.ITIMER_REAL, 20)
+        self.addCleanup(signal.setitimer, signal.ITIMER_REAL, 0)
+        self.addCleanup(signal.signal, signal.SIGALRM, signal.signal(signal.SIGALRM, self.too_slow))
+        return self.data / storage.STEAM / "steamrt64/steam"
+
+    @staticmethod
+    def too_slow(*_) -> None:
+        raise AssertionError("the storage stage blocked")
+
+    def logged(self) -> str:
+        return " ".join(str(call.args[0]) for call in self.log.call_args_list)
 
     def test_a_new_home_gets_the_installer_and_nothing_else_of_steam(self) -> None:
-        _, client = self.stage()
+        client = self.stage()
         storage.place_installer(self.data)
         self.assertEqual(client.read_text(), "installer")
-        self.assertEqual(client.stat().st_mode & 0o777, 0o755)
+        self.assertEqual(client.stat().st_mode & 0o7777, 0o755)
         self.assertEqual(sorted(path.relative_to(self.data / storage.STEAM).as_posix()
                                 for path in (self.data / storage.STEAM).rglob("*")),
                          ["steamrt64", "steamrt64/steam"], "no staged name is left behind")
+        # The directories the stage made and the file are the user's, set through descriptors.
+        self.assertEqual({(uid, gid) for _, uid, gid in self.owned}, {storage.USER})
+        self.assertEqual(len(self.owned), 7, "six directories (home, uml, .local, share, Steam, steamrt64) and the file")
+
+    def test_directories_that_exist_are_not_taken_over(self) -> None:
+        client = self.stage()
+        client.parent.mkdir(parents=True)
+        storage.place_installer(self.data)
+        self.assertEqual(len(self.owned), 1, "only the file: the home's own directories keep their owners")
 
     def test_a_home_that_has_a_client_is_left_alone(self) -> None:
-        self.stage()
-        client = self.data / storage.STEAM / "steamrt64/steam"
+        client = self.stage()
         write(client, "the client replaced its installer by updating itself")
+        client.chmod(0o775)
         storage.place_installer(self.data)
         self.assertEqual(client.read_text(), "the client replaced its installer by updating itself")
+        self.assertEqual(self.owned, [])
+
+    def test_a_leaf_that_is_not_a_usable_client_is_replaced_and_a_directory_is_reported(self) -> None:
+        client = self.stage()
+        client.parent.mkdir(parents=True)
+        elsewhere = self.directory / "elsewhere"
+        elsewhere.write_text("not ours")
+        elsewhere.chmod(0o755)
+        cases = {
+            "an empty file": lambda: write(client, ""),
+            "a file nobody can execute": lambda: (write(client, "data"), client.chmod(0o644)),
+            "a dangling link": lambda: client.symlink_to(self.directory / "missing"),
+            "a link to a file outside the home": lambda: client.symlink_to(elsewhere),
+            "a named pipe": lambda: os.mkfifo(client),
+        }
+        for name, make in cases.items():
+            with self.subTest(name):
+                client.unlink(missing_ok=True)
+                make()
+                if name in ("an empty file", "a file nobody can execute"):
+                    client.chmod(0o755 if name == "an empty file" else 0o644)
+                storage.place_installer(self.data)
+                self.assertTrue(client.is_file() and not client.is_symlink(), name)
+                self.assertEqual(client.read_text(), "installer")
+                self.assertEqual(elsewhere.read_text(), "not ours", "the link's target is never written")
+        client.unlink()
+        client.mkdir()
+        storage.place_installer(self.data)
+        self.assertTrue(client.is_dir(), "a directory where the client belongs is left and reported")
+        self.assertIn("is a directory", self.logged())
 
     def test_a_home_whose_client_was_removed_gets_the_installer_again(self) -> None:
-        _, client = self.stage()
+        client = self.stage()
         storage.place_installer(self.data)
         client.unlink()
         write(self.data / storage.STEAM / "steamapps/library", "games are kept")
@@ -1134,20 +1190,94 @@ class StorageStage(unittest.TestCase):
         self.assertEqual(client.read_text(), "installer")
         self.assertEqual((self.data / storage.STEAM / "steamapps/library").read_text(), "games are kept")
 
-    def test_the_installer_is_never_written_through_a_link_in_the_home(self) -> None:
-        self.stage()
+    def test_no_directory_of_the_path_is_followed_through_a_link(self) -> None:
+        client = self.stage()
         outside = self.directory / "outside"
         outside.mkdir()
-        client = self.data / storage.STEAM / "steamrt64/steam"
+        (outside / "keep").write_text("k")
+        steam = self.data / storage.STEAM
+        for depth, name in enumerate((".local", "share", "Steam", "steamrt64")):
+            with self.subTest(link=name):
+                shutil.rmtree(self.data / "home", ignore_errors=True)
+                directory = self.data / "home/uml"
+                for part in (".local", "share", "Steam", "steamrt64")[:depth]:
+                    directory = directory / part
+                directory.mkdir(parents=True)
+                (directory / name).symlink_to(outside)
+                storage.place_installer(self.data)
+                self.assertEqual(sorted(path.name for path in outside.iterdir()), ["keep"], "nothing is written outside")
+                self.assertFalse(client.exists())
+                self.assertIn("Valve's installer was not placed", self.logged())
+
+    def test_a_staging_name_that_is_a_link_or_a_special_file_is_removed_not_followed(self) -> None:
+        client = self.stage()
         client.parent.mkdir(parents=True)
-        client.symlink_to(outside / "elsewhere")
+        staged = client.with_name(".steam.kernarium-installer")
+        secret = self.directory / "secret"
+        secret.write_text("keep")
+        secret.chmod(0o640)
+        for name, make in {"a link": lambda: staged.symlink_to(secret),
+                           "a hard link": lambda: os.link(secret, staged),
+                           "a named pipe": lambda: os.mkfifo(staged)}.items():
+            with self.subTest(name):
+                client.unlink(missing_ok=True)
+                make()
+                storage.place_installer(self.data)
+                self.assertEqual(client.read_text(), "installer")
+                self.assertEqual(secret.read_text(), "keep")
+                self.assertEqual(secret.stat().st_mode & 0o777, 0o640)
+                self.assertFalse(os.path.lexists(staged))
+
+    def test_a_failure_leaves_no_partial_binary_and_does_not_stop_the_boot(self) -> None:
+        client = self.stage()
+        for name, error in {"a full disk": OSError(errno.ENOSPC, "No space left on device"),
+                            "an unreadable installer": PermissionError(errno.EACCES, "denied")}.items():
+            with self.subTest(name), mock.patch.object(storage.shutil, "copyfileobj", side_effect=error):
+                storage.place_installer(self.data)
+                self.assertEqual(sorted(path.name for path in client.parent.iterdir()), [], name)
+                self.assertIn("Valve's installer was not placed", self.logged())
+        # A file where a directory belongs, and a missing installer, are logged too.
+        shutil.rmtree(self.data / "home")
+        write(self.data / "home/uml/.local", "a file")
         storage.place_installer(self.data)
-        self.assertFalse((outside / "elsewhere").exists(), "a link that dangles counts as a client and is left")
+        with mock.patch.object(storage, "INSTALLER", self.directory / "absent"):
+            shutil.rmtree(self.data / "home")
+            storage.place_installer(self.data)
+        self.assertFalse(client.exists())
 
     def test_the_stage_places_the_installer_before_the_home_is_bound(self) -> None:
         source = (OVERLAY / STORAGE).read_text()
         body = source[source.index("def prepare()"):]
         self.assertLess(body.index("place_installer(DATA)"), body.index('"mount", "--bind"'))
+
+    def test_the_layout_record_is_a_regular_file_and_is_replaced_atomically(self) -> None:
+        (self.data / ".layout").symlink_to(self.directory / "elsewhere")
+        with self.assertRaisesRegex(RuntimeError, "not a regular file"):
+            storage.settle_layout(self.data)
+        (self.data / ".layout").unlink()
+        staged = self.data / ".layout.new"
+        secret = self.directory / "secret"
+        secret.write_text("keep")
+        staged.symlink_to(secret)
+        self.assertEqual(storage.settle_layout(self.data), 0)
+        self.assertEqual(secret.read_text(), "keep", "a staging link is removed, never written through")
+        self.assertEqual((self.data / ".layout").read_text(), f"{storage.DATA_LAYOUT}\n")
+        self.assertFalse(os.path.lexists(staged))
+
+    def test_a_persistent_var_path_that_is_a_link_is_refused(self) -> None:
+        var = self.directory / "var"
+        (var / "log").mkdir(parents=True)
+        (self.data / "var").mkdir()
+        (self.data / "var/log").symlink_to(self.directory)
+        with self.assertRaisesRegex(RuntimeError, "not a directory"):
+            storage.bind_user_var(self.data, var)
+        (self.data / "var/log").unlink()
+        shutil.rmtree(self.data / "var")
+        (var / "lib/dbus").mkdir(parents=True)
+        (self.data / "var").symlink_to(self.directory)
+        with mock.patch.object(storage.subprocess, "run") as copy, self.assertRaisesRegex(RuntimeError, "not a directory"):
+            storage.bind_user_var(self.data, var)
+        copy.assert_not_called()
 
     def test_a_tree_is_seeded_once_and_keeps_its_modes(self) -> None:
         source = self.directory / "skel"

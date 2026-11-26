@@ -14,9 +14,11 @@ from __future__ import annotations
 
 __import__("sys").dont_write_bytecode = True
 
+import contextlib
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import time
 
@@ -108,6 +110,31 @@ def check_filesystem(device: Path) -> None:
         raise RuntimeError("Your data needs filesystem repair. The disk has been preserved; it was not erased.")
 
 
+def real_directory(path: Path) -> None:
+    """`path` is a directory and not a link; a disk whose persistent paths are otherwise is not ours."""
+    mode = os.lstat(path).st_mode
+    if not stat.S_ISDIR(mode):
+        raise RuntimeError(f"{path} on the data disk is not a directory. The disk has been preserved.")
+
+
+def write_record(directory: Path, name: str, text: str) -> None:
+    """Replace the regular file `name` of `directory` with `text`, through no link and atomically."""
+    staged = name + ".new"
+    descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(staged, dir_fd=descriptor)
+        out = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644,
+                      dir_fd=descriptor)
+        with os.fdopen(out, "w") as stream:
+            stream.write(text)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.rename(staged, name, src_dir_fd=descriptor, dst_dir_fd=descriptor)
+    finally:
+        os.close(descriptor)
+
+
 def settle_layout(data: Path) -> int:
     """Return the layout the disk had, and record DATA_LAYOUT on it.
 
@@ -115,21 +142,21 @@ def settle_layout(data: Path) -> int:
     home. A disk of a newer layout is refused untouched.
     """
     marker = data / LAYOUT_FILE
-    if marker.exists():
+    if os.path.lexists(marker):
+        if not stat.S_ISREG(os.lstat(marker).st_mode):
+            raise RuntimeError("The data layout record is not a regular file. The disk has been preserved.")
         try:
             found = int(marker.read_text().strip())
         except ValueError:
             raise RuntimeError("The data layout record is unreadable. The disk has been preserved.") from None
     else:
-        found = 1 if (data / "home").exists() else 0
+        found = 1 if os.path.lexists(data / "home") else 0
     if found > DATA_LAYOUT:
         raise RuntimeError("This data disk is from a newer version. Update the app to use it.")
     if found != DATA_LAYOUT:
         # Version 1 to 2 moves nothing: version 2 reuses the paths it shares
         # with version 1 and leaves the rest of the old var in place, unused.
-        staged = marker.with_name(marker.name + ".new")
-        staged.write_text(f"{DATA_LAYOUT}\n")
-        staged.replace(marker)
+        write_record(data, LAYOUT_FILE, f"{DATA_LAYOUT}\n")
     return found
 
 
@@ -141,7 +168,16 @@ def bind_user_var(data: Path, var: Path = Path("/var")) -> list[str]:
         if not image.is_dir() or image.is_symlink():
             continue
         persistent = data / "var" / name
-        if not persistent.exists():
+        if os.path.lexists(persistent):
+            real_directory(persistent)
+        else:
+            # Every directory of the path that already exists must be a real one,
+            # or `cp -a` would write through a link.
+            parent = data
+            for part in persistent.parent.relative_to(data).parts:
+                parent = parent / part
+                if os.path.lexists(parent):
+                    real_directory(parent)
             persistent.parent.mkdir(parents=True, exist_ok=True)
             subprocess.run(["cp", "-a", str(image), str(persistent)], check=True, timeout=120)
         run("mount", "--bind", str(persistent), str(image))
@@ -149,28 +185,91 @@ def bind_user_var(data: Path, var: Path = Path("/var")) -> list[str]:
     return bound
 
 
+DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+
+
+def open_directory(parent: int, name: str) -> int:
+    """Open the directory `name` below `parent` without following a link; make it, owned by the user, if absent."""
+    try:
+        return os.open(name, DIRECTORY_FLAGS, dir_fd=parent)
+    except FileNotFoundError:
+        os.mkdir(name, 0o755, dir_fd=parent)
+        descriptor = os.open(name, DIRECTORY_FLAGS, dir_fd=parent)
+        os.fchown(descriptor, *USER)
+        return descriptor
+
+
+def usable_client(parent: int, name: str) -> bool | None:
+    """Whether the leaf `name` is a client the stage leaves alone: a regular, non-empty, executable file.
+
+    None is an entry the stage cannot replace by renaming a file over it (a directory).
+    A link, an empty or a non-executable file is not a client Steam could run, and
+    Steam itself creates none; the stage replaces it. A client that Steam updated is
+    a regular executable file, and is never overwritten.
+    """
+    try:
+        info = os.stat(name, dir_fd=parent, follow_symlinks=False)
+    except FileNotFoundError:
+        return False
+    if stat.S_ISDIR(info.st_mode):
+        return None
+    return stat.S_ISREG(info.st_mode) and info.st_size > 0 and bool(info.st_mode & 0o111)
+
+
 def place_installer(data: Path) -> None:
-    """Put Valve's installer in a home that has no client binary.
+    """Put Valve's installer in a home that has no usable client binary.
 
     That is a new home, or one whose client was removed. The client's own
     updater downloads and installs everything else when it starts; a home that
-    has the binary is left alone, since the client replaces the installer by
-    updating itself.
+    has a client binary is left alone, since the client replaces the installer
+    by updating itself.
+
+    The home belongs to the user and this runs as root, so no entry below it is
+    followed through a link: each directory is opened from its parent with
+    O_NOFOLLOW, the staging file is created exclusively, and its owner and mode are
+    set through its descriptor before it is renamed into place. A failure (a full
+    disk, a directory or a special file where an entry belongs) is logged, leaves no
+    partial binary, and does not stop the boot; the launcher then says that Steam
+    has no installer.
     """
-    client = data / STEAM / CLIENT_BINARY
-    if os.path.lexists(client):
-        return
-    status("Preparing Steam")
-    for directory in (data / STEAM, client.parent):
-        directory.mkdir(parents=True, exist_ok=True)
-        os.chown(directory, *USER)
-    staged = client.with_name("." + client.name + ".kernarium-installer")
-    shutil.copyfile(INSTALLER / CLIENT_BINARY, staged)
-    os.chown(staged, *USER)
-    staged.chmod(0o755)
-    os.sync()
-    staged.rename(client)
-    os.sync()
+    staged = "." + CLIENT_BINARY.name + ".kernarium-installer"
+    descriptors: list[int] = []
+    try:
+        current = os.open(data, DIRECTORY_FLAGS & ~os.O_NOFOLLOW)
+        descriptors.append(current)
+        for part in (*STEAM.parts, *CLIENT_BINARY.parts[:-1]):
+            current = open_directory(current, part)
+            descriptors.append(current)
+        leaf = CLIENT_BINARY.name
+        usable = usable_client(current, leaf)
+        if usable:
+            return
+        if usable is None:
+            raise RuntimeError(f"{leaf} is a directory")
+        status("Preparing Steam")
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(staged, dir_fd=current)
+        out = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o700,
+                      dir_fd=current)
+        try:
+            with open(INSTALLER / CLIENT_BINARY, "rb") as source, os.fdopen(out, "wb", closefd=False) as sink:
+                shutil.copyfileobj(source, sink, 1 << 20)
+            os.fchown(out, *USER)
+            os.fchmod(out, 0o755)
+            os.fsync(out)
+            os.rename(staged, leaf, src_dir_fd=current, dst_dir_fd=current)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(staged, dir_fd=current)
+            raise
+        finally:
+            os.close(out)
+        os.fsync(current)
+    except (OSError, RuntimeError) as error:
+        print(f"Kernarium: Valve's installer was not placed on the data disk: {error}", flush=True)
+    finally:
+        for descriptor in reversed(descriptors):
+            os.close(descriptor)
 
 
 def prepare() -> None:
