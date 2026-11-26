@@ -981,6 +981,15 @@ class SessionLauncherProcesses(unittest.TestCase):
         "launcher.big_picture_visible = lambda: False\n"
         "raise SystemExit(launcher.main())\n")
 
+    def test_a_group_that_is_gone_or_cannot_be_signalled_ends_the_stop(self) -> None:
+        process = types.SimpleNamespace(pid=4242, returncode=None, poll=lambda: None, wait=lambda timeout=None: 0)
+        for error in (ProcessLookupError(), PermissionError()):
+            with self.subTest(error=type(error).__name__), mock.patch.object(
+                    session_launcher.os, "killpg", side_effect=error) as killpg:
+                self.assertFalse(session_launcher.signal_group(process, signal.SIGTERM))
+                session_launcher.stop(process)
+            self.assertEqual(killpg.call_count, 2, "one SIGTERM for each call; a gone group is not polled")
+
     def alive(self, pid: int) -> bool:
         try:
             os.kill(pid, 0)
@@ -1004,6 +1013,7 @@ class SessionLauncherProcesses(unittest.TestCase):
         (steam_dir / "steamrt64").mkdir()
         (directory / "run").mkdir()
         pids = directory / "pids"
+        errors = directory / "driver.err"
         fake_steam = directory / "fake-steam"
         fake_steam.write_text(
             "#!/bin/sh\n"
@@ -1022,9 +1032,10 @@ class SessionLauncherProcesses(unittest.TestCase):
         for script in (fake_steam, fake_screen):
             script.chmod(0o755)
         environment = {"PATH": os.environ["PATH"], "HOME": str(home), "XDG_RUNTIME_DIR": str(directory / "run")}
+        diagnostics = self.enterContext(errors.open("wb"))
         driver = subprocess.Popen([sys.executable, "-I", "-B", "-c", self.DRIVER, str(ROOT / PRODUCER / "overlay" / LAUNCHER),
                                    str(fake_steam), str(fake_screen)], env=environment, start_new_session=True,
-                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                  stdout=subprocess.DEVNULL, stderr=diagnostics)
         known: set[int] = {driver.pid}
 
         def recorded() -> list[tuple[str, int, int]]:
@@ -1043,7 +1054,7 @@ class SessionLauncherProcesses(unittest.TestCase):
             self.assertTrue(self.alive(second[1]) and self.alive(second[2]) and self.alive(screen[1]))
             self.assertIsNone(driver.poll(), "the launcher keeps running through the retry")
             os.kill(driver.pid, signal.SIGTERM)
-            self.assertEqual(driver.wait(timeout=20), 128 + signal.SIGTERM)
+            self.assertEqual(driver.wait(timeout=20), 128 + signal.SIGTERM, errors.read_text())
             self.wait_for(lambda: not any(self.alive(pid) for pid in known), "every process of the tree to be gone")
         finally:
             for pid in sorted(known | {pid for _, a, b in recorded() for pid in (a, b)}):

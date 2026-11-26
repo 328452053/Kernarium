@@ -205,10 +205,13 @@ def start(argv: list[str]) -> subprocess.Popen:
 
 
 def signal_group(process: subprocess.Popen, number: int) -> bool:
-    """Send `number` to the child's process group; False when the group no longer exists."""
+    """Send `number` to the child's process group; False when the group no longer exists or cannot be signalled.
+
+    A group of nothing but zombies reports EPERM on some systems: nothing in it is left to stop.
+    """
     try:
         os.killpg(process.pid, number)
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):
         return False
     return True
 
