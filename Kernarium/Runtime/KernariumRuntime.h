@@ -114,8 +114,13 @@ enum {
     KERNARIUM_RUNTIME_ANDROID_CAMERA_LIVE = 1,
 };
 
-/* A boot request. Linux guests supply rootfs_path and overlay_path. Android
- * guests supply the release directory (guest/system.img, the read-only system
+/* A boot request. Linux guests supply rootfs_path and overlay_path; the
+ * overlay is a disposable disk, which the generic boot formats whole and
+ * mounts as the guest's writable layer, so a disk that must persist is never
+ * passed there (an image boot mode with a data disk of its own is a later
+ * step).
+ *
+ * Android guests supply the release directory (guest/system.img, the read-only system
  * disk; guest/partition-layout.json; boot/kernel-command-line.txt), the path of
  * the instance's writable data disk, and the desired boot mode. The runtime
  * creates a data disk that is absent, sized android_data_gib GiB or the
