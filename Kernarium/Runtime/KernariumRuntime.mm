@@ -12,6 +12,7 @@
 #include "KernariumGpuHold.hpp"
 #include "KernariumGuestTimeZone.hpp"
 #include "KernariumHostFeatures.hpp"
+#include "KernariumImageBoot.hpp"
 #if KERNARIUM_RUNTIME_ANDROID_GUEST
 #include "KernariumIdentity.hpp"
 #endif
@@ -63,6 +64,7 @@
 #include "input/virtio/touchscreen.hpp"
 #include "block/android_boot.hpp"
 #include "block/boot_initramfs.hpp"
+#include "block/image_data_disk.hpp"
 #include "block/ubd_path.hpp"
 #include "gpu_budget_plan.hpp"
 #include "options.hpp"
@@ -1533,6 +1535,10 @@ struct GuestRequest final {
     std::string rootfsPath;
     std::string overlayPath;
     bool derivativeRootfs {};
+    /* The image boot's request, which replaces the rootfs, the overlay and the
+     * run's initrd: the guest then has the image, the data disk and the seed
+     * as its disks and boots the image's own init. */
+    std::optional<kernarium::imageboot::ImageRequest> image;
     /* The run's initrd and the systemd target, both fixed for the launch. */
     std::string initrdArgument;
     std::string systemdUnit;
@@ -1843,7 +1849,7 @@ public:
 
 private:
     struct Boot final {
-#if KERNARIUM_RUNTIME_ANDROID_GUEST
+#if KERNARIUM_RUNTIME_HARDWARE_INPUT
         /* Before the devices whose threads call it, so it outlives them. */
         std::shared_ptr<uml::input::virtio::HardwareInput> hardwareInput;
 #endif
@@ -1862,6 +1868,8 @@ private:
         std::optional<uml::gnss::InProcessService> gnss;
         /* The cameras, when the host has any. */
         std::unique_ptr<uml::gpu::InProcessVhostUserService> camera;
+#endif
+#if KERNARIUM_RUNTIME_HARDWARE_INPUT
         /* The hardware keyboard, mouse and pointer, the last Virtio devices
          * of the boot. */
         std::unique_ptr<uml::input::virtio::InProcessInputService>
@@ -1879,6 +1887,8 @@ private:
         std::optional<ActiveVsockRegistration> vsockRegistration;
 #if KERNARIUM_RUNTIME_ANDROID_GUEST
         std::optional<ActiveGnssRegistration> gnssRegistration;
+#endif
+#if KERNARIUM_RUNTIME_HARDWARE_INPUT
         std::optional<ActiveHardwareInputRegistration>
             hardwareInputRegistration;
 #endif
@@ -1938,13 +1948,23 @@ private:
         arguments.emplace_back("--guest-top-byte-ignore");
         arguments.emplace_back(boot->console->kernelArgument());
 #else
-        arguments.emplace_back(request_.initrdArgument);
-        arguments.emplace_back(uml::boot::missingInitArgument);
-        arguments.emplace_back("console=tty0");
-        arguments.emplace_back("console=ttyS0");
-        arguments.emplace_back(fbconFontArgument(request_.dotsPerInch));
-        arguments.emplace_back(boot->console->kernelArgument());
-        arguments.emplace_back("ubd1=" + request_.overlayPath);
+        if (request_.image) {
+            /* An image boot has no initrd and no overlay: the kernel mounts
+             * the image's EROFS as its root and runs the image's own init,
+             * with the data disk and the seed beside it. */
+            arguments.emplace_back(boot->console->kernelArgument());
+            for (auto& argument :
+                 kernarium::imageboot::kernelArguments(*request_.image))
+                arguments.push_back(std::move(argument));
+        } else {
+            arguments.emplace_back(request_.initrdArgument);
+            arguments.emplace_back(uml::boot::missingInitArgument);
+            arguments.emplace_back("console=tty0");
+            arguments.emplace_back("console=ttyS0");
+            arguments.emplace_back(fbconFontArgument(request_.dotsPerInch));
+            arguments.emplace_back(boot->console->kernelArgument());
+            arguments.emplace_back("ubd1=" + request_.overlayPath);
+        }
 #endif
         arguments.emplace_back(uml::gpu::virtioDeviceArgument(
             gpu_.takeConnectionName(),
@@ -2050,6 +2070,8 @@ private:
                 request_.camera.mode, cameras_.layout))
             boot->keyboard->setSwitch(
                 {uml::input::virtio::protocol::switchCameraLensCover, true});
+#endif
+#if KERNARIUM_RUNTIME_HARDWARE_INPUT
         /* The hardware keyboard, mouse and pointer come last and stay
          * unplugged until the application plugs them; they are found by name,
          * never by the device's index. */
@@ -2119,12 +2141,14 @@ private:
                 "Kernarium: the first boot starts in safe mode\n", stderr);
         }
 #else
-        /* A sealed ext4 derivative is attached read-only; the per-run /init
-         * mounts either kind of image beneath the overlay. */
-        if (request_.derivativeRootfs)
-            arguments.emplace_back("ubd0cr=" + request_.rootfsPath);
-        arguments.emplace_back("systemd.unit=" + request_.systemdUnit);
-        arguments.emplace_back("plymouth.enable=0");
+        if (!request_.image) {
+            /* A sealed ext4 derivative is attached read-only; the per-run
+             * /init mounts either kind of image beneath the overlay. */
+            if (request_.derivativeRootfs)
+                arguments.emplace_back("ubd0cr=" + request_.rootfsPath);
+            arguments.emplace_back("systemd.unit=" + request_.systemdUnit);
+            arguments.emplace_back("plymouth.enable=0");
+        }
 #endif
         boot->pointers.reserve(arguments.size());
         for (const auto& argument : arguments)
@@ -2135,6 +2159,8 @@ private:
         boot->vsockRegistration.emplace(boot->vsock->endpoint);
 #if KERNARIUM_RUNTIME_ANDROID_GUEST
         boot->gnssRegistration.emplace(boot->gnss->endpoint);
+#endif
+#if KERNARIUM_RUNTIME_HARDWARE_INPUT
         boot->hardwareInputRegistration.emplace(boot->hardwareInput);
 #endif
         return boot;
@@ -2525,6 +2551,13 @@ int runtimeRun(
                 "Kernarium: ignoring an invalid camera calibration path; "
                 "colour data stays in memory\n",
                 stderr);
+        if (const auto refusal = kernarium::imageboot::refusalFor(
+                kernarium::imageboot::shapesOf(*boot),
+                kernarium::imageboot::androidRuntimeShapes);
+            !refusal.empty()) {
+            std::fprintf(stderr, "Kernarium: %s\n", refusal.c_str());
+            return -UML_EMULATOR_INVALID_ARGUMENT;
+        }
         if (boot->android_data_disk_path == nullptr ||
             boot->android_release_path == nullptr) {
             std::fputs("Kernarium: incomplete Android bundle\n", stderr);
@@ -2613,28 +2646,68 @@ int runtimeRun(
             return -UML_EMULATOR_INVALID_ARGUMENT;
         }
 #else
-        const char* rootfsPath = boot->rootfs_path;
-        const char* overlayPath = boot->overlay_path;
-        if (!usableFile(rootfsPath) || !immutableExt4Rootfs(rootfsPath) ||
-            !usableFile(overlayPath)) {
-            std::fputs("Kernarium: invalid rootfs or overlay path\n", stderr);
+        const auto shapes = kernarium::imageboot::shapesOf(*boot);
+        if (const auto refusal = kernarium::imageboot::refusalFor(
+                shapes, kernarium::imageboot::linuxRuntimeShapes);
+            !refusal.empty()) {
+            std::fprintf(stderr, "Kernarium: %s\n", refusal.c_str());
             return -UML_EMULATOR_INVALID_ARGUMENT;
         }
-        /* Both are named in UBD kernel arguments, which cannot carry a path
-         * with whitespace, a quote, a comma or a colon as itself. */
-        if (!uml::block::usable_ubd_path(rootfsPath) ||
-            !uml::block::usable_ubd_path(overlayPath)) {
-            std::fprintf(
-                stderr,
-                "Kernarium: %s cannot be named on the kernel command line; "
-                "rename it without spaces, quotes, commas or colons\n",
-                uml::block::usable_ubd_path(rootfsPath) ? overlayPath
-                                                        : rootfsPath);
-            return -UML_EMULATOR_INVALID_ARGUMENT;
+        /* The image boot has no rootfs of the emulator's: its image is a disk
+         * argument of the guest's own. */
+        const char* rootfsPath = nullptr;
+        if (shapes == kernarium::imageboot::imageShape) {
+            std::string reason;
+            auto image = kernarium::imageboot::readImageRequest(*boot, reason);
+            if (image)
+                reason = kernarium::imageboot::missingInput(*image);
+            if (!image || !reason.empty()) {
+                std::fprintf(stderr, "Kernarium: %s\n", reason.c_str());
+                return -UML_EMULATOR_INVALID_ARGUMENT;
+            }
+            /* The data disk is made or grown here and never rewritten; a disk
+             * of another layout, or one a guest holds, is a failed start with
+             * the disk as it was. */
+            try {
+                const auto prepared = uml::block::prepareImageDataDisk(
+                    image->dataDisk, image->dataGiB);
+                if (prepared.change != uml::block::DiskChange::none)
+                    std::printf(
+                        "Kernarium: %s the data disk, %u GiB\n",
+                        prepared.change == uml::block::DiskChange::created
+                            ? "created" : "grew",
+                        prepared.capacityGiB);
+            } catch (const std::exception& error) {
+                std::fprintf(
+                    stderr, "Kernarium: cannot prepare the data disk: %s\n",
+                    error.what());
+                return -UML_EMULATOR_INVALID_ARGUMENT;
+            }
+            request.image = std::move(*image);
+        } else {
+            const char* rootfsPath = boot->rootfs_path;
+            const char* overlayPath = boot->overlay_path;
+            if (!usableFile(rootfsPath) || !immutableExt4Rootfs(rootfsPath) ||
+                !usableFile(overlayPath)) {
+                std::fputs("Kernarium: invalid rootfs or overlay path\n", stderr);
+                return -UML_EMULATOR_INVALID_ARGUMENT;
+            }
+            /* Both are named in UBD kernel arguments, which cannot carry a path
+             * with whitespace, a quote, a comma or a colon as itself. */
+            if (!uml::block::usable_ubd_path(rootfsPath) ||
+                !uml::block::usable_ubd_path(overlayPath)) {
+                std::fprintf(
+                    stderr,
+                    "Kernarium: %s cannot be named on the kernel command line; "
+                    "rename it without spaces, quotes, commas or colons\n",
+                    uml::block::usable_ubd_path(rootfsPath) ? overlayPath
+                                                            : rootfsPath);
+                return -UML_EMULATOR_INVALID_ARGUMENT;
+            }
+            request.rootfsPath = rootfsPath;
+            request.overlayPath = overlayPath;
+            request.derivativeRootfs = ext4Rootfs(rootfsPath);
         }
-        request.rootfsPath = rootfsPath;
-        request.overlayPath = overlayPath;
-        request.derivativeRootfs = ext4Rootfs(rootfsPath);
 #endif
         /* A stop asked for before this run is not carried into it, and the
          * disposition every later run of the library returns to is set before
@@ -2756,33 +2829,43 @@ int runtimeRun(
              * now and the capability check at each boot finds it done or nearly. */
             uml::platform::prepareVideoEncodeCapabilities();
 #if !KERNARIUM_RUNTIME_ANDROID_GUEST
+            /* The generic Linux boot's initrd, systemd target and automation
+             * payload; an image boot has none of them. */
+            std::optional<RunInitrd> initrd;
 #if KERNARIUM_AUTOMATION_HARNESS
-            const auto automation =
-                kernarium::harness::AutomationBoot::fromEnvironment(
-                    kernarium::console::output().stdoutMutex());
-            if (automation)
-                std::fprintf(
-                    stderr,
-                    "Kernarium: automation boot with a %zu-byte payload and "
-                    "target %s\n",
-                    automation->payload().size(),
-                    automation->systemdUnit().empty()
-                        ? "graphical.target"
-                        : automation->systemdUnit().c_str());
-            const RunInitrd initrd {
-                request.derivativeRootfs,
-                automation ? automation->payload()
-                           : std::span<const std::byte> {}};
-            request.automation = automation.get();
-            request.systemdUnit =
-                automation && !automation->systemdUnit().empty()
-                ? automation->systemdUnit()
-                : std::string {"graphical.target"};
+            std::unique_ptr<kernarium::harness::AutomationBoot> automation;
+            if (!request.image) {
+                automation =
+                    kernarium::harness::AutomationBoot::fromEnvironment(
+                        kernarium::console::output().stdoutMutex());
+                if (automation)
+                    std::fprintf(
+                        stderr,
+                        "Kernarium: automation boot with a %zu-byte payload "
+                        "and target %s\n",
+                        automation->payload().size(),
+                        automation->systemdUnit().empty()
+                            ? "graphical.target"
+                            : automation->systemdUnit().c_str());
+                initrd.emplace(
+                    request.derivativeRootfs,
+                    automation ? automation->payload()
+                               : std::span<const std::byte> {});
+                request.automation = automation.get();
+                request.systemdUnit =
+                    automation && !automation->systemdUnit().empty()
+                    ? automation->systemdUnit()
+                    : std::string {"graphical.target"};
+            }
 #else
-            const RunInitrd initrd {request.derivativeRootfs, {}};
-            request.systemdUnit = "graphical.target";
+            if (!request.image) {
+                initrd.emplace(
+                    request.derivativeRootfs, std::span<const std::byte> {});
+                request.systemdUnit = "graphical.target";
+            }
 #endif
-            request.initrdArgument = initrd.kernelArgument();
+            if (initrd)
+                request.initrdArgument = initrd->kernelArgument();
 #endif
             /* Every boot's device services end before guest RAM is released. */
             RestartableGuest guest {
@@ -2828,7 +2911,7 @@ int runtimeRun(
                  * next guest's GPU, and a stop reaches the loop. */
                 ActiveEmulatorRegistration registration {emulator.get()};
                 ActiveGpuRegistration gpuRegistration {gpuService};
-#if KERNARIUM_RUNTIME_ANDROID_GUEST
+#if KERNARIUM_RUNTIME_HARDWARE_INPUT
                 const ActiveHardwareInputRun hardwareInputRequests;
 #endif
                 const FootprintReporter footprintReporter;

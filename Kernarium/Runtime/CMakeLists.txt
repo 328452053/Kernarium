@@ -38,6 +38,13 @@ else()
     message(FATAL_ERROR
         "KernariumRuntime requires the mainline-6.18 or Android 17 artifact")
 endif()
+# The hardware keyboard, mouse and pointer: an Android guest has them, and so
+# does the x86-64 Linux guest, which an application with a keyboard runs.
+if(KERNARIUM_RUNTIME_ANDROID_GUEST OR KERNARIUM_RUNTIME_X86_64_GUEST)
+    set(KERNARIUM_RUNTIME_HARDWARE_INPUT 1)
+else()
+    set(KERNARIUM_RUNTIME_HARDWARE_INPUT 0)
+endif()
 set(KERNARIUM_KERNEL_RELEASE_COMPONENT 6_18)
 set(KERNARIUM_KERNEL_PAGE_VARIANT 4K)
 # The application matches an embedded framework by name before it dares load
@@ -80,6 +87,7 @@ add_library(KernariumRuntime SHARED
     KernariumGuestTimeZone.hpp
     KernariumHostFeatures.hpp
     KernariumIdentity.hpp
+    KernariumImageBoot.hpp
     KernariumKeyWake.hpp
     KernariumMemoryPressure.hpp
     KernariumRestartLoop.hpp
@@ -128,9 +136,11 @@ target_include_directories(KernariumRuntime
         ${PROJECT_SOURCE_DIR}/darwin/device/gpu
         ${PROJECT_SOURCE_DIR}/darwin/device/input/virtio
         ${PROJECT_SOURCE_DIR}/darwin/device/network/slirp)
+# UML::ImageBoot is the image boot's data disk and brings UML::AndroidBoot with
+# it, the writer both data disks share and the Android release's storage.
 target_link_libraries(KernariumRuntime PRIVATE
     UML::Emulator
-    UML::AndroidBoot
+    UML::ImageBoot
     UML::BootInitramfs
     UML::GuestPageConfiguration
     UML::AudioDevice
@@ -153,6 +163,7 @@ if(KERNARIUM_RUNTIME_ANDROID_GUEST)
 endif()
 target_compile_definitions(KernariumRuntime PRIVATE
     KERNARIUM_RUNTIME_ANDROID_GUEST=${KERNARIUM_RUNTIME_ANDROID_GUEST}
+    KERNARIUM_RUNTIME_HARDWARE_INPUT=${KERNARIUM_RUNTIME_HARDWARE_INPUT}
     KERNARIUM_RUNTIME_GUEST_FLAVOR=${KERNARIUM_RUNTIME_GUEST_FLAVOR}
     UML_GPU_SOFTWARE_RENDERER=$<BOOL:${UML_GPU_SOFTWARE_RENDERER}>
     KERNARIUM_AUTOMATION_HARNESS=${_kernarium_automation_harness}
