@@ -43,7 +43,7 @@ sudo -n cp -a "$inputs/graphics-sources/." "$builder/graphics/in/"
 sudo -n chown -R 0:0 "$builder/graphics/in"
 # The sealer's verifiers read the producer's own metadata and the series it
 # is built against, so the builder holds a copy of exactly those paths.
-(cd "$repository" && tar -cf - tools/rootfs/vulkan scripts/patch_series.py \
+(CDPATH= cd -- "$repository" && tar -cf - tools/rootfs/vulkan scripts/patch_series.py \
 	tests/integration/gpu/opengl_cts_plan.py dependencies/patches/mesa \
 	dependencies/patches/virglrenderer) | sudo -n tar -xf - -C "$builder/opt/uml"
 "$here/run-in-root.sh" "$builder" python3 -B /opt/uml/tools/rootfs/vulkan/build-runtime.py \

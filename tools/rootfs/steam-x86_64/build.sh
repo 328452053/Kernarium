@@ -208,7 +208,7 @@ for variant in $variants; do
 		"$(stat -c %s "$stage/variants/$variant/seed.erofs")" "$((finished - started))" >> "$stage/variants.tsv"
 done
 sudo -n chown -R "$(id -u):$(id -g)" "$stage"
-(cd "$stage" && find . -type f ! -name SHA256SUMS | sort | xargs sha256sum > SHA256SUMS)
+(CDPATH= cd -- "$stage" && find . -type f ! -name SHA256SUMS | sort | xargs sha256sum > SHA256SUMS)
 producer_publish "$stage" "$output_dir"
 producer_finish
 printf '%s\n' "Built the Deckarium image: $output_dir"
