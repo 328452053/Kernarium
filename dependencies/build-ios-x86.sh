@@ -143,7 +143,6 @@ fi
 
 find_tool CMAKE cmake
 find_tool NINJA ninja
-find_tool RSYNC rsync
 find_tool XCRUN xcrun
 find_tool PYTHON python3
 
@@ -170,7 +169,12 @@ trap cleanup EXIT HUP INT TERM
 BUILDS="$TEMP_ROOT/builds"
 FEX_SOURCE="$TEMP_ROOT/fex"
 mkdir -p -- "$BUILDS" "$FEX_SOURCE" "$STAGE/share/uml-dependencies/licenses/fex"
-$RSYNC -a --exclude .git "$SOURCE_ROOT/fex/" "$FEX_SOURCE/"
+# The tree the patched FEX series records is the one verification accepted; it
+# is staged from that committed tree, not from the working directory.
+FEX_TREE=$(awk -F '\t' '$1 == "tree" { print $2 }' \
+	"$ROOT_DIR/dependencies/patches/fex/series.tsv")
+[ -n "$FEX_TREE" ] || fail "the FEX series records no tree"
+stage_source_tree "$SOURCE_ROOT/fex" "$FEX_SOURCE" "$FEX_TREE"
 
 printf '%s\n' "building Berkeley SoftFloat 3e and 128-bit Cephes for $PLATFORM"
 "$CMAKE" -S "$ROOT_DIR/dependencies/softfloat" -B "$BUILDS/softfloat" \
@@ -199,8 +203,7 @@ cp "$ROOT_DIR/dependencies/manifest.tsv" \
 	"$STAGE/share/uml-dependencies/manifest.tsv"
 cp "$RECEIPT" \
 	"$STAGE/share/uml-dependencies/$RECEIPT_NAME"
-printf 'source\ttree\nfex\t%s\n' \
-	"$(git -C "$SOURCE_ROOT/fex" rev-parse 'HEAD^{tree}')" \
+printf 'source\ttree\nfex\t%s\n' "$FEX_TREE" \
 	> "$STAGE/share/uml-dependencies/source-trees.tsv"
 publish_verified "$STAGE" "$PREFIX" verify_prefix \
 	"iOS x86 dependency prefix"
