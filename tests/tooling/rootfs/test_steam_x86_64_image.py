@@ -285,6 +285,10 @@ class Overlay(unittest.TestCase):
         self.assertIn("gamepad relay", text)
         self.assertIn("overlay/etc/systemd/system", text)
 
+    def test_the_build_gives_the_overlay_to_root_not_to_the_checkouts_owner(self) -> None:
+        build = (ROOT / PRODUCER / "build.sh").read_text()
+        self.assertIn('cp -a --no-preserve=ownership "$here/overlay/." "$root/"', build)
+
     def test_the_splash_reads_the_installed_runtime_record(self) -> None:
         source = (ROOT / PRODUCER / "splash/screen.cpp").read_text()
         self.assertIn("/usr/share/uml-vulkan/guest-runtime.json", source)

@@ -58,7 +58,8 @@ root=$work_dir/root
 seed=$work_dir/seed
 mkdir -p "$root"
 sudo -n tar --zstd -xf "$inputs/base.tar.zst" -C "$root"
-sudo -n cp -a "$here/overlay/." "$root/"
+# The overlay belongs to root in the image whoever owns the checkout.
+sudo -n cp -a --no-preserve=ownership "$here/overlay/." "$root/"
 sudo -n chroot "$root" useradd -m -s /bin/bash -u 1000 -U uml
 sudo -n chroot "$root" passwd -d uml
 for group in sudo video audio input render; do
