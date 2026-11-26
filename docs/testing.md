@@ -1031,7 +1031,8 @@ safe areas: each is laid out by the rules or reports that it does not fit, and
 every window at or above the
 [stated minimum](../Deckarium/README.md#on-screen-gamepad-geometry) fits.
 `deckarium-capture-screens` (tooling) checks the plan of the capture script
-without a Simulator.
+without a Simulator, and `deckarium-info-plist` (tooling) checks that the
+application declares one scene.
 
 The application builds with Xcode (`DeckariumPreview` is the Simulator build,
 `Deckarium` the device application, [targets](../Deckarium/README.md#targets)).
