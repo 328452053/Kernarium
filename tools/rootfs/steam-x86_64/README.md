@@ -138,9 +138,11 @@ The audit runs on the tree that is sealed and, in `build.sh`, on the extraction
 of the sealed file. It requires the tracked overlay byte for byte, as regular
 files of the tracked mode owned by root, and refuses a 32-bit ELF (an x86-64
 machine in a 32-bit class included), a setuid or setgid file outside the set
-Debian's packages ship, a file writable beyond its owner, an entry that belongs
-to anyone but root, the system account of its package or the uml user's own
-home, and a special file outside `/dev`. Every program and library (an ELF or
+Debian's packages ship, a file writable beyond its owner (only the login
+records are group-writable, by `utmp`), an entry that belongs to anyone but
+root, the system account of its package or the uml user's own home (which is
+exempt from that rule alone, never from the type, privilege and write checks),
+and a special file outside `/dev`. Every program and library (an ELF or
 executable file, wherever it is) and every file in a program directory
 (`usr/bin`, `usr/sbin`, `usr/games`, `usr/libexec`, `usr/local`, `opt`, `srv`,
 and the image's own `usr/share/uml-steam` and `usr/share/uml-vulkan`) must be
