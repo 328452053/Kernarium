@@ -300,9 +300,7 @@ shapes, every refusal, the image fields and the kernel arguments), and
 `tools/rootfs/steam-x86_64/boot.py`'s writer made
 ([block devices](../darwin/device/block/README.md#sparse-gpt-disks-and-the-image-data-disk));
 `rootfs-steam-data-disk-golden` (tooling) checks they still describe what that
-writer makes (it needs `sgdisk` and skips without it). A boot proof of the
-request drives the x86_64 runtime's Simulator slice with a small application
-that fills in `kernarium_runtime_boot`.
+writer makes (it needs `sgdisk` and skips without it).
 
 A change to the guest memory the applications offer is proven by a start through
 the applications' runtime (`kernarium_runtime_loader_run`) at the largest offered
