@@ -53,6 +53,25 @@ disk; `validateDataDisk` checks it.
   disk's capacity keeps the disk and reports its capacity, so a caller whose
   record lags a disk that already grew still starts.
 
+## Sparse GPT disks and the image data disk
+
+`sparse_gpt_disk.hpp` is the one writer of a guest's persistent disk: create,
+grow, validate and prepare a sparse GPT file of whole GiB, parametrised by what
+the disk is (its label, its capacity range, the table it carries at a capacity
+and what a new disk's payload starts with). The Android data disk above is one
+such value; the data disk of an image boot (`image_data_disk.hpp`,
+`UML::ImageBoot`) is the other.
+
+An image data disk is one `kernarium-data` partition of type 8300 from 1 MiB to
+the end of the usable area, with a 128-entry table and, at 1 KiB into the
+partition, the marker that tells the guest's init to format it. The host never
+formats or rewrites such a disk: an existing disk that is not exactly this
+layout (apart from its two random GUIDs, which it keeps) is an error, a larger
+request grows it in place of its partition's end, and a smaller one keeps it.
+It is byte-compatible with the disks `tools/rootfs/steam-x86_64/boot.py` makes
+with sgdisk, from 4 to 2048 GiB; the golden files in
+`tests/unit/block/data-disk-golden` come from that writer.
+
 ## Installation identity
 
 `android_identity.hpp` gives each installation of the guest its own serial

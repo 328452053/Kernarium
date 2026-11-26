@@ -22,6 +22,17 @@ uml_add_tooling_test(
     LABELS rootfs;steam;x86_64;audit
     TIMEOUT 30)
 
+# The golden data disks of the runtime's image data disk unit test, against
+# boot.py's own writer (sgdisk, which the test skips without).
+uml_add_tooling_test(
+    NAME rootfs-steam-data-disk-golden
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_steam_data_disk_golden.py
+    LABELS rootfs;steam;x86_64;block
+    TIMEOUT 60)
+set_tests_properties(rootfs-steam-data-disk-golden PROPERTIES
+    SKIP_RETURN_CODE 77)
+
 uml_add_tooling_test(
     NAME rootfs-producer-helpers
     COMMAND ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_producer.sh
