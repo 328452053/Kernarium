@@ -1032,9 +1032,12 @@ sticks' rings, nothing over the picture upright), the design's measured
 positions, the hit test and the edge keep-out. A sweep restates those rules
 without the layout's own validator over every iPhone iOS 26 runs on (with
 Display Zoom, both orientations) and a grid of iPad and Mac window sizes and
-safe areas: each is laid out by the rules or reports that it does not fit, and
-every window at or above the
-[stated minimum](../Deckarium/README.md#on-screen-gamepad-geometry) fits.
+safe areas: each is laid out by the rules or reports that it does not fit, the
+sizes of a screen are ordered (no control larger in a smaller size), and every
+window at or above the
+[stated minimum](../Deckarium/README.md#on-screen-gamepad-geometry) fits,
+checked along the whole boundary of that minimum and in bands inside it, with
+and without insets.
 `deckarium-capture-screens` (tooling) checks the plan of the capture script
 without a Simulator, and `deckarium-info-plist` (tooling) checks that the
 application declares one scene.
