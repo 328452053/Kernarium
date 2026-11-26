@@ -260,11 +260,16 @@ cmake --preset ios-simulator && cmake --build --preset ios-simulator
 scripts/build-xcframework.sh
 ```
 
-Kernarium has runtime presets for Linux and Android on the iOS device
-(`kernarium-ios-device*`) and the iOS Simulator (`kernarium-ios-simulator*`).
+Kernarium has runtime presets for Linux, Android and x86-64 userspace
+(`kernarium-ios-*-x86_64*`, which need the `ios-x86` dependency prefix) on the
+iOS device (`kernarium-ios-device*`) and the iOS Simulator
+(`kernarium-ios-simulator*`).
 `Kernarium/scripts/package-ios-frameworks.sh` packages the selected runtime and
-graphics slices for Xcode (`--sdk device|simulator`). No Simulator product is
-built for x86_64, so a generic Simulator destination needs
+graphics slices for Xcode (`--sdk device|simulator`, `--runtimes
+all|android|x86_64`; the stock applications embed the two arm64 runtimes, the
+`x86_64` set is for an application that runs x86-64 userspace). No Simulator
+product is built for an Intel host (the x86_64 architecture, which is not the
+x86_64 runtime: that is arm64 code), so a generic Simulator destination needs
 `EXCLUDED_ARCHS=x86_64` on the `xcodebuild` command line. KosmicKrisp has a
 device slice only; the app targets embed it with
 `Kernarium/scripts/embed-device-framework.sh`. Both projects sign with the team
@@ -284,12 +289,12 @@ launch and assemble a bundle on an Apple silicon Mac (`--help`). Xcode's local
 install service, driven by `xcodebuild test`, is the only command-line launcher
 for this mode, and it passes each `TEST_RUNNER_`-prefixed variable to the app
 without the prefix. An iOS application reads nothing outside its container, so
-the launcher copies the rootfs into it. Derived data for a Mac run of either
+the launcher copies the rootfs into it. Derived data for a Mac run of an
 application is never in a system temporary directory (`/tmp`, `/var/tmp`,
 `$TMPDIR`): Gatekeeper rejects the installed app there ("bad app wrapper") and
 the run never starts, so the first build phase of each application's target
-(`scripts/check-run-location.py`, `apple-run-location`) fails a Mac build below
-one. The shared schemes gather no code coverage; a coverage run passes
+(Andarium, Deckarium and Kernarium; `scripts/check-run-location.py`,
+`apple-run-location`) fails a Mac build below one. The shared schemes gather no code coverage; a coverage run passes
 `-enableCodeCoverage YES`.
 
 A change to the guest memory the applications offer is proven by a start through
@@ -1018,6 +1023,40 @@ consumers. `guest-statistics` (integration, GPU) boots a Linux guest with
 `--stats` and checks the CPU, frame and memory figures against the guest's own;
 an Android check runs `uml-darwin-android17 --stats=1000` under enforcing
 SELinux and requires the memory part with no `avc` denial.
+
+### Deckarium
+
+`deckarium-core` (unit, macOS) runs the Swift package
+`Deckarium/DeckariumCore` with `swift test`: the on-screen gamepad's layout on
+the reference screens at every size each device offers (inside the safe area,
+the picture's hint band clear, every hit region at least 44 by 44 points and
+none overlapping another, the system buttons and stick keys clear of the
+sticks' rings, nothing over the picture upright), the design's measured
+positions, the hit test and the edge keep-out. A sweep restates those rules
+without the layout's own validator over every iPhone iOS 26 runs on (with
+Display Zoom, both orientations) and a grid of iPad and Mac window sizes and
+safe areas: each is laid out by the rules or reports that it does not fit, the
+sizes of a screen are ordered (no control larger in a smaller size), and every
+window at or above the
+[stated minimum](../Deckarium/README.md#on-screen-gamepad-geometry) fits,
+checked along the whole boundary of that minimum and in bands inside it, with
+and without insets.
+`deckarium-capture-screens` (tooling) checks the plan of the capture script
+without a Simulator, and `deckarium-info-plist` (tooling) checks that the
+application declares one scene.
+
+The application builds with Xcode (`DeckariumPreview` is the Simulator build,
+`Deckarium` the device application, [targets](../Deckarium/README.md#targets)).
+`DeckariumTests` is hosted in `Deckarium` and `DeckariumPreviewUITests` drives
+the preview, each in its scheme's `test` action on a Simulator of the run's
+own:
+
+```sh
+xcodebuild -project Deckarium/Deckarium.xcodeproj -scheme Deckarium \
+    -destination 'platform=iOS Simulator,name=<device>' test
+xcodebuild -project Deckarium/Deckarium.xcodeproj -scheme DeckariumPreview \
+    -destination 'platform=iOS Simulator,name=<device>' test
+```
 
 ## LTP
 
@@ -2113,7 +2152,8 @@ and a fixed port outside a slot.
 
 The x86 gadget engine's external campaign is the pinned FEX `x86-conformance`
 suite (x86-64 and i386 modes); for the gadget engine FEX is a test input only,
-and FEXCore is linked into nothing but the macOS-only x86-64 JIT. Materialize
+and FEXCore is linked into nothing but the macOS-only x86-64 JIT (the iOS
+x86_64 runtime links only FEX's SoftFloat and Cephes libraries). Materialize
 each mode with `tools/fex-tests/build-asm-corpus.py` (generated data stays
 outside the repository) and run it with `tools/fex-tests/run-asm-corpus.py`;
 the JIT takes the same campaign through `uml_x86_64_fex_asm_jit_runner`. The
@@ -2125,7 +2165,8 @@ with no decoder or semantic failures. The macOS unit tree also holds the JIT to
 `ctest -N -L x86-64` lists the other x86-64 unit tests, whose headers say what
 they check; the `x86-64-jit-*` tests exist only on macOS, and the
 `ios-products-carry-no-fexcore` tooling test keeps FEXCore out of every iOS
-product.
+product, and `ios-products-carry-no-x86-engine` keeps the gadget engine out of
+every iOS binary but the x86_64 runtime.
 
 ## Performance and external campaigns
 

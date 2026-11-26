@@ -39,6 +39,10 @@ avoid unrelated formatting churn. There is no repository-wide formatter.
 - Android 17 (LineageOS 24) uses its own 4 KiB kernel, built from the
   mainline line with the Android configuration, and its own rootfs release. It
   must not inherit Linux desktop rootfs discovery.
+- x86-64 userspace runs on the gadget engine on macOS, the iOS device and the
+  iOS Simulator (the x86_64 kernel slice, in the `KRuntime_X86_64_*` Kernarium
+  runtime on iOS), and on the FEXCore JIT on macOS alone. No other iOS binary
+  carries the x86-64 engine.
 
 Keep C++20 code warning-clean under `-Wall -Wextra -Werror`, preserve SPDX
 headers, and follow adjacent formatting.

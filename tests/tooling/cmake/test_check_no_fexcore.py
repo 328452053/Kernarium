@@ -20,6 +20,36 @@ PLANTED = (
     "namespace FEXCore { int Embedded(int value) { return value * 3; } }\n"
     "int kernarium_fixture(int value) { return FEXCore::Embedded(value); }\n"
 )
+# The x86-64 gadget engine links FEX's numeric library, which lives in a
+# namespace of FEXCore's name. It is not the JIT, and only it may be allowed.
+NUMERICS = (
+    "namespace FEXCore::cephes_128bit {\n"
+    "int Kernel(int value) { return value * 2; }\n"
+    "namespace { int Helper(int value) { return value + 7; } }\n"
+    "int Apply(int value) { return Helper(Kernel(value)); }\n"
+    "}\n"
+    "int kernarium_fixture(int value) {\n"
+    "  return FEXCore::cephes_128bit::Apply(value);\n"
+    "}\n"
+)
+# A FEXCore namespace that only has the numeric library's name inside it, and
+# one whose name only begins with it, are the JIT's, not the library's.
+NESTED = (
+    "namespace FEXCore::Backend::cephes_128bit {\n"
+    "int Kernel(int value) { return value * 5; }\n"
+    "}\n"
+    "int kernarium_fixture(int value) {\n"
+    "  return FEXCore::Backend::cephes_128bit::Kernel(value);\n"
+    "}\n"
+)
+PREFIXED = (
+    "namespace FEXCore::cephes_128bit_jit {\n"
+    "int Kernel(int value) { return value * 7; }\n"
+    "}\n"
+    "int kernarium_fixture(int value) {\n"
+    "  return FEXCore::cephes_128bit_jit::Kernel(value);\n"
+    "}\n"
+)
 # FEXCore names its code mappings; the name outlives a stripped symbol table.
 STRIPPED = (
     'extern "C" const char *kernarium_name() { return "FEXMemJIT"; }\n'
@@ -63,6 +93,9 @@ def main() -> int:
         clean = compile_object(root, "clean", CLEAN)
         planted = compile_object(root, "planted", PLANTED)
         stripped = compile_object(root, "stripped", STRIPPED)
+        numerics = compile_object(root, "numerics", NUMERICS)
+        nested = compile_object(root, "nested", NESTED)
+        prefixed = compile_object(root, "prefixed", PREFIXED)
         stripped_copy = root / "stripped-nosyms.o"
         shutil.copyfile(stripped, stripped_copy)
         strip = run(["xcrun", "strip", "-x", str(stripped_copy)])
@@ -80,6 +113,14 @@ def main() -> int:
         bundle.mkdir(parents=True)
         shutil.copyfile(planted, bundle / "Fixture")
         (root / "Fixture.app" / "Info.plist").write_text("", encoding="utf-8")
+        # The numeric library beside a real FEXCore member in one archive.
+        mixed = root / "libmixed.a"
+        mixed_built = run([
+            "xcrun", "libtool", "-static", "-o", str(mixed),
+            str(numerics), str(planted),
+        ])
+        if mixed_built.returncode != 0:
+            raise SystemExit(f"could not archive the fixture:\n{mixed_built.stdout}")
         empty = root / "Empty.app"
         empty.mkdir()
         (empty / "Info.plist").write_text("", encoding="utf-8")
@@ -91,6 +132,39 @@ def main() -> int:
             ("planted archive member", [archive], 1, "FEXCore symbol"),
             ("nested framework", [root / "Fixture.app"], 1, "FEXCore symbol"),
             ("bundle without binaries", [empty], 1, "no Mach-O binary"),
+            ("numeric library", [numerics], 1, "FEXCore symbol"),
+            (
+                "numeric library allowed",
+                ["--allow-numerics", numerics], 0,
+                "no FEXCore in 1 binaries",
+            ),
+            (
+                "engine with the numeric library allowed",
+                ["--allow-numerics", planted], 1, "FEXCore symbol",
+            ),
+            (
+                "archive member with the numeric library allowed",
+                ["--allow-numerics", mixed], 1, "FEXCore symbol",
+            ),
+            (
+                "numeric library's name nested in another namespace",
+                ["--allow-numerics", nested], 1, "FEXCore symbol",
+            ),
+            (
+                "namespace that only begins with the library's name",
+                ["--allow-numerics", prefixed], 1, "FEXCore symbol",
+            ),
+            # A failed nm is a failure, not a clean binary.
+            ("nm fails", ["--nm", "false", clean], 1, "nm failed"),
+            (
+                "nm fails with the numeric library allowed",
+                ["--nm", "false", "--allow-numerics", numerics], 1,
+                "nm failed",
+            ),
+            (
+                "stripped name with the numeric library allowed",
+                ["--allow-numerics", stripped_copy], 1, "FEXMemJIT",
+            ),
         )
         for label, paths, expected, message in cases:
             checked = run([
@@ -105,7 +179,11 @@ def main() -> int:
 
     if failures:
         raise SystemExit("\n".join(failures))
-    print("the iOS FEXCore check accepted 1 and rejected 5 products")
+    accepted = sum(1 for case in cases if case[2] == 0)
+    print(
+        f"the iOS FEXCore check accepted {accepted} and rejected "
+        f"{len(cases) - accepted} of {len(cases)} cases"
+    )
     return 0
 
 

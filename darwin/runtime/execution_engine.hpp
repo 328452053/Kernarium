@@ -27,6 +27,17 @@ inline constexpr unsigned maximum_guest_cpu_count = 64;
 [[nodiscard]] bool execution_engine_available(
 	ExecutionEngine engine) noexcept;
 
+/* Whether a build has a JIT engine for its guest at all. The arm64-userspace
+ * product's is the arm64 JIT; the x86-64 userspace-only product runs no arm64
+ * userspace, so its JIT is the x86-64 one, which only its macOS build carries
+ * (DARWIN_UML_X86_64_JIT). Preparing the arm64 JIT's executable memory for a
+ * build without one would report a JIT the run then refuses. */
+[[nodiscard]] constexpr bool guest_jit_engine_built(
+	bool x86_64_userspace_only, bool x86_64_jit) noexcept
+{
+	return !x86_64_userspace_only || x86_64_jit;
+}
+
 /* Publishes the whole-process budget for translated-code caches and the
  * private per-executor cap. The first valid configuration owns process-wide
  * geometry; identical repeats succeed and incompatible later runs fail.

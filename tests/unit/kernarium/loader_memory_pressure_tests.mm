@@ -11,7 +11,8 @@
  *                                         after exit() has destroyed ordinary
  *                                         statics reaches the handler that was
  *                                         set
- *   loader_memory_pressure_tests --table  which runtime tables the loader takes
+ *   loader_memory_pressure_tests --table  which runtime tables the loader takes,
+ *                                         and which framework each flavor names
  *   loader_memory_pressure_tests --settle what the settling calls report: the
  *                                         runtime's envelope and handle, and
  *                                         the loader's forwarding of them
@@ -166,9 +167,20 @@ void tableTests()
     kernarium_runtime_api api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
     check(validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "the table of the loader's version was refused");
     check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_ANDROID), "a table of another guest flavor was taken");
+    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX_X86_64), "a Linux table was taken for the x86-64 flavor");
     check(!validApi(nullptr, KERNARIUM_RUNTIME_GUEST_LINUX), "a null table was taken");
 
-    for (const uint32_t version : {39U, 40U, 41U, 42U, 43U, 44U, 45U, 46U, KERNARIUM_RUNTIME_API_VERSION + 1U}) {
+    /* A table states its own flavor, and only a loader asking for that one
+     * takes it. */
+    for (const uint32_t flavor : {KERNARIUM_RUNTIME_GUEST_LINUX, KERNARIUM_RUNTIME_GUEST_ANDROID, KERNARIUM_RUNTIME_GUEST_LINUX_X86_64}) {
+        api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+        api.guest_flavor = flavor;
+        for (const uint32_t asked : {KERNARIUM_RUNTIME_GUEST_LINUX, KERNARIUM_RUNTIME_GUEST_ANDROID, KERNARIUM_RUNTIME_GUEST_LINUX_X86_64})
+            check(validApi(&api, asked) == (asked == flavor), "a table was taken for a flavor other than its own");
+    }
+    api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+
+    for (const uint32_t version : {39U, 40U, 41U, 42U, 43U, 44U, 45U, 46U, KERNARIUM_RUNTIME_API_VERSION - 1U, KERNARIUM_RUNTIME_API_VERSION + 1U}) {
         api = fullTable(version);
         check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a table of another version was taken");
     }
@@ -207,6 +219,39 @@ void tableTests()
     check(validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "the table with every entry was refused");
 
     std::puts("loader table: ok");
+    std::fflush(stdout);
+}
+
+/* The flavor leads the framework name, and a name belongs to exactly one
+ * flavor: the Linux prefix is the stem of the other two, so only a numeric
+ * release after it makes a Linux runtime. */
+void flavorTests()
+{
+    NSString* const linux = @"KRuntime_6_18_4K.framework";
+    NSString* const android = @"KRuntime_Android_6_18_4K.framework";
+    NSString* const x86 = @"KRuntime_X86_64_6_18_4K.framework";
+    const struct {
+        uint32_t flavor;
+        NSString* prefix;
+        NSString* name;
+    } flavors[] = {
+        {KERNARIUM_RUNTIME_GUEST_LINUX, @"KRuntime_", linux},
+        {KERNARIUM_RUNTIME_GUEST_ANDROID, @"KRuntime_Android_", android},
+        {KERNARIUM_RUNTIME_GUEST_LINUX_X86_64, @"KRuntime_X86_64_", x86},
+    };
+    for (const auto& flavor : flavors) {
+        NSString* prefix = flavorPrefix(flavor.flavor);
+        check(prefix != nil && [prefix isEqualToString:flavor.prefix], "a flavor names the wrong framework prefix");
+        for (const auto& named : flavors)
+            check(matchesFlavor(named.name, prefix, flavor.flavor) == (named.flavor == flavor.flavor),
+                "a framework name matched a flavor other than its own");
+    }
+    check(flavorPrefix(3U) == nil, "an unknown flavor named a framework");
+    check(flavorPrefix(UINT32_MAX) == nil, "an unknown flavor named a framework");
+    check(!matchesFlavor(@"KRuntime_.framework", @"KRuntime_", KERNARIUM_RUNTIME_GUEST_LINUX), "a Linux name without a release matched");
+    check(!matchesFlavor(@"KRuntime_", @"KRuntime_", KERNARIUM_RUNTIME_GUEST_LINUX), "a bare Linux prefix matched");
+    check(!matchesFlavor(@"Other_X86_64_6_18_4K.framework", @"KRuntime_X86_64_", KERNARIUM_RUNTIME_GUEST_LINUX_X86_64), "a name outside the prefix matched the x86-64 flavor");
+    std::puts("loader flavors: ok");
     std::fflush(stdout);
 }
 
@@ -920,6 +965,7 @@ int main(int argc, char** argv)
     @autoreleasepool {
         if (argc > 1 && std::strcmp(argv[1], "--table") == 0) {
             tableTests();
+            flavorTests();
             return 0;
         }
         if (argc > 1 && std::strcmp(argv[1], "--settle") == 0) {

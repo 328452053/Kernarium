@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Refuse a build for a Mac (Designed for iPad) whose products are in a temporary directory.
 
-An Apple silicon Mac runs Andarium or Kernarium from an install of the build's
+An Apple silicon Mac runs Andarium, Deckarium or Kernarium from an install of the build's
 products directory, and Gatekeeper (syspolicyd) refuses an app installed from a
 system temporary directory: /tmp, /var/tmp and the per-user $TMPDIR (all below
 /private) get "Denying target with bad app wrapper", whatever the app's

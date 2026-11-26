@@ -122,6 +122,50 @@ JIT_LINK = (
 JIT_CLEAN = "add_library(ordinary OBJECT darwin/runtime/clean.cpp)"
 JIT_PREFIX = "macOS-only x86-64 JIT in a UML_APPLE_PLATFORM="
 
+# The x86-64 gadget engine is in a macOS tree and in the iOS runtime of the
+# x86_64 kernel slice, and nowhere else.
+X86_SOURCES = {
+    "darwin/cpu/x86_64/decoder.cpp": "int fixture_decoder;\n",
+    "darwin/cpu/x86_64/jit/fex_engine.cpp": "int fixture_engine;\n",
+    "main.cpp": "int main() { return 0; }\n",
+}
+X86_TARGET = (
+    "add_library(uml_x86_64_gadgets OBJECT darwin/cpu/x86_64/decoder.cpp)"
+)
+X86_SOURCE = "add_library(engine OBJECT darwin/cpu/x86_64/decoder.cpp)"
+X86_GUEST = (
+    "add_executable(product main.cpp)\n"
+    "target_compile_definitions(product PRIVATE DARWIN_UML_X86_64_GUEST=1)"
+)
+X86_USERSPACE = (
+    "add_executable(product main.cpp)\n"
+    "target_compile_definitions(product PRIVATE "
+    "DARWIN_UML_X86_64_USERSPACE_ONLY)"
+)
+X86_OFF = (
+    "add_executable(product main.cpp)\n"
+    "target_compile_definitions(product PRIVATE "
+    "DARWIN_UML_X86_64_GUEST=0 DARWIN_UML_X86_64_USERSPACE_ONLY=0)"
+)
+X86_SOFTFLOAT = (
+    "add_executable(product main.cpp)\n"
+    "target_link_libraries(product PRIVATE "
+    "${CMAKE_BINARY_DIR}/prefix/lib/libsoftfloat_3e.a)"
+)
+X86_CEPHES = (
+    "add_executable(product main.cpp)\n"
+    "target_link_libraries(product PRIVATE "
+    "${CMAKE_BINARY_DIR}/prefix/lib/libcephes_128bit.a)"
+)
+X86_INSTALL = (
+    "add_library(engine STATIC main.cpp)\n"
+    "install(TARGETS engine ARCHIVE DESTINATION lib)"
+)
+X86_INSTALL_PREFIX = "x86-64 runtime tree of UML_APPLE_PLATFORM="
+X86_SLICE = "UML_MAINLINE_KERNEL_SLICE:STRING=x86_64"
+ARM64_SLICE = "UML_MAINLINE_KERNEL_SLICE:STRING=arm64"
+X86_PREFIX = "x86-64 engine in a UML_APPLE_PLATFORM="
+
 # The software GPU renderer is the iOS Simulator's. A software GPU prefix is
 # the one that carries the Simulator's platform contract.
 SOFTWARE_CONTRACT = (
@@ -644,6 +688,145 @@ def main() -> int:
                     audited.returncode == 0
                     or SOFTWARE_PREFIX not in output
                     or any(part not in output for part in parts)
+                ):
+                    failures.append(f"accepted {label}:\n{audited.stdout}")
+
+        # The x86-64 gadget engine is a macOS tree's and the x86_64 slice's
+        # iOS runtime's: any other iOS tree rejects each of its pieces, the
+        # slice's runtime accepts them all and still rejects the JIT.
+        x86_graphs = {
+            "x86-target-ios": (
+                "ios", [X86_TARGET], (), X86_PREFIX,
+                "target uml_x86_64_gadgets",
+            ),
+            "x86-target-arm64-slice": (
+                "ios", [X86_TARGET], (ARM64_SLICE,), X86_PREFIX,
+                "target uml_x86_64_gadgets",
+            ),
+            "x86-target-unset": (
+                None, [X86_TARGET], (), X86_PREFIX,
+                "unset configuration of the unset kernel slice: target "
+                "uml_x86_64_gadgets",
+            ),
+            "x86-source-simulator": (
+                "ios-simulator", [X86_SOURCE], (), X86_PREFIX,
+                "engine compiles darwin/cpu/x86_64/decoder.cpp",
+            ),
+            "x86-guest-ios": (
+                "ios", [X86_GUEST], (), X86_PREFIX,
+                "product compiles with DARWIN_UML_X86_64_GUEST=1",
+            ),
+            "x86-userspace-simulator": (
+                "ios-simulator", [X86_USERSPACE], (), X86_PREFIX,
+                "product compiles with DARWIN_UML_X86_64_USERSPACE_ONLY",
+            ),
+            "x86-softfloat-ios": (
+                "ios", [X86_SOFTFLOAT], (), X86_PREFIX,
+                "product links prefix/lib/libsoftfloat_3e.a",
+            ),
+            "x86-cephes-simulator": (
+                "ios-simulator", [X86_CEPHES], (), X86_PREFIX,
+                "product links prefix/lib/libcephes_128bit.a",
+            ),
+            "x86-off-ios": ("ios", [X86_OFF], (ARM64_SLICE,), None, None),
+            "x86-clean-simulator": (
+                "ios-simulator", ["add_executable(product main.cpp)"], (),
+                None, None,
+            ),
+            "x86-slice-ios": (
+                "ios",
+                [X86_TARGET, X86_SOURCE, X86_GUEST,
+                 X86_USERSPACE.split("\n", 1)[1],
+                 X86_SOFTFLOAT.split("\n", 1)[1],
+                 X86_CEPHES.split("\n", 1)[1]],
+                (X86_SLICE,), None, None,
+            ),
+            "x86-slice-simulator": (
+                "ios-simulator",
+                [X86_TARGET, X86_SOURCE, X86_GUEST,
+                 X86_USERSPACE.split("\n", 1)[1],
+                 X86_SOFTFLOAT.split("\n", 1)[1],
+                 X86_CEPHES.split("\n", 1)[1]],
+                (X86_SLICE,), None, None,
+            ),
+            "x86-all-macos": (
+                "macos",
+                [X86_TARGET, X86_SOURCE, X86_GUEST,
+                 X86_USERSPACE.split("\n", 1)[1],
+                 X86_SOFTFLOAT.split("\n", 1)[1],
+                 X86_CEPHES.split("\n", 1)[1]],
+                (ARM64_SLICE,), None, None,
+            ),
+            # The iOS x86_64 runtime installs no archive of the engine; the
+            # macOS product and every arm64 tree still install theirs.
+            "x86-slice-install-ios": (
+                "ios", [X86_INSTALL], (X86_SLICE,), X86_INSTALL_PREFIX,
+                "installs target engine",
+            ),
+            "x86-slice-install-simulator": (
+                "ios-simulator", [X86_INSTALL], (X86_SLICE,),
+                X86_INSTALL_PREFIX, "installs target engine",
+            ),
+            "x86-install-macos": (
+                "macos", [X86_INSTALL], (X86_SLICE,), None, None,
+            ),
+            "arm64-install-ios": (
+                "ios", [X86_INSTALL], (ARM64_SLICE,), None, None,
+            ),
+            "x86-slice-jit-ios": (
+                "ios", [JIT_TARGET], (X86_SLICE,), JIT_PREFIX,
+                "ios configuration: target uml_x86_64_jit",
+            ),
+            "x86-slice-jit-source-simulator": (
+                "ios-simulator",
+                ["add_library(engine OBJECT "
+                 "darwin/cpu/x86_64/jit/fex_engine.cpp)"],
+                (X86_SLICE,), JIT_PREFIX,
+                "engine compiles darwin/cpu/x86_64/jit/fex_engine.cpp",
+            ),
+            "x86-slice-fexcore-link-ios": (
+                "ios", [JIT_LINK], (X86_SLICE,), JIT_PREFIX,
+                "product links FEXCore",
+            ),
+        }
+        for label, (platform, body, cache, prefix, message) in (
+            x86_graphs.items()
+        ):
+            fixture = root / label
+            configured = configure(
+                options.cmake,
+                module,
+                fixture,
+                [*body, "uml_write_architecture_manifest()"],
+                languages="CXX",
+                platform=platform,
+                sources=X86_SOURCES | JIT_SOURCES,
+                cache=cache,
+            )
+            if configured.returncode != 0:
+                failures.append(
+                    f"could not configure {label}:\n{configured.stdout}"
+                )
+                continue
+            audited = run(
+                [
+                    str(options.cmake),
+                    f"-DBUILD_ROOT={fixture / 'build'}",
+                    "-P",
+                    str(options.audit),
+                ]
+            )
+            output = normalized(audited.stdout)
+            if message is None:
+                accepted += 1
+                if audited.returncode != 0:
+                    failures.append(f"rejected {label}:\n{audited.stdout}")
+            else:
+                rejected += 1
+                if (
+                    audited.returncode == 0
+                    or prefix not in output
+                    or message not in output
                 ):
                     failures.append(f"accepted {label}:\n{audited.stdout}")
 
