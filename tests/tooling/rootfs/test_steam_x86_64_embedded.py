@@ -83,7 +83,7 @@ class EmbeddedImage(unittest.TestCase):
 
     def test_a_staged_image_changed_after_staging_fails(self) -> None:
         self.flip(self.staged / "guest/system.erofs")
-        self.fails(self.run_check(app=False), "the staged system", "does not match the digest")
+        self.fails(self.run_check(app=False), "the staged system", "differs in digest")
 
     def test_a_staged_file_that_is_not_the_installed_ones_fails(self) -> None:
         (self.staged / "guest/disk-policy.json").write_text('{"data_layout": 2, "x": 1}\n')
@@ -113,7 +113,7 @@ class EmbeddedImage(unittest.TestCase):
 
     def test_a_packaged_image_changed_after_packaging_fails(self) -> None:
         self.flip(self.app / "deckarium-system/guest/system.erofs")
-        self.fails(self.run_check(), "the packaged system", "does not match the digest")
+        self.fails(self.run_check(), "the packaged system", "differs in digest")
 
     def test_a_packaged_system_from_another_stage_fails(self) -> None:
         other = self.fixture.publish("zstd3-1m", "other-1")

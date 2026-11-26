@@ -18,6 +18,7 @@ import io
 import json
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 
@@ -28,6 +29,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(PRODUCER))
 import image_release  # noqa: E402
 import patch_series  # noqa: E402
+import steam_inputs  # noqa: E402
 from erofs_fixture import synthetic_erofs_image  # noqa: E402
 
 RELATIVE = "tools/rootfs/steam-x86_64"
@@ -39,6 +41,7 @@ input	tools/rootfs/steam-x86_64/build.sh	the entry point
 input	tools/rootfs/steam-x86_64/sources.json	the lock
 input	tools/rootfs/steam-x86_64/metadata/disk-policy.json	the disk policy
 input	tools/rootfs/steam-x86_64/overlay	the overlay
+input	tools/rootfs/steam-x86_64/verify-image.py	the audit
 input	tools/rootfs/steam-x86_64/image_release.py	publisher side
 input	tools/rootfs/steam-x86_64/publish-release.py	publisher side
 excluded	tools/rootfs/steam-x86_64/README.md	documentation
@@ -58,9 +61,12 @@ TEXT_FILES = {
     f"{RELATIVE}/build.sh": "#!/bin/sh\n",
     f"{RELATIVE}/README.md": "docs\n",
     f"{RELATIVE}/overlay/etc/example": "one\n",
+    f"{RELATIVE}/overlay/etc/second": "two\n",
     f"{RELATIVE}/image_release.py": "# verifier\n",
     f"{RELATIVE}/publish-release.py": "# publisher\n",
+    f"{RELATIVE}/verify-image.py": "# audit\n",
 }
+VULKAN_FILES = ("sources.tsv", "patches/mesa/series.tsv", "patches/venus-protocol/series.tsv")
 
 
 def load_tool(name: str, file: str):
@@ -89,11 +95,32 @@ def commit(repo: Path, message: str) -> None:
     git(repo, "commit", "-q", "-m", message)
 
 
-def erofs(label: str, tag: bytes, *, block_bits: int = 12, algorithms: int = 1 << 3) -> bytes:
-    """The head of a labelled synthetic EROFS image, with `tag` after it to tell images apart."""
+def erofs(label: str, tag: bytes, *, block_bits: int = 12, algorithms: int = 1 << 3, inodes: int = 5000,
+          blocks: int | None = None) -> bytes:
+    """A labelled synthetic EROFS image with `tag` after its head to tell images apart.
+
+    The superblock accounts for the whole file (a header alone is not an image) and for `inodes`.
+    """
     image = bytearray(synthetic_erofs_image(block_bits=block_bits, algorithms=algorithms))
     image[1024 + 64:1024 + 64 + 16] = label.encode().ljust(16, b"\0")
-    return bytes(image) + tag
+    image += tag
+    image += bytes(-len(image) % (1 << block_bits))
+    struct.pack_into("<Q", image, 1024 + 16, inodes)
+    struct.pack_into("<I", image, 1024 + 36, len(image) >> block_bits if blocks is None else blocks)
+    return bytes(image)
+
+
+def graphics_runtime(rows: dict[str, dict[str, str]], vulkan: Path) -> dict:
+    """The installed runtime's record for the tracked pins: what a build from them leaves in the image."""
+    sections = {}
+    for section, component in steam_inputs.RUNTIME_SECTIONS:
+        row = rows[component]
+        record = {key: row[key] for key in ("repository", "release_ref", "release_object", "base_commit", "base_tree")}
+        record["patched_tree"] = (steam_inputs.series_tree(row["series"], vulkan)
+                                  if row["series"] != "-" else row["base_tree"])
+        record["release"] = row["release_ref"]
+        sections[section] = record
+    return {**sections, "source_receipt_sha256": "22" * 32}
 
 
 class Fixture:
@@ -110,9 +137,13 @@ class Fixture:
         write(self.repo, f"{RELATIVE}/metadata/disk-policy.json", json.dumps(DISK_POLICY, indent=2) + "\n")
         write(self.repo, image_release.KERNEL_DESCRIPTOR, KERNEL_DESCRIPTOR)
         shutil.copyfile(PRODUCER / "sources.json", self.repo / image_release.LOCK)
+        for relative in VULKAN_FILES:
+            (self.repo / "tools/rootfs/vulkan" / relative).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / "tools/rootfs/vulkan" / relative, self.repo / "tools/rootfs/vulkan" / relative)
         for relative, text in TEXT_FILES.items():
             write(self.repo, relative, text)
         commit(self.repo, "inputs")
+        self.provenance_tool = load_tool("deckarium_provenance", "provenance.py")
         self.publisher = load_tool("deckarium_publish_release", "publish-release.py")
         self.accepter = load_tool("deckarium_accept_release", "accept-release.py")
         self.stager = load_tool("deckarium_stage_system_image", "stage-system-image.py")
@@ -123,28 +154,45 @@ class Fixture:
 
     def provenance(self) -> dict:
         lock = json.loads((self.repo / image_release.LOCK).read_text())
-        rows = image_release.release_inputs.read_rows(self.repo / image_release.INPUT_LIST)
-        files = git(self.repo, "ls-files").splitlines()
-        sources = {path: hashlib.sha256((self.repo / path).read_bytes()).hexdigest()
-                   for path in files if image_release.release_inputs.covering_row(rows, path)
-                   and path.startswith(("tools/rootfs/",))}
+        vulkan = self.repo / "tools/rootfs/vulkan"
+        rows = steam_inputs.graphics_rows(vulkan / "sources.tsv")
         return {
             **lock,
             "policy_sha256": "11" * 32,
-            "producer_sources": sources,
-            "vulkan_runtime": {"mesa": {"release": "mesa-26.2.6", "patched_tree": "5" * 40}},
+            # What the build records of its own tree, by the code a build runs.
+            "build_inputs": self.provenance_tool.consumed_inputs(self.repo, self.repo / image_release.INPUT_LIST),
+            "graphics_sources": [{"component": name, "release_object": rows[name]["release_object"],
+                                  "commit": rows[name]["base_commit"], "tree": rows[name]["base_tree"]}
+                                 for name in steam_inputs.GRAPHICS_COMPONENTS],
+            "vulkan_runtime": graphics_runtime(rows, vulkan),
             "vulkan_runtime_receipt_sha256": "22" * 32,
             "steam_installer": {"member_sha256": lock["steam_installer_member_sha256"]},
         }
+
+    def audit_receipt(self, image: bytes, binaries: bytes, **changes: object) -> str:
+        """The receipt the build leaves for a sealed image whose extraction the audit read."""
+        receipt = {
+            "schema": 1,
+            "image": {"sha256": hashlib.sha256(image).hexdigest(), "size": len(image)},
+            "audit": {"script_sha256": hashlib.sha256((self.repo / RELATIVE / "verify-image.py").read_bytes()).hexdigest(),
+                      "lock_sha256": hashlib.sha256((self.repo / image_release.LOCK).read_bytes()).hexdigest()},
+            "inventory": {"sha256": hashlib.sha256(binaries).hexdigest(), "binaries": 1},
+            "extractor": "fsck.erofs 1.8.10",
+        }
+        receipt.update(changes)
+        return json.dumps(receipt, indent=2, sort_keys=True) + "\n"
 
     def make_candidate(self, **overrides: object) -> Path:
         """The producer's output directory for all three variants."""
         candidate = self.root / "candidate"
         shutil.rmtree(candidate, ignore_errors=True)
+        binaries = b"path\tformat\tarchitecture\nusr/bin/bash\tELF\tAMD64\n"
         for variant in image_release.VARIANTS:
             directory = candidate / "variants" / variant
             directory.mkdir(parents=True)
-            (directory / "system.erofs").write_bytes(erofs("uml-steam-x86", b"system-" + variant.encode()))
+            image = erofs("uml-steam-x86", b"system-" + variant.encode())
+            (directory / "system.erofs").write_bytes(image)
+            (directory / "audit.json").write_text(self.audit_receipt(image, binaries))
         common = candidate / "common"
         common.mkdir()
         provenance = {**self.provenance(), **overrides}
@@ -153,10 +201,19 @@ class Fixture:
             "os": "Debian GNU/Linux 13 (trixie)", "architecture": "x86_64",
             "mkfs_erofs": "mkfs.erofs 1.8.10", "mmdebstrap": "mmdebstrap 1.5.7"}) + "\n")
         (common / "packages.tsv").write_text("bash\t5.2\n")
-        (common / "binaries.tsv").write_text("path\tformat\tarchitecture\nusr/bin/bash\tELF\tAMD64\n")
+        (common / "binaries.tsv").write_bytes(binaries)
         (common / "licences.tsv").write_text("package\tlicence\nbash\tGPL-3+\n")
         self.sum(candidate)
         return candidate
+
+    def replace_image(self, data: bytes, variant: str = "zstd15-64k", *, receipt: bool = True) -> None:
+        """Seal other bytes as the variant's image, with the audit receipt and sums a build would leave for them."""
+        directory = self.candidate / "variants" / variant
+        (directory / "system.erofs").write_bytes(data)
+        if receipt:
+            (directory / "audit.json").write_text(
+                self.audit_receipt(data, (self.candidate / "common/binaries.tsv").read_bytes()))
+        self.sum(self.candidate)
 
     @staticmethod
     def sum(candidate: Path) -> None:
@@ -173,7 +230,8 @@ class Fixture:
     def accept(self, release: Path) -> None:
         """Commit the descriptor that selects `release`, as the owner's acceptance does."""
         manifest = image_release.load_manifest(release)
-        write(self.repo, image_release.DESCRIPTOR, image_release.render_acceptance(manifest))
+        write(self.repo, image_release.DESCRIPTOR,
+              image_release.render_acceptance(manifest, image_release.sha256_file(release / image_release.MANIFEST)))
         commit(self.repo, "accept")
 
     def install(self, release: Path) -> Path:

@@ -34,6 +34,7 @@ input	tools/rootfs/steam-x86_64/run-in-root.sh	runs a command in a Debian root
 input	tools/rootfs/steam-x86_64/sources.json	the lock: the Debian snapshot, Valve's installer, the graphics source list
 input	tools/rootfs/steam-x86_64/splash	the splash renderer the image builds
 input	tools/rootfs/steam-x86_64/steam_inputs.py	the lock's parsers and package lists
+input	tools/rootfs/steam-x86_64/verify-image.py	the audit of the tree and of the sealed image, which decides what the image may carry
 excluded	tools/rootfs/steam-x86_64/README.md	documentation
 excluded	tools/rootfs/steam-x86_64/accept-release.py	prints the acceptance text and installs a release
 excluded	tools/rootfs/steam-x86_64/boot.py	the launcher of a built image
@@ -42,7 +43,6 @@ excluded	tools/rootfs/steam-x86_64/metadata/input-paths.tsv	this list
 excluded	tools/rootfs/steam-x86_64/metadata/release-manifest.schema.json	describes the manifest and decides none of it
 excluded	tools/rootfs/steam-x86_64/resolve-pins.py	proposes a lock; the lock itself is the input
 excluded	tools/rootfs/steam-x86_64/stage-system-image.py	stages the accepted release for an application
-excluded	tools/rootfs/steam-x86_64/verify-image.py	verifier: accepts or refuses a root
 excluded	tools/rootfs/steam-x86_64/verify-release.py	verifies a release
 input	tools/rootfs/vulkan/build-runtime.py	builds the runtime from the pinned sources
 input	tools/rootfs/vulkan/install-runtime.py	imports the runtime into the image root
@@ -58,6 +58,8 @@ excluded	tools/rootfs/vulkan/patches/vk-gl-cts	the CTS series, which never enter
 excluded	tools/rootfs/vulkan/rebase-patches.sh	regenerates a series, which is itself the input
 excluded	tools/rootfs/vulkan/status-oracle.json	read by the CTS image only
 excluded	tools/rootfs/vulkan/verify-receipt.py	verifier of the CTS image's receipt
+input	scripts/patch_series.py	replays the graphics series the build applies
+input	tests/integration/gpu/opengl_cts_plan.py	the plan the graphics sealer's verifiers read
 input	dependencies/patches/mesa	the Mesa series the guest series derives from
 input	dependencies/patches/virglrenderer	the virglrenderer series the guest series derives from
 input	tools/video/va-v4l2/CMakeLists.txt	the VA-API backend the image builds in

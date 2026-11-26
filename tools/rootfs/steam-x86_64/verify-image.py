@@ -373,6 +373,9 @@ def inventory(root: Path, lock: dict) -> list[tuple[str, str, str]]:
         raise RuntimeError("Venus image contains an alternate Vulkan ICD")
     if recorded["architecture"]["debian"] != "amd64":
         raise RuntimeError("installed Vulkan runtime is for another architecture")
+    pins = lockfile.graphics_identity_errors(recorded)
+    if pins:
+        raise RuntimeError(f"the installed Vulkan runtime is not built from the pinned sources: {pins[:3]}")
     strays = unaccounted_programs(root, recorded)
     if strays:
         raise RuntimeError(f"programs or libraries that no package, overlay file or build output accounts for: {strays[:5]}")
@@ -380,13 +383,45 @@ def inventory(root: Path, lock: dict) -> list[tuple[str, str, str]]:
     return sorted(entries)
 
 
+def write_receipt(path: Path, image: Path, expected_sha256: str, output: Path, binaries: int, extractor: str) -> None:
+    """Record that the audit read the tree extracted from exactly these image bytes.
+
+    `expected_sha256` is the image's digest from before it was extracted; the image
+    must still have it, so the file audited is the file the receipt names.
+    """
+    digest = lockfile.sha256_file(image)
+    if digest != expected_sha256:
+        raise RuntimeError("the sealed image changed while it was audited")
+    receipt = {
+        "schema": 1,
+        "image": {"sha256": digest, "size": image.stat().st_size},
+        "audit": {"script_sha256": lockfile.sha256_file(Path(__file__).resolve()),
+                  "lock_sha256": lockfile.sha256_file(lockfile.LOCK)},
+        "inventory": {"sha256": lockfile.sha256_file(output), "binaries": binaries},
+        "extractor": extractor,
+    }
+    path.write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", required=True, type=Path, help="the system image's tree")
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--sealed-image", type=Path,
+                        help="the sealed image the tree was extracted from; with --sealed-image-sha256, "
+                             "--extractor and --receipt, record that the audit read exactly that image")
+    parser.add_argument("--sealed-image-sha256", help="the image's digest from before it was extracted")
+    parser.add_argument("--extractor", help="what extracted the tree, for the receipt")
+    parser.add_argument("--receipt", type=Path)
     args = parser.parse_args()
+    receipt_options = (args.sealed_image, args.sealed_image_sha256, args.extractor, args.receipt)
+    if any(receipt_options) and not all(receipt_options):
+        parser.error("--sealed-image, --sealed-image-sha256, --extractor and --receipt go together")
     entries = inventory(args.root.resolve(strict=True), lockfile.read_lock())
     args.output.write_text("path\tformat\tarchitecture\n" + "".join("\t".join(row) + "\n" for row in entries))
+    if args.receipt:
+        write_receipt(args.receipt, args.sealed_image, args.sealed_image_sha256, args.output, len(entries),
+                      args.extractor)
     print(f"Verified {len(entries)} Steam x86-64 binaries")
 
 

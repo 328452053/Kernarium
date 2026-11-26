@@ -23,7 +23,11 @@ HERE = Path(__file__).resolve().parent
 REPOSITORY = HERE.parents[2] if len(HERE.parents) > 2 else HERE
 LOCK = HERE / "sources.json"
 PACKAGES = HERE / "packages"
-GRAPHICS_SOURCES = REPOSITORY / "tools/rootfs/vulkan/sources.tsv"
+VULKAN = REPOSITORY / "tools/rootfs/vulkan"
+GRAPHICS_SOURCES = VULKAN / "sources.tsv"
+# The sections of the installed runtime's record (guest-runtime.json) and the source row each one is built from.
+RUNTIME_SECTIONS = (("mesa", "mesa"), ("protocol", "venus-protocol"), ("vulkan_loader", "vulkan-loader"))
+GRAPHICS_COMPONENTS = ("venus-protocol", "mesa", "vulkan-headers", "vulkan-loader")
 
 SNAPSHOT = "https://snapshot.debian.org/archive"
 DEBIAN_SUITES = ("trixie", "trixie-updates", "trixie-backports")
@@ -83,6 +87,50 @@ def check_installer_member(data: bytes, lock: dict) -> None:
     """The installer binary is the file the lock pins."""
     if len(data) != lock["steam_installer_member_size"] or sha256_bytes(data) != lock["steam_installer_member_sha256"]:
         raise RuntimeError("the installer binary is not the one the lock pins")
+
+
+def graphics_rows(path: Path = GRAPHICS_SOURCES) -> dict[str, dict[str, str]]:
+    """The rows of the graphics source list, by component."""
+    header, *rows = [line.split("\t") for line in path.read_text(encoding="utf-8").splitlines()
+                     if line and not line.startswith("#")]
+    return {row[0]: dict(zip(header, row, strict=True)) for row in rows}
+
+
+def series_tree(series: str, vulkan: Path = VULKAN) -> str:
+    """The tree a component's patch series records for its source once replayed."""
+    for line in (vulkan / series).read_text(encoding="utf-8").splitlines():
+        if line.startswith("tree\t"):
+            return line.split("\t", 1)[1]
+    raise RuntimeError(f"the series {series} records no tree")
+
+
+def graphics_identity_errors(runtime: dict, built: list[dict] | None = None, *,
+                             rows: dict[str, dict[str, str]] | None = None, vulkan: Path = VULKAN) -> list[str]:
+    """What differs between the installed runtime (and the sources that were built) and the tracked pins.
+
+    `runtime` is the image's guest-runtime.json; `built` the verified source clones the inputs receipt lists.
+    """
+    rows = rows if rows is not None else graphics_rows(vulkan / "sources.tsv")
+    errors = []
+    for section, component in RUNTIME_SECTIONS:
+        row, record = rows[component], runtime.get(section)
+        if not isinstance(record, dict):
+            errors.append(f"the runtime records no {section}")
+            continue
+        for key in ("repository", "release_ref", "release_object", "base_commit", "base_tree"):
+            if record.get(key) != row[key]:
+                errors.append(f"{section} {key} is not the tracked pin")
+        expected = series_tree(row["series"], vulkan) if row["series"] != "-" else row["base_tree"]
+        if record.get("patched_tree", record.get("base_tree")) != expected:
+            errors.append(f"{section} is not the tree its series records")
+    if built is not None:
+        found = {entry.get("component"): entry for entry in built}
+        for component in GRAPHICS_COMPONENTS:
+            entry, row = found.get(component), rows[component]
+            if entry is None or (entry.get("release_object"), entry.get("commit"), entry.get("tree")) != (
+                    row["release_object"], row["base_commit"], row["base_tree"]):
+                errors.append(f"the built {component} source is not the tracked pin")
+    return errors
 
 
 def read_lock(path: Path = LOCK) -> dict:

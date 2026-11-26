@@ -168,7 +168,16 @@ def build_image(root: Path) -> dict:
     (skeleton / "steam").symlink_to("../.local/share/Steam")
     library = root / "usr/lib/x86_64-linux-gnu/libvulkan.so.1.4.0"
     write_elf(library, AMD64)
+    rows = lockfile.graphics_rows()
+    sections = {}
+    for section, component in lockfile.RUNTIME_SECTIONS:
+        row = rows[component]
+        sections[section] = {key: row[key] for key in ("repository", "release_ref", "release_object", "base_commit",
+                                                       "base_tree")}
+        sections[section]["patched_tree"] = (lockfile.series_tree(row["series"]) if row["series"] != "-"
+                                             else row["base_tree"])
     write(root / "usr/share/uml-vulkan/guest-runtime.json", json.dumps({
+        **sections,
         "architecture": {"debian": "amd64"},
         "installed_files": [{"path": "/usr/lib/x86_64-linux-gnu/libvulkan.so.1.4.0",
                              "sha256": hashlib.sha256(library.read_bytes()).hexdigest()}],
@@ -518,6 +527,29 @@ class ImageAudit(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "accounts for"):
             self.audit()
 
+    def test_the_installed_graphics_runtime_must_be_built_from_the_pinned_sources(self) -> None:
+        metadata = self.root / "usr/share/uml-vulkan/guest-runtime.json"
+        good = json.loads(metadata.read_text())
+        cases = {
+            "another Mesa commit": lambda r: r["mesa"].update(base_commit="0" * 40),
+            "another Mesa tree": lambda r: r["mesa"].update(base_tree="0" * 40),
+            "a Mesa that is not its series' tree": lambda r: r["mesa"].update(patched_tree="1" * 40),
+            "another Mesa tag": lambda r: r["mesa"].update(release_ref="mesa-1.0"),
+            "another repository": lambda r: r["mesa"].update(repository="https://example.invalid/mesa.git"),
+            "another protocol tree": lambda r: r["protocol"].update(patched_tree="2" * 40),
+            "another loader": lambda r: r["vulkan_loader"].update(release_object="3" * 40),
+            "a missing section": lambda r: r.pop("protocol"),
+        }
+        for name, change in cases.items():
+            with self.subTest(name):
+                recorded = json.loads(json.dumps(good))
+                change(recorded)
+                metadata.write_text(json.dumps(recorded))
+                with self.assertRaisesRegex(RuntimeError, "not built from the pinned sources"):
+                    self.audit()
+        metadata.write_text(json.dumps(good))
+        self.audit()
+
     def test_installed_vulkan_runtime_must_match_its_record(self) -> None:
         metadata = self.root / "usr/share/uml-vulkan/guest-runtime.json"
         recorded = json.loads(metadata.read_text())
@@ -530,6 +562,63 @@ class ImageAudit(unittest.TestCase):
         (self.root / "usr/share/uml-vulkan/guest-runtime.json").unlink()
         with self.assertRaisesRegex(RuntimeError, "graphics runtime is not installed"):
             self.audit()
+
+
+class SealedAudit(unittest.TestCase):
+    """The receipt of an audit of the sealed image: it names the image the audit read."""
+
+    def setUp(self) -> None:
+        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.image = self.directory / "system.erofs"
+        self.image.write_bytes(b"sealed image")
+        self.output = self.directory / "binaries.tsv"
+        self.output.write_text("path\tformat\tarchitecture\nusr/bin/x\tELF\tAMD64\n")
+        self.digest = hashlib.sha256(b"sealed image").hexdigest()
+
+    def test_the_receipt_names_the_image_the_script_the_lock_and_the_inventory(self) -> None:
+        receipt = self.directory / "audit.json"
+        image.write_receipt(receipt, self.image, self.digest, self.output, 1, "fsck.erofs 1.8")
+        recorded = json.loads(receipt.read_text())
+        self.assertEqual(recorded, {
+            "schema": 1, "image": {"sha256": self.digest, "size": 12},
+            "audit": {"script_sha256": hashlib.sha256((ROOT / PRODUCER / "verify-image.py").read_bytes()).hexdigest(),
+                      "lock_sha256": hashlib.sha256((ROOT / PRODUCER / "sources.json").read_bytes()).hexdigest()},
+            "inventory": {"sha256": hashlib.sha256(self.output.read_bytes()).hexdigest(), "binaries": 1},
+            "extractor": "fsck.erofs 1.8"})
+
+    def test_an_image_that_changed_while_it_was_audited_gets_no_receipt(self) -> None:
+        receipt = self.directory / "audit.json"
+        self.image.write_bytes(b"sealed image!")
+        with self.assertRaisesRegex(RuntimeError, "changed while it was audited"):
+            image.write_receipt(receipt, self.image, self.digest, self.output, 1, "fsck.erofs 1.8")
+        self.assertFalse(receipt.exists())
+
+    def test_the_receipt_options_go_together(self) -> None:
+        root = self.directory / "root"
+        build_image(root)
+        for partial in (["--sealed-image", str(self.image)], ["--receipt", str(self.directory / "r.json")],
+                        ["--extractor", "x", "--sealed-image-sha256", self.digest]):
+            with self.subTest(partial=partial), mock.patch.object(
+                    sys, "argv", ["verify-image.py", "--root", str(root), "--output", str(self.output), *partial]), \
+                    mock.patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
+                image.main()
+
+    def test_a_complete_audit_writes_the_receipt_beside_the_inventory(self) -> None:
+        root = self.directory / "root"
+        lock = build_image(root)
+        receipt = self.directory / "audit.json"
+        output = self.directory / "out.tsv"
+        with mock.patch.object(lockfile, "read_lock", lambda: lock), mock.patch.object(image, "entry_ids", lambda *_: (0, 0)), \
+                mock.patch.object(sys, "argv", [
+                    "verify-image.py", "--root", str(root), "--output", str(output), "--sealed-image", str(self.image),
+                    "--sealed-image-sha256", self.digest, "--extractor", "fsck.erofs 1.8", "--receipt", str(receipt)]), \
+                mock.patch("builtins.print"):
+            image.main()
+        recorded = json.loads(receipt.read_text())
+        self.assertEqual(recorded["inventory"]["sha256"], hashlib.sha256(output.read_bytes()).hexdigest())
+        self.assertEqual(recorded["image"]["sha256"], self.digest)
+        self.assertEqual(recorded["inventory"]["binaries"], len(output.read_text().splitlines()) - 1)
+        self.assertGreater(recorded["inventory"]["binaries"], 1)
 
 
 class ImageContract(unittest.TestCase):
@@ -1699,14 +1788,55 @@ class Provenance(unittest.TestCase):
         self.assertEqual(recorded["steam_installer"], {"member_sha256": hashlib.sha256(b"client").hexdigest()})
         self.assertNotIn("steam_seed", recorded)
         self.assertNotIn("home_mode", recorded)
-        self.assertIn("tools/rootfs/producer.sh", recorded["producer_sources"])
-        self.assertIn(f"{PRODUCER}/build.sh", recorded["producer_sources"])
-        self.assertIn(f"{PRODUCER}/install-installer.py", recorded["producer_sources"])
-        self.assertNotIn(f"{PRODUCER}/README.md", recorded["producer_sources"])
-        sources = set(recorded["producer_sources"]) - {"tools/rootfs/producer.sh"}
-        self.assertTrue(all(path.startswith(f"{PRODUCER}/") for path in sources))
-        for relative in (f"overlay/{LAUNCHER}", "overlay/usr/local/libexec/kernarium-init", "splash/screen.cpp"):
-            self.assertIn(f"{PRODUCER}/{relative}", sources)
+        self.assertNotIn("producer_sources", recorded)
+        consumed = recorded["build_inputs"]
+        rows = [line.split("\t") for line in (ROOT / PRODUCER / "metadata/input-paths.tsv").read_text().splitlines()
+                if line and not line.startswith("#")]
+        inputs_rows = [row[1] for row in rows if row[0] == "input"]
+        listed = subprocess.run(["git", "-C", str(ROOT), "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
+                                check=True, capture_output=True, text=True).stdout.split("\0")
+        expected = sorted(path for path in listed if path and (ROOT / path).is_file()
+                          and any(path == row or path.startswith(row + "/") for row in inputs_rows))
+        self.assertEqual(sorted(consumed), expected, "every file below an input row, and no other")
+        # Identity is Git's own blob ID and mode, so the publisher compares it with `git ls-tree`.
+        blobs = subprocess.run(["git", "-C", str(ROOT), "hash-object", "--stdin-paths"], input="\n".join(expected) + "\n",
+                               check=True, capture_output=True, text=True).stdout.split()
+        for path, blob in zip(expected, blobs, strict=True):
+            mode = "100755" if (ROOT / path).stat().st_mode & 0o111 else "100644"
+            self.assertEqual(consumed[path], f"{mode} {blob}", path)
+        for relative in ("tools/rootfs/producer.sh", f"{PRODUCER}/build.sh", f"{PRODUCER}/verify-image.py",
+                         f"{PRODUCER}/overlay/{LAUNCHER}", f"{PRODUCER}/splash/screen.cpp",
+                         "tools/video/va-v4l2/driver.cpp", "scripts/patch_series.py",
+                         "tools/rootfs/vulkan/patches/mesa/series.tsv"):
+            self.assertIn(relative, consumed)
+        self.assertNotIn(f"{PRODUCER}/README.md", consumed)
+        self.assertNotIn(f"{PRODUCER}/metadata/accepted-release.env", consumed)
+
+    def test_a_missing_input_path_stops_the_build(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            repository = Path(directory)
+            listed = repository / "input-paths.tsv"
+            listed.write_text("input\ttools/absent\twhy\n")
+            with self.assertRaisesRegex(SystemExit, "missing from the build tree"):
+                record.consumed_inputs(repository, listed)
+
+    def test_a_link_and_a_cache_directory_are_recorded_as_git_would(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            repository = Path(directory)
+            write(repository / "tree/file", "x")
+            write(repository / "tree/__pycache__/file.pyc", "cache")
+            (repository / "tree/link").symlink_to("file")
+            (repository / "tree/directory-link").symlink_to(".")
+            (repository / "tree/script").write_text("#!/bin/sh\n")
+            (repository / "tree/script").chmod(0o755)
+            listed = repository / "input-paths.tsv"
+            listed.write_text("input\ttree\twhy\nexcluded\tother\twhy\n")
+            found = record.consumed_inputs(repository, listed)
+        self.assertEqual(sorted(found), ["tree/directory-link", "tree/file", "tree/link", "tree/script"])
+        self.assertTrue(found["tree/link"].startswith("120000 "))
+        self.assertTrue(found["tree/directory-link"].startswith("120000 "))
+        self.assertTrue(found["tree/script"].startswith("100755 "))
+        self.assertTrue(found["tree/file"].startswith("100644 "))
 
 
 class StorageStage(unittest.TestCase):

@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Seal the Deckarium image from prepared inputs: the system image, which holds
 # Valve's installer and no other file of Valve's, in each compression variant.
+# The sealed file is extracted and audited, and its receipt names its digest.
 set -euo pipefail
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 repository=$(CDPATH= cd -- "$here/../../.." && pwd)
@@ -42,7 +43,7 @@ variant_options()
 	esac
 }
 for variant in $variants; do variant_options "$variant" >/dev/null; done
-producer_require_host x86_64 mkfs.erofs unshare zstd
+producer_require_host x86_64 mkfs.erofs fsck.erofs unshare zstd
 [ -d "$graphics/runtime" ] && [ -f "$graphics/runtime.receipt.json" ] || fail "no guest graphics runtime in $graphics"
 producer_require_absent "work path" "$work_dir"
 producer_require_absent "output directory" "$output_dir"
@@ -171,6 +172,8 @@ sudo -n find "$root/var/log" -type f -exec truncate -s 0 '{}' +
 producer_stage "$(dirname "$output_dir")" "$(basename "$output_dir")"
 stage=$staging_dir
 mkdir -p "$stage/common" "$stage/variants"
+# The tree is audited before it is sealed (a failure costs no sealing) and again,
+# below, as extracted from each sealed file.
 sudo -n python3 -B "$here/verify-image.py" --root "$root" --output "$stage/common/binaries.tsv"
 sudo -n chroot "$root" dpkg-query -W -f='${binary:Package}\t${Version}\n' | sort > "$stage/common/packages.tsv"
 python3 -B "$here/licences.py" --root "$root" --output "$stage/common/licences.tsv" \
@@ -186,6 +189,26 @@ open(sys.argv[1], "w").write(json.dumps(record, indent=2) + "\n")
 BUILDER
 python3 -B "$here/provenance.py" --inputs "$inputs" --root "$root" \
 	--graphics-receipt "$graphics/runtime.receipt.json" --output "$stage/common/provenance.json"
+# Audit the sealed file itself: extract exactly those bytes and run the audit on the
+# extraction. The receipt names the digest the file had before and after the audit.
+audit_sealed_image()
+{
+	image=$1 receipt=$2
+	extraction=$work_dir/extracted
+	before=$(sha256sum "$image" | cut -d' ' -f1)
+	extractor=$(fsck.erofs --version 2>&1 | head -n 1)
+	sudo -n rm -rf -- "$extraction"
+	sudo -n mkdir -p "$extraction"
+	sudo -n fsck.erofs --extract="$extraction" --preserve "$image" >"$work_dir/extract.log" 2>&1 || {
+		tail -n 5 "$work_dir/extract.log" >&2
+		fail "the sealed image could not be extracted: $image"
+	}
+	sudo -n python3 -B "$here/verify-image.py" --root "$extraction" --output "$work_dir/sealed-binaries.tsv" \
+		--sealed-image "$image" --sealed-image-sha256 "$before" --extractor "$extractor" --receipt "$receipt"
+	cmp -s "$work_dir/sealed-binaries.tsv" "$stage/common/binaries.tsv" ||
+		fail "the sealed image's binary inventory differs from the tree's: $image"
+	sudo -n rm -rf -- "$extraction"
+}
 printf 'variant\tsystem_bytes\tseconds\n' > "$stage/variants.tsv"
 for variant in $variants; do
 	options=$(variant_options "$variant")
@@ -195,6 +218,7 @@ for variant in $variants; do
 	sudo -n mkfs.erofs --quiet -L uml-steam-x86 $options "$stage/variants/$variant/system.erofs" "$root"
 	finished=$(date +%s)
 	sudo -n chown -R "$(id -u):$(id -g)" "$stage/variants/$variant"
+	audit_sealed_image "$stage/variants/$variant/system.erofs" "$stage/variants/$variant/audit.json"
 	printf '%s\t%s\t%s\n' "$variant" "$(stat -c %s "$stage/variants/$variant/system.erofs")" \
 		"$((finished - started))" >> "$stage/variants.tsv"
 done

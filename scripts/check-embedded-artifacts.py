@@ -759,7 +759,7 @@ def check_deckarium_system(report, image, values, system, label, installed):
         return
     try:
         manifest = image.verify_staged(system, installed)
-        image.verify_acceptance(manifest, values)
+        image.verify_acceptance(manifest, values, image.sha256_file(system / image.MANIFEST))
     except SystemExit as stop:
         report.error(
             f"{label} is not the accepted Deckarium image release {values[image.PREFIX + 'RELEASE_ID']}",

@@ -10,13 +10,16 @@ from __future__ import annotations
 
 __import__("sys").dont_write_bytecode = True
 
+import hashlib
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import steam_release_fixture as fx  # noqa: E402
@@ -26,6 +29,11 @@ release_inputs = image_release.release_inputs
 
 ROOT = fx.ROOT
 PRODUCER = fx.PRODUCER
+
+
+def slug(name: str) -> str:
+    """A release ID made of a test case's name."""
+    return re.sub(r"[^a-z0-9]+", "-", name.lower())
 
 
 def failure(context: unittest.TestCase, needle: str):
@@ -147,7 +155,7 @@ class Publish(ReleaseCase):
         release = self.fixture.publish()
         self.assertEqual(release.name, fx.DIRECTORY)
         manifest = image_release.verify_release(release, self.repo)
-        self.assertEqual(manifest["acceptance"], "accepted")
+        self.assertEqual(manifest["acceptance"], "candidate", "only the committed descriptor accepts")
         self.assertEqual(manifest["product_family"], image_release.PRODUCT_FAMILY)
         self.assertEqual(manifest["image"]["compression"],
                          {"algorithm": "zstd", "level": 15, "cluster_bytes": 65536, "variant": "zstd15-64k"})
@@ -164,6 +172,11 @@ class Publish(ReleaseCase):
         self.assertFalse(manifest["outer"]["dirty"])
         self.assertEqual(manifest["outer"]["revision"], fx.git(self.repo, "rev-parse", "HEAD"))
         self.assertEqual([entry["path"] for entry in manifest["inventory"]], sorted(image_release.PAYLOADS))
+        for entry in manifest["inventory"]:
+            self.assertEqual(entry["sha256"], image_release.sha256_file(release / entry["path"]), entry["path"])
+            self.assertEqual(entry["size"], (release / entry["path"]).stat().st_size, entry["path"])
+        self.assertEqual(manifest["image"]["system"]["sha256"],
+                         image_release.sha256_file(self.fixture.candidate / "variants/zstd15-64k/system.erofs"))
         self.assertEqual(sorted(path.relative_to(release).as_posix() for path in release.rglob("*") if path.is_file()),
                          sorted([*image_release.PAYLOADS, "release-manifest.json"]))
 
@@ -195,8 +208,7 @@ class Publish(ReleaseCase):
             self.fixture.publish()
 
     def test_a_failed_publication_leaves_nothing_behind(self) -> None:
-        (self.fixture.candidate / "variants/zstd15-64k/system.erofs").write_bytes(b"not an image" * 200)
-        self.fixture.sum(self.fixture.candidate)
+        self.fixture.replace_image(b"not an image" * 200)
         with failure(self, "not an EROFS image"):
             self.fixture.publish()
         self.assertEqual(list(self.fixture.release_root.iterdir()), [])
@@ -210,7 +222,7 @@ class Publish(ReleaseCase):
         self.fixture.candidate = self.fixture.make_candidate()
         fx.write(self.repo, f"{fx.RELATIVE}/build.sh", "#!/bin/sh\necho changed\n")
         fx.commit(self.repo, "change an input")
-        with failure(self, "another .*build.sh than this commit has"):
+        with failure(self, "other inputs than this commit has.*changed since the build: .*build.sh"):
             self.fixture.publish()
 
     def test_a_change_to_a_file_the_host_never_runs_needs_no_new_build(self) -> None:
@@ -228,12 +240,69 @@ class Publish(ReleaseCase):
         with failure(self, "another lock: steam_installer_manifest_version"):
             self.fixture.publish()
 
-    def test_a_producer_source_no_row_covers_is_refused(self) -> None:
-        provenance = self.fixture.provenance()
-        provenance["producer_sources"]["tools/rootfs/steam-x86_64/stray.py"] = "00" * 32
-        self.fixture.candidate = self.fixture.make_candidate(producer_sources=provenance["producer_sources"])
-        with failure(self, "no input row covers"):
+    def test_the_build_must_have_consumed_exactly_the_commits_inputs(self) -> None:
+        overlay = f"{fx.RELATIVE}/overlay/etc"
+        cases = {
+            "a file added after the build": (lambda: fx.write(self.repo, f"{overlay}/added", "new\n"),
+                                             "added since the build: .*overlay/etc/added"),
+            "a file removed after the build": (lambda: (self.repo / f"{overlay}/example").unlink(),
+                                               "removed since the build: .*overlay/etc/example"),
+            "a file changed after the build": (lambda: fx.write(self.repo, f"{overlay}/example", "changed\n"),
+                                               "changed since the build: .*overlay/etc/example"),
+            "an audit script changed after the build": (
+                lambda: fx.write(self.repo, f"{fx.RELATIVE}/verify-image.py", "# another audit\n"),
+                "changed since the build: .*verify-image.py"),
+        }
+        for name, (change, message) in cases.items():
+            with self.subTest(name):
+                self.fixture.candidate = self.fixture.make_candidate()
+                change()
+                fx.commit(self.repo, name)
+                with failure(self, message):
+                    self.fixture.publish(release_id=slug(name))
+                fx.git(self.repo, "reset", "-q", "--hard", "HEAD~1")
+
+    def test_a_mode_change_is_a_changed_input(self) -> None:
+        self.fixture.candidate = self.fixture.make_candidate()
+        (self.repo / f"{fx.RELATIVE}/build.sh").chmod(0o755)
+        fx.git(self.repo, "add", f"{fx.RELATIVE}/build.sh")
+        fx.git(self.repo, "commit", "-q", "-m", "executable")
+        with failure(self, "changed since the build: .*build.sh"):
             self.fixture.publish()
+
+    def test_a_provenance_without_the_build_inputs_is_refused(self) -> None:
+        for value in (None, {}, []):
+            with self.subTest(value=value):
+                provenance = self.fixture.provenance()
+                provenance.pop("build_inputs")
+                self.fixture.candidate = self.fixture.make_candidate(**({"build_inputs": value} if value is not None else {}))
+                (self.fixture.candidate / "common/provenance.json").write_text(
+                    json.dumps({k: v for k, v in provenance.items()}))
+                self.fixture.sum(self.fixture.candidate)
+                with failure(self, "no build inputs"):
+                    self.fixture.publish(release_id=f"x-{type(value).__name__.lower()}")
+
+    def test_the_graphics_runtime_must_be_built_from_the_pinned_sources(self) -> None:
+        good = self.fixture.provenance()
+        cases = {
+            "another Mesa tree": lambda p: p["vulkan_runtime"]["mesa"].update(base_tree="0" * 40),
+            "a Mesa that is not its series' tree": lambda p: p["vulkan_runtime"]["mesa"].update(patched_tree="1" * 40),
+            "another protocol": lambda p: p["vulkan_runtime"]["protocol"].update(release_object="2" * 40),
+            "another loader": lambda p: p["vulkan_runtime"]["vulkan_loader"].update(base_commit="3" * 40),
+            "a section missing": lambda p: p["vulkan_runtime"].pop("protocol"),
+            "another headers source": lambda p: p["graphics_sources"][2].update(tree="4" * 40),
+            "another headers commit": lambda p: p["graphics_sources"][2].update(commit="6" * 40),
+            "another source tag object": lambda p: p["graphics_sources"][0].update(release_object="7" * 40),
+            "a source missing": lambda p: p["graphics_sources"].pop(),
+            "a receipt other than the staged one": lambda p: p["vulkan_runtime"].update(source_receipt_sha256="5" * 64),
+        }
+        for name, change in cases.items():
+            with self.subTest(name):
+                provenance = json.loads(json.dumps(good))
+                change(provenance)
+                self.fixture.candidate = self.fixture.make_candidate(**provenance)
+                with failure(self, "pinned sources|receipt the build supplied|no guest graphics runtime"):
+                    self.fixture.publish(release_id=slug(name))
 
     def test_a_provenance_without_the_graphics_runtime_or_the_locks_installer_is_refused(self) -> None:
         self.fixture.candidate = self.fixture.make_candidate(vulkan_runtime={})
@@ -241,8 +310,7 @@ class Publish(ReleaseCase):
             self.fixture.publish()
         for installer in ({"member_sha256": "00" * 32}, {}, None):
             with self.subTest(installer=installer):
-                self.fixture.candidate = self.fixture.make_candidate(vulkan_runtime=self.fixture.provenance()["vulkan_runtime"],
-                                                                     steam_installer=installer)
+                self.fixture.candidate = self.fixture.make_candidate(steam_installer=installer)
                 with failure(self, "another installer than the lock pins"):
                     self.fixture.publish()
 
@@ -263,18 +331,99 @@ class Publish(ReleaseCase):
         )
         for tag, bits, algorithms, message in cases:
             with self.subTest(message=message):
-                path = self.fixture.candidate / "variants/zstd15-64k/system.erofs"
-                path.write_bytes(fx.erofs("uml-steam-x86", tag.encode(), block_bits=bits, algorithms=algorithms))
-                self.fixture.sum(self.fixture.candidate)
+                self.fixture.replace_image(fx.erofs("uml-steam-x86", tag.encode(), block_bits=bits, algorithms=algorithms))
                 with failure(self, message):
                     self.fixture.publish()
 
     def test_an_image_with_the_wrong_volume_label_is_refused(self) -> None:
-        path = self.fixture.candidate / "variants/zstd15-64k/system.erofs"
-        path.write_bytes(fx.erofs("uml-steam-seed", b"system"))
-        self.fixture.sum(self.fixture.candidate)
+        self.fixture.replace_image(fx.erofs("uml-steam-seed", b"system"))
         with failure(self, "volume label"):
             self.fixture.publish()
+
+    def test_a_header_only_image_is_refused_even_with_a_receipt_that_names_it(self) -> None:
+        # Codex probe: a labelled superblock and nothing else once published and printed its acceptance.
+        header = fx.synthetic_erofs_image(block_bits=12, algorithms=1 << 3)
+        for name, data, message in (
+                ("the bare header", header, "does not account for the whole file"),
+                ("a padded header without inodes", fx.erofs("uml-steam-x86", b"", inodes=2), "inodes"),
+                ("a superblock that counts fewer blocks", fx.erofs("uml-steam-x86", b"tag", blocks=1), "whole file")):
+            with self.subTest(name):
+                self.fixture.replace_image(data)
+                with failure(self, message):
+                    self.fixture.publish(release_id=slug(name))
+        self.assertEqual(list(self.fixture.release_root.iterdir()), [])
+
+    # ---- the image published is the image audited
+
+    def test_a_candidate_without_an_audit_receipt_is_refused(self) -> None:
+        (self.fixture.candidate / "variants/zstd15-64k/audit.json").unlink()
+        self.fixture.sum(self.fixture.candidate)
+        with failure(self, "audit receipt is missing or unsafe"):
+            self.fixture.publish()
+
+    def test_an_image_other_than_the_audited_one_is_refused(self) -> None:
+        # The image was replaced after the audit; its sums were refreshed, the receipt was not.
+        self.fixture.replace_image(fx.erofs("uml-steam-x86", b"swapped"), receipt=False)
+        with failure(self, "another image than the one being published"):
+            self.fixture.publish()
+
+    def test_an_image_that_differs_from_the_candidates_sums_is_refused(self) -> None:
+        stale = (self.fixture.candidate / "SHA256SUMS").read_text()
+        (self.fixture.candidate / "variants/zstd15-64k/system.erofs").write_bytes(fx.erofs("uml-steam-x86", b"swapped"))
+        (self.fixture.candidate / "SHA256SUMS").write_text(stale)
+        with failure(self, "system image differs from its SHA256SUMS"):
+            self.fixture.publish()
+
+    def test_an_image_replaced_while_it_is_being_published_is_refused(self) -> None:
+        # Between the checks and the copy: the digest that counts is the one of the bytes copied.
+        image = self.fixture.candidate / "variants/zstd15-64k/system.erofs"
+        real = self.fixture.publisher.copy_hashing
+
+        def swapping(source, destination):
+            if source == image:
+                image.write_bytes(fx.erofs("uml-steam-x86", b"swapped during"))
+            return real(source, destination)
+
+        with mock.patch.object(self.fixture.publisher, "copy_hashing", swapping), \
+                failure(self, "system image differs from its SHA256SUMS"):
+            self.fixture.publish()
+        self.assertEqual(list(self.fixture.release_root.iterdir()), [])
+
+    def test_the_audit_receipt_must_name_this_commits_audit_and_lock_and_the_candidates_inventory(self) -> None:
+        image = (self.fixture.candidate / "variants/zstd15-64k/system.erofs").read_bytes()
+        binaries = (self.fixture.candidate / "common/binaries.tsv").read_bytes()
+        cases = {
+            "another audit script": ({"audit": {"script_sha256": "6" * 64, "lock_sha256": hashlib.sha256(
+                (self.repo / image_release.LOCK).read_bytes()).hexdigest()}},
+                                    "another audit script than this commit's: build it again"),
+            "another lock": ({"audit": {"script_sha256": hashlib.sha256(
+                (self.repo / fx.RELATIVE / "verify-image.py").read_bytes()).hexdigest(), "lock_sha256": "7" * 64}},
+                             "another lock than this commit's: build it again"),
+            "another inventory": ({"inventory": {"sha256": "8" * 64, "binaries": 1}},
+                                  "another binary inventory than the candidate's"),
+        }
+        for name, (change, message) in cases.items():
+            with self.subTest(name):
+                (self.fixture.candidate / "variants/zstd15-64k/audit.json").write_text(
+                    self.fixture.audit_receipt(image, binaries, **change))
+                self.fixture.sum(self.fixture.candidate)
+                with failure(self, message):
+                    self.fixture.publish(release_id=slug(name))
+
+    def test_a_malformed_audit_receipt_is_refused(self) -> None:
+        path = self.fixture.candidate / "variants/zstd15-64k/audit.json"
+        good = json.loads(path.read_text())
+        for name, change in (("an extra key", lambda r: r.update(extra=1)), ("a missing key", lambda r: r.pop("extractor")),
+                             ("another schema", lambda r: r.update(schema=2)),
+                             ("a short digest", lambda r: r["image"].update(sha256="ab")),
+                             ("no binaries", lambda r: r["inventory"].update(binaries=0))):
+            with self.subTest(name):
+                receipt = json.loads(json.dumps(good))
+                change(receipt)
+                path.write_text(json.dumps(receipt))
+                self.fixture.sum(self.fixture.candidate)
+                with failure(self, "keys differ|unsupported schema|64 lowercase|at least 1"):
+                    self.fixture.publish(release_id=slug(name))
 
     def test_the_command_line_publishes_and_verifies(self) -> None:
         result = subprocess.run(
@@ -352,7 +501,7 @@ class Verify(ReleaseCase):
         with (self.release / "guest/system.erofs").open("r+b") as stream:
             stream.seek(-1, 2)
             stream.write(b"!")
-        with failure(self, "does not match the digest"):
+        with failure(self, "payload digest differs for guest/system.erofs"):
             image_release.verify_release(self.release, self.repo)
 
     def test_a_size_that_differs_from_the_inventory_fails(self) -> None:
@@ -361,18 +510,141 @@ class Verify(ReleaseCase):
         with failure(self, "size differs"):
             image_release.verify_release(self.release, self.repo)
 
-    def test_a_disk_policy_that_differs_from_the_manifest_fails(self) -> None:
+    def test_a_disk_policy_that_is_not_the_tracked_one_fails(self) -> None:
+        # Codex probe: the default capacity changed from 32 to 64 GiB and the same descriptor still verified.
         policy = self.release / "guest/disk-policy.json"
-        policy.write_text(json.dumps({**fx.DISK_POLICY, "data_layout": 1}))
-        self.rewrite(self.release, lambda manifest: [
-            entry.update(size=policy.stat().st_size)
-            for entry in manifest["inventory"] if entry["path"] == "guest/disk-policy.json"])
-        with failure(self, "data layout differs"):
+        changed = json.loads(policy.read_text())
+        changed["data_disk_gib"]["default"] = 64
+        policy.write_text(json.dumps(changed, indent=2) + "\n")
+        with failure(self, "payload digest differs for guest/disk-policy.json"):
             image_release.verify_release(self.release, self.repo)
+        self.rebind(self.release)
+        with failure(self, "not the tracked disk policy"):
+            image_release.verify_release(self.release, self.repo)
+
+    def test_the_images_own_record_must_be_the_inventorys(self) -> None:
+        # The manifest names the image twice: as the image record and as a payload of the inventory.
+        manifest = (self.release / "release-manifest.json").read_bytes()
+        for field, value in (("sha256", "9" * 64), ("size", 1 << 20)):
+            with self.subTest(field):
+                self.rewrite(self.release, lambda m, f=field, v=value: m["image"]["system"].update({f: v}))
+                with failure(self, "the system image does not match the digest in the manifest"):
+                    image_release.verify_release(self.release, self.repo)
+                (self.release / "release-manifest.json").write_bytes(manifest)
+        image_release.verify_release(self.release, self.repo)
+
+    def rebind(self, release: Path) -> None:
+        """Make the manifest's sizes and digests describe the files as they now are."""
+        def update(manifest: dict) -> None:
+            for entry in manifest["inventory"]:
+                path = release / entry["path"]
+                entry.update(size=path.stat().st_size, sha256=image_release.sha256_file(path))
+            manifest["image"]["system"].update(
+                size=(release / "guest/system.erofs").stat().st_size,
+                sha256=image_release.sha256_file(release / "guest/system.erofs"))
+        self.rewrite(release, update)
+
+    def test_an_extra_empty_directory_fails(self) -> None:
+        for relative in ("extra", "guest/extra"):
+            with self.subTest(relative):
+                (self.release / relative).mkdir()
+                with failure(self, "directory set differs from its manifest"):
+                    image_release.verify_release(self.release, self.repo)
+                (self.release / relative).rmdir()
+        image_release.verify_release(self.release, self.repo)
+
+    def test_a_licence_inventory_changed_by_one_letter_fails(self) -> None:
+        licences = self.release / "inventory/licences.tsv"
+        text = licences.read_text()
+        licences.write_text(text.replace("GPL-3+", "GPL-2+"))
+        self.assertEqual(len(text), licences.stat().st_size, "same length, so the size check alone sees nothing")
+        with failure(self, "payload digest differs for inventory/licences.tsv"):
+            image_release.verify_release(self.release, self.repo)
+
+    def test_every_payload_is_bound_by_its_digest(self) -> None:
+        for relative in sorted(image_release.PAYLOADS):
+            with self.subTest(relative=relative):
+                path = self.release / relative
+                original = path.read_bytes()
+                path.write_bytes(bytes([original[0] ^ 1]) + original[1:])
+                with failure(self, f"payload digest differs for {relative}"):
+                    image_release.verify_release(self.release, self.repo)
+                path.write_bytes(original)
+        image_release.verify_release(self.release, self.repo)
+
+    def test_the_manifest_installer_fields_are_the_locks(self) -> None:
+        lock = json.loads((self.repo / image_release.LOCK).read_text())
+        for key in image_release.INSTALLER_KEYS:
+            with self.subTest(key=key):
+                self.rewrite(self.release, lambda m, key=key: m["installer"].update(
+                    {key: ("0" * 64 if key.endswith("sha256") else m["installer"][key] + ("1" if key != "member_size" else 1)
+                           if key != "member" else "steamrt64/steam")}))
+                if key == "member":
+                    image_release.verify_release(self.release, self.repo)
+                    continue
+                with failure(self, f"differs from the lock: {key}"):
+                    image_release.verify_release(self.release, self.repo)
+                self.rewrite(self.release, lambda m, key=key: m["installer"].update({key: lock[f"steam_installer_{key}"]}))
+        image_release.verify_release(self.release, self.repo)
+
+    def test_the_manifests_snapshots_are_the_locks(self) -> None:
+        self.rewrite(self.release, lambda m: m["source"].update(debian_snapshot="20200101T000000Z"))
+        with failure(self, "source differs from the lock: debian_snapshot"):
+            image_release.verify_release(self.release, self.repo)
+
+    def test_the_manifests_graphics_sources_are_the_locks(self) -> None:
+        self.rewrite(self.release, lambda m: m["source"]["guest_graphics"].update(sources_sha256="d" * 64))
+        with failure(self, "graphics sources differ from the lock"):
+            image_release.verify_release(self.release, self.repo)
+
+    def test_the_provenance_must_record_the_manifests_installer(self) -> None:
+        path = self.release / "inventory/provenance.json"
+        original = path.read_bytes()
+        provenance = json.loads(original)
+        for message, change in (
+                ("provenance records another installer", lambda p: p["steam_installer"].update(member_sha256="e" * 64)),
+                ("another installer manifest version", lambda p: p.update(steam_installer_manifest_version=999999))):
+            with self.subTest(message):
+                changed = json.loads(json.dumps(provenance))
+                change(changed)
+                path.write_text(json.dumps(changed, indent=2, sort_keys=True) + "\n")
+                self.rebind(self.release)
+                with failure(self, message):
+                    image_release.verify_release(self.release, self.repo)
+                path.write_bytes(original)
+                self.rebind(self.release)
+        image_release.verify_release(self.release, self.repo)
+
+    def test_a_release_carries_the_receipt_of_the_audit_of_its_own_image(self) -> None:
+        receipt = self.release / "inventory/image-audit.json"
+        original = json.loads(receipt.read_text())
+        for name, change, message in (
+                ("another image", lambda r: r["image"].update(sha256="9" * 64), "another image than the manifest's"),
+                ("another size", lambda r: r["image"].update(size=r["image"]["size"] + 1), "another image than the manifest's"),
+                ("another inventory", lambda r: r["inventory"].update(sha256="a" * 64), "another binary inventory"),
+                ("another audit script", lambda r: r["audit"].update(script_sha256="b" * 64), "another audit script"),
+                ("another lock", lambda r: r["audit"].update(lock_sha256="c" * 64), "another lock")):
+            with self.subTest(name):
+                altered = json.loads(json.dumps(original))
+                change(altered)
+                receipt.write_text(json.dumps(altered, indent=2, sort_keys=True) + "\n")
+                self.rebind(self.release)
+                with failure(self, message):
+                    image_release.verify_release(self.release, self.repo)
+        receipt.write_text(json.dumps(original, indent=2, sort_keys=True) + "\n")
+        self.rebind(self.release)
+        image_release.verify_release(self.release, self.repo)
+
+    def test_the_audit_script_of_a_later_commit_does_not_unaccept_an_accepted_release(self) -> None:
+        # Against the descriptor the tree has moved on: the digest of the manifest binds the receipt.
+        self.fixture.accept(self.release)
+        fx.write(self.repo, f"{fx.RELATIVE}/verify-image.py", "# a later audit\n")
+        fx.commit(self.repo, "a later audit")
+        image_release.verify_release(self.release, self.repo, descriptor=self.repo / image_release.DESCRIPTOR)
 
     def test_manifest_fields_are_checked(self) -> None:
         cases = {
-            "an unaccepted manifest": (lambda m: m.update(acceptance="candidate"), "not marked accepted"),
+            "a manifest that calls itself accepted": (lambda m: m.update(acceptance="accepted"), "records a candidate"),
             "another family": (lambda m: m.update(product_family="other"), "product family"),
             "a dirty outer tree": (lambda m: m["outer"].update(dirty=True), "dirty"),
             "a 16 KiB kernel": (lambda m: m["kernel"].update(page_size=16384), "page size"),
@@ -381,8 +653,8 @@ class Verify(ReleaseCase):
             "parameters of another variant": (lambda m: m["image"]["compression"].update(level=3), "parameters"),
             "another installer member": (lambda m: m["installer"].update(member="steamrt32/steam"), "native client"),
             "a short installer digest": (lambda m: m["installer"].update(member_sha256="ab"), "64 lowercase hexadecimal"),
-            "an installer the provenance does not carry": (
-                lambda m: m["installer"].update(member_sha256="ab" * 32), "another installer"),
+            "an installer the lock does not pin": (
+                lambda m: m["installer"].update(member_sha256="ab" * 32), "differs from the lock: member_sha256"),
             "an image section from the earlier schema": (lambda m: m["image"].update(home_mode="overlay"), "keys differ"),
             "a seed section from the earlier schema": (lambda m: m.update(seed={}), "keys differ"),
             "an unknown key": (lambda m: m.update(extra=1), "keys differ"),
@@ -392,7 +664,9 @@ class Verify(ReleaseCase):
             "a bad snapshot": (lambda m: m["source"].update(debian_snapshot="yesterday"), "snapshot timestamp"),
             "another directory name": (lambda m: m.update(directory_name="x"), "directory name"),
             "an undeclared payload": (lambda m: m["inventory"].append(
-                {"path": "guest/other", "role": "r", "format": "f", "size": 1}), "undeclared"),
+                {"path": "guest/other", "role": "r", "format": "f", "size": 1, "sha256": "0" * 64}), "undeclared"),
+            "a payload without a digest": (lambda m: m["inventory"][0].pop("sha256"), "keys differ"),
+            "a short payload digest": (lambda m: m["inventory"][0].update(sha256="ab"), "64 lowercase"),
             "an empty input tree list": (lambda m: m["outer"].update(input_trees={}), "input_trees"),
         }
         pristine = (self.release / "release-manifest.json").read_text()
@@ -433,11 +707,13 @@ class Acceptance(ReleaseCase):
 
     def test_the_rendered_descriptor_round_trips(self) -> None:
         manifest = image_release.load_manifest(self.release)
-        text = image_release.render_acceptance(manifest)
+        manifest_sha256 = image_release.sha256_file(self.release / "release-manifest.json")
+        text = image_release.render_acceptance(manifest, manifest_sha256)
         path = self.root / "accepted-release.env"
         path.write_text(text)
         values = image_release.read_acceptance(path)
-        self.assertEqual(values, image_release.acceptance_values(manifest))
+        self.assertEqual(values, image_release.acceptance_values(manifest, manifest_sha256))
+        self.assertEqual(values["DECKARIUM_IMAGE_ACCEPTED_MANIFEST_SHA256"], manifest_sha256)
         self.assertEqual(release_inputs.parse_trees(values["DECKARIUM_IMAGE_ACCEPTED_INPUT_TREES"]),
                          manifest["outer"]["input_trees"])
         image_release.verify_release(self.release, self.repo, descriptor=path)
@@ -450,12 +726,15 @@ class Acceptance(ReleaseCase):
             image_release.verify_release(self.release, self.repo, descriptor=path)
 
     def test_malformed_descriptors_are_refused(self) -> None:
-        text = image_release.render_acceptance(image_release.load_manifest(self.release))
+        text = image_release.render_acceptance(image_release.load_manifest(self.release),
+                                               image_release.sha256_file(self.release / "release-manifest.json"))
         cases = {
-            "another schema": (text.replace("SCHEMA=2", "SCHEMA=3"), "schema"),
+            "another schema": (text.replace("SCHEMA=3", "SCHEMA=2"), "schema"),
             "a missing key": (text.replace("DECKARIUM_IMAGE_ACCEPTED_PAGE_SIZE=4096\n", ""), "keys differ"),
+            "a missing manifest digest": (
+                "".join(line + "\n" for line in text.splitlines() if "MANIFEST_SHA256" not in line), "keys differ"),
             "a key beside an empty release": (
-                "DECKARIUM_IMAGE_ACCEPTED_SCHEMA=2\nDECKARIUM_IMAGE_ACCEPTED_RELEASE_ID=''\n"
+                "DECKARIUM_IMAGE_ACCEPTED_SCHEMA=3\nDECKARIUM_IMAGE_ACCEPTED_RELEASE_ID=''\n"
                 "DECKARIUM_IMAGE_ACCEPTED_PAGE_SIZE=4096\n", "carries other fields"),
         }
         for name, (content, message) in cases.items():
@@ -467,12 +746,34 @@ class Acceptance(ReleaseCase):
 
     def test_each_descriptor_field_binds_the_release(self) -> None:
         manifest = image_release.load_manifest(self.release)
-        for key, value in image_release.acceptance_values(manifest).items():
+        digest = image_release.sha256_file(self.release / "release-manifest.json")
+        for key, value in image_release.acceptance_values(manifest, digest).items():
             with self.subTest(key=key):
-                altered = dict(image_release.acceptance_values(manifest))
+                altered = dict(image_release.acceptance_values(manifest, digest))
                 altered[key] = "0" if value != "0" else "1"
                 with failure(self, key):
-                    image_release.verify_acceptance(manifest, altered)
+                    image_release.verify_acceptance(manifest, altered, digest)
+
+    def test_the_descriptor_binds_the_whole_manifest(self) -> None:
+        # A manifest edit that keeps every field the descriptor lists, and the files, consistent.
+        self.fixture.accept(self.release)
+        descriptor = self.repo / image_release.DESCRIPTOR
+        image_release.verify_release(self.release, self.repo, descriptor=descriptor)
+        self.rewrite(self.release, lambda m: m["producer"]["options"].append("another option"))
+        with failure(self, "MANIFEST_SHA256"):
+            image_release.verify_release(self.release, self.repo, descriptor=descriptor)
+
+    def test_a_same_length_change_of_any_payload_fails_against_the_descriptor(self) -> None:
+        self.fixture.accept(self.release)
+        descriptor = self.repo / image_release.DESCRIPTOR
+        for relative in ("guest/disk-policy.json", "inventory/licences.tsv"):
+            with self.subTest(relative=relative):
+                path = self.release / relative
+                original = path.read_bytes()
+                path.write_bytes(original[:-2] + (b"x" if original[-2:-1] != b"x" else b"y") + original[-1:])
+                with failure(self, "payload digest differs"):
+                    image_release.verify_release(self.release, self.repo, descriptor=descriptor)
+                path.write_bytes(original)
 
     def test_print_acceptance_checks_and_prints_only_the_descriptor(self) -> None:
         result = subprocess.run(
@@ -480,7 +781,8 @@ class Acceptance(ReleaseCase):
              "--print-acceptance", "--repository", str(self.repo)],
             check=False, capture_output=True, text=True, stdin=subprocess.DEVNULL)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, image_release.render_acceptance(image_release.load_manifest(self.release)))
+        self.assertEqual(result.stdout, image_release.render_acceptance(
+            image_release.load_manifest(self.release), image_release.sha256_file(self.release / "release-manifest.json")))
         self.assertFalse((self.repo / ".build/deckarium/releases").exists())
 
     def test_a_remote_source_is_refused(self) -> None:
@@ -513,7 +815,7 @@ class Acceptance(ReleaseCase):
         with (self.release / "guest/system.erofs").open("r+b") as stream:
             stream.seek(-1, 2)
             stream.write(b"!")
-        with failure(self, "does not match the digest"):
+        with failure(self, "payload digest differs"):
             self.fixture.install(self.release)
         self.assertEqual(list((self.repo / ".build/deckarium/releases").glob(".*")), [])
 
@@ -559,11 +861,27 @@ class Stage(ReleaseCase):
         with (staged / "guest/system.erofs").open("r+b") as stream:
             stream.seek(-1, 2)
             stream.write(b"!")
-        with failure(self, "does not match the digest"):
+        with failure(self, "differs in digest"):
             image_release.verify_staged(staged)
         shutil.copyfile(installed / "guest/system.erofs", staged / "guest/system.erofs")
         (staged / "guest/disk-policy.json").write_text('{"data_layout": 2}\n')
         with failure(self, "differs in size|is not the release"):
+            image_release.verify_staged(staged, installed)
+        shutil.copyfile(installed / "guest/disk-policy.json", staged / "guest/disk-policy.json")
+        policy = staged / "guest/disk-policy.json"
+        original = policy.read_bytes()
+        policy.write_bytes(original[:-2] + (b"x" if original[-2:-1] != b"x" else b"y") + original[-1:])
+        with failure(self, "differs in digest"):
+            image_release.verify_staged(staged)
+
+    def test_a_staged_manifest_that_is_not_the_releases_fails_against_the_release(self) -> None:
+        # The staged files' digests come from the manifest, so only the release can vouch for the manifest itself.
+        installed, staged, _ = self.fixture.accepted()
+        manifest = json.loads((staged / "release-manifest.json").read_text())
+        manifest["published_at_utc"] = "2020-01-01T00:00:00Z"
+        (staged / "release-manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+        image_release.verify_staged(staged)
+        with failure(self, "the staged release-manifest.json is not the release's"):
             image_release.verify_staged(staged, installed)
 
     def test_an_extra_staged_file_fails_verification(self) -> None:

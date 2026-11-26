@@ -88,7 +88,7 @@ def main(argv: list[str] | None = None) -> int:
         source = arguments.release.resolve()
         manifest = release.verify_release(source, repository)
         values = release.read_acceptance(acceptance)
-        if values is None or values != release.acceptance_values(manifest):
+        if values is None or values != release.acceptance_values(manifest, release.sha256_file(source / release.MANIFEST)):
             note = " (not accepted: the archive check refuses it)"
     stage(source, output, repository)
     print(f"staged {manifest['product_family']} {manifest['release_id']}{note}: {output}")

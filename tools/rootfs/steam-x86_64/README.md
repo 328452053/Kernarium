@@ -86,12 +86,19 @@ tools/rootfs/steam-x86_64/stage-system-image.py
 
 [`image_release.py`](image_release.py) owns the manifest and the verifier;
 [`metadata/release-manifest.schema.json`](metadata/release-manifest.schema.json)
-describes the manifest. The publisher refuses a candidate that was not built
-from this commit's lock and input files. Accepting is the commit of
+describes the manifest, which records a candidate and the digest of every
+payload. `build.sh` extracts each sealed image and audits the extraction; the
+candidate carries that audit's receipt, which names the image's digest. The
+publisher hashes the image once as it stages it and refuses the candidate unless
+that digest is the candidate's sum and the receipt's, the receipt names this
+commit's audit script and lock, the image's superblock accounts for the whole
+file, and the build consumed exactly this commit's input files and built the
+guest graphics runtime from the pinned sources. Accepting is the commit of
 [`metadata/accepted-release.env`](metadata/accepted-release.env), whose text
-`--print-acceptance` prints: the release ID, the digests of the image and of the
-installer, the data layout, the kernel and the Git object ID of every path in
-[`metadata/input-paths.tsv`](metadata/input-paths.tsv). `--install` copies the
+`--print-acceptance` prints: the release ID, the digests of the manifest, the
+image and the installer, the data layout, the kernel and the Git object ID of
+every path in [`metadata/input-paths.tsv`](metadata/input-paths.tsv). The
+manifest's installer fields are the lock's, and its disk policy is the tracked one. `--install` copies the
 accepted release below `.build/deckarium/releases`, and
 `stage-system-image.py` stages it as `.build/deckarium-system` (the manifest,
 the image, `guest/disk-policy.json` and the licence inventory), which an

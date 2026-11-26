@@ -33,7 +33,7 @@ def reject_nonlocal_syntax(raw: str) -> None:
 
 def print_acceptance(source: Path, repository: Path) -> str:
     manifest = release.verify_release(source, repository)
-    text = release.render_acceptance(manifest)
+    text = release.render_acceptance(manifest, release.sha256_file(source / release.MANIFEST))
     with tempfile.TemporaryDirectory(prefix="print-acceptance.") as scratch:
         descriptor = Path(scratch) / "accepted-release.env"
         descriptor.write_text(text, encoding="utf-8")
