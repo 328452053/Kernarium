@@ -7,6 +7,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <filesystem>
 #include <optional>
 #include <string>
@@ -193,50 +194,108 @@ struct ImageRequest {
 
 namespace detail {
 
+/* How much work resolvedName does at most: the components it applies, the
+ * links it follows, and the length of the name it returns. A path that needs
+ * more is not resolved. */
+inline constexpr std::size_t mostResolvedComponents = 4096;
+inline constexpr int mostResolvedLinks = 40;
+
 /* Where `given` leads when something opens it for writing, for a name that is
- * not there yet too: made absolute against the working directory, a link
- * followed even when it leads nowhere (opening it creates what it names), and
- * every directory that exists resolved, so that a symlinked parent (/var for
- * /private/var) makes no second name. The part that is not there is kept as
- * written. */
+ * not there yet too. It is made absolute against the working directory, then
+ * applied one component at a time, so that a link, even one that leads
+ * nowhere (opening it creates what it names), is followed before the next
+ * component, and a ".." is the parent of the directory the path has reached
+ * and never of the name of a link: "A/dirlink/../x" is the parent of what
+ * dirlink points to, not "A/x". What is not there is kept as written, a ".."
+ * in it undoing the name before it. Returns the name made absolute and
+ * otherwise as given, as it does on any error, when a limit is reached (a loop
+ * of links, a path of more than mostResolvedComponents components, more than
+ * mostResolvedLinks links, a name longer than PATH_MAX): the work is bounded
+ * whatever the links lead to. */
 [[nodiscard]] inline std::filesystem::path resolvedName(
     const std::filesystem::path& given)
 {
     namespace fs = std::filesystem;
     std::error_code failure;
-    fs::path path = fs::absolute(given, failure);
+    const fs::path start = fs::absolute(given, failure);
     if (failure)
-        return given.lexically_normal();
-    for (int hop = 0; hop < 40; ++hop) {
-        const auto status = fs::symlink_status(path, failure);
-        if (failure || status.type() != fs::file_type::symlink)
-            break;
-        const auto target = fs::read_symlink(path, failure);
-        if (failure)
-            break;
-        path = (target.is_absolute() ? target : path.parent_path() / target)
-                   .lexically_normal();
+        return given;
+    /* relative_path() makes a new path each time it is called, so both
+     * iterators of a range are taken from one named object. */
+    const fs::path startRest = start.relative_path();
+    std::deque<fs::path> pending(startRest.begin(), startRest.end());
+    if (pending.size() > mostResolvedComponents)
+        return start;
+    /* The directory reached, which has no link in it, and the names beyond it
+     * that are not there. */
+    fs::path reached = start.root_path();
+    std::vector<fs::path> absent;
+    int links = 0;
+    std::size_t applied = 0;
+    while (!pending.empty()) {
+        if (++applied > mostResolvedComponents)
+            return start;
+        const fs::path part = pending.front();
+        pending.pop_front();
+        if (part.empty() || part == ".")
+            continue;
+        if (part == "..") {
+            if (!absent.empty())
+                absent.pop_back();
+            else
+                reached = reached.parent_path();
+            continue;
+        }
+        if (!absent.empty()) {
+            absent.push_back(part);
+            continue;
+        }
+        const fs::path candidate = reached / part;
+        const auto status = fs::symlink_status(candidate, failure);
+        if (failure || status.type() == fs::file_type::not_found) {
+            absent.push_back(part);
+            continue;
+        }
+        if (status.type() != fs::file_type::symlink) {
+            reached = candidate;
+            continue;
+        }
+        const fs::path target = fs::read_symlink(candidate, failure);
+        if (failure || ++links > mostResolvedLinks)
+            return start;
+        if (target.is_absolute())
+            reached = target.root_path();
+        const fs::path targetRest = target.relative_path();
+        const std::vector<fs::path> steps(targetRest.begin(), targetRest.end());
+        if (pending.size() + steps.size() > mostResolvedComponents)
+            return start;
+        for (auto step = steps.rbegin(); step != steps.rend(); ++step)
+            pending.push_front(*step);
     }
-    const auto resolved = fs::weakly_canonical(path, failure);
-    return failure ? path.lexically_normal() : resolved;
+    const auto canonical = fs::weakly_canonical(reached, failure);
+    fs::path resolved = failure ? reached : canonical;
+    for (const auto& name : absent)
+        resolved /= name;
+    if (resolved.native().size() > PATH_MAX)
+        return start;
+    return resolved;
 }
 
-/* Whether two paths are one file: the same name, the same file as the file
+/* Whether two paths are one file: the same text, the same file as the file
  * system sees it (links, hard links, a name that differs in case where the
- * volume ignores it) when both exist, or, when one is not there yet, the same
- * name once its existing directories are resolved. A name that differs only in
- * a way the file system ignores is seen to be one file only when both exist
- * (see sessionRecordNamesADisk). */
+ * volume ignores it) when both exist, or the same name once each is resolved
+ * (resolvedName). Two names that differ in a way the file system ignores are
+ * seen to be one file only when both exist (see sessionRecordNamesADisk). */
 [[nodiscard]] inline bool sameFile(
     const std::string& left, const std::string& right)
 {
     if (left.empty() || right.empty())
         return false;
+    if (left == right)
+        return true;
     std::error_code failure;
     const std::filesystem::path first {left};
     const std::filesystem::path second {right};
-    if (first.lexically_normal() == second.lexically_normal())
-        return true;
     if (std::filesystem::equivalent(first, second, failure) && !failure)
         return true;
     return resolvedName(first) == resolvedName(second);

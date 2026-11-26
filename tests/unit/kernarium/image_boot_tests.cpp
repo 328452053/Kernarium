@@ -18,6 +18,7 @@
 #include <string>
 #include <vector>
 
+#include <limits.h>
 #include <unistd.h>
 
 namespace {
@@ -627,6 +628,195 @@ void aSessionRecordIsNotADiskThroughAnotherNameOfAFileNotThereYet()
     require(!sessionRecordNamesADisk(other));
 }
 
+/* Whether a request over this image and data disk that names this record is
+ * read (true), or refused for the record (false). */
+bool recordIsRead(const fs::path& image, const fs::path& disk,
+                  const fs::path& record)
+{
+    const auto imageName = image.string();
+    const auto diskName = disk.string();
+    const auto recordName = record.string();
+    auto boot = imageRequest(imageName.c_str(), diskName.c_str());
+    boot.session_record_path = recordName.c_str();
+    std::string error;
+    const auto request = readImageRequest(boot, error);
+    require(request.has_value() || contains(error, "session_record_path"));
+    return request.has_value();
+}
+
+/* A ".." after a link is the parent of the directory the link leads to, not of
+ * the link's name: A/dirlink/../data.img, with A/dirlink a link to B/C, is
+ * B/data.img. Folding it into A/data.img before following dirlink refused a
+ * record that the guest's data disk is not, and opening it creates B/data.img.
+ * A link that leads nowhere (the record is a link to that name) is followed in
+ * the same order. */
+void aDotDotAfterALinkIsTheParentOfWhereTheLinkLeads()
+{
+    const uml::testing::ScratchSubdirectory scratch {"uml-image-boot-tests.XXXXXX"};
+    const auto image = scratch.path() / "image.erofs";
+    {
+        std::ofstream stream {image};
+        stream << "x";
+    }
+    const auto a = scratch.path() / "A";
+    const auto b = scratch.path() / "B";
+    fs::create_directories(a);
+    fs::create_directories(b / "C");
+    fs::create_directory_symlink(b / "C", a / "dirlink");
+    const auto disk = a / "data.img";
+    require(!fs::exists(disk) && !fs::exists(b / "data.img"));
+    /* The name itself, the same name as a link that leads nowhere (relative to
+     * the directory the link is in, so through dirlink from there), and the
+     * absolute one. */
+    const auto direct = a / "dirlink" / ".." / "data.img";
+    const auto relativeLink = scratch.path() / "record-relative";
+    const auto absoluteLink = scratch.path() / "record-absolute";
+    fs::create_symlink("A/dirlink/../data.img", relativeLink);
+    fs::create_symlink(direct, absoluteLink);
+    require(!fs::exists(relativeLink) && !fs::exists(absoluteLink));
+    const std::vector<fs::path> records {direct, relativeLink, absoluteLink};
+    for (const auto& record : records)
+        require(recordIsRead(image, disk, record));
+
+    /* Where the OS leads each of them is B, not A: made, the data disk is not
+     * the record, and the record is the file that opening it creates. */
+    uml::block::prepareImageDataDisk(disk, 16);
+    const auto size = fs::file_size(disk);
+    require(size > 0);
+    for (const auto& record : records) {
+        ImageRequest request;
+        request.image = image.string();
+        request.dataDisk = disk.string();
+        request.sessionRecord = record.string();
+        require(!sessionRecordNamesADisk(request));
+        require(recordIsRead(image, disk, record));
+    }
+    {
+        std::ofstream record {relativeLink, std::ios::trunc};
+        record << "log";
+    }
+    require(fs::exists(b / "data.img") && !fs::equivalent(b / "data.img", disk));
+    require(fs::file_size(disk) == size);
+}
+
+/* The mirror: the same shape, with the link leading to a directory inside A,
+ * is A/data.img, the data disk, and stays refused, before the disk is made
+ * (by name) and after (by the file system). */
+void aDotDotAfterALinkToADirectoryOfTheSameParentIsStillTheDisk()
+{
+    const uml::testing::ScratchSubdirectory scratch {"uml-image-boot-tests.XXXXXX"};
+    const auto image = scratch.path() / "image.erofs";
+    {
+        std::ofstream stream {image};
+        stream << "x";
+    }
+    const auto a = scratch.path() / "A";
+    fs::create_directories(a / "sub");
+    fs::create_directory_symlink(a / "sub", a / "dirlink");
+    const auto disk = a / "data.img";
+    require(!fs::exists(disk));
+    const auto direct = a / "dirlink" / ".." / "data.img";
+    const auto relativeLink = scratch.path() / "record-relative";
+    const auto absoluteLink = scratch.path() / "record-absolute";
+    fs::create_symlink("A/dirlink/../data.img", relativeLink);
+    fs::create_symlink(direct, absoluteLink);
+    const std::vector<fs::path> records {direct, relativeLink, absoluteLink};
+    for (const auto& record : records)
+        require(!recordIsRead(image, disk, record));
+    uml::block::prepareImageDataDisk(disk, 16);
+    for (const auto& record : records) {
+        ImageRequest request;
+        request.image = image.string();
+        request.dataDisk = disk.string();
+        request.sessionRecord = record.string();
+        require(sessionRecordNamesADisk(request));
+        require(!recordIsRead(image, disk, record));
+    }
+}
+
+/* What resolving a name costs is bounded, whatever the links lead to: more
+ * than 40 links, a loop of links, more than 4096 components (in the name or
+ * brought by links), a name longer than PATH_MAX. The name is then left as it
+ * was made absolute, which is a name no disk has, and it returns. */
+void resolvingAPathIsBounded()
+{
+    const uml::testing::ScratchSubdirectory scratch {"uml-image-boot-tests.XXXXXX"};
+    const auto real = scratch.path() / "real";
+    const auto linked = scratch.path() / "linked";
+    fs::create_directory(real);
+    fs::create_directory_symlink(real, linked);
+    const auto resolvedTo = [](const fs::path& name) {
+        return detail::resolvedName(name);
+    };
+    const auto expected = resolvedTo(real / "x");
+    require(expected != fs::absolute(linked / "x"));
+    const auto resolves = [&](const fs::path& name) {
+        return resolvedTo(name) == expected;
+    };
+    const auto isLeftAsItIs = [&](const fs::path& name) {
+        return resolvedTo(name) == fs::absolute(name);
+    };
+    const auto dots = [](std::size_t count) {
+        std::string text;
+        for (std::size_t i = 0; i < count; ++i)
+            text += "./";
+        return text;
+    };
+    require(resolves(linked / "x"));
+
+    /* A loop of links, a link to itself. */
+    fs::create_symlink("loop-b", scratch.path() / "loop-a");
+    fs::create_symlink("loop-a", scratch.path() / "loop-b");
+    fs::create_symlink("loop-self", scratch.path() / "loop-self");
+    require(isLeftAsItIs(scratch.path() / "loop-a"));
+    require(isLeftAsItIs(scratch.path() / "loop-a" / "x"));
+    require(isLeftAsItIs(scratch.path() / "loop-self"));
+    ImageRequest request;
+    request.image = (scratch.path() / "image.erofs").string();
+    request.dataDisk = (real / "data.img").string();
+    request.sessionRecord = (scratch.path() / "loop-a").string();
+    require(!sessionRecordNamesADisk(request));
+
+    /* A chain: 30 links are followed, 45 are not (40 are allowed, and the
+     * links in the name of the scratch directory count too). c<i> leads to
+     * c<i+1>, the last to a name that is not there. */
+    for (int i = 0; i < 45; ++i) {
+        const auto name = scratch.path() / ("c" + std::to_string(i));
+        if (i < 44)
+            fs::create_symlink("c" + std::to_string(i + 1), name);
+        else
+            fs::create_symlink("real/x", name);
+    }
+    require(resolves(scratch.path() / "c15"));
+    require(isLeftAsItIs(scratch.path() / "c0"));
+    require(!resolves(scratch.path() / "c0"));
+
+    /* A name of more than 4096 components, or of 4096. */
+    require(resolves(linked / (dots(100) + "x")));
+    require(resolves(linked / (dots(4000) + "x")));
+    require(isLeftAsItIs(linked / (dots(4100) + "x")));
+    require(isLeftAsItIs(linked / (dots(100000) + "x")));
+
+    /* Components brought by links: each of these leads through 450 dots, and
+     * the components of all of them are counted. */
+    for (int i = 0; i < 12; ++i) {
+        const auto name = scratch.path() / ("d" + std::to_string(i));
+        if (i < 11)
+            fs::create_symlink(dots(450) + "d" + std::to_string(i + 1), name);
+        else
+            fs::create_symlink("real/x", name);
+    }
+    require(resolves(scratch.path() / "d8"));
+    require(isLeftAsItIs(scratch.path() / "d0"));
+
+    /* A name that is longer than a path can be. */
+    std::string deep;
+    while (deep.size() <= static_cast<std::size_t>(PATH_MAX))
+        deep += "a/";
+    require(isLeftAsItIs(linked / (deep + "x")));
+    require(resolves(linked / "a" / ".." / "x"));
+}
+
 /* Case on a volume that ignores it: two names of a file that is not there yet
  * differ, and are one file only once it is, which the second question sees. */
 void aSessionRecordThatDiffersInCaseIsADiskOnceTheDiskIsMade()
@@ -712,6 +902,11 @@ int main()
          aSessionRecordIsNotADiskThroughAnotherNameOfAFileNotThereYet},
         {"a-session-record-that-differs-in-case-is-a-disk-once-the-disk-is-made",
          aSessionRecordThatDiffersInCaseIsADiskOnceTheDiskIsMade},
+        {"a-dot-dot-after-a-link-is-the-parent-of-where-the-link-leads",
+         aDotDotAfterALinkIsTheParentOfWhereTheLinkLeads},
+        {"a-dot-dot-after-a-link-to-a-directory-of-the-same-parent-is-still-the-disk",
+         aDotDotAfterALinkToADirectoryOfTheSameParentIsStillTheDisk},
+        {"resolving-a-path-is-bounded", resolvingAPathIsBounded},
         {"the-kernel-arguments-name-the-three-disks-in-order",
          theKernelArgumentsNameTheThreeDisksInOrder},
     };
