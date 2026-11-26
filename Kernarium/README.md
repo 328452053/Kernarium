@@ -32,7 +32,13 @@ into this application and into Andarium.
 
 Kernarium uses `6.18`-series runtime frameworks for Linux
 (`KRuntime_6_18_4K`) and Android (`KRuntime_Android_6_18_4K`), both with 4 KiB
-guest pages. Their names stay stable across patch releases and kernel commits,
+guest pages. A third, `KRuntime_X86_64_6_18_4K` (guest flavour
+`KERNARIUM_RUNTIME_GUEST_LINUX_X86_64`, runtime API 49), is the x86_64 kernel
+slice: it boots as the Linux runtime does, from the x86_64 boot base and an
+image of x86-64 userspace, and executes the gadget engine alone, with no
+FEXCore. `package-ios-frameworks.sh --runtimes x86_64` packages it for an
+application that embeds it, and no other framework carries the x86-64 engine.
+Their names stay stable across patch releases and kernel commits,
 and each carries its kernel ELF in signed Mach-O `__TEXT` (see the
 [architecture](../docs/architecture.md#memory-and-executable-code)). The
 application embeds every framework, links none at launch, and loads exactly
