@@ -1024,8 +1024,14 @@ the reference screens at every size each device offers (inside the safe area,
 the picture's hint band clear, every hit region at least 44 by 44 points and
 none overlapping another, the system buttons and stick keys clear of the
 sticks' rings, nothing over the picture upright), the design's measured
-positions, the hit test and the edge keep-out. `deckarium-capture-screens`
-(tooling) checks the plan of the capture script without a Simulator.
+positions, the hit test and the edge keep-out. A sweep restates those rules
+without the layout's own validator over every iPhone iOS 26 runs on (with
+Display Zoom, both orientations) and a grid of iPad and Mac window sizes and
+safe areas: each is laid out by the rules or reports that it does not fit, and
+every window at or above the
+[stated minimum](../Deckarium/README.md#on-screen-gamepad-geometry) fits.
+`deckarium-capture-screens` (tooling) checks the plan of the capture script
+without a Simulator.
 
 The application builds with Xcode (`DeckariumPreview` is the Simulator build,
 `Deckarium` the device application, [targets](../Deckarium/README.md#targets)).
