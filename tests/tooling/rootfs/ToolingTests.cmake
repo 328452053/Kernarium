@@ -40,6 +40,23 @@ uml_add_tooling_test(
     LABELS rootfs;steam;x86_64;audit
     TIMEOUT 60)
 
+# The image release: manifest and schema, the input list, publish, verify,
+# accept and stage, on a synthetic repository and build output.
+uml_add_tooling_test(
+    NAME rootfs-steam-x86-64-release
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_steam_x86_64_release.py
+    LABELS rootfs;steam;x86_64;audit
+    TIMEOUT 240)
+
+# scripts/check-embedded-artifacts.py --deckarium-image.
+uml_add_tooling_test(
+    NAME rootfs-steam-x86-64-embedded-image
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_steam_x86_64_embedded.py
+    LABELS rootfs;steam;x86_64;audit
+    TIMEOUT 240)
+
 uml_add_tooling_test(
     NAME rootfs-producer-helpers
     COMMAND ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_producer.sh
