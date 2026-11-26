@@ -94,6 +94,10 @@ add_library(KernariumRuntime SHARED
     KernariumRuntime.h
     KernariumRuntime.mm)
 uml_declare_architecture_target(KernariumRuntime app)
+# A local that hides another of the boot function once handed the emulator a
+# null rootfs; the boot function is warning-clean for it and stays so.
+set_source_files_properties(KernariumRuntime.mm PROPERTIES
+    COMPILE_OPTIONS -Wshadow)
 
 # The release runtime boots only the desktop and keeps the stock ADB
 # authorization prompt. The automation runtime, which only test and benchmark

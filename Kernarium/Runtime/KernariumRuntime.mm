@@ -286,7 +286,7 @@ void wakeGuestForLocation()
         return;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         {
-            std::lock_guard lifecycle(emulatorLifecycleMutex);
+            std::lock_guard hold(emulatorLifecycleMutex);
             if (activeEmulator != nullptr)
                 uml_emulator_wake(activeEmulator);
         }
@@ -364,7 +364,7 @@ void wakeGuestForHardwareInput()
             false, true, std::chrono::steady_clock::now()))
         return;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        std::lock_guard lifecycle(emulatorLifecycleMutex);
+        std::lock_guard hold(emulatorLifecycleMutex);
         if (activeEmulator != nullptr)
             uml_emulator_wake(activeEmulator);
     });
@@ -2653,9 +2653,6 @@ int runtimeRun(
             std::fprintf(stderr, "Kernarium: %s\n", refusal.c_str());
             return -UML_EMULATOR_INVALID_ARGUMENT;
         }
-        /* The image boot has no rootfs of the emulator's: its image is a disk
-         * argument of the guest's own. */
-        const char* rootfsPath = nullptr;
         if (shapes == kernarium::imageboot::imageShape) {
             std::string reason;
             auto image = kernarium::imageboot::readImageRequest(*boot, reason);
@@ -2685,28 +2682,28 @@ int runtimeRun(
             }
             request.image = std::move(*image);
         } else {
-            const char* rootfsPath = boot->rootfs_path;
-            const char* overlayPath = boot->overlay_path;
-            if (!usableFile(rootfsPath) || !immutableExt4Rootfs(rootfsPath) ||
+            const char* const rootfs = boot->rootfs_path;
+            const char* const overlayPath = boot->overlay_path;
+            if (!usableFile(rootfs) || !immutableExt4Rootfs(rootfs) ||
                 !usableFile(overlayPath)) {
                 std::fputs("Kernarium: invalid rootfs or overlay path\n", stderr);
                 return -UML_EMULATOR_INVALID_ARGUMENT;
             }
             /* Both are named in UBD kernel arguments, which cannot carry a path
              * with whitespace, a quote, a comma or a colon as itself. */
-            if (!uml::block::usable_ubd_path(rootfsPath) ||
+            if (!uml::block::usable_ubd_path(rootfs) ||
                 !uml::block::usable_ubd_path(overlayPath)) {
                 std::fprintf(
                     stderr,
                     "Kernarium: %s cannot be named on the kernel command line; "
                     "rename it without spaces, quotes, commas or colons\n",
-                    uml::block::usable_ubd_path(rootfsPath) ? overlayPath
-                                                            : rootfsPath);
+                    uml::block::usable_ubd_path(rootfs) ? overlayPath
+                                                        : rootfs);
                 return -UML_EMULATOR_INVALID_ARGUMENT;
             }
-            request.rootfsPath = rootfsPath;
+            request.rootfsPath = rootfs;
             request.overlayPath = overlayPath;
-            request.derivativeRootfs = ext4Rootfs(rootfsPath);
+            request.derivativeRootfs = ext4Rootfs(rootfs);
         }
 #endif
         /* A stop asked for before this run is not carried into it, and the
@@ -2867,6 +2864,13 @@ int runtimeRun(
             if (initrd)
                 request.initrdArgument = initrd->kernelArgument();
 #endif
+#if !KERNARIUM_RUNTIME_ANDROID_GUEST
+            /* What the emulator takes as its own rootfs is the request's, the
+             * one the command line check read (requireKernelCommandLineFits):
+             * a Linux boot's rootfs, and for an image boot nothing, its image
+             * being a disk argument of the guest's own. */
+            const std::string emulatorRootfs = request.rootfsPath;
+#endif
             /* Every boot's device services end before guest RAM is released. */
             RestartableGuest guest {
                 std::move(request),
@@ -2882,7 +2886,8 @@ int runtimeRun(
 #if KERNARIUM_RUNTIME_ANDROID_GUEST
                 .rootfs_path = nullptr,
 #else
-                .rootfs_path = rootfsPath,
+                .rootfs_path = emulatorRootfs.empty()
+                    ? nullptr : emulatorRootfs.c_str(),
 #endif
                 .kernel_image = uml_elf_start,
                 .kernel_image_size = static_cast<std::size_t>(
@@ -3107,7 +3112,7 @@ void runtimeCancelTouch(uint32_t slot)
 void wakeGuestAsync()
 {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        std::lock_guard lifecycle(emulatorLifecycleMutex);
+        std::lock_guard hold(emulatorLifecycleMutex);
         if (activeEmulator != nullptr)
             uml_emulator_wake(activeEmulator);
     });
@@ -3411,7 +3416,7 @@ int runtimeConnectVsock(uint32_t port, uint32_t timeoutMilliseconds)
      * answer either, and the open times out. It can wait on the guest's
      * console, which is why this call leaves the main thread. */
     {
-        std::lock_guard lifecycle(emulatorLifecycleMutex);
+        std::lock_guard hold(emulatorLifecycleMutex);
         if (activeEmulator != nullptr)
             uml_emulator_wake(activeEmulator);
     }
