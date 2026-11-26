@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <iterator>
+#include <limits>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -552,6 +553,30 @@ void testGrowThatCannotCloneLeavesTheDisk(const fs::path &directory)
 	fs::remove(path);
 }
 
+/* The capacity a size states is compared before it is narrowed to 32 bits: a
+ * size of 2^32 GiB and more once wrapped into the range. An APFS volume refuses
+ * to make a file that large, so the size is tested as the number it is. */
+void testCapacityOfSize()
+{
+	const auto kind = block::imageDataDiskKind();
+	for (const std::uint64_t gib : {4ULL, 5ULL, 100ULL, 2047ULL, 2048ULL})
+		require(block::capacityOfSize(kind, gib * gibibyte) == gib);
+	const std::uint64_t wrap = std::uint64_t{1} << 32;
+	for (const std::uint64_t gib :
+	     {0ULL, 1ULL, 3ULL, 2049ULL, 4095ULL, wrap, wrap + 4U, wrap + 2048U,
+	      2U * wrap + 8U, std::uint64_t{1} << 33,
+	      std::numeric_limits<std::uint64_t>::max() / gibibyte})
+		requireThrows<std::invalid_argument>(
+			[&] { (void)block::capacityOfSize(kind, gib * gibibyte); },
+			"a size outside the range was accepted");
+	/* Not a whole number of GiB, whatever the size. */
+	for (const std::uint64_t bytes :
+	     {4U * gibibyte + sectorSize, 4U * gibibyte - 1U, std::uint64_t{0} + 1U,
+	      (wrap + 4U) * gibibyte + 1U, std::numeric_limits<std::uint64_t>::max()})
+		requireThrows<std::invalid_argument>(
+			[&] { (void)block::capacityOfSize(kind, bytes); });
+}
+
 /* A file the caller supplied is never a staging file: whatever it is called, a
  * start leaves it as it is. The names a disk was once staged under were
  * ".<disk>.new.<pid>" and ".<disk>.grow.<pid>", and a seed or an image of that
@@ -620,6 +645,7 @@ int main(int argc, char *argv[])
 	testGrow(fresh("grow"));
 	testGrowInPlace(fresh("in-place"));
 	testGrowThatCannotCloneLeavesTheDisk(fresh("cannot-clone"));
+	testCapacityOfSize();
 	testStagingNames(fresh("staging"));
 	return 0;
 }

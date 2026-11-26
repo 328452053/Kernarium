@@ -46,6 +46,11 @@ struct PreparedDisk {
 	std::uint32_t capacityGiB;
 };
 
+/* The capacity in GiB that a file of `bytes` bytes states for a disk of this
+ * kind: a whole number of GiB within the kind's range. Throws
+ * std::invalid_argument otherwise, whatever the size, however large. */
+std::uint32_t capacityOfSize(const SparseGptDisk &kind, std::uint64_t bytes);
+
 /* Checks `path`: a regular file, not a link, readable and writable by this
  * process, at a path a UBD specification can carry, whose size is a whole
  * number of GiB within the kind's range and whose partition metadata is

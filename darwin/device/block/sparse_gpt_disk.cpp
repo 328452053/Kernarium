@@ -110,7 +110,7 @@ void writeDisk(const Descriptor &disk, const GptImage &image,
 		failWith(errno, "cannot flush the " + label);
 }
 
-void requireRange(const SparseGptDisk &kind, std::uint32_t gib)
+void requireRange(const SparseGptDisk &kind, std::uint64_t gib)
 {
 	if (gib < kind.minimumGiB || gib > kind.maximumGiB)
 		throw std::invalid_argument(
@@ -132,6 +132,18 @@ bool lockedByAnotherProcess(const std::filesystem::path &path)
 	return request.l_type != F_UNLCK;
 }
 
+std::uint32_t capacityOfSize(const SparseGptDisk &kind, std::uint64_t bytes)
+{
+	if (bytes % gibibyte != 0)
+		throw std::invalid_argument(
+			"the " + kind.label + " is not a whole number of GiB");
+	const auto gib = bytes / gibibyte;
+	/* Compared as the 64-bit count it is: narrowed first, a size of 2^32 GiB and
+	 * more would wrap into the range. */
+	requireRange(kind, gib);
+	return static_cast<std::uint32_t>(gib);
+}
+
 std::uint32_t validateDisk(const SparseGptDisk &kind,
 			   const std::filesystem::path &path)
 {
@@ -148,16 +160,11 @@ std::uint32_t validateDisk(const SparseGptDisk &kind,
 	if (!usable_ubd_path(path.native()))
 		throw std::invalid_argument(
 			kind.label + " path is unusable as a UBD device");
-	const auto bytes = static_cast<std::uint64_t>(details.st_size);
-	if (bytes % gibibyte != 0)
-		throw std::invalid_argument(
-			"the " + kind.label + " is not a whole number of GiB");
-	const auto gib = bytes / gibibyte;
-	requireRange(kind, static_cast<std::uint32_t>(gib));
+	const auto gib = capacityOfSize(
+		kind, static_cast<std::uint64_t>(details.st_size));
 	const File disk(path);
-	android::verifyGpt(disk, kind.table(static_cast<std::uint32_t>(gib), &disk),
-			   "the " + kind.label);
-	return static_cast<std::uint32_t>(gib);
+	android::verifyGpt(disk, kind.table(gib, &disk), "the " + kind.label);
+	return gib;
 }
 
 void createDisk(const SparseGptDisk &kind, const std::filesystem::path &path,
