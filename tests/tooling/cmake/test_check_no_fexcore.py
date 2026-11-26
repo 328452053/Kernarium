@@ -179,7 +179,11 @@ def main() -> int:
 
     if failures:
         raise SystemExit("\n".join(failures))
-    print("the iOS FEXCore check accepted 2 and rejected 9 products")
+    accepted = sum(1 for case in cases if case[2] == 0)
+    print(
+        f"the iOS FEXCore check accepted {accepted} and rejected "
+        f"{len(cases) - accepted} of {len(cases)} cases"
+    )
     return 0
 
 
