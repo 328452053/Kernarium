@@ -111,6 +111,21 @@ that carries a name only Valve's client has, a second copy of the installer
 under any name, and anything beside the installer in its directory. It also
 rejects an installed desktop environment.
 
+The audit runs on the tree that is sealed and, in `build.sh`, on the extraction
+of the sealed file. It requires the tracked overlay byte for byte, as regular
+files of the tracked mode owned by root, and refuses a 32-bit ELF (an x86-64
+machine in a 32-bit class included), a setuid or setgid file outside the set
+Debian's packages ship, a file writable beyond its owner, an entry that belongs
+to anyone but root, the system account of its package or the uml user's own
+home, and a special file outside `/dev`. Every program and library (an ELF or
+executable file, wherever it is) and every file in a program directory
+(`usr/bin`, `usr/sbin`, `usr/games`, `usr/libexec`, `usr/local`, `opt`, `srv`,
+and the image's own `usr/share/uml-steam` and `usr/share/uml-vulkan`) must be
+named by an installed package's file list, the overlay, the guest graphics
+runtime's record or the build's own outputs. Data the system generates (caches,
+catalogs, byte code) outside those directories is not accounted for, and
+package contents are trusted as the pinned snapshot's packages installed them.
+
 - **Devices.** The system image is `ubd0` and the data disk `ubd1`.
 - **Storage.** The EROFS root stays read-only. The data disk is a raw GPT disk
   with one ext4 partition mounted at `/userdata`, whose `home` and `root` are
@@ -120,16 +135,26 @@ rejects an installed desktop environment.
   rest belong to the image and change with it.
 - **Installer.** The image holds the installer at
   `/usr/share/uml-steam/installer/steamrt64/steam`. The storage stage copies it
-  to `~/.local/share/Steam/steamrt64/steam` when the home has no client binary,
-  before the data disk is bound at `/home`; a home that has one is left alone,
-  since the client replaces its own installer by updating. A home whose client
-  was removed gets the installer again and keeps everything else.
+  to `~/.local/share/Steam/steamrt64/steam` when the home has no usable client,
+  before the data disk is bound at `/home`. The stage runs as root on a tree the
+  user owns, so it walks the disk through directory descriptors that follow no
+  link, stages the file exclusively, and sets its owner and mode before the
+  rename; the directories it creates belong to the user. A usable client (a
+  regular, non-empty, executable file) is never replaced, since the client
+  replaces its own installer by updating; an absent, empty, non-executable or
+  linked leaf is replaced, and a directory there is reported and left alone. A
+  full disk or an unexpected entry is logged and leaves no partial file; the
+  session then shows that the installer is missing and looks again every 15
+  seconds. The layout record and the bind sources are opened the same way.
 - **First start.** The client finds no installation and downloads and installs
   the current client onto the data disk, which the launcher shows as progress
-  on the boot splash. With no network the client refuses to start; the
-  launcher keeps the message on screen and starts it again every 15 seconds
-  until the network is up. Startup is abandoned only after 15 minutes without
-  any progress in Steam's bootstrap log.
+  on the boot splash. With no network the client refuses to start, in a line
+  its log calls fatal; the launcher classifies that line as offline, keeps the
+  message on screen and starts the client again every 15 seconds until the
+  network is up, as long as offline was the client's last word and no signal
+  killed it. Startup is abandoned after 15 minutes without progress, which is a
+  growing download count or a new phase in Steam's bootstrap log. SIGTERM and
+  SIGHUP stop the client's whole process group and the splash.
 - **Data layout.** `metadata/disk-policy.json` carries the data layout version
   (currently 2) and the disk capacities the host creates the data disk with.
   The storage stage records the version in `/userdata/.layout`, refuses a disk

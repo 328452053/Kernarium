@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Audit the Deckarium image: the system tree holds no file of Valve's but the installer."""
+"""Audit the Deckarium image: the system tree holds no file of Valve's but the installer.
+
+The tree is the extraction of the sealed image (`build.sh` audits both the tree it
+seals and the sealed file). Beyond the contract checks the audit accounts for every
+program and library: an ELF or executable file the packages, the tracked overlay or
+the build's own outputs do not name is refused, whatever its name.
+"""
 
 from __future__ import annotations
 
@@ -11,14 +17,17 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import sys
 
 HERE = Path(__file__).resolve().parent
+OVERLAY = HERE / "overlay"
 sys.path.insert(0, str(HERE))
 import steam_inputs as lockfile  # noqa: E402
 
 ELF_MACHINES = {3: "I386", 62: "AMD64", 183: "AArch64"}
+ELF_CLASS64, ELF_LITTLE_ENDIAN = 2, 1
 REQUIRED_ELF = (
     "usr/local/libexec/kernarium-screen",
     "usr/bin/lsof",
@@ -47,6 +56,42 @@ VALVE_NAMES = frozenset({
 })
 USER_VAR = ("log", "cache", "tmp", "spool", "lib/systemd", "lib/private", "lib/dbus", "lib/polkit-1")
 
+# The setuid and setgid files Debian's packages ship, with their modes: any other is refused.
+PRIVILEGED = {
+    "usr/bin/chage": 0o2755, "usr/bin/expiry": 0o2755, "usr/sbin/unix_chkpwd": 0o2755,
+    "usr/lib/dbus-1.0/dbus-daemon-launch-helper": 0o4754,
+    "usr/bin/chfn": 0o4755, "usr/bin/chsh": 0o4755, "usr/bin/gpasswd": 0o4755, "usr/bin/mount": 0o4755,
+    "usr/bin/newgrp": 0o4755, "usr/bin/passwd": 0o4755, "usr/bin/pkexec": 0o4755, "usr/bin/su": 0o4755,
+    "usr/bin/sudo": 0o4755, "usr/bin/umount": 0o4755, "usr/lib/polkit-1/polkit-agent-helper-1": 0o4755,
+}
+# Regular files belong to root, and to one of these groups where a package says so (the shadow
+# database, the login records, the system bus's helper). The uml user owns only its own home.
+FILE_GROUPS = ("shadow", "utmp", "messagebus")
+HOME_PATHS = ("home/uml", "usr/share/uml-steam/home-skel/uml")
+HOME_UID = HOME_GID = 1000
+# Directories may also belong to the system account of the package that owns them (below this id).
+SYSTEM_IDS = 1000
+# Programs and libraries are accounted for everywhere; any file at all, in these directories.
+PROGRAM_DIRECTORIES = ("usr/bin", "usr/sbin", "usr/games", "usr/libexec", "usr/local", "opt", "srv",
+                       "usr/share/uml-steam", "usr/share/uml-vulkan")
+# What the build puts in the tree that no package, the overlay or the Vulkan runtime's record names.
+BUILD_OUTPUTS = (
+    "usr/local/libexec/kernarium-screen",
+    "usr/lib/x86_64-linux-gnu/dri/uml_drv_video.so",
+    INSTALLER,
+    "usr/share/uml-steam/data-layout",
+    "usr/share/uml-steam/home-skel/uml/.bash_logout",
+    "usr/share/uml-steam/home-skel/uml/.bashrc",
+    "usr/share/uml-steam/home-skel/uml/.profile",
+    "usr/share/uml-vulkan/guest-runtime.json",
+)
+PACKAGE_SCRIPT = re.compile(r"^var/lib/dpkg/info/[^/]+\.(preinst|postinst|prerm|postrm|config)$")
+
+
+def entry_ids(status: os.stat_result, relative: str) -> tuple[int, int]:
+    """The owner and group of an image entry. The one place the tests substitute: they cannot chown."""
+    return status.st_uid, status.st_gid
+
 
 def walk_elf(root: Path) -> dict[str, str]:
     observed = {}
@@ -62,13 +107,16 @@ def walk_elf(root: Path) -> dict[str, str]:
                 header = stream.read(20)
             if not header.startswith(b"\x7fELF"):
                 continue
-            machine = int.from_bytes(header[18:20], "little")
-            if len(header) != 20 or header[5] != 1 or machine not in ELF_MACHINES:
+            if len(header) != 20:
                 raise RuntimeError(f"invalid ELF payload: {relative}")
+            machine = int.from_bytes(header[18:20], "little")
             if machine == 183:
                 raise RuntimeError(f"unexpected foreign ELF payload: {relative}")
             if machine == 3:
                 raise RuntimeError(f"unexpected i386 ELF payload: {relative}")
+            # A 32-bit class with the x86-64 machine is the x32 ABI, which the guest has no libraries for.
+            if machine != 62 or header[4] != ELF_CLASS64 or header[5] != ELF_LITTLE_ENDIAN:
+                raise RuntimeError(f"invalid ELF payload: {relative}")
             observed[relative] = ELF_MACHINES[machine]
     return observed
 
@@ -85,6 +133,8 @@ def check_installer(root: Path, lock: dict) -> None:
     status = installer.lstat()
     if not stat.S_ISREG(status.st_mode) or stat.S_IMODE(status.st_mode) != 0o755:
         raise RuntimeError("the installer is not a regular executable file")
+    if entry_ids(status, INSTALLER) != (0, 0):
+        raise RuntimeError("the installer is not owned by root")
     data = installer.read_bytes()
     try:
         lockfile.check_installer_member(data, lock)
@@ -119,25 +169,29 @@ def installer_copies(root: Path, lock: dict) -> list[str]:
     return sorted(found)
 
 
+def check_overlay(root: Path) -> None:
+    """The tracked overlay is in the image byte for byte, as regular files of the tracked mode owned by root."""
+    for path in sorted(OVERLAY.rglob("*")):
+        relative = path.relative_to(OVERLAY).as_posix()
+        if path.is_dir() and not path.is_symlink():
+            continue
+        status = (root / relative).lstat() if os.path.lexists(root / relative) else None
+        if path.is_symlink():
+            if status is None or not stat.S_ISLNK(status.st_mode) or os.readlink(root / relative) != os.readlink(path):
+                raise RuntimeError(f"the image's {relative} is not the overlay's link")
+            continue
+        if status is None or not stat.S_ISREG(status.st_mode):
+            raise RuntimeError(f"the image lacks the overlay's regular file {relative}")
+        if (root / relative).read_bytes() != path.read_bytes():
+            raise RuntimeError(f"the image's {relative} is not the tracked overlay file")
+        mode = 0o755 if path.stat().st_mode & 0o111 else 0o644
+        if stat.S_IMODE(status.st_mode) != mode or entry_ids(status, relative) != (0, 0):
+            raise RuntimeError(f"the image's {relative} does not have the overlay's mode and owner")
+
+
 def check_contract(root: Path) -> None:
     """What the image's init, session and shutdown rely on is there."""
-    rules = root / "etc/udev/rules.d/70-uml-steam-input.rules"
-    if not rules.is_file() or not all(word in rules.read_text() for word in ("uinput", "hidraw")):
-        raise RuntimeError("the udev rules for Steam's controllers are absent or incomplete")
-    tablet = root / "etc/udev/rules.d/70-uml-vnc-tablet.rules"
-    if not tablet.is_file() or not all(
-            word in tablet.read_text() for word in ("Darwin UML VNC Tablet", 'ENV{ID_INPUT_TOUCHSCREEN}="1"')):
-        raise RuntimeError("the udev rule that makes the host's pointer a touchscreen is absent or incomplete")
-    runtime_pointer = root / "etc/udev/rules.d/70-uml-kernarium-pointer.rules"
-    if not runtime_pointer.is_file() or not all(
-            word in runtime_pointer.read_text() for word in ("Kernarium Pointer", "LIBINPUT_IGNORE_DEVICE")):
-        raise RuntimeError("the udev rule that keeps the runtime's absolute pointer from libinput is absent or incomplete")
-    unit = root / "etc/systemd/system/steam-shutdown.service"
-    script = root / "usr/local/libexec/steam-shutdown"
-    if (not unit.is_file() or "ExecStop=/usr/local/libexec/steam-shutdown" not in unit.read_text()
-            or not script.is_file() or not os.access(script, os.X_OK)
-            or "steam -shutdown" not in script.read_text()):
-        raise RuntimeError("the shutdown unit does not ask Steam to exit")
+    check_overlay(root)
     for line in (HERE / "enabled-units.txt").read_text().splitlines():
         if line.strip() and not line.startswith("#"):
             if not list((root / "etc/systemd/system").glob(f"*.wants/{line.strip()}")):
@@ -149,9 +203,7 @@ def check_contract(root: Path) -> None:
     storage = (root / "usr/local/libexec/kernarium-storage.py").read_text()
     if f"DATA_LAYOUT = {layout}\n" not in storage:
         raise RuntimeError("the storage stage does not manage the image's data layout")
-    if "def place_installer" not in storage:
-        raise RuntimeError("the storage stage does not place the installer on the data disk")
-    if (root / "usr/share/uml-steam/seed").exists() or (root / "usr/share/uml-steam/home-mode").exists():
+    if os.path.lexists(root / "usr/share/uml-steam/seed") or os.path.lexists(root / "usr/share/uml-steam/home-mode"):
         raise RuntimeError("the image still carries the seed's mount point or home mode")
     for name in USER_VAR:
         if not (root / "var" / name).is_dir():
@@ -160,6 +212,119 @@ def check_contract(root: Path) -> None:
         raise RuntimeError("the home skeleton lacks Steam's links")
     if (root / "var/lib/dpkg").is_symlink():
         raise RuntimeError("the package database must stay in the image's own /var")
+
+
+def packaged_paths(root: Path) -> set[str]:
+    """Every path the installed packages list, with each parent directory resolved through the image's own links."""
+    links: dict[tuple[str, ...], tuple[bool, list[str]] | None] = {}
+
+    def link(directory: tuple[str, ...]) -> tuple[bool, list[str]] | None:
+        """(absolute, components) of the link at `directory` in the image, or None for a real directory."""
+        if directory not in links:
+            path = root.joinpath(*directory)
+            target = os.readlink(path) if path.is_symlink() else None
+            links[directory] = None if target is None else (
+                target.startswith("/"), [part for part in target.split("/") if part and part != "."])
+        return links[directory]
+
+    def resolve(listed: str) -> str | None:
+        pending = [part for part in listed.split("/") if part and part != "."]
+        if not pending:
+            return None
+        leaf = pending.pop()
+        done: list[str] = []
+        hops = 0
+        while pending:
+            part = pending.pop(0)
+            if part == "..":
+                if done:
+                    done.pop()
+                continue
+            target = link((*done, part))
+            if target is None:
+                done.append(part)
+                continue
+            hops += 1
+            if hops > 40:
+                return None
+            absolute, components = target
+            if absolute:
+                done = []
+            pending = [*components, *pending]
+        return "/".join([*done, leaf])
+
+    paths: set[str] = set()
+    info = root / "var/lib/dpkg/info"
+    for listing in sorted(info.glob("*.list")):
+        if listing.is_symlink():
+            raise RuntimeError(f"a package file list is a link: {listing.name}")
+        for line in listing.read_text(errors="replace").splitlines():
+            resolved = resolve(line)
+            if resolved:
+                paths.add(resolved)
+    return paths
+
+
+def unaccounted_programs(root: Path, recorded: dict) -> list[str]:
+    """Regular files that are programs or libraries (ELF or executable, anywhere), or that sit in a program
+    directory, and that no package, the tracked overlay, the Vulkan runtime's record or the build's own
+    outputs names. Data the system generates (caches, catalogs, byte code) outside the program directories
+    is not accounted for."""
+    accounted = packaged_paths(root) | set(BUILD_OUTPUTS)
+    accounted |= {path.relative_to(OVERLAY).as_posix() for path in OVERLAY.rglob("*") if not path.is_dir()}
+    accounted |= {record["path"].lstrip("/") for record in recorded["installed_files"]}
+    found = []
+    for directory, _, names in os.walk(root, followlinks=False):
+        for name in names:
+            path = Path(directory) / name
+            status = path.lstat()
+            relative = path.relative_to(root).as_posix()
+            if not stat.S_ISREG(status.st_mode) or relative in accounted:
+                continue
+            with path.open("rb") as stream:
+                elf = stream.read(4) == b"\x7fELF"
+            if not elf and PACKAGE_SCRIPT.fullmatch(relative):
+                continue  # dpkg's own maintainer scripts
+            if elf or status.st_mode & 0o111 or any(
+                    relative == prefix or relative.startswith(prefix + "/") for prefix in PROGRAM_DIRECTORIES):
+                found.append(relative)
+    return sorted(found)
+
+
+def check_ownership(root: Path) -> None:
+    """Privilege and ownership: setuid and setgid files are the listed ones, nothing is writable beyond its
+    owner, and an entry belongs to root, the system account of the package that owns it, or the uml user's home."""
+    groups = {}
+    for line in (root / "etc/group").read_text().splitlines():
+        fields = line.split(":")
+        if len(fields) >= 3 and fields[2].isdigit():
+            groups[int(fields[2])] = fields[0]
+    for directory, directories, names in os.walk(root, followlinks=False):
+        for name in (*directories, *names):
+            path = Path(directory) / name
+            status = path.lstat()
+            relative = path.relative_to(root).as_posix()
+            uid, gid = entry_ids(status, relative)
+            kind = stat.S_IFMT(status.st_mode)
+            home = any(relative == prefix or relative.startswith(prefix + "/") for prefix in HOME_PATHS)
+            if home and (uid, gid) == (HOME_UID, HOME_GID):
+                continue
+            if kind == stat.S_IFREG:
+                if status.st_mode & (stat.S_ISUID | stat.S_ISGID) and PRIVILEGED.get(relative) != stat.S_IMODE(status.st_mode):
+                    raise RuntimeError(f"unexpected setuid or setgid file: {relative}")
+                if uid != 0 or (gid != 0 and groups.get(gid) not in FILE_GROUPS):
+                    raise RuntimeError(f"unexpected owner of {relative}: {uid}:{gid}")
+                # Only the login records are group-writable (by utmp); no file is writable by anyone else.
+                if status.st_mode & 0o002 or status.st_mode & 0o020 and gid == 0:
+                    raise RuntimeError(f"file writable beyond its owner: {relative}")
+            elif kind == stat.S_IFDIR:
+                if uid >= SYSTEM_IDS or gid >= SYSTEM_IDS:
+                    raise RuntimeError(f"unexpected owner of directory {relative}: {uid}:{gid}")
+            elif kind == stat.S_IFLNK:
+                if (uid, gid) != (0, 0):
+                    raise RuntimeError(f"unexpected owner of link {relative}: {uid}:{gid}")
+            elif not relative.startswith("dev/"):
+                raise RuntimeError(f"a special file outside /dev: {relative}")
 
 
 def inventory(root: Path, lock: dict) -> list[tuple[str, str, str]]:
@@ -184,21 +349,10 @@ def inventory(root: Path, lock: dict) -> list[tuple[str, str, str]]:
                 resolved.relative_to(root.resolve()).as_posix()) != "AMD64":
             raise RuntimeError(f"required native Linux library is absent or foreign: {relative}")
     check_contract(root)
-    launcher = root / "usr/local/bin/steam"
-    if not launcher.is_file() or "steamrt64/steam" not in launcher.read_text():
-        raise RuntimeError("the image launcher does not start the native steamrt client")
     if (root / "opt").exists() and any((root / "opt").iterdir()):
         raise RuntimeError("the image bundles no compatibility tool")
-    decoder_rule = root / "etc/udev/rules.d/70-uml-virtio-video.rules"
-    if not decoder_rule.is_file() or 'SYMLINK+="video-dec%n"' not in decoder_rule.read_text():
-        raise RuntimeError("V4L2 decoder discovery rule is absent or invalid")
-    session = (root / "usr/local/bin/steam-gaming-session").read_text()
-    if "LIBVA_DRIVER_NAME=uml" not in session or "KERNARIUM_CEF_VAAPI=1" not in session:
-        raise RuntimeError("the session does not select the image's VA-API backend")
-    if "-cef-enable-vaapi" not in (root / "usr/local/libexec/kernarium-steam.py").read_text():
-        raise RuntimeError("the launcher never enables VA-API decode in the web helper")
     for executable in ("usr/bin/startxfce4", "usr/bin/gnome-session", "usr/bin/startplasma-wayland"):
-        if (root / executable).exists():
+        if os.path.lexists(root / executable):
             raise RuntimeError(f"desktop environment was installed: {executable}")
     if not list((root / "usr/share/vulkan/icd.d").glob("*.json")):
         raise RuntimeError("Mesa Vulkan ICDs are absent")
@@ -219,6 +373,10 @@ def inventory(root: Path, lock: dict) -> list[tuple[str, str, str]]:
         raise RuntimeError("Venus image contains an alternate Vulkan ICD")
     if recorded["architecture"]["debian"] != "amd64":
         raise RuntimeError("installed Vulkan runtime is for another architecture")
+    strays = unaccounted_programs(root, recorded)
+    if strays:
+        raise RuntimeError(f"programs or libraries that no package, overlay file or build output accounts for: {strays[:5]}")
+    check_ownership(root)
     return sorted(entries)
 
 

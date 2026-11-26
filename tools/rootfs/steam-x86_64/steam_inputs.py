@@ -69,8 +69,12 @@ def read_installer_member(archive: Path, member: str = INSTALLER_MEMBER) -> byte
             raise RuntimeError(f"{archive.name} holds something besides {member}")
         if infos[0].file_size > MAX_INSTALLER_BYTES:
             raise RuntimeError(f"{member} is larger than {MAX_INSTALLER_BYTES} bytes")
-        data = package.read(infos[0])
-    if data[:4] != b"\x7fELF" or data[4] != 2 or int.from_bytes(data[18:20], "little") != 62:
+        with package.open(infos[0]) as stream:
+            # Never more than the cap, whatever the archive's own size fields claim.
+            data = stream.read(MAX_INSTALLER_BYTES + 1)
+    if len(data) > MAX_INSTALLER_BYTES:
+        raise RuntimeError(f"{member} is larger than {MAX_INSTALLER_BYTES} bytes")
+    if len(data) < 20 or data[:4] != b"\x7fELF" or data[4] != 2 or int.from_bytes(data[18:20], "little") != 62:
         raise RuntimeError(f"{member} is not an x86-64 ELF executable")
     return data
 

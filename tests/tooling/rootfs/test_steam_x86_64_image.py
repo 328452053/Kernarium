@@ -21,6 +21,7 @@ import os
 from pathlib import Path
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -137,19 +138,23 @@ def build_image(root: Path) -> dict:
     installed.parent.mkdir(parents=True)
     installed.write_bytes(binary)
     installed.chmod(0o755)
-    write(root / "usr/local/bin/steam", 'exec "$steam/steamrt64/steam" "$@"\n')
-    write(root / "etc/udev/rules.d/70-uml-virtio-video.rules", 'SUBSYSTEM=="video4linux", SYMLINK+="video-dec%n"\n')
     write(root / "usr/share/vulkan/icd.d/virtio_icd.json", "{}\n")
     for path in OVERLAY.rglob("*"):
         if not path.is_file() or path.is_symlink():
             continue
-        relative = path.relative_to(OVERLAY)
-        if relative.as_posix() in (SESSION, LAUNCHER, STORAGE, "usr/local/libexec/steam-shutdown") \
-                or relative.parts[:2] in (("etc", "udev"), ("etc", "systemd")):
-            destination = root / relative
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            destination.write_bytes(path.read_bytes())
-            destination.chmod(path.stat().st_mode & 0o777)
+        destination = root / path.relative_to(OVERLAY)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(path.read_bytes())
+        destination.chmod(0o755 if path.stat().st_mode & 0o111 else 0o644)
+    # The packages' own files, as dpkg lists them (through the merged-/usr link of /lib).
+    packaged = [relative for relative in (*image.REQUIRED_ELF, *image.REQUIRED_LIBRARIES)
+                if relative not in image.BUILD_OUTPUTS]
+    write(root / "var/lib/dpkg/info/fixture.list",
+          "/.\n" + "".join(f"/{relative}\n" for relative in packaged) + "/usr/bin/pkexec\n/bin/sh\n")
+    write(root / "etc/group", "root:x:0:\nshadow:x:42:\nutmp:x:43:\nmessagebus:x:997:\numl:x:1000:\n")
+    (root / "bin").symlink_to("usr/bin")
+    write_elf(root / "usr/bin/sh", AMD64)
+    write_elf(root / "usr/bin/pkexec", AMD64)
     for unit in (ROOT / PRODUCER / "enabled-units.txt").read_text().splitlines():
         if unit.strip() and not unit.startswith("#"):
             write(root / "etc/systemd/system/graphical.target.wants" / unit.strip(), "")
@@ -172,12 +177,20 @@ def build_image(root: Path) -> dict:
 
 
 
+def fake_owners(case: unittest.TestCase) -> dict[str, tuple[int, int]]:
+    """Every entry of a fixture tree belongs to root, except the ids a test puts in the returned table."""
+    table: dict[str, tuple[int, int]] = {}
+    case.enterContext(mock.patch.object(image, "entry_ids", lambda status, relative: table.get(relative, (0, 0))))
+    return table
+
+
 class ImageAudit(unittest.TestCase):
     def setUp(self) -> None:
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.root = self.directory / "root"
         self.lock = build_image(self.root)
         self.installed = self.root / image.INSTALLER
+        self.owners = fake_owners(self)
 
     def audit(self):
         return image.inventory(self.root, self.lock)
@@ -241,9 +254,11 @@ class ImageAudit(unittest.TestCase):
     def test_a_second_copy_of_the_installer_is_refused_under_any_name(self) -> None:
         copy = self.root / "usr/share/stray/client"
         write_elf(copy, AMD64)
-        self.audit()
         copy.write_bytes(self.installed.read_bytes())
         with self.assertRaisesRegex(RuntimeError, "also elsewhere"):
+            self.audit()
+        copy.write_bytes(self.installed.read_bytes() + b"padding")  # a padded copy has another digest
+        with self.assertRaisesRegex(RuntimeError, "no package, overlay file or build output accounts for"):
             self.audit()
 
     def test_the_valve_names_rule_does_not_exempt_the_installers_neighbours(self) -> None:
@@ -274,14 +289,232 @@ class ImageAudit(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "desktop environment"):
             self.audit()
 
-    def test_video_decode_wiring_is_required(self) -> None:
-        (self.root / SESSION).write_text("#!/bin/sh\nexec true\n")
-        with self.assertRaisesRegex(RuntimeError, "does not select"):
+    # ---- the overlay, ELF class, privilege and ownership, and the accounting of programs
+
+    def test_every_overlay_file_must_be_in_the_image_unchanged(self) -> None:
+        for path in sorted(OVERLAY.rglob("*")):
+            if path.is_dir():
+                continue
+            relative = path.relative_to(OVERLAY).as_posix()
+            installed = self.root / relative
+            original = installed.read_bytes()
+            mode = installed.stat().st_mode & 0o777
+            with self.subTest(relative=relative):
+                installed.write_bytes(original + b"#")
+                with self.assertRaisesRegex(RuntimeError, "not the tracked overlay file"):
+                    self.audit()
+                installed.write_bytes(original[:-1] if original.endswith(b"\n") else original[::-1])
+                with self.assertRaisesRegex(RuntimeError, "not the tracked overlay file"):
+                    self.audit()
+                installed.write_bytes(original)
+                installed.chmod(mode ^ 0o111)
+                with self.assertRaisesRegex(RuntimeError, "overlay's mode and owner"):
+                    self.audit()
+                installed.chmod(mode)
+                self.owners[relative] = (1000, 1000)
+                with self.assertRaisesRegex(RuntimeError, "overlay's mode and owner"):
+                    self.audit()
+                del self.owners[relative]
+                installed.unlink()
+                with self.assertRaisesRegex(RuntimeError, "lacks the overlay's regular file"):
+                    self.audit()
+                installed.symlink_to(path)  # a link to the tracked file reads the same but is not a regular file
+                with self.assertRaisesRegex(RuntimeError, "lacks the overlay's regular file"):
+                    self.audit()
+                installed.unlink()
+                installed.write_bytes(original)
+                installed.chmod(mode)
+        self.audit()
+
+    def test_the_pointer_rule_must_ignore_the_runtimes_device_not_just_name_it(self) -> None:
+        rules = self.root / "etc/udev/rules.d/70-uml-kernarium-pointer.rules"
+        rules.write_text(rules.read_text().replace('LIBINPUT_IGNORE_DEVICE}="1"', 'LIBINPUT_IGNORE_DEVICE}="0"'))
+        with self.assertRaisesRegex(RuntimeError, "tracked overlay file"):
             self.audit()
 
-    def test_launcher_must_enable_vaapi_decode(self) -> None:
-        (self.root / LAUNCHER).write_text('subprocess.Popen(["/usr/local/bin/steam", "-gamepadui"])\n')
-        with self.assertRaisesRegex(RuntimeError, "never enables VA-API"):
+    def test_the_tablet_rule_must_be_the_tracked_regular_file(self) -> None:
+        rules = self.root / "etc/udev/rules.d/70-uml-vnc-tablet.rules"
+        rules.unlink()
+        rules.symlink_to(OVERLAY / "etc/udev/rules.d/70-uml-vnc-tablet.rules")
+        with self.assertRaisesRegex(RuntimeError, "lacks the overlay's regular file"):
+            self.audit()
+
+    def test_an_x86_64_machine_in_a_32_bit_class_or_a_short_header_is_refused(self) -> None:
+        stray = self.root / "usr/share/stray/x32"
+        for name, header in (("x32 class", b"\x7fELF\x01\x01" + bytes(12) + (62).to_bytes(2, "little")),
+                             ("big endian", b"\x7fELF\x02\x02" + bytes(12) + (62).to_bytes(2, "little")),
+                             ("short", b"\x7fELF\x02\x01"), ("magic only", b"\x7fELF")):
+            with self.subTest(name):
+                stray.parent.mkdir(parents=True, exist_ok=True)
+                stray.write_bytes(header)
+                with self.assertRaisesRegex(RuntimeError, "invalid ELF payload"):
+                    self.audit()
+                stray.unlink()
+        self.audit()
+
+    def test_a_setuid_or_setgid_file_must_be_one_of_the_listed_ones_with_its_listed_mode(self) -> None:
+        pkexec = self.root / "usr/bin/pkexec"
+        pkexec.chmod(0o4755)
+        self.audit()
+        for mode in (0o4777, 0o6755, 0o2755, 0o755 | stat.S_ISUID | 0o002):
+            with self.subTest(mode=oct(mode)):
+                pkexec.chmod(mode)
+                with self.assertRaisesRegex(RuntimeError, "setuid or setgid|writable beyond"):
+                    self.audit()
+        pkexec.chmod(0o755)
+        for relative in ("usr/bin/sh", "usr/lib/x86_64-linux-gnu/libX11.so.6"):
+            with self.subTest(relative=relative):
+                (self.root / relative).chmod(0o4755)
+                with self.assertRaisesRegex(RuntimeError, "unexpected setuid or setgid file"):
+                    self.audit()
+                (self.root / relative).chmod(0o2755)
+                with self.assertRaisesRegex(RuntimeError, "unexpected setuid or setgid file"):
+                    self.audit()
+                (self.root / relative).chmod(0o755)
+        self.audit()
+
+    def test_a_file_writable_by_group_or_others_is_refused(self) -> None:
+        stray = self.root / "usr/share/stray/data"
+        write(stray, "x")
+        for mode in (0o664, 0o646, 0o666):
+            with self.subTest(mode=oct(mode)):
+                stray.chmod(mode)
+                with self.assertRaisesRegex(RuntimeError, "writable beyond its owner"):
+                    self.audit()
+        stray.chmod(0o664)
+        self.owners["usr/share/stray/data"] = (0, 43)  # the login records are group-writable by utmp
+        self.audit()
+        stray.chmod(0o666)
+        with self.assertRaisesRegex(RuntimeError, "writable beyond its owner"):
+            self.audit()
+        stray.chmod(0o644)
+        self.owners["usr/share/stray/data"] = (0, 0)
+        self.audit()
+
+    def test_ownership_is_root_a_named_package_group_or_the_uml_users_home(self) -> None:
+        data = self.root / "usr/share/stray/data"
+        write(data, "x")
+        for ids in ((1000, 1000), (1000, 0), (0, 1000), (501, 0), (0, 5)):
+            with self.subTest(ids=ids):
+                self.owners["usr/share/stray/data"] = ids
+                with self.assertRaisesRegex(RuntimeError, "unexpected owner of usr/share/stray/data"):
+                    self.audit()
+        for ids in ((0, 0), (0, 42), (0, 43), (0, 997)):
+            with self.subTest(ids=ids):
+                self.owners["usr/share/stray/data"] = ids
+                self.audit()
+        self.owners["usr/share/stray/data"] = (0, 0)
+        skeleton = self.root / "usr/share/uml-steam/home-skel/uml/.bashrc"
+        write(skeleton, "x")
+        self.owners[skeleton.relative_to(self.root).as_posix()] = (1000, 1000)
+        self.audit()
+        self.owners[skeleton.relative_to(self.root).as_posix()] = (1000, 5)
+        with self.assertRaisesRegex(RuntimeError, "unexpected owner"):
+            self.audit()
+
+    def test_directories_belong_to_root_or_a_system_account_and_links_to_root(self) -> None:
+        directory = self.root / "var/lib/systemd/network"
+        directory.mkdir(parents=True)
+        self.owners["var/lib/systemd/network"] = (998, 998)
+        self.audit()
+        for ids in ((1000, 1000), (0, 1000), (1500, 0)):
+            with self.subTest(ids=ids):
+                self.owners["var/lib/systemd/network"] = ids
+                with self.assertRaisesRegex(RuntimeError, "unexpected owner of directory"):
+                    self.audit()
+        self.owners["var/lib/systemd/network"] = (0, 0)
+        self.owners["bin"] = (998, 998)
+        with self.assertRaisesRegex(RuntimeError, "unexpected owner of link bin"):
+            self.audit()
+
+    def test_the_installer_must_belong_to_root(self) -> None:
+        self.owners[image.INSTALLER] = (1000, 1000)
+        with self.assertRaisesRegex(RuntimeError, "installer is not owned by root"):
+            self.audit()
+
+    def test_a_special_file_is_allowed_only_below_dev(self) -> None:
+        os.mkfifo(self.root / "usr/share/stray-fifo")
+        with self.assertRaisesRegex(RuntimeError, "special file outside /dev"):
+            self.audit()
+        (self.root / "usr/share/stray-fifo").unlink()
+        (self.root / "devices").mkdir()
+        os.mkfifo(self.root / "devices/null")  # only the directory /dev, not a name that starts with it
+        with self.assertRaisesRegex(RuntimeError, "special file outside /dev"):
+            self.audit()
+        (self.root / "devices/null").unlink()
+        (self.root / "dev").mkdir()
+        os.mkfifo(self.root / "dev/null")
+        self.audit()
+
+    def test_a_program_that_nothing_accounts_for_is_refused_under_any_name(self) -> None:
+        for name, make in (("an unlisted ELF", lambda path: write_elf(path, AMD64)),
+                           ("an unlisted script", lambda path: (write(path, "#!/bin/sh\n"), path.chmod(0o755))),
+                           ("an unlisted data file in a program directory", lambda path: write(path, "data"))):
+            for directory in ("usr/share/stray", "usr/lib/x86_64-linux-gnu", "usr/bin", "usr/local/lib"):
+                if name.startswith("an unlisted data") and directory in ("usr/share/stray", "usr/lib/x86_64-linux-gnu"):
+                    continue
+                with self.subTest(name=name, directory=directory):
+                    stray = self.root / directory / "stray.bin"
+                    make(stray)
+                    with self.assertRaisesRegex(RuntimeError, "accounts for"):
+                        self.audit()
+                    stray.unlink()
+        self.audit()
+
+    def test_generated_data_outside_the_program_directories_is_not_accounted_for(self) -> None:
+        for relative in ("usr/share/mime/mime.cache", "usr/lib/python3.13/__pycache__/os.cpython-313.pyc",
+                         "etc/ld.so.cache", "var/cache/ldconfig/aux-cache", "usr/lib/locale/locale-archive",
+                         "usr/binaries/data", "usr/local-data/data", "optical/data"):
+            write(self.root / relative, "generated")
+        self.audit()
+
+    def test_a_package_scripts_name_does_not_exempt_an_elf_or_another_directory(self) -> None:
+        script = self.root / "var/lib/dpkg/info/foo.postinst"
+        write(script, "#!/bin/sh\n")
+        script.chmod(0o755)
+        self.audit()
+        write_elf(script, AMD64)
+        with self.assertRaisesRegex(RuntimeError, "accounts for"):
+            self.audit()
+        script.unlink()
+        elsewhere = self.root / "usr/share/stray/foo.postinst"
+        write(elsewhere, "#!/bin/sh\n")
+        elsewhere.chmod(0o755)
+        with self.assertRaisesRegex(RuntimeError, "accounts for"):
+            self.audit()
+
+    def test_a_listed_path_is_accounted_for_through_the_images_own_links(self) -> None:
+        listing = self.root / "var/lib/dpkg/info/fixture.list"
+        stray = self.root / "usr/lib/x86_64-linux-gnu/libextra.so.1"
+        write_elf(stray, AMD64)
+        with self.assertRaisesRegex(RuntimeError, "accounts for"):
+            self.audit()
+        (self.root / "lib").symlink_to("usr/lib")
+        for listed in ("/lib/x86_64-linux-gnu/libextra.so.1", "/usr/lib/x86_64-linux-gnu/../x86_64-linux-gnu/libextra.so.1",
+                       "/usr/./lib/x86_64-linux-gnu/libextra.so.1"):
+            with self.subTest(listed=listed):
+                listing.write_text(listing.read_text().split("/usr/bin/pkexec")[0] + "/usr/bin/pkexec\n/bin/sh\n" + listed + "\n")
+                self.audit()
+
+    def test_package_file_lists_must_be_regular_files_and_a_link_loop_ends(self) -> None:
+        listing = self.root / "var/lib/dpkg/info/loop.list"
+        (self.root / "a").symlink_to("b")
+        (self.root / "b").symlink_to("a")
+        write(listing, "/a/file\n")
+        self.audit()  # a path through a loop names nothing, and the walk ends
+        listing.unlink()
+        listing.symlink_to("fixture.list")
+        with self.assertRaisesRegex(RuntimeError, "package file list is a link"):
+            self.audit()
+
+    def test_the_vulkan_runtimes_recorded_files_are_accounted_for_by_that_record(self) -> None:
+        library = self.root / "usr/lib/x86_64-linux-gnu/libvulkan.so.1.4.0"
+        self.assertTrue(library.is_file())
+        metadata = self.root / "usr/share/uml-vulkan/guest-runtime.json"
+        recorded = json.loads(metadata.read_text())
+        recorded["installed_files"] = []
+        metadata.write_text(json.dumps(recorded))
+        with self.assertRaisesRegex(RuntimeError, "accounts for"):
             self.audit()
 
     def test_installed_vulkan_runtime_must_match_its_record(self) -> None:
@@ -305,6 +538,7 @@ class ImageContract(unittest.TestCase):
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.root = self.directory / "root"
         build_image(self.root)
+        self.owners = fake_owners(self)
 
     def refused(self, message: str) -> None:
         with self.assertRaisesRegex(RuntimeError, message):
@@ -313,33 +547,22 @@ class ImageContract(unittest.TestCase):
     def test_the_contract_holds_for_the_real_overlay(self) -> None:
         image.check_contract(self.root)
 
-    def test_the_input_rules_are_required(self) -> None:
-        (self.root / "etc/udev/rules.d/70-uml-steam-input.rules").write_text("# nothing\n")
-        self.refused("udev rules")
-
-    def test_the_pointer_rule_is_required(self) -> None:
-        rules = self.root / "etc/udev/rules.d/70-uml-vnc-tablet.rules"
-        rules.write_text("# nothing\n")
-        self.refused("makes the host's pointer a touchscreen")
-        rules.unlink()
-        self.refused("makes the host's pointer a touchscreen")
-
-    def test_the_runtime_pointer_rule_is_required(self) -> None:
-        rules = self.root / "etc/udev/rules.d/70-uml-kernarium-pointer.rules"
-        for content in ("# nothing\n", 'ATTRS{name}=="Kernarium Pointer"\n', 'ENV{LIBINPUT_IGNORE_DEVICE}="1"\n'):
-            with self.subTest(content=content):
-                rules.write_text(content)
-                self.refused("keeps the runtime's absolute pointer from libinput")
-        rules.unlink()
-        self.refused("keeps the runtime's absolute pointer from libinput")
-
-    def test_the_shutdown_unit_and_script_are_required(self) -> None:
-        script = self.root / "usr/local/libexec/steam-shutdown"
-        script.write_text("#!/bin/sh\nexit 0\n")
-        self.refused("shutdown unit")
-        script.write_text("#!/bin/sh\nsteam -shutdown\n")
-        script.chmod(0o644)
-        self.refused("shutdown unit")
+    def test_the_udev_rules_the_shutdown_unit_and_the_scripts_are_the_tracked_overlay(self) -> None:
+        for relative in ("etc/udev/rules.d/70-uml-steam-input.rules", "etc/udev/rules.d/70-uml-vnc-tablet.rules",
+                         "etc/udev/rules.d/70-uml-kernarium-pointer.rules", "etc/udev/rules.d/70-uml-virtio-video.rules",
+                         "usr/local/libexec/steam-shutdown", "etc/systemd/system/steam-shutdown.service",
+                         SESSION, LAUNCHER, "usr/local/bin/steam"):
+            with self.subTest(relative=relative):
+                installed = self.root / relative
+                original = installed.read_bytes()
+                installed.write_text("# nothing\n")
+                installed.chmod(0o755 if original.startswith(b"#!") else 0o644)
+                self.refused("tracked overlay file")
+                installed.unlink()
+                self.refused("lacks the overlay's regular file")
+                installed.write_bytes(original)
+                installed.chmod(0o755 if (OVERLAY / relative).stat().st_mode & 0o111 else 0o644)
+        image.check_contract(self.root)
 
     def test_every_listed_unit_must_be_enabled(self) -> None:
         (self.root / "etc/systemd/system/graphical.target.wants/steam-gaming.service").unlink()
@@ -349,24 +572,26 @@ class ImageContract(unittest.TestCase):
         (self.root / "usr/share/uml-steam/data-layout").write_text("1\n")
         self.refused("disk policy")
         (self.root / "usr/share/uml-steam/data-layout").write_text("2\n")
-        storage_path = self.root / STORAGE
-        storage_path.write_text(storage_path.read_text().replace("DATA_LAYOUT = 2\n", "DATA_LAYOUT = 3\n"))
-        self.refused("does not manage")
+        # The tracked overlay itself names another layout than the disk policy.
+        tracked = self.directory / "overlay"
+        shutil.copytree(OVERLAY, tracked)
+        text = (tracked / STORAGE).read_text().replace("DATA_LAYOUT = 2\n", "DATA_LAYOUT = 3\n")
+        (tracked / STORAGE).write_text(text)
+        (self.root / STORAGE).write_text(text)
+        with mock.patch.object(image, "OVERLAY", tracked):
+            self.refused("does not manage")
 
-    def test_the_storage_stage_must_place_the_installer(self) -> None:
-        storage_path = self.root / STORAGE
-        storage_path.write_text(storage_path.read_text().replace("def place_installer", "def place_nothing"))
-        self.refused("does not place the installer")
-
-    def test_the_image_carries_neither_a_seed_nor_a_home_mode(self) -> None:
-        seed = self.root / "usr/share/uml-steam/seed"
-        seed.mkdir()
-        self.refused("seed's mount point or home mode")
-        seed.rmdir()
-        mode = self.root / "usr/share/uml-steam/home-mode"
-        mode.write_text("overlay\n")
-        self.refused("seed's mount point or home mode")
-        mode.unlink()
+    def test_the_image_carries_neither_a_seed_nor_a_home_mode_not_even_as_a_dangling_link(self) -> None:
+        for name in ("seed", "home-mode"):
+            path = self.root / "usr/share/uml-steam" / name
+            for make in (lambda: path.mkdir(), lambda: path.write_text("overlay\n"), lambda: path.symlink_to("/nowhere")):
+                with self.subTest(name=name):
+                    make()
+                    self.refused("seed's mount point or home mode")
+                    if path.is_dir() and not path.is_symlink():
+                        path.rmdir()
+                    else:
+                        path.unlink()
         image.check_contract(self.root)
 
     def test_each_user_var_subtree_has_a_mount_point(self) -> None:
@@ -374,6 +599,7 @@ class ImageContract(unittest.TestCase):
         self.refused(r"/var/lib/dbus")
 
     def test_the_package_database_stays_in_the_image(self) -> None:
+        shutil.rmtree(self.root / "var/lib/dpkg")
         (self.root / "var/lib/dpkg").symlink_to("/userdata/var/lib/dpkg")
         self.refused("package database")
 
@@ -1071,11 +1297,52 @@ class InstallerPackage(unittest.TestCase):
             "a 32-bit executable": bytes([0x7f, 0x45, 0x4c, 0x46, 1, 1]) + bytes(12) + (3).to_bytes(2, "little") + bytes(44),
             "an arm64 executable": bytes([0x7f, 0x45, 0x4c, 0x46, 2, 1]) + bytes(12) + (183).to_bytes(2, "little") + bytes(44),
             "nothing": b"",
+            "the magic alone": b"\x7fELF",
+            "a header cut before the class": b"\x7fELF\x02",
+            "a header cut before the machine": bytes([0x7f, 0x45, 0x4c, 0x46, 2, 1]) + bytes(8),
         }.items():
             with self.subTest(name):
                 installer_zip(self.package, {"steamrt64/steam": data})
                 with self.assertRaisesRegex(RuntimeError, "not an x86-64 ELF"):
                     lockfile.read_installer_member(self.package)
+
+    def test_the_member_is_read_through_a_stream_bounded_by_the_cap(self) -> None:
+        # An archive whose member inflates past its declared size must not be read to the end.
+        reads: list[int] = []
+
+        class Endless:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                return False
+
+            def read(self, size=-1):
+                reads.append(size)
+                return (b"\x7fELF" * size)[:size]
+
+        class Info:
+            filename = "steamrt64/steam"
+            file_size = 16
+
+        class Package:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                return False
+
+            def infolist(self):
+                return [Info()]
+
+            def open(self, info):
+                return Endless()
+
+        with mock.patch.object(lockfile, "MAX_INSTALLER_BYTES", 1024), \
+                mock.patch.object(lockfile.zipfile, "ZipFile", lambda path: Package()), \
+                self.assertRaisesRegex(RuntimeError, "larger than"):
+            lockfile.read_installer_member(self.package)
+        self.assertEqual(reads, [1025], "one read, asked for the cap plus one byte")
 
     def test_an_oversize_member_is_refused_before_it_is_read(self) -> None:
         installer_zip(self.package, {"steamrt64/steam": self.binary})
