@@ -189,7 +189,8 @@ guest still holds, fails the start. Growing the filesystem into a grown
 partition, formatting and seeding it are the image's own init's. The
 application owns where the files are, which capacity to ask for and the notice
 to show when a start fails; the image, the seed and the data disk are
-different files with absolute paths the kernel command line can carry.
+different files with absolute paths the kernel command line can carry, and
+none of them is the session record, which the runtime opens for writing.
 
 ## Automation runs
 

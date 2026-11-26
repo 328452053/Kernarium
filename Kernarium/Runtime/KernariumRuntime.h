@@ -139,8 +139,9 @@ enum {
  * data_gib GiB when that is larger (a smaller value keeps the disk as it is),
  * and never shrinks, formats or otherwise rewrites one. A disk whose table is
  * not that layout fails the run, and so does a data_gib that is not 0 and lies
- * outside 16 through 2048, a missing or unusable image or seed, and a path the
- * kernel command line cannot carry. The runtime reads these fields only from a
+ * outside 16 through 2048, a missing or unusable image or seed, a path the
+ * kernel command line cannot carry, and a session_record_path that is the
+ * image, the seed or the data disk. The runtime reads these fields only from a
  * request whose struct_size covers them. It writes the data disk's partition
  * table and nothing else: the filesystem, its growth into a grown partition and
  * the seeding of it are the image's own init's.

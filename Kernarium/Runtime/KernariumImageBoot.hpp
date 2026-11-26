@@ -76,7 +76,7 @@ namespace detail {
 
 } // namespace detail
 
-/* The fields appended in runtime API 50, each read
+/* The fields appended in runtime API 50 and session_record_path, each read
  * only after the request covers it; a field the request does not cover reads
  * as not stated. Nothing else in this file reads one of them. */
 [[nodiscard]] inline const char* imagePath(const kernarium_runtime_boot* boot)
@@ -114,6 +114,14 @@ namespace detail {
         ? boot->seed_path : nullptr;
 }
 
+[[nodiscard]] inline const char* sessionRecordPath(
+    const kernarium_runtime_boot* boot)
+{
+    return detail::covers(boot, offsetof(kernarium_runtime_boot,
+                                         session_record_path),
+                          sizeof(boot->session_record_path))
+        ? boot->session_record_path : nullptr;
+}
 
 /* The shapes `boot` fills in: any of rootfs_path and overlay_path is the Linux
  * shape; any of android_release_path and android_data_disk_path the Android
@@ -184,8 +192,10 @@ struct ImageRequest {
 /* Reads the image fields of a request of the image shape. Returns nothing,
  * with the one-line reason in `error`, when a path is not an absolute path the
  * kernel command line can carry, the init is not an absolute path inside the
- * image that the command line can carry, a capacity is outside the range, or
- * two of the three disks are one path. No file is looked at. */
+ * image that the command line can carry, a capacity is outside the range, two
+ * of the three disks are one path, or the session record is one of them (the
+ * recorder opens its file for writing and truncates it). No file is created or
+ * changed; the paths that exist are compared as the file system sees them. */
 [[nodiscard]] inline std::optional<ImageRequest> readImageRequest(
     const kernarium_runtime_boot* boot, std::string& error)
 {
@@ -266,6 +276,22 @@ struct ImageRequest {
         error = "image_path, data_disk_path and seed_path must name three "
                 "different files";
         return std::nullopt;
+    }
+    /* The record is the runtime's own file, opened for writing and cut to
+     * nothing before the guest starts; a disk of the guest must never be it. A
+     * record that is not yet there, or a relative one, is compared at the path
+     * the recorder would open. */
+    if (const char* const record = sessionRecordPath(boot); record != nullptr) {
+        std::error_code failure;
+        const auto recordPath = std::filesystem::absolute(
+            std::filesystem::path {text(record)}, failure);
+        const std::string where = failure ? text(record) : recordPath.string();
+        if (same(where, request.image) || same(where, request.dataDisk) ||
+            same(where, request.seed)) {
+            error = "session_record_path must not name the image, the data "
+                    "disk or the seed image";
+            return std::nullopt;
+        }
     }
     return request;
 }

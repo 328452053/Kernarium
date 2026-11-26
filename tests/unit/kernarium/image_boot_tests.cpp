@@ -409,6 +409,7 @@ void everyShorterRequestIsReadWithinItsOwnBytes()
     full.image_init = "/sbin/init";
     full.data_gib = 48;
     full.seed_path = "/data/seed.erofs";
+    full.session_record_path = "/data/record";
     const auto covered = [](std::size_t size, std::size_t offset,
                             std::size_t width) { return size >= offset + width; };
     for (std::size_t size = bootSizeBeforeImage; size <= sizeof(full); size += 4U) {
@@ -429,6 +430,7 @@ void everyShorterRequestIsReadWithinItsOwnBytes()
         require((dataDiskPath(boot) != nullptr) == disk);
         require((dataGiB(boot) != 0U) == gib);
         require((seedPath(boot) != nullptr) == seed);
+        require(sessionRecordPath(boot) != nullptr);
         require(kernarium::imageboot::shapesOf(boot) ==
                 (image || init || disk || gib || seed ? imageShape : 0U));
         std::string error;
@@ -443,6 +445,19 @@ void everyShorterRequestIsReadWithinItsOwnBytes()
         require(read->init == (init ? "/sbin/init" : ""));
         require(read->dataGiB == (gib ? 48U : 0U));
         require(read->seed == (seed ? "/data/seed.erofs" : ""));
+    }
+}
+
+void aRequestThatEndsBeforeASessionRecordNeverReadsIt()
+{
+    auto full = empty();
+    full.session_record_path = "/data/record";
+    for (std::size_t size = 8U; size < sizeof(full); size += 4U) {
+        const ShortRequest request {full, size};
+        const bool covered = size >= offsetof(kernarium_runtime_boot,
+                                              session_record_path) +
+            sizeof(full.session_record_path);
+        require((sessionRecordPath(request.get()) != nullptr) == covered);
     }
 }
 
@@ -476,6 +491,48 @@ void anOptionalFieldLeftOutOfAFullRequestIsTheDefault()
         require(has("ubd2rc=/data/seed.erofs") == ((left & 2U) != 0U));
         require(has("ubd1=/data/disk.img"));
     }
+}
+
+void theSessionRecordIsNeverOneOfTheDisks()
+{
+    const uml::testing::ScratchSubdirectory scratch {"uml-image-boot-tests.XXXXXX"};
+    const auto image = scratch.path() / "image.erofs";
+    const auto seed = scratch.path() / "seed.erofs";
+    const auto disk = scratch.path() / "disk.img";
+    for (const auto& file : {image, seed, disk}) {
+        std::ofstream stream {file};
+        stream << "x";
+    }
+    const auto record = scratch.path() / "record";
+    std::string error;
+    auto boot = imageRequest(image.c_str(), disk.c_str());
+    boot.seed_path = seed.c_str();
+    boot.session_record_path = record.c_str();
+    require(readImageRequest(boot, error).has_value());
+    /* The same file under its own name, a dotted one, a link or a second name. */
+    const auto dotted = (scratch.path() / "sub" / ".." / "disk.img").string();
+    const auto link = scratch.path() / "record-link";
+    const auto hard = scratch.path() / "record-hard";
+    fs::create_symlink(image, link);
+    fs::create_hard_link(seed, hard);
+    for (const std::string& same : {image.string(), seed.string(), disk.string(),
+                                    dotted, link.string(), hard.string()}) {
+        boot.session_record_path = same.c_str();
+        require(!readImageRequest(boot, error));
+        require(contains(error, "session_record_path"));
+    }
+    /* A record that is not there yet is compared by name, and a data disk that
+     * is not there yet is one too. */
+    fs::remove(disk);
+    boot.session_record_path = disk.c_str();
+    require(!readImageRequest(boot, error));
+    require(contains(error, "session_record_path"));
+    /* A request that states no record, or one of its own, is not refused. */
+    boot.session_record_path = nullptr;
+    require(readImageRequest(boot, error).has_value());
+    const auto elsewhere = (scratch.path() / "disk.img.record").string();
+    boot.session_record_path = elsewhere.c_str();
+    require(readImageRequest(boot, error).has_value());
 }
 
 void theKernelArgumentsNameTheThreeDisksInOrder()
@@ -520,8 +577,12 @@ int main()
         {"the-image-and-the-seed-must-exist", theImageAndTheSeedMustExist},
         {"every-shorter-request-is-read-within-its-own-bytes",
          everyShorterRequestIsReadWithinItsOwnBytes},
+        {"a-request-that-ends-before-a-session-record-never-reads-it",
+         aRequestThatEndsBeforeASessionRecordNeverReadsIt},
         {"an-optional-field-left-out-of-a-full-request-is-the-default",
          anOptionalFieldLeftOutOfAFullRequestIsTheDefault},
+        {"the-session-record-is-never-one-of-the-disks",
+         theSessionRecordIsNeverOneOfTheDisks},
         {"the-kernel-arguments-name-the-three-disks-in-order",
          theKernelArgumentsNameTheThreeDisksInOrder},
     };
