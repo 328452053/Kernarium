@@ -40,6 +40,13 @@ SOFTFLOAT = (
     'extern "C" int softfloat_raiseFlags(int value) { return value; }\n'
     "int kernarium_fixture(int value) { return softfloat_raiseFlags(value); }\n"
 )
+# A reference to a gadget routine that nothing defines.
+GADGET_REFERENCE = (
+    'extern "C" int uml_x86_64_gadget_fixture(int value);\n'
+    "int kernarium_fixture(int value) {\n"
+    "  return uml_x86_64_gadget_fixture(value);\n"
+    "}\n"
+)
 NUMERICS = (
     "namespace FEXCore::cephes_128bit { int Kernel(int value) "
     "{ return value; } }\n"
@@ -88,6 +95,7 @@ def main() -> int:
         gadget = compile_object(root, "gadget", GADGET)
         softfloat = compile_object(root, "softfloat", SOFTFLOAT)
         numerics = compile_object(root, "numerics", NUMERICS)
+        reference = compile_object(root, "reference", GADGET_REFERENCE)
         archive = root / "libplanted.a"
         archived = run([
             "xcrun", "libtool", "-static", "-o", str(archive),
@@ -116,14 +124,29 @@ def main() -> int:
              "x86-64 engine symbol"),
             ("bundle without binaries", [empty], 1, "no Mach-O binary"),
             ("missing path", [root / "absent"], 1, "does not exist"),
-            ("engine required, found", ["--present", engine], 0,
+            ("engine required, gadget defined", ["--present", gadget], 0,
              "carry the x86-64 engine"),
-            ("engine required, SoftFloat found", ["--present", softfloat], 0,
-             "carry the x86-64 engine"),
+            ("engine required, archive with a gadget", ["--present", archive],
+             0, "carry the x86-64 engine"),
+            ("engine required, C++ engine only", ["--present", engine], 1,
+             "defines no x86-64 gadget routine"),
+            ("engine required, SoftFloat only", ["--present", softfloat], 1,
+             "defines no x86-64 gadget routine"),
+            ("engine required, numeric library only", ["--present", numerics],
+             1, "defines no x86-64 gadget routine"),
+            ("engine required, undefined gadget only",
+             ["--present", reference], 1,
+             "defines no x86-64 gadget routine"),
+            ("engine absent, undefined gadget reference", [reference], 1,
+             "x86-64 engine symbol"),
             ("engine required, clean", ["--present", clean], 1,
-             "names no x86-64 engine symbol"),
-            ("engine required, one clean of two", ["--present", engine, clean],
-             1, "names no x86-64 engine symbol"),
+             "defines no x86-64 gadget routine"),
+            ("engine required, one clean of two", ["--present", gadget, clean],
+             1, "defines no x86-64 gadget routine"),
+            # A failed nm is a failure, not a clean binary.
+            ("nm fails", ["--nm", "false", clean], 1, "nm failed"),
+            ("nm fails, engine required", ["--nm", "false", "--present", gadget],
+             1, "nm failed"),
         )
         for label, paths, expected, message in cases:
             checked = run([
@@ -138,7 +161,7 @@ def main() -> int:
 
     if failures:
         raise SystemExit("\n".join(failures))
-    print("the iOS x86-64 engine check passed its 13 cases")
+    print("the iOS x86-64 engine check passed its cases")
     return 0
 
 

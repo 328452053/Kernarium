@@ -6,8 +6,11 @@ Only the iOS x86_64 runtime runs x86-64 userspace on iOS. Every other Mach-O
 binary and static archive of an iOS product, among them the arm64 Linux and
 Android runtimes, must name none of the engine's code: the gadget routines and
 the C++ engine, Berkeley SoftFloat, which only the engine links, and FEX's
-numeric library. The default is that absence. --present asks for the engine
-instead, so a runtime built from the wrong configuration fails its packaging.
+numeric library. The default is that absence: any symbol of the engine, defined or only
+referenced, fails. --present asks for the engine instead, so a runtime built
+from the wrong configuration fails its packaging: every binary must define
+a gadget routine (uml_x86_64_*), which SoftFloat or the C++ engine's names, or
+a reference to a gadget that nothing defines, cannot stand in for.
 """
 
 from __future__ import annotations
@@ -40,6 +43,11 @@ ENGINE = re.compile(
     r"^_(uml_x86_64_|_ZN3uml3cpu6x86_64|softfloat_|extF80_|f128_|"
     r"_ZN7FEXCore13cephes_128bit)"
 )
+# The gadget routines, which only the engine defines.
+GADGET = re.compile(r"^_uml_x86_64_")
+# nm's type letters of a symbol that is not defined here: U and u (undefined)
+# and - (a debug-map entry).
+NOT_DEFINED = "Uu-"
 
 
 def binaries(root: Path) -> list[Path]:
@@ -55,8 +63,11 @@ def binaries(root: Path) -> list[Path]:
     return found
 
 
-def engine_symbols(path: Path, nm: list[str]) -> tuple[list[str], str]:
-    """The engine's symbols in PATH, and nm's complaint when it failed."""
+def engine_symbols(
+    path: Path, nm: list[str]
+) -> tuple[list[str], list[str], str]:
+    """The engine's symbols in PATH, the gadget routines it defines, and nm's
+    complaint when it failed."""
     listed = subprocess.run(
         [*nm, "-a", "-P", str(path)],
         check=False,
@@ -68,11 +79,18 @@ def engine_symbols(path: Path, nm: list[str]) -> tuple[list[str], str]:
         timeout=NM_TIMEOUT_SECONDS,
     )
     if listed.returncode != 0:
-        return [], listed.stderr.strip() or "nm failed"
-    names = (
-        line.split()[0] for line in listed.stdout.splitlines() if line.split()
-    )
-    return [name for name in names if ENGINE.match(name)], ""
+        return [], [], listed.stderr.strip() or "nm failed"
+    rows = [line.split() for line in listed.stdout.splitlines() if line.split()]
+    symbols = [row[0] for row in rows if ENGINE.match(row[0])]
+    defined = [
+        row[0]
+        for row in rows
+        if GADGET.match(row[0])
+        and len(row) > 1
+        and len(row[1]) == 1
+        and row[1] not in NOT_DEFINED
+    ]
+    return symbols, defined, ""
 
 
 def main() -> int:
@@ -102,7 +120,7 @@ def main() -> int:
             failures.append(f"{root}: holds no Mach-O binary or archive")
         for path in found:
             checked += 1
-            symbols, complaint = engine_symbols(path, nm)
+            symbols, defined, complaint = engine_symbols(path, nm)
             if complaint:
                 failures.append(f"{path}: nm failed: {complaint}")
             elif symbols and not arguments.present:
@@ -110,8 +128,11 @@ def main() -> int:
                     f"{path}: names {len(symbols)} x86-64 engine symbol(s), "
                     f"first {symbols[0]}"
                 )
-            elif not symbols and arguments.present:
-                failures.append(f"{path}: names no x86-64 engine symbol")
+            elif arguments.present and not defined:
+                failures.append(
+                    f"{path}: defines no x86-64 gadget routine "
+                    f"({len(symbols)} engine symbol(s) named)"
+                )
     if failures:
         print("\n".join(failures), file=sys.stderr)
         return 1
