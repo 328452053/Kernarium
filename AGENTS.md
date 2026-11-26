@@ -150,9 +150,11 @@ and accepted artifact. The Android release is selected by
 `kernel/*/artifacts/accepted-*.env`, and the AOT artifact of the Android
 release by `android/lineage-24/metadata/accepted-aot.env`. Its inputs are the
 overlay, product configuration, support files and patch series, a kernel patch
-series and configuration, or the AOT tools and library list. Until an accepted
-artifact carries such a change, it is pending, and its hand-back names the
-artifact it waits for.
+series and configuration, or the AOT tools and library list. The Deckarium
+image release is selected by `tools/rootfs/steam-x86_64/metadata/accepted-release.env`,
+and its inputs are the paths `metadata/input-paths.tsv` beside it lists. Until
+an accepted artifact carries such a change, it is pending, and its hand-back
+names the artifact it waits for.
 
 Before archiving a release build of an application:
 
