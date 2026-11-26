@@ -1,0 +1,802 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+#include "image_data_disk.hpp"
+#include "require.hpp"
+#include "scratch_directory.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cerrno>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <filesystem>
+#include <iterator>
+#include <limits>
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <utility>
+#include <vector>
+
+#include <fcntl.h>
+#include <sys/clonefile.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+namespace {
+
+namespace android = uml::android;
+namespace block = uml::block;
+namespace fs = std::filesystem;
+using uml::testing::require;
+using uml::testing::requireThrows;
+
+constexpr std::uint64_t sectorSize = android::sectorSize;
+constexpr std::uint64_t mebibyte = android::mebibyte;
+constexpr std::uint64_t gibibyte = android::gibibyte;
+/* The golden files (tests/tooling/rootfs/steam_data_disk_golden.py): the first
+ * 34 sectors of a disk, its last sector, and the marker. */
+constexpr std::size_t headSectors = 34;
+constexpr std::size_t headBytes = headSectors * sectorSize;
+constexpr std::size_t goldenBytes = headBytes + sectorSize + 27;
+/* Where the partition's payload starts, and a place past the marker. */
+constexpr std::uint64_t payloadStart = 2048U * sectorSize;
+constexpr std::uint64_t sentinelOffset = payloadStart + 8192U;
+
+std::vector<std::byte> readFile(const fs::path &path, std::uint64_t offset,
+				std::size_t count)
+{
+	const android::File file(path);
+	std::vector<std::byte> bytes(count);
+	file.read(offset, bytes);
+	return bytes;
+}
+
+void writeBytes(const fs::path &path, std::uint64_t offset,
+		std::span<const std::byte> bytes)
+{
+	const int descriptor = open(path.c_str(), O_WRONLY);
+	require(descriptor >= 0);
+	android::writeAll(descriptor, offset, bytes);
+	require(close(descriptor) == 0);
+}
+
+void flipByte(const fs::path &path, std::uint64_t offset)
+{
+	auto byte = readFile(path, offset, 1);
+	byte[0] ^= std::byte{0x01};
+	writeBytes(path, offset, byte);
+}
+
+std::uint64_t allocatedBytes(const fs::path &path)
+{
+	struct stat details {};
+	require(stat(path.c_str(), &details) == 0);
+	return static_cast<std::uint64_t>(details.st_blocks) * 512U;
+}
+
+std::size_t entryCount(const fs::path &directory)
+{
+	return static_cast<std::size_t>(std::distance(
+		fs::directory_iterator(directory), fs::directory_iterator{}));
+}
+
+std::vector<std::byte> bytesOf(std::string_view text)
+{
+	const auto span = std::as_bytes(std::span{text.data(), text.size()});
+	return {span.begin(), span.end()};
+}
+
+std::vector<std::byte> readGolden(const fs::path &directory, unsigned gib)
+{
+	const auto path = directory / ("steam-" + std::to_string(gib) + "gib.bin");
+	const android::File file(path);
+	require(file.size() == goldenBytes, "the golden file has the wrong size");
+	std::vector<std::byte> bytes(goldenBytes);
+	file.read(0, bytes);
+	return bytes;
+}
+
+android::Guid guidAt(std::span<const std::byte> bytes, std::size_t offset)
+{
+	android::Guid guid;
+	for (std::size_t index = 0; index < 16; ++index)
+		guid.bytes[index] = std::to_integer<std::uint8_t>(bytes[offset + index]);
+	return guid;
+}
+
+/* The fields of a golden file that two disks of one size do not share: both
+ * headers' CRCs and disk identifiers, the entries' CRC and the partition's
+ * identifier (steam_data_disk_golden.py names the same ones). */
+void maskIdentity(std::vector<std::byte> &golden)
+{
+	const auto zero = [&](std::size_t offset, std::size_t length) {
+		std::fill_n(golden.begin() + static_cast<std::ptrdiff_t>(offset),
+			    length, std::byte{});
+	};
+	for (const std::size_t header : {std::size_t{sectorSize}, headBytes}) {
+		zero(header + 16, 4);
+		zero(header + 56, 16);
+		zero(header + 88, 4);
+	}
+	zero(2U * sectorSize + 16, 16);
+}
+
+/* The head, the last sector and the marker of the disk at `path`, in the order
+ * of a golden file. */
+std::vector<std::byte> goldenOf(const fs::path &path)
+{
+	const auto size = static_cast<std::uint64_t>(fs::file_size(path));
+	auto bytes = readFile(path, 0, headBytes);
+	const auto backup = readFile(path, size - sectorSize, sectorSize);
+	bytes.insert(bytes.end(), backup.begin(), backup.end());
+	const auto marker = readFile(path, block::imageDataMarkerOffset,
+				     block::imageDataMarker.size());
+	bytes.insert(bytes.end(), marker.begin(), marker.end());
+	return bytes;
+}
+
+/* The capacities that have a golden file: the smallest and the default, the
+ * two sides of the protective MBR's cylinder limit (a disk under about 8 GiB
+ * carries real end addresses, a larger one the saturated ones), and the two
+ * largest, the second of which fills the 32-bit sector count. */
+constexpr std::array<unsigned, 6> goldenSizes{4U, 7U, 8U, 32U, 2047U, 2048U};
+
+/* The metadata the runtime builds, for the identifiers of the golden file that
+ * boot.py's writer made, is that file's metadata to the byte. */
+void testGolden(const fs::path &goldenDirectory)
+{
+	require(block::imageDataMarkerOffset == payloadStart + 1024U);
+	for (const unsigned gib : goldenSizes) {
+		const auto golden = readGolden(goldenDirectory, gib);
+		const auto image = block::imageDataGpt(
+			gib, guidAt(golden, sectorSize + 56),
+			guidAt(golden, 2U * sectorSize + 16));
+		require(image.diskBytes == gib * gibibyte);
+		require(std::equal(image.protectiveMbr.begin(),
+				   image.protectiveMbr.end(), golden.begin()),
+			"protective MBR");
+		require(std::equal(image.primaryHeader.begin(),
+				   image.primaryHeader.end(),
+				   golden.begin() + sectorSize),
+			"primary header");
+		require(std::equal(image.entries.begin(), image.entries.end(),
+				   golden.begin() + 2U * sectorSize),
+			"entries");
+		require(std::equal(image.backupHeader.begin(),
+				   image.backupHeader.end(),
+				   golden.begin() + headBytes),
+			"backup header");
+		require(image.entries.size() == (headSectors - 2U) * sectorSize);
+		require(bytesOf(block::imageDataMarker) ==
+			std::vector<std::byte>(golden.begin() + headBytes + sectorSize,
+					       golden.end()),
+			"marker");
+	}
+	/* A capacity outside what boot.py makes is refused. */
+	const android::Guid guid {};
+	for (const unsigned gib : {0U, 3U, 2049U})
+		requireThrows([&] { (void)block::imageDataGpt(gib, guid, guid); });
+}
+
+/* A disk the runtime makes is the golden file's disk, apart from the
+ * identifiers, and its tables are what they say. */
+void testCreate(const fs::path &goldenDirectory, const fs::path &directory)
+{
+	const auto path = directory / "data.img";
+	auto prepared = block::prepareImageDataDisk(path, 4);
+	require(prepared.change == block::DiskChange::created &&
+		prepared.capacityGiB == 4);
+	require(block::validateImageDataDisk(path) == 4);
+	require(fs::file_size(path) == 4U * gibibyte);
+	/* Only the tables and the marker are written. */
+	require(allocatedBytes(path) < 8U * mebibyte);
+	struct stat details {};
+	require(stat(path.c_str(), &details) == 0);
+	require((details.st_mode & 0077U) == 0);
+	require(entryCount(directory) == 1);
+
+	auto made = goldenOf(path);
+	auto golden = readGolden(goldenDirectory, 4);
+	maskIdentity(made);
+	maskIdentity(golden);
+	require(made == golden, "the disk differs from boot.py's");
+	/* The backup entries are the primary's, byte for byte. */
+	require(readFile(path, 2U * sectorSize, 32U * sectorSize) ==
+		readFile(path, 4U * gibibyte - 33U * sectorSize, 32U * sectorSize));
+	/* The partition's payload holds nothing but the marker. */
+	require(readFile(path, payloadStart, 1024) ==
+		std::vector<std::byte>(1024));
+	require(readFile(path, payloadStart + 2048U, 4096) ==
+		std::vector<std::byte>(4096));
+
+	/* The identifiers are random version 4 GUIDs, one set to a disk. */
+	const auto identifiers = [](const fs::path &disk) {
+		const auto head = readFile(disk, 0, headBytes);
+		return std::pair{guidAt(head, sectorSize + 56),
+				 guidAt(head, 2U * sectorSize + 16)};
+	};
+	const auto [diskGuid, partitionGuid] = identifiers(path);
+	for (const auto &guid : {diskGuid, partitionGuid}) {
+		require((guid.bytes[7] & 0xf0U) == 0x40U, "version 4");
+		require((guid.bytes[8] & 0xc0U) == 0x80U, "variant 1");
+	}
+	require(diskGuid != partitionGuid);
+	const auto second = directory / "second.img";
+	(void)block::prepareImageDataDisk(second, 4);
+	const auto [secondDisk, secondPartition] = identifiers(second);
+	require(diskGuid != secondDisk && partitionGuid != secondPartition);
+	fs::remove(second);
+
+	/* A request of 0 is the default capacity. */
+	const auto standard = directory / "standard.img";
+	prepared = block::prepareImageDataDisk(standard, 0);
+	require(prepared.change == block::DiskChange::created &&
+		prepared.capacityGiB == block::imageDataDefaultGiB &&
+		block::imageDataDefaultGiB == 32);
+	require(fs::file_size(standard) == 32U * gibibyte);
+	made = goldenOf(standard);
+	golden = readGolden(goldenDirectory, 32);
+	maskIdentity(made);
+	maskIdentity(golden);
+	require(made == golden, "the 32 GiB disk differs from boot.py's");
+	fs::remove(standard);
+
+	/* A path that cannot be named in a UBD argument, and a capacity the disk
+	 * cannot have, make nothing. */
+	for (const char *name : {"a,b.img", "a b.img", "a:b.img"})
+		requireThrows([&] { (void)block::prepareImageDataDisk(directory / name, 4); });
+	for (const std::uint32_t gib : {3U, 2049U})
+		requireThrows([&] { (void)block::prepareImageDataDisk(directory / "other.img", gib); });
+	require(entryCount(directory) == 1);
+
+	/* It is never replaced, nor created through a link. */
+	const auto before = readFile(path, 0, 2 * mebibyte);
+	requireThrows<std::system_error>([&] {
+		block::createDisk(block::imageDataDiskKind(), path, 6);
+	});
+	require(readFile(path, 0, 2 * mebibyte) == before);
+	const auto link = directory / "link.img";
+	fs::create_symlink(path, link);
+	requireThrows([&] { (void)block::validateImageDataDisk(link); });
+	requireThrows([&] { (void)block::prepareImageDataDisk(link, 4); });
+	requireThrows<std::system_error>([&] {
+		block::createDisk(block::imageDataDiskKind(), link, 4);
+	});
+	fs::remove(link);
+	require(entryCount(directory) == 1);
+	fs::remove(path);
+}
+
+/* A disk the runtime makes at every capacity that has a golden file is that
+ * file's disk, apart from the identifiers, however large, and costs the same. */
+void testCreateAtEverySize(const fs::path &goldenDirectory,
+			   const fs::path &directory)
+{
+	const auto path = directory / "data.img";
+	for (const unsigned gib : goldenSizes) {
+		const auto prepared = block::prepareImageDataDisk(path, gib);
+		require(prepared.change == block::DiskChange::created &&
+			prepared.capacityGiB == gib);
+		require(block::validateImageDataDisk(path) == gib);
+		require(fs::file_size(path) == gib * gibibyte);
+		require(allocatedBytes(path) < 8U * mebibyte);
+		auto made = goldenOf(path);
+		auto golden = readGolden(goldenDirectory, gib);
+		maskIdentity(made);
+		maskIdentity(golden);
+		require(made == golden, "a disk differs from boot.py's");
+		/* The backup entries are the primary's, byte for byte. */
+		require(readFile(path, 2U * sectorSize, 32U * sectorSize) ==
+			readFile(path, gib * gibibyte - 33U * sectorSize, 32U * sectorSize));
+		fs::remove(path);
+	}
+	require(entryCount(directory) == 0);
+}
+
+/* A disk grows to the largest capacity in steps, each of them valid, and keeps
+ * its identifiers and what the guest wrote. */
+void testGrowToTheLargest(const fs::path &directory)
+{
+	const auto path = directory / "data.img";
+	(void)block::prepareImageDataDisk(path, 4);
+	const auto identifiers = readFile(path, 0, headBytes);
+	const auto sentinel = bytesOf("the guest wrote this file's data");
+	writeBytes(path, sentinelOffset, sentinel);
+	unsigned before = 4;
+	for (const unsigned gib : {7U, 8U, 100U, 2047U, 2048U}) {
+		const auto prepared = block::prepareImageDataDisk(path, gib);
+		require(prepared.change == block::DiskChange::grown &&
+			prepared.capacityGiB == gib);
+		require(block::validateImageDataDisk(path) == gib);
+		require(fs::file_size(path) == gib * gibibyte);
+		require(allocatedBytes(path) < 8U * mebibyte);
+		const auto grown = readFile(path, 0, headBytes);
+		require(guidAt(grown, sectorSize + 56) == guidAt(identifiers, sectorSize + 56));
+		require(guidAt(grown, 2U * sectorSize + 16) ==
+			guidAt(identifiers, 2U * sectorSize + 16));
+		require(readFile(path, sentinelOffset, sentinel.size()) == sentinel);
+		require(readFile(path, before * gibibyte - 33U * sectorSize,
+				 33U * sectorSize) == std::vector<std::byte>(33U * sectorSize));
+		before = gib;
+	}
+	/* Nothing is larger, and nothing smaller is made. */
+	requireThrows<std::invalid_argument>(
+		[&] { (void)block::prepareImageDataDisk(path, 2049); });
+	require(block::prepareImageDataDisk(path, 4).change == block::DiskChange::none);
+	require(block::validateImageDataDisk(path) == 2048);
+	fs::remove(path);
+}
+
+/* An existing disk is a disk of this layout or an error, and a start never
+ * rewrites it. */
+void testValidation(const fs::path &directory)
+{
+	const auto path = directory / "data.img";
+	(void)block::prepareImageDataDisk(path, 4);
+	/* Any byte of the metadata that changes makes it another layout. */
+	const std::uint64_t size = 4U * gibibyte;
+	for (const std::uint64_t offset :
+	     {std::uint64_t{450}, std::uint64_t{510}, sectorSize + 20U,
+	      sectorSize + 40U, sectorSize + 48U, sectorSize + 56U,
+	      sectorSize + 88U, 2U * sectorSize + 4U, 2U * sectorSize + 16U,
+	      2U * sectorSize + 32U, 2U * sectorSize + 40U, 2U * sectorSize + 56U,
+	      2U * sectorSize + 100U, 3U * sectorSize + 4U,
+	      size - 33U * sectorSize + 5U, size - sectorSize + 20U,
+	      size - sectorSize + 56U}) {
+		flipByte(path, offset);
+		requireThrows<std::invalid_argument>(
+			[&] { (void)block::validateImageDataDisk(path); },
+			"a damaged table was accepted");
+		requireThrows<std::invalid_argument>(
+			[&] { (void)block::prepareImageDataDisk(path, 8); });
+		require(fs::file_size(path) == size);
+		flipByte(path, offset);
+		require(block::validateImageDataDisk(path) == 4);
+	}
+	/* The payload is the guest's: nothing in it is the host's to check. */
+	flipByte(path, block::imageDataMarkerOffset);
+	flipByte(path, payloadStart + 100U);
+	require(block::validateImageDataDisk(path) == 4);
+
+	/* Another layout: a table of one partition from 2 MiB, as another tool may
+	 * have made. The disk is left as it is. */
+	const auto other = directory / "other.img";
+	{
+		const int descriptor = open(other.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0600);
+		require(descriptor >= 0);
+		require(ftruncate(descriptor, static_cast<off_t>(size)) == 0);
+		const auto reference = block::imageDataGpt(
+			4, android::parseGuid("0fc63daf-8483-4772-8e79-3d69d8477de4"),
+			android::parseGuid("0fc63daf-8483-4772-8e79-3d69d8477de5"));
+		const android::GptPartition partition {
+			.name = "kernarium-data",
+			.offset = 4096U * sectorSize,
+			.size = (size / sectorSize - 34U - 4096U) * sectorSize,
+			.type = android::parseGuid("0fc63daf-8483-4772-8e79-3d69d8477de4"),
+			.unique = android::parseGuid("0fc63daf-8483-4772-8e79-3d69d8477de5"),
+		};
+		const auto table = android::buildGpt(size, 128,
+			android::parseGuid("0fc63daf-8483-4772-8e79-3d69d8477de4"),
+			std::span{&partition, 1});
+		require(table.entries != reference.entries);
+		android::writeGpt(descriptor, table);
+		require(close(descriptor) == 0);
+	}
+	const auto otherHead = readFile(other, 0, 2 * mebibyte);
+	requireThrows<std::invalid_argument>(
+		[&] { (void)block::validateImageDataDisk(other); });
+	requireThrows<std::invalid_argument>(
+		[&] { (void)block::prepareImageDataDisk(other, 0); });
+	requireThrows<std::invalid_argument>(
+		[&] { (void)block::prepareImageDataDisk(other, 64); });
+	require(readFile(other, 0, 2 * mebibyte) == otherHead);
+	require(fs::file_size(other) == size);
+	fs::remove(other);
+
+	/* Not a disk of a whole number of GiB, a file of zeros, a disk with no
+	 * table, a directory, a missing file. */
+	const auto odd = directory / "odd.img";
+	{
+		const int descriptor = open(odd.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0600);
+		require(descriptor >= 0);
+		require(ftruncate(descriptor, static_cast<off_t>(size + 512U)) == 0);
+		require(close(descriptor) == 0);
+		requireThrows<std::invalid_argument>(
+			[&] { (void)block::validateImageDataDisk(odd); });
+		require(truncate(odd.c_str(), static_cast<off_t>(size)) == 0);
+		requireThrows<std::invalid_argument>(
+			[&] { (void)block::validateImageDataDisk(odd); });
+		requireThrows<std::invalid_argument>(
+			[&] { (void)block::prepareImageDataDisk(odd, 0); });
+		fs::remove(odd);
+	}
+	requireThrows<std::invalid_argument>(
+		[&] { (void)block::validateImageDataDisk(directory); });
+	requireThrows<std::invalid_argument>(
+		[&] { (void)block::validateImageDataDisk(directory / "missing.img"); });
+
+	/* A disk of the layout that meets the request is not touched at all. */
+	struct stat before {};
+	require(stat(path.c_str(), &before) == 0);
+	const auto head = readFile(path, 0, 2 * mebibyte);
+	for (const std::uint32_t gib : {0U, 4U, 4U}) {
+		const auto prepared = block::prepareImageDataDisk(path, gib);
+		require(prepared.change == block::DiskChange::none &&
+			prepared.capacityGiB == 4);
+	}
+	struct stat after {};
+	require(stat(path.c_str(), &after) == 0);
+	require(after.st_ino == before.st_ino &&
+		after.st_mtimespec.tv_sec == before.st_mtimespec.tv_sec &&
+		after.st_mtimespec.tv_nsec == before.st_mtimespec.tv_nsec);
+	require(readFile(path, 0, 2 * mebibyte) == head);
+	require(entryCount(directory) == 1);
+	fs::remove(path);
+}
+
+class LockHolder final {
+public:
+	explicit LockHolder(const fs::path &path)
+		: descriptor_(open(path.c_str(), O_RDWR))
+	{
+		require(descriptor_ >= 0);
+		struct flock lock {};
+		lock.l_type = F_WRLCK;
+		lock.l_whence = SEEK_SET;
+		/* The kernel's lock on a guest's disk is an open file description
+		 * lock, so a holder in this process counts. */
+		require(fcntl(descriptor_, F_OFD_SETLK, &lock) == 0);
+	}
+	~LockHolder() { (void)close(descriptor_); }
+	LockHolder(const LockHolder &) = delete;
+	LockHolder &operator=(const LockHolder &) = delete;
+
+private:
+	int descriptor_;
+};
+
+/* A disk only grows: its identifiers, its marker and what the guest wrote stay,
+ * the old backup tables are cleared, and a disk in use is not touched. */
+void testGrow(const fs::path &directory)
+{
+	const auto path = directory / "data.img";
+	(void)block::prepareImageDataDisk(path, 4);
+	const auto identifiers = readFile(path, 0, headBytes);
+	const auto sentinel = bytesOf("the guest wrote this file's data");
+	writeBytes(path, sentinelOffset, sentinel);
+	/* A formatted partition has no marker; the host never writes one back. */
+	std::vector<std::byte> cleared(block::imageDataMarker.size());
+	writeBytes(path, block::imageDataMarkerOffset, cleared);
+
+	/* A disk a guest holds open is not grown under it. */
+	{
+		const LockHolder holder{path};
+		requireThrows<std::runtime_error>(
+			[&] { (void)block::prepareImageDataDisk(path, 8); });
+		require(fs::file_size(path) == 4U * gibibyte);
+		require(block::validateImageDataDisk(path) == 4);
+	}
+	/* A capacity past the range is refused and the disk stays. */
+	requireThrows<std::invalid_argument>(
+		[&] { (void)block::prepareImageDataDisk(path, 2049); });
+	require(block::validateImageDataDisk(path) == 4);
+
+	const auto prepared = block::prepareImageDataDisk(path, 8);
+	require(prepared.change == block::DiskChange::grown &&
+		prepared.capacityGiB == 8);
+	require(block::validateImageDataDisk(path) == 8);
+	require(fs::file_size(path) == 8U * gibibyte);
+	require(allocatedBytes(path) < 8U * mebibyte);
+	require(entryCount(directory) == 1);
+	/* The same two identifiers, and a table that ends where the disk does. */
+	const auto grown = readFile(path, 0, headBytes);
+	require(guidAt(grown, sectorSize + 56) == guidAt(identifiers, sectorSize + 56));
+	require(guidAt(grown, 2U * sectorSize + 16) ==
+		guidAt(identifiers, 2U * sectorSize + 16));
+	require(readFile(path, sentinelOffset, sentinel.size()) == sentinel);
+	require(readFile(path, block::imageDataMarkerOffset, cleared.size()) == cleared);
+	/* What was the old backup now lies inside the partition, cleared. */
+	require(readFile(path, 4U * gibibyte - 33U * sectorSize, 33U * sectorSize) ==
+		std::vector<std::byte>(33U * sectorSize));
+
+	/* Never smaller, and a smaller request is no error. */
+	for (const std::uint32_t gib : {0U, 4U, 7U, 8U}) {
+		const auto kept = block::prepareImageDataDisk(path, gib);
+		require(kept.change == block::DiskChange::none &&
+			kept.capacityGiB == 8);
+	}
+	require(fs::file_size(path) == 8U * gibibyte);
+	fs::remove(path);
+}
+
+/* Where a volume cannot clone, a disk grows in place; here, where it can, the
+ * same step is asked for by name. It is the clone path's disk: the same
+ * identifiers and tables, the payload kept, the old backup cleared. */
+void testGrowInPlace(const fs::path &directory)
+{
+	const auto path = directory / "data.img";
+	(void)block::prepareImageDataDisk(path, 4);
+	const auto identifiers = readFile(path, 0, headBytes);
+	const auto sentinel = bytesOf("the guest wrote this file's data");
+	writeBytes(path, sentinelOffset, sentinel);
+	/* A copy of the disk, grown the usual way, is what the in-place grow of the
+	 * original must equal in every byte the writer owns. */
+	const auto reference = directory / "reference.img";
+	const bool cloned = clonefile(path.c_str(), reference.c_str(), 0) == 0;
+	const auto kind = block::imageDataDiskKind();
+
+	{
+		const LockHolder holder{path};
+		requireThrows<std::runtime_error>(
+			[&] { block::growDiskInPlace(kind, path, 8); });
+		require(fs::file_size(path) == 4U * gibibyte);
+	}
+	for (const std::uint32_t gib : {0U, 3U, 4U})
+		requireThrows<std::invalid_argument>(
+			[&] { block::growDiskInPlace(kind, path, gib); });
+	requireThrows<std::invalid_argument>(
+		[&] { block::growDiskInPlace(kind, path, 2049); });
+	require(fs::file_size(path) == 4U * gibibyte);
+
+	block::growDiskInPlace(kind, path, 8);
+	require(block::validateImageDataDisk(path) == 8);
+	require(fs::file_size(path) == 8U * gibibyte);
+	require(allocatedBytes(path) < 8U * mebibyte);
+	const auto grown = readFile(path, 0, headBytes);
+	require(guidAt(grown, sectorSize + 56) == guidAt(identifiers, sectorSize + 56));
+	require(guidAt(grown, 2U * sectorSize + 16) ==
+		guidAt(identifiers, 2U * sectorSize + 16));
+	require(readFile(path, sentinelOffset, sentinel.size()) == sentinel);
+	require(readFile(path, 4U * gibibyte - 33U * sectorSize, 33U * sectorSize) ==
+		std::vector<std::byte>(33U * sectorSize));
+	if (cloned) {
+		/* The same disk grown on a clone: the head, the tail and the cleared old
+		 * backup are the same bytes. */
+		block::growDisk(kind, reference, 8);
+		require(fs::file_size(reference) == fs::file_size(path));
+		require(readFile(reference, 0, headBytes) == grown);
+		require(readFile(reference, 8U * gibibyte - 34U * sectorSize,
+				 34U * sectorSize) ==
+			readFile(path, 8U * gibibyte - 34U * sectorSize, 34U * sectorSize));
+		require(readFile(reference, 4U * gibibyte - 33U * sectorSize,
+				 33U * sectorSize) ==
+			std::vector<std::byte>(33U * sectorSize));
+		fs::remove(reference);
+	}
+	/* And once more, from a disk that has already grown. */
+	block::growDiskInPlace(kind, path, 12);
+	require(block::validateImageDataDisk(path) == 12);
+	require(readFile(path, sentinelOffset, sentinel.size()) == sentinel);
+	require(entryCount(directory) == 1);
+
+	fs::remove(path);
+}
+
+/* A grow that cannot make its clone for any reason but a volume that has none
+ * fails and leaves the disk as it was, instead of rewriting it in place, where
+ * an interruption leaves tables that fail validation. A directory the process
+ * cannot write to is such a reason. */
+void testGrowThatCannotCloneLeavesTheDisk(const fs::path &directory)
+{
+	if (geteuid() == 0) {
+		std::fputs("skipped: root writes to any directory\n", stderr);
+		return;
+	}
+	const auto path = directory / "data.img";
+	(void)block::prepareImageDataDisk(path, 4);
+	const auto head = readFile(path, 0, 2 * mebibyte);
+	const auto tail = readFile(path, 4U * gibibyte - 2U * mebibyte, 2 * mebibyte);
+	struct stat before {};
+	require(stat(path.c_str(), &before) == 0);
+	require(chmod(directory.c_str(), 0500) == 0);
+	bool refused = false;
+	try {
+		(void)block::prepareImageDataDisk(path, 8);
+	} catch (const std::system_error &) {
+		refused = true;
+	} catch (...) {
+		(void)chmod(directory.c_str(), 0700);
+		throw;
+	}
+	const auto restore = chmod(directory.c_str(), 0700);
+	require(restore == 0);
+	require(refused, "a grow that cannot clone was not refused");
+	struct stat after {};
+	require(stat(path.c_str(), &after) == 0);
+	require(after.st_ino == before.st_ino && after.st_size == before.st_size &&
+		after.st_mtimespec.tv_sec == before.st_mtimespec.tv_sec &&
+		after.st_mtimespec.tv_nsec == before.st_mtimespec.tv_nsec);
+	require(readFile(path, 0, 2 * mebibyte) == head);
+	require(readFile(path, 4U * gibibyte - 2U * mebibyte, 2 * mebibyte) == tail);
+	require(block::validateImageDataDisk(path) == 4);
+	require(entryCount(directory) == 1);
+	/* The same disk grows once it can be cloned. */
+	require(block::prepareImageDataDisk(path, 8).change == block::DiskChange::grown);
+	fs::remove(path);
+}
+
+/* The capacity a size states is compared before it is narrowed to 32 bits: a
+ * size of 2^32 GiB and more once wrapped into the range. An APFS volume refuses
+ * to make a file that large, so the size is tested as the number it is. */
+void testCapacityOfSize()
+{
+	const auto kind = block::imageDataDiskKind();
+	for (const std::uint64_t gib : {4ULL, 5ULL, 100ULL, 2047ULL, 2048ULL})
+		require(block::capacityOfSize(kind, gib * gibibyte) == gib);
+	const std::uint64_t wrap = std::uint64_t{1} << 32;
+	for (const std::uint64_t gib :
+	     {0ULL, 1ULL, 3ULL, 2049ULL, 4095ULL, wrap, wrap + 4U, wrap + 2048U,
+	      2U * wrap + 8U, std::uint64_t{1} << 33,
+	      std::numeric_limits<std::uint64_t>::max() / gibibyte})
+		requireThrows<std::invalid_argument>(
+			[&] { (void)block::capacityOfSize(kind, gib * gibibyte); },
+			"a size outside the range was accepted");
+	/* Not a whole number of GiB, whatever the size. */
+	for (const std::uint64_t bytes :
+	     {4U * gibibyte + sectorSize, 4U * gibibyte - 1U, std::uint64_t{0} + 1U,
+	      (wrap + 4U) * gibibyte + 1U, std::numeric_limits<std::uint64_t>::max()})
+		requireThrows<std::invalid_argument>(
+			[&] { (void)block::capacityOfSize(kind, bytes); });
+}
+
+/* A staging name another file already has is passed over, never reused: files
+ * placed under the first names a creation and a growth try survive them, and
+ * when every name is taken the call fails with nothing removed. */
+void testCollidingStagingNames(const fs::path &directory)
+{
+	constexpr int attempts = 16;
+	const auto path = directory / "data.img";
+	const auto content = bytesOf("a file that holds a staging name");
+	const auto place = [&](const char *purpose, int count) {
+		std::vector<fs::path> placed;
+		for (int attempt = 0; attempt < count; ++attempt) {
+			const auto file = directory / (".data.img." + std::string{purpose} +
+						       "." + std::to_string(getpid()) + "." +
+						       std::to_string(attempt));
+			const int descriptor = open(file.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0600);
+			require(descriptor >= 0);
+			android::writeAll(descriptor, 0, content);
+			require(close(descriptor) == 0);
+			placed.push_back(file);
+		}
+		return placed;
+	};
+	const auto intact = [&](const std::vector<fs::path> &placed) {
+		for (const auto &file : placed) {
+			require(fs::exists(file), "a file under a staging name was removed");
+			require(readFile(file, 0, content.size()) == content,
+				"a file under a staging name was changed");
+		}
+	};
+	const auto remove = [&](const std::vector<fs::path> &placed) {
+		for (const auto &file : placed)
+			fs::remove(file);
+	};
+
+	/* Creation: the first fifteen names are taken, the sixteenth is used. */
+	auto placed = place("new", attempts - 1);
+	require(block::prepareImageDataDisk(path, 4).change == block::DiskChange::created);
+	require(block::validateImageDataDisk(path) == 4);
+	intact(placed);
+	require(entryCount(directory) == placed.size() + 1);
+	remove(placed);
+	fs::remove(path);
+
+	/* Creation with every name taken fails and makes nothing. */
+	placed = place("new", attempts);
+	requireThrows<std::system_error>([&] {
+		(void)block::prepareImageDataDisk(path, 4);
+	});
+	require(!fs::exists(path));
+	intact(placed);
+	require(entryCount(directory) == placed.size());
+	remove(placed);
+
+	/* Growth, the same. */
+	(void)block::prepareImageDataDisk(path, 4);
+	placed = place("grow", attempts - 1);
+	require(block::prepareImageDataDisk(path, 8).change == block::DiskChange::grown);
+	require(block::validateImageDataDisk(path) == 8);
+	intact(placed);
+	require(entryCount(directory) == placed.size() + 1);
+	remove(placed);
+	fs::remove(path);
+
+	(void)block::prepareImageDataDisk(path, 4);
+	struct stat before {};
+	require(stat(path.c_str(), &before) == 0);
+	const auto head = readFile(path, 0, 2 * mebibyte);
+	placed = place("grow", attempts);
+	requireThrows<std::system_error>([&] {
+		(void)block::prepareImageDataDisk(path, 8);
+	});
+	require(block::validateImageDataDisk(path) == 4);
+	struct stat after {};
+	require(stat(path.c_str(), &after) == 0);
+	require(after.st_ino == before.st_ino && after.st_size == before.st_size);
+	require(readFile(path, 0, 2 * mebibyte) == head);
+	intact(placed);
+	require(entryCount(directory) == placed.size() + 1);
+	remove(placed);
+	fs::remove(path);
+}
+
+/* A file the caller supplied is never a staging file: whatever it is called, a
+ * start leaves it as it is. The names a disk was once staged under were
+ * ".<disk>.new.<pid>" and ".<disk>.grow.<pid>", and a seed or an image of that
+ * name was removed. */
+void testStagingNames(const fs::path &directory)
+{
+	const auto path = directory / "data.img";
+	std::vector<fs::path> supplied;
+	for (const char *purpose : {"new", "grow"}) {
+		const auto name = ".data.img." + std::string{purpose} + "." +
+			std::to_string(getpid());
+		supplied.push_back(directory / name);
+	}
+	const auto content = bytesOf("a seed image that is not the disk's to remove");
+	for (const auto &file : supplied) {
+		const int descriptor = open(file.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0600);
+		require(descriptor >= 0);
+		android::writeAll(descriptor, 0, content);
+		require(close(descriptor) == 0);
+	}
+	const auto intact = [&] {
+		for (const auto &file : supplied) {
+			require(fs::exists(file), "a supplied file was removed");
+			require(readFile(file, 0, content.size()) == content,
+				"a supplied file was changed");
+		}
+		/* The disk and the two files, and no staging file left behind. */
+		require(entryCount(directory) == 3);
+	};
+	require(block::prepareImageDataDisk(path, 4).change ==
+		block::DiskChange::created);
+	intact();
+	require(block::prepareImageDataDisk(path, 8).change ==
+		block::DiskChange::grown);
+	require(block::validateImageDataDisk(path) == 8);
+	intact();
+	/* A failed creation removes only what it staged. */
+	requireThrows([&] { (void)block::prepareImageDataDisk(directory / "x,y.img", 4); });
+	intact();
+	fs::remove(path);
+	for (const auto &file : supplied)
+		fs::remove(file);
+}
+
+} // namespace
+
+int main(int argc, char *argv[])
+{
+	if (argc != 2) {
+		std::fprintf(stderr, "usage: %s GOLDEN_DIRECTORY\n", argv[0]);
+		return 2;
+	}
+	const fs::path golden = argv[1];
+	/* An uncaught failure leaves the directory, which names this test. */
+	const uml::testing::ScratchSubdirectory scratch{
+		"uml-image-data-disk-tests.XXXXXX"};
+	const auto fresh = [&](const char *name) {
+		const auto path = scratch.path() / name;
+		fs::create_directory(path);
+		return path;
+	};
+
+	testGolden(golden);
+	testCreate(golden, fresh("create"));
+	testCreateAtEverySize(golden, fresh("create-sizes"));
+	testValidation(fresh("validate"));
+	testGrow(fresh("grow"));
+	testGrowToTheLargest(fresh("grow-largest"));
+	testGrowInPlace(fresh("in-place"));
+	testGrowThatCannotCloneLeavesTheDisk(fresh("cannot-clone"));
+	testCapacityOfSize();
+	testStagingNames(fresh("staging"));
+	testCollidingStagingNames(fresh("colliding"));
+	return 0;
+}

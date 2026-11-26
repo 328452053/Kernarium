@@ -42,16 +42,39 @@ disk; `validateDataDisk` checks it.
 - While the guest runs, a full host volume holds the guest's I/O to a disk
   until it has room instead of failing it
   ([kernel contract](../../../kernel/common/README.md#block-devices-and-filesystems)).
-- A disk is created beside its path and linked into place, so it never replaces
-  a file and a failure leaves nothing behind. A disk only grows, on an APFS
-  clone renamed over the disk (a failure leaves the old disk); a volume without
-  clones grows it in place, where a crash can leave a disk that fails
-  validation. The grow is refused while another process, or another open file
+- A disk is created beside its path, as a new file under a name of its own
+  that no existing file has, and linked into place, so it never replaces a file
+  and a failure leaves nothing behind; no file this call did not make is ever
+  removed, whatever it is called. A disk only grows, on an APFS
+  clone renamed over the disk (a failure leaves the old disk). Only a volume
+  that reports it cannot clone grows it in place, where a crash can leave a
+  disk that fails validation; any other failure to clone fails the grow with
+  the disk untouched, and a link is never followed. The grow is refused while another process, or another open file
   description of this one, holds a lock on the disk, as a running guest does.
 - `prepareDataDisk` is the single entry point of both products: create when
   absent, grow when asked for more, leave it otherwise. A request below the
   disk's capacity keeps the disk and reports its capacity, so a caller whose
   record lags a disk that already grew still starts.
+
+## Sparse GPT disks and the image data disk
+
+`sparse_gpt_disk.hpp` is the one writer of a guest's persistent disk: create,
+grow, validate and prepare a sparse GPT file of whole GiB, parametrised by what
+the disk is (its label, its capacity range, the table it carries at a capacity
+and what a new disk's payload starts with). The Android data disk above is one
+such value; the data disk of an image boot (`image_data_disk.hpp`,
+`UML::ImageBoot`) is the other.
+
+An image data disk is one `kernarium-data` partition of type 8300 from 1 MiB to
+the end of the usable area, with a 128-entry table and, at 1 KiB into the
+partition, the marker that tells the guest's init to format it. The host never
+formats or rewrites such a disk: an existing disk that is not exactly this
+layout (apart from its two random GUIDs, which it keeps) is an error, a larger
+request grows the disk and its partition to the new end, and a smaller one
+keeps the disk as it is.
+It is byte-compatible with the disks `tools/rootfs/steam-x86_64/boot.py` makes
+with sgdisk, from 4 to 2048 GiB; the golden files in
+`tests/unit/block/data-disk-golden` come from that writer.
 
 ## Installation identity
 
