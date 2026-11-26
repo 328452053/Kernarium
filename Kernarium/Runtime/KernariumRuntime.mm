@@ -3707,6 +3707,19 @@ kernarium_runtime_automation_hold_delay_ms(void)
 }
 #endif
 
+#define KERNARIUM_RUNTIME_STAMP_TEXT_(value) #value
+#define KERNARIUM_RUNTIME_STAMP_TEXT(value) \
+    KERNARIUM_RUNTIME_STAMP_TEXT_(value)
+
+/* The API version this binary was compiled for, as text that scripts/
+ * check-runtime-api-version.py reads without loading the runtime: the
+ * packagers refuse a runtime of another version, which the application's
+ * loader would refuse at launch. */
+extern "C" __attribute__((used, visibility("default"))) const char
+    kernarium_runtime_api_stamp[] =
+        "kernarium-runtime-api-version="
+        KERNARIUM_RUNTIME_STAMP_TEXT(KERNARIUM_RUNTIME_API_VERSION);
+
 extern "C" const kernarium_runtime_api* kernarium_runtime_get_api_v28(void)
 {
     return &runtimeApi;

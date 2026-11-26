@@ -265,6 +265,28 @@ if has_sdk simulator; then
 	fi
 fi
 
+# Every runtime selected is compiled for the API version of the header: the
+# application's loader refuses any other at launch, for the flavour that is
+# selected. A tree that was not built again since the header moved is refused
+# here, and named, rather than staged beside the others.
+set --
+if has_sdk device; then
+	case "$RUNTIMES" in
+	x86_64) set -- "$@" "$DEVICE_RUNTIME_X86_64" ;;
+	android) set -- "$@" "$DEVICE_RUNTIME_ANDROID" ;;
+	*) set -- "$@" "$DEVICE_RUNTIME_4K" "$DEVICE_RUNTIME_ANDROID" ;;
+	esac
+fi
+if has_sdk simulator; then
+	case "$RUNTIMES" in
+	x86_64) set -- "$@" "$SIMULATOR_RUNTIME_X86_64" ;;
+	android) set -- "$@" "$SIMULATOR_RUNTIME_ANDROID" ;;
+	*) set -- "$@" "$SIMULATOR_RUNTIME_4K" "$SIMULATOR_RUNTIME_ANDROID" ;;
+	esac
+fi
+"$PYTHON" -B "$ROOT_DIR/scripts/check-runtime-api-version.py" "$@" ||
+	fail "a runtime is not compiled for the runtime API version of KernariumRuntime.h"
+
 # links_aot BINARY: whether a runtime binary loads the ahead-of-time framework.
 links_aot()
 {

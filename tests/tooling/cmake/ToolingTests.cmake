@@ -65,6 +65,16 @@ uml_add_tooling_test(
     LABELS audit;package
     TIMEOUT 120)
 
+# The packagers refuse a runtime compiled for another runtime API version than
+# the header's, which the application's loader refuses at launch.
+uml_add_tooling_test(
+    NAME runtime-api-version-check
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/cmake/test_check_runtime_api_version.py
+        --checker ${PROJECT_SOURCE_DIR}/scripts/check-runtime-api-version.py
+    LABELS audit;package
+    TIMEOUT 120)
+
 # The AOT runtime's diagnostics build (counters, a report writer, test
 # switches) is never packaged. The packaging scripts run this check; the
 # fixtures show it finds the diagnostics namespace and the report name in an
