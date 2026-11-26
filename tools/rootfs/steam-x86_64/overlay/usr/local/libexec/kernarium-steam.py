@@ -19,14 +19,16 @@ SCREEN_COMMAND = "/usr/local/libexec/kernarium-screen"
 # How long after Big Picture appears its pointer is kept out of Gamescope's parking pixel.
 POINTER_SETTLE_SECONDS = 60
 # The first start downloads the whole client. Startup ends after this long
-# without forward progress: more bytes downloaded, or a later phase of the update.
+# without forward progress: more bytes downloaded, or a phase of the update
+# that this start has not shown before.
 STALL_SECONDS = 900
 # Steam exits within seconds when it cannot reach its servers. The launcher keeps
 # its message on screen and starts Steam again this often until the network is up.
 OFFLINE_RETRY_SECONDS = 15
 OFFLINE_TOKEN = "needs to be online"
 FATAL = re.compile(r"(?<![\w-])fatal\b", re.I)
-DOWNLOADING = re.compile(r"Downloading update \((\d[\d,]*) of (\d[\d,]*) KB\)", re.I)
+# A count has at most fifteen characters, commas included: anything longer is no count Steam printed.
+DOWNLOADING = re.compile(r"Downloading update \((\d[\d,]{0,14}) of (\d[\d,]{0,14}) KB\)", re.I)
 PHASES = (
     ("Checking for available updates", "check", "Checking for Steam updates"),
     ("Verifying installation", "verify", "Verifying Steam installation"),
@@ -48,10 +50,7 @@ def classify(line: str) -> tuple[str, str, float | None, int | None] | None:
         return "offline", "Steam needs to be online to update. Check your connection; trying again.", None, None
     downloaded = DOWNLOADING.search(line)
     if downloaded:
-        try:
-            current, total = (int(value.replace(",", "")) for value in downloaded.groups())
-        except ValueError:
-            return None
+        current, total = (int(value.replace(",", "")) for value in downloaded.groups())
         return ("download", f"Downloading Steam • {current / 1024:.1f} of {total / 1024:.1f} MiB",
                 current / total if total else None, current)
     if FATAL.search(line):
@@ -73,12 +72,17 @@ class Startup:
     def __init__(self, now: float) -> None:
         self.deadline = now + STALL_SECONDS
         self.downloaded = 0
-        self.phase: str | None = None
+        self.seen: set[str] = set()
         self.terminal: str | None = None
         self.updated = False
 
     def note(self, line: str, now: float) -> tuple[str, float | None] | None:
-        """Take one complete log line; return the caption to show. Only forward progress moves the deadline."""
+        """Take one complete log line; return the caption to show.
+
+        Only forward progress moves the deadline: a larger byte count, or a phase
+        this start has not shown before. A later line of progress ends an earlier
+        refusal; the refusal is the client's last word only if nothing followed it.
+        """
         found = classify(line)
         self.updated |= "Update complete, launching Steam" in line
         if found is None:
@@ -86,14 +90,15 @@ class Startup:
         phase, caption, fraction, kilobytes = found
         if phase in ("offline", "fatal"):
             self.terminal = phase
-        elif phase == "download":
+            return caption, fraction
+        self.terminal = None
+        if phase == "download":
             if kilobytes is not None and kilobytes > self.downloaded:
                 self.downloaded = kilobytes
                 self.deadline = now + STALL_SECONDS
-            self.phase = phase
-        elif phase != self.phase:
-            self.phase = phase
+        elif phase not in self.seen:
             self.deadline = now + STALL_SECONDS
+        self.seen.add(phase)
         return caption, fraction
 
 

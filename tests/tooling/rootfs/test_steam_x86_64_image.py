@@ -963,6 +963,55 @@ class SessionLauncher(unittest.TestCase):
         startup.note("Error: Steam needs to be online", 6000.0)
         self.assertEqual(startup.deadline, 5000.0 + stall, "an error is not progress")
 
+    def test_a_later_line_of_progress_clears_an_earlier_offline_word(self) -> None:
+        startup = session_launcher.Startup(0.0)
+        for later in ("Downloading update (1 of 900 KB)", "Extracting package...", "Update complete, launching Steam"):
+            with self.subTest(later):
+                startup.note(self.OFFLINE, 1.0)
+                self.assertEqual(startup.terminal, "offline")
+                startup.note(later, 2.0)
+                self.assertIsNone(startup.terminal, "the last word was progress, not a refusal")
+        startup.note(self.OFFLINE, 3.0)
+        startup.note("non-fatal noise", 4.0)
+        self.assertEqual(startup.terminal, "offline", "a line that says nothing does not clear it")
+
+    def test_a_client_that_went_offline_and_then_updated_takes_the_update_restart_not_the_offline_wait(self) -> None:
+        self.runs = [{"log": [self.OFFLINE, "Downloading update (1,024 of 2,048 KB)", "Update complete, launching Steam"],
+                      "polls": 1, "code": 0}, {"visible_after": 0, "polls": 2, "code": 0}]
+        self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(self.started.count("steam"), 2)
+        self.assertEqual([seconds for seconds, _ in self.sleeps if seconds == session_launcher.OFFLINE_RETRY_SECONDS], [],
+                         "no wait for the network: the update finished")
+
+    def test_phases_that_alternate_without_a_download_cannot_extend_the_deadline_without_bound(self) -> None:
+        stall = session_launcher.STALL_SECONDS
+        startup = session_launcher.Startup(0.0)
+        startup.note("Checking for available updates", 10.0)
+        startup.note("Verifying installation", 20.0)
+        self.assertEqual(startup.deadline, 20.0 + stall)
+        for repeat in range(1, 100):
+            startup.note("Checking for available updates", 20.0 + repeat * 30)
+            startup.note("Verifying installation", 20.0 + repeat * 30 + 1)
+            startup.note("Downloading update (0 of 900 KB)", 20.0 + repeat * 30 + 2)
+        self.assertEqual(startup.deadline, 20.0 + stall, "a phase seen before in this start is not progress")
+        startup.note("Downloading update (1 of 900 KB)", 4000.0)
+        self.assertEqual(startup.deadline, 4000.0 + stall, "a growing byte count still is")
+        self.runs = [{"polls": 10**9, "script": {poll: ["Checking for available updates" if poll % 2 else "Verifying installation"]
+                                                 for poll in range(1, 4001)}}]
+        self.assertEqual(session_launcher.main(), 1)
+        self.assertLess(self.clock, stall + 10, "startup ended a stall after the last new phase, not after the last line")
+
+    def test_a_number_too_long_to_convert_cannot_raise(self) -> None:
+        digits = "9" * 320
+        for line in (f"Downloading update ({digits} of 1 KB)", f"Downloading update (1 of {digits} KB)",
+                     f"Downloading update ({digits} of {digits} KB)", f"Downloading update ({'1,' * 160}1 of 5 KB)"):
+            with self.subTest(line=line[:40]):
+                self.assertIsNone(session_launcher.classify(line))
+                self.assertIsNone(session_launcher.progress(line))
+                self.assertIsNone(session_launcher.Startup(0.0).note(line, 1.0))
+        self.assertEqual(session_launcher.classify("Downloading update (999,999,999,999 of 999,999,999,999 KB)")[0], "download")
+        self.assertIsNone(session_launcher.classify("Downloading update (9,999,999,999,999 of 5 KB)"), "sixteen characters")
+
     def test_a_log_line_arrives_whole_even_when_it_is_written_in_pieces_and_a_final_partial_line_is_read(self) -> None:
         path = self.directory / "reader.log"
         reader = session_launcher.LogReader(path)
