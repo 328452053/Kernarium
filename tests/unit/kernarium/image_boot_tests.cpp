@@ -5,11 +5,15 @@
 #include "require.hpp"
 #include "scratch_directory.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <cstring>
 #include <limits>
+#include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -37,6 +41,19 @@ kernarium_runtime_boot imageRequest(const char* image, const char* disk)
     boot.image_path = image;
     boot.data_disk_path = disk;
     return boot;
+}
+
+/* The runtime hands the request over by pointer; the tests below that build one
+ * of the current layout read it through these. */
+unsigned shapesOf(const kernarium_runtime_boot& boot)
+{
+    return kernarium::imageboot::shapesOf(&boot);
+}
+
+std::optional<ImageRequest> readImageRequest(
+    const kernarium_runtime_boot& boot, std::string& error)
+{
+    return kernarium::imageboot::readImageRequest(&boot, error);
 }
 
 std::string refusal(const kernarium_runtime_boot& boot, unsigned accepted)
@@ -323,7 +340,8 @@ void oneFileIsNotTwoDisks()
     require(!readImageRequest(boot, error));
     boot = imageRequest(image.c_str(), hard.c_str());
     require(!readImageRequest(boot, error));
-    boot = imageRequest(image.c_str(), (scratch.path() / "disk.img").c_str());
+    const auto disk = scratch.path() / "disk.img";
+    boot = imageRequest(image.c_str(), disk.c_str());
     boot.seed_path = hard.c_str();
     require(!readImageRequest(boot, error));
 }
@@ -361,6 +379,103 @@ void theImageAndTheSeedMustExist()
         stream << "x";
     }
     require(missingInput(*request).empty());
+}
+
+/* A copy of `boot` that is exactly `size` bytes of the heap, which is all its
+ * struct_size states, so that a read past it is a read past the allocation and
+ * a sanitizer sees it. */
+struct ShortRequest {
+    std::unique_ptr<unsigned char[]> bytes;
+
+    ShortRequest(const kernarium_runtime_boot& full, std::size_t size)
+        : bytes(new unsigned char[size])
+    {
+        std::memcpy(bytes.get(), &full, size);
+        const auto stated = static_cast<std::uint32_t>(size);
+        std::memcpy(bytes.get() + offsetof(kernarium_runtime_boot, struct_size),
+                    &stated, sizeof(stated));
+    }
+
+    const kernarium_runtime_boot* get() const
+    {
+        return reinterpret_cast<const kernarium_runtime_boot*>(bytes.get());
+    }
+};
+
+void everyShorterRequestIsReadWithinItsOwnBytes()
+{
+    /* Every field a version of the struct ends in, and every size between. */
+    auto full = imageRequest("/data/image.erofs", "/data/disk.img");
+    full.image_init = "/sbin/init";
+    full.data_gib = 48;
+    full.seed_path = "/data/seed.erofs";
+    const auto covered = [](std::size_t size, std::size_t offset,
+                            std::size_t width) { return size >= offset + width; };
+    for (std::size_t size = bootSizeBeforeImage; size <= sizeof(full); size += 4U) {
+        const ShortRequest request {full, size};
+        const auto* boot = request.get();
+        const bool image = covered(
+            size, offsetof(kernarium_runtime_boot, image_path), sizeof(char*));
+        const bool init = covered(
+            size, offsetof(kernarium_runtime_boot, image_init), sizeof(char*));
+        const bool disk = covered(
+            size, offsetof(kernarium_runtime_boot, data_disk_path), sizeof(char*));
+        const bool gib = covered(
+            size, offsetof(kernarium_runtime_boot, data_gib), sizeof(std::uint32_t));
+        const bool seed = covered(
+            size, offsetof(kernarium_runtime_boot, seed_path), sizeof(char*));
+        require((imagePath(boot) != nullptr) == image);
+        require((imageInit(boot) != nullptr) == init);
+        require((dataDiskPath(boot) != nullptr) == disk);
+        require((dataGiB(boot) != 0U) == gib);
+        require((seedPath(boot) != nullptr) == seed);
+        require(kernarium::imageboot::shapesOf(boot) ==
+                (image || init || disk || gib || seed ? imageShape : 0U));
+        std::string error;
+        const auto read = kernarium::imageboot::readImageRequest(boot, error);
+        if (!image || !disk) {
+            require(!read && contains(error, "image_path and data_disk_path"));
+            continue;
+        }
+        require(read.has_value());
+        require(read->image == "/data/image.erofs" &&
+                read->dataDisk == "/data/disk.img");
+        require(read->init == (init ? "/sbin/init" : ""));
+        require(read->dataGiB == (gib ? 48U : 0U));
+        require(read->seed == (seed ? "/data/seed.erofs" : ""));
+    }
+}
+
+void anOptionalFieldLeftOutOfAFullRequestIsTheDefault()
+{
+    /* Every combination of the three optional fields, on the full struct. */
+    for (unsigned left = 0; left < 8U; ++left) {
+        auto boot = imageRequest("/data/image.erofs", "/data/disk.img");
+        if ((left & 1U) != 0U)
+            boot.image_init = "/sbin/init";
+        if ((left & 2U) != 0U)
+            boot.seed_path = "/data/seed.erofs";
+        if ((left & 4U) != 0U)
+            boot.data_gib = 64;
+        std::string error;
+        const auto request = readImageRequest(boot, error);
+        require(request && error.empty());
+        require(request->image == "/data/image.erofs");
+        require(request->dataDisk == "/data/disk.img");
+        require(request->init == ((left & 1U) != 0U ? "/sbin/init" : ""));
+        require(request->seed == ((left & 2U) != 0U ? "/data/seed.erofs" : ""));
+        require(request->dataGiB == ((left & 4U) != 0U ? 64U : 0U));
+        require(shapesOf(boot) == imageShape);
+        /* What the guest is given: the disks, and an init only when stated. */
+        const auto arguments = kernelArguments(*request);
+        const auto has = [&](const std::string& argument) {
+            return std::find(arguments.begin(), arguments.end(), argument) !=
+                arguments.end();
+        };
+        require(has("init=/sbin/init") == ((left & 1U) != 0U));
+        require(has("ubd2rc=/data/seed.erofs") == ((left & 2U) != 0U));
+        require(has("ubd1=/data/disk.img"));
+    }
 }
 
 void theKernelArgumentsNameTheThreeDisksInOrder()
@@ -403,6 +518,10 @@ int main()
          aCapacityOutsideTheRangeIsRefused},
         {"one-file-is-not-two-disks", oneFileIsNotTwoDisks},
         {"the-image-and-the-seed-must-exist", theImageAndTheSeedMustExist},
+        {"every-shorter-request-is-read-within-its-own-bytes",
+         everyShorterRequestIsReadWithinItsOwnBytes},
+        {"an-optional-field-left-out-of-a-full-request-is-the-default",
+         anOptionalFieldLeftOutOfAFullRequestIsTheDefault},
         {"the-kernel-arguments-name-the-three-disks-in-order",
          theKernelArgumentsNameTheThreeDisksInOrder},
     };

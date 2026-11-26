@@ -2552,7 +2552,7 @@ int runtimeRun(
                 "colour data stays in memory\n",
                 stderr);
         if (const auto refusal = kernarium::imageboot::refusalFor(
-                kernarium::imageboot::shapesOf(*boot),
+                kernarium::imageboot::shapesOf(boot),
                 kernarium::imageboot::androidRuntimeShapes);
             !refusal.empty()) {
             std::fprintf(stderr, "Kernarium: %s\n", refusal.c_str());
@@ -2646,7 +2646,7 @@ int runtimeRun(
             return -UML_EMULATOR_INVALID_ARGUMENT;
         }
 #else
-        const auto shapes = kernarium::imageboot::shapesOf(*boot);
+        const auto shapes = kernarium::imageboot::shapesOf(boot);
         if (const auto refusal = kernarium::imageboot::refusalFor(
                 shapes, kernarium::imageboot::linuxRuntimeShapes);
             !refusal.empty()) {
@@ -2655,7 +2655,7 @@ int runtimeRun(
         }
         if (shapes == kernarium::imageboot::imageShape) {
             std::string reason;
-            auto image = kernarium::imageboot::readImageRequest(*boot, reason);
+            auto image = kernarium::imageboot::readImageRequest(boot, reason);
             if (image)
                 reason = kernarium::imageboot::missingInput(*image);
             if (!image || !reason.empty()) {

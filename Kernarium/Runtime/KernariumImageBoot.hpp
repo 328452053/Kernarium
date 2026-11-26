@@ -65,41 +65,74 @@ namespace detail {
     return length;
 }
 
-/* Whether the image fields up to and including `field` lie within the
- * request's own struct_size, which is all an older caller states of them. */
+/* Whether the request's own struct_size covers the `size` bytes at `offset`:
+ * a caller states only what its version of the struct holds, and what lies
+ * beyond is the caller's memory no more. */
 [[nodiscard]] inline bool covers(
-    const kernarium_runtime_boot& boot, std::size_t offset, std::size_t size)
+    const kernarium_runtime_boot* boot, std::size_t offset, std::size_t size)
 {
-    return boot.struct_size >= offset + size;
+    return boot->struct_size >= offset + size;
 }
 
 } // namespace detail
+
+/* The fields appended in runtime API 50, each read
+ * only after the request covers it; a field the request does not cover reads
+ * as not stated. Nothing else in this file reads one of them. */
+[[nodiscard]] inline const char* imagePath(const kernarium_runtime_boot* boot)
+{
+    return detail::covers(boot, offsetof(kernarium_runtime_boot, image_path),
+                          sizeof(boot->image_path))
+        ? boot->image_path : nullptr;
+}
+
+[[nodiscard]] inline const char* imageInit(const kernarium_runtime_boot* boot)
+{
+    return detail::covers(boot, offsetof(kernarium_runtime_boot, image_init),
+                          sizeof(boot->image_init))
+        ? boot->image_init : nullptr;
+}
+
+[[nodiscard]] inline const char* dataDiskPath(const kernarium_runtime_boot* boot)
+{
+    return detail::covers(boot, offsetof(kernarium_runtime_boot, data_disk_path),
+                          sizeof(boot->data_disk_path))
+        ? boot->data_disk_path : nullptr;
+}
+
+[[nodiscard]] inline std::uint32_t dataGiB(const kernarium_runtime_boot* boot)
+{
+    return detail::covers(boot, offsetof(kernarium_runtime_boot, data_gib),
+                          sizeof(boot->data_gib))
+        ? boot->data_gib : 0U;
+}
+
+[[nodiscard]] inline const char* seedPath(const kernarium_runtime_boot* boot)
+{
+    return detail::covers(boot, offsetof(kernarium_runtime_boot, seed_path),
+                          sizeof(boot->seed_path))
+        ? boot->seed_path : nullptr;
+}
+
 
 /* The shapes `boot` fills in: any of rootfs_path and overlay_path is the Linux
  * shape; any of android_release_path and android_data_disk_path the Android
  * one; any of image_path, image_init, data_disk_path, seed_path and a nonzero
  * data_gib, as far as the request's struct_size covers them, the image one.
  * The other words of a shape, such as the Android knobs a Linux guest has
- * always ignored, state no shape. */
-[[nodiscard]] inline unsigned shapesOf(const kernarium_runtime_boot& boot) noexcept
+ * always ignored, state no shape. The caller has checked that struct_size
+ * covers the fields before the image ones. */
+[[nodiscard]] inline unsigned shapesOf(const kernarium_runtime_boot* boot) noexcept
 {
     unsigned shapes = 0;
-    if (boot.rootfs_path != nullptr || boot.overlay_path != nullptr)
+    if (boot->rootfs_path != nullptr || boot->overlay_path != nullptr)
         shapes |= linuxShape;
-    if (boot.android_release_path != nullptr ||
-        boot.android_data_disk_path != nullptr)
+    if (boot->android_release_path != nullptr ||
+        boot->android_data_disk_path != nullptr)
         shapes |= androidShape;
-    using detail::covers;
-    if ((covers(boot, offsetof(kernarium_runtime_boot, image_path),
-                sizeof(boot.image_path)) && boot.image_path != nullptr) ||
-        (covers(boot, offsetof(kernarium_runtime_boot, image_init),
-                sizeof(boot.image_init)) && boot.image_init != nullptr) ||
-        (covers(boot, offsetof(kernarium_runtime_boot, data_disk_path),
-                sizeof(boot.data_disk_path)) && boot.data_disk_path != nullptr) ||
-        (covers(boot, offsetof(kernarium_runtime_boot, data_gib),
-                sizeof(boot.data_gib)) && boot.data_gib != 0U) ||
-        (covers(boot, offsetof(kernarium_runtime_boot, seed_path),
-                sizeof(boot.seed_path)) && boot.seed_path != nullptr))
+    if (imagePath(boot) != nullptr || imageInit(boot) != nullptr ||
+        dataDiskPath(boot) != nullptr || dataGiB(boot) != 0U ||
+        seedPath(boot) != nullptr)
         shapes |= imageShape;
     return shapes;
 }
@@ -154,30 +187,24 @@ struct ImageRequest {
  * image that the command line can carry, a capacity is outside the range, or
  * two of the three disks are one path. No file is looked at. */
 [[nodiscard]] inline std::optional<ImageRequest> readImageRequest(
-    const kernarium_runtime_boot& boot, std::string& error)
+    const kernarium_runtime_boot* boot, std::string& error)
 {
     using detail::boundedLength;
-    using detail::covers;
     const auto text = [&](const char* value) {
         return std::string {value, boundedLength(value, maximumPathLength + 1U)};
     };
     ImageRequest request;
-    const auto stated = [&](std::size_t offset, std::size_t size,
-                            const char* value) {
-        return covers(boot, offset, size) && value != nullptr;
-    };
-    if (!stated(offsetof(kernarium_runtime_boot, image_path),
-                sizeof(boot.image_path), boot.image_path) ||
-        !stated(offsetof(kernarium_runtime_boot, data_disk_path),
-                sizeof(boot.data_disk_path), boot.data_disk_path)) {
+    const char* const image = imagePath(boot);
+    const char* const data = dataDiskPath(boot);
+    if (image == nullptr || data == nullptr) {
         error = "an image boot needs both image_path and data_disk_path";
         return std::nullopt;
     }
-    request.image = text(boot.image_path);
-    request.dataDisk = text(boot.data_disk_path);
-    if (stated(offsetof(kernarium_runtime_boot, seed_path),
-               sizeof(boot.seed_path), boot.seed_path))
-        request.seed = text(boot.seed_path);
+    request.image = text(image);
+    request.dataDisk = text(data);
+    const char* const seed = seedPath(boot);
+    if (seed != nullptr)
+        request.seed = text(seed);
     const auto checkPath = [&](const std::string& path, const char* field) {
         if (path.empty() || path.size() > maximumPathLength ||
             !std::filesystem::path {path}.is_absolute() ||
@@ -192,14 +219,11 @@ struct ImageRequest {
     if (!checkPath(request.image, "image_path") ||
         !checkPath(request.dataDisk, "data_disk_path"))
         return std::nullopt;
-    if (stated(offsetof(kernarium_runtime_boot, seed_path),
-               sizeof(boot.seed_path), boot.seed_path) &&
-        !checkPath(request.seed, "seed_path"))
+    if (seed != nullptr && !checkPath(request.seed, "seed_path"))
         return std::nullopt;
-    if (stated(offsetof(kernarium_runtime_boot, image_init),
-               sizeof(boot.image_init), boot.image_init)) {
+    if (const char* const init = imageInit(boot); init != nullptr) {
         request.init = std::string {
-            boot.image_init, boundedLength(boot.image_init, maximumInitLength + 1U)};
+            init, boundedLength(init, maximumInitLength + 1U)};
         bool plain = !request.init.empty() && request.init.size() <= maximumInitLength &&
             request.init.front() == '/';
         for (const unsigned char character : request.init) {
@@ -214,18 +238,15 @@ struct ImageRequest {
             return std::nullopt;
         }
     }
-    if (covers(boot, offsetof(kernarium_runtime_boot, data_gib),
-               sizeof(boot.data_gib))) {
-        request.dataGiB = boot.data_gib;
-        if (request.dataGiB != 0U &&
-            (request.dataGiB < minimumDataGiB || request.dataGiB > maximumDataGiB)) {
-            error = "data_gib " + std::to_string(request.dataGiB) +
-                " is outside " + std::to_string(minimumDataGiB) + " through " +
-                std::to_string(maximumDataGiB) +
-                " GiB (0 states the default of " +
-                std::to_string(defaultDataGiB) + ")";
-            return std::nullopt;
-        }
+    request.dataGiB = dataGiB(boot);
+    if (request.dataGiB != 0U &&
+        (request.dataGiB < minimumDataGiB || request.dataGiB > maximumDataGiB)) {
+        error = "data_gib " + std::to_string(request.dataGiB) +
+            " is outside " + std::to_string(minimumDataGiB) + " through " +
+            std::to_string(maximumDataGiB) +
+            " GiB (0 states the default of " +
+            std::to_string(defaultDataGiB) + ")";
+        return std::nullopt;
     }
     /* One file would be two of the guest's disks. A name that already exists
      * is compared as the file system sees it. */
