@@ -857,7 +857,8 @@ class PackageOptionTests(unittest.TestCase):
     def test_an_unknown_runtime_set_is_refused(self):
         result = self.package("--runtimes", "linux")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("--runtimes takes all or android", result.stderr)
+        self.assertIn(
+            "--runtimes takes all, android or x86_64", result.stderr)
 
     def test_runtimes_needs_a_value(self):
         result = self.package("--runtimes")
@@ -868,6 +869,11 @@ class PackageOptionTests(unittest.TestCase):
         result = self.package("--runtimes", "android", "--automation")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("--automation", result.stderr)
+
+    def test_the_android_automation_runtime_is_not_an_x86_64_only_package(self):
+        result = self.package("--runtimes", "x86_64", "--android-automation")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("--android-automation", result.stderr)
 
     def test_an_unknown_option_shows_the_usage_with_the_new_option(self):
         result = self.package("--bogus")
