@@ -290,6 +290,96 @@ class PrepareBase(unittest.TestCase):
         self.assertEqual(self.log_lines().count("arg:trixie"), 2, "the kept base did not match its digest")
         self.assertTrue(self.member("builder.tar.zst", "etc"))
 
+    def prepared_afresh(self) -> list[str]:
+        """Prepare the roots from nothing and return the rows of the sums the script recorded for them."""
+        shutil.rmtree(self.inputs)
+        self.inputs.mkdir()
+        (self.inputs / "base.list").write_text("systemd-sysv\nsudo\n")
+        (self.inputs / "builder.list").write_text("cmake\nninja-build\n")
+        (self.inputs / "backports.list").write_text("gamescope\n")
+        (self.inputs / "debian-sources.list").write_text("\n".join(SOURCES) + "\n")
+        self.assertEqual(self.run_script().returncode, 0)
+        return (self.inputs / ".roots-sums").read_text().splitlines(keepends=True)
+
+    def test_sums_that_do_not_list_exactly_the_archives_are_not_trusted(self) -> None:
+        """A row that matches is no proof of the archive it does not name, so the names are compared first."""
+        def row_for(name: str) -> str:
+            return f"{hashlib.sha256((self.inputs / name).read_bytes()).hexdigest()}  {name}\n"
+
+        def only_packages_row(rows: list[str]) -> None:
+            kept = "".join(row for row in rows if row.endswith("  base.packages.tsv\n"))
+            (self.inputs / ".roots-sums").write_text(kept)
+            (self.inputs / ".base-sums").write_text(kept)
+
+        def without_the_builder_row(rows: list[str]) -> None:
+            (self.inputs / ".roots-sums").write_text("".join(row for row in rows if "  builder.tar.zst" not in row))
+
+        def with_an_extra_row(rows: list[str]) -> None:
+            (self.inputs / "other.tsv").write_text("another file\n")
+            (self.inputs / ".roots-sums").write_text("".join(rows) + row_for("other.tsv"))
+
+        def with_another_file_in_place_of_a_row(rows: list[str]) -> None:
+            # Four rows that all match, one of them for a file that is not the builder's package list.
+            (self.inputs / "other.tsv").write_text("another file\n")
+            (self.inputs / ".roots-sums").write_text(
+                "".join(row for row in rows if not row.endswith("  builder.packages.tsv\n")) + row_for("other.tsv"))
+
+        def with_a_repeated_row(rows: list[str]) -> None:
+            (self.inputs / ".roots-sums").write_text("".join(rows) + rows[0])
+
+        def with_a_line_that_is_no_row(rows: list[str]) -> None:
+            (self.inputs / ".roots-sums").write_text("".join(rows) + "# kept for later\n")
+
+        def as_a_link(rows: list[str]) -> None:
+            (self.inputs / "sums.copy").write_text("".join(rows))
+            (self.inputs / ".roots-sums").unlink()
+            (self.inputs / ".roots-sums").symlink_to("sums.copy")
+
+        def with_a_linked_archive(rows: list[str]) -> None:
+            (self.inputs / "builder.copy").write_bytes((self.inputs / "builder.tar.zst").read_bytes())
+            (self.inputs / "builder.tar.zst").unlink()
+            (self.inputs / "builder.tar.zst").symlink_to("builder.copy")
+
+        cases = {
+            "only the package list row": (only_packages_row, True),
+            "no row for the builder archive": (without_the_builder_row, False),
+            "a row for another file": (with_an_extra_row, False),
+            "a row for another file in place of one": (with_another_file_in_place_of_a_row, False),
+            "a repeated row": (with_a_repeated_row, False),
+            "a line that is no row": (with_a_line_that_is_no_row, False),
+            "a sums file that is a link": (as_a_link, False),
+            "an archive that is a link": (with_a_linked_archive, False),
+        }
+        for name, (change, tampered) in cases.items():
+            with self.subTest(name):
+                rows = self.prepared_afresh()
+                self.assertEqual(len(rows), 4)
+                if tampered:
+                    (self.inputs / "base.tar.zst").write_bytes((self.inputs / "base.tar.zst").read_bytes() + b"tampered")
+                change(rows)
+                self.log.write_text("")
+                result = self.run_script()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotEqual(self.log_lines(), [], "the roots were reused on sums that did not vouch for them")
+                self.assertNotIn(b"tampered", (self.inputs / "base.tar.zst").read_bytes())
+                recorded = (self.inputs / ".roots-sums").read_text().splitlines()
+                self.assertEqual(sorted(line.split("  ")[1] for line in recorded),
+                                 ["base.packages.tsv", "base.tar.zst", "builder.packages.tsv", "builder.tar.zst"])
+                self.assertFalse((self.inputs / ".roots-sums").is_symlink())
+                self.assertFalse((self.inputs / "builder.tar.zst").is_symlink())
+                self.log.write_text("")
+                self.assertEqual(self.run_script().returncode, 0)
+                self.assertEqual(self.log_lines(), [], "and the rebuilt roots are then kept")
+
+    def test_a_base_sums_file_that_names_only_the_package_list_does_not_vouch_for_the_archive(self) -> None:
+        self.assertNotEqual(self.run_script(fail="apt-get install").returncode, 0)
+        recorded = (self.inputs / ".base-sums").read_text().splitlines(keepends=True)
+        (self.inputs / ".base-sums").write_text("".join(row for row in recorded if row.endswith("  base.packages.tsv\n")))
+        (self.inputs / "base.tar.zst").write_bytes(b"tampered")
+        self.assertEqual(self.run_script().returncode, 0)
+        self.assertEqual(self.log_lines().count("arg:trixie"), 2, "the kept base was built again")
+        self.assertNotEqual((self.inputs / "base.tar.zst").read_bytes(), b"tampered")
+
     def test_roots_prepared_without_digests_are_not_trusted(self) -> None:
         self.assertEqual(self.run_script().returncode, 0)
         (self.inputs / ".roots-sums").unlink()

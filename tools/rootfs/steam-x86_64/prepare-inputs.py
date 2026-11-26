@@ -214,7 +214,12 @@ def read_root_sums(root: Path) -> dict[str, str]:
         digest, _, name = line.partition("  ")
         if lockfile.SHA256.fullmatch(digest) is None or not name:
             raise RuntimeError(f"malformed line in {path.name}")
+        if name in sums:
+            raise RuntimeError(f"{path.name} lists {name} twice")
         sums[name] = digest
+    # Exactly the four archives and their package lists: a row that names something else vouches for nothing.
+    if sorted(sums) != sorted(ROOT_FILES):
+        raise RuntimeError(f"{path.name} does not list exactly {', '.join(ROOT_FILES)}")
     return sums
 
 

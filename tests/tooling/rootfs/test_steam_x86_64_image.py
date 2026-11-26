@@ -1415,6 +1415,26 @@ class VerifyInputs(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "malformed"):
             inputs.read_root_sums(self.root)
 
+    def test_roots_sums_that_do_not_list_exactly_the_four_archives_are_refused(self) -> None:
+        sums = self.root / ".roots-sums"
+        rows = [f"{'0' * 64}  {name}\n" for name in inputs.ROOT_FILES]
+        cases = {
+            "the package list row alone": (rows[1], "does not list exactly"),
+            "no row for the builder": ("".join(rows[:2] + rows[3:]), "does not list exactly"),
+            "an extra row": ("".join(rows) + f"{'0' * 64}  other.tsv\n", "does not list exactly"),
+            "a repeated row": ("".join(rows) + rows[0], "twice"),
+        }
+        for name, (text, message) in cases.items():
+            with self.subTest(name):
+                sums.write_text(text)
+                with self.assertRaisesRegex(RuntimeError, message):
+                    inputs.read_root_sums(self.root)
+        sums.unlink()
+        sums.symlink_to(self.directory / "elsewhere")
+        (self.directory / "elsewhere").write_text("".join(rows))
+        with self.assertRaisesRegex(RuntimeError, "no recorded digests"):
+            inputs.read_root_sums(self.root)
+
 
 class PrepareFlow(unittest.TestCase):
     """The preparation run itself, with the network and the root builder replaced."""

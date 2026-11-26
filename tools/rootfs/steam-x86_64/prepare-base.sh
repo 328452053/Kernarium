@@ -18,18 +18,31 @@ fail()
 	printf '%s\n' "prepare-base.sh: $*" >&2
 	exit 1
 }
-# A kept archive is reused only when the digests recorded as it was made still
-# match it. A file that does not match is rebuilt, never trusted or extracted.
+# A kept archive is reused only when the sums recorded as it was made are a
+# regular file whose lines are exactly one digest row for each name given after it
+# (a line that is no row, a repeat or another name leaves the lists unequal), and
+# every one of those names is a regular file that still matches its digest. A row
+# that matches proves nothing about a file it does not name, so the names come
+# first. A file that does not match is rebuilt, never trusted or extracted.
 intact()
 {
-	[ -f "$inputs/$1" ] && (CDPATH= cd -- "$inputs" && sha256sum --check --status -- "$1")
+	local sums=$1 listed expected name
+	shift
+	[ -f "$inputs/$sums" ] && [ ! -L "$inputs/$sums" ] || return 1
+	listed=$(sed 's/^[0-9a-f]\{64\}  //' "$inputs/$sums" | LC_ALL=C sort)
+	expected=$(printf '%s\n' "$@" | LC_ALL=C sort)
+	[ "$listed" = "$expected" ] || return 1
+	for name in "$@"; do
+		[ -f "$inputs/$name" ] && [ ! -L "$inputs/$name" ] || return 1
+	done
+	(CDPATH= cd -- "$inputs" && sha256sum --check --status -- "$sums")
 }
 # A prepared pair is reused only for the policy that made it, so a changed
 # package list or snapshot is never silently kept.
 if [ -f "$inputs/base.tar.zst" ] && [ -f "$inputs/builder.tar.zst" ]; then
 	test "$(cat "$inputs/.roots-policy" 2>/dev/null)" = "$policy" ||
 		fail 'the prepared roots belong to another lock; remove them first'
-	if intact .roots-sums; then
+	if intact .roots-sums base.tar.zst base.packages.tsv builder.tar.zst builder.packages.tsv; then
 		exit 0
 	fi
 	printf '%s\n' 'prepare-base.sh: the prepared roots do not match their recorded digests; building them again'
@@ -58,7 +71,7 @@ check_base_commands()
 
 # The base root is kept once built, for this policy, so a failure in the
 # builder does not repeat the base's download and installation.
-if [ "$(cat "$inputs/.base-policy" 2>/dev/null)" = "$policy" ] && intact .base-sums; then
+if [ "$(cat "$inputs/.base-policy" 2>/dev/null)" = "$policy" ] && intact .base-sums base.tar.zst base.packages.tsv; then
 	printf '%s\n' 'prepare-base.sh: the base root of this lock is already built'
 else
 	rm -f "$inputs/.base-policy" "$inputs/.base-sums" "$inputs/base.tar.zst" "$inputs/base.packages.tsv"
