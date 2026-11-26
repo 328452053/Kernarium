@@ -32,6 +32,24 @@ NUMERICS = (
     "  return FEXCore::cephes_128bit::Apply(value);\n"
     "}\n"
 )
+# A FEXCore namespace that only has the numeric library's name inside it, and
+# one whose name only begins with it, are the JIT's, not the library's.
+NESTED = (
+    "namespace FEXCore::Backend::cephes_128bit {\n"
+    "int Kernel(int value) { return value * 5; }\n"
+    "}\n"
+    "int kernarium_fixture(int value) {\n"
+    "  return FEXCore::Backend::cephes_128bit::Kernel(value);\n"
+    "}\n"
+)
+PREFIXED = (
+    "namespace FEXCore::cephes_128bit_jit {\n"
+    "int Kernel(int value) { return value * 7; }\n"
+    "}\n"
+    "int kernarium_fixture(int value) {\n"
+    "  return FEXCore::cephes_128bit_jit::Kernel(value);\n"
+    "}\n"
+)
 # FEXCore names its code mappings; the name outlives a stripped symbol table.
 STRIPPED = (
     'extern "C" const char *kernarium_name() { return "FEXMemJIT"; }\n'
@@ -76,6 +94,8 @@ def main() -> int:
         planted = compile_object(root, "planted", PLANTED)
         stripped = compile_object(root, "stripped", STRIPPED)
         numerics = compile_object(root, "numerics", NUMERICS)
+        nested = compile_object(root, "nested", NESTED)
+        prefixed = compile_object(root, "prefixed", PREFIXED)
         stripped_copy = root / "stripped-nosyms.o"
         shutil.copyfile(stripped, stripped_copy)
         strip = run(["xcrun", "strip", "-x", str(stripped_copy)])
@@ -125,6 +145,21 @@ def main() -> int:
             (
                 "archive member with the numeric library allowed",
                 ["--allow-numerics", mixed], 1, "FEXCore symbol",
+            ),
+            (
+                "numeric library's name nested in another namespace",
+                ["--allow-numerics", nested], 1, "FEXCore symbol",
+            ),
+            (
+                "namespace that only begins with the library's name",
+                ["--allow-numerics", prefixed], 1, "FEXCore symbol",
+            ),
+            # A failed nm is a failure, not a clean binary.
+            ("nm fails", ["--nm", "false", clean], 1, "nm failed"),
+            (
+                "nm fails with the numeric library allowed",
+                ["--nm", "false", "--allow-numerics", numerics], 1,
+                "nm failed",
             ),
             (
                 "stripped name with the numeric library allowed",
