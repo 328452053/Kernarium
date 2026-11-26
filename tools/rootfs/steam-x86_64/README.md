@@ -95,7 +95,10 @@ carries it (`AGENTS.md`, "Release builds").
 `overlay/` holds what the producer adds to the Debian root: the image-owned
 init and its storage preparation, the Gamescope session and its supervisor, the
 `steam` launcher, the shutdown unit, the splash hand-off, and the udev rules for
-the V4L2 decoder and Steam's controllers. `enabled-units.txt` lists the units
+the V4L2 decoder, Steam's controllers and the host's pointer (a touchscreen to
+Gamescope, which only then moves its cursor; the launcher moves the cursor out
+of Gamescope's parking pixel so the keyboard reaches Big Picture before any
+click). `enabled-units.txt` lists the units
 the build enables; the gamepad relay's unit joins it with its file under
 `overlay/etc/systemd/system/`. `splash/` is the C++20 Kernarium boot and
 installation renderer. The audit (`verify-image.py`) requires the native
