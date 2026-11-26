@@ -643,6 +643,88 @@ void testCapacityOfSize()
 			[&] { (void)block::capacityOfSize(kind, bytes); });
 }
 
+/* A staging name another file already has is passed over, never reused: files
+ * placed under the first names a creation and a growth try survive them, and
+ * when every name is taken the call fails with nothing removed. */
+void testCollidingStagingNames(const fs::path &directory)
+{
+	constexpr int attempts = 16;
+	const auto path = directory / "data.img";
+	const auto content = bytesOf("a file that holds a staging name");
+	const auto place = [&](const char *purpose, int count) {
+		std::vector<fs::path> placed;
+		for (int attempt = 0; attempt < count; ++attempt) {
+			const auto file = directory / (".data.img." + std::string{purpose} +
+						       "." + std::to_string(getpid()) + "." +
+						       std::to_string(attempt));
+			const int descriptor = open(file.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0600);
+			require(descriptor >= 0);
+			android::writeAll(descriptor, 0, content);
+			require(close(descriptor) == 0);
+			placed.push_back(file);
+		}
+		return placed;
+	};
+	const auto intact = [&](const std::vector<fs::path> &placed) {
+		for (const auto &file : placed) {
+			require(fs::exists(file), "a file under a staging name was removed");
+			require(readFile(file, 0, content.size()) == content,
+				"a file under a staging name was changed");
+		}
+	};
+	const auto remove = [&](const std::vector<fs::path> &placed) {
+		for (const auto &file : placed)
+			fs::remove(file);
+	};
+
+	/* Creation: the first fifteen names are taken, the sixteenth is used. */
+	auto placed = place("new", attempts - 1);
+	require(block::prepareImageDataDisk(path, 4).change == block::DiskChange::created);
+	require(block::validateImageDataDisk(path) == 4);
+	intact(placed);
+	require(entryCount(directory) == placed.size() + 1);
+	remove(placed);
+	fs::remove(path);
+
+	/* Creation with every name taken fails and makes nothing. */
+	placed = place("new", attempts);
+	requireThrows<std::system_error>([&] {
+		(void)block::prepareImageDataDisk(path, 4);
+	});
+	require(!fs::exists(path));
+	intact(placed);
+	require(entryCount(directory) == placed.size());
+	remove(placed);
+
+	/* Growth, the same. */
+	(void)block::prepareImageDataDisk(path, 4);
+	placed = place("grow", attempts - 1);
+	require(block::prepareImageDataDisk(path, 8).change == block::DiskChange::grown);
+	require(block::validateImageDataDisk(path) == 8);
+	intact(placed);
+	require(entryCount(directory) == placed.size() + 1);
+	remove(placed);
+	fs::remove(path);
+
+	(void)block::prepareImageDataDisk(path, 4);
+	struct stat before {};
+	require(stat(path.c_str(), &before) == 0);
+	const auto head = readFile(path, 0, 2 * mebibyte);
+	placed = place("grow", attempts);
+	requireThrows<std::system_error>([&] {
+		(void)block::prepareImageDataDisk(path, 8);
+	});
+	require(block::validateImageDataDisk(path) == 4);
+	struct stat after {};
+	require(stat(path.c_str(), &after) == 0);
+	require(after.st_ino == before.st_ino && after.st_size == before.st_size);
+	require(readFile(path, 0, 2 * mebibyte) == head);
+	intact(placed);
+	require(entryCount(directory) == placed.size() + 1);
+	remove(placed);
+	fs::remove(path);
+}
+
 /* A file the caller supplied is never a staging file: whatever it is called, a
  * start leaves it as it is. The names a disk was once staged under were
  * ".<disk>.new.<pid>" and ".<disk>.grow.<pid>", and a seed or an image of that
@@ -715,5 +797,6 @@ int main(int argc, char *argv[])
 	testGrowThatCannotCloneLeavesTheDisk(fresh("cannot-clone"));
 	testCapacityOfSize();
 	testStagingNames(fresh("staging"));
+	testCollidingStagingNames(fresh("colliding"));
 	return 0;
 }

@@ -4,7 +4,6 @@
 #include "ubd_path.hpp"
 
 #include <cerrno>
-#include <cstdio>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -61,21 +60,21 @@ private:
 	int descriptor_;
 };
 
-/* How often a staging name is drawn again when a file already has it. */
+/* How many staging names are tried when a file already has them. */
 constexpr int stagingAttempts = 16;
 
-/* A name beside `path` for a staging file of this call: random, so that no other
- * launcher of the same disk shares it, and drawn again when a file has it. The
- * file is made by this call, which only ever creates it (O_EXCL, or a clone, which
- * never replaces) and removes only a file it created, so a file the caller
- * supplied under any name is never touched. */
+/* The `attempt`th name beside `path` for a staging file of this call: the
+ * process's own, so that no other launcher of the same disk shares it, and the
+ * next one when a file has it. The file is made by this call, which only ever
+ * creates it (O_EXCL, or a clone, which never replaces) and removes only a file
+ * it created, so a file the caller supplied under any name, or one a crashed
+ * launcher of this process id left, is never touched. */
 std::filesystem::path stagingName(const std::filesystem::path &path,
-				  const char *purpose)
+				  const char *purpose, int attempt)
 {
-	char suffix[9];
-	(void)std::snprintf(suffix, sizeof suffix, "%08x", arc4random());
 	return path.parent_path() /
-	       ("." + path.filename().string() + "." + purpose + "." + suffix);
+	       ("." + path.filename().string() + "." + purpose + "." +
+		std::to_string(getpid()) + "." + std::to_string(attempt));
 }
 
 /* A new file under a staging name, open for writing. */
@@ -83,7 +82,7 @@ std::pair<std::filesystem::path, int>
 createStaged(const std::filesystem::path &path, const char *purpose)
 {
 	for (int attempt = 0; attempt < stagingAttempts; ++attempt) {
-		auto staged = stagingName(path, purpose);
+		auto staged = stagingName(path, purpose, attempt);
 		const int descriptor = open(
 			staged.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
 		if (descriptor >= 0)
@@ -268,7 +267,7 @@ void growDisk(const SparseGptDisk &kind, const std::filesystem::path &path,
 	std::filesystem::path staged;
 	bool cloned = false;
 	for (int attempt = 0; attempt < stagingAttempts && !cloned; ++attempt) {
-		staged = stagingName(path, "grow");
+		staged = stagingName(path, "grow", attempt);
 		if (clonefile(path.c_str(), staged.c_str(), CLONE_NOFOLLOW) == 0) {
 			cloned = true;
 		} else if (errno == ENOTSUP) {
