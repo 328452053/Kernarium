@@ -17,8 +17,6 @@ TEST_NAME=test-stage-source-tree.sh
 
 REPOSITORY="$TEST_ROOT/repository"
 git init -q "$REPOSITORY"
-git -C "$REPOSITORY" config user.name fixture
-git -C "$REPOSITORY" config user.email fixture@example.invalid
 mkdir -p "$REPOSITORY/External/lib" "$REPOSITORY/docs"
 printf '%s\n' 'committed library' >"$REPOSITORY/External/lib/source.c"
 printf '%s\n' 'committed notes' >"$REPOSITORY/docs/notes.txt"

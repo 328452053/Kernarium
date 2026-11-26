@@ -9,7 +9,7 @@ set -eu
 
 ROOT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/../../.." && pwd)
 SOURCES="${UML_DEPENDENCY_SOURCE_ROOT:-$ROOT_DIR/external/sources}"
-TEST_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/uml-build-ios-x86.XXXXXX")
+TEST_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/uml-ios-x86-builder.XXXXXX")
 trap 'rm -rf -- "$TEST_ROOT"' EXIT HUP INT TERM
 
 TEST_NAME=test-build-ios-x86.sh
