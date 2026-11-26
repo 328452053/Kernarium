@@ -108,7 +108,10 @@ set(UML_LAYER_EDGES_emulator api runtime device)
 set(UML_LAYER_EDGES_app api emulator device)
 
 function(uml_architecture_edge_allowed FROM TO OUTPUT)
-    if(FROM STREQUAL TO OR TO IN_LIST UML_LAYER_EDGES_${FROM})
+    # list(FIND), not if(IN_LIST): a script run with cmake -P sets no policy
+    # version, so CMP0057 is unset and IN_LIST is not an operator.
+    list(FIND UML_LAYER_EDGES_${FROM} "${TO}" EDGE_AT)
+    if(FROM STREQUAL TO OR NOT EDGE_AT EQUAL -1)
         set(${OUTPUT} TRUE PARENT_SCOPE)
     else()
         set(${OUTPUT} FALSE PARENT_SCOPE)

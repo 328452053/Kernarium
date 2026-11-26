@@ -65,6 +65,16 @@ uml_add_tooling_test(
     LABELS audit;package
     TIMEOUT 120)
 
+# The dependency verifiers and the File API audit run as cmake -P, which sets no
+# policy version; none may use IN_LIST, which CMake before 3.27 rejects there.
+uml_add_tooling_test(
+    NAME cmake-script-mode-policy
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/cmake/test_script_mode_policy.py
+        --source-root ${PROJECT_SOURCE_DIR}
+    LABELS audit
+    TIMEOUT 60)
+
 # The packagers refuse a runtime compiled for another runtime API version than
 # the header's, which the application's loader refuses at launch.
 uml_add_tooling_test(

@@ -85,8 +85,11 @@ foreach(_row IN LISTS _receipt_rows)
         endif()
     endif()
 endforeach()
+# list(FIND), not if(IN_LIST): a script run with cmake -P sets no policy
+# version, so CMP0057 is unset and IN_LIST is not an operator.
 foreach(_header IN LISTS _headers)
-    if(NOT _header IN_LIST _bound_headers)
+    list(FIND _bound_headers "${_header}" _bound_at)
+    if(_bound_at EQUAL -1)
         message(FATAL_ERROR
             "${_platform_receipt} binds no digest for ${_header}")
     endif()
