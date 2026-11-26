@@ -15,6 +15,15 @@ uml_add_tooling_test(
     LABELS rootfs;audit
     TIMEOUT 30)
 
+# tools/rootfs/vulkan/build-runtime.py issues the sealer's own configure
+# options in order and stages the result, on recorded commands.
+uml_add_tooling_test(
+    NAME rootfs-vulkan-build-runtime
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_vulkan_build_runtime.py
+    LABELS rootfs;vulkan;audit
+    TIMEOUT 60)
+
 uml_add_tooling_test(
     NAME rootfs-steam-x86-64-image-audit
     COMMAND ${Python3_EXECUTABLE} -B

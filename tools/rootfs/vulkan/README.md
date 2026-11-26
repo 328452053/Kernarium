@@ -33,7 +33,7 @@ requires the applicable submission, review, and trademark process.
 | `patches/` | the generated series (`mesa`, `venus-protocol`, `vk-gl-cts`) |
 | `exclusions.txt` | the exact removal set applied to a fresh extraction of the base image |
 | `seal-in-vm.py`, `verify-receipt.py` | build and verify the image and its receipt |
-| `stage-runtime.py`, `install-runtime.py` | build and install the relocatable guest runtime |
+| `build-runtime.py`, `stage-runtime.py`, `install-runtime.py` | build, stage and install the relocatable guest runtime |
 | `verify-inputs.py` | the input and series checks |
 
 Change a generated series through a topic checkout and regenerate it with
@@ -83,7 +83,11 @@ tools/rootfs/vulkan/verify-receipt.py \
 
 ## Relocatable guest runtime
 
-`stage-runtime.py` produces the guest runtime for one architecture as a
+`build-runtime.py` is the step before it: run as root in the Debian root whose
+libraries the runtime links, it replays each component's generated series onto
+a clone of the pinned source, builds the four runtime components with the
+options `seal-in-vm.py` verifies and runs `stage-runtime.py` over them, with no
+network. `stage-runtime.py` produces the guest runtime for one architecture as a
 relocatable root plus its own receipt, with no CTS payload and no image
 identity, and records its dynamic-dependency closure against a base root of the
 distribution the consuming image will use. `install-runtime.py` imports that
