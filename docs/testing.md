@@ -1024,7 +1024,21 @@ the reference screens at every size each device offers (inside the safe area,
 the picture's hint band clear, every hit region at least 44 by 44 points and
 none overlapping another, the system buttons and stick keys clear of the
 sticks' rings, nothing over the picture upright), the design's measured
-positions, the hit test and the edge keep-out.
+positions, the hit test and the edge keep-out. `deckarium-capture-screens`
+(tooling) checks the plan of the capture script without a Simulator.
+
+The application builds with Xcode (`DeckariumPreview` is the Simulator build,
+`Deckarium` the device application, [targets](../Deckarium/README.md#targets)).
+`DeckariumTests` is hosted in `Deckarium` and `DeckariumPreviewUITests` drives
+the preview, each in its scheme's `test` action on a Simulator of the run's
+own:
+
+```sh
+xcodebuild -project Deckarium/Deckarium.xcodeproj -scheme Deckarium \
+    -destination 'platform=iOS Simulator,name=<device>' test
+xcodebuild -project Deckarium/Deckarium.xcodeproj -scheme DeckariumPreview \
+    -destination 'platform=iOS Simulator,name=<device>' test
+```
 
 ## LTP
 
