@@ -263,8 +263,10 @@ iOS device (`kernarium-ios-device*`) and the iOS Simulator
 (`kernarium-ios-simulator*`).
 `Kernarium/scripts/package-ios-frameworks.sh` packages the selected runtime and
 graphics slices for Xcode (`--sdk device|simulator`, `--runtimes
-all|android|x86_64`). No Simulator product is
-built for x86_64, so a generic Simulator destination needs
+all|android|x86_64`; the stock applications embed the two arm64 runtimes, the
+`x86_64` set is for an application that runs x86-64 userspace). No Simulator
+product is built for an Intel host (the x86_64 architecture, which is not the
+x86_64 runtime: that is arm64 code), so a generic Simulator destination needs
 `EXCLUDED_ARCHS=x86_64` on the `xcodebuild` command line. KosmicKrisp has a
 device slice only; the app targets embed it with
 `Kernarium/scripts/embed-device-framework.sh`. Both projects sign with the team
@@ -2113,7 +2115,8 @@ and a fixed port outside a slot.
 
 The x86 gadget engine's external campaign is the pinned FEX `x86-conformance`
 suite (x86-64 and i386 modes); for the gadget engine FEX is a test input only,
-and FEXCore is linked into nothing but the macOS-only x86-64 JIT. Materialize
+and FEXCore is linked into nothing but the macOS-only x86-64 JIT (the iOS
+x86_64 runtime links only FEX's SoftFloat and Cephes libraries). Materialize
 each mode with `tools/fex-tests/build-asm-corpus.py` (generated data stays
 outside the repository) and run it with `tools/fex-tests/run-asm-corpus.py`;
 the JIT takes the same campaign through `uml_x86_64_fex_asm_jit_runner`. The
