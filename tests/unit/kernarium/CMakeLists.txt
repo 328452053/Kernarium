@@ -247,3 +247,16 @@ target_link_libraries(uml_kernarium_camera_tests PRIVATE
 uml_add_unit_test(NAME kernarium-camera
     COMMAND uml_kernarium_camera_tests
     LABELS "kernarium;camera")
+
+# The three shapes of a boot request and the reading of the image boot: which
+# fields fill in which shape, every wrong combination and its message, the
+# paths, init and capacity the request may state, and the kernel arguments of
+# the guest's three disks.
+add_executable(uml_kernarium_image_boot_tests image_boot_tests.cpp)
+target_include_directories(uml_kernarium_image_boot_tests PRIVATE
+    ${PROJECT_SOURCE_DIR}/Kernarium/Runtime
+    ${PROJECT_SOURCE_DIR}/darwin/device)
+target_link_libraries(uml_kernarium_image_boot_tests PRIVATE UML::ImageBoot)
+uml_add_unit_test(NAME kernarium-image-boot
+    COMMAND uml_kernarium_image_boot_tests
+    LABELS kernarium)
