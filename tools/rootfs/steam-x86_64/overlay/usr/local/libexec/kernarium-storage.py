@@ -53,12 +53,15 @@ def run(*args: str, timeout: int = 120) -> None:
 
 def seed_tree(source: Path, destination: Path, caption: str) -> None:
     """Copy `source` to the absent `destination`, owner and mode kept, atomically."""
-    if destination.exists():
+    if os.path.lexists(destination):
         return
     temporary = destination.with_name("." + destination.name + ".kernarium-seed")
-    if temporary.exists():
-        # Only this interrupted first-copy staging directory is disposable.
-        shutil.rmtree(temporary)
+    if os.path.lexists(temporary):
+        # Only this interrupted first-copy staging entry is disposable, and never followed.
+        if temporary.is_symlink() or not temporary.is_dir():
+            temporary.unlink()
+        else:
+            shutil.rmtree(temporary)
     files = [p for p in source.rglob("*") if p.is_file() and not p.is_symlink()]
     total = sum(p.stat().st_size for p in files)
     copied = 0
@@ -117,6 +120,28 @@ def real_directory(path: Path) -> None:
         raise RuntimeError(f"{path} on the data disk is not a directory. The disk has been preserved.")
 
 
+def real_ancestors(root: Path, relative: Path) -> None:
+    """Every component of `relative` below `root` that exists is a real directory, the last one included.
+
+    `lstat` follows the links of the components before the last, so each one is
+    asked for itself: a link anywhere on the way is a disk that is not ours.
+    """
+    current = root
+    for part in relative.parts:
+        current = current / part
+        if not os.path.lexists(current):
+            return
+        real_directory(current)
+
+
+def persistent_directory(path: Path, mode: int = 0o755) -> None:
+    """`path` of the data disk is a real directory: an existing one is checked, an absent one is made."""
+    if os.path.lexists(path):
+        real_directory(path)
+    else:
+        os.mkdir(path, mode)
+
+
 def write_record(directory: Path, name: str, text: str) -> None:
     """Replace the regular file `name` of `directory` with `text`, through no link and atomically."""
     staged = name + ".new"
@@ -168,16 +193,10 @@ def bind_user_var(data: Path, var: Path = Path("/var")) -> list[str]:
         if not image.is_dir() or image.is_symlink():
             continue
         persistent = data / "var" / name
-        if os.path.lexists(persistent):
-            real_directory(persistent)
-        else:
-            # Every directory of the path that already exists must be a real one,
-            # or `cp -a` would write through a link.
-            parent = data
-            for part in persistent.parent.relative_to(data).parts:
-                parent = parent / part
-                if os.path.lexists(parent):
-                    real_directory(parent)
+        # Every directory of the path that exists must be a real one, whether or not
+        # the subtree itself does, or the bind and `cp -a` would go through a link.
+        real_ancestors(data, persistent.relative_to(data))
+        if not os.path.lexists(persistent):
             persistent.parent.mkdir(parents=True, exist_ok=True)
             subprocess.run(["cp", "-a", str(image), str(persistent)], check=True, timeout=120)
         run("mount", "--bind", str(persistent), str(image))
@@ -272,6 +291,24 @@ def place_installer(data: Path) -> None:
             os.close(descriptor)
 
 
+def prepare_home(data: Path) -> None:
+    """The home is a real directory of the disk, holds its skeleton, and has the installer.
+
+    The skeleton is what a new home holds besides Steam itself: a few links. A
+    failure to place it (a full disk) is logged and the boot goes on without
+    the installer, which would make the home look seeded: the launcher says
+    that Steam has no installer, and the next boot does both again.
+    """
+    home = data / "home"
+    persistent_directory(home)
+    try:
+        seed_tree(IMAGE / "home-skel/uml", home / "uml", "Preparing your home")
+    except (OSError, RuntimeError) as error:
+        print(f"Kernarium: the home skeleton was not placed on the data disk: {error}", flush=True)
+        return
+    place_installer(data)
+
+
 def prepare() -> None:
     status("Preparing your storage")
     device = Path("/dev/ubdb1")
@@ -284,12 +321,9 @@ def prepare() -> None:
     run("mount", "-t", "ext4", "-o", "noatime", str(device), str(DATA))
     settle_layout(DATA)
     bind_user_var(DATA)
-    (DATA / "home").mkdir(exist_ok=True)
-    # The skeleton is what a new home holds besides Steam itself: a few links.
-    seed_tree(IMAGE / "home-skel/uml", DATA / "home/uml", "Preparing your home")
-    place_installer(DATA)
+    prepare_home(DATA)
     run("mount", "--bind", str(DATA / "home"), "/home")
-    (DATA / "root").mkdir(exist_ok=True, mode=0o700)
+    persistent_directory(DATA / "root", 0o700)
     run("mount", "--bind", str(DATA / "root"), "/root")
     machine_id = Path("/var/lib/dbus/machine-id")
     if not machine_id.exists() or not machine_id.read_text().strip():

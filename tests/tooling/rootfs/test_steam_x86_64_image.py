@@ -2055,8 +2055,10 @@ class StorageStage(unittest.TestCase):
 
     def test_the_stage_places_the_installer_before_the_home_is_bound(self) -> None:
         source = (OVERLAY / STORAGE).read_text()
+        home = source[source.index("def prepare_home("):source.index("def prepare()")]
+        self.assertIn("place_installer(data)", home)
         body = source[source.index("def prepare()"):]
-        self.assertLess(body.index("place_installer(DATA)"), body.index('"mount", "--bind"'))
+        self.assertLess(body.index("prepare_home(DATA)"), body.index('"mount", "--bind"'))
 
     def test_the_layout_record_is_a_regular_file_and_is_replaced_atomically(self) -> None:
         (self.data / ".layout").symlink_to(self.directory / "elsewhere")
@@ -2086,6 +2088,94 @@ class StorageStage(unittest.TestCase):
         with mock.patch.object(storage.subprocess, "run") as copy, self.assertRaisesRegex(RuntimeError, "not a directory"):
             storage.bind_user_var(self.data, var)
         copy.assert_not_called()
+
+    def test_an_ancestor_that_is_a_link_is_refused_even_when_the_subtree_exists(self) -> None:
+        # The leaf of each case is a real directory, but the way to it leads through a link.
+        elsewhere = self.directory / "elsewhere"
+        for relative in ("var/log", "var/lib/systemd"):
+            (elsewhere / relative).mkdir(parents=True)
+        var = self.directory / "var"
+        for name in storage.USER_VAR:
+            (var / name).mkdir(parents=True)
+        (self.data / "var").symlink_to(elsewhere / "var")
+        with mock.patch.object(storage.subprocess, "run") as copy, self.assertRaisesRegex(RuntimeError, "not a directory"):
+            storage.bind_user_var(self.data, var)
+        copy.assert_not_called()
+        self.assertEqual(self.commands, [], "nothing is bound through the link")
+        (self.data / "var").unlink()
+        (self.data / "var/lib").mkdir(parents=True)
+        (self.data / "var/lib/systemd").symlink_to(elsewhere / "var/lib/systemd")
+        (self.data / "var/lib/dbus").mkdir()
+        with self.assertRaisesRegex(RuntimeError, "not a directory"):
+            storage.bind_user_var(self.data, var)
+
+    def home_stage(self) -> Path:
+        client = self.stage()
+        write(self.directory / "image/home-skel/uml/.profile", "skeleton")
+        return client
+
+    def test_the_home_must_be_a_real_directory_before_anything_is_seeded_or_bound(self) -> None:
+        client = self.home_stage()
+        elsewhere = self.directory / "elsewhere"
+        elsewhere.mkdir()
+        for name, make in {"a link to a directory": lambda: (self.data / "home").symlink_to(elsewhere),
+                           "a dangling link": lambda: (self.data / "home").symlink_to(self.directory / "absent"),
+                           "a file": lambda: (self.data / "home").write_text("x")}.items():
+            with self.subTest(name):
+                make()
+                with self.assertRaisesRegex(RuntimeError, "not a directory"):
+                    storage.prepare_home(self.data)
+                self.assertEqual(list(elsewhere.iterdir()), [], "nothing is written through the link")
+                (self.data / "home").unlink()
+        storage.prepare_home(self.data)
+        self.assertEqual((self.data / "home/uml/.profile").read_text(), "skeleton")
+        self.assertEqual(client.read_text(), "installer")
+
+    def test_the_root_home_must_be_a_real_directory_too(self) -> None:
+        (self.data / "root").symlink_to(self.directory)
+        with self.assertRaisesRegex(RuntimeError, "not a directory"):
+            storage.persistent_directory(self.data / "root", 0o700)
+        (self.data / "root").unlink()
+        storage.persistent_directory(self.data / "root", 0o700)
+        self.assertEqual((self.data / "root").stat().st_mode & 0o777, 0o700)
+
+    def test_a_full_disk_while_the_skeleton_is_seeded_is_logged_and_the_boot_goes_on(self) -> None:
+        client = self.home_stage()
+        full = OSError(errno.ENOSPC, "No space left on device")
+        with mock.patch.object(storage.shutil, "copytree", side_effect=full):
+            storage.prepare_home(self.data)  # no exception reaches the recovery shell
+        self.assertIn("home skeleton was not placed", self.logged())
+        self.assertFalse(client.exists(), "the installer waits, so that the next boot still seeds the skeleton")
+        self.assertFalse((self.data / "home/uml").exists())
+        storage.prepare_home(self.data)
+        self.assertEqual((self.data / "home/uml/.profile").read_text(), "skeleton", "the next boot finishes it")
+        self.assertEqual(client.read_text(), "installer")
+        self.assertEqual([path.name for path in (self.data / "home").iterdir()], ["uml"])
+
+    def test_the_stage_prepares_the_home_before_it_is_bound(self) -> None:
+        source = (OVERLAY / STORAGE).read_text()
+        body = source[source.index("def prepare()"):]
+        self.assertLess(body.index("prepare_home(DATA)"), body.index('"mount", "--bind", str(DATA / "home")'))
+        self.assertNotIn(".mkdir(", body[:body.index("machine_id")], "no persistent path is made by name in the stage")
+
+    def test_an_interrupted_staging_entry_that_is_a_link_is_removed_not_followed(self) -> None:
+        source = self.directory / "skel"
+        write(source / "file", "x")
+        home = self.directory / "home"
+        home.mkdir()
+        keep = self.directory / "keep"
+        write(keep / "precious", "p")
+        (home / ".uml.kernarium-seed").symlink_to(keep)
+        with mock.patch.object(storage, "STATUS", self.directory / "status"):
+            storage.seed_tree(source, home / "uml", "caption")
+        self.assertEqual((keep / "precious").read_text(), "p")
+        self.assertEqual((home / "uml/file").read_text(), "x")
+        (home / "link").symlink_to(keep)
+        storage.seed_tree(source, home / "link", "caption")
+        self.assertEqual(sorted(path.name for path in keep.iterdir()), ["precious"], "a link in the way is not seeded through")
+        (home / "dangling").symlink_to(self.directory / "absent")
+        storage.seed_tree(source, home / "dangling", "caption")
+        self.assertEqual(os.readlink(home / "dangling"), str(self.directory / "absent"), "an entry in the way is left as it is")
 
     def test_a_tree_is_seeded_once_and_keeps_its_modes(self) -> None:
         source = self.directory / "skel"
