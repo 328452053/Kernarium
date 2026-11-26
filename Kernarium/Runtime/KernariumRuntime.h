@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define KERNARIUM_RUNTIME_API_VERSION 48U
+#define KERNARIUM_RUNTIME_API_VERSION 49U
 
 #if defined(__OBJC__)
 @class MTKView;
@@ -19,10 +19,16 @@ extern "C" {
 #endif
 
 /* What the framework's embedded kernel boots. One framework carries exactly
- * one flavour, because the kernel ELF is fixed in its signed carrier. */
+ * one flavour, because the kernel ELF is fixed in its signed carrier.
+ *
+ * KERNARIUM_RUNTIME_GUEST_LINUX_X86_64 (runtime API 49) is a Linux guest whose
+ * userspace is x86-64, run on the gadget engine. It boots as a Linux guest
+ * does, from rootfs_path and overlay_path, and its framework is named
+ * KRuntime_X86_64_*. */
 enum {
     KERNARIUM_RUNTIME_GUEST_LINUX = 0,
     KERNARIUM_RUNTIME_GUEST_ANDROID = 1,
+    KERNARIUM_RUNTIME_GUEST_LINUX_X86_64 = 2,
 };
 
 /* The send_touch coordinates are absolute positions in the guest's
