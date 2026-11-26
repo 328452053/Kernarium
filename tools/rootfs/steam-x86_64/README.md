@@ -119,9 +119,11 @@ environment.
   rest belong to the image and change with it.
 - **Seed.** The seed is mounted read-only at `/usr/share/uml-steam/seed`.
   `~/.local/share/Steam` is an overlay of the data disk (`/userdata/steam`) on
-  the seed, so an unchanged client file stays in the seed and the first start
-  copies nothing; `copy` home mode copies the seed instead. The audit checks
-  each file of the installed-files list against the seed tree.
+  the seed, so a client file that nothing changes stays in the seed and the
+  client downloads nothing; the first start copies up, once, the runtime files
+  that pressure-vessel hard-links. `copy` home mode copies the seed instead.
+  The audit checks each file of the installed-files list against the seed
+  tree.
 - **Data layout.** `metadata/disk-policy.json` carries the data layout version
   (currently 2) and the disk capacities the host creates the data disk with.
   The storage stage records the version in `/userdata/.layout`, refuses a disk
