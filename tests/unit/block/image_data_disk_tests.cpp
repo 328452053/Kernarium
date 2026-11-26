@@ -139,12 +139,18 @@ std::vector<std::byte> goldenOf(const fs::path &path)
 	return bytes;
 }
 
+/* The capacities that have a golden file: the smallest and the default, the
+ * two sides of the protective MBR's cylinder limit (a disk under about 8 GiB
+ * carries real end addresses, a larger one the saturated ones), and the two
+ * largest, the second of which fills the 32-bit sector count. */
+constexpr std::array<unsigned, 6> goldenSizes{4U, 7U, 8U, 32U, 2047U, 2048U};
+
 /* The metadata the runtime builds, for the identifiers of the golden file that
  * boot.py's writer made, is that file's metadata to the byte. */
 void testGolden(const fs::path &goldenDirectory)
 {
 	require(block::imageDataMarkerOffset == payloadStart + 1024U);
-	for (const unsigned gib : {4U, 32U}) {
+	for (const unsigned gib : goldenSizes) {
 		const auto golden = readGolden(goldenDirectory, gib);
 		const auto image = block::imageDataGpt(
 			gib, guidAt(golden, sectorSize + 56),
@@ -262,6 +268,66 @@ void testCreate(const fs::path &goldenDirectory, const fs::path &directory)
 	});
 	fs::remove(link);
 	require(entryCount(directory) == 1);
+	fs::remove(path);
+}
+
+/* A disk the runtime makes at every capacity that has a golden file is that
+ * file's disk, apart from the identifiers, however large, and costs the same. */
+void testCreateAtEverySize(const fs::path &goldenDirectory,
+			   const fs::path &directory)
+{
+	const auto path = directory / "data.img";
+	for (const unsigned gib : goldenSizes) {
+		const auto prepared = block::prepareImageDataDisk(path, gib);
+		require(prepared.change == block::DiskChange::created &&
+			prepared.capacityGiB == gib);
+		require(block::validateImageDataDisk(path) == gib);
+		require(fs::file_size(path) == gib * gibibyte);
+		require(allocatedBytes(path) < 8U * mebibyte);
+		auto made = goldenOf(path);
+		auto golden = readGolden(goldenDirectory, gib);
+		maskIdentity(made);
+		maskIdentity(golden);
+		require(made == golden, "a disk differs from boot.py's");
+		/* The backup entries are the primary's, byte for byte. */
+		require(readFile(path, 2U * sectorSize, 32U * sectorSize) ==
+			readFile(path, gib * gibibyte - 33U * sectorSize, 32U * sectorSize));
+		fs::remove(path);
+	}
+	require(entryCount(directory) == 0);
+}
+
+/* A disk grows to the largest capacity in steps, each of them valid, and keeps
+ * its identifiers and what the guest wrote. */
+void testGrowToTheLargest(const fs::path &directory)
+{
+	const auto path = directory / "data.img";
+	(void)block::prepareImageDataDisk(path, 4);
+	const auto identifiers = readFile(path, 0, headBytes);
+	const auto sentinel = bytesOf("the guest wrote this file's data");
+	writeBytes(path, sentinelOffset, sentinel);
+	unsigned before = 4;
+	for (const unsigned gib : {7U, 8U, 100U, 2047U, 2048U}) {
+		const auto prepared = block::prepareImageDataDisk(path, gib);
+		require(prepared.change == block::DiskChange::grown &&
+			prepared.capacityGiB == gib);
+		require(block::validateImageDataDisk(path) == gib);
+		require(fs::file_size(path) == gib * gibibyte);
+		require(allocatedBytes(path) < 8U * mebibyte);
+		const auto grown = readFile(path, 0, headBytes);
+		require(guidAt(grown, sectorSize + 56) == guidAt(identifiers, sectorSize + 56));
+		require(guidAt(grown, 2U * sectorSize + 16) ==
+			guidAt(identifiers, 2U * sectorSize + 16));
+		require(readFile(path, sentinelOffset, sentinel.size()) == sentinel);
+		require(readFile(path, before * gibibyte - 33U * sectorSize,
+				 33U * sectorSize) == std::vector<std::byte>(33U * sectorSize));
+		before = gib;
+	}
+	/* Nothing is larger, and nothing smaller is made. */
+	requireThrows<std::invalid_argument>(
+		[&] { (void)block::prepareImageDataDisk(path, 2049); });
+	require(block::prepareImageDataDisk(path, 4).change == block::DiskChange::none);
+	require(block::validateImageDataDisk(path) == 2048);
 	fs::remove(path);
 }
 
@@ -641,8 +707,10 @@ int main(int argc, char *argv[])
 
 	testGolden(golden);
 	testCreate(golden, fresh("create"));
+	testCreateAtEverySize(golden, fresh("create-sizes"));
 	testValidation(fresh("validate"));
 	testGrow(fresh("grow"));
+	testGrowToTheLargest(fresh("grow-largest"));
 	testGrowInPlace(fresh("in-place"));
 	testGrowThatCannotCloneLeavesTheDisk(fresh("cannot-clone"));
 	testCapacityOfSize();

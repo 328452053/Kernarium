@@ -30,7 +30,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 BOOT = ROOT / "tools/rootfs/steam-x86_64/boot.py"
-SIZES_GIB = (4, 32)
+# The default (32), the smallest (4), the sizes around the protective MBR's
+# cylinder/head/sector limit (7, 8) and the largest (2047, 2048).
+SIZES_GIB = (4, 7, 8, 32, 2047, 2048)
 SECTOR = 512
 HEAD_SECTORS = 34
 MARKER_OFFSET = 2048 * SECTOR + 1024
