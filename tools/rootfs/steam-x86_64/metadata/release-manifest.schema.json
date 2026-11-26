@@ -6,7 +6,7 @@
   "additionalProperties": false,
   "required": [
     "schema_version", "release_id", "directory_name", "product_family", "acceptance",
-    "published_at_utc", "kernel", "image", "seed", "source", "outer", "producer", "inventory"
+    "published_at_utc", "kernel", "image", "installer", "source", "outer", "producer", "inventory"
   ],
   "$defs": {
     "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
@@ -23,7 +23,7 @@
     }
   },
   "properties": {
-    "schema_version": { "const": 1 },
+    "schema_version": { "const": 2 },
     "release_id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$" },
     "directory_name": { "type": "string", "pattern": "^deckarium-debian13-x86_64-4k-[a-z0-9][a-z0-9._-]{0,63}$" },
     "product_family": { "const": "deckarium-debian13-x86_64-4k" },
@@ -48,7 +48,7 @@
     "image": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["compression", "home_mode", "data_layout", "system", "seed"],
+      "required": ["compression", "data_layout", "system"],
       "properties": {
         "compression": {
           "type": "object",
@@ -61,23 +61,23 @@
             "variant": { "enum": ["zstd3-1m", "zstd15-64k", "zstd15-16k"] }
           }
         },
-        "home_mode": { "enum": ["overlay", "copy"] },
         "data_layout": { "type": "integer", "minimum": 1 },
-        "system": { "$ref": "#/$defs/file" },
-        "seed": { "$ref": "#/$defs/file" }
+        "system": { "$ref": "#/$defs/file" }
       }
     },
-    "seed": {
-      "description": "Valve's client as the seed image holds it.",
+    "installer": {
+      "description": "Valve's installer: the native client binary, the one file of Valve's the image carries. The client downloads and installs the rest onto the data disk.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["client_version", "channel", "manifest_sha256", "runtime_snapshot", "runtime_sha256"],
+      "required": ["manifest", "manifest_version", "package", "package_sha256", "member", "member_size", "member_sha256"],
       "properties": {
-        "client_version": { "type": "string" },
-        "channel": { "type": "string" },
-        "manifest_sha256": { "$ref": "#/$defs/sha256" },
-        "runtime_snapshot": { "type": "string" },
-        "runtime_sha256": { "$ref": "#/$defs/sha256" }
+        "manifest": { "type": "string" },
+        "manifest_version": { "type": "string" },
+        "package": { "type": "string" },
+        "package_sha256": { "$ref": "#/$defs/sha256" },
+        "member": { "const": "steamrt64/steam" },
+        "member_size": { "type": "integer", "minimum": 1 },
+        "member_sha256": { "$ref": "#/$defs/sha256" }
       }
     },
     "source": {

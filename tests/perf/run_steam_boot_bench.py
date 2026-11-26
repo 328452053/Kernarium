@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Measure Steam appliance boot time to Big Picture on a fresh and a seeded disk.
+"""Measure Steam appliance boot time to Big Picture on a fresh and a used disk.
 
 One run creates a fresh GPT user-data disk, boots the image once (Steam
 downloads and installs its own update), shuts the guest down cleanly, then
@@ -716,7 +716,7 @@ def phase_medians(results: list[dict[str, object]]) -> list[str]:
     """Per-phase medians side by side, which is what locates a difference.
 
     A total says one image is slower; only the phases say whether that is the
-    kernel, the seed copy, a network-bound download, or Steam's own install.
+    kernel, the data disk's preparation, a network-bound download, or Steam's own install.
     """
     samples: dict[tuple[str, str, str], list[float]] = {}
     images: list[str] = []
@@ -794,7 +794,7 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
                              "image (default: 2.0)")
     parser.add_argument("--login-timeout", type=float, default=1800,
                         help="deadline for the ttyS0 root shell; a first boot "
-                             "seeds the bundled client before any getty exists")
+                             "prepares the data disk before any getty exists")
     parser.add_argument("--first-boot-timeout", type=float, default=3600)
     parser.add_argument("--second-boot-timeout", type=float, default=1200)
     parser.add_argument("--shutdown-timeout", type=float, default=180)

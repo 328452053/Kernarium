@@ -3,9 +3,9 @@
 """Prepare and verify the Deckarium image's inputs. The producer's network stage.
 
 Everything fetched is named by the lock (`sources.json`): the Debian root and
-builder root from a pinned snapshot, Valve's client packages and runtime by
-SHA-256, and the guest graphics sources by commit. `--verify` reads nothing
-from the network and re-hashes every recorded payload.
+builder root from a pinned snapshot, Valve's installer package by SHA-256, and
+the guest graphics sources by commit. `--verify` reads nothing from the
+network and re-hashes every recorded payload.
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -68,30 +69,34 @@ def download(url: str, path: Path, expected: str | None = None, *, size: int | N
     return {"url": url, "file": str(path), "sha256": digest}
 
 
-def client_manifest() -> lockfile.ClientManifest:
-    return lockfile.ClientManifest(lockfile.CLIENT_MANIFEST.read_text())
+def installer_path(root: Path, lock: dict) -> Path:
+    return root / "steam-installer" / lock["steam_installer_package"]
 
 
 def payload_specs(root: Path, lock: dict) -> list[tuple[str, Path, str, int | None]]:
-    """(url, file, sha256, size) of every payload Valve serves."""
-    payloads: list[tuple[str, Path, str, int | None]] = [
-        (f"{lockfile.CLIENT_CDN}/{name}", root / "steam-packages" / name, digest, size)
-        for name, size, digest in client_manifest().packages]
-    base, version = lock["steam_runtime_repository"], lock["steam_runtime_snapshot"]
-    payloads.append((f"{base}/{version}/{lockfile.RUNTIME_TARBALL}", root / "steam-runtime.tar.xz",
-                     lock["steam_runtime_sha256"], lock["steam_runtime_size"]))
-    return payloads
+    """(url, file, sha256, size) of every payload Valve serves: the installer package."""
+    return [(f"{lockfile.CLIENT_CDN}/{lock['steam_installer_package']}", installer_path(root, lock),
+             lock["steam_installer_package_sha256"], lock["steam_installer_package_size"])]
 
 
-def prune_packages(root: Path) -> list[str]:
-    """Remove the cached client packages the pinned manifest no longer names."""
-    wanted = {name for name, _, _ in client_manifest().packages}
+def prune_superseded(root: Path) -> list[str]:
+    """Remove what earlier locks left below `root` and this lock no longer names.
+
+    An earlier lock cached Valve's whole client package set and its runtime.
+    """
     removed = []
     directory = root / "steam-packages"
-    for path in sorted(directory.iterdir()) if directory.is_dir() else []:
-        if path.is_file() and path.name not in wanted:
-            path.unlink()
-            removed.append(path.name)
+    if directory.is_dir() and not directory.is_symlink():
+        for path in sorted(directory.iterdir()):
+            if path.is_file() and not path.is_symlink():
+                path.unlink()
+                removed.append(f"steam-packages/{path.name}")
+        if not any(directory.iterdir()):
+            directory.rmdir()
+    runtime = root / "steam-runtime.tar.xz"
+    if runtime.is_file() and not runtime.is_symlink():
+        runtime.unlink()
+        removed.append(runtime.name)
     return removed
 
 
@@ -105,38 +110,40 @@ def validate_lock(lock: dict) -> str:
     """Check the lock against the tracked files it pins; return the policy digest."""
     if tuple(lock) != lockfile.LOCK_KEYS:
         raise RuntimeError("sources.json keys differ from the lock schema")
-    if lock["schema"] != 2 or lock["debian_architecture"] != "amd64" or lock["debian_suite"] != "trixie":
+    if lock["schema"] != lockfile.LOCK_SCHEMA or lock["debian_architecture"] != "amd64" \
+            or lock["debian_suite"] != "trixie":
         raise RuntimeError("sources.json describes another product")
     for key in ("debian_snapshot", "debian_security_snapshot"):
         lockfile.timestamp_datetime(lock[key])
-    if lockfile.sha256_file(lockfile.CLIENT_MANIFEST) != lock["steam_manifest_sha256"]:
-        raise RuntimeError("pinned Steam manifest checksum differs")
-    manifest = client_manifest()
-    if manifest.platform != lock["steam_platform"]:
-        raise RuntimeError("pinned Steam manifest is for another platform")
-    if manifest.version != lock["steam_client_version"]:
-        raise RuntimeError("pinned Steam manifest version differs from the lock")
-    channel, name = lock["steam_channel"], lock["steam_manifest_name"]
-    expected = (f"steam_client_{channel}_{lock['steam_platform']}" if channel
-                else f"steam_client_{lock['steam_platform']}")
-    if name != expected:
-        raise RuntimeError("the manifest name does not follow from the channel and platform")
-    for key in ("steam_manifest_sha256", "steam_runtime_sha256", "guest_graphics_sources_sha256"):
+    for key in ("steam_installer_package_sha256", "steam_installer_member_sha256",
+                "guest_graphics_sources_sha256"):
         if lockfile.SHA256.fullmatch(lock[key]) is None:
             raise RuntimeError(f"{key} is not a SHA-256")
-    if lockfile.RUNTIME_VERSION.fullmatch(lock["steam_runtime_snapshot"]) is None:
-        raise RuntimeError("the Steam runtime snapshot is not a steamrt3c version")
-    if not lock["steam_runtime_repository"].startswith("https://"):
-        raise RuntimeError("the Steam runtime repository needs an HTTPS address")
+    if lock["steam_installer_member"] != lockfile.INSTALLER_MEMBER:
+        raise RuntimeError("the lock's installer is not Valve's native client binary")
+    if lock["steam_installer_manifest"] != f"steam_client_{lockfile.INSTALLER_PLATFORM}":
+        raise RuntimeError("the installer comes from a manifest other than the stable native client's")
+    if not lock["steam_installer_manifest_version"].isdigit():
+        raise RuntimeError("the installer's manifest version is not a number")
+    if re.fullmatch(r"steam_steamrt_[a-z0-9]+\.zip\.[0-9a-f]{40}", lock["steam_installer_package"]) is None:
+        raise RuntimeError("the installer package name is not a steam_steamrt package of the client CDN")
+    for key in ("steam_installer_package_size", "steam_installer_member_size"):
+        if not isinstance(lock[key], int) or isinstance(lock[key], bool) or lock[key] <= 0:
+            raise RuntimeError(f"{key} is not a positive integer")
     if lockfile.sha256_file(lockfile.GRAPHICS_SOURCES) != lock["guest_graphics_sources_sha256"]:
         raise RuntimeError("guest graphics sources differ from the lock: pin the current list")
     policy = hashlib.sha256()
-    names = ["sources.json", "steam-client.manifest", "prepare-base.sh",
+    names = ["sources.json", "prepare-base.sh",
              *sorted(f"packages/{path.name}" for path in lockfile.PACKAGES.glob("*.txt"))]
     for name in names:
         policy.update(name.encode())
         policy.update(bytes.fromhex(lockfile.sha256_file(HERE / name)))
     return policy.hexdigest()
+
+
+def verify_installer(root: Path, lock: dict) -> None:
+    """The cached installer package holds the one binary the lock pins."""
+    lockfile.check_installer_member(lockfile.read_installer_member(installer_path(root, lock)), lock)
 
 
 def run_git(*arguments: str, cwd: Path | None = None) -> str:
@@ -206,6 +213,7 @@ def main() -> None:
             if not path.is_relative_to(root):
                 raise RuntimeError("prepared payload is outside the input root")
             download(entry["url"], path, entry["sha256"], fetch=False)
+        verify_installer(root, lock)
         for row in graphics_rows():
             fetch_graphics_source(row, root / "graphics-sources" / GRAPHICS_DIRECTORIES[row["component"]])
         print(f"Verified Steam x86-64 build inputs: {root}")
@@ -220,8 +228,9 @@ def main() -> None:
     recorded["policy_sha256"] = policy
     recorded["payloads"] = [download(url, path, digest, size=size)
                             for url, path, digest, size in payload_specs(root, lock)]
-    for name in prune_packages(root):
-        print(f"Removed superseded Steam package {name}", flush=True)
+    verify_installer(root, lock)
+    for name in prune_superseded(root):
+        print(f"Removed superseded Steam input {name}", flush=True)
     recorded["graphics_sources"] = [
         fetch_graphics_source(row, root / "graphics-sources" / GRAPHICS_DIRECTORIES[row["component"]])
         for row in graphics_rows()]

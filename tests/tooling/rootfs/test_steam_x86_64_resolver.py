@@ -7,12 +7,14 @@ from __future__ import annotations
 __import__("sys").dont_write_bytecode = True
 
 import datetime
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
 import sys
 import tempfile
 import unittest
+import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -33,20 +35,32 @@ resolver = load("steam_x86_resolver", "resolve-pins.py")
 UTC = datetime.timezone.utc
 NOW = datetime.datetime(2026, 11, 26, 12, 0, tzinfo=UTC)
 DIGEST = "ab" * 32
-MANIFEST = f'''"steamrt64"
+CLIENT = b"\x7fELF\x02\x01" + bytes(12) + (62).to_bytes(2, "little") + bytes(44) + b"client"
+
+
+def installer_zip(directory: Path, members: dict[str, bytes]) -> bytes:
+    path = directory / "package.zip"
+    with zipfile.ZipFile(path, "w") as package:
+        for name, data in members.items():
+            package.writestr(name, data)
+    return path.read_bytes()
+
+
+def manifest_text(package: str, size: int, digest: str) -> str:
+    return f'''"steamrt64"
 {{
 	"version"		"1790000001"
-	"first_package"
+	"steam_client_steamrt64"
 	{{
-		"file"		"first.zip.{"1" * 40}"
+		"file"		"steam_client_steamrt64.zip.{"1" * 40}"
 		"size"		"1048576"
 		"sha2"		"{DIGEST}"
 	}}
-	"second_package"
+	"steam_steamrt_steamrt64"
 	{{
-		"file"		"second.zip.{"2" * 40}"
-		"size"		"2097152"
-		"sha2"		"{DIGEST}"
+		"file"		"{package}"
+		"size"		"{size}"
+		"sha2"		"{digest}"
 	}}
 }}
 '''
@@ -90,21 +104,17 @@ class Parsers(unittest.TestCase):
         self.assertIn("/debian/20261125T034512Z/ trixie-backports", " ".join(lines))
 
     def test_client_manifest_totals_and_rejects_unsafe_names(self) -> None:
-        manifest = inputs.ClientManifest(MANIFEST)
+        text = manifest_text("steam_steamrt_steamrt64.zip." + "2" * 40, 2097152, DIGEST)
+        manifest = inputs.ClientManifest(text)
         self.assertEqual((manifest.platform, manifest.version), ("steamrt64", "1790000001"))
         self.assertEqual(manifest.total_bytes, 3 * 1048576)
+        self.assertEqual(manifest.installer_package(), ("steam_steamrt_steamrt64.zip." + "2" * 40, 2097152, DIGEST))
         with self.assertRaisesRegex(RuntimeError, "unsafe Steam package name"):
-            inputs.ClientManifest(MANIFEST.replace("first.zip.", "../first.zip."))
+            inputs.ClientManifest(text.replace("steam_steamrt_steamrt64.zip.", "../steam_steamrt_steamrt64.zip."))
         with self.assertRaisesRegex(RuntimeError, "not a Steam client manifest"):
             inputs.ClientManifest("<html>moved</html>")
-
-    def test_runtime_version_and_sums(self) -> None:
-        self.assertEqual(inputs.runtime_directory_version("3c.0.20261101.123456\n"), "3c.0.20261101.123456")
-        self.assertEqual(inputs.runtime_directory_version("0.20261101.123456"), "3c.0.20261101.123456")
-        self.assertIsNone(inputs.runtime_directory_version("<html>"))
-        sums = f"{DIGEST}  steam-runtime-steamrt-amd64.tar.xz\n{'cd' * 32}  other\n"
-        self.assertEqual(inputs.sums_entry(sums, inputs.RUNTIME_TARBALL), DIGEST)
-        self.assertIsNone(inputs.sums_entry(sums, "missing"))
+        with self.assertRaisesRegex(RuntimeError, "no steam_steamrt_steamrt64 package"):
+            inputs.ClientManifest(text.replace('"steam_steamrt_steamrt64"', '"other"')).installer_package()
 
     def test_print_uris_sums_package_sizes(self) -> None:
         output = ("'https://x/a.deb' a_1_amd64.deb 100 SHA256:aa\n"
@@ -156,43 +166,84 @@ class Resolution(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "no trixie-backports Release"):
             resolver.resolve_snapshot(FakeFetcher(answers), "debian", inputs.DEBIAN_SUITES, NOW, resolver.Report(echo=False))
 
-    def test_manifest_candidates_are_reported_each_and_saved(self) -> None:
-        answers = {f"{inputs.CLIENT_CDN}/steam_client_steamrt64": (200, MANIFEST.encode()),
-                   f"{inputs.CLIENT_CDN}/steam_client_steamdeck_stable_steamrt64": (404, b"")}
+    def served(self, directory: Path, members: dict[str, bytes] | None = None, **changes):
+        """The manifest and its installer package as the client CDN serves them."""
+        package = installer_zip(directory, members if members is not None else {"steamrt64/steam": CLIENT})
+        name = "steam_steamrt_steamrt64.zip." + "3" * 40
+        text = manifest_text(name, changes.get("size", len(package)), changes.get("sha256", hashlib.sha256(package).hexdigest()))
+        answers = {f"{inputs.CLIENT_CDN}/steam_client_steamrt64": (200, text.encode()),
+                   f"{inputs.CLIENT_CDN}/{name}": (200, changes.get("body", package))}
+        return answers, name, package
+
+    def test_the_manifest_and_the_installer_it_names_are_resolved_and_saved(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            found = resolver.resolve_manifests(FakeFetcher(answers), Path(directory), resolver.Report(echo=False))
-            self.assertEqual(found["stable"]["version"], "1790000001")
-            self.assertEqual(found["stable"]["package_bytes"], 3 * 1048576)
-            self.assertEqual(found["steamdeck_stable"]["status"], 404)
-            saved = Path(directory) / "manifests/steam_client_steamrt64"
-            self.assertEqual(inputs.sha256_file(saved), found["stable"]["sha256"])
+            base = Path(directory)
+            answers, name, package = self.served(base)
+            found = resolver.resolve_manifest(FakeFetcher(answers), base / "out", base / "work", resolver.Report(echo=False))
+            self.assertEqual(found["version"], "1790000001")
+            self.assertEqual(found["installer"], {
+                "package": name, "size": len(package), "sha256": hashlib.sha256(package).hexdigest(), "status": 200,
+                "member": "steamrt64/steam", "member_size": len(CLIENT), "member_sha256": hashlib.sha256(CLIENT).hexdigest()})
+            self.assertEqual(inputs.sha256_file(base / "out/manifests/steam_client_steamrt64"), found["sha256"])
+            self.assertEqual(list((base / "work").iterdir()), [], "the downloaded package is not kept")
 
-    def test_runtime_prefers_the_first_directory_with_a_digest_and_size(self) -> None:
-        version = "3c.0.20261101.123456"
-        base = resolver.RUNTIME_BASE
-        answers = {
-            f"{base}/latest-steam-client-general-availability/VERSION.txt": (200, version.encode()),
-            f"{base}/{version}/SHA256SUMS": (200, f"{DIGEST}  {inputs.RUNTIME_TARBALL}\n".encode()),
+    def test_an_unavailable_manifest_is_reported_and_nothing_is_saved(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            found = resolver.resolve_manifest(FakeFetcher({}), base / "out", base / "work", resolver.Report(echo=False))
+            self.assertEqual(found, {"name": "steam_client_steamrt64", "status": 404})
+            self.assertFalse((base / "out").exists())
+
+    def test_an_installer_package_that_is_not_the_one_named_is_reported(self) -> None:
+        cases = {
+            "another digest": ({"sha256": "00" * 32}, "differs from the size or SHA-256"),
+            "another size": ({"size": 1}, "differs from the size or SHA-256"),
+            "a missing package": ({"body": b""}, None),
         }
-        sizes = {f"{base}/{version}/{inputs.RUNTIME_TARBALL}": 123456789}
-        found = resolver.resolve_runtime(FakeFetcher(answers, sizes), resolver.Report(echo=False))
-        self.assertEqual(found["chosen"]["version"], version)
-        self.assertEqual((found["chosen"]["sha256"], found["chosen"]["size"]), (DIGEST, 123456789))
-        self.assertNotIn("chosen", resolver.resolve_runtime(FakeFetcher({}), resolver.Report(echo=False)))
+        for name, (change, message) in cases.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as directory:
+                base = Path(directory)
+                answers, package_name, _ = self.served(base, **change)
+                if message is None:
+                    del answers[f"{inputs.CLIENT_CDN}/{package_name}"]
+                found = resolver.resolve_manifest(FakeFetcher(answers), base / "out", base / "work", resolver.Report(echo=False))
+                self.assertNotIn("member_sha256", found["installer"])
+                if message:
+                    self.assertRegex(found["installer"]["error"], message)
+                else:
+                    self.assertEqual(found["installer"]["status"], 404)
 
-    def test_proposed_lock_carries_every_key_and_the_channel(self) -> None:
-        manifest = {"name": "steam_client_steamrt64", "channel": "", "platform": "steamrt64",
-                    "version": "1790000001", "sha256": DIGEST}
-        pins = {"debian": {"timestamp": "20261125T034512Z"},
-                "debian_security": {"timestamp": "20261125T040000Z"},
-                "steam": {"stable": manifest},
-                "steam_runtime": {"chosen": {"version": "3c.0.20261101.123456", "sha256": DIGEST, "size": 7}}}
-        lock = resolver.proposed_lock(pins, "stable", inputs.GRAPHICS_SOURCES)
-        self.assertEqual(set(lock), set(inputs.LOCK_KEYS))
-        self.assertEqual(lock["steam_channel"], "")
+    def test_a_package_with_more_than_the_client_binary_is_not_an_installer(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            answers, _, _ = self.served(base, {"steamrt64/steam": CLIENT, "steamrt64/other": b"x"})
+            found = resolver.resolve_manifest(FakeFetcher(answers), base / "out", base / "work", resolver.Report(echo=False))
+            self.assertIn("holds something besides", found["installer"]["error"])
+            self.assertNotIn("member_sha256", found["installer"])
+
+    def test_a_manifest_without_an_installer_package_is_reported(self) -> None:
+        text = manifest_text("x.zip." + "0" * 40, 1, DIGEST).replace('"steam_steamrt_steamrt64"', '"other"')
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            found = resolver.resolve_manifest(
+                FakeFetcher({f"{inputs.CLIENT_CDN}/steam_client_steamrt64": (200, text.encode())}),
+                base / "out", base / "work", resolver.Report(echo=False))
+            self.assertIn("no steam_steamrt_steamrt64 package", found["error"])
+            self.assertFalse((base / "out").exists())
+
+    def test_proposed_lock_carries_every_key(self) -> None:
+        steam = {"name": "steam_client_steamrt64", "platform": "steamrt64", "version": "1790000001",
+                 "installer": {"package": "steam_steamrt_steamrt64.zip." + "3" * 40, "size": 5, "sha256": DIGEST,
+                               "member": "steamrt64/steam", "member_size": 7, "member_sha256": "cd" * 32}}
+        pins = {"debian": {"timestamp": "20261125T034512Z"}, "debian_security": {"timestamp": "20261125T040000Z"},
+                "steam": steam}
+        lock = resolver.proposed_lock(pins, inputs.GRAPHICS_SOURCES)
+        self.assertEqual(tuple(lock), inputs.LOCK_KEYS)
+        self.assertEqual(lock["steam_installer_package_sha256"], DIGEST)
         self.assertEqual(lock["guest_graphics_sources_sha256"], inputs.sha256_file(inputs.GRAPHICS_SOURCES))
-        self.assertIsNone(resolver.proposed_lock(pins, "steamdeck_stable", inputs.GRAPHICS_SOURCES))
         json.dumps(lock)
+        for broken in ({**steam, "installer": {"package": "x"}}, {**steam, "platform": "linuxarm64"}):
+            self.assertIsNone(resolver.proposed_lock({**pins, "steam": broken}, inputs.GRAPHICS_SOURCES))
 
 
 if __name__ == "__main__":

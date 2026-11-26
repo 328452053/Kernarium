@@ -108,11 +108,11 @@ class EmbeddedImage(unittest.TestCase):
         self.fails(self.run_check(), "is not installed here")
 
     def test_an_installed_release_that_differs_from_the_descriptor_fails(self) -> None:
-        self.flip(self.installed / "guest/seed.erofs")
+        self.flip(self.installed / "guest/system.erofs")
         self.fails(self.run_check(), "is not the one the descriptor accepted")
 
     def test_a_packaged_image_changed_after_packaging_fails(self) -> None:
-        self.flip(self.app / "deckarium-system/guest/seed.erofs")
+        self.flip(self.app / "deckarium-system/guest/system.erofs")
         self.fails(self.run_check(), "the packaged system", "does not match the digest")
 
     def test_a_packaged_system_from_another_stage_fails(self) -> None:

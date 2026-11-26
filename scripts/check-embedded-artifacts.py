@@ -36,8 +36,8 @@ Deckarium image release (--deckarium-image):
   - the release as installed below .build/deckarium/releases
     (accept-release.py --install) is the one the descriptor names: its manifest
     carries the descriptor's digests, input trees and kernel identity, and its
-    system and seed images are the files the manifest declares, each a 4 KiB
-    block, zstd compressed EROFS of its own volume label;
+    system image is the file the manifest declares, a 4 KiB block, zstd
+    compressed EROFS of its own volume label;
   - the staged system (.build/deckarium-system) and, with --app, the packaged
     one (deckarium-system) are that release's staged files byte for byte, so a
     candidate that was staged but never accepted fails, and the packaged

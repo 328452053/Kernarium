@@ -2,10 +2,12 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Mount persistent data without making the immutable root writable.
 
-The image is three block devices: the system image (read-only root), the data
-disk (one ext4 partition) and the seed image (Valve's client, read-only). The
-data disk's layout is versioned (DATA_LAYOUT); only this script changes it, and
-only by raising the version.
+The image is two block devices: the system image (read-only root) and the data
+disk (one ext4 partition). The data disk holds the home, so Valve's client
+lives there: the system image carries only Valve's installer, which this
+script copies into a home that has no client binary. The data disk's layout is
+versioned (DATA_LAYOUT); only this script changes it, and only by raising the
+version.
 """
 
 from __future__ import annotations
@@ -19,8 +21,8 @@ import subprocess
 import time
 
 IMAGE = Path("/usr/share/uml-steam")
-SEED_DEVICE = Path("/dev/ubdc")
-SEED_MOUNT = IMAGE / "seed"
+INSTALLER = IMAGE / "installer"
+CLIENT_BINARY = Path("steamrt64/steam")
 DATA = Path("/userdata")
 STATUS = Path("/run/kernarium-progress.status")
 NEW_DISK = b"KERNARIUM NEW USER DATA v1\n"
@@ -28,15 +30,13 @@ NEW_DISK = b"KERNARIUM NEW USER DATA v1\n"
 # (metadata/disk-policy.json) and refuses a disk of a newer layout.
 #   1: the prototype, which bound the whole of /var from the disk.
 #   2: only the user-owned subtrees below are bound; the rest of /var belongs
-#      to the image and changes with it.
+#      to the image and changes with it. Steam's client is a plain directory
+#      of the home.
 DATA_LAYOUT = 2
 LAYOUT_FILE = ".layout"
 USER_VAR = ("log", "cache", "tmp", "spool", "lib/systemd", "lib/private", "lib/dbus", "lib/polkit-1")
 USER = (1000, 1000)
 STEAM = Path("home/uml/.local/share/Steam")
-# The overlay mounts with directory renames enabled, which the kernel leaves
-# off by default and Steam's updater needs; the plain form is the fallback.
-OVERLAY_OPTIONS = ("redirect_dir=on", "")
 
 
 def status(message: str, fraction: float | None = None) -> None:
@@ -149,41 +149,28 @@ def bind_user_var(data: Path, var: Path = Path("/var")) -> list[str]:
     return bound
 
 
-def mount_seed() -> None:
-    deadline = time.monotonic() + 30
-    while not SEED_DEVICE.exists():
-        if time.monotonic() >= deadline:
-            raise RuntimeError("The bundled Steam client image is missing. Reinstall the app.")
-        time.sleep(0.1)
-    run("mount", "-t", "erofs", "-o", "ro", str(SEED_DEVICE), str(SEED_MOUNT))
+def place_installer(data: Path) -> None:
+    """Put Valve's installer in a home that has no client binary.
 
-
-def home_mode() -> str:
-    mode = (IMAGE / "home-mode").read_text().strip()
-    if mode not in ("overlay", "copy"):
-        raise RuntimeError("The image names no known home mode.")
-    return mode
-
-
-def mount_steam_overlay(data: Path, steam: Path) -> None:
-    """~/.local/share/Steam: the seed below, the data disk's own layer above."""
-    upper, work = data / "steam/upper", data / "steam/work"
-    for directory, mode in ((upper, 0o755), (work, 0o700)):
+    That is a new home, or one whose client was removed. The client's own
+    updater downloads and installs everything else when it starts; a home that
+    has the binary is left alone, since the client replaces the installer by
+    updating itself.
+    """
+    client = data / STEAM / CLIENT_BINARY
+    if os.path.lexists(client):
+        return
+    status("Preparing Steam")
+    for directory in (data / STEAM, client.parent):
         directory.mkdir(parents=True, exist_ok=True)
-        directory.chmod(mode)
-    os.chown(upper, *USER)
-    steam.mkdir(parents=True, exist_ok=True)
-    os.chown(steam, *USER)
-    lower = f"lowerdir={SEED_MOUNT},upperdir={upper},workdir={work}"
-    last = None
-    for extra in OVERLAY_OPTIONS:
-        options = f"{lower},{extra}" if extra else lower
-        try:
-            run("mount", "-t", "overlay", "overlay", "-o", options, str(steam))
-            return
-        except subprocess.CalledProcessError as error:
-            last = error
-    raise RuntimeError("Steam's overlay could not be mounted.") from last
+        os.chown(directory, *USER)
+    staged = client.with_name("." + client.name + ".kernarium-installer")
+    shutil.copyfile(INSTALLER / CLIENT_BINARY, staged)
+    os.chown(staged, *USER)
+    staged.chmod(0o755)
+    os.sync()
+    staged.rename(client)
+    os.sync()
 
 
 def prepare() -> None:
@@ -197,18 +184,12 @@ def prepare() -> None:
     check_filesystem(device)
     run("mount", "-t", "ext4", "-o", "noatime", str(device), str(DATA))
     settle_layout(DATA)
-    mount_seed()
     bind_user_var(DATA)
     (DATA / "home").mkdir(exist_ok=True)
     # The skeleton is what a new home holds besides Steam itself: a few links.
     seed_tree(IMAGE / "home-skel/uml", DATA / "home/uml", "Preparing your home")
-    mode = home_mode()
-    if mode == "copy":
-        seed_tree(SEED_MOUNT, DATA / STEAM, "Installing Steam • copying bundled client")
+    place_installer(DATA)
     run("mount", "--bind", str(DATA / "home"), "/home")
-    if mode == "overlay":
-        status("Preparing Steam")
-        mount_steam_overlay(DATA, Path("/") / STEAM)
     (DATA / "root").mkdir(exist_ok=True, mode=0o700)
     run("mount", "--bind", str(DATA / "root"), "/root")
     machine_id = Path("/var/lib/dbus/machine-id")

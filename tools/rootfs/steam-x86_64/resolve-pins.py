@@ -3,13 +3,14 @@
 """Propose the lock for a new Deckarium image release.
 
 This is one of two network tools of the Steam x86-64 producer (the other is
-`prepare-inputs.py`). It writes nothing outside --work and --out, needs no
-privilege and downloads no payload: it reads snapshot.debian.org's month
-listings and Release files, Valve's client manifests and the checksum list of
-Valve's runtime, and asks each guest graphics repository whether the pinned
-base commit is still where its release tag says. It also totals the download
-a build would make. Its result is `pins.json`, a proposed `sources.json`,
-beside a report; a person reviews both before the lock changes.
+`prepare-inputs.py`). It writes nothing outside --work and --out and needs no
+privilege: it reads snapshot.debian.org's month listings and Release files and
+Valve's client manifest, downloads the one package that holds Valve's native
+client binary (about 5 MB) to record the binary's digest, and asks each guest
+graphics repository whether the pinned base commit is still where its release
+tag says. It also totals the download a build would make. Its result is
+`pins.json`, a proposed `sources.json`, beside a report; a person reviews both
+before the lock changes.
 """
 
 from __future__ import annotations
@@ -27,19 +28,15 @@ import subprocess
 import sys
 import urllib.error
 import urllib.request
+import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import steam_inputs as inputs  # noqa: E402
 
 USER_AGENT = "uml-steam-pin-resolver"
 MINIMUM_SNAPSHOT_AGE = datetime.timedelta(hours=24)
-# Valve's own channels of the Linux client; a missing one is reported, not an error.
-MANIFEST_CANDIDATES = (
-    ("stable", "steam_client_steamrt64", ""),
-    ("steamdeck_stable", "steam_client_steamdeck_stable_steamrt64", "steamdeck_stable"),
-)
-RUNTIME_LATEST = ("latest-steam-client-general-availability", "latest-public-stable")
-RUNTIME_BASE = "https://repo.steampowered.com/steamrt3c/images"
+# The manifest of Valve's stable native Linux client, which names the installer.
+MANIFEST_NAME = f"steam_client_{inputs.INSTALLER_PLATFORM}"
 MEBIBYTE = 1 << 20
 
 
@@ -132,60 +129,57 @@ def resolve_snapshot(fetcher: Fetcher, archive: str, suites: tuple[str, ...],
     return {"timestamp": chosen, "releases": releases}
 
 
-def resolve_manifests(fetcher: Fetcher, out: Path, report: Report) -> dict:
-    found = {}
-    (out / "manifests").mkdir(parents=True, exist_ok=True)
-    for label, name, channel in MANIFEST_CANDIDATES:
-        url = f"{inputs.CLIENT_CDN}/{name}"
-        status, body = fetcher.get(url, limit=4 * MEBIBYTE)
-        report.say(f"GET {url} -> {status}, {len(body)} bytes")
-        if status != 200:
-            found[label] = {"name": name, "channel": channel, "status": status}
-            continue
-        try:
-            manifest = inputs.ClientManifest(body.decode("utf-8"))
-        except (RuntimeError, UnicodeDecodeError) as error:
-            found[label] = {"name": name, "channel": channel, "status": status, "error": str(error)}
-            report.say(f"  not a client manifest: {error}")
-            continue
-        (out / "manifests" / name).write_bytes(body)
-        found[label] = {
-            "name": name, "channel": channel, "status": status, "platform": manifest.platform,
-            "version": manifest.version, "sha256": inputs.sha256_bytes(body),
-            "package_count": len(manifest.packages), "package_bytes": manifest.total_bytes,
-        }
-        report.say(f"  {label}: version {manifest.version}, {len(manifest.packages)} packages, "
-                   f"{manifest.total_bytes / MEBIBYTE:.1f} MiB, sha256 {found[label]['sha256']}")
-    return found
-
-
-def resolve_runtime(fetcher: Fetcher, report: Report) -> dict:
-    result: dict = {"candidates": {}}
-    for directory in RUNTIME_LATEST:
-        entry: dict = {}
-        for name in ("VERSION.txt", "BUILD_ID.txt"):
-            status, body = fetcher.get(f"{RUNTIME_BASE}/{directory}/{name}", limit=4096)
-            report.say(f"GET {RUNTIME_BASE}/{directory}/{name} -> {status}")
-            version = inputs.runtime_directory_version(body.decode("utf-8", "replace")) if status == 200 else None
-            if version:
-                entry["version"] = version
-                break
-        if "version" in entry:
-            sums_url = f"{RUNTIME_BASE}/{entry['version']}/SHA256SUMS"
-            status, body = fetcher.get(sums_url, limit=1 << 20)
-            report.say(f"GET {sums_url} -> {status}")
-            digest = inputs.sums_entry(body.decode("utf-8", "replace"), inputs.RUNTIME_TARBALL) if status == 200 else None
-            tarball = f"{RUNTIME_BASE}/{entry['version']}/{inputs.RUNTIME_TARBALL}"
-            status, size = fetcher.size(tarball)
-            report.say(f"HEAD {tarball} -> {status}, {size} bytes")
-            entry.update({"sha256": digest, "size": size, "status": status})
-        result["candidates"][directory] = entry
-    for directory in RUNTIME_LATEST:
-        entry = result["candidates"][directory]
-        if entry.get("sha256") and entry.get("size"):
-            result["chosen"] = {"directory": directory, **entry}
-            break
+def resolve_installer(fetcher: Fetcher, body: bytes, work: Path, report: Report) -> dict:
+    """The package that holds the native client binary, and that binary's digest."""
+    name, size, digest = inputs.ClientManifest(body.decode("utf-8")).installer_package()
+    url = f"{inputs.CLIENT_CDN}/{name}"
+    status, data = fetcher.get(url, limit=inputs.MAX_INSTALLER_BYTES)
+    report.say(f"GET {url} -> {status}, {len(data)} bytes")
+    result: dict = {"package": name, "size": size, "sha256": digest, "status": status}
+    if status != 200:
+        return result
+    if len(data) != size or inputs.sha256_bytes(data) != digest:
+        result["error"] = "the downloaded package differs from the size or SHA-256 its manifest names"
+        report.say(f"  {result['error']}")
+        return result
+    work.mkdir(parents=True, exist_ok=True)
+    archive = work / "installer.zip"
+    archive.write_bytes(data)
+    try:
+        member = inputs.read_installer_member(archive)
+    except (RuntimeError, OSError, zipfile.BadZipFile) as error:
+        result["error"] = str(error)
+        report.say(f"  not the installer package: {error}")
+        return result
+    finally:
+        archive.unlink(missing_ok=True)
+    result.update(member=inputs.INSTALLER_MEMBER, member_size=len(member),
+                  member_sha256=inputs.sha256_bytes(member))
+    report.say(f"  {inputs.INSTALLER_MEMBER}: {len(member)} bytes, sha256 {result['member_sha256']}")
     return result
+
+
+def resolve_manifest(fetcher: Fetcher, out: Path, work: Path, report: Report) -> dict:
+    url = f"{inputs.CLIENT_CDN}/{MANIFEST_NAME}"
+    status, body = fetcher.get(url, limit=4 * MEBIBYTE)
+    report.say(f"GET {url} -> {status}, {len(body)} bytes")
+    found: dict = {"name": MANIFEST_NAME, "status": status}
+    if status != 200:
+        return found
+    try:
+        manifest = inputs.ClientManifest(body.decode("utf-8"))
+        found["installer"] = resolve_installer(fetcher, body, work, report)
+    except (RuntimeError, UnicodeDecodeError) as error:
+        found["error"] = str(error)
+        report.say(f"  not a client manifest with an installer package: {error}")
+        return found
+    (out / "manifests").mkdir(parents=True, exist_ok=True)
+    (out / "manifests" / MANIFEST_NAME).write_bytes(body)
+    found.update(platform=manifest.platform, version=manifest.version, sha256=inputs.sha256_bytes(body),
+                 package_count=len(manifest.packages), package_bytes=manifest.total_bytes)
+    report.say(f"  version {manifest.version}, {len(manifest.packages)} packages, "
+               f"{manifest.total_bytes / MEBIBYTE:.1f} MiB, sha256 {found['sha256']}")
+    return found
 
 
 def check_graphics_sources(sources: Path, report: Report) -> dict:
@@ -275,27 +269,25 @@ def estimate_debian(work: Path, lock: dict, names: dict[str, list[str]], report:
     return result
 
 
-def proposed_lock(pins: dict, channel: str, sources: Path) -> dict | None:
-    manifests = pins["steam"]
-    runtime = pins["steam_runtime"].get("chosen")
-    chosen = manifests.get(channel)
-    if not chosen or "sha256" not in chosen or runtime is None:
+def proposed_lock(pins: dict, sources: Path) -> dict | None:
+    steam = pins["steam"]
+    installer = steam.get("installer", {})
+    if "member_sha256" not in installer or steam.get("platform") != inputs.INSTALLER_PLATFORM:
         return None
     return {
-        "schema": 2,
+        "schema": inputs.LOCK_SCHEMA,
         "debian_suite": "trixie",
         "debian_architecture": "amd64",
         "debian_snapshot": pins["debian"]["timestamp"],
         "debian_security_snapshot": pins["debian_security"]["timestamp"],
-        "steam_channel": chosen["channel"],
-        "steam_manifest_name": chosen["name"],
-        "steam_platform": chosen["platform"],
-        "steam_client_version": chosen["version"],
-        "steam_manifest_sha256": chosen["sha256"],
-        "steam_runtime_repository": RUNTIME_BASE,
-        "steam_runtime_snapshot": runtime["version"],
-        "steam_runtime_sha256": runtime["sha256"],
-        "steam_runtime_size": runtime["size"],
+        "steam_installer_manifest": steam["name"],
+        "steam_installer_manifest_version": steam["version"],
+        "steam_installer_package": installer["package"],
+        "steam_installer_package_size": installer["size"],
+        "steam_installer_package_sha256": installer["sha256"],
+        "steam_installer_member": installer["member"],
+        "steam_installer_member_size": installer["member_size"],
+        "steam_installer_member_sha256": installer["member_sha256"],
         "guest_graphics_sources_sha256": inputs.sha256_file(sources),
     }
 
@@ -306,8 +298,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, required=True, help="where pins.json and report.txt go")
     parser.add_argument("--packages", type=Path, default=inputs.PACKAGES)
     parser.add_argument("--graphics-sources", type=Path, default=inputs.GRAPHICS_SOURCES)
-    parser.add_argument("--channel", default="stable", choices=[label for label, _, _ in MANIFEST_CANDIDATES],
-                        help="the Steam channel the proposed lock selects")
     parser.add_argument("--skip-estimate", action="store_true")
     options = parser.parse_args(argv)
     options.work.mkdir(parents=True, exist_ok=True)
@@ -320,24 +310,21 @@ def main(argv: list[str] | None = None) -> int:
     pins["debian"] = resolve_snapshot(fetcher, "debian", inputs.DEBIAN_SUITES, now, report)
     pins["debian_security"] = resolve_snapshot(
         fetcher, "debian-security", inputs.SECURITY_SUITES, now, report)
-    pins["steam"] = resolve_manifests(fetcher, options.out, report)
-    pins["steam_runtime"] = resolve_runtime(fetcher, report)
+    pins["steam"] = resolve_manifest(fetcher, options.out, options.work / "installer", report)
     pins["graphics_sources"] = check_graphics_sources(options.graphics_sources, report)
-    lock = proposed_lock(pins, options.channel, options.graphics_sources)
+    lock = proposed_lock(pins, options.graphics_sources)
     pins["proposed_lock"] = lock
     pins["estimate"] = {"skipped": True}
     if lock is not None and not options.skip_estimate:
         names = {"base": inputs.package_list("base", options.packages),
                  "builder": inputs.package_list("builder", options.packages)}
         pins["estimate"] = estimate_debian(options.work, lock, names, report)
-    manifest = pins["steam"].get(options.channel, {})
-    runtime = pins["steam_runtime"].get("chosen", {})
+    installer = pins["steam"].get("installer", {})
     debian = pins["estimate"].get("builder", {})
-    total = (manifest.get("package_bytes", 0) + (runtime.get("size") or 0)
-             + pins["estimate"].get("indexes_bytes", 0) + debian.get("bytes", 0))
+    total = (installer.get("size", 0) + pins["estimate"].get("indexes_bytes", 0) + debian.get("bytes", 0))
     pins["download_estimate_bytes"] = total
     report.say(f"estimated download: {total / MEBIBYTE:.0f} MiB "
-               "(Debian builder-root packages and indexes, Valve client packages, runtime; "
+               "(Debian builder-root packages and indexes, Valve's installer package; "
                "guest graphics sources are shallow Git fetches, not counted)")
     complete = lock is not None and all(
         item.get("ok", False) for item in pins["graphics_sources"].values() if item.get("checked"))

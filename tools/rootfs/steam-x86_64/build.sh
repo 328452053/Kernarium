@@ -1,8 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Seal the Deckarium image from prepared inputs: the system image, which holds
-# no file of Valve's, and the seed image, which holds only Valve's client, each
-# in every compression variant.
+# Valve's installer and no other file of Valve's, in each compression variant.
 set -euo pipefail
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 repository=$(CDPATH= cd -- "$here/../../.." && pwd)
@@ -14,25 +13,23 @@ fail()
 usage()
 {
 	printf '%s\n' 'Usage: build.sh --inputs PATH --graphics PATH --work ABSENT_PATH --output-dir ABSENT_PATH' \
-		'                [--home-mode overlay|copy] [--variants "NAME ..."]'
-	printf '%s\n' 'Variants: zstd3-1m zstd15-64k zstd15-16k (default: all)'
+		'                [--variants "NAME ..."]'
+	printf '%s\n' 'Variants: zstd3-1m zstd15-64k zstd15-16k (default: zstd15-64k)'
 }
 . "$here/../producer.sh"
-inputs= graphics= work_dir= output_dir= home_mode=overlay variants='zstd3-1m zstd15-64k zstd15-16k'
+inputs= graphics= work_dir= output_dir= variants=zstd15-64k
 while [ "$#" -gt 0 ]; do
 	case "$1" in
 	--inputs) inputs=$2; shift 2 ;;
 	--graphics) graphics=$2; shift 2 ;;
 	--work) work_dir=$2; shift 2 ;;
 	--output-dir) output_dir=$2; shift 2 ;;
-	--home-mode) home_mode=$2; shift 2 ;;
 	--variants) variants=$2; shift 2 ;;
 	-h|--help) usage; exit 0 ;;
 	*) usage >&2; exit 2 ;;
 	esac
 done
 case "$inputs:$graphics:$work_dir:$output_dir" in /*:/*:/*:/*) ;; *) usage >&2; exit 2 ;; esac
-case "$home_mode" in overlay|copy) ;; *) fail "unknown home mode: $home_mode" ;; esac
 # One mkfs.erofs option string per variant: the compressor and its level, and the
 # size of a physical cluster, which a guest page fault decompresses whole.
 variant_options()
@@ -55,7 +52,6 @@ python3 -B "$here/prepare-inputs.py" --root "$inputs" --verify
 mkdir -p "$work_dir" "$(dirname "$output_dir")"
 work_dir=$(realpath "$work_dir")
 root=$work_dir/root
-seed=$work_dir/seed
 mkdir -p "$root"
 sudo -n tar --zstd -xf "$inputs/base.tar.zst" -C "$root"
 # The overlay belongs to root in the image whoever owns the checkout.
@@ -76,10 +72,9 @@ done
 sudo -n ln -s ../.local/share/Steam/linux32 "$root/home/uml/.steam/sdk32"
 sudo -n ln -s ../.local/share/Steam/linux64 "$root/home/uml/.steam/sdk64"
 sudo -n chown -R 1000:1000 "$root/home/uml"
-sudo -n install -d "$root/usr/share/uml-steam/home-skel" "$root/usr/share/uml-steam/seed" "$root/userdata"
+sudo -n install -d "$root/usr/share/uml-steam/home-skel" "$root/userdata"
 sudo -n mv "$root/home/uml" "$root/usr/share/uml-steam/home-skel/uml"
 sudo -n install -d -m 0755 -o 1000 -g 1000 "$root/home/uml"
-printf '%s\n' "$home_mode" | write_root_file "$root/usr/share/uml-steam/home-mode" 0644
 python3 -B -c 'import json,sys; print(json.load(open(sys.argv[1]))["data_layout"])' \
 	"$here/metadata/disk-policy.json" | write_root_file "$root/usr/share/uml-steam/data-layout" 0644
 # The directories the init binds from the data disk exist in the image.
@@ -97,7 +92,7 @@ write_root_file "$root/etc/hosts" 0644 <<'HOSTS'
 127.0.1.1 uml-steam-x86
 ::1 localhost ip6-localhost ip6-loopback
 HOSTS
-# The init mounts the data disk, the seed and their binds before systemd runs.
+# The init mounts the data disk and its binds before systemd runs.
 write_root_file "$root/etc/fstab" 0644 <<'FSTAB'
 /dev/ubda / erofs ro 0 0
 none /tmp tmpfs mode=1777,nosuid,nodev 0 0
@@ -164,9 +159,8 @@ sudo -n python3 -B "$repository/tools/rootfs/vulkan/install-runtime.py" \
 	--architecture amd64 --source "$graphics/runtime" \
 	--receipt "$graphics/runtime.receipt.json" --root "$root"
 
-# Valve's client, as the seed image holds it.
-sudo -n python3 -B "$here/assemble-steam.py" --inputs "$inputs" --steam "$seed"
-sudo -n chown -R 1000:1000 "$seed"
+# Valve's installer, the one file of Valve's the image carries.
+sudo -n python3 -B "$here/install-installer.py" --inputs "$inputs" --root "$root"
 
 test -z "$(sudo -n chroot "$root" dpkg --audit)"
 test -z "$(sudo -n chroot "$root" dpkg --print-foreign-architectures)"
@@ -177,10 +171,10 @@ sudo -n find "$root/var/log" -type f -exec truncate -s 0 '{}' +
 producer_stage "$(dirname "$output_dir")" "$(basename "$output_dir")"
 stage=$staging_dir
 mkdir -p "$stage/common" "$stage/variants"
-sudo -n python3 -B "$here/verify-image.py" --root "$root" --seed "$seed" --output "$stage/common/binaries.tsv"
+sudo -n python3 -B "$here/verify-image.py" --root "$root" --output "$stage/common/binaries.tsv"
 sudo -n chroot "$root" dpkg-query -W -f='${binary:Package}\t${Version}\n' | sort > "$stage/common/packages.tsv"
 python3 -B "$here/licences.py" --root "$root" --output "$stage/common/licences.tsv" \
-	--client-version "$(python3 -B -c 'import json,sys; print(json.load(open(sys.argv[1]))["steam_client_version"])' "$here/sources.json")"
+	--installer-version "$(python3 -B -c 'import json,sys; print(json.load(open(sys.argv[1]))["steam_installer_manifest_version"])' "$here/sources.json")"
 python3 -B - "$stage/common/builder.json" <<'BUILDER'
 import json, platform, re, subprocess, sys
 first = lambda command: (lambda r: (r.stdout + r.stderr).strip().splitlines()[0])(
@@ -190,22 +184,19 @@ record = {"os": os_name, "architecture": platform.machine(),
           "mkfs_erofs": first(["mkfs.erofs", "--version"]), "mmdebstrap": first(["mmdebstrap", "--version"])}
 open(sys.argv[1], "w").write(json.dumps(record, indent=2) + "\n")
 BUILDER
-python3 -B "$here/provenance.py" --inputs "$inputs" --root "$root" --seed "$seed" \
-	--graphics-receipt "$graphics/runtime.receipt.json" --home-mode "$home_mode" \
-	--output "$stage/common/provenance.json"
-printf 'variant\tsystem_bytes\tseed_bytes\tseconds\n' > "$stage/variants.tsv"
+python3 -B "$here/provenance.py" --inputs "$inputs" --root "$root" \
+	--graphics-receipt "$graphics/runtime.receipt.json" --output "$stage/common/provenance.json"
+printf 'variant\tsystem_bytes\tseconds\n' > "$stage/variants.tsv"
 for variant in $variants; do
 	options=$(variant_options "$variant")
 	mkdir "$stage/variants/$variant"
 	started=$(date +%s)
 	# shellcheck disable=SC2086
 	sudo -n mkfs.erofs --quiet -L uml-steam-x86 $options "$stage/variants/$variant/system.erofs" "$root"
-	# shellcheck disable=SC2086
-	sudo -n mkfs.erofs --quiet -L uml-steam-seed $options "$stage/variants/$variant/seed.erofs" "$seed"
 	finished=$(date +%s)
 	sudo -n chown -R "$(id -u):$(id -g)" "$stage/variants/$variant"
-	printf '%s\t%s\t%s\t%s\n' "$variant" "$(stat -c %s "$stage/variants/$variant/system.erofs")" \
-		"$(stat -c %s "$stage/variants/$variant/seed.erofs")" "$((finished - started))" >> "$stage/variants.tsv"
+	printf '%s\t%s\t%s\n' "$variant" "$(stat -c %s "$stage/variants/$variant/system.erofs")" \
+		"$((finished - started))" >> "$stage/variants.tsv"
 done
 sudo -n chown -R "$(id -u):$(id -g)" "$stage"
 (CDPATH= cd -- "$stage" && find . -type f ! -name SHA256SUMS | sort | xargs sha256sum > SHA256SUMS)

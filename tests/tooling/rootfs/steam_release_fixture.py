@@ -3,7 +3,7 @@
 
 The repository holds the files the release tools read (the input list, the lock,
 the disk policy, the kernel descriptor, a few producer files) and nothing else.
-The candidate is what `build.sh --output-dir` leaves: two synthetic EROFS images
+The candidate is what `build.sh --output-dir` leaves: one synthetic EROFS image
 per compression variant and the inventories the variants share.
 """
 
@@ -134,8 +134,7 @@ class Fixture:
             "producer_sources": sources,
             "vulkan_runtime": {"mesa": {"release": "mesa-26.2.6", "patched_tree": "5" * 40}},
             "vulkan_runtime_receipt_sha256": "22" * 32,
-            "home_mode": "overlay",
-            "steam_seed": {"client": "33" * 32, "webhelper": "44" * 32, "installed_manifest": "55" * 32},
+            "steam_installer": {"member_sha256": lock["steam_installer_member_sha256"]},
         }
 
     def make_candidate(self, **overrides: object) -> Path:
@@ -146,7 +145,6 @@ class Fixture:
             directory = candidate / "variants" / variant
             directory.mkdir(parents=True)
             (directory / "system.erofs").write_bytes(erofs("uml-steam-x86", b"system-" + variant.encode()))
-            (directory / "seed.erofs").write_bytes(erofs("uml-steam-seed", b"seed-" + variant.encode()))
         common = candidate / "common"
         common.mkdir()
         provenance = {**self.provenance(), **overrides}

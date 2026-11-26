@@ -103,7 +103,7 @@ class Schema(unittest.TestCase):
         properties = self.schema["properties"]
         expected = {
             "kernel": image_release.KERNEL_KEYS, "image": image_release.IMAGE_KEYS,
-            "seed": image_release.SEED_KEYS, "source": image_release.SOURCE_KEYS,
+            "installer": image_release.INSTALLER_KEYS, "source": image_release.SOURCE_KEYS,
             "outer": image_release.OUTER_KEYS, "producer": image_release.PRODUCER_KEYS,
         }
         for name, keys in expected.items():
@@ -151,9 +151,13 @@ class Publish(ReleaseCase):
         self.assertEqual(manifest["product_family"], image_release.PRODUCT_FAMILY)
         self.assertEqual(manifest["image"]["compression"],
                          {"algorithm": "zstd", "level": 15, "cluster_bytes": 65536, "variant": "zstd15-64k"})
-        self.assertEqual(manifest["image"]["home_mode"], "overlay")
         self.assertEqual(manifest["image"]["data_layout"], 2)
-        self.assertEqual(manifest["seed"]["channel"], "stable")
+        lock = json.loads((self.repo / image_release.LOCK).read_text())
+        self.assertEqual(manifest["installer"], {
+            "manifest": lock["steam_installer_manifest"], "manifest_version": lock["steam_installer_manifest_version"],
+            "package": lock["steam_installer_package"], "package_sha256": lock["steam_installer_package_sha256"],
+            "member": "steamrt64/steam", "member_size": lock["steam_installer_member_size"],
+            "member_sha256": lock["steam_installer_member_sha256"]})
         self.assertEqual(manifest["kernel"]["slice"], "x86_64")
         self.assertEqual(manifest["kernel"]["release_id"], "order3-fix-x1")
         self.assertEqual(manifest["source"]["guest_graphics"]["mesa_release"], "mesa-26.2.6")
@@ -191,7 +195,7 @@ class Publish(ReleaseCase):
             self.fixture.publish()
 
     def test_a_failed_publication_leaves_nothing_behind(self) -> None:
-        (self.fixture.candidate / "variants/zstd15-64k/seed.erofs").write_bytes(b"not an image" * 200)
+        (self.fixture.candidate / "variants/zstd15-64k/system.erofs").write_bytes(b"not an image" * 200)
         self.fixture.sum(self.fixture.candidate)
         with failure(self, "not an EROFS image"):
             self.fixture.publish()
@@ -220,8 +224,8 @@ class Publish(ReleaseCase):
         image_release.verify_release(self.fixture.publish(), self.repo)
 
     def test_an_image_built_from_another_lock_is_refused(self) -> None:
-        self.fixture.candidate = self.fixture.make_candidate(steam_client_version="1")
-        with failure(self, "another lock: steam_client_version"):
+        self.fixture.candidate = self.fixture.make_candidate(steam_installer_manifest_version="1")
+        with failure(self, "another lock: steam_installer_manifest_version"):
             self.fixture.publish()
 
     def test_a_producer_source_no_row_covers_is_refused(self) -> None:
@@ -231,13 +235,16 @@ class Publish(ReleaseCase):
         with failure(self, "no input row covers"):
             self.fixture.publish()
 
-    def test_a_provenance_without_the_graphics_runtime_or_home_mode_is_refused(self) -> None:
+    def test_a_provenance_without_the_graphics_runtime_or_the_locks_installer_is_refused(self) -> None:
         self.fixture.candidate = self.fixture.make_candidate(vulkan_runtime={})
         with failure(self, "no guest graphics runtime"):
             self.fixture.publish()
-        self.fixture.candidate = self.fixture.make_candidate(home_mode="move")
-        with failure(self, "no home mode"):
-            self.fixture.publish()
+        for installer in ({"member_sha256": "00" * 32}, {}, None):
+            with self.subTest(installer=installer):
+                self.fixture.candidate = self.fixture.make_candidate(vulkan_runtime=self.fixture.provenance()["vulkan_runtime"],
+                                                                     steam_installer=installer)
+                with failure(self, "another installer than the lock pins"):
+                    self.fixture.publish()
 
     def test_a_candidate_that_differs_from_its_checksums_is_refused(self) -> None:
         (self.fixture.candidate / "common/packages.tsv").write_text("tampered\n")
@@ -263,8 +270,8 @@ class Publish(ReleaseCase):
                     self.fixture.publish()
 
     def test_an_image_with_the_wrong_volume_label_is_refused(self) -> None:
-        path = self.fixture.candidate / "variants/zstd15-64k/seed.erofs"
-        path.write_bytes(fx.erofs("uml-steam-x86", b"seed"))
+        path = self.fixture.candidate / "variants/zstd15-64k/system.erofs"
+        path.write_bytes(fx.erofs("uml-steam-seed", b"system"))
         self.fixture.sum(self.fixture.candidate)
         with failure(self, "volume label"):
             self.fixture.publish()
@@ -372,7 +379,12 @@ class Verify(ReleaseCase):
             "another kernel slice": (lambda m: m["kernel"].update(slice="arm64"), "x86_64 slice"),
             "another variant": (lambda m: m["image"]["compression"].update(variant="zstd1"), "variant"),
             "parameters of another variant": (lambda m: m["image"]["compression"].update(level=3), "parameters"),
-            "an unknown home mode": (lambda m: m["image"].update(home_mode="move"), "home mode"),
+            "another installer member": (lambda m: m["installer"].update(member="steamrt32/steam"), "native client"),
+            "a short installer digest": (lambda m: m["installer"].update(member_sha256="ab"), "64 lowercase hexadecimal"),
+            "an installer the provenance does not carry": (
+                lambda m: m["installer"].update(member_sha256="ab" * 32), "another installer"),
+            "an image section from the earlier schema": (lambda m: m["image"].update(home_mode="overlay"), "keys differ"),
+            "a seed section from the earlier schema": (lambda m: m.update(seed={}), "keys differ"),
             "an unknown key": (lambda m: m.update(extra=1), "keys differ"),
             "a builder path": (lambda m: m["producer"]["builder"].update(os="Linux /opt/tool/x"), "absolute"),
             "an arm64 builder": (lambda m: m["producer"]["builder"].update(architecture="aarch64"), "x86_64 builder"),
@@ -440,10 +452,10 @@ class Acceptance(ReleaseCase):
     def test_malformed_descriptors_are_refused(self) -> None:
         text = image_release.render_acceptance(image_release.load_manifest(self.release))
         cases = {
-            "another schema": (text.replace("SCHEMA=1", "SCHEMA=2"), "schema"),
+            "another schema": (text.replace("SCHEMA=2", "SCHEMA=3"), "schema"),
             "a missing key": (text.replace("DECKARIUM_IMAGE_ACCEPTED_PAGE_SIZE=4096\n", ""), "keys differ"),
             "a key beside an empty release": (
-                "DECKARIUM_IMAGE_ACCEPTED_SCHEMA=1\nDECKARIUM_IMAGE_ACCEPTED_RELEASE_ID=''\n"
+                "DECKARIUM_IMAGE_ACCEPTED_SCHEMA=2\nDECKARIUM_IMAGE_ACCEPTED_RELEASE_ID=''\n"
                 "DECKARIUM_IMAGE_ACCEPTED_PAGE_SIZE=4096\n", "carries other fields"),
         }
         for name, (content, message) in cases.items():
@@ -498,7 +510,7 @@ class Acceptance(ReleaseCase):
 
     def test_install_refuses_a_release_changed_since_acceptance(self) -> None:
         self.fixture.accept(self.release)
-        with (self.release / "guest/seed.erofs").open("r+b") as stream:
+        with (self.release / "guest/system.erofs").open("r+b") as stream:
             stream.seek(-1, 2)
             stream.write(b"!")
         with failure(self, "does not match the digest"):
@@ -544,12 +556,12 @@ class Stage(ReleaseCase):
 
     def test_a_tampered_staged_file_fails_verification(self) -> None:
         installed, staged, _ = self.fixture.accepted()
-        with (staged / "guest/seed.erofs").open("r+b") as stream:
+        with (staged / "guest/system.erofs").open("r+b") as stream:
             stream.seek(-1, 2)
             stream.write(b"!")
         with failure(self, "does not match the digest"):
             image_release.verify_staged(staged)
-        shutil.copyfile(installed / "guest/seed.erofs", staged / "guest/seed.erofs")
+        shutil.copyfile(installed / "guest/system.erofs", staged / "guest/system.erofs")
         (staged / "guest/disk-policy.json").write_text('{"data_layout": 2}\n')
         with failure(self, "differs in size|is not the release"):
             image_release.verify_staged(staged, installed)

@@ -3,8 +3,7 @@
 """Stage the accepted Deckarium image release as the system folder the application carries.
 
 The application bundles the staged directory as it stands: the release manifest,
-`guest/system.erofs`, `guest/seed.erofs`, `guest/disk-policy.json` and the
-licence inventory. Staging copies an installed release that the committed
+`guest/system.erofs`, `guest/disk-policy.json` and the licence inventory. Staging copies an installed release that the committed
 descriptor accepts, after checking it against that descriptor; it builds and
 signs nothing. A developer can stage a published release that is not accepted
 yet (`--release DIR`): the archive check refuses it until the descriptor names

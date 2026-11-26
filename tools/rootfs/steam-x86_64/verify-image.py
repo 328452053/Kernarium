@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Audit the Deckarium image: the system tree holds no file of Valve's, the seed tree holds the native client."""
+"""Audit the Deckarium image: the system tree holds no file of Valve's but the installer."""
 
 from __future__ import annotations
 
@@ -12,17 +12,12 @@ import json
 import os
 from pathlib import Path
 import stat
-import zlib
-
+import sys
 
 HERE = Path(__file__).resolve().parent
-# Valve ships 32-bit compatibility assets inside the client. They are retained
-# only under these bundled paths of the seed; the system itself has no i386
-# multiarch and no 32-bit loader, so nothing outside them may be I386.
-STEAM_BUNDLED_I386 = tuple(name + "/" for name in (
-    "linux32", "steamrt32", "steamrt64", "ubuntu12_32", "ubuntu12_64", "legacycompat",
-    "steam-runtime-steamrt-amd64",
-))
+sys.path.insert(0, str(HERE))
+import steam_inputs as lockfile  # noqa: E402
+
 ELF_MACHINES = {3: "I386", 62: "AMD64", 183: "AArch64"}
 REQUIRED_ELF = (
     "usr/local/libexec/kernarium-screen",
@@ -30,10 +25,9 @@ REQUIRED_ELF = (
     "usr/games/gamescope",
     "usr/games/gamescopereaper",
 )
-REQUIRED_SEED_ELF = (
-    "steamrt64/steam",
-    "steamrt64/steamwebhelper",
-)
+# The one file of Valve's the image carries: the native client's own installer.
+INSTALLER_DIRECTORY = "usr/share/uml-steam/installer"
+INSTALLER = f"{INSTALLER_DIRECTORY}/{lockfile.INSTALLER_MEMBER}"
 REQUIRED_LIBRARIES = (
     "usr/lib/x86_64-linux-gnu/libcairo.so.2",
     "usr/lib/x86_64-linux-gnu/libX11.so.6",
@@ -44,21 +38,17 @@ REQUIRED_LIBRARIES = (
     # The image's own VA-API backend over the Virtio video decoder.
     "usr/lib/x86_64-linux-gnu/dri/uml_drv_video.so",
 )
-# Names only Valve's client carries. The system image holds none of them: its
-# release is accepted and redistributed apart from the seed's.
+# Names only Valve's client carries. The system image holds none of them but
+# the installer's own path: the client is downloaded onto the data disk.
 VALVE_NAMES = frozenset({
-    "steamwebhelper", "steamclient.so", "libcef.so", "steam.sh", "steamrt64", "steamrt32",
+    "steamwebhelper", "steamclient.so", "steamclient64.so", "libcef.so", "libsteam_api.so",
+    "chromehtml.so", "steamerrorreporter", "steam.sh", "steam_msg.sh", "steamrt64", "steamrt32",
     "ubuntu12_32", "ubuntu12_64", "steam-runtime-steamrt-amd64",
 })
-# Valve's packages link these web-helper files into steamrt64 from ubuntu12_64.
-# Without them the native client's helper cannot start and the client reports
-# that it needs to be online to update.
-SEED_REACHABLE = ("steamrt64/libcef.so", "steamrt64/icudtl.dat", "steamrt64/resources.pak")
 USER_VAR = ("log", "cache", "tmp", "spool", "lib/systemd", "lib/private", "lib/dbus", "lib/polkit-1")
-HOME_MODES = ("overlay", "copy")
 
 
-def walk_elf(root: Path, label: str, bundled_i386: tuple[str, ...] = ()) -> dict[str, str]:
+def walk_elf(root: Path) -> dict[str, str]:
     observed = {}
     for directory, _, names in os.walk(root, followlinks=False):
         for name in names:
@@ -77,70 +67,55 @@ def walk_elf(root: Path, label: str, bundled_i386: tuple[str, ...] = ()) -> dict
                 raise RuntimeError(f"invalid ELF payload: {relative}")
             if machine == 183:
                 raise RuntimeError(f"unexpected foreign ELF payload: {relative}")
-            if machine == 3 and not relative.startswith(bundled_i386):
-                raise RuntimeError(f"unexpected system i386 ELF payload: {relative}")
+            if machine == 3:
+                raise RuntimeError(f"unexpected i386 ELF payload: {relative}")
             observed[relative] = ELF_MACHINES[machine]
     return observed
 
 
-def check_seed(seed: Path) -> None:
-    """The seed is laid out as Valve's updater leaves it, not as a raw unzip would."""
-    root = seed.resolve()
-    for directory, directories, names in os.walk(seed, followlinks=False):
-        for name in (*directories, *names):
-            if "\\" in name:
-                raise RuntimeError(f"the seed keeps a zip path separator in a name: {name!r}")
-    for relative in SEED_REACHABLE:
-        resolved = (seed / relative).resolve()
-        if not resolved.is_file() or not resolved.is_relative_to(root):
-            raise RuntimeError(f"the seed's web helper cannot reach {relative}")
-    check_installed(seed)
-
-
-def check_installed(seed: Path) -> None:
-    """The seed's list of installed files matches the tree, so Valve's updater downloads nothing."""
-    manifests = sorted((seed / "package").glob("steam_client_*.manifest"))
-    if len(manifests) != 1:
-        raise RuntimeError("the seed carries no single pinned client manifest")
-    listing = manifests[0].with_suffix(".installed")
-    if not listing.is_file():
-        raise RuntimeError("the seed lacks the updater's list of installed files")
-    text = listing.read_text()
-    body, _, digest = text.rpartition("SHA1=")
-    if digest != hashlib.sha1(body.encode()).hexdigest().upper() + "\n":
-        raise RuntimeError("the list of installed files fails its own digest")
-    *rows, osver, version = body.splitlines()
-    if (osver, version) != ("OSVER=-184", "VERSION=3"):
-        raise RuntimeError("the list of installed files has an unknown format")
-    paths = [row.rpartition(",")[0] for row in rows]
-    if paths != sorted(paths, key=lambda path: path.upper()):
-        raise RuntimeError("the list of installed files is out of order")
-    for row in rows:
-        path, _, rest = row.rpartition(",")
-        size, _, crc = (int(field) for field in rest.split(";"))
-        target = seed / path.rstrip("/")
-        if size == -1:
-            ok = target.is_dir() and not target.is_symlink()
-        elif size == -2:
-            ok = target.is_symlink() and zlib.crc32(os.readlink(target).encode()) == crc
-        else:
-            ok = target.is_file() and not target.is_symlink() and target.stat().st_size == size
-            if ok:
-                checksum = 0
-                with target.open("rb") as stream:
-                    while chunk := stream.read(1 << 20):
-                        checksum = zlib.crc32(chunk, checksum)
-                ok = checksum == crc
-        if not ok:
-            raise RuntimeError(f"the seed differs from its list of installed files: {path}")
+def check_installer(root: Path, lock: dict) -> None:
+    """The installer is the one binary the lock pins, and the only file in its directory."""
+    directory = root / INSTALLER_DIRECTORY
+    if directory.is_symlink() or not directory.is_dir():
+        raise RuntimeError("the image has no installer directory")
+    found = sorted(path.relative_to(directory).as_posix() for path in directory.rglob("*"))
+    if found != ["steamrt64", "steamrt64/steam"]:
+        raise RuntimeError(f"the installer directory holds more than the installer: {found}")
+    installer = root / INSTALLER
+    status = installer.lstat()
+    if not stat.S_ISREG(status.st_mode) or stat.S_IMODE(status.st_mode) != 0o755:
+        raise RuntimeError("the installer is not a regular executable file")
+    data = installer.read_bytes()
+    try:
+        lockfile.check_installer_member(data, lock)
+    except RuntimeError:
+        raise RuntimeError("the image's installer is not the binary the lock pins") from None
 
 
 def valve_files(root: Path) -> list[str]:
+    """Every path whose name only Valve's client carries, except the installer's own."""
+    allowed = {INSTALLER, str(Path(INSTALLER).parent)}
     found = []
     for directory, directories, names in os.walk(root, followlinks=False):
         for name in (*directories, *names):
-            if name in VALVE_NAMES:
-                found.append((Path(directory) / name).relative_to(root).as_posix())
+            relative = (Path(directory) / name).relative_to(root).as_posix()
+            if name in VALVE_NAMES and relative not in allowed:
+                found.append(relative)
+    return sorted(found)
+
+
+def installer_copies(root: Path, lock: dict) -> list[str]:
+    """Every file but the installer itself that is byte for byte the installer, whatever its name."""
+    found = []
+    for directory, _, names in os.walk(root, followlinks=False):
+        for name in names:
+            path = Path(directory) / name
+            relative = path.relative_to(root).as_posix()
+            status = path.lstat()
+            if (relative != INSTALLER and stat.S_ISREG(status.st_mode)
+                    and status.st_size == lock["steam_installer_member_size"]
+                    and lockfile.sha256_file(path) == lock["steam_installer_member_sha256"]):
+                found.append(relative)
     return sorted(found)
 
 
@@ -170,11 +145,10 @@ def check_contract(root: Path) -> None:
     storage = (root / "usr/local/libexec/kernarium-storage.py").read_text()
     if f"DATA_LAYOUT = {layout}\n" not in storage:
         raise RuntimeError("the storage stage does not manage the image's data layout")
-    if (root / "usr/share/uml-steam/home-mode").read_text().strip() not in HOME_MODES:
-        raise RuntimeError("the image names no known home mode")
-    mount = root / "usr/share/uml-steam/seed"
-    if not mount.is_dir() or any(mount.iterdir()):
-        raise RuntimeError("the seed's mount point is absent or not empty")
+    if "def place_installer" not in storage:
+        raise RuntimeError("the storage stage does not place the installer on the data disk")
+    if (root / "usr/share/uml-steam/seed").exists() or (root / "usr/share/uml-steam/home-mode").exists():
+        raise RuntimeError("the image still carries the seed's mount point or home mode")
     for name in USER_VAR:
         if not (root / "var" / name).is_dir():
             raise RuntimeError(f"the data disk's /var/{name} has no mount point in the image")
@@ -184,20 +158,19 @@ def check_contract(root: Path) -> None:
         raise RuntimeError("the package database must stay in the image's own /var")
 
 
-def inventory(root: Path, seed: Path) -> list[tuple[str, str, str]]:
-    """Audit the system tree and the seed tree; return the rows of the binary inventory."""
-    entries = []
-    observed = walk_elf(root, "system")
-    entries.extend((relative, "ELF", machine) for relative, machine in observed.items())
-    check_seed(seed)
-    seeded = walk_elf(seed, "seed", STEAM_BUNDLED_I386)
-    entries.extend((f"seed:{relative}", "ELF", machine) for relative, machine in seeded.items())
+def inventory(root: Path, lock: dict) -> list[tuple[str, str, str]]:
+    """Audit the system tree; return the rows of the binary inventory."""
+    observed = walk_elf(root)
+    entries = [(relative, "ELF", machine) for relative, machine in observed.items()]
     leaked = valve_files(root)
     if leaked:
-        raise RuntimeError(f"the system image holds files of Valve's: {leaked[:5]}")
-    for relative in REQUIRED_SEED_ELF:
-        if seeded.get(relative) != "AMD64":
-            raise RuntimeError(f"required native Steam client is absent or foreign: {relative}")
+        raise RuntimeError(f"the system image holds files of Valve's besides the installer: {leaked[:5]}")
+    copies = installer_copies(root, lock)
+    if copies:
+        raise RuntimeError(f"the installer is also elsewhere in the image: {copies[:5]}")
+    check_installer(root, lock)
+    if observed.get(INSTALLER) != "AMD64":
+        raise RuntimeError("the installer is absent or foreign")
     for relative in REQUIRED_ELF:
         if observed.get(relative) != "AMD64":
             raise RuntimeError(f"required native Linux executable is absent or foreign: {relative}")
@@ -248,10 +221,9 @@ def inventory(root: Path, seed: Path) -> list[tuple[str, str, str]]:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", required=True, type=Path, help="the system image's tree")
-    parser.add_argument("--seed", required=True, type=Path, help="the seed image's tree")
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
-    entries = inventory(args.root.resolve(strict=True), args.seed.resolve(strict=True))
+    entries = inventory(args.root.resolve(strict=True), lockfile.read_lock())
     args.output.write_text("path\tformat\tarchitecture\n" + "".join("\t".join(row) + "\n" for row in entries))
     print(f"Verified {len(entries)} Steam x86-64 binaries")
 

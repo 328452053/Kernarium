@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""List the licences of an image's installed packages, from their copyright files."""
+"""List the licences of an image's installed packages, from their copyright files, and of its one file of Valve's."""
 
 from __future__ import annotations
 
@@ -31,24 +31,26 @@ def licence_names(copyright_text: str) -> list[str]:
     return sorted(names)
 
 
-def inventory(root: Path, client_version: str) -> list[tuple[str, str, str]]:
+def inventory(root: Path, installer_version: str) -> list[tuple[str, str, str]]:
     rows = []
     for package, version in installed_packages(root):
         path = root / "usr/share/doc" / package / "copyright"
         text = path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
         rows.append((package, version, ";".join(licence_names(text)) or "unknown"))
     rows.append(("deckarium-image-files", "-", "GPL-2.0-or-later"))
-    rows.append(("steam-client-seed", client_version, "proprietary"))
+    # Valve's installer is the only proprietary file; the client it downloads is not in the image.
+    rows.append(("steam-client-installer", installer_version, "proprietary"))
     return rows
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", required=True, type=Path)
-    parser.add_argument("--client-version", required=True)
+    parser.add_argument("--installer-version", required=True,
+                        help="the version of the client manifest that named the installer")
     parser.add_argument("--output", required=True, type=Path)
     options = parser.parse_args()
-    rows = inventory(options.root, options.client_version)
+    rows = inventory(options.root, options.installer_version)
     options.output.write_text("package\tversion\tlicences\n" + "".join("\t".join(row) + "\n" for row in rows))
     print(f"Listed the licences of {len(rows)} entries")
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Boot the immutable x86-64 Steam appliance with a retained GPT user-data disk and its seed."""
+"""Boot the immutable x86-64 Steam appliance with a retained GPT user-data disk."""
 
 from __future__ import annotations
 
@@ -65,14 +65,14 @@ def prepare_disk(path: Path, size_gib: int) -> None:
 
 
 def command(emulator: Path, rootfs: Path, userdata: Path, memory: str, unit: str,
-            extra: list[str], seed: Path | None = None) -> list[str]:
-    """The emulator's argv. The image is ubd0 (the root), the data disk ubd1 and
-    the seed ubd2; the seed is Valve's client, read-only, and every release has one."""
+            extra: list[str]) -> list[str]:
+    """The emulator's argv. The image is ubd0 (the root) and the data disk ubd1;
+    Valve's client lives on the data disk, which the image's installer starts."""
     for argument in extra:
         if argument.split("=", 1)[0] in RESERVED or argument.startswith("ubd"):
             raise ValueError(f"launcher controls this argument: {argument}")
     return [str(emulator), *OPTIONS, f"ubd0rc={rootfs}", f"ubd1={userdata}",
-            *([f"ubd2rc={seed}"] if seed is not None else []), "root=/dev/ubda",
+            "root=/dev/ubda",
             "rootfstype=erofs", "ro", "init=/usr/local/libexec/kernarium-init",
             f"mem={memory}", "console=ttyS0", "ip=off", "quiet", "loglevel=3",
             "systemd.show_status=false", f"systemd.unit={unit}", *extra]
@@ -82,7 +82,6 @@ def parser() -> argparse.ArgumentParser:
     parsed = argparse.ArgumentParser(description=__doc__)
     parsed.add_argument("--emulator", required=True, type=Path)
     parsed.add_argument("--rootfs", required=True, type=Path, help="the release's system.erofs")
-    parsed.add_argument("--seed", required=True, type=Path, help="the release's seed.erofs")
     parsed.add_argument("--userdata", required=True, type=Path,
                         help="persistent disk, independent of the rootfs version")
     parsed.add_argument("--size-gib", type=int, default=32, help="capacity on first creation only")
@@ -97,7 +96,7 @@ def launch(args: argparse.Namespace) -> int:
     extra = args.extra[1:] if args.extra[:1] == ["--"] else args.extra
     disk = args.userdata.absolute()
     argv = command(args.emulator.resolve(strict=True), args.rootfs.resolve(strict=True),
-                   disk, args.memory, args.unit, extra, args.seed.resolve(strict=True))
+                   disk, args.memory, args.unit, extra)
     if args.dry_run:
         print(shlex.join(argv))
         return 0

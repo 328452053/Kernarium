@@ -3,10 +3,10 @@
 """The Deckarium image release: its manifest, descriptor and verifier.
 
 A release is a directory: `release-manifest.json` and the files it declares,
-the system image, the seed image, the disk policy and the inventories. The
-accepted descriptor (`metadata/accepted-release.env`) names the one release a
-build of the application may carry, by the digests of its two images and the
-Git object IDs of the paths that decide them. Publishing, accepting, staging and
+the system image, the disk policy and the inventories. The accepted descriptor
+(`metadata/accepted-release.env`) names the one release a build of the
+application may carry, by the digests of its image and of the installer it
+carries, and the Git object IDs of the paths that decide them. Publishing, accepting, staging and
 the archive check all read a release through this module.
 """
 
@@ -48,7 +48,7 @@ INPUT_LIST = f"{METADATA}/input-paths.tsv"
 DISK_POLICY = f"{METADATA}/disk-policy.json"
 LOCK = f"{PRODUCER}/sources.json"
 KERNEL_DESCRIPTOR = "kernel/mainline-6.18/slices/x86_64/artifacts/accepted-4k.env"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 PRODUCT_FAMILY = "deckarium-debian13-x86_64-4k"
 DIRECTORY_PREFIX = "deckarium-debian13-x86_64-4k-"
 MANIFEST = "release-manifest.json"
@@ -59,32 +59,31 @@ VARIANTS = {
     "zstd15-64k": (15, 1 << 16),
     "zstd15-16k": (15, 1 << 14),
 }
-LABELS = {"guest/system.erofs": "uml-steam-x86", "guest/seed.erofs": "uml-steam-seed"}
+LABELS = {"guest/system.erofs": "uml-steam-x86"}
 PAYLOADS = {
     "guest/system.erofs": ("system-image", "erofs"),
-    "guest/seed.erofs": ("seed-image", "erofs"),
     "guest/disk-policy.json": ("disk-policy", "json"),
     "inventory/packages.tsv": ("package-inventory", "tsv"),
     "inventory/binaries.tsv": ("binary-inventory", "tsv"),
     "inventory/licences.tsv": ("licence-inventory", "tsv"),
     "inventory/provenance.json": ("provenance", "json"),
 }
-IMAGES = ("guest/system.erofs", "guest/seed.erofs")
-# What an application carries of a release: the manifest, both images, the disk
+IMAGES = ("guest/system.erofs",)
+# What an application carries of a release: the manifest, the image, the disk
 # policy the host reads, and the licence inventory its acknowledgements list.
 STAGED_FILES = (MANIFEST, *IMAGES, "guest/disk-policy.json", "inventory/licences.tsv")
-STABLE_CHANNEL = "stable"
 
 TOP_LEVEL_KEYS = {
     "schema_version", "release_id", "directory_name", "product_family", "acceptance",
-    "published_at_utc", "kernel", "image", "seed", "source", "outer", "producer", "inventory",
+    "published_at_utc", "kernel", "image", "installer", "source", "outer", "producer", "inventory",
 }
 KERNEL_KEYS = {"slice", "family", "release_id", "release", "page_size", "abi_version",
                "abi_fingerprint", "final_tree"}
-IMAGE_KEYS = {"compression", "home_mode", "data_layout", "system", "seed"}
+IMAGE_KEYS = {"compression", "data_layout", "system"}
 COMPRESSION_KEYS = {"algorithm", "level", "cluster_bytes", "variant"}
 FILE_KEYS = {"sha256", "size"}
-SEED_KEYS = {"client_version", "channel", "manifest_sha256", "runtime_snapshot", "runtime_sha256"}
+INSTALLER_KEYS = {"manifest", "manifest_version", "package", "package_sha256", "member", "member_size",
+                  "member_sha256"}
 SOURCE_KEYS = {"debian_snapshot", "debian_security_snapshot", "lock_sha256", "guest_graphics"}
 GRAPHICS_KEYS = {"sources_sha256", "mesa_release", "mesa_patched_tree", "receipt_sha256"}
 OUTER_KEYS = {"revision", "dirty", "input_trees"}
@@ -95,7 +94,7 @@ INVENTORY_KEYS = {"path", "role", "format", "size"}
 PREFIX = "DECKARIUM_IMAGE_ACCEPTED_"
 ACCEPTANCE_FIELDS = (
     ("SCHEMA", True), ("RELEASE_ID", False), ("DIRECTORY_NAME", False), ("PRODUCT_FAMILY", False),
-    ("SYSTEM_SHA256", False), ("SEED_SHA256", False), ("DATA_LAYOUT", True),
+    ("SYSTEM_SHA256", False), ("INSTALLER_SHA256", False), ("DATA_LAYOUT", True),
     ("KERNEL_RELEASE_ID", False), ("KERNEL_FINAL_TREE", False), ("OUTER_REVISION", False),
     ("PAGE_SIZE", True), ("INPUT_TREES", False),
 )
@@ -104,11 +103,6 @@ ACCEPTANCE_KEYS = {PREFIX + key for key, _ in ACCEPTANCE_FIELDS}
 
 def sha256_file(path: Path) -> str:
     return contract_checks.sha256_path(path)
-
-
-def channel_name(lock: dict) -> str:
-    """The Steam client channel a lock names; the plain channel has no name of its own."""
-    return lock["steam_channel"] or STABLE_CHANNEL
 
 
 def read_manifest_bytes(path: Path) -> bytes:
@@ -165,17 +159,17 @@ def validate_manifest(value: object) -> dict:
         fail("image compression is not one of the produced variants")
     if (compression["level"], compression["cluster_bytes"]) != VARIANTS[variant]:
         fail("image compression parameters differ from the variant's")
-    if image["home_mode"] not in ("overlay", "copy"):
-        fail("image home mode is neither overlay nor copy")
     require_integer(image["data_layout"], "data layout", minimum=1)
     file_record(image["system"], "image.system")
-    file_record(image["seed"], "image.seed")
 
-    seed = require_exact_keys(manifest["seed"], SEED_KEYS, "seed")
-    for key in ("client_version", "channel", "runtime_snapshot"):
-        require_string(seed[key], f"seed.{key}")
-    for key in ("manifest_sha256", "runtime_sha256"):
-        require_hex(seed[key], 64, f"seed.{key}")
+    installer = require_exact_keys(manifest["installer"], INSTALLER_KEYS, "installer")
+    for key in ("manifest", "manifest_version", "package"):
+        require_string(installer[key], f"installer.{key}")
+    if installer["member"] != "steamrt64/steam":
+        fail("installer is not Valve's native client binary")
+    require_integer(installer["member_size"], "installer size", minimum=1)
+    for key in ("package_sha256", "member_sha256"):
+        require_hex(installer[key], 64, f"installer.{key}")
 
     source = require_exact_keys(manifest["source"], SOURCE_KEYS, "source")
     for key in ("debian_snapshot", "debian_security_snapshot"):
@@ -278,7 +272,7 @@ def acceptance_values(manifest: dict) -> dict[str, str]:
         "DIRECTORY_NAME": manifest["directory_name"],
         "PRODUCT_FAMILY": manifest["product_family"],
         "SYSTEM_SHA256": manifest["image"]["system"]["sha256"],
-        "SEED_SHA256": manifest["image"]["seed"]["sha256"],
+        "INSTALLER_SHA256": manifest["installer"]["member_sha256"],
         "DATA_LAYOUT": str(manifest["image"]["data_layout"]),
         "KERNEL_RELEASE_ID": manifest["kernel"]["release_id"],
         "KERNEL_FINAL_TREE": manifest["kernel"]["final_tree"],
@@ -358,7 +352,7 @@ def verify_inventory(release_root: Path, manifest: dict) -> None:
 
 
 def check_image(release_root: Path, manifest: dict, relative: str, label: str) -> None:
-    record = manifest["image"]["system" if relative == IMAGES[0] else "seed"]
+    record = manifest["image"]["system"]
     path = release_root / relative
     if path.stat().st_size != record["size"] or sha256_file(path) != record["sha256"]:
         fail(f"{label} does not match the digest in the manifest")
@@ -375,19 +369,16 @@ def check_image(release_root: Path, manifest: dict, relative: str, label: str) -
 
 
 def verify_semantics(release_root: Path, manifest: dict) -> None:
-    for relative, label in (("guest/system.erofs", "the system image"), ("guest/seed.erofs", "the seed image")):
-        check_image(release_root, manifest, relative, label)
+    check_image(release_root, manifest, "guest/system.erofs", "the system image")
     policy = json.loads((release_root / "guest/disk-policy.json").read_text(encoding="utf-8"))
     if policy.get("data_layout") != manifest["image"]["data_layout"]:
         fail("the disk policy's data layout differs from the manifest's")
     provenance = json.loads((release_root / "inventory/provenance.json").read_text(encoding="utf-8"))
-    seeded = provenance.get("steam_seed", {})
-    if not all(isinstance(seeded.get(key), str) for key in ("client", "webhelper", "installed_manifest")):
-        fail("the provenance does not record the seeded client")
-    if provenance.get("steam_client_version") != manifest["seed"]["client_version"]:
-        fail("the provenance names another client version than the manifest")
-    if provenance.get("home_mode") != manifest["image"]["home_mode"]:
-        fail("the provenance names another home mode than the manifest")
+    carried = provenance.get("steam_installer", {})
+    if carried.get("member_sha256") != manifest["installer"]["member_sha256"]:
+        fail("the provenance records another installer than the manifest")
+    if provenance.get("steam_installer_manifest_version") != manifest["installer"]["manifest_version"]:
+        fail("the provenance names another installer manifest version than the manifest")
 
 
 def verify_release(release_root: Path, repository: Path, *, descriptor: Path | None = None,
@@ -434,8 +425,7 @@ def verify_staged(staged: Path, release_root: Path | None = None) -> dict:
     for relative in STAGED_FILES[1:]:
         if (staged / relative).stat().st_size != sizes[relative]:
             fail(f"the staged {relative} differs in size from the manifest's")
-    for relative, label in zip(IMAGES, ("the system image", "the seed image")):
-        check_image(staged, manifest, relative, label)
+    check_image(staged, manifest, "guest/system.erofs", "the system image")
     if release_root is not None:
         for relative in STAGED_FILES:
             if (staged / relative).read_bytes() != (release_root / relative).read_bytes():

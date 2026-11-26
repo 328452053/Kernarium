@@ -3,7 +3,7 @@
 """Publish a built Deckarium image as a release directory.
 
 The input is the producer's output directory (`build.sh --output-dir`), which
-holds one pair of images per compression variant and the inventories they share.
+holds one system image per compression variant and the inventories they share.
 The publisher checks that the build ran from the tracked inputs of this commit,
 composes `release-manifest.json`, copies the files the manifest declares for the
 chosen variant and verifies the result before it publishes the directory with
@@ -93,8 +93,9 @@ def check_provenance(provenance: dict, repository: Path, rows: list[tuple[str, s
         fail("the provenance records no guest graphics runtime")
     if not isinstance(provenance.get("vulkan_runtime_receipt_sha256"), str):
         fail("the provenance records no guest graphics receipt")
-    if provenance.get("home_mode") not in ("overlay", "copy"):
-        fail("the provenance names no home mode")
+    carried = provenance.get("steam_installer")
+    if not isinstance(carried, dict) or carried.get("member_sha256") != lock["steam_installer_member_sha256"]:
+        fail("the image carries another installer than the lock pins")
 
 
 def check_candidate_sums(candidate: Path) -> None:
@@ -137,8 +138,7 @@ def compose(candidate: Path, variant: str, release_id: str, repository: Path, ou
     options = [
         "pinned Debian snapshot",
         "guest graphics runtime built from the pinned sources",
-        "Valve's client in a separate seed image",
-        f"home mode {provenance['home_mode']}",
+        "Valve's installer in the system image; the client is downloaded onto the data disk",
         f"zstd level {level}, {cluster}-byte clusters",
     ]
     return {
@@ -154,17 +154,17 @@ def compose(candidate: Path, variant: str, release_id: str, repository: Path, ou
         "image": {
             "compression": {"algorithm": "zstd", "level": level, "cluster_bytes": cluster,
                             "variant": variant},
-            "home_mode": provenance["home_mode"],
             "data_layout": tracked["image"]["data_layout"],
             "system": file_record(candidate / "variants" / variant / "system.erofs"),
-            "seed": file_record(candidate / "variants" / variant / "seed.erofs"),
         },
-        "seed": {
-            "client_version": lock["steam_client_version"],
-            "channel": release.channel_name(lock),
-            "manifest_sha256": lock["steam_manifest_sha256"],
-            "runtime_snapshot": lock["steam_runtime_snapshot"],
-            "runtime_sha256": lock["steam_runtime_sha256"],
+        "installer": {
+            "manifest": lock["steam_installer_manifest"],
+            "manifest_version": lock["steam_installer_manifest_version"],
+            "package": lock["steam_installer_package"],
+            "package_sha256": lock["steam_installer_package_sha256"],
+            "member": lock["steam_installer_member"],
+            "member_size": lock["steam_installer_member_size"],
+            "member_sha256": lock["steam_installer_member_sha256"],
         },
         "source": {
             "debian_snapshot": lock["debian_snapshot"],
@@ -222,7 +222,6 @@ def publish(candidate: Path, variant: str, release_id: str, release_root: Path,
     staging.mkdir()
     try:
         copy_regular(candidate / "variants" / variant / "system.erofs", staging / "guest/system.erofs")
-        copy_regular(candidate / "variants" / variant / "seed.erofs", staging / "guest/seed.erofs")
         copy_regular(repository / release.DISK_POLICY, staging / "guest/disk-policy.json")
         for published, source in COMMON_FILES.items():
             copy_regular(candidate / source, staging / published)

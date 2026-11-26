@@ -11,6 +11,7 @@ from __future__ import annotations
 __import__("sys").dont_write_bytecode = True
 
 import calendar
+import contextlib
 import ctypes
 import hashlib
 import importlib.util
@@ -19,14 +20,12 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import tarfile
 import tempfile
 import types
 import unittest
 from unittest import mock
 import warnings
 import zipfile
-import zlib
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -55,7 +54,7 @@ inputs = load_tool("steam_x86_inputs_tool", f"{PRODUCER}/prepare-inputs.py")
 boot = load_tool("steam_x86_boot", f"{PRODUCER}/boot.py")
 record = load_tool("steam_x86_provenance", f"{PRODUCER}/provenance.py")
 licences = load_tool("steam_x86_licences", f"{PRODUCER}/licences.py")
-assemble = load_tool("steam_x86_assemble", f"{PRODUCER}/assemble-steam.py")
+place = load_tool("steam_x86_install_installer", f"{PRODUCER}/install-installer.py")
 storage = load_tool("steam_x86_storage", f"{PRODUCER}/overlay/{STORAGE}")
 session_launcher = load_tool("steam_x86_session_launcher", f"{PRODUCER}/overlay/{LAUNCHER}")
 installer = load_tool("uml_vulkan_installer", "tools/rootfs/vulkan/install-runtime.py")
@@ -75,22 +74,30 @@ def write(path: Path, text: str) -> None:
     path.write_text(text)
 
 
-def list_seed(seed: Path) -> None:
-    """Write the updater's list of installed files for a seed tree, derived from the tree itself."""
-    entries = {}
-    for directory, directories, names in os.walk(seed):
-        for name in (*directories, *names):
-            path = Path(directory) / name
-            relative = path.relative_to(seed).as_posix()
-            if relative == "package" or relative.startswith("package/"):
-                continue
-            if path.is_symlink():
-                entries[relative] = (-2, 1000, zlib.crc32(os.readlink(path).encode()))
-            elif path.is_dir():
-                entries[relative + "/"] = (-1, 1000, 0)
-            else:
-                entries[relative] = (path.stat().st_size, 1000, zlib.crc32(path.read_bytes()))
-    write(seed / "package/steam_client_steamrt64.installed", assemble.installed_listing(entries))
+def installer_binary(extra: bytes = b"") -> bytes:
+    """A stand-in for Valve's native client: a 64-bit x86-64 ELF header and `extra`."""
+    data = bytearray(64)
+    data[:6] = b"\x7fELF\x02\x01"
+    data[18:20] = AMD64.to_bytes(2, "little")
+    return bytes(data) + extra
+
+
+def lock_for(binary: bytes, package: bytes | None = None) -> dict:
+    """The tracked lock with its installer pins replaced by those of the stand-ins."""
+    lock = {**lockfile.read_lock(), "steam_installer_member_size": len(binary),
+            "steam_installer_member_sha256": hashlib.sha256(binary).hexdigest()}
+    if package is not None:
+        lock |= {"steam_installer_package_size": len(package),
+                 "steam_installer_package_sha256": hashlib.sha256(package).hexdigest()}
+    return lock
+
+
+def installer_zip(path: Path, members: dict[str, bytes]) -> bytes:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as package:
+        for name, data in members.items():
+            package.writestr(name, data)
+    return path.read_bytes()
 
 
 def fake_xlib(pointer: tuple[int, int], size: tuple[int, int] = (1280, 720), display: int = 1):
@@ -116,19 +123,15 @@ def fake_xlib(pointer: tuple[int, int], size: tuple[int, int] = (1280, 720), dis
     return lib, warps
 
 
-def build_image(root: Path, seed: Path) -> None:
-    """A system tree and a seed tree that satisfy every check, from the real overlay files."""
+def build_image(root: Path) -> dict:
+    """A system tree that satisfies every check, from the real overlay files; returns its lock."""
     for relative in (*image.REQUIRED_ELF, *image.REQUIRED_LIBRARIES):
         write_elf(root / relative, AMD64)
-    for relative in image.REQUIRED_SEED_ELF:
-        write_elf(seed / relative, AMD64)
-    # The web helper's files, linked into steamrt64 as Valve's package lists do.
-    write_elf(seed / "ubuntu12_64/libcef.so", AMD64)
-    for name in ("icudtl.dat", "resources.pak"):
-        write(seed / "ubuntu12_64" / name, "data\n")
-    for relative in image.SEED_REACHABLE:
-        (seed / relative).symlink_to("../ubuntu12_64/" + Path(relative).name)
-    write(seed / "package/steam_client_steamrt64.manifest", "manifest\n")
+    binary = installer_binary(b"client")
+    installed = root / image.INSTALLER
+    installed.parent.mkdir(parents=True)
+    installed.write_bytes(binary)
+    installed.chmod(0o755)
     write(root / "usr/local/bin/steam", 'exec "$steam/steamrt64/steam" "$@"\n')
     write(root / "etc/udev/rules.d/70-uml-virtio-video.rules", 'SUBSYSTEM=="video4linux", SYMLINK+="video-dec%n"\n')
     write(root / "usr/share/vulkan/icd.d/virtio_icd.json", "{}\n")
@@ -147,8 +150,6 @@ def build_image(root: Path, seed: Path) -> None:
             write(root / "etc/systemd/system/graphical.target.wants" / unit.strip(), "")
     policy = json.loads((ROOT / PRODUCER / "metadata/disk-policy.json").read_text())
     write(root / "usr/share/uml-steam/data-layout", f"{policy['data_layout']}\n")
-    write(root / "usr/share/uml-steam/home-mode", "overlay\n")
-    (root / "usr/share/uml-steam/seed").mkdir(parents=True, exist_ok=True)
     for name in image.USER_VAR:
         (root / "var" / name).mkdir(parents=True, exist_ok=True)
     skeleton = root / "usr/share/uml-steam/home-skel/uml/.steam"
@@ -161,75 +162,102 @@ def build_image(root: Path, seed: Path) -> None:
         "installed_files": [{"path": "/usr/lib/x86_64-linux-gnu/libvulkan.so.1.4.0",
                              "sha256": hashlib.sha256(library.read_bytes()).hexdigest()}],
         "symlinks": {}}))
-    list_seed(seed)
+    return lock_for(binary)
+
+
 
 
 class ImageAudit(unittest.TestCase):
     def setUp(self) -> None:
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.root = self.directory / "root"
-        self.seed = self.directory / "seed"
-        build_image(self.root, self.seed)
+        self.lock = build_image(self.root)
+        self.installed = self.root / image.INSTALLER
 
     def audit(self):
-        # Each test changes the seed to exercise one condition; the list of
-        # installed files follows, and its own tests are InstalledList's.
-        list_seed(self.seed)
-        return image.inventory(self.root, self.seed)
+        return image.inventory(self.root, self.lock)
 
     def test_complete_image_is_accepted(self) -> None:
         entries = self.audit()
         self.assertTrue(entries)
         self.assertTrue(all(row[2] == "AMD64" for row in entries))
-        self.assertIn(("seed:steamrt64/steam", "ELF", "AMD64"), entries)
+        self.assertIn((image.INSTALLER, "ELF", "AMD64"), entries)
 
-    def test_the_web_helpers_files_must_be_reachable_from_steamrt64(self) -> None:
-        (self.seed / "steamrt64/libcef.so").unlink()
-        with self.assertRaisesRegex(RuntimeError, "cannot reach steamrt64/libcef.so"):
+    def test_the_installer_is_the_binary_the_lock_pins(self) -> None:
+        self.installed.write_bytes(installer_binary(b"x"))
+        with self.assertRaisesRegex(RuntimeError, "not the binary the lock pins"):
             self.audit()
-        (self.seed / "steamrt64/libcef.so").symlink_to("../ubuntu12_64/missing.so")
-        with self.assertRaisesRegex(RuntimeError, "cannot reach steamrt64/libcef.so"):
-            self.audit()
-
-    def test_a_seed_name_must_not_keep_a_zip_path_separator(self) -> None:
-        write(self.seed / "steamui\\css", "")
-        with self.assertRaisesRegex(RuntimeError, "zip path separator"):
+        self.installed.write_bytes(installer_binary(b"client"))
+        self.audit()
+        self.lock["steam_installer_member_sha256"] = "00" * 32
+        with self.assertRaisesRegex(RuntimeError, "not the binary the lock pins"):
             self.audit()
 
-    def test_bundled_steam_i386_is_retained_in_the_seed_only(self) -> None:
-        write_elf(self.seed / "steamrt64/pv-runtime/lib/libsteam.so", I386)
-        self.assertIn(("seed:steamrt64/pv-runtime/lib/libsteam.so", "ELF", "I386"), self.audit())
-        write_elf(self.root / "usr/lib/i386-linux-gnu/libc.so.6", I386)
-        with self.assertRaisesRegex(RuntimeError, "system i386"):
+    def test_the_installer_is_required(self) -> None:
+        self.installed.unlink()
+        with self.assertRaisesRegex(RuntimeError, "installer"):
+            self.audit()
+        (self.root / image.INSTALLER_DIRECTORY).rename(self.directory / "elsewhere")
+        with self.assertRaisesRegex(RuntimeError, "no installer directory"):
             self.audit()
 
-    def test_a_seed_file_outside_the_bundled_paths_cannot_be_i386(self) -> None:
-        write_elf(self.seed / "stray/libx.so", I386)
-        with self.assertRaisesRegex(RuntimeError, "system i386"):
+    def test_the_installer_directory_holds_the_installer_and_nothing_else(self) -> None:
+        directory = self.root / image.INSTALLER_DIRECTORY
+        for relative in ("steamrt64/extra", "notes.txt", "other/file"):
+            with self.subTest(relative=relative):
+                extra = directory / relative
+                write(extra, "x")
+                with self.assertRaisesRegex(RuntimeError, "more than the installer"):
+                    self.audit()
+                extra.unlink()
+                with contextlib.suppress(OSError):
+                    extra.parent.rmdir()  # only the directory the case made: the others are not empty
+        self.audit()
+
+    def test_the_installer_is_a_regular_executable_file(self) -> None:
+        self.installed.chmod(0o644)
+        with self.assertRaisesRegex(RuntimeError, "regular executable file"):
+            self.audit()
+        self.installed.unlink()
+        self.installed.symlink_to(self.root / "usr/local/libexec/kernarium-screen")
+        with self.assertRaisesRegex(RuntimeError, "regular executable file"):
             self.audit()
 
-    def test_foreign_architecture_is_rejected_in_the_system_and_the_seed(self) -> None:
-        write_elf(self.root / "usr/bin/foreign", AARCH64)
-        with self.assertRaisesRegex(RuntimeError, "foreign ELF"):
-            self.audit()
-        (self.root / "usr/bin/foreign").unlink()
-        write_elf(self.seed / "steamrt64/foreign", AARCH64)
-        with self.assertRaisesRegex(RuntimeError, "foreign ELF"):
-            self.audit()
-
-    def test_native_client_is_required_in_the_seed(self) -> None:
-        write_elf(self.seed / "steamrt64/steam", I386)
-        with self.assertRaisesRegex(RuntimeError, "absent or foreign"):
-            self.audit()
-
-    def test_the_system_image_holds_nothing_of_valves(self) -> None:
-        for name in ("steamwebhelper", "libcef.so", "steamrt64"):
+    def test_the_image_holds_no_other_file_of_valves(self) -> None:
+        for name in sorted(image.VALVE_NAMES):
             with self.subTest(name=name):
                 path = self.root / "usr/share/stray" / name
                 write_elf(path, AMD64)
-                with self.assertRaisesRegex(RuntimeError, "files of Valve's"):
+                with self.assertRaisesRegex(RuntimeError, "files of Valve's besides the installer"):
                     self.audit()
                 path.unlink()
+        self.audit()
+
+    def test_a_second_copy_of_the_installer_is_refused_under_any_name(self) -> None:
+        copy = self.root / "usr/share/stray/client"
+        write_elf(copy, AMD64)
+        self.audit()
+        copy.write_bytes(self.installed.read_bytes())
+        with self.assertRaisesRegex(RuntimeError, "also elsewhere"):
+            self.audit()
+
+    def test_the_valve_names_rule_does_not_exempt_the_installers_neighbours(self) -> None:
+        self.assertEqual(image.valve_files(self.root), [])
+        write(self.root / image.INSTALLER_DIRECTORY / "ubuntu12_64/steamclient.so", "x")
+        self.assertIn(f"{image.INSTALLER_DIRECTORY}/ubuntu12_64", image.valve_files(self.root))
+
+    def test_a_32_bit_binary_is_refused_anywhere(self) -> None:
+        for relative in ("usr/lib/i386-linux-gnu/libc.so.6", "usr/share/stray/libsteam.so"):
+            with self.subTest(relative=relative):
+                write_elf(self.root / relative, I386)
+                with self.assertRaisesRegex(RuntimeError, "i386 ELF payload"):
+                    self.audit()
+                (self.root / relative).unlink()
+
+    def test_foreign_architecture_is_rejected(self) -> None:
+        write_elf(self.root / "usr/bin/foreign", AARCH64)
+        with self.assertRaisesRegex(RuntimeError, "foreign ELF"):
+            self.audit()
 
     def test_bundled_compatibility_tool_is_rejected(self) -> None:
         (self.root / "opt/proton").mkdir(parents=True)
@@ -265,86 +293,13 @@ class ImageAudit(unittest.TestCase):
             self.audit()
 
 
-class InstalledList(unittest.TestCase):
-    """The seed's list of installed files is what keeps Valve's updater from downloading."""
-
-    def setUp(self) -> None:
-        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.seed = self.directory / "seed"
-        build_image(self.directory / "root", self.seed)
-        self.listing = self.seed / "package/steam_client_steamrt64.installed"
-
-    def refused(self, message: str) -> None:
-        with self.assertRaisesRegex(RuntimeError, message):
-            image.check_installed(self.seed)
-
-    def rewrite(self, change) -> None:
-        """Replace the rows of the list and give it a valid footer again."""
-        *rows, _, _, _ = self.listing.read_text().splitlines()
-        rows = change(rows)
-        body = "".join(row + "\n" for row in rows) + "OSVER=-184\nVERSION=3\n"
-        self.listing.write_text(body + f"SHA1={hashlib.sha1(body.encode()).hexdigest().upper()}\n")
-
-    def test_a_list_that_matches_the_tree_is_accepted(self) -> None:
-        image.check_installed(self.seed)
-        rows = self.listing.read_text().splitlines()
-        self.assertIn("steamrt64/libcef.so,-2;1000;%d" % zlib.crc32(b"../ubuntu12_64/libcef.so"), rows)
-        self.assertIn("ubuntu12_64/,-1;1000;0", rows)
-
-    def test_a_changed_file_is_refused(self) -> None:
-        (self.seed / "ubuntu12_64/icudtl.dat").write_text("data\n")
-        image.check_installed(self.seed)
-        (self.seed / "ubuntu12_64/icudtl.dat").write_text("DATA\n")
-        self.refused("ubuntu12_64/icudtl.dat")
-        (self.seed / "ubuntu12_64/icudtl.dat").write_text("longer data\n")
-        self.refused("ubuntu12_64/icudtl.dat")
-
-    def test_a_missing_file_directory_or_link_is_refused(self) -> None:
-        (self.seed / "steamrt64/resources.pak").unlink()
-        self.refused("steamrt64/resources.pak")
-        (self.seed / "steamrt64/resources.pak").symlink_to("../elsewhere")
-        self.refused("steamrt64/resources.pak")
-
-    def test_a_directory_must_still_be_a_directory(self) -> None:
-        write(self.seed / "ubuntu12_64/inner/file", "x")
-        list_seed(self.seed)
-        (self.seed / "ubuntu12_64/inner/file").unlink()
-        (self.seed / "ubuntu12_64/inner").rmdir()
-        self.refused("ubuntu12_64/inner")
-
-    def test_the_list_must_carry_its_own_digest_and_format(self) -> None:
-        self.listing.write_text(self.listing.read_text().replace("ubuntu12_64/,-1;1000", "ubuntu12_64/,-1;1001"))
-        self.refused("own digest")
-        self.listing.write_text("garbage\n")
-        self.refused("own digest")
-        text = self.listing.read_text()
-        body = "".join(row + "\n" for row in text.splitlines()[:-3]) + "OSVER=-183\nVERSION=3\n"
-        self.listing.write_text(body + f"SHA1={hashlib.sha1(body.encode()).hexdigest().upper()}\n")
-        self.refused("unknown format")
-
-    def test_the_rows_must_be_in_the_updaters_order(self) -> None:
-        self.rewrite(lambda rows: rows[::-1])
-        self.refused("out of order")
-
-    def test_the_list_and_one_pinned_manifest_are_required(self) -> None:
-        self.listing.unlink()
-        self.refused("lacks the updater's list")
-        write(self.seed / "package/steam_client_other.manifest", "x\n")
-        self.refused("single pinned client manifest")
-
-    def test_the_audit_runs_the_check(self) -> None:
-        (self.seed / "ubuntu12_64/icudtl.dat").write_text("DATA\n")
-        with self.assertRaisesRegex(RuntimeError, "differs from its list"):
-            image.inventory(self.directory / "root", self.seed)
-
-
 class ImageContract(unittest.TestCase):
     """What init, the session and the shutdown unit rely on."""
 
     def setUp(self) -> None:
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.root = self.directory / "root"
-        build_image(self.root, self.directory / "seed")
+        build_image(self.root)
 
     def refused(self, message: str) -> None:
         with self.assertRaisesRegex(RuntimeError, message):
@@ -384,13 +339,21 @@ class ImageContract(unittest.TestCase):
         storage_path.write_text(storage_path.read_text().replace("DATA_LAYOUT = 2\n", "DATA_LAYOUT = 3\n"))
         self.refused("does not manage")
 
-    def test_the_home_mode_is_named(self) -> None:
-        (self.root / "usr/share/uml-steam/home-mode").write_text("move\n")
-        self.refused("home mode")
+    def test_the_storage_stage_must_place_the_installer(self) -> None:
+        storage_path = self.root / STORAGE
+        storage_path.write_text(storage_path.read_text().replace("def place_installer", "def place_nothing"))
+        self.refused("does not place the installer")
 
-    def test_the_seed_mount_point_is_empty(self) -> None:
-        (self.root / "usr/share/uml-steam/seed/file").write_text("x")
-        self.refused("seed's mount point")
+    def test_the_image_carries_neither_a_seed_nor_a_home_mode(self) -> None:
+        seed = self.root / "usr/share/uml-steam/seed"
+        seed.mkdir()
+        self.refused("seed's mount point or home mode")
+        seed.rmdir()
+        mode = self.root / "usr/share/uml-steam/home-mode"
+        mode.write_text("overlay\n")
+        self.refused("seed's mount point or home mode")
+        mode.unlink()
+        image.check_contract(self.root)
 
     def test_each_user_var_subtree_has_a_mount_point(self) -> None:
         (self.root / "var/lib/dbus").rmdir()
@@ -490,26 +453,35 @@ class Lock(unittest.TestCase):
         self.assertRegex(digest, r"^[0-9a-f]{64}$")
         self.assertEqual(digest, inputs.validate_lock(dict(self.lock)))
 
-    def test_the_lock_names_the_pinned_manifest_and_snapshot(self) -> None:
+    def test_the_lock_names_the_installer_and_the_snapshot(self) -> None:
         self.assertEqual(tuple(self.lock), lockfile.LOCK_KEYS)
-        manifest = inputs.client_manifest()
-        self.assertEqual(manifest.version, self.lock["steam_client_version"])
-        self.assertEqual(manifest.platform, self.lock["steam_platform"])
-        self.assertEqual(lockfile.sha256_file(lockfile.CLIENT_MANIFEST), self.lock["steam_manifest_sha256"])
+        self.assertEqual(self.lock["schema"], lockfile.LOCK_SCHEMA)
+        self.assertEqual(self.lock["steam_installer_member"], "steamrt64/steam")
+        self.assertEqual(self.lock["steam_installer_manifest"], "steam_client_steamrt64")
+        self.assertRegex(self.lock["steam_installer_package"], r"^steam_steamrt_steamrt64\.zip\.[0-9a-f]{40}$")
         lines = lockfile.snapshot_source_lines(self.lock)
         self.assertTrue(all("check-valid-until=no" in line for line in lines))
         self.assertTrue(any(self.lock["debian_security_snapshot"] in line for line in lines))
 
+    def test_the_lock_pins_no_other_file_of_valves(self) -> None:
+        self.assertFalse([key for key in self.lock if key.startswith("steam_") and "installer" not in key])
+        self.assertFalse((ROOT / PRODUCER / "steam-client.manifest").exists())
+
     def test_a_lock_that_does_not_describe_its_pins_is_refused(self) -> None:
         cases = {
-            "another client version": {"steam_client_version": "1"},
-            "another platform": {"steam_platform": "linuxarm64"},
-            "another manifest checksum": {"steam_manifest_sha256": "00" * 32},
+            "another schema": {"schema": 2},
             "another product": {"debian_architecture": "arm64"},
             "a malformed snapshot": {"debian_snapshot": "latest"},
-            "a channel the manifest name lacks": {"steam_channel": "beta"},
-            "a runtime of another family": {"steam_runtime_snapshot": "4.0.1"},
-            "a plain-text runtime source": {"steam_runtime_repository": "http://example.invalid/steamrt"},
+            "an installer of another member": {"steam_installer_member": "steamrt32/steam"},
+            "another manifest": {"steam_installer_manifest": "steam_client_linuxarm64"},
+            "a manifest version that is not a number": {"steam_installer_manifest_version": "latest"},
+            "a package outside the client's own": {"steam_installer_package": "steam_client_steamrt64.zip." + "0" * 40},
+            "a package that is a path": {"steam_installer_package": "../steam_steamrt_steamrt64.zip." + "0" * 40},
+            "a package digest that is no SHA-256": {"steam_installer_package_sha256": "abc"},
+            "a binary digest that is no SHA-256": {"steam_installer_member_sha256": "0" * 63},
+            "a size that is no integer": {"steam_installer_package_size": "4734637"},
+            "a size of zero": {"steam_installer_member_size": 0},
+            "a size that is a boolean": {"steam_installer_package_size": True},
             "other graphics sources": {"guest_graphics_sources_sha256": "00" * 32},
         }
         for name, change in cases.items():
@@ -519,23 +491,32 @@ class Lock(unittest.TestCase):
     def test_a_lock_with_other_keys_is_refused(self) -> None:
         with self.assertRaisesRegex(RuntimeError, "keys differ"):
             inputs.validate_lock({**self.lock, "extra": 1})
+        without = dict(self.lock)
+        del without["steam_installer_member_sha256"]
+        with self.assertRaisesRegex(RuntimeError, "keys differ"):
+            inputs.validate_lock(without)
 
     def test_package_names_must_be_plain_filenames(self) -> None:
-        self.assertTrue(inputs.client_manifest().packages)
         text = '"steamrt64"\n{\n"version" "1"\n"p"\n{\n"file" "../escape.zip"\n"size" "1"\n"sha2" "%s"\n}\n}\n' % ("0" * 64)
         with self.assertRaisesRegex(RuntimeError, "unsafe Steam package name"):
             lockfile.ClientManifest(text)
 
-    def test_the_payload_list_is_every_package_and_the_runtime(self) -> None:
-        specs = inputs.payload_specs(Path("/inputs"), self.lock)
-        manifest = inputs.client_manifest()
-        self.assertEqual(len(specs), len(manifest.packages) + 1)
-        for url, path, digest, size in specs:
-            self.assertTrue(url.startswith("https://"))
-            self.assertRegex(digest, r"^[0-9a-f]{64}$")
-            self.assertGreater(size, 0)
-        self.assertEqual(specs[-1][3], self.lock["steam_runtime_size"])
-        self.assertTrue(specs[-1][0].endswith(f"{self.lock['steam_runtime_snapshot']}/{lockfile.RUNTIME_TARBALL}"))
+    def test_the_manifest_names_the_installer_package_by_its_key(self) -> None:
+        text = ('"steamrt64"\n{\n"version" "7"\n"steam_steamrt_steamrt64"\n{\n"file" "steam_steamrt_steamrt64.zip.' + "1" * 40
+                + '"\n"size" "9"\n"sha2" "' + "2" * 64 + '"\n}\n"steam_client_other"\n{\n"file" "other.zip"\n"size" "5"\n"sha2" "'
+                + "3" * 64 + '"\n}\n}\n')
+        manifest = lockfile.ClientManifest(text)
+        self.assertEqual(manifest.installer_package(), ("steam_steamrt_steamrt64.zip." + "1" * 40, 9, "2" * 64))
+        self.assertEqual(manifest.version, "7")
+        with self.assertRaisesRegex(RuntimeError, "no steam_steamrt_steamrt64 package"):
+            lockfile.ClientManifest(text.replace("steam_steamrt_steamrt64", "steam_other_steamrt64")).installer_package()
+
+    def test_the_payload_list_is_the_installer_package_alone(self) -> None:
+        ((url, path, digest, size),) = inputs.payload_specs(Path("/inputs"), self.lock)
+        self.assertEqual(url, f"{lockfile.CLIENT_CDN}/{self.lock['steam_installer_package']}")
+        self.assertEqual(path, Path("/inputs/steam-installer") / self.lock["steam_installer_package"])
+        self.assertEqual((digest, size), (self.lock["steam_installer_package_sha256"],
+                                          self.lock["steam_installer_package_size"]))
 
     def test_the_package_lists_are_plain_and_distinct(self) -> None:
         seen: set[str] = set()
@@ -553,6 +534,28 @@ class Lock(unittest.TestCase):
             self.assertRegex(row["base_commit"], r"^[0-9a-f]{40}$")
             self.assertTrue(row["repository"].startswith("https://"))
 
+    def test_inputs_of_earlier_locks_are_pruned_and_the_installer_is_kept(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            write(root / "steam-packages/a.zip", "a")
+            write(root / "steam-packages/b.zip", "b")
+            write(root / "steam-runtime.tar.xz", "r")
+            write(root / "steam-installer" / self.lock["steam_installer_package"], "i")
+            self.assertEqual(inputs.prune_superseded(root),
+                             ["steam-packages/a.zip", "steam-packages/b.zip", "steam-runtime.tar.xz"])
+            self.assertEqual([path.name for path in root.iterdir()], ["steam-installer"])
+            self.assertEqual(inputs.prune_superseded(root), [])
+
+    def test_pruning_follows_no_link(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            outside = root / "outside"
+            write(outside / "keep", "k")
+            (root / "inputs").mkdir()
+            (root / "inputs/steam-packages").symlink_to(outside)
+            (root / "inputs/steam-runtime.tar.xz").symlink_to(outside / "keep")
+            self.assertEqual(inputs.prune_superseded(root / "inputs"), [])
+            self.assertTrue((outside / "keep").is_file())
 
 class Download(unittest.TestCase):
     def setUp(self) -> None:
@@ -615,323 +618,189 @@ class GraphicsSource(unittest.TestCase):
                 inputs.fetch_graphics_source({**self.row, key: "0" * 40}, self.directory / f"mesa-{key}")
 
 
-class Assemble(unittest.TestCase):
-    def test_a_package_is_extracted_with_modes_and_links(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            base = Path(directory)
-            archive = base / "pkg.zip"
-            with zipfile.ZipFile(archive, "w") as package:
-                info = zipfile.ZipInfo("bin/tool")
-                info.external_attr = 0o100755 << 16
-                package.writestr(info, b"#!/bin/sh\n")
-                link = zipfile.ZipInfo("bin/alias")
-                link.external_attr = 0o120777 << 16
-                package.writestr(link, "tool")
-                package.writestr(zipfile.ZipInfo("data/"), b"")
-            steam = base / "steam"
-            steam.mkdir()
-            assemble.extract_package(archive, steam)
-            self.assertTrue(os.access(steam / "bin/tool", os.X_OK))
-            self.assertEqual(os.readlink(steam / "bin/alias"), "tool")
-            self.assertTrue((steam / "data").is_dir())
-
-    def test_backslashes_in_a_package_are_path_separators(self) -> None:
-        # Valve's packages name directories and links this way, and the client's
-        # own updater reads them so.
-        with tempfile.TemporaryDirectory() as directory:
-            base = Path(directory)
-            archive = base / "pkg.zip"
-            with zipfile.ZipFile(archive, "w") as package:
-                library = zipfile.ZipInfo("ubuntu12_64/libcef.so")
-                library.external_attr = 0o100755 << 16
-                package.writestr(library, b"cef")
-                link = zipfile.ZipInfo("steamrt64\\libcef.so")
-                link.external_attr = 0o120777 << 16
-                package.writestr(link, "../ubuntu12_64/libcef.so")
-                nested = zipfile.ZipInfo("steamrt64\\locales\\af.pak")
-                nested.external_attr = 0o120777 << 16
-                package.writestr(nested, "../../ubuntu12_64/af.pak")
-                directory_entry = zipfile.ZipInfo("steamui\\css\\")
-                directory_entry.external_attr = (0o040755 << 16) | 0x10
-                package.writestr(directory_entry, b"")
-            steam = base / "steam"
-            steam.mkdir()
-            assemble.extract_package(archive, steam)
-            self.assertEqual(os.readlink(steam / "steamrt64/libcef.so"), "../ubuntu12_64/libcef.so")
-            self.assertEqual((steam / "steamrt64/libcef.so").read_bytes(), b"cef")
-            self.assertTrue((steam / "steamrt64/locales/af.pak").is_symlink())
-            self.assertTrue((steam / "steamui/css").is_dir())
-            self.assertEqual(sorted(path.name for path in steam.iterdir()), ["steamrt64", "steamui", "ubuntu12_64"])
-
-    def test_the_updaters_record_follows_each_member_and_the_last_package_wins(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            base = Path(directory)
-            steam = base / "steam"
-            steam.mkdir()
-            entries: dict = {}
-            for number, content in enumerate((b"first", b"second!")):
-                archive = base / f"pkg{number}.zip"
-                with zipfile.ZipFile(archive, "w") as package:
-                    info = zipfile.ZipInfo("lib/a.so", (2026, 11, 25, 10, 30, 0))
-                    info.external_attr = 0o100644 << 16
-                    package.writestr(info, content)
-                    link = zipfile.ZipInfo("lib\\a-link", (2026, 11, 25, 10, 30, 2))
-                    link.external_attr = 0o120777 << 16
-                    package.writestr(link, "a.so")
-                    folder = zipfile.ZipInfo("css\\", (2026, 11, 25, 10, 30, 4))
-                    folder.external_attr = (0o040755 << 16) | 0x10
-                    package.writestr(folder, b"")
-                assemble.extract_package(archive, steam, entries)
-        stamp = calendar.timegm((2026, 11, 25, 10, 30, 0)) + 8 * 3600
-        self.assertEqual(entries["lib/a.so"], (len(b"second!"), stamp, zlib.crc32(b"second!")))
-        self.assertEqual(entries["lib/a-link"], (-2, stamp + 2, zlib.crc32(b"a.so")))
-        self.assertEqual(entries["css/"], (-1, stamp + 4, 0))
-        listing = assemble.installed_listing(entries).splitlines()
-        self.assertEqual([row.split(",")[0] for row in listing[:3]], ["css/", "lib/a-link", "lib/a.so"])
-        self.assertEqual(listing[3:5], ["OSVER=-184", "VERSION=3"])
-        body = "".join(row + "\n" for row in listing[:5])
-        self.assertEqual(listing[5], "SHA1=" + hashlib.sha1(body.encode()).hexdigest().upper())
-
-    def test_the_seed_is_assembled_as_the_updater_leaves_it(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            base = Path(directory)
-            inputs_root = base / "inputs"
-            (inputs_root / "steam-packages").mkdir(parents=True)
-            payloads = []
-            stamp = (2026, 11, 25, 10, 30, 0)
-            ibus = "steamrt64/pv-runtime/steam-runtime-steamrt/steamrt3c_platform_1/files/lib/x86_64-linux-gnu"
-            for name, members in {
-                    "a.zip": (("steamrt64/steam", b"\x7fELFclient", 0o100644),
-                              ("ubuntu12_64/libcef.so", b"cef", 0o100644),
-                              (f"{ibus}/libibus-1.0.so.5.0.1", b"ibus", 0o100644),
-                              ("steamrt64\\libcef.so", b"../ubuntu12_64/libcef.so", 0o120777),
-                              ("steamui\\css\\", b"", 0o040755)),
-                    "b.zip": (("ubuntu12_64/libcef.so", b"newer cef", 0o100644),)}.items():
-                archive = inputs_root / "steam-packages" / name
-                with zipfile.ZipFile(archive, "w") as package:
-                    for member, data, mode in members:
-                        info = zipfile.ZipInfo(member, stamp)
-                        info.external_attr = (mode << 16) | (0x10 if mode == 0o040755 else 0)
-                        package.writestr(info, data)
-                payloads.append({"file": str(archive), "sha256": lockfile.sha256_file(archive)})
-            runtime = inputs_root / "steam-runtime.tar.xz"
-            source = base / "runtime/steam-runtime-steamrt-amd64/steamrt/files/lib/x86_64-linux-gnu"
-            write(source / "libibus-1.0.so.5.0.2", "tarball")
-            with tarfile.open(runtime, "w:xz") as archive:
-                archive.add(base / "runtime", arcname=".")
-            (inputs_root / "inputs.json").write_text(json.dumps({
-                "steam_channel": "", "steam_manifest_name": "steam_client_steamrt64", "payloads": payloads}))
-            steam = base / "steam"
-            assemble.assemble(inputs_root, steam)
-            image.check_installed(steam)
-            self.assertEqual((steam / "package/steam_client_steamrt64.manifest").read_bytes(),
-                             lockfile.CLIENT_MANIFEST.read_bytes())
-            self.assertEqual((steam / "ubuntu12_64/libcef.so").read_bytes(), b"newer cef")
-            self.assertEqual((steam / "steamrt64/libcef.so").read_bytes(), b"newer cef")
-            self.assertTrue(os.access(steam / "steamrt64/steam", os.X_OK))
-            self.assertTrue((steam / ".steam-enable-steamrt64-client").is_file())
-            self.assertFalse((steam / "package/beta").exists())
-            # The client's own runtime provides the library, not the pinned tarball.
-            shim = steam / "lib/x86_64-linux-gnu/libibus-1.0.so.5"
-            self.assertEqual(shim.read_bytes(), b"ibus")
-            rows = (steam / "package/steam_client_steamrt64.installed").read_text().splitlines()
-            self.assertIn("ubuntu12_64/libcef.so,%d;%d;%d" % (
-                len(b"newer cef"), calendar.timegm(stamp) + 8 * 3600, zlib.crc32(b"newer cef")), rows)
-            self.assertFalse([row for row in rows if "steam-runtime-steamrt-amd64" in row])
-            self.assertFalse([row for row in rows if "\\" in row])
-
-    def test_a_package_the_manifest_no_longer_names_is_pruned(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            wanted = inputs.client_manifest().packages[0][0]
-            write(root / "steam-packages" / wanted, "kept")
-            write(root / "steam-packages" / "bins_steamrt_ubuntu12.zip.0000", "old")
-            write(root / "steam-runtime.tar.xz", "elsewhere")
-            self.assertEqual(inputs.prune_packages(root), ["bins_steamrt_ubuntu12.zip.0000"])
-            self.assertEqual(sorted(path.name for path in (root / "steam-packages").iterdir()), [wanted])
-            self.assertTrue((root / "steam-runtime.tar.xz").is_file())
-            self.assertEqual(inputs.prune_packages(root / "nothing"), [])
-
-    def test_a_package_path_cannot_leave_the_tree(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            archive = Path(directory) / "pkg.zip"
-            with zipfile.ZipFile(archive, "w") as package:
-                package.writestr("../escape", b"x")
-            with self.assertRaisesRegex(RuntimeError, "unsafe Steam package path"):
-                assemble.extract_package(archive, Path(directory))
-
-
-class Containment(unittest.TestCase):
-    """The assembly runs as root on third-party archives: nothing may be written outside the seed."""
+class GraphicsSource(unittest.TestCase):
+    """The shallow fetch of a pinned release tag, against a local repository."""
 
     def setUp(self) -> None:
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.steam = self.directory / "steam"
-        self.steam.mkdir()
+        self.enterContext(mock.patch("builtins.print"))
+        self.origin = self.directory / "origin"
+        self.origin.mkdir()
+        self.git("init", "-q", ".")
+        (self.origin / "file").write_text("one\n")
+        self.git("add", "file")
+        self.git("commit", "-q", "-m", "one")
+        self.git("tag", "-a", "v1", "-m", "release")
+        self.row = {
+            "component": "mesa", "repository": f"file://{self.origin}", "release_ref": "v1",
+            "release_object": self.git("rev-parse", "refs/tags/v1"),
+            "base_commit": self.git("rev-parse", "HEAD"), "base_tree": self.git("rev-parse", "HEAD^{tree}"),
+        }
+
+    def git(self, *arguments: str) -> str:
+        # Fixture commits are made as the caller, like the replays under test.
+        return subprocess.run(["git", *arguments], cwd=self.origin, check=True, capture_output=True,
+                              text=True, stdin=subprocess.DEVNULL,
+                              env=patch_series.isolated_environment()).stdout.strip()
+
+    def test_the_pinned_tag_is_fetched_and_verified(self) -> None:
+        found = inputs.fetch_graphics_source(self.row, self.directory / "mesa")
+        self.assertEqual(found["commit"], self.row["base_commit"])
+        # A second call re-verifies what is there and fetches nothing.
+        inputs.fetch_graphics_source({**self.row, "repository": "file:///nonexistent"}, self.directory / "mesa")
+
+    def test_a_tag_that_names_other_objects_is_refused(self) -> None:
+        for key in ("release_object", "base_commit", "base_tree"):
+            with self.subTest(key=key), self.assertRaisesRegex(RuntimeError, "not the pinned source"):
+                inputs.fetch_graphics_source({**self.row, key: "0" * 40}, self.directory / f"mesa-{key}")
+
+
+class InstallerPackage(unittest.TestCase):
+    """The package Valve serves holds the native client binary and nothing else."""
+
+    def setUp(self) -> None:
+        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.binary = installer_binary(b"payload")
+        self.package = self.directory / "package.zip"
+
+    def test_the_binary_is_read_from_a_package_that_holds_it_alone(self) -> None:
+        installer_zip(self.package, {"steamrt64/steam": self.binary})
+        self.assertEqual(lockfile.read_installer_member(self.package), self.binary)
+        lockfile.check_installer_member(self.binary, lock_for(self.binary))
+
+    def test_a_package_with_anything_else_is_refused(self) -> None:
+        for name, members in {
+            "another member": {"steamrt64/other": self.binary},
+            "a second member": {"steamrt64/steam": self.binary, "steamrt64/extra": b"x"},
+            "a directory entry": {"steamrt64/": b"", "steamrt64/steam": self.binary},
+            "a path with a dot": {"./steamrt64/steam": self.binary},
+            "no member": {},
+        }.items():
+            with self.subTest(name):
+                installer_zip(self.package, members)
+                with self.assertRaisesRegex(RuntimeError, "holds something besides"):
+                    lockfile.read_installer_member(self.package)
+
+    def test_a_member_that_is_not_a_64_bit_x86_executable_is_refused(self) -> None:
+        for name, data in {
+            "a script": b"#!/bin/sh\n",
+            "a 32-bit executable": bytes([0x7f, 0x45, 0x4c, 0x46, 1, 1]) + bytes(12) + (3).to_bytes(2, "little") + bytes(44),
+            "an arm64 executable": bytes([0x7f, 0x45, 0x4c, 0x46, 2, 1]) + bytes(12) + (183).to_bytes(2, "little") + bytes(44),
+            "nothing": b"",
+        }.items():
+            with self.subTest(name):
+                installer_zip(self.package, {"steamrt64/steam": data})
+                with self.assertRaisesRegex(RuntimeError, "not an x86-64 ELF"):
+                    lockfile.read_installer_member(self.package)
+
+    def test_an_oversize_member_is_refused_before_it_is_read(self) -> None:
+        installer_zip(self.package, {"steamrt64/steam": self.binary})
+        with mock.patch.object(lockfile, "MAX_INSTALLER_BYTES", len(self.binary) - 1):
+            with self.assertRaisesRegex(RuntimeError, "larger than"):
+                lockfile.read_installer_member(self.package)
+
+    def test_a_binary_that_differs_from_the_lock_is_refused(self) -> None:
+        for lock in (lock_for(self.binary + b"x"), {**lock_for(self.binary), "steam_installer_member_sha256": "0" * 64}):
+            with self.subTest(lock=lock["steam_installer_member_sha256"][:8]), \
+                    self.assertRaisesRegex(RuntimeError, "not the one the lock pins"):
+                lockfile.check_installer_member(self.binary, lock)
+
+    def test_the_cached_package_is_checked_against_the_lock(self) -> None:
+        lock = lock_for(self.binary, installer_zip(self.package, {"steamrt64/steam": self.binary}))
+        shutil_target = self.directory / "inputs/steam-installer" / lock["steam_installer_package"]
+        shutil_target.parent.mkdir(parents=True)
+        shutil_target.write_bytes(self.package.read_bytes())
+        inputs.verify_installer(self.directory / "inputs", lock)
+        with self.assertRaisesRegex(RuntimeError, "not the one the lock pins"):
+            inputs.verify_installer(self.directory / "inputs", lock_for(self.binary + b"x", self.package.read_bytes()))
+
+
+class InstallerPlacement(unittest.TestCase):
+    """The build runs this as root on a package Valve serves: nothing may be written outside the tree."""
+
+    def setUp(self) -> None:
+        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.binary = installer_binary(b"payload")
+        self.inputs = self.directory / "inputs"
+        self.root = self.directory / "root"
+        self.root.mkdir()
+        package = installer_zip(self.inputs / "steam-installer" / lockfile.read_lock()["steam_installer_package"],
+                                {"steamrt64/steam": self.binary})
+        self.lock = lock_for(self.binary, package)
+        self.enterContext(mock.patch.object(lockfile, "read_lock", return_value=self.lock))
         self.outside = self.directory / "outside"
         self.outside.mkdir()
 
-    def zip(self, members) -> Path:
-        archive = self.directory / "pkg.zip"
-        with zipfile.ZipFile(archive, "w") as package:
-            for name, data, mode in members:
-                info = zipfile.ZipInfo(name)
-                info.external_attr = (mode << 16) | (0x10 if mode == 0o040755 else 0)
-                package.writestr(info, data)
-        return archive
+    def target(self) -> Path:
+        return self.root / image.INSTALLER
 
-    def tar(self, members) -> Path:
-        archive = self.directory / "runtime.tar"
-        with tarfile.open(archive, "w") as runtime:
-            for name, kind, data in members:
-                info = tarfile.TarInfo(name)
-                if kind == "file":
-                    info.size, info.mode = len(data), 0o750
-                    runtime.addfile(info, __import__("io").BytesIO(data))
-                    continue
-                info.type = {"dir": tarfile.DIRTYPE, "link": tarfile.SYMTYPE, "hard": tarfile.LNKTYPE}[kind]
-                info.mode = 0o755
-                if kind != "dir":
-                    info.linkname = data
-                runtime.addfile(info)
-        return archive
+    def test_the_installer_is_written_with_its_mode_into_real_directories(self) -> None:
+        place.install(self.inputs, self.root)
+        self.assertEqual(self.target().read_bytes(), self.binary)
+        self.assertEqual(self.target().stat().st_mode & 0o7777, 0o755)
+        for relative in ("usr", "usr/share", "usr/share/uml-steam", image.INSTALLER_DIRECTORY,
+                         f"{image.INSTALLER_DIRECTORY}/steamrt64"):
+            self.assertEqual((self.root / relative).stat().st_mode & 0o7777, 0o755, relative)
+        self.assertEqual(sorted(path.relative_to(self.root / image.INSTALLER_DIRECTORY).as_posix()
+                                for path in (self.root / image.INSTALLER_DIRECTORY).rglob("*")),
+                         ["steamrt64", "steamrt64/steam"])
 
-    def nothing_outside(self) -> None:
-        self.assertEqual(list(self.outside.iterdir()), [])
+    def test_a_package_that_is_not_the_locks_is_refused_and_nothing_is_written(self) -> None:
+        for change in ({"steam_installer_package_sha256": "0" * 64},
+                       {"steam_installer_member_sha256": "0" * 64}):
+            with self.subTest(change=change):
+                self.lock.update(change)
+                with self.assertRaisesRegex(RuntimeError, "not the one the lock pins|not the installer"):
+                    place.install(self.inputs, self.root)
+                self.assertEqual(list(self.root.iterdir()), [])
+                self.lock.update(lock_for(self.binary, (self.inputs / "steam-installer"
+                                                        / lockfile.read_lock()["steam_installer_package"]).read_bytes()))
 
-    def test_a_member_is_not_written_through_a_link_that_leaves_the_seed(self) -> None:
-        for target in (str(self.outside), "../outside", "../../outside/deeper"):
-            for member in ("a/payload", "a\\payload", "a/b/payload", "a\\b\\payload"):
-                with self.subTest(target=target, member=member):
-                    (self.steam / "a").unlink(missing_ok=True)
-                    archive = self.zip([("a", target, 0o120777), (member, b"x", 0o100644)])
-                    with self.assertRaisesRegex(RuntimeError, r"payload would be written outside the seed"):
-                        assemble.extract_package(archive, self.steam)
-                    self.nothing_outside()
+    def test_a_missing_or_linked_package_is_refused(self) -> None:
+        package = self.inputs / "steam-installer" / self.lock["steam_installer_package"]
+        moved = self.directory / "moved.zip"
+        package.rename(moved)
+        with self.assertRaisesRegex(RuntimeError, "installer package is missing"):
+            place.install(self.inputs, self.root)
+        package.symlink_to(moved)
+        with self.assertRaisesRegex(RuntimeError, "installer package is missing"):
+            place.install(self.inputs, self.root)
 
-    def test_a_link_to_an_absolute_path_is_data_and_writes_nothing(self) -> None:
-        archive = self.zip([("a", str(self.outside), 0o120777), ("b", "/nonexistent/anywhere", 0o120777)])
-        assemble.extract_package(archive, self.steam)
-        self.assertEqual(os.readlink(self.steam / "a"), str(self.outside))
-        self.assertEqual(os.readlink(self.steam / "b"), "/nonexistent/anywhere")
-        self.nothing_outside()
-
-    def test_a_member_may_be_written_through_a_link_inside_the_seed(self) -> None:
-        archive = self.zip([("real\\", b"", 0o040755), ("alias", "real", 0o120777),
-                            ("alias/file", b"x", 0o100644), ("alias\\other", b"y", 0o100644)])
-        assemble.extract_package(archive, self.steam)
-        self.assertEqual((self.steam / "real/file").read_bytes(), b"x")
-        self.assertEqual((self.steam / "real/other").read_bytes(), b"y")
-        self.nothing_outside()
-
-    def test_a_dot_entry_names_the_seed_and_writes_nothing(self) -> None:
-        assemble.extract_package(self.zip([("./", b"", 0o040755), ("f", b"x", 0o100644)]), self.steam)
-        self.assertEqual(sorted(path.name for path in self.steam.iterdir()), ["f"])
-
-    def test_the_seed_root_must_not_be_a_link(self) -> None:
+    def test_a_tree_root_that_is_a_link_is_refused(self) -> None:
         linked = self.directory / "linked"
         linked.symlink_to(self.outside)
-        with self.assertRaisesRegex(RuntimeError, "seed root is a link"):
-            assemble.extract_package(self.zip([("f", b"x", 0o100644)]), linked)
-        with self.assertRaisesRegex(RuntimeError, "seed root is a link"):
-            assemble.extract_runtime(self.tar([("f", "file", b"x")]), linked)
-        self.nothing_outside()
+        with self.assertRaisesRegex(RuntimeError, "not a real directory"):
+            place.install(self.inputs, linked)
+        self.assertEqual(list(self.outside.iterdir()), [])
 
-    def test_the_runtime_is_not_written_through_a_link_that_leaves_the_seed(self) -> None:
-        for target in (str(self.outside), "../outside"):
-            with self.subTest(target=target):
-                (self.steam / "a").unlink(missing_ok=True)
-                archive = self.tar([("a", "link", target), ("a/payload", "file", b"x")])
-                with self.assertRaisesRegex(RuntimeError, r"a/payload would be written outside the seed"):
-                    assemble.extract_runtime(archive, self.steam)
-                self.nothing_outside()
+    def test_a_directory_that_is_a_link_leaving_the_tree_is_refused(self) -> None:
+        for relative in ("usr", "usr/share", "usr/share/uml-steam", image.INSTALLER_DIRECTORY,
+                         f"{image.INSTALLER_DIRECTORY}/steamrt64"):
+            with self.subTest(relative=relative):
+                parent = self.root / Path(relative).parent
+                parent.mkdir(parents=True, exist_ok=True)
+                (self.root / relative).symlink_to(self.outside)
+                with self.assertRaisesRegex(RuntimeError, "link or not a directory"):
+                    place.install(self.inputs, self.root)
+                self.assertEqual(list(self.outside.iterdir()), [])
+                (self.root / relative).unlink()
 
-    def test_a_runtime_member_is_not_written_through_a_link_of_the_same_name(self) -> None:
+    def test_a_file_where_a_directory_belongs_is_refused(self) -> None:
+        write(self.root / "usr", "file")
+        with self.assertRaisesRegex(RuntimeError, "link or not a directory"):
+            place.install(self.inputs, self.root)
+
+    def test_an_installer_that_is_already_there_is_never_overwritten_or_followed(self) -> None:
+        place.install(self.inputs, self.root)
+        with self.assertRaises(FileExistsError):
+            place.install(self.inputs, self.root)
+        self.target().unlink()
         secret = self.outside / "secret"
-        write(secret, "original")
-        (self.outside / "tree").mkdir()
-        (self.outside / "tree").chmod(0o700)
-        os.utime(self.outside / "tree", (1000, 1000))
-        for members in (
-                [("x", "link", str(secret)), ("x", "file", b"overwritten")],
-                [("x", "link", str(secret)), ("x", "hard", "elsewhere")],
-                [("elsewhere", "file", b"e"), ("x", "link", str(secret)), ("x", "hard", "elsewhere")],
-                [("x", "link", str(self.outside / "tree")), ("x", "dir", b"")]):
-            with self.subTest(members=members):
-                (self.steam / "x").unlink(missing_ok=True)
-                with self.assertRaisesRegex(RuntimeError, r"x would be written through a link"):
-                    assemble.extract_runtime(self.tar(members), self.steam)
-                self.assertEqual(secret.read_bytes(), b"original")
-                status = (self.outside / "tree").stat()
-                self.assertEqual((status.st_mode & 0o7777, status.st_mtime), (0o700, 1000))
-                self.assertEqual(sorted(path.name for path in self.outside.iterdir()), ["secret", "tree"])
-
-    def test_a_link_replaces_a_link_of_the_same_name_in_the_runtime(self) -> None:
-        assemble.extract_runtime(self.tar([("x", "link", "one"), ("x", "link", "two")]), self.steam)
-        self.assertEqual(os.readlink(self.steam / "x"), "two")
-
-    def test_a_package_file_replaces_a_link_of_the_same_name_and_writes_nothing_through_it(self) -> None:
-        secret = self.outside / "secret"
-        write(secret, "original")
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")  # zipfile warns about the repeated name, which is the point
-            archive = self.zip([("x", str(secret), 0o120777), ("x", b"replacement", 0o100644)])
-        assemble.extract_package(archive, self.steam)
-        self.assertFalse((self.steam / "x").is_symlink())
-        self.assertEqual((self.steam / "x").read_bytes(), b"replacement")
-        self.assertEqual(secret.read_bytes(), b"original")
-
-    def test_the_runtime_keeps_its_modes_and_its_links(self) -> None:
-        archive = self.tar([(".", "dir", b""), ("real", "dir", b""), ("alias", "link", "real"),
-                            ("alias/file", "file", b"x"), ("abs", "link", str(self.outside)),
-                            ("copy", "hard", "real/file"), ("solo", "file", b"s")])
-        assemble.extract_runtime(archive, self.steam)
-        self.assertEqual((self.steam / "real/file").read_bytes(), b"x")
-        self.assertEqual((self.steam / "solo").stat().st_mode & 0o7777, 0o750)
-        self.assertEqual(os.readlink(self.steam / "abs"), str(self.outside))
-        self.assertEqual((self.steam / "copy").stat().st_ino, (self.steam / "real/file").stat().st_ino)
-        self.nothing_outside()
-
-    def test_the_runtime_refuses_names_and_hard_links_that_leave_the_seed(self) -> None:
-        for members, message in (
-                ([("/absolute", "file", b"x")], "unsafe path /absolute"),
-                ([("../escape", "file", b"x")], "unsafe path ../escape"),
-                ([("a/../../escape", "file", b"x")], "unsafe path"),
-                ([("hard", "hard", str(self.outside / "secret"))], "unsafe path"),
-                ([("hard", "hard", "../outside/secret")], "unsafe path"),
-                ([("a", "link", str(self.outside)), ("hard", "hard", "a/secret")], "links outside the seed")):
-            with self.subTest(members=members):
-                (self.steam / "a").unlink(missing_ok=True)
-                write(self.outside / "secret", "s")
-                with self.assertRaisesRegex(RuntimeError, message):
-                    assemble.extract_runtime(self.tar(members), self.steam)
-                self.assertEqual([path.name for path in self.outside.iterdir()], ["secret"])
-                (self.outside / "secret").unlink()
-                self.assertFalse(list(self.steam.glob("escape")))
-
-    def test_a_package_that_makes_a_written_name_a_link_out_of_the_seed_is_refused(self) -> None:
-        inputs_root = self.directory / "inputs"
-        (inputs_root / "steam-packages").mkdir(parents=True)
-        ibus = "steamrt64/pv-runtime/steam-runtime-steamrt/p/files/lib/x86_64-linux-gnu/libibus-1.0.so.5.0.1"
-        for name in ("package", ".steam-enable-steamrt64-client", "compatibilitytools.d", "lib"):
-            with self.subTest(name=name):
-                archive = inputs_root / "steam-packages" / "a.zip"
-                with zipfile.ZipFile(archive, "w") as package:
-                    for member, data, mode in (("steamrt64/steam", b"\x7fELFx", 0o100755), (ibus, b"i", 0o100644),
-                                               (name, "../outside/" + name, 0o120777)):
-                        info = zipfile.ZipInfo(member)
-                        info.external_attr = mode << 16
-                        package.writestr(info, data)
-                runtime = inputs_root / "steam-runtime.tar.xz"
-                with tarfile.open(runtime, "w:xz"):
-                    pass
-                (inputs_root / "inputs.json").write_text(json.dumps({
-                    "steam_channel": "", "steam_manifest_name": "steam_client_steamrt64",
-                    "payloads": [{"file": str(archive), "sha256": lockfile.sha256_file(archive)}]}))
-                steam = self.directory / f"seed-{name.strip('.')}"
-                with self.assertRaisesRegex(RuntimeError, "resolves outside the seed"):
-                    assemble.assemble(inputs_root, steam)
-                self.nothing_outside()
+        secret.write_text("keep")
+        self.target().symlink_to(secret)
+        with self.assertRaises(FileExistsError):
+            place.install(self.inputs, self.root)
+        self.assertEqual(secret.read_text(), "keep")
 
 
 class Licences(unittest.TestCase):
@@ -940,29 +809,30 @@ class Licences(unittest.TestCase):
         self.assertEqual(licences.licence_names(text), ["BSD-3-clause", "GPL-2+", "MIT"])
         self.assertEqual(licences.licence_names("no header"), [])
 
-    def test_the_inventory_lists_packages_the_image_and_the_seed(self) -> None:
+    def test_the_inventory_lists_the_packages_the_image_and_the_one_file_of_valves(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             write(root / "var/lib/dpkg/status",
                   "Package: bash\nStatus: install ok installed\nVersion: 5.2\n\n"
                   "Package: gone\nStatus: deinstall ok config-files\nVersion: 1\n")
             write(root / "usr/share/doc/bash/copyright", "License: GPL-3+\n")
-            rows = licences.inventory(root, "1792618285")
+            rows = licences.inventory(root, "1794536281")
         self.assertEqual(rows[0], ("bash", "5.2", "GPL-3+"))
         self.assertNotIn("gone", [row[0] for row in rows])
-        self.assertEqual(rows[-1], ("steam-client-seed", "1792618285", "proprietary"))
+        self.assertEqual(rows[-1], ("steam-client-installer", "1794536281", "proprietary"))
+        self.assertEqual([row for row in rows if "steam" in row[0]], [rows[-1]])
 
 
-class Launcher(unittest.TestCase):
+class BootCommand(unittest.TestCase):
     def test_command_line_matches_the_appliance_contract(self) -> None:
         argv = boot.command(Path("/emulator"), Path("/new-root.erofs"), Path("/data.img"),
-                            "8G", "graphical.target", ["--video"], Path("/seed.erofs"))
+                            "8G", "graphical.target", ["--video"])
         self.assertIn("--execution-engine=gadgets", argv)
         self.assertIn("--audio", argv)
         self.assertIn("ubd0rc=/new-root.erofs", argv)
         self.assertIn("ubd1=/data.img", argv)
-        self.assertIn("ubd2rc=/seed.erofs", argv)
-        self.assertLess(argv.index("ubd1=/data.img"), argv.index("ubd2rc=/seed.erofs"))
+        self.assertEqual([argument for argument in argv if argument.startswith("ubd")],
+                         ["ubd0rc=/new-root.erofs", "ubd1=/data.img"], "the image is the only read-only disk")
         self.assertIn("init=/usr/local/libexec/kernarium-init", argv)
         self.assertIn("ro", argv)
         self.assertIn("--video", argv)
@@ -972,22 +842,23 @@ class Launcher(unittest.TestCase):
                          "--execution-engine=jit", "mem=1G"):
             with self.subTest(argument=argument), self.assertRaisesRegex(ValueError, "launcher controls"):
                 boot.command(Path("/emulator"), Path("/root.erofs"), Path("/data.img"),
-                             "8G", "graphical.target", [argument], Path("/seed.erofs"))
+                             "8G", "graphical.target", [argument])
 
-    def test_the_seed_is_a_required_option(self) -> None:
-        self.assertTrue(any(action.required and "--seed" in action.option_strings
-                            for action in boot.parser()._actions))
+    def test_there_is_no_seed_option(self) -> None:
+        options = {option for action in boot.parser()._actions for option in action.option_strings}
+        self.assertNotIn("--seed", options)
+        self.assertIn("--rootfs", options)
 
 
 class Provenance(unittest.TestCase):
-    def test_the_producer_sources_the_runtime_and_the_seed_are_recorded(self) -> None:
+    def test_the_producer_sources_the_graphics_runtime_and_the_installer_are_recorded(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory)
             prepared = base / "inputs"
             prepared.mkdir()
             (prepared / "inputs.json").write_text(json.dumps(
-                {"steam_channel": "", "steam_platform": "steamrt64", "steam_manifest_name": "steam_client_steamrt64",
-                 "payloads": [{"url": "https://example.invalid/pkg.zip", "file": str(prepared / "steam-packages/pkg.zip"),
+                {**lockfile.read_lock(),
+                 "payloads": [{"url": "https://example.invalid/pkg.zip", "file": str(prepared / "steam-installer/pkg.zip"),
                                "sha256": "11" * 32}],
                  "graphics_sources": [{"component": "mesa", "directory": str(prepared / "graphics-sources/mesa"),
                                        "commit": "22" * 20}]}))
@@ -995,26 +866,26 @@ class Provenance(unittest.TestCase):
             metadata = root / installer.METADATA.lstrip("/")
             metadata.parent.mkdir(parents=True)
             metadata.write_text(json.dumps({"mesa": {"patched_tree": "0" * 40}}))
-            seed = base / "seed"
-            for relative in ("steamrt64/steam", "steamrt64/steamwebhelper", "package/steam_client_steamrt64.manifest"):
-                write(seed / relative, "seed")
+            write(root / image.INSTALLER, "client")
             receipt = base / "receipt.json"
             receipt.write_text("{}")
             output = base / "provenance.json"
             with mock.patch.object(sys, "argv", [
-                    "provenance.py", "--inputs", str(prepared), "--root", str(root), "--seed", str(seed),
-                    "--graphics-receipt", str(receipt), "--home-mode", "overlay", "--output", str(output)]):
+                    "provenance.py", "--inputs", str(prepared), "--root", str(root),
+                    "--graphics-receipt", str(receipt), "--output", str(output)]):
                 record.main()
             recorded = json.loads(output.read_text())
         self.assertEqual(recorded["vulkan_runtime"]["mesa"]["patched_tree"], "0" * 40)
         self.assertEqual(recorded["vulkan_runtime_receipt_sha256"], hashlib.sha256(b"{}").hexdigest())
-        self.assertEqual(recorded["home_mode"], "overlay")
         self.assertEqual(recorded["payloads"], [{"url": "https://example.invalid/pkg.zip", "file": "pkg.zip",
                                                  "sha256": "11" * 32}])
         self.assertEqual(recorded["graphics_sources"], [{"component": "mesa", "commit": "22" * 20}])
-        self.assertEqual(set(recorded["steam_seed"]), {"client", "webhelper", "installed_manifest"})
+        self.assertEqual(recorded["steam_installer"], {"member_sha256": hashlib.sha256(b"client").hexdigest()})
+        self.assertNotIn("steam_seed", recorded)
+        self.assertNotIn("home_mode", recorded)
         self.assertIn("tools/rootfs/producer.sh", recorded["producer_sources"])
         self.assertIn(f"{PRODUCER}/build.sh", recorded["producer_sources"])
+        self.assertIn(f"{PRODUCER}/install-installer.py", recorded["producer_sources"])
         self.assertNotIn(f"{PRODUCER}/README.md", recorded["producer_sources"])
         sources = set(recorded["producer_sources"]) - {"tools/rootfs/producer.sh"}
         self.assertTrue(all(path.startswith(f"{PRODUCER}/") for path in sources))
@@ -1023,7 +894,7 @@ class Provenance(unittest.TestCase):
 
 
 class StorageStage(unittest.TestCase):
-    """The stage that mounts the data disk, the seed and Steam's overlay, with commands recorded."""
+    """The stage that mounts the data disk and places the installer, with commands recorded."""
 
     def setUp(self) -> None:
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -1039,6 +910,7 @@ class StorageStage(unittest.TestCase):
 
         self.enterContext(mock.patch.object(storage, "run", run))
         self.enterContext(mock.patch.object(storage.os, "chown", lambda *a, **k: None))
+        self.enterContext(mock.patch.object(storage.os, "sync", lambda: None))
 
     def test_the_layout_is_the_disk_policys(self) -> None:
         policy = json.loads((ROOT / PRODUCER / "metadata/disk-policy.json").read_text())
@@ -1093,37 +965,54 @@ class StorageStage(unittest.TestCase):
             self.assertEqual(storage.bind_user_var(self.data, var), ["log"])
         copy.assert_not_called()
 
-    def test_the_overlay_stacks_the_data_disk_on_the_seed(self) -> None:
-        steam = self.directory / "steam"
-        storage.mount_steam_overlay(self.data, steam)
-        (command,) = self.commands
-        self.assertEqual(command[:5], ("mount", "-t", "overlay", "overlay", "-o"))
-        options = command[5]
-        self.assertIn(f"lowerdir={storage.SEED_MOUNT}", options)
-        self.assertIn(f"upperdir={self.data}/steam/upper", options)
-        self.assertIn(f"workdir={self.data}/steam/work", options)
-        self.assertIn("redirect_dir=on", options)
-        self.assertEqual(command[6], str(steam))
-        self.assertEqual(oct((self.data / "steam/work").stat().st_mode & 0o777), "0o700")
+    def stage(self) -> tuple[Path, Path]:
+        """The image's installer on a stand-in image directory, and where it must land."""
+        image_directory = self.directory / "image"
+        write(image_directory / "installer/steamrt64/steam", "installer")
+        self.enterContext(mock.patch.object(storage, "IMAGE", image_directory))
+        self.enterContext(mock.patch.object(storage, "INSTALLER", image_directory / "installer"))
+        self.enterContext(mock.patch.object(storage, "STATUS", self.directory / "status"))
+        return image_directory / "installer/steamrt64/steam", self.data / storage.STEAM / "steamrt64/steam"
 
-    def test_the_overlay_falls_back_to_the_plain_form(self) -> None:
-        self.unmountable = "redirect_dir=on"
-        storage.mount_steam_overlay(self.data, self.directory / "steam")
-        self.assertEqual(len(self.commands), 2)
-        self.assertNotIn("redirect_dir", self.commands[1][5])
+    def test_a_new_home_gets_the_installer_and_nothing_else_of_steam(self) -> None:
+        _, client = self.stage()
+        storage.place_installer(self.data)
+        self.assertEqual(client.read_text(), "installer")
+        self.assertEqual(client.stat().st_mode & 0o777, 0o755)
+        self.assertEqual(sorted(path.relative_to(self.data / storage.STEAM).as_posix()
+                                for path in (self.data / storage.STEAM).rglob("*")),
+                         ["steamrt64", "steamrt64/steam"], "no staged name is left behind")
 
-    def test_an_overlay_that_cannot_be_mounted_is_an_error(self) -> None:
-        self.unmountable = "lowerdir"
-        with self.assertRaisesRegex(RuntimeError, "overlay"):
-            storage.mount_steam_overlay(self.data, self.directory / "steam")
+    def test_a_home_that_has_a_client_is_left_alone(self) -> None:
+        self.stage()
+        client = self.data / storage.STEAM / "steamrt64/steam"
+        write(client, "the client replaced its installer by updating itself")
+        storage.place_installer(self.data)
+        self.assertEqual(client.read_text(), "the client replaced its installer by updating itself")
 
-    def test_the_home_mode_is_read_from_the_image(self) -> None:
-        with mock.patch.object(storage, "IMAGE", self.directory):
-            (self.directory / "home-mode").write_text("copy\n")
-            self.assertEqual(storage.home_mode(), "copy")
-            (self.directory / "home-mode").write_text("symlink\n")
-            with self.assertRaisesRegex(RuntimeError, "home mode"):
-                storage.home_mode()
+    def test_a_home_whose_client_was_removed_gets_the_installer_again(self) -> None:
+        _, client = self.stage()
+        storage.place_installer(self.data)
+        client.unlink()
+        write(self.data / storage.STEAM / "steamapps/library", "games are kept")
+        storage.place_installer(self.data)
+        self.assertEqual(client.read_text(), "installer")
+        self.assertEqual((self.data / storage.STEAM / "steamapps/library").read_text(), "games are kept")
+
+    def test_the_installer_is_never_written_through_a_link_in_the_home(self) -> None:
+        self.stage()
+        outside = self.directory / "outside"
+        outside.mkdir()
+        client = self.data / storage.STEAM / "steamrt64/steam"
+        client.parent.mkdir(parents=True)
+        client.symlink_to(outside / "elsewhere")
+        storage.place_installer(self.data)
+        self.assertFalse((outside / "elsewhere").exists(), "a link that dangles counts as a client and is left")
+
+    def test_the_stage_places_the_installer_before_the_home_is_bound(self) -> None:
+        source = (OVERLAY / STORAGE).read_text()
+        body = source[source.index("def prepare()"):]
+        self.assertLess(body.index("place_installer(DATA)"), body.index('"mount", "--bind"'))
 
     def test_a_tree_is_seeded_once_and_keeps_its_modes(self) -> None:
         source = self.directory / "skel"

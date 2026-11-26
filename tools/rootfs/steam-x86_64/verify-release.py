@@ -30,7 +30,7 @@ def main(argv: list[str] | None = None) -> int:
     manifest = release.verify_release(
         arguments.release.resolve(), arguments.repository.resolve(), descriptor=arguments.acceptance)
     print(f"verified Deckarium image release {manifest['release_id']} "
-          f"({manifest['image']['compression']['variant']}, home {manifest['image']['home_mode']})")
+          f"({manifest['image']['compression']['variant']}, installer {manifest['installer']['member_sha256'][:12]})")
     return 0
 
 

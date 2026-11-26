@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 #
-# The tracked paths that decide a Deckarium image release: the bytes of its two
-# images or the fields of its manifest. publish-release.py records the Git
+# The tracked paths that decide a Deckarium image release: the bytes of its
+# image or the fields of its manifest. publish-release.py records the Git
 # object ID of every `input` row (a tree for a directory, a blob for a file) in
 # the release manifest, and the accepted descriptor repeats them. The release
 # build of an application compares them with the commit it archives
@@ -17,11 +17,11 @@
 #
 # kind	path	why
 input	tools/rootfs/producer.sh	the helpers every rootfs producer shares
-input	tools/rootfs/steam-x86_64/assemble-steam.py	assembles Valve's client into the seed
 input	tools/rootfs/steam-x86_64/build-graphics.sh	builds the guest graphics runtime
-input	tools/rootfs/steam-x86_64/build.sh	assembles the system root and both images
+input	tools/rootfs/steam-x86_64/build.sh	assembles the system root and its images
 input	tools/rootfs/steam-x86_64/enabled-units.txt	the units the image enables
 input	tools/rootfs/steam-x86_64/image_release.py	derives the manifest's tracked fields and its constants
+input	tools/rootfs/steam-x86_64/install-installer.py	places Valve's installer in the system tree
 input	tools/rootfs/steam-x86_64/licences.py	writes the licence inventory the release carries
 input	tools/rootfs/steam-x86_64/metadata/disk-policy.json	the data disk's layout version and capacity, shipped in the release as it is
 input	tools/rootfs/steam-x86_64/overlay	the files the image carries
@@ -31,9 +31,8 @@ input	tools/rootfs/steam-x86_64/prepare-inputs.py	fetches and verifies the build
 input	tools/rootfs/steam-x86_64/provenance.py	writes the provenance the release carries
 input	tools/rootfs/steam-x86_64/publish-release.py	writes the manifest fields and assembles the release
 input	tools/rootfs/steam-x86_64/run-in-root.sh	runs a command in a Debian root
-input	tools/rootfs/steam-x86_64/sources.json	the lock: the Debian snapshot, Valve's client and runtime, the graphics source list
+input	tools/rootfs/steam-x86_64/sources.json	the lock: the Debian snapshot, Valve's installer, the graphics source list
 input	tools/rootfs/steam-x86_64/splash	the splash renderer the image builds
-input	tools/rootfs/steam-x86_64/steam-client.manifest	the pinned Valve client manifest
 input	tools/rootfs/steam-x86_64/steam_inputs.py	the lock's parsers and package lists
 excluded	tools/rootfs/steam-x86_64/README.md	documentation
 excluded	tools/rootfs/steam-x86_64/accept-release.py	prints the acceptance text and installs a release
@@ -43,7 +42,7 @@ excluded	tools/rootfs/steam-x86_64/metadata/input-paths.tsv	this list
 excluded	tools/rootfs/steam-x86_64/metadata/release-manifest.schema.json	describes the manifest and decides none of it
 excluded	tools/rootfs/steam-x86_64/resolve-pins.py	proposes a lock; the lock itself is the input
 excluded	tools/rootfs/steam-x86_64/stage-system-image.py	stages the accepted release for an application
-excluded	tools/rootfs/steam-x86_64/verify-image.py	verifier: accepts or refuses a root and a seed
+excluded	tools/rootfs/steam-x86_64/verify-image.py	verifier: accepts or refuses a root
 excluded	tools/rootfs/steam-x86_64/verify-release.py	verifies a release
 input	tools/rootfs/vulkan/build-runtime.py	builds the runtime from the pinned sources
 input	tools/rootfs/vulkan/install-runtime.py	imports the runtime into the image root

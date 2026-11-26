@@ -21,9 +21,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--inputs", required=True, type=Path)
     parser.add_argument("--root", required=True, type=Path, help="the system image's tree")
-    parser.add_argument("--seed", required=True, type=Path, help="the seed image's tree")
     parser.add_argument("--graphics-receipt", type=Path)
-    parser.add_argument("--home-mode", required=True, choices=("overlay", "copy"))
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
     here = Path(__file__).resolve().parent
@@ -49,13 +47,8 @@ def main() -> None:
         recorded["vulkan_runtime"] = json.loads(graphics.read_text())
     if args.graphics_receipt is not None:
         recorded["vulkan_runtime_receipt_sha256"] = digest(args.graphics_receipt)
-    recorded["home_mode"] = args.home_mode
-    recorded["steam_seed"] = {
-        "client": digest(args.seed / "steamrt64/steam"),
-        "webhelper": digest(args.seed / "steamrt64/steamwebhelper"),
-        "installed_manifest": digest(
-            args.seed / "package" / f"{recorded['steam_manifest_name']}.manifest"),
-    }
+    # What the image carries of Valve's, read from the tree rather than the lock.
+    recorded["steam_installer"] = {"member_sha256": digest(args.root / "usr/share/uml-steam/installer" / recorded["steam_installer_member"])}
     args.output.write_text(json.dumps(recorded, indent=2) + "\n")
 
 
