@@ -346,12 +346,23 @@ class Publish(ReleaseCase):
         for name, data, message in (
                 ("the bare header", header, "does not account for the whole file"),
                 ("a padded header without inodes", fx.erofs("uml-steam-x86", b"", inodes=2), "inodes"),
-                ("a superblock that counts fewer blocks", fx.erofs("uml-steam-x86", b"tag", blocks=1), "whole file")):
+                ("a superblock that counts fewer blocks", fx.erofs("uml-steam-x86", b"tag", blocks=1), "whole file"),
+                # Codex probe: 8 KiB claiming 5,000 inodes, which cannot hold 5,000 x 32 bytes.
+                ("8 KiB claiming 5,000 inodes", fx.erofs("uml-steam-x86", b"tag", inodes=5000, table=False), "cannot hold"),
+                ("an inode table that starts beyond the file",
+                 fx.erofs("uml-steam-x86", bytes(32768 - 4096), inodes=1024, table=False, first_block=8), "cannot hold"),
+                ("one inode more than the file can hold",
+                 fx.erofs("uml-steam-x86", bytes(32768 - 4096), inodes=1025, table=False), "cannot hold")):
             with self.subTest(name):
                 self.fixture.replace_image(data)
                 with failure(self, message):
                     self.fixture.publish(release_id=slug(name))
         self.assertEqual(list(self.fixture.release_root.iterdir()), [])
+
+    def test_an_image_whose_inode_table_exactly_fits_is_accepted(self) -> None:
+        # 32,768 bytes hold 1,024 inodes of 32 bytes: the boundary of the geometry rule.
+        self.fixture.replace_image(fx.erofs("uml-steam-x86", bytes(32768 - 4096), inodes=1024, table=False))
+        self.fixture.publish(release_id="fits")
 
     # ---- the image published is the image audited
 

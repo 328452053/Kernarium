@@ -95,18 +95,23 @@ def commit(repo: Path, message: str) -> None:
     git(repo, "commit", "-q", "-m", message)
 
 
-def erofs(label: str, tag: bytes, *, block_bits: int = 12, algorithms: int = 1 << 3, inodes: int = 5000,
-          blocks: int | None = None) -> bytes:
+def erofs(label: str, tag: bytes, *, block_bits: int = 12, algorithms: int = 1 << 3, inodes: int = 1500,
+          blocks: int | None = None, table: bool = True, first_block: int = 0) -> bytes:
     """A labelled synthetic EROFS image with `tag` after its head to tell images apart.
 
-    The superblock accounts for the whole file (a header alone is not an image) and for `inodes`.
+    The superblock accounts for the whole file (a header alone is not an image), and the
+    file holds the 32-byte inode table `inodes` needs after block `first_block` (`table=False`
+    leaves it out: an image that claims inodes it cannot hold).
     """
     image = bytearray(synthetic_erofs_image(block_bits=block_bits, algorithms=algorithms))
     image[1024 + 64:1024 + 64 + 16] = label.encode().ljust(16, b"\0")
     image += tag
+    if table:
+        image += bytes(max(0, (first_block << block_bits) + inodes * 32 - len(image)))
     image += bytes(-len(image) % (1 << block_bits))
     struct.pack_into("<Q", image, 1024 + 16, inodes)
     struct.pack_into("<I", image, 1024 + 36, len(image) >> block_bits if blocks is None else blocks)
+    struct.pack_into("<I", image, 1024 + 40, first_block)
     return bytes(image)
 
 

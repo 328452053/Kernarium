@@ -102,6 +102,9 @@ MINIMUM_INODES = 1000
 # The image's own superblock must account for the whole file: a header alone is no image.
 EROFS_BLOCKS_OFFSET = 1024 + 36
 EROFS_INODES_OFFSET = 1024 + 16
+EROFS_META_BLKADDR_OFFSET = 1024 + 40
+# An inode is at least 32 bytes (the compact form) and the inode table lies inside the file.
+EROFS_INODE_BYTES = 32
 
 PREFIX = "DECKARIUM_IMAGE_ACCEPTED_"
 ACCEPTANCE_FIELDS = (
@@ -403,6 +406,9 @@ def check_image(release_root: Path, manifest: dict, relative: str, label: str, d
         fail(f"{label}'s superblock does not account for the whole file")
     if inodes < MINIMUM_INODES:
         fail(f"{label} holds {inodes} inodes: a Debian system image holds far more")
+    first_block = int.from_bytes(prefix[EROFS_META_BLKADDR_OFFSET:EROFS_META_BLKADDR_OFFSET + 4], "little")
+    if (first_block << superblock.block_size_bits) + inodes * EROFS_INODE_BYTES > record["size"]:
+        fail(f"{label} claims {inodes} inodes that its {record['size']} bytes cannot hold")
     if not superblock.compression_algorithms & (1 << android_image.EROFS_ALGORITHM_ZSTD):
         fail(f"{label} is not compressed with zstd")
     found = prefix[1024 + 64:1024 + 80].split(b"\0", 1)[0].decode("ascii", "replace")
