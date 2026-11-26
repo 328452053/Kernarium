@@ -53,7 +53,7 @@ sudo -n chown -R 0:0 "$builder/graphics/in"
 identity=()
 for role in AUTHOR COMMITTER; do
 	ident=$(git var "GIT_${role}_IDENT" 2>/dev/null) ||
-		fail "Git resolves no ${role} identity here: set user.name and user.email"
+		fail "Git resolves no ${role} identity here: configure a Git name and email for this user"
 	name=${ident%% <*}
 	email=${ident#*<}
 	identity+=("GIT_${role}_NAME=$name" "GIT_${role}_EMAIL=${email%%>*}")

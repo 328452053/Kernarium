@@ -65,7 +65,7 @@ def require_identity(patch_series: Any) -> None:
         name, email = environment.get(f"GIT_{role}_NAME", ""), environment.get(f"GIT_{role}_EMAIL", "")
         if not name or patch_series.placeholder_email(email):
             raise RuntimeError(
-                f"Git resolves no {role.lower()} identity for the replay commits: set user.name and user.email "
+                f"Git resolves no {role.lower()} identity for the replay commits: configure a Git name and email "
                 f"(or GIT_{role}_NAME and GIT_{role}_EMAIL) for the user that runs the build")
 
 
