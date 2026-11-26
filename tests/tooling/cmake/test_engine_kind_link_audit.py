@@ -157,6 +157,11 @@ X86_CEPHES = (
     "target_link_libraries(product PRIVATE "
     "${CMAKE_BINARY_DIR}/prefix/lib/libcephes_128bit.a)"
 )
+X86_INSTALL = (
+    "add_library(engine STATIC main.cpp)\n"
+    "install(TARGETS engine ARCHIVE DESTINATION lib)"
+)
+X86_INSTALL_PREFIX = "x86-64 runtime tree of UML_APPLE_PLATFORM="
 X86_SLICE = "UML_MAINLINE_KERNEL_SLICE:STRING=x86_64"
 ARM64_SLICE = "UML_MAINLINE_KERNEL_SLICE:STRING=arm64"
 X86_PREFIX = "x86-64 engine in a UML_APPLE_PLATFORM="
@@ -751,6 +756,22 @@ def main() -> int:
                  X86_SOFTFLOAT.split("\n", 1)[1],
                  X86_CEPHES.split("\n", 1)[1]],
                 (ARM64_SLICE,), None, None,
+            ),
+            # The iOS x86_64 runtime installs no archive of the engine; the
+            # macOS product and every arm64 tree still install theirs.
+            "x86-slice-install-ios": (
+                "ios", [X86_INSTALL], (X86_SLICE,), X86_INSTALL_PREFIX,
+                "installs target engine",
+            ),
+            "x86-slice-install-simulator": (
+                "ios-simulator", [X86_INSTALL], (X86_SLICE,),
+                X86_INSTALL_PREFIX, "installs target engine",
+            ),
+            "x86-install-macos": (
+                "macos", [X86_INSTALL], (X86_SLICE,), None, None,
+            ),
+            "arm64-install-ios": (
+                "ios", [X86_INSTALL], (ARM64_SLICE,), None, None,
             ),
             "x86-slice-jit-ios": (
                 "ios", [JIT_TARGET], (X86_SLICE,), JIT_PREFIX,

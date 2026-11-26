@@ -450,6 +450,19 @@ function(uml_audit_ios_x86_engine_scope TARGET_NAME TARGET_JSON)
     endforeach()
 endfunction()
 
+# The iOS runtime of the x86_64 slice is the one consumer of the x86-64 engine's
+# archives, and installs none of them: a tree that installs a target would
+# hand the engine to an installed consumer as a second public product.
+function(uml_audit_ios_x86_runtime_installs TARGET_NAME TARGET_JSON)
+    string(JSON INSTALL_PREFIX ERROR_VARIABLE INSTALL_ERROR
+        GET "${TARGET_JSON}" install prefix)
+    if(NOT INSTALL_ERROR)
+        message(FATAL_ERROR
+            "x86-64 runtime tree of UML_APPLE_PLATFORM=${APPLE_PLATFORM} "
+            "installs target ${TARGET_NAME}")
+    endif()
+endfunction()
+
 # The software GPU renderer is the iOS Simulator's alone: the Simulator has no
 # Metal 4 device for KosmicKrisp, so its product renders on the CPU, and no
 # other product may fall back to that. Outside an ios-simulator configuration
@@ -537,6 +550,12 @@ foreach(INDEX RANGE 0 ${TARGET_COUNT})
        NOT MAINLINE_KERNEL_SLICE STREQUAL "x86_64")
         list(GET TARGET_NAMES ${INDEX} AUDITED_TARGET_NAME)
         uml_audit_ios_x86_engine_scope("${AUDITED_TARGET_NAME}" "${TARGET_JSON}")
+    endif()
+    if(NOT APPLE_PLATFORM STREQUAL "macos" AND
+       MAINLINE_KERNEL_SLICE STREQUAL "x86_64")
+        list(GET TARGET_NAMES ${INDEX} AUDITED_TARGET_NAME)
+        uml_audit_ios_x86_runtime_installs(
+            "${AUDITED_TARGET_NAME}" "${TARGET_JSON}")
     endif()
     if(NOT APPLE_PLATFORM STREQUAL "ios-simulator")
         list(GET TARGET_NAMES ${INDEX} AUDITED_TARGET_NAME)
