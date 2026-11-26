@@ -24,6 +24,7 @@ import tempfile
 import types
 import unittest
 from unittest import mock
+import warnings
 import zipfile
 import zlib
 
@@ -841,6 +842,41 @@ class Containment(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, r"a/payload would be written outside the seed"):
                     assemble.extract_runtime(archive, self.steam)
                 self.nothing_outside()
+
+    def test_a_runtime_member_is_not_written_through_a_link_of_the_same_name(self) -> None:
+        secret = self.outside / "secret"
+        write(secret, "original")
+        (self.outside / "tree").mkdir()
+        (self.outside / "tree").chmod(0o700)
+        os.utime(self.outside / "tree", (1000, 1000))
+        for members in (
+                [("x", "link", str(secret)), ("x", "file", b"overwritten")],
+                [("x", "link", str(secret)), ("x", "hard", "elsewhere")],
+                [("elsewhere", "file", b"e"), ("x", "link", str(secret)), ("x", "hard", "elsewhere")],
+                [("x", "link", str(self.outside / "tree")), ("x", "dir", b"")]):
+            with self.subTest(members=members):
+                (self.steam / "x").unlink(missing_ok=True)
+                with self.assertRaisesRegex(RuntimeError, r"x would be written through a link"):
+                    assemble.extract_runtime(self.tar(members), self.steam)
+                self.assertEqual(secret.read_bytes(), b"original")
+                status = (self.outside / "tree").stat()
+                self.assertEqual((status.st_mode & 0o7777, status.st_mtime), (0o700, 1000))
+                self.assertEqual(sorted(path.name for path in self.outside.iterdir()), ["secret", "tree"])
+
+    def test_a_link_replaces_a_link_of_the_same_name_in_the_runtime(self) -> None:
+        assemble.extract_runtime(self.tar([("x", "link", "one"), ("x", "link", "two")]), self.steam)
+        self.assertEqual(os.readlink(self.steam / "x"), "two")
+
+    def test_a_package_file_replaces_a_link_of_the_same_name_and_writes_nothing_through_it(self) -> None:
+        secret = self.outside / "secret"
+        write(secret, "original")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")  # zipfile warns about the repeated name, which is the point
+            archive = self.zip([("x", str(secret), 0o120777), ("x", b"replacement", 0o100644)])
+        assemble.extract_package(archive, self.steam)
+        self.assertFalse((self.steam / "x").is_symlink())
+        self.assertEqual((self.steam / "x").read_bytes(), b"replacement")
+        self.assertEqual(secret.read_bytes(), b"original")
 
     def test_the_runtime_keeps_its_modes_and_its_links(self) -> None:
         archive = self.tar([(".", "dir", b""), ("real", "dir", b""), ("alias", "link", "real"),

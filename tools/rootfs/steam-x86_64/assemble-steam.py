@@ -127,7 +127,13 @@ def extract_runtime(archive: Path, steam: Path) -> None:
             for member in runtime:
                 parts = relative(member.name).parts
                 if parts:
-                    contain(root, steam.joinpath(*parts), member.name, archive.name)
+                    destination = steam.joinpath(*parts)
+                    contain(root, destination, member.name, archive.name)
+                    # tarfile opens a file, and sets the mode, owner and time of a
+                    # directory, through a link already at the name. Only a link
+                    # member replaces one (it removes the old entry first).
+                    if not member.issym() and destination.is_symlink():
+                        raise RuntimeError(f"{archive.name}: {member.name} would be written through a link")
                 if member.islnk():
                     target = relative(member.linkname)
                     if not resolves_inside(root, steam.joinpath(*target.parts)):
