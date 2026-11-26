@@ -24,6 +24,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 import types
 import unittest
 from unittest import mock
@@ -60,6 +61,7 @@ licences = load_tool("steam_x86_licences", f"{PRODUCER}/licences.py")
 place = load_tool("steam_x86_install_installer", f"{PRODUCER}/install-installer.py")
 storage = load_tool("steam_x86_storage", f"{PRODUCER}/overlay/{STORAGE}")
 session_launcher = load_tool("steam_x86_session_launcher", f"{PRODUCER}/overlay/{LAUNCHER}")
+real_big_picture_visible = session_launcher.big_picture_visible
 installer = load_tool("uml_vulkan_installer", "tools/rootfs/vulkan/install-runtime.py")
 AMD64, I386, AARCH64 = 62, 3, 183
 
@@ -472,6 +474,9 @@ class SessionLauncher(unittest.TestCase):
         self.runtime.mkdir()
         self.log = self.directory / ".local/share/Steam/logs/bootstrap_log.txt"
         self.log.parent.mkdir(parents=True)
+        self.client = self.directory / ".local/share/Steam/steamrt64/steam"
+        write(self.client, "installer")
+        self.signalled: list[tuple[int, int]] = []
         self.clock = 0.0
         self.sleeps: list[tuple[float, str]] = []
         self.started: list[str] = []
@@ -489,10 +494,18 @@ class SessionLauncher(unittest.TestCase):
         self.enterContext(mock.patch.object(session_launcher.time, "monotonic", lambda: self.clock))
         self.enterContext(mock.patch.object(session_launcher.time, "sleep", sleep))
         self.enterContext(mock.patch.object(session_launcher, "big_picture_visible", self.big_picture_visible))
+        self.enterContext(mock.patch.object(session_launcher, "signal_group", self.signal_group))
         self.enterContext(mock.patch.object(session_launcher, "centre_parked_pointer", lambda: None))
 
     def big_picture_visible(self) -> bool:
         return self.visible_after is not None and self.current is not None and self.current.polls > self.visible_after
+
+    def signal_group(self, process, number) -> bool:
+        """Record the group signals; the fake processes have no real group, so nothing is signalled."""
+        self.signalled.append((process.pid, number))
+        if number == signal.SIGTERM and process.returncode is None:
+            process.returncode = -15
+        return False
 
     def popen(self, argv, **_):
         if argv[0].endswith("kernarium-screen"):
@@ -507,9 +520,12 @@ class SessionLauncher(unittest.TestCase):
     def process(self, run):
         launcher = self
 
+        launcher.pids = getattr(launcher, "pids", 1000) + 1
+
         class Process:
             returncode = None
             polls = 0
+            pid = launcher.pids
 
             def poll(self):
                 if run is None:
@@ -517,7 +533,8 @@ class SessionLauncher(unittest.TestCase):
                 self.polls += 1
                 for line in run.get("script", {}).get(self.polls, []):
                     with launcher.log.open("a") as stream:
-                        stream.write(line + "\n")
+                        # A one-item tuple is written as it is, without its newline.
+                        stream.write(line[0] if isinstance(line, tuple) else line + "\n")
                 if self.returncode is None and self.polls > run.get("polls", 3):
                     self.returncode = run.get("code", 0)
                 return self.returncode
@@ -545,6 +562,8 @@ class SessionLauncher(unittest.TestCase):
             {"visible_after": 1, "polls": 5, "code": 0}]
         self.assertEqual(session_launcher.main(), 0)
         self.assertEqual(self.started, ["screen", "steam", "steam", "steam"], "the splash is started once")
+        self.assertEqual({number for _, number in self.signalled} - {signal.SIGTERM}, set(),
+                         "each client's whole group gets SIGTERM, none a stronger signal")
         retries = [(seconds, status) for seconds, status in self.sleeps if seconds == session_launcher.OFFLINE_RETRY_SECONDS]
         self.assertEqual(len(retries), 2)
         for _, status in retries:
@@ -581,6 +600,233 @@ class SessionLauncher(unittest.TestCase):
         self.assertEqual(session_launcher.main(), 1)
         self.assertGreaterEqual(self.clock, 500 + stall)
         self.assertLess(self.clock, 500 + stall + 5)
+
+    # ---- classification, deadline and log reading
+
+    def test_the_offline_refusal_is_offline_even_when_it_reads_fatal(self) -> None:
+        line = "[2026-11-26 15:46:01] Fatal Error: Steam needs to be online to update. Please confirm your network connection"
+        self.assertEqual(session_launcher.classify(line)[0], "offline")
+        startup = session_launcher.Startup(0.0)
+        self.assertIn("trying again", startup.note(line, 1.0)[0])
+        self.assertEqual(startup.terminal, "offline")
+        startup.note("Fatal Error: could not write the update to disk", 2.0)
+        self.assertEqual(startup.terminal, "fatal", "the last terminal word decides")
+        for line in ("non-fatal warning: retrying", "nonfatal", "Fatalistic"):
+            self.assertIsNone(session_launcher.classify(line), line)
+
+    def test_a_malformed_progress_line_cannot_raise(self) -> None:
+        for line in ("Downloading update (, of , KB)", "Downloading update (,1 of 2 KB)", "Downloading update (1 of KB)",
+                     "Downloading update (99999999999999999999999 of 0 KB)", "\x00\xff", ""):
+            with self.subTest(line=line):
+                session_launcher.classify(line)
+                session_launcher.progress(line)
+                session_launcher.Startup(0.0).note(line, 1.0)
+        self.assertEqual(session_launcher.classify("Downloading update (1,024 of 0 KB)")[2], None, "no division by zero")
+
+    def test_only_forward_progress_moves_the_deadline(self) -> None:
+        stall = session_launcher.STALL_SECONDS
+        startup = session_launcher.Startup(0.0)
+        startup.note("Downloading update (100 of 900 KB)", 10.0)
+        self.assertEqual(startup.deadline, 10.0 + stall)
+        for repeat in range(1, 50):
+            startup.note("Downloading update (100 of 900 KB)", 10.0 + repeat * 60)
+            startup.note("Downloading update (50 of 900 KB)", 10.0 + repeat * 60)
+            startup.note("non-fatal noise", 10.0 + repeat * 60)
+            startup.note("Downloading update (, of , KB)", 10.0 + repeat * 60)
+        self.assertEqual(startup.deadline, 10.0 + stall, "a repeated, smaller or empty report is no progress")
+        startup.note("Downloading update (101 of 900 KB)", 4000.0)
+        self.assertEqual(startup.deadline, 4000.0 + stall)
+        startup.note("Extracting package...", 5000.0)
+        self.assertEqual(startup.deadline, 5000.0 + stall, "a later phase is progress")
+        startup.note("Extracting package...", 5500.0)
+        self.assertEqual(startup.deadline, 5000.0 + stall, "the same phase again is not")
+        startup.note("Error: Steam needs to be online", 6000.0)
+        self.assertEqual(startup.deadline, 5000.0 + stall, "an error is not progress")
+
+    def test_a_log_line_arrives_whole_even_when_it_is_written_in_pieces_and_a_final_partial_line_is_read(self) -> None:
+        path = self.directory / "reader.log"
+        reader = session_launcher.LogReader(path)
+        self.assertEqual(reader.lines(), [])
+        with path.open("ab") as stream:
+            stream.write(b"Downloading update (1")
+        self.assertEqual(reader.lines(), [], "no newline yet")
+        with path.open("ab") as stream:
+            stream.write(b",024 of 2,048 KB)\r\nsecond\nthird, no newline")
+        self.assertEqual(reader.lines(), ["Downloading update (1,024 of 2,048 KB)", "second"])
+        self.assertEqual(reader.lines(), [])
+        self.assertEqual(reader.lines(final=True), ["third, no newline"])
+        path.write_bytes(b"restarted\n")
+        self.assertEqual(reader.lines(), ["restarted"], "a log that shrank is read from its start")
+        path.write_bytes(b"\xffbad\n")
+        self.assertEqual(reader.lines(), ["\ufffdbad"], "a byte that is not text is replaced, not raised")
+
+    def test_a_line_written_in_the_last_moment_before_the_exit_is_still_read(self) -> None:
+        # The line lands during the poll that reports the exit: only a read after the exit sees it.
+        self.runs = [{"polls": 1, "script": {2: [self.OFFLINE]}, "code": 1}, {"visible_after": 0, "polls": 2, "code": 0}]
+        self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(self.started.count("steam"), 2, "the late offline line made the exit an offline one")
+
+    def test_a_last_line_without_its_newline_is_read_once_the_client_has_exited(self) -> None:
+        self.runs = [{"polls": 1, "script": {2: [(self.OFFLINE,)]}, "code": 1}, {"visible_after": 0, "polls": 2, "code": 0}]
+        self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(self.started.count("steam"), 2, "the unterminated offline line still decided the exit")
+
+    def test_offline_is_retried_only_when_offline_was_the_last_word_and_the_client_exited_normally(self) -> None:
+        cases = {
+            "a fatal error after the offline line": ({"log": [self.OFFLINE, "Fatal Error: no space left"], "polls": 1, "code": 1}, 1),
+            "a crash by signal after the offline line": ({"log": [self.OFFLINE], "polls": 1, "code": -11}, -11),
+            "no offline line at all": ({"polls": 1, "code": 1}, 1),
+        }
+        for name, (run, expected) in cases.items():
+            with self.subTest(name):
+                self.started.clear()
+                self.runs = [run]
+                self.assertEqual(session_launcher.main(), expected)
+                self.assertEqual(self.started.count("steam"), 1, name)
+
+    def test_the_offline_message_wins_when_a_fatal_line_comes_first(self) -> None:
+        self.runs = [{"log": ["Fatal Error: could not write", self.OFFLINE], "polls": 0, "code": 1},
+                     {"visible_after": 0, "polls": 2, "code": 0}]
+        self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(self.started.count("steam"), 2)
+
+    def test_a_dead_splash_is_started_again_with_the_next_attempt(self) -> None:
+        self.runs = [{"log": [self.OFFLINE], "polls": 1, "code": 1}, {"visible_after": 0, "polls": 2, "code": 0}]
+        original = self.popen
+
+        def popen(argv, **options):
+            process = original(argv, **options)
+            if argv[0].endswith("kernarium-screen"):
+                process.returncode = 0  # the splash ended on its own
+            return process
+
+        with mock.patch.object(session_launcher.subprocess, "Popen", popen):
+            self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(self.started.count("screen"), 3, "the first start, then again for each of the two attempts")
+
+    def test_a_missing_installer_is_said_and_waited_for_without_starting_steam(self) -> None:
+        self.client.unlink()
+        self.runs = [{"visible_after": 0, "polls": 2, "code": 0}]
+        waits = []
+
+        def sleep(seconds: float) -> None:
+            waits.append((seconds, (self.runtime / "kernarium-install.status").read_text()))
+            if len(waits) == 2:
+                write(self.client, "installer")  # the data disk got room again
+
+        with mock.patch.object(session_launcher.time, "sleep", sleep):
+            self.assertEqual(session_launcher.main(), 0)
+        self.assertIn("installer is not on your data disk", waits[0][1])
+        self.assertEqual(self.started, ["screen", "steam"], "steam only once its binary exists")
+
+    def test_a_stalled_x_server_is_not_the_end_of_the_session(self) -> None:
+        for error in (subprocess.TimeoutExpired("xwininfo", 5), FileNotFoundError("xwininfo")):
+            with self.subTest(error=type(error).__name__), mock.patch.object(
+                    session_launcher.subprocess, "run", side_effect=error):
+                self.assertFalse(real_big_picture_visible())
+
+    def test_sigterm_runs_the_cleanup_and_stops_the_clients_whole_group(self) -> None:
+        self.runs = [{"polls": 10**9}]
+        sleeps = 0
+
+        def sleep(seconds: float) -> None:
+            nonlocal sleeps
+            sleeps += 1
+            if sleeps == 3:
+                signal.raise_signal(signal.SIGTERM)  # delivered to this process, handled by the launcher
+
+        with mock.patch.object(session_launcher.time, "sleep", sleep), self.assertRaises(SystemExit) as stopped:
+            session_launcher.main()
+        self.assertEqual(stopped.exception.code, 128 + signal.SIGTERM)
+        groups = {pid for pid, number in self.signalled if number == signal.SIGTERM}
+        self.assertEqual(len(groups), 2, "the client's group and the splash's group were both stopped")
+        self.assertEqual(signal.getsignal(signal.SIGTERM), signal.SIG_DFL, "the handler is put back")
+
+
+class SessionLauncherProcesses(unittest.TestCase):
+    """The launcher itself, with real processes: its children and everything they start are stopped."""
+
+    DRIVER = (
+        "import importlib.util, sys\n"
+        "spec = importlib.util.spec_from_file_location('launcher', sys.argv[1])\n"
+        "launcher = importlib.util.module_from_spec(spec); spec.loader.exec_module(launcher)\n"
+        "launcher.STEAM_COMMAND, launcher.SCREEN_COMMAND = sys.argv[2], sys.argv[3]\n"
+        "launcher.OFFLINE_RETRY_SECONDS = 1\n"
+        "launcher.big_picture_visible = lambda: False\n"
+        "raise SystemExit(launcher.main())\n")
+
+    def alive(self, pid: int) -> bool:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        return True
+
+    def wait_for(self, condition, what: str, seconds: float = 20) -> None:
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            if condition():
+                return
+            time.sleep(0.05)
+        self.fail(f"timed out waiting for {what}")
+
+    def test_children_and_what_they_started_are_stopped_across_an_offline_retry_and_a_sigterm(self) -> None:
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        home = directory / "home"
+        steam_dir = home / ".local/share/Steam"
+        (steam_dir / "logs").mkdir(parents=True)
+        (steam_dir / "steamrt64").mkdir()
+        (directory / "run").mkdir()
+        pids = directory / "pids"
+        fake_steam = directory / "fake-steam"
+        fake_steam.write_text(
+            "#!/bin/sh\n"
+            f'log="{steam_dir}/logs/bootstrap_log.txt"\n'
+            f'attempt=$(wc -l < "{pids}" 2>/dev/null || echo 0)\n'
+            "sleep 300 &\n"
+            f'echo "steam $$ $!" >> "{pids}"\n'
+            f'if [ "$(grep -c "^steam" "{pids}")" -le 1 ]; then\n'
+            '  echo "Error: Steam needs to be online to update." >> "$log"\n'
+            "  exit 1\n"
+            "fi\n"
+            "wait\n")
+        fake_screen = directory / "fake-screen"
+        fake_screen.write_text(f'#!/bin/sh\nsleep 300 &\necho "screen $$ $!" >> "{pids}"\nwait\n')
+        (steam_dir / "steamrt64/steam").write_text("x")
+        for script in (fake_steam, fake_screen):
+            script.chmod(0o755)
+        environment = {"PATH": os.environ["PATH"], "HOME": str(home), "XDG_RUNTIME_DIR": str(directory / "run")}
+        driver = subprocess.Popen([sys.executable, "-I", "-B", "-c", self.DRIVER, str(ROOT / PRODUCER / "overlay" / LAUNCHER),
+                                   str(fake_steam), str(fake_screen)], env=environment, start_new_session=True,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        known: set[int] = {driver.pid}
+
+        def recorded() -> list[tuple[str, int, int]]:
+            if not pids.exists():
+                return []
+            return [(role, int(a), int(b)) for role, a, b in (line.split() for line in pids.read_text().splitlines())]
+
+        try:
+            # The first client says it is offline, leaves a child behind and exits; the launcher stops that child and tries again.
+            self.wait_for(lambda: len([r for r in recorded() if r[0] == "steam"]) >= 2, "the second client")
+            first = [r for r in recorded() if r[0] == "steam"][0]
+            second = [r for r in recorded() if r[0] == "steam"][1]
+            screen = [r for r in recorded() if r[0] == "screen"][0]
+            known |= {first[1], first[2], second[1], second[2], screen[1], screen[2]}
+            self.wait_for(lambda: not self.alive(first[2]), "the first client's leftover child to be stopped")
+            self.assertTrue(self.alive(second[1]) and self.alive(second[2]) and self.alive(screen[1]))
+            self.assertIsNone(driver.poll(), "the launcher keeps running through the retry")
+            os.kill(driver.pid, signal.SIGTERM)
+            self.assertEqual(driver.wait(timeout=20), 128 + signal.SIGTERM)
+            self.wait_for(lambda: not any(self.alive(pid) for pid in known), "every process of the tree to be gone")
+        finally:
+            for pid in sorted(known | {pid for _, a, b in recorded() for pid in (a, b)}):
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.kill(pid, signal.SIGKILL)
+            if driver.poll() is None:
+                driver.kill()
+            driver.wait(timeout=10)
+
 
 class Lock(unittest.TestCase):
     def setUp(self) -> None:
