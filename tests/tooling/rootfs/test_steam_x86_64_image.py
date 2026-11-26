@@ -11,6 +11,7 @@ from __future__ import annotations
 __import__("sys").dont_write_bytecode = True
 
 import calendar
+import ctypes
 import hashlib
 import importlib.util
 import json
@@ -20,6 +21,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import types
 import unittest
 from unittest import mock
 import zipfile
@@ -86,6 +88,29 @@ def list_seed(seed: Path) -> None:
             else:
                 entries[relative] = (path.stat().st_size, 1000, zlib.crc32(path.read_bytes()))
     write(seed / "package/steam_client_steamrt64.installed", assemble.installed_listing(entries))
+
+
+def fake_xlib(pointer: tuple[int, int], size: tuple[int, int] = (1280, 720), display: int = 1):
+    """A libX11 stand-in that holds the pointer at `pointer` and records its warps."""
+    warps: list[tuple[int, int]] = []
+
+    def query_pointer(_display, _window, *replies):
+        replies[2]._obj.value, replies[3]._obj.value = pointer
+        return 1
+
+    lib = types.SimpleNamespace(
+        XOpenDisplay=lambda name: display,
+        XDefaultScreen=lambda _display: 0,
+        XDisplayWidth=lambda _display, _screen: size[0],
+        XDisplayHeight=lambda _display, _screen: size[1],
+        XRootWindow=lambda _display, _screen: 7,
+        XQueryPointer=query_pointer,
+        XWarpPointer=lambda _display, _source, _window, *rest: warps.append(tuple(rest[-2:])),
+        XSync=lambda _display, _discard: 1,
+        XCloseDisplay=lambda _display: warps.append(("closed",)))
+    for function in vars(lib).values():
+        function.restype = function.argtypes = None
+    return lib, warps
 
 
 def build_image(root: Path, seed: Path) -> None:
@@ -329,6 +354,13 @@ class ImageContract(unittest.TestCase):
         (self.root / "etc/udev/rules.d/70-uml-steam-input.rules").write_text("# nothing\n")
         self.refused("udev rules")
 
+    def test_the_pointer_rule_is_required(self) -> None:
+        rules = self.root / "etc/udev/rules.d/70-uml-vnc-tablet.rules"
+        rules.write_text("# nothing\n")
+        self.refused("makes the host's pointer a touchscreen")
+        rules.unlink()
+        self.refused("makes the host's pointer a touchscreen")
+
     def test_the_shutdown_unit_and_script_are_required(self) -> None:
         script = self.root / "usr/local/libexec/steam-shutdown"
         script.write_text("#!/bin/sh\nexit 0\n")
@@ -405,6 +437,32 @@ class Overlay(unittest.TestCase):
                          ("Steam needs to be online to update. Check your connection and restart.", None))
         self.assertEqual(session_launcher.progress("Update complete, launching Steam")[0],
                          "Steam is ready • starting Big Picture")
+
+    def test_a_parked_pointer_is_moved_to_the_middle_and_another_is_left_alone(self) -> None:
+        for pointer, expected in (((1279, 719), [(640, 360), ("closed",)]),
+                                  ((300, 200), [("closed",)])):
+            library, warps = fake_xlib(pointer)
+            with self.subTest(pointer=pointer), mock.patch.object(ctypes, "CDLL", return_value=library):
+                session_launcher.centre_parked_pointer()
+            self.assertEqual(warps, expected)
+
+    def test_a_missing_display_is_not_an_error(self) -> None:
+        library, warps = fake_xlib((1279, 719), display=0)
+        with mock.patch.object(ctypes, "CDLL", return_value=library):
+            session_launcher.centre_parked_pointer()
+        self.assertEqual(warps, [])
+
+    def test_the_launcher_asks_for_the_pointer_only_after_big_picture_is_visible(self) -> None:
+        source = (OVERLAY / LAUNCHER).read_text()
+        loop = source[source.index("if not visible and big_picture_visible():"):]
+        self.assertLess(loop.index("visible = True"), loop.index("centre_parked_pointer()"))
+        self.assertIn("POINTER_SETTLE_SECONDS", loop)
+
+    def test_the_hosts_tablet_is_classified_as_a_touchscreen(self) -> None:
+        rules = (OVERLAY / "etc/udev/rules.d/70-uml-vnc-tablet.rules").read_text()
+        for word in ('ATTRS{name}=="Darwin UML VNC Tablet"', 'ENV{ID_INPUT_MOUSE}=""',
+                     'ENV{ID_INPUT_TOUCHSCREEN}="1"'):
+            self.assertIn(word, rules)
 
     def test_the_place_for_the_gamepad_relay_is_documented(self) -> None:
         text = (ROOT / PRODUCER / "enabled-units.txt").read_text()

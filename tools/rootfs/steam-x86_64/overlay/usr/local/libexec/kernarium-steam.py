@@ -13,6 +13,10 @@ import subprocess
 import time
 
 
+# How long after Big Picture appears its pointer is kept out of Gamescope's parking pixel.
+POINTER_SETTLE_SECONDS = 60
+
+
 def progress(line: str) -> tuple[str, float | None] | None:
     downloaded = re.search(r"Downloading update \(([\d,]+) of ([\d,]+) KB\)", line, re.I)
     if downloaded:
@@ -45,6 +49,49 @@ def big_picture_visible() -> bool:
             if "Map State: IsViewable" in state.stdout:
                 return True
     return False
+
+
+def centre_parked_pointer() -> None:
+    """Move the X11 pointer from the screen's last pixel to the middle of the screen.
+
+    Gamescope parks the pointer in that pixel, outside Steam's content window,
+    and leaves the X11 input focus on the toplevel. X then delivers keys to the
+    window under the pointer, so Big Picture ignores the keyboard until the
+    first click. Gamescope parks it again as the windows settle, so this is
+    asked repeatedly for a while; a pointer anywhere else is left alone.
+    """
+    import ctypes
+
+    xlib = ctypes.CDLL("libX11.so.6")
+    pointer = ctypes.POINTER
+    xlib.XOpenDisplay.restype = ctypes.c_void_p
+    xlib.XOpenDisplay.argtypes = [ctypes.c_char_p]
+    display = xlib.XOpenDisplay(None)
+    if not display:
+        return
+    try:
+        xlib.XDefaultScreen.argtypes = [ctypes.c_void_p]
+        xlib.XDisplayWidth.argtypes = xlib.XDisplayHeight.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        xlib.XRootWindow.restype = ctypes.c_ulong
+        xlib.XRootWindow.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        xlib.XQueryPointer.argtypes = [ctypes.c_void_p, ctypes.c_ulong, pointer(ctypes.c_ulong),
+                                       pointer(ctypes.c_ulong), pointer(ctypes.c_int), pointer(ctypes.c_int),
+                                       pointer(ctypes.c_int), pointer(ctypes.c_int), pointer(ctypes.c_uint)]
+        xlib.XWarpPointer.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_int, ctypes.c_int,
+                                      ctypes.c_uint, ctypes.c_uint, ctypes.c_int, ctypes.c_int]
+        xlib.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        screen = xlib.XDefaultScreen(display)
+        root = xlib.XRootWindow(display, screen)
+        width, height = xlib.XDisplayWidth(display, screen), xlib.XDisplayHeight(display, screen)
+        reply = [ctypes.c_ulong(), ctypes.c_ulong(), ctypes.c_int(), ctypes.c_int(),
+                 ctypes.c_int(), ctypes.c_int(), ctypes.c_uint()]
+        xlib.XQueryPointer(display, root, *(ctypes.byref(value) for value in reply))
+        if (reply[2].value, reply[3].value) == (width - 1, height - 1):
+            xlib.XWarpPointer(display, 0, root, 0, 0, 0, 0, width // 2, height // 2)
+            xlib.XSync(display, 0)
+    finally:
+        xlib.XCloseDisplay.argtypes = [ctypes.c_void_p]
+        xlib.XCloseDisplay(display)
 
 
 def stop(process: subprocess.Popen) -> None:
@@ -83,6 +130,7 @@ def main() -> int:
             client = subprocess.Popen(["/usr/local/bin/steam", *options])
             deadline = time.monotonic() + 1800
             visible = False
+            unparked_until = 0.0
             while True:
                 if not visible and time.monotonic() >= deadline:
                     display("Steam startup timed out. Check your connection and restart.")
@@ -104,6 +152,12 @@ def main() -> int:
                 if not visible and big_picture_visible():
                     visible = True
                     stop(screen)
+                    unparked_until = time.monotonic() + POINTER_SETTLE_SECONDS
+                if visible and time.monotonic() < unparked_until:
+                    try:
+                        centre_parked_pointer()
+                    except OSError:
+                        pass
                 time.sleep(0.5)
             # Steam's bootstrap updater exits after replacing itself. Restart
             # that completed update, but do not override a user's normal Quit.

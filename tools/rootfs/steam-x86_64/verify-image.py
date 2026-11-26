@@ -149,6 +149,10 @@ def check_contract(root: Path) -> None:
     rules = root / "etc/udev/rules.d/70-uml-steam-input.rules"
     if not rules.is_file() or not all(word in rules.read_text() for word in ("uinput", "hidraw")):
         raise RuntimeError("the udev rules for Steam's controllers are absent or incomplete")
+    tablet = root / "etc/udev/rules.d/70-uml-vnc-tablet.rules"
+    if not tablet.is_file() or not all(
+            word in tablet.read_text() for word in ("Darwin UML VNC Tablet", 'ENV{ID_INPUT_TOUCHSCREEN}="1"')):
+        raise RuntimeError("the udev rule that makes the host's pointer a touchscreen is absent or incomplete")
     unit = root / "etc/systemd/system/steam-shutdown.service"
     script = root / "usr/local/libexec/steam-shutdown"
     if (not unit.is_file() or "ExecStop=/usr/local/libexec/steam-shutdown" not in unit.read_text()
