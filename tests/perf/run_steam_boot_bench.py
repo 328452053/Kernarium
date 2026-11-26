@@ -22,7 +22,8 @@ before the console exists, so it is recovered from the progress file's
 modification time rather than observed live.
 
 Run ``--help`` for the measurement knobs. A campaign over two images is
-counterbalanced (ABBA) and strictly sequential.
+counterbalanced (ABBA) and strictly sequential. The guest's audio device is
+present, but its output goes to the null sink unless ``--host-audio`` is given.
 """
 
 from __future__ import annotations
@@ -221,9 +222,13 @@ class SteamGuest(ConsoleProcess):
                  userdata: pathlib.Path, memory: str, cpus: int,
                  engine: str, init: str, extra: list[str],
                  transcript_path: pathlib.Path,
-                 activity_log: pathlib.Path | None = None) -> None:
+                 activity_log: pathlib.Path | None = None,
+                 host_audio: bool = False) -> None:
+        # The guest's audio device stays, so timing is unchanged, but its
+        # output goes to the null sink unless the host's output is asked for.
         self._argv = [
-            str(emulator), f"--execution-engine={engine}", "--audio", "--video",
+            str(emulator), f"--execution-engine={engine}", "--audio",
+            *([] if host_audio else ["--audio-output=null"]), "--video",
             "--gpu-display=vnc", "--gpu-vnc-port=0",
             f"ubd0rc={rootfs}", f"ubd1={userdata}", "root=/dev/ubda",
             "rootfstype=erofs", "ro", f"init={init}", f"mem={memory}",
@@ -460,7 +465,8 @@ def one_boot(image: dict[str, object], userdata: pathlib.Path,
     guest = SteamGuest(
         pathlib.Path(str(image["emulator"])), pathlib.Path(str(image["rootfs"])),
         userdata, options.memory, options.cpus, options.engine, options.init,
-        list(image["extra"]), transcript, activity_log)
+        list(image["extra"]), transcript, activity_log,
+        host_audio=options.host_audio)
     record: dict[str, object] = {
         "boot": label,
         "command_line": guest.command_line,
@@ -794,6 +800,9 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--shutdown-timeout", type=float, default=180)
     parser.add_argument("--retries", type=int, default=2,
                         help="retries for a classified boot flake (default: 2)")
+    parser.add_argument("--host-audio", action="store_true",
+                        help="play the guest's audio on the host's output "
+                             "(default: the null sink, silent)")
     parser.add_argument("--keep-disks", action="store_true",
                         help="retain every run's user-data disk for inspection")
     parser.add_argument("--discard-failed-disks", action="store_true",

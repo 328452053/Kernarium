@@ -24,6 +24,7 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+import time
 
 
 HARNESS = (
@@ -55,6 +56,7 @@ def options(output_dir: pathlib.Path, **overrides) -> argparse.Namespace:
         "poll_seconds": 2.0,
         "keep_disks": False,
         "discard_failed_disks": False,
+        "host_audio": False,
     }
     settings.update(overrides)
     return argparse.Namespace(**settings)
@@ -322,6 +324,36 @@ def check_update_failure(harness) -> list[str]:
     return failures
 
 
+def check_audio_output(harness) -> list[str]:
+    """The guest is silent on the host unless the host's output is asked for."""
+    failures: list[str] = []
+    for host_audio, expected in ((False, ["--audio", "--audio-output=null"]), (True, ["--audio"])):
+        with tempfile.TemporaryDirectory() as name:
+            directory = pathlib.Path(name)
+            emulator = directory / "emulator"
+            emulator.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$@\" > '{directory}/argv'\nexit 0\n")
+            emulator.chmod(0o755)
+            guest = harness.SteamGuest(
+                emulator, pathlib.Path("/dev/null"), directory / "userdata.img", "8G", 4, "gadgets",
+                "/usr/local/libexec/kernarium-init", [], directory / "boot.log", host_audio=host_audio)
+            try:
+                for _ in range(100):
+                    if (directory / "argv").is_file():
+                        break
+                    time.sleep(0.1)
+            finally:
+                guest.close()
+            argv = (directory / "argv").read_text().split() if (directory / "argv").is_file() else []
+            audio = [argument for argument in argv if argument.startswith("--audio")]
+            if audio != expected:
+                failures.append(f"host_audio={host_audio} gave {audio}, expected {expected}")
+    parsed = subprocess.run((sys.executable, "-B", str(HARNESS), "--help"), check=False,
+                            capture_output=True, text=True).stdout
+    if "--host-audio" not in parsed:
+        failures.append("--host-audio is not an option")
+    return failures
+
+
 def main() -> int:
     harness = load_harness()
     failures: list[str] = []
@@ -332,12 +364,13 @@ def main() -> int:
     failures += check_cpus(harness)
     failures += check_console(harness)
     failures += check_update_failure(harness)
+    failures += check_audio_output(harness)
     if failures:
         for failure in failures:
             print(f"steam boot bench: {failure}", file=sys.stderr)
         return 1
     print("steam boot bench contract passed "
-          "(cleanup, counterbalancing, dry run, summarize, vCPUs, console, update failure)")
+          "(cleanup, counterbalancing, dry run, summarize, vCPUs, console, update failure, audio output)")
     return 0
 
 
