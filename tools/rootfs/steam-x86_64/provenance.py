@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Record the actual producer sources and the installed Steam client identity."""
+"""Record the actual producer sources and the identity of what the image carries."""
 
 from __future__ import annotations
 
@@ -20,15 +20,19 @@ def digest(path: Path) -> str:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--inputs", required=True, type=Path)
-    parser.add_argument("--root", required=True, type=Path)
+    parser.add_argument("--root", required=True, type=Path, help="the system image's tree")
+    parser.add_argument("--seed", required=True, type=Path, help="the seed image's tree")
+    parser.add_argument("--graphics-receipt", type=Path)
+    parser.add_argument("--home-mode", required=True, choices=("overlay", "copy"))
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
     here = Path(__file__).resolve().parent
     repository = here.parents[2]
     recorded = json.loads((args.inputs / "inputs.json").read_text())
     sources = sorted(path for path in here.rglob("*")
-                     if path.is_file() and path.name != "README.md")
-    # build.sh and seal-image.sh source the helpers every rootfs producer shares.
+                     if path.is_file() and path.name != "README.md"
+                     and "__pycache__" not in path.parts)
+    # build.sh and the sealing helpers source what every rootfs producer shares.
     sources.append(here.parent / "producer.sh")
     recorded["producer_sources"] = {path.relative_to(repository).as_posix(): digest(path)
                                     for path in sources}
@@ -37,12 +41,14 @@ def main() -> None:
     graphics = args.root / "usr/share/uml-vulkan/guest-runtime.json"
     if graphics.is_file():
         recorded["vulkan_runtime"] = json.loads(graphics.read_text())
-    steam = args.root / "usr/share/uml-steam/home/uml/.local/share/Steam"
+    if args.graphics_receipt is not None:
+        recorded["vulkan_runtime_receipt_sha256"] = digest(args.graphics_receipt)
+    recorded["home_mode"] = args.home_mode
     recorded["steam_seed"] = {
-        "client": digest(steam / "steamrt64/steam"),
-        "webhelper": digest(steam / "steamrt64/steamwebhelper"),
+        "client": digest(args.seed / "steamrt64/steam"),
+        "webhelper": digest(args.seed / "steamrt64/steamwebhelper"),
         "installed_manifest": digest(
-            steam / "package" / f"steam_client_{recorded['steam_channel']}_{recorded['steam_platform']}.manifest"),
+            args.seed / "package" / f"{recorded['steam_manifest_name']}.manifest"),
     }
     args.output.write_text(json.dumps(recorded, indent=2) + "\n")
 

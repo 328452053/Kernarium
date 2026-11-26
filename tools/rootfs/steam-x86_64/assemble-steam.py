@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Install the verified x86-64 Steam seed and its native client runtime."""
+"""Assemble the verified x86-64 Steam client seed: the tree the seed image holds.
+
+The seed is Valve's client as its updater would have left it. It is one release
+behind the channel's current publication, and the client updates itself in the
+data disk's overlay.
+"""
 
 from __future__ import annotations
 
@@ -11,10 +16,40 @@ import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
-import shutil
 import stat
-import subprocess
+import tarfile
 import zipfile
+
+
+def safe_member(name: str) -> PurePosixPath:
+    path = PurePosixPath(name)
+    if path.is_absolute() or ".." in path.parts:
+        raise RuntimeError(f"unsafe Steam package path: {name}")
+    return path
+
+
+def extract_package(archive: Path, steam: Path) -> None:
+    """Extract one zip package the way `unzip -o` would: modes kept, links restored."""
+    with zipfile.ZipFile(archive) as package:
+        for member in package.infolist():
+            relative = safe_member(member.filename)
+            destination = steam.joinpath(*relative.parts)
+            mode = member.external_attr >> 16
+            if member.is_dir():
+                destination.mkdir(parents=True, exist_ok=True)
+                continue
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            if stat.S_ISLNK(mode):
+                destination.unlink(missing_ok=True)
+                os.symlink(package.read(member).decode("utf-8"), destination)
+                continue
+            if destination.is_symlink():
+                destination.unlink()
+            with package.open(member) as source, destination.open("wb") as output:
+                while chunk := source.read(1 << 20):
+                    output.write(chunk)
+            if mode & 0o777:
+                destination.chmod(mode & 0o777)
 
 
 def assemble(inputs: Path, steam: Path) -> None:
@@ -27,13 +62,9 @@ def assemble(inputs: Path, steam: Path) -> None:
         with archive.open("rb") as stream:
             if hashlib.file_digest(stream, "sha256").hexdigest() != entry["sha256"]:
                 raise RuntimeError(f"Steam package changed: {archive.name}")
-        with zipfile.ZipFile(archive) as package:
-            for member in package.infolist():
-                path = PurePosixPath(member.filename)
-                if path.is_absolute() or ".." in path.parts:
-                    raise RuntimeError(f"unsafe Steam package path: {member.filename}")
-        subprocess.run(["unzip", "-qo", str(archive), "-d", str(steam)], check=True)
-    subprocess.run(["tar", "-xf", str(inputs / "steam-runtime.tar.xz"), "-C", str(steam)], check=True)
+        extract_package(archive, steam)
+    with tarfile.open(inputs / "steam-runtime.tar.xz") as runtime:
+        runtime.extractall(steam, filter="fully_trusted")
     for path in steam.rglob("*"):
         if not path.is_file() or path.is_symlink():
             continue
@@ -43,15 +74,19 @@ def assemble(inputs: Path, steam: Path) -> None:
             path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     package = steam / "package"
     package.mkdir(exist_ok=True)
-    (package / "beta").write_text(receipt["steam_channel"] + "\n")
-    shutil.copy2(inputs / "steam-client.manifest",
-                 package / f"steam_client_{receipt['steam_channel']}_{receipt['steam_platform']}.manifest")
+    # A client on Valve's default channel has no beta file; any other names its channel.
+    if receipt["steam_channel"]:
+        (package / "beta").write_text(receipt["steam_channel"] + "\n")
+    # The tracked manifest is the lock's pin, byte for byte.
+    (package / f"{receipt['steam_manifest_name']}.manifest").write_bytes(
+        (Path(__file__).resolve().parent / "steam-client.manifest").read_bytes())
     # The native updater owns its .installed manifest and first-run state.
     if not (steam / "steamrt64/steam").is_file():
         raise RuntimeError("Steam seed is missing the native x86-64 steamrt client")
     # The image launches the native client directly. Keep Valve's own selector
     # consistent with that choice for anyone who runs steam.sh by hand.
     (steam / ".steam-enable-steamrt64-client").touch()
+    (steam / "compatibilitytools.d").mkdir(exist_ok=True)
     ibus = list(steam.glob("steam-runtime-steamrt-amd64/**/files/lib/x86_64-linux-gnu/libibus-1.0.so.5.*"))
     if len(ibus) != 1:
         raise RuntimeError("Steam client runtime must contain one libibus provider")

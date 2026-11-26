@@ -1,40 +1,56 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Exercise the pure x86-64 Steam appliance audit, seed pinning, and launcher."""
+"""The Deckarium image producer: lock, audit, storage stage, launcher and provenance.
+
+Nothing here builds an image: each case works on a synthetic tree, a synthetic
+repository or a recorded command list.
+"""
 
 from __future__ import annotations
 
 __import__("sys").dont_write_bytecode = True
 
+import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
 from unittest import mock
+import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[3]
 PRODUCER = "tools/rootfs/steam-x86_64"
+OVERLAY = ROOT / PRODUCER / "overlay"
 SESSION = "usr/local/bin/steam-gaming-session"
 LAUNCHER = "usr/local/libexec/kernarium-steam.py"
-STEAM = "usr/share/uml-steam/home/uml/.local/share/Steam"
+STORAGE = "usr/local/libexec/kernarium-storage.py"
+sys.path.insert(0, str(ROOT / PRODUCER))
+import steam_inputs as lockfile  # noqa: E402
 
 
 def load_tool(name: str, relative: str):
     spec = importlib.util.spec_from_file_location(name, ROOT / relative)
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
     spec.loader.exec_module(module)
     return module
 
 
 image = load_tool("steam_x86_image", f"{PRODUCER}/verify-image.py")
-inputs = load_tool("steam_x86_inputs", f"{PRODUCER}/prepare-inputs.py")
+inputs = load_tool("steam_x86_inputs_tool", f"{PRODUCER}/prepare-inputs.py")
 boot = load_tool("steam_x86_boot", f"{PRODUCER}/boot.py")
 record = load_tool("steam_x86_provenance", f"{PRODUCER}/provenance.py")
+licences = load_tool("steam_x86_licences", f"{PRODUCER}/licences.py")
+assemble = load_tool("steam_x86_assemble", f"{PRODUCER}/assemble-steam.py")
+storage = load_tool("steam_x86_storage", f"{PRODUCER}/overlay/{STORAGE}")
 installer = load_tool("uml_vulkan_installer", "tools/rootfs/vulkan/install-runtime.py")
+AMD64, I386, AARCH64 = 62, 3, 183
 
 
 def write_elf(path: Path, machine: int) -> None:
@@ -45,173 +61,596 @@ def write_elf(path: Path, machine: int) -> None:
     path.write_bytes(data)
 
 
-AMD64, I386, AARCH64 = 62, 3, 183
+def write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+
+
+def build_image(root: Path, seed: Path) -> None:
+    """A system tree and a seed tree that satisfy every check, from the real overlay files."""
+    for relative in (*image.REQUIRED_ELF, *image.REQUIRED_LIBRARIES):
+        write_elf(root / relative, AMD64)
+    for relative in image.REQUIRED_SEED_ELF:
+        write_elf(seed / relative, AMD64)
+    write(root / "usr/local/bin/steam", 'exec "$steam/steamrt64/steam" "$@"\n')
+    write(root / "etc/udev/rules.d/70-uml-virtio-video.rules", 'SUBSYSTEM=="video4linux", SYMLINK+="video-dec%n"\n')
+    write(root / "usr/share/vulkan/icd.d/virtio_icd.json", "{}\n")
+    for path in OVERLAY.rglob("*"):
+        if not path.is_file() or path.is_symlink():
+            continue
+        relative = path.relative_to(OVERLAY)
+        if relative.as_posix() in (SESSION, LAUNCHER, STORAGE, "usr/local/libexec/steam-shutdown") \
+                or relative.parts[:2] in (("etc", "udev"), ("etc", "systemd")):
+            destination = root / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes(path.read_bytes())
+            destination.chmod(path.stat().st_mode & 0o777)
+    for unit in (ROOT / PRODUCER / "enabled-units.txt").read_text().splitlines():
+        if unit.strip() and not unit.startswith("#"):
+            write(root / "etc/systemd/system/graphical.target.wants" / unit.strip(), "")
+    policy = json.loads((ROOT / PRODUCER / "metadata/disk-policy.json").read_text())
+    write(root / "usr/share/uml-steam/data-layout", f"{policy['data_layout']}\n")
+    write(root / "usr/share/uml-steam/home-mode", "overlay\n")
+    (root / "usr/share/uml-steam/seed").mkdir(parents=True, exist_ok=True)
+    for name in image.USER_VAR:
+        (root / "var" / name).mkdir(parents=True, exist_ok=True)
+    skeleton = root / "usr/share/uml-steam/home-skel/uml/.steam"
+    skeleton.mkdir(parents=True, exist_ok=True)
+    (skeleton / "steam").symlink_to("../.local/share/Steam")
+    library = root / "usr/lib/x86_64-linux-gnu/libvulkan.so.1.4.0"
+    write_elf(library, AMD64)
+    write(root / "usr/share/uml-vulkan/guest-runtime.json", json.dumps({
+        "architecture": {"debian": "amd64"},
+        "installed_files": [{"path": "/usr/lib/x86_64-linux-gnu/libvulkan.so.1.4.0",
+                             "sha256": hashlib.sha256(library.read_bytes()).hexdigest()}],
+        "symlinks": {}}))
 
 
 class ImageAudit(unittest.TestCase):
     def setUp(self) -> None:
-        self.directory = tempfile.TemporaryDirectory()
-        self.addCleanup(self.directory.cleanup)
-        self.root = Path(self.directory.name)
-        for relative in image.REQUIRED_ELF:
-            write_elf(self.root / relative, AMD64)
-        for relative in image.REQUIRED_LIBRARIES:
-            write_elf(self.root / relative, AMD64)
-        launcher = self.root / "usr/local/bin/steam"
-        launcher.parent.mkdir(parents=True, exist_ok=True)
-        launcher.write_text('exec "$steam/steamrt64/steam" "$@"\n')
-        rule = self.root / "etc/udev/rules.d/70-uml-virtio-video.rules"
-        rule.parent.mkdir(parents=True, exist_ok=True)
-        rule.write_text('SUBSYSTEM=="video4linux", SYMLINK+="video-dec%n"\n')
-        icd = self.root / "usr/share/vulkan/icd.d/virtio_icd.json"
-        icd.parent.mkdir(parents=True, exist_ok=True)
-        icd.write_text("{}\n")
-        # The real session and launcher, so the audit is applied to what the
-        # image actually installs.
-        for relative in (SESSION, LAUNCHER):
-            destination = self.root / relative
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            destination.write_text((ROOT / PRODUCER / "overlay" / relative).read_text())
+        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.root = self.directory / "root"
+        self.seed = self.directory / "seed"
+        build_image(self.root, self.seed)
+
+    def audit(self):
+        return image.inventory(self.root, self.seed)
 
     def test_complete_image_is_accepted(self) -> None:
-        entries = image.inventory(self.root)
+        entries = self.audit()
         self.assertTrue(entries)
         self.assertTrue(all(row[2] == "AMD64" for row in entries))
+        self.assertIn(("seed:steamrt64/steam", "ELF", "AMD64"), entries)
 
-    def test_bundled_steam_i386_is_retained_but_system_i386_is_rejected(self) -> None:
-        write_elf(self.root / STEAM / "steamrt64/pv-runtime/lib/libsteam.so", I386)
-        self.assertIn((f"{STEAM}/steamrt64/pv-runtime/lib/libsteam.so", "ELF", "I386"),
-                      image.inventory(self.root))
+    def test_bundled_steam_i386_is_retained_in_the_seed_only(self) -> None:
+        write_elf(self.seed / "steamrt64/pv-runtime/lib/libsteam.so", I386)
+        self.assertIn(("seed:steamrt64/pv-runtime/lib/libsteam.so", "ELF", "I386"), self.audit())
         write_elf(self.root / "usr/lib/i386-linux-gnu/libc.so.6", I386)
         with self.assertRaisesRegex(RuntimeError, "system i386"):
-            image.inventory(self.root)
+            self.audit()
 
-    def test_foreign_architecture_is_rejected(self) -> None:
+    def test_a_seed_file_outside_the_bundled_paths_cannot_be_i386(self) -> None:
+        write_elf(self.seed / "stray/libx.so", I386)
+        with self.assertRaisesRegex(RuntimeError, "system i386"):
+            self.audit()
+
+    def test_foreign_architecture_is_rejected_in_the_system_and_the_seed(self) -> None:
         write_elf(self.root / "usr/bin/foreign", AARCH64)
         with self.assertRaisesRegex(RuntimeError, "foreign ELF"):
-            image.inventory(self.root)
+            self.audit()
+        (self.root / "usr/bin/foreign").unlink()
+        write_elf(self.seed / "steamrt64/foreign", AARCH64)
+        with self.assertRaisesRegex(RuntimeError, "foreign ELF"):
+            self.audit()
 
-    def test_native_client_is_required(self) -> None:
-        write_elf(self.root / STEAM / "steamrt64/steam", I386)
+    def test_native_client_is_required_in_the_seed(self) -> None:
+        write_elf(self.seed / "steamrt64/steam", I386)
         with self.assertRaisesRegex(RuntimeError, "absent or foreign"):
-            image.inventory(self.root)
+            self.audit()
+
+    def test_the_system_image_holds_nothing_of_valves(self) -> None:
+        for name in ("steamwebhelper", "libcef.so", "steamrt64"):
+            with self.subTest(name=name):
+                path = self.root / "usr/share/stray" / name
+                write_elf(path, AMD64)
+                with self.assertRaisesRegex(RuntimeError, "files of Valve's"):
+                    self.audit()
+                path.unlink()
 
     def test_bundled_compatibility_tool_is_rejected(self) -> None:
         (self.root / "opt/proton").mkdir(parents=True)
         with self.assertRaisesRegex(RuntimeError, "no compatibility tool"):
-            image.inventory(self.root)
+            self.audit()
 
     def test_desktop_environment_is_rejected(self) -> None:
         write_elf(self.root / "usr/bin/startplasma-wayland", AMD64)
         with self.assertRaisesRegex(RuntimeError, "desktop environment"):
-            image.inventory(self.root)
+            self.audit()
 
     def test_video_decode_wiring_is_required(self) -> None:
-        session = self.root / SESSION
-        session.write_text("#!/bin/sh\nexec true\n")
+        (self.root / SESSION).write_text("#!/bin/sh\nexec true\n")
         with self.assertRaisesRegex(RuntimeError, "does not select"):
-            image.inventory(self.root)
+            self.audit()
 
     def test_launcher_must_enable_vaapi_decode(self) -> None:
-        launcher = self.root / LAUNCHER
-        launcher.write_text('subprocess.Popen(["/usr/local/bin/steam", "-gamepadui"])\n')
+        (self.root / LAUNCHER).write_text('subprocess.Popen(["/usr/local/bin/steam", "-gamepadui"])\n')
         with self.assertRaisesRegex(RuntimeError, "never enables VA-API"):
-            image.inventory(self.root)
+            self.audit()
 
     def test_installed_vulkan_runtime_must_match_its_record(self) -> None:
-        library = self.root / "usr/lib/x86_64-linux-gnu/libvulkan.so.1.4.0"
-        write_elf(library, AMD64)
         metadata = self.root / "usr/share/uml-vulkan/guest-runtime.json"
-        metadata.parent.mkdir(parents=True, exist_ok=True)
-        metadata.write_text(json.dumps({
-            "architecture": {"debian": "amd64"},
-            "installed_files": [{"path": "/usr/lib/x86_64-linux-gnu/libvulkan.so.1.4.0",
-                                 "sha256": "00" * 32}],
-            "symlinks": {}}))
+        recorded = json.loads(metadata.read_text())
+        recorded["installed_files"][0]["sha256"] = "00" * 32
+        metadata.write_text(json.dumps(recorded))
         with self.assertRaisesRegex(RuntimeError, "Vulkan runtime differs"):
-            image.inventory(self.root)
+            self.audit()
+
+    def test_the_guest_graphics_runtime_is_required(self) -> None:
+        (self.root / "usr/share/uml-vulkan/guest-runtime.json").unlink()
+        with self.assertRaisesRegex(RuntimeError, "graphics runtime is not installed"):
+            self.audit()
 
 
-class SeedPinning(unittest.TestCase):
-    def test_pinned_manifest_matches_the_lock(self) -> None:
-        # The seeded client manifest is the release the lock names:
-        # validate_policy raises unless its checksum, platform and version
-        # all match the lock.
-        lock = json.loads((ROOT / PRODUCER / "sources.json").read_text())
-        inputs.validate_policy(lock)
+class ImageContract(unittest.TestCase):
+    """What init, the session and the shutdown unit rely on."""
+
+    def setUp(self) -> None:
+        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.root = self.directory / "root"
+        build_image(self.root, self.directory / "seed")
+
+    def refused(self, message: str) -> None:
+        with self.assertRaisesRegex(RuntimeError, message):
+            image.check_contract(self.root)
+
+    def test_the_contract_holds_for_the_real_overlay(self) -> None:
+        image.check_contract(self.root)
+
+    def test_the_input_rules_are_required(self) -> None:
+        (self.root / "etc/udev/rules.d/70-uml-steam-input.rules").write_text("# nothing\n")
+        self.refused("udev rules")
+
+    def test_the_shutdown_unit_and_script_are_required(self) -> None:
+        script = self.root / "usr/local/libexec/steam-shutdown"
+        script.write_text("#!/bin/sh\nexit 0\n")
+        self.refused("shutdown unit")
+        script.write_text("#!/bin/sh\nsteam -shutdown\n")
+        script.chmod(0o644)
+        self.refused("shutdown unit")
+
+    def test_every_listed_unit_must_be_enabled(self) -> None:
+        (self.root / "etc/systemd/system/graphical.target.wants/steam-gaming.service").unlink()
+        self.refused("does not enable steam-gaming.service")
+
+    def test_the_data_layout_is_the_disk_policys_and_the_storage_stages(self) -> None:
+        (self.root / "usr/share/uml-steam/data-layout").write_text("1\n")
+        self.refused("disk policy")
+        (self.root / "usr/share/uml-steam/data-layout").write_text("2\n")
+        storage_path = self.root / STORAGE
+        storage_path.write_text(storage_path.read_text().replace("DATA_LAYOUT = 2\n", "DATA_LAYOUT = 3\n"))
+        self.refused("does not manage")
+
+    def test_the_home_mode_is_named(self) -> None:
+        (self.root / "usr/share/uml-steam/home-mode").write_text("move\n")
+        self.refused("home mode")
+
+    def test_the_seed_mount_point_is_empty(self) -> None:
+        (self.root / "usr/share/uml-steam/seed/file").write_text("x")
+        self.refused("seed's mount point")
+
+    def test_each_user_var_subtree_has_a_mount_point(self) -> None:
+        (self.root / "var/lib/dbus").rmdir()
+        self.refused(r"/var/lib/dbus")
+
+    def test_the_package_database_stays_in_the_image(self) -> None:
+        (self.root / "var/lib/dpkg").symlink_to("/userdata/var/lib/dpkg")
+        self.refused("package database")
+
+    def test_the_home_skeleton_links_steam(self) -> None:
+        (self.root / "usr/share/uml-steam/home-skel/uml/.steam/steam").unlink()
+        self.refused("home skeleton")
+
+
+class Overlay(unittest.TestCase):
+    def test_the_input_rules_cover_uinput_and_hidraw_for_the_input_group(self) -> None:
+        rules = (OVERLAY / "etc/udev/rules.d/70-uml-steam-input.rules").read_text()
+        self.assertIn('KERNEL=="uinput"', rules)
+        self.assertIn('SUBSYSTEM=="hidraw"', rules)
+        self.assertEqual(rules.count('GROUP="input"'), 2)
+        self.assertEqual(rules.count('MODE="0660"'), 2)
+
+    def test_the_shutdown_unit_stops_before_the_session_and_outlasts_the_script(self) -> None:
+        unit = (OVERLAY / "etc/systemd/system/steam-shutdown.service").read_text()
+        self.assertIn("After=steam-gaming.service", unit)
+        self.assertIn("RemainAfterExit=yes", unit)
+        self.assertIn("ExecStop=/usr/local/libexec/steam-shutdown", unit)
+        script = (OVERLAY / "usr/local/libexec/steam-shutdown").read_text()
+        # 25 seconds for the request, up to 15 more (30 polls of half a second) for the process to leave.
+        self.assertIn("timeout 25", script)
+        self.assertIn("-lt 30", script)
+        self.assertTrue(script.rstrip().endswith("exit 0"))
+        timeout = int(unit.split("TimeoutStopSec=")[1].split()[0])
+        self.assertGreater(timeout, 25 + 30 * 0.5)
+
+    def test_the_enabled_units_are_the_overlays_or_systemds(self) -> None:
+        units = [line.strip() for line in (ROOT / PRODUCER / "enabled-units.txt").read_text().splitlines()
+                 if line.strip() and not line.startswith("#")]
+        self.assertEqual(len(units), len(set(units)))
+        for unit in units:
+            if not unit.startswith("systemd-"):
+                self.assertTrue((OVERLAY / "etc/systemd/system" / unit).is_file(), unit)
+
+    def test_the_place_for_the_gamepad_relay_is_documented(self) -> None:
+        text = (ROOT / PRODUCER / "enabled-units.txt").read_text()
+        self.assertIn("gamepad relay", text)
+        self.assertIn("overlay/etc/systemd/system", text)
+
+    def test_the_splash_reads_the_installed_runtime_record(self) -> None:
+        source = (ROOT / PRODUCER / "splash/screen.cpp").read_text()
+        self.assertIn("/usr/share/uml-vulkan/guest-runtime.json", source)
+
+
+class Lock(unittest.TestCase):
+    def setUp(self) -> None:
+        self.lock = lockfile.read_lock()
+
+    def test_the_tracked_lock_is_valid_and_its_policy_digest_is_stable(self) -> None:
+        digest = inputs.validate_lock(self.lock)
+        self.assertRegex(digest, r"^[0-9a-f]{64}$")
+        self.assertEqual(digest, inputs.validate_lock(dict(self.lock)))
+
+    def test_the_lock_names_the_pinned_manifest_and_snapshot(self) -> None:
+        self.assertEqual(tuple(self.lock), lockfile.LOCK_KEYS)
+        manifest = inputs.client_manifest()
+        self.assertEqual(manifest.version, self.lock["steam_client_version"])
+        self.assertEqual(manifest.platform, self.lock["steam_platform"])
+        self.assertEqual(lockfile.sha256_file(lockfile.CLIENT_MANIFEST), self.lock["steam_manifest_sha256"])
+        lines = lockfile.snapshot_source_lines(self.lock)
+        self.assertTrue(all("check-valid-until=no" in line for line in lines))
+        self.assertTrue(any(self.lock["debian_security_snapshot"] in line for line in lines))
+
+    def test_a_lock_that_does_not_describe_its_pins_is_refused(self) -> None:
+        cases = {
+            "another client version": {"steam_client_version": "1"},
+            "another platform": {"steam_platform": "linuxarm64"},
+            "another manifest checksum": {"steam_manifest_sha256": "00" * 32},
+            "another product": {"debian_architecture": "arm64"},
+            "a malformed snapshot": {"debian_snapshot": "latest"},
+            "a channel the manifest name lacks": {"steam_channel": "beta"},
+            "a runtime of another family": {"steam_runtime_snapshot": "4.0.1"},
+            "a plain-text runtime source": {"steam_runtime_repository": "http://example.invalid/steamrt"},
+            "other graphics sources": {"guest_graphics_sources_sha256": "00" * 32},
+        }
+        for name, change in cases.items():
+            with self.subTest(name), self.assertRaises((RuntimeError, ValueError)):
+                inputs.validate_lock({**self.lock, **change})
+
+    def test_a_lock_with_other_keys_is_refused(self) -> None:
+        with self.assertRaisesRegex(RuntimeError, "keys differ"):
+            inputs.validate_lock({**self.lock, "extra": 1})
 
     def test_package_names_must_be_plain_filenames(self) -> None:
-        packages = inputs.client_packages((ROOT / PRODUCER / "steam-client.manifest").read_text())
-        self.assertTrue(packages)
-        self.assertTrue(all(len(digest) == 64 for _, digest in packages))
+        self.assertTrue(inputs.client_manifest().packages)
+        text = '"ubuntu12"\n{\n"version" "1"\n"p"\n{\n"file" "../escape.zip"\n"size" "1"\n"sha2" "%s"\n}\n}\n' % ("0" * 64)
         with self.assertRaisesRegex(RuntimeError, "unsafe Steam package name"):
-            inputs.client_packages('"pkg" { "file" "../escape.zip" "sha2" "%s" }' % ("0" * 64))
+            lockfile.ClientManifest(text)
 
-    def test_lock_rejects_a_manifest_it_does_not_describe(self) -> None:
-        lock = json.loads((ROOT / PRODUCER / "sources.json").read_text())
-        with self.assertRaises(RuntimeError):
-            inputs.validate_policy({**lock, "steam_client_version": "1"})
-        with self.assertRaises(RuntimeError):
-            inputs.validate_policy({**lock, "steam_platform": "linuxarm64"})
+    def test_the_payload_list_is_every_package_and_the_runtime(self) -> None:
+        specs = inputs.payload_specs(Path("/inputs"), self.lock)
+        manifest = inputs.client_manifest()
+        self.assertEqual(len(specs), len(manifest.packages) + 1)
+        for url, path, digest, size in specs:
+            self.assertTrue(url.startswith("https://"))
+            self.assertRegex(digest, r"^[0-9a-f]{64}$")
+            self.assertGreater(size, 0)
+        self.assertEqual(specs[-1][3], self.lock["steam_runtime_size"])
+        self.assertTrue(specs[-1][0].endswith(f"{self.lock['steam_runtime_snapshot']}/{lockfile.RUNTIME_TARBALL}"))
+
+    def test_the_package_lists_are_plain_and_distinct(self) -> None:
+        seen: set[str] = set()
+        for name in ("base", "builder", "backports"):
+            names = lockfile.package_list(name)
+            self.assertTrue(names)
+            self.assertFalse(seen & set(names), name)
+            seen |= set(names)
+        self.assertIn("gamescope", lockfile.package_list("backports"))
+
+    def test_graphics_components_come_from_the_tracked_source_list(self) -> None:
+        rows = inputs.graphics_rows()
+        self.assertEqual(sorted(row["component"] for row in rows), sorted(inputs.GRAPHICS_COMPONENTS))
+        for row in rows:
+            self.assertRegex(row["base_commit"], r"^[0-9a-f]{40}$")
+            self.assertTrue(row["repository"].startswith("https://"))
+
+
+class Download(unittest.TestCase):
+    def setUp(self) -> None:
+        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+    def test_a_cached_payload_is_checked_and_a_missing_one_is_not_fetched_offline(self) -> None:
+        path = self.directory / "payload"
+        path.write_bytes(b"abc")
+        digest = hashlib.sha256(b"abc").hexdigest()
+        self.assertEqual(inputs.download("https://example.invalid/x", path, digest, size=3)["sha256"], digest)
+        with self.assertRaisesRegex(RuntimeError, "checksum differs"):
+            inputs.download("https://example.invalid/x", path, "00" * 32)
+        with self.assertRaisesRegex(RuntimeError, "size differs"):
+            inputs.download("https://example.invalid/x", path, digest, size=4)
+        with self.assertRaisesRegex(RuntimeError, "missing"):
+            inputs.download("https://example.invalid/x", self.directory / "absent", digest, fetch=False)
+
+    def test_a_symlinked_payload_is_refused(self) -> None:
+        target = self.directory / "target"
+        target.write_bytes(b"x")
+        (self.directory / "link").symlink_to(target)
+        with self.assertRaisesRegex(RuntimeError, "symlink"):
+            inputs.download("https://example.invalid/x", self.directory / "link", None)
+
+
+class GraphicsSource(unittest.TestCase):
+    """The shallow fetch of a pinned release tag, against a local repository."""
+
+    def setUp(self) -> None:
+        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(mock.patch("builtins.print"))
+        self.origin = self.directory / "origin"
+        self.origin.mkdir()
+        self.git("init", "-q", ".")
+        (self.origin / "file").write_text("one\n")
+        self.git("add", "file")
+        identity = ("-c", "user.name=fixture", "-c", "user.email=fixture@localhost")
+        self.git(*identity, "commit", "-q", "-m", "one")
+        self.git(*identity, "tag", "-a", "v1", "-m", "release")
+        self.row = {
+            "component": "mesa", "repository": f"file://{self.origin}", "release_ref": "v1",
+            "release_object": self.git("rev-parse", "refs/tags/v1"),
+            "base_commit": self.git("rev-parse", "HEAD"), "base_tree": self.git("rev-parse", "HEAD^{tree}"),
+        }
+
+    def git(self, *arguments: str) -> str:
+        return subprocess.run(["git", *arguments], cwd=self.origin, check=True, capture_output=True,
+                              text=True, stdin=subprocess.DEVNULL).stdout.strip()
+
+    def test_the_pinned_tag_is_fetched_and_verified(self) -> None:
+        found = inputs.fetch_graphics_source(self.row, self.directory / "mesa")
+        self.assertEqual(found["commit"], self.row["base_commit"])
+        # A second call re-verifies what is there and fetches nothing.
+        inputs.fetch_graphics_source({**self.row, "repository": "file:///nonexistent"}, self.directory / "mesa")
+
+    def test_a_tag_that_names_other_objects_is_refused(self) -> None:
+        for key in ("release_object", "base_commit", "base_tree"):
+            with self.subTest(key=key), self.assertRaisesRegex(RuntimeError, "not the pinned source"):
+                inputs.fetch_graphics_source({**self.row, key: "0" * 40}, self.directory / f"mesa-{key}")
+
+
+class Assemble(unittest.TestCase):
+    def test_a_package_is_extracted_with_modes_and_links(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            archive = base / "pkg.zip"
+            with zipfile.ZipFile(archive, "w") as package:
+                info = zipfile.ZipInfo("bin/tool")
+                info.external_attr = 0o100755 << 16
+                package.writestr(info, b"#!/bin/sh\n")
+                link = zipfile.ZipInfo("bin/alias")
+                link.external_attr = 0o120777 << 16
+                package.writestr(link, "tool")
+                package.writestr(zipfile.ZipInfo("data/"), b"")
+            steam = base / "steam"
+            steam.mkdir()
+            assemble.extract_package(archive, steam)
+            self.assertTrue(os.access(steam / "bin/tool", os.X_OK))
+            self.assertEqual(os.readlink(steam / "bin/alias"), "tool")
+            self.assertTrue((steam / "data").is_dir())
+
+    def test_a_package_path_cannot_leave_the_tree(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            archive = Path(directory) / "pkg.zip"
+            with zipfile.ZipFile(archive, "w") as package:
+                package.writestr("../escape", b"x")
+            with self.assertRaisesRegex(RuntimeError, "unsafe Steam package path"):
+                assemble.extract_package(archive, Path(directory))
+
+
+class Licences(unittest.TestCase):
+    def test_licence_names_come_from_the_machine_readable_header(self) -> None:
+        text = "Format: x\n\nFiles: *\nLicense: GPL-2+ or MIT\n\nLicense: BSD-3-clause\n Text.\n"
+        self.assertEqual(licences.licence_names(text), ["BSD-3-clause", "GPL-2+", "MIT"])
+        self.assertEqual(licences.licence_names("no header"), [])
+
+    def test_the_inventory_lists_packages_the_image_and_the_seed(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            write(root / "var/lib/dpkg/status",
+                  "Package: bash\nStatus: install ok installed\nVersion: 5.2\n\n"
+                  "Package: gone\nStatus: deinstall ok config-files\nVersion: 1\n")
+            write(root / "usr/share/doc/bash/copyright", "License: GPL-3+\n")
+            rows = licences.inventory(root, "1792618285")
+        self.assertEqual(rows[0], ("bash", "5.2", "GPL-3+"))
+        self.assertNotIn("gone", [row[0] for row in rows])
+        self.assertEqual(rows[-1], ("steam-client-seed", "1792618285", "proprietary"))
 
 
 class Launcher(unittest.TestCase):
     def test_command_line_matches_the_appliance_contract(self) -> None:
         argv = boot.command(Path("/emulator"), Path("/new-root.erofs"), Path("/data.img"),
-                            "8G", "graphical.target", ["--video"])
+                            "8G", "graphical.target", ["--video"], Path("/seed.erofs"))
         self.assertIn("--execution-engine=gadgets", argv)
         self.assertIn("--audio", argv)
         self.assertIn("ubd0rc=/new-root.erofs", argv)
         self.assertIn("ubd1=/data.img", argv)
+        self.assertIn("ubd2rc=/seed.erofs", argv)
+        self.assertLess(argv.index("ubd1=/data.img"), argv.index("ubd2rc=/seed.erofs"))
         self.assertIn("init=/usr/local/libexec/kernarium-init", argv)
         self.assertIn("ro", argv)
         self.assertIn("--video", argv)
 
     def test_storage_and_engine_arguments_are_refused(self) -> None:
-        for argument in ("ubd1=/other.img", "root=/dev/ubdb", "init=/bin/sh",
+        for argument in ("ubd1=/other.img", "ubd2rc=/other.erofs", "root=/dev/ubda", "init=/bin/sh",
                          "--execution-engine=jit", "mem=1G"):
             with self.subTest(argument=argument), self.assertRaisesRegex(ValueError, "launcher controls"):
                 boot.command(Path("/emulator"), Path("/root.erofs"), Path("/data.img"),
-                             "8G", "graphical.target", [argument])
+                             "8G", "graphical.target", [argument], Path("/seed.erofs"))
+
+    def test_the_seed_is_a_required_option(self) -> None:
+        self.assertTrue(any(action.required and "--seed" in action.option_strings
+                            for action in boot.parser()._actions))
 
 
 class Provenance(unittest.TestCase):
-    def test_the_installed_vulkan_runtime_is_recorded(self) -> None:
-        # The image's only record of which guest graphics runtime it carries is
-        # the one the maintained importer writes, so provenance must read that
-        # very path rather than a name the producer never installs.
+    def test_the_producer_sources_the_runtime_and_the_seed_are_recorded(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory)
-            inputs = base / "inputs"
-            inputs.mkdir()
-            (inputs / "inputs.json").write_text(
-                json.dumps({"steam_channel": "beta", "steam_platform": "ubuntu12"}))
+            prepared = base / "inputs"
+            prepared.mkdir()
+            (prepared / "inputs.json").write_text(json.dumps(
+                {"steam_channel": "", "steam_platform": "ubuntu12", "steam_manifest_name": "steam_client_ubuntu12"}))
             root = base / "root"
             metadata = root / installer.METADATA.lstrip("/")
             metadata.parent.mkdir(parents=True)
             metadata.write_text(json.dumps({"mesa": {"patched_tree": "0" * 40}}))
-            steam = root / STEAM
-            (steam / "steamrt64").mkdir(parents=True)
-            (steam / "package").mkdir(parents=True)
-            for relative in ("steamrt64/steam", "steamrt64/steamwebhelper",
-                             "package/steam_client_beta_ubuntu12.manifest"):
-                (steam / relative).write_bytes(b"seed")
+            seed = base / "seed"
+            for relative in ("steamrt64/steam", "steamrt64/steamwebhelper", "package/steam_client_ubuntu12.manifest"):
+                write(seed / relative, "seed")
+            receipt = base / "receipt.json"
+            receipt.write_text("{}")
             output = base / "provenance.json"
-            with mock.patch.object(sys, "argv", ["provenance.py", "--inputs", str(inputs),
-                                                 "--root", str(root), "--output", str(output)]):
+            with mock.patch.object(sys, "argv", [
+                    "provenance.py", "--inputs", str(prepared), "--root", str(root), "--seed", str(seed),
+                    "--graphics-receipt", str(receipt), "--home-mode", "overlay", "--output", str(output)]):
                 record.main()
             recorded = json.loads(output.read_text())
-            self.assertEqual(recorded["vulkan_runtime"]["mesa"]["patched_tree"], "0" * 40)
-            # The producer's shared helpers are part of its sources.
-            self.assertIn("tools/rootfs/producer.sh", recorded["producer_sources"])
-            self.assertIn("tools/rootfs/steam-x86_64/build.sh", recorded["producer_sources"])
-            # Every other source, including what the overlay and the splash
-            # build install, is in the producer's own directory.
-            sources = set(recorded["producer_sources"]) - {"tools/rootfs/producer.sh"}
-            self.assertTrue(all(path.startswith(f"{PRODUCER}/") for path in sources))
-            for relative in (f"overlay/{LAUNCHER}", "overlay/usr/local/libexec/kernarium-init",
-                             "splash/screen.cpp"):
-                self.assertIn(f"{PRODUCER}/{relative}", sources)
+        self.assertEqual(recorded["vulkan_runtime"]["mesa"]["patched_tree"], "0" * 40)
+        self.assertEqual(recorded["vulkan_runtime_receipt_sha256"], hashlib.sha256(b"{}").hexdigest())
+        self.assertEqual(recorded["home_mode"], "overlay")
+        self.assertEqual(set(recorded["steam_seed"]), {"client", "webhelper", "installed_manifest"})
+        self.assertIn("tools/rootfs/producer.sh", recorded["producer_sources"])
+        self.assertIn(f"{PRODUCER}/build.sh", recorded["producer_sources"])
+        self.assertNotIn(f"{PRODUCER}/README.md", recorded["producer_sources"])
+        sources = set(recorded["producer_sources"]) - {"tools/rootfs/producer.sh"}
+        self.assertTrue(all(path.startswith(f"{PRODUCER}/") for path in sources))
+        for relative in (f"overlay/{LAUNCHER}", "overlay/usr/local/libexec/kernarium-init", "splash/screen.cpp"):
+            self.assertIn(f"{PRODUCER}/{relative}", sources)
+
+
+class StorageStage(unittest.TestCase):
+    """The stage that mounts the data disk, the seed and Steam's overlay, with commands recorded."""
+
+    def setUp(self) -> None:
+        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.data = self.directory / "userdata"
+        self.data.mkdir()
+        self.commands: list[tuple[str, ...]] = []
+        self.unmountable = ""
+
+        def run(*arguments: str, timeout: int = 120) -> None:
+            self.commands.append(arguments)
+            if self.unmountable and any(self.unmountable in argument for argument in arguments):
+                raise subprocess.CalledProcessError(32, arguments)
+
+        self.enterContext(mock.patch.object(storage, "run", run))
+        self.enterContext(mock.patch.object(storage.os, "chown", lambda *a, **k: None))
+
+    def test_the_layout_is_the_disk_policys(self) -> None:
+        policy = json.loads((ROOT / PRODUCER / "metadata/disk-policy.json").read_text())
+        self.assertEqual(storage.DATA_LAYOUT, policy["data_layout"])
+
+    def test_a_new_disk_records_the_layout(self) -> None:
+        self.assertEqual(storage.settle_layout(self.data), 0)
+        self.assertEqual((self.data / ".layout").read_text(), f"{storage.DATA_LAYOUT}\n")
+        self.assertEqual(storage.settle_layout(self.data), storage.DATA_LAYOUT)
+
+    def test_a_prototype_disk_is_taken_over_without_moving_anything(self) -> None:
+        (self.data / "home/uml").mkdir(parents=True)
+        (self.data / "var/lib").mkdir(parents=True)
+        self.assertEqual(storage.settle_layout(self.data), 1)
+        self.assertEqual((self.data / ".layout").read_text(), f"{storage.DATA_LAYOUT}\n")
+        self.assertTrue((self.data / "home/uml").is_dir())
+        self.assertTrue((self.data / "var/lib").is_dir())
+
+    def test_a_disk_of_a_newer_layout_is_refused_untouched(self) -> None:
+        (self.data / ".layout").write_text(f"{storage.DATA_LAYOUT + 1}\n")
+        with self.assertRaisesRegex(RuntimeError, "newer version"):
+            storage.settle_layout(self.data)
+        self.assertEqual((self.data / ".layout").read_text(), f"{storage.DATA_LAYOUT + 1}\n")
+
+    def test_an_unreadable_layout_record_is_refused(self) -> None:
+        (self.data / ".layout").write_text("two\n")
+        with self.assertRaisesRegex(RuntimeError, "unreadable"):
+            storage.settle_layout(self.data)
+
+    def test_only_the_user_subtrees_of_var_are_bound(self) -> None:
+        var = self.directory / "var"
+        for name in storage.USER_VAR:
+            (var / name).mkdir(parents=True)
+        (var / "lib/dpkg").mkdir(parents=True)
+        (var / "lib/dpkg/status").write_text("x")
+        (var / "cache").rmdir()
+        (var / "cache").symlink_to(var / "log")
+        with mock.patch.object(storage.subprocess, "run") as copy:
+            bound = storage.bind_user_var(self.data, var)
+        self.assertNotIn("cache", bound, "a link in the image is not bound")
+        self.assertEqual(set(bound), set(storage.USER_VAR) - {"cache"})
+        self.assertEqual(len(copy.call_args_list), len(bound), "each new subtree is seeded from the image")
+        self.assertEqual(len(self.commands), len(bound))
+        self.assertTrue(all(command[:2] == ("mount", "--bind") for command in self.commands))
+        self.assertFalse(any("dpkg" in " ".join(command) for command in self.commands))
+
+    def test_a_subtree_already_on_the_disk_is_not_seeded_again(self) -> None:
+        var = self.directory / "var"
+        (var / "log").mkdir(parents=True)
+        (self.data / "var/log").mkdir(parents=True)
+        with mock.patch.object(storage.subprocess, "run") as copy:
+            self.assertEqual(storage.bind_user_var(self.data, var), ["log"])
+        copy.assert_not_called()
+
+    def test_the_overlay_stacks_the_data_disk_on_the_seed(self) -> None:
+        steam = self.directory / "steam"
+        storage.mount_steam_overlay(self.data, steam)
+        (command,) = self.commands
+        self.assertEqual(command[:5], ("mount", "-t", "overlay", "overlay", "-o"))
+        options = command[5]
+        self.assertIn(f"lowerdir={storage.SEED_MOUNT}", options)
+        self.assertIn(f"upperdir={self.data}/steam/upper", options)
+        self.assertIn(f"workdir={self.data}/steam/work", options)
+        self.assertIn("redirect_dir=on", options)
+        self.assertEqual(command[6], str(steam))
+        self.assertEqual(oct((self.data / "steam/work").stat().st_mode & 0o777), "0o700")
+
+    def test_the_overlay_falls_back_to_the_plain_form(self) -> None:
+        self.unmountable = "redirect_dir=on"
+        storage.mount_steam_overlay(self.data, self.directory / "steam")
+        self.assertEqual(len(self.commands), 2)
+        self.assertNotIn("redirect_dir", self.commands[1][5])
+
+    def test_an_overlay_that_cannot_be_mounted_is_an_error(self) -> None:
+        self.unmountable = "lowerdir"
+        with self.assertRaisesRegex(RuntimeError, "overlay"):
+            storage.mount_steam_overlay(self.data, self.directory / "steam")
+
+    def test_the_home_mode_is_read_from_the_image(self) -> None:
+        with mock.patch.object(storage, "IMAGE", self.directory):
+            (self.directory / "home-mode").write_text("copy\n")
+            self.assertEqual(storage.home_mode(), "copy")
+            (self.directory / "home-mode").write_text("symlink\n")
+            with self.assertRaisesRegex(RuntimeError, "home mode"):
+                storage.home_mode()
+
+    def test_a_tree_is_seeded_once_and_keeps_its_modes(self) -> None:
+        source = self.directory / "skel"
+        (source / "dir").mkdir(parents=True)
+        (source / "dir/file").write_text("x")
+        (source / "dir/file").chmod(0o750)
+        (source / "link").symlink_to("dir/file")
+        destination = self.directory / "home"
+        with mock.patch.object(storage, "STATUS", self.directory / "status"):
+            storage.seed_tree(source, destination, "caption")
+            (destination / "dir/file").write_text("changed")
+            storage.seed_tree(source, destination, "caption")
+        self.assertEqual((destination / "dir/file").read_text(), "changed", "an existing home is never overwritten")
+        self.assertEqual(os.readlink(destination / "link"), "dir/file")
+        self.assertEqual((destination / "dir/file").stat().st_mode & 0o777, 0o750)
+        self.assertEqual([path.name for path in self.directory.iterdir() if path.name.startswith(".")], [])
 
 
 if __name__ == "__main__":

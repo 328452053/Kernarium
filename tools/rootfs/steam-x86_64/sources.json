@@ -1,12 +1,17 @@
 {
+  "schema": 2,
   "debian_suite": "trixie",
   "debian_architecture": "amd64",
-  "steam_channel": "steamdeck_publicbeta",
+  "debian_snapshot": "20261125T023159Z",
+  "debian_security_snapshot": "20261125T034457Z",
+  "steam_channel": "",
+  "steam_manifest_name": "steam_client_ubuntu12",
   "steam_platform": "ubuntu12",
-  "steam_client_version": "1788652215",
-  "steam_manifest_sha256": "5228839d0ef4975c83758c10f1b06aa26b26048d2fdb4a68acf0b95c1f14c60a",
-  "steam_manifest_origin": "https://raw.githubusercontent.com/SteamDatabase/SteamTracking/bbc717da8ddd35ac9a091eb87664ae06d64c7145/ClientManifest/steam_client_publicbeta_ubuntu12",
+  "steam_client_version": "1792618285",
+  "steam_manifest_sha256": "5e474d18586e39cac7650382c25c7b4ca1ec2bed785f4eaa36f4ca6d3c9b5d60",
   "steam_runtime_repository": "https://repo.steampowered.com/steamrt3c/images",
-  "steam_runtime_snapshot": "3c.0.20260729.253765",
-  "steam_runtime_sha256": "e63a95816dfebeef44ee3e1f0370d725e5fac50f7e8ace3029260409fe16607e"
+  "steam_runtime_snapshot": "3c.0.20261103.268067",
+  "steam_runtime_sha256": "d65802e026c4de1cc98a2cd27b5f7af80092c87c8ff836c5ba63d80fcbb1433b",
+  "steam_runtime_size": 81810316,
+  "guest_graphics_sources_sha256": "78e4acc90ce99be2cdc4f7843ba39b8e3964414172a0a343d76475feaff7eb7a"
 }

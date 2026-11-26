@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Audit the pure x86-64 Steam appliance: native execution and gaming files."""
+"""Audit the Deckarium image: the system tree holds no file of Valve's, the seed tree holds the native client."""
 
 from __future__ import annotations
 
@@ -14,11 +14,11 @@ from pathlib import Path
 import stat
 
 
-STEAM = "usr/share/uml-steam/home/uml/.local/share/Steam/"
+HERE = Path(__file__).resolve().parent
 # Valve ships 32-bit compatibility assets inside the client. They are retained
-# only under these bundled paths; the system itself has no i386 multiarch and
-# no 32-bit loader, so nothing outside them may be I386.
-STEAM_BUNDLED_I386 = tuple(STEAM + name + "/" for name in (
+# only under these bundled paths of the seed; the system itself has no i386
+# multiarch and no 32-bit loader, so nothing outside them may be I386.
+STEAM_BUNDLED_I386 = tuple(name + "/" for name in (
     "linux32", "steamrt32", "steamrt64", "ubuntu12_32", "ubuntu12_64", "legacycompat",
     "steam-runtime-steamrt-amd64",
 ))
@@ -28,8 +28,10 @@ REQUIRED_ELF = (
     "usr/bin/lsof",
     "usr/games/gamescope",
     "usr/games/gamescopereaper",
-    STEAM + "steamrt64/steam",
-    STEAM + "steamrt64/steamwebhelper",
+)
+REQUIRED_SEED_ELF = (
+    "steamrt64/steam",
+    "steamrt64/steamwebhelper",
 )
 REQUIRED_LIBRARIES = (
     "usr/lib/x86_64-linux-gnu/libcairo.so.2",
@@ -41,10 +43,17 @@ REQUIRED_LIBRARIES = (
     # The image's own VA-API backend over the Virtio video decoder.
     "usr/lib/x86_64-linux-gnu/dri/uml_drv_video.so",
 )
+# Names only Valve's client carries. The system image holds none of them: its
+# release is accepted and redistributed apart from the seed's.
+VALVE_NAMES = frozenset({
+    "steamwebhelper", "steamclient.so", "libcef.so", "steam.sh", "steamrt64", "steamrt32",
+    "ubuntu12_32", "ubuntu12_64", "steam-runtime-steamrt-amd64",
+})
+USER_VAR = ("log", "cache", "tmp", "spool", "lib/systemd", "lib/private", "lib/dbus", "lib/polkit-1")
+HOME_MODES = ("overlay", "copy")
 
 
-def inventory(root: Path) -> list[tuple[str, str, str]]:
-    entries = []
+def walk_elf(root: Path, label: str, bundled_i386: tuple[str, ...] = ()) -> dict[str, str]:
     observed = {}
     for directory, _, names in os.walk(root, followlinks=False):
         for name in names:
@@ -63,10 +72,70 @@ def inventory(root: Path) -> list[tuple[str, str, str]]:
                 raise RuntimeError(f"invalid ELF payload: {relative}")
             if machine == 183:
                 raise RuntimeError(f"unexpected foreign ELF payload: {relative}")
-            if machine == 3 and not relative.startswith(STEAM_BUNDLED_I386):
+            if machine == 3 and not relative.startswith(bundled_i386):
                 raise RuntimeError(f"unexpected system i386 ELF payload: {relative}")
             observed[relative] = ELF_MACHINES[machine]
-            entries.append((relative, "ELF", ELF_MACHINES[machine]))
+    return observed
+
+
+def valve_files(root: Path) -> list[str]:
+    found = []
+    for directory, directories, names in os.walk(root, followlinks=False):
+        for name in (*directories, *names):
+            if name in VALVE_NAMES:
+                found.append((Path(directory) / name).relative_to(root).as_posix())
+    return sorted(found)
+
+
+def check_contract(root: Path) -> None:
+    """What the image's init, session and shutdown rely on is there."""
+    rules = root / "etc/udev/rules.d/70-uml-steam-input.rules"
+    if not rules.is_file() or not all(word in rules.read_text() for word in ("uinput", "hidraw")):
+        raise RuntimeError("the udev rules for Steam's controllers are absent or incomplete")
+    unit = root / "etc/systemd/system/steam-shutdown.service"
+    script = root / "usr/local/libexec/steam-shutdown"
+    if (not unit.is_file() or "ExecStop=/usr/local/libexec/steam-shutdown" not in unit.read_text()
+            or not script.is_file() or not os.access(script, os.X_OK)
+            or "steam -shutdown" not in script.read_text()):
+        raise RuntimeError("the shutdown unit does not ask Steam to exit")
+    for line in (HERE / "enabled-units.txt").read_text().splitlines():
+        if line.strip() and not line.startswith("#"):
+            if not list((root / "etc/systemd/system").glob(f"*.wants/{line.strip()}")):
+                raise RuntimeError(f"the image does not enable {line.strip()}")
+    layout = (root / "usr/share/uml-steam/data-layout").read_text().strip()
+    policy = json.loads((HERE / "metadata/disk-policy.json").read_text())
+    if layout != str(policy["data_layout"]):
+        raise RuntimeError("the image's data layout is not the disk policy's")
+    storage = (root / "usr/local/libexec/kernarium-storage.py").read_text()
+    if f"DATA_LAYOUT = {layout}\n" not in storage:
+        raise RuntimeError("the storage stage does not manage the image's data layout")
+    if (root / "usr/share/uml-steam/home-mode").read_text().strip() not in HOME_MODES:
+        raise RuntimeError("the image names no known home mode")
+    mount = root / "usr/share/uml-steam/seed"
+    if not mount.is_dir() or any(mount.iterdir()):
+        raise RuntimeError("the seed's mount point is absent or not empty")
+    for name in USER_VAR:
+        if not (root / "var" / name).is_dir():
+            raise RuntimeError(f"the data disk's /var/{name} has no mount point in the image")
+    if not (root / "usr/share/uml-steam/home-skel/uml/.steam/steam").is_symlink():
+        raise RuntimeError("the home skeleton lacks Steam's links")
+    if (root / "var/lib/dpkg").is_symlink():
+        raise RuntimeError("the package database must stay in the image's own /var")
+
+
+def inventory(root: Path, seed: Path) -> list[tuple[str, str, str]]:
+    """Audit the system tree and the seed tree; return the rows of the binary inventory."""
+    entries = []
+    observed = walk_elf(root, "system")
+    entries.extend((relative, "ELF", machine) for relative, machine in observed.items())
+    seeded = walk_elf(seed, "seed", STEAM_BUNDLED_I386)
+    entries.extend((f"seed:{relative}", "ELF", machine) for relative, machine in seeded.items())
+    leaked = valve_files(root)
+    if leaked:
+        raise RuntimeError(f"the system image holds files of Valve's: {leaked[:5]}")
+    for relative in REQUIRED_SEED_ELF:
+        if seeded.get(relative) != "AMD64":
+            raise RuntimeError(f"required native Steam client is absent or foreign: {relative}")
     for relative in REQUIRED_ELF:
         if observed.get(relative) != "AMD64":
             raise RuntimeError(f"required native Linux executable is absent or foreign: {relative}")
@@ -75,11 +144,12 @@ def inventory(root: Path) -> list[tuple[str, str, str]]:
         if not resolved.is_relative_to(root.resolve()) or observed.get(
                 resolved.relative_to(root.resolve()).as_posix()) != "AMD64":
             raise RuntimeError(f"required native Linux library is absent or foreign: {relative}")
+    check_contract(root)
     launcher = root / "usr/local/bin/steam"
     if not launcher.is_file() or "steamrt64/steam" not in launcher.read_text():
         raise RuntimeError("the image launcher does not start the native steamrt client")
     if (root / "opt").exists() and any((root / "opt").iterdir()):
-        raise RuntimeError("the pure x86-64 appliance bundles no compatibility tool")
+        raise RuntimeError("the image bundles no compatibility tool")
     decoder_rule = root / "etc/udev/rules.d/70-uml-virtio-video.rules"
     if not decoder_rule.is_file() or 'SYMLINK+="video-dec%n"' not in decoder_rule.read_text():
         raise RuntimeError("V4L2 decoder discovery rule is absent or invalid")
@@ -94,30 +164,32 @@ def inventory(root: Path) -> list[tuple[str, str, str]]:
     if not list((root / "usr/share/vulkan/icd.d").glob("*.json")):
         raise RuntimeError("Mesa Vulkan ICDs are absent")
     graphics = root / "usr/share/uml-vulkan/guest-runtime.json"
-    if graphics.is_file():
-        recorded = json.loads(graphics.read_text())
-        for record in recorded["installed_files"]:
-            path = root / record["path"].lstrip("/")
-            with path.open("rb") as stream:
-                digest = hashlib.file_digest(stream, "sha256").hexdigest()
-            if path.is_symlink() or digest != record["sha256"]:
-                raise RuntimeError(f"installed Vulkan runtime differs: {path}")
-        for relative, target in recorded["symlinks"].items():
-            if os.readlink(root / relative.lstrip("/")) != target:
-                raise RuntimeError(f"installed Vulkan link differs: {relative}")
-        if sorted(path.name for path in (root / "usr/share/vulkan/icd.d").glob("*.json")) != ["virtio_icd.json"]:
-            raise RuntimeError("Venus image contains an alternate Vulkan ICD")
-        if recorded["architecture"]["debian"] != "amd64":
-            raise RuntimeError("installed Vulkan runtime is for another architecture")
+    if not graphics.is_file():
+        raise RuntimeError("the guest graphics runtime is not installed")
+    recorded = json.loads(graphics.read_text())
+    for record in recorded["installed_files"]:
+        path = root / record["path"].lstrip("/")
+        with path.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        if path.is_symlink() or digest != record["sha256"]:
+            raise RuntimeError(f"installed Vulkan runtime differs: {path}")
+    for relative, target in recorded["symlinks"].items():
+        if os.readlink(root / relative.lstrip("/")) != target:
+            raise RuntimeError(f"installed Vulkan link differs: {relative}")
+    if sorted(path.name for path in (root / "usr/share/vulkan/icd.d").glob("*.json")) != ["virtio_icd.json"]:
+        raise RuntimeError("Venus image contains an alternate Vulkan ICD")
+    if recorded["architecture"]["debian"] != "amd64":
+        raise RuntimeError("installed Vulkan runtime is for another architecture")
     return sorted(entries)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--root", required=True, type=Path)
+    parser.add_argument("--root", required=True, type=Path, help="the system image's tree")
+    parser.add_argument("--seed", required=True, type=Path, help="the seed image's tree")
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
-    entries = inventory(args.root.resolve(strict=True))
+    entries = inventory(args.root.resolve(strict=True), args.seed.resolve(strict=True))
     args.output.write_text("path\tformat\tarchitecture\n" + "".join("\t".join(row) + "\n" for row in entries))
     print(f"Verified {len(entries)} Steam x86-64 binaries")
 

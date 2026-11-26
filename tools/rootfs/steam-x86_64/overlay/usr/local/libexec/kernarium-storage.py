@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Mount persistent data without making the immutable root writable."""
+"""Mount persistent data without making the immutable root writable.
+
+The image is three block devices: the system image (read-only root), the data
+disk (one ext4 partition) and the seed image (Valve's client, read-only). The
+data disk's layout is versioned (DATA_LAYOUT); only this script changes it, and
+only by raising the version.
+"""
 
 from __future__ import annotations
 
@@ -12,9 +18,25 @@ import shutil
 import subprocess
 import time
 
-SEED = Path("/usr/share/uml-steam")
+IMAGE = Path("/usr/share/uml-steam")
+SEED_DEVICE = Path("/dev/ubdc")
+SEED_MOUNT = IMAGE / "seed"
+DATA = Path("/userdata")
 STATUS = Path("/run/kernarium-progress.status")
 NEW_DISK = b"KERNARIUM NEW USER DATA v1\n"
+# The data disk's layout version. The host records the same number
+# (metadata/disk-policy.json) and refuses a disk of a newer layout.
+#   1: the prototype, which bound the whole of /var from the disk.
+#   2: only the user-owned subtrees below are bound; the rest of /var belongs
+#      to the image and changes with it.
+DATA_LAYOUT = 2
+LAYOUT_FILE = ".layout"
+USER_VAR = ("log", "cache", "tmp", "spool", "lib/systemd", "lib/private", "lib/dbus", "lib/polkit-1")
+USER = (1000, 1000)
+STEAM = Path("home/uml/.local/share/Steam")
+# The overlay mounts with directory renames enabled, which the kernel leaves
+# off by default and Steam's updater needs; the plain form is the fallback.
+OVERLAY_OPTIONS = ("redirect_dir=on", "")
 
 
 def status(message: str, fraction: float | None = None) -> None:
@@ -28,6 +50,7 @@ def run(*args: str, timeout: int = 120) -> None:
 
 
 def seed_tree(source: Path, destination: Path, caption: str) -> None:
+    """Copy `source` to the absent `destination`, owner and mode kept, atomically."""
     if destination.exists():
         return
     temporary = destination.with_name("." + destination.name + ".kernarium-seed")
@@ -50,6 +73,7 @@ def seed_tree(source: Path, destination: Path, caption: str) -> None:
         os.chown(dst, info.st_uid, info.st_gid)
         return dst
 
+    temporary.parent.mkdir(parents=True, exist_ok=True)
     shutil.copytree(source, temporary, symlinks=True, copy_function=copy)
     status("Finishing initial setup")
     for base, directories, names in os.walk(source):
@@ -84,6 +108,84 @@ def check_filesystem(device: Path) -> None:
         raise RuntimeError("Your data needs filesystem repair. The disk has been preserved; it was not erased.")
 
 
+def settle_layout(data: Path) -> int:
+    """Return the layout the disk had, and record DATA_LAYOUT on it.
+
+    A disk without a marker is a new one (0), or a version 1 disk that has a
+    home. A disk of a newer layout is refused untouched.
+    """
+    marker = data / LAYOUT_FILE
+    if marker.exists():
+        try:
+            found = int(marker.read_text().strip())
+        except ValueError:
+            raise RuntimeError("The data layout record is unreadable. The disk has been preserved.") from None
+    else:
+        found = 1 if (data / "home").exists() else 0
+    if found > DATA_LAYOUT:
+        raise RuntimeError("This data disk is from a newer version. Update the app to use it.")
+    if found != DATA_LAYOUT:
+        # Version 1 to 2 moves nothing: version 2 reuses the paths it shares
+        # with version 1 and leaves the rest of the old var in place, unused.
+        staged = marker.with_name(marker.name + ".new")
+        staged.write_text(f"{DATA_LAYOUT}\n")
+        staged.replace(marker)
+    return found
+
+
+def bind_user_var(data: Path, var: Path = Path("/var")) -> list[str]:
+    """Bind each user-owned /var subtree from the disk; the image keeps the rest."""
+    bound = []
+    for name in USER_VAR:
+        image = var / name
+        if not image.is_dir() or image.is_symlink():
+            continue
+        persistent = data / "var" / name
+        if not persistent.exists():
+            persistent.parent.mkdir(parents=True, exist_ok=True)
+            subprocess.run(["cp", "-a", str(image), str(persistent)], check=True, timeout=120)
+        run("mount", "--bind", str(persistent), str(image))
+        bound.append(name)
+    return bound
+
+
+def mount_seed() -> None:
+    deadline = time.monotonic() + 30
+    while not SEED_DEVICE.exists():
+        if time.monotonic() >= deadline:
+            raise RuntimeError("The bundled Steam client image is missing. Reinstall the app.")
+        time.sleep(0.1)
+    run("mount", "-t", "erofs", "-o", "ro", str(SEED_DEVICE), str(SEED_MOUNT))
+
+
+def home_mode() -> str:
+    mode = (IMAGE / "home-mode").read_text().strip()
+    if mode not in ("overlay", "copy"):
+        raise RuntimeError("The image names no known home mode.")
+    return mode
+
+
+def mount_steam_overlay(data: Path, steam: Path) -> None:
+    """~/.local/share/Steam: the seed below, the data disk's own layer above."""
+    upper, work = data / "steam/upper", data / "steam/work"
+    for directory, mode in ((upper, 0o755), (work, 0o700)):
+        directory.mkdir(parents=True, exist_ok=True)
+        directory.chmod(mode)
+    os.chown(upper, *USER)
+    steam.mkdir(parents=True, exist_ok=True)
+    os.chown(steam, *USER)
+    lower = f"lowerdir={SEED_MOUNT},upperdir={upper},workdir={work}"
+    last = None
+    for extra in OVERLAY_OPTIONS:
+        options = f"{lower},{extra}" if extra else lower
+        try:
+            run("mount", "-t", "overlay", "overlay", "-o", options, str(steam))
+            return
+        except subprocess.CalledProcessError as error:
+            last = error
+    raise RuntimeError("Steam's overlay could not be mounted.") from last
+
+
 def prepare() -> None:
     status("Preparing your storage")
     device = Path("/dev/ubdb1")
@@ -93,15 +195,22 @@ def prepare() -> None:
             raise RuntimeError("User-data disk is missing. Attach the Kernarium data disk and restart.")
         time.sleep(0.1)
     check_filesystem(device)
-    run("mount", "-t", "ext4", "-o", "noatime", str(device), "/userdata")
-    data = Path("/userdata")
-    seed_tree(SEED / "var", data / "var", "Preparing system data")
-    (data / "home").mkdir(exist_ok=True)
-    seed_tree(SEED / "home/uml", data / "home/uml", "Installing Steam • copying bundled client")
-    run("mount", "--bind", str(data / "home"), "/home")
-    run("mount", "--bind", str(data / "var"), "/var")
-    (data / "root").mkdir(exist_ok=True, mode=0o700)
-    run("mount", "--bind", str(data / "root"), "/root")
+    run("mount", "-t", "ext4", "-o", "noatime", str(device), str(DATA))
+    settle_layout(DATA)
+    mount_seed()
+    bind_user_var(DATA)
+    (DATA / "home").mkdir(exist_ok=True)
+    # The skeleton is what a new home holds besides Steam itself: a few links.
+    seed_tree(IMAGE / "home-skel/uml", DATA / "home/uml", "Preparing your home")
+    mode = home_mode()
+    if mode == "copy":
+        seed_tree(SEED_MOUNT, DATA / STEAM, "Installing Steam • copying bundled client")
+    run("mount", "--bind", str(DATA / "home"), "/home")
+    if mode == "overlay":
+        status("Preparing Steam")
+        mount_steam_overlay(DATA, Path("/") / STEAM)
+    (DATA / "root").mkdir(exist_ok=True, mode=0o700)
+    run("mount", "--bind", str(DATA / "root"), "/root")
     machine_id = Path("/var/lib/dbus/machine-id")
     if not machine_id.exists() or not machine_id.read_text().strip():
         import uuid
