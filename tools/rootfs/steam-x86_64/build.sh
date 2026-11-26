@@ -52,6 +52,8 @@ graphics=$(realpath "$graphics")
 python3 -B "$here/prepare-inputs.py" --root "$inputs" --verify
 mkdir -p "$work_dir" "$(dirname "$output_dir")"
 work_dir=$(realpath "$work_dir")
+# The build inputs as they are before any is copied; provenance.py refuses a record if one changed since.
+python3 -B "$here/provenance.py" --sample-inputs "$work_dir/build-inputs.json"
 root=$work_dir/root
 mkdir -p "$root"
 sudo -n tar --zstd -xf "$inputs/base.tar.zst" -C "$root"
@@ -187,7 +189,7 @@ record = {"os": os_name, "architecture": platform.machine(),
           "mkfs_erofs": first(["mkfs.erofs", "--version"]), "mmdebstrap": first(["mmdebstrap", "--version"])}
 open(sys.argv[1], "w").write(json.dumps(record, indent=2) + "\n")
 BUILDER
-python3 -B "$here/provenance.py" --inputs "$inputs" --root "$root" \
+python3 -B "$here/provenance.py" --inputs "$inputs" --root "$root" --inputs-sample "$work_dir/build-inputs.json" \
 	--graphics-receipt "$graphics/runtime.receipt.json" --output "$stage/common/provenance.json"
 # Audit the sealed file itself: extract exactly those bytes and run the audit on the
 # extraction. The receipt names the digest the file had before and after the audit.

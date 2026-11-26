@@ -538,7 +538,11 @@ class ImageAudit(unittest.TestCase):
             "another repository": lambda r: r["mesa"].update(repository="https://example.invalid/mesa.git"),
             "another protocol tree": lambda r: r["protocol"].update(patched_tree="2" * 40),
             "another loader": lambda r: r["vulkan_loader"].update(release_object="3" * 40),
+            "other headers": lambda r: r["vulkan_headers"].update(base_commit="4" * 40),
+            "headers of another tree": lambda r: r["vulkan_headers"].update(base_tree="5" * 40),
+            "headers of another tag": lambda r: r["vulkan_headers"].update(release_object="6" * 40),
             "a missing section": lambda r: r.pop("protocol"),
+            "missing headers": lambda r: r.pop("vulkan_headers"),
         }
         for name, change in cases.items():
             with self.subTest(name):
@@ -1775,8 +1779,11 @@ class Provenance(unittest.TestCase):
             receipt = base / "receipt.json"
             receipt.write_text("{}")
             output = base / "provenance.json"
+            sample = base / "build-inputs.json"
+            with mock.patch.object(sys, "argv", ["provenance.py", "--sample-inputs", str(sample)]):
+                record.main()
             with mock.patch.object(sys, "argv", [
-                    "provenance.py", "--inputs", str(prepared), "--root", str(root),
+                    "provenance.py", "--inputs", str(prepared), "--root", str(root), "--inputs-sample", str(sample),
                     "--graphics-receipt", str(receipt), "--output", str(output)]):
                 record.main()
             recorded = json.loads(output.read_text())
@@ -1811,6 +1818,67 @@ class Provenance(unittest.TestCase):
             self.assertIn(relative, consumed)
         self.assertNotIn(f"{PRODUCER}/README.md", consumed)
         self.assertNotIn(f"{PRODUCER}/metadata/accepted-release.env", consumed)
+
+    def test_an_input_that_changes_during_the_build_stops_the_record(self) -> None:
+        """The video driver is copied into the builder long before the record is written."""
+        with tempfile.TemporaryDirectory() as directory:
+            repository = Path(directory)
+            write(repository / "tools/video/driver.cpp", "the driver the image was compiled from")
+            write(repository / "tools/video/keep.cpp", "unchanged")
+            listed = repository / "input-paths.tsv"
+            listed.write_text("input\ttools/video\twhy\n")
+            sampled = record.consumed_inputs(repository, listed)
+            self.assertEqual(record.settled_inputs(repository, listed, sampled), sampled)
+            changes = {
+                "changed": lambda: write(repository / "tools/video/driver.cpp", "a newer driver"),
+                "added": lambda: write(repository / "tools/video/extra.cpp", "new"),
+                "removed": lambda: (repository / "tools/video/keep.cpp").unlink(),
+            }
+            for name, change in changes.items():
+                with self.subTest(name):
+                    change()
+                    with self.assertRaisesRegex(SystemExit, "changed while the image was built: tools/video/"):
+                        record.settled_inputs(repository, listed, sampled)
+                    (repository / "tools/video/extra.cpp").unlink(missing_ok=True)
+                    write(repository / "tools/video/driver.cpp", "the driver the image was compiled from")
+                    write(repository / "tools/video/keep.cpp", "unchanged")
+            self.assertEqual(record.settled_inputs(repository, listed, sampled), sampled)
+
+    def test_the_record_names_the_inputs_as_sampled_before_the_build(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            prepared = base / "inputs"
+            prepared.mkdir()
+            (prepared / "inputs.json").write_text(json.dumps(lockfile.read_lock()))
+            root = base / "root"
+            write(root / image.INSTALLER, "client")
+            sample = base / "build-inputs.json"
+            with mock.patch.object(sys, "argv", ["provenance.py", "--sample-inputs", str(sample)]):
+                record.main()
+            sampled = json.loads(sample.read_text())
+            driver = "tools/video/va-v4l2/driver.cpp"
+            self.assertIn(driver, sampled)
+            sampled[driver] = "100644 " + "0" * 40  # what the checkout held when the build began
+            sample.write_text(json.dumps(sampled))
+            arguments = ["provenance.py", "--inputs", str(prepared), "--root", str(root),
+                         "--inputs-sample", str(sample), "--output", str(base / "provenance.json")]
+            with mock.patch.object(sys, "argv", arguments), \
+                    self.assertRaisesRegex(SystemExit, f"changed while the image was built: {driver}"):
+                record.main()
+            self.assertFalse((base / "provenance.json").exists())
+            with mock.patch.object(sys, "argv", [argument for argument in arguments if argument not in (
+                    "--inputs-sample", str(sample))]), contextlib.redirect_stderr(io.StringIO()), \
+                    self.assertRaises(SystemExit) as refused:
+                record.main()
+            self.assertEqual(refused.exception.code, 2, "a record cannot be written without the sample")
+
+    def test_the_build_samples_its_inputs_before_it_copies_any(self) -> None:
+        build = (ROOT / PRODUCER / "build.sh").read_text()
+        sample = build.index('provenance.py" --sample-inputs "$work_dir/build-inputs.json"')
+        for copied in ('cp -a --no-preserve=ownership "$here/overlay/."', 'cp -a "$here/splash"',
+                       'cp -a "$repository/tools/video/va-v4l2"'):
+            self.assertLess(sample, build.index(copied), copied)
+        self.assertIn('--inputs-sample "$work_dir/build-inputs.json"', build)
 
     def test_a_missing_input_path_stops_the_build(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

@@ -51,15 +51,38 @@ def consumed_inputs(repository: Path, listed: Path) -> dict[str, str]:
     return found
 
 
+def settled_inputs(repository: Path, listed: Path, sampled: dict[str, str]) -> dict[str, str]:
+    """The inputs as they are now, which must be the ones sampled before the build copied any of them.
+
+    The build copies sources into its roots (the overlay, the splash renderer, the VA-API backend)
+    long before it writes this record. An input that is not the sampled one now was changed during
+    the build, so the record would describe sources the image was not built from.
+    """
+    current = consumed_inputs(repository, listed)
+    changed = sorted(path for path in current.keys() | sampled.keys() if current.get(path) != sampled.get(path))
+    if changed:
+        raise SystemExit("provenance.py: an input changed while the image was built: "
+                         + ", ".join(changed[:5]) + (f" and {len(changed) - 5} more" if len(changed) > 5 else ""))
+    return sampled
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--inputs", required=True, type=Path)
-    parser.add_argument("--root", required=True, type=Path, help="the system image's tree")
+    parser.add_argument("--sample-inputs", type=Path, metavar="FILE",
+                        help="write the build inputs as they are now to FILE and stop: the build runs this before it copies any")
+    parser.add_argument("--inputs", type=Path)
+    parser.add_argument("--root", type=Path, help="the system image's tree")
+    parser.add_argument("--inputs-sample", type=Path, metavar="FILE", help="the file --sample-inputs wrote")
     parser.add_argument("--graphics-receipt", type=Path)
-    parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     here = Path(__file__).resolve().parent
     repository = here.parents[2]
+    if args.sample_inputs is not None:
+        args.sample_inputs.write_text(json.dumps(consumed_inputs(repository, here / "metadata/input-paths.tsv"), indent=2) + "\n")
+        return
+    if args.inputs is None or args.root is None or args.inputs_sample is None or args.output is None:
+        parser.error("--inputs, --root, --inputs-sample and --output are required")
     recorded = json.loads((args.inputs / "inputs.json").read_text())
     # The directories of the host that fetched the inputs say nothing about the
     # image: a payload keeps its file name and a graphics source its component.
@@ -67,7 +90,8 @@ def main() -> None:
         payload["file"] = Path(payload["file"]).name
     for source in recorded.get("graphics_sources", []):
         source.pop("directory", None)
-    recorded["build_inputs"] = consumed_inputs(repository, here / "metadata/input-paths.tsv")
+    recorded["build_inputs"] = settled_inputs(repository, here / "metadata/input-paths.tsv",
+                                              json.loads(args.inputs_sample.read_text()))
     # The maintained Vulkan guest publishes the installed runtime's identity
     # here, and the image carries no other record of which one it ships.
     graphics = args.root / "usr/share/uml-vulkan/guest-runtime.json"

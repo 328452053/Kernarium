@@ -25,8 +25,10 @@ LOCK = HERE / "sources.json"
 PACKAGES = HERE / "packages"
 VULKAN = REPOSITORY / "tools/rootfs/vulkan"
 GRAPHICS_SOURCES = VULKAN / "sources.tsv"
-# The sections of the installed runtime's record (guest-runtime.json) and the source row each one is built from.
-RUNTIME_SECTIONS = (("mesa", "mesa"), ("protocol", "venus-protocol"), ("vulkan_loader", "vulkan-loader"))
+# The sections of the installed runtime's record (guest-runtime.json), which is the receipt the build supplied,
+# and the source row each one is built from: all four components the runtime is built from.
+RUNTIME_SECTIONS = (("mesa", "mesa"), ("protocol", "venus-protocol"), ("vulkan_headers", "vulkan-headers"),
+                    ("vulkan_loader", "vulkan-loader"))
 GRAPHICS_COMPONENTS = ("venus-protocol", "mesa", "vulkan-headers", "vulkan-loader")
 
 SNAPSHOT = "https://snapshot.debian.org/archive"
