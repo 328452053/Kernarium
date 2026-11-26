@@ -25,13 +25,16 @@ find_tool()
 	fail "required build tool is unavailable: $*"
 }
 
-# stage_source_tree REPOSITORY DESTINATION TREE: extract the tree TREE of
-# REPOSITORY, the tree that verification accepted, into the empty DESTINATION.
-# What a builder compiles is that committed tree and never the working
-# directory, in which an edit that Git status does not show (an ignored file,
-# an assumed-unchanged one, or a change made after verification) would be
-# built under a receipt that records the verified tree. REPOSITORY must still
-# be at TREE, or the verification the caller ran no longer describes it.
+# stage_source_tree REPOSITORY DESTINATION TREE: write the committed contents of
+# the tree TREE of REPOSITORY, the tree that verification accepted, into the
+# empty DESTINATION. What a builder compiles is those bytes and never the
+# working directory, in which an edit that Git status does not show (an
+# ignored file, an assumed-unchanged one, or a change made after verification)
+# would be built under a receipt that records the verified tree, and never what
+# a checkout of the tree would write under the live repository's attributes and
+# configuration (an encoding, an end-of-line conversion, a filter), which
+# stage-source-tree.py does not apply. REPOSITORY must still be at TREE, or the
+# verification the caller ran no longer describes it. PYTHON is the caller's.
 stage_source_tree()
 {
 	stage_repository=$1
@@ -41,20 +44,9 @@ stage_source_tree()
 		fail "cannot read the tree of $stage_repository"
 	[ "$stage_actual" = "$stage_expected" ] ||
 		fail "$stage_repository is at tree $stage_actual, not the verified $stage_expected"
-	# The tree is read into a private index and checked out whole: an archive
-	# would leave out what the tree's own export-ignore attributes name.
-	stage_index=$(mktemp "${TMPDIR:-/tmp}/uml-stage-index.XXXXXX") ||
-		fail "cannot make a private Git index"
-	rm -f -- "$stage_index"
-	if GIT_INDEX_FILE=$stage_index git -C "$stage_repository" \
-		read-tree "$stage_actual" &&
-		GIT_INDEX_FILE=$stage_index git -C "$stage_repository" \
-			checkout-index --all --prefix="$stage_destination/"; then
-		rm -f -- "$stage_index"
-	else
-		rm -f -- "$stage_index"
+	"${PYTHON:-python3}" -B "$ROOT_DIR/dependencies/stage-source-tree.py" \
+		"$stage_repository" "$stage_actual" "$stage_destination" ||
 		fail "cannot stage the tree $stage_actual of $stage_repository"
-	fi
 }
 
 # publish_verified STAGE DESTINATION VERIFY LABEL: verify the stage with the
