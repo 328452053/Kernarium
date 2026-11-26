@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define KERNARIUM_RUNTIME_API_VERSION 49U
+#define KERNARIUM_RUNTIME_API_VERSION 50U
 
 #if defined(__OBJC__)
 @class MTKView;
@@ -114,11 +114,36 @@ enum {
     KERNARIUM_RUNTIME_ANDROID_CAMERA_LIVE = 1,
 };
 
-/* A boot request. Linux guests supply rootfs_path and overlay_path; the
- * overlay is a disposable disk, which the generic boot formats whole and
- * mounts as the guest's writable layer, so a disk that must persist is never
- * passed there (an image boot mode with a data disk of its own is a later
- * step).
+/* A boot request names exactly one of three shapes, by the paths it fills in.
+ * A Linux runtime (either Linux flavour) takes the Linux shape or the image
+ * shape; an Android runtime takes the Android shape. A request that fills in
+ * fields of two shapes, of a shape its runtime does not boot, or of none, fails
+ * the run with -UML_EMULATOR_INVALID_ARGUMENT and a line on stderr that says
+ * which.
+ *
+ * Linux guests supply rootfs_path and overlay_path; the overlay is a
+ * disposable disk, which the generic boot formats whole and mounts as the
+ * guest's writable layer, so a disk that must persist is never passed there
+ * (the image shape below has a data disk of its own).
+ *
+ * Image guests (runtime API 50) supply image_path, an EROFS image that the
+ * guest mounts read-only as its root, and data_disk_path, the guest's
+ * persistent disk. The guest boots the image's own init, image_init (an
+ * absolute path inside the image, or null for the kernel's own search), with no
+ * boot ramdisk and no writable layer of the runtime's. The guest has exactly
+ * these block devices, in this order: the image (ubda), the data disk (ubdb)
+ * and, when seed_path is not null, a further read-only image (ubdc). The
+ * runtime creates a data disk that is absent as a sparse GPT disk of data_gib
+ * GiB (32 when that is 0) holding one `kernarium-data` partition and the
+ * marker that tells the image's init to format it, grows one that exists to
+ * data_gib GiB when that is larger (a smaller value keeps the disk as it is),
+ * and never shrinks, formats or otherwise rewrites one. A disk whose table is
+ * not that layout fails the run, and so does a data_gib that is not 0 and lies
+ * outside 16 through 2048, a missing or unusable image or seed, and a path the
+ * kernel command line cannot carry. The runtime reads these fields only from a
+ * request whose struct_size covers them. It writes the data disk's partition
+ * table and nothing else: the filesystem, its growth into a grown partition and
+ * the seeding of it are the image's own init's.
  *
  * Android guests supply the release directory (guest/system.img, the read-only system
  * disk; guest/partition-layout.json; boot/kernel-command-line.txt), the path of
@@ -271,6 +296,11 @@ typedef struct kernarium_runtime_boot {
     uint32_t android_aot_disabled;
     uint32_t android_root;
     uint32_t android_safe_mode;
+    const char* image_path;
+    const char* image_init;
+    const char* data_disk_path;
+    uint32_t data_gib;
+    const char* seed_path;
 } kernarium_runtime_boot;
 
 /* What a launch's host GPU budget comes to, as the runtime evaluates it for
