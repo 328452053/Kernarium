@@ -400,7 +400,7 @@ class Overlay(unittest.TestCase):
     def test_the_splash_shows_the_clients_need_to_be_online(self) -> None:
         line = "[2026-11-26 15:46:01] Error: Steam needs to be online to update. Check your connection."
         self.assertEqual(session_launcher.progress(line),
-                         ("Steam needs to be online to update. Check your connection and restart.", None))
+                         ("Steam needs to be online to update. Check your connection; trying again.", None))
         self.assertEqual(session_launcher.progress("Update complete, launching Steam")[0],
                          "Steam is ready • starting Big Picture")
 
@@ -443,6 +443,125 @@ class Overlay(unittest.TestCase):
         source = (ROOT / PRODUCER / "splash/screen.cpp").read_text()
         self.assertIn("/usr/share/uml-vulkan/guest-runtime.json", source)
 
+
+class SessionLauncher(unittest.TestCase):
+    """`main()` of the session launcher against a scripted Steam, a fake clock and a fake log."""
+
+    def setUp(self) -> None:
+        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.runtime = self.directory / "run"
+        self.runtime.mkdir()
+        self.log = self.directory / ".local/share/Steam/logs/bootstrap_log.txt"
+        self.log.parent.mkdir(parents=True)
+        self.clock = 0.0
+        self.sleeps: list[tuple[float, str]] = []
+        self.started: list[str] = []
+        self.runs: list[dict] = []
+        self.visible_after: int | None = None
+        status = self.runtime / "kernarium-install.status"
+
+        def sleep(seconds: float) -> None:
+            self.clock += seconds
+            self.sleeps.append((seconds, status.read_text() if status.exists() else ""))
+
+        self.enterContext(mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": str(self.runtime)}))
+        self.enterContext(mock.patch.object(Path, "home", return_value=self.directory))
+        self.enterContext(mock.patch.object(session_launcher.subprocess, "Popen", self.popen))
+        self.enterContext(mock.patch.object(session_launcher.time, "monotonic", lambda: self.clock))
+        self.enterContext(mock.patch.object(session_launcher.time, "sleep", sleep))
+        self.enterContext(mock.patch.object(session_launcher, "big_picture_visible", self.big_picture_visible))
+        self.enterContext(mock.patch.object(session_launcher, "centre_parked_pointer", lambda: None))
+
+    def big_picture_visible(self) -> bool:
+        return self.visible_after is not None and self.current is not None and self.current.polls > self.visible_after
+
+    def popen(self, argv, **_):
+        if argv[0].endswith("kernarium-screen"):
+            self.started.append("screen")
+            return self.process(None)
+        self.started.append("steam")
+        run = self.runs.pop(0)
+        self.visible_after = run.get("visible_after")
+        self.current = self.process(run)
+        return self.current
+
+    def process(self, run):
+        launcher = self
+
+        class Process:
+            returncode = None
+            polls = 0
+
+            def poll(self):
+                if run is None:
+                    return self.returncode
+                self.polls += 1
+                for line in run.get("script", {}).get(self.polls, []):
+                    with launcher.log.open("a") as stream:
+                        stream.write(line + "\n")
+                if self.returncode is None and self.polls > run.get("polls", 3):
+                    self.returncode = run.get("code", 0)
+                return self.returncode
+
+            def terminate(self):
+                self.returncode = -15
+
+            kill = terminate
+
+            def wait(self, timeout=None):
+                return self.returncode
+
+        process = Process()
+        if run is not None:
+            for line in run.get("log", []):
+                with self.log.open("a") as stream:
+                    stream.write(line + "\n")
+        return process
+
+    current = None
+    OFFLINE = "[2026-11-26 15:46:01] Error: Steam needs to be online to update. Check your connection."
+
+    def test_without_a_network_the_message_stays_up_and_steam_is_asked_again(self) -> None:
+        self.runs = [{"log": [self.OFFLINE], "polls": 1, "code": 1}] * 2 + [
+            {"visible_after": 1, "polls": 5, "code": 0}]
+        self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(self.started, ["screen", "steam", "steam", "steam"], "the splash is started once")
+        retries = [(seconds, status) for seconds, status in self.sleeps if seconds == session_launcher.OFFLINE_RETRY_SECONDS]
+        self.assertEqual(len(retries), 2)
+        for _, status in retries:
+            self.assertIn("needs to be online", status)
+
+    def test_waiting_for_the_network_is_not_a_restart_request(self) -> None:
+        self.runs = [{"log": [self.OFFLINE], "polls": 0, "code": 1} for _ in range(7)] + [
+            {"visible_after": 0, "polls": 2, "code": 0}]
+        self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(self.started.count("steam"), 8)
+
+    def test_a_client_that_quits_for_another_reason_ends_the_session(self) -> None:
+        self.runs = [{"polls": 1, "code": 1}]
+        self.assertEqual(session_launcher.main(), 1)
+        self.assertEqual(self.started.count("steam"), 1)
+
+    def test_a_completed_update_is_started_again_but_only_four_times(self) -> None:
+        self.runs = [{"polls": 1, "code": 42} for _ in range(6)]
+        self.assertEqual(session_launcher.main(), 1)
+        self.assertEqual(self.started.count("steam"), 4)
+        self.assertIn("repeatedly requested a restart", (self.runtime / "kernarium-install.status").read_text())
+
+    def test_startup_ends_after_a_stall_and_progress_restarts_the_clock(self) -> None:
+        stall = session_launcher.STALL_SECONDS
+        self.runs = [{"polls": 10**9}]
+        self.assertEqual(session_launcher.main(), 1)
+        self.assertGreaterEqual(self.clock, stall)
+        self.assertLess(self.clock, stall + 5)
+        self.assertIn("timed out", (self.runtime / "kernarium-install.status").read_text())
+        # A download line at poll 1000 (about 500 s in) moves the deadline out by a full stall.
+        self.clock = 0.0
+        self.log.unlink(missing_ok=True)
+        self.runs = [{"polls": 10**9, "script": {1000: ["Downloading update (1,024 of 2,048 KB)"]}}]
+        self.assertEqual(session_launcher.main(), 1)
+        self.assertGreaterEqual(self.clock, 500 + stall)
+        self.assertLess(self.clock, 500 + stall + 5)
 
 class Lock(unittest.TestCase):
     def setUp(self) -> None:

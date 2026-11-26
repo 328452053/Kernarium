@@ -124,7 +124,10 @@ rejects an installed desktop environment.
   was removed gets the installer again and keeps everything else.
 - **First start.** The client finds no installation and downloads and installs
   the current client onto the data disk, which the launcher shows as progress
-  on the boot splash. With no network the client refuses to start and says so.
+  on the boot splash. With no network the client refuses to start; the
+  launcher keeps the message on screen and starts it again every 15 seconds
+  until the network is up. Startup is abandoned only after 15 minutes without
+  any progress in Steam's bootstrap log.
 - **Data layout.** `metadata/disk-policy.json` carries the data layout version
   (currently 2) and the disk capacities the host creates the data disk with.
   The storage stage records the version in `/userdata/.layout`, refuses a disk

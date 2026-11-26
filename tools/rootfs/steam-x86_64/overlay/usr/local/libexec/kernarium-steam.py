@@ -15,6 +15,13 @@ import time
 
 # How long after Big Picture appears its pointer is kept out of Gamescope's parking pixel.
 POINTER_SETTLE_SECONDS = 60
+# The first start downloads the whole client. Startup times out only after this
+# long without Steam's bootstrap log or window making progress.
+STALL_SECONDS = 900
+# Steam exits within seconds when it cannot reach its servers. The launcher keeps
+# its message on screen and starts Steam again this often until the network is up.
+OFFLINE_RETRY_SECONDS = 15
+OFFLINE_TOKEN = "needs to be online"
 
 
 def progress(line: str) -> tuple[str, float | None] | None:
@@ -31,7 +38,7 @@ def progress(line: str) -> tuple[str, float | None] | None:
         ("Cleaning up", "Finishing Steam installation"),
         ("Update complete", "Steam is ready • starting Big Picture"),
         ("Fatal", "Steam could not update. Check your connection and restart."),
-        ("needs to be online", "Steam needs to be online to update. Check your connection and restart."),
+        (OFFLINE_TOKEN, "Steam needs to be online to update. Check your connection; trying again."),
     ):
         if token.lower() in line.lower():
             return caption, None
@@ -104,6 +111,10 @@ def stop(process: subprocess.Popen) -> None:
             process.wait(timeout=5)
 
 
+def is_offline(line: str) -> bool:
+    return OFFLINE_TOKEN in line.lower()
+
+
 def main() -> int:
     steam = Path.home() / ".local/share/Steam"
     state = Path(os.environ["XDG_RUNTIME_DIR"]) / "kernarium-install.status"
@@ -124,11 +135,13 @@ def main() -> int:
     client = None
     log = steam / "logs/bootstrap_log.txt"
     try:
-        for attempt in range(4):
+        restarts = 0
+        while restarts < 4:
             offset = log.stat().st_size if log.exists() else 0
             updated = False
+            offline = False
             client = subprocess.Popen(["/usr/local/bin/steam", *options])
-            deadline = time.monotonic() + 1800
+            deadline = time.monotonic() + STALL_SECONDS
             visible = False
             unparked_until = 0.0
             while True:
@@ -143,9 +156,11 @@ def main() -> int:
                         source.seek(offset)
                         for line in source:
                             updated |= "Update complete, launching Steam" in line
+                            offline |= is_offline(line)
                             change = progress(line)
                             if change:
                                 display(*change)
+                                deadline = time.monotonic() + STALL_SECONDS
                         offset = source.tell()
                 if client.poll() is not None:
                     break
@@ -159,6 +174,11 @@ def main() -> int:
                     except OSError:
                         pass
                 time.sleep(0.5)
+            if offline and not visible:
+                # Steam could not reach its servers: say so, wait, and ask again.
+                # Waiting for the network is not a restart request.
+                time.sleep(OFFLINE_RETRY_SECONDS)
+                continue
             # Steam's bootstrap updater exits after replacing itself. Restart
             # that completed update, but do not override a user's normal Quit.
             # Valve's steam.sh defines 42 as MAGIC_RESTART_EXITCODE. Gamescope
@@ -169,6 +189,7 @@ def main() -> int:
             display("Steam updated • starting Big Picture")
             if screen.poll() is not None:
                 screen = subprocess.Popen(["/usr/local/libexec/kernarium-screen", "--status", str(state)])
+            restarts += 1
         display("Steam repeatedly requested a restart. Please restart the guest.")
         return 1
     finally:
