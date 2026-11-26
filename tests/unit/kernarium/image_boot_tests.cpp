@@ -43,6 +43,27 @@ kernarium_runtime_boot imageRequest(const char* image, const char* disk)
     return boot;
 }
 
+/* A copy of `boot` that is exactly `size` bytes of the heap, which is all its
+ * struct_size states, so that a read past it is a read past the allocation and
+ * a sanitizer sees it. */
+struct ShortRequest {
+    std::unique_ptr<unsigned char[]> bytes;
+
+    ShortRequest(const kernarium_runtime_boot& full, std::size_t size)
+        : bytes(new unsigned char[size])
+    {
+        std::memcpy(bytes.get(), &full, size);
+        const auto stated = static_cast<std::uint32_t>(size);
+        std::memcpy(bytes.get() + offsetof(kernarium_runtime_boot, struct_size),
+                    &stated, sizeof(stated));
+    }
+
+    const kernarium_runtime_boot* get() const
+    {
+        return reinterpret_cast<const kernarium_runtime_boot*>(bytes.get());
+    }
+};
+
 /* The runtime hands the request over by pointer; the tests below that build one
  * of the current layout read it through these. */
 unsigned shapesOf(const kernarium_runtime_boot& boot)
@@ -111,21 +132,23 @@ void aRequestIsOfTheShapeItsPathsFillIn()
 void aRequestThatEndsBeforeTheImageFieldsStatesNone()
 {
     /* An older caller's request is shorter than the fields, and the bytes past
-     * its struct_size are not its own. */
-    auto boot = imageRequest("/image", "/data");
-    boot.rootfs_path = "/rootfs";
-    boot.overlay_path = "/overlay";
-    boot.struct_size = static_cast<std::uint32_t>(bootSizeBeforeImage);
-    require(shapesOf(boot) == linuxShape);
-    boot.struct_size = static_cast<std::uint32_t>(
-        offsetof(kernarium_runtime_boot, image_path) + sizeof(boot.image_path));
-    require(shapesOf(boot) == (linuxShape | imageShape));
+     * its struct_size are not its own: each request here ends where its
+     * struct_size says, on the heap. */
+    auto full = imageRequest("/image", "/data");
+    full.rootfs_path = "/rootfs";
+    full.overlay_path = "/overlay";
+    const ShortRequest older {full, bootSizeBeforeImage};
+    require(kernarium::imageboot::shapesOf(older.get()) == linuxShape);
+    const ShortRequest first {
+        full,
+        offsetof(kernarium_runtime_boot, image_path) + sizeof(full.image_path)};
+    require(kernarium::imageboot::shapesOf(first.get()) ==
+            (linuxShape | imageShape));
     /* Covering image_path alone states no data disk. */
     std::string error;
-    require(!readImageRequest(boot, error));
+    require(!kernarium::imageboot::readImageRequest(first.get(), error));
     require(contains(error, "image_path and data_disk_path"));
-    boot.struct_size = static_cast<std::uint32_t>(sizeof(boot));
-    require(readImageRequest(boot, error).has_value());
+    require(readImageRequest(full, error).has_value());
 }
 
 void theLayoutIsTheDocumentedOne()
@@ -380,27 +403,6 @@ void theImageAndTheSeedMustExist()
     }
     require(missingInput(*request).empty());
 }
-
-/* A copy of `boot` that is exactly `size` bytes of the heap, which is all its
- * struct_size states, so that a read past it is a read past the allocation and
- * a sanitizer sees it. */
-struct ShortRequest {
-    std::unique_ptr<unsigned char[]> bytes;
-
-    ShortRequest(const kernarium_runtime_boot& full, std::size_t size)
-        : bytes(new unsigned char[size])
-    {
-        std::memcpy(bytes.get(), &full, size);
-        const auto stated = static_cast<std::uint32_t>(size);
-        std::memcpy(bytes.get() + offsetof(kernarium_runtime_boot, struct_size),
-                    &stated, sizeof(stated));
-    }
-
-    const kernarium_runtime_boot* get() const
-    {
-        return reinterpret_cast<const kernarium_runtime_boot*>(bytes.get());
-    }
-};
 
 void everyShorterRequestIsReadWithinItsOwnBytes()
 {
