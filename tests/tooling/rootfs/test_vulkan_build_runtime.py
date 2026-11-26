@@ -60,7 +60,8 @@ class RuntimeBuild(unittest.TestCase):
         return work_root / "sources" / sealer.SOURCE_DIRECTORIES[row["component"]]
 
     def build(self) -> None:
-        with mock.patch.object(runtime_build, "prepare_source", self.prepare):
+        with mock.patch.object(runtime_build, "prepare_source", self.prepare), \
+                mock.patch.object(runtime_build, "require_identity"):
             runtime_build.build(self.options, runner=self.record_command)
 
     def test_the_commands_follow_the_sealers_build_order(self) -> None:
@@ -103,6 +104,51 @@ class RuntimeBuild(unittest.TestCase):
                             ("--metadata-root", str(ROOT / "tools/rootfs/vulkan")),
                             ("--outer-root", str(ROOT))):
             self.assertEqual(stage[stage.index(flag) + 1], value, flag)
+
+    def test_the_replay_makes_up_no_git_identity(self) -> None:
+        self.assertFalse([name for name in runtime_build.REPLAY_ENVIRONMENT
+                          if name.startswith(("GIT_AUTHOR", "GIT_COMMITTER"))])
+
+        def identity() -> dict[str, str]:
+            return {name: value for name, value in runtime_build.os.environ.items()
+                    if name.startswith(("GIT_AUTHOR", "GIT_COMMITTER"))}
+
+        before = identity()
+        self.build()
+        self.assertEqual(identity(), before, "the build adds no author or committer to its environment")
+
+    def test_the_replay_commits_carry_the_callers_identity_or_the_build_stops(self) -> None:
+        patch_series = runtime_build.load("vulkan_stage_runtime_identity", "stage-runtime.py").sealer.patch_series
+        good = {"GIT_AUTHOR_NAME": "A Person", "GIT_AUTHOR_EMAIL": "a@mail.test.example.org",
+                "GIT_COMMITTER_NAME": "A Person", "GIT_COMMITTER_EMAIL": "a@mail.test.example.org"}
+        good["GIT_AUTHOR_EMAIL"] = good["GIT_COMMITTER_EMAIL"] = "person@users.noreply.github.com"
+        with mock.patch.object(patch_series, "isolated_environment", return_value=good):
+            runtime_build.require_identity(patch_series)
+        for name, change, role in (
+                ("no author name", {"GIT_AUTHOR_NAME": ""}, "author"),
+                ("no committer name", {"GIT_COMMITTER_NAME": ""}, "committer"),
+                ("a host-derived author email", {"GIT_AUTHOR_EMAIL": "user@host.(none)"}, "author"),
+                ("a local committer email", {"GIT_COMMITTER_EMAIL": "build@localhost"}, "committer"),
+                ("no email", {"GIT_AUTHOR_EMAIL": ""}, "author")):
+            with self.subTest(name), mock.patch.object(
+                    patch_series, "isolated_environment", return_value={**good, **change}), \
+                    self.assertRaisesRegex(RuntimeError, f"no {role} identity"):
+                runtime_build.require_identity(patch_series)
+        with mock.patch.object(patch_series, "isolated_environment", return_value={}), \
+                self.assertRaisesRegex(RuntimeError, "no author identity"):
+            runtime_build.require_identity(patch_series)
+
+    def test_the_build_checks_the_identity_before_it_makes_anything(self) -> None:
+        with mock.patch.object(runtime_build, "require_identity", side_effect=RuntimeError("no identity")), \
+                self.assertRaisesRegex(RuntimeError, "no identity"):
+            runtime_build.build(self.options, runner=self.record_command)
+        self.assertFalse(self.options.work_root.exists())
+        self.assertEqual(self.commands, [])
+
+    def test_the_graphics_build_script_hands_the_hosts_identity_to_the_builder_root(self) -> None:
+        script = (ROOT / "tools/rootfs/steam-x86_64/build-graphics.sh").read_text()
+        self.assertIn('git var "GIT_${role}_IDENT"', script)
+        self.assertIn('env "${identity[@]}" python3 -B /opt/uml/tools/rootfs/vulkan/build-runtime.py', script)
 
     def test_an_existing_work_root_is_refused(self) -> None:
         self.options.work_root.mkdir()

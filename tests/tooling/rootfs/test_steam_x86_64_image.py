@@ -16,6 +16,7 @@ import ctypes
 import errno
 import hashlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -1109,6 +1110,27 @@ class Lock(unittest.TestCase):
             with self.subTest(name), self.assertRaises((RuntimeError, ValueError)):
                 inputs.validate_lock({**self.lock, **change})
 
+    def test_a_lock_written_with_sorted_keys_is_the_same_lock(self) -> None:
+        # resolve-pins.py writes its proposed lock with sorted keys.
+        sorted_lock = json.loads(json.dumps(self.lock, sort_keys=True))
+        self.assertNotEqual(tuple(sorted_lock), lockfile.LOCK_KEYS)
+        self.assertEqual(inputs.validate_lock(sorted_lock), inputs.validate_lock(self.lock))
+
+    def test_the_policy_digest_covers_every_file_the_roots_depend_on(self) -> None:
+        names = ["sources.json", "prepare-base.sh", "run-in-root.sh", "steam_inputs.py"]
+        names += [f"packages/{path.name}" for path in lockfile.PACKAGES.glob("*.txt")]
+        for name in names:
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
+                kit = Path(directory)
+                for source in names:
+                    (kit / source).parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy(ROOT / PRODUCER / source, kit / source)
+                with mock.patch.object(inputs, "HERE", kit), mock.patch.object(lockfile, "PACKAGES", kit / "packages"):
+                    before = inputs.validate_lock(self.lock)
+                    with (kit / name).open("a") as stream:
+                        stream.write("\n# changed\n")
+                    self.assertNotEqual(inputs.validate_lock(self.lock), before)
+
     def test_a_lock_with_other_keys_is_refused(self) -> None:
         with self.assertRaisesRegex(RuntimeError, "keys differ"):
             inputs.validate_lock({**self.lock, "extra": 1})
@@ -1155,6 +1177,16 @@ class Lock(unittest.TestCase):
             self.assertRegex(row["base_commit"], r"^[0-9a-f]{40}$")
             self.assertTrue(row["repository"].startswith("https://"))
 
+    def test_the_graphics_directories_the_build_copies_are_the_verified_ones(self) -> None:
+        printed = io.StringIO()
+        with mock.patch.object(sys, "argv", ["prepare-inputs.py", "--root", "/inputs", "--list-graphics-directories"]), \
+                mock.patch("sys.stdout", printed):
+            inputs.main()
+        self.assertEqual(sorted(printed.getvalue().split()), sorted(inputs.GRAPHICS_DIRECTORIES.values()))
+        script = (ROOT / PRODUCER / "build-graphics.sh").read_text()
+        self.assertIn("--list-graphics-directories", script)
+        self.assertNotIn('"$inputs/graphics-sources/."', script)
+
     def test_inputs_of_earlier_locks_are_pruned_and_the_installer_is_kept(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -1194,6 +1226,37 @@ class Download(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "missing"):
             inputs.download("https://example.invalid/x", self.directory / "absent", digest, fetch=False)
 
+    def serve(self, payload: bytes):
+        class Response(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                return False
+
+        return mock.patch.object(inputs.urllib.request, "urlopen", lambda url, timeout=None: Response(payload))
+
+    def test_a_download_is_checked_before_it_takes_its_name(self) -> None:
+        payload = b"payload"
+        digest = hashlib.sha256(payload).hexdigest()
+        path = self.directory / "cache/payload"
+        for name, expected, size, message in (
+                ("a bad digest", "00" * 32, len(payload), "downloaded checksum differs"),
+                ("a bad size", digest, len(payload) + 1, "size differs from the lock")):
+            with self.subTest(name), self.serve(payload), self.assertRaisesRegex(RuntimeError, message):
+                inputs.download("https://example.invalid/x", path, expected, size=size)
+            self.assertEqual(sorted(entry.name for entry in path.parent.iterdir()), [], f"{name} leaves nothing")
+        with self.serve(payload):
+            found = inputs.download("https://example.invalid/x", path, digest, size=len(payload))
+        self.assertEqual((found["sha256"], path.read_bytes()), (digest, payload))
+        self.assertEqual(sorted(entry.name for entry in path.parent.iterdir()), ["payload"])
+
+    def test_a_cached_payload_is_not_fetched_again(self) -> None:
+        path = self.directory / "payload"
+        path.write_bytes(b"abc")
+        with mock.patch.object(inputs.urllib.request, "urlopen", side_effect=AssertionError("fetched")):
+            inputs.download("https://example.invalid/x", path, hashlib.sha256(b"abc").hexdigest(), size=3)
+
     def test_a_symlinked_payload_is_refused(self) -> None:
         target = self.directory / "target"
         target.write_bytes(b"x")
@@ -1202,6 +1265,119 @@ class Download(unittest.TestCase):
             inputs.download("https://example.invalid/x", self.directory / "link", None)
 
 
+class VerifyInputs(unittest.TestCase):
+    """`prepare-inputs.py --verify` and `--no-fetch` read what is there; they never fetch."""
+
+    def setUp(self) -> None:
+        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        binary = installer_binary(b"client")
+        package = installer_zip(self.directory / "scratch.zip", {"steamrt64/steam": binary})
+        self.lock = lock_for(binary, package)
+        self.root = self.directory / "inputs"
+        installed = inputs.installer_path(self.root, self.lock)
+        installed.parent.mkdir(parents=True)
+        installed.write_bytes(package)
+        payloads = [{"url": "https://example.invalid/x", "file": str(installed), "sha256": hashlib.sha256(package).hexdigest()}]
+        for name in inputs.ROOT_FILES:
+            (self.root / name).write_text(name)
+            payloads.append({"url": "prepared:debian-trixie-amd64", "file": str(self.root / name),
+                             "sha256": hashlib.sha256(name.encode()).hexdigest()})
+        self.receipt = {**self.lock, "policy_sha256": inputs.validate_lock(self.lock), "payloads": payloads}
+        (self.root / "inputs.json").write_text(json.dumps(self.receipt))
+        self.enterContext(mock.patch.object(lockfile, "read_lock", lambda: self.lock))
+        self.enterContext(mock.patch("builtins.print"))
+        self.enterContext(mock.patch.object(inputs.urllib.request, "urlopen", side_effect=AssertionError("fetched")))
+        self.enterContext(mock.patch.object(inputs, "run_git", side_effect=AssertionError("git ran")))
+        self.enterContext(mock.patch.object(inputs.subprocess, "run", side_effect=AssertionError("prepared")))
+
+    def verify(self, flag: str = "--verify") -> None:
+        with mock.patch.object(sys, "argv", ["prepare-inputs.py", "--root", str(self.root), flag]):
+            inputs.main()
+
+    def test_a_missing_graphics_source_is_reported_and_never_fetched(self) -> None:
+        for flag in ("--verify", "--no-fetch"):
+            with self.subTest(flag=flag), self.assertRaisesRegex(RuntimeError, "prepared graphics source is missing"):
+                self.verify(flag)
+
+    def test_every_graphics_source_is_verified_without_fetching(self) -> None:
+        calls = []
+        with mock.patch.object(inputs, "fetch_graphics_source",
+                               lambda row, destination, *, fetch=True: calls.append((row["component"], fetch))):
+            self.verify()
+        self.assertEqual(sorted(component for component, _ in calls), sorted(inputs.GRAPHICS_COMPONENTS))
+        self.assertEqual({fetch for _, fetch in calls}, {False})
+
+    def test_a_changed_root_archive_fails_verification(self) -> None:
+        (self.root / "base.tar.zst").write_text("changed")
+        with self.assertRaisesRegex(RuntimeError, "cached payload checksum differs"):
+            self.verify()
+
+    def test_roots_whose_recorded_digests_do_not_match_are_not_receipted(self) -> None:
+        with self.assertRaisesRegex(RuntimeError, "no recorded digests"):
+            inputs.read_root_sums(self.root)
+        sums = self.root / ".roots-sums"
+        sums.write_text("".join(f"{'0' * 64}  {name}\n" for name in inputs.ROOT_FILES))
+        self.assertEqual(sorted(inputs.read_root_sums(self.root)), sorted(inputs.ROOT_FILES))
+        sums.write_text("not a digest  base.tar.zst\n")
+        with self.assertRaisesRegex(RuntimeError, "malformed"):
+            inputs.read_root_sums(self.root)
+
+
+class PrepareFlow(unittest.TestCase):
+    """The preparation run itself, with the network and the root builder replaced."""
+
+    def setUp(self) -> None:
+        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        binary = installer_binary(b"client")
+        self.package = installer_zip(self.directory / "scratch.zip", {"steamrt64/steam": binary})
+        self.lock = lock_for(binary, self.package)
+        self.root = self.directory / "inputs"
+        self.after_roots = lambda: None
+        self.record_sums = True
+        self.enterContext(mock.patch.object(lockfile, "read_lock", lambda: self.lock))
+        self.enterContext(mock.patch("builtins.print"))
+        self.enterContext(mock.patch.object(inputs.platform, "system", return_value="Linux"))
+        self.enterContext(mock.patch.object(inputs.platform, "machine", return_value="x86_64"))
+        self.enterContext(mock.patch.object(inputs.shutil, "which", return_value="/bin/true"))
+        self.enterContext(mock.patch.object(inputs, "fetch_graphics_source",
+                                            lambda row, destination, *, fetch=True: {"component": row["component"]}))
+        self.enterContext(mock.patch.object(inputs.urllib.request, "urlopen", lambda url, timeout=None: io.BytesIO(self.package)))
+        self.enterContext(mock.patch.object(inputs.subprocess, "run", self.prepare_base))
+
+    def prepare_base(self, command, check=False):
+        """What prepare-base.sh leaves behind: the four files and the digests it recorded for them."""
+        for name in inputs.ROOT_FILES:
+            (self.root / name).write_text(f"{name} of the lock\n")
+        if self.record_sums:
+            (self.root / ".roots-sums").write_text("".join(
+                f"{hashlib.sha256((self.root / name).read_bytes()).hexdigest()}  {name}\n" for name in inputs.ROOT_FILES))
+        self.after_roots()
+
+    def prepare(self) -> None:
+        with mock.patch.object(sys, "argv", ["prepare-inputs.py", "--root", str(self.root)]):
+            inputs.main()
+
+    def test_the_receipt_holds_the_digests_the_root_builder_recorded(self) -> None:
+        self.prepare()
+        receipt = json.loads((self.root / "inputs.json").read_text())
+        recorded = {Path(entry["file"]).name: entry["sha256"] for entry in receipt["payloads"]}
+        for name in inputs.ROOT_FILES:
+            self.assertEqual(recorded[name], hashlib.sha256((self.root / name).read_bytes()).hexdigest())
+        self.assertEqual(receipt["policy_sha256"], inputs.validate_lock(self.lock))
+
+    def test_a_root_archive_changed_after_its_digest_was_recorded_is_not_receipted(self) -> None:
+        self.after_roots = lambda: (self.root / "base.tar.zst").write_text("replaced")
+        with self.assertRaisesRegex(RuntimeError, "cached payload checksum differs"):
+            self.prepare()
+        self.assertFalse((self.root / "inputs.json").exists())
+
+    def test_roots_without_recorded_digests_are_not_receipted(self) -> None:
+        self.record_sums = False
+        with self.assertRaisesRegex(RuntimeError, "no recorded digests"):
+            self.prepare()
+        self.assertFalse((self.root / "inputs.json").exists())
+
+
 class GraphicsSource(unittest.TestCase):
     """The shallow fetch of a pinned release tag, against a local repository."""
 
@@ -1233,47 +1409,25 @@ class GraphicsSource(unittest.TestCase):
         # A second call re-verifies what is there and fetches nothing.
         inputs.fetch_graphics_source({**self.row, "repository": "file:///nonexistent"}, self.directory / "mesa")
 
-    def test_a_tag_that_names_other_objects_is_refused(self) -> None:
+    def test_a_tag_that_names_other_objects_is_refused_and_leaves_no_clone(self) -> None:
         for key in ("release_object", "base_commit", "base_tree"):
+            destination = self.directory / f"mesa-{key}"
             with self.subTest(key=key), self.assertRaisesRegex(RuntimeError, "not the pinned source"):
-                inputs.fetch_graphics_source({**self.row, key: "0" * 40}, self.directory / f"mesa-{key}")
+                inputs.fetch_graphics_source({**self.row, key: "0" * 40}, destination)
+            self.assertEqual(sorted(path.name for path in self.directory.glob(f"mesa-{key}*")), [],
+                             "a clone that is not the pinned source never takes its place")
 
-
-class GraphicsSource(unittest.TestCase):
-    """The shallow fetch of a pinned release tag, against a local repository."""
-
-    def setUp(self) -> None:
-        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.enterContext(mock.patch("builtins.print"))
-        self.origin = self.directory / "origin"
-        self.origin.mkdir()
-        self.git("init", "-q", ".")
-        (self.origin / "file").write_text("one\n")
-        self.git("add", "file")
-        self.git("commit", "-q", "-m", "one")
-        self.git("tag", "-a", "v1", "-m", "release")
-        self.row = {
-            "component": "mesa", "repository": f"file://{self.origin}", "release_ref": "v1",
-            "release_object": self.git("rev-parse", "refs/tags/v1"),
-            "base_commit": self.git("rev-parse", "HEAD"), "base_tree": self.git("rev-parse", "HEAD^{tree}"),
-        }
-
-    def git(self, *arguments: str) -> str:
-        # Fixture commits are made as the caller, like the replays under test.
-        return subprocess.run(["git", *arguments], cwd=self.origin, check=True, capture_output=True,
-                              text=True, stdin=subprocess.DEVNULL,
-                              env=patch_series.isolated_environment()).stdout.strip()
-
-    def test_the_pinned_tag_is_fetched_and_verified(self) -> None:
-        found = inputs.fetch_graphics_source(self.row, self.directory / "mesa")
-        self.assertEqual(found["commit"], self.row["base_commit"])
-        # A second call re-verifies what is there and fetches nothing.
-        inputs.fetch_graphics_source({**self.row, "repository": "file:///nonexistent"}, self.directory / "mesa")
-
-    def test_a_tag_that_names_other_objects_is_refused(self) -> None:
-        for key in ("release_object", "base_commit", "base_tree"):
-            with self.subTest(key=key), self.assertRaisesRegex(RuntimeError, "not the pinned source"):
-                inputs.fetch_graphics_source({**self.row, key: "0" * 40}, self.directory / f"mesa-{key}")
+    def test_verification_reads_what_is_there_and_fetches_nothing(self) -> None:
+        destination = self.directory / "mesa"
+        with mock.patch.object(inputs, "run_git", side_effect=AssertionError("git ran")), \
+                self.assertRaisesRegex(RuntimeError, "prepared graphics source is missing"):
+            inputs.fetch_graphics_source(self.row, destination, fetch=False)
+        self.assertFalse(destination.exists())
+        inputs.fetch_graphics_source(self.row, destination)
+        self.assertEqual(inputs.fetch_graphics_source({**self.row, "repository": "file:///nonexistent"}, destination,
+                                                      fetch=False)["commit"], self.row["base_commit"])
+        with self.assertRaisesRegex(RuntimeError, "not the pinned source"):
+            inputs.fetch_graphics_source({**self.row, "base_tree": "0" * 40}, destination, fetch=False)
 
 
 class InstallerPackage(unittest.TestCase):

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 __import__("sys").dont_write_bytecode = True
 
+import hashlib
 import os
 from pathlib import Path
 import shutil
@@ -111,6 +112,7 @@ class PrepareBase(unittest.TestCase):
             write_executable(self.bin / name, text)
         (self.inputs / "base.list").write_text("systemd-sysv\nsudo\n")
         (self.inputs / "builder.list").write_text("cmake\nninja-build\n")
+        (self.inputs / "backports.list").write_text("gamescope\n")
         (self.inputs / "debian-sources.list").write_text("\n".join(SOURCES) + "\n")
         self.resolver = work / "host-resolv.conf"
         self.resolver.write_text(f"{HOST_NAMESERVER}\n")
@@ -223,6 +225,80 @@ class PrepareBase(unittest.TestCase):
         result = self.run_script(policy="c" * 64)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("another lock", result.stderr)
+
+    # ---- the backports, and the digests that keep a cached root honest
+
+    def hooks(self) -> list[str]:
+        return [line[len("arg:"):] for line in self.log_lines() if line.startswith("arg:--customize-hook=")]
+
+    def test_the_base_installs_the_backports_the_list_names(self) -> None:
+        (self.inputs / "backports.list").write_text("gamescope\nlibextra\n")
+        self.assertEqual(self.run_script().returncode, 0)
+        self.assertEqual(self.hooks(), ['--customize-hook=chroot "$1" env DEBIAN_FRONTEND=noninteractive apt-get '
+                                        'install -y --no-install-recommends -t trixie-backports gamescope libextra'])
+
+    def test_an_empty_backports_list_installs_nothing_from_backports(self) -> None:
+        (self.inputs / "backports.list").write_text("")
+        result = self.run_script()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.hooks(), [])
+
+    def test_the_recorded_digests_are_those_of_the_four_archives(self) -> None:
+        self.assertEqual(self.run_script().returncode, 0)
+        recorded = dict(line.split("  ")[::-1] for line in (self.inputs / ".roots-sums").read_text().splitlines())
+        self.assertEqual(sorted(recorded), ["base.packages.tsv", "base.tar.zst", "builder.packages.tsv", "builder.tar.zst"])
+        for name, digest in recorded.items():
+            self.assertEqual(hashlib.sha256((self.inputs / name).read_bytes()).hexdigest(), digest, name)
+        self.assertEqual(sorted(line.split("  ")[1] for line in (self.inputs / ".base-sums").read_text().splitlines()),
+                         ["base.packages.tsv", "base.tar.zst"])
+
+    def test_a_changed_base_archive_is_rebuilt_not_trusted(self) -> None:
+        self.assertEqual(self.run_script().returncode, 0)
+        genuine = (self.inputs / "base.tar.zst").read_bytes()
+        (self.inputs / "base.tar.zst").write_bytes(genuine + b"tampered")
+        result = self.run_script()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("do not match their recorded digests", result.stdout)
+        self.assertEqual(self.log_lines().count("arg:trixie"), 2, "the base was built again")
+        self.assertNotIn(b"tampered", (self.inputs / "base.tar.zst").read_bytes())
+        self.assertEqual(self.run_script().returncode, 0)
+        self.assertEqual(self.log_lines().count("arg:trixie"), 2, "and the rebuilt pair is kept")
+
+    def test_a_changed_builder_archive_is_rebuilt_and_the_intact_base_is_kept(self) -> None:
+        self.assertEqual(self.run_script().returncode, 0)
+        (self.inputs / "builder.tar.zst").write_bytes(b"tampered")
+        result = self.run_script()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.log_lines().count("arg:trixie"), 1, "the intact base is not built again")
+        self.assertNotEqual((self.inputs / "builder.tar.zst").read_bytes(), b"tampered")
+        self.assertTrue(self.member("builder.tar.zst", "etc"))
+
+    def test_a_failed_rebuild_leaves_no_unverified_builder_for_the_next_run(self) -> None:
+        self.assertEqual(self.run_script().returncode, 0)
+        (self.inputs / "builder.tar.zst").write_bytes(b"tampered")
+        self.assertNotEqual(self.run_script(fail="apt-get install").returncode, 0)
+        self.assertFalse((self.inputs / "builder.tar.zst").exists())
+        result = self.run_script()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.member("builder.tar.zst", "etc"))
+
+    def test_a_changed_kept_base_is_never_extracted_into_the_builder(self) -> None:
+        self.assertNotEqual(self.run_script(fail="apt-get install").returncode, 0)
+        (self.inputs / "base.tar.zst").write_bytes(b"tampered")
+        result = self.run_script()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.log_lines().count("arg:trixie"), 2, "the kept base did not match its digest")
+        self.assertTrue(self.member("builder.tar.zst", "etc"))
+
+    def test_roots_prepared_without_digests_are_not_trusted(self) -> None:
+        self.assertEqual(self.run_script().returncode, 0)
+        (self.inputs / ".roots-sums").unlink()
+        self.assertEqual(self.run_script().returncode, 0)
+        self.assertTrue((self.inputs / ".roots-sums").is_file())
+        (self.inputs / ".base-sums").unlink()
+        (self.inputs / ".roots-sums").unlink()
+        self.assertEqual(self.run_script().returncode, 0)
+        self.assertEqual(self.log_lines().count("arg:trixie"), 2, "a base without digests is built again")
 
 
 if __name__ == "__main__":

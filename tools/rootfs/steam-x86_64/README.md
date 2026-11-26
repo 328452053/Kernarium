@@ -35,8 +35,15 @@ of what was fetched.
 `prepare-inputs.py` is the only network stage of a build: it downloads the
 installer package the lock names, verifies it, and builds the Debian base and
 builder roots from the snapshot with `mmdebstrap`; it removes the inputs of
-earlier locks that this one no longer names. `prepare-inputs.py --root PATH --verify` re-hashes
-every prepared payload without the network.
+earlier locks that this one no longer names. A fetched payload is checked
+against the lock before it takes its name, and a fetched source clone before it
+takes its place. `prepare-base.sh` records the digests of the root archives as
+it makes them; a kept archive that no longer matches is rebuilt, never reused or
+extracted, and only recorded digests are receipted. The roots are made for one
+policy digest, which covers the lock, the package lists, `prepare-base.sh`,
+`run-in-root.sh` and `steam_inputs.py`. `prepare-inputs.py --root PATH --verify`
+(or `--no-fetch`) re-hashes every prepared payload and reads every prepared
+source without the network, and reports what is missing.
 
 ## Build
 
@@ -52,7 +59,10 @@ tools/rootfs/steam-x86_64/build.sh --inputs /work/inputs --graphics /work/graphi
 ```
 
 `build-graphics.sh` builds the guest Venus/Zink runtime inside the builder root
-from the pinned sources, through `../vulkan/build-runtime.py`. `build.sh`
+from the pinned sources, through `../vulkan/build-runtime.py`; only the sources
+the lock names enter the builder. The replay commits there carry the author and
+committer Git resolves for the user running the script, so that user needs a
+configured identity. `build.sh`
 assembles the root, places the installer (`install-installer.py`, which reads
 the binary out of the pinned package and writes it through no link) and seals
 the image in the compression variants `build.sh --variants` names (`zstd3-1m`,

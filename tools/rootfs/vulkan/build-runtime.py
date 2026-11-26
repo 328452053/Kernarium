@@ -24,13 +24,9 @@ import sys
 from typing import Any, Sequence
 
 SCRIPT_ROOT = Path(__file__).resolve().parent
-# A replay commits the series; the committer never reaches a tree. The fetched
-# sources belong to another user, which Git refuses unless told it is a replay.
-REPLAY_ENVIRONMENT = {
-    "GIT_AUTHOR_NAME": "guest-runtime-build", "GIT_AUTHOR_EMAIL": "guest-runtime-build@localhost",
-    "GIT_COMMITTER_NAME": "guest-runtime-build", "GIT_COMMITTER_EMAIL": "guest-runtime-build@localhost",
-    "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "safe.directory", "GIT_CONFIG_VALUE_0": "*",
-}
+# The fetched sources belong to another user, which Git refuses unless told it is a replay.
+# A replay commits the series under the identity the caller resolved, never one made up here.
+REPLAY_ENVIRONMENT = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "safe.directory", "GIT_CONFIG_VALUE_0": "*"}
 
 
 def load(name: str, file: str) -> Any:
@@ -62,6 +58,17 @@ def prepare_source(runner: Any, patch_series: Any, sealer: Any, fetched: Path, w
     return destination
 
 
+def require_identity(patch_series: Any) -> None:
+    """The author and committer Git resolves for the caller must name a mailbox: the replay commits carry them."""
+    environment = patch_series.isolated_environment()
+    for role in ("AUTHOR", "COMMITTER"):
+        name, email = environment.get(f"GIT_{role}_NAME", ""), environment.get(f"GIT_{role}_EMAIL", "")
+        if not name or patch_series.placeholder_email(email):
+            raise RuntimeError(
+                f"Git resolves no {role.lower()} identity for the replay commits: set user.name and user.email "
+                f"(or GIT_{role}_NAME and GIT_{role}_EMAIL) for the user that runs the build")
+
+
 def build(options: argparse.Namespace, runner: Any = run) -> None:
     stage_runtime = load("vulkan_stage_runtime", "stage-runtime.py")
     sealer = stage_runtime.sealer
@@ -70,6 +77,7 @@ def build(options: argparse.Namespace, runner: Any = run) -> None:
     work_root = options.work_root.resolve()
     metadata_root = options.metadata_root.resolve(strict=True)
     sources = options.sources.resolve(strict=True)
+    require_identity(patch_series)
     sealer.require_new_path(work_root, "work root")
     work_root.mkdir(parents=True)
     for name, value in REPLAY_ENVIRONMENT.items():

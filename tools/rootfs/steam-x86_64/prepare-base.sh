@@ -18,12 +18,22 @@ fail()
 	printf '%s\n' "prepare-base.sh: $*" >&2
 	exit 1
 }
+# A kept archive is reused only when the digests recorded as it was made still
+# match it. A file that does not match is rebuilt, never trusted or extracted.
+intact()
+{
+	[ -f "$inputs/$1" ] && (CDPATH= cd -- "$inputs" && sha256sum --check --status -- "$1")
+}
 # A prepared pair is reused only for the policy that made it, so a changed
 # package list or snapshot is never silently kept.
 if [ -f "$inputs/base.tar.zst" ] && [ -f "$inputs/builder.tar.zst" ]; then
 	test "$(cat "$inputs/.roots-policy" 2>/dev/null)" = "$policy" ||
 		fail 'the prepared roots belong to another lock; remove them first'
-	exit 0
+	if intact .roots-sums; then
+		exit 0
+	fi
+	printf '%s\n' 'prepare-base.sh: the prepared roots do not match their recorded digests; building them again'
+	rm -f "$inputs/.roots-policy" "$inputs/.roots-sums" "$inputs/builder.tar.zst" "$inputs/builder.packages.tsv"
 fi
 # The builder resolves names through the host's resolver and apt cannot, so a
 # host without one stops here and not after the base root is built.
@@ -48,19 +58,23 @@ check_base_commands()
 
 # The base root is kept once built, for this policy, so a failure in the
 # builder does not repeat the base's download and installation.
-if [ -f "$inputs/base.tar.zst" ] && [ -f "$inputs/base.packages.tsv" ] &&
-	[ "$(cat "$inputs/.base-policy" 2>/dev/null)" = "$policy" ]; then
+if [ "$(cat "$inputs/.base-policy" 2>/dev/null)" = "$policy" ] && intact .base-sums; then
 	printf '%s\n' 'prepare-base.sh: the base root of this lock is already built'
 else
-	rm -f "$inputs/.base-policy" "$inputs/base.tar.zst" "$inputs/base.packages.tsv"
+	rm -f "$inputs/.base-policy" "$inputs/.base-sums" "$inputs/base.tar.zst" "$inputs/base.packages.tsv"
 	include=$(paste -sd, "$inputs/base.list")
+	# The packages the base takes from trixie-backports, as packages/backports.txt names them.
+	backports=$(paste -sd' ' "$inputs/backports.list")
+	hooks=()
+	if [ -n "$backports" ]; then
+		hooks+=(--customize-hook="chroot \"\$1\" env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends -t trixie-backports $backports")
+	fi
 	sources=()
 	while IFS= read -r line; do sources+=("$line"); done < "$inputs/debian-sources.list"
-	# mmdebstrap installs the base set and Essential in one apt run; gamescope
-	# comes from trixie-backports, which the source lines carry as not automatic.
+	# mmdebstrap installs the base set and Essential in one apt run; the backports
+	# come after it, from source lines that carry the suite as not automatic.
 	sudo -n mmdebstrap --mode=root --variant=minbase --architectures=amd64 \
-		--include="$include" \
-		--customize-hook='chroot "$1" env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends -t trixie-backports gamescope' \
+		--include="$include" ${hooks[@]+"${hooks[@]}"} \
 		trixie "$base" "${sources[@]}"
 	test -z "$(sudo -n chroot "$base" dpkg --audit)"
 	test -z "$(sudo -n chroot "$base" dpkg --print-foreign-architectures)"
@@ -69,6 +83,7 @@ else
 	sudo -n tar --zstd -cf "$inputs/base.tar.zst.partial" -C "$base" .
 	sudo -n chown "$(id -u):$(id -g)" "$inputs/base.tar.zst.partial"
 	mv "$inputs/base.tar.zst.partial" "$inputs/base.tar.zst"
+	(CDPATH= cd -- "$inputs" && sha256sum -- base.tar.zst base.packages.tsv > .base-sums)
 	printf '%s\n' "$policy" > "$inputs/.base-policy"
 fi
 
@@ -105,5 +120,6 @@ sudo -n rm -f "$builder/usr/sbin/policy-rc.d"
 sudo -n tar --zstd -cf "$inputs/builder.tar.zst.partial" -C "$builder" .
 sudo -n chown "$(id -u):$(id -g)" "$inputs/builder.tar.zst.partial"
 mv "$inputs/builder.tar.zst.partial" "$inputs/builder.tar.zst"
+(CDPATH= cd -- "$inputs" && sha256sum -- base.tar.zst base.packages.tsv builder.tar.zst builder.packages.tsv > .roots-sums)
 printf '%s\n' "$policy" > "$inputs/.roots-policy"
 sudo -n rm -rf -- "$base" "$builder"

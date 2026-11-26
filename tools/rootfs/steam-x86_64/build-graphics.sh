@@ -39,14 +39,31 @@ sudo -n tar --zstd -xf "$inputs/builder.tar.zst" -C "$builder"
 # The closure root is a writable copy of the base root the image is made from.
 sudo -n mkdir -p "$builder/graphics/closure" "$builder/graphics/in" "$builder/opt/uml"
 sudo -n tar --zstd -xf "$inputs/base.tar.zst" -C "$builder/graphics/closure"
-sudo -n cp -a "$inputs/graphics-sources/." "$builder/graphics/in/"
+# Only the sources the lock names, which --verify has just checked, enter the builder.
+sources=$(python3 -B "$here/prepare-inputs.py" --root "$inputs" --list-graphics-directories)
+[ -n "$sources" ] || fail "the lock names no graphics source"
+while IFS= read -r source; do
+	[ -d "$inputs/graphics-sources/$source" ] && [ ! -L "$inputs/graphics-sources/$source" ] ||
+		fail "the verified graphics source is missing: $source"
+	sudo -n cp -a "$inputs/graphics-sources/$source" "$builder/graphics/in/$source"
+done <<< "$sources"
 sudo -n chown -R 0:0 "$builder/graphics/in"
+# The replay commits never reach the output; they carry the author and committer
+# Git resolves for the user running this script, which build-runtime.py checks.
+identity=()
+for role in AUTHOR COMMITTER; do
+	ident=$(git var "GIT_${role}_IDENT" 2>/dev/null) ||
+		fail "Git resolves no ${role} identity here: set user.name and user.email"
+	name=${ident%% <*}
+	email=${ident#*<}
+	identity+=("GIT_${role}_NAME=$name" "GIT_${role}_EMAIL=${email%%>*}")
+done
 # The sealer's verifiers read the producer's own metadata and the series it
 # is built against, so the builder holds a copy of exactly those paths.
 (CDPATH= cd -- "$repository" && tar -cf - tools/rootfs/vulkan scripts/patch_series.py \
 	tests/integration/gpu/opengl_cts_plan.py dependencies/patches/mesa \
 	dependencies/patches/virglrenderer) | sudo -n tar -xf - -C "$builder/opt/uml"
-"$here/run-in-root.sh" "$builder" python3 -B /opt/uml/tools/rootfs/vulkan/build-runtime.py \
+"$here/run-in-root.sh" "$builder" env "${identity[@]}" python3 -B /opt/uml/tools/rootfs/vulkan/build-runtime.py \
 	--architecture amd64 --sources /graphics/in --work-root /graphics/work \
 	--metadata-root /opt/uml/tools/rootfs/vulkan --outer-root /opt/uml \
 	--closure-root /graphics/closure --runtime-root /graphics/runtime \

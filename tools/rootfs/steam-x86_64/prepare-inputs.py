@@ -61,8 +61,13 @@ def download(url: str, path: Path, expected: str | None = None, *, size: int | N
         with urllib.request.urlopen(url, timeout=300) as response, temporary.open("wb") as output:
             shutil.copyfileobj(response, output)
         digest = sha256(temporary)
+        # What arrived is checked before it takes the name the cache is read by.
         if expected and digest != expected:
+            temporary.unlink()
             raise RuntimeError(f"downloaded checksum differs: {path.name}")
+        if size is not None and temporary.stat().st_size != size:
+            temporary.unlink()
+            raise RuntimeError(f"payload size differs from the lock: {path.name}")
         temporary.rename(path)
     if size is not None and path.stat().st_size != size:
         raise RuntimeError(f"payload size differs from the lock: {path.name}")
@@ -108,7 +113,8 @@ def graphics_rows() -> list[dict[str, str]]:
 
 def validate_lock(lock: dict) -> str:
     """Check the lock against the tracked files it pins; return the policy digest."""
-    if tuple(lock) != lockfile.LOCK_KEYS:
+    # The keys are a set: a lock a tool wrote with sorted keys is the same lock.
+    if sorted(lock) != sorted(lockfile.LOCK_KEYS):
         raise RuntimeError("sources.json keys differ from the lock schema")
     if lock["schema"] != lockfile.LOCK_SCHEMA or lock["debian_architecture"] != "amd64" \
             or lock["debian_suite"] != "trixie":
@@ -133,7 +139,7 @@ def validate_lock(lock: dict) -> str:
     if lockfile.sha256_file(lockfile.GRAPHICS_SOURCES) != lock["guest_graphics_sources_sha256"]:
         raise RuntimeError("guest graphics sources differ from the lock: pin the current list")
     policy = hashlib.sha256()
-    names = ["sources.json", "prepare-base.sh",
+    names = ["sources.json", "prepare-base.sh", "run-in-root.sh", "steam_inputs.py",
              *sorted(f"packages/{path.name}" for path in lockfile.PACKAGES.glob("*.txt"))]
     for name in names:
         policy.update(name.encode())
@@ -157,28 +163,59 @@ def run_git(*arguments: str, cwd: Path | None = None) -> str:
     return result.stdout.strip()
 
 
-def fetch_graphics_source(row: dict[str, str], destination: Path) -> dict:
-    """A shallow repository holding the pinned release tag's commit, verified by its objects."""
+def graphics_repository_identity(row: dict[str, str], repository: Path) -> dict:
+    """The pinned tag's objects of `repository`; raise unless they are the lock's."""
+    reference = row["release_ref"]
+    found = {
+        "release_object": run_git("rev-parse", f"refs/tags/{reference}", cwd=repository),
+        "commit": run_git("rev-parse", f"refs/tags/{reference}^{{commit}}", cwd=repository),
+    }
+    found["tree"] = run_git("rev-parse", f"{found['commit']}^{{tree}}", cwd=repository)
+    if (found["release_object"], found["commit"], found["tree"]) != (
+            row["release_object"], row["base_commit"], row["base_tree"]):
+        raise RuntimeError(f"{row['component']} is not the pinned source: {found}")
+    return found
+
+
+def fetch_graphics_source(row: dict[str, str], destination: Path, *, fetch: bool = True) -> dict:
+    """A shallow repository holding the pinned release tag's commit, verified by its objects.
+
+    A new clone is verified before it takes its place, and verification
+    (`fetch=False`) reads only what is already there.
+    """
     if not destination.exists():
+        if not fetch:
+            raise RuntimeError(f"prepared graphics source is missing: {destination.name}")
         partial = destination.with_name(destination.name + ".partial")
         shutil.rmtree(partial, ignore_errors=True)
         partial.parent.mkdir(parents=True, exist_ok=True)
         run_git("init", "--quiet", "--bare", str(partial))
         reference = row["release_ref"]
         print(f"Fetching {row['repository']} {reference}", flush=True)
-        run_git("fetch", "--quiet", "--depth=1", row["repository"],
-                f"refs/tags/{reference}:refs/tags/{reference}", cwd=partial)
+        try:
+            run_git("fetch", "--quiet", "--depth=1", row["repository"],
+                    f"refs/tags/{reference}:refs/tags/{reference}", cwd=partial)
+            graphics_repository_identity(row, partial)
+        except RuntimeError:
+            shutil.rmtree(partial, ignore_errors=True)
+            raise
         partial.rename(destination)
-    reference = row["release_ref"]
-    found = {
-        "release_object": run_git("rev-parse", f"refs/tags/{reference}", cwd=destination),
-        "commit": run_git("rev-parse", f"refs/tags/{reference}^{{commit}}", cwd=destination),
-    }
-    found["tree"] = run_git("rev-parse", f"{found['commit']}^{{tree}}", cwd=destination)
-    if (found["release_object"], found["commit"], found["tree"]) != (
-            row["release_object"], row["base_commit"], row["base_tree"]):
-        raise RuntimeError(f"{row['component']} is not the pinned source: {found}")
-    return {"component": row["component"], "directory": str(destination), **found}
+    return {"component": row["component"], "directory": str(destination),
+            **graphics_repository_identity(row, destination)}
+
+
+def read_root_sums(root: Path) -> dict[str, str]:
+    """The digests prepare-base.sh recorded when it made the roots: name -> SHA-256."""
+    path = root / ".roots-sums"
+    if not path.is_file() or path.is_symlink():
+        raise RuntimeError("the prepared roots have no recorded digests; remove them and prepare again")
+    sums = {}
+    for line in path.read_text().splitlines():
+        digest, _, name = line.partition("  ")
+        if lockfile.SHA256.fullmatch(digest) is None or not name:
+            raise RuntimeError(f"malformed line in {path.name}")
+        sums[name] = digest
+    return sums
 
 
 def main() -> None:
@@ -187,7 +224,12 @@ def main() -> None:
     parser.add_argument("--verify", action="store_true")
     parser.add_argument("--no-fetch", action="store_true")
     parser.add_argument("--validate-lock-only", action="store_true")
+    parser.add_argument("--list-graphics-directories", action="store_true",
+                        help="print the directory of each graphics source the build reads, one per line")
     args = parser.parse_args()
+    if args.list_graphics_directories:
+        print("\n".join(GRAPHICS_DIRECTORIES[row["component"]] for row in graphics_rows()))
+        return
     lock = lockfile.read_lock()
     policy = validate_lock(lock)
     if args.validate_lock_only:
@@ -215,7 +257,8 @@ def main() -> None:
             download(entry["url"], path, entry["sha256"], fetch=False)
         verify_installer(root, lock)
         for row in graphics_rows():
-            fetch_graphics_source(row, root / "graphics-sources" / GRAPHICS_DIRECTORIES[row["component"]])
+            fetch_graphics_source(row, root / "graphics-sources" / GRAPHICS_DIRECTORIES[row["component"]],
+                                  fetch=False)
         print(f"Verified Steam x86-64 build inputs: {root}")
         return
     if platform.system() != "Linux" or platform.machine() != "x86_64":
@@ -239,8 +282,12 @@ def main() -> None:
     for name in ("base", "builder", "backports"):
         (root / f"{name}.list").write_text("\n".join(lockfile.package_list(name)) + "\n")
     subprocess.run(["bash", str(HERE / "prepare-base.sh"), str(root), policy], check=True)
+    # Only roots whose digests prepare-base.sh recorded when it made them are receipted.
+    sums = read_root_sums(root)
     for name in ROOT_FILES:
-        recorded["payloads"].append(download("prepared:debian-trixie-amd64", root / name))
+        if name not in sums:
+            raise RuntimeError(f"the prepared roots' digests do not name {name}")
+        recorded["payloads"].append(download("prepared:debian-trixie-amd64", root / name, sums[name]))
     receipt.write_text(json.dumps(recorded, indent=2) + "\n")
     print(f"Prepared Steam x86-64 build inputs: {root}")
 
