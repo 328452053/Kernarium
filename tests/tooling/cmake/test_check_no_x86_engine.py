@@ -31,9 +31,9 @@ CPP_ENGINE = (
     "}\n"
 )
 GADGET = (
-    'extern "C" int uml_x86_64_gadget_fixture(int value) { return value; }\n'
+    'extern "C" int uml_x86_64_gadget_enter(int value) { return value; }\n'
     "int kernarium_fixture(int value) {\n"
-    "  return uml_x86_64_gadget_fixture(value);\n"
+    "  return uml_x86_64_gadget_enter(value);\n"
     "}\n"
 )
 SOFTFLOAT = (
@@ -42,9 +42,23 @@ SOFTFLOAT = (
 )
 # A reference to a gadget routine that nothing defines.
 GADGET_REFERENCE = (
-    'extern "C" int uml_x86_64_gadget_fixture(int value);\n'
+    'extern "C" int uml_x86_64_gadget_enter(int value);\n'
     "int kernarium_fixture(int value) {\n"
-    "  return uml_x86_64_gadget_fixture(value);\n"
+    "  return uml_x86_64_gadget_enter(value);\n"
+    "}\n"
+)
+# A gadget's data table, which the engine's objects define as data, and a gadget
+# routine that is not the entry point.
+GADGET_DATA = (
+    'extern "C" const int uml_x86_64_baked_zext_8_16_rr = 1;\n'
+    "int kernarium_fixture(int value) {\n"
+    "  return value + uml_x86_64_baked_zext_8_16_rr;\n"
+    "}\n"
+)
+GADGET_OTHER = (
+    'extern "C" int uml_x86_64_baked_add_16_rr(int value) { return value; }\n'
+    "int kernarium_fixture(int value) {\n"
+    "  return uml_x86_64_baked_add_16_rr(value);\n"
     "}\n"
 )
 NUMERICS = (
@@ -96,6 +110,8 @@ def main() -> int:
         softfloat = compile_object(root, "softfloat", SOFTFLOAT)
         numerics = compile_object(root, "numerics", NUMERICS)
         reference = compile_object(root, "reference", GADGET_REFERENCE)
+        data = compile_object(root, "data", GADGET_DATA)
+        other = compile_object(root, "other", GADGET_OTHER)
         archive = root / "libplanted.a"
         archived = run([
             "xcrun", "libtool", "-static", "-o", str(archive),
@@ -129,20 +145,26 @@ def main() -> int:
             ("engine required, archive with a gadget", ["--present", archive],
              0, "carry the x86-64 engine"),
             ("engine required, C++ engine only", ["--present", engine], 1,
-             "defines no x86-64 gadget routine"),
+             "defines no x86-64 gadget entry point"),
             ("engine required, SoftFloat only", ["--present", softfloat], 1,
-             "defines no x86-64 gadget routine"),
+             "defines no x86-64 gadget entry point"),
             ("engine required, numeric library only", ["--present", numerics],
-             1, "defines no x86-64 gadget routine"),
+             1, "defines no x86-64 gadget entry point"),
+            ("engine required, a gadget's data table only",
+             ["--present", data], 1,
+             "defines no x86-64 gadget entry point"),
+            ("engine required, another gadget routine only",
+             ["--present", other], 1,
+             "defines no x86-64 gadget entry point"),
             ("engine required, undefined gadget only",
              ["--present", reference], 1,
-             "defines no x86-64 gadget routine"),
+             "defines no x86-64 gadget entry point"),
             ("engine absent, undefined gadget reference", [reference], 1,
              "x86-64 engine symbol"),
             ("engine required, clean", ["--present", clean], 1,
-             "defines no x86-64 gadget routine"),
+             "defines no x86-64 gadget entry point"),
             ("engine required, one clean of two", ["--present", gadget, clean],
-             1, "defines no x86-64 gadget routine"),
+             1, "defines no x86-64 gadget entry point"),
             # A failed nm is a failure, not a clean binary.
             ("nm fails", ["--nm", "false", clean], 1, "nm failed"),
             ("nm fails, engine required", ["--nm", "false", "--present", gadget],

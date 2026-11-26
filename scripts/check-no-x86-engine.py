@@ -8,9 +8,10 @@ Android runtimes, must name none of the engine's code: the gadget routines and
 the C++ engine, Berkeley SoftFloat, which only the engine links, and FEX's
 numeric library. The default is that absence: any symbol of the engine, defined or only
 referenced, fails. --present asks for the engine instead, so a runtime built
-from the wrong configuration fails its packaging: every binary must define
-a gadget routine (uml_x86_64_*), which SoftFloat or the C++ engine's names, or
-a reference to a gadget that nothing defines, cannot stand in for.
+from the wrong configuration fails its packaging: every binary must define the
+gadget engine's entry point (uml_x86_64_gadget_enter) in executable code, which
+SoftFloat, the C++ engine's names, a gadget's data table, another routine or a
+reference that nothing defines cannot stand in for.
 """
 
 from __future__ import annotations
@@ -43,11 +44,10 @@ ENGINE = re.compile(
     r"^_(uml_x86_64_|_ZN3uml3cpu6x86_64|softfloat_|extF80_|f128_|"
     r"_ZN7FEXCore13cephes_128bit)"
 )
-# The gadget routines, which only the engine defines.
-GADGET = re.compile(r"^_uml_x86_64_")
-# nm's type letters of a symbol that is not defined here: U and u (undefined)
-# and - (a debug-map entry).
-NOT_DEFINED = "Uu-"
+# The gadget engine's entry points, which only the engine defines, and nm's
+# type letters of a symbol defined in a text section (T external, t local).
+GADGET = re.compile(r"^_uml_x86_64_gadget_enter(_16|_32|_64)?$")
+IN_TEXT = "Tt"
 
 
 def binaries(root: Path) -> list[Path]:
@@ -66,8 +66,8 @@ def binaries(root: Path) -> list[Path]:
 def engine_symbols(
     path: Path, nm: list[str]
 ) -> tuple[list[str], list[str], str]:
-    """The engine's symbols in PATH, the gadget routines it defines, and nm's
-    complaint when it failed."""
+    """The engine's symbols in PATH, the gadget entry points it defines in
+    text, and nm's complaint when it failed."""
     listed = subprocess.run(
         [*nm, "-a", "-P", str(path)],
         check=False,
@@ -87,8 +87,7 @@ def engine_symbols(
         for row in rows
         if GADGET.match(row[0])
         and len(row) > 1
-        and len(row[1]) == 1
-        and row[1] not in NOT_DEFINED
+        and row[1] in IN_TEXT
     ]
     return symbols, defined, ""
 
@@ -130,7 +129,7 @@ def main() -> int:
                 )
             elif arguments.present and not defined:
                 failures.append(
-                    f"{path}: defines no x86-64 gadget routine "
+                    f"{path}: defines no x86-64 gadget entry point "
                     f"({len(symbols)} engine symbol(s) named)"
                 )
     if failures:
