@@ -11,10 +11,32 @@ TEST_NAME=test-verify-ios-x86-prefix.sh
 . "$(dirname -- "$0")/../support/expect.sh"
 
 ARCHIVES="libsoftfloat_3e.a libcephes_128bit.a"
+HEADERS="include/SoftFloat-3e/opts-GCC.h include/SoftFloat-3e/platform.h
+include/SoftFloat-3e/primitiveTypes.h include/SoftFloat-3e/softfloat.h
+include/SoftFloat-3e/softfloat_types.h include/cephes_128bit.h"
+
+# FIXTURE_ROOT is a source root whose platform receipts bind the digest of the
+# fixture's headers, in place of the pinned FEX headers' own. The real
+# receipts' other rows, the manifest and the series are the checked-in ones.
+FIXTURE_ROOT="$TEST_ROOT/source"
+FIXTURE_DIGEST=$(printf '%s\n' fixture | shasum -a 256 | awk '{ print $1 }')
+mkdir -p "$FIXTURE_ROOT/dependencies/platforms" \
+	"$FIXTURE_ROOT/dependencies/patches/fex"
+cp "$ROOT_DIR/dependencies/manifest.tsv" "$FIXTURE_ROOT/dependencies/"
+cp "$ROOT_DIR/dependencies/patches/fex/series.tsv" \
+	"$FIXTURE_ROOT/dependencies/patches/fex/"
+for receipt in ios-device-x86-arm64.tsv ios-simulator-x86-arm64.tsv; do
+	grep -v '^sha256:' "$ROOT_DIR/dependencies/platforms/$receipt" \
+		>"$FIXTURE_ROOT/dependencies/platforms/$receipt"
+	for header in $HEADERS; do
+		printf 'sha256:%s\t%s\n' "$header" "$FIXTURE_DIGEST" \
+			>>"$FIXTURE_ROOT/dependencies/platforms/$receipt"
+	done
+done
 
 verify()
 {
-	cmake -DPREFIX="$1" -DSOURCE_ROOT="$ROOT_DIR" -DPLATFORM="$2" \
+	cmake -DPREFIX="$1" -DSOURCE_ROOT="${3:-$FIXTURE_ROOT}" -DPLATFORM="$2" \
 		-P "$VERIFIER"
 }
 
@@ -48,13 +70,12 @@ make_prefix()
 	for name in $ARCHIVES; do
 		archive "$prefix/lib/$name" "$sdk" "$target"
 	done
-	for header in include/SoftFloat-3e/softfloat.h \
-		include/SoftFloat-3e/softfloat_types.h include/cephes_128bit.h; do
+	for header in $HEADERS; do
 		printf '%s\n' fixture >"$prefix/$header"
 	done
 	cp "$ROOT_DIR/dependencies/manifest.tsv" \
 		"$prefix/share/uml-dependencies/manifest.tsv"
-	cp "$ROOT_DIR/dependencies/platforms/$receipt" \
+	cp "$FIXTURE_ROOT/dependencies/platforms/$receipt" \
 		"$prefix/share/uml-dependencies/$receipt"
 	{
 		printf 'source\ttree\n'
@@ -89,12 +110,12 @@ expect_cmake_diagnostic "ios-device-x86-arm64.tsv" \
 # Every archive is an arm64 archive for the platform at iOS 26.0.
 CASE="$TEST_ROOT/simulator-as-device"
 cp -R "$SIMULATOR" "$CASE"
-cp "$ROOT_DIR/dependencies/platforms/ios-device-x86-arm64.tsv" \
+cp "$FIXTURE_ROOT/dependencies/platforms/ios-device-x86-arm64.tsv" \
 	"$CASE/share/uml-dependencies/"
 expect_cmake_diagnostic "lib/libsoftfloat_3e.a" verify "$CASE" ios
 CASE="$TEST_ROOT/device-as-simulator"
 copy_fixture "$CASE"
-cp "$ROOT_DIR/dependencies/platforms/ios-simulator-x86-arm64.tsv" \
+cp "$FIXTURE_ROOT/dependencies/platforms/ios-simulator-x86-arm64.tsv" \
 	"$CASE/share/uml-dependencies/"
 expect_cmake_diagnostic "lib/libsoftfloat_3e.a" verify "$CASE" ios-simulator
 
@@ -120,6 +141,43 @@ copy_fixture "$CASE"
 archive "$CASE/lib/libcephes_128bit.a" iphonesimulator \
 	x86_64-apple-ios26.0-simulator
 expect_cmake_diagnostic "lib/libcephes_128bit.a" verify "$CASE" ios
+
+# Each library is a static archive: a dynamic library under an archive's name
+# is arm64 and built for the platform at iOS 26.0, and a consumer would load it
+# at run time.
+CASE="$TEST_ROOT/dylib-as-archive"
+copy_fixture "$CASE"
+printf '%s\n' 'int uml_ios_x86_dylib(void) { return 0; }' \
+	>"$TEST_ROOT/dylib.c"
+xcrun --sdk iphoneos clang -target arm64-apple-ios26.0 -dynamiclib \
+	"$TEST_ROOT/dylib.c" -o "$TEST_ROOT/libdynamic.dylib"
+rm -f -- "$CASE/lib/libcephes_128bit.a"
+cp "$TEST_ROOT/libdynamic.dylib" "$CASE/lib/libcephes_128bit.a"
+expect_cmake_diagnostic "lib/libcephes_128bit.a is not a static archive" \
+	verify "$CASE" ios
+
+# The receipt binds each header by digest.
+CASE="$TEST_ROOT/edited-header"
+copy_fixture "$CASE"
+printf '%s\n' 'changed' >"$CASE/include/cephes_128bit.h"
+expect_cmake_diagnostic "include/cephes_128bit.h has sha256" \
+	verify "$CASE" ios
+CASE="$TEST_ROOT/edited-opts-header"
+copy_fixture "$CASE"
+printf '%s\n' 'changed' >"$CASE/include/SoftFloat-3e/opts-GCC.h"
+expect_cmake_diagnostic "include/SoftFloat-3e/opts-GCC.h has sha256" \
+	verify "$CASE" ios
+UNBOUND="$TEST_ROOT/unbound-source"
+cp -R "$FIXTURE_ROOT" "$UNBOUND"
+grep -v 'sha256:include/cephes_128bit.h' \
+	"$FIXTURE_ROOT/dependencies/platforms/ios-device-x86-arm64.tsv" \
+	>"$UNBOUND/dependencies/platforms/ios-device-x86-arm64.tsv"
+CASE="$TEST_ROOT/unbound-header"
+copy_fixture "$CASE"
+cp "$UNBOUND/dependencies/platforms/ios-device-x86-arm64.tsv" \
+	"$CASE/share/uml-dependencies/"
+expect_cmake_diagnostic "binds no digest for include/cephes_128bit.h" \
+	verify "$CASE" ios "$UNBOUND"
 
 # Required payload is present and not a symlink.
 CASE="$TEST_ROOT/missing-archive"
