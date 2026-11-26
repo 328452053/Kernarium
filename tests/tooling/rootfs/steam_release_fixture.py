@@ -24,8 +24,10 @@ import sys
 ROOT = Path(__file__).resolve().parents[3]
 PRODUCER = ROOT / "tools/rootfs/steam-x86_64"
 sys.path.insert(0, str(ROOT / "tests/tooling/android"))
+sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(PRODUCER))
 import image_release  # noqa: E402
+import patch_series  # noqa: E402
 from erofs_fixture import synthetic_erofs_image  # noqa: E402
 
 RELATIVE = "tools/rootfs/steam-x86_64"
@@ -71,8 +73,9 @@ def load_tool(name: str, file: str):
 
 
 def git(repo: Path, *arguments: str) -> str:
+    # Fixture commits are made as the caller, like the replays under test.
     return subprocess.run(["git", "-C", str(repo), *arguments], check=True, stdin=subprocess.DEVNULL,
-                          capture_output=True, text=True).stdout.strip()
+                          capture_output=True, text=True, env=patch_series.isolated_environment()).stdout.strip()
 
 
 def write(repo: Path, relative: str, text: str) -> None:
@@ -101,8 +104,6 @@ class Fixture:
         self.repo = root / "repo"
         self.repo.mkdir()
         git(self.repo, "init", "-q", ".")
-        git(self.repo, "config", "user.name", "fixture")
-        git(self.repo, "config", "user.email", "fixture@localhost")
         write(self.repo, ".gitignore", "/.build/\n")
         write(self.repo, f"{RELATIVE}/metadata/input-paths.tsv", INPUT_LIST)
         write(self.repo, f"{RELATIVE}/metadata/accepted-release.env", image_release.render_no_release())

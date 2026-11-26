@@ -35,7 +35,9 @@ OVERLAY = ROOT / PRODUCER / "overlay"
 SESSION = "usr/local/bin/steam-gaming-session"
 LAUNCHER = "usr/local/libexec/kernarium-steam.py"
 STORAGE = "usr/local/libexec/kernarium-storage.py"
+sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / PRODUCER))
+import patch_series  # noqa: E402
 import steam_inputs as lockfile  # noqa: E402
 
 
@@ -587,9 +589,8 @@ class GraphicsSource(unittest.TestCase):
         self.git("init", "-q", ".")
         (self.origin / "file").write_text("one\n")
         self.git("add", "file")
-        identity = ("-c", "user.name=fixture", "-c", "user.email=fixture@localhost")
-        self.git(*identity, "commit", "-q", "-m", "one")
-        self.git(*identity, "tag", "-a", "v1", "-m", "release")
+        self.git("commit", "-q", "-m", "one")
+        self.git("tag", "-a", "v1", "-m", "release")
         self.row = {
             "component": "mesa", "repository": f"file://{self.origin}", "release_ref": "v1",
             "release_object": self.git("rev-parse", "refs/tags/v1"),
@@ -597,8 +598,10 @@ class GraphicsSource(unittest.TestCase):
         }
 
     def git(self, *arguments: str) -> str:
+        # Fixture commits are made as the caller, like the replays under test.
         return subprocess.run(["git", *arguments], cwd=self.origin, check=True, capture_output=True,
-                              text=True, stdin=subprocess.DEVNULL).stdout.strip()
+                              text=True, stdin=subprocess.DEVNULL,
+                              env=patch_series.isolated_environment()).stdout.strip()
 
     def test_the_pinned_tag_is_fetched_and_verified(self) -> None:
         found = inputs.fetch_graphics_source(self.row, self.directory / "mesa")
