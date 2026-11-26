@@ -103,6 +103,9 @@ verify_archive()
 	if [ "$platform" != macos ]; then
 		python3 -B "$project_root/scripts/check-no-fexcore.py" "$archive" ||
 			fail "$platform archive carries FEXCore"
+		# The x86-64 gadget engine is the iOS x86_64 runtime's alone.
+		python3 -B "$project_root/scripts/check-no-x86-engine.py" "$archive" ||
+			fail "$platform archive carries the x86-64 engine"
 	fi
 
 	# The AOT runtime's diagnostics build is for tests only.

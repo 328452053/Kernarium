@@ -592,6 +592,11 @@ std::size_t jit_cache_budget_for(std::size_t guest_memory_bytes,
 JitMemoryStatus prepare_jit_memory(std::size_t guest_memory_bytes,
 	unsigned executors, std::size_t per_executor_bytes) noexcept
 {
+	/* Before any executable memory is prepared: a build with no JIT for its
+	 * guest reports it, and a boot that asks for one runs on gadgets. */
+	if (!guest_jit_engine_built(DARWIN_UML_X86_64_USERSPACE_ONLY != 0,
+			DARWIN_UML_X86_64_JIT != 0))
+		return JitMemoryStatus::unsupported;
 	return ::uml::cpu::prepare_jit_memory(
 		jit_cache_budget_for(guest_memory_bytes, executors), executors,
 		per_executor_bytes);

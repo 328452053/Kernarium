@@ -32,11 +32,19 @@ into this application and into Andarium.
 
 Kernarium uses `6.18`-series runtime frameworks for Linux
 (`KRuntime_6_18_4K`) and Android (`KRuntime_Android_6_18_4K`), both with 4 KiB
-guest pages. Their names stay stable across patch releases and kernel commits,
-and each carries its kernel ELF in signed Mach-O `__TEXT` (see the
-[architecture](../docs/architecture.md#memory-and-executable-code)). The
-application embeds every framework, links none at launch, and loads exactly
-one for the process lifetime. Packaging includes each runtime's dSYM in its
+guest pages, and embeds those two. A third, `KRuntime_X86_64_6_18_4K` (guest
+flavour `KERNARIUM_RUNTIME_GUEST_LINUX_X86_64`, runtime API 49), is the x86_64
+kernel slice, for an application that runs x86-64 userspace: it boots as the
+Linux runtime does, from the x86_64 boot base and an image of x86-64
+userspace, and executes the gadget engine alone. It carries no FEXCore, only
+the numeric libraries the engine takes from FEX (SoftFloat and Cephes), and no
+other framework carries the x86-64 engine. `package-ios-frameworks.sh
+--runtimes x86_64` packages it. The names stay stable across patch releases
+and kernel commits, and each framework carries its kernel ELF in signed
+Mach-O `__TEXT` (see the
+[architecture](../docs/architecture.md#memory-and-executable-code)). An
+application embeds the frameworks it uses, links none at launch, and loads
+exactly one for the process lifetime. Packaging includes each runtime's dSYM in its
 XCFramework and then strips the framework binary with `strip -S`, which drops
 the linker's debug map (it names the build host's directories) and keeps the
 UUID the dSYM matches. The dSYM alone also names the kernel's functions, at

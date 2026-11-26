@@ -580,8 +580,10 @@ the [shared kernel README](../kernel/common/README.md).
 
 ### x86-64 userspace
 
-The macOS 4 KiB x86 compatibility slice keeps native arm64 UML kernel-mode
-execution while exposing the x86_64 and i386 userspace ABIs. It cannot load
+The 4 KiB x86 compatibility slice keeps native arm64 UML kernel-mode
+execution while exposing the x86_64 and i386 userspace ABIs. It is a macOS
+executable and, on the iOS device and Simulator, the Kernarium runtime
+`KRuntime_X86_64_6_18_4K`. It cannot load
 arm64 userspace; per-task mode selects only an x86-family operand and address
 width. The host routes userspace instruction execution through immutable,
 data-only streams of pointers to precompiled handwritten arm64 gadgets, with no
@@ -595,6 +597,13 @@ segments and privileged or virtualization instructions are outside the profile.
 The normal mainline slices and Android remain arm64 kernels with none of the
 x86_64 kernel overlay.
 
+The iOS runtime has its own guest flavour
+(`KERNARIUM_RUNTIME_GUEST_LINUX_X86_64`) and boots as the Linux runtime does,
+from the x86_64 boot base, and executes the gadget engine alone. Its
+`ios-x86` dependency prefix carries SoftFloat and Cephes and no FEXCore, and
+`architecture-audit` and `scripts/check-no-x86-engine.py` keep the engine, with
+those two libraries, out of every other iOS tree and framework.
+
 On macOS the product can instead run its tasks on the x86-64 JIT, FEXCore
 embedded behind the static MMU (`--execution-engine jit`; the default is the
 gadget engine); the [JIT README](../darwin/cpu/x86_64/jit/README.md) records its
@@ -602,7 +611,8 @@ contracts. The JIT is a macOS product only: the `macos` dependency prefix alone
 carries FEXCore, configuration refuses `UML_BUILD_X86_64_JIT` elsewhere,
 `architecture-audit` rejects the JIT target and any FEXCore link fragment outside
 a macOS tree, and `scripts/check-no-fexcore.py` fails the iOS packaging on any
-FEXCore symbol.
+FEXCore symbol; the x86_64 runtime alone may carry FEX's numeric library,
+`FEXCore::cephes_128bit`, which the gadget engine links.
 
 ### Translation caches and guest debugging
 

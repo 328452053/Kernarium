@@ -53,6 +53,9 @@ for PREFIX in "$SCRATCH/parent/absent" "$SCRATCH/absent-parent/prefix"; do
 	expect_read_only_failure "iOS network verification of $PREFIX" \
 		"$DEPENDENCIES/build-ios-network.sh" --verify-only \
 		--prefix "$PREFIX" --source-root "$SOURCES" --work-root "$WORK"
+	expect_read_only_failure "iOS x86 verification of $PREFIX" \
+		"$DEPENDENCIES/build-ios-x86.sh" --verify-only \
+		--prefix "$PREFIX" --source-root "$SOURCES" --work-root "$WORK"
 	expect_read_only_failure "Apple GPU verification of $PREFIX" \
 		"$DEPENDENCIES/build-apple-gpu.sh" --verify-only \
 		--prefix "$PREFIX" --source-root "$SOURCES" --work-root "$WORK"
@@ -103,6 +106,9 @@ expect_build_refused "macOS dependency build" \
 	--prefix "$PREFIX" --source-root "$SOURCES" --work-root "$WORK"
 expect_build_refused "iOS network build" \
 	"$DEPENDENCIES/build-ios-network.sh" \
+	--prefix "$PREFIX" --source-root "$SOURCES" --work-root "$WORK"
+expect_build_refused "iOS x86 build" \
+	"$DEPENDENCIES/build-ios-x86.sh" \
 	--prefix "$PREFIX" --source-root "$SOURCES" --work-root "$WORK"
 expect_build_refused "Apple GPU build" \
 	"$DEPENDENCIES/build-apple-gpu.sh" \
