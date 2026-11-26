@@ -194,6 +194,18 @@ def fake_owners(case: unittest.TestCase) -> dict[str, tuple[int, int]]:
     return table
 
 
+def fake_modes(case: unittest.TestCase) -> dict[str, int]:
+    """Every entry has the mode it has on disk, except the permission bits a test puts in the returned table.
+
+    A test folder may be `nosuid`, or a sandbox may drop the bits: the audit is handed them instead.
+    """
+    table: dict[str, int] = {}
+    case.enterContext(mock.patch.object(
+        image, "entry_mode",
+        lambda status, relative: stat.S_IFMT(status.st_mode) | table[relative] if relative in table else status.st_mode))
+    return table
+
+
 class ImageAudit(unittest.TestCase):
     def setUp(self) -> None:
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -201,6 +213,7 @@ class ImageAudit(unittest.TestCase):
         self.lock = build_image(self.root)
         self.installed = self.root / image.INSTALLER
         self.owners = fake_owners(self)
+        self.modes = fake_modes(self)
 
     def audit(self):
         return image.inventory(self.root, self.lock)
@@ -363,24 +376,26 @@ class ImageAudit(unittest.TestCase):
         self.audit()
 
     def test_a_setuid_or_setgid_file_must_be_one_of_the_listed_ones_with_its_listed_mode(self) -> None:
-        pkexec = self.root / "usr/bin/pkexec"
-        pkexec.chmod(0o4755)
+        pkexec = "usr/bin/pkexec"
+        self.assertEqual(stat.S_IMODE((self.root / pkexec).lstat().st_mode) & (stat.S_ISUID | stat.S_ISGID), 0,
+                         "the fixture file has no setuid bit of its own: the audit is told it has one")
+        self.modes[pkexec] = 0o4755
         self.audit()
         for mode in (0o4777, 0o6755, 0o2755, 0o755 | stat.S_ISUID | 0o002):
             with self.subTest(mode=oct(mode)):
-                pkexec.chmod(mode)
+                self.modes[pkexec] = mode
                 with self.assertRaisesRegex(RuntimeError, "setuid or setgid|writable beyond"):
                     self.audit()
-        pkexec.chmod(0o755)
+        del self.modes[pkexec]
         for relative in ("usr/bin/sh", "usr/lib/x86_64-linux-gnu/libX11.so.6"):
             with self.subTest(relative=relative):
-                (self.root / relative).chmod(0o4755)
+                self.modes[relative] = 0o4755
                 with self.assertRaisesRegex(RuntimeError, "unexpected setuid or setgid file"):
                     self.audit()
-                (self.root / relative).chmod(0o2755)
+                self.modes[relative] = 0o2755
                 with self.assertRaisesRegex(RuntimeError, "unexpected setuid or setgid file"):
                     self.audit()
-                (self.root / relative).chmod(0o755)
+                del self.modes[relative]
         self.audit()
 
     def test_a_file_writable_by_group_or_others_is_refused(self) -> None:

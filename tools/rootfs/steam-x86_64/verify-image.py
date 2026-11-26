@@ -89,8 +89,14 @@ PACKAGE_SCRIPT = re.compile(r"^var/lib/dpkg/info/[^/]+\.(preinst|postinst|prerm|
 
 
 def entry_ids(status: os.stat_result, relative: str) -> tuple[int, int]:
-    """The owner and group of an image entry. The one place the tests substitute: they cannot chown."""
+    """The owner and group of an image entry. A place the tests substitute: they cannot chown."""
     return status.st_uid, status.st_gid
+
+
+def entry_mode(status: os.stat_result, relative: str) -> int:
+    """The type and permission bits of an image entry. The other place the tests substitute: a folder
+    that is `nosuid`, or a sandbox, drops the setuid and setgid bits a test sets."""
+    return status.st_mode
 
 
 def walk_elf(root: Path) -> dict[str, str]:
@@ -305,17 +311,18 @@ def check_ownership(root: Path) -> None:
             status = path.lstat()
             relative = path.relative_to(root).as_posix()
             uid, gid = entry_ids(status, relative)
-            kind = stat.S_IFMT(status.st_mode)
+            mode = entry_mode(status, relative)
+            kind = stat.S_IFMT(mode)
             home = any(relative == prefix or relative.startswith(prefix + "/") for prefix in HOME_PATHS)
             if home and (uid, gid) == (HOME_UID, HOME_GID):
                 continue
             if kind == stat.S_IFREG:
-                if status.st_mode & (stat.S_ISUID | stat.S_ISGID) and PRIVILEGED.get(relative) != stat.S_IMODE(status.st_mode):
+                if mode & (stat.S_ISUID | stat.S_ISGID) and PRIVILEGED.get(relative) != stat.S_IMODE(mode):
                     raise RuntimeError(f"unexpected setuid or setgid file: {relative}")
                 if uid != 0 or (gid != 0 and groups.get(gid) not in FILE_GROUPS):
                     raise RuntimeError(f"unexpected owner of {relative}: {uid}:{gid}")
                 # Only the login records are group-writable (by utmp); no file is writable by anyone else.
-                if status.st_mode & 0o002 or status.st_mode & 0o020 and gid == 0:
+                if mode & 0o002 or mode & 0o020 and gid == 0:
                     raise RuntimeError(f"file writable beyond its owner: {relative}")
             elif kind == stat.S_IFDIR:
                 if uid >= SYSTEM_IDS or gid >= SYSTEM_IDS:
