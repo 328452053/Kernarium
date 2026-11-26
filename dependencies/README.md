@@ -46,7 +46,9 @@ script below; per-platform contracts are under [`platforms/`](platforms).
   `KRuntime_X86_64` frameworks link them
   ([`cmake/IosX86Dependencies.cmake`](cmake/IosX86Dependencies.cmake)).
   The prefix is current while the `fex` row and its patched source tree are
-  unchanged.
+  unchanged. The builder compiles that committed tree, never the working
+  directory, in a private environment, and the platform receipts bind the six
+  installed headers by digest.
 - `kernel-host-tools`: pahole and the static libelf the Darwin kernel build
   uses for BTF, at `.build/dependencies/kernel-host-tools`; patch-managed
   Darwin ports that run only on the build host.
