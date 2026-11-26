@@ -69,6 +69,14 @@ uml_add_tooling_test(
     TIMEOUT 120)
 
 uml_add_tooling_test(
+    NAME dependency-ios-x86-builder
+    COMMAND ${PROJECT_SOURCE_DIR}/tests/tooling/dependencies/test_build_ios_x86.sh
+    LABELS dependency
+    TIMEOUT 300)
+set_tests_properties(dependency-ios-x86-builder PROPERTIES
+    SKIP_RETURN_CODE 77)
+
+uml_add_tooling_test(
     NAME dependency-ios-x86-prefix-verifier
     COMMAND ${PROJECT_SOURCE_DIR}/tests/tooling/dependencies/test_verify_ios_x86_prefix.sh
     LABELS dependency

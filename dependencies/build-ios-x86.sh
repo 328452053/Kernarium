@@ -148,6 +148,33 @@ find_tool PYTHON python3
 
 SDK_ROOT=$($XCRUN --sdk "$SDK_NAME" --show-sdk-path)
 [ -d "$SDK_ROOT" ] || fail "xcrun returned an invalid $PLATFORM SDK"
+# The compiler is the SDK's own, found through xcrun, and the build runs in a
+# private environment: nothing of the caller's CC, CXX, flags or search paths
+# reaches the archives that the prefix then records as built for iOS.
+CC=$($XCRUN --sdk "$SDK_NAME" --find clang)
+CXX=$($XCRUN --sdk "$SDK_NAME" --find clang++)
+AR=$($XCRUN --sdk "$SDK_NAME" --find ar)
+RANLIB=$($XCRUN --sdk "$SDK_NAME" --find ranlib)
+
+private_env()
+{
+	env \
+		CC="$CC" CXX="$CXX" \
+		CPPFLAGS= CFLAGS= CXXFLAGS= LDFLAGS= \
+		CMAKE_PREFIX_PATH= \
+		CMAKE_INCLUDE_PATH= \
+		CMAKE_LIBRARY_PATH= \
+		CMAKE_FRAMEWORK_PATH= \
+		CMAKE_APPBUNDLE_PATH= \
+		CMAKE_TOOLCHAIN_FILE= \
+		CMAKE_GENERATOR= CMAKE_BUILD_TYPE= CMAKE_OSX_ARCHITECTURES= \
+		CPATH= C_INCLUDE_PATH= CPLUS_INCLUDE_PATH= OBJC_INCLUDE_PATH= \
+		LIBRARY_PATH= \
+		SDKROOT="$SDK_ROOT" \
+		IPHONEOS_DEPLOYMENT_TARGET="$DEPLOYMENT_TARGET" \
+		MACOSX_DEPLOYMENT_TARGET= \
+		"$@"
+}
 
 mkdir -p -- "$WORK_ROOT" "$PREFIX_PARENT"
 WORK_ROOT=$(CDPATH= cd -- "$WORK_ROOT" && pwd -P)
@@ -177,9 +204,14 @@ FEX_TREE=$(awk -F '\t' '$1 == "tree" { print $2 }' \
 stage_source_tree "$SOURCE_ROOT/fex" "$FEX_SOURCE" "$FEX_TREE"
 
 printf '%s\n' "building Berkeley SoftFloat 3e and 128-bit Cephes for $PLATFORM"
-"$CMAKE" -S "$ROOT_DIR/dependencies/softfloat" -B "$BUILDS/softfloat" \
+private_env "$CMAKE" -S "$ROOT_DIR/dependencies/softfloat" \
+	-B "$BUILDS/softfloat" \
 	-G Ninja \
 	-DCMAKE_MAKE_PROGRAM="$NINJA" \
+	-DCMAKE_C_COMPILER="$CC" \
+	-DCMAKE_CXX_COMPILER="$CXX" \
+	-DCMAKE_AR="$AR" \
+	-DCMAKE_RANLIB="$RANLIB" \
 	-DCMAKE_BUILD_TYPE=Release \
 	-DCMAKE_INSTALL_PREFIX="$STAGE" \
 	-DCMAKE_INSTALL_LIBDIR=lib \
@@ -192,8 +224,8 @@ printf '%s\n' "building Berkeley SoftFloat 3e and 128-bit Cephes for $PLATFORM"
 	-DCMAKE_FIND_USE_SYSTEM_PACKAGE_REGISTRY=OFF \
 	-DCMAKE_IGNORE_PREFIX_PATH='/opt/homebrew;/usr/local;/opt/local' \
 	-DUML_FEX_SOURCE_DIR="$FEX_SOURCE"
-"$CMAKE" --build "$BUILDS/softfloat" --parallel "$JOBS"
-"$CMAKE" --install "$BUILDS/softfloat"
+private_env "$CMAKE" --build "$BUILDS/softfloat" --parallel "$JOBS"
+private_env "$CMAKE" --install "$BUILDS/softfloat"
 
 cp "$FEX_SOURCE/LICENSE" "$STAGE/share/uml-dependencies/licenses/fex/"
 cp "$FEX_SOURCE/External/cephes/LICENSE" \
