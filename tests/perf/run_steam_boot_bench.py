@@ -73,10 +73,12 @@ INSTALL_STATUS = "/run/user/*/kernarium-install.status"
 BOOTSTRAP_LOG = "/home/uml/.local/share/Steam/logs/bootstrap_log.txt"
 READY_WINDOW = "Steam Big Picture Mode"
 
+# "Steam needs to be online" is the client's own refusal to start without its
+# web helper, and the launcher shows it as the caption.
 FAILURE_PATTERN = re.compile(
     r"Kernel panic|Oops:|detected stalls on CPUs|"
     r"SIGILL|illegal instruction|undefined instruction|"
-    r"Kernarium boot failed",
+    r"Kernarium boot failed|Steam needs to be online",
     re.IGNORECASE,
 )
 # The size probe occasionally fails a ubd open with a swallowed errno and the
@@ -93,6 +95,14 @@ FLAKE_PATTERN = re.compile(
 BOOTSTRAP_TIMESTAMP = re.compile(r"^\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\]")
 BOOTSTRAP_DOWNLOAD = re.compile(
     r"Downloading update \(([\d,]+) of ([\d,]+) KB\)", re.IGNORECASE)
+NEEDS_ONLINE = re.compile(r"needs to be online", re.IGNORECASE)
+# The update lines of the bootstrap log, read through the console. The command
+# is echoed into the console transcript, so the last pattern keeps its own
+# text from matching FAILURE_PATTERN.
+BOOTSTRAP_UPDATE_LINES = (
+    "grep -E 'Checking for available updates|Verifying installation|"
+    "Downloading update|Extracting package|Installing update|Cleaning up|"
+    "Update complete|needs to be onlin[e]' ")
 
 # One readiness probe. It prints the live installer caption and, when the
 # contract holds, the VIEWABLE token. Output stays small on purpose: the serial
@@ -377,6 +387,8 @@ def bootstrap_phases(log: str, realtime_shift: float,
         for token, name in markers:
             if token.lower() in line.lower() and name not in phases:
                 phases[name] = round(at, 3)
+        if NEEDS_ONLINE.search(line):
+            phases.setdefault("steam_needs_online", round(at, 3))
     if downloads:
         phases["steam_download_start"] = round(downloads[0][0], 3)
         phases["steam_download_end"] = round(downloads[-1][0], 3)
@@ -430,9 +442,7 @@ def collect_phases(guest: SteamGuest, first_boot: bool) -> dict[str, object]:
     # The bootstrap log is small (tens of KB); read only its update lines so
     # the lossy console never has to carry the whole file.
     log = guest.run_command(
-        "grep -E 'Checking for available updates|Verifying installation|"
-        "Downloading update|Extracting package|Installing update|Cleaning up|"
-        "Update complete' " + BOOTSTRAP_LOG + " 2>/dev/null | tail -n 60", 120)
+        BOOTSTRAP_UPDATE_LINES + BOOTSTRAP_LOG + " 2>/dev/null | tail -n 60", 120)
     phases.update(bootstrap_phases(log.output, realtime_shift,
                                    guest_utc_offset(report)))
     phases["first_boot"] = first_boot
@@ -510,6 +520,11 @@ def one_boot(image: dict[str, object], userdata: pathlib.Path,
             viewable_at - guest.started_at, 3)
         record["boot_seconds"] = record["big_picture_viewable"]
         record.update(collect_phases(guest, label == "first"))
+        if "steam_needs_online" in record:
+            # A window can be viewable while the client refuses to update.
+            raise RuntimeError(
+                f"{label} boot: Steam reported that it needs to be online "
+                f"to update (bootstrap log)")
         clean, elapsed = guest.poweroff(options.shutdown_timeout)
         record["shutdown_clean"] = clean
         record["shutdown_seconds"] = round(elapsed, 3)

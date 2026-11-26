@@ -27,6 +27,7 @@ def progress(line: str) -> tuple[str, float | None] | None:
         ("Cleaning up", "Finishing Steam installation"),
         ("Update complete", "Steam is ready • starting Big Picture"),
         ("Fatal", "Steam could not update. Check your connection and restart."),
+        ("needs to be online", "Steam needs to be online to update. Check your connection and restart."),
     ):
         if token.lower() in line.lower():
             return caption, None
