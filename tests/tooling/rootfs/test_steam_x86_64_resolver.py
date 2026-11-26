@@ -33,7 +33,7 @@ resolver = load("steam_x86_resolver", "resolve-pins.py")
 UTC = datetime.timezone.utc
 NOW = datetime.datetime(2026, 11, 26, 12, 0, tzinfo=UTC)
 DIGEST = "ab" * 32
-MANIFEST = f'''"ubuntu12"
+MANIFEST = f'''"steamrt64"
 {{
 	"version"		"1790000001"
 	"first_package"
@@ -91,7 +91,7 @@ class Parsers(unittest.TestCase):
 
     def test_client_manifest_totals_and_rejects_unsafe_names(self) -> None:
         manifest = inputs.ClientManifest(MANIFEST)
-        self.assertEqual((manifest.platform, manifest.version), ("ubuntu12", "1790000001"))
+        self.assertEqual((manifest.platform, manifest.version), ("steamrt64", "1790000001"))
         self.assertEqual(manifest.total_bytes, 3 * 1048576)
         with self.assertRaisesRegex(RuntimeError, "unsafe Steam package name"):
             inputs.ClientManifest(MANIFEST.replace("first.zip.", "../first.zip."))
@@ -157,14 +157,14 @@ class Resolution(unittest.TestCase):
             resolver.resolve_snapshot(FakeFetcher(answers), "debian", inputs.DEBIAN_SUITES, NOW, resolver.Report(echo=False))
 
     def test_manifest_candidates_are_reported_each_and_saved(self) -> None:
-        answers = {f"{inputs.CLIENT_CDN}/steam_client_ubuntu12": (200, MANIFEST.encode()),
-                   f"{inputs.CLIENT_CDN}/steam_client_steamdeck_stable_ubuntu12": (404, b"")}
+        answers = {f"{inputs.CLIENT_CDN}/steam_client_steamrt64": (200, MANIFEST.encode()),
+                   f"{inputs.CLIENT_CDN}/steam_client_steamdeck_stable_steamrt64": (404, b"")}
         with tempfile.TemporaryDirectory() as directory:
             found = resolver.resolve_manifests(FakeFetcher(answers), Path(directory), resolver.Report(echo=False))
             self.assertEqual(found["stable"]["version"], "1790000001")
             self.assertEqual(found["stable"]["package_bytes"], 3 * 1048576)
             self.assertEqual(found["steamdeck_stable"]["status"], 404)
-            saved = Path(directory) / "manifests/steam_client_ubuntu12"
+            saved = Path(directory) / "manifests/steam_client_steamrt64"
             self.assertEqual(inputs.sha256_file(saved), found["stable"]["sha256"])
 
     def test_runtime_prefers_the_first_directory_with_a_digest_and_size(self) -> None:
@@ -181,7 +181,7 @@ class Resolution(unittest.TestCase):
         self.assertNotIn("chosen", resolver.resolve_runtime(FakeFetcher({}), resolver.Report(echo=False)))
 
     def test_proposed_lock_carries_every_key_and_the_channel(self) -> None:
-        manifest = {"name": "steam_client_ubuntu12", "channel": "", "platform": "ubuntu12",
+        manifest = {"name": "steam_client_steamrt64", "channel": "", "platform": "steamrt64",
                     "version": "1790000001", "sha256": DIGEST}
         pins = {"debian": {"timestamp": "20261125T034512Z"},
                 "debian_security": {"timestamp": "20261125T040000Z"},

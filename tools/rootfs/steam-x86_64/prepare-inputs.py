@@ -83,6 +83,18 @@ def payload_specs(root: Path, lock: dict) -> list[tuple[str, Path, str, int | No
     return payloads
 
 
+def prune_packages(root: Path) -> list[str]:
+    """Remove the cached client packages the pinned manifest no longer names."""
+    wanted = {name for name, _, _ in client_manifest().packages}
+    removed = []
+    directory = root / "steam-packages"
+    for path in sorted(directory.iterdir()) if directory.is_dir() else []:
+        if path.is_file() and path.name not in wanted:
+            path.unlink()
+            removed.append(path.name)
+    return removed
+
+
 def graphics_rows() -> list[dict[str, str]]:
     header, *rows = [line.split("\t") for line in lockfile.GRAPHICS_SOURCES.read_text().splitlines()
                      if line and not line.startswith("#")]
@@ -208,6 +220,8 @@ def main() -> None:
     recorded["policy_sha256"] = policy
     recorded["payloads"] = [download(url, path, digest, size=size)
                             for url, path, digest, size in payload_specs(root, lock)]
+    for name in prune_packages(root):
+        print(f"Removed superseded Steam package {name}", flush=True)
     recorded["graphics_sources"] = [
         fetch_graphics_source(row, root / "graphics-sources" / GRAPHICS_DIRECTORIES[row["component"]])
         for row in graphics_rows()]

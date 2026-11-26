@@ -12,7 +12,11 @@ every non-x86 ELF.
 - `system.erofs` is the Debian root with the guest graphics runtime. It holds
   no file of Valve's.
 - `seed.erofs` is Valve's client as its updater would have left it, and
-  nothing else. Every release carries both; there is no form without a seed.
+  nothing else: the files of every package the pinned `steam_client_steamrt64`
+  manifest names, with that manifest and the updater's list of installed files
+  beside them, so the client finds its installation complete and downloads
+  nothing until Valve publishes a newer client. Every release carries both;
+  there is no form without a seed.
 
 The images are built for the accepted 4 KiB x86-64 kernel (a separate artifact,
 `kernel/mainline-6.18/slices/x86_64/artifacts/accepted-4k.env`; the release
@@ -111,7 +115,8 @@ environment.
 - **Seed.** The seed is mounted read-only at `/usr/share/uml-steam/seed`.
   `~/.local/share/Steam` is an overlay of the data disk (`/userdata/steam`) on
   the seed, so an unchanged client file stays in the seed and the first start
-  copies nothing; `copy` home mode copies the seed instead.
+  copies nothing; `copy` home mode copies the seed instead. The audit checks
+  each file of the installed-files list against the seed tree.
 - **Data layout.** `metadata/disk-policy.json` carries the data layout version
   (currently 2) and the disk capacities the host creates the data disk with.
   The storage stage records the version in `/userdata/.layout`, refuses a disk

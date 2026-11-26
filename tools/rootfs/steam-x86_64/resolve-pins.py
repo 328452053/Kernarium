@@ -35,8 +35,8 @@ USER_AGENT = "uml-steam-pin-resolver"
 MINIMUM_SNAPSHOT_AGE = datetime.timedelta(hours=24)
 # Valve's own channels of the Linux client; a missing one is reported, not an error.
 MANIFEST_CANDIDATES = (
-    ("stable", "steam_client_ubuntu12", ""),
-    ("steamdeck_stable", "steam_client_steamdeck_stable_ubuntu12", "steamdeck_stable"),
+    ("stable", "steam_client_steamrt64", ""),
+    ("steamdeck_stable", "steam_client_steamdeck_stable_steamrt64", "steamdeck_stable"),
 )
 RUNTIME_LATEST = ("latest-steam-client-general-availability", "latest-public-stable")
 RUNTIME_BASE = "https://repo.steampowered.com/steamrt3c/images"

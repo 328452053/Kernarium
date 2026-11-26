@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import stat
+import zlib
 
 
 HERE = Path(__file__).resolve().parent
@@ -49,6 +50,10 @@ VALVE_NAMES = frozenset({
     "steamwebhelper", "steamclient.so", "libcef.so", "steam.sh", "steamrt64", "steamrt32",
     "ubuntu12_32", "ubuntu12_64", "steam-runtime-steamrt-amd64",
 })
+# Valve's packages link these web-helper files into steamrt64 from ubuntu12_64.
+# Without them the native client's helper cannot start and the client reports
+# that it needs to be online to update.
+SEED_REACHABLE = ("steamrt64/libcef.so", "steamrt64/icudtl.dat", "steamrt64/resources.pak")
 USER_VAR = ("log", "cache", "tmp", "spool", "lib/systemd", "lib/private", "lib/dbus", "lib/polkit-1")
 HOME_MODES = ("overlay", "copy")
 
@@ -76,6 +81,58 @@ def walk_elf(root: Path, label: str, bundled_i386: tuple[str, ...] = ()) -> dict
                 raise RuntimeError(f"unexpected system i386 ELF payload: {relative}")
             observed[relative] = ELF_MACHINES[machine]
     return observed
+
+
+def check_seed(seed: Path) -> None:
+    """The seed is laid out as Valve's updater leaves it, not as a raw unzip would."""
+    root = seed.resolve()
+    for directory, directories, names in os.walk(seed, followlinks=False):
+        for name in (*directories, *names):
+            if "\\" in name:
+                raise RuntimeError(f"the seed keeps a zip path separator in a name: {name!r}")
+    for relative in SEED_REACHABLE:
+        resolved = (seed / relative).resolve()
+        if not resolved.is_file() or not resolved.is_relative_to(root):
+            raise RuntimeError(f"the seed's web helper cannot reach {relative}")
+    check_installed(seed)
+
+
+def check_installed(seed: Path) -> None:
+    """The seed's list of installed files matches the tree, so Valve's updater downloads nothing."""
+    manifests = sorted((seed / "package").glob("steam_client_*.manifest"))
+    if len(manifests) != 1:
+        raise RuntimeError("the seed carries no single pinned client manifest")
+    listing = manifests[0].with_suffix(".installed")
+    if not listing.is_file():
+        raise RuntimeError("the seed lacks the updater's list of installed files")
+    text = listing.read_text()
+    body, _, digest = text.rpartition("SHA1=")
+    if digest != hashlib.sha1(body.encode()).hexdigest().upper() + "\n":
+        raise RuntimeError("the list of installed files fails its own digest")
+    *rows, osver, version = body.splitlines()
+    if (osver, version) != ("OSVER=-184", "VERSION=3"):
+        raise RuntimeError("the list of installed files has an unknown format")
+    paths = [row.rpartition(",")[0] for row in rows]
+    if paths != sorted(paths, key=lambda path: path.upper()):
+        raise RuntimeError("the list of installed files is out of order")
+    for row in rows:
+        path, _, rest = row.rpartition(",")
+        size, _, crc = (int(field) for field in rest.split(";"))
+        target = seed / path.rstrip("/")
+        if size == -1:
+            ok = target.is_dir() and not target.is_symlink()
+        elif size == -2:
+            ok = target.is_symlink() and zlib.crc32(os.readlink(target).encode()) == crc
+        else:
+            ok = target.is_file() and not target.is_symlink() and target.stat().st_size == size
+            if ok:
+                checksum = 0
+                with target.open("rb") as stream:
+                    while chunk := stream.read(1 << 20):
+                        checksum = zlib.crc32(chunk, checksum)
+                ok = checksum == crc
+        if not ok:
+            raise RuntimeError(f"the seed differs from its list of installed files: {path}")
 
 
 def valve_files(root: Path) -> list[str]:
@@ -128,6 +185,7 @@ def inventory(root: Path, seed: Path) -> list[tuple[str, str, str]]:
     entries = []
     observed = walk_elf(root, "system")
     entries.extend((relative, "ELF", machine) for relative, machine in observed.items())
+    check_seed(seed)
     seeded = walk_elf(seed, "seed", STEAM_BUNDLED_I386)
     entries.extend((f"seed:{relative}", "ELF", machine) for relative, machine in seeded.items())
     leaked = valve_files(root)

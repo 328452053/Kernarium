@@ -10,6 +10,7 @@ from __future__ import annotations
 
 __import__("sys").dont_write_bytecode = True
 
+import calendar
 import hashlib
 import importlib.util
 import json
@@ -17,10 +18,12 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from unittest import mock
 import zipfile
+import zlib
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -49,6 +52,7 @@ record = load_tool("steam_x86_provenance", f"{PRODUCER}/provenance.py")
 licences = load_tool("steam_x86_licences", f"{PRODUCER}/licences.py")
 assemble = load_tool("steam_x86_assemble", f"{PRODUCER}/assemble-steam.py")
 storage = load_tool("steam_x86_storage", f"{PRODUCER}/overlay/{STORAGE}")
+session_launcher = load_tool("steam_x86_session_launcher", f"{PRODUCER}/overlay/{LAUNCHER}")
 installer = load_tool("uml_vulkan_installer", "tools/rootfs/vulkan/install-runtime.py")
 AMD64, I386, AARCH64 = 62, 3, 183
 
@@ -66,12 +70,37 @@ def write(path: Path, text: str) -> None:
     path.write_text(text)
 
 
+def list_seed(seed: Path) -> None:
+    """Write the updater's list of installed files for a seed tree, derived from the tree itself."""
+    entries = {}
+    for directory, directories, names in os.walk(seed):
+        for name in (*directories, *names):
+            path = Path(directory) / name
+            relative = path.relative_to(seed).as_posix()
+            if relative == "package" or relative.startswith("package/"):
+                continue
+            if path.is_symlink():
+                entries[relative] = (-2, 1000, zlib.crc32(os.readlink(path).encode()))
+            elif path.is_dir():
+                entries[relative + "/"] = (-1, 1000, 0)
+            else:
+                entries[relative] = (path.stat().st_size, 1000, zlib.crc32(path.read_bytes()))
+    write(seed / "package/steam_client_steamrt64.installed", assemble.installed_listing(entries))
+
+
 def build_image(root: Path, seed: Path) -> None:
     """A system tree and a seed tree that satisfy every check, from the real overlay files."""
     for relative in (*image.REQUIRED_ELF, *image.REQUIRED_LIBRARIES):
         write_elf(root / relative, AMD64)
     for relative in image.REQUIRED_SEED_ELF:
         write_elf(seed / relative, AMD64)
+    # The web helper's files, linked into steamrt64 as Valve's package lists do.
+    write_elf(seed / "ubuntu12_64/libcef.so", AMD64)
+    for name in ("icudtl.dat", "resources.pak"):
+        write(seed / "ubuntu12_64" / name, "data\n")
+    for relative in image.SEED_REACHABLE:
+        (seed / relative).symlink_to("../ubuntu12_64/" + Path(relative).name)
+    write(seed / "package/steam_client_steamrt64.manifest", "manifest\n")
     write(root / "usr/local/bin/steam", 'exec "$steam/steamrt64/steam" "$@"\n')
     write(root / "etc/udev/rules.d/70-uml-virtio-video.rules", 'SUBSYSTEM=="video4linux", SYMLINK+="video-dec%n"\n')
     write(root / "usr/share/vulkan/icd.d/virtio_icd.json", "{}\n")
@@ -104,6 +133,7 @@ def build_image(root: Path, seed: Path) -> None:
         "installed_files": [{"path": "/usr/lib/x86_64-linux-gnu/libvulkan.so.1.4.0",
                              "sha256": hashlib.sha256(library.read_bytes()).hexdigest()}],
         "symlinks": {}}))
+    list_seed(seed)
 
 
 class ImageAudit(unittest.TestCase):
@@ -114,6 +144,9 @@ class ImageAudit(unittest.TestCase):
         build_image(self.root, self.seed)
 
     def audit(self):
+        # Each test changes the seed to exercise one condition; the list of
+        # installed files follows, and its own tests are InstalledList's.
+        list_seed(self.seed)
         return image.inventory(self.root, self.seed)
 
     def test_complete_image_is_accepted(self) -> None:
@@ -121,6 +154,19 @@ class ImageAudit(unittest.TestCase):
         self.assertTrue(entries)
         self.assertTrue(all(row[2] == "AMD64" for row in entries))
         self.assertIn(("seed:steamrt64/steam", "ELF", "AMD64"), entries)
+
+    def test_the_web_helpers_files_must_be_reachable_from_steamrt64(self) -> None:
+        (self.seed / "steamrt64/libcef.so").unlink()
+        with self.assertRaisesRegex(RuntimeError, "cannot reach steamrt64/libcef.so"):
+            self.audit()
+        (self.seed / "steamrt64/libcef.so").symlink_to("../ubuntu12_64/missing.so")
+        with self.assertRaisesRegex(RuntimeError, "cannot reach steamrt64/libcef.so"):
+            self.audit()
+
+    def test_a_seed_name_must_not_keep_a_zip_path_separator(self) -> None:
+        write(self.seed / "steamui\\css", "")
+        with self.assertRaisesRegex(RuntimeError, "zip path separator"):
+            self.audit()
 
     def test_bundled_steam_i386_is_retained_in_the_seed_only(self) -> None:
         write_elf(self.seed / "steamrt64/pv-runtime/lib/libsteam.so", I386)
@@ -189,6 +235,79 @@ class ImageAudit(unittest.TestCase):
         (self.root / "usr/share/uml-vulkan/guest-runtime.json").unlink()
         with self.assertRaisesRegex(RuntimeError, "graphics runtime is not installed"):
             self.audit()
+
+
+class InstalledList(unittest.TestCase):
+    """The seed's list of installed files is what keeps Valve's updater from downloading."""
+
+    def setUp(self) -> None:
+        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.seed = self.directory / "seed"
+        build_image(self.directory / "root", self.seed)
+        self.listing = self.seed / "package/steam_client_steamrt64.installed"
+
+    def refused(self, message: str) -> None:
+        with self.assertRaisesRegex(RuntimeError, message):
+            image.check_installed(self.seed)
+
+    def rewrite(self, change) -> None:
+        """Replace the rows of the list and give it a valid footer again."""
+        *rows, _, _, _ = self.listing.read_text().splitlines()
+        rows = change(rows)
+        body = "".join(row + "\n" for row in rows) + "OSVER=-184\nVERSION=3\n"
+        self.listing.write_text(body + f"SHA1={hashlib.sha1(body.encode()).hexdigest().upper()}\n")
+
+    def test_a_list_that_matches_the_tree_is_accepted(self) -> None:
+        image.check_installed(self.seed)
+        rows = self.listing.read_text().splitlines()
+        self.assertIn("steamrt64/libcef.so,-2;1000;%d" % zlib.crc32(b"../ubuntu12_64/libcef.so"), rows)
+        self.assertIn("ubuntu12_64/,-1;1000;0", rows)
+
+    def test_a_changed_file_is_refused(self) -> None:
+        (self.seed / "ubuntu12_64/icudtl.dat").write_text("data\n")
+        image.check_installed(self.seed)
+        (self.seed / "ubuntu12_64/icudtl.dat").write_text("DATA\n")
+        self.refused("ubuntu12_64/icudtl.dat")
+        (self.seed / "ubuntu12_64/icudtl.dat").write_text("longer data\n")
+        self.refused("ubuntu12_64/icudtl.dat")
+
+    def test_a_missing_file_directory_or_link_is_refused(self) -> None:
+        (self.seed / "steamrt64/resources.pak").unlink()
+        self.refused("steamrt64/resources.pak")
+        (self.seed / "steamrt64/resources.pak").symlink_to("../elsewhere")
+        self.refused("steamrt64/resources.pak")
+
+    def test_a_directory_must_still_be_a_directory(self) -> None:
+        write(self.seed / "ubuntu12_64/inner/file", "x")
+        list_seed(self.seed)
+        (self.seed / "ubuntu12_64/inner/file").unlink()
+        (self.seed / "ubuntu12_64/inner").rmdir()
+        self.refused("ubuntu12_64/inner")
+
+    def test_the_list_must_carry_its_own_digest_and_format(self) -> None:
+        self.listing.write_text(self.listing.read_text().replace("ubuntu12_64/,-1;1000", "ubuntu12_64/,-1;1001"))
+        self.refused("own digest")
+        self.listing.write_text("garbage\n")
+        self.refused("own digest")
+        text = self.listing.read_text()
+        body = "".join(row + "\n" for row in text.splitlines()[:-3]) + "OSVER=-183\nVERSION=3\n"
+        self.listing.write_text(body + f"SHA1={hashlib.sha1(body.encode()).hexdigest().upper()}\n")
+        self.refused("unknown format")
+
+    def test_the_rows_must_be_in_the_updaters_order(self) -> None:
+        self.rewrite(lambda rows: rows[::-1])
+        self.refused("out of order")
+
+    def test_the_list_and_one_pinned_manifest_are_required(self) -> None:
+        self.listing.unlink()
+        self.refused("lacks the updater's list")
+        write(self.seed / "package/steam_client_other.manifest", "x\n")
+        self.refused("single pinned client manifest")
+
+    def test_the_audit_runs_the_check(self) -> None:
+        (self.seed / "ubuntu12_64/icudtl.dat").write_text("DATA\n")
+        with self.assertRaisesRegex(RuntimeError, "differs from its list"):
+            image.inventory(self.directory / "root", self.seed)
 
 
 class ImageContract(unittest.TestCase):
@@ -280,6 +399,13 @@ class Overlay(unittest.TestCase):
             if not unit.startswith("systemd-"):
                 self.assertTrue((OVERLAY / "etc/systemd/system" / unit).is_file(), unit)
 
+    def test_the_splash_shows_the_clients_need_to_be_online(self) -> None:
+        line = "[2026-11-26 15:46:01] Error: Steam needs to be online to update. Check your connection."
+        self.assertEqual(session_launcher.progress(line),
+                         ("Steam needs to be online to update. Check your connection and restart.", None))
+        self.assertEqual(session_launcher.progress("Update complete, launching Steam")[0],
+                         "Steam is ready • starting Big Picture")
+
     def test_the_place_for_the_gamepad_relay_is_documented(self) -> None:
         text = (ROOT / PRODUCER / "enabled-units.txt").read_text()
         self.assertIn("gamepad relay", text)
@@ -335,7 +461,7 @@ class Lock(unittest.TestCase):
 
     def test_package_names_must_be_plain_filenames(self) -> None:
         self.assertTrue(inputs.client_manifest().packages)
-        text = '"ubuntu12"\n{\n"version" "1"\n"p"\n{\n"file" "../escape.zip"\n"size" "1"\n"sha2" "%s"\n}\n}\n' % ("0" * 64)
+        text = '"steamrt64"\n{\n"version" "1"\n"p"\n{\n"file" "../escape.zip"\n"size" "1"\n"sha2" "%s"\n}\n}\n' % ("0" * 64)
         with self.assertRaisesRegex(RuntimeError, "unsafe Steam package name"):
             lockfile.ClientManifest(text)
 
@@ -447,6 +573,123 @@ class Assemble(unittest.TestCase):
             self.assertEqual(os.readlink(steam / "bin/alias"), "tool")
             self.assertTrue((steam / "data").is_dir())
 
+    def test_backslashes_in_a_package_are_path_separators(self) -> None:
+        # Valve's packages name directories and links this way, and the client's
+        # own updater reads them so.
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            archive = base / "pkg.zip"
+            with zipfile.ZipFile(archive, "w") as package:
+                library = zipfile.ZipInfo("ubuntu12_64/libcef.so")
+                library.external_attr = 0o100755 << 16
+                package.writestr(library, b"cef")
+                link = zipfile.ZipInfo("steamrt64\\libcef.so")
+                link.external_attr = 0o120777 << 16
+                package.writestr(link, "../ubuntu12_64/libcef.so")
+                nested = zipfile.ZipInfo("steamrt64\\locales\\af.pak")
+                nested.external_attr = 0o120777 << 16
+                package.writestr(nested, "../../ubuntu12_64/af.pak")
+                directory_entry = zipfile.ZipInfo("steamui\\css\\")
+                directory_entry.external_attr = (0o040755 << 16) | 0x10
+                package.writestr(directory_entry, b"")
+            steam = base / "steam"
+            steam.mkdir()
+            assemble.extract_package(archive, steam)
+            self.assertEqual(os.readlink(steam / "steamrt64/libcef.so"), "../ubuntu12_64/libcef.so")
+            self.assertEqual((steam / "steamrt64/libcef.so").read_bytes(), b"cef")
+            self.assertTrue((steam / "steamrt64/locales/af.pak").is_symlink())
+            self.assertTrue((steam / "steamui/css").is_dir())
+            self.assertEqual(sorted(path.name for path in steam.iterdir()), ["steamrt64", "steamui", "ubuntu12_64"])
+
+    def test_the_updaters_record_follows_each_member_and_the_last_package_wins(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            steam = base / "steam"
+            steam.mkdir()
+            entries: dict = {}
+            for number, content in enumerate((b"first", b"second!")):
+                archive = base / f"pkg{number}.zip"
+                with zipfile.ZipFile(archive, "w") as package:
+                    info = zipfile.ZipInfo("lib/a.so", (2026, 11, 25, 10, 30, 0))
+                    info.external_attr = 0o100644 << 16
+                    package.writestr(info, content)
+                    link = zipfile.ZipInfo("lib\\a-link", (2026, 11, 25, 10, 30, 2))
+                    link.external_attr = 0o120777 << 16
+                    package.writestr(link, "a.so")
+                    folder = zipfile.ZipInfo("css\\", (2026, 11, 25, 10, 30, 4))
+                    folder.external_attr = (0o040755 << 16) | 0x10
+                    package.writestr(folder, b"")
+                assemble.extract_package(archive, steam, entries)
+        stamp = calendar.timegm((2026, 11, 25, 10, 30, 0)) + 8 * 3600
+        self.assertEqual(entries["lib/a.so"], (len(b"second!"), stamp, zlib.crc32(b"second!")))
+        self.assertEqual(entries["lib/a-link"], (-2, stamp + 2, zlib.crc32(b"a.so")))
+        self.assertEqual(entries["css/"], (-1, stamp + 4, 0))
+        listing = assemble.installed_listing(entries).splitlines()
+        self.assertEqual([row.split(",")[0] for row in listing[:3]], ["css/", "lib/a-link", "lib/a.so"])
+        self.assertEqual(listing[3:5], ["OSVER=-184", "VERSION=3"])
+        body = "".join(row + "\n" for row in listing[:5])
+        self.assertEqual(listing[5], "SHA1=" + hashlib.sha1(body.encode()).hexdigest().upper())
+
+    def test_the_seed_is_assembled_as_the_updater_leaves_it(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            inputs_root = base / "inputs"
+            (inputs_root / "steam-packages").mkdir(parents=True)
+            payloads = []
+            stamp = (2026, 11, 25, 10, 30, 0)
+            ibus = "steamrt64/pv-runtime/steam-runtime-steamrt/steamrt3c_platform_1/files/lib/x86_64-linux-gnu"
+            for name, members in {
+                    "a.zip": (("steamrt64/steam", b"\x7fELFclient", 0o100644),
+                              ("ubuntu12_64/libcef.so", b"cef", 0o100644),
+                              (f"{ibus}/libibus-1.0.so.5.0.1", b"ibus", 0o100644),
+                              ("steamrt64\\libcef.so", b"../ubuntu12_64/libcef.so", 0o120777),
+                              ("steamui\\css\\", b"", 0o040755)),
+                    "b.zip": (("ubuntu12_64/libcef.so", b"newer cef", 0o100644),)}.items():
+                archive = inputs_root / "steam-packages" / name
+                with zipfile.ZipFile(archive, "w") as package:
+                    for member, data, mode in members:
+                        info = zipfile.ZipInfo(member, stamp)
+                        info.external_attr = (mode << 16) | (0x10 if mode == 0o040755 else 0)
+                        package.writestr(info, data)
+                payloads.append({"file": str(archive), "sha256": lockfile.sha256_file(archive)})
+            runtime = inputs_root / "steam-runtime.tar.xz"
+            source = base / "runtime/steam-runtime-steamrt-amd64/steamrt/files/lib/x86_64-linux-gnu"
+            write(source / "libibus-1.0.so.5.0.2", "tarball")
+            with tarfile.open(runtime, "w:xz") as archive:
+                archive.add(base / "runtime", arcname=".")
+            (inputs_root / "inputs.json").write_text(json.dumps({
+                "steam_channel": "", "steam_manifest_name": "steam_client_steamrt64", "payloads": payloads}))
+            steam = base / "steam"
+            assemble.assemble(inputs_root, steam)
+            image.check_installed(steam)
+            self.assertEqual((steam / "package/steam_client_steamrt64.manifest").read_bytes(),
+                             lockfile.CLIENT_MANIFEST.read_bytes())
+            self.assertEqual((steam / "ubuntu12_64/libcef.so").read_bytes(), b"newer cef")
+            self.assertEqual((steam / "steamrt64/libcef.so").read_bytes(), b"newer cef")
+            self.assertTrue(os.access(steam / "steamrt64/steam", os.X_OK))
+            self.assertTrue((steam / ".steam-enable-steamrt64-client").is_file())
+            self.assertFalse((steam / "package/beta").exists())
+            # The client's own runtime provides the library, not the pinned tarball.
+            shim = steam / "lib/x86_64-linux-gnu/libibus-1.0.so.5"
+            self.assertEqual(shim.read_bytes(), b"ibus")
+            rows = (steam / "package/steam_client_steamrt64.installed").read_text().splitlines()
+            self.assertIn("ubuntu12_64/libcef.so,%d;%d;%d" % (
+                len(b"newer cef"), calendar.timegm(stamp) + 8 * 3600, zlib.crc32(b"newer cef")), rows)
+            self.assertFalse([row for row in rows if "steam-runtime-steamrt-amd64" in row])
+            self.assertFalse([row for row in rows if "\\" in row])
+
+    def test_a_package_the_manifest_no_longer_names_is_pruned(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            wanted = inputs.client_manifest().packages[0][0]
+            write(root / "steam-packages" / wanted, "kept")
+            write(root / "steam-packages" / "bins_steamrt_ubuntu12.zip.0000", "old")
+            write(root / "steam-runtime.tar.xz", "elsewhere")
+            self.assertEqual(inputs.prune_packages(root), ["bins_steamrt_ubuntu12.zip.0000"])
+            self.assertEqual(sorted(path.name for path in (root / "steam-packages").iterdir()), [wanted])
+            self.assertTrue((root / "steam-runtime.tar.xz").is_file())
+            self.assertEqual(inputs.prune_packages(root / "nothing"), [])
+
     def test_a_package_path_cannot_leave_the_tree(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             archive = Path(directory) / "pkg.zip"
@@ -508,13 +751,13 @@ class Provenance(unittest.TestCase):
             prepared = base / "inputs"
             prepared.mkdir()
             (prepared / "inputs.json").write_text(json.dumps(
-                {"steam_channel": "", "steam_platform": "ubuntu12", "steam_manifest_name": "steam_client_ubuntu12"}))
+                {"steam_channel": "", "steam_platform": "steamrt64", "steam_manifest_name": "steam_client_steamrt64"}))
             root = base / "root"
             metadata = root / installer.METADATA.lstrip("/")
             metadata.parent.mkdir(parents=True)
             metadata.write_text(json.dumps({"mesa": {"patched_tree": "0" * 40}}))
             seed = base / "seed"
-            for relative in ("steamrt64/steam", "steamrt64/steamwebhelper", "package/steam_client_ubuntu12.manifest"):
+            for relative in ("steamrt64/steam", "steamrt64/steamwebhelper", "package/steam_client_steamrt64.manifest"):
                 write(seed / relative, "seed")
             receipt = base / "receipt.json"
             receipt.write_text("{}")
