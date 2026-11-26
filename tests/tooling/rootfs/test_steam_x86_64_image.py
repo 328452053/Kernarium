@@ -983,7 +983,11 @@ class Provenance(unittest.TestCase):
             prepared = base / "inputs"
             prepared.mkdir()
             (prepared / "inputs.json").write_text(json.dumps(
-                {"steam_channel": "", "steam_platform": "steamrt64", "steam_manifest_name": "steam_client_steamrt64"}))
+                {"steam_channel": "", "steam_platform": "steamrt64", "steam_manifest_name": "steam_client_steamrt64",
+                 "payloads": [{"url": "https://example.invalid/pkg.zip", "file": str(prepared / "steam-packages/pkg.zip"),
+                               "sha256": "11" * 32}],
+                 "graphics_sources": [{"component": "mesa", "directory": str(prepared / "graphics-sources/mesa"),
+                                       "commit": "22" * 20}]}))
             root = base / "root"
             metadata = root / installer.METADATA.lstrip("/")
             metadata.parent.mkdir(parents=True)
@@ -1002,6 +1006,9 @@ class Provenance(unittest.TestCase):
         self.assertEqual(recorded["vulkan_runtime"]["mesa"]["patched_tree"], "0" * 40)
         self.assertEqual(recorded["vulkan_runtime_receipt_sha256"], hashlib.sha256(b"{}").hexdigest())
         self.assertEqual(recorded["home_mode"], "overlay")
+        self.assertEqual(recorded["payloads"], [{"url": "https://example.invalid/pkg.zip", "file": "pkg.zip",
+                                                 "sha256": "11" * 32}])
+        self.assertEqual(recorded["graphics_sources"], [{"component": "mesa", "commit": "22" * 20}])
         self.assertEqual(set(recorded["steam_seed"]), {"client", "webhelper", "installed_manifest"})
         self.assertIn("tools/rootfs/producer.sh", recorded["producer_sources"])
         self.assertIn(f"{PRODUCER}/build.sh", recorded["producer_sources"])

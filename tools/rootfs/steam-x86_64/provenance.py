@@ -29,6 +29,12 @@ def main() -> None:
     here = Path(__file__).resolve().parent
     repository = here.parents[2]
     recorded = json.loads((args.inputs / "inputs.json").read_text())
+    # The directories of the host that fetched the inputs say nothing about the
+    # image: a payload keeps its file name and a graphics source its component.
+    for payload in recorded.get("payloads", []):
+        payload["file"] = Path(payload["file"]).name
+    for source in recorded.get("graphics_sources", []):
+        source.pop("directory", None)
     sources = sorted(path for path in here.rglob("*")
                      if path.is_file() and path.name != "README.md"
                      and "__pycache__" not in path.parts)
