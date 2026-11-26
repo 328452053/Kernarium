@@ -21,6 +21,7 @@
 #include <vector>
 
 #include <fcntl.h>
+#include <sys/clonefile.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -445,6 +446,112 @@ void testGrow(const fs::path &directory)
 	fs::remove(path);
 }
 
+/* Where a volume cannot clone, a disk grows in place; here, where it can, the
+ * same step is asked for by name. It is the clone path's disk: the same
+ * identifiers and tables, the payload kept, the old backup cleared. */
+void testGrowInPlace(const fs::path &directory)
+{
+	const auto path = directory / "data.img";
+	(void)block::prepareImageDataDisk(path, 4);
+	const auto identifiers = readFile(path, 0, headBytes);
+	const auto sentinel = bytesOf("the guest wrote this file's data");
+	writeBytes(path, sentinelOffset, sentinel);
+	/* A copy of the disk, grown the usual way, is what the in-place grow of the
+	 * original must equal in every byte the writer owns. */
+	const auto reference = directory / "reference.img";
+	const bool cloned = clonefile(path.c_str(), reference.c_str(), 0) == 0;
+	const auto kind = block::imageDataDiskKind();
+
+	{
+		const LockHolder holder{path};
+		requireThrows<std::runtime_error>(
+			[&] { block::growDiskInPlace(kind, path, 8); });
+		require(fs::file_size(path) == 4U * gibibyte);
+	}
+	for (const std::uint32_t gib : {0U, 3U, 4U})
+		requireThrows<std::invalid_argument>(
+			[&] { block::growDiskInPlace(kind, path, gib); });
+	requireThrows<std::invalid_argument>(
+		[&] { block::growDiskInPlace(kind, path, 2049); });
+	require(fs::file_size(path) == 4U * gibibyte);
+
+	block::growDiskInPlace(kind, path, 8);
+	require(block::validateImageDataDisk(path) == 8);
+	require(fs::file_size(path) == 8U * gibibyte);
+	require(allocatedBytes(path) < 8U * mebibyte);
+	const auto grown = readFile(path, 0, headBytes);
+	require(guidAt(grown, sectorSize + 56) == guidAt(identifiers, sectorSize + 56));
+	require(guidAt(grown, 2U * sectorSize + 16) ==
+		guidAt(identifiers, 2U * sectorSize + 16));
+	require(readFile(path, sentinelOffset, sentinel.size()) == sentinel);
+	require(readFile(path, 4U * gibibyte - 33U * sectorSize, 33U * sectorSize) ==
+		std::vector<std::byte>(33U * sectorSize));
+	if (cloned) {
+		/* The same disk grown on a clone: the head, the tail and the cleared old
+		 * backup are the same bytes. */
+		block::growDisk(kind, reference, 8);
+		require(fs::file_size(reference) == fs::file_size(path));
+		require(readFile(reference, 0, headBytes) == grown);
+		require(readFile(reference, 8U * gibibyte - 34U * sectorSize,
+				 34U * sectorSize) ==
+			readFile(path, 8U * gibibyte - 34U * sectorSize, 34U * sectorSize));
+		require(readFile(reference, 4U * gibibyte - 33U * sectorSize,
+				 33U * sectorSize) ==
+			std::vector<std::byte>(33U * sectorSize));
+		fs::remove(reference);
+	}
+	/* And once more, from a disk that has already grown. */
+	block::growDiskInPlace(kind, path, 12);
+	require(block::validateImageDataDisk(path) == 12);
+	require(readFile(path, sentinelOffset, sentinel.size()) == sentinel);
+	require(entryCount(directory) == 1);
+
+	fs::remove(path);
+}
+
+/* A grow that cannot make its clone for any reason but a volume that has none
+ * fails and leaves the disk as it was, instead of rewriting it in place, where
+ * an interruption leaves tables that fail validation. A directory the process
+ * cannot write to is such a reason. */
+void testGrowThatCannotCloneLeavesTheDisk(const fs::path &directory)
+{
+	if (geteuid() == 0) {
+		std::fputs("skipped: root writes to any directory\n", stderr);
+		return;
+	}
+	const auto path = directory / "data.img";
+	(void)block::prepareImageDataDisk(path, 4);
+	const auto head = readFile(path, 0, 2 * mebibyte);
+	const auto tail = readFile(path, 4U * gibibyte - 2U * mebibyte, 2 * mebibyte);
+	struct stat before {};
+	require(stat(path.c_str(), &before) == 0);
+	require(chmod(directory.c_str(), 0500) == 0);
+	bool refused = false;
+	try {
+		(void)block::prepareImageDataDisk(path, 8);
+	} catch (const std::system_error &) {
+		refused = true;
+	} catch (...) {
+		(void)chmod(directory.c_str(), 0700);
+		throw;
+	}
+	const auto restore = chmod(directory.c_str(), 0700);
+	require(restore == 0);
+	require(refused, "a grow that cannot clone was not refused");
+	struct stat after {};
+	require(stat(path.c_str(), &after) == 0);
+	require(after.st_ino == before.st_ino && after.st_size == before.st_size &&
+		after.st_mtimespec.tv_sec == before.st_mtimespec.tv_sec &&
+		after.st_mtimespec.tv_nsec == before.st_mtimespec.tv_nsec);
+	require(readFile(path, 0, 2 * mebibyte) == head);
+	require(readFile(path, 4U * gibibyte - 2U * mebibyte, 2 * mebibyte) == tail);
+	require(block::validateImageDataDisk(path) == 4);
+	require(entryCount(directory) == 1);
+	/* The same disk grows once it can be cloned. */
+	require(block::prepareImageDataDisk(path, 8).change == block::DiskChange::grown);
+	fs::remove(path);
+}
+
 /* A file the caller supplied is never a staging file: whatever it is called, a
  * start leaves it as it is. The names a disk was once staged under were
  * ".<disk>.new.<pid>" and ".<disk>.grow.<pid>", and a seed or an image of that
@@ -511,6 +618,8 @@ int main(int argc, char *argv[])
 	testCreate(golden, fresh("create"));
 	testValidation(fresh("validate"));
 	testGrow(fresh("grow"));
+	testGrowInPlace(fresh("in-place"));
+	testGrowThatCannotCloneLeavesTheDisk(fresh("cannot-clone"));
 	testStagingNames(fresh("staging"));
 	return 0;
 }

@@ -192,8 +192,19 @@ void createDisk(const SparseGptDisk &kind, const std::filesystem::path &path,
 	flushDirectory(path);
 }
 
-void growDisk(const SparseGptDisk &kind, const std::filesystem::path &path,
-	      std::uint32_t gib)
+namespace {
+
+/* What a grow writes: the tables of the grown disk and of the disk as it is, for
+ * the old backup that becomes the grown partition's to clear. */
+struct GrowPlan {
+	GptImage grown;
+	GptImage oldBackup;
+};
+
+/* Checks that `path` is a valid disk smaller than `gib`, that no guest holds it,
+ * and builds both sets of tables from the identifiers the disk carries. */
+GrowPlan planGrow(const SparseGptDisk &kind, const std::filesystem::path &path,
+		  std::uint32_t gib)
 {
 	const auto current = validateDisk(kind, path);
 	if (gib <= current)
@@ -203,44 +214,72 @@ void growDisk(const SparseGptDisk &kind, const std::filesystem::path &path,
 	if (lockedByAnotherProcess(path))
 		throw std::runtime_error("the " + kind.label + " is in use");
 	requireRange(kind, gib);
-	GptImage grown;
-	GptImage oldBackup;
-	{
-		/* The identifiers a disk carries stay the same across the grow. */
-		const File disk(path);
-		grown = kind.table(gib, &disk);
-		oldBackup = kind.table(current, &disk);
-	}
+	/* The identifiers a disk carries stay the same across the grow. */
+	const File disk(path);
+	return {kind.table(gib, &disk), kind.table(current, &disk)};
+}
 
+/* Sizes the file at `target` to the grown disk and writes the grown tables. */
+void writeGrown(const SparseGptDisk &kind, const std::filesystem::path &target,
+		const GrowPlan &plan)
+{
+	Descriptor disk(target, O_WRONLY | O_NOFOLLOW);
+	if (ftruncate(disk.get(), static_cast<off_t>(plan.grown.diskBytes)) != 0)
+		failWith(errno, "cannot size the " + kind.label);
+	/* The old backup tables lie in what becomes the last partition; zero them so
+	 * the grown partition carries no stale table. The new tables go first, so a
+	 * disk is never left without a backup. */
+	writeDisk(disk, plan.grown, kind.label);
+	const std::vector<std::byte> zeros(plan.oldBackup.entries.size() +
+					   sectorSize);
+	android::writeAll(disk.get(), plan.oldBackup.backupEntriesLba() * sectorSize,
+			  zeros);
+	if (fsync(disk.get()) != 0)
+		failWith(errno, "cannot flush the " + kind.label);
+	disk.closeChecked("cannot close the " + kind.label);
+}
+
+} // namespace
+
+void growDiskInPlace(const SparseGptDisk &kind,
+		     const std::filesystem::path &path, std::uint32_t gib)
+{
+	const auto plan = planGrow(kind, path, gib);
+	writeGrown(kind, path, plan);
+	flushDirectory(path);
+}
+
+void growDisk(const SparseGptDisk &kind, const std::filesystem::path &path,
+	      std::uint32_t gib)
+{
+	const auto plan = planGrow(kind, path, gib);
+
+	/* The grow is built on a clone of the disk, which is the disk until it is
+	 * renamed over it. A name taken is drawn again; a volume that cannot clone
+	 * grows the disk in place; any other failure (no room, no permission) is the
+	 * grow's, and leaves the disk as it was. A link is never followed. */
 	std::filesystem::path staged;
 	bool cloned = false;
 	for (int attempt = 0; attempt < stagingAttempts && !cloned; ++attempt) {
 		staged = stagingName(path, "grow");
-		cloned = clonefile(path.c_str(), staged.c_str(), 0) == 0;
-		if (!cloned && errno != EEXIST)
-			break;
+		if (clonefile(path.c_str(), staged.c_str(), CLONE_NOFOLLOW) == 0) {
+			cloned = true;
+		} else if (errno == ENOTSUP) {
+			writeGrown(kind, path, plan);
+			flushDirectory(path);
+			return;
+		} else if (errno != EEXIST) {
+			failWith(errno, "cannot clone the " + kind.label);
+		}
 	}
-	const auto &target = cloned ? staged : path;
+	if (!cloned)
+		failWith(EEXIST, "no free staging name beside " + path.string());
 	try {
-		Descriptor disk(target, O_WRONLY | O_NOFOLLOW);
-		if (ftruncate(disk.get(), static_cast<off_t>(grown.diskBytes)) != 0)
-			failWith(errno, "cannot size the " + kind.label);
-		/* The old backup tables lie in what becomes the last partition;
-		 * zero them so the grown partition carries no stale table. The new
-		 * tables go first, so a disk is never left without a backup. */
-		writeDisk(disk, grown, kind.label);
-		const std::vector<std::byte> zeros(oldBackup.entries.size() +
-						   sectorSize);
-		android::writeAll(disk.get(), oldBackup.backupEntriesLba() * sectorSize,
-				  zeros);
-		if (fsync(disk.get()) != 0)
-			failWith(errno, "cannot flush the " + kind.label);
-		disk.closeChecked("cannot close the " + kind.label);
-		if (cloned && rename(staged.c_str(), path.c_str()) != 0)
+		writeGrown(kind, staged, plan);
+		if (rename(staged.c_str(), path.c_str()) != 0)
 			failWith(errno, "cannot replace " + path.string());
 	} catch (...) {
-		if (cloned)
-			(void)unlink(staged.c_str());
+		(void)unlink(staged.c_str());
 		throw;
 	}
 	flushDirectory(path);

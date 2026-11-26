@@ -66,10 +66,17 @@ void createDisk(const SparseGptDisk &kind, const std::filesystem::path &path,
  * current capacity; its last partition then fills the larger disk. The disk
  * must not be open by a guest (std::runtime_error otherwise). The grow is
  * built on an APFS clone and renamed over the disk, so a failure leaves the
- * old disk; a volume without clones grows the disk in place, which a crash
- * can leave invalid. The guest's own filesystem grows at its next boot. */
+ * old disk. Only a volume that reports it cannot clone (ENOTSUP) grows the disk
+ * in place, which a crash can leave invalid; any other failure to clone is
+ * thrown as a std::system_error with the disk untouched. The guest's own
+ * filesystem grows at its next boot. */
 void growDisk(const SparseGptDisk &kind, const std::filesystem::path &path,
 	      std::uint32_t gib);
+
+/* What growDisk does on a volume that cannot clone, for a disk on any volume:
+ * the same checks, then the file itself is sized and its tables rewritten. */
+void growDiskInPlace(const SparseGptDisk &kind,
+		     const std::filesystem::path &path, std::uint32_t gib);
 
 /* Brings the disk at `path` to at least the requested capacity: creates it
  * when the path is absent (`gib` 0 selects `defaultGiB`), grows it when `gib`

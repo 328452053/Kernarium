@@ -46,9 +46,10 @@ disk; `validateDataDisk` checks it.
   that no existing file has, and linked into place, so it never replaces a file
   and a failure leaves nothing behind; no file this call did not make is ever
   removed, whatever it is called. A disk only grows, on an APFS
-  clone renamed over the disk (a failure leaves the old disk); a volume without
-  clones grows it in place, where a crash can leave a disk that fails
-  validation. The grow is refused while another process, or another open file
+  clone renamed over the disk (a failure leaves the old disk). Only a volume
+  that reports it cannot clone grows it in place, where a crash can leave a
+  disk that fails validation; any other failure to clone fails the grow with
+  the disk untouched, and a link is never followed. The grow is refused while another process, or another open file
   description of this one, holds a lock on the disk, as a running guest does.
 - `prepareDataDisk` is the single entry point of both products: create when
   absent, grow when asked for more, leave it otherwise. A request below the
