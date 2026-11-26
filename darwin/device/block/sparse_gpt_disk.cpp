@@ -4,9 +4,11 @@
 #include "ubd_path.hpp"
 
 #include <cerrno>
+#include <cstdio>
 #include <stdexcept>
 #include <string>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 #include <fcntl.h>
@@ -40,6 +42,8 @@ public:
 		if (descriptor_ >= 0)
 			(void)close(descriptor_);
 	}
+	/* Takes over a descriptor this call opened. */
+	explicit Descriptor(int descriptor) : descriptor_(descriptor) {}
 	Descriptor(const Descriptor &) = delete;
 	Descriptor &operator=(const Descriptor &) = delete;
 
@@ -57,14 +61,37 @@ private:
 	int descriptor_;
 };
 
-/* A temporary name beside `path` that no other launcher of the same disk
- * shares. */
-std::filesystem::path siblingName(const std::filesystem::path &path,
+/* How often a staging name is drawn again when a file already has it. */
+constexpr int stagingAttempts = 16;
+
+/* A name beside `path` for a staging file of this call: random, so that no other
+ * launcher of the same disk shares it, and drawn again when a file has it. The
+ * file is made by this call, which only ever creates it (O_EXCL, or a clone, which
+ * never replaces) and removes only a file it created, so a file the caller
+ * supplied under any name is never touched. */
+std::filesystem::path stagingName(const std::filesystem::path &path,
 				  const char *purpose)
 {
+	char suffix[9];
+	(void)std::snprintf(suffix, sizeof suffix, "%08x", arc4random());
 	return path.parent_path() /
-	       ("." + path.filename().string() + "." + purpose + "." +
-		std::to_string(getpid()));
+	       ("." + path.filename().string() + "." + purpose + "." + suffix);
+}
+
+/* A new file under a staging name, open for writing. */
+std::pair<std::filesystem::path, int>
+createStaged(const std::filesystem::path &path, const char *purpose)
+{
+	for (int attempt = 0; attempt < stagingAttempts; ++attempt) {
+		auto staged = stagingName(path, purpose);
+		const int descriptor = open(
+			staged.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+		if (descriptor >= 0)
+			return {std::move(staged), descriptor};
+		if (errno != EEXIST)
+			failWith(errno, "cannot create " + staged.string());
+	}
+	failWith(EEXIST, "no free staging name beside " + path.string());
 }
 
 void flushDirectory(const std::filesystem::path &path)
@@ -144,10 +171,9 @@ void createDisk(const SparseGptDisk &kind, const std::filesystem::path &path,
 	struct stat existing {};
 	if (lstat(path.c_str(), &existing) == 0)
 		failWith(EEXIST, "the " + kind.label + " exists: " + path.string());
-	const auto staged = siblingName(path, "new");
-	(void)unlink(staged.c_str());
+	auto [staged, descriptor] = createStaged(path, "new");
+	Descriptor disk(descriptor);
 	try {
-		Descriptor disk(staged, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
 		if (ftruncate(disk.get(), static_cast<off_t>(image.diskBytes)) != 0)
 			failWith(errno, "cannot size the " + kind.label);
 		if (kind.initialPayload)
@@ -186,9 +212,14 @@ void growDisk(const SparseGptDisk &kind, const std::filesystem::path &path,
 		oldBackup = kind.table(current, &disk);
 	}
 
-	const auto staged = siblingName(path, "grow");
-	(void)unlink(staged.c_str());
-	const bool cloned = clonefile(path.c_str(), staged.c_str(), 0) == 0;
+	std::filesystem::path staged;
+	bool cloned = false;
+	for (int attempt = 0; attempt < stagingAttempts && !cloned; ++attempt) {
+		staged = stagingName(path, "grow");
+		cloned = clonefile(path.c_str(), staged.c_str(), 0) == 0;
+		if (!cloned && errno != EEXIST)
+			break;
+	}
 	const auto &target = cloned ? staged : path;
 	try {
 		Descriptor disk(target, O_WRONLY | O_NOFOLLOW);

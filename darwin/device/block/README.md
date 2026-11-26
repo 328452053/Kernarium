@@ -42,8 +42,10 @@ disk; `validateDataDisk` checks it.
 - While the guest runs, a full host volume holds the guest's I/O to a disk
   until it has room instead of failing it
   ([kernel contract](../../../kernel/common/README.md#block-devices-and-filesystems)).
-- A disk is created beside its path and linked into place, so it never replaces
-  a file and a failure leaves nothing behind. A disk only grows, on an APFS
+- A disk is created beside its path, as a new file under a name of its own
+  that no existing file has, and linked into place, so it never replaces a file
+  and a failure leaves nothing behind; no file this call did not make is ever
+  removed, whatever it is called. A disk only grows, on an APFS
   clone renamed over the disk (a failure leaves the old disk); a volume without
   clones grows it in place, where a crash can leave a disk that fails
   validation. The grow is refused while another process, or another open file

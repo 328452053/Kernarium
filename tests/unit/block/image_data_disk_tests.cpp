@@ -445,6 +445,50 @@ void testGrow(const fs::path &directory)
 	fs::remove(path);
 }
 
+/* A file the caller supplied is never a staging file: whatever it is called, a
+ * start leaves it as it is. The names a disk was once staged under were
+ * ".<disk>.new.<pid>" and ".<disk>.grow.<pid>", and a seed or an image of that
+ * name was removed. */
+void testStagingNames(const fs::path &directory)
+{
+	const auto path = directory / "data.img";
+	std::vector<fs::path> supplied;
+	for (const char *purpose : {"new", "grow"}) {
+		const auto name = ".data.img." + std::string{purpose} + "." +
+			std::to_string(getpid());
+		supplied.push_back(directory / name);
+	}
+	const auto content = bytesOf("a seed image that is not the disk's to remove");
+	for (const auto &file : supplied) {
+		const int descriptor = open(file.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0600);
+		require(descriptor >= 0);
+		android::writeAll(descriptor, 0, content);
+		require(close(descriptor) == 0);
+	}
+	const auto intact = [&] {
+		for (const auto &file : supplied) {
+			require(fs::exists(file), "a supplied file was removed");
+			require(readFile(file, 0, content.size()) == content,
+				"a supplied file was changed");
+		}
+		/* The disk and the two files, and no staging file left behind. */
+		require(entryCount(directory) == 3);
+	};
+	require(block::prepareImageDataDisk(path, 4).change ==
+		block::DiskChange::created);
+	intact();
+	require(block::prepareImageDataDisk(path, 8).change ==
+		block::DiskChange::grown);
+	require(block::validateImageDataDisk(path) == 8);
+	intact();
+	/* A failed creation removes only what it staged. */
+	requireThrows([&] { (void)block::prepareImageDataDisk(directory / "x,y.img", 4); });
+	intact();
+	fs::remove(path);
+	for (const auto &file : supplied)
+		fs::remove(file);
+}
+
 } // namespace
 
 int main(int argc, char *argv[])
@@ -467,5 +511,6 @@ int main(int argc, char *argv[])
 	testCreate(golden, fresh("create"));
 	testValidation(fresh("validate"));
 	testGrow(fresh("grow"));
+	testStagingNames(fresh("staging"));
 	return 0;
 }

@@ -55,7 +55,8 @@ std::uint32_t validateDisk(const SparseGptDisk &kind,
 			   const std::filesystem::path &path);
 
 /* Creates a sparse disk of `gib` GiB at a path that does not exist, never
- * replacing a file: the disk is built beside it and linked into place. Throws
+ * replacing a file: the disk is built beside it, as a new file under a name no
+ * file has, and linked into place; no other file is removed. Throws
  * std::system_error with EEXIST when the path exists, and
  * std::invalid_argument for a capacity outside the kind's range. */
 void createDisk(const SparseGptDisk &kind, const std::filesystem::path &path,
