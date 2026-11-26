@@ -416,6 +416,62 @@ class ImageAudit(unittest.TestCase):
         self.owners["usr/share/stray/data"] = (0, 0)
         self.audit()
 
+    def test_a_file_is_writable_by_no_group_but_the_login_records(self) -> None:
+        shadow = self.root / "etc/shadow"
+        write(shadow, "root:*:20000:0:99999:7:::\n")
+        for mode, ids, refused in ((0o640, (0, 42), False), (0o660, (0, 42), True), (0o660, (0, 43), False),
+                                   (0o664, (0, 43), False), (0o660, (0, 997), True), (0o660, (0, 0), True),
+                                   (0o660, (1000, 43), True)):
+            with self.subTest(mode=oct(mode), ids=ids):
+                shadow.chmod(mode)
+                self.owners["etc/shadow"] = ids
+                if refused:
+                    with self.assertRaisesRegex(RuntimeError, "writable beyond its owner|unexpected owner"):
+                        self.audit()
+                else:
+                    self.audit()
+        shadow.chmod(0o660)
+        self.owners["etc/shadow"] = (0, 42)
+        with self.assertRaisesRegex(RuntimeError, "writable beyond its owner: etc/shadow"):
+            self.audit()
+
+    def test_the_home_is_exempt_from_the_ownership_rule_and_from_nothing_else(self) -> None:
+        for home in ("home/uml", "usr/share/uml-steam/home-skel/uml"):
+            with self.subTest(home=home):
+                directory = self.root / home
+                directory.mkdir(parents=True, exist_ok=True)
+                self.owners[home] = (1000, 1000)
+                entry = directory / ".bashrc"  # a name the build accounts for in the skeleton, a program directory
+                write(entry, "x")
+                relative = entry.relative_to(self.root).as_posix()
+                self.owners[relative] = (1000, 1000)
+                (directory / "link").symlink_to(".bashrc")
+                self.owners[f"{home}/link"] = (1000, 1000)
+                self.audit()  # what the home really holds: its own directories, files and links
+                for mode in (0o4755, 0o2755, 0o6755):
+                    self.modes[relative] = mode
+                    with self.assertRaisesRegex(RuntimeError, f"unexpected setuid or setgid file: {relative}"):
+                        self.audit()
+                for mode in (0o666, 0o646, 0o664, 0o620):
+                    self.modes[relative] = mode
+                    with self.assertRaisesRegex(RuntimeError, f"writable beyond its owner: {relative}"):
+                        self.audit()
+                self.modes.pop(relative)
+                self.audit()
+                entry.unlink()
+                os.mkfifo(entry)
+                with self.assertRaisesRegex(RuntimeError, f"special file outside /dev: {relative}"):
+                    self.audit()
+                entry.unlink()
+                self.owners[relative] = (1000, 5)
+                write(entry, "x")
+                with self.assertRaisesRegex(RuntimeError, f"unexpected owner of {relative}"):
+                    self.audit()
+                self.owners.pop(relative)
+                self.owners.pop(f"{home}/link")
+                shutil.rmtree(directory)
+                self.owners.pop(home)
+
     def test_ownership_is_root_a_named_package_group_or_the_uml_users_home(self) -> None:
         data = self.root / "usr/share/stray/data"
         write(data, "x")
@@ -1152,6 +1208,14 @@ class SessionLauncher(unittest.TestCase):
                     self.assertEqual(session_launcher.main(), 0)
                 self.assertIn("installer is not on your data disk", waits[0][1])
                 self.assertEqual(self.started, ["screen", "steam"], "steam only once a usable binary exists")
+
+    def test_the_client_steam_rewrites_to_0775_is_started_on_the_second_start(self) -> None:
+        """Steam replaces its installer with itself, group-writable: the launcher and the storage stage keep it."""
+        self.client.chmod(0o775)
+        self.runs = [{"visible_after": 0, "polls": 2, "code": 0}]
+        self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(self.started, ["screen", "steam"])
+        self.assertEqual(stat.S_IMODE(self.client.stat().st_mode), 0o775)
 
     def test_a_link_to_an_executable_file_is_a_client(self) -> None:
         elsewhere = self.client.parent / "elsewhere"

@@ -67,6 +67,8 @@ PRIVILEGED = {
 # Regular files belong to root, and to one of these groups where a package says so (the shadow
 # database, the login records, the system bus's helper). The uml user owns only its own home.
 FILE_GROUPS = ("shadow", "utmp", "messagebus")
+# The one group a file may be writable by besides its owner: the login records.
+WRITABLE_GROUP = "utmp"
 HOME_PATHS = ("home/uml", "usr/share/uml-steam/home-skel/uml")
 HOME_UID = HOME_GID = 1000
 # Directories may also belong to the system account of the package that owns them (below this id).
@@ -299,7 +301,10 @@ def unaccounted_programs(root: Path, recorded: dict) -> list[str]:
 
 def check_ownership(root: Path) -> None:
     """Privilege and ownership: setuid and setgid files are the listed ones, nothing is writable beyond its
-    owner, and an entry belongs to root, the system account of the package that owns it, or the uml user's home."""
+    owner, and an entry belongs to root, the system account of the package that owns it, or the uml user's home.
+
+    The home is exempt from the ownership rule only: its type, privilege and write bits are checked
+    like any other entry's, and the checks come first."""
     groups = {}
     for line in (root / "etc/group").read_text().splitlines():
         fields = line.split(":")
@@ -313,25 +318,26 @@ def check_ownership(root: Path) -> None:
             uid, gid = entry_ids(status, relative)
             mode = entry_mode(status, relative)
             kind = stat.S_IFMT(mode)
+            if kind == stat.S_IFREG:
+                if mode & (stat.S_ISUID | stat.S_ISGID) and PRIVILEGED.get(relative) != stat.S_IMODE(mode):
+                    raise RuntimeError(f"unexpected setuid or setgid file: {relative}")
+                # Only the login records are group-writable, by utmp; no file is writable by anyone else.
+                if mode & 0o002 or (mode & 0o020 and groups.get(gid) != WRITABLE_GROUP):
+                    raise RuntimeError(f"file writable beyond its owner: {relative}")
+            elif kind not in (stat.S_IFDIR, stat.S_IFLNK) and not relative.startswith("dev/"):
+                raise RuntimeError(f"a special file outside /dev: {relative}")
             home = any(relative == prefix or relative.startswith(prefix + "/") for prefix in HOME_PATHS)
             if home and (uid, gid) == (HOME_UID, HOME_GID):
                 continue
             if kind == stat.S_IFREG:
-                if mode & (stat.S_ISUID | stat.S_ISGID) and PRIVILEGED.get(relative) != stat.S_IMODE(mode):
-                    raise RuntimeError(f"unexpected setuid or setgid file: {relative}")
                 if uid != 0 or (gid != 0 and groups.get(gid) not in FILE_GROUPS):
                     raise RuntimeError(f"unexpected owner of {relative}: {uid}:{gid}")
-                # Only the login records are group-writable (by utmp); no file is writable by anyone else.
-                if mode & 0o002 or mode & 0o020 and gid == 0:
-                    raise RuntimeError(f"file writable beyond its owner: {relative}")
             elif kind == stat.S_IFDIR:
                 if uid >= SYSTEM_IDS or gid >= SYSTEM_IDS:
                     raise RuntimeError(f"unexpected owner of directory {relative}: {uid}:{gid}")
             elif kind == stat.S_IFLNK:
                 if (uid, gid) != (0, 0):
                     raise RuntimeError(f"unexpected owner of link {relative}: {uid}:{gid}")
-            elif not relative.startswith("dev/"):
-                raise RuntimeError(f"a special file outside /dev: {relative}")
 
 
 def inventory(root: Path, lock: dict) -> list[tuple[str, str, str]]:
