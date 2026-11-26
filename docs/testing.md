@@ -1016,6 +1016,16 @@ consumers. `guest-statistics` (integration, GPU) boots a Linux guest with
 an Android check runs `uml-darwin-android17 --stats=1000` under enforcing
 SELinux and requires the memory part with no `avc` denial.
 
+### Deckarium
+
+`deckarium-core` (unit, macOS) runs the Swift package
+`Deckarium/DeckariumCore` with `swift test`: the on-screen gamepad's layout on
+the reference screens at every size each device offers (inside the safe area,
+the picture's hint band clear, every hit region at least 44 by 44 points and
+none overlapping another, the system buttons and stick keys clear of the
+sticks' rings, nothing over the picture upright), the design's measured
+positions, the hit test and the edge keep-out.
+
 ## LTP
 
 The full LTP campaign is opt-in and runs only on the gadget or JIT engines.
