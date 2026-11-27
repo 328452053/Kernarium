@@ -108,6 +108,9 @@ enum PermissionPrompt: Identifiable, Equatable {
     /// The location is refused, restricted, off or approximate; the words
     /// follow the access (`LocationWords.alert`).
     case location
+    /// Bluetooth is refused or restricted; the words follow the access
+    /// (`BluetoothWords.alert`).
+    case bluetooth
 
     var id: Self { self }
 }
@@ -174,6 +177,10 @@ protocol RuntimeDriver: AnyObject, OldAppsSource, AndroidAppsSource {
     /// Settings' "When hot" changed (`AppModel.heatLimitOn`): Android is told
     /// how hot the device is, or nothing, at once.
     func setHeatLimit(_ on: Bool)
+    /// The choice in force changed while the guest runs (Settings has Home's
+    /// row): what stood on the old one is let go of, and the next leave reads
+    /// the new one (`PauseController.backgroundModeChanged`).
+    func backgroundModeChanged()
     /// Settings' "Use the pointer as touch" changed: the guest has no mouse
     /// while it is on.
     func setPointerAsTouch(_ on: Bool)
@@ -188,6 +195,9 @@ protocol RuntimeDriver: AnyObject, OldAppsSource, AndroidAppsSource {
     /// The guest kernel's counters that bear on a stall (`GuestProcFiles`), as
     /// entries for the bug report; empty when the guest cannot be read now.
     func guestStallFiles() async -> [BugReportArchive.Entry]
+    /// The bug report's words about Bluetooth (`BluetoothReport`); nil for a driver with no Bluetooth session in
+    /// this build, and for a run that made none.
+    func bluetoothReportEntry() -> BugReportArchive.Entry?
     /// Installs the app at `url`, which the caller can read, into the guest:
     /// an .apk, or a file that holds an app in parts (.apks, .xapk, .apkm).
     /// Its size is read once the file is in hand, since an iCloud file has
@@ -284,6 +294,10 @@ protocol RuntimeDriver: AnyObject, OldAppsSource, AndroidAppsSource {
     #endif
     /// Whether a debugger that serves the JIT is attached to Andarium now.
     func jitDebuggerAttached() -> Bool
+    /// Whether the executable memory prepared for this process holds a guest
+    /// of `shape`, so that a start of it runs on the JIT. It asks no debugger
+    /// and never blocks.
+    func jitMemoryFits(_ shape: JitShape) -> Bool
     /// Prepares the JIT's executable memory for `shape` when `wanted`, or
     /// tells an attached debugger to leave when not, and says how it came
     /// out. It takes the seconds the debugger takes and never blocks the main
@@ -328,10 +342,13 @@ extension RuntimeDriver {
     func awaitAndroidReady(homeReached: Bool) async -> AndroidAppReadiness.Outcome { .timedOut }
     /// A driver with no guest to read adds nothing.
     func guestStallFiles() async -> [BugReportArchive.Entry] { [] }
+    /// A driver with no Bluetooth session, and a build that has none, says nothing of it.
+    func bluetoothReportEntry() -> BugReportArchive.Entry? { nil }
     /// A driver with no session record has nothing to tell.
     func setNetworkNotice(_ denial: NetworkDenial?) {}
     /// A driver with no thermal session tells Android nothing either way.
     func setHeatLimit(_ on: Bool) {}
+    func backgroundModeChanged() {}
     /// A driver with no release to read has no root to offer.
     var rootRelease: RootRelease? { nil }
     var rootApkURL: URL? { nil }

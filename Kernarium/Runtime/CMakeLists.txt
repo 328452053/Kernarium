@@ -120,13 +120,14 @@ if(UML_KERNARIUM_AUTOMATION_HARNESS)
         set(_kernarium_automation_harness 1)
     endif()
 endif()
-# Every automation runtime, whatever its guest, can be asked to start the
-# background job with the guest (KernariumAutomationJob.hpp).
-if(UML_KERNARIUM_AUTOMATION_HARNESS)
-    target_sources(KernariumRuntime PRIVATE KernariumAutomationJob.hpp)
-    set(_kernarium_automation_job_at_start 1)
+# The Simulator's runtimes, and no device runtime, can be asked for the null
+# audio output (KernariumAudioOutput.hpp), so that a test run makes no sound on
+# the Mac that hosts it.
+if(UML_APPLE_PLATFORM STREQUAL "ios-simulator")
+    target_sources(KernariumRuntime PRIVATE KernariumAudioOutput.hpp)
+    set(_kernarium_simulator_audio_output 1)
 else()
-    set(_kernarium_automation_job_at_start 0)
+    set(_kernarium_simulator_audio_output 0)
 endif()
 target_include_directories(KernariumRuntime
     PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
@@ -172,7 +173,7 @@ target_compile_definitions(KernariumRuntime PRIVATE
     UML_GPU_SOFTWARE_RENDERER=$<BOOL:${UML_GPU_SOFTWARE_RENDERER}>
     KERNARIUM_AUTOMATION_HARNESS=${_kernarium_automation_harness}
     KERNARIUM_AUTOMATION_ADB_AUTH=${_kernarium_automation_adb_auth}
-    KERNARIUM_AUTOMATION_JOB_AT_START=${_kernarium_automation_job_at_start})
+    KERNARIUM_SIMULATOR_AUDIO_OUTPUT=${_kernarium_simulator_audio_output})
 target_link_options(KernariumRuntime PRIVATE
     "LINKER:-force_load,$<TARGET_FILE:uml_emulator>")
 # The framework code signature covers __TEXT pages. The loader aliases the

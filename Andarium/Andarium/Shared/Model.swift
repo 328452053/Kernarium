@@ -525,153 +525,159 @@ final class AppModel {
     func setTranslatedLibraries(_ on: Bool) {
         translatedLibrariesOn = on
     }
-    /// The note under Performance's panel: what JIT does at the next start
-    /// (`JitStatus.footer`). The ready sentence shows only while the JIT row is
-    /// on; the sentences that say how to enable it, that the guest changed
-    /// after it was prepared, or that a start ran without it show whatever the
-    /// row says.
-    var jitNote: String? {
-        let status = jitStatus
-        return status.readyForNextStart && !jitOn ? nil : status.footer
-    }
     /// What a start does about the translated libraries, for the runtime's boot
     /// request and the start record. Both engines use them, so the engine the
     /// start runs on is no part of it.
     func translatedLibrariesStart() -> TranslatedLibrariesStart {
         TranslatedLibrariesStart(buildCarries: translatedLibrariesAvailable, optionOn: translatedLibrariesOn)
     }
-    // JIT (Home's JIT row): the guest runs on the JIT engine when the person
-    // turned it on and a debugger they attached has prepared the executable
-    // memory.
+    // JIT (Home's JIT row): the guest runs on the JIT engine when a debugger
+    // the person attached (StikDebug) has prepared the executable memory. It
+    // turns on by itself: there is no switch, and Home says where it stands.
+    /// What Home says about the JIT, and what the process has done about it.
+    /// `jitStatus` adds the guest as it is now.
+    var jit = JitStatus(available: false)
     /// This build on this device can run the guest on the JIT engine: a build
-    /// on a device, Debug or Release. The Simulator and the preview offer it
-    /// only as a mock.
-    var jitAvailable = false
-    /// Whether the person wants the JIT. It applies to the next start.
-    var jitOn = false
-    /// The launch decided it (automation): the value belongs to that run and
-    /// is not kept.
-    var jitDecidedByLaunch = false
-    /// What is kept of the JIT row across launches (`JitPreference`); nil
-    /// where the launch decided it.
-    var jitToKeep: Bool? { jitDecidedByLaunch ? nil : jitOn }
-    /// A debugger is attached to Andarium, as last read.
-    var jitDebuggerAttached = false
-    /// What the executable memory was prepared for, once a start has done it.
-    var jitPrepared: JitShape?
-    /// How the last start answered, when it ran without the JIT it was asked
-    /// for.
-    var jitLastStart: JitAnswer?
-    /// The debugger is preparing the executable memory, which the boot screen
-    /// says while it takes the seconds it takes.
+    /// on an iPhone or an iPad (`JitStatus.available(simulator:host:)`). The
+    /// Simulator and the preview offer it only as a mock.
+    var jitAvailable: Bool {
+        get { jit.available }
+        set { jit.available = newValue }
+    }
+    /// What the launch says about the engine (`JitLaunchPolicy`).
+    var jitPolicy: JitLaunchPolicy {
+        get { jit.policy }
+        set { jit.policy = newValue }
+    }
+    /// The debugger is preparing the executable memory for a start, which the
+    /// boot screen says while it takes the seconds it takes.
     var preparingJit = false
-    /// How the attempt made when Andarium opened ended, when it left the
-    /// memory unprepared (`prepareJitAtLaunch`).
-    var jitLaunch: JitAnswer?
-    /// The attempt made when Andarium opened, which a start that comes while
-    /// it runs waits for.
-    @ObservationIgnored private var jitLaunchWork: Task<Void, Never>?
-    @ObservationIgnored private var jitLaunchAsked = false
-    /// What Home says under the JIT row.
+    /// The request to the debugger that is under way, which a start that comes
+    /// while it runs waits for.
+    @ObservationIgnored private var jitWork: Task<Void, Never>?
+    /// The guest Create offers, which the memory is prepared for while there
+    /// is none.
+    @ObservationIgnored private var jitStandard: JitShape?
+    /// Where a start's line about the JIT goes (the console); a test records it.
+    @ObservationIgnored var jitLog: (String) -> Void = { print("Andarium: \($0)") }
+    /// Whether the preview, which has no runtime, plays prepared memory that
+    /// holds the guest.
+    var previewJitFits = true
+    /// The guest as the JIT sees it.
+    private var jitGuestShape: JitShape? {
+        guest.map { JitShape(memoryMiB: $0.memoryMiB, processorCount: $0.cores) }
+    }
+    /// What Home says now: the process's status with the guest as it is and
+    /// whether the memory that was prepared holds it.
     var jitStatus: JitStatus {
-        JitStatus(
-            debuggerAttached: jitDebuggerAttached, prepared: jitPrepared,
-            guest: guest.map { JitShape(memoryMiB: $0.memoryMiB, processorCount: $0.cores) },
-            lastStart: jitLastStart, launch: jitLaunch)
+        var status = jit
+        let shape = jitGuestShape
+        status.read(
+            debuggerAttached: jit.debuggerAttached, guest: shape,
+            memoryFitsGuest: shape.map { jitMemoryFits($0) } ?? false)
+        return status
     }
-    /// Asks the debugger attached to Andarium for what the JIT row says now,
-    /// once per process, as the application opens: StikDebug spins while it
-    /// waits for the request and the system ends it within a minute. With the
-    /// row on, the executable memory is prepared for the guest (`standard`
-    /// when there is none yet, or when `replacingGuest` says the launch is
-    /// about to make another); with the row off, the debugger is told to go.
-    /// The work is off the main thread, Home does not wait for it, and a start
-    /// that comes while it runs waits for it.
-    func prepareJitAtLaunch(standard: JitShape, replacingGuest: Bool = false) {
-        guard !jitLaunchAsked else { return }
-        jitLaunchAsked = true
-        guard jitAvailable, let driver else { return }
+    private func jitMemoryFits(_ shape: JitShape) -> Bool {
+        guard jit.region == .prepared else { return false }
+        return driver?.jitMemoryFits(shape) ?? previewJitFits
+    }
+    /// Reads whether a debugger that serves the request is attached now. The
+    /// preview and a test without a driver play one through `jit` itself.
+    func refreshJit() {
+        // Where the JIT is not offered the attachment is never read: no probe
+        // reaches the process there.
+        guard jit.available, let driver else { return }
+        jit.debuggerAttached = driver.jitDebuggerAttached()
+    }
+    /// Asks the debugger attached to Andarium for what the JIT needs, as often
+    /// as it is called and once for each answer that a retry could change: the
+    /// memory is prepared for the guest (`standard` while there is none, or
+    /// when `replacingGuest` says the launch is about to make another), or,
+    /// for a launch that keeps the gadgets, the debugger is told to go.
+    /// Nothing is asked of a debugger that is not attached, of one that
+    /// already prepared the memory or failed to, or while a request is under
+    /// way. The work is off the main thread, Home does not wait for it, and a
+    /// start that comes while it runs waits for it.
+    ///
+    /// It is called when Andarium opens, when it becomes the active
+    /// application with Home showing, when Home's row appears, and at a
+    /// start: StikDebug spins until it is served and the system ends it
+    /// within a minute, and it may attach to Andarium after it opened. It is
+    /// never called for Home while the guest runs: the engine cannot change
+    /// mid-run, and the request stops every thread until the debugger serves
+    /// it.
+    func prepareJitIfAttached(standard: JitShape? = nil, replacingGuest: Bool = false) {
+        if let standard { jitStandard = standard }
+        guard let shape = (replacingGuest ? nil : jitGuestShape) ?? jitStandard else { return }
+        askDebugger(for: shape)
+    }
+    @discardableResult
+    private func askDebugger(for shape: JitShape) -> Task<Void, Never>? {
+        guard jit.available, let driver else { return nil }
+        if let jitWork { return jitWork }
         refreshJit()
-        let current = replacingGuest
-            ? nil : guest.map { JitShape(memoryMiB: $0.memoryMiB, processorCount: $0.cores) }
-        let wanted = jitOn
-        guard let request = JitLaunchRequest.atLaunch(
-            wanted: wanted, debuggerAttached: jitDebuggerAttached, guest: current, standard: standard)
-        else { return }
-        let shape: JitShape
-        switch request {
-        case .prepare(let target): shape = target
-        case .detach: shape = current ?? standard
+        guard let request = jit.request(for: shape) else { return nil }
+        jit.began(request)
+        let work = Task { [weak self] in
+            let answer = await driver.prepareJit(wanted: request.wantsJit, shape: shape)
+            self?.jitRequestEnded(request, answer: answer, shape: shape)
         }
-        jitLaunchWork = Task { [weak self] in
-            let answer = await driver.prepareJit(wanted: wanted, shape: shape)
-            self?.jitLaunchEnded(answer, shape: shape)
-        }
+        jitWork = work
+        return work
     }
-    /// Waits for the attempt made at launch, if it is still under way.
-    func waitForJitLaunch() async {
-        await jitLaunchWork?.value
-    }
-    private func jitLaunchEnded(_ answer: JitAnswer, shape: JitShape) {
-        switch answer {
-        case .ready:
-            jitPrepared = shape
-            print("Andarium: JIT prepared at launch for \(shape.memoryMiB) MiB, \(shape.processorCount) vCPUs")
-        case .disabled:
-            print("Andarium: JIT is off; the debugger was told to detach at launch")
-        case .noDebugger, .failed, .otherSettings, .unsupported:
-            jitLaunch = answer
-            print("Andarium: JIT was not prepared at launch (\(answer))")
+    private func jitRequestEnded(_ request: JitRequest, answer: JitAnswer, shape: JitShape) {
+        jit.ended(request, with: answer)
+        jitWork = nil
+        switch (request, answer) {
+        case (.prepare, .ready):
+            print("Andarium: JIT prepared for \(shape.memoryMiB) MiB, \(shape.processorCount) vCPUs")
+        case (.detach, _):
+            print("Andarium: this launch keeps the gadget engine; the debugger was told to detach")
+        case (.prepare, _):
+            print("Andarium: JIT was not prepared (\(answer))")
         }
         refreshJit()
+    }
+    /// Waits for the request to the debugger, if it is still under way.
+    func waitForJit() async {
+        await jitWork?.value
     }
     /// What a start does about the JIT for a guest of `shape`; true when the
-    /// guest boots on it. The memory was prepared for this guest when
-    /// Andarium opened, or is prepared here when no attempt was made then. A
-    /// start that comes while the attempt at launch runs waits for it, and the
-    /// boot says "Preparing JIT" meanwhile. A JIT that is off lets an attached
-    /// debugger go, so that the guest does not run under it. A start that
-    /// cannot have the JIT runs on gadgets and says why; it never fails.
+    /// guest boots on it. A request that is under way finishes first, and the
+    /// boot says "Preparing JIT" meanwhile; a debugger that is attached and
+    /// was not asked yet is asked here (Split View or a debugger attached
+    /// from the computer gives Andarium no sign), and a launch that keeps the
+    /// gadgets lets an attached debugger go, so that the guest does not run
+    /// under it. A start that cannot have the JIT runs on gadgets and never
+    /// fails; a launch that required the JIT logs why.
     func startOnJit(_ shape: JitShape) async -> Bool {
-        let wanted = jitOn
-        if wanted { preparingJit = true }
-        await waitForJitLaunch()
-        let answer: JitAnswer
-        if wanted, jitPrepared == shape {
-            answer = .ready
-        } else if let driver {
-            answer = await driver.prepareJit(wanted: wanted, shape: shape)
-        } else {
-            answer = .unsupported
+        guard jit.available else {
+            // A launch that required the JIT says so where it is not offered.
+            if let line = jit.fallbackLogWhenNotUsed { jitLog(line) }
+            return false
+        }
+        // A request that ended because its debugger had gone leaves the memory
+        // unprepared, and another debugger may have attached while the answer
+        // was on its way: it is asked once more.
+        var retried = false
+        while let work = askDebugger(for: shape) {
+            if case .preparing = jit.region { preparingJit = true }
+            await work.value
+            guard !retried, jit.region == .unprepared else { break }
+            retried = true
         }
         preparingJit = false
         refreshJit()
-        switch answer {
-        case .ready:
-            jitPrepared = shape
-            jitLastStart = nil
+        var status = jit
+        status.read(
+            debuggerAttached: jit.debuggerAttached, guest: shape, memoryFitsGuest: jitMemoryFits(shape))
+        if status.nextStartUsesJit {
             print("Andarium: JIT ready")
             return true
-        case .disabled:
-            jitLastStart = nil
-            return false
-        case .noDebugger, .failed, .otherSettings, .unsupported:
-            // A fall-back is only worth a sentence to a person who asked for the JIT.
-            jitLastStart = wanted ? answer : nil
-            if wanted { print("Andarium: \(answer.fallbackLog ?? "started without JIT")") }
-            return false
         }
+        if let line = status.fallbackLogWhenNotUsed { jitLog(line) }
+        return false
     }
-    /// The person turns the JIT on or off. It changes nothing until a start.
-    func setJit(_ on: Bool) {
-        jitOn = on
-    }
-    /// Reads whether a debugger is attached now. The preview plays one.
-    func refreshJit() {
-        jitDebuggerAttached = driver?.jitDebuggerAttached() ?? previewJitDebugger
-    }
-    /// Whether the preview, which has no runtime, plays a debugger.
-    var previewJitDebugger = true
     /// How the last run ended, for the screen that says so.
     var runEnd = RunEnd(result: 0)
     var runUptimeSeconds: Int?
@@ -824,6 +830,11 @@ final class AppModel {
     /// mode" only then. The device application reads it from the staged
     /// release; nothing else sets it.
     var rootSafeModeAvailable = false
+    /// The build has Bluetooth for the guest and the release this copy carries
+    /// names it (`ReleaseBootOptions.bluetooth`): Home shows the Bluetooth row
+    /// only then. The device application reads it from the staged release; a
+    /// preview screen sets it.
+    var bluetoothOffered = false
     /// The alert that asks before a safe start is up (`Model+Root.swift`).
     var rootSafeStartAlertShowing = false
     /// The boot of `bootRun` that the person started in safe mode: Android's
@@ -928,6 +939,20 @@ final class AppModel {
     /// preview's system mode have one; a preview without it takes the access
     /// as given.
     @ObservationIgnored var camera: CameraController?
+    /// How far iOS lets Andarium use the device's Bluetooth, and `unavailable`
+    /// for a device that has none (the Simulator).
+    var bluetoothAccess = BluetoothAccess.unavailable
+    /// The person went to Settings to allow Bluetooth: when Andarium is active
+    /// again with access, the switch they tapped on turns on.
+    var bluetoothAwaitsSettings = false
+    /// The Bluetooth switch is on and iOS's question about it is on screen, or
+    /// about to be. A switch that is on while iOS has not been asked and no
+    /// question is under way is a choice made under access that has ended, and
+    /// it goes off.
+    private var bluetoothAsking = false
+    /// Asks iOS about Bluetooth. The device application has one; a preview
+    /// takes the access as given.
+    @ObservationIgnored var bluetooth: BluetoothController?
     /// Asks the runtime what a live camera session of this host holds out of
     /// the GPU's budget, for every budget the memory policy has
     /// (`MemoryPolicy.withCameraReserve`). The device application has one, and
@@ -1043,7 +1068,10 @@ final class AppModel {
                 refreshStatistics()
                 refreshGraphicsNotice()
                 refreshNetworkWatch()
-                refreshJit()
+                // A debugger attached while Andarium was away is served at
+                // the return, with Home showing; a guest that runs is left
+                // alone.
+                if applicationActive, phase == .home { prepareJitIfAttached() } else { refreshJit() }
                 refreshLocationNotice()
                 if applicationActive { reopenAdbListenerIfLost() }
             }
@@ -1231,14 +1259,27 @@ final class AppModel {
 
     /// The background modes Home offers on this system, and the one in force
     /// for the guest's choice (`BackgroundModeOffer`).
-    var backgroundOffer: BackgroundModeOffer { BackgroundModeOffer(mediaPassthrough: mediaPassthroughOffered) }
+    var backgroundOffer: BackgroundModeOffer {
+        BackgroundModeOffer(mediaPassthrough: mediaPassthroughOffered, pictureInPicture: host.supportsPictureInPicture)
+    }
 
-    /// Home's "When you leave": the choice is the guest's own and applies at
-    /// the next edge.
+    /// The choice in force for the guest, or nil without one.
+    var backgroundModeInForce: BackgroundMode? {
+        guest.map { backgroundOffer.effective($0.background) }
+    }
+
+    /// "When you leave", on Home and in the session's Settings: the choice is
+    /// the guest's own, one stored value, and the next leave reads it. While
+    /// Android runs, the runtime lets go of what stood on the old choice at
+    /// once (a window the new choice does not want).
     func setBackgroundMode(_ mode: BackgroundMode) {
         guard guest != nil, guest?.background != mode else { return }
+        let before = backgroundModeInForce
         guest?.background = mode
         persistNow()
+        // A choice the image or the device does not offer changes nothing in force.
+        guard let before, let after = backgroundModeInForce, before != after else { return }
+        driver?.backgroundModeChanged()
     }
 
     var phase: Phase {
@@ -1550,7 +1591,7 @@ final class AppModel {
                 self.spacePause = nil
                 self.alert = AppAlert(
                     title: String(localized: "Android could not be shut down"),
-                    message: String(localized: "It could not be asked to power off. Try again, or close Andarium and open it again."))
+                    message: String(localized: "Try again, or close and reopen Andarium."))
             }
         }
     }
@@ -1847,7 +1888,7 @@ final class AppModel {
     /// The overlay of a bug report under way, the same wherever it is asked for.
     static let bugReportState = BusyState(
         title: String(localized: "Creating bug report"),
-        detail: String(localized: "The virtual machine is collecting its logs and state. This can take several minutes."), progress: 0
+        detail: String(localized: "This can take several minutes."), progress: 0
     )
     static let bugReportFailure = String(localized: "Bug report not created")
 
@@ -1865,6 +1906,7 @@ final class AppModel {
     func bugReportWork() -> @MainActor (@escaping @Sendable (BusyUpdate) -> Void) async throws -> URL {
         let root = rootReportEntry()
         let location = locationReportEntry()
+        let bluetooth = driver?.bluetoothReportEntry()
         let entitlements = EntitlementReport.entry(host.memoryEntitlements)
         return { [driver, diagnosticsDirectory, diagnosticsContainers, plays = playsBugReport] update in
             let file = if let driver, !plays {
@@ -1876,7 +1918,7 @@ final class AppModel {
             // Android's own report.
             if let diagnosticsDirectory {
                 let stalls = await driver?.guestStallFiles() ?? []
-                let guest = stalls + [root, location, entitlements].compactMap { $0 }
+                let guest = stalls + [root, location, bluetooth, entitlements].compactMap { $0 }
                 let earlierRun = driver?.retiredAnEarlierRun ?? false
                 _ = await Task.detached(priority: .userInitiated) {
                     BugReportAttachments.attach(
@@ -2213,7 +2255,6 @@ final class AppModel {
                 })
             preparingDisk = false
             diskProgress = nil
-            jitLastStart = nil
             preparingJit = false
             if case let .update(from, _) = plan { bootFrom = from } else { bootFrom = nil }
             rootAppInstalling = false
@@ -2240,6 +2281,12 @@ final class AppModel {
                     safeBootRun = nil
                     lastStartWasSafe = false
                 }
+                // The debugger attached now is asked for the JIT as the start is
+                // accepted: the layout and the disk work that come before the
+                // runtime's own check can outlast a debugger that the system
+                // ends after about a minute. The start joins this request
+                // (`startOnJit`).
+                askDebugger(for: JitShape(memoryMiB: begun.memoryMiB, processorCount: begun.cores))
                 driver.begin(guest: begun, mode: mode, kind: kind)
             }
         case .lowSpace: startBlocked = true
@@ -2696,6 +2743,95 @@ final class AppModel {
     /// turns on when Andarium is active again with access.
     func openCameraSettings() {
         cameraAwaitsSettings = cameraAccess.refuses
+        openSettings()
+    }
+
+    // MARK: Bluetooth
+
+    /// The Bluetooth switch as the screens show it: the guest's choice is on and
+    /// iOS lets Andarium use the radio, or has not been asked yet and the
+    /// question is under way. Access that was refused or taken away, or a
+    /// device without Bluetooth, shows it off.
+    var bluetoothShownOn: Bool {
+        guard guest?.bluetooth == true else { return false }
+        switch bluetoothAccess {
+        case .allowed: return true
+        case .notDetermined: return bluetoothAsking
+        case .unavailable, .restricted, .denied: return false
+        }
+    }
+
+    /// The Bluetooth switch. It exists on Home, so it can only change between
+    /// runs, and the start reads it. Turning it on asks iOS for access at once,
+    /// the first time. After a refusal there is nothing to ask: the person is
+    /// told why and, where Settings has the way out, offered Andarium's page
+    /// there.
+    func setBluetooth(_ on: Bool) {
+        guard guest != nil else { return }
+        guard on else {
+            bluetoothAwaitsSettings = false
+            bluetoothAsking = false
+            guest?.bluetooth = false
+            persistNow()
+            return
+        }
+        switch bluetoothAccess {
+        case .unavailable:
+            return
+        case .restricted, .denied:
+            permissionPrompt = .bluetooth
+        case .notDetermined:
+            guest?.bluetooth = true
+            bluetoothAsking = true
+            persistNow()
+            // The controller asks iOS and reports the answer to
+            // `bluetoothAccessChanged`. A preview without one has no system
+            // prompt to show and takes it as given.
+            if let bluetooth { bluetooth.setOn(true) } else { bluetoothAccessChanged(.allowed) }
+        case .allowed:
+            guest?.bluetooth = true
+            persistNow()
+        }
+    }
+
+    /// iOS answered the Bluetooth question, or the person changed Andarium's
+    /// access in Settings. A refusal takes the choice back with it, and a
+    /// device without Bluetooth keeps it; access the person went to Settings to
+    /// give turns the switch they tapped on.
+    func bluetoothAccessChanged(_ access: BluetoothAccess) {
+        bluetoothAccess = access
+        switch access {
+        case .unavailable:
+            // No Bluetooth to share is not a choice taken back: the row shows
+            // the switch off and disabled, and a start asks for nothing
+            // (`BluetoothStart`).
+            break
+        case .restricted, .denied:
+            if guest?.bluetooth == true {
+                guest?.bluetooth = false
+                persistNow()
+            }
+        case .allowed:
+            if bluetoothAwaitsSettings, guest != nil, guest?.bluetooth != true {
+                guest?.bluetooth = true
+                persistNow()
+            }
+        case .notDetermined:
+            if !bluetoothAsking, guest?.bluetooth == true {
+                guest?.bluetooth = false
+                persistNow()
+            }
+        }
+        if access != .notDetermined {
+            bluetoothAwaitsSettings = false
+            bluetoothAsking = false
+        }
+    }
+
+    /// The alert's Open Settings: for a refusal, the switch the person tapped
+    /// turns on when Andarium is active again with access.
+    func openBluetoothSettings() {
+        bluetoothAwaitsSettings = bluetoothAccess.refuses
         openSettings()
     }
 

@@ -303,7 +303,8 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
             exclusive_completion
             exclusive_run_fetch
             exclusive_run_runtime
-            exclusive_run_contention)
+            exclusive_run_contention
+            reservation_life)
         set(_jit_test_objects ${UML_ARM64_RUNTIME_TEST_OBJECTS})
         if(JIT_TEST STREQUAL "cache_validation")
             set(_jit_test_objects ${UML_ARM64_RUNTIME_DIAGNOSTIC_TEST_OBJECTS})
@@ -502,6 +503,14 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
             NO_OBJECTS)
         target_link_libraries(uml_arm64_aot_selection_jit_component_tests
             PRIVATE uml_cpu_jit_component)
+        # The cross-library lookup against the scan it replaces, and the
+        # table layout the generated code reads (tools/aot/rewrite.py).
+        uml_add_arm64_unit_test(aot_cross_table WITHOUT_HARNESS NO_OBJECTS
+            ARGS ${PROJECT_SOURCE_DIR}/tools/aot)
+        target_link_libraries(uml_arm64_aot_cross_table_tests
+            PRIVATE uml_cpu_jit_component)
+        target_compile_definitions(uml_arm64_aot_cross_table_tests PRIVATE
+            UML_AOT_DIAGNOSTICS=$<BOOL:${UML_AOT_DIAGNOSTICS}>)
     endif()
     # The differential harness drives the executor with the AOT component on
     # and off and reads the diagnostics build's counters. It runs every
@@ -533,7 +542,7 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
                 --rows a_system_call_retires,a_step_is_resolved,a_step_that_cannot_be_built,a_step_runs_one_block,an_fpcr_write,an_entry_is_refused,an_aarch32_key,a_pooled_executor,a_guest_in_an_sme_mode,a_stepped_fault_hint,a_series_of_entries,a_late_step)
         uml_add_unit_test(NAME arm64-aot-jit-exclusive
             COMMAND uml_arm64_aot_differential_tests --executor jit
-                --rows an_unfused_reservation,a_reservation_and_a_long_copy,atomics_are_shared)
+                --rows an_unfused_reservation,a_reservation_and_a_long_copy,a_cut_sequence,atomics_are_shared)
         # The diagnostics runtime's reporter thread, and a process that ends
         # through exit() while it runs.
         uml_add_arm64_unit_test(aot_reporter WITHOUT_HARNESS

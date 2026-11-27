@@ -134,9 +134,15 @@ software variant. The format-4 platform contract sets
 `gl_provider=zink-kosmickrisp` and `vk_provider=venus-kosmickrisp`. Prefix and
 runtime verification require exactly that provider set and reject a second
 Vulkan provider, an ambient loader, a `dlopen` or `dlsym` import in the
-renderer or KosmicKrisp, or a duplicate framework copy. Venus codecs are
-generated from the authenticated SDK registry at build time and are never
-installed payload.
+renderer or KosmicKrisp, or a duplicate framework copy. Prefix verification
+also rejects a framework that is not linked in the two-level namespace or has
+an import that names no library, and `Andarium/scripts/check-release-archive.py`
+refuses the same in an embedded binary: dyld would search every loaded image for
+each such symbol when the binary loads. KosmicKrisp links the system
+frameworks it uses by name and defines the optional Vulkan entrypoints it does
+not implement as NULL at link time, in a second link of the library. Venus
+codecs are generated from the authenticated SDK registry at build time and are
+never installed payload.
 
 The maintained virglrenderer series and the guest Mesa series under
 `tools/rootfs/vulkan/` form one compatibility epoch: changing either
@@ -171,7 +177,9 @@ regenerates it on an arm64 Debian host with the packages pinned in
 rewrites [`kosmickrisp-spirv/record.tsv`](kosmickrisp-spirv/record.tsv). The
 `dependency-kosmickrisp-spirv` tooling test fails when a topic changes its
 inputs without a regeneration; amend the blobs into the embed topic and
-regenerate the series.
+regenerate the series. It also fails when a blob divides the 32-bit maximum
+by a run-time value (`KK_WORKAROUND_22`): a device kernel tests the overflow
+of a product with the high word instead.
 
 ## Patch maintenance
 

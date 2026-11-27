@@ -106,6 +106,9 @@ final class StubDriver: RuntimeDriver {
     /// What Settings' "When hot" told the driver, in order.
     private(set) var heatLimits: [Bool] = []
     func setHeatLimit(_ on: Bool) { heatLimits.append(on) }
+    /// How often the choice in force changed while a guest could be running.
+    private(set) var backgroundModeChanges = 0
+    func backgroundModeChanged() { backgroundModeChanges += 1 }
     /// What the Haptics switch told the driver.
     var haptics = true
     func setHaptics(_ on: Bool) { haptics = on }
@@ -134,7 +137,20 @@ final class StubDriver: RuntimeDriver {
         return memories[min(memoryAsked, memories.count - 1)]
     }
     var debuggerAttached = false
-    func jitDebuggerAttached() -> Bool { debuggerAttached }
+    /// How many times the attachment was read: where the JIT is not offered the
+    /// process is never probed.
+    private(set) var attachmentReads = 0
+    func jitDebuggerAttached() -> Bool {
+        attachmentReads += 1
+        return debuggerAttached
+    }
+    /// Answers that come first, in turn, before `jitAnswer`; a hook runs as the
+    /// preparation is asked, for a test that has a debugger come or go meanwhile.
+    var jitAnswersFirst: [JitAnswer] = []
+    var onPrepareJit: (() -> Void)?
+    /// Runs once as the answer is ready, after the debugger that served the
+    /// request left: for another to attach before the application reads it.
+    var afterPrepareJit: (() -> Void)?
     /// What the JIT preparation answers and what it was asked, in order. A
     /// debugger that serves the request has left once the answer is ready or
     /// disabled. A test can hold the preparation to have a start catch it.
@@ -142,12 +158,25 @@ final class StubDriver: RuntimeDriver {
     private(set) var jitAsked: [(wanted: Bool, shape: JitShape)] = []
     var holdsJit = false
     private var heldJit: CheckedContinuation<Void, Never>?
+    /// What a ready answer prepared the memory for, and whether that holds a
+    /// guest (the runtime's rule: by default the same shape).
+    private(set) var jitPrepared: JitShape?
+    var jitHolds: (JitShape, JitShape) -> Bool = { $0 == $1 }
     func prepareJit(wanted: Bool, shape: JitShape) async -> JitAnswer {
         jitAsked.append((wanted, shape))
         if holdsJit { await withCheckedContinuation { heldJit = $0 } }
-        let answer = wanted ? jitAnswer : .disabled
+        onPrepareJit?()
+        let answer = wanted ? (jitAnswersFirst.isEmpty ? jitAnswer : jitAnswersFirst.removeFirst()) : .disabled
         if answer == .ready || answer == .disabled { debuggerAttached = false }
+        if wanted, answer == .ready { jitPrepared = shape }
+        if let after = afterPrepareJit {
+            afterPrepareJit = nil
+            after()
+        }
         return answer
+    }
+    func jitMemoryFits(_ shape: JitShape) -> Bool {
+        jitPrepared.map { jitHolds($0, shape) } ?? false
     }
     func releaseJit() {
         heldJit?.resume()
@@ -192,6 +221,9 @@ final class StubDriver: RuntimeDriver {
     func createBugReport(update: @escaping @Sendable (BusyUpdate) -> Void) async throws -> URL {
         try await bugReport(update)
     }
+    /// The words about Bluetooth the driver gives the bug report; none for a driver with no session.
+    var bluetoothReport: BugReportArchive.Entry?
+    func bluetoothReportEntry() -> BugReportArchive.Entry? { bluetoothReport }
     var install: (@Sendable (@Sendable (BusyUpdate) -> Void) async throws -> Void) = { _ in }
     private(set) var installed = 0
     /// Whether each attempt carried the flag, in order.

@@ -9,6 +9,7 @@
 #endif
 #include "KernariumConsoleInput.hpp"
 #include "KernariumConsoleOutput.hpp"
+#include "KernariumEngine.hpp"
 #include "KernariumGpuHold.hpp"
 #include "KernariumGuestTimeZone.hpp"
 #include "KernariumHostFeatures.hpp"
@@ -25,11 +26,11 @@
 #if KERNARIUM_AUTOMATION_HARNESS
 #include "KernariumHarness.hpp"
 #endif
-#if KERNARIUM_AUTOMATION_JOB_AT_START
-#include "KernariumAutomationJob.hpp"
-#endif
 #if KERNARIUM_AUTOMATION_ADB_AUTH
 #include "KernariumAdbAuthorization.hpp"
+#endif
+#if KERNARIUM_SIMULATOR_AUDIO_OUTPUT
+#include "KernariumAudioOutput.hpp"
 #endif
 
 #include "audio/audio_background.hpp"
@@ -1281,6 +1282,18 @@ const char* selectedGuestHibernation()
     return "auto";
 }
 
+#if KERNARIUM_SIMULATOR_AUDIO_OUTPUT
+/* The guest's audio output on the iOS Simulator: the null output when the
+ * launch asks for it (KernariumAudioOutput.hpp), so that a test run makes no
+ * sound on the Mac. The line it prints is how a run shows which output it
+ * got. */
+uml::audio::OutputMode selectedAudioOutput()
+{
+    return kernarium::audiooutput::selectOutput<uml::audio::OutputMode>(
+        std::getenv(kernarium::audiooutput::outputVariable), stderr);
+}
+#endif
+
 #if KERNARIUM_RUNTIME_ANDROID_GUEST
 void appendKernelCommandLine(
     std::vector<std::string>& arguments,
@@ -1517,6 +1530,9 @@ struct GuestRequest final {
 #endif
     /* Where the run records how the session ended, empty for nowhere. */
     std::string sessionRecordPath;
+    /* The engine the request stated (use_jit, kernarium::engine), or zero for
+     * a request that leaves it to the environment. */
+    std::uint32_t statedEngine {};
     /* The JIT cache budget of a run on the JIT engine, in bytes, or zero for
      * the gadget engine. Only a request that asked for the JIT, on a runtime
      * that has one and found its executable memory ready, sets it. */
@@ -1903,9 +1919,13 @@ private:
         boot->keyboard =
             std::make_unique<uml::input::virtio::InProcessInputService>(
                 uml::input::virtio::DeviceKind::keyboard);
-        boot->audio = uml::audio::makeInProcessService(
-            {.microphone = microphoneSwitch(),
-             .background = audioBackground()});
+        uml::audio::ServiceOptions audioOptions {
+            .microphone = microphoneSwitch(),
+            .background = audioBackground()};
+#if KERNARIUM_SIMULATOR_AUDIO_OUTPUT
+        audioOptions.output = selectedAudioOutput();
+#endif
+        boot->audio = uml::audio::makeInProcessService(audioOptions);
         if (!uml::platform::videoDecodeCapabilities().empty())
             boot->video = uml::video::makeInProcessService(
                 sharedMemoryRegions_);
@@ -1920,7 +1940,9 @@ private:
         auto& arguments = boot->arguments;
         arguments = {
             "uml-kernarium",
-            std::string {"--execution-engine="} + selectedExecutionEngine(),
+            std::string {"--execution-engine="} +
+                kernarium::engine::starting(
+                    request_.statedEngine, selectedExecutionEngine),
             std::string {"--guest-hibernation="} + selectedGuestHibernation(),
             "mem=" + std::to_string(request_.guestMemoryMiB) + "M",
             "ncpus=" + std::to_string(request_.guestProcessorCount),
@@ -2487,10 +2509,12 @@ int runtimeRun(
         request.guestMemoryMiB = guestMemoryMiB;
         request.guestProcessorCount = guestProcessorCount;
         if (boot->struct_size >=
-                bootSizeBeforeJit + sizeof(boot->use_jit) &&
-            boot->use_jit != 0)
-            request.jitCacheBudget =
-                readyJitCacheBudget(guestMemoryMiB, guestProcessorCount);
+            bootSizeBeforeJit + sizeof(boot->use_jit)) {
+            request.statedEngine = boot->use_jit;
+            if (kernarium::engine::asksForJit(boot->use_jit))
+                request.jitCacheBudget =
+                    readyJitCacheBudget(guestMemoryMiB, guestProcessorCount);
+        }
 #if KERNARIUM_RUNTIME_ANDROID_GUEST
         /* A bit the runtime has no row for is dropped, because a feature
          * never fails a boot: the guest finds the others and not that one. */
@@ -3707,6 +3731,20 @@ int runtimePrepareJit(
     return KERNARIUM_RUNTIME_JIT_FAILED;
 }
 
+int runtimeJitMatchesPrepared(
+    std::uint32_t guestMemoryMiB,
+    std::uint32_t guestProcessorCount)
+{
+    if (guestMemoryMiB == 0 || guestProcessorCount == 0)
+        return 0;
+    return uml::runtime::jit_memory_prepared_for(
+               static_cast<std::size_t>(guestMemoryMiB) * mebibyte,
+               guestProcessorCount,
+               uml::emulator::default_jit_executor_cache_budget)
+        ? 1
+        : 0;
+}
+
 const kernarium_runtime_api runtimeApi {
     .abi_version = KERNARIUM_RUNTIME_API_VERSION,
     .struct_size = sizeof(kernarium_runtime_api),
@@ -3752,57 +3790,10 @@ const kernarium_runtime_api runtimeApi {
     .set_audio_activity_callback = runtimeSetAudioActivityCallback,
     .set_audio_background = runtimeSetAudioBackground,
     .get_audio_activity = runtimeGetAudioActivity,
+    .jit_matches_prepared = runtimeJitMatchesPrepared,
 };
 
 } // namespace
-
-#if KERNARIUM_AUTOMATION_JOB_AT_START
-/* An automation runtime tells the application whether the launch asked for the
- * background job to start with the guest (see KernariumRuntime.h). The
- * application finds this symbol only in a runtime built for automation. */
-extern "C" KERNARIUM_RUNTIME_EXPORT int
-kernarium_runtime_automation_job_at_start(void)
-{
-    using kernarium::automation::JobAtStart;
-    const char* value =
-        std::getenv(kernarium::automation::jobAtStartVariable);
-    switch (kernarium::automation::parseJobAtStart(value)) {
-    case JobAtStart::on:
-        return 1;
-    case JobAtStart::invalid:
-        std::fprintf(
-            stderr,
-            "Kernarium: %s must be 0 or 1, not '%s'; no job is started\n",
-            kernarium::automation::jobAtStartVariable,
-            value);
-        return 0;
-    case JobAtStart::off:
-        break;
-    }
-    return 0;
-}
-
-/* The delay an automation launch asked for before the guest's GPU is held in
- * the background (see KernariumRuntime.h). */
-extern "C" KERNARIUM_RUNTIME_EXPORT int
-kernarium_runtime_automation_hold_delay_ms(void)
-{
-    const char* value =
-        std::getenv(kernarium::automation::holdDelayVariable);
-    const auto delay = kernarium::automation::parseHoldDelayMs(value);
-    if (!delay.valid) {
-        std::fprintf(
-            stderr,
-            "Kernarium: %s must be a whole number of milliseconds from 0 to "
-            "%d, not '%s'; the GPU is held at once\n",
-            kernarium::automation::holdDelayVariable,
-            kernarium::automation::holdDelayMaximumMs,
-            value);
-        return 0;
-    }
-    return delay.milliseconds;
-}
-#endif
 
 #define KERNARIUM_RUNTIME_STAMP_TEXT_(value) #value
 #define KERNARIUM_RUNTIME_STAMP_TEXT(value) \

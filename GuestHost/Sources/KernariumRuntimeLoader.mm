@@ -31,10 +31,6 @@ std::mutex selectionMutex;
 std::atomic<const kernarium_runtime_api*> selectedApi;
 uint32_t selectedFlavor;
 bool selectionAttempted;
-/* The selected runtime's automation extensions (KernariumRuntime.h), or null:
- * a release runtime does not export them. */
-int (*automationJobAtStart)(void);
-int (*automationHoldDelayMs)(void);
 /* The runtime relay can still call into the loader while exit() destroys
  * ordinary statics. Keep its lock and retained handler alive together. */
 struct ConsoleOutputHandlerState final {
@@ -495,7 +491,8 @@ __attribute__((constructor)) void isolateGuestTimerFromApplicationThreads()
         api->set_memory_pressure_callback == nullptr ||
         api->set_audio_activity_callback == nullptr ||
         api->set_audio_background == nullptr ||
-        api->get_audio_activity == nullptr) {
+        api->get_audio_activity == nullptr ||
+        api->jit_matches_prepared == nullptr) {
         std::fputs("Kernarium: runtime API validation failed\n", stderr);
         return false;
     }
@@ -566,13 +563,6 @@ void publishRuntime(const kernarium_runtime_api* api)
         return -1;
     }
 
-    /* Optional: only a runtime built for automation has it. */
-    automationJobAtStart = reinterpret_cast<int (*)(void)>(
-        dlsym(handle, "kernarium_runtime_automation_job_at_start"));
-    (void)dlerror();
-    automationHoldDelayMs = reinterpret_cast<int (*)(void)>(
-        dlsym(handle, "kernarium_runtime_automation_hold_delay_ms"));
-    (void)dlerror();
     selectedFlavor = guestFlavor;
     publishRuntime(api);
     std::printf(
@@ -1286,13 +1276,6 @@ extern "C" int kernarium_runtime_loader_connect_vsock(
         runtime->connect_vsock(port, timeoutMilliseconds);
 }
 
-extern "C" int kernarium_runtime_loader_automation_hold_delay_ms(void)
-{
-    return api() != nullptr && automationHoldDelayMs != nullptr
-        ? automationHoldDelayMs()
-        : 0;
-}
-
 extern "C" int kernarium_runtime_loader_prepare_jit(
     int enable,
     uint32_t guestMemoryMiB,
@@ -1302,6 +1285,16 @@ extern "C" int kernarium_runtime_loader_prepare_jit(
     return runtime == nullptr
         ? KERNARIUM_RUNTIME_JIT_UNSUPPORTED
         : runtime->prepare_jit(enable, guestMemoryMiB, guestProcessorCount);
+}
+
+extern "C" int kernarium_runtime_loader_jit_matches_prepared(
+    uint32_t guestMemoryMiB,
+    uint32_t guestProcessorCount)
+{
+    const kernarium_runtime_api* runtime = api();
+    return runtime == nullptr
+        ? 0
+        : runtime->jit_matches_prepared(guestMemoryMiB, guestProcessorCount);
 }
 
 extern "C" int kernarium_runtime_loader_debugger_attached(void)
@@ -1339,13 +1332,6 @@ extern "C" int kernarium_runtime_loader_read_guest_memory(
 {
     const kernarium_runtime_api* runtime = api();
     return runtime == nullptr ? -ENODEV : runtime->read_guest_memory(memory);
-}
-
-extern "C" int kernarium_runtime_loader_automation_job_at_start(void)
-{
-    return api() != nullptr && automationJobAtStart != nullptr
-        ? automationJobAtStart()
-        : 0;
 }
 
 extern "C" int kernarium_runtime_loader_send_console_input(
