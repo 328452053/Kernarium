@@ -9,7 +9,7 @@
 /*
  * Statistical profile of the guest code the x86-64 gadget engine runs, taken
  * from the host. This header is what the executor uses; the sampler itself
- * is guest_sampler_core.hpp.
+ * is in guest_sampler.cpp, and guest_sampler_core.hpp has its data types.
  *
  * A host thread periodically suspends each vCPU carrier and reads its
  * registers. While the carrier is inside a native run (between

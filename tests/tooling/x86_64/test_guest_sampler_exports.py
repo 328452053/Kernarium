@@ -9,8 +9,8 @@ variant that carries the test controls and inspection
 (uml_x86_64_guest_sampler_test_variant). Test-only hooks stay out of
 production targets, so the product object defines exactly the five hooks of
 guest_sampler.hpp as external symbols and nothing of the sampler class. When
-the variant is given, it must define a test control the product lacks, which
-proves the check sees such symbols. A self-check feeds the product check a
+the variant is given, it must define the entry to its test controls
+(make_sampler_under_test), which proves the check sees such symbols. A self-check feeds the product check a
 listing with an extra export and one that lacks a hook, and fails if it
 accepts either.
 
@@ -30,7 +30,7 @@ HOOKS = {
     "guest_sampling_translated", "guest_sampling_unregister",
 }
 NAMESPACE = "uml::cpu::x86_64::gadgets::diagnostics::"
-CONTROL = "GuestSampler::record_pc"
+CONTROL = "make_sampler_under_test"
 # Strong definitions: text, data, bss and absolute symbols.
 STRONG = {"T", "D", "S", "B", "A"}
 
@@ -77,7 +77,7 @@ def self_check() -> list[str]:
     failures = []
     if product_problems(hooks):
         failures.append("the self-check's own listing was refused")
-    extra = hooks + f"\n0000000000000000 T {NAMESPACE}{CONTROL}(unsigned long)"
+    extra = hooks + f"\n0000000000000000 T {NAMESPACE}{CONTROL}(int)"
     if not product_problems(extra):
         failures.append("an exported test control was accepted")
     fewer = "\n".join(hooks.splitlines()[1:])

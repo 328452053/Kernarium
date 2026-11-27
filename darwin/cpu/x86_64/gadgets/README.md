@@ -18,7 +18,7 @@ both gadget engines is [`NOTICE.md`](../../arm64/gadgets/NOTICE.md).
 | `native_memory.cpp` | The C++ side of the software TLB. |
 | `exception_checks.*` | Checked execution of the exceptions a guest enables. |
 | `x87_math.*` | Bounded software primitives for x87 formats. |
-| `guest_sampler.*`, `guest_sampler_core.hpp` | The guest code sampler (below): the executor's hooks, and the sampler behind them. |
+| `guest_sampler.*`, `guest_sampler_core.hpp` | The guest code sampler (below): the executor's hooks, the sampler behind them and its data types. |
 
 The target is `uml_x86_64_gadgets`. The guest CPU state, decoder, CPUID,
 software TLB entry, code-page registry, split-operand lock, segment model and
@@ -354,10 +354,12 @@ compiles in FEXCore's code map the same way ([JIT](../jit/README.md#code-map)).
 [`tests/perf/README.md`](../../../../tests/perf/README.md) has the tool that
 ranks an image's files by them.
 
-The product object exports only the executor's hooks. The sampler's own tests
-run on `uml_x86_64_guest_sampler_test_variant`, the same source built with
-`UML_X86_GUEST_SAMPLER_TESTING`, which adds the controls and inspection they
-need; the variant is linked into nothing else.
+The product object exports only the executor's hooks (the sampler class is
+private to `guest_sampler.cpp`, and a tooling test reads the object's
+symbols). The sampler's own tests run on `uml_x86_64_guest_sampler_test_variant`,
+the same source built with `UML_X86_GUEST_SAMPLER_TESTING`, which adds the
+controls and inspection they need as `SamplerUnderTest`; the variant is linked
+into nothing else.
 
 ## Build and test
 

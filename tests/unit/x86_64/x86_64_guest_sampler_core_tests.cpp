@@ -128,7 +128,7 @@ using Lines = std::multimap<std::string, std::vector<std::string>>;
  * and waits, and the test publishes the run it is "in". */
 class Carrier final {
 public:
-	explicit Carrier(diagnostics::GuestSampler &sampler)
+	explicit Carrier(diagnostics::SamplerUnderTest &sampler)
 		: sampler_{sampler}, slot_{sampler.add()}
 	{
 		run_.context = &context_;
@@ -174,7 +174,7 @@ public:
 	}
 
 private:
-	diagnostics::GuestSampler &sampler_;
+	diagnostics::SamplerUnderTest &sampler_;
 	diagnostics::GuestSamplingSlot *slot_;
 	gadgets::NativeExecutionContext context_{};
 	x86_64::CpuState cpu_{};
@@ -275,19 +275,19 @@ void digest_has_sixty_four_independent_bits()
 
 void setting_names_a_path_and_a_rate()
 {
-	require(!diagnostics::sampler_options_from_setting(nullptr),
+	require(!diagnostics::parse_sampler_setting(nullptr),
 		"no setting is off");
-	require(!diagnostics::sampler_options_from_setting(""),
+	require(!diagnostics::parse_sampler_setting(""),
 		"an empty setting is off");
-	require(!diagnostics::sampler_options_from_setting(":5"),
+	require(!diagnostics::parse_sampler_setting(":5"),
 		"a rate alone names no path");
-	auto plain = diagnostics::sampler_options_from_setting("/p/profile");
+	auto plain = diagnostics::parse_sampler_setting("/p/profile");
 	require(plain && plain->path == "/p/profile" && plain->hz == 1000,
 		"a path takes the default rate");
-	auto rated = diagnostics::sampler_options_from_setting("/p/profile:250");
+	auto rated = diagnostics::parse_sampler_setting("/p/profile:250");
 	require(rated && rated->path == "/p/profile" && rated->hz == 250,
 		"PATH:HZ names both");
-	auto colon = diagnostics::sampler_options_from_setting("/p:q/profile");
+	auto colon = diagnostics::parse_sampler_setting("/p:q/profile");
 	require(colon && colon->path == "/p:q/profile" && colon->hz == 1000,
 		"a colon that is not followed by a rate belongs to the path");
 }
@@ -299,7 +299,8 @@ void tables_are_bounded()
 	options.capacities.blocks = 3;
 	options.capacities.pages = 2;
 	options.capacities.code = 2;
-	diagnostics::GuestSampler sampler{options};
+	const auto sampler_owner = diagnostics::make_sampler_under_test(options);
+	auto &sampler = *sampler_owner;
 	[[maybe_unused]] auto *slot = sampler.add();
 
 	/* Five distinct blocks into a table of three: two are dropped, and a
@@ -355,7 +356,8 @@ void failed_worker_start_restores_the_signal_mask()
 	options.fail_worker_start = true;
 	bool threw = false;
 	try {
-		diagnostics::GuestSampler sampler{options};
+		const auto sampler = diagnostics::make_sampler_under_test(options);
+		require(sampler != nullptr, "a sampler");
 	} catch (const std::system_error &) {
 		threw = true;
 	}
@@ -367,7 +369,8 @@ void failed_worker_start_restores_the_signal_mask()
 	/* A sampler that starts leaves them as they were too. */
 	options.fail_worker_start = false;
 	{
-		diagnostics::GuestSampler sampler{options};
+		const auto sampler = diagnostics::make_sampler_under_test(options);
+		require(sampler != nullptr, "a sampler");
 	}
 	pthread_sigmask(SIG_BLOCK, nullptr, &now);
 	require(sigismember(&now, SIGALRM) == 0 && sigismember(&now, SIGUSR1) == 0,
@@ -384,7 +387,8 @@ void dump_keeps_what_it_does_not_own()
 		std::ofstream out{sibling};
 		out << "someone else's file\n";
 	}
-	diagnostics::GuestSampler sampler{options_for(path)};
+	const auto sampler_owner = diagnostics::make_sampler_under_test(options_for(path));
+	auto &sampler = *sampler_owner;
 	[[maybe_unused]] auto *slot = sampler.add();
 	sampler.record({1, 0x1000, 0x1005, 9, x86_64::ExecutionMode::long64});
 	sampler.dump();
@@ -400,7 +404,7 @@ void dump_keeps_what_it_does_not_own()
 
 	/* A write that fails keeps the profile that was there. */
 	sampler.record({1, 0x2000, 0x2005, 9, x86_64::ExecutionMode::long64});
-	sampler.hooks.fail_write = true;
+	sampler.fail_next_write();
 	sampler.dump();
 	require(slurp(path) == first, "a failed write does not replace the profile");
 	files = 0;
@@ -422,15 +426,16 @@ void attribution_is_read_with_the_carrier_stopped()
 {
 	diagnostics::SamplerOptions options;
 	options.thread = false;
-	diagnostics::GuestSampler sampler{options};
+	const auto sampler_owner = diagnostics::make_sampler_under_test(options);
+	auto &sampler = *sampler_owner;
 	Carrier carrier{sampler};
-	sampler.hooks.before_suspend = [&] { carrier.enter(7, 0x1000, 0x1005); };
+	sampler.before_suspend([&] { carrier.enter(7, 0x1000, 0x1005); });
 	sampler.pass();
 	auto statistics = sampler.statistics();
 	require(statistics.samples == 1 && statistics.guest == 1 &&
 		statistics.host == 0,
 		"a carrier that entered a run before it stopped is in it");
-	sampler.hooks.before_suspend = [&] { carrier.leave(); };
+	sampler.before_suspend([&] { carrier.leave(); });
 	sampler.pass();
 	statistics = sampler.statistics();
 	require(statistics.samples == 2 && statistics.guest == 1 &&
@@ -442,7 +447,8 @@ void a_pass_never_suspends_its_own_thread()
 {
 	diagnostics::SamplerOptions options;
 	options.thread = false;
-	diagnostics::GuestSampler sampler{options};
+	const auto sampler_owner = diagnostics::make_sampler_under_test(options);
+	auto &sampler = *sampler_owner;
 	auto *own = sampler.add();
 	std::promise<void> done;
 	auto finished = done.get_future();
@@ -466,16 +472,17 @@ void last_removal_waits_for_the_pass_in_flight()
 	Scratch scratch;
 	const auto path = scratch.directory() / "profile.tsv";
 	auto options = options_for(path);
-	diagnostics::GuestSampler sampler{options};
+	const auto sampler_owner = diagnostics::make_sampler_under_test(options);
+	auto &sampler = *sampler_owner;
 	Carrier carrier{sampler};
 	carrier.enter(7, 0x1000, 0x1005);
 	std::atomic_bool in_pass{};
 	std::promise<void> release;
 	auto released = release.get_future().share();
-	sampler.hooks.before_aggregate = [&] {
+	sampler.before_aggregate([&] {
 		in_pass.store(true);
 		released.wait();
-	};
+	});
 	std::thread passing{[&] { sampler.pass(); }};
 	while (!in_pass.load())
 		std::this_thread::sleep_for(std::chrono::milliseconds{1});
@@ -505,7 +512,8 @@ void samples_keep_the_content_they_were_taken_from()
 	GuestMemory memory;
 	memory.map(page, {true, true, true});
 	memory.load(page, {0x48, 0xff, 0xc0, 0xeb, 0xfb});
-	diagnostics::GuestSampler sampler{options_for(path)};
+	const auto sampler_owner = diagnostics::make_sampler_under_test(options_for(path));
+	auto &sampler = *sampler_owner;
 	[[maybe_unused]] auto *slot = sampler.add();
 	const diagnostics::SampledBlock block{3, page, page + 5, 9,
 		x86_64::ExecutionMode::long64};
@@ -549,7 +557,8 @@ void a_restarted_runtime_is_a_new_epoch()
 	Memory flat{0x5000};
 	flat.load(page, {0x90, 0x90, 0xeb, 0xfc});
 	const auto first = digest_of(flat, page);
-	diagnostics::GuestSampler sampler{options_for(path)};
+	const auto sampler_owner = diagnostics::make_sampler_under_test(options_for(path));
+	auto &sampler = *sampler_owner;
 	const diagnostics::SampledBlock block{1, page, page + 4, 9,
 		x86_64::ExecutionMode::long64};
 	auto *slot = sampler.add();
@@ -588,7 +597,8 @@ void a_run_is_what_the_protection_says()
 	memory.map(page * 2, {true, false, false});
 	memory.map(page * 3, {true, false, true});
 	memory.load(page, {0x90, 0xeb, 0xfd});
-	diagnostics::GuestSampler sampler{options_for(path)};
+	const auto sampler_owner = diagnostics::make_sampler_under_test(options_for(path));
+	auto &sampler = *sampler_owner;
 	[[maybe_unused]] auto *slot = sampler.add();
 	sampler.translated({1, page, 3}, memory, nullptr);
 	sampler.record({1, page, page + 3, 9, x86_64::ExecutionMode::long64});
@@ -618,7 +628,8 @@ void program_counters_and_names_are_bounded()
 	options.capacities.host = 2;
 	options.capacities.gadgets = 2;
 	options.capacities.symbols = 1;
-	diagnostics::GuestSampler sampler{options};
+	const auto sampler_owner = diagnostics::make_sampler_under_test(options);
+	auto &sampler = *sampler_owner;
 	for (std::uintptr_t pc = 0x100; pc < 0x500; pc += 0x100) {
 		sampler.record_pc(pc, false);
 		sampler.record_pc(pc, true);
@@ -647,7 +658,8 @@ void carriers_beyond_a_pass_are_counted()
 {
 	diagnostics::SamplerOptions options;
 	options.thread = false;
-	diagnostics::GuestSampler sampler{options};
+	const auto sampler_owner = diagnostics::make_sampler_under_test(options);
+	auto &sampler = *sampler_owner;
 	constexpr std::size_t carriers = 258;
 	std::atomic_bool stop{};
 	std::atomic<std::size_t> bound{};

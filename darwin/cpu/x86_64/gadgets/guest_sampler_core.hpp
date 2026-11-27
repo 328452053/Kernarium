@@ -10,23 +10,19 @@
 #include <cstdio>
 #include <functional>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <string>
-#include <thread>
-#include <unordered_map>
-#include <utility>
-#include <vector>
 
 #include <mach/mach_types.h>
 
 /*
- * The sampler behind guest_sampler.hpp: only guest_sampler.cpp includes this
- * in the product. A test builds that file again with
+ * The data types of the sampler behind guest_sampler.hpp. The sampler class
+ * itself is private to guest_sampler.cpp, so the product object exports only
+ * the executor's hooks. A test builds that file again with
  * UML_X86_GUEST_SAMPLER_TESTING (target
  * uml_x86_64_guest_sampler_test_variant, the way the static MMU's test
- * variants are built), which opens the controls and inspection below; the
- * product object has none of them.
+ * variants are built), which adds the controls and inspection of
+ * SamplerUnderTest below; the product object has none of them.
  */
 namespace uml::cpu::x86_64::gadgets::diagnostics {
 
@@ -94,181 +90,45 @@ struct GuestSamplingSlot final {
 	std::atomic<const SampledRun *> run{};
 };
 
-/* The product object keeps the sampler to itself: its functions are local
- * to guest_sampler.cpp, and only the hooks of guest_sampler.hpp are exported.
- * The test variant names them. */
-#ifndef UML_X86_GUEST_SAMPLER_TESTING
-namespace {
-#endif
-
-/* "PATH" or "PATH:HZ"; nothing when the setting is absent or empty. */
-[[nodiscard]] std::optional<SamplerOptions> sampler_options_from_setting(
-	const char *setting);
-
-class GuestSampler final {
+#ifdef UML_X86_GUEST_SAMPLER_TESTING
+/* A sampler with its controls and inspection, which only the test variant
+ * of guest_sampler.cpp defines. */
+class SamplerUnderTest {
 public:
-	explicit GuestSampler(SamplerOptions options);
-	~GuestSampler();
-	GuestSampler(const GuestSampler &) = delete;
-	GuestSampler &operator=(const GuestSampler &) = delete;
-
-	[[nodiscard]] GuestSamplingSlot *add();
+	virtual ~SamplerUnderTest() = default;
+	[[nodiscard]] virtual GuestSamplingSlot *add() = 0;
 	/* Writes the profile when the last slot goes, after the pass in flight
 	 * has counted its samples. */
-	void remove(GuestSamplingSlot &slot) noexcept;
+	virtual void remove(GuestSamplingSlot &slot) noexcept = 0;
 	/* Names the calling thread as the slot's carrier. */
-	void bind(GuestSamplingSlot &slot) noexcept;
-	/* A translation: its pages' digests, protection and runs, and the byte
-	 * ranges it covers. */
-	void translated(const TranslatedCode &code,
+	virtual void bind(GuestSamplingSlot &slot) noexcept = 0;
+	virtual void translated(const TranslatedCode &code,
 		::uml::memory::GuestAddressSpace &memory,
-		void *execution_context) noexcept;
-	/* Stops the thread and writes the profile. */
-	void finish() noexcept;
-
-#ifdef UML_X86_GUEST_SAMPLER_TESTING
-	/* Test controls and inspection. */
-	struct Hooks final {
-		/* Between choosing a carrier and suspending it. */
-		std::function<void()> before_suspend;
-		/* After every carrier is resumed, before the samples count. */
-		std::function<void()> before_aggregate;
-		/* Make the next profile write fail after its bytes were written. */
-		bool fail_write{};
-	};
-	Hooks hooks;
-
+		void *execution_context) noexcept = 0;
 	/* One pass over every carrier. */
-	void pass();
-	/* One sample of a block. */
-	void record(const SampledBlock &block) noexcept;
-	/* One sample of a program counter, in a native run or outside one. */
-	void record_pc(std::uintptr_t pc, bool in_run) noexcept;
-	[[nodiscard]] SamplerStatistics statistics() const;
+	virtual void pass() = 0;
+	/* One sample of a block, and of a program counter. */
+	virtual void record(const SampledBlock &block) noexcept = 0;
+	virtual void record_pc(std::uintptr_t pc, bool in_run) noexcept = 0;
+	[[nodiscard]] virtual SamplerStatistics statistics() const = 0;
 	/* The program counters whose names the dumps have kept. */
-	[[nodiscard]] std::size_t symbol_cache_size() const noexcept;
+	[[nodiscard]] virtual std::size_t symbol_cache_size() const noexcept = 0;
 	/* Rewrites the profile file. */
-	void dump() noexcept;
-#endif
-
-private:
-	struct PageKey final {
-		std::uint64_t epoch{};
-		std::uint64_t generation{};
-		std::uint64_t page{};
-		bool operator==(const PageKey &) const noexcept = default;
-	};
-	struct PageKeyHash final {
-		[[nodiscard]] std::size_t operator()(const PageKey &key) const noexcept
-		{
-			return static_cast<std::size_t>(
-				key.epoch * 0x1656'67b1'9e37'79f9ULL ^
-				key.generation * 0x9e37'79b9'7f4a'7c15ULL ^
-				key.page * 0xc2b2'ae3d'27d4'eb4fULL);
-		}
-	};
-	struct PageRecord final {
-		std::uint64_t digest{};
-		/* The stamp the digest was taken at, when the memory has one. */
-		std::uint64_t stamp_identity{};
-		std::uint64_t stamp_version{};
-		std::uint64_t run_begin{};
-		std::uint64_t run_end{};
-		bool readable{};
-		bool writable{};
-		bool executable{};
-		bool immutable{};
-		bool capped{};
-	};
-	/* The contents one page held over time, the newest last. */
-	struct PageEntry final {
-		std::vector<PageRecord> records;
-	};
-	struct BlockKey final {
-		std::uint64_t epoch{};
-		SampledBlock block;
-		/* The content of the block's first page when it was sampled. */
-		std::uint64_t digest{};
-		bool operator==(const BlockKey &other) const noexcept
-		{
-			return epoch == other.epoch && digest == other.digest &&
-				block.generation == other.block.generation &&
-				block.begin == other.block.begin &&
-				block.end == other.block.end &&
-				block.thread == other.block.thread &&
-				block.mode == other.block.mode;
-		}
-	};
-	struct BlockKeyHash final {
-		[[nodiscard]] std::size_t operator()(const BlockKey &key) const noexcept
-		{
-			return static_cast<std::size_t>(
-				key.epoch * 0x1656'67b1'9e37'79f9ULL ^
-				key.digest * 0xff51'afd7'ed55'8ccdULL ^
-				key.block.generation * 0x9e37'79b9'7f4a'7c15ULL ^
-				key.block.begin * 0xc2b2'ae3d'27d4'eb4fULL ^
-				key.block.end * 0x1656'67b1'9e37'79f9ULL ^
-				key.block.thread);
-		}
-	};
-	struct Target final {
-		thread_act_t thread{};
-	};
-	struct Raw final {
-		std::uintptr_t pc{};
-		bool read{};
-		bool in_run{};
-		SampledBlock block{};
-	};
-	/* Merged [begin, end) byte offsets within one page's content. */
-	using Ranges = std::vector<std::pair<std::uint16_t, std::uint16_t>>;
-
-	[[nodiscard]] const SamplerCapacities &capacities() const noexcept;
-	void run();
-#ifndef UML_X86_GUEST_SAMPLER_TESTING
-	void pass();
-	void dump() noexcept;
-#endif
-	void sample(const Target &target, Raw &raw) noexcept;
-	void record_locked(const SampledBlock &block);
-	void count_pc_locked(std::uintptr_t pc, bool in_run);
-	[[nodiscard]] std::optional<PageRecord> page_record(
-		const TranslatedCode &code, std::uint64_t page,
-		::uml::memory::GuestAddressSpace &memory, void *execution_context);
-	void add_range(Ranges &ranges, std::uint16_t begin, std::uint16_t end);
-
-	SamplerOptions options_;
-	std::chrono::nanoseconds period_;
-	/* A pass from enumeration to the count of its samples, and the dump the
-	 * last slot's removal makes after it. */
-	std::mutex pass_mutex_;
-	/* The carriers: held across the suspension of a thread, so nothing a
-	 * suspended thread may hold is taken under it. */
-	std::mutex slots_mutex_;
-	std::vector<std::unique_ptr<GuestSamplingSlot>> slots_;
-	std::vector<Target> targets_;
-	std::vector<Raw> raws_;
-	/* The tables, taken by the executing threads at a translation and by the
-	 * sampler outside every suspension. */
-	mutable std::mutex tables_mutex_;
-	std::mutex dump_mutex_;
-	/* Counts the times the last slot went and a new one came: the guest
-	 * kernel of a restarted runtime numbers its address spaces afresh. */
-	std::atomic<std::uint64_t> epoch_{};
-	std::unordered_map<BlockKey, std::uint64_t, BlockKeyHash> blocks_;
-	std::unordered_map<PageKey, PageEntry, PageKeyHash> pages_;
-	std::size_t page_records_{};
-	std::unordered_map<std::uint64_t, Ranges> code_;
-	std::unordered_map<std::uintptr_t, std::uint64_t> host_;
-	std::unordered_map<std::uintptr_t, std::uint64_t> gadget_;
-	std::unordered_map<std::uintptr_t, std::string> symbols_;
-	SamplerStatistics statistics_{};
-	std::atomic_bool stop_{};
-	std::thread worker_;
+	virtual void dump() noexcept = 0;
+	/* Between choosing a carrier and suspending it. */
+	virtual void before_suspend(std::function<void()> action) = 0;
+	/* After every carrier is resumed, before the samples count. */
+	virtual void before_aggregate(std::function<void()> action) = 0;
+	/* Make the next profile write fail after its bytes were written. */
+	virtual void fail_next_write() noexcept = 0;
 };
 
-#ifndef UML_X86_GUEST_SAMPLER_TESTING
-} // namespace
+/* Throws what starting the sampler throws. */
+[[nodiscard]] std::unique_ptr<SamplerUnderTest> make_sampler_under_test(
+	SamplerOptions options);
+/* sampler_options_from_setting of the product. */
+[[nodiscard]] std::optional<SamplerOptions> parse_sampler_setting(
+	const char *setting);
 #endif
 
 } // namespace uml::cpu::x86_64::gadgets::diagnostics
