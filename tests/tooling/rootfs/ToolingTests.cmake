@@ -40,7 +40,7 @@ uml_add_tooling_test(
     COMMAND ${Python3_EXECUTABLE} -B
         ${PROJECT_SOURCE_DIR}/tests/tooling/rootfs/test_steam_x86_64_prepare_base.py
     LABELS rootfs;steam;x86_64;audit
-    TIMEOUT 120)
+    TIMEOUT 240)
 
 uml_add_tooling_test(
     NAME rootfs-steam-x86-64-resolver

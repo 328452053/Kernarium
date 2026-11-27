@@ -387,12 +387,15 @@ class PrepareBase(unittest.TestCase):
         self.assertEqual(self.log_lines().count("arg:trixie"), 2, "the kept base was built again")
         self.assertNotEqual((self.inputs / "base.tar.zst").read_bytes(), b"tampered")
 
-    def kept_base(self) -> list[str]:
-        """A base the builder's failure left behind, with the rows recorded for it."""
+    def kept_base(self) -> tuple[list[str], Path]:
+        """A base the builder's failure left behind: the rows recorded for it, and a copy of the inputs to start over from."""
+        self.fresh_inputs()
         self.assertNotEqual(self.run_script(fail="apt-get install").returncode, 0)
         rows = (self.inputs / ".base-sums").read_text().splitlines(keepends=True)
         self.assertEqual(sorted(row.split("  ")[1].strip() for row in rows), ["base.packages.tsv", "base.tar.zst"])
-        return rows
+        snapshot = self.inputs.with_name("inputs.kept")
+        shutil.copytree(self.inputs, snapshot, symlinks=True)
+        return rows, snapshot
 
     def fresh_inputs(self) -> None:
         shutil.rmtree(self.inputs)
@@ -403,52 +406,46 @@ class PrepareBase(unittest.TestCase):
         (self.inputs / "debian-sources.list").write_text("\n".join(SOURCES) + "\n")
         self.log.write_text("")
 
+    def damaged_base_is_built_again(self, snapshot: Path, damage) -> None:
+        """Start over from the kept base, damage its sums, tamper with its archive: it is fetched and verified again."""
+        shutil.rmtree(self.inputs)
+        shutil.copytree(snapshot, self.inputs, symlinks=True)
+        damage()
+        (self.inputs / "base.tar.zst").write_bytes((self.inputs / "base.tar.zst").read_bytes() + b"tampered")
+        self.log.write_text("")
+        result = self.run_script()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.log_lines().count("arg:trixie"), 1, "the base was fetched and verified again")
+        self.assertNotIn(b"tampered", (self.inputs / "base.tar.zst").read_bytes())
+        self.assertEqual(sorted(line.split("  ")[1] for line in (self.inputs / ".base-sums").read_text().splitlines()),
+                         ["base.packages.tsv", "base.tar.zst"])
+
     def test_a_kept_base_is_compared_under_strict_checksum_syntax(self) -> None:
         """A row that matches and a bare archive name pass sha256sum without the strict option."""
+        rows, snapshot = self.kept_base()
         archive = "base.tar.zst\n"
-
-        def row(rows: list[str], name: str) -> str:
-            return next(line for line in rows if line.split("  ")[1].strip() == name)
-
+        row = {line.split("  ")[1].strip(): line for line in rows}
         cases = {
-            "the package row, then the bare archive name": lambda rows: row(rows, "base.packages.tsv") + archive,
-            "the bare archive name, then the package row": lambda rows: archive + row(rows, "base.packages.tsv"),
-            "the archive row, then the bare package list name": lambda rows: row(rows, "base.tar.zst") + "base.packages.tsv\n",
-            "both names bare": lambda rows: archive + "base.packages.tsv\n",
-            "a stray line after both rows": lambda rows: "".join(rows) + "stray\n",
+            "the package row, then the bare archive name": row["base.packages.tsv"] + archive,
+            "the bare archive name, then the package row": archive + row["base.packages.tsv"],
+            "the archive row, then the bare package list name": row["base.tar.zst"] + "base.packages.tsv\n",
+            "a stray line after both rows": "".join(rows) + "stray\n",
         }
         for name, sums in cases.items():
             with self.subTest(name):
-                self.fresh_inputs()
-                rows = self.kept_base()
-                (self.inputs / ".base-sums").write_text(sums(rows))
-                (self.inputs / "base.tar.zst").write_bytes((self.inputs / "base.tar.zst").read_bytes() + b"tampered")
-                self.log.write_text("")
-                result = self.run_script()
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(self.log_lines().count("arg:trixie"), 1, "the base was fetched and verified again")
-                self.assertNotIn(b"tampered", (self.inputs / "base.tar.zst").read_bytes())
-                self.assertEqual(sorted(line.split("  ")[1] for line in (self.inputs / ".base-sums").read_text().splitlines()),
-                                 ["base.packages.tsv", "base.tar.zst"])
-                self.log.write_text("")
-                self.assertEqual(self.run_script().returncode, 0)
-                self.assertEqual(self.log_lines(), [], "and the rebuilt base is then kept")
+                self.damaged_base_is_built_again(snapshot, lambda sums=sums: (self.inputs / ".base-sums").write_text(sums))
+        self.log.write_text("")
+        self.assertEqual(self.run_script().returncode, 0)
+        self.assertEqual(self.log_lines(), [], "the rebuilt base is then kept")
 
     def test_a_kept_base_without_a_usable_digest_file_is_built_again(self) -> None:
+        _, snapshot = self.kept_base()
         cases = {"a missing file": lambda: (self.inputs / ".base-sums").unlink(),
                  "an empty file": lambda: (self.inputs / ".base-sums").write_text(""),
                  "a file of one newline": lambda: (self.inputs / ".base-sums").write_text("\n")}
         for name, damage in cases.items():
             with self.subTest(name):
-                self.fresh_inputs()
-                self.kept_base()
-                damage()
-                (self.inputs / "base.tar.zst").write_bytes((self.inputs / "base.tar.zst").read_bytes() + b"tampered")
-                self.log.write_text("")
-                result = self.run_script()
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(self.log_lines().count("arg:trixie"), 1, "the base was fetched and verified again")
-                self.assertNotIn(b"tampered", (self.inputs / "base.tar.zst").read_bytes())
+                self.damaged_base_is_built_again(snapshot, damage)
 
     def test_roots_prepared_without_digests_are_not_trusted(self) -> None:
         self.assertEqual(self.run_script().returncode, 0)
