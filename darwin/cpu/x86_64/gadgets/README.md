@@ -345,7 +345,7 @@ updates, and the executor records the pages and byte ranges of each
 translation by content digest (`../code_page_digest.hpp`). Off, an executor
 holds a null slot. The macOS x86-64 JIT records the entry blocks it compiles
 in FEXCore's code map the same way ([JIT](../jit/README.md#code-map)).
-[`tests/perf/README.md`](../../../../tests/perf/README.md#guest-code-sampling)
+[`tests/perf/README.md`](../../../../tests/perf/README.md)
 has the tool that ranks an image's files by them.
 
 ## Build and test
