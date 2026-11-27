@@ -383,14 +383,19 @@ class Publish(ReleaseCase):
         self.assertEqual(entries[24:], b"...", "their names, behind the entries")
 
     def test_the_positive_fixture_is_extracted_by_a_fsck_that_reads_zstd(self) -> None:
+        # The tool is tried, not judged by its version text: an older one that lists no zstd still extracts a
+        # fixture with no compressed data. Only its own refusal of the compression skips.
         tool = shutil.which("fsck.erofs")
-        if tool is None or b"zstd" not in subprocess.run([tool, "--version"], capture_output=True, timeout=30).stdout:
-            self.skipTest("no fsck.erofs that reads zstd images on this host")
+        if tool is None:
+            self.skipTest("no fsck.erofs on this host")
         with tempfile.TemporaryDirectory() as work:
             image = Path(work) / "system.erofs"
             image.write_bytes(fx.erofs("uml-steam-x86", b"tag"))
             result = subprocess.run([tool, f"--extract={Path(work) / 'tree'}", str(image)], capture_output=True, text=True,
                                     timeout=60)
+            if result.returncode != 0 and re.search(r"unsupported|not supported|unknown compress|zstd",
+                                                    result.stdout + result.stderr, re.IGNORECASE):
+                self.skipTest("this fsck.erofs cannot read the fixture's compression")
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(list((Path(work) / "tree").iterdir()), [])
 
