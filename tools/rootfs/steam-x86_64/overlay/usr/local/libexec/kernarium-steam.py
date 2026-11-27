@@ -206,16 +206,18 @@ def centre_parked_pointer() -> None:
 
 
 def installed(binary: Path) -> bool:
-    """Whether `binary` is a client the session can run: a regular, non-empty, executable file.
+    """Whether `binary` is a client the session can run: a regular, non-empty file this user may execute.
 
     A directory is what the storage stage leaves where it cannot place Valve's
-    installer, and executing one ends the session with status 126.
+    installer, and executing one ends the session with status 126; so does a
+    file whose execute bit belongs to a class that is not this user's, which the
+    kernel's own access check (this process is the session user) refuses.
     """
     try:
         info = binary.stat()
     except OSError:
         return False
-    return stat.S_ISREG(info.st_mode) and info.st_size > 0 and bool(info.st_mode & 0o111)
+    return stat.S_ISREG(info.st_mode) and info.st_size > 0 and os.access(binary, os.X_OK)
 
 
 def start(argv: list[str]) -> subprocess.Popen:

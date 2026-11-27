@@ -165,9 +165,11 @@ package contents are trusted as the pinned snapshot's packages installed them.
   user owns, so it walks the disk through directory descriptors that follow no
   link, stages the file exclusively, and sets its owner and mode before the
   rename; the directories it creates belong to the user. A usable client (a
-  regular, non-empty, executable file) is never replaced, since the client
-  replaces its own installer by updating; an absent, empty, non-executable or
-  linked leaf is replaced, and a directory there is reported and left alone. A
+  regular, non-empty file the session user may execute, by the permission
+  class that applies to that user) is never replaced, since the client
+  replaces its own installer by updating; an absent, empty or linked leaf, or
+  one that user may not execute, is replaced, and a directory there is
+  reported and left alone. The launcher asks the kernel the same question. A
   full disk or an unexpected entry is logged and leaves no partial file; the
   session then shows that the installer is missing and looks again every 15
   seconds. A home or root home that a full disk could not supply is not

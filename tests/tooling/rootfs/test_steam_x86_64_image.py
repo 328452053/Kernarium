@@ -81,6 +81,9 @@ def write(path: Path, text: str) -> None:
     path.write_text(text)
 
 
+NOT_ROOT = unittest.skipIf(os.geteuid() == 0, "root may execute any file that has an execute bit")
+
+
 def installer_binary(extra: bytes = b"") -> bytes:
     """A stand-in for Valve's native client: a 64-bit x86-64 ELF header and `extra`."""
     data = bytearray(64)
@@ -1186,9 +1189,15 @@ class SessionLauncher(unittest.TestCase):
             self.client.unlink()
             self.client.symlink_to("nothing")
 
-        for name, broken in {"a directory": a_directory, "an empty file": an_empty_file,
-                             "a file nobody may execute": a_file_without_execute_permission,
-                             "a link to a directory": a_link_to_a_directory, "a dangling link": a_dangling_link}.items():
+        def a_file_its_owner_may_not_execute() -> None:
+            self.client.chmod(0o645)
+
+        cases = {"a directory": a_directory, "an empty file": an_empty_file,
+                 "a file nobody may execute": a_file_without_execute_permission,
+                 "a link to a directory": a_link_to_a_directory, "a dangling link": a_dangling_link}
+        if os.geteuid() != 0:  # root may execute any file that has an execute bit
+            cases["a file its owner may not execute"] = a_file_its_owner_may_not_execute
+        for name, broken in cases.items():
             with self.subTest(name):
                 shutil.rmtree(self.client.parent, ignore_errors=True)
                 self.place_client()
@@ -1208,6 +1217,12 @@ class SessionLauncher(unittest.TestCase):
                     self.assertEqual(session_launcher.main(), 0)
                 self.assertIn("installer is not on your data disk", waits[0][1])
                 self.assertEqual(self.started, ["screen", "steam"], "steam only once a usable binary exists")
+
+    def test_a_client_only_its_owner_may_execute_is_started(self) -> None:
+        self.client.chmod(0o700)
+        self.runs = [{"visible_after": 0, "polls": 2, "code": 0}]
+        self.assertEqual(session_launcher.main(), 0)
+        self.assertEqual(self.started, ["screen", "steam"])
 
     def test_the_client_steam_rewrites_to_0775_is_started_on_the_second_start(self) -> None:
         """Steam replaces its installer with itself, group-writable: the launcher and the storage stage keep it."""
@@ -2263,6 +2278,73 @@ class StorageStage(unittest.TestCase):
         storage.place_installer(self.data)
         self.assertTrue(client.is_dir(), "a directory where the client belongs is left and reported")
         self.assertIn("is a directory", self.logged())
+
+    def test_a_client_is_kept_only_when_the_session_user_may_execute_it(self) -> None:
+        client = self.stage()
+        client.parent.mkdir(parents=True)
+        me, mine = os.getuid(), os.getgid()
+        # Each file belongs to (me, mine); the session user is the owner, a member of
+        # the group only, or neither, and only an execute bit of that class counts.
+        as_owner, as_group, as_other = (me, mine + 1), (me + 1, mine), (me + 1, mine + 1)
+        for name, user, mode, runnable in (
+                ("the owner has no execute bit but everyone else has", as_owner, 0o645, False),
+                ("only group and others may execute", as_owner, 0o055, False),
+                ("only the owner may execute", as_owner, 0o700, True),
+                ("the 0775 Steam rewrites its client to", as_owner, 0o775, True),
+                ("the owner may execute, the user is of the group", as_group, 0o705, False),
+                ("only the group may execute", as_group, 0o070, True),
+                ("owner and group may execute, the user is neither", as_other, 0o754, False),
+                ("everyone may execute", as_other, 0o755, True),
+                ("only others may execute", as_other, 0o005, True)):
+            with self.subTest(name), mock.patch.object(storage, "USER", user):
+                client.unlink(missing_ok=True)
+                write(client, "a client")
+                client.chmod(mode)
+                before = client.stat().st_ino
+                self.owned.clear()
+                storage.place_installer(self.data)
+                after = client.stat()
+                if runnable:
+                    self.assertEqual((after.st_ino, stat.S_IMODE(after.st_mode), self.owned), (before, mode, []),
+                                     "a client the user can run is never touched")
+                else:
+                    self.assertNotEqual(after.st_ino, before)
+                    self.assertEqual((client.read_text(), stat.S_IMODE(after.st_mode)), ("installer", 0o755))
+                    self.assertEqual({(uid, gid) for _, uid, gid in self.owned}, {user}, "repaired for the user")
+
+    @NOT_ROOT
+    def test_the_launcher_runs_what_the_stage_leaves_for_the_session_user(self) -> None:
+        # The sequence of the review: the user's own file without the owner's execute bit.
+        client = self.stage()
+        client.parent.mkdir(parents=True)
+        write(client, "a client")
+        client.chmod(0o645)
+        with mock.patch.object(storage, "USER", (os.getuid(), os.getgid())):
+            self.assertFalse(session_launcher.installed(client), "exec would end with status 126")
+            storage.place_installer(self.data)
+            self.assertTrue(session_launcher.installed(client))
+            # The other order: a client the stage keeps is one the launcher runs.
+            for mode in (0o700, 0o755, 0o775):
+                with self.subTest(mode=oct(mode)):
+                    client.chmod(mode)
+                    storage.place_installer(self.data)
+                    self.assertEqual(client.stat().st_mode & 0o7777, mode)
+                    self.assertTrue(session_launcher.installed(client))
+
+    @NOT_ROOT
+    def test_a_repair_that_fails_leaves_the_client_as_it_was_and_the_launcher_refuses_it(self) -> None:
+        client = self.stage()
+        client.parent.mkdir(parents=True)
+        write(client, "a client")
+        client.chmod(0o645)
+        full = OSError(errno.ENOSPC, "No space left on device")
+        with mock.patch.object(storage, "USER", (os.getuid(), os.getgid())), \
+                mock.patch.object(storage.shutil, "copyfileobj", side_effect=full):
+            storage.place_installer(self.data)
+        self.assertEqual((client.read_text(), stat.S_IMODE(client.stat().st_mode)), ("a client", 0o645))
+        self.assertEqual([path.name for path in client.parent.iterdir()], ["steam"], "no staged file is left")
+        self.assertIn("Valve's installer was not placed", self.logged())
+        self.assertFalse(session_launcher.installed(client), "the launcher still says that Steam has no installer")
 
     def test_a_home_whose_client_was_removed_gets_the_installer_again(self) -> None:
         client = self.stage()

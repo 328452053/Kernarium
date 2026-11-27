@@ -218,13 +218,30 @@ def open_directory(parent: int, name: str) -> int:
         return descriptor
 
 
+def runnable_by_user(info: os.stat_result) -> bool:
+    """Whether the session user may execute the file `info` describes.
+
+    The class that decides is the user's own (owner), else its primary group,
+    else everyone else; an execute bit of another class does not count. The
+    stage is root and cannot ask the kernel as the user. Supplementary groups
+    are not consulted: a client that only one of them lets run is replaced.
+    """
+    uid, gid = USER
+    if info.st_uid == uid:
+        return bool(info.st_mode & stat.S_IXUSR)
+    if info.st_gid == gid:
+        return bool(info.st_mode & stat.S_IXGRP)
+    return bool(info.st_mode & stat.S_IXOTH)
+
+
 def usable_client(parent: int, name: str) -> bool | None:
-    """Whether the leaf `name` is a client the stage leaves alone: a regular, non-empty, executable file.
+    """Whether the leaf `name` is a client the stage leaves alone: a regular, non-empty file the user can execute.
 
     None is an entry the stage cannot replace by renaming a file over it (a directory).
-    A link, an empty or a non-executable file is not a client Steam could run, and
-    Steam itself creates none; the stage replaces it. A client that Steam updated is
-    a regular executable file, and is never overwritten.
+    A link, an empty file, or a file the session user may not execute (no execute
+    bit of the class that applies to it) is not a client Steam could run, and Steam
+    itself creates none; the stage replaces it. A client that Steam updated is a
+    regular file the user can execute, and is never overwritten.
     """
     try:
         info = os.stat(name, dir_fd=parent, follow_symlinks=False)
@@ -232,7 +249,7 @@ def usable_client(parent: int, name: str) -> bool | None:
         return False
     if stat.S_ISDIR(info.st_mode):
         return None
-    return stat.S_ISREG(info.st_mode) and info.st_size > 0 and bool(info.st_mode & 0o111)
+    return stat.S_ISREG(info.st_mode) and info.st_size > 0 and runnable_by_user(info)
 
 
 def place_installer(data: Path) -> None:
