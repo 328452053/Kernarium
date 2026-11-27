@@ -110,8 +110,8 @@ uml_add_unit_test(
     COMMAND uml_x86_64_gadget_alias_tests
     LABELS cpu;x86-64)
 
-# The guest code sampler: off unless its variable is set, the sample of a known
-# loop and the page it ran from, and the bounds of its tables.
+# The guest code sampler as the product has it: off unless its variable is
+# set, and the sample of a known loop and the page it ran from.
 uml_add_x86_64_test_binary(uml_x86_64_gadget_sampler_tests
     x86_64_gadget_sampler_tests.cpp GADGETS)
 uml_add_unit_test(
@@ -122,10 +122,22 @@ uml_add_unit_test(
     NAME x86-64-guest-sampler-samples
     COMMAND uml_x86_64_gadget_sampler_tests on
     LABELS cpu;x86-64)
-uml_add_unit_test(
-    NAME x86-64-guest-sampler-bounded
-    COMMAND uml_x86_64_gadget_sampler_tests bounded
-    LABELS cpu;x86-64)
+
+# The sampler's own logic, on the build of it that has test controls
+# (uml_x86_64_guest_sampler_test_variant): the run a stopped carrier is in,
+# what a sample is tagged with, the profile file, and the bounds of its
+# tables. The variant is linked alone, never beside the product sampler.
+uml_add_x86_64_test_binary(uml_x86_64_guest_sampler_core_tests
+    x86_64_guest_sampler_core_tests.cpp
+    LIBRARIES uml_x86_64_guest_sampler_test_variant)
+foreach(_uml_sampler_mode IN ITEMS digest settings bounded worker-start dump
+        order attribution content protection tables carriers)
+    uml_add_unit_test(
+        NAME x86-64-guest-sampler-${_uml_sampler_mode}
+        COMMAND uml_x86_64_guest_sampler_core_tests ${_uml_sampler_mode}
+        LABELS cpu;x86-64)
+endforeach()
+unset(_uml_sampler_mode)
 
 # The cache's handling of destroyed address-space generations alone, cheap
 # enough for the sanitizer trees.

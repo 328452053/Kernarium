@@ -1,9 +1,11 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* The x86-64 guest code sampler (gadgets/guest_sampler.hpp): off unless
- * DARWIN_UML_X86_GUEST_SAMPLES is set, the sample of a known loop with the
- * page it ran from, and the bounds of its tables.
+/* The x86-64 guest code sampler as the product has it
+ * (gadgets/guest_sampler.hpp): off unless DARWIN_UML_X86_GUEST_SAMPLES is
+ * set, and the sample of a known loop with the page it ran from, which the
+ * executor's hooks and the profile file show. The sampler's own logic is
+ * x86_64_guest_sampler_core_tests, on a build with test controls.
  *
- * usage: x86_64_gadget_sampler_tests off|on|bounded */
+ * usage: x86_64_gadget_sampler_tests off|on */
 #include "cpu/x86_64/code_page_digest.hpp"
 #include "cpu/x86_64/cpu_state.hpp"
 #include "cpu/x86_64/gadgets/executor.hpp"
@@ -126,98 +128,9 @@ void run_loop(x86_64::gadgets::Executor &executor, Memory &memory,
 	}
 }
 
-void digest_is_zlibs_pair_of_crcs()
-{
-	/* The check value of CRC-32, and two pages whose digests
-	 * tests/tooling's symbolizer test pins to zlib's. */
-	const std::array<std::byte, 9> check{std::byte{'1'}, std::byte{'2'},
-		std::byte{'3'}, std::byte{'4'}, std::byte{'5'}, std::byte{'6'},
-		std::byte{'7'}, std::byte{'8'}, std::byte{'9'}};
-	require(x86_64::detail::crc32(0, check) == 0xcbf4'3926U,
-		"CRC-32 of the check string");
-	std::array<std::byte, x86_64::code_page_size> page{};
-	require(x86_64::code_page_digest(page) == 0x1ac8'f8aa'c71c'0011ULL,
-		"digest of a zero page");
-	for (std::size_t index = 0; index < page.size(); ++index)
-		page[index] = static_cast<std::byte>(index & 0xffU);
-	require(x86_64::code_page_digest(page) == 0x7f45'd839'a291'2082ULL,
-		"digest of the byte ramp");
-}
-
-void setting_names_a_path_and_a_rate()
-{
-	require(!diagnostics::sampler_options_from_setting(nullptr),
-		"no setting is off");
-	require(!diagnostics::sampler_options_from_setting(""),
-		"an empty setting is off");
-	require(!diagnostics::sampler_options_from_setting(":5"),
-		"a rate alone names no path");
-	auto plain = diagnostics::sampler_options_from_setting("/p/profile");
-	require(plain && plain->path == "/p/profile" && plain->hz == 1000,
-		"a path takes the default rate");
-	auto rated = diagnostics::sampler_options_from_setting("/p/profile:250");
-	require(rated && rated->path == "/p/profile" && rated->hz == 250,
-		"PATH:HZ names both");
-	auto colon = diagnostics::sampler_options_from_setting("/p:q/profile");
-	require(colon && colon->path == "/p:q/profile" && colon->hz == 1000,
-		"a colon that is not followed by a rate belongs to the path");
-}
-
-void tables_are_bounded()
-{
-	Scratch scratch;
-	diagnostics::SamplerOptions options;
-	options.path = (scratch.directory() / "profile.tsv").string();
-	options.thread = false;
-	options.block_capacity = 3;
-	options.page_capacity = 2;
-	options.code_capacity = 2;
-	diagnostics::GuestSampler sampler{options};
-
-	/* Five distinct blocks into a table of three: two are dropped, and a
-	 * block the table holds still counts. */
-	for (std::uint64_t index = 0; index < 5; ++index)
-		sampler.record({1, 0x1000 + index * 16, 0x1004 + index * 16, 9,
-			x86_64::ExecutionMode::long64});
-	sampler.record({1, 0x1000, 0x1004, 9, x86_64::ExecutionMode::long64});
-	auto statistics = sampler.statistics();
-	require(statistics.dropped_blocks == 2, "two blocks did not fit");
-
-	/* Three pages with different content into room for two pages and two
-	 * contents. */
-	Memory memory{16384};
-	for (std::uint64_t page = 0; page < 3; ++page)
-		memory.load(page * 0x1000, {0x90, static_cast<std::uint8_t>(page + 1)});
-	for (std::uint64_t page = 0; page < 3; ++page)
-		sampler.translated({1, page * 0x1000, 2}, memory, nullptr);
-	statistics = sampler.statistics();
-	require(statistics.translations == 3, "three translations were told");
-	require(statistics.dropped_pages == 1, "the third page did not fit");
-	require(statistics.dropped_code == 1, "the third content did not fit");
-
-	/* A pass with no carrier is a pass and nothing more. */
-	sampler.pass();
-	require(sampler.statistics().passes == 1 && sampler.statistics().samples == 0,
-		"an empty pass counts itself");
-
-	sampler.dump();
-	std::string header;
-	const auto lines = read_profile(options.path, header);
-	require(lines.count("block") == 3, "three blocks were kept");
-	for (const auto &[kind, fields] : lines)
-		if (kind == "block" && number(fields[2]) == 0x1000)
-			require(number(fields[0]) == 2, "a held block counts again");
-	require(header_value(header, "dropped blocks") == 2 &&
-		header_value(header, "dropped pages") == 1 &&
-		header_value(header, "dropped code") == 1,
-		"the header says what was refused");
-}
-
 void off_by_default()
 {
 	unsetenv(std::string{setting_name}.c_str());
-	require(diagnostics::global_sampler() == nullptr,
-		"no setting, no sampler");
 	require(diagnostics::guest_sampling_register() == nullptr,
 		"an executor gets no slot");
 	Memory memory;
@@ -238,10 +151,9 @@ void samples_a_known_loop()
 {
 	Scratch scratch;
 	const auto path = scratch.directory() / "profile.tsv";
-	const auto setting = path.string() + ":2000";
+	const auto setting = path.string() + ":5000";
 	require(setenv(std::string{setting_name}.c_str(), setting.c_str(), 1) == 0,
 		"cannot set the sampling variable");
-	require(diagnostics::global_sampler() != nullptr, "the sampler is on");
 	Memory memory;
 	load_loop(memory);
 	x86_64::CpuState cpu;
@@ -249,13 +161,12 @@ void samples_a_known_loop()
 	{
 		x86_64::gadgets::Executor executor;
 		executor.prepare(memory, loop_generation);
-		/* Until the sampler has seen the loop, with a deadline: a host too
-		 * busy to run its thread fails here rather than hangs. */
-		run_loop(executor, memory, cpu, std::chrono::seconds{30}, [] {
-			return diagnostics::global_sampler()->statistics().guest >= 20;
+		/* For a fixed time, a rate that gives hundreds of passes: the sampler
+		 * is not observable from here, only the profile it writes. */
+		const auto end = std::chrono::steady_clock::now() + std::chrono::seconds{2};
+		run_loop(executor, memory, cpu, std::chrono::seconds{30}, [&] {
+			return std::chrono::steady_clock::now() >= end;
 		});
-		require(diagnostics::global_sampler()->statistics().guest >= 20,
-			"the sampler took no samples of the loop");
 	}
 	/* The executor's departure was the last, which writes the profile. */
 	std::string header;
@@ -272,14 +183,14 @@ void samples_a_known_loop()
 		if (kind != "block")
 			continue;
 		all_samples += number(fields[0]);
-		/* count generation begin end mode thread digest */
-		require(number(fields[1]) == loop_generation,
+		/* count epoch generation begin end mode thread digest */
+		require(number(fields[2]) == loop_generation,
 			"every block belongs to the address space the loop ran in");
-		if (number(fields[2]) != loop_address)
+		if (number(fields[3]) != loop_address)
 			continue;
-		require(number(fields[3]) == loop_address + 5, "the block's end");
-		require(fields[4] == "long64", "the block's mode");
-		require(number(fields[6]) == expected,
+		require(number(fields[4]) == loop_address + 5, "the block's end");
+		require(fields[5] == "long64", "the block's mode");
+		require(number(fields[7]) == expected,
 			"the block names its page's content");
 		loop_samples += number(fields[0]);
 	}
@@ -288,13 +199,13 @@ void samples_a_known_loop()
 
 	bool page_found = false;
 	for (const auto &[kind, fields] : lines)
-		if (kind == "page" && number(fields[0]) == loop_generation &&
-		    number(fields[1]) == loop_address) {
+		if (kind == "page" && number(fields[1]) == loop_generation &&
+		    number(fields[2]) == loop_address) {
 			page_found = true;
-			require(number(fields[2]) == expected, "the page's digest");
-			require(fields[3] == "rwx", "the flat memory writes");
-			require(number(fields[5]) <= loop_address &&
-				number(fields[6]) >= loop_address + 0x1000,
+			require(number(fields[3]) == expected, "the page's digest");
+			require(fields[4] == "rwx", "the flat memory writes");
+			require(number(fields[6]) <= loop_address &&
+				number(fields[7]) >= loop_address + 0x1000,
 				"the run holds the page");
 		}
 	require(page_found, "the page the loop ran from is described");
@@ -319,16 +230,12 @@ void samples_a_known_loop()
 int main(int argc, char **argv)
 {
 	if (argc != 2)
-		fail("usage: x86_64_gadget_sampler_tests off|on|bounded");
+		fail("usage: x86_64_gadget_sampler_tests off|on");
 	const std::string_view mode = argv[1];
 	if (mode == "off") {
 		off_by_default();
 	} else if (mode == "on") {
 		samples_a_known_loop();
-	} else if (mode == "bounded") {
-		digest_is_zlibs_pair_of_crcs();
-		setting_names_a_path_and_a_rate();
-		tables_are_bounded();
 	} else {
 		fail("unknown mode");
 	}

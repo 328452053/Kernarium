@@ -18,7 +18,7 @@ both gadget engines is [`NOTICE.md`](../../arm64/gadgets/NOTICE.md).
 | `native_memory.cpp` | The C++ side of the software TLB. |
 | `exception_checks.*` | Checked execution of the exceptions a guest enables. |
 | `x87_math.*` | Bounded software primitives for x87 formats. |
-| `guest_sampler.*` | The guest code sampler (below). |
+| `guest_sampler.*`, `guest_sampler_core.hpp` | The guest code sampler (below): the executor's hooks, and the sampler behind them. |
 
 The target is `uml_x86_64_gadgets`. The guest CPU state, decoder, CPUID,
 software TLB entry, code-page registry, split-operand lock, segment model and
@@ -342,11 +342,22 @@ needs nothing from the guest. Set `DARWIN_UML_X86_GUEST_SAMPLES` to `PATH` or
 `PATH:HZ`: a host thread suspends each carrier and reads the guest block its
 native run is in from the run's execution context, which every link follow
 updates, and the executor records the pages and byte ranges of each
-translation by content digest (`../code_page_digest.hpp`). Off, an executor
-holds a null slot. The macOS x86-64 JIT records the entry blocks it compiles
-in FEXCore's code map the same way ([JIT](../jit/README.md#code-map)).
-[`tests/perf/README.md`](../../../../tests/perf/README.md)
-has the tool that ranks an image's files by them.
+translation by content digest (`../code_page_digest.hpp`). A sample names the
+digest its block was translated from, an address-space number is qualified by
+an epoch (the first executor after none starts one, as a restarted guest
+kernel numbers its address spaces afresh), and a page's run is the run of
+pages with the same read, write and execute permission. Every table is
+bounded and the profile says what each refused. The profile file is replaced
+only by a complete new one. Off, an executor holds a null slot. The sampler
+does not survive a fork. The macOS x86-64 JIT records the entry blocks it
+compiles in FEXCore's code map the same way ([JIT](../jit/README.md#code-map)).
+[`tests/perf/README.md`](../../../../tests/perf/README.md) has the tool that
+ranks an image's files by them.
+
+The product object exports only the executor's hooks. The sampler's own tests
+run on `uml_x86_64_guest_sampler_test_variant`, the same source built with
+`UML_X86_GUEST_SAMPLER_TESTING`, which adds the controls and inspection they
+need; the variant is linked into nothing else.
 
 ## Build and test
 

@@ -1,21 +1,25 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-#include "guest_sampler.hpp"
+#include "guest_sampler_core.hpp"
 
 #include "cpu/x86_64/code_page_digest.hpp"
 #include "cpu/x86_64/gadgets/native_entry.hpp"
 
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <mach/mach.h>
 #include <pthread.h>
 #include <signal.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <iterator>
+#include <system_error>
 
 namespace uml::cpu::x86_64::gadgets::diagnostics {
 namespace {
@@ -26,6 +30,8 @@ constexpr std::size_t run_page_limit = 64;
 /* The most ranges one page's content keeps; the closest pair merges. */
 constexpr std::size_t range_limit = 64;
 constexpr auto dump_period = std::chrono::seconds{5};
+/* The names a profile's temporary file tries before the dump gives up. */
+constexpr int temporary_attempts = 16;
 
 [[nodiscard]] std::string host_symbol(std::uintptr_t pc)
 {
@@ -47,6 +53,60 @@ constexpr auto dump_period = std::chrono::seconds{5};
 [[nodiscard]] const char *mode_name(ExecutionMode mode) noexcept
 {
 	return mode == ExecutionMode::long64 ? "long64" : "compat32";
+}
+
+/* The signals a thread this one starts would take stay blocked in the
+ * thread, and this thread's own mask comes back on every way out. */
+class BlockedSignals final {
+public:
+	BlockedSignals() noexcept
+	{
+		sigset_t all;
+		sigfillset(&all);
+		pthread_sigmask(SIG_BLOCK, &all, &previous_);
+	}
+	~BlockedSignals()
+	{
+		pthread_sigmask(SIG_SETMASK, &previous_, nullptr);
+	}
+	BlockedSignals(const BlockedSignals &) = delete;
+	BlockedSignals &operator=(const BlockedSignals &) = delete;
+
+private:
+	sigset_t previous_{};
+};
+
+/* A page's protection as the address space reports it. */
+struct Protection final {
+	bool readable{};
+	bool writable{};
+	bool executable{};
+	[[nodiscard]] bool mapped() const noexcept
+	{
+		return readable || writable || executable;
+	}
+	bool operator==(const Protection &) const noexcept = default;
+};
+
+[[nodiscard]] Protection protection_of(
+	::uml::memory::GuestAddressSpace &memory, std::uint64_t page)
+{
+	using ::uml::memory::MemoryAccess;
+	return {memory.validate_access(page, 1, MemoryAccess::read),
+		memory.validate_access(page, 1, MemoryAccess::write),
+		memory.validate_access(page, 1, MemoryAccess::execute)};
+}
+
+[[nodiscard]] std::string protection_name(const Protection &protection)
+{
+	std::string name = "---";
+	if (protection.readable)
+		name[0] = 'r';
+	if (protection.writable)
+		name[1] = 'w';
+	if (protection.executable)
+		name[2] = 'x';
+	return name;
 }
 
 } // namespace
@@ -71,6 +131,16 @@ std::optional<SamplerOptions> sampler_options_from_setting(const char *setting)
 	return options;
 }
 
+const SamplerCapacities &GuestSampler::capacities() const noexcept
+{
+#ifdef UML_X86_GUEST_SAMPLER_TESTING
+	return options_.capacities;
+#else
+	static const SamplerCapacities defaults;
+	return defaults;
+#endif
+}
+
 GuestSampler::GuestSampler(SamplerOptions options)
 	: options_{std::move(options)},
 	  period_{std::chrono::nanoseconds{
@@ -78,16 +148,19 @@ GuestSampler::GuestSampler(SamplerOptions options)
 {
 	targets_.reserve(maximum_carriers);
 	raws_.reserve(maximum_carriers);
+#ifdef UML_X86_GUEST_SAMPLER_TESTING
 	if (!options_.thread)
 		return;
+#endif
 	/* Host signals are the guest's interrupts and must never be delivered
 	 * to this thread; it inherits the blocked mask. */
-	sigset_t all;
-	sigset_t previous;
-	sigfillset(&all);
-	pthread_sigmask(SIG_BLOCK, &all, &previous);
+	const BlockedSignals blocked;
+#ifdef UML_X86_GUEST_SAMPLER_TESTING
+	if (options_.fail_worker_start)
+		throw std::system_error{std::make_error_code(
+			std::errc::resource_unavailable_try_again)};
+#endif
 	worker_ = std::thread{[this] { run(); }};
-	pthread_sigmask(SIG_SETMASK, &previous, nullptr);
 }
 
 GuestSampler::~GuestSampler()
@@ -99,6 +172,10 @@ GuestSamplingSlot *GuestSampler::add()
 {
 	auto slot = std::make_unique<GuestSamplingSlot>();
 	const std::scoped_lock lock{slots_mutex_};
+	/* The first executor after none: the guest kernel behind it is a new
+	 * one, whose address spaces number from the start again. */
+	if (slots_.empty())
+		epoch_.fetch_add(1, std::memory_order_relaxed);
 	slots_.push_back(std::move(slot));
 	return slots_.back().get();
 }
@@ -129,9 +206,14 @@ void GuestSampler::remove(GuestSamplingSlot &slot) noexcept
 	/* The emulator leaves through _Exit(), which skips atexit(), but the end
 	 * of a run retires every executor first. Writing the profile when the
 	 * last one goes keeps what was sampled since the previous periodic dump,
-	 * all of a run shorter than one. */
-	if (last)
+	 * all of a run shorter than one, and the pass that is under way counts
+	 * its samples first. */
+	if (last) {
+		{
+			const std::scoped_lock pass_lock{pass_mutex_};
+		}
 		dump();
+	}
 }
 
 void GuestSampler::run()
@@ -139,7 +221,10 @@ void GuestSampler::run()
 	auto next = std::chrono::steady_clock::now();
 	auto next_dump = next + dump_period;
 	while (!stop_.load(std::memory_order_relaxed)) {
-		pass();
+		try {
+			pass();
+		} catch (...) {
+		}
 		next += period_;
 		const auto now = std::chrono::steady_clock::now();
 		if (now >= next_dump) {
@@ -154,6 +239,10 @@ void GuestSampler::run()
 
 void GuestSampler::sample(const Target &target, Raw &raw) noexcept
 {
+#ifdef UML_X86_GUEST_SAMPLER_TESTING
+	if (hooks.before_suspend)
+		hooks.before_suspend();
+#endif
 	/* Between suspend and resume nothing may lock or allocate: the suspended
 	 * thread can hold any lock, the allocator's included. */
 	if (thread_suspend(target.thread) != KERN_SUCCESS)
@@ -165,12 +254,21 @@ void GuestSampler::sample(const Target &target, Raw &raw) noexcept
 	raw.read = read;
 	raw.pc = read ?
 		static_cast<std::uintptr_t>(arm_thread_state64_get_pc(state)) : 0;
-	/* A published run is alive while its thread is inside the bracket the
-	 * run belongs to, and a suspended thread cannot leave it. */
-	const auto *run = target.slot != nullptr ?
-		target.slot->run.load(std::memory_order_acquire) : nullptr;
-	if (read && run != nullptr && run->context != nullptr &&
-	    run->cpu != nullptr) {
+	/* Which run the carrier is in is read now, with it stopped: it may have
+	 * entered one since it was chosen. A published run is alive while its
+	 * thread is inside the bracket the run belongs to, and a suspended thread
+	 * cannot leave it. The slot mutex is held by the caller, so the slots do
+	 * not change; the search only reads. */
+	const SampledRun *run = nullptr;
+	if (read)
+		for (const auto &slot : slots_)
+			if (slot->thread == target.thread) {
+				if (const auto *published =
+					    slot->run.load(std::memory_order_acquire);
+				    published != nullptr)
+					run = published;
+			}
+	if (run != nullptr && run->context != nullptr && run->cpu != nullptr) {
 		raw.in_run = true;
 		raw.block.generation = run->generation;
 		raw.block.begin = run->context->program_begin;
@@ -183,82 +281,126 @@ void GuestSampler::sample(const Target &target, Raw &raw) noexcept
 
 void GuestSampler::pass()
 {
+	const std::scoped_lock pass_lock{pass_mutex_};
 	{
 		const std::scoped_lock lock{slots_mutex_};
-		/* One sample per carrier thread, attributed to the slot running
-		 * native code on it if there is one. */
+		/* One sample per carrier thread. This thread is never one: it would
+		 * suspend itself. */
+		const auto self = pthread_mach_thread_np(pthread_self());
 		targets_.clear();
 		raws_.clear();
+		std::uint64_t skipped = 0;
 		for (const auto &slot : slots_) {
-			if (slot->thread == MACH_PORT_NULL)
+			if (slot->thread == MACH_PORT_NULL || slot->thread == self)
 				continue;
-			auto target = std::find_if(targets_.begin(), targets_.end(),
-				[&](const Target &held) {
-					return held.thread == slot->thread;
-				});
-			if (target == targets_.end()) {
-				if (targets_.size() == targets_.capacity())
-					continue;
-				targets_.push_back({slot->thread, nullptr});
-				target = targets_.end() - 1;
+			if (std::any_of(targets_.begin(), targets_.end(),
+				    [&](const Target &held) {
+					    return held.thread == slot->thread;
+				    }))
+				continue;
+			if (targets_.size() == maximum_carriers) {
+				++skipped;
+				continue;
 			}
-			if (slot->run.load(std::memory_order_acquire) != nullptr)
-				target->slot = slot.get();
+			targets_.push_back({slot->thread});
 		}
 		for (const auto &target : targets_) {
 			Raw raw;
 			sample(target, raw);
 			raws_.push_back(raw);
 		}
+		if (skipped != 0) {
+			const std::scoped_lock tables{tables_mutex_};
+			statistics_.skipped_carriers += skipped;
+		}
 	}
-	{
-		const std::scoped_lock lock{tables_mutex_};
-		++statistics_.passes;
-	}
+#ifdef UML_X86_GUEST_SAMPLER_TESTING
+	if (hooks.before_aggregate)
+		hooks.before_aggregate();
+#endif
+	const std::scoped_lock lock{tables_mutex_};
+	++statistics_.passes;
 	for (const auto &raw : raws_) {
 		if (!raw.read)
 			continue;
-		if (raw.in_run)
-			record(raw.block);
-		record_host(raw.pc, raw.in_run);
+		try {
+			if (raw.in_run)
+				record_locked(raw.block);
+			count_pc_locked(raw.pc, raw.in_run);
+		} catch (...) {
+		}
 	}
 }
 
+void GuestSampler::count_pc_locked(std::uintptr_t pc, bool in_run)
+{
+	++statistics_.samples;
+	const auto count = [&](auto &table, std::size_t limit,
+				std::uint64_t &dropped) {
+		if (const auto found = table.find(pc); found != table.end())
+			++found->second;
+		else if (table.size() >= limit)
+			++dropped;
+		else
+			table.emplace(pc, 1);
+	};
+	if (in_run) {
+		++statistics_.guest;
+		count(gadget_, capacities().gadgets, statistics_.dropped_gadgets);
+	} else {
+		++statistics_.host;
+		count(host_, capacities().host, statistics_.dropped_host);
+	}
+}
+
+void GuestSampler::record_locked(const SampledBlock &block)
+{
+	const auto epoch = epoch_.load(std::memory_order_relaxed);
+	/* The content the block was translated from: what the entry page holds
+	 * now, since a change retranslates before it runs again. A later
+	 * retranslation adds a record and leaves this sample as it is. */
+	std::uint64_t digest = 0;
+	if (const auto found = pages_.find({epoch, block.generation,
+		    block.begin & ~std::uint64_t{code_page_size - 1}});
+	    found != pages_.end() && !found->second.records.empty())
+		digest = found->second.records.back().digest;
+	const BlockKey key{epoch, block, digest};
+	if (const auto found = blocks_.find(key); found != blocks_.end()) {
+		++found->second;
+		return;
+	}
+	if (blocks_.size() >= capacities().blocks) {
+		++statistics_.dropped_blocks;
+		return;
+	}
+	blocks_.emplace(key, 1);
+}
+
+#ifdef UML_X86_GUEST_SAMPLER_TESTING
 void GuestSampler::record(const SampledBlock &block) noexcept
 {
+	const std::scoped_lock lock{tables_mutex_};
 	try {
-		const std::scoped_lock lock{tables_mutex_};
-		const BlockKey key{block};
-		if (const auto found = blocks_.find(key); found != blocks_.end()) {
-			++found->second;
-			return;
-		}
-		if (blocks_.size() >= options_.block_capacity) {
-			++statistics_.dropped_blocks;
-			return;
-		}
-		blocks_.emplace(key, 1);
+		record_locked(block);
 	} catch (...) {
-		const std::scoped_lock lock{tables_mutex_};
 		++statistics_.dropped_blocks;
 	}
 }
 
-void GuestSampler::record_host(std::uintptr_t pc, bool in_run) noexcept
+void GuestSampler::record_pc(std::uintptr_t pc, bool in_run) noexcept
 {
+	const std::scoped_lock lock{tables_mutex_};
 	try {
-		const std::scoped_lock lock{tables_mutex_};
-		++statistics_.samples;
-		if (in_run) {
-			++statistics_.guest;
-			++gadget_[pc];
-		} else {
-			++statistics_.host;
-			++host_[pc];
-		}
+		count_pc_locked(pc, in_run);
 	} catch (...) {
 	}
 }
+
+std::size_t GuestSampler::symbol_cache_size() const noexcept
+{
+	return symbols_.size();
+}
+#endif
 
 void GuestSampler::add_range(Ranges &ranges, std::uint16_t begin,
 	std::uint16_t end)
@@ -289,6 +431,7 @@ void GuestSampler::add_range(Ranges &ranges, std::uint16_t begin,
 	ranges.erase(ranges.begin() + static_cast<std::ptrdiff_t>(closest) + 1);
 }
 
+
 std::optional<GuestSampler::PageRecord> GuestSampler::page_record(
 	const TranslatedCode &code, std::uint64_t page,
 	::uml::memory::GuestAddressSpace &memory, void *execution_context)
@@ -311,36 +454,45 @@ std::optional<GuestSampler::PageRecord> GuestSampler::page_record(
 			stamped = true;
 		}
 	}
-	const PageKey key{code.generation, page};
-	bool known = false;
+	const PageKey key{epoch_.load(std::memory_order_relaxed),
+		code.generation, page};
+	PageRecord record;
+	bool hashed = false;
 	{
 		const std::scoped_lock lock{tables_mutex_};
-		if (const auto found = pages_.find(key); found != pages_.end()) {
-			known = true;
-			if (stamped && found->second.stamp_identity == identity &&
-			    found->second.stamp_version == version)
-				return found->second;
+		if (const auto found = pages_.find(key); found != pages_.end() &&
+		    !found->second.records.empty()) {
+			const auto &newest = found->second.records.back();
+			if (stamped && newest.stamp_identity == identity &&
+			    newest.stamp_version == version) {
+				record = newest;
+				hashed = true;
+			}
 		}
 	}
-	/* The page's content is read and hashed outside the table's lock. */
-	std::array<std::byte, code_page_size> bytes;
-	if (!memory.fetch(page, bytes))
-		return std::nullopt;
-	PageRecord record;
-	record.digest = code_page_digest(bytes);
-	record.stamp_identity = identity;
-	record.stamp_version = version;
-	record.immutable = immutable;
-	record.writable = memory.validate_access(
-		page, 1, ::uml::memory::MemoryAccess::write);
+	if (!hashed) {
+		/* The page's content is read and hashed outside the table's lock. */
+		std::array<std::byte, code_page_size> bytes;
+		if (!memory.fetch(page, bytes))
+			return std::nullopt;
+		record = PageRecord{};
+		record.digest = code_page_digest(bytes);
+		record.stamp_identity = identity;
+		record.stamp_version = version;
+		record.immutable = immutable;
+	}
 	/* The run of pages around this one that the host sees with the same
-	 * protection. The guest kernel's own mapping boundaries are not visible
-	 * to the host, so a run can span several. */
+	 * protection, taken afresh each time: a neighbour's mapping can change
+	 * while this page's content does not. The guest kernel's own mapping
+	 * boundaries are not visible to the host, so a run can span several. */
+	const auto protection = protection_of(memory, page);
+	record.readable = protection.readable;
+	record.writable = protection.writable;
+	record.executable = protection.executable;
+	record.capped = false;
 	const auto same_protection = [&](std::uint64_t other) {
-		return memory.validate_access(other, 1,
-			::uml::memory::MemoryAccess::read) &&
-			memory.validate_access(other, 1,
-				::uml::memory::MemoryAccess::write) == record.writable;
+		const auto theirs = protection_of(memory, other);
+		return theirs.mapped() && theirs == protection;
 	};
 	record.run_begin = page;
 	for (std::size_t index = 0; index < run_page_limit; ++index) {
@@ -359,12 +511,25 @@ std::optional<GuestSampler::PageRecord> GuestSampler::page_record(
 		record.capped = record.capped || index + 1 == run_page_limit;
 	}
 	const std::scoped_lock lock{tables_mutex_};
-	if (!known && pages_.size() >= options_.page_capacity) {
+	const auto found = pages_.find(key);
+	if (found == pages_.end() && page_records_ >= capacities().pages) {
 		++statistics_.dropped_pages;
 		return record;
 	}
-	pages_[key] = record;
-	statistics_.pages = pages_.size();
+	auto &records = (found != pages_.end() ? found->second :
+		pages_[key]).records;
+	const auto same = std::find_if(records.begin(), records.end(),
+		[&](const PageRecord &held) { return held.digest == record.digest; });
+	if (same != records.end()) {
+		*same = record;
+		std::rotate(same, same + 1, records.end());
+	} else if (page_records_ >= capacities().pages) {
+		++statistics_.dropped_pages;
+	} else {
+		records.push_back(record);
+		++page_records_;
+	}
+	statistics_.pages = page_records_;
 	return record;
 }
 
@@ -394,7 +559,7 @@ void GuestSampler::translated(const TranslatedCode &code,
 					add_range(found->second,
 						static_cast<std::uint16_t>(begin),
 						static_cast<std::uint16_t>(end));
-				else if (code_.size() >= options_.code_capacity)
+				else if (code_.size() >= capacities().code)
 					++statistics_.dropped_code;
 				else
 					add_range(code_[record->digest],
@@ -410,11 +575,13 @@ void GuestSampler::translated(const TranslatedCode &code,
 	}
 }
 
+#ifdef UML_X86_GUEST_SAMPLER_TESTING
 SamplerStatistics GuestSampler::statistics() const
 {
 	const std::scoped_lock lock{tables_mutex_};
 	return statistics_;
 }
+#endif
 
 void GuestSampler::finish() noexcept
 {
@@ -431,11 +598,15 @@ void GuestSampler::dump() noexcept
 	try {
 		const std::scoped_lock dump_lock{dump_mutex_};
 		struct Block final {
-			SampledBlock block;
+			BlockKey key;
 			std::uint64_t count;
 		};
+		struct Page final {
+			PageKey key;
+			PageRecord record;
+		};
 		std::vector<Block> blocks;
-		std::vector<std::pair<PageKey, PageRecord>> pages;
+		std::vector<Page> pages;
 		std::vector<std::pair<std::uint64_t, Ranges>> code;
 		std::vector<std::pair<std::uintptr_t, std::uint64_t>> host;
 		std::vector<std::pair<std::uintptr_t, std::uint64_t>> gadgets;
@@ -445,17 +616,30 @@ void GuestSampler::dump() noexcept
 			statistics = statistics_;
 			blocks.reserve(blocks_.size());
 			for (const auto &[key, count] : blocks_)
-				blocks.push_back({key.block, count});
-			/* Only pages a sampled block lies on are written: the rest are
-			 * known by their digests alone. */
+				blocks.push_back({key, count});
+			/* Only pages a sampled block lies on are written, each in the
+			 * content the block was translated from: the rest are known by
+			 * their digests alone. */
 			for (const auto &entry : blocks_) {
 				const auto &block = entry.first.block;
-				for (auto page = block.begin & ~std::uint64_t{code_page_size - 1};
+				const auto first = block.begin & ~std::uint64_t{code_page_size - 1};
+				for (auto page = first;
 				     page < std::max(block.end, block.begin + 1);
 				     page += code_page_size) {
-					if (const auto found = pages_.find(
-						    {block.generation, page}); found != pages_.end())
-						pages.emplace_back(found->first, found->second);
+					const auto found = pages_.find(
+						{entry.first.epoch, block.generation, page});
+					if (found != pages_.end()) {
+						const auto &records = found->second.records;
+						const auto wanted = std::find_if(records.begin(),
+							records.end(), [&](const PageRecord &held) {
+								return page == first &&
+									held.digest == entry.first.digest;
+							});
+						if (wanted != records.end())
+							pages.push_back({found->first, *wanted});
+						else if (page != first && !records.empty())
+							pages.push_back({found->first, records.back()});
+					}
 					if (page + code_page_size < page)
 						break;
 				}
@@ -464,41 +648,40 @@ void GuestSampler::dump() noexcept
 			host.assign(host_.begin(), host_.end());
 			gadgets.assign(gadget_.begin(), gadget_.end());
 		}
-		std::ranges::sort(blocks, [](const auto &a, const auto &b) {
-			return a.count != b.count ? a.count > b.count :
-				a.block.begin < b.block.begin;
+		std::ranges::sort(blocks, [](const Block &a, const Block &b) {
+			if (a.count != b.count)
+				return a.count > b.count;
+			if (a.key.epoch != b.key.epoch)
+				return a.key.epoch < b.key.epoch;
+			if (a.key.block.generation != b.key.block.generation)
+				return a.key.block.generation < b.key.block.generation;
+			return a.key.block.begin < b.key.block.begin;
 		});
-		std::ranges::sort(pages, [](const auto &a, const auto &b) {
-			return a.first.generation != b.first.generation ?
-				a.first.generation < b.first.generation :
-				a.first.page < b.first.page;
-		});
+		const auto page_order = [](const Page &a, const Page &b) {
+			if (a.key.epoch != b.key.epoch)
+				return a.key.epoch < b.key.epoch;
+			if (a.key.generation != b.key.generation)
+				return a.key.generation < b.key.generation;
+			if (a.key.page != b.key.page)
+				return a.key.page < b.key.page;
+			return a.record.digest < b.record.digest;
+		};
+		std::ranges::sort(pages, page_order);
 		pages.erase(std::unique(pages.begin(), pages.end(),
-			[](const auto &a, const auto &b) {
-				return a.first == b.first;
+			[](const Page &a, const Page &b) {
+				return a.key == b.key && a.record.digest == b.record.digest;
 			}), pages.end());
 		std::ranges::sort(code, [](const auto &a, const auto &b) {
 			return a.first < b.first;
 		});
-		const auto digest_of = [&](std::uint64_t generation,
-					   std::uint64_t page) -> std::uint64_t {
-			const auto found = std::lower_bound(pages.begin(), pages.end(),
-				std::pair<std::uint64_t, std::uint64_t>{generation, page},
-				[](const auto &entry, const auto &wanted) {
-					return entry.first.generation != wanted.first ?
-						entry.first.generation < wanted.first :
-						entry.first.page < wanted.second;
-				});
-			return found != pages.end() &&
-				found->first.generation == generation &&
-				found->first.page == page ? found->second.digest : 0;
-		};
 
-		const auto name_of = [&](std::uintptr_t pc) -> const std::string & {
-			auto [entry, inserted] = symbols_.try_emplace(pc);
-			if (inserted)
-				entry->second = host_symbol(pc);
-			return entry->second;
+		const auto name_of = [&](std::uintptr_t pc) -> std::string {
+			if (const auto found = symbols_.find(pc); found != symbols_.end())
+				return found->second;
+			auto name = host_symbol(pc);
+			if (symbols_.size() < capacities().symbols)
+				symbols_.emplace(pc, name);
+			return name;
 		};
 		std::unordered_map<std::string, std::uint64_t> host_names;
 		std::unordered_map<std::string, std::uint64_t> gadget_names;
@@ -513,74 +696,121 @@ void GuestSampler::dump() noexcept
 			std::ranges::sort(list, std::greater{});
 			return list;
 		};
-
-		const auto temporary = options_.path + ".tmp";
-		std::FILE *out = std::fopen(temporary.c_str(), "we");
-		if (out == nullptr)
-			return;
 		const auto llu = [](std::uint64_t value) {
 			return static_cast<unsigned long long>(value);
 		};
-		std::fprintf(out,
-			"# x86 guest code samples\tpasses %llu\tsamples %llu\t"
-			"guest %llu\thost %llu\ttranslations %llu\t"
-			"dropped blocks %llu\tdropped pages %llu\tdropped code %llu\n",
-			llu(statistics.passes), llu(statistics.samples),
-			llu(statistics.guest), llu(statistics.host),
-			llu(statistics.translations), llu(statistics.dropped_blocks),
-			llu(statistics.dropped_pages), llu(statistics.dropped_code));
-		std::fprintf(out, "# block\tcount\tgeneration\tbegin\tend\tmode\t"
-			"thread\tdigest\n");
-		for (const auto &entry : blocks) {
-			const auto &block = entry.block;
-			std::fprintf(out, "block\t%llu\t%llu\t%#llx\t%#llx\t%s\t%#llx\t"
-				"%#llx\n", llu(entry.count), llu(block.generation),
-				llu(block.begin), llu(block.end), mode_name(block.mode),
-				llu(block.thread),
-				llu(digest_of(block.generation,
-					block.begin & ~std::uint64_t{code_page_size - 1})));
+		const auto write = [&](std::FILE *out) {
+			std::fprintf(out,
+				"# x86 guest code samples\tpasses %llu\tsamples %llu\t"
+				"guest %llu\thost %llu\ttranslations %llu\t"
+				"dropped blocks %llu\tdropped pages %llu\t"
+				"dropped code %llu\tdropped host %llu\t"
+				"dropped gadgets %llu\tskipped carriers %llu\t"
+				"failed dumps %llu\n",
+				llu(statistics.passes), llu(statistics.samples),
+				llu(statistics.guest), llu(statistics.host),
+				llu(statistics.translations), llu(statistics.dropped_blocks),
+				llu(statistics.dropped_pages), llu(statistics.dropped_code),
+				llu(statistics.dropped_host), llu(statistics.dropped_gadgets),
+				llu(statistics.skipped_carriers), llu(statistics.failed_dumps));
+			std::fprintf(out, "# block\tcount\tepoch\tgeneration\tbegin\tend\t"
+				"mode\tthread\tdigest\n");
+			for (const auto &entry : blocks) {
+				const auto &block = entry.key.block;
+				std::fprintf(out, "block\t%llu\t%llu\t%llu\t%#llx\t%#llx\t%s\t"
+					"%#llx\t%#llx\n", llu(entry.count), llu(entry.key.epoch),
+					llu(block.generation), llu(block.begin), llu(block.end),
+					mode_name(block.mode), llu(block.thread),
+					llu(entry.key.digest));
+			}
+			std::fprintf(out, "# page\tepoch\tgeneration\taddress\tdigest\t"
+				"protection\timmutable\trun begin\trun end\tcapped\n");
+			for (const auto &[key, record] : pages)
+				std::fprintf(out, "page\t%llu\t%llu\t%#llx\t%#llx\t%s\t%d\t"
+					"%#llx\t%#llx\t%d\n", llu(key.epoch), llu(key.generation),
+					llu(key.page), llu(record.digest),
+					protection_name({record.readable, record.writable,
+						record.executable}).c_str(),
+					record.immutable ? 1 : 0, llu(record.run_begin),
+					llu(record.run_end), record.capped ? 1 : 0);
+			std::fprintf(out, "# code\tdigest\tbyte ranges within the page\n");
+			for (const auto &[digest, ranges] : code) {
+				std::fprintf(out, "code\t%#llx\t", llu(digest));
+				for (std::size_t index = 0; index < ranges.size(); ++index)
+					std::fprintf(out, "%s%x-%x", index == 0 ? "" : ",",
+						static_cast<unsigned>(ranges[index].first),
+						static_cast<unsigned>(ranges[index].second));
+				std::fputc('\n', out);
+			}
+			std::fprintf(out, "# host\tcount\tsymbol\n");
+			for (const auto &[count, name] : ranked(host_names))
+				std::fprintf(out, "host\t%llu\t%s\n", llu(count), name.c_str());
+			std::fprintf(out, "# gadget\tcount\tsymbol\n");
+			for (const auto &[count, name] : ranked(gadget_names))
+				std::fprintf(out, "gadget\t%llu\t%s\n", llu(count),
+					name.c_str());
+		};
+
+		/* A file of this dump's own, made new: the profile's name with a
+		 * suffix may already be someone else's file, and the profile that is
+		 * there stays until a whole new one is. */
+		static std::atomic<unsigned> serial{};
+		std::string temporary;
+		int descriptor = -1;
+		for (int attempt = 0; attempt < temporary_attempts; ++attempt) {
+			temporary = options_.path + "." + std::to_string(getpid()) + "." +
+				std::to_string(serial.fetch_add(1)) + ".tmp";
+			descriptor = open(temporary.c_str(),
+				O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0666);
+			if (descriptor >= 0 || errno != EEXIST)
+				break;
 		}
-		std::fprintf(out, "# page\tgeneration\taddress\tdigest\tprotection\t"
-			"immutable\trun begin\trun end\tcapped\n");
-		for (const auto &[key, record] : pages)
-			std::fprintf(out, "page\t%llu\t%#llx\t%#llx\t%s\t%d\t%#llx\t"
-				"%#llx\t%d\n", llu(key.generation), llu(key.page),
-				llu(record.digest), record.writable ? "rwx" : "r-x",
-				record.immutable ? 1 : 0, llu(record.run_begin),
-				llu(record.run_end), record.capped ? 1 : 0);
-		std::fprintf(out, "# code\tdigest\tbyte ranges within the page\n");
-		for (const auto &[digest, ranges] : code) {
-			std::fprintf(out, "code\t%#llx\t", llu(digest));
-			for (std::size_t index = 0; index < ranges.size(); ++index)
-				std::fprintf(out, "%s%x-%x", index == 0 ? "" : ",",
-					static_cast<unsigned>(ranges[index].first),
-					static_cast<unsigned>(ranges[index].second));
-			std::fputc('\n', out);
+		bool written = false;
+		if (descriptor >= 0) {
+			if (std::FILE *out = fdopen(descriptor, "w"); out != nullptr) {
+				write(out);
+				bool ok = std::ferror(out) == 0;
+#ifdef UML_X86_GUEST_SAMPLER_TESTING
+				if (hooks.fail_write) {
+					ok = false;
+					hooks.fail_write = false;
+				}
+#endif
+				ok = std::fclose(out) == 0 && ok;
+				written = ok && std::rename(temporary.c_str(),
+					options_.path.c_str()) == 0;
+			} else {
+				close(descriptor);
+			}
+			if (!written)
+				unlink(temporary.c_str());
 		}
-		std::fprintf(out, "# host\tcount\tsymbol\n");
-		for (const auto &[count, name] : ranked(host_names))
-			std::fprintf(out, "host\t%llu\t%s\n", llu(count), name.c_str());
-		std::fprintf(out, "# gadget\tcount\tsymbol\n");
-		for (const auto &[count, name] : ranked(gadget_names))
-			std::fprintf(out, "gadget\t%llu\t%s\n", llu(count), name.c_str());
-		std::fclose(out);
-		std::rename(temporary.c_str(), options_.path.c_str());
+		if (!written) {
+			const std::scoped_lock lock{tables_mutex_};
+			++statistics_.failed_dumps;
+		}
 	} catch (...) {
 	}
 }
 
+namespace {
+
+/* The process's sampler: null unless DARWIN_UML_X86_GUEST_SAMPLES is set. */
 GuestSampler *global_sampler() noexcept
 {
 	/* Never destroyed: carriers may still enter and leave while the process
 	 * exits, and their slots live in the sampler. */
 	static GuestSampler *const instance = []() -> GuestSampler * {
-		auto options = sampler_options_from_setting(
-			std::getenv("DARWIN_UML_X86_GUEST_SAMPLES"));
-		if (!options)
-			return nullptr;
 		try {
+			auto options = sampler_options_from_setting(
+				std::getenv("DARWIN_UML_X86_GUEST_SAMPLES"));
+			if (!options)
+				return nullptr;
 			auto *created = new GuestSampler{std::move(*options)};
-			std::atexit([] { global_sampler()->finish(); });
+			std::atexit([] {
+				if (auto *sampler = global_sampler())
+					sampler->finish();
+			});
 			return created;
 		} catch (...) {
 			return nullptr;
@@ -588,6 +818,8 @@ GuestSampler *global_sampler() noexcept
 	}();
 	return instance;
 }
+
+} // namespace
 
 GuestSamplingSlot *guest_sampling_register() noexcept
 {
