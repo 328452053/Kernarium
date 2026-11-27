@@ -18,6 +18,7 @@ both gadget engines is [`NOTICE.md`](../../arm64/gadgets/NOTICE.md).
 | `native_memory.cpp` | The C++ side of the software TLB. |
 | `exception_checks.*` | Checked execution of the exceptions a guest enables. |
 | `x87_math.*` | Bounded software primitives for x87 formats. |
+| `guest_sampler.*` | The guest code sampler (below). |
 
 The target is `uml_x86_64_gadgets`. The guest CPU state, decoder, CPUID,
 software TLB entry, code-page registry, split-operand lock, segment model and
@@ -334,6 +335,19 @@ guards a link.
 engine's format
 ([`tests/perf/README.md`](../../../../tests/perf/README.md#cache-census)).
 
+## Profiling
+
+Every gadget build carries a statistical profiler of the guest code that
+needs nothing from the guest. Set `DARWIN_UML_X86_GUEST_SAMPLES` to `PATH` or
+`PATH:HZ`: a host thread suspends each carrier and reads the guest block its
+native run is in from the run's execution context, which every link follow
+updates, and the executor records the pages and byte ranges of each
+translation by content digest (`../code_page_digest.hpp`). Off, an executor
+holds a null slot. The macOS x86-64 JIT records the entry blocks it compiles
+in FEXCore's code map the same way ([JIT](../jit/README.md#code-map)).
+[`tests/perf/README.md`](../../../../tests/perf/README.md#guest-code-sampling)
+has the tool that ranks an image's files by them.
+
 ## Build and test
 
 ```sh
@@ -341,6 +355,7 @@ cmake --workflow --preset check-unit
 ```
 
 Focused tests: `ctest -R '^x86-64-gadget-'` (cache, link layout, sharing,
-bootstrap, pinned region), `x86-64-masked-flags` and `x86-64-sse-exactness`.
+bootstrap, pinned region), `x86-64-guest-sampler-`, `x86-64-masked-flags` and
+`x86-64-sse-exactness`.
 The instruction corpus, which is the acceptance gate, and the FEX campaign are
 in [`docs/testing.md`](../../../../docs/testing.md#x86-instruction-conformance).

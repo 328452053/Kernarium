@@ -90,6 +90,13 @@ struct FexEngineOptions final {
 	 * never runs again, so its space gives way to the next one the engine
 	 * needs; without this every generation counts as live. */
 	bool (*generation_live)(unsigned long generation) noexcept{};
+	/* The file the engine appends FEXCore's code map to: each block it
+	 * compiles, as the content digest of its entry's page and the entry's
+	 * offset in the page (code_page_digest.hpp), so a tool places the code
+	 * by content and not by a guest path. Null reads
+	 * DARWIN_UML_X86_JIT_CODE_MAP; none there, or an empty path, records
+	 * nothing. */
+	const char *code_map_path{};
 };
 
 class FexEngine final {

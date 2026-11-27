@@ -319,6 +319,15 @@ if(TARGET uml_x86_64_jit)
         COMMAND uml_x86_64_jit_space_tests
         LABELS cpu;x86-64
         TIMEOUT 300)
+    # What the JIT's code map holds: each compiled block under the content
+    # digest of its page, written by FEXCore's own writer.
+    uml_add_x86_64_test_binary(uml_x86_64_jit_code_map_tests
+        x86_64_jit_code_map_tests.cpp JIT)
+    uml_add_unit_test(
+        NAME x86-64-jit-code-map
+        COMMAND uml_x86_64_jit_code_map_tests
+        LABELS cpu;x86-64
+        TIMEOUT 300)
     # x86's protocol for code another processor changes: a store into
     # translated code publishes after it lands, and CPUID and IRET end the
     # run so the runtime hands over the changes before the code after them.

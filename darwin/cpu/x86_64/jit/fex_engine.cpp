@@ -2,6 +2,7 @@
 #include "cpu/x86_64/jit/fex_engine.hpp"
 
 #include "cpu/jit_memory/executable_memory.hpp"
+#include "cpu/x86_64/code_page_digest.hpp"
 #include "cpu/x86_64/code_page_registry.hpp"
 #include "cpu/x86_64/cpuid.hpp"
 #include "cpu/x86_64/decoder.hpp"
@@ -10,12 +11,15 @@
 #include "cpu/x86_64/split_operand_lock.hpp"
 
 #include <FEXCore/Config/Config.h>
+#include <FEXCore/Core/CodeCache.h>
 #include <FEXCore/Core/Context.h>
 #include <FEXCore/Core/CoreState.h>
 #include <FEXCore/Core/HostFeatures.h>
 #include <FEXCore/Core/SignalDelegator.h>
 #include <FEXCore/Core/X86Enums.h>
 #include <FEXCore/Debug/InternalThreadState.h>
+#include <FEXCore/fextl/memory.h>
+#include <FEXCore/HLE/SourcecodeResolver.h>
 #include <FEXCore/HLE/SyscallHandler.h>
 #include <FEXCore/Utils/AllocatorHooks.h>
 #include <FEXCore/Utils/LogManager.h>
@@ -27,10 +31,15 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fcntl.h>
+#include <unistd.h>
+
 #include <iterator>
+#include <memory>
 #include <mutex>
 #include <new>
 #include <optional>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -200,6 +209,60 @@ void initialize_fex_once()
 	return (value.significand >> 63U) != 0 ? 0 : 2;
 }
 
+/* FEXCore's code map of what an engine compiled, keyed as the host sees code:
+ * not by a guest path, which it never learns, but by the content digest of
+ * the 4 KiB page a block's entry lies in (code_page_digest.hpp), with the
+ * entry's offset in the page. The embedder names the file FEXCore writes the
+ * block under as that digest, so the map's library records carry it as their
+ * name; tests/perf/symbolize_x86_guest_samples.py finds the page among the
+ * files of an image. Every context of the engine appends its blocks to the
+ * one file, which CodeMapWriter does in whole records. */
+class CodeMapRecorder final : public FEXCore::CodeMapOpener {
+public:
+	[[nodiscard]] static std::unique_ptr<CodeMapRecorder> open(const char *path) noexcept
+	{
+		if (path == nullptr || *path == '\0')
+			return nullptr;
+		const int fd = ::open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+		if (fd < 0)
+			return nullptr;
+		try {
+			return std::unique_ptr<CodeMapRecorder>{new CodeMapRecorder{fd}};
+		} catch (...) {
+			::close(fd);
+			return nullptr;
+		}
+	}
+
+	~CodeMapRecorder() override { ::close(fd_); }
+	CodeMapRecorder(const CodeMapRecorder &) = delete;
+	CodeMapRecorder &operator=(const CodeMapRecorder &) = delete;
+
+	/* Each writer owns a descriptor of its own, which it closes. */
+	int OpenCodeMapFile() override { return ::fcntl(fd_, F_DUPFD_CLOEXEC, 0); }
+
+	/* The file FEXCore records blocks of this page under. */
+	[[nodiscard]] const FEXCore::ExecutableFileInfo &file_of(std::uint64_t digest)
+	{
+		auto &info = files_[digest];
+		if (!info) {
+			info = std::make_unique<FEXCore::ExecutableFileInfo>();
+			info->FileId = digest;
+			char name[17];
+			std::snprintf(name, sizeof(name), "%016llx",
+				static_cast<unsigned long long>(digest));
+			info->Filename.assign(name, 16);
+		}
+		return *info;
+	}
+
+private:
+	explicit CodeMapRecorder(int fd) noexcept : fd_{fd} {}
+
+	int fd_;
+	std::unordered_map<std::uint64_t, std::unique_ptr<FEXCore::ExecutableFileInfo>> files_;
+};
+
 struct Space;
 
 class EmbeddedSyscallHandler final : public FEXCore::HLE::SyscallHandler {
@@ -218,11 +281,10 @@ public:
 	FEXCore::HLE::ExecutableRangeInfo QueryGuestExecutableRange(
 		Core::InternalThreadState *, uint64_t address) override;
 
+	/* FEXCore asks once a block is compiled, for the code map the engine may
+	 * be recording (CodeMapRecorder). */
 	std::optional<FEXCore::ExecutableFileSectionInfo> LookupExecutableFileSection(
-		Core::InternalThreadState *, uint64_t) override
-	{
-		return std::nullopt;
-	}
+		Core::InternalThreadState *, uint64_t address) override;
 
 private:
 	Space &space_;
@@ -590,6 +652,9 @@ struct FexEngine::Impl final {
 	 * the spaces' own storage is released, so declared before them. */
 	std::size_t stuck_spaces{};
 	FexEngine::Diagnostics diagnostics;
+	/* The code map the contexts append to, if the engine records one. The
+	 * spaces' writers refer to it, so it is declared before them. */
+	std::unique_ptr<CodeMapRecorder> code_map;
 	std::vector<std::unique_ptr<Space>> spaces;
 	std::uint64_t clock{};
 	/* Valid during run(). */
@@ -606,7 +671,10 @@ struct FexEngine::Impl final {
 	std::uint64_t recycled{};
 
 	Impl(const ::uml::platform::HostCapabilities &host, const FexEngineOptions &options)
-		: host_features{fex_host_features(host)}, code_bytes_per_node{options.code_bytes_per_node},
+		: host_features{fex_host_features(host)},
+		  code_map{CodeMapRecorder::open(options.code_map_path != nullptr ?
+			  options.code_map_path : std::getenv("DARWIN_UML_X86_JIT_CODE_MAP"))},
+		  code_bytes_per_node{options.code_bytes_per_node},
 		  generation_live{options.generation_live}
 	{}
 
@@ -739,6 +807,29 @@ FEXCore::HLE::ExecutableRangeInfo EmbeddedSyscallHandler::QueryGuestExecutableRa
 		return {};
 	}
 	return {page, guest_page_size, false, reinterpret_cast<const uint8_t *>(host)};
+}
+
+std::optional<FEXCore::ExecutableFileSectionInfo> EmbeddedSyscallHandler::LookupExecutableFileSection(
+	Core::InternalThreadState *, uint64_t address)
+{
+	auto *recorder = space_.engine->code_map.get();
+	auto *memory = space_.engine->memory;
+	if (recorder == nullptr || memory == nullptr)
+		return std::nullopt;
+	const auto page = address & guest_page_mask;
+	const auto *host = memory->atomic_pointer(page, 1, MemoryAccess::execute);
+	if (host == nullptr)
+		return std::nullopt;
+	/* The page's content names the file: the block's offset in the page is
+	 * what the map records. */
+	const auto digest = code_page_digest(
+		std::span<const std::byte, code_page_size>{host, code_page_size});
+	try {
+		return FEXCore::ExecutableFileSectionInfo{
+			recorder->file_of(digest), page, page, page + guest_page_size};
+	} catch (...) {
+		return std::nullopt;
+	}
 }
 
 /* An exit from inside a unit: RIP names the instruction it stopped at, and
@@ -1681,6 +1772,9 @@ Space *FexEngine::Impl::create(unsigned long generation, ExecutionMode mode, boo
 		space->context->SetEmbedderSegmented((fp_mode & space_segmented) != 0);
 		if (!space->context->InitCore())
 			return nullptr;
+		if (code_map != nullptr)
+			space->context->SetCodeMapWriter(
+				fextl::make_unique<FEXCore::CodeMapWriter>(*code_map));
 		space->thread = space->context->CreateThread();
 	}
 	if (space->thread == nullptr)

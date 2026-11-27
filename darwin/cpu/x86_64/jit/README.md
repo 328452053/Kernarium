@@ -188,6 +188,17 @@ contract, and the runtime logs it. `UML_X86_MM_SHARED_LOG` logs each change of
 the mark. `x86-64-jit-store-order` runs message passing between two engines on
 two host threads and would notice the order going missing.
 
+## Code map
+
+With `DARWIN_UML_X86_JIT_CODE_MAP` naming a file (or `FexEngineOptions::code_map_path`)
+every context appends FEXCore's own code map to it: each compiled block as the
+content digest of its entry's 4 KiB page and the entry's offset in the page,
+under a library record named by that digest, because the host never sees a guest
+path ([`code_page_digest.hpp`](../code_page_digest.hpp)). The file is appended
+to, so a run starts from a removed one.
+[`tests/perf/symbolize_x86_guest_samples.py`](../../../../tests/perf/symbolize_x86_guest_samples.py)
+places the entries in the files of an image by that digest.
+
 ## Build and test
 
 ```sh
