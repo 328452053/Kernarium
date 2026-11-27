@@ -194,8 +194,13 @@ With `DARWIN_UML_X86_JIT_CODE_MAP` naming a file (or `FexEngineOptions::code_map
 every context appends FEXCore's own code map to it: each compiled block as the
 content digest of its entry's 4 KiB page and the entry's offset in the page,
 under a library record named by that digest, because the host never sees a guest
-path ([`code_page_digest.hpp`](../code_page_digest.hpp)). The file is appended
-to, so a run starts from a removed one.
+path ([`code_page_digest.hpp`](../code_page_digest.hpp)). The path must be a
+regular file and is not followed through a link, and opening it never waits for
+a reader. The file is appended to, so a run starts from a removed one. The map
+names at most `FexEngineOptions::code_map_page_limit` page contents; the blocks
+of a page past that are not recorded, and the map ends with a library record of
+file id 0 named "refused N". FEXCore itself ignores a short write, so a map
+from a full disk can look complete.
 [`tests/perf/symbolize_x86_guest_samples.py`](../../../../tests/perf/symbolize_x86_guest_samples.py)
 places the entries in the files of an image by that digest.
 

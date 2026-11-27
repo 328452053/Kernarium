@@ -32,6 +32,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <iterator>
@@ -39,6 +40,7 @@
 #include <mutex>
 #include <new>
 #include <optional>
+#include <string>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -219,47 +221,95 @@ void initialize_fex_once()
  * one file, which CodeMapWriter does in whole records. */
 class CodeMapRecorder final : public FEXCore::CodeMapOpener {
 public:
-	[[nodiscard]] static std::unique_ptr<CodeMapRecorder> open(const char *path) noexcept
+	/* The map is a regular file, appended to without following a link and
+	 * opened without waiting for a reader: a path that names a pipe or a
+	 * device records nothing instead of stopping the vCPU that opens it. */
+	[[nodiscard]] static std::unique_ptr<CodeMapRecorder> open(
+		const char *path, std::size_t page_limit) noexcept
 	{
 		if (path == nullptr || *path == '\0')
 			return nullptr;
-		const int fd = ::open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+		const int fd = ::open(path,
+			O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK,
+			0644);
 		if (fd < 0)
 			return nullptr;
+		struct stat status{};
+		const int flags = ::fcntl(fd, F_GETFL);
+		if (::fstat(fd, &status) != 0 || !S_ISREG(status.st_mode) || flags < 0 ||
+		    ::fcntl(fd, F_SETFL, flags & ~O_NONBLOCK) != 0) {
+			::close(fd);
+			return nullptr;
+		}
 		try {
-			return std::unique_ptr<CodeMapRecorder>{new CodeMapRecorder{fd}};
+			return std::unique_ptr<CodeMapRecorder>{
+				new CodeMapRecorder{fd, page_limit}};
 		} catch (...) {
 			::close(fd);
 			return nullptr;
 		}
 	}
 
-	~CodeMapRecorder() override { ::close(fd_); }
+	~CodeMapRecorder() override
+	{
+		note_refusals();
+		::close(fd_);
+	}
 	CodeMapRecorder(const CodeMapRecorder &) = delete;
 	CodeMapRecorder &operator=(const CodeMapRecorder &) = delete;
 
 	/* Each writer owns a descriptor of its own, which it closes. */
 	int OpenCodeMapFile() override { return ::fcntl(fd_, F_DUPFD_CLOEXEC, 0); }
 
-	/* The file FEXCore records blocks of this page under. */
-	[[nodiscard]] const FEXCore::ExecutableFileInfo &file_of(std::uint64_t digest)
+	/* The file FEXCore records blocks of this page under; null when the
+	 * recorder already names as many contents as it keeps (the blocks of a
+	 * page that keeps changing would otherwise add an entry each). */
+	[[nodiscard]] const FEXCore::ExecutableFileInfo *file_of(std::uint64_t digest)
 	{
-		auto &info = files_[digest];
-		if (!info) {
-			info = std::make_unique<FEXCore::ExecutableFileInfo>();
-			info->FileId = digest;
-			char name[17];
-			std::snprintf(name, sizeof(name), "%016llx",
-				static_cast<unsigned long long>(digest));
-			info->Filename.assign(name, 16);
+		const auto found = files_.find(digest);
+		if (found != files_.end())
+			return found->second.get();
+		if (files_.size() >= page_limit_) {
+			++refused_;
+			return nullptr;
 		}
-		return *info;
+		auto info = std::make_unique<FEXCore::ExecutableFileInfo>();
+		info->FileId = digest;
+		char name[17];
+		std::snprintf(name, sizeof(name), "%016llx",
+			static_cast<unsigned long long>(digest));
+		info->Filename.assign(name, 16);
+		return files_.emplace(digest, std::move(info)).first->second.get();
 	}
 
 private:
-	explicit CodeMapRecorder(int fd) noexcept : fd_{fd} {}
+	CodeMapRecorder(int fd, std::size_t page_limit) noexcept
+		: fd_{fd}, page_limit_{page_limit}
+	{
+	}
+
+	/* The refusals the map would otherwise hide: a library record of file id
+	 * 0, which no page has (a digest is never 0), named "refused N" for the
+	 * N contents it did not name. FEXCore's record layout: the {-1, -1}
+	 * entry, the id, and the name with its NUL, padded to four bytes. */
+	void note_refusals() noexcept
+	{
+		if (refused_ == 0)
+			return;
+		try {
+			std::string name = "refused " + std::to_string(refused_);
+			std::string record(12 + 8 + name.size() + 1, '\0');
+			record.append((4 - record.size() % 4) % 4, '\0');
+			std::memset(record.data(), 0xff, 12);
+			std::memcpy(record.data() + 20, name.c_str(), name.size());
+			(void)::write(fd_, record.data(), record.size());
+		} catch (...) {
+		}
+	}
 
 	int fd_;
+	std::size_t page_limit_;
+	std::uint64_t refused_{};
 	std::unordered_map<std::uint64_t, std::unique_ptr<FEXCore::ExecutableFileInfo>> files_;
 };
 
@@ -673,7 +723,8 @@ struct FexEngine::Impl final {
 	Impl(const ::uml::platform::HostCapabilities &host, const FexEngineOptions &options)
 		: host_features{fex_host_features(host)},
 		  code_map{CodeMapRecorder::open(options.code_map_path != nullptr ?
-			  options.code_map_path : std::getenv("DARWIN_UML_X86_JIT_CODE_MAP"))},
+			  options.code_map_path : std::getenv("DARWIN_UML_X86_JIT_CODE_MAP"),
+			  options.code_map_page_limit)},
 		  code_bytes_per_node{options.code_bytes_per_node},
 		  generation_live{options.generation_live}
 	{}
@@ -817,7 +868,8 @@ std::optional<FEXCore::ExecutableFileSectionInfo> EmbeddedSyscallHandler::Lookup
 	if (recorder == nullptr || memory == nullptr)
 		return std::nullopt;
 	const auto page = address & guest_page_mask;
-	const auto *host = memory->atomic_pointer(page, 1, MemoryAccess::execute);
+	const auto *host = memory->atomic_pointer(page, code_page_size,
+		MemoryAccess::execute);
 	if (host == nullptr)
 		return std::nullopt;
 	/* The page's content names the file: the block's offset in the page is
@@ -825,8 +877,11 @@ std::optional<FEXCore::ExecutableFileSectionInfo> EmbeddedSyscallHandler::Lookup
 	const auto digest = code_page_digest(
 		std::span<const std::byte, code_page_size>{host, code_page_size});
 	try {
+		const auto *file = recorder->file_of(digest);
+		if (file == nullptr)
+			return std::nullopt;
 		return FEXCore::ExecutableFileSectionInfo{
-			recorder->file_of(digest), page, page, page + guest_page_size};
+			*file, page, page, page + guest_page_size};
 	} catch (...) {
 		return std::nullopt;
 	}

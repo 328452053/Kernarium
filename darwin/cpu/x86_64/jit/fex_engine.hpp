@@ -95,8 +95,12 @@ struct FexEngineOptions final {
 	 * offset in the page (code_page_digest.hpp), so a tool places the code
 	 * by content and not by a guest path. Null reads
 	 * DARWIN_UML_X86_JIT_CODE_MAP; none there, or an empty path, records
-	 * nothing. */
+	 * nothing. The file must be a regular file, and a link is not followed. */
 	const char *code_map_path{};
+	/* The most page contents the code map names. A block of a page beyond
+	 * that is not recorded, and the map ends with a library record of file
+	 * id 0 named "refused N" for the N pages it refused. */
+	std::size_t code_map_page_limit{std::size_t{1} << 16};
 };
 
 class FexEngine final {

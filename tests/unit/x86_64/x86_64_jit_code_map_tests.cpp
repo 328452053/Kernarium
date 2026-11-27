@@ -19,14 +19,19 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <chrono>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iterator>
 #include <set>
 #include <span>
 #include <string>
+#include <thread>
 #include <vector>
+
+#include <sys/stat.h>
 
 namespace {
 
@@ -41,12 +46,13 @@ constexpr std::uint64_t block_offset = 0x40;
 
 class OnePage final : public uml::memory::GuestAddressSpace {
 public:
-	OnePage()
+	/* `filler` makes the page's content, and so its digest, its own. */
+	explicit OnePage(std::uint8_t filler = 1)
 	{
 		const std::uint8_t program[] = {0xb8, 0x2a, 0, 0, 0, 0x0f, 0x05};
 		std::memcpy(page_ + block_offset, program, sizeof(program));
 		for (std::size_t index = 0; index < 32; ++index)
-			page_[0x100 + index] = static_cast<std::byte>(index * 5 + 1);
+			page_[0x100 + index] = static_cast<std::byte>(index * 5 + filler);
 	}
 
 	[[nodiscard]] std::uint64_t digest() const noexcept
@@ -93,19 +99,21 @@ private:
 	alignas(page_size) std::byte page_[page_size]{};
 };
 
-bool run_block(x86_64::jit::FexEngine &engine, OnePage &memory)
+bool run_block(x86_64::jit::FexEngine &engine, OnePage &memory,
+	unsigned long generation = 1)
 {
 	std::uint64_t mapping = 0;
 	std::uint64_t code = 0;
-	if (!engine.consumed_sequences(1, x86_64::ExecutionMode::long64, mapping, code))
-		engine.apply_changes(1, x86_64::ExecutionMode::long64,
+	if (!engine.consumed_sequences(generation, x86_64::ExecutionMode::long64,
+		    mapping, code))
+		engine.apply_changes(generation, x86_64::ExecutionMode::long64,
 			{.mapping_sequence = 1, .code_sequence = 1}, false);
 	uml::cpu::InterruptToken interrupt{};
 	x86_64::CpuState cpu{};
 	cpu.rip = code_address + block_offset;
 	cpu.rflags = 0x202;
 	const auto result = engine.run(cpu, memory, {
-		.generation = 1,
+		.generation = generation,
 		.instruction_budget = 1000,
 		.execution_context = nullptr,
 		.interrupt = &interrupt,
@@ -210,6 +218,66 @@ void the_environment_names_the_file_when_the_option_does_not()
 	require(map.entries.size() == 1, "the environment's file holds the block");
 }
 
+/* A map that names a pipe, or a link, records nothing and does not wait. */
+void a_pipe_or_a_link_is_not_a_map()
+{
+	uml::testing::ScratchSubdirectory scratch{"x86-code-map-XXXXXX"};
+	const auto fifo = (scratch.path() / "pipe.map").string();
+	require(mkfifo(fifo.c_str(), 0600) == 0, "cannot make a pipe");
+	const auto real = scratch.path() / "real.map";
+	{
+		std::ofstream out{real};
+	}
+	std::filesystem::create_symlink(real, scratch.path() / "link.map");
+	OnePage memory;
+	std::promise<void> done;
+	auto finished = done.get_future();
+	std::thread thread{[&] {
+		for (const auto &path : {fifo, (scratch.path() / "link.map").string()}) {
+			x86_64::jit::FexEngine engine{
+				uml::platform::apple::probed_host_capabilities(),
+				{.code_map_path = path.c_str()}};
+			require(run_block(engine, memory), "the program runs without a map");
+		}
+		done.set_value();
+	}};
+	if (finished.wait_for(std::chrono::seconds{30}) != std::future_status::ready)
+		uml::testing::fail("opening the map waited for a reader");
+	thread.join();
+	require(std::filesystem::file_size(real) == 0, "a link was written through");
+}
+
+/* The map names so many page contents and says how many more it refused. */
+void the_map_names_a_bounded_number_of_pages()
+{
+	uml::testing::ScratchSubdirectory scratch{"x86-code-map-XXXXXX"};
+	const auto path = scratch.path() / "code.map";
+	OnePage first{1};
+	OnePage second{2};
+	OnePage third{3};
+	{
+		const auto text = path.string();
+		x86_64::jit::FexEngine engine{
+			uml::platform::apple::probed_host_capabilities(),
+			{.code_map_path = text.c_str(), .code_map_page_limit = 1}};
+		require(run_block(engine, first, 1), "the first page runs");
+		require(run_block(engine, second, 2), "the second page runs");
+		require(run_block(engine, third, 3), "the third page runs");
+	}
+	const auto map = read_code_map(path);
+	std::size_t named = 0;
+	std::uint64_t refused = 0;
+	for (const auto &[id, name] : map.libraries) {
+		if (id == 0 && name.rfind("refused ", 0) == 0)
+			refused = std::strtoull(name.c_str() + 8, nullptr, 10);
+		else
+			++named;
+	}
+	require(named == 1 && map.entries.size() == 1,
+		"one page content is named, and only its blocks are recorded");
+	require(refused >= 2, "the map says how many page contents it refused");
+}
+
 } // namespace
 
 int main()
@@ -217,6 +285,8 @@ int main()
 	records_the_blocks_it_compiles_under_the_page_digest();
 	records_nothing_without_a_file();
 	the_environment_names_the_file_when_the_option_does_not();
+	a_pipe_or_a_link_is_not_a_map();
+	the_map_names_a_bounded_number_of_pages();
 	std::puts("x86-64 JIT code map tests passed");
 	return 0;
 }
