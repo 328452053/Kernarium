@@ -42,7 +42,11 @@ USER_VAR = ("log", "cache", "tmp", "spool", "lib/systemd", "lib/private", "lib/d
 VAR_TMPFS_SIZE = "32m"
 VAR_SCRATCH = Path("/run/kernarium-var")
 USER = (1000, 1000)
+USER_NAME = "uml"
 STEAM = Path("home/uml/.local/share/Steam")
+# A lookup that fails for any reason but "not there" is retried this often, this far apart, and then stops the boot.
+LOOKUP_ATTEMPTS = 3
+LOOKUP_PAUSE = 0.5
 
 
 def status(message: str, fraction: float | None = None) -> None:
@@ -55,12 +59,58 @@ def run(*args: str, timeout: int = 120) -> None:
     subprocess.run(args, check=True, timeout=timeout)
 
 
+class DiskUnreadable(RuntimeError):
+    """A lookup on the data disk failed for a reason other than "not there": it cannot be read right now.
+
+    Nothing was changed, and nothing may be inferred from it (an empty home, an older layout), so the boot
+    stops with this message.
+    """
+
+
+def lookup(path: Path) -> os.stat_result | None:
+    """`lstat` of `path`, or None when it is not there.
+
+    Only FileNotFoundError means "not there". Any other error is retried a few times, then raises
+    DiskUnreadable: a disk that cannot be read must never look like one that holds nothing.
+    """
+    failure: OSError | None = None
+    for attempt in range(LOOKUP_ATTEMPTS):
+        try:
+            return os.lstat(path)
+        except FileNotFoundError:
+            return None
+        except OSError as error:
+            failure = error
+            if attempt + 1 < LOOKUP_ATTEMPTS:
+                time.sleep(LOOKUP_PAUSE)
+    raise DiskUnreadable(f"The data disk could not be read at {path}: {failure}. "
+                         "Nothing on it was changed. Restart to try again.")
+
+
+def present(path: Path) -> bool:
+    return lookup(path) is not None
+
+
+def read_record(path: Path) -> str:
+    """The text of the regular file `path`; a read that keeps failing raises DiskUnreadable."""
+    failure: OSError | None = None
+    for attempt in range(LOOKUP_ATTEMPTS):
+        try:
+            return path.read_text()
+        except OSError as error:
+            failure = error
+            if attempt + 1 < LOOKUP_ATTEMPTS:
+                time.sleep(LOOKUP_PAUSE)
+    raise DiskUnreadable(f"The data disk could not be read at {path}: {failure}. "
+                         "Nothing on it was changed. Restart to try again.")
+
+
 def seed_tree(source: Path, destination: Path, caption: str) -> None:
     """Copy `source` to the absent `destination`, owner and mode kept, atomically."""
-    if os.path.lexists(destination):
+    if present(destination):
         return
     temporary = destination.with_name("." + destination.name + ".kernarium-seed")
-    if os.path.lexists(temporary):
+    if present(temporary):
         # Only this interrupted first-copy staging entry is disposable, and never followed.
         if temporary.is_symlink() or not temporary.is_dir():
             temporary.unlink()
@@ -119,8 +169,11 @@ def check_filesystem(device: Path) -> None:
 
 def real_directory(path: Path) -> None:
     """`path` is a directory and not a link; a disk whose persistent paths are otherwise is not ours."""
-    mode = os.lstat(path).st_mode
-    if not stat.S_ISDIR(mode):
+    info = lookup(path)
+    if info is None:
+        raise DiskUnreadable(f"{path} on the data disk vanished while it was checked. "
+                             "Nothing on it was changed. Restart to try again.")
+    if not stat.S_ISDIR(info.st_mode):
         raise RuntimeError(f"{path} on the data disk is not a directory. The disk has been preserved.")
 
 
@@ -133,17 +186,20 @@ def real_ancestors(root: Path, relative: Path) -> None:
     current = root
     for part in relative.parts:
         current = current / part
-        if not os.path.lexists(current):
+        if not present(current):
             return
         real_directory(current)
 
 
 def persistent_directory(path: Path, mode: int = 0o755) -> None:
     """`path` of the data disk is a real directory: an existing one is checked, an absent one is made."""
-    if os.path.lexists(path):
+    if present(path):
         real_directory(path)
-    else:
+        return
+    try:
         os.mkdir(path, mode)
+    except FileExistsError:
+        real_directory(path)
 
 
 def write_record(directory: Path, name: str, text: str) -> None:
@@ -168,18 +224,20 @@ def settle_layout(data: Path) -> int:
     """Return the layout the disk had, and record DATA_LAYOUT on it.
 
     A disk without a marker is a new one (0), or a version 1 disk that has a
-    home. A disk of a newer layout is refused untouched.
+    home. A disk of a newer layout is refused untouched. Only a record that is not
+    there means "no marker": one that cannot be looked up or read stops the boot.
     """
     marker = data / LAYOUT_FILE
-    if os.path.lexists(marker):
-        if not stat.S_ISREG(os.lstat(marker).st_mode):
+    info = lookup(marker)
+    if info is not None:
+        if not stat.S_ISREG(info.st_mode):
             raise RuntimeError("The data layout record is not a regular file. The disk has been preserved.")
         try:
-            found = int(marker.read_text().strip())
+            found = int(read_record(marker).strip())
         except ValueError:
             raise RuntimeError("The data layout record is unreadable. The disk has been preserved.") from None
     else:
-        found = 1 if os.path.lexists(data / "home") else 0
+        found = 1 if present(data / "home") else 0
     if found > DATA_LAYOUT:
         raise RuntimeError("This data disk is from a newer version. Update the app to use it.")
     if found != DATA_LAYOUT:
@@ -198,11 +256,12 @@ def seed_var(image: Path, persistent: Path) -> None:
 
     A start that ends before the rename (a full disk, or the app ended while the copy ran) leaves only a
     staging entry, which the next start removes first, so `persistent` is never half copied. A staging
-    entry that is not a real directory is a disk that is not ours and raises.
+    entry that is not a real directory is a disk that is not ours and raises. The completeness record is
+    written after the rename; a tree renamed but not yet recorded is topped up, and recorded, at the next start.
     """
     staged = persistent.with_name("." + persistent.name + ".kernarium-seed")
     persistent.parent.mkdir(parents=True, exist_ok=True)
-    if os.path.lexists(staged):
+    if present(staged):
         real_directory(staged)
         shutil.rmtree(staged)
     try:
@@ -218,6 +277,60 @@ def seed_var(image: Path, persistent: Path) -> None:
             shutil.rmtree(staged)
         raise
     os.sync()
+    try:
+        mark_complete(persistent)
+    except OSError as error:
+        print(f"Kernarium: {persistent} is whole but its completeness record was not written: {error}", flush=True)
+
+
+def complete_record(persistent: Path) -> Path:
+    """Where the record that `persistent` was seeded whole is kept: beside it, so the session never sees it."""
+    return persistent.with_name("." + persistent.name + ".kernarium-complete")
+
+
+def is_complete(persistent: Path) -> bool:
+    """Whether this image seeded `persistent` whole. A record that is not a regular file is a disk that is not ours."""
+    info = lookup(complete_record(persistent))
+    if info is None:
+        return False
+    if not stat.S_ISREG(info.st_mode):
+        raise RuntimeError(f"{complete_record(persistent)} on the data disk is not a regular file. "
+                           "The disk has been preserved.")
+    return True
+
+
+def mark_complete(persistent: Path) -> None:
+    record = complete_record(persistent)
+    write_record(record.parent, record.name, f"{DATA_LAYOUT}\n")
+
+
+def top_up(image: Path, persistent: Path) -> None:
+    """Copy into `persistent` what the image's subtree holds and it lacks.
+
+    Nothing that exists is overwritten or removed, and no link is followed: an entry that is there, of
+    whatever kind, is the user's. A directory both have is entered; a missing entry is copied whole.
+    """
+    for entry in sorted(os.scandir(image), key=lambda found: found.name):
+        target = persistent / entry.name
+        info = lookup(target)
+        if info is None:
+            subprocess.run(["cp", "-a", entry.path, str(target)], check=True, timeout=120)
+        elif entry.is_dir(follow_symlinks=False) and stat.S_ISDIR(info.st_mode):
+            top_up(Path(entry.path), target)
+
+
+def complete_var(image: Path, name: str, persistent: Path) -> None:
+    """Make a subtree this image did not record as whole (an earlier image's, possibly interrupted) whole.
+
+    A failure leaves the subtree as it is, to be bound with one log line: the user's data wins, and a
+    subtree that cannot be topped up is still better than none.
+    """
+    try:
+        top_up(image, persistent)
+        mark_complete(persistent)
+    except (OSError, subprocess.SubprocessError, DiskUnreadable) as error:
+        print(f"Kernarium: /var/{name} on the data disk was not completed from the image and is bound as it is: {error}",
+              flush=True)
 
 
 def memory_var(image: Path, name: str, scratch: Path = VAR_SCRATCH) -> bool:
@@ -257,7 +370,9 @@ def bind_user_var(data: Path, var: Path = Path("/var"), scratch: Path = VAR_SCRA
 
     A subtree the disk cannot supply (a full disk: it cannot be made, copied or renamed into place) is not
     bound from the disk for this start. It is memory seeded from the image instead, and the boot goes on.
-    A disk that is not ours (a link on the way, a staging entry that is not a directory) raises.
+    A subtree already there that this image did not record as whole is topped up from the image and
+    recorded, nothing overwritten. A disk that is not ours (a link on the way, a staging entry or a
+    record that is not what it should be) raises, and so does a lookup that keeps failing.
     The names bound from the disk are returned.
     """
     bound = []
@@ -269,7 +384,7 @@ def bind_user_var(data: Path, var: Path = Path("/var"), scratch: Path = VAR_SCRA
         # Every directory of the path that exists must be a real one, whether or not
         # the subtree itself does, or the bind and the copy would go through a link.
         real_ancestors(data, persistent.relative_to(data))
-        if not os.path.lexists(persistent):
+        if not present(persistent):
             try:
                 seed_var(image, persistent)
             except (OSError, subprocess.SubprocessError) as error:
@@ -277,6 +392,8 @@ def bind_user_var(data: Path, var: Path = Path("/var"), scratch: Path = VAR_SCRA
                       flush=True)
                 memory_var(image, name, scratch)
                 continue
+        elif not is_complete(persistent):
+            complete_var(image, name, persistent)
         run("mount", "--bind", str(persistent), str(image))
         bound.append(name)
     return bound
@@ -296,18 +413,25 @@ def open_directory(parent: int, name: str) -> int:
         return descriptor
 
 
+def session_groups() -> frozenset[int]:
+    """The groups of the session user as the image defines them: its primary group and every group of the
+    image's /etc/group that lists it, which is the list the session's login gives it."""
+    try:
+        return frozenset(os.getgrouplist(USER_NAME, USER[1]))
+    except OSError:
+        return frozenset({USER[1]})
+
+
 def runnable_by_user(info: os.stat_result) -> bool:
     """Whether the session user may execute the file `info` describes.
 
-    The class that decides is the user's own (owner), else its primary group,
-    else everyone else; an execute bit of another class does not count. The
-    stage is root and cannot ask the kernel as the user. Supplementary groups
-    are not consulted: a client that only one of them lets run is replaced.
+    The class that decides is the user's own (owner), else any of its groups (the primary and the
+    supplementary ones), else everyone else; an execute bit of another class does not count. The
+    stage is root and cannot ask the kernel as the user, so it applies the same rule the kernel does.
     """
-    uid, gid = USER
-    if info.st_uid == uid:
+    if info.st_uid == USER[0]:
         return bool(info.st_mode & stat.S_IXUSR)
-    if info.st_gid == gid:
+    if info.st_gid in session_groups():
         return bool(info.st_mode & stat.S_IXGRP)
     return bool(info.st_mode & stat.S_IXOTH)
 
@@ -394,7 +518,8 @@ def prepare_home(data: Path) -> bool:
     not supply it (a full disk, logged): nothing is to be bound, so the image's
     own empty home stays, the session starts, and the launcher says that Steam
     has no installer. The next boot does all of it again. A disk whose home is
-    not a real directory is not ours and raises.
+    not a real directory is not ours, and one whose home cannot be looked up is
+    unreadable: both raise, so the empty home never covers a library.
     """
     home = data / "home"
     try:
@@ -404,11 +529,11 @@ def prepare_home(data: Path) -> bool:
         return False
     try:
         seed_tree(IMAGE / "home-skel/uml", home / "uml", "Preparing your home")
-        seeded = stat.S_ISDIR(os.lstat(home / "uml").st_mode)
-    except (OSError, RuntimeError) as error:
+    except OSError as error:
         print(f"Kernarium: the home skeleton was not placed on the data disk: {error}", flush=True)
         return False
-    if not seeded:
+    info = lookup(home / "uml")
+    if info is None or not stat.S_ISDIR(info.st_mode):
         print("Kernarium: the user's home on the data disk is not a directory; it is left as it is", flush=True)
         return False
     place_installer(data)
@@ -439,7 +564,8 @@ def bind_persistent(data: Path, home: Path = Path("/home"), root: Path = Path("/
     if prepare_root(data):
         run("mount", "--bind", str(data / "root"), str(root))
     try:
-        if not machine_id.exists() or not machine_id.read_text().strip():
+        # A machine id that cannot be looked up or read is not a missing one: that stops the boot, unchanged.
+        if lookup(machine_id) is None or not read_record(machine_id).strip():
             import uuid
             machine_id.parent.mkdir(parents=True, exist_ok=True)
             machine_id.write_text(uuid.uuid4().hex + "\n")

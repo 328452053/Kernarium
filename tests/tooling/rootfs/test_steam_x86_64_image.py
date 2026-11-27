@@ -2230,6 +2230,14 @@ class StorageStage(unittest.TestCase):
             self.cp_calls.append(list(arguments))
             source, destination = Path(arguments[2]), Path(arguments[3])
             self.events.append(("cp", destination.name))
+            if not str(arguments[2]).endswith("/."):  # one entry, to the absent destination
+                if destination.name in self.cp_fails:
+                    raise subprocess.CalledProcessError(1, arguments)
+                if source.is_dir() and not source.is_symlink():
+                    shutil.copytree(source, destination, symlinks=True)
+                else:
+                    shutil.copy2(source, destination, follow_symlinks=False)
+                return
             if destination.name in self.cp_fails:
                 shutil.copy2(source / "file", destination / "file")  # half of the tree
                 raise subprocess.CalledProcessError(1, arguments)
@@ -2305,8 +2313,13 @@ class StorageStage(unittest.TestCase):
             self.assertIn((str(staged), *storage_owner(self.var / name)), self.chowned, "owner kept")
             between = self.events[self.events.index(("cp", staged.name)):self.events.index(("rename", staged.name))]
             self.assertIn("sync", between, "the copy is on the disk before the rename that publishes it")
-        self.assertEqual([path.name for path in (self.data / "var").iterdir() if path.name.startswith(".")], [])
-        self.assertEqual([path.name for path in (self.data / "var/lib").iterdir() if path.name.startswith(".")], [])
+        for directory in ("var", "var/lib"):
+            self.assertEqual([path.name for path in (self.data / directory).iterdir()
+                              if path.name.startswith(".") and not path.name.endswith(".kernarium-complete")], [])
+        for name in storage.USER_VAR:
+            record = (self.data / "var" / name).with_name("." + Path(name).name + ".kernarium-complete")
+            self.assertTrue(record.is_file(), f"{name} is recorded whole beside it, where the session never sees it")
+            self.assertEqual(sorted(path.name for path in (self.data / "var" / name).iterdir()), ["file", "sub"])
 
     def test_a_subtree_the_disk_cannot_supply_is_memory_and_never_half_bound(self) -> None:
         self.var_stage()
@@ -2422,6 +2435,331 @@ class StorageStage(unittest.TestCase):
         self.assertEqual(self.cp_calls, [], f"nothing is copied again ({copies} copies before)")
         self.assertEqual({source for source, _ in self.binds.values()},
                          {str(self.data / "var" / name) for name in storage.USER_VAR})
+
+    # ---- only "not found" means absent: a lookup that fails is retried, then stops the boot
+
+    @contextlib.contextmanager
+    def unreadable(self, *paths: Path, times: int | None = None, after: int = 0):
+        """The disk answers EIO to a lookup of each of `paths`: `times` times, or for good, from the lookup after
+        the first `after` ones that were answered."""
+        looked = os.lstat
+        self.looked_up: dict[str, int] = {}
+        self.slept: list[float] = []
+        denied = {str(path) for path in paths}
+        answered: dict[str, int] = {}
+
+        def lstat(path, *arguments, **options):
+            key = str(path)
+            if key in denied:
+                if answered.get(key, 0) < after:
+                    answered[key] = answered.get(key, 0) + 1
+                elif times is None or self.looked_up.get(key, 0) < times:
+                    self.looked_up[key] = self.looked_up.get(key, 0) + 1
+                    raise OSError(errno.EIO, "Input/output error")
+            return looked(path, *arguments, **options)
+
+        with mock.patch.object(storage.os, "lstat", lstat), mock.patch.object(storage.time, "sleep", self.slept.append):
+            yield
+
+    def test_a_lookup_that_fails_is_never_taken_for_a_missing_home(self) -> None:
+        # The sequence of the review: a healthy disk with the user's library, then one that answers EIO.
+        self.persistent_stage()
+        self.bind()
+        library = self.data / "home/uml/.local/share/Steam/steamapps/common/game"
+        write(library, "a game of the user")
+        before = self.tree(self.data)
+        for name, path, bound_before in (("the home's parent", self.data / "home", []),
+                                         ("the home", self.data / "home/uml", []),
+                                         ("the root home", self.data / "root", ["home"])):
+            with self.subTest(name), self.unreadable(path):
+                self.binds.clear()
+                with self.assertRaisesRegex(storage.DiskUnreadable, "could not be read.*Nothing on it was changed"):
+                    self.bind()
+                self.assertEqual([bound for bound, _ in self.binds], bound_before,
+                                 "the image's empty home is never bound over the library")
+                self.assertEqual(self.looked_up[str(path)], storage.LOOKUP_ATTEMPTS, "retried a few times, then stopped")
+                self.assertEqual(self.slept, [storage.LOOKUP_PAUSE] * (storage.LOOKUP_ATTEMPTS - 1))
+                self.assertEqual(self.tree(self.data), before, "the disk was not changed")
+                self.assertEqual(library.read_text(), "a game of the user")
+
+    def test_a_lookup_that_fails_after_an_earlier_one_answered_is_no_answer_either(self) -> None:
+        # Each decision looks again: the first answer of the home does not carry over to the next.
+        self.persistent_stage()
+        self.bind()
+        before = self.tree(self.data)
+        self.binds.clear()
+        with self.unreadable(self.data / "home/uml", after=1), \
+                self.assertRaisesRegex(storage.DiskUnreadable, "could not be read"):
+            self.bind()
+        self.assertEqual(self.binds, [], "the image's empty home is not bound over it")
+        self.assertEqual(self.tree(self.data), before)
+
+    def test_a_text_read_that_fails_is_retried_and_then_stops_the_boot(self) -> None:
+        record = self.directory / "record"
+        write(record, "3\n")
+        self.slept = []
+        reads = []
+
+        def flaky(failures: int):
+            def read_text(self_path, *arguments, **options):
+                reads.append(1)
+                if len(reads) <= failures:
+                    raise OSError(errno.EIO, "Input/output error")
+                return "3\n"
+            return read_text
+
+        with mock.patch.object(storage.time, "sleep", self.slept.append):
+            for failures in range(storage.LOOKUP_ATTEMPTS):
+                reads.clear()
+                self.slept.clear()
+                with mock.patch.object(Path, "read_text", flaky(failures)):
+                    self.assertEqual(storage.read_record(record), "3\n")
+                self.assertEqual((len(reads), self.slept), (failures + 1, [storage.LOOKUP_PAUSE] * failures))
+            reads.clear()
+            self.slept.clear()
+            with mock.patch.object(Path, "read_text", flaky(storage.LOOKUP_ATTEMPTS)), \
+                    self.assertRaisesRegex(storage.DiskUnreadable, "could not be read.*Nothing on it was changed"):
+                storage.read_record(record)
+            self.assertEqual((len(reads), self.slept), (storage.LOOKUP_ATTEMPTS, [storage.LOOKUP_PAUSE] * (storage.LOOKUP_ATTEMPTS - 1)))
+
+    def test_a_lookup_that_fails_a_few_times_and_then_answers_is_retried(self) -> None:
+        self.persistent_stage()
+        self.bind()
+        for failures in range(storage.LOOKUP_ATTEMPTS):
+            with self.subTest(failures=failures), self.unreadable(self.data / "home/uml", self.data / "root", times=failures):
+                self.binds.clear()
+                self.bind()
+                self.assertEqual([bound for bound, _ in self.binds], ["home", "root"])
+                self.assertEqual(len(self.slept), 2 * failures)
+        with self.unreadable(self.data / "home/uml", times=storage.LOOKUP_ATTEMPTS), \
+                self.assertRaises(storage.DiskUnreadable):
+            self.bind()
+
+    def test_an_absent_directory_is_still_made_when_the_lookup_says_not_found(self) -> None:
+        self.persistent_stage()
+        with self.unreadable():  # nothing is denied: only the sleeps are recorded
+            self.bind()
+        self.assertTrue((self.data / "home/uml").is_dir() and (self.data / "root").is_dir())
+        self.assertEqual([bound for bound, _ in self.binds], ["home", "root"])
+        self.assertEqual(self.slept, [], "a not-found answer is final and is not retried")
+
+    def test_the_retry_is_a_few_short_attempts(self) -> None:
+        self.assertGreaterEqual(storage.LOOKUP_ATTEMPTS, 2)
+        self.assertLessEqual(storage.LOOKUP_ATTEMPTS * storage.LOOKUP_PAUSE, 5, "the boot is not held for long")
+
+    def test_a_machine_id_that_cannot_be_looked_up_or_read_is_never_written_over(self) -> None:
+        self.persistent_stage()
+        write(self.machine_id, "x" * 32 + "\n")
+        with self.unreadable(self.machine_id), self.assertRaisesRegex(storage.DiskUnreadable, "could not be read"):
+            self.bind()
+        self.assertEqual(self.machine_id.read_text(), "x" * 32 + "\n")
+        denied = OSError(errno.EIO, "Input/output error")
+        with mock.patch.object(Path, "read_text", side_effect=denied), self.assertRaises(storage.DiskUnreadable):
+            self.bind()
+        self.assertEqual(self.machine_id.read_text(), "x" * 32 + "\n")
+
+    def test_a_layout_record_that_cannot_be_looked_up_or_read_never_becomes_an_older_layout(self) -> None:
+        self.stage()
+        marker = self.data / ".layout"
+        for text, expected in ((f"{storage.DATA_LAYOUT + 1}\n", "newer version"), (f"{storage.DATA_LAYOUT}\n", None)):
+            with self.subTest(text=text.strip()):
+                marker.write_text(text)
+                (self.data / "home").mkdir(exist_ok=True)  # what an inferred version 1 would have rested on
+                with self.unreadable(marker), self.assertRaisesRegex(storage.DiskUnreadable, "could not be read"):
+                    storage.settle_layout(self.data)
+                self.assertEqual(marker.read_text(), text, "nothing is written after a failed read")
+                with self.unreadable(marker, times=1):  # a transient error: the record is then read as it is
+                    if expected:
+                        with self.assertRaisesRegex(RuntimeError, expected):
+                            storage.settle_layout(self.data)
+                    else:
+                        self.assertEqual(storage.settle_layout(self.data), storage.DATA_LAYOUT)
+                self.assertEqual(marker.read_text(), text)
+
+    def test_a_layout_record_that_cannot_be_read_and_a_home_that_cannot_be_found_stop_the_boot(self) -> None:
+        self.stage()
+        marker = self.data / ".layout"
+        marker.write_text(f"{storage.DATA_LAYOUT + 1}\n")
+        denied = OSError(errno.EIO, "Input/output error")
+        with mock.patch.object(Path, "read_text", side_effect=denied), self.assertRaises(storage.DiskUnreadable):
+            storage.settle_layout(self.data)
+        self.assertEqual(marker.read_text(), f"{storage.DATA_LAYOUT + 1}\n")
+        marker.unlink()
+        with self.unreadable(self.data / "home"), self.assertRaises(storage.DiskUnreadable):
+            storage.settle_layout(self.data)
+        self.assertFalse(marker.exists(), "no record is written for a layout that was not found out")
+        self.assertEqual(storage.settle_layout(self.data), 0, "a lookup that answers not found is a new disk")
+
+    def test_a_var_subtree_a_staging_entry_or_a_record_that_cannot_be_looked_up_stops_the_boot(self) -> None:
+        self.var_stage()
+        self.assertEqual(self.seed_var(), list(storage.USER_VAR))
+        before = self.tree(self.data)
+        for name, path in (("a subtree", self.data / "var/lib/dbus"), ("its parent", self.data / "var/lib"),
+                           ("its completeness record", self.data / "var/lib/.dbus.kernarium-complete")):
+            with self.subTest(name), self.unreadable(path):
+                self.binds.clear()
+                self.cp_calls.clear()
+                with self.assertRaisesRegex(storage.DiskUnreadable, "could not be read"):
+                    self.seed_var()
+                self.assertEqual(self.cp_calls, [], "nothing is copied over what could not be read")
+                self.assertEqual(self.tree(self.data), before)
+        for after in (1, 2):  # the ancestors were read, then the subtree itself fails: it is not "absent, seed it"
+            with self.subTest(after=after), self.unreadable(self.data / "var/lib/dbus", after=after), \
+                    self.assertRaises(storage.DiskUnreadable):
+                self.seed_var()
+            self.assertEqual(self.cp_calls, [])
+            self.assertEqual(self.tree(self.data), before)
+        shutil.rmtree(self.data / "var/lib/dbus")
+        (self.data / "var/lib/.dbus.kernarium-complete").unlink()
+        with self.unreadable(self.data / "var/lib/.dbus.kernarium-seed"), self.assertRaises(storage.DiskUnreadable):
+            self.seed_var()
+        self.assertFalse((self.data / "var/lib/dbus").exists(), "an unreadable staging entry is not taken for an absent one")
+
+    # ---- a subtree that is there is made whole, never trusted half
+
+    def recorded_var(self) -> None:
+        """A start of this image has seeded every subtree and recorded it whole."""
+        self.var_stage()
+        self.assertEqual(self.seed_var(), list(storage.USER_VAR))
+        self.var_stage_reset()
+
+    def test_a_subtree_an_earlier_image_left_half_copied_is_topped_up_without_overwriting_anything(self) -> None:
+        self.recorded_var()
+        persistent = self.data / "var/log"
+        # What an earlier image's interrupted `cp -a` left, and what the user did to the rest.
+        record = self.data / "var/.log.kernarium-complete"
+        record.unlink()
+        (persistent / "sub/deeper").unlink()
+        (persistent / "file").write_text("the user's own log")
+        write(persistent / "mine", "the user's file")
+        self.assertEqual(self.seed_var(), list(storage.USER_VAR))
+        self.assertEqual((persistent / "sub/deeper").read_text(), "deeper 0", "the missing entry is copied from the image")
+        self.assertEqual((persistent / "file").read_text(), "the user's own log", "nothing that exists is overwritten")
+        self.assertEqual((persistent / "mine").read_text(), "the user's file", "nothing is removed")
+        self.assertTrue(record.is_file(), "and the subtree is recorded whole")
+        self.assertEqual(self.binds[str(self.var / "log")], (str(persistent), self.tree(persistent)),
+                         "the bound tree is the topped-up one")
+        self.assertEqual(self.tree(persistent), ["file", "mine", "sub", "sub/deeper"])
+        self.assertEqual(len([c for c in self.cp_calls if "log" in c[3]]), 1, "one entry copied, not the whole tree")
+
+    def test_a_missing_directory_is_copied_whole_and_a_user_entry_of_another_kind_is_left_alone(self) -> None:
+        self.recorded_var()
+        persistent = self.data / "var/log"
+        (self.data / "var/.log.kernarium-complete").unlink()
+        shutil.rmtree(persistent / "sub")
+        (persistent / "file").unlink()
+        (persistent / "file").mkdir()  # the image has a file here, the user has a directory
+        write(persistent / "file/note", "the user's note")
+        self.seed_var()
+        self.assertEqual((persistent / "sub/deeper").read_text(), "deeper 0")
+        self.assertTrue((persistent / "file").is_dir(), "an entry of another kind is the user's")
+        self.assertEqual((persistent / "file/note").read_text(), "the user's note")
+
+    def test_a_user_file_or_link_where_the_image_has_a_directory_is_never_entered(self) -> None:
+        self.recorded_var()
+        persistent = self.data / "var/log"
+        (self.data / "var/.log.kernarium-complete").unlink()
+        outside = self.directory / "elsewhere"
+        outside.mkdir()
+        for kind in ("file", "link"):
+            with self.subTest(kind):
+                shutil.rmtree(persistent / "sub", ignore_errors=True)
+                (persistent / "sub").unlink(missing_ok=True)
+                if kind == "file":
+                    write(persistent / "sub", "the user's file")
+                else:
+                    (persistent / "sub").symlink_to(outside)
+                self.var_stage_reset()
+                self.seed_var()
+                self.assertEqual(list(outside.iterdir()), [], "nothing is copied through the user's link")
+                self.assertEqual((persistent / "sub").is_symlink(), kind == "link")
+                self.assertEqual(self.logged().count("was not completed"), 0, "a kind conflict is no failure")
+                self.assertTrue((self.data / "var/.log.kernarium-complete").is_file())
+                (self.data / "var/.log.kernarium-complete").unlink()
+
+    def test_a_subtree_that_is_recorded_whole_is_not_topped_up_again(self) -> None:
+        self.recorded_var()
+        persistent = self.data / "var/log"
+        (persistent / "sub/deeper").unlink()  # what the user or the system removed since
+        self.assertEqual(self.seed_var(), list(storage.USER_VAR))
+        self.assertFalse((persistent / "sub/deeper").exists(), "what was removed is not brought back")
+        self.assertEqual(self.cp_calls, [])
+
+    def test_a_top_up_that_fails_leaves_the_subtree_as_it_is_and_bound(self) -> None:
+        self.recorded_var()
+        persistent = self.data / "var/log"
+        record = self.data / "var/.log.kernarium-complete"
+        record.unlink()
+        (persistent / "sub/deeper").unlink()
+        write(persistent / "mine", "the user's file")
+        self.cp_fails.add("deeper")
+        self.assertEqual(self.seed_var(), list(storage.USER_VAR))  # no exception reaches the recovery shell
+        self.assertEqual(self.binds[str(self.var / "log")][0], str(persistent))
+        self.assertFalse(record.exists(), "a subtree that was not completed is not recorded as whole")
+        self.assertEqual((persistent / "mine").read_text(), "the user's file")
+        self.assertEqual(self.logged().count("was not completed from the image and is bound as it is"), 1)
+        self.cp_fails.clear()
+        self.var_stage_reset()
+        self.seed_var()
+        self.assertEqual((persistent / "sub/deeper").read_text(), "deeper 0", "the next start finishes it")
+        self.assertTrue(record.is_file())
+
+    def test_a_top_up_that_cannot_look_an_entry_up_leaves_the_subtree_as_it_is_and_bound(self) -> None:
+        self.recorded_var()
+        persistent = self.data / "var/log"
+        record = self.data / "var/.log.kernarium-complete"
+        record.unlink()
+        (persistent / "sub/deeper").unlink()
+        with self.unreadable(persistent / "file"):
+            self.assertEqual(self.seed_var(), list(storage.USER_VAR))
+        self.assertEqual(self.binds[str(self.var / "log")][0], str(persistent))
+        self.assertFalse(record.exists())
+        self.assertFalse((persistent / "sub/deeper").exists(), "nothing is copied past an entry that could not be read")
+        self.assertEqual(self.logged().count("was not completed from the image and is bound as it is"), 1)
+
+    def test_a_record_that_cannot_be_written_is_logged_and_written_at_the_next_start(self) -> None:
+        self.recorded_var()
+        record = self.data / "var/.cache.kernarium-complete"
+        record.unlink()
+        opened = os.open
+        full = OSError(errno.ENOSPC, "No space left on device")
+
+        def deny(path, flags, *arguments, **options):
+            if str(path).endswith(".kernarium-complete.new"):
+                raise full
+            return opened(path, flags, *arguments, **options)
+
+        with mock.patch.object(storage.os, "open", deny):
+            self.assertEqual(self.seed_var(), list(storage.USER_VAR))
+        self.assertFalse(record.exists())
+        self.assertIn("was not completed from the image and is bound as it is", self.logged())
+        self.var_stage_reset()
+        self.assertEqual(self.seed_var(), list(storage.USER_VAR))
+        self.assertTrue(record.is_file())
+        self.assertEqual(self.cp_calls, [], "nothing was missing, so nothing is copied")
+
+    def test_a_subtree_seeded_whole_whose_record_cannot_be_written_stays_on_the_disk(self) -> None:
+        self.var_stage()
+        opened = os.open
+        full = OSError(errno.ENOSPC, "No space left on device")
+
+        def deny(path, flags, *arguments, **options):
+            if str(path).endswith(".kernarium-complete.new"):
+                raise full
+            return opened(path, flags, *arguments, **options)
+
+        with mock.patch.object(storage.os, "open", deny):
+            self.assertEqual(self.seed_var(), list(storage.USER_VAR), "whole on the disk, so bound from the disk")
+        self.assertIn("is whole but its completeness record was not written", self.logged())
+        self.assertEqual(sorted(path.name for path in (self.data / "var").glob(".*kernarium-complete")), [])
+
+    def test_a_completeness_record_that_is_not_a_regular_file_is_a_disk_that_is_not_ours(self) -> None:
+        self.recorded_var()
+        record = self.data / "var/lib/.dbus.kernarium-complete"
+        record.unlink()
+        record.symlink_to(self.directory)
+        with self.assertRaisesRegex(RuntimeError, "not a regular file"):
+            self.seed_var()
 
     @contextlib.contextmanager
     def layout_record_full(self):
@@ -2551,17 +2889,24 @@ class StorageStage(unittest.TestCase):
         # Each file belongs to (me, mine); the session user is the owner, a member of
         # the group only, or neither, and only an execute bit of that class counts.
         as_owner, as_group, as_other = (me, mine + 1), (me + 1, mine), (me + 1, mine + 1)
-        for name, user, mode, runnable in (
-                ("the owner has no execute bit but everyone else has", as_owner, 0o645, False),
-                ("only group and others may execute", as_owner, 0o055, False),
-                ("only the owner may execute", as_owner, 0o700, True),
-                ("the 0775 Steam rewrites its client to", as_owner, 0o775, True),
-                ("the owner may execute, the user is of the group", as_group, 0o705, False),
-                ("only the group may execute", as_group, 0o070, True),
-                ("owner and group may execute, the user is neither", as_other, 0o754, False),
-                ("everyone may execute", as_other, 0o755, True),
-                ("only others may execute", as_other, 0o005, True)):
-            with self.subTest(name), mock.patch.object(storage, "USER", user):
+        for name, user, mode, runnable, supplementary in (
+                ("the owner has no execute bit but everyone else has", as_owner, 0o645, False, ()),
+                ("only group and others may execute", as_owner, 0o055, False, ()),
+                ("only the owner may execute", as_owner, 0o700, True, ()),
+                ("the 0775 Steam rewrites its client to", as_owner, 0o775, True, ()),
+                ("the owner may execute, the user is of the group", as_group, 0o705, False, ()),
+                ("only the group may execute", as_group, 0o070, True, ()),
+                ("owner and group may execute, the user is neither", as_other, 0o754, False, ()),
+                ("everyone may execute", as_other, 0o755, True, ()),
+                ("only others may execute", as_other, 0o005, True, ()),
+                # Another user's file whose group is one of the user's supplementary groups, as a restored disk has.
+                ("0750, the file's group is a supplementary group of the user", as_other, 0o750, True, (mine,)),
+                ("0745, the group that owns the file cannot execute and others can", as_other, 0o745, False, (mine,)),
+                ("0750, the user is not in the file's group", as_other, 0o750, False, ()),
+                ("0705, the supplementary group has no execute bit", as_other, 0o705, False, (mine,)),
+                ("0070, the supplementary group of a primary-group user", as_group, 0o070, True, (mine + 7,))):
+            with self.subTest(name), mock.patch.object(storage, "USER", user), \
+                    mock.patch.object(storage.os, "getgrouplist", lambda who, gid, extra=supplementary: [gid, *extra]):
                 client.unlink(missing_ok=True)
                 write(client, "a client")
                 client.chmod(mode)
@@ -2576,6 +2921,30 @@ class StorageStage(unittest.TestCase):
                     self.assertNotEqual(after.st_ino, before)
                     self.assertEqual((client.read_text(), stat.S_IMODE(after.st_mode)), ("installer", 0o755))
                     self.assertEqual({(uid, gid) for _, uid, gid in self.owned}, {user}, "repaired for the user")
+
+    @NOT_ROOT
+    def test_the_stages_rule_is_the_kernels_for_the_user_who_owns_the_file(self) -> None:
+        client = self.stage()
+        client.parent.mkdir(parents=True)
+        with mock.patch.object(storage, "USER", (os.getuid(), os.getgid())):
+            for mode in range(0o1000):
+                client.unlink(missing_ok=True)
+                write(client, "x")
+                client.chmod(mode)
+                self.assertEqual(storage.runnable_by_user(client.stat()), os.access(client, os.X_OK), oct(mode))
+
+    def test_the_session_users_groups_are_the_images_and_fall_back_to_its_own(self) -> None:
+        asked = []
+
+        def groups(name, gid):
+            asked.append((name, gid))
+            return [gid, 29, 44]
+
+        with mock.patch.object(storage.os, "getgrouplist", groups):
+            self.assertEqual(storage.session_groups(), {storage.USER[1], 29, 44})
+        self.assertEqual(asked, [("uml", storage.USER[1])])
+        with mock.patch.object(storage.os, "getgrouplist", side_effect=OSError(errno.EIO, "no groups")):
+            self.assertEqual(storage.session_groups(), {storage.USER[1]})
 
     @NOT_ROOT
     def test_the_launcher_runs_what_the_stage_leaves_for_the_session_user(self) -> None:

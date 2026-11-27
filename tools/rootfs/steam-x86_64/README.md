@@ -166,19 +166,31 @@ package contents are trusted as the pinned snapshot's packages installed them.
   user owns, so it walks the disk through directory descriptors that follow no
   link, stages the file exclusively, and sets its owner and mode before the
   rename; the directories it creates belong to the user. A usable client (a
-  regular, non-empty file the session user may execute, by the permission
-  class that applies to that user) is never replaced, since the client
+  regular, non-empty file the session user may execute: by its owner bits when
+  it owns the file, else its group bits when the file's group is one of its
+  groups, else the other bits) is never replaced, since the client
   replaces its own installer by updating; an absent, empty or linked leaf, or
   one that user may not execute, is replaced, and a directory there is
-  reported and left alone. The launcher asks the kernel the same question. A
+  reported and left alone. The session user's groups are its primary group and
+  every group of the image's `/etc/group` that lists it (`getgrouplist`); the
+  launcher asks the kernel the same question. A
   full disk or an unexpected entry is logged and leaves no partial file; the
   session then shows that the installer is missing and looks again every 15
   seconds. A home or root home that a full disk could not supply is not
   bound: the image's own empty directories stay and the boot goes on. A
   `/var` subtree is seeded on the disk staged and renamed into place when
-  whole; one the disk cannot supply is a 32 MiB tmpfs seeded from the image
-  for that start, and a layout record a full disk cannot take is written at a
-  later start. The layout record and the bind sources are opened the same way.
+  whole, and a completeness record beside it (outside the subtree) is written
+  after the rename; one the disk cannot supply is a 32 MiB tmpfs seeded from
+  the image for that start, and a layout record a full disk cannot take is
+  written at a later start. A subtree that is there without the record (an
+  earlier image's, possibly interrupted) is topped up from the image, copying
+  only what is missing and overwriting or removing nothing, and then recorded;
+  if that fails it is bound as it is and logged. The layout record and the
+  bind sources are opened the same way. Only a lookup that answers "not found"
+  means a path is absent: any other answer is retried a few times and then
+  stops the boot with a message that the disk could not be read and was not
+  changed, so a healthy home or layout is never replaced by an empty or older
+  one.
 - **First start.** The client finds no installation and downloads and installs
   the current client onto the data disk, which the launcher shows as progress
   on the boot splash. With no network the client refuses to start, in a line
