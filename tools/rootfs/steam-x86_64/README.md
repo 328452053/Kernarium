@@ -39,8 +39,8 @@ earlier locks that this one no longer names. A fetched payload is checked
 against the lock before it takes its name, and a fetched source clone before it
 takes its place. `prepare-base.sh` records the digests of the root archives as
 it makes them; a kept archive is reused only when its sums file names exactly the
-archives and their package lists, each once and none a link, and all still
-match. Any other root is rebuilt, never reused or extracted, and only recorded
+archives and their package lists, each once and none a link, in strict
+checksum syntax (a bare name is no row), and all still match. Any other root is rebuilt, never reused or extracted, and only recorded
 digests are receipted. The roots are made for one policy digest, which covers
 the lock, the package lists, `prepare-base.sh`, `run-in-root.sh` and
 `steam_inputs.py`. `prepare-inputs.py --root PATH --verify` (or `--no-fetch`)

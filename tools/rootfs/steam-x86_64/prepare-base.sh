@@ -23,7 +23,9 @@ fail()
 # (a line that is no row, a repeat or another name leaves the lists unequal), and
 # every one of those names is a regular file that still matches its digest. A row
 # that matches proves nothing about a file it does not name, so the names come
-# first. A file that does not match is rebuilt, never trusted or extracted.
+# first. The check is strict, because sha256sum skips a line that is no row (a bare
+# archive name, which the name comparison cannot tell from a row) and passes the
+# rest. A file that does not match is rebuilt, never trusted or extracted.
 intact()
 {
 	local sums=$1 listed expected name
@@ -35,7 +37,7 @@ intact()
 	for name in "$@"; do
 		[ -f "$inputs/$name" ] && [ ! -L "$inputs/$name" ] || return 1
 	done
-	(CDPATH= cd -- "$inputs" && sha256sum --check --status -- "$sums")
+	(CDPATH= cd -- "$inputs" && sha256sum --check --strict --status -- "$sums")
 }
 # A prepared pair is reused only for the policy that made it, so a changed
 # package list or snapshot is never silently kept.
