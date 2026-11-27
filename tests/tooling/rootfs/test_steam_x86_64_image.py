@@ -81,6 +81,12 @@ def write(path: Path, text: str) -> None:
     path.write_text(text)
 
 
+def storage_owner(path: Path) -> tuple[int, int]:
+    """The owner the stage must carry over to a copy of `path`."""
+    info = path.stat()
+    return info.st_uid, info.st_gid
+
+
 NOT_ROOT = unittest.skipIf(os.geteuid() == 0, "root may execute any file that has an execute bit")
 
 
@@ -2200,6 +2206,265 @@ class StorageStage(unittest.TestCase):
         with mock.patch.object(storage.subprocess, "run") as copy:
             self.assertEqual(storage.bind_user_var(self.data, var), ["log"])
         copy.assert_not_called()
+
+    # ---- the user-owned /var subtrees: seeded whole or not from the disk at all
+
+    def var_stage(self) -> None:
+        """A stand-in /var of the eight user subtrees, a `cp -a` that really copies, and a scratch for memory."""
+        self.stage()
+        self.var = self.directory / "var"
+        self.scratch = self.directory / "run-var"
+        for number, name in enumerate(storage.USER_VAR):
+            write(self.var / name / "file", f"image {name}")
+            write(self.var / name / "sub/deeper", f"deeper {number}")
+        (self.var / "tmp").chmod(0o1777)
+        (self.var / "lib/private").chmod(0o700)
+        self.unmountable = ""
+        self.events: list = []
+        self.cp_calls: list[list[str]] = []
+        self.cp_fails: set[str] = set()
+        self.binds: dict[str, tuple[str, list[str]]] = {}
+        self.chowned: list[tuple[str, int, int]] = []
+
+        def cp(arguments, **options):
+            self.cp_calls.append(list(arguments))
+            source, destination = Path(arguments[2]), Path(arguments[3])
+            self.events.append(("cp", destination.name))
+            if destination.name in self.cp_fails:
+                shutil.copy2(source / "file", destination / "file")  # half of the tree
+                raise subprocess.CalledProcessError(1, arguments)
+            # The contents only: the destination directory keeps what was made, so the stage sets its own.
+            for child in source.iterdir():
+                if child.is_dir() and not child.is_symlink():
+                    shutil.copytree(child, destination / child.name, symlinks=True)
+                else:
+                    shutil.copy2(child, destination / child.name, follow_symlinks=False)
+
+        def run(*arguments: str, timeout: int = 120) -> None:
+            self.commands.append(arguments)
+            if self.unmountable and any(self.unmountable in argument for argument in arguments):
+                raise subprocess.CalledProcessError(32, arguments)
+            if arguments[:2] == ("mount", "--bind"):
+                self.binds[arguments[3]] = (arguments[2], self.tree(Path(arguments[2])))
+
+        renamed = os.rename
+
+        def rename(source, destination, *arguments, **options):
+            self.events.append(("rename", Path(source).name))
+            return renamed(source, destination, *arguments, **options)
+
+        self.enterContext(mock.patch.object(storage.os, "sync", lambda: self.events.append("sync")))
+        self.enterContext(mock.patch.object(storage.os, "rename", rename))
+        self.enterContext(mock.patch.object(storage.subprocess, "run", cp))
+        self.enterContext(mock.patch.object(storage, "run", run))
+        self.enterContext(mock.patch.object(storage.os, "chown",
+                                            lambda path, uid, gid, **_: self.chowned.append((str(path), uid, gid))))
+
+    @staticmethod
+    def tree(path: Path) -> list[str]:
+        return sorted(entry.relative_to(path).as_posix() for entry in path.rglob("*"))
+
+    def seed_var(self) -> list[str]:
+        return storage.bind_user_var(self.data, self.var, self.scratch)
+
+    @contextlib.contextmanager
+    def disk_full(self, step: str, names=storage.USER_VAR):
+        """A disk that cannot take the subtrees `names` at `step`: making the staging directory, copying, or the rename."""
+        made, renamed = os.mkdir, os.rename
+        staged = {name: self.data / "var" / (Path(name).parent / ("." + Path(name).name + ".kernarium-seed"))
+                  for name in names}
+        full = OSError(errno.ENOSPC, "No space left on device")
+
+        def mkdir(path, *arguments, **options):
+            if step == "mkdir" and Path(path) in staged.values():
+                raise full
+            return made(path, *arguments, **options)
+
+        def rename(source, destination, *arguments, **options):
+            if step == "rename" and Path(source) in staged.values():
+                raise full
+            return renamed(source, destination, *arguments, **options)
+
+        added = {path.name for path in staged.values()} if step == "cp" else set()
+        self.cp_fails |= added
+        with mock.patch.object(storage.os, "mkdir", mkdir), mock.patch.object(storage.os, "rename", rename):
+            yield
+        self.cp_fails -= added
+
+    def test_a_user_subtree_is_seeded_staged_and_renamed_into_place(self) -> None:
+        self.var_stage()
+        bound = self.seed_var()
+        self.assertEqual(bound, list(storage.USER_VAR))
+        for name in storage.USER_VAR:
+            persistent = self.data / "var" / name
+            staged = persistent.with_name("." + persistent.name + ".kernarium-seed")
+            self.assertIn(["cp", "-a", f"{self.var / name}/.", str(staged)], self.cp_calls, "copied beside it, not into it")
+            self.assertEqual(self.binds[str(self.var / name)], (str(persistent), self.tree(self.var / name)),
+                             "the tree is whole when it is bound")
+            self.assertEqual(persistent.stat().st_mode & 0o7777, (self.var / name).stat().st_mode & 0o7777, name)
+            self.assertIn((str(staged), *storage_owner(self.var / name)), self.chowned, "owner kept")
+            between = self.events[self.events.index(("cp", staged.name)):self.events.index(("rename", staged.name))]
+            self.assertIn("sync", between, "the copy is on the disk before the rename that publishes it")
+        self.assertEqual([path.name for path in (self.data / "var").iterdir() if path.name.startswith(".")], [])
+        self.assertEqual([path.name for path in (self.data / "var/lib").iterdir() if path.name.startswith(".")], [])
+
+    def test_a_subtree_the_disk_cannot_supply_is_memory_and_never_half_bound(self) -> None:
+        self.var_stage()
+        positions = {"first": 0, "middle": 4, "last": len(storage.USER_VAR) - 1}
+        for step in ("mkdir", "cp", "rename"):
+            for position, index in positions.items():
+                with self.subTest(step=step, position=position):
+                    shutil.rmtree(self.data / "var", ignore_errors=True)
+                    shutil.rmtree(self.scratch, ignore_errors=True)
+                    self.var_stage_reset()
+                    failing = storage.USER_VAR[index:]
+                    with self.disk_full(step, failing):
+                        bound = self.seed_var()  # no exception reaches the recovery shell
+                    self.assertEqual(bound, list(storage.USER_VAR[:index]), "the earlier subtrees came from the disk")
+                    for name in storage.USER_VAR:
+                        image = str(self.var / name)
+                        source, tree = self.binds[image]
+                        self.assertEqual(tree, self.tree(self.var / name), f"{name} is bound whole")
+                        if name in failing:
+                            self.assertEqual(Path(source).parent, self.scratch, f"{name} is memory")
+                            self.assertFalse(os.path.lexists(self.data / "var" / name), "nothing half made on the disk")
+                            self.assertIn(["cp", "-a", f"{self.var / name}/.", source], self.cp_calls)
+                            self.assertIn(("mount", "-t", "tmpfs", "-o", f"size={storage.VAR_TMPFS_SIZE}", "tmpfs", source),
+                                          self.commands)
+                            self.assertIn(f"/var/{name} was not seeded", self.logged())
+                            self.assertEqual(Path(source).stat().st_mode & 0o7777, (self.var / name).stat().st_mode & 0o7777)
+                            self.assertIn((source, *storage_owner(self.var / name)), self.chowned, "owner and mode kept")
+                        else:
+                            self.assertEqual(source, str(self.data / "var" / name), f"{name} is the disk's")
+                    leftovers = [path for path in (self.data / "var").rglob(".*kernarium-seed")]
+                    self.assertEqual(leftovers, [], "no staging entry is left behind")
+
+    def var_stage_reset(self) -> None:
+        self.commands.clear()
+        self.cp_calls.clear()
+        self.binds.clear()
+        self.chowned.clear()
+        self.log.reset_mock()
+
+    def test_a_staging_leftover_is_removed_and_a_start_with_room_binds_a_whole_tree(self) -> None:
+        self.var_stage()
+        # The app was ended while `cp -a` ran: a half copy sits under the staging name.
+        leftover = self.data / "var/.log.kernarium-seed"
+        write(leftover / "file", "image log")
+        write(leftover / "partial", "x" * 10)
+        self.assertEqual(self.seed_var(), list(storage.USER_VAR))
+        source, tree = self.binds[str(self.var / "log")]
+        self.assertEqual((source, tree), (str(self.data / "var/log"), self.tree(self.var / "log")))
+        self.assertFalse(os.path.lexists(leftover))
+        self.assertFalse((self.data / "var/log/partial").exists(), "nothing of the half copy is in the tree")
+
+    def test_a_half_copy_of_a_failed_start_is_never_bound_by_the_next(self) -> None:
+        self.var_stage()
+        with self.disk_full("cp", ("log", "lib/dbus")):
+            self.seed_var()
+        self.assertFalse((self.data / "var/log").exists())
+        self.assertFalse((self.data / "var/lib/dbus").exists())
+        self.var_stage_reset()
+        self.assertEqual(self.seed_var(), list(storage.USER_VAR))
+        for name in storage.USER_VAR:
+            self.assertEqual(self.binds[str(self.var / name)], (str(self.data / "var" / name), self.tree(self.var / name)))
+
+    def test_a_staging_entry_that_is_not_a_directory_is_a_disk_that_is_not_ours(self) -> None:
+        for name, make in {"a link": lambda path: path.symlink_to(self.directory / "outside"),
+                           "a dangling link": lambda path: path.symlink_to(self.directory / "absent"),
+                           "a file": lambda path: path.write_text("x")}.items():
+            with self.subTest(name):
+                self.var_stage()
+                shutil.rmtree(self.data / "var", ignore_errors=True)
+                (self.directory / "outside").mkdir(exist_ok=True)
+                write(self.directory / "outside/keep", "k")
+                (self.data / "var/lib").mkdir(parents=True)
+                make(self.data / "var/lib/.dbus.kernarium-seed")
+                with self.assertRaisesRegex(RuntimeError, "not a directory"):
+                    self.seed_var()
+                self.assertEqual(sorted(path.name for path in (self.directory / "outside").iterdir()), ["keep"])
+                self.assertFalse((self.data / "var/lib/dbus").exists(), "nothing is bound through it")
+                self.assertEqual([c for c in self.commands if "dbus" in " ".join(c)], [])
+
+    def test_the_fallbacks_own_failure_goes_on_with_the_images_subtree(self) -> None:
+        def memory_bind_fails(*arguments: str, timeout: int = 120) -> None:
+            self.commands.append(arguments)
+            if arguments[:2] == ("mount", "--bind") and Path(arguments[2]).parent == self.scratch:
+                raise subprocess.CalledProcessError(32, arguments)
+
+        for name, prepare in {"the tmpfs cannot be mounted": lambda: setattr(self, "unmountable", "tmpfs"),
+                              "the copy into it fails": lambda: self.cp_fails.update(
+                                  {n.replace("/", "-") for n in storage.USER_VAR}),
+                              "the bind of it fails": lambda: self.enterContext(
+                                  mock.patch.object(storage, "run", memory_bind_fails))}.items():
+            with self.subTest(name):
+                self.var_stage()
+                prepare()
+                with self.disk_full("mkdir"):
+                    self.assertEqual(self.seed_var(), [])  # no exception reaches the recovery shell
+                self.assertEqual([c for c in self.commands if c[:2] == ("mount", "--bind") and Path(c[2]).parent == self.data / "var"], [],
+                                 "nothing of the disk is bound")
+                self.assertEqual(self.logged().count("stays the image's read-only copy"), len(storage.USER_VAR))
+                self.assertFalse(os.path.lexists(self.data / "var/log"))
+                if name != "the tmpfs cannot be mounted":
+                    self.assertIn(("umount", str(self.scratch / "log")), self.commands, "what was mounted is unmounted")
+
+    def test_room_first_then_a_full_disk_recopies_nothing_and_binds_what_is_there(self) -> None:
+        self.var_stage()
+        self.assertEqual(self.seed_var(), list(storage.USER_VAR))
+        copies = len(self.cp_calls)
+        self.var_stage_reset()
+        made = mock.Mock(side_effect=OSError(errno.ENOSPC, "No space left on device"))
+        with mock.patch.object(storage.os, "mkdir", made), mock.patch.object(storage.os, "rename", made):
+            self.cp_fails = {path.name for path in (self.data / "var").rglob("*")} | {".log.kernarium-seed"}
+            self.assertEqual(self.seed_var(), list(storage.USER_VAR))
+        made.assert_not_called()
+        self.assertEqual(self.cp_calls, [], f"nothing is copied again ({copies} copies before)")
+        self.assertEqual({source for source, _ in self.binds.values()},
+                         {str(self.data / "var" / name) for name in storage.USER_VAR})
+
+    @contextlib.contextmanager
+    def layout_record_full(self):
+        opened = os.open
+        full = OSError(errno.ENOSPC, "No space left on device")
+
+        def deny(path, flags, *arguments, **options):
+            if path == ".layout.new":
+                raise full
+            return opened(path, flags, *arguments, **options)
+
+        with mock.patch.object(storage.os, "open", deny):
+            yield
+
+    def test_a_layout_record_a_full_disk_cannot_take_does_not_stop_the_boot(self) -> None:
+        self.stage()
+        for name, older in {"a new disk": 0, "a version 1 disk": 1}.items():
+            with self.subTest(name):
+                shutil.rmtree(self.data)
+                self.data.mkdir()
+                if older:
+                    (self.data / "home/uml").mkdir(parents=True)
+                self.log.reset_mock()
+                with self.layout_record_full():
+                    self.assertEqual(storage.settle_layout(self.data), older)
+                self.assertFalse((self.data / ".layout").exists())
+                self.assertIn("layout record was not written", self.logged())
+                self.assertEqual(storage.settle_layout(self.data), older, "the next start is of the same disk")
+                self.assertEqual((self.data / ".layout").read_text(), f"{storage.DATA_LAYOUT}\n", "and writes it")
+
+    def test_the_layout_refusals_still_stop_the_boot_on_a_full_disk(self) -> None:
+        self.stage()
+        with self.layout_record_full():
+            (self.data / ".layout").write_text(f"{storage.DATA_LAYOUT + 1}\n")
+            with self.assertRaisesRegex(RuntimeError, "newer version"):
+                storage.settle_layout(self.data)
+            (self.data / ".layout").write_text("two\n")
+            with self.assertRaisesRegex(RuntimeError, "unreadable"):
+                storage.settle_layout(self.data)
+            (self.data / ".layout").unlink()
+            (self.data / ".layout").symlink_to(self.directory / "elsewhere")
+            with self.assertRaisesRegex(RuntimeError, "not a regular file"):
+                storage.settle_layout(self.data)
 
     def stage(self) -> Path:
         """The image's installer on a stand-in image directory; where it must land is returned."""

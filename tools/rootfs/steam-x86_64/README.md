@@ -174,8 +174,11 @@ package contents are trusted as the pinned snapshot's packages installed them.
   full disk or an unexpected entry is logged and leaves no partial file; the
   session then shows that the installer is missing and looks again every 15
   seconds. A home or root home that a full disk could not supply is not
-  bound: the image's own empty directories stay and the boot goes on. The
-  layout record and the bind sources are opened the same way.
+  bound: the image's own empty directories stay and the boot goes on. A
+  `/var` subtree is seeded on the disk staged and renamed into place when
+  whole; one the disk cannot supply is a 32 MiB tmpfs seeded from the image
+  for that start, and a layout record a full disk cannot take is written at a
+  later start. The layout record and the bind sources are opened the same way.
 - **First start.** The client finds no installation and downloads and installs
   the current client onto the data disk, which the launcher shows as progress
   on the boot splash. With no network the client refuses to start, in a line

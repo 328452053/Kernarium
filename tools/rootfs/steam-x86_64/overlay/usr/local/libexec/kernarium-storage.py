@@ -37,6 +37,10 @@ NEW_DISK = b"KERNARIUM NEW USER DATA v1\n"
 DATA_LAYOUT = 2
 LAYOUT_FILE = ".layout"
 USER_VAR = ("log", "cache", "tmp", "spool", "lib/systemd", "lib/private", "lib/dbus", "lib/polkit-1")
+# What a /var subtree the disk cannot supply becomes for one start: a tmpfs of this size seeded from the
+# image. The image's subtrees are a few MiB together; the bound caps what a session may write into each.
+VAR_TMPFS_SIZE = "32m"
+VAR_SCRATCH = Path("/run/kernarium-var")
 USER = (1000, 1000)
 STEAM = Path("home/uml/.local/share/Steam")
 
@@ -180,13 +184,82 @@ def settle_layout(data: Path) -> int:
         raise RuntimeError("This data disk is from a newer version. Update the app to use it.")
     if found != DATA_LAYOUT:
         # Version 1 to 2 moves nothing: version 2 reuses the paths it shares
-        # with version 1 and leaves the rest of the old var in place, unused.
-        write_record(data, LAYOUT_FILE, f"{DATA_LAYOUT}\n")
+        # with version 1 and leaves the rest of the old var in place, unused. A full disk
+        # cannot take the record: that is logged and the boot goes on, and a later start writes it.
+        try:
+            write_record(data, LAYOUT_FILE, f"{DATA_LAYOUT}\n")
+        except OSError as error:
+            print(f"Kernarium: the data layout record was not written: {error}", flush=True)
     return found
 
 
-def bind_user_var(data: Path, var: Path = Path("/var")) -> list[str]:
-    """Bind each user-owned /var subtree from the disk; the image keeps the rest."""
+def seed_var(image: Path, persistent: Path) -> None:
+    """Seed the absent `persistent` with the image's subtree: staged beside it, renamed into place when complete.
+
+    A start that ends before the rename (a full disk, or the app ended while the copy ran) leaves only a
+    staging entry, which the next start removes first, so `persistent` is never half copied. A staging
+    entry that is not a real directory is a disk that is not ours and raises.
+    """
+    staged = persistent.with_name("." + persistent.name + ".kernarium-seed")
+    persistent.parent.mkdir(parents=True, exist_ok=True)
+    if os.path.lexists(staged):
+        real_directory(staged)
+        shutil.rmtree(staged)
+    try:
+        os.mkdir(staged, 0o700)
+        subprocess.run(["cp", "-a", f"{image}/.", str(staged)], check=True, timeout=120)
+        info = image.stat()
+        os.chown(staged, info.st_uid, info.st_gid)
+        os.chmod(staged, stat.S_IMODE(info.st_mode))
+        os.sync()
+        os.rename(staged, persistent)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            shutil.rmtree(staged)
+        raise
+    os.sync()
+
+
+def memory_var(image: Path, name: str, scratch: Path = VAR_SCRATCH) -> bool:
+    """Put a tmpfs seeded from the image's own `image` subtree at its path, for a start whose disk cannot supply it.
+
+    The image is read-only, so a subtree the disk does not hold would otherwise be unwritable. The tmpfs is
+    VAR_TMPFS_SIZE at most, takes memory only as it is used, and is gone at the next start, which seeds the
+    disk again. False, with the image's read-only subtree left in place, when the tmpfs itself cannot be made.
+    """
+    mount = scratch / name.replace("/", "-")
+    mounted = False
+    try:
+        mount.mkdir(parents=True, exist_ok=True)
+        run("mount", "-t", "tmpfs", "-o", f"size={VAR_TMPFS_SIZE}", "tmpfs", str(mount))
+        mounted = True
+        subprocess.run(["cp", "-a", f"{image}/.", str(mount)], check=True, timeout=120)
+        info = image.stat()
+        os.chown(mount, info.st_uid, info.st_gid)
+        os.chmod(mount, stat.S_IMODE(info.st_mode))
+        run("mount", "--bind", str(mount), str(image))
+    except (OSError, subprocess.SubprocessError) as error:
+        print(f"Kernarium: /var/{name} stays the image's read-only copy: {error}", flush=True)
+        if mounted:
+            with contextlib.suppress(OSError, subprocess.SubprocessError):
+                run("umount", str(mount))
+        return False
+    # The bind keeps the tmpfs; the scratch name is only the way it was filled.
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        run("umount", str(mount))
+    with contextlib.suppress(OSError):
+        mount.rmdir()
+    return True
+
+
+def bind_user_var(data: Path, var: Path = Path("/var"), scratch: Path = VAR_SCRATCH) -> list[str]:
+    """Bind each user-owned /var subtree from the disk, whole; the image keeps the rest.
+
+    A subtree the disk cannot supply (a full disk: it cannot be made, copied or renamed into place) is not
+    bound from the disk for this start. It is memory seeded from the image instead, and the boot goes on.
+    A disk that is not ours (a link on the way, a staging entry that is not a directory) raises.
+    The names bound from the disk are returned.
+    """
     bound = []
     for name in USER_VAR:
         image = var / name
@@ -194,11 +267,16 @@ def bind_user_var(data: Path, var: Path = Path("/var")) -> list[str]:
             continue
         persistent = data / "var" / name
         # Every directory of the path that exists must be a real one, whether or not
-        # the subtree itself does, or the bind and `cp -a` would go through a link.
+        # the subtree itself does, or the bind and the copy would go through a link.
         real_ancestors(data, persistent.relative_to(data))
         if not os.path.lexists(persistent):
-            persistent.parent.mkdir(parents=True, exist_ok=True)
-            subprocess.run(["cp", "-a", str(image), str(persistent)], check=True, timeout=120)
+            try:
+                seed_var(image, persistent)
+            except (OSError, subprocess.SubprocessError) as error:
+                print(f"Kernarium: /var/{name} was not seeded on the data disk, so it is memory this start: {error}",
+                      flush=True)
+                memory_var(image, name, scratch)
+                continue
         run("mount", "--bind", str(persistent), str(image))
         bound.append(name)
     return bound
