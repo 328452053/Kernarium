@@ -2231,7 +2231,10 @@ class StorageStage(unittest.TestCase):
             source, destination = Path(arguments[2]), Path(arguments[3])
             self.events.append(("cp", destination.name))
             if not str(arguments[2]).endswith("/."):  # one entry, to the absent destination
-                if destination.name in self.cp_fails:
+                final = destination.name.removeprefix(".").removesuffix(".kernarium-seed")
+                if destination.name in self.cp_fails or final in self.cp_fails:
+                    # Like cp, which makes the destination before it copies: what a failed copy leaves is partial.
+                    destination.mkdir() if source.is_dir() and not source.is_symlink() else destination.write_bytes(b"")
                     raise subprocess.CalledProcessError(1, arguments)
                 if source.is_dir() and not source.is_symlink():
                     shutil.copytree(source, destination, symlinks=True)
@@ -2698,11 +2701,55 @@ class StorageStage(unittest.TestCase):
         self.assertFalse(record.exists(), "a subtree that was not completed is not recorded as whole")
         self.assertEqual((persistent / "mine").read_text(), "the user's file")
         self.assertEqual(self.logged().count("was not completed from the image and is bound as it is"), 1)
+        self.assertEqual(self.tree(persistent), ["file", "mine", "sub"],
+                         "the failed copy left no partial entry, under its own name or its staging name")
         self.cp_fails.clear()
         self.var_stage_reset()
         self.seed_var()
         self.assertEqual((persistent / "sub/deeper").read_text(), "deeper 0", "the next start finishes it")
         self.assertTrue(record.is_file())
+
+    def test_a_top_up_copy_is_staged_synced_and_renamed_and_an_interrupted_one_is_replaced(self) -> None:
+        self.recorded_var()
+        persistent = self.data / "var/log"
+        (self.data / "var/.log.kernarium-complete").unlink()
+        (persistent / "sub/deeper").unlink()
+        stale = persistent / "sub/.deeper.kernarium-seed"  # what a copy cut by a power loss left
+        write(stale / "junk", "half")
+        self.var_stage_reset()
+        self.seed_var()
+        self.assertEqual((persistent / "sub/deeper").read_text(), "deeper 0")
+        self.assertFalse(stale.exists(), "the stage's own staging entry is replaced")
+        copied = self.events.index(("cp", ".deeper.kernarium-seed"))
+        self.assertEqual(self.events[copied:copied + 3], [("cp", ".deeper.kernarium-seed"), "sync", ("rename", ".deeper.kernarium-seed")],
+                         "staged, then synced, then renamed")
+        # A staging entry that is a link or a file is removed without being followed.
+        (self.data / "var/.log.kernarium-complete").unlink()
+        (persistent / "sub/deeper").unlink()
+        outside = self.directory / "elsewhere"
+        write(outside / "kept", "outside")
+        (persistent / "sub/.deeper.kernarium-seed").symlink_to(outside)
+        self.var_stage_reset()
+        self.seed_var()
+        self.assertEqual((persistent / "sub/deeper").read_text(), "deeper 0")
+        self.assertEqual((outside / "kept").read_text(), "outside", "the link was removed, not followed")
+
+    def test_a_top_up_whose_rename_fails_leaves_no_staging_entry_and_logs(self) -> None:
+        self.recorded_var()
+        persistent = self.data / "var/log"
+        (self.data / "var/.log.kernarium-complete").unlink()
+        (persistent / "sub/deeper").unlink()
+        renamed = storage.os.rename
+
+        def rename(source, destination, *arguments, **options):
+            if str(source).endswith(".deeper.kernarium-seed"):
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return renamed(source, destination, *arguments, **options)
+
+        with mock.patch.object(storage.os, "rename", rename):
+            self.assertEqual(self.seed_var(), list(storage.USER_VAR))
+        self.assertEqual(self.tree(persistent), ["file", "sub"])
+        self.assertEqual(self.logged().count("was not completed from the image and is bound as it is"), 1)
 
     def test_a_top_up_that_cannot_look_an_entry_up_leaves_the_subtree_as_it_is_and_bound(self) -> None:
         self.recorded_var()
@@ -2715,6 +2762,17 @@ class StorageStage(unittest.TestCase):
         self.assertEqual(self.binds[str(self.var / "log")][0], str(persistent))
         self.assertFalse(record.exists())
         self.assertFalse((persistent / "sub/deeper").exists(), "nothing is copied past an entry that could not be read")
+        self.assertEqual(self.logged().count("was not completed from the image and is bound as it is"), 1)
+
+    def test_a_top_up_staging_entry_that_cannot_be_looked_up_copies_nothing(self) -> None:
+        self.recorded_var()
+        persistent = self.data / "var/log"
+        (self.data / "var/.log.kernarium-complete").unlink()
+        (persistent / "sub/deeper").unlink()
+        self.var_stage_reset()
+        with self.unreadable(persistent / "sub/.deeper.kernarium-seed"):
+            self.assertEqual(self.seed_var(), list(storage.USER_VAR))
+        self.assertEqual(self.cp_calls, [], "an unreadable staging entry is not taken for an absent one")
         self.assertEqual(self.logged().count("was not completed from the image and is bound as it is"), 1)
 
     def test_a_record_that_cannot_be_written_is_logged_and_written_at_the_next_start(self) -> None:

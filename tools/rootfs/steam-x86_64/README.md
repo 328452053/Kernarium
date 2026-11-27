@@ -184,8 +184,9 @@ package contents are trusted as the pinned snapshot's packages installed them.
   the image for that start, and a layout record a full disk cannot take is
   written at a later start. A subtree that is there without the record (an
   earlier image's, possibly interrupted) is topped up from the image, copying
-  only what is missing and overwriting or removing nothing, and then recorded;
-  if that fails it is bound as it is and logged. The layout record and the
+  only what is missing, each entry staged beside its place and renamed into it,
+  and overwriting or removing nothing, and then recorded; if that fails it is
+  bound as it is and logged. The layout record and the
   bind sources are opened the same way. Only a lookup that answers "not found"
   means a path is absent: any other answer is retried a few times and then
   stops the boot with a message that the disk could not be read and was not

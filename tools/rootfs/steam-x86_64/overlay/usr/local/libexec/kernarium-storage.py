@@ -304,6 +304,34 @@ def mark_complete(persistent: Path) -> None:
     write_record(record.parent, record.name, f"{DATA_LAYOUT}\n")
 
 
+def discard(path: Path) -> None:
+    """Remove the staging entry `path`, a directory or anything else, following no link."""
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path)
+    else:
+        path.unlink()
+
+
+def copy_entry(source: Path, target: Path) -> None:
+    """Copy the image's entry `source` to the absent `target`, whole or not at all.
+
+    The copy is staged beside `target` and renamed into place, so a copy that fails or is cut leaves no
+    partial entry under the real name, which a later top-up would take for the user's. A staging entry an
+    interrupted copy left is this stage's own and is removed first.
+    """
+    staged = target.with_name("." + target.name + ".kernarium-seed")
+    if present(staged):
+        discard(staged)
+    try:
+        subprocess.run(["cp", "-a", str(source), str(staged)], check=True, timeout=120)
+        os.sync()
+        os.rename(staged, target)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            discard(staged)
+        raise
+
+
 def top_up(image: Path, persistent: Path) -> None:
     """Copy into `persistent` what the image's subtree holds and it lacks.
 
@@ -314,7 +342,7 @@ def top_up(image: Path, persistent: Path) -> None:
         target = persistent / entry.name
         info = lookup(target)
         if info is None:
-            subprocess.run(["cp", "-a", entry.path, str(target)], check=True, timeout=120)
+            copy_entry(Path(entry.path), target)
         elif entry.is_dir(follow_symlinks=False) and stat.S_ISDIR(info.st_mode):
             top_up(Path(entry.path), target)
 
