@@ -29,6 +29,25 @@ Android release (--android-release):
     since the release was built; a descriptor that records no IDs fails as
     unverifiable.
 
+Deckarium image release (--deckarium-image):
+  - the descriptor tools/rootfs/steam-x86_64/metadata/accepted-release.env names
+    a release. A tree that accepted none fails: an application that carries the
+    image archives a release, never an absence;
+  - the release as installed below .build/deckarium/releases
+    (accept-release.py --install) is the one the descriptor names: its manifest
+    carries the descriptor's digests, input trees and kernel identity, and its
+    system image is the file the manifest declares, a 4 KiB block, zstd
+    compressed EROFS of its own volume label;
+  - the staged system (.build/deckarium-system) and, with --app, the packaged
+    one (deckarium-system) are that release's staged files byte for byte, so a
+    candidate that was staged but never accepted fails, and the packaged
+    folder is the staged one;
+  - the Git object ID of every input path of the release
+    (tools/rootfs/steam-x86_64/metadata/input-paths.tsv) equals the one the
+    descriptor records, as for the Android release, and a changed input is
+    pending the same way. The kernel the image was qualified with is
+    provenance: the accepted x86_64 kernel bundle is checked by --kernel x86_64.
+
 Kernel bundle (--kernel android|arm64|x86_64):
   - the tracked final tree of the line (UML_KERNEL_FINAL_TREE) equals the one
     the accepted descriptor records, which is every patch of the series;
@@ -105,6 +124,7 @@ __import__("sys").dont_write_bytecode = True
 import argparse
 import gzip
 import hashlib
+import importlib.util
 import os
 import re
 import stat
@@ -122,6 +142,12 @@ import release_artifact  # noqa: E402
 import release_inputs  # noqa: E402
 
 DECISION_ENV = "PENDING_INPUTS_DECISION"
+DECKARIUM_PRODUCER = "tools/rootfs/steam-x86_64"
+DECKARIUM_DESCRIPTOR = f"{DECKARIUM_PRODUCER}/metadata/accepted-release.env"
+DECKARIUM_INPUT_LIST = f"{DECKARIUM_PRODUCER}/metadata/input-paths.tsv"
+STAGED_DECKARIUM = ".build/deckarium-system"
+INSTALLED_DECKARIUM = ".build/deckarium/releases"
+PACKAGED_DECKARIUM = "deckarium-system"
 ANDROID_DESCRIPTOR = "android/lineage-24/metadata/accepted-release.env"
 INPUT_TREES_KEY = "LINEAGE24_ACCEPTED_INPUT_TREES"
 ROOT_RECORD_KEY = "LINEAGE24_ACCEPTED_ROOT_RECORD_SHA256"
@@ -344,7 +370,11 @@ def is_link_or_file(path):
         return False
 
 
-def real_directories(report, base, label, relatives):
+STAGE_ANDARIUM = "Andarium/scripts/stage-system-image.py"
+STAGE_DECKARIUM = f"{DECKARIUM_PRODUCER}/stage-system-image.py"
+
+
+def real_directories(report, base, label, relatives, stager=STAGE_ANDARIUM):
     """Each of `relatives` below `base` ("" is `base` itself) is a real directory,
     checked before any is read: a link stays behind when a tree is moved, whatever it
     holds now. A directory that is missing is left to the check that reads it."""
@@ -354,7 +384,7 @@ def real_directories(report, base, label, relatives):
             report.error(
                 f"{label} {f'has a {relative}/ that is' if relative else 'is'} not a real directory",
                 f"{path} is a link or a file: stage the accepted release with "
-                "Andarium/scripts/stage-system-image.py and package that",
+                f"{stager} and package that",
             )
             return False
     return True
@@ -682,6 +712,112 @@ def check_android(repo, report, staged_root, app):
         return
     try:
         recorded = release_inputs.parse_trees(recorded_text)
+    except release_inputs.InputError as error:
+        report.error(f"the accepted descriptor's input trees are malformed: {error}")
+        return
+    current = object_ids_at(repo, paths)
+    findings = input_findings(recorded, paths, current)
+    if not findings:
+        report.note(f"{label}: its {len(recorded)} input paths are the ones on this commit")
+        return
+    details = []
+    for path, what, recorded_id in findings:
+        details.append(f"{path} {what}")
+        if recorded_id is None:
+            continue
+        since = commits_since_object(repo, path, recorded_id)
+        if since is None:
+            details.append("    the recorded tree is not in the last "
+                           f"{HISTORY_LIMIT} changes of this path's history (a history rewrite, "
+                           "or built from a checkout never committed)")
+        else:
+            details.extend(f"    {line}" for line in commit_lines(since))
+    report.pend(
+        release_id,
+        f"{label} is behind this commit: {len(findings)} input path"
+        f"{'s' if len(findings) != 1 else ''} differ from what it was built from",
+        *details,
+    )
+
+
+# --------------------------------------------------------------- Deckarium --
+
+
+def load_image_release():
+    """The image release module, read from the checkout that runs this check."""
+    path = HERE / DECKARIUM_PRODUCER / "image_release.py"
+    specification = importlib.util.spec_from_file_location("deckarium_image_release", path)
+    module = importlib.util.module_from_spec(specification)
+    sys.modules[specification.name] = module
+    specification.loader.exec_module(module)
+    return module
+
+
+def check_deckarium_system(report, image, values, system, label, installed):
+    """A staged or packaged system is the accepted release, and the installed one's files."""
+    if not real_directories(report, system, label, ("", "guest", "inventory"), STAGE_DECKARIUM):
+        return
+    try:
+        manifest = image.verify_staged(system, installed)
+        image.verify_acceptance(manifest, values, image.sha256_file(system / image.MANIFEST))
+    except SystemExit as stop:
+        report.error(
+            f"{label} is not the accepted Deckarium image release {values[image.PREFIX + 'RELEASE_ID']}",
+            str(stop),
+            f"{system}: stage the accepted release with {DECKARIUM_PRODUCER}/stage-system-image.py",
+        )
+
+
+def check_deckarium(repo, report, staged, app):
+    try:
+        image = load_image_release()
+        values = image.read_acceptance(repo / DECKARIUM_DESCRIPTOR)
+        paths = release_inputs.input_paths(repo / DECKARIUM_INPUT_LIST)
+    except (SystemExit, ValueError, release_inputs.InputError) as error:
+        report.error("the Deckarium image descriptor or its input list is unreadable", str(error))
+        return
+    if values is None:
+        report.error(
+            "no Deckarium image release is accepted",
+            f"{DECKARIUM_DESCRIPTOR} names none: build and publish a release, then commit "
+            "the descriptor that accept-release.py --print-acceptance prints",
+        )
+        return
+    release_id = values[image.PREFIX + "RELEASE_ID"]
+    label = f"the Deckarium image release {release_id}"
+
+    installed = repo / INSTALLED_DECKARIUM / values[image.PREFIX + "DIRECTORY_NAME"]
+    installed_ok = False
+    if not installed.exists() and not installed.is_symlink():
+        report.error(
+            f"{label} is not installed here, so the staged images cannot be tied to it",
+            f"{installed}: install it with {DECKARIUM_PRODUCER}/accept-release.py --install",
+        )
+    elif real_directories(report, installed, f"the installed {label}",
+                          ("", "guest", "inventory"), STAGE_DECKARIUM):
+        try:
+            image.verify_release(installed, repo, descriptor=repo / DECKARIUM_DESCRIPTOR)
+            installed_ok = True
+        except SystemExit as stop:
+            report.error(f"the installed {label} is not the one the descriptor accepted", str(stop))
+    reference = installed if installed_ok else None
+    check_deckarium_system(report, image, values, staged, f"the staged system ({label})", reference)
+    if app is not None:
+        packaged = app / PACKAGED_DECKARIUM
+        check_deckarium_system(report, image, values, packaged, f"the packaged system ({label})", reference)
+        if (real_directories(report, packaged, "the packaged system", ("",), STAGE_DECKARIUM)
+                and real_directories(report, staged, "the staged system", ("",), STAGE_DECKARIUM)):
+            for relative in image.STAGED_FILES:
+                ours, theirs = staged / relative, packaged / relative
+                if ours.is_file() and theirs.is_file() and ours.read_bytes() != theirs.read_bytes():
+                    report.error(
+                        f"the packaged {relative} is not the staged one of release {release_id}",
+                        f"{theirs} differs from {ours}; package from the staged system in the same run",
+                    )
+                    break
+
+    try:
+        recorded = release_inputs.parse_trees(values[image.PREFIX + "INPUT_TREES"])
     except release_inputs.InputError as error:
         report.error(f"the accepted descriptor's input trees are malformed: {error}")
         return
@@ -1228,6 +1364,10 @@ def main(argv=None):
                         help=f"the staged system (default: <repository>/{STAGED_SYSTEM})")
     parser.add_argument("--android-release", action="store_true",
                         help="check the accepted Android release")
+    parser.add_argument("--deckarium-image", action="store_true",
+                        help="check the accepted Deckarium image release")
+    parser.add_argument("--deckarium-staged", type=Path,
+                        help=f"the staged Deckarium system (default: <repository>/{STAGED_DECKARIUM})")
     parser.add_argument("--kernel", action="append", default=[], choices=sorted(KERNELS),
                         help="check an accepted kernel bundle (repeatable)")
     parser.add_argument("--aot", action="store_true",
@@ -1239,8 +1379,9 @@ def main(argv=None):
                         help=f"the release IDs the user decided to ship as they are "
                              f"(default: ${DECISION_ENV})")
     options = parser.parse_args(argv)
-    if not options.android_release and not options.kernel and not options.aot:
-        parser.error("name an artifact: --android-release, --kernel or --aot")
+    if (not options.android_release and not options.deckarium_image
+            and not options.kernel and not options.aot):
+        parser.error("name an artifact: --android-release, --deckarium-image, --kernel or --aot")
     if options.acknowledgements and not options.aot:
         parser.error("--acknowledgements compares with the AOT artifact: name --aot too")
 
@@ -1261,6 +1402,12 @@ def main(argv=None):
             covered += release_inputs.input_paths(repo / release_inputs.LIST_RELATIVE)
         except release_inputs.InputError:
             pass  # check_android reports the unreadable list
+    if options.deckarium_image:
+        covered += [DECKARIUM_DESCRIPTOR, DECKARIUM_INPUT_LIST]
+        try:
+            covered += release_inputs.input_paths(repo / DECKARIUM_INPUT_LIST)
+        except release_inputs.InputError:
+            pass  # check_deckarium reports the unreadable list
     if options.aot:
         covered += [release_artifact.ACCEPTED_DESCRIPTOR, ANDROID_DESCRIPTOR,
                     *release_artifact.GENERATOR_INPUTS]
@@ -1285,6 +1432,9 @@ def main(argv=None):
     if options.android_release:
         staged = options.staged if options.staged is not None else repo / STAGED_SYSTEM
         check_android(repo, report, staged, options.app)
+    if options.deckarium_image:
+        staged = options.deckarium_staged if options.deckarium_staged is not None else repo / STAGED_DECKARIUM
+        check_deckarium(repo, report, staged, options.app)
     for name in options.kernel:
         check_kernel(repo, report, name, options.app)
     if options.aot:

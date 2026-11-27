@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Prepare and verify the pure x86-64 Steam appliance inputs. The only network stage."""
+"""Prepare and verify the Deckarium image's inputs. The producer's network stage.
+
+Everything fetched is named by the lock (`sources.json`): the Debian root and
+builder root from a pinned snapshot, Valve's installer package by SHA-256, and
+the guest graphics sources by commit. `--verify` reads nothing from the
+network and re-hashes every recorded payload.
+"""
 
 from __future__ import annotations
 
@@ -9,25 +15,37 @@ __import__("sys").dont_write_bytecode = True
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import platform
 import re
 import shutil
 import subprocess
+import sys
 import urllib.request
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import steam_inputs as lockfile  # noqa: E402
 
-HERE = Path(__file__).resolve().parent
-HOST_TOOLS = ("debootstrap", "erofs-utils", "rsync", "curl", "ca-certificates",
-              "python3", "xz-utils", "zstd", "unzip", "gdisk")
+HERE = lockfile.HERE
+HOST_TOOLS = ("mmdebstrap", "mkfs.erofs", "unshare", "zstd", "tar", "git", "sudo")
+# Components of tools/rootfs/vulkan/sources.tsv that enter the guest runtime.
+GRAPHICS_COMPONENTS = ("venus-protocol", "mesa", "vulkan-headers", "vulkan-loader")
+GRAPHICS_DIRECTORIES = {
+    "mesa": "mesa",
+    "venus-protocol": "venus-protocol",
+    "vulkan-headers": "Vulkan-Headers",
+    "vulkan-loader": "Vulkan-Loader",
+}
+ROOT_FILES = ("base.tar.zst", "base.packages.tsv", "builder.tar.zst", "builder.packages.tsv")
 
 
 def sha256(path: Path) -> str:
-    with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+    return lockfile.sha256_file(path)
 
 
-def download(url: str, path: Path, expected: str | None = None, *, fetch: bool = True) -> dict:
+def download(url: str, path: Path, expected: str | None = None, *, size: int | None = None,
+             fetch: bool = True) -> dict:
     if path.is_symlink():
         raise RuntimeError(f"refusing symlink input: {path}")
     if path.is_file():
@@ -43,56 +61,166 @@ def download(url: str, path: Path, expected: str | None = None, *, fetch: bool =
         with urllib.request.urlopen(url, timeout=300) as response, temporary.open("wb") as output:
             shutil.copyfileobj(response, output)
         digest = sha256(temporary)
+        # What arrived is checked before it takes the name the cache is read by.
         if expected and digest != expected:
+            temporary.unlink()
             raise RuntimeError(f"downloaded checksum differs: {path.name}")
+        if size is not None and temporary.stat().st_size != size:
+            temporary.unlink()
+            raise RuntimeError(f"payload size differs from the lock: {path.name}")
         temporary.rename(path)
+    if size is not None and path.stat().st_size != size:
+        raise RuntimeError(f"payload size differs from the lock: {path.name}")
     return {"url": url, "file": str(path), "sha256": digest}
 
 
-def client_packages(manifest: str) -> list[tuple[str, str]]:
-    """Return the (file, sha256) pairs the pinned client manifest names."""
-    packages = []
-    for _, body in re.findall(r'"([^"\n]+)"\s*\{([^{}]+)\}', manifest):
-        fields = dict(re.findall(r'"([^"\n]+)"\s*"([^"\n]+)"', body))
-        if "file" not in fields:
-            continue
-        name = fields["file"]
-        if Path(name).name != name or not re.fullmatch(r"[A-Za-z0-9_.-]+", name):
-            raise RuntimeError("unsafe Steam package name")
-        packages.append((name, fields["sha2"]))
-    if not packages:
-        raise RuntimeError("the pinned Steam client manifest names no packages")
-    return packages
+def installer_path(root: Path, lock: dict) -> Path:
+    return root / "steam-installer" / lock["steam_installer_package"]
 
 
-def payload_specs(root: Path, lock: dict) -> list[tuple[str, Path, str]]:
-    payloads = [(f"https://client-update.steamstatic.com/{name}",
-                 root / "steam-packages" / name, digest)
-                for name, digest in client_packages((HERE / "steam-client.manifest").read_text())]
-    base, version = lock["steam_runtime_repository"], lock["steam_runtime_snapshot"]
-    payloads.append((f"{base}/{version}/steam-runtime-steamrt-amd64.tar.xz",
-                     root / "steam-runtime.tar.xz", lock["steam_runtime_sha256"]))
-    return payloads
+def payload_specs(root: Path, lock: dict) -> list[tuple[str, Path, str, int | None]]:
+    """(url, file, sha256, size) of every payload Valve serves: the installer package."""
+    return [(f"{lockfile.CLIENT_CDN}/{lock['steam_installer_package']}", installer_path(root, lock),
+             lock["steam_installer_package_sha256"], lock["steam_installer_package_size"])]
 
 
-def validate_policy(lock: dict) -> str:
-    manifest = HERE / "steam-client.manifest"
-    if sha256(manifest) != lock["steam_manifest_sha256"]:
-        raise RuntimeError("pinned Steam manifest checksum differs")
-    text = manifest.read_text()
-    if not text.startswith(f'"{lock["steam_platform"]}"'):
-        raise RuntimeError("pinned Steam manifest is for another platform")
-    version = re.search(r'"version"\s*"(\d+)"', text)
-    if not version or version[1] != lock["steam_client_version"]:
-        raise RuntimeError("pinned Steam manifest version differs from the lock")
-    if not lock["steam_manifest_origin"].startswith("https://"):
-        raise RuntimeError("the pinned manifest needs an HTTPS origin")
+def prune_superseded(root: Path) -> list[str]:
+    """Remove what earlier locks left below `root` and this lock no longer names.
+
+    An earlier lock cached Valve's whole client package set and its runtime.
+    """
+    removed = []
+    directory = root / "steam-packages"
+    if directory.is_dir() and not directory.is_symlink():
+        for path in sorted(directory.iterdir()):
+            if path.is_file() and not path.is_symlink():
+                path.unlink()
+                removed.append(f"steam-packages/{path.name}")
+        if not any(directory.iterdir()):
+            directory.rmdir()
+    runtime = root / "steam-runtime.tar.xz"
+    if runtime.is_file() and not runtime.is_symlink():
+        runtime.unlink()
+        removed.append(runtime.name)
+    return removed
+
+
+def graphics_rows() -> list[dict[str, str]]:
+    header, *rows = [line.split("\t") for line in lockfile.GRAPHICS_SOURCES.read_text().splitlines()
+                     if line and not line.startswith("#")]
+    return [dict(zip(header, row, strict=True)) for row in rows if row[0] in GRAPHICS_COMPONENTS]
+
+
+def validate_lock(lock: dict) -> str:
+    """Check the lock against the tracked files it pins; return the policy digest."""
+    # The keys are a set: a lock a tool wrote with sorted keys is the same lock.
+    if sorted(lock) != sorted(lockfile.LOCK_KEYS):
+        raise RuntimeError("sources.json keys differ from the lock schema")
+    if lock["schema"] != lockfile.LOCK_SCHEMA or lock["debian_architecture"] != "amd64" \
+            or lock["debian_suite"] != "trixie":
+        raise RuntimeError("sources.json describes another product")
+    for key in ("debian_snapshot", "debian_security_snapshot"):
+        lockfile.timestamp_datetime(lock[key])
+    for key in ("steam_installer_package_sha256", "steam_installer_member_sha256",
+                "guest_graphics_sources_sha256"):
+        if lockfile.SHA256.fullmatch(lock[key]) is None:
+            raise RuntimeError(f"{key} is not a SHA-256")
+    if lock["steam_installer_member"] != lockfile.INSTALLER_MEMBER:
+        raise RuntimeError("the lock's installer is not Valve's native client binary")
+    if lock["steam_installer_manifest"] != f"steam_client_{lockfile.INSTALLER_PLATFORM}":
+        raise RuntimeError("the installer comes from a manifest other than the stable native client's")
+    if not lock["steam_installer_manifest_version"].isdigit():
+        raise RuntimeError("the installer's manifest version is not a number")
+    if re.fullmatch(r"steam_steamrt_[a-z0-9]+\.zip\.[0-9a-f]{40}", lock["steam_installer_package"]) is None:
+        raise RuntimeError("the installer package name is not a steam_steamrt package of the client CDN")
+    for key in ("steam_installer_package_size", "steam_installer_member_size"):
+        if not isinstance(lock[key], int) or isinstance(lock[key], bool) or lock[key] <= 0:
+            raise RuntimeError(f"{key} is not a positive integer")
+    if lockfile.sha256_file(lockfile.GRAPHICS_SOURCES) != lock["guest_graphics_sources_sha256"]:
+        raise RuntimeError("guest graphics sources differ from the lock: pin the current list")
     policy = hashlib.sha256()
-    for name in ("sources.json", "steam-client.manifest", "prepare-base.sh"):
-        path = HERE / name
+    names = ["sources.json", "prepare-base.sh", "run-in-root.sh", "steam_inputs.py",
+             *sorted(f"packages/{path.name}" for path in lockfile.PACKAGES.glob("*.txt"))]
+    for name in names:
         policy.update(name.encode())
-        policy.update(bytes.fromhex(sha256(path)))
+        policy.update(bytes.fromhex(lockfile.sha256_file(HERE / name)))
     return policy.hexdigest()
+
+
+def verify_installer(root: Path, lock: dict) -> None:
+    """The cached installer package holds the one binary the lock pins."""
+    lockfile.check_installer_member(lockfile.read_installer_member(installer_path(root, lock)), lock)
+
+
+def run_git(*arguments: str, cwd: Path | None = None) -> str:
+    result = subprocess.run(
+        ["git", "-c", "protocol.version=2", *arguments], cwd=cwd, text=True, check=False,
+        capture_output=True, stdin=subprocess.DEVNULL,
+        env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_NOSYSTEM": "1",
+             "GIT_CONFIG_GLOBAL": os.devnull})
+    if result.returncode != 0:
+        raise RuntimeError(f"git {arguments[0]} failed: {result.stderr.strip()}")
+    return result.stdout.strip()
+
+
+def graphics_repository_identity(row: dict[str, str], repository: Path) -> dict:
+    """The pinned tag's objects of `repository`; raise unless they are the lock's."""
+    reference = row["release_ref"]
+    found = {
+        "release_object": run_git("rev-parse", f"refs/tags/{reference}", cwd=repository),
+        "commit": run_git("rev-parse", f"refs/tags/{reference}^{{commit}}", cwd=repository),
+    }
+    found["tree"] = run_git("rev-parse", f"{found['commit']}^{{tree}}", cwd=repository)
+    if (found["release_object"], found["commit"], found["tree"]) != (
+            row["release_object"], row["base_commit"], row["base_tree"]):
+        raise RuntimeError(f"{row['component']} is not the pinned source: {found}")
+    return found
+
+
+def fetch_graphics_source(row: dict[str, str], destination: Path, *, fetch: bool = True) -> dict:
+    """A shallow repository holding the pinned release tag's commit, verified by its objects.
+
+    A new clone is verified before it takes its place, and verification
+    (`fetch=False`) reads only what is already there.
+    """
+    if not destination.exists():
+        if not fetch:
+            raise RuntimeError(f"prepared graphics source is missing: {destination.name}")
+        partial = destination.with_name(destination.name + ".partial")
+        shutil.rmtree(partial, ignore_errors=True)
+        partial.parent.mkdir(parents=True, exist_ok=True)
+        run_git("init", "--quiet", "--bare", str(partial))
+        reference = row["release_ref"]
+        print(f"Fetching {row['repository']} {reference}", flush=True)
+        try:
+            run_git("fetch", "--quiet", "--depth=1", row["repository"],
+                    f"refs/tags/{reference}:refs/tags/{reference}", cwd=partial)
+            graphics_repository_identity(row, partial)
+        except RuntimeError:
+            shutil.rmtree(partial, ignore_errors=True)
+            raise
+        partial.rename(destination)
+    return {"component": row["component"], "directory": str(destination),
+            **graphics_repository_identity(row, destination)}
+
+
+def read_root_sums(root: Path) -> dict[str, str]:
+    """The digests prepare-base.sh recorded when it made the roots: name -> SHA-256."""
+    path = root / ".roots-sums"
+    if not path.is_file() or path.is_symlink():
+        raise RuntimeError("the prepared roots have no recorded digests; remove them and prepare again")
+    sums = {}
+    for line in path.read_text().splitlines():
+        digest, _, name = line.partition("  ")
+        if lockfile.SHA256.fullmatch(digest) is None or not name:
+            raise RuntimeError(f"malformed line in {path.name}")
+        if name in sums:
+            raise RuntimeError(f"{path.name} lists {name} twice")
+        sums[name] = digest
+    # Exactly the four archives and their package lists: a row that names something else vouches for nothing.
+    if sorted(sums) != sorted(ROOT_FILES):
+        raise RuntimeError(f"{path.name} does not list exactly {', '.join(ROOT_FILES)}")
+    return sums
 
 
 def main() -> None:
@@ -100,12 +228,17 @@ def main() -> None:
     parser.add_argument("--root", required=True, type=Path)
     parser.add_argument("--verify", action="store_true")
     parser.add_argument("--no-fetch", action="store_true")
-    parser.add_argument("--validate-manifest-only", action="store_true")
+    parser.add_argument("--validate-lock-only", action="store_true")
+    parser.add_argument("--list-graphics-directories", action="store_true",
+                        help="print the directory of each graphics source the build reads, one per line")
     args = parser.parse_args()
-    lock = json.loads((HERE / "sources.json").read_text())
-    policy = validate_policy(lock)
-    if args.validate_manifest_only:
-        print("Steam x86-64 source manifest is valid")
+    if args.list_graphics_directories:
+        print("\n".join(GRAPHICS_DIRECTORIES[row["component"]] for row in graphics_rows()))
+        return
+    lock = lockfile.read_lock()
+    policy = validate_lock(lock)
+    if args.validate_lock_only:
+        print("Steam x86-64 source lock is valid")
         return
     root = args.root.resolve()
     receipt = root / "inputs.json"
@@ -115,14 +248,11 @@ def main() -> None:
             raise RuntimeError("prepared input identities differ from the current lock")
         if recorded.get("policy_sha256") != policy:
             raise RuntimeError("prepared input policy differs; run preparation with the current lock")
-        # The receipt must record the lock's digest for every locked payload;
-        # the pass below then hashes each recorded payload once.
         recorded_digests = {entry["file"]: entry["sha256"] for entry in recorded["payloads"]}
-        for _, path, digest in payload_specs(root, lock):
+        for _, path, digest, _ in payload_specs(root, lock):
             if recorded_digests.get(str(path)) != digest:
                 raise RuntimeError(f"prepared payload receipt differs from the lock: {path.name}")
-        for name in ("base.tar.zst", "base.packages.tsv", "builder.tar.zst",
-                     "builder.packages.tsv", "steam-client.manifest"):
+        for name in ROOT_FILES:
             if str(root / name) not in recorded_digests:
                 raise RuntimeError(f"prepared payload receipt is missing: {name}")
         for entry in recorded["payloads"]:
@@ -130,28 +260,46 @@ def main() -> None:
             if not path.is_relative_to(root):
                 raise RuntimeError("prepared payload is outside the input root")
             download(entry["url"], path, entry["sha256"], fetch=False)
+        verify_installer(root, lock)
+        for row in graphics_rows():
+            fetch_graphics_source(row, root / "graphics-sources" / GRAPHICS_DIRECTORIES[row["component"]],
+                                  fetch=False)
         print(f"Verified Steam x86-64 build inputs: {root}")
         return
     if platform.system() != "Linux" or platform.machine() != "x86_64":
         raise RuntimeError("Steam x86-64 preparation requires native x86-64 Linux")
+    missing = [tool for tool in HOST_TOOLS if shutil.which(tool) is None]
+    if missing:
+        raise RuntimeError(f"the build host lacks: {', '.join(missing)}")
     root.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["sudo", "-n", "apt-get", "update"], check=True)
-    subprocess.run(["sudo", "-n", "apt-get", "install", "-y", "--no-install-recommends", *HOST_TOOLS],
-                   check=True)
     recorded = dict(lock)
     recorded["policy_sha256"] = policy
-    recorded["payloads"] = [download(url, path, digest) for url, path, digest in payload_specs(root, lock)]
-    manifest = root / "steam-client.manifest"
-    if not manifest.exists():
-        shutil.copy2(HERE / "steam-client.manifest", manifest)
-    recorded["payloads"].append(download(lock["steam_manifest_origin"], manifest,
-                                         lock["steam_manifest_sha256"], fetch=False))
-    subprocess.run(["bash", str(HERE / "prepare-base.sh"), str(root)], check=True)
-    for name in ("base.tar.zst", "base.packages.tsv", "builder.tar.zst", "builder.packages.tsv"):
-        recorded["payloads"].append(download("prepared:debian-trixie-amd64", root / name))
+    recorded["payloads"] = [download(url, path, digest, size=size)
+                            for url, path, digest, size in payload_specs(root, lock)]
+    verify_installer(root, lock)
+    for name in prune_superseded(root):
+        print(f"Removed superseded Steam input {name}", flush=True)
+    recorded["graphics_sources"] = [
+        fetch_graphics_source(row, root / "graphics-sources" / GRAPHICS_DIRECTORIES[row["component"]])
+        for row in graphics_rows()]
+    # The snapshot's source lines and the package lists are the base script's inputs.
+    (root / "debian-sources.list").write_text("\n".join(lockfile.snapshot_source_lines(lock)) + "\n")
+    for name in ("base", "builder", "backports"):
+        (root / f"{name}.list").write_text("\n".join(lockfile.package_list(name)) + "\n")
+    subprocess.run(["bash", str(HERE / "prepare-base.sh"), str(root), policy], check=True)
+    # Only roots whose digests prepare-base.sh recorded when it made them are receipted.
+    sums = read_root_sums(root)
+    for name in ROOT_FILES:
+        if name not in sums:
+            raise RuntimeError(f"the prepared roots' digests do not name {name}")
+        recorded["payloads"].append(download("prepared:debian-trixie-amd64", root / name, sums[name]))
     receipt.write_text(json.dumps(recorded, indent=2) + "\n")
     print(f"Prepared Steam x86-64 build inputs: {root}")
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except RuntimeError as error:
+        print(f"prepare-inputs.py: {error}", file=sys.stderr)
+        raise SystemExit(1)

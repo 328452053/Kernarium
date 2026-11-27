@@ -1,12 +1,16 @@
 {
+  "schema": 3,
   "debian_suite": "trixie",
   "debian_architecture": "amd64",
-  "steam_channel": "steamdeck_publicbeta",
-  "steam_platform": "ubuntu12",
-  "steam_client_version": "1788652215",
-  "steam_manifest_sha256": "5228839d0ef4975c83758c10f1b06aa26b26048d2fdb4a68acf0b95c1f14c60a",
-  "steam_manifest_origin": "https://raw.githubusercontent.com/SteamDatabase/SteamTracking/bbc717da8ddd35ac9a091eb87664ae06d64c7145/ClientManifest/steam_client_publicbeta_ubuntu12",
-  "steam_runtime_repository": "https://repo.steampowered.com/steamrt3c/images",
-  "steam_runtime_snapshot": "3c.0.20260729.253765",
-  "steam_runtime_sha256": "e63a95816dfebeef44ee3e1f0370d725e5fac50f7e8ace3029260409fe16607e"
+  "debian_snapshot": "20261125T023159Z",
+  "debian_security_snapshot": "20261125T034457Z",
+  "steam_installer_manifest": "steam_client_steamrt64",
+  "steam_installer_manifest_version": "1794536281",
+  "steam_installer_package": "steam_steamrt_steamrt64.zip.77d2f4ba16eb3e03e900484d817ad0754f628193",
+  "steam_installer_package_size": 4734637,
+  "steam_installer_package_sha256": "8750ea51f0542a4900502e80a99865c010ba6e674009747f82a1f76ee421ba2e",
+  "steam_installer_member": "steamrt64/steam",
+  "steam_installer_member_size": 11917320,
+  "steam_installer_member_sha256": "bfe832f9f5883d3114425a53b7a170f11784508641a0ae407f237848fa33c387",
+  "guest_graphics_sources_sha256": "78e4acc90ce99be2cdc4f7843ba39b8e3964414172a0a343d76475feaff7eb7a"
 }
