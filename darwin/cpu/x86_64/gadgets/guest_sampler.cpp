@@ -111,6 +111,10 @@ struct Protection final {
 
 } // namespace
 
+#ifndef UML_X86_GUEST_SAMPLER_TESTING
+namespace {
+#endif
+
 std::optional<SamplerOptions> sampler_options_from_setting(const char *setting)
 {
 	if (setting == nullptr || *setting == '\0')
@@ -792,6 +796,10 @@ void GuestSampler::dump() noexcept
 	} catch (...) {
 	}
 }
+
+#ifndef UML_X86_GUEST_SAMPLER_TESTING
+} // namespace
+#endif
 
 namespace {
 

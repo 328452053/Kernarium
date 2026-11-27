@@ -84,10 +84,6 @@ struct SamplerStatistics final {
 	std::uint64_t failed_dumps{};
 };
 
-/* "PATH" or "PATH:HZ"; nothing when the setting is absent or empty. */
-[[nodiscard]] std::optional<SamplerOptions> sampler_options_from_setting(
-	const char *setting);
-
 struct GuestSamplingSlot final {
 	/* A send right held for as long as the slot names the thread, so the
 	 * port name cannot be reused by another thread meanwhile. Written by the
@@ -97,6 +93,17 @@ struct GuestSamplingSlot final {
 	/* The innermost run published on the thread, or null outside one. */
 	std::atomic<const SampledRun *> run{};
 };
+
+/* The product object keeps the sampler to itself: its functions are local
+ * to guest_sampler.cpp, and only the hooks of guest_sampler.hpp are exported.
+ * The test variant names them. */
+#ifndef UML_X86_GUEST_SAMPLER_TESTING
+namespace {
+#endif
+
+/* "PATH" or "PATH:HZ"; nothing when the setting is absent or empty. */
+[[nodiscard]] std::optional<SamplerOptions> sampler_options_from_setting(
+	const char *setting);
 
 class GuestSampler final {
 public:
@@ -259,5 +266,9 @@ private:
 	std::atomic_bool stop_{};
 	std::thread worker_;
 };
+
+#ifndef UML_X86_GUEST_SAMPLER_TESTING
+} // namespace
+#endif
 
 } // namespace uml::cpu::x86_64::gadgets::diagnostics
