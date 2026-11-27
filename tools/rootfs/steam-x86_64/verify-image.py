@@ -321,7 +321,7 @@ def check_ownership(root: Path) -> None:
             if kind == stat.S_IFREG:
                 if mode & (stat.S_ISUID | stat.S_ISGID) and PRIVILEGED.get(relative) != stat.S_IMODE(mode):
                     raise RuntimeError(f"unexpected setuid or setgid file: {relative}")
-                # Only the login records are group-writable, by utmp; no file is writable by anyone else.
+                # Group-writable only for the group utmp, whoever owns the file; no file is writable by others.
                 if mode & 0o002 or (mode & 0o020 and groups.get(gid) != WRITABLE_GROUP):
                     raise RuntimeError(f"file writable beyond its owner: {relative}")
             elif kind not in (stat.S_IFDIR, stat.S_IFLNK) and not relative.startswith("dev/"):
