@@ -291,22 +291,65 @@ def place_installer(data: Path) -> None:
             os.close(descriptor)
 
 
-def prepare_home(data: Path) -> None:
+def prepare_home(data: Path) -> bool:
     """The home is a real directory of the disk, holds its skeleton, and has the installer.
 
-    The skeleton is what a new home holds besides Steam itself: a few links. A
-    failure to place it (a full disk) is logged and the boot goes on without
-    the installer, which would make the home look seeded: the launcher says
-    that Steam has no installer, and the next boot does both again.
+    The skeleton is what a new home holds besides Steam itself: a few links.
+    True means `data/home` may be bound at /home. False means the disk could
+    not supply it (a full disk, logged): nothing is to be bound, so the image's
+    own empty home stays, the session starts, and the launcher says that Steam
+    has no installer. The next boot does all of it again. A disk whose home is
+    not a real directory is not ours and raises.
     """
     home = data / "home"
-    persistent_directory(home)
+    try:
+        persistent_directory(home)
+    except OSError as error:
+        print(f"Kernarium: the home was not made on the data disk: {error}", flush=True)
+        return False
     try:
         seed_tree(IMAGE / "home-skel/uml", home / "uml", "Preparing your home")
+        seeded = stat.S_ISDIR(os.lstat(home / "uml").st_mode)
     except (OSError, RuntimeError) as error:
         print(f"Kernarium: the home skeleton was not placed on the data disk: {error}", flush=True)
-        return
+        return False
+    if not seeded:
+        print("Kernarium: the user's home on the data disk is not a directory; it is left as it is", flush=True)
+        return False
     place_installer(data)
+    return True
+
+
+def prepare_root(data: Path) -> bool:
+    """The root home is a real directory of the disk: True to bind it, False when a full disk could not make it."""
+    try:
+        persistent_directory(data / "root", 0o700)
+    except OSError as error:
+        print(f"Kernarium: the root home was not made on the data disk: {error}", flush=True)
+        return False
+    return True
+
+
+def bind_persistent(data: Path, home: Path = Path("/home"), root: Path = Path("/root"),
+                    machine_id: Path = Path("/var/lib/dbus/machine-id")) -> None:
+    """Bind the user's home and the root home from the disk, each only when the disk supplied it.
+
+    A full disk binds nothing it could not fill and never stops the boot: the
+    image's own empty directories stay, and the session says what is missing.
+    """
+    if prepare_home(data):
+        run("mount", "--bind", str(data / "home"), str(home))
+    else:
+        print("Kernarium: no home is bound; the session starts on the image's empty home", flush=True)
+    if prepare_root(data):
+        run("mount", "--bind", str(data / "root"), str(root))
+    try:
+        if not machine_id.exists() or not machine_id.read_text().strip():
+            import uuid
+            machine_id.parent.mkdir(parents=True, exist_ok=True)
+            machine_id.write_text(uuid.uuid4().hex + "\n")
+    except OSError as error:
+        print(f"Kernarium: the machine id was not written: {error}", flush=True)
 
 
 def prepare() -> None:
@@ -321,15 +364,7 @@ def prepare() -> None:
     run("mount", "-t", "ext4", "-o", "noatime", str(device), str(DATA))
     settle_layout(DATA)
     bind_user_var(DATA)
-    prepare_home(DATA)
-    run("mount", "--bind", str(DATA / "home"), "/home")
-    persistent_directory(DATA / "root", 0o700)
-    run("mount", "--bind", str(DATA / "root"), "/root")
-    machine_id = Path("/var/lib/dbus/machine-id")
-    if not machine_id.exists() or not machine_id.read_text().strip():
-        import uuid
-        machine_id.parent.mkdir(parents=True, exist_ok=True)
-        machine_id.write_text(uuid.uuid4().hex + "\n")
+    bind_persistent(DATA)
     status("Starting Steam")
 
 

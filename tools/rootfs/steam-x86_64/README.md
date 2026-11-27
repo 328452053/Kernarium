@@ -170,7 +170,9 @@ package contents are trusted as the pinned snapshot's packages installed them.
   linked leaf is replaced, and a directory there is reported and left alone. A
   full disk or an unexpected entry is logged and leaves no partial file; the
   session then shows that the installer is missing and looks again every 15
-  seconds. The layout record and the bind sources are opened the same way.
+  seconds. A home or root home that a full disk could not supply is not
+  bound: the image's own empty directories stay and the boot goes on. The
+  layout record and the bind sources are opened the same way.
 - **First start.** The client finds no installation and downloads and installs
   the current client onto the data disk, which the launcher shows as progress
   on the boot splash. With no network the client refuses to start, in a line

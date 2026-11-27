@@ -2330,10 +2330,10 @@ class StorageStage(unittest.TestCase):
 
     def test_the_stage_places_the_installer_before_the_home_is_bound(self) -> None:
         source = (OVERLAY / STORAGE).read_text()
-        home = source[source.index("def prepare_home("):source.index("def prepare()")]
+        home = source[source.index("def prepare_home("):source.index("def prepare_root(")]
         self.assertIn("place_installer(data)", home)
-        body = source[source.index("def prepare()"):]
-        self.assertLess(body.index("prepare_home(DATA)"), body.index('"mount", "--bind"'))
+        body = source[source.index("def bind_persistent("):source.index("def prepare()")]
+        self.assertLess(body.index("prepare_home(data)"), body.index('"mount", "--bind"'))
 
     def test_the_layout_record_is_a_regular_file_and_is_replaced_atomically(self) -> None:
         (self.data / ".layout").symlink_to(self.directory / "elsewhere")
@@ -2418,20 +2418,141 @@ class StorageStage(unittest.TestCase):
         client = self.home_stage()
         full = OSError(errno.ENOSPC, "No space left on device")
         with mock.patch.object(storage.shutil, "copytree", side_effect=full):
-            storage.prepare_home(self.data)  # no exception reaches the recovery shell
+            self.assertFalse(storage.prepare_home(self.data), "a home that was not seeded is not to be bound")
         self.assertIn("home skeleton was not placed", self.logged())
         self.assertFalse(client.exists(), "the installer waits, so that the next boot still seeds the skeleton")
         self.assertFalse((self.data / "home/uml").exists())
-        storage.prepare_home(self.data)
+        self.assertTrue(storage.prepare_home(self.data))
         self.assertEqual((self.data / "home/uml/.profile").read_text(), "skeleton", "the next boot finishes it")
         self.assertEqual(client.read_text(), "installer")
         self.assertEqual([path.name for path in (self.data / "home").iterdir()], ["uml"])
 
     def test_the_stage_prepares_the_home_before_it_is_bound(self) -> None:
         source = (OVERLAY / STORAGE).read_text()
-        body = source[source.index("def prepare()"):]
-        self.assertLess(body.index("prepare_home(DATA)"), body.index('"mount", "--bind", str(DATA / "home")'))
-        self.assertNotIn(".mkdir(", body[:body.index("machine_id")], "no persistent path is made by name in the stage")
+        body = source[source.index("def bind_persistent("):source.index("def prepare()")]
+        self.assertLess(body.index("prepare_home(data)"), body.index('"mount", "--bind", str(data / "home")'))
+        self.assertNotIn(".mkdir(", body[:body.index("try:")], "no persistent path is made by name in the stage")
+        stage = source[source.index("def prepare()"):source.index("def main()")]
+        self.assertLess(stage.index("bind_user_var(DATA)"), stage.index("bind_persistent(DATA)"))
+
+    def persistent_stage(self) -> Path:
+        """The home stage with stand-in mount points, root home and machine id; the binds are recorded."""
+        client = self.home_stage()
+        self.mounts = {name: self.directory / "mounted" / name for name in ("home", "root")}
+        self.machine_id = self.directory / "var/lib/dbus/machine-id"
+        self.binds: list[tuple[str, bool]] = []
+
+        def run(*arguments: str, timeout: int = 120) -> None:
+            self.commands.append(arguments)
+            self.binds.append((Path(arguments[-1]).name, client.exists()))
+
+        self.enterContext(mock.patch.object(storage, "run", run))
+        return client
+
+    def bind(self) -> None:
+        storage.bind_persistent(self.data, self.mounts["home"], self.mounts["root"], self.machine_id)
+
+    @contextlib.contextmanager
+    def full_at(self, *names: str):
+        """A full disk: making a directory of the disk, or writing a machine id, fails with ENOSPC."""
+        directories = {self.data / name for name in names}
+        made = os.mkdir
+        wrote = Path.write_text
+
+        def mkdir(path, *arguments, **options):
+            if Path(path) in directories:
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return made(path, *arguments, **options)
+
+        def write_text(path, *arguments, **options):
+            if "machine-id" in names and path.name == "machine-id":
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return wrote(path, *arguments, **options)
+
+        with mock.patch.object(storage.os, "mkdir", mkdir), mock.patch.object(Path, "write_text", write_text):
+            yield
+
+    def test_a_full_disk_binds_no_half_made_home_and_never_ends_in_the_recovery_shell(self) -> None:
+        # The sequence of the review: the home parent exists, nothing was seeded, and
+        # the root home cannot be made. The image's own directories are kept.
+        client = self.persistent_stage()
+        (self.data / "home").mkdir()
+        full = OSError(errno.ENOSPC, "No space left on device")
+        with mock.patch.object(storage.shutil, "copytree", side_effect=full), self.full_at("root", "machine-id"):
+            self.bind()  # no exception reaches the recovery shell
+        self.assertEqual(self.binds, [], "nothing is bound over the image's mount points")
+        self.assertFalse((self.data / "home/uml").exists())
+        self.assertFalse(client.exists())
+        self.assertIn("no home is bound", self.logged())
+        self.assertIn("root home was not made", self.logged())
+        self.assertIn("machine id was not written", self.logged())
+
+    def test_each_half_of_a_full_disk_is_kept_apart_from_the_other(self) -> None:
+        client = self.persistent_stage()
+        full = OSError(errno.ENOSPC, "No space left on device")
+        # The root home is made and bound although the home was not seeded.
+        with mock.patch.object(storage.shutil, "copytree", side_effect=full):
+            self.bind()
+        self.assertEqual(self.binds, [("root", False)])
+        self.assertEqual((self.data / "root").stat().st_mode & 0o777, 0o700)
+        # The home is seeded and bound although the root home cannot be made.
+        self.binds.clear()
+        shutil.rmtree(self.data / "root")
+        with self.full_at("root"):
+            self.bind()
+        self.assertEqual(self.binds, [("home", True)], "the installer is in place when the home is bound")
+        self.assertEqual((self.data / "home/uml/.profile").read_text(), "skeleton")
+        self.assertEqual(client.read_text(), "installer")
+
+    def test_the_fallbacks_own_writes_failing_too_still_boots(self) -> None:
+        client = self.persistent_stage()
+        # Not even the parent of the home can be made, then not the root home either.
+        with self.full_at("home", "root", "machine-id"):
+            self.bind()
+        self.assertEqual(self.binds, [])
+        self.assertEqual(sorted(path.name for path in self.data.iterdir()), [])
+        self.assertIn("home was not made", self.logged())
+        self.assertFalse(client.exists())
+        self.assertFalse(self.machine_id.exists())
+
+    def test_the_next_boot_with_room_finishes_what_a_full_disk_left(self) -> None:
+        client = self.persistent_stage()
+        with self.full_at("home", "root", "machine-id"):
+            self.bind()
+        self.assertEqual(self.binds, [])
+        self.bind()
+        self.assertEqual(self.binds, [("home", True), ("root", True)])
+        self.assertEqual(client.read_text(), "installer")
+        self.assertEqual(len(self.machine_id.read_text().strip()), 32)
+
+    def test_a_home_whose_user_directory_is_not_a_directory_is_not_bound(self) -> None:
+        client = self.persistent_stage()
+        for name, make in {"a file": lambda: (self.data / "home/uml").write_text("x"),
+                           "a link": lambda: (self.data / "home/uml").symlink_to(self.directory),
+                           "a dangling link": lambda: (self.data / "home/uml").symlink_to(self.directory / "absent")}.items():
+            with self.subTest(name):
+                shutil.rmtree(self.data / "home", ignore_errors=True)
+                (self.data / "home").mkdir()
+                make()
+                self.binds.clear()
+                self.bind()
+                self.assertEqual(self.binds, [("root", False)], "only the root home is bound")
+                self.assertFalse(client.exists(), "no installer is placed through it")
+
+    def test_a_disk_that_is_not_ours_still_stops_the_boot(self) -> None:
+        self.persistent_stage()
+        (self.data / "root").symlink_to(self.directory)
+        with self.assertRaisesRegex(RuntimeError, "not a directory"):
+            self.bind()
+        self.assertEqual(self.binds, [("home", True)], "nothing is bound through the link")
+
+    def test_a_machine_id_that_is_there_is_not_written_again(self) -> None:
+        self.persistent_stage()
+        write(self.machine_id, "x" * 32 + "\n")
+        with self.full_at("machine-id"):
+            self.bind()
+        self.assertEqual(self.machine_id.read_text(), "x" * 32 + "\n")
+        self.assertNotIn("machine id", self.logged())
 
     def test_an_interrupted_staging_entry_that_is_a_link_is_removed_not_followed(self) -> None:
         source = self.directory / "skel"
