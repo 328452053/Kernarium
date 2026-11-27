@@ -101,7 +101,9 @@ def erofs(label: str, tag: bytes, *, block_bits: int = 12, algorithms: int = 1 <
 
     The superblock accounts for the whole file (a header alone is not an image), and the
     file holds the 32-byte inode table `inodes` needs after block `first_block` (`table=False`
-    leaves it out: an image that claims inodes it cannot hold).
+    leaves it out: an image that claims inodes it cannot hold). A 4 KiB zstd image also holds
+    what fsck.erofs needs to extract it: the zstd configuration its superblock announces and
+    a root directory (an inode with two inline entries, "." and ".." of itself).
     """
     image = bytearray(synthetic_erofs_image(block_bits=block_bits, algorithms=algorithms))
     image[1024 + 64:1024 + 64 + 16] = label.encode().ljust(16, b"\0")
@@ -112,6 +114,17 @@ def erofs(label: str, tag: bytes, *, block_bits: int = 12, algorithms: int = 1 <
     struct.pack_into("<Q", image, 1024 + 16, inodes)
     struct.pack_into("<I", image, 1024 + 36, len(image) >> block_bits if blocks is None else blocks)
     struct.pack_into("<I", image, 1024 + 40, first_block)
+    if block_bits == 12 and algorithms == 1 << 3:
+        # The configuration (a 16-bit length, then format 0 and a window log) follows the
+        # 128-byte superblock; with the table in block 0 the root inode is the next free slot.
+        image[1024 + 128:1024 + 134] = struct.pack("<HBBBB", 4, 0, 7, 0, 0)
+        root = 37 if first_block == 0 else 0
+        offset = (first_block << block_bits) + root * 32
+        entries = (struct.pack("<QHBB", root, 24, 2, 0) + struct.pack("<QHBB", root, 25, 2, 0) + b"." + b"..")
+        if offset + 32 + len(entries) <= len(image):
+            struct.pack_into("<H", image, 1024 + 14, root)
+            struct.pack_into("<HHHHI", image, offset, 2 << 1, 0, 0o040755, 2, len(entries))
+            image[offset + 32:offset + 32 + len(entries)] = entries
     return bytes(image)
 
 

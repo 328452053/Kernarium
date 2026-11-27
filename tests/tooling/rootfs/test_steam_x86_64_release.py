@@ -364,6 +364,36 @@ class Publish(ReleaseCase):
                     self.fixture.publish(release_id=slug(name))
         self.assertEqual(list(self.fixture.release_root.iterdir()), [])
 
+    def test_the_positive_fixture_has_a_root_directory_and_the_zstd_configuration_it_announces(self) -> None:
+        image = fx.erofs("uml-steam-x86", b"tag")
+        block = int.from_bytes(image[1024 + 36:1024 + 40], "little")
+        self.assertEqual(block << 12, len(image))
+        root = int.from_bytes(image[1024 + 14:1024 + 16], "little")
+        offset = int.from_bytes(image[1024 + 40:1024 + 44], "little") * 4096 + root * 32
+        self.assertGreaterEqual(offset, 1024 + 128 + 6, "the root inode is behind the superblock and its configuration")
+        self.assertEqual(int.from_bytes(image[1024 + 128:1024 + 130], "little"), 4, "the zstd configuration is four bytes")
+        fmt, mode, links, size = (int.from_bytes(image[offset:offset + 2], "little"),
+                                  int.from_bytes(image[offset + 4:offset + 6], "little"),
+                                  int.from_bytes(image[offset + 6:offset + 8], "little"),
+                                  int.from_bytes(image[offset + 8:offset + 12], "little"))
+        self.assertEqual((fmt >> 1, mode >> 12, links), (2, 0o04, 2), "a directory with its tail inline")
+        entries = image[offset + 32:offset + 32 + size]
+        self.assertEqual([(int.from_bytes(entries[at:at + 8], "little"), entries[at + 10]) for at in (0, 12)],
+                         [(root, 2), (root, 2)], "'.' and '..' of the root, both directories")
+        self.assertEqual(entries[24:], b"...", "their names, behind the entries")
+
+    def test_the_positive_fixture_is_extracted_by_a_fsck_that_reads_zstd(self) -> None:
+        tool = shutil.which("fsck.erofs")
+        if tool is None or b"zstd" not in subprocess.run([tool, "--version"], capture_output=True, timeout=30).stdout:
+            self.skipTest("no fsck.erofs that reads zstd images on this host")
+        with tempfile.TemporaryDirectory() as work:
+            image = Path(work) / "system.erofs"
+            image.write_bytes(fx.erofs("uml-steam-x86", b"tag"))
+            result = subprocess.run([tool, f"--extract={Path(work) / 'tree'}", str(image)], capture_output=True, text=True,
+                                    timeout=60)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(list((Path(work) / "tree").iterdir()), [])
+
     def test_an_image_whose_inode_table_exactly_fits_is_accepted(self) -> None:
         # 32,768 bytes hold 1,024 inodes of 32 bytes: the boundary of the geometry rule.
         self.fixture.replace_image(fx.erofs("uml-steam-x86", bytes(32768 - 4096), inodes=1024, table=False))
