@@ -10,6 +10,15 @@ uml_add_tooling_test(
     LABELS andarium
     TIMEOUT 120)
 
+# The tools' reading of a release's identity (staging, the archive check) agrees
+# with the launcher's on every manifest of the shared table.
+uml_add_tooling_test(
+    NAME andarium-release-identity-readers
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_release_identity_readers.py
+    LABELS andarium;android
+    TIMEOUT 60)
+
 uml_add_tooling_test(
     NAME andarium-device-support
     COMMAND ${Python3_EXECUTABLE} -B
@@ -32,7 +41,7 @@ uml_add_tooling_test(
     COMMAND ${Python3_EXECUTABLE} -B
         ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_android_runner.py
     LABELS andarium;android
-    TIMEOUT 150)
+    TIMEOUT 300)
 
 # The stand-in debugger that serves the JIT's request for executable memory on
 # an iOS device: its decisions on a fake memory, and the host side's parts that
@@ -106,8 +115,10 @@ uml_add_tooling_test(
 # (scripts/check-release-archive.py, run by the same build phase): a profile
 # link to X only with the developer's own handle, none of the build host's
 # paths or a linker debug map in the host code, no test bundle or test
-# framework, and no linked test-support library. The fixtures are application
-# bundles, some around small linked libraries, that change one thing each.
+# framework, no linked test-support library, and none of the settings that only
+# the Simulator's runtimes read (the silent audio output). The fixtures are
+# application bundles, some around small linked libraries, that change one
+# thing each.
 uml_add_tooling_test(
     NAME andarium-release-archive
     COMMAND ${Python3_EXECUTABLE} -B

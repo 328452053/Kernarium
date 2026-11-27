@@ -379,12 +379,24 @@ store and the single-instruction arena), so the GPU budget and the memory limit
 do not move; a process prepares it once, for the guest memory and vCPU count of
 its first run. Only the iOS device product compiles it
 (`UML_IOS_DEBUGGER_JIT`). A start that cannot have the JIT runs on gadgets and
-says why; it never fails. Andarium asks for the preparation through
-runtime API 30 (`prepare_jit`, `use_jit`) as it opens, because StikDebug spins
-until it is served and is ended by the system within a minute; the region then
-sits wired until the process ends, and a run that does not use it (the JIT is
-off, or the guest changed after it was prepared) carries it beside its own
-cache, which the run's GPU budget plan counts as engine memory.
+says why; it never fails. Andarium states the engine of every start to the
+runtime in `use_jit` (the JIT or the gadgets, runtime API 51), so `KERNARIUM_EXECUTION_ENGINE`
+never selects the engine of one of its starts. Andarium asks for the preparation through
+runtime API 30 (`prepare_jit`, `use_jit`) as soon as a debugger is attached
+(when it opens, when it becomes active with Home showing, and at a start),
+because StikDebug spins until it is served and is ended by the system within a
+minute; there is no switch, and the status Home shows is read from the process.
+The region then sits wired until the process ends, and a run that does not use
+it (the guest changed after it was prepared) carries it beside its own cache,
+which the run's GPU budget plan counts as engine memory. Whether the region
+holds the guest as it is is a query that changes nothing and takes no lock
+(`jit_matches_prepared`, runtime API 49): the region holds a guest when the
+gadget cache budget derived for it, under the process's memory limit, equals
+the prepared one. That budget stops growing with the guest's memory once the
+guest holds four times the cap of its vCPU count's cache, and the limit clamps
+it as well, so above those a change of memory alone keeps the region valid.
+A change of memory that alters the derived budget, and any change of vCPU
+count, makes both the query and a start refuse the region.
 
 The owner reads `P_TRACED` right before every request and sends the `brk` from a
 thread that has `SIGTRAP` unblocked, under a process-wide `SIGTRAP` handler that
@@ -504,11 +516,24 @@ Only a host interruption of a natively fused pair fails its store-exclusive,
 never systematically, so a loop that meets the architecture's progress
 conditions makes progress. The monitor ends at a store-exclusive, a CLREX, an exception and a
 store to the reserved granule; a store of the guest's own to another granule
-leaves it standing, as on hardware (`arm64-exclusive-progress`,
+leaves it standing, as on hardware. The JIT's software reservation also ends
+at the first dispatch end that finds it more than four dispatches or 64 guest
+instructions old, counted from its load-exclusive, so a pair the guest
+abandoned stops costing every vCPU its store tracking and its AOT code. That
+is a failure the architecture allows: a store-exclusive that then runs fails
+once, and its load-exclusive's site is never cut again (the store-exclusive
+after the cut marks it), so a longer sequence completes on its retry,
+whichever tasks run between its slices: AOT code stays out of the rest of a
+cut attempt, so the retry meets the slice ends the code before the bound met
+and no others, and the store-exclusive that marks a new site ends the run as
+a spent budget does, so that the retry starts with a fresh slice (a guest
+whose own retry path cannot fit a pair into one slice is the one case the
+renewal does not close; `cpu/arm64/jit/jit_reservation_life.hpp`;
+`arm64-exclusive-progress`,
 `arm64-exclusive-events`, `arm64-jit-exclusive_completion`,
 `arm64-jit-reservation_alias`, `arm64-jit-exclusive_run_fetch`,
 `arm64-jit-exclusive_run_runtime`, `arm64-jit-exclusive_run_contention`,
-`arm64-jit-a32-exclusive`,
+`arm64-jit-reservation_life`, `arm64-jit-a32-exclusive`,
 `guest-exclusive-progress-gadgets`/`-jit`).
 
 Both engines complete WFE and WFI at once and treat SEV and SEVL as no-ops, so
@@ -750,15 +775,34 @@ TLB and `StaticGuestMemory::fetch`.
   of the system partition; the launcher (macOS and iOS) reads the same three
   values from the verified release it boots (`Storage::releaseIdentity()`) and
   states them to the emulator (`--aot-release=`). Selection compares them
-  before anything else: another release, a proof or test image, an updated
-  image whose blob is stale, or a launch that states none (a Linux guest, a
-  release with no identity, or a boot request with `android_aot_disabled`) runs
+  before anything else: another release, a proof or test image that is not
+  the one the blob was made from (a staged unsigned proof that commits to
+  its disk has two acceptable manifest digests, that of its own bytes and
+  that of the proof as built, and the launch states both; staging records
+  the second only after it hashed and verified the staged copy of the disk,
+  with that digest beside it (`proof_staging.staged_disk_sha256`), and both
+  readers honour it only where that digest, the producer's and the layout's
+  are one, so a directory staged without the check is named by its own bytes;
+  a staged proof whose recorded disk digest the layout contradicts, because
+  guest/ was refreshed with another disk, has no identity at all and states
+  none; the line names both when neither is the blob's), an
+  updated image whose blob is stale, or a launch that states none (a Linux
+  guest, a release with no identity, or a boot request with
+  `android_aot_disabled`) runs
   without the component under `auto` and fails
-  UNSUPPORTED under `on`, and allocates no AOT state. Only a launcher that
-  attaches an Android release states the release; the Linux launcher refuses
-  `--aot-release=` on its command line. The tests of a build with
-  `UML_AOT_DIAGNOSTICS` select it without a stated release; a product has no
-  such entry.
+  UNSUPPORTED under `on`, and allocates no AOT state. Each start writes one
+  line to stderr that says which it was: `Darwin AOT: entered release <ID>
+  (blob <n> bytes, <n> libraries)`, or `Darwin AOT: not entered:` and the
+  reason (turned off by the launch or the environment, the blob not valid, no
+  release stated, the release ID, the manifest digest or the system digest
+  differing with the digests to 12 hex digits, or a session that already runs
+  without it); a launch that insists on it (`on`) adds that it does not start,
+  and a build without the component says it has none, never the JIT's cache
+  budget. The line holds public values only, in every configuration. Only a
+  launcher that attaches an Android release states the release; the Linux
+  launcher refuses `--aot-release=` on its command line. The tests of a build
+  with `UML_AOT_DIAGNOSTICS` select it without a stated release; a product has
+  no such entry.
 - JIT host: the series runs in `JitExecutor::run_block` after the single-step
   and trapped-FP checks and before the block lookup, for a guest outside an
   SME mode, and charges at most the JIT's own chain limit (4096 instructions)
@@ -788,6 +832,18 @@ TLB and `StaticGuestMemory::fetch`.
 - Units: each library is a self-contained unit of the framework. Branches
   between libraries mapped in one address space stay in rewritten code when
   the target page is verified (below); any other target leaves to the engine.
+  The host resolves such a branch in the executor's cross table, which holds
+  the instances of the entered address space (128 at most, sorted by address;
+  one more is the engine's): a guess per 256 KiB of address names the entry
+  that last answered there, and a binary search over the table answers when
+  the guess is wrong. Every guess is checked against its entry, and a table
+  whose ranges overlap or are empty is scanned in order, so the answer is the
+  first entry of the table that holds the address whatever the guess was. The
+  table belongs to one executor, and one thread at a time uses that
+  executor and so rebuilds and reads the table; a pool's release and claim
+  order the hand-over to another thread. The generated code reads only its
+  first members and the answered entry's bias and page states
+  (`tools/aot/rewrite.py`).
 - Binding: the framework stores the SHA-256 of every guest page it stands
   for, whole and untruncated. A mapped text page authorizes native execution
   only after its own SHA-256 equals the stored one, made at the first entry
@@ -1034,6 +1090,11 @@ followed, stay read and are refused when their available flags are reserved. A
 write to the control or backend-request socket that fails because the front-end
 closed its end (`EPIPE`, `ECONNRESET`, `ENOTCONN`) ends the connection without a
 failure report; a write to a queue's call descriptor that fails still reports. A
+notification that descriptor does not take makes the thread wait for it, except
+for the Virtio-GPU device, whose thread also serves the renderer's timers: the
+used entries are published, and the notification stays pending for the queue,
+one however many entries, until the descriptor takes output; a stop of the
+queue, a reset and a replaced descriptor drop it. A
 `VRING_KICK` is accepted whatever the state of the rings: a kick on a disabled
 ring is handled as that ring's buffers are, and a kick that asks for no
 acknowledgement gets none.

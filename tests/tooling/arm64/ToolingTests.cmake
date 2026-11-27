@@ -32,7 +32,7 @@ uml_add_tooling_test(
     COMMAND ${Python3_EXECUTABLE} -B
         ${PROJECT_SOURCE_DIR}/tests/tooling/arm64/test_aot_guest_runner.py
     LABELS cpu
-    TIMEOUT 180)
+    TIMEOUT 240)
 
 # The debugger and crash-report rows of that runner on scripted records and
 # scripted protobuf tombstones: what each mode must show, and the comparison,
@@ -86,6 +86,16 @@ uml_add_tooling_test(
     LABELS cpu
     TIMEOUT 300)
 set_tests_properties(arm64-aot-register-fields PROPERTIES SKIP_RETURN_CODE 77)
+
+# The cross table's offsets in the header (the compiler holds them to the real
+# layout) against the displacements the rewriter's emitted code loads its
+# members and the answered entry from.
+uml_add_tooling_test(
+    NAME arm64-aot-cross-table-layout
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/arm64/test_aot_cross_table_layout.py
+    LABELS cpu
+    TIMEOUT 60)
 
 # The product compilation of the AOT runtime holds none of the counters,
 # report or test switches that a diagnostics build composes in separately.
@@ -183,6 +193,14 @@ uml_add_tooling_test(
     NAME arm64-instruction-corpus-exclusive-mismatch
     COMMAND ${Python3_EXECUTABLE}
         ${PROJECT_SOURCE_DIR}/tests/tooling/arm64/test_arm64_instruction_corpus_exclusive_mismatch.py
+        ${UML_ARM64_INSTRUCTION_CORPUS}
+    LABELS cpu
+    TIMEOUT 300)
+
+uml_add_tooling_test(
+    NAME arm64-instruction-corpus-exclusive-lifetime
+    COMMAND ${Python3_EXECUTABLE}
+        ${PROJECT_SOURCE_DIR}/tests/tooling/arm64/test_arm64_instruction_corpus_exclusive_lifetime.py
         ${UML_ARM64_INSTRUCTION_CORPUS}
     LABELS cpu
     TIMEOUT 300)

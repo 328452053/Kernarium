@@ -16,12 +16,13 @@
 #
 # --automation packages the automation Linux runtimes, which boot host
 # payloads (Kernarium/README.md), in place of the release ones. The Linux
-# runtime is checked: the release runtime must not read a payload or contain
-# the setting that starts the background job with the guest, and the
+# runtime is checked: the release runtime must not read a payload, and the
 # automation runtime must. --android-automation likewise packages the
-# automation Android runtime, whose launch may turn ADB authorization off
-# and start the background job with the guest, and checks that the release
-# Android runtime carries neither setting.
+# automation Android runtime, whose launch may turn ADB authorization off,
+# and checks that the release Android runtime does not carry that setting.
+# Every packaged runtime is checked for
+# the Simulator's silent audio output setting: its Simulator slices carry it and
+# no device slice does.
 #
 # --runtimes android packages the Android runtime alone, for Andarium, whose
 # builds need not build the Linux runtime (--automation, which packages it,
@@ -625,22 +626,6 @@ for slice_platform in $PACKAGED_SLICES; do
 			[ "$AUTOMATION" -eq 0 ] ||
 				fail "$linux_runtime is a release runtime; build the $linux_preset-automation preset"
 		fi
-		# The settings that start the background job with the guest and delay
-		# the GPU hold are in the automation runtimes alone.
-		if LC_ALL=C grep -a -q KERNARIUM_BACKGROUND_JOB_AT_START "$binary"; then
-			[ "$AUTOMATION" -eq 1 ] ||
-				fail "$linux_runtime carries the background job setting; only an automation runtime may"
-		else
-			[ "$AUTOMATION" -eq 0 ] ||
-				fail "$linux_runtime is an automation runtime without the background job setting; rebuild it"
-		fi
-		if LC_ALL=C grep -a -q KERNARIUM_BACKGROUND_HOLD_DELAY_MS "$binary"; then
-			[ "$AUTOMATION" -eq 1 ] ||
-				fail "$linux_runtime carries the GPU hold delay setting; only an automation runtime may"
-		else
-			[ "$AUTOMATION" -eq 0 ] ||
-				fail "$linux_runtime is an automation runtime without the GPU hold delay setting; rebuild it"
-		fi
 	fi
 
 	[ "$RUNTIMES" != x86_64 ] || continue
@@ -652,20 +637,23 @@ for slice_platform in $PACKAGED_SLICES; do
 		[ "$ANDROID_AUTOMATION" -eq 0 ] ||
 			fail "$RUNTIME_ANDROID_4K is a release runtime; build the $preset-android-automation preset"
 	fi
-	if LC_ALL=C grep -a -q KERNARIUM_BACKGROUND_JOB_AT_START "$binary"; then
-		[ "$ANDROID_AUTOMATION" -eq 1 ] ||
-			fail "$RUNTIME_ANDROID_4K carries the background job setting; only an automation runtime may"
-	else
-		[ "$ANDROID_AUTOMATION" -eq 0 ] ||
-			fail "$RUNTIME_ANDROID_4K is an automation runtime without the background job setting; rebuild it"
-	fi
-	if LC_ALL=C grep -a -q KERNARIUM_BACKGROUND_HOLD_DELAY_MS "$binary"; then
-		[ "$ANDROID_AUTOMATION" -eq 1 ] ||
-			fail "$RUNTIME_ANDROID_4K carries the GPU hold delay setting; only an automation runtime may"
-	else
-		[ "$ANDROID_AUTOMATION" -eq 0 ] ||
-			fail "$RUNTIME_ANDROID_4K is an automation runtime without the GPU hold delay setting; rebuild it"
-	fi
+done
+
+# The null audio output, which a test run asks for so that it makes no sound on
+# the Mac, is the Simulator runtimes' alone (Kernarium/README.md): no device
+# runtime, release or automation, carries the name of its setting in its host
+# code, and every Simulator runtime does, so that a package that lost it is
+# caught before a test run is heard. The guest's own sections are not host code,
+# and a binary that cannot be read fails the check.
+for slice_platform in $PACKAGED_SLICES; do
+	slice=${slice_platform%%:*}
+	mode=--absent
+	[ "$slice" != ios-arm64-simulator ] || mode=--present
+	for framework in $RUNTIME_FRAMEWORKS; do
+		binary="$STAGE/$framework.xcframework/$slice/$framework.framework/$framework"
+		"$PYTHON" -B "$ROOT_DIR/scripts/check-host-name.py" "$mode" KERNARIUM_AUDIO_OUTPUT "$binary" ||
+			fail "the $slice slice of $framework fails the silent audio output setting check; only a Simulator runtime may carry it, and each must"
+	done
 done
 
 # The device slices are what an upload carries: each must declare the

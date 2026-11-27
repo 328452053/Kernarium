@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <string_view>
 #include <type_traits>
 
 /* Ahead-of-time native code for the Android image's own arm64 libraries
@@ -53,9 +54,19 @@ namespace uml::cpu::arm64::aot {
  * without the component does not turn it on, so `automatic` runs on the
  * engine. False when it cannot be kept: `on` for a framework whose blob is not
  * valid, for a release it does not fit, or in a session that already runs
- * without it. */
+ * without it.
+ *
+ * Each call writes one line to stderr, so that a blob that is present and not
+ * entered says so: "Darwin AOT: entered release <ID> (blob <n> bytes, <n>
+ * libraries)", or "Darwin AOT: not entered: <reason>" (turned off by the
+ * launch setting or the environment; the blob not valid; no release stated;
+ * the release ID, the manifest digest or the system digest differs, the digests
+ * to 12 hex digits; the session already runs without it). `forced_off` is the
+ * launch's own reason for passing `off` where the person did not. The line
+ * carries the release's public values only, no path. */
 [[nodiscard]] bool select(::uml::cpu::AotSelection selection,
-	const ::uml::cpu::AotRelease *release) noexcept;
+	const ::uml::cpu::AotRelease *release,
+	std::string_view forced_off = {}) noexcept;
 
 /* The end of a session: Android's clean power-off, whose guest was released to
  * the process, so that no executor of it exists. The next session's select()
@@ -207,9 +218,31 @@ struct Target final {
 /* What rewritten code asks the host for, and the libraries it may branch to
  * without leaving: the instances of the entered address space. The first
  * four members are called by the generated refill, lookup, MOPS and
- * page-crossing thunks (tools/aot/rewrite.py: XTAB_*). */
+ * page-crossing thunks (tools/aot/rewrite.py: XTAB_*); `count` and
+ * `entries` follow, and everything after `entries` is the host's alone.
+ *
+ * One table belongs to one binder and so to one executor, and one thread uses
+ * that executor at a time: it rebuilds the table (Binder::cross) and the
+ * rewritten code it runs reads it, never at the same time. An executor
+ * returned to a pool may be borrowed by another thread with its hint
+ * intact; the pool's release and claim order that hand-over, and a hint is
+ * only a guess that find() verifies. */
 struct CrossTable final {
-	static constexpr std::size_t capacity = 64;
+	/* The instances of one address space the table holds; one more is left
+	 * to the engine. The hint names an entry in a byte. */
+	static constexpr std::size_t capacity = 128;
+	static_assert(capacity < 255);
+	/* A lookup's guess is kept per 2^hint_shift bytes of address, folded to
+	 * 2^hint_bits slots. */
+	static constexpr unsigned hint_shift = 18;
+	static constexpr unsigned hint_bits = 9;
+	static constexpr std::size_t hint_slots = std::size_t{1} << hint_bits;
+	[[nodiscard]] static constexpr std::size_t hint_slot(
+		std::uint64_t address) noexcept
+	{
+		return static_cast<std::size_t>((address >> hint_shift) ^
+			(address >> (hint_shift + hint_bits))) & (hint_slots - 1);
+	}
 	using Entry = CrossEntry;
 	/* Fill the TLB entry of an access: `address` is the address the probe
 	 * formed (the last byte of an access of more than one byte) and `code`
@@ -241,7 +274,41 @@ struct CrossTable final {
 		std::uint64_t *extra) noexcept;
 	std::uint64_t count{};
 	std::array<Entry, capacity> entries{};
+
+	/* The host's lookup of the entry that holds `address`. Both answer the
+	 * first entry of the table whose [low, high) holds it, or null. */
+	[[nodiscard]] const Entry *find(std::uint64_t address) const noexcept;
+	/* The scan over every entry in order: what find() must equal, and what
+	 * it does for a table it cannot index. */
+	[[nodiscard]] const Entry *find_by_scan(
+		std::uint64_t address) const noexcept;
+	/* Make `entries`[0, `count`), written in any order, the table: sort them
+	 * by their low addresses and decide whether find() may index them. Call
+	 * after every change to them. */
+	void seal() noexcept;
+
+	/* Set by seal(): the entries are not empty and none overlaps the next,
+	 * so at most one holds any address (the first one then is that one) and
+	 * the nearest entry at or below an address is the only one that can. */
+	bool indexed{};
+	/* A guess for each slot of the address: the entry that last held an
+	 * address of it. Only a guess: find() uses one only when it is below
+	 * `count` and its entry holds the address, so that what an older table
+	 * left in a slot cannot change an answer, and it learns a slot only
+	 * from the answer of the search that found it. */
+	mutable std::array<std::uint8_t, hint_slots> hint{};
 };
+static_assert(std::is_standard_layout_v<CrossTable>);
+/* The generated thunks read the first four members, and the entry the host
+ * answers with, by these offsets (tools/aot/rewrite.py). */
+static_assert(offsetof(CrossTable, refill) == 0 &&
+	offsetof(CrossTable, lookup) == 8 && offsetof(CrossTable, mops) == 16 &&
+	offsetof(CrossTable, cross) == 24);
+
+/* What the table's `lookup` answers when it scans every entry, the answer it
+ * must give whatever the hint holds (a diagnostics build only, for tests). */
+[[nodiscard]] Target lookup_by_scan(const CrossTable *table,
+	std::uint64_t address) noexcept;
 
 /* The libraries an address space has mapped, identified by the digest of
  * their code pages. Each text page is hashed (SHA-256) and the hash compared

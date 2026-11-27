@@ -316,6 +316,14 @@ int kernarium_runtime_loader_prepare_jit(
     int enable,
     uint32_t guest_memory_mib,
     uint32_t guest_processor_count);
+/* Whether a start of a guest of `guest_memory_mib` and `guest_processor_count`
+ * vCPUs finds the JIT's executable memory prepared, as
+ * kernarium_runtime_jit_matches_prepared_function says: 1 for yes. It is 0
+ * when no runtime is loaded, and it neither loads one nor blocks, so the
+ * application may ask it from the main thread wherever it shows the answer. */
+int kernarium_runtime_loader_jit_matches_prepared(
+    uint32_t guest_memory_mib,
+    uint32_t guest_processor_count);
 /* Whether a debugger is attached to this process, which the application knows
  * before any runtime is loaded. */
 int kernarium_runtime_loader_debugger_attached(void);
@@ -434,15 +442,6 @@ int kernarium_runtime_loader_audio_activity(
  * call made before a runtime is selected is not kept: the caller repeats it
  * after the selection. */
 int kernarium_runtime_loader_set_audio_background(int mode);
-/* Whether the selected runtime is an automation build and the launch asked it,
- * through the environment, to start the background job with the guest. Always
- * zero for a release runtime, which cannot be asked, and when none is loaded. */
-int kernarium_runtime_loader_automation_job_at_start(void);
-/* The milliseconds after the application enters the background at which an
- * automation launch asked for the guest's GPU to be held, or zero for the
- * edge itself. Always zero for a release runtime, which cannot be asked, and
- * when none is loaded. */
-int kernarium_runtime_loader_automation_hold_delay_ms(void);
 int kernarium_runtime_loader_send_console_input(
     const void* buffer,
     size_t length);

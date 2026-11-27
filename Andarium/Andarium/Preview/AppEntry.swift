@@ -127,6 +127,14 @@ struct AppEntry {
         "home-entitlements": "both", "welcome-entitlements": "both",
     ]
 
+    /// The mock device a screen is about (`-device` states another): a Mac whose
+    /// system says it cannot show a Picture in Picture window, and one whose
+    /// system says it can (a Mac is never offered a continued task).
+    private static let screenDevices: [String: String] = [
+        "home-background-mac": "mac-64-gib",
+        "home-background-mac-picture": "mac-64-gib-picture",
+    ]
+
     /// Where Home scrolls to for a screen that shows a lower section.
     private static let scrollTargets: [String: String] = [
         "home-options": "erase", "home-erase": "erase", "erase": "erase",
@@ -143,11 +151,18 @@ struct AppEntry {
         "home-camera-restricted": "capabilities", "home-camera-unavailable": "capabilities",
         "home-camera-alert": "capabilities", "home-camera-restricted-alert": "capabilities",
         "home-camera-ask": "capabilities",
+        "home-bluetooth-on": "capabilities", "home-bluetooth-denied": "capabilities",
+        "home-bluetooth-restricted": "capabilities", "home-bluetooth-unavailable": "capabilities",
+        "home-bluetooth-alert": "capabilities", "home-bluetooth-restricted-alert": "capabilities",
+        "home-bluetooth-not-offered": "capabilities",
         "home-backup": "backup",
-        "home-jit": "performance", "home-jit-no-debugger": "performance", "home-jit-fallback": "performance",
+        "home-jit-off": "performance", "home-jit-preparing": "performance", "home-jit-active": "performance",
+        "home-jit-reopen": "performance", "home-jit-failed": "performance",
         "home-performance": "performance", "home-performance-on": "performance",
         "home-background": "background", "home-background-pause": "background",
-        "home-background-no-bridge": "performance",
+        "home-background-picture": "background",
+        "home-background-mac": "background", "home-background-mac-picture": "background",
+        "home-background-no-bridge": "background",
         "home-aot": "performance", "home-aot-off": "performance", "home-aot-jit": "performance",
         "home-aot-60hz": "performance",
     ]
@@ -160,10 +175,11 @@ struct AppEntry {
         "settings-text-message": "developer",
         "settings-adb": "developer", "settings-adb-no-address": "developer", "settings-adb-off": "developer",
         "settings-accessibility": "accessibility",
-        "settings-accessibility-left": "accessibility",
         "settings-performance": "stats", "settings-performance-menu": "stats", "settings-performance-off": "stats",
         "settings-performance-hot": "stats", "settings-performance-hot-off": "stats",
         "settings-performance-120": "stats",
+        "settings-background-pause": "background", "settings-background-media": "background",
+        "settings-background-picture": "background",
     ]
 
     /// The page of Info a screen opens on.
@@ -206,7 +222,7 @@ struct AppEntry {
         let lowSpace = lowSpace || ["create-low-space", "start-low-space", "home-low-space", "add-home-wait-space"].contains(screen)
         let host = WhatsNewPreview.host(for: screen) ?? SnapshotPreview.host(for: screen)
             ?? PreviewData.host(
-                lowSpace: lowSpace, device: device,
+                lowSpace: lowSpace, device: device ?? Self.screenDevices[screen],
                 entitlements: entitlements ?? Self.screenEntitlements[screen])
         var guest: Guest? = PreviewData.sampleGuest(on: host)
         if let memoryMiB { guest?.memoryMiB = memoryMiB }
@@ -234,8 +250,13 @@ struct AppEntry {
         model.translatedLibrariesAvailable = screen.hasPrefix("home-aot")
         // The preview's image passes Android's media through only on the
         // screens of the Background section that say so: an image without the
-        // media reader tool has no such section (`home-background-no-bridge`).
-        model.mediaPassthroughOffered = ["home-background", "home-background-pause"].contains(screen)
+        // media reader tool offers no Keep media playing
+        // (`home-background-no-bridge`).
+        model.mediaPassthroughOffered = [
+            "home-background", "home-background-pause", "home-background-picture",
+            "home-background-mac", "home-background-mac-picture", "settings-background-pause", "settings-background-media",
+            "settings-background-picture",
+        ].contains(screen)
         // Only an iPhone has a Taptic Engine for the guest's haptics: an iPad's
         // preview, like the device, has no Haptics row.
         model.hapticsAvailable = host.hasHaptics
@@ -243,6 +264,10 @@ struct AppEntry {
         // screen states another access (and `-systemCamera` reads the
         // Simulator's own).
         model.cameraAccess = .notDetermined
+        // The mock release names Bluetooth, which iOS has not been asked about, in a build that has it; a screen
+        // states another access, or a release without it (`home-bluetooth-not-offered`).
+        model.bluetoothOffered = BluetoothFeature.offered(byRelease: screen != "home-bluetooth-not-offered")
+        model.bluetoothAccess = .notDetermined
         if voiceOver {
             model.voiceOverRunning = { true }
             // The Simulator's VoiceOver is off and reports no end of a sentence.
@@ -337,25 +362,28 @@ struct AppEntry {
             break
         case "home-aot", "home-aot-60hz":
             break
-        case "home-background", "home-background-no-bridge":
+        case "home-background", "home-background-no-bridge", "home-background-mac", "home-background-mac-picture":
             break
         case "home-background-pause":
             model.guest?.background = .pause
+        case "home-background-picture":
+            model.guest?.background = .pictureInPicture
         case "home-aot-off":
             model.translatedLibrariesOn = false
         case "home-aot-jit":
-            // JIT is on and a debugger is attached, so the next start runs on it;
-            // the AOT row is the same as with JIT off.
-            model.jitOn = true
-        case "home-jit":
-            model.jitOn = true
-        case "home-jit-no-debugger":
-            model.jitOn = true
-            model.previewJitDebugger = false
-        case "home-jit-fallback":
-            model.jitOn = true
-            model.previewJitDebugger = false
-            model.jitLastStart = .noDebugger
+            // JIT is active, so the next start runs on it; the AOT row is the
+            // same as with JIT off.
+            model.playJit(.active)
+        case "home-jit-off":
+            model.playJit(.off)
+        case "home-jit-preparing":
+            model.playJit(.preparing)
+        case "home-jit-active":
+            model.playJit(.active)
+        case "home-jit-reopen":
+            model.playJit(.needsReopen)
+        case "home-jit-failed":
+            model.playJit(.failed)
         case "home-mic-on":
             model.guest?.microphone = true
             model.microphoneState = .granted
@@ -384,6 +412,15 @@ struct AppEntry {
             model.cameraAccess = .restricted
         case "home-camera-unavailable":
             model.cameraAccess = .unavailable
+        case "home-bluetooth-on":
+            model.guest?.bluetooth = true
+            model.bluetoothAccess = .allowed
+        case "home-bluetooth-denied", "home-bluetooth-alert":
+            model.bluetoothAccess = .denied
+        case "home-bluetooth-restricted", "home-bluetooth-restricted-alert":
+            model.bluetoothAccess = .restricted
+        case "home-bluetooth-unavailable":
+            model.bluetoothAccess = .unavailable
         case "busy-create":
             model.busy = BusyState(title: String(localized: "Creating virtual machine"), detail: String(localized: "Setting up Andarium with \(Formats.size(gib: 16))."), progress: 0.42)
         case "busy-erase":
@@ -437,13 +474,8 @@ struct AppEntry {
             // The same notice over an earlier step, as a start stuck on the disk shows it.
             slowBoot(stage: 2, seconds: 184)
         case "boot-jit":
-            model.jitOn = true
             model.preparingJit = true
             boot(.normal, stage: 0, seconds: 3)
-        case "boot-jit-fallback":
-            model.jitOn = true
-            model.jitLastStart = .noDebugger
-            boot(.normal, stage: 1, seconds: 4)
         case "session", "session-closed-left", "session-tip", "session-tip-left", "session-open", "session-keyboard", "session-stats",
              "session-power", "session-setup", "session-off", "session-left", "session-volume",
              "session-graphics-notice", "session-edges-notice", "session-thermal-notice", "session-network-cellular",
@@ -495,9 +527,10 @@ struct AppEntry {
             model.previewTextMessage(screen)
         case "settings", "settings-medium", "settings-adb-off", "settings-adb-no-address", "settings-adb", "settings-stats",
              "settings-side-keys", "settings-feedback",
-             "settings-text-message", "settings-accessibility", "settings-accessibility-left",
+             "settings-text-message", "settings-accessibility",
              "settings-performance", "settings-performance-menu", "settings-performance-off",
              "settings-performance-hot", "settings-performance-hot-off", "settings-performance-120",
+             "settings-background-pause", "settings-background-media", "settings-background-picture",
              "install-apk", "install-parts", "install-legacy", "install-done", "install-failed", "install-not-apk",
              "install-app-bundle", "bug-report", "install-data", "install-done-without-data", "install-done-data-not-placed", "install-done-container",
              "install-encrypted", "install-damaged-or-encrypted", "install-no-app", "install-damaged", "install-missing-split",
@@ -514,6 +547,12 @@ struct AppEntry {
                 session.adb = true
             case "settings-adb-off":
                 session.usbDebugging = false
+            case "settings-background-pause":
+                model.guest?.background = .pause
+            case "settings-background-media":
+                model.guest?.background = .media
+            case "settings-background-picture":
+                model.guest?.background = .pictureInPicture
             default:
                 break
             }
@@ -525,8 +564,7 @@ struct AppEntry {
                 settings: !operation,
                 settingsLarge: Self.settingsScrolls.keys.contains(screen) || screen == "settings",
                 settingsScroll: Self.settingsScrolls[screen],
-                oldAppsPage: screen.hasPrefix("settings-old-apps-"),
-                leftEdge: screen == "settings-accessibility-left"
+                oldAppsPage: screen.hasPrefix("settings-old-apps-")
             )
             model.phase = .running(.normal)
             // The real operation lasts a few seconds, too short for a
@@ -654,7 +692,7 @@ struct AppEntry {
         case "bug-report":
             return BusyState(
                 title: String(localized: "Creating bug report"),
-                detail: String(localized: "The virtual machine is collecting its logs and state. This can take several minutes."),
+                detail: String(localized: "This can take several minutes."),
                 progress: 0.6, cancel: cancel
             )
         case "install-parts":
@@ -861,6 +899,8 @@ struct AppEntry {
             model.permissionPrompt = .location
         case "home-camera-alert", "home-camera-restricted-alert", "home-camera-ask":
             model.setCamera(true)
+        case "home-bluetooth-alert", "home-bluetooth-restricted-alert":
+            model.setBluetooth(true)
         case "erase":
             model.confirmingErase = true
         case "info", "info-acknowledgements", "info-license", "info-license-gpl", "whatsnew-info",

@@ -56,6 +56,7 @@ target_link_libraries(uml_android_release_identity_tests PRIVATE UML::AndroidBoo
 add_dependencies(uml_android_release_identity_tests uml_android_release_fixture)
 uml_add_unit_test(NAME android-release-identity
     COMMAND uml_android_release_identity_tests ${_uml_android_fixture_dir}
+        ${PROJECT_SOURCE_DIR}/tests/support/android/release_identity_cases.txt
     LABELS android;device)
 
 # The data disk of an image boot, which the runtime makes: its tables against

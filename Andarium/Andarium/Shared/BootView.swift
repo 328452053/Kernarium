@@ -145,7 +145,7 @@ struct BootView: View {
             steps[0] = Step(title: steps[0].title, detail: detail, seconds: 0)
         }
         if model.preparingJit {
-            steps[0] = Step(title: steps[0].title, detail: JitStatus.preparing, seconds: 0)
+            steps[0] = Step(title: steps[0].title, detail: JitStatusLook.preparing.title, seconds: 0)
         }
         // A start with root that puts the Magisk app in the guest has one more
         // step, after Startup; no other start does (`RootAppStep`).
@@ -250,21 +250,6 @@ struct BootView: View {
                 .modifier(BootPanel(dimmed: dimmed, radius: 22))
             }
 
-            if let sentence = model.jitLastStart?.fallbackSentence {
-                Label {
-                    Text(sentence)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                } icon: {
-                    Image(systemName: "bolt.slash.fill")
-                        .foregroundStyle(Color.accentColor)
-                }
-                .padding(16)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .modifier(BootPanel(dimmed: dimmed, radius: 22))
-            }
-
             // Last, below every sentence the boot says of itself.
             if NoGoogleNotice.showsOnBoot(kind, firstBootPending: model.bootStartedUnfinished) {
                 NoGoogleBootNote()
@@ -313,7 +298,7 @@ struct BootView: View {
                     .foregroundStyle(Color.accentColor)
             }
             .accessibilityAddTraits(.isHeader)
-            Text("The virtual machine is still starting. You can keep waiting, or stop it. To start it again after stopping, close Andarium in the App Switcher and open it again.")
+            Text("You can keep waiting, or stop it. To start again after a stop, close and reopen Andarium.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

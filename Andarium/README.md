@@ -46,7 +46,8 @@ project names no team.
 Mac in Designed for iPad mode). It embeds the Android runtime frameworks and
 carries the system image. The guest runs while Andarium is in the foreground
 and is paused when it leaves, except while Android's own media plays on an image
-that passes it through ([Background](#runtime)). It runs one scene
+that passes it through, and while a Picture in Picture window shows it
+([Background](#runtime)). It runs one scene
 and one guest per process, and needs the increased memory limit and extended
 virtual addressing entitlements (`Config/Andarium.entitlements`). The model
 and the runtime belong to the process (`AndariumProcess`), so a scene that
@@ -285,7 +286,20 @@ with no record is refused.
 A developer build can stage an unsigned proof image instead
 (`stage-system-image.py --release DIR --unsigned-proof`), whose manifest stays
 a proof's, completed from the tracked image line and the accepted Android
-kernel, and which a Release archive refuses. The
+kernel, and which a Release archive refuses. A proof image runs with its own
+private AOT artifact, the one `tools/aot/release_artifact.py build --release
+DIR` makes from the proof as built, or from the staged directory: a proof
+that commits to its disk (`producer.system_disk_sha256`) is staged with the
+digest of the proof as built, recorded only after the staged copy of the disk
+was hashed and verified (`proof_staging.staged_disk_sha256`), and its launch
+accepts either manifest digest; a directory staged without that record is
+named by its own manifest alone, and one whose recorded disk digest the layout
+contradicts (`guest/` refreshed with another disk) is named by nothing, so no
+artifact matches it.
+`--aot-artifact DIR` compares the artifact, its blob's own header included,
+with the staged release before anything is staged and refuses another's, and
+an artifact that does not match is reported at the start (`Darwin AOT: not
+entered:`). The
 application starts it only on a fresh or isolated guest instance
 (`ANDARIUM_GUEST_INSTANCE`): a guest with data of another system cannot start
 until it is erased, and nor can a guest made from a proof start another system.
@@ -302,6 +316,10 @@ xcodebuild test -project Andarium/Andarium.xcodeproj -scheme Andarium \
     -only-testing:AndariumTests
 ```
 
+The scheme's test action asks the Simulator's runtime for its null audio
+output, so the run makes no sound on the Mac
+([`docs/testing.md`](../docs/testing.md#apple-builds-and-kernarium)).
+
 The `Andarium` scheme also builds for the Simulator with the software
 renderer: build the `kernarium-ios-simulator-android` runtime preset, package
 it with `package-ios-frameworks.sh --sdk simulator --runtimes android` and
@@ -311,18 +329,18 @@ destination rules).
 
 ### Configurations
 
-The project has Debug and Release. Release is the distributed build, with its
-JIT option; it reads the automation environment and prints the console lines
-the iPad harness reads, as Debug does. A launch that sets no `ANDARIUM_` or
+The project has Debug and Release. Release is the distributed build; it reads
+the automation environment and prints the console lines the iPad harness
+reads, as Debug does. A launch that sets no `ANDARIUM_` or
 `KERNARIUM_` name uses none of that.
 
 - The launch environment (`Live/LaunchEnvironment.swift`), the harness's
   console lines (`Shared/ConsoleReport.swift`), the launch's deferred work
   (create, erase, start), the isolated guest instance and the UI tests' probes
   are in both configurations.
-- The JIT's policy and words (`Shared/Jit.swift`), debugger side
-  (`Live/JitDebugger.swift`) and Home row are in the application and not in
-  AndariumCore.
+- The JIT's status and policy (`Shared/Jit.swift`), its row
+  (`Shared/JitStatusRow.swift`) and debugger side (`Live/JitDebugger.swift`)
+  are in the application and not in AndariumCore.
 - The document picker of Install APK, of the file browser's Import and of
   Send feedback's Files is the one in copy mode
   (`Shared/CopyDocumentPicker.swift`): it moves each copy at once into a folder
@@ -382,13 +400,28 @@ the iPad harness reads, as Debug does. A launch that sets no `ANDARIUM_` or
   executable or of an embedded framework (the guest's sections are not host
   code); the linker's debug map in an embedded framework; a test bundle or the
   frameworks that run tests (XCTest, XCUIAutomation, Swift Testing and the
-  SDK's other test frameworks), embedded or only named by a load command; and a
-  linked test-support library (`AndariumCoreTestSupport`). It refuses an update
-  address the notice cannot read and the example host of
+  SDK's other test frameworks), embedded or only named by a load command; a
+  linked test-support library (`AndariumCoreTestSupport`); and the name of a
+  setting that only the Simulator's runtimes read (`KERNARIUM_AUDIO_OUTPUT`). It
+  refuses an update address the notice cannot read and the example host of
   `Update.local.xcconfig.example` (see [Update notice](#update-notice)).
 - [Send feedback](#send-feedback) is carried by Release and Debug alike when
   the receiver is in the ignored `Config/Feedback.local.xcconfig`; an archive
   made without it has none, and its Info is the plain button.
+- Bluetooth for the guest ([Bluetooth controller](#runtime)) is compiled into
+  Debug builds only: `BLUETOOTH_CONDITION` in `Config/Andarium.xcconfig` is
+  `ANDARIUM_BLUETOOTH` there and empty in Release, and every Core Bluetooth
+  file of `Live/` sits under that condition. The `Andarium` target's Debug
+  configuration alone carries `NSBluetoothAlwaysUsageDescription` (the prompt's
+  text, with its translations in `InfoPlist.xcstrings`; `scripts/localization.py`
+  reads a key set for one configuration as a permission text of the target);
+  `AndariumPreview`'s Debug configuration inherits the condition but
+  has no `Live/` code and no usage key. `check-release-archive.py` refuses
+  an archive whose Info.plist has `NSBluetoothAlwaysUsageDescription` or
+  `NSBluetoothPeripheralUsageDescription`, or whose executable, embedded
+  framework or dylib beside the executable loads `CoreBluetooth.framework`
+  (strong or weak), until its `BLUETOOTH_SHIPS` constant says the feature
+  ships.
 
 An archive is made after the steps of [Build](#build), with
 `xcodebuild -project Andarium/Andarium.xcodeproj -scheme Andarium archive`.
@@ -717,7 +750,8 @@ memory and says to lower it; the settings offer only sizes the process's
 address space holds, so this is a fallback.
 
 - **Background.** A guest left behind the screen is paused (`PauseController`),
-  except in the media mode (`BackgroundMode.media`): while an Android app plays
+  except in the media mode (`BackgroundMode.media`) and in Picture in Picture
+  (below): while an Android app plays
   local media and its sound reaches the host's output (`MediaRule`), the guest
   keeps running with its screen off (the power key, the GPU held, the vCPUs
   throttled, the page cache trimmed), its storage is
@@ -764,10 +798,37 @@ address space holds, so this is a fallback.
   prepared) is registered paused and boots at the return, not before
   (`LaunchHold`); a leave before the boot went holds it again. One after it went,
   inside the runtime's own start-up, reaches no guest yet: the runtime's first
-  boot runs as asked and gives the host no registration signal. Nothing
-  else keeps the process running: the `audio`
-  background mode of `Config/Info.plist` is the only one, and a guest whose
-  sound has no media session behind it (a game) is paused at the edge. The
+  boot runs as asked and gives the host no registration signal. A guest whose
+  sound has no media session behind it (a game) is paused at the edge in the
+  media mode. Picture in Picture keeps the guest for a window of its own,
+  whether or not media plays, and no grace period ends it. Picture in Picture
+  (`BackgroundMode.pictureInPicture`) holds the GPU at
+  the edge and waits 3 s for iOS to show a floating window of Android's display
+  (`GuestPictureInPicture`, in `GuestHost`; its playback session does not mix
+  with other audio, so Now Playing works); once it shows, iOS keeps the GPU and
+  the process, the guest runs throttled with its page cache trimmed and Android's
+  screen on. Closing the window, a window that does not show, a call, a route
+  lost that nothing could end, a pause for space and the return end it. In
+  both running modes the microphone stays closed in the
+  background, a call pauses the guest, and the Now Playing passthrough stays;
+  a call that has not ended, a Pause that Android has not obeyed and a route
+  lost that nothing could end at the edge pause the guest instead of keeping it
+  for a window. A call ends at the interruption's own end, or at the
+  return when CallKit's observer (`LiveCallProbe`) says none is connected: iOS
+  tells an application suspended through a call nothing of its end. The
+  observer is asked again at every input and tells the policy when a call
+  begins or ends. No guest is kept running while it says a call is connected,
+  whatever the audio session reported: not at an edge, not for a stream that
+  starts, not by a change of mode, and one already kept is paused when a call
+  begins. A call that ends away starts nothing. Where it says no call, an
+  interruption whose end the audio session never delivered does not stand;
+  where it cannot be asked (the Simulator, an iPad application on a Mac), the
+  interruption stands until its own end. A Play from the Lock Screen wakes a guest paused
+  behind the edge in the media mode only: in Picture in Picture a paused guest
+  stays paused, and the commands reach Android while it is kept. The mode is
+  read at each edge, so a change applies at the next. The `audio` background mode
+  of `Config/Info.plist` and the Picture in Picture window are what keep the
+  process running. The
   output's state comes from the runtime's audio-activity query, and iOS's
   interruptions and route loss from the application's own observers
   (`AudioActivityBridge`, `AudioSessionObserver`). A session that says
@@ -936,16 +997,16 @@ address space holds, so this is a fallback.
   default and keeps nothing; `ANDARIUM_HEAT_LIMIT` (`1` or `0`) states it for
   the run ([Automation](#automation)).
   Home's Performance section has "120 Hz" (`HighRefreshPreference`, off by
-  default) above JIT, drawn only where the screen shows at least 100 frames a
+  default) below JIT's status, drawn only where the screen shows at least 100 frames a
   second (an iPhone Pro, an iPad Pro; a screen between 61 and 99 does not
   qualify), where the display size the next start would have can carry the 120
   Hz mode, and never on a Mac or Vision Pro; Settings has no row of it,
   because Home, which shows only while no guest runs, is where the guest's
   configuration is. The section is one heading over a group for each setting
-  that has an explanation (120 Hz, AOT, JIT), each a panel of the switch with
-  its note beneath it, closer together than two sections are. The heading is
-  drawn when one of the groups is, and a group that is not offered leaves out
-  its note too.
+  that has an explanation (JIT's status, 120 Hz, AOT), each a panel with its
+  note beneath it where it has one, closer together than two sections are. The
+  heading is drawn when one of the groups is, and a group that is not offered
+  leaves out its note too.
   Turned on, the next start of Android asks the runtime for the 120 Hz display
   ([Display refresh rate](../Kernarium/README.md#display-refresh-rate)); a
   change applies at that start. The runtime
@@ -980,20 +1041,84 @@ address space holds, so this is a fallback.
   owns the relay.
 - **Bluetooth controller.** `AndariumCore` carries the emulated LE controller
   that the Android guest's Bluetooth stack talks to over the guest HAL's vsock
-  stream on port 5561 (`HciController`; the wire is `BluetoothWire`, whose golden
-  frames in `tests/unit/andarium/fixtures` the HAL's test shares). It answers
-  every HCI command at once and never waits for the radio, which it reaches only
-  through `HciLinkLayer` (address-based; the layer keeps the radio's keys, posts
-  its results instead of calling back from inside its own call, and answers each
-  connect attempt at most once) and reports every close to its owner through `onClose`. The
-  guest is hostile: each length, count and table it
-  drives has a named bound in `BluetoothLimits`, and a stream that breaks the
-  format or a bound is closed (`BluetoothViolation`) and opened again with a
-  backoff, not after a third such close in a run. Logs and counters carry
-  numbers and classes, never an address, a name or a value. The application
-  does not start it. The package's test-only `andarium-bluetooth-probe` runs it
-  with no radio against a TCP port that the macOS launcher's `--vsock-forward`
-  points at the guest's stream.
+  stream on port 5561 (`HciController`; the wire is `BluetoothWire`, whose
+  golden frames in `tests/unit/andarium/fixtures` the HAL's test shares). It
+  answers every HCI command at once and never waits for the radio, which it
+  reaches only through `HciLinkLayer` (address-based; the layer keeps the
+  radio's keys, posts its results instead of calling back from inside its own
+  call, and answers each connect attempt at most once) and reports every close
+  to its owner through `onClose`. The guest is hostile: each length, count and
+  table it drives has a named bound in `BluetoothLimits`, and a stream that
+  breaks the format or a bound is closed (`BluetoothViolation`) and opened
+  again with a backoff, not after a third such close in a run. Logs and
+  counters carry numbers and classes, never an address, a name or a value.
+  `BluetoothBridge` is the layer under it. It turns each advertisement the
+  radio hears into advertising data and a scan response, names a peer for the
+  guest by a static random address derived from the peer's key and the
+  installation's salt, speaks the fixed L2CAP channels, refuses pairing, and
+  serves ATT from a table of the connected peer's services (synthetic GAP and
+  GATT services first, the peer's after, with the Client Characteristic
+  Configuration the guest's subscriptions go through). It reaches the radio
+  only through `BluetoothRadio`, hears it only through `BluetoothRadioEvents`
+  (the radio's own calls into it are deferred, and a radio that answers late,
+  twice or never is tolerated), says once that the guest needs the radio (at
+  its first scan or connect, so that the radio can create its central manager
+  only then), numbers each connect and discovery so that the radio's answers
+  name the one they answer (the radio's obligations are in `Radio.swift`), and
+  asks for no wake while no link, scan or procedure is open. The radio itself
+  is the application's; the package's
+  `ScriptedRadio` (in `AndariumCoreTestSupport`) is a room of virtual
+  peripherals for tests. The package's test-only `andarium-bluetooth-probe`
+  runs the controller and the bridge over a scripted radio against a TCP port
+  that the macOS launcher's `--vsock-forward` points at the guest's stream.
+
+  A Debug build of the application on a device runs it
+  (`ANDARIUM_BLUETOOTH`, [Configurations](#configurations)), for a run that
+  asks for it: the guest's Bluetooth switch is on, iOS allows Bluetooth, the
+  Android release offers it (`ReleaseBootOptions.bluetooth`) and this is not
+  the Simulator, which has no radio and never makes a central manager
+  (`BluetoothStart`). `BluetoothSession` is the run's one object: each boot
+  gets its own radio, gate, bridge, controller and stream, and its counters
+  and the run's totals are what the bug report says. The first round of
+  attempts to open the guest's stream starts with the boot, tries every
+  250 ms and gives up 60 s after boot completed (one log line; an open that
+  succeeds later is closed); a stream that closes is reopened after the
+  controller's backoff (0.5 s, doubling to 8 s), at 250 ms for 60 s and then
+  every 8 s, and the third violation close of a run ends all connecting for it
+  (a later boot still has its own counters). `CoreBluetoothRadio` is the radio, central role only:
+  the central manager is made at the first `radioNeeded` with iOS's power
+  alert on, no state restoration and no background mode, and a link iOS ends
+  stays ended (it never reconnects a peripheral). A connection callback of a
+  peripheral object the radio replaced is dropped (`PeripheralTable.isKept`).
+  The decisions Core
+  Bluetooth's callbacks make hard (which operation a callback answers, what
+  holds a connect back, what an id names, where a discovery stands) are the
+  package's pure types (`RadioAttribution`, `RadioAttributes`,
+  `DiscoveryChain`), tested without Core Bluetooth; `AndariumCore` never
+  imports it. `BluetoothRadioGate` scans only while Andarium is in front, holds
+  a first need for the radio until the return (the system's power alert is
+  never raised from the background; a return that a later update already
+  replaced starts nothing, and the check of the latest state the owner
+  submitted and the call that starts the work are one step, which the owner's
+  next submission waits for), and an absence of 180 s (the monotonic clock, which counts through sleep) ends
+  every link and pending connect: the guest hears the disconnections and
+  keeps its pending creates, and the return issues the scan and each pending
+  connect once (`BluetoothSessionPolicy`). The
+  controller's address and the salt are the installation's when the
+  runtime's Bluetooth file and identity file pass every rule of its reader
+  and the files show this start used them (`IdentityObservation`, seen before
+  the runtime prepares the installation and after: on a data disk that was
+  there, the same files hold the same pair; otherwise the values differ from
+  what was there, in files that replaced the old ones); they are made for the
+  run alone when no usable pair is saved, and a start whose files are not
+  shown to be the start's (a name that could not be looked at, a pair replaced
+  after the runtime read it, a new disk that kept the old pair) has no
+  controller, which the report counts (`ControllerIdentity.choose`). They are
+  masked in logs and reports like the other identifiers. The bug report
+  carries `andarium/bluetooth.txt` (`BluetoothReport`): the switch, iOS's
+  access, what the release offers, whether the run asked, and the counters of
+  the session, controller, bridge, gate and radio, as fixed words and
+  numbers.
 - **Location.** Location is a per-guest switch under Capabilities on Home,
   off for a new guest and for one stored before. iOS is asked, for
   when-in-use access, only when the person turns it on; Andarium has no
@@ -1098,6 +1223,30 @@ address space holds, so this is a fallback.
   `CameraGuestTests` boots one through this runtime on the synthetic camera and
   reads the vendor SKU, the camera IDs and the lens cover of a live and a
   blocked session.
+- **Bluetooth LE switch.** Bluetooth LE is a per-guest switch under Capabilities
+  on Home, after Camera and before Haptics; it is off for a new guest and for one
+  stored before. Its tile shows the Bluetooth mark, a template image of the
+  asset catalog (`BluetoothMark.imageset`, a stroke drawn from the mark's
+  geometry: SF Symbols has no public glyph for it), where the other rows show
+  symbols. The row exists only in a build that has Bluetooth
+  (`BluetoothFeature.compiledIn`, the Debug-only `ANDARIUM_BLUETOOTH` of
+  [Configurations](#configurations)) and only for a release that names it
+  (`ReleaseBootOptions.bluetooth`). iOS is asked only when the person turns it
+  on, by a Core Bluetooth manager made for the question with the power alert
+  off and let go as it answers (`SystemBluetoothSource`); reading the access,
+  at launch, whenever Andarium becomes active and as a start reads it, asks
+  nothing and makes none. The switch is read once, when the guest starts, and
+  asks the runtime for Bluetooth only while it is on and iOS allows it (the
+  start rule of the [Bluetooth controller](#runtime)). The row is dimmed and
+  says why when iOS refuses or the device restricts Bluetooth, and turning it
+  on then explains why and, for a refusal, offers Settings; access the person
+  gives there turns the switch they tapped on when Andarium is active again.
+  Where the device has no Bluetooth (the Simulator, which never makes a
+  manager) the row is off and disabled with a note and keeps the person's
+  choice. The preview shows each state (`-screen home-bluetooth-on`, `-denied`,
+  `-restricted`, `-unavailable`, `-alert`, `-restricted-alert` and
+  `-not-offered`). The information block of a feedback mail ends with a line
+  for it, in English.
 - **Root.** Root is a per-guest switch in a section of its own on Home, after
   Capabilities (`RootSection`; the guest's `RootState`, off for a new guest and
   for one stored before). Home shows only while Android is stopped, so a change
@@ -1290,41 +1439,65 @@ address space holds, so this is a fallback.
   nor the memory default counts the display's pixels.
 - **Background.** Home's Background section (`BackgroundSection`) has "When
   you leave", a menu of the modes that work on the image (`BackgroundModeOffer`:
-  Pause Android, and Keep media playing where the media passes through), with
-  the mode in force under the title and its note under the panel. It is drawn
-  only where there is a choice, below Performance. The choice is the guest's
-  own (`Guest.background`, Keep media playing by default) and applies at the
-  next edge; a stored mode that does not work (Picture in Picture and Keep
-  running are not offered) is kept and in force as Pause. The Preview screens
-  `home-background`, `home-background-pause` and `home-background-no-bridge`
-  show it.
-- **JIT.** A build on a device has a JIT row in Home's Performance section,
-  off until the person turns it on and kept for the install
-  (`JitPreference`). An iOS
+  Pause Android; Keep media playing where the media passes through; Picture in
+  Picture where the system supports it, `HostDevice.supportsPictureInPicture`),
+  with the mode in force under the title and its note under the panel. It is
+  drawn only where there is a choice, below Performance. The choice is the
+  guest's own (`Guest.background`, Keep media playing by default) and applies at
+  the next leave; a stored mode that does not work on the device or the image is
+  kept and in force as Pause, and a stored value that is no mode takes the
+  default. In a normal session Settings has a
+  Background section of its own, below the others and drawn where Home's is, with
+  Home's row (`BackgroundRows`: the same view and words over the same stored
+  choice, so the two agree). The choice can change while Android runs: the leave
+  after reads it, the window is armed for Picture in Picture or let go of, and a
+  call or a Pause Android has not obeyed stand across the change. The Preview
+  screens `home-background`, `home-background-pause`, `home-background-picture`,
+  `home-background-no-bridge`, `home-background-mac`,
+  `home-background-mac-picture`, `settings-background-pause`,
+  `settings-background-media` and `settings-background-picture` show it.
+- **JIT.** A build on an iPhone or an iPad has a JIT status as the first group
+  of Home's Performance section, drawn only once a virtual machine exists and
+  never on the Simulator, a Mac or a Vision Pro; there is no switch
+  (`JitStatus`, one value, with the row in `Shared/JitStatusRow.swift`). An iOS
   device gives the JIT its executable memory only through a debugger attached to
   the process ([`docs/architecture.md`](../docs/architecture.md#executable-code)):
-  the person assigns StikDebug's universal script to Andarium once in StikDebug
-  and opens Andarium from it. StikDebug spins until its request is served and
-  the system ends it within a minute, so Andarium asks as it opens
-  (`AppModel.prepareJitAtLaunch`), on a worker, and Home does not wait for it.
-  With the row on it prepares the memory for the guest, or for the guest Create
-  offers when there is none yet, and the debugger leaves within seconds; with
-  the row off it tells the debugger to leave at once, and turning the row on
-  later in that process says to open Andarium from StikDebug. A start uses the
-  memory prepared at launch (or waits for the attempt, with "Preparing JIT" on
-  the boot screen) and boots on the JIT engine; without a debugger, or if the
-  preparation fails, it boots on gadgets and says why on the boot screen and
-  under the row. The note's ready sentence shows only while the row is on. A
-  guest changed after the memory was prepared needs Andarium
-  opened from StikDebug again, and the memory stays wired for the process
-  whether the start uses it or not (the runtime's GPU plan counts it). No
-  debugger request is made while none is attached, and one that goes unanswered
-  because the debugger vanished is a start on gadgets, never a crash. Starting a
-  Debug build from Xcode attaches lldb, which would stop at the request, so
-  Debug serves the request only when the launch says a servicing debugger is
-  attached (`ANDARIUM_JIT_DEBUGGER=1`). `ANDARIUM_JIT` (`1` or `0`) states the
-  row for a harness launch, which keeps nothing; a launch with another setting
-  starts it off. The JIT compiles every process's code again for itself
+  the person opens Andarium from StikDebug, or attaches StikDebug to the running
+  Andarium, with StikDebug's universal script, and the JIT turns on by itself.
+  StikDebug spins until its request is served and the system ends it within a
+  minute, so Andarium asks an attached debugger at once
+  (`AppModel.prepareJitIfAttached`), on a worker, and Home does not wait for it:
+  when it opens, when it becomes the active application with Home showing, when
+  Home's group appears and at a start, and never while the guest runs. It asks
+  once for each answer a retry could change. It prepares the memory for the
+  guest, or for the guest Create offers when there is none yet, and the debugger
+  leaves within seconds. The status is Off (nothing is attached, or a debugger
+  left before it answered), Preparing, Active, Needs reopen or Failed (a debugger
+  answered and the memory could not be prepared, for the rest of the process).
+  The memory is prepared once per process and stays wired, whether a start uses
+  it or not (the runtime's GPU plan counts it). The loader asks the runtime
+  whether it holds the guest as it is (`jit_matches_prepared`, runtime API 49),
+  so a change of memory that leaves the gadget cache's budget as it was keeps
+  the status Active, and a change that does not (the vCPU count) says to close
+  Andarium and open it from StikDebug again, until the value is set back. A row
+  with a step opens the wiki's JIT page. A start on an Active status boots on
+  the JIT engine (with "Preparing JIT" on the boot screen while a request it
+  caught is under way); otherwise it boots on gadgets, and says nothing,
+  because the row said so before. No
+  request is made while no debugger is attached, and a debugger that vanishes
+  unanswered is a start on gadgets, never a crash. A debugger is asked only
+  where it serves the request, which an attached lldb would not (the request
+  stops every thread): a Release build asks any attached debugger unless the
+  launch says `ANDARIUM_JIT_DEBUGGER=0`, which is how a developer runs a Release
+  build under Xcode; a Debug build, started from Xcode with lldb attached, asks
+  only when the launch says `ANDARIUM_JIT_DEBUGGER=1` (the test harness's
+  stand-in debugger does). A harness launch states its engine:
+  `ANDARIUM_JIT=0` or `KERNARIUM_EXECUTION_ENGINE=gadgets` keeps the gadgets and
+  tells an attached debugger to leave, and `ANDARIUM_JIT=1` requires the JIT and
+  logs why when a start ran without it. Every start states the engine it runs
+  on to the runtime, so `KERNARIUM_EXECUTION_ENGINE=jit` asks for nothing
+  beyond what a debugger prepared. The JIT compiles every process's code
+  again for itself
   ([cold code](../darwin/cpu/arm64/jit/README.md#cold-code)), so an Android
   guest's boot, application launches and background work run several times
   slower than on gadgets, and a long single-process computation runs faster.
@@ -1332,8 +1505,8 @@ address space holds, so this is a fallback.
   translated ahead of time
   ([`docs/architecture.md`](../docs/architecture.md#ahead-of-time-code)). A
   build that embeds `UmlArm64Aot.framework` (what Acknowledgements reads) has an
-  AOT group in Home's Performance section, between the 120 Hz group and the
-  JIT group: a switch, on by default and kept for the install
+  AOT group in Home's Performance section, below the JIT and 120 Hz groups: a
+  switch, on by default and kept for the install
   (`TranslatedLibrariesPreference`), with the note beneath its panel; a fresh
   install and an update start on, and a harness launch starts on and keeps
   nothing. The choice is read at each start. Off, the boot request keeps the
@@ -1349,7 +1522,7 @@ address space holds, so this is a fallback.
   `andarium/start-current.txt` and `andarium/start-previous.txt`:
   `translated-libraries` is `on`, `off` or `unavailable` (a build without the
   framework), and `engine` is `jit` or `gadgets`, whichever ran: a start that
-  asked for the JIT and found no debugger says `gadgets`. A record of an
+  found the JIT not prepared says `gadgets`. A record of an
   earlier layout (`uml-start 1`) has no `engine` line, and its
   `translated-libraries` may say `not-used-with-jit`, the word a start on the
   JIT used while the JIT did not use the translated code. The
@@ -1856,7 +2029,10 @@ iOS's own Settings page there keeps Apple's 储存空间. Chinese says 你 and w
 number keeps its space before its unit. Bug report and session record text, log
 lines and technical names stay English. Text shown on a card, an alert or an
 overlay passes `String.keepingTogether`, so a number stays with its unit and a
-short quoted Chinese or Japanese name is not cut across two lines.
+quoted Chinese or Japanese name is not cut across two lines (up to
+`String.quotedNameLimit` characters, the longest the catalogs carry, which
+`LineBreaksTests` checks against them). The note under a row's title is shown
+whole: the row grows to the lines a translation or a narrow window needs.
 
 `scripts/localization.py check` is the catalogs' gate. After a build with
 `SWIFT_EMIT_LOC_STRINGS=YES`, `scripts/localization.py sync --check
@@ -1891,7 +2067,10 @@ reaches the guest as heat. `ANDARIUM_HEAT_LIMIT` (`1` or `0`) states
 Settings' "When hot" for the run: `0` tells the guest nothing of the heat.
 `ANDARIUM_HIGH_REFRESH` (`1` or `0`) states Home's "120 Hz" for the run.
 `ANDARIUM_AOT` (`1` or `0`) states Home's AOT row for the run, which keeps
-nothing. A UI test's probe session (`ANDARIUM_INPUT_PROBE`) that states the thermal state
+nothing; `run_ios_device_android.py` fails a run that states `1` when the
+console's `Darwin AOT:` line says the blob was not entered, at the guest's
+boot and again for the whole run, where every start needs a line of its own and
+a console that was truncated or replaced after the boot check fails the run. A UI test's probe session (`ANDARIUM_INPUT_PROBE`) that states the thermal state
 runs the thermal session against a stand-in for the guest's HAL, and its log
 says what the guest would be told (`heat told <severity>`).
 `ANDARIUM_FOLLOW_ORIENTATION` (`1` or `0`) states whether the guest follows the
@@ -1933,7 +2112,8 @@ filling the disk; a file `space-answer` there (`resume`, `shutdown` or
 `run_ios_device_android.py --engine jit` runs the guest on the JIT, with the
 stand-in debugger of `tests/integration/support/ios_jit_debugger.py` serving
 the request that StikDebug serves for a person (`--jit-debugger none` shows the
-fall back to gadgets).
+fall back to gadgets); `--engine gadgets` states `ANDARIUM_JIT=0`, so that the
+run keeps the gadgets whatever is attached.
 
 On an Apple silicon Mac, `xcodebuild test -scheme Andarium -destination
 'platform=macOS,variant=Designed for iPad'
