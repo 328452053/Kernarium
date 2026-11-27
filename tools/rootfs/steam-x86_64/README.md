@@ -48,8 +48,7 @@ re-hashes every prepared payload and reads every prepared source without the
 network, and reports what is missing.
 
 The lock does not yet pin the digest of each Debian suite's `InRelease` file, so
-a candidate trusts the snapshot service for it; that pin must be closed before a
-release is accepted.
+an image trusts the snapshot service for it, the accepted release included.
 
 ## Build
 
