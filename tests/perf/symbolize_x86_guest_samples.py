@@ -26,7 +26,7 @@ reported with the size and protection of the run of pages around it that the
 host sees; the host sees runs of pages, not the guest kernel's mappings, so a
 run may span several, and a capped one is a lower bound.
 
-usage: symbolize_x86_guest_samples.py PROFILE [--root LABEL=DIR ...]
+usage: symbolize_x86_guest_samples.py [PROFILE] [--root LABEL=DIR ...]
        [--code-map FILE_OR_DIR] [--top N] [--symbols N] [--json]
 Labels name where a tree lives: system (the system image), seed, data (the
 data disk) or any word.
@@ -745,7 +745,9 @@ def as_json(report: Report) -> dict:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("profile", type=pathlib.Path)
+    parser.add_argument("profile", type=pathlib.Path, nargs="?",
+                        help="the gadget engine's sample file; a JIT run "
+                        "has only its code map")
     parser.add_argument("--root", action="append", default=[],
                         metavar="LABEL=DIR",
                         help="a tree of files, labelled with where it lives")
@@ -756,6 +758,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="the symbols to list under each file")
     parser.add_argument("--json", action="store_true")
     arguments = parser.parse_args(argv)
+    if arguments.profile is None and arguments.code_map is None:
+        parser.error("name a profile, a code map or both")
     index = Index()
     for item in arguments.root:
         label, separator, directory = item.partition("=")
@@ -765,7 +769,8 @@ def main(argv: list[str] | None = None) -> int:
             parser.error(f"{directory} is not a directory")
         index.add_root(label, pathlib.Path(directory))
     try:
-        profile = read_profile(arguments.profile)
+        profile = (read_profile(arguments.profile) if arguments.profile
+                   else Profile({}, [], {}, {}, [], []))
         code_map = read_code_map(arguments.code_map) if arguments.code_map else None
     except (OSError, FormatError) as error:
         print(f"{error}", file=sys.stderr)

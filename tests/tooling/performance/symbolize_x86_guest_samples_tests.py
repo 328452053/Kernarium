@@ -400,6 +400,23 @@ class RankingTests(unittest.TestCase):
         self.assertEqual(document["rows"][0]["executed_bytes"], 0x40)
         self.assertEqual(document["guest_samples"], 9)
 
+    def test_a_code_map_alone_ranks_files_by_their_jit_entries(self) -> None:
+        elf_digest = tool.page_digest(file_page(self.elf, 1))
+        code_map = pathlib.Path(self.directory.name) / "jit.map"
+        code_map.write_bytes(code_map_bytes([(elf_digest, 0x10), (elf_digest, 0x20)]))
+        arguments = ["--code-map", str(code_map)]
+        for label, path in self.roots:
+            arguments += ["--root", f"{label}={path}"]
+        report = io.StringIO()
+        with contextlib.redirect_stdout(report):
+            self.assertEqual(tool.main(arguments + ["--json"]), 0)
+        document = json.loads(report.getvalue())
+        self.assertEqual(document["guest_samples"], 0)
+        self.assertEqual(document["rows"][0]["path"], "usr/lib/libalpha.so.1")
+        self.assertEqual(document["rows"][0]["jit_entries"], 2)
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            tool.main(arguments[2:])
+
     def test_bad_arguments_and_profiles_are_refused(self) -> None:
         profile = pathlib.Path(self.directory.name) / "profile.tsv"
         profile.write_text("block\t1\n")

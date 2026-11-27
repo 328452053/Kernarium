@@ -135,11 +135,13 @@ threshold.
   `PATH:HZ`, and the macOS x86-64 JIT records the entry blocks it compiles
   through FEXCore's code map when `DARWIN_UML_X86_JIT_CODE_MAP` names a file.
   Neither names a file of the guest: code is known by the content digest of
-  its 4 KiB pages. `symbolize_x86_guest_samples.py PROFILE --root LABEL=DIR...`
-  finds those pages in the ELF and PE files of an image tree or a data-disk
-  directory and ranks the files by share of samples, with each file's
-  sections, symbols, bytes of distinct executed code and compiled entry blocks;
-  pages no file has are listed as anonymous with their protection and size.
+  its 4 KiB pages. `symbolize_x86_guest_samples.py [PROFILE] [--code-map FILE]
+  --root LABEL=DIR...` finds those pages in the ELF and PE files of an image
+  tree or a data-disk directory and ranks the files by share of samples (a
+  JIT run has no samples and ranks by compiled entry blocks), with each file's
+  sections, symbols, bytes of distinct executed code and compiled entry
+  blocks; pages no file has are listed as anonymous with their protection and
+  size.
 
 ## Cache census
 
