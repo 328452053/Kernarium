@@ -6,8 +6,8 @@ The profile comes from the x86-64 gadget engine's guest sampler
 (DARWIN_UML_X86_GUEST_SAMPLES, darwin/cpu/x86_64/gadgets/guest_sampler.hpp)
 and, for the macOS x86-64 JIT, a FEXCore code map the embedding writes
 (DARWIN_UML_X86_JIT_CODE_MAP). Neither names a file: the host sees code only
-as pages of bytes. Each page is known by a content digest (two CRC-32 of its
-4 KiB, as zlib computes them; code_page_digest.hpp), and this tool finds the
+as pages of bytes. Each page is known by a content digest (the first eight
+bytes of the SHA-256 of its 4 KiB; code_page_digest.hpp), and this tool finds the
 same digest among the executable pages of the ELF and PE files under the
 trees given with --root. A sampled block then belongs to the file, section
 and symbol that page and offset lie in; where a file has no symbol the table
@@ -19,6 +19,11 @@ come from .symtab and .dynsym. PE files are placed by their section table
 symbols, by the export table: an export is the nearest one at or before the
 address, so it is an approximation. Nothing is fetched: no debug-info download
 and no symbol server.
+
+Input is untrusted: every count, size and extent of a profile, a code map or
+an ELF or PE header is checked before it is used, and a file that is not a
+regular file (a link, a pipe) is not opened. A bad profile or map is one
+error line and a non-zero exit; a bad file of a tree is skipped and counted.
 
 A page whose digest no file of the trees has is anonymous (a JIT's output, a
 page of a loader's relocated copy, or a file outside the trees). It is
@@ -45,9 +50,9 @@ import json
 import mmap
 import os
 import pathlib
+import stat
 import struct
 import sys
-import zlib
 
 PAGE = 4096
 IMAGE_SCN_MEM_EXECUTE = 0x20000000
@@ -65,15 +70,76 @@ CODE_MAP_EXECUTABLE = {(0xFFFF_FFFF_FFFF_FFFF, 0xFFFF_FFEE),
                        (0xFFFF_FFFF_FFFF_FFFF, 0xFFFF_FFEF)}
 
 
+RESERVED_DIGESTS = (0, 0xFFFFFFFFFFFFFFFF)
+
+
+def unreserved_digest(value: int) -> int:
+    """0 means "no digest" and all-ones is FEXCore's code-map sentinel."""
+    return 1 if value in RESERVED_DIGESTS else value
+
+
 def page_digest(page: bytes) -> int:
-    """The 64-bit content identity of one 4 KiB page: two CRC-32, the second
-    started from 0x9e3779b9, as code_page_digest.hpp computes it."""
-    digest = (zlib.crc32(page, 0x9E3779B9) << 32) | zlib.crc32(page, 0)
-    return digest or 1
+    """The 64-bit content identity of one 4 KiB page, as code_page_digest.hpp
+    computes it: the first eight bytes of its SHA-256, big-endian."""
+    return unreserved_digest(
+        int.from_bytes(hashlib.sha256(page).digest()[:8], "big"))
 
 
 class FormatError(ValueError):
     pass
+
+
+# The most of anything an input may claim, past which it is refused rather
+# than expanded.
+MAX_PROGRAM_HEADERS = 4096
+MAX_SECTION_HEADERS = 65535
+MAX_PE_SECTIONS = 96
+MAX_SYMBOL_TABLES = 4
+MAX_SYMBOL_BYTES = 1 << 28
+MAX_EXPORTS = 1 << 16
+MAX_PROFILE_BYTES = 1 << 30
+MAX_PROFILE_LINE = 1 << 20
+MAX_PROFILE_RECORDS = 1 << 24
+MAX_MAP_BYTES = 1 << 30
+MAX_MAP_FILES = 4096
+MAX_MAP_ENTRIES = 1 << 24
+MAX_MAP_NAME = 4096
+MAX_COUNT = (1 << 63) - 1
+MAX_WORD = (1 << 64) - 1
+
+
+def open_regular(path: pathlib.Path | str) -> tuple[int, os.stat_result]:
+    """A descriptor for a regular file, opened without following a link and
+    without waiting for a writer, with its status."""
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+    try:
+        descriptor = os.open(path, flags)
+    except OSError as error:
+        raise FormatError(f"cannot read {path}: {error.strerror}") from None
+    try:
+        status = os.fstat(descriptor)
+    except OSError as error:
+        os.close(descriptor)
+        raise FormatError(f"cannot read {path}: {error.strerror}") from None
+    if not stat.S_ISREG(status.st_mode):
+        os.close(descriptor)
+        raise FormatError(f"cannot read {path}: not a regular file")
+    return descriptor, status
+
+
+def merged_pages(extents: list[tuple[int, int]]) -> list[int]:
+    """The indexes of the pages that byte extents (offset, length) touch,
+    each page once, however the extents overlap."""
+    spans = sorted((offset // PAGE, (offset + length - 1) // PAGE)
+                   for offset, length in extents if length > 0)
+    pages: list[int] = []
+    last = -1
+    for first, final in spans:
+        first = max(first, last + 1)
+        if final >= first:
+            pages.extend(range(first, final + 1))
+            last = final
+    return pages
 
 
 # ---- ELF -------------------------------------------------------------------
@@ -100,51 +166,76 @@ class ElfFile:
 
     def __init__(self, data) -> None:
         self.data = data
-        if len(data) < 52 or data[:4] != b"\x7fELF" or data[5] != 1:
+        self._raw_sections: list[tuple] = []
+        size = len(data)
+        if size < 52 or data[:4] != b"\x7fELF" or data[5] != 1:
             raise FormatError("not a little-endian ELF file")
-        self.wide = data[4] == 2
         if data[4] not in (1, 2):
             raise FormatError("unknown ELF class")
-        machine = struct.unpack_from("<H", data, 18)[0]
-        if machine not in ELF_MACHINES:
-            raise FormatError("not an x86 ELF file")
-        self.machine = ELF_MACHINES[machine]
-        if self.wide:
-            (phoff, shoff) = struct.unpack_from("<QQ", data, 32)
-            (phentsize, phnum, shentsize, shnum, shstrndx) = \
-                struct.unpack_from("<HHHHH", data, 54)
-        else:
-            (phoff, shoff) = struct.unpack_from("<II", data, 28)
-            (phentsize, phnum, shentsize, shnum, shstrndx) = \
-                struct.unpack_from("<HHHHH", data, 42)
-        self.segments = self._segments(phoff, phentsize, phnum)
-        self.sections = self._sections(shoff, shentsize, shnum, shstrndx)
+        self.wide = data[4] == 2
+        if size < (64 if self.wide else 52):
+            raise FormatError("truncated ELF header")
+        try:
+            machine = struct.unpack_from("<H", data, 18)[0]
+            if machine not in ELF_MACHINES:
+                raise FormatError("not an x86 ELF file")
+            self.machine = ELF_MACHINES[machine]
+            if self.wide:
+                (phoff, shoff) = struct.unpack_from("<QQ", data, 32)
+                (phentsize, phnum, shentsize, shnum, shstrndx) = \
+                    struct.unpack_from("<HHHHH", data, 54)
+            else:
+                (phoff, shoff) = struct.unpack_from("<II", data, 28)
+                (phentsize, phnum, shentsize, shnum, shstrndx) = \
+                    struct.unpack_from("<HHHHH", data, 42)
+            self.segments = self._segments(phoff, phentsize, phnum)
+            self.sections = self._sections(shoff, shentsize, shnum, shstrndx)
+        except struct.error:
+            raise FormatError("truncated ELF header") from None
         self._symbols: list[tuple[int, int, str]] | None = None
         self._starts: list[int] = []
 
     def _segments(self, phoff: int, size: int, count: int) -> list[Segment]:
+        if count == 0:
+            return []
+        minimum = 56 if self.wide else 32
+        if size < minimum:
+            raise FormatError("program header entries are too small")
+        if count > MAX_PROGRAM_HEADERS:
+            raise FormatError("too many program headers")
+        if phoff + size * count > len(self.data):
+            raise FormatError("program headers lie past the end of the file")
         segments = []
         for index in range(count):
             at = phoff + index * size
-            if at + size > len(self.data):
-                break
             if self.wide:
                 kind, flags, offset, address, _, file_size = \
                     struct.unpack_from("<IIQQQQ", self.data, at)
             else:
                 kind, offset, address, _, file_size, _, flags = \
                     struct.unpack_from("<IIIIIII", self.data, at)
-            if kind == PT_LOAD:
-                segments.append(Segment(offset, file_size, address, flags))
+            if kind != PT_LOAD:
+                continue
+            # What a segment maps is checked against the file before any
+            # page of it is counted.
+            if flags & PF_X and file_size and \
+                    offset + file_size > len(self.data):
+                raise FormatError("a segment lies past the end of the file")
+            segments.append(Segment(offset, file_size, address, flags))
         return segments
 
     def _sections(self, shoff: int, size: int, count: int,
                   names_index: int) -> list[Section]:
+        # A section table the file cannot hold is as good as none: the
+        # segments place the code on their own.
+        minimum = 64 if self.wide else 40
+        if (count == 0 or shoff == 0 or size < minimum or
+                count > MAX_SECTION_HEADERS or
+                shoff + size * count > len(self.data)):
+            return []
         raw = []
         for index in range(count):
             at = shoff + index * size
-            if shoff == 0 or at + size > len(self.data):
-                break
             if self.wide:
                 fields = struct.unpack_from("<IIQQQQIIQQ", self.data, at)
             else:
@@ -154,7 +245,8 @@ class ElfFile:
         names = b""
         if 0 < names_index < len(raw):
             offset, length = raw[names_index][4], raw[names_index][5]
-            names = bytes(self.data[offset:offset + length])
+            if offset + length <= len(self.data):
+                names = bytes(self.data[offset:offset + length])
         sections = []
         for fields in raw:
             start = fields[0]
@@ -166,13 +258,9 @@ class ElfFile:
 
     def executable_pages(self) -> list[int]:
         """Indexes of the file's pages that an executable segment maps."""
-        pages: set[int] = set()
-        for segment in self.segments:
-            if segment.flags & PF_X and segment.file_size:
-                first = segment.offset // PAGE
-                last = (segment.offset + segment.file_size - 1) // PAGE
-                pages.update(range(first, last + 1))
-        return sorted(pages)
+        return merged_pages([(segment.offset, segment.file_size)
+                             for segment in self.segments
+                             if segment.flags & PF_X])
 
     def page(self, index: int) -> bytes:
         """The page as a mapping of the file holds it: zeros past the end."""
@@ -209,12 +297,23 @@ class ElfFile:
 
     def _load_symbols(self) -> list[tuple[int, int, str]]:
         found: dict[tuple[int, str], int] = {}
+        tables = 0
         for position, fields in enumerate(self._raw_sections):
             kind, link = fields[1], fields[6]
             if kind not in (SHT_SYMTAB, SHT_DYNSYM) or link >= len(self.sections):
                 continue
+            tables += 1
+            if tables > MAX_SYMBOL_TABLES:
+                break
             table = self.sections[position]
             names_section = self.sections[link]
+            # A table or its names that the file cannot hold, or that claim
+            # more than a symbol table can be, are not read.
+            if (table.size > MAX_SYMBOL_BYTES or
+                    names_section.size > MAX_SYMBOL_BYTES or
+                    table.offset + table.size > len(self.data) or
+                    names_section.offset + names_section.size > len(self.data)):
+                continue
             names = bytes(self.data[names_section.offset:
                                     names_section.offset + names_section.size])
             entry = 24 if self.wide else 16
@@ -269,6 +368,14 @@ class PeFile:
         self.data = data
         if len(data) < 0x40 or data[:2] != b"MZ":
             raise FormatError("not a PE file")
+        try:
+            self._parse(data)
+        except struct.error:
+            raise FormatError("truncated PE header") from None
+        self._exports: list[tuple[int, str]] | None = None
+        self._starts: list[int] = []
+
+    def _parse(self, data) -> None:
         (lfanew,) = struct.unpack_from("<I", data, 0x3C)
         if lfanew + 24 > len(data) or data[lfanew:lfanew + 4] != b"PE\0\0":
             raise FormatError("not a PE file")
@@ -284,30 +391,33 @@ class PeFile:
         if magic in (0x10B, 0x20B) and optional_size >= directory - optional + 8:
             self.export_rva, self.export_size = struct.unpack_from(
                 "<II", data, directory)
-        self.sections = []
+        if count > MAX_PE_SECTIONS:
+            raise FormatError("too many PE sections")
         table = optional + optional_size
+        if table + 40 * count > len(data):
+            raise FormatError("the PE section table lies past the end of the file")
+        self.sections = []
         for index in range(count):
             at = table + index * 40
-            if at + 40 > len(data):
-                break
             name, vsize, rva, raw_size, raw_offset = struct.unpack_from(
                 "<8sIIII", data, at)
             (flags,) = struct.unpack_from("<I", data, at + 36)
-            self.sections.append(PeSection(
-                name.rstrip(b"\0").decode("latin-1"), vsize, rva, raw_size,
-                raw_offset, flags))
-        self._exports: list[tuple[int, str]] | None = None
-        self._starts: list[int] = []
+            section = PeSection(name.rstrip(b"\0").decode("latin-1"), vsize,
+                                rva, raw_size, raw_offset, flags)
+            # What a section loads comes out of the file: the data must be
+            # there before a page of it is counted.
+            if section.executable and section.loaded_size and \
+                    raw_offset + section.loaded_size > len(data):
+                raise FormatError("a PE section's data lies past the end "
+                                  "of the file")
+            self.sections.append(section)
 
     def executable_pages(self) -> list[int]:
         """Indexes of the loaded image's pages that an executable section
         has data in."""
-        pages: set[int] = set()
-        for section in self.sections:
-            if section.executable and section.loaded_size:
-                pages.update(range(section.rva // PAGE,
-                                   (section.rva + section.loaded_size - 1) // PAGE + 1))
-        return sorted(pages)
+        return merged_pages([(section.rva, section.loaded_size)
+                             for section in self.sections
+                             if section.executable])
 
     def page(self, index: int) -> bytes:
         image = bytearray(PAGE)
@@ -355,11 +465,20 @@ class PeFile:
     def _load_exports(self) -> list[tuple[int, str]]:
         if not self.export_rva:
             return []
+        try:
+            return self._read_exports()
+        except struct.error:
+            return []
+
+    def _read_exports(self) -> list[tuple[int, str]]:
         header = self._read_rva(self.export_rva, 40)
         if len(header) < 40:
             return []
         (_, _, _, _, _, base, functions, names, address_of_functions,
          address_of_names, address_of_ordinals) = struct.unpack("<IIHHIIIIIII", header)
+        # No DLL has more exports than a 16-bit ordinal names.
+        if functions > MAX_EXPORTS or names > MAX_EXPORTS:
+            return []
         table = self._read_rva(address_of_functions, 4 * functions)
         name_table = self._read_rva(address_of_names, 4 * names)
         ordinal_table = self._read_rva(address_of_ordinals, 2 * names)
@@ -396,17 +515,21 @@ class IndexedFile:
 
     def locate(self, page: int, offset: int) -> tuple[str, str]:
         """The section and symbol (with its offset) at `offset` in the
-        indexed page `page`."""
-        if isinstance(self.image, ElfFile):
-            address = self.image.address_of(page * PAGE + offset)
-            if address is None:
-                return "?", ""
-            section = self.image.section_at(address)
-            symbol = self.image.symbol_at(address)
-        else:
-            address = page * PAGE + offset
-            section = self.image.section_at(address)
-            symbol = self.image.symbol_at(address)
+        indexed page `page`. A file that changed or went since it was
+        indexed has neither."""
+        try:
+            if isinstance(self.image, ElfFile):
+                address = self.image.address_of(page * PAGE + offset)
+                if address is None:
+                    return "?", ""
+                section = self.image.section_at(address)
+                symbol = self.image.symbol_at(address)
+            else:
+                address = page * PAGE + offset
+                section = self.image.section_at(address)
+                symbol = self.image.symbol_at(address)
+        except (FormatError, struct.error):
+            return "?", ""
         return section, f"{symbol[0]}+{symbol[1]:#x}" if symbol else ""
 
 
@@ -426,29 +549,34 @@ class Index:
             for name in sorted(files):
                 path = pathlib.Path(directory) / name
                 try:
-                    if path.is_symlink() or not path.is_file():
+                    # Links are not followed, and a file is opened as it
+                    # is checked: a link put in its place meanwhile is refused.
+                    if not stat.S_ISREG(os.lstat(path).st_mode):
                         continue
                     self.add_file(label, path, str(path.relative_to(root)))
-                except (OSError, FormatError, struct.error):
+                except (OSError, FormatError, struct.error, ValueError):
                     self.skipped += 1
 
     def add_file(self, label: str, path: pathlib.Path, shown: str) -> None:
         self.labels.setdefault(label, len(self.labels))
-        size = path.stat().st_size
-        if size < 64:
-            return
-        with open(path, "rb") as handle:
-            magic = handle.read(4)
+        descriptor, status = open_regular(path)
+        try:
+            size = status.st_size
+            if size < 64:
+                return
+            magic = os.pread(descriptor, 4, 0)
             if magic[:4] != b"\x7fELF" and magic[:2] != b"MZ":
                 return
-            with mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as data:
+            with mmap.mmap(descriptor, 0, access=mmap.ACCESS_READ) as data:
                 image: ElfFile | PeFile = ElfFile(data) \
                     if magic[:4] == b"\x7fELF" else PeFile(data)
                 digests = [(index, page_digest(image.page(index)))
                            for index in image.executable_pages()]
                 # The map closes with this block: symbols are read from the
                 # file again, in slices, when a lookup asks.
-                image.data = _LazyFile(path)
+                image.data = _LazyFile(path, status)
+        finally:
+            os.close(descriptor)
         if not digests:
             return
         identity = hashlib.sha256(b"".join(
@@ -467,23 +595,30 @@ class Index:
 
 
 class _LazyFile:
-    """The bytes of a large file, read in slices when a lookup asks."""
+    """The bytes of a large file, read in slices when a lookup asks. Each
+    slice opens the file the way the index did and is refused if the file is
+    not the one that was indexed."""
 
-    def __init__(self, path: pathlib.Path) -> None:
+    def __init__(self, path: pathlib.Path, status: os.stat_result) -> None:
         self.path = path
-        self.size = path.stat().st_size
+        self.size = status.st_size
+        self.identity = (status.st_dev, status.st_ino)
 
     def __len__(self) -> int:
         return self.size
 
     def __getitem__(self, key):
-        with open(self.path, "rb") as handle:
+        descriptor, status = open_regular(self.path)
+        try:
+            if (status.st_dev, status.st_ino) != self.identity or \
+                    status.st_size != self.size:
+                raise FormatError(f"{self.path} changed since it was indexed")
             if isinstance(key, slice):
                 start, stop, _ = key.indices(self.size)
-                handle.seek(start)
-                return handle.read(max(stop - start, 0))
-            handle.seek(key)
-            return handle.read(1)[0]
+                return os.pread(descriptor, max(stop - start, 0), start)
+            return os.pread(descriptor, 1, key)[0]
+        finally:
+            os.close(descriptor)
 
 
 # ---- the profile -----------------------------------------------------------
@@ -491,6 +626,7 @@ class _LazyFile:
 @dataclasses.dataclass
 class Block:
     count: int
+    epoch: int
     generation: int
     begin: int
     end: int
@@ -513,80 +649,202 @@ class PageInfo:
 class Profile:
     header: dict[str, int]
     blocks: list[Block]
-    pages: dict[tuple[int, int], PageInfo]
+    pages: dict[tuple[int, int, int, int], PageInfo]
     code: dict[int, list[tuple[int, int]]]
     host: list[tuple[int, str]]
     gadget: list[tuple[int, str]]
 
 
+def _decimal(text: str, what: str, limit: int = MAX_COUNT) -> int:
+    if not (text.isascii() and text.isdigit()) or len(text) > 20:
+        raise FormatError(f"{what} {text[:24]!r} is not a count")
+    value = int(text)
+    if value > limit:
+        raise FormatError(f"{what} {text} is out of range")
+    return value
+
+
+def _word(text: str, what: str) -> int:
+    try:
+        value = int(text, 0)
+    except ValueError:
+        raise FormatError(f"{what} {text[:24]!r} is not a number") from None
+    if not 0 <= value <= MAX_WORD:
+        raise FormatError(f"{what} {text[:24]!r} is out of range")
+    return value
+
+
 def read_profile(path: pathlib.Path) -> Profile:
+    descriptor, status = open_regular(path)
+    if status.st_size > MAX_PROFILE_BYTES:
+        os.close(descriptor)
+        raise FormatError(f"{path}: larger than {MAX_PROFILE_BYTES} bytes")
     header: dict[str, int] = {}
     blocks: list[Block] = []
-    pages: dict[tuple[int, int], PageInfo] = {}
+    pages: dict[tuple[int, int, int, int], PageInfo] = {}
     code: dict[int, list[tuple[int, int]]] = {}
     host: list[tuple[int, str]] = []
     gadget: list[tuple[int, str]] = []
-    for line in path.read_text(errors="replace").splitlines():
-        if line.startswith("# x86 guest code samples"):
-            for field in line.split("\t")[1:]:
-                key, _, value = field.rpartition(" ")
-                if value.isdigit():
-                    header[key] = int(value)
-            continue
-        if not line or line.startswith("#"):
-            continue
-        fields = line.split("\t")
-        kind = fields[0]
-        try:
-            if kind == "block":
-                blocks.append(Block(int(fields[1]), int(fields[2]),
-                                    int(fields[3], 0), int(fields[4], 0),
-                                    fields[5], int(fields[6], 0),
-                                    int(fields[7], 0)))
-            elif kind == "page":
-                pages[(int(fields[1]), int(fields[2], 0))] = PageInfo(
-                    int(fields[3], 0), fields[4], fields[5] == "1",
-                    int(fields[6], 0), int(fields[7], 0), fields[8] == "1")
-            elif kind == "code":
-                ranges = []
-                for item in fields[2].split(","):
-                    low, _, high = item.partition("-")
-                    ranges.append((int(low, 16), int(high, 16)))
-                code[int(fields[1], 0)] = ranges
-            elif kind == "host":
-                host.append((int(fields[1]), fields[2]))
-            elif kind == "gadget":
-                gadget.append((int(fields[1]), fields[2]))
-        except (IndexError, ValueError) as error:
-            raise FormatError(f"{path}: cannot read {line!r}: {error}") from None
+    records = 0
+    with os.fdopen(descriptor, "rb") as handle:
+        for raw in iter(lambda: handle.readline(MAX_PROFILE_LINE + 1), b""):
+            if len(raw) > MAX_PROFILE_LINE:
+                raise FormatError(f"{path}: a line is longer than "
+                                  f"{MAX_PROFILE_LINE} bytes")
+            line = raw.decode("utf-8", "replace").rstrip("\r\n")
+            if line.startswith("# x86 guest code samples"):
+                for field in line.split("\t")[1:]:
+                    key, _, value = field.rpartition(" ")
+                    if key and value.isascii() and value.isdigit() and \
+                            len(value) <= 20:
+                        header[key] = int(value)
+                continue
+            if not line or line.startswith("#"):
+                continue
+            records += 1
+            if records > MAX_PROFILE_RECORDS:
+                raise FormatError(f"{path}: more than {MAX_PROFILE_RECORDS} "
+                                  "records")
+            fields = line.split("\t")
+            kind = fields[0]
+            try:
+                if kind == "block":
+                    block = Block(
+                        _decimal(fields[1], "a sample count"),
+                        _decimal(fields[2], "an epoch"),
+                        _decimal(fields[3], "a generation"),
+                        _word(fields[4], "a block begin"),
+                        _word(fields[5], "a block end"),
+                        fields[6], _word(fields[7], "a thread"),
+                        _word(fields[8], "a digest"))
+                    if block.begin > block.end:
+                        raise FormatError("a block ends before it begins")
+                    if block.mode not in ("long64", "compat32"):
+                        raise FormatError(f"unknown mode {block.mode[:16]!r}")
+                    blocks.append(block)
+                elif kind == "page":
+                    run_begin = _word(fields[7], "a run begin")
+                    run_end = _word(fields[8], "a run end")
+                    if run_begin > run_end:
+                        raise FormatError("a run ends before it begins")
+                    if len(fields[5]) != 3 or \
+                            any(c not in "rwx-" for c in fields[5]):
+                        raise FormatError("a protection is not rwx or -")
+                    digest = _word(fields[4], "a digest")
+                    pages[(_decimal(fields[1], "an epoch"),
+                           _decimal(fields[2], "a generation"),
+                           _word(fields[3], "a page address"), digest)] = \
+                        PageInfo(digest, fields[5], fields[6] == "1",
+                                 run_begin, run_end, fields[9] == "1")
+                elif kind == "code":
+                    ranges = []
+                    for item in fields[2].split(","):
+                        low, _, high = item.partition("-")
+                        begin, end = int(low, 16), int(high, 16)
+                        if not 0 <= begin <= end <= PAGE:
+                            raise FormatError("an executed range is not "
+                                              "inside its page")
+                        ranges.append((begin, end))
+                    code[_word(fields[1], "a digest")] = ranges
+                elif kind == "host":
+                    host.append((_decimal(fields[1], "a sample count"), fields[2]))
+                elif kind == "gadget":
+                    gadget.append((_decimal(fields[1], "a sample count"), fields[2]))
+            except (IndexError, ValueError) as error:
+                raise FormatError(f"{path}: cannot read {line[:80]!r}: "
+                                  f"{error}") from None
     return Profile(header, blocks, pages, code, host, gadget)
 
 
-def read_code_map(path: pathlib.Path) -> dict[int, set[int]]:
-    """The entry blocks of FEXCore code maps: for each file id, which block
-    offsets were compiled. `path` is one file or a directory of them. The
-    embedding writes the page digest as the id and the offset within the
-    page."""
-    files = sorted(path.iterdir()) if path.is_dir() else [path]
-    entries: dict[int, set[int]] = collections.defaultdict(set)
-    for file in files:
-        data = file.read_bytes()
-        at = 0
-        while at + 12 <= len(data):
-            file_id, offset = struct.unpack_from("<QI", data, at)
-            marker = (file_id, offset)
-            if marker == CODE_MAP_EXTERNAL:
-                # The library's id and its path, padded to four bytes.
-                end = data.find(b"\0", at + 20)
-                if end < 0:
-                    break
-                at += (end + 1 - at + 3) & ~3
-            elif marker in CODE_MAP_EXECUTABLE:
-                at += 20
-            else:
-                entries[file_id].add(offset)
-                at += 12
-    return dict(entries)
+@dataclasses.dataclass
+class CodeMap:
+    """What FEXCore code maps hold: for each file id, which block offsets
+    were compiled, and how many page contents the recorder refused."""
+    entries: dict[int, set[int]]
+    refused: int = 0
+
+
+def _read_map(path: pathlib.Path, descriptor: int, status: os.stat_result,
+              result: CodeMap, budget: list[int]) -> None:
+    if status.st_size > MAX_MAP_BYTES:
+        os.close(descriptor)
+        raise FormatError(f"{path}: larger than {MAX_MAP_BYTES} bytes")
+    with os.fdopen(descriptor, "rb") as handle:
+        buffer = b""
+        while True:
+            chunk = handle.read(1 << 20)
+            buffer += chunk
+            at = 0
+            while at + 12 <= len(buffer):
+                file_id, offset = struct.unpack_from("<QI", buffer, at)
+                marker = (file_id, offset)
+                if marker == CODE_MAP_EXTERNAL:
+                    # The library's id and its name, padded to four bytes.
+                    if at + 20 > len(buffer):
+                        break
+                    end = buffer.find(b"\0", at + 20)
+                    if end < 0:
+                        if len(buffer) - at > MAX_MAP_NAME + 24:
+                            raise FormatError(f"{path}: a library name has "
+                                              "no end")
+                        break
+                    if end - at > MAX_MAP_NAME + 20:
+                        raise FormatError(f"{path}: a library name is too long")
+                    (library,) = struct.unpack_from("<Q", buffer, at + 12)
+                    name = buffer[at + 20:end]
+                    # The recorder's own note of what it did not name: a
+                    # library of id 0, which no page has.
+                    if library == 0 and name.startswith(b"refused "):
+                        digits = name[8:].decode("latin-1")
+                        if digits.isascii() and digits.isdigit() and \
+                                len(digits) <= 20:
+                            result.refused += int(digits)
+                    padded = (end + 1 - at + 3) & ~3
+                    if at + padded > len(buffer):
+                        break
+                    at += padded
+                elif marker in CODE_MAP_EXECUTABLE:
+                    if at + 20 > len(buffer):
+                        break
+                    at += 20
+                else:
+                    budget[0] -= 1
+                    if budget[0] < 0:
+                        raise FormatError(f"code maps hold more than "
+                                          f"{MAX_MAP_ENTRIES} blocks")
+                    result.entries.setdefault(file_id, set()).add(offset)
+                    at += 12
+            buffer = buffer[at:]
+            if not chunk:
+                break
+        if buffer:
+            raise FormatError(f"{path}: the map ends inside a record")
+
+
+def read_code_map(path: pathlib.Path) -> CodeMap:
+    """The entry blocks of FEXCore code maps. `path` is one file or a
+    directory of them; in a directory only regular files are read, and a link
+    or a pipe is left alone. The embedding writes the page digest as the id
+    and the offset within the page."""
+    result = CodeMap({})
+    budget = [MAX_MAP_ENTRIES]
+    try:
+        if os.path.isdir(path) and not os.path.islink(path):
+            names = sorted(os.listdir(path))
+            if len(names) > MAX_MAP_FILES:
+                raise FormatError(f"{path}: more than {MAX_MAP_FILES} files")
+            for name in names:
+                member = pathlib.Path(path) / name
+                if not stat.S_ISREG(os.lstat(member).st_mode):
+                    continue
+                descriptor, status = open_regular(member)
+                _read_map(member, descriptor, status, result, budget)
+        else:
+            descriptor, status = open_regular(path)
+            _read_map(path, descriptor, status, result, budget)
+    except OSError as error:
+        raise FormatError(f"cannot read {path}: {error.strerror}") from None
+    return result
 
 
 # ---- attribution -----------------------------------------------------------
@@ -607,6 +865,13 @@ class Row:
         default_factory=collections.Counter)
 
 
+# What the sampler counts when a table is full or a carrier cannot be
+# sampled, which the report says when any of it happened.
+LIMIT_KEYS = ("dropped blocks", "dropped pages", "dropped code",
+              "dropped host", "dropped gadgets", "skipped carriers",
+              "failed dumps")
+
+
 @dataclasses.dataclass
 class Report:
     rows: list[Row]
@@ -617,6 +882,11 @@ class Report:
     unmatched_executed_bytes: int
     unmatched_jit_entries: int
     top_host: list[tuple[int, str]]
+    # Guest samples the profile counted but its tables had no room to list.
+    lost_samples: int = 0
+    limits: dict[str, int] = dataclasses.field(default_factory=dict)
+    skipped_files: int = 0
+    refused_pages: int = 0
 
 
 def describe_size(size: int) -> str:
@@ -626,12 +896,18 @@ def describe_size(size: int) -> str:
     return f"{size} B"
 
 
+def percent(part: int, whole: int) -> str:
+    """`part` of `whole` to a tenth of a percent, in whole numbers."""
+    tenths = part * 1000 // max(whole, 1)
+    return f"{tenths // 10}.{tenths % 10}%"
+
+
 def attribute(profile: Profile, index: Index,
-              code_map: dict[int, set[int]] | None = None) -> Report:
+              code_map: CodeMap | None = None) -> Report:
     by_file: dict[int, Row] = {}
-    anonymous: dict[tuple[int, int, int, str], Row] = {}
+    anonymous: dict[tuple[int, int, int, int, str], Row] = {}
     unresolved = Row("unresolved", "-", "[page not described]")
-    guest = 0
+    listed = 0
     unattributed = 0
 
     def file_row(found: list[tuple[IndexedFile, int]]) -> tuple[Row, IndexedFile, int]:
@@ -645,7 +921,7 @@ def attribute(profile: Profile, index: Index,
         return row, file, page
 
     for block in profile.blocks:
-        guest += block.count
+        listed += block.count
         found = index.find(block.digest) if block.digest else []
         if found:
             row, file, page = file_row(found)
@@ -654,12 +930,15 @@ def attribute(profile: Profile, index: Index,
             row.sections[section] += block.count
             row.symbols[symbol or f"{section} (no symbol)"] += block.count
             continue
-        info = profile.pages.get((block.generation, block.begin - block.begin % PAGE))
+        info = profile.pages.get((block.epoch, block.generation,
+                                  block.begin - block.begin % PAGE,
+                                  block.digest))
         if info is None:
             unresolved.samples += block.count
             unattributed += block.count
             continue
-        key = (block.generation, info.run_begin, info.run_end, info.protection)
+        key = (block.epoch, block.generation, info.run_begin, info.run_end,
+               info.protection)
         label = (f"[anonymous {info.protection} {info.run_begin:#x}-{info.run_end:#x}, "
                  f"{'at least ' if info.capped else ''}"
                  f"{describe_size(info.run_end - info.run_begin)}]")
@@ -678,7 +957,7 @@ def attribute(profile: Profile, index: Index,
             unmatched_bytes += size
 
     unmatched_entries = 0
-    for digest, offsets in (code_map or {}).items():
+    for digest, offsets in (code_map.entries if code_map else {}).items():
         found = index.find(digest)
         if found:
             row, _, _ = file_row(found)
@@ -691,24 +970,42 @@ def attribute(profile: Profile, index: Index,
         rows.append(unresolved)
     rows.sort(key=lambda row: (-row.samples, -row.executed_bytes,
                                -row.jit_entries, row.path))
+    # The profile's own count of guest samples is the whole; the blocks it
+    # could list are what is attributed, and the rest were lost to a full
+    # table.
+    counted = profile.header.get("guest")
+    guest = max(counted, listed) if counted is not None else listed
     host_samples = profile.header.get("host", 0)
     return Report(rows, guest + host_samples, guest, host_samples, unattributed,
                   unmatched_bytes, unmatched_entries,
-                  sorted(profile.host, reverse=True)[:10])
+                  sorted(profile.host, reverse=True)[:10],
+                  lost_samples=guest - listed,
+                  limits={key: profile.header[key] for key in LIMIT_KEYS
+                          if profile.header.get(key)},
+                  skipped_files=index.skipped,
+                  refused_pages=code_map.refused if code_map else 0)
 
 
 def render(report: Report, top: int, symbols: int) -> str:
     lines = []
     total = max(report.guest_samples, 1)
     lines.append(f"guest samples {report.guest_samples}, host samples "
-                 f"{report.host_samples} ({100.0 * report.host_samples / max(report.total_samples, 1):.1f}% "
-                 f"of all), not in a file {report.unattributed_samples} "
-                 f"({100.0 * report.unattributed_samples / total:.1f}% of guest)")
+                 f"{report.host_samples} "
+                 f"({percent(report.host_samples, report.total_samples)} of all), "
+                 f"not in a file {report.unattributed_samples} "
+                 f"({percent(report.unattributed_samples, total)} of guest)")
+    if report.lost_samples:
+        lines.append(f"{report.lost_samples} guest samples "
+                     f"({percent(report.lost_samples, total)}) were counted "
+                     "but not listed: the profile's tables were full")
+    if report.limits:
+        lines.append("profile limits reached: " + ", ".join(
+            f"{key} {value}" for key, value in report.limits.items()))
     lines.append(f"{'rank':>4} {'share':>6} {'samples':>8} {'kind':<6} "
                  f"{'where':<8} {'code bytes':>10} {'jit entries':>11} "
                  f"{'content id':<16}  path")
     for rank, row in enumerate(report.rows[:top], 1):
-        lines.append(f"{rank:>4} {100.0 * row.samples / total:>5.1f}% "
+        lines.append(f"{rank:>4} {percent(row.samples, total):>6} "
                      f"{row.samples:>8} {row.kind:<6} {row.where:<8} "
                      f"{row.executed_bytes if row.kind in ('ELF', 'PE') else '-':>10} "
                      f"{row.jit_entries if row.kind in ('ELF', 'PE') else '-':>11} "
@@ -722,6 +1019,12 @@ def render(report: Report, top: int, symbols: int) -> str:
     lines.append(f"executed code in pages no file of the trees has: "
                  f"{report.unmatched_executed_bytes} bytes; JIT entry blocks "
                  f"likewise: {report.unmatched_jit_entries}")
+    if report.refused_pages:
+        lines.append(f"the JIT's code map refused {report.refused_pages} page "
+                     "contents: its blocks are not listed")
+    if report.skipped_files:
+        lines.append(f"{report.skipped_files} files of the trees were skipped "
+                     "as unreadable or malformed")
     return "\n".join(lines)
 
 
@@ -730,6 +1033,10 @@ def as_json(report: Report) -> dict:
         "guest_samples": report.guest_samples,
         "host_samples": report.host_samples,
         "unattributed_samples": report.unattributed_samples,
+        "lost_samples": report.lost_samples,
+        "profile_limits": report.limits,
+        "skipped_files": report.skipped_files,
+        "jit_refused_pages": report.refused_pages,
         "unmatched_executed_bytes": report.unmatched_executed_bytes,
         "unmatched_jit_entries": report.unmatched_jit_entries,
         "rows": [{
@@ -772,10 +1079,10 @@ def main(argv: list[str] | None = None) -> int:
         profile = (read_profile(arguments.profile) if arguments.profile
                    else Profile({}, [], {}, {}, [], []))
         code_map = read_code_map(arguments.code_map) if arguments.code_map else None
-    except (OSError, FormatError) as error:
+        report = attribute(profile, index, code_map)
+    except (OSError, FormatError, OverflowError) as error:
         print(f"{error}", file=sys.stderr)
         return 1
-    report = attribute(profile, index, code_map)
     if arguments.json:
         json.dump(as_json(report), sys.stdout, indent=2)
         print()

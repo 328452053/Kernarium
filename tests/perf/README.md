@@ -141,7 +141,9 @@ threshold.
   JIT run has no samples and ranks by compiled entry blocks), with each file's
   sections, symbols, bytes of distinct executed code and compiled entry
   blocks; pages no file has are listed as anonymous with their protection and
-  size.
+  size. A profile, a code map and every ELF or PE header are checked before
+  they are used and a file that is not a regular file is not opened; the
+  report says how many samples the profile's full tables could not list.
 
 ## Cache census
 

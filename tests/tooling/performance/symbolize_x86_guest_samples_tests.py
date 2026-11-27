@@ -11,11 +11,14 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
 import pathlib
+import signal
 import struct
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 
 SCRIPT = (pathlib.Path(__file__).resolve().parents[2] /
@@ -133,15 +136,17 @@ def file_page(image: bytes, index: int) -> bytes:
 
 
 def profile_text(blocks=(), pages=(), codes=(), host=(), gadgets=(),
-                 guest=0, host_samples=0) -> str:
+                 guest=0, host_samples=0, epoch=1, extra="") -> str:
     lines = [f"# x86 guest code samples\tpasses 10\tsamples {guest + host_samples}"
              f"\tguest {guest}\thost {host_samples}\ttranslations 5"
-             "\tdropped blocks 0\tdropped pages 0\tdropped code 0"]
-    lines += [f"block\t{count}\t{generation}\t{begin:#x}\t{end:#x}\tlong64\t"
-              f"{thread:#x}\t{digest:#x}"
+             "\tdropped blocks 0\tdropped pages 0\tdropped code 0"
+             f"\tdropped host 0\tdropped gadgets 0\tskipped carriers 0"
+             f"\tfailed dumps 0{extra}"]
+    lines += [f"block\t{count}\t{epoch}\t{generation}\t{begin:#x}\t{end:#x}"
+              f"\tlong64\t{thread:#x}\t{digest:#x}"
               for count, generation, begin, end, thread, digest in blocks]
-    lines += [f"page\t{generation}\t{address:#x}\t{digest:#x}\t{protection}\t"
-              f"{immutable}\t{low:#x}\t{high:#x}\t{capped}"
+    lines += [f"page\t{epoch}\t{generation}\t{address:#x}\t{digest:#x}\t"
+              f"{protection}\t{immutable}\t{low:#x}\t{high:#x}\t{capped}"
               for generation, address, digest, protection, immutable, low, high,
               capped in pages]
     lines += [f"code\t{digest:#x}\t{ranges}" for digest, ranges in codes]
@@ -164,14 +169,26 @@ def code_map_bytes(entries: list[tuple[int, int]], libraries=()) -> bytes:
 
 
 class DigestTests(unittest.TestCase):
-    def test_digest_is_the_pair_of_crcs_the_emulator_computes(self) -> None:
+    def test_digest_is_the_head_of_the_sha256_the_emulator_computes(self) -> None:
         # The same constants the C++ test pins (x86_64_gadget_sampler_tests).
-        self.assertEqual(tool.page_digest(bytes(PAGE)), 0x1AC8F8AAC71C0011)
+        self.assertEqual(tool.page_digest(bytes(PAGE)), 0xAD7FACB2586FC6E9)
         self.assertEqual(tool.page_digest(bytes(range(256)) * 16),
-                         0x7F45D839A2912082)
+                         0xC8F5D0341D54D951)
 
-    def test_digest_is_never_zero(self) -> None:
+    def test_digest_has_sixty_four_independent_bits(self) -> None:
+        # Two CRC-32 of a page differ by one constant, which left 32 bits.
+        pages = [bytes((index * 7 + page * 13 + (index >> 3)) & 0xFF
+                       for index in range(PAGE)) for page in range(12)]
+        differences = {(digest >> 32) ^ (digest & 0xFFFFFFFF)
+                       for digest in map(tool.page_digest, pages)}
+        self.assertEqual(len(differences), len(pages))
+
+    def test_digest_is_never_zero_and_never_all_ones(self) -> None:
         self.assertNotEqual(tool.page_digest(b""), 0)
+        self.assertEqual(tool.unreserved_digest(0), 1)
+        self.assertEqual(tool.unreserved_digest(0xFFFFFFFFFFFFFFFF), 1)
+        self.assertEqual(tool.unreserved_digest(0xFFFFFFFFFFFFFFFE),
+                         0xFFFFFFFFFFFFFFFE)
 
 
 class FileTests(unittest.TestCase):
@@ -240,8 +257,10 @@ class ProfileTests(unittest.TestCase):
             self.assertEqual(parsed.header["guest"], 7)
             self.assertEqual(parsed.header["dropped blocks"], 0)
             self.assertEqual(parsed.blocks[0].digest, 0xAB)
-            self.assertEqual(parsed.pages[(3, 0x7F0000010000)].protection, "r-x")
-            self.assertTrue(parsed.pages[(3, 0x7F0000010000)].immutable)
+            self.assertEqual(parsed.blocks[0].epoch, 1)
+            page = parsed.pages[(1, 3, 0x7F0000010000, 0xAB)]
+            self.assertEqual(page.protection, "r-x")
+            self.assertTrue(page.immutable)
             self.assertEqual(parsed.code[0xAB], [(0, 0x10), (0x20, 0x40)])
             self.assertEqual(parsed.host, [(2, "tlb_miss")])
             self.assertEqual(parsed.gadget, [(7, "uml_x86_64_gadget_add")])
@@ -257,14 +276,14 @@ class ProfileTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = pathlib.Path(directory) / "map"
             path.write_bytes(data)
-            self.assertEqual(tool.read_code_map(path),
+            self.assertEqual(tool.read_code_map(path).entries,
                              {0xAB: {0x10, 0x20}, 0xCD: {4}})
             # A directory of maps is read as one.
             other = pathlib.Path(directory) / "maps"
             other.mkdir()
             (other / "1").write_bytes(code_map_bytes([(1, 2)]))
             (other / "2").write_bytes(code_map_bytes([(1, 3)]))
-            self.assertEqual(tool.read_code_map(other), {1: {2, 3}})
+            self.assertEqual(tool.read_code_map(other).entries, {1: {2, 3}})
 
 
 class RankingTests(unittest.TestCase):
@@ -427,6 +446,247 @@ class RankingTests(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()) as errors:
             self.assertEqual(tool.main([str(profile)]), 1)
         self.assertIn("cannot read", errors.getvalue())
+
+
+
+@contextlib.contextmanager
+def within(seconds: int):
+    """Turns a hang into a failure: the block takes no longer than this."""
+    def expired(signal_number, frame):
+        raise TimeoutError(f"took longer than {seconds} seconds")
+    previous = signal.signal(signal.SIGALRM, expired)
+    signal.alarm(seconds)
+    try:
+        yield
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+def elf64_header(phoff=64, phentsize=56, phnum=0, shoff=0, shentsize=64,
+                 shnum=0, shstrndx=0) -> bytes:
+    return struct.pack("<4sBBBBB7sHHIQQQIHHHHHH", b"\x7fELF", 2, 1, 1, 0, 0,
+                       b"", 3, 62, 1, 0x401000, phoff, shoff, 0, 64, phentsize,
+                       phnum, shentsize, shnum, shstrndx)
+
+
+def one_segment_elf(file_size: int, count: int = 1) -> bytes:
+    """A 64-bit ELF of a few hundred bytes whose executable segment claims
+    `file_size` bytes of file; `count` copies of that segment."""
+    segment = struct.pack("<IIQQQQQQ", 1, 5, 0, 0x401000, 0x401000, file_size,
+                          file_size, 0x1000)
+    return elf64_header(phnum=count) + segment * count + bytes(64)
+
+
+class HostileInputTests(unittest.TestCase):
+    """Inputs that claim more than they hold, or are not what they name: each
+    ends in an error or a skip, quickly and in bounded memory."""
+
+    def setUp(self) -> None:
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.root = pathlib.Path(self.directory.name)
+
+    def run_main(self, arguments: list[str]) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
+                within(20):
+            code = tool.main(arguments)
+        return code, out.getvalue(), err.getvalue()
+
+    def test_a_segment_longer_than_its_file_is_refused_unexpanded(self) -> None:
+        for size in (1 << 40, 1 << 20):
+            with within(10), self.assertRaises(tool.FormatError):
+                tool.ElfFile(one_segment_elf(size))
+
+    def test_overlapping_segments_are_counted_once(self) -> None:
+        size = 64 + 56 * 1000 + 64
+        elf = tool.ElfFile(one_segment_elf(size, count=1000))
+        self.assertEqual(elf.executable_pages(), list(range((size - 1) // PAGE + 1)))
+        self.assertEqual(tool.merged_pages([(0, 3 * PAGE)] * 5000 +
+                                           [(PAGE, 10)]), [0, 1, 2])
+
+    def test_entry_sizes_and_counts_must_fit_the_header_and_the_file(self) -> None:
+        cases = [elf64_header(phentsize=0, phnum=65535) + bytes(64),
+                 elf64_header(phnum=4097) + bytes(64),
+                 elf64_header(phentsize=56, phnum=50) + bytes(64)]
+        for data in cases:
+            with within(10), self.assertRaises(tool.FormatError):
+                tool.ElfFile(data)
+        # A section table that is no table (entry size zero, 65535 of them,
+        # every one a symbol table) is read as no sections.
+        sections = elf64_header(shoff=64, shentsize=0, shnum=65535) + \
+            struct.pack("<IIQQQQIIQQ", 0, 2, 0, 0, 64, 64, 0, 0, 8, 24)
+        with within(10):
+            elf = tool.ElfFile(sections + bytes(64))
+            self.assertEqual(elf.sections, [])
+            self.assertIsNone(elf.symbol_at(0x401000))
+
+    def test_truncated_headers_are_format_errors(self) -> None:
+        pe = build_pe()
+        for data in (build_elf()[:52], build_elf()[:63],
+                     b"\x7fELF\x02\x01" + bytes(46), pe[:0x80 + 24 + 1],
+                     pe[:0x80 + 4 + 10]):
+            with self.assertRaises(tool.FormatError):
+                if data[:2] == b"MZ":
+                    tool.PeFile(data)
+                else:
+                    tool.ElfFile(data)
+
+    def test_pe_sections_that_claim_more_than_the_file_are_refused(self) -> None:
+        optional = bytearray(240)
+        struct.pack_into("<H", optional, 0, 0x20B)
+        coff = struct.pack("<HHIIIHH", 0x8664, 16, 0, 0, 0, len(optional), 0x22)
+        sections = b"".join(struct.pack(
+            "<8sIIIIIIHHI", b".text", 1 << 28, 0x1000 + index * (1 << 28),
+            1 << 28, 0x400, 0, 0, 0, 0, 0x60000020) for index in range(16))
+        head = bytearray(0x80) + b"PE\0\0" + coff + bytes(optional) + sections
+        head[:2] = b"MZ"
+        struct.pack_into("<I", head, 0x3C, 0x80)
+        with within(10), self.assertRaises(tool.FormatError):
+            tool.PeFile(bytes(head) + bytes(0x400))
+        many = struct.pack("<HHIIIHH", 0x8664, 500, 0, 0, 0, 0, 0x22)
+        head = bytearray(0x80) + b"PE\0\0" + many + bytes(500 * 40)
+        head[:2] = b"MZ"
+        struct.pack_into("<I", head, 0x3C, 0x80)
+        with self.assertRaises(tool.FormatError):
+            tool.PeFile(bytes(head))
+
+    def test_a_tree_with_such_files_is_indexed_and_they_are_counted(self) -> None:
+        tree = self.root / "tree"
+        tree.mkdir()
+        (tree / "huge.so").write_bytes(one_segment_elf(1 << 40))
+        (tree / "good.so").write_bytes(build_elf())
+        index = tool.Index()
+        with within(20):
+            index.add_root("system", tree)
+        self.assertEqual([file.path for file in index.files], ["good.so"])
+        self.assertEqual(index.skipped, 1)
+        profile = self.root / "profile.tsv"
+        profile.write_text(profile_text(guest=0))
+        code, out, _ = self.run_main([str(profile), "--root", f"system={tree}"])
+        self.assertEqual(code, 0)
+        self.assertIn("1 files of the trees were skipped", out)
+
+    def test_bad_profiles_are_one_error_line_and_a_failure(self) -> None:
+        good_block = "block\t5\t1\t3\t0x1000\t0x1005\tlong64\t0x1\t0xab"
+        header = profile_text().splitlines()[0]
+        bad = {
+            "negative count": good_block.replace("\t5\t", "\t-5\t", 1),
+            "huge count": good_block.replace("\t5\t", "\t" + "9" * 400 + "\t", 1),
+            "inverted range": good_block.replace("0x1005", "0xfff"),
+            "unknown mode": good_block.replace("long64", "weird"),
+            "missing fields": "block\t1\t2",
+            "protection": "page\t1\t3\t0x1000\t0xab\tr?x\t0\t0x1000\t0x2000\t0",
+            "run inverted": "page\t1\t3\t0x1000\t0xab\tr-x\t0\t0x2000\t0x1000\t0",
+            "range outside the page": "code\t0xab\t0-2000",
+            "address too big": good_block.replace("0x1000", "0x1" + "0" * 20, 1),
+            "not a count": good_block.replace("\t5\t", "\t5.5\t", 1),
+            "counting error": "host\t1e3\tsymbol",
+        }
+        for name, record in bad.items():
+            profile = self.root / "bad.tsv"
+            profile.write_text(header + "\n" + record + "\n")
+            code, out, err = self.run_main([str(profile)])
+            self.assertEqual(code, 1, name)
+            self.assertEqual(out, "", name)
+            self.assertEqual(len(err.strip().splitlines()), 1, (name, err))
+            self.assertNotIn("Traceback", err, name)
+
+    def test_profile_and_code_map_sizes_are_bounded(self) -> None:
+        profile = self.root / "profile.tsv"
+        profile.write_text(header_only := profile_text())
+        long_line = self.root / "long.tsv"
+        long_line.write_text(header_only + "host\t1\t" + "x" * (1 << 20) + "\n")
+        code, _, err = self.run_main([str(long_line)])
+        self.assertEqual(code, 1)
+        self.assertIn("longer than", err)
+        records = self.root / "records.tsv"
+        records.write_text(header_only + "host\t1\ta\n" * 5)
+        with unittest.mock.patch.object(tool, "MAX_PROFILE_RECORDS", 3):
+            code, _, err = self.run_main([str(records)])
+        self.assertEqual((code, len(err.strip().splitlines())), (1, 1))
+        with unittest.mock.patch.object(tool, "MAX_PROFILE_BYTES", 10):
+            code, _, err = self.run_main([str(profile)])
+        self.assertEqual((code, len(err.strip().splitlines())), (1, 1))
+        blocks = self.root / "blocks.map"
+        blocks.write_bytes(code_map_bytes([(1, offset) for offset in range(6)]))
+        with unittest.mock.patch.object(tool, "MAX_MAP_ENTRIES", 4):
+            code, _, err = self.run_main(["--code-map", str(blocks)])
+        self.assertEqual((code, len(err.strip().splitlines())), (1, 1))
+
+    def test_inputs_that_are_not_regular_files_are_not_opened(self) -> None:
+        fifo = self.root / "profile.fifo"
+        os.mkfifo(fifo)
+        code, _, err = self.run_main([str(fifo)])
+        self.assertEqual((code, len(err.strip().splitlines())), (1, 1))
+        self.assertIn("not a regular file", err)
+        real = self.root / "real.tsv"
+        real.write_text(profile_text())
+        link = self.root / "link.tsv"
+        link.symlink_to(real)
+        code, _, err = self.run_main([str(link)])
+        self.assertEqual(code, 1)
+        code, _, err = self.run_main(["--code-map", str(fifo)])
+        self.assertEqual((code, len(err.strip().splitlines())), (1, 1))
+
+    def test_a_directory_of_maps_reads_only_its_regular_files(self) -> None:
+        maps = self.root / "maps"
+        maps.mkdir()
+        (maps / "good.map").write_bytes(code_map_bytes([(7, 1)]))
+        os.mkfifo(maps / "pipe.map")
+        outside = self.root / "outside.map"
+        outside.write_bytes(code_map_bytes([(9, 9)]))
+        (maps / "link.map").symlink_to(outside)
+        with within(20):
+            result = tool.read_code_map(maps)
+        self.assertEqual(result.entries, {7: {1}})
+
+    def test_a_cut_map_is_an_error(self) -> None:
+        for data in (code_map_bytes([(1, 2)])[:7],
+                     code_map_bytes([], libraries=[(5, "name")])[:18],
+                     struct.pack("<QIQ", 0xFFFF_FFFF_FFFF_FFFF, 0xFFFF_FFFF, 5) +
+                     b"x" * 5000):
+            path = self.root / "cut.map"
+            path.write_bytes(data)
+            with self.assertRaises(tool.FormatError):
+                tool.read_code_map(path)
+
+    def test_the_jit_recorders_refusals_are_reported(self) -> None:
+        path = self.root / "refused.map"
+        path.write_bytes(code_map_bytes([(7, 1)], libraries=[(0, "refused 12")]))
+        result = tool.read_code_map(path)
+        self.assertEqual((result.entries, result.refused), ({7: {1}}, 12))
+        code, out, _ = self.run_main(["--code-map", str(path)])
+        self.assertEqual(code, 0)
+        self.assertIn("refused 12 page contents", out)
+
+    def test_samples_the_tables_had_no_room_for_stay_in_the_total(self) -> None:
+        profile = self.root / "profile.tsv"
+        profile.write_text(profile_text(
+            blocks=[(1, 3, 0x1000, 0x1005, 1, 0xAB)], guest=10,
+            extra="\tdropped blocks 9"))
+        report = tool.attribute(tool.read_profile(profile), tool.Index())
+        self.assertEqual((report.guest_samples, report.lost_samples), (10, 9))
+        text = tool.render(report, 10, 0)
+        self.assertIn("9 guest samples (90.0%) were counted but not listed", text)
+        self.assertIn("dropped blocks 9", text)
+        self.assertIn("not in a file 1 (10.0% of guest)", text)
+
+    def test_symbols_are_not_read_through_a_link_put_in_a_files_place(self) -> None:
+        tree = self.root / "tree"
+        tree.mkdir()
+        (tree / "lib.so").write_bytes(build_elf())
+        index = tool.Index()
+        index.add_root("system", tree)
+        file = index.files[0]
+        self.assertEqual(file.locate(1, 0x104), (".text", "beta+0x4"))
+        # The file goes and a link to another, identical one takes its place.
+        (self.root / "copy.so").write_bytes(build_elf())
+        (tree / "lib.so").unlink()
+        (tree / "lib.so").symlink_to(self.root / "copy.so")
+        file.image._symbols = None
+        self.assertEqual(file.locate(1, 0x104), ("?", ""))
 
 
 if __name__ == "__main__":
