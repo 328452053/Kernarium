@@ -1,0 +1,416 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Contract of the x86-64 guest-sample symbolizer on synthetic ELF and PE
+files, a hand-written profile and a code map, none copied from an image."""
+
+from __future__ import annotations
+# Standalone runners must not leave source-adjacent bytecode caches.
+__import__("sys").dont_write_bytecode = True
+
+import contextlib
+import importlib.util
+import io
+import json
+import pathlib
+import struct
+import sys
+import tempfile
+import unittest
+
+
+SCRIPT = (pathlib.Path(__file__).resolve().parents[2] /
+          "perf/symbolize_x86_guest_samples.py")
+SPEC = importlib.util.spec_from_file_location("symbolize_x86", SCRIPT)
+assert SPEC is not None and SPEC.loader is not None
+tool = importlib.util.module_from_spec(SPEC)
+sys.modules[SPEC.name] = tool  # dataclasses resolve their module by name
+SPEC.loader.exec_module(tool)
+
+PAGE = 4096
+TEXT_VADDR = 0x401000
+# (name, st_info, value, size): functions in .text, a data object and an
+# arm-style mapping symbol, which must not name code.
+ELF_SYMBOLS = [("alpha", 0x12, TEXT_VADDR, 0x100),
+               ("beta", 0x12, TEXT_VADDR + 0x100, 0x40),
+               ("big", 0x12, TEXT_VADDR + 0x200, 0x1000),
+               ("$x", 0x00, TEXT_VADDR, 0),
+               ("table", 0x11, TEXT_VADDR + 0x1300, 0x10)]
+
+
+def code(length: int, seed: int) -> bytes:
+    """Bytes no two pages of which agree."""
+    return bytes((index * 7 + index // 251 + seed) & 0xFF
+                 for index in range(length))
+
+
+def build_elf(machine: int = 62, symbols: bool = True, seed: int = 3) -> bytes:
+    """An ELF64 whose executable segment is the file's pages 1 and 2 and whose
+    data segment is page 3, with .text, .data, and optionally .symtab."""
+    text = code(0x1800, seed)
+    data = code(0x200, seed + 50)
+    strtab = b"\0"
+    table = [struct.pack("<IBBHQQ", 0, 0, 0, 0, 0, 0)]
+    for name, info, value, size in ELF_SYMBOLS:
+        table.append(struct.pack("<IBBHQQ", len(strtab), info, 0, 1, value, size))
+        strtab += name.encode() + b"\0"
+    table = b"".join(table)
+    names = b"\0.text\0.data\0.symtab\0.strtab\0.shstrtab\0"
+    text_offset, data_offset = 0x1000, 0x3000
+    symtab_offset = data_offset + len(data)
+    strtab_offset = symtab_offset + len(table)
+    names_offset = strtab_offset + len(strtab)
+    shoff = names_offset + len(names)
+    sections = [
+        (0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+        (1, 1, 6, TEXT_VADDR, text_offset, len(text), 0, 0, 16, 0),
+        (7, 1, 3, 0x405000, data_offset, len(data), 0, 0, 8, 0),
+    ]
+    if symbols:
+        sections += [(13, 2, 0, 0, symtab_offset, len(table), 4, 1, 8, 24),
+                     (21, 3, 0, 0, strtab_offset, len(strtab), 0, 0, 1, 0)]
+    sections.append((29, 3, 0, 0, names_offset, len(names), 0, 0, 1, 0))
+    header = struct.pack("<4sBBBBB7sHHIQQQIHHHHHH", b"\x7fELF", 2, 1, 1, 0, 0,
+                         b"", 3, machine, 1, TEXT_VADDR, 64, shoff, 0, 64, 56,
+                         3, 64, len(sections), len(sections) - 1)
+    segments = [struct.pack("<IIQQQQQQ", 1, 5, text_offset, TEXT_VADDR,
+                            TEXT_VADDR, len(text), len(text), 0x1000),
+                struct.pack("<IIQQQQQQ", 1, 6, data_offset, 0x405000, 0x405000,
+                            len(data), len(data) + 0x100, 0x1000),
+                struct.pack("<IIQQQQQQ", 4, 4, 0, 0, 0, 0, 0, 8)]
+    image = bytearray(header + b"".join(segments))
+    image += bytes(text_offset - len(image)) + text
+    image += bytes(data_offset - len(image)) + data
+    image += table + strtab + names
+    for fields in sections:
+        image += struct.pack("<IIQQQQIIQQ", fields[0], fields[1], fields[2],
+                             fields[3], fields[4], fields[5], fields[6],
+                             fields[7], fields[8], fields[9])
+    return bytes(image)
+
+
+EXPORTS = [("ExportA", 0x1000), ("ExportB", 0x1200)]
+
+
+def build_pe(machine: int = 0x8664, seed: int = 9) -> bytes:
+    """A PE32+ image with a .text section of three pages and an export
+    section, laid out with a 512-byte file alignment as ordinary DLLs are."""
+    text = code(0x1400, seed)
+    edata = bytearray(0x100)
+    table, name_table, ordinals, names = 0x3028, 0x3030, 0x3038, 0x3040
+    struct.pack_into("<IIHHIIIIIII", edata, 0, 0, 0, 0, 0, 0x3100, 1, 2, 2,
+                     table, name_table, ordinals)
+    cursor = names - 0x3000
+    for index, (name, rva) in enumerate(EXPORTS):
+        struct.pack_into("<I", edata, table - 0x3000 + 4 * index, rva)
+        struct.pack_into("<I", edata, name_table - 0x3000 + 4 * index,
+                         0x3000 + cursor)
+        struct.pack_into("<H", edata, ordinals - 0x3000 + 2 * index, index)
+        edata[cursor:cursor + len(name) + 1] = name.encode() + b"\0"
+        cursor += len(name) + 1
+    optional = bytearray(240)
+    struct.pack_into("<H", optional, 0, 0x20B)
+    struct.pack_into("<II", optional, 112, 0x3000, len(edata))
+    text_offset, edata_offset = 0x400, 0x1800
+    coff = struct.pack("<HHIIIHH", machine, 2, 0, 0, 0, len(optional), 0x22)
+    sections = [
+        struct.pack("<8sIIIIIIHHI", b".text", len(text), 0x1000,
+                    (len(text) + 511) // 512 * 512, text_offset, 0, 0, 0, 0,
+                    0x60000020),
+        struct.pack("<8sIIIIIIHHI", b".edata", len(edata), 0x3000,
+                    len(edata), edata_offset, 0, 0, 0, 0, 0x40000040)]
+    head = bytearray(0x80) + b"PE\0\0" + coff + bytes(optional) + b"".join(sections)
+    head[:2] = b"MZ"
+    struct.pack_into("<I", head, 0x3C, 0x80)
+    image = bytearray(head)
+    image += bytes(text_offset - len(image)) + text
+    image += bytes(edata_offset - len(image)) + bytes(edata)
+    return bytes(image)
+
+
+def file_page(image: bytes, index: int) -> bytes:
+    chunk = image[index * PAGE:(index + 1) * PAGE]
+    return chunk + bytes(PAGE - len(chunk))
+
+
+def profile_text(blocks=(), pages=(), codes=(), host=(), gadgets=(),
+                 guest=0, host_samples=0) -> str:
+    lines = [f"# x86 guest code samples\tpasses 10\tsamples {guest + host_samples}"
+             f"\tguest {guest}\thost {host_samples}\ttranslations 5"
+             "\tdropped blocks 0\tdropped pages 0\tdropped code 0"]
+    lines += [f"block\t{count}\t{generation}\t{begin:#x}\t{end:#x}\tlong64\t"
+              f"{thread:#x}\t{digest:#x}"
+              for count, generation, begin, end, thread, digest in blocks]
+    lines += [f"page\t{generation}\t{address:#x}\t{digest:#x}\t{protection}\t"
+              f"{immutable}\t{low:#x}\t{high:#x}\t{capped}"
+              for generation, address, digest, protection, immutable, low, high,
+              capped in pages]
+    lines += [f"code\t{digest:#x}\t{ranges}" for digest, ranges in codes]
+    lines += [f"host\t{count}\t{name}" for count, name in host]
+    lines += [f"gadget\t{count}\t{name}" for count, name in gadgets]
+    return "\n".join(lines) + "\n"
+
+
+def code_map_bytes(entries: list[tuple[int, int]], libraries=()) -> bytes:
+    """A FEXCore code map as CodeMapWriter writes it: library records
+    ({-1, -1}, the id, the name, padding to four bytes) and 12-byte entries."""
+    out = b""
+    for file_id, name in libraries:
+        record = struct.pack("<QIQ", 0xFFFF_FFFF_FFFF_FFFF, 0xFFFF_FFFF,
+                             file_id) + name.encode() + b"\0"
+        out += record + bytes(-len(record) % 4)
+    for file_id, offset in entries:
+        out += struct.pack("<QI", file_id, offset)
+    return out
+
+
+class DigestTests(unittest.TestCase):
+    def test_digest_is_the_pair_of_crcs_the_emulator_computes(self) -> None:
+        # The same constants the C++ test pins (x86_64_gadget_sampler_tests).
+        self.assertEqual(tool.page_digest(bytes(PAGE)), 0x1AC8F8AAC71C0011)
+        self.assertEqual(tool.page_digest(bytes(range(256)) * 16),
+                         0x7F45D839A2912082)
+
+    def test_digest_is_never_zero(self) -> None:
+        self.assertNotEqual(tool.page_digest(b""), 0)
+
+
+class FileTests(unittest.TestCase):
+    def test_elf_places_a_page_in_a_section_and_a_symbol(self) -> None:
+        elf = tool.ElfFile(build_elf())
+        self.assertEqual(elf.machine, "x86-64")
+        self.assertEqual(elf.executable_pages(), [1, 2])
+        self.assertEqual(elf.address_of(0x1100), TEXT_VADDR + 0x100)
+        self.assertEqual(elf.section_at(TEXT_VADDR + 0x100), ".text")
+        self.assertEqual(elf.symbol_at(TEXT_VADDR + 0x104), ("beta", 4))
+        self.assertEqual(elf.symbol_at(TEXT_VADDR + 0x800), ("big", 0x600))
+        # In .text but past every symbol, and a data symbol that is no code.
+        self.assertIsNone(elf.symbol_at(TEXT_VADDR + 0x1500))
+        self.assertIsNone(elf.symbol_at(TEXT_VADDR + 0x1304))
+
+    def test_elf_page_is_the_page_of_the_file(self) -> None:
+        image = build_elf()
+        elf = tool.ElfFile(image)
+        self.assertEqual(elf.page(1), image[PAGE:2 * PAGE])
+        # The page past the end of a file reads as zeros.
+        self.assertEqual(elf.page(len(image) // PAGE + 5), bytes(PAGE))
+
+    def test_stripped_elf_has_a_section_and_no_symbol(self) -> None:
+        elf = tool.ElfFile(build_elf(symbols=False))
+        self.assertEqual(elf.section_at(TEXT_VADDR + 8), ".text")
+        self.assertIsNone(elf.symbol_at(TEXT_VADDR + 8))
+
+    def test_other_machines_and_garbage_are_refused(self) -> None:
+        with self.assertRaises(tool.FormatError):
+            tool.ElfFile(build_elf(machine=183))
+        with self.assertRaises(tool.FormatError):
+            tool.ElfFile(b"\x7fELF\x02\x02" + bytes(100))
+        with self.assertRaises(tool.FormatError):
+            tool.PeFile(build_pe(machine=0xAA64))
+        with self.assertRaises(tool.FormatError):
+            tool.PeFile(b"MZ" + bytes(100))
+
+    def test_pe_lays_sections_out_as_the_loader_does(self) -> None:
+        image = build_pe()
+        pe = tool.PeFile(image)
+        self.assertEqual(pe.machine, "x86-64")
+        self.assertEqual(pe.executable_pages(), [1, 2])
+        # Raw data at 0x400 with a 512-byte file alignment lands at RVA 0x1000.
+        self.assertEqual(pe.page(1), image[0x400:0x400 + PAGE])
+        # The last page holds the rest of the section and zeros.
+        self.assertEqual(pe.page(2)[:0x400], image[0x400 + PAGE:0x400 + PAGE + 0x400])
+        self.assertEqual(pe.page(2)[0x400:], bytes(PAGE - 0x400))
+        self.assertEqual(pe.section_at(0x1210), ".text")
+        self.assertEqual(pe.symbol_at(0x1210), ("ExportB", 0x10))
+        self.assertEqual(pe.symbol_at(0x1004), ("ExportA", 4))
+        self.assertIsNone(pe.symbol_at(0x500))
+
+
+class ProfileTests(unittest.TestCase):
+    def test_profile_and_code_map_are_read(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            profile = root / "profile.tsv"
+            profile.write_text(profile_text(
+                blocks=[(7, 3, 0x7F0000010100, 0x7F0000010108, 0x1234, 0xAB)],
+                pages=[(3, 0x7F0000010000, 0xAB, "r-x", 1, 0x7F0000010000,
+                        0x7F0000020000, 0)],
+                codes=[(0xAB, "0-10,20-40")], host=[(2, "tlb_miss")],
+                gadgets=[(7, "uml_x86_64_gadget_add")], guest=7, host_samples=2))
+            parsed = tool.read_profile(profile)
+            self.assertEqual(parsed.header["guest"], 7)
+            self.assertEqual(parsed.header["dropped blocks"], 0)
+            self.assertEqual(parsed.blocks[0].digest, 0xAB)
+            self.assertEqual(parsed.pages[(3, 0x7F0000010000)].protection, "r-x")
+            self.assertTrue(parsed.pages[(3, 0x7F0000010000)].immutable)
+            self.assertEqual(parsed.code[0xAB], [(0, 0x10), (0x20, 0x40)])
+            self.assertEqual(parsed.host, [(2, "tlb_miss")])
+            self.assertEqual(parsed.gadget, [(7, "uml_x86_64_gadget_add")])
+            (root / "bad.tsv").write_text("block\t1\n")
+            with self.assertRaises(tool.FormatError):
+                tool.read_profile(root / "bad.tsv")
+
+    def test_code_map_skips_library_and_executable_records(self) -> None:
+        marker = struct.pack("<QIQ", 0xFFFF_FFFF_FFFF_FFFF, 0xFFFF_FFEF, 5)
+        data = (code_map_bytes([(0xAB, 0x10), (0xAB, 0x20)],
+                               libraries=[(0xAB, "page-ab"), (0xCD, "c")]) +
+                marker + code_map_bytes([(0xCD, 4), (0xAB, 0x10)]))
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "map"
+            path.write_bytes(data)
+            self.assertEqual(tool.read_code_map(path),
+                             {0xAB: {0x10, 0x20}, 0xCD: {4}})
+            # A directory of maps is read as one.
+            other = pathlib.Path(directory) / "maps"
+            other.mkdir()
+            (other / "1").write_bytes(code_map_bytes([(1, 2)]))
+            (other / "2").write_bytes(code_map_bytes([(1, 3)]))
+            self.assertEqual(tool.read_code_map(other), {1: {2, 3}})
+
+
+class RankingTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        root = pathlib.Path(self.directory.name)
+        self.elf = build_elf()
+        self.pe = build_pe()
+        self.system = root / "system"
+        self.seed = root / "seed"
+        self.data = root / "data"
+        (self.system / "usr/lib").mkdir(parents=True)
+        (self.seed / "opt").mkdir(parents=True)
+        (self.data / "games").mkdir(parents=True)
+        (self.system / "usr/lib/libalpha.so.1").write_bytes(self.elf)
+        (self.system / "usr/lib/readme.txt").write_text("not code\n" * 20)
+        (self.system / "usr/lib/libarm.so").write_bytes(build_elf(machine=183))
+        (self.system / "usr/lib/libshort.so").write_bytes(b"\x7fELF\x02\x01" + bytes(100))
+        (self.system / "usr/lib/link.so").symlink_to("libalpha.so.1")
+        (self.seed / "opt/libalpha-copy.so").write_bytes(self.elf)
+        (self.data / "games/engine.dll").write_bytes(self.pe)
+        self.roots = [("system", self.system), ("seed", self.seed),
+                      ("data", self.data)]
+
+    def index(self) -> "tool.Index":
+        index = tool.Index()
+        for label, path in self.roots:
+            index.add_root(label, path)
+        return index
+
+    def test_files_are_found_by_the_digest_of_a_page(self) -> None:
+        index = self.index()
+        self.assertEqual(sorted(file.path for file in index.files),
+                         ["games/engine.dll", "opt/libalpha-copy.so",
+                          "usr/lib/libalpha.so.1"])
+        self.assertEqual(index.skipped, 2)
+        found = index.find(tool.page_digest(file_page(self.elf, 1)))
+        self.assertEqual({(file.root, page) for file, page in found},
+                         {("system", 1), ("seed", 1)})
+        self.assertEqual(index.find(tool.page_digest(bytes(PAGE))), [])
+        # The data segment is not executable, so its page is not indexed.
+        self.assertEqual(index.find(tool.page_digest(file_page(self.elf, 3))), [])
+
+    def test_ranking_names_files_sections_symbols_and_anonymous_runs(self) -> None:
+        index = self.index()
+        elf_digest = tool.page_digest(file_page(self.elf, 1))
+        elf_page2 = tool.page_digest(file_page(self.elf, 2))
+        pe_digest = tool.page_digest(tool.PeFile(self.pe).page(1))
+        anon_digest = 0xDEAD
+        guest_base = 0x7F0000100000
+        blocks = [
+            (50, 3, guest_base + 0x100, guest_base + 0x120, 0x1, elf_digest),
+            (10, 4, guest_base + 0x100, guest_base + 0x120, 0x1, elf_digest),
+            (30, 5, 0x7E0000002210, 0x7E0000002230, 0x2, pe_digest),
+            (20, 3, 0x7D0000000000 + 0x40, 0x7D0000000060, 0x3, anon_digest),
+            (5, 9, 0x7C0000000040, 0x7C0000000050, 0x4, 0),
+        ]
+        pages = [
+            (3, guest_base, elf_digest, "r-x", 1, guest_base, guest_base + 0x2000, 0),
+            (3, 0x7D0000000000, anon_digest, "rwx", 0, 0x7D0000000000,
+             0x7D0000020000, 1),
+        ]
+        codes = [(elf_digest, "0-100,200-300"), (elf_page2, "10-20"),
+                 (pe_digest, "0-40"), (0xFEED, "0-8")]
+        profile = pathlib.Path(self.directory.name) / "profile.tsv"
+        profile.write_text(profile_text(blocks, pages, codes,
+                                        host=[(4, "tlb_miss")], guest=115,
+                                        host_samples=4))
+        entries = code_map_bytes(
+            [(elf_digest, 0x100), (elf_digest, 0x140), (pe_digest, 0x210),
+             (0xBEEF, 4)])
+        code_map = pathlib.Path(self.directory.name) / "code.map"
+        code_map.write_bytes(entries)
+
+        report = tool.attribute(tool.read_profile(profile), index,
+                                tool.read_code_map(code_map))
+        rows = {row.path: row for row in report.rows}
+        alpha = rows["usr/lib/libalpha.so.1"]
+        self.assertEqual((alpha.kind, alpha.where, alpha.samples), ("ELF", "system", 60))
+        self.assertEqual(alpha.aliases, 1)
+        self.assertEqual(alpha.executed_bytes, 0x100 + 0x100 + 0x10)
+        self.assertEqual(alpha.jit_entries, 2)
+        self.assertEqual(alpha.sections, {".text": 60})
+        self.assertEqual(alpha.symbols, {"beta+0x0": 60})
+        self.assertEqual(len(alpha.content_id), 16)
+        engine = rows["games/engine.dll"]
+        self.assertEqual((engine.kind, engine.where, engine.samples), ("PE", "data", 30))
+        self.assertEqual(engine.symbols, {"ExportB+0x10": 30})
+        self.assertEqual(engine.executed_bytes, 0x40)
+        self.assertEqual(engine.jit_entries, 1)
+        anonymous = [row for row in report.rows if row.kind == "anon"]
+        self.assertEqual(len(anonymous), 1)
+        self.assertEqual(anonymous[0].samples, 20)
+        self.assertIn("rwx", anonymous[0].path)
+        self.assertIn("at least 128.0 KiB", anonymous[0].path)
+        # The copy under the seed tree is the same content; the first root
+        # given names the file. A page with no record is unresolved.
+        self.assertNotIn("opt/libalpha-copy.so", rows)
+        self.assertEqual(rows["[page not described]"].samples, 5)
+        self.assertEqual([row.samples for row in report.rows], [60, 30, 20, 5])
+        self.assertEqual(report.guest_samples, 115)
+        self.assertEqual(report.host_samples, 4)
+        self.assertEqual(report.unattributed_samples, 25)
+        self.assertEqual(report.unmatched_executed_bytes, 8)
+        self.assertEqual(report.unmatched_jit_entries, 1)
+
+    def test_command_line_prints_a_table_and_json(self) -> None:
+        elf_digest = tool.page_digest(file_page(self.elf, 1))
+        profile = pathlib.Path(self.directory.name) / "profile.tsv"
+        profile.write_text(profile_text(
+            [(9, 1, 0x7F0000000100, 0x7F0000000140, 1, elf_digest)],
+            [], [(elf_digest, "0-40")], guest=9))
+        arguments = [str(profile)]
+        for label, path in self.roots:
+            arguments += ["--root", f"{label}={path}"]
+        text = io.StringIO()
+        with contextlib.redirect_stdout(text):
+            self.assertEqual(tool.main(arguments + ["--symbols", "2"]), 0)
+        lines = text.getvalue().splitlines()
+        self.assertTrue(lines[0].startswith("guest samples 9"))
+        self.assertIn("share", lines[1])
+        row = lines[2]
+        for expected in ("100.0%", "ELF", "system", "usr/lib/libalpha.so.1",
+                         "(+1 identical)"):
+            self.assertIn(expected, row)
+        self.assertIn("beta+0x0", lines[3])
+        report = io.StringIO()
+        with contextlib.redirect_stdout(report):
+            self.assertEqual(tool.main(arguments + ["--json"]), 0)
+        document = json.loads(report.getvalue())
+        self.assertEqual(document["rows"][0]["path"], "usr/lib/libalpha.so.1")
+        self.assertEqual(document["rows"][0]["executed_bytes"], 0x40)
+        self.assertEqual(document["guest_samples"], 9)
+
+    def test_bad_arguments_and_profiles_are_refused(self) -> None:
+        profile = pathlib.Path(self.directory.name) / "profile.tsv"
+        profile.write_text("block\t1\n")
+        for arguments in ([str(profile), "--root", "nolabel"],
+                          [str(profile), "--root", f"x={self.directory.name}/missing"]):
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                tool.main(arguments)
+        with contextlib.redirect_stderr(io.StringIO()) as errors:
+            self.assertEqual(tool.main([str(profile)]), 1)
+        self.assertIn("cannot read", errors.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()

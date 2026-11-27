@@ -46,7 +46,7 @@ its script own its options and its output.
 | `android_launch_suite.py`, `android_launch_apps.tsv`, `android_scenarios/` | Cold application launches in one Android guest boot, from a copy-on-write clone of a prepared source instance |
 | `run_guest_command_bench.py`, `run_guest_exec_bench.py`, `run_guest_link_bench.py` | A matched command, cold exec throughput, and cached gadget-block link throughput in a standalone guest |
 | `guest_loader_corpus.sh` | Real rootfs programs whose work resembles an application's load phase; compare arms round by round |
-| `symbolize_guest_samples.py`, `analyze_gadget_cache_census.py` | Post-processing for the profilers below |
+| `symbolize_guest_samples.py`, `symbolize_x86_guest_samples.py`, `analyze_gadget_cache_census.py` | Post-processing for the profilers below |
 | `uml-host-issue-ratio` | Host 128-bit load and vector ALU issue rates per cycle; run once on the performance cores and once under `taskpolicy -c background` for the efficiency cores |
 
 ```sh
@@ -130,6 +130,16 @@ threshold.
   sampled, so a macOS run needs `--execution-engine=gadgets`.
   `symbolize_guest_samples.py` places each block in a library and function
   from the guest's ELF files.
+- **x86-64 guest code sampling.** The x86-64 gadget engine carries the same
+  kind of profiler, off unless `DARWIN_UML_X86_GUEST_SAMPLES` names `PATH` or
+  `PATH:HZ`, and the macOS x86-64 JIT records the entry blocks it compiles
+  through FEXCore's code map when `DARWIN_UML_X86_JIT_CODE_MAP` names a file.
+  Neither names a file of the guest: code is known by the content digest of
+  its 4 KiB pages. `symbolize_x86_guest_samples.py PROFILE --root LABEL=DIR...`
+  finds those pages in the ELF and PE files of an image tree or a data-disk
+  directory and ranks the files by share of samples, with each file's
+  sections, symbols, bytes of distinct executed code and compiled entry blocks;
+  pages no file has are listed as anonymous with their protection and size.
 
 ## Cache census
 
