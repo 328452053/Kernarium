@@ -110,6 +110,23 @@ uml_add_unit_test(
     COMMAND uml_x86_64_gadget_alias_tests
     LABELS cpu;x86-64)
 
+# The guest code sampler: off unless its variable is set, the sample of a known
+# loop and the page it ran from, and the bounds of its tables.
+uml_add_x86_64_test_binary(uml_x86_64_gadget_sampler_tests
+    x86_64_gadget_sampler_tests.cpp GADGETS)
+uml_add_unit_test(
+    NAME x86-64-guest-sampler-off
+    COMMAND uml_x86_64_gadget_sampler_tests off
+    LABELS cpu;x86-64)
+uml_add_unit_test(
+    NAME x86-64-guest-sampler-samples
+    COMMAND uml_x86_64_gadget_sampler_tests on
+    LABELS cpu;x86-64)
+uml_add_unit_test(
+    NAME x86-64-guest-sampler-bounded
+    COMMAND uml_x86_64_gadget_sampler_tests bounded
+    LABELS cpu;x86-64)
+
 # The cache's handling of destroyed address-space generations alone, cheap
 # enough for the sanitizer trees.
 uml_add_unit_test(

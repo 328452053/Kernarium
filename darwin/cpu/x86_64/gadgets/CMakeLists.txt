@@ -6,6 +6,7 @@ add_library(uml_x86_64_gadgets OBJECT
     engine.S
     exception_checks.cpp
     executor.cpp
+    guest_sampler.cpp
     native_builder.cpp
     native_memory.cpp
     program.cpp
