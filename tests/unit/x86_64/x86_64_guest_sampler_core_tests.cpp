@@ -670,6 +670,72 @@ void a_refused_record_is_not_the_content_before_it()
 		"nine samples of the old code and one of the refused new code are not ten of the old");
 }
 
+/* An executor that read the page before another one translated the changed
+ * page, and tells the tables later, must not make its older content the
+ * page's current one. */
+void an_older_observation_does_not_replace_a_newer_one()
+{
+	Scratch scratch;
+	const auto path = scratch.directory() / "profile.tsv";
+	GuestMemory memory;
+	memory.map(page, {true, true, true});
+	memory.load(page, {0x48, 0xff, 0xc0, 0xeb, 0xfb});
+	const auto sampler_owner = diagnostics::make_sampler_under_test(options_for(path));
+	auto &sampler = *sampler_owner;
+	[[maybe_unused]] auto *slot = sampler.add();
+	const diagnostics::SampledBlock block{3, page, page + 5, 9,
+		x86_64::ExecutionMode::long64};
+	Memory flat{0x5000};
+	flat.load(page, {0x48, 0xff, 0xc0, 0xeb, 0xfb});
+	const auto old_code = digest_of(flat, page);
+	flat.load(page, {0x48, 0xff, 0xc8, 0xeb, 0xfb});
+	const auto new_code = digest_of(flat, page);
+	require(old_code != new_code, "the two contents differ");
+	std::uint64_t published = 0;
+	/* Executor A has copied the old page; B translates the changed page and
+	 * publishes it; A then tells what it copied. */
+	bool entered = false;
+	sampler.after_page_copy([&] {
+		if (entered)
+			return;
+		entered = true;
+		memory.load(page, {0x48, 0xff, 0xc8, 0xeb, 0xfb});
+		sampler.translated({3, page, 5}, memory, nullptr);
+		published = sampler.serial();
+	});
+	sampler.translated({3, page, 5}, memory, nullptr);
+	require(published != 0, "the second executor translated");
+	sampler.after_page_copy({});
+	const auto counts_now = [&](std::string &header) {
+		sampler.dump();
+		std::map<std::uint64_t, std::uint64_t> counts;
+		for (const auto &[kind, fields] : read_profile(path, header))
+			if (kind == "block")
+				counts[number(fields[7])] += number(fields[0]);
+		return counts;
+	};
+	std::string header;
+	/* Nothing says which of the two the page holds. */
+	for (int index = 0; index < 3; ++index)
+		sampler.record(block);
+	auto counts = counts_now(header);
+	require(counts.empty() && header_value(header, "ambiguous") == 3,
+		"a page two executors saw differently holds no known content");
+	/* A sample from the time between B's publication and A's is B's. */
+	sampler.record_taken_at(block, published);
+	counts = counts_now(header);
+	require(counts.size() == 1 && counts[new_code] == 1,
+		"a sample taken after the new content was published is of it");
+	/* The next translation of the page, which no other overlaps, settles it. */
+	sampler.translated({3, page, 5}, memory, nullptr);
+	sampler.record(block);
+	sampler.record(block);
+	counts = counts_now(header);
+	require(counts.size() == 1 && counts[new_code] == 3 &&
+		counts.count(old_code) == 0 && header_value(header, "ambiguous") == 3,
+		"the next translation names the page's content again");
+}
+
 void a_restarted_runtime_is_a_new_epoch()
 {
 	Scratch scratch;
@@ -846,6 +912,8 @@ int main(int argc, char **argv)
 		a_sample_keeps_the_content_of_the_moment_it_was_taken();
 	} else if (mode == "history") {
 		a_refused_record_is_not_the_content_before_it();
+	} else if (mode == "observers") {
+		an_older_observation_does_not_replace_a_newer_one();
 	} else if (mode == "protection") {
 		a_run_is_what_the_protection_says();
 	} else if (mode == "tables") {

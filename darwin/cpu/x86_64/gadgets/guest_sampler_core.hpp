@@ -130,6 +130,9 @@ public:
 	virtual void before_suspend(std::function<void()> action) = 0;
 	/* After every carrier is resumed, before the samples count. */
 	virtual void before_aggregate(std::function<void()> action) = 0;
+	/* After a translation copied and hashed a page, before it tells the
+	 * tables what it saw. */
+	virtual void after_page_copy(std::function<void()> action) = 0;
 	/* Make the next profile write fail after its bytes were written. */
 	virtual void fail_next_write() noexcept = 0;
 };

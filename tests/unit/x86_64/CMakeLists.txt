@@ -131,8 +131,8 @@ uml_add_x86_64_test_binary(uml_x86_64_guest_sampler_core_tests
     x86_64_guest_sampler_core_tests.cpp
     LIBRARIES uml_x86_64_guest_sampler_test_variant)
 foreach(_uml_sampler_mode IN ITEMS digest settings bounded worker-start dump
-        order attribution content retranslation history protection tables
-        carriers)
+        order attribution content retranslation history observers
+        protection tables carriers)
     uml_add_unit_test(
         NAME x86-64-guest-sampler-${_uml_sampler_mode}
         COMMAND uml_x86_64_guest_sampler_core_tests ${_uml_sampler_mode}

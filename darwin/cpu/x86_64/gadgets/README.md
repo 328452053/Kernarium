@@ -347,8 +347,10 @@ digest its block's page held when the sample was taken (the pass numbers each
 change of a page's content and stamps the sample with the count while the
 carrier is stopped); a sample whose page changed more than once since, or
 whose content's record the table refused, is counted as ambiguous and listed
-in no block. A block that another executor still runs from an earlier
-translation after the page changed is named by the newer content. An
+in no block, and so is every sample of a page that two executors saw with
+different contents at once, until the page is translated again. A block that
+another executor still runs from an earlier translation after the page
+changed is named by the newer content. An
 address-space number is qualified by an epoch (the first executor after none
 starts one, as a restarted guest kernel numbers its address spaces afresh),
 and a page's run is the run of pages with the same read, write and execute

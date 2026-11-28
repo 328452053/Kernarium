@@ -168,6 +168,9 @@ public:
 		std::function<void()> before_suspend;
 		/* After every carrier is resumed, before the samples count. */
 		std::function<void()> before_aggregate;
+		/* After a translation copied and hashed a page, before it tells the
+		 * tables what it saw. */
+		std::function<void()> after_copy;
 		/* Make the next profile write fail after its bytes were written. */
 		bool fail_write{};
 	};
@@ -233,6 +236,9 @@ private:
 		std::vector<PageRecord> records;
 		PageVersion current;
 		PageVersion previous;
+		/* The number of the last observation of the page that was told to
+		 * the tables, whether or not it changed what the page holds. */
+		std::uint64_t last_install{};
 	};
 	struct BlockKey final {
 		std::uint64_t epoch{};
@@ -676,6 +682,9 @@ std::optional<GuestSampler::PageRecord> GuestSampler::page_record(
 	const TranslatedCode &code, std::uint64_t page,
 	::uml::memory::GuestAddressSpace &memory, void *execution_context)
 {
+	/* Taken before the page is read: an observation of the page told to the
+	 * tables after this number was reached overlapped this one. */
+	const auto observed = serial_.load(std::memory_order_acquire);
 	std::uint64_t identity = 0;
 	std::uint64_t version = 0;
 	bool immutable = false;
@@ -720,6 +729,10 @@ std::optional<GuestSampler::PageRecord> GuestSampler::page_record(
 		record.stamp_identity = identity;
 		record.stamp_version = version;
 		record.immutable = immutable;
+#ifdef UML_X86_GUEST_SAMPLER_TESTING
+		if (hooks.after_copy)
+			hooks.after_copy();
+#endif
 	}
 	/* The run of pages around this one that the host sees with the same
 	 * protection, taken afresh each time: a neighbour's mapping can change
@@ -771,11 +784,19 @@ std::optional<GuestSampler::PageRecord> GuestSampler::page_record(
 	}
 	/* From here the page holds this content, which the samples taken from
 	 * now on name; those taken before keep the one they were taken in. The
-	 * change is numbered whether or not the record fits. */
-	if (entry.current.serial == 0 || entry.current.digest != record.digest) {
+	 * change is numbered whether or not the record fits. Another
+	 * observation told to the tables while this one read the page may have
+	 * seen a later content than this one did, and which of the two is the
+	 * later one is not known: the page then holds no known content until
+	 * the next translation of it, which no other overlaps. */
+	const auto installed = serial_.fetch_add(1, std::memory_order_acq_rel) + 1;
+	const bool overlapped = entry.last_install > observed;
+	entry.last_install = installed;
+	if (entry.current.digest != record.digest &&
+	    !(overlapped && entry.current.digest == 0 && entry.current.serial != 0)) {
 		entry.previous = entry.current;
-		entry.current = {serial_.fetch_add(1, std::memory_order_acq_rel) + 1,
-			record.digest};
+		entry.current = {installed,
+			overlapped && entry.current.serial != 0 ? 0 : record.digest};
 	}
 	statistics_.pages = page_records_;
 	return record;
@@ -1105,6 +1126,10 @@ public:
 	void before_aggregate(std::function<void()> action) override
 	{
 		sampler_.hooks.before_aggregate = std::move(action);
+	}
+	void after_page_copy(std::function<void()> action) override
+	{
+		sampler_.hooks.after_copy = std::move(action);
 	}
 	void fail_next_write() noexcept override { sampler_.hooks.fail_write = true; }
 
