@@ -8,8 +8,9 @@ FEAT_HBC adds BC.cond, the encoding of B.cond with bit 4 set: a conditional
 branch hinted to be consistent. The hint has no architectural effect, so
 BC.cond is B.cond. The virtual CPU implements FEAT_HBC on every host and both
 engines run the word as the B.cond it is, never as the host's own instruction.
-The producer's checks predate that choice (they dropped every case with a
-BC.cond word as UNDEFINED), so this script writes the cases the engines owe:
+The producer's BC.cond cases ran the feature natively under a harness that
+enabled it, and absent-feature-corpus.py drops them from an export, so this
+script writes the cases the engines owe:
 
 - direct: every condition code (0 to 15, with 14 and 15 both always true) at
   each of the 16 NZCV values, branching forward and backward; each arm sets a
