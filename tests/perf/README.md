@@ -142,7 +142,9 @@ threshold.
   sections, symbols, bytes of distinct executed code and compiled entry
   blocks; pages no file has are listed as anonymous with their protection and
   size. A profile, a code map and every ELF or PE header are checked before
-  they are used and a file that is not a regular file is not opened; the
+  they are used and a file that is not a regular file is not opened; a
+  malformed x86 image, a profile header that is not counts, and a tree or map
+  directory past its work limit are one error line and a non-zero exit. The
   report says how many samples the profile's full tables could not list and
   how many were ambiguous.
 

@@ -136,10 +136,11 @@ def file_page(image: bytes, index: int) -> bytes:
 
 
 def profile_text(blocks=(), pages=(), codes=(), host=(), gadgets=(),
-                 guest=0, host_samples=0, epoch=1, extra="") -> str:
+                 guest=0, host_samples=0, epoch=1, extra="",
+                 ambiguous=0) -> str:
     lines = [f"# x86 guest code samples\tpasses 10\tsamples {guest + host_samples}"
              f"\tguest {guest}\thost {host_samples}\ttranslations 5"
-             "\tdropped blocks 0\tdropped pages 0\tdropped code 0"
+             f"\tambiguous {ambiguous}\tdropped blocks 0\tdropped pages 0\tdropped code 0"
              f"\tdropped host 0\tdropped gadgets 0\tskipped carriers 0"
              f"\tfailed dumps 0{extra}"]
     lines += [f"block\t{count}\t{epoch}\t{generation}\t{begin:#x}\t{end:#x}"
@@ -552,21 +553,169 @@ class HostileInputTests(unittest.TestCase):
         with self.assertRaises(tool.FormatError):
             tool.PeFile(bytes(head))
 
-    def test_a_tree_with_such_files_is_indexed_and_they_are_counted(self) -> None:
+    def test_a_tree_skips_what_is_no_image_and_refuses_a_malformed_one(self) -> None:
         tree = self.root / "tree"
         tree.mkdir()
-        (tree / "huge.so").write_bytes(one_segment_elf(1 << 40))
         (tree / "good.so").write_bytes(build_elf())
+        (tree / "arm.so").write_bytes(build_elf(machine=183))
+        (tree / "dos.exe").write_bytes(b"MZ" + bytes(200))
+        (tree / "tiny").write_bytes(b"\x7fEL")
+        (tree / "notes.txt").write_text("not code\n" * 20)
         index = tool.Index()
         with within(20):
             index.add_root("system", tree)
         self.assertEqual([file.path for file in index.files], ["good.so"])
-        self.assertEqual(index.skipped, 1)
+        self.assertEqual(index.skipped, 2)
         profile = self.root / "profile.tsv"
         profile.write_text(profile_text(guest=0))
         code, out, _ = self.run_main([str(profile), "--root", f"system={tree}"])
         self.assertEqual(code, 0)
-        self.assertIn("1 files of the trees were skipped", out)
+        self.assertIn("2 files of the trees were skipped", out)
+
+    def test_a_malformed_x86_image_is_one_error_line_and_a_failure(self) -> None:
+        profile = self.root / "profile.tsv"
+        profile.write_text(profile_text(guest=0))
+        elf, pe = build_elf(), build_pe()
+        malformed = {
+            "elf cut at 128": elf[:128],
+            "elf cut inside its header": elf[:30],
+            "elf cut after its header": elf[:64],
+            "elf of 32 bits cut": b"\x7fELF\x01\x01" + bytes(12) +
+                                 struct.pack("<H", 3) + bytes(20),
+            "elf segment past the file": one_segment_elf(1 << 40),
+            "pe cut inside its coff header": pe[:0x80 + 4 + 10],
+            "pe cut inside its section table": pe[:0x80 + 24 + 100],
+            "pe section data past the file": pe[:0x500],
+        }
+        for name, data in malformed.items():
+            tree = self.root / "trees" / name.replace(" ", "-")
+            tree.mkdir(parents=True)
+            (tree / "good.so").write_bytes(elf)
+            (tree / "bad.bin").write_bytes(data)
+            index = tool.Index()
+            with within(20), self.assertRaises(tool.FormatError, msg=name) as caught:
+                index.add_root("system", tree)
+            self.assertIn("bad.bin", str(caught.exception), name)
+            code, out, err = self.run_main([str(profile), "--root", f"system={tree}"])
+            self.assertEqual(code, 1, name)
+            self.assertEqual(out, "", name)
+            self.assertEqual(len(err.strip().splitlines()), 1, (name, err))
+            self.assertNotIn("Traceback", err, name)
+
+    def test_overlapping_pe_sections_are_refused_before_a_page_is_hashed(self) -> None:
+        optional = bytearray(240)
+        struct.pack_into("<H", optional, 0, 0x20B)
+        count = 96
+        coff = struct.pack("<HHIIIHH", 0x8664, count, 0, 0, 0, len(optional), 0x22)
+        # Every section loads the same 64 KiB of the file at an address of
+        # its own: 96 times the pages the file has.
+        sections = b"".join(struct.pack(
+            "<8sIIIIIIHHI", b".text", 1 << 16, 0x1000 + index * (1 << 24),
+            1 << 16, 0x400, 0, 0, 0, 0, 0x60000020) for index in range(count))
+        head = bytearray(0x80) + b"PE\0\0" + coff + bytes(optional) + sections
+        head[:2] = b"MZ"
+        struct.pack_into("<I", head, 0x3C, 0x80)
+        image = bytes(head) + bytes(0x400 + (1 << 16) - len(head))
+        with within(10), self.assertRaises(tool.FormatError):
+            tool.PeFile(image).executable_pages()
+        tree = self.root / "tree"
+        tree.mkdir()
+        (tree / "bomb.dll").write_bytes(image)
+        index = tool.Index()
+        with unittest.mock.patch.object(
+                tool, "page_digest", side_effect=AssertionError("hashed")), \
+                within(20), self.assertRaises(tool.FormatError):
+            index.add_root("system", tree)
+        self.assertEqual(index.pages_hashed, 0)
+
+    def test_the_trees_pages_have_a_budget(self) -> None:
+        tree = self.root / "tree"
+        tree.mkdir()
+        for name in ("a.so", "b.so"):
+            (tree / name).write_bytes(build_elf(seed=ord(name[0])))
+        hashed = []
+        real = tool.page_digest
+
+        def counting(page: bytes) -> int:
+            hashed.append(1)
+            return real(page)
+
+        profile = self.root / "profile.tsv"
+        profile.write_text(profile_text(guest=0))
+        with unittest.mock.patch.object(tool, "MAX_INDEX_PAGES", 3), \
+                unittest.mock.patch.object(tool, "page_digest", counting):
+            index = tool.Index()
+            with within(20), self.assertRaises(tool.FormatError) as caught:
+                index.add_root("system", tree)
+            self.assertIn("b.so", str(caught.exception))
+            self.assertIn("more than 3 executable pages", str(caught.exception))
+            # The first file's two pages were hashed; the second's were not.
+            self.assertEqual(len(hashed), 2)
+            code, out, err = self.run_main(
+                [str(profile), "--root", f"system={tree}"])
+        self.assertEqual((code, out, len(err.strip().splitlines())), (1, "", 1))
+
+    def test_a_directory_of_maps_is_counted_as_it_is_read(self) -> None:
+        maps = self.root / "maps"
+        maps.mkdir()
+        for index in range(50):
+            (maps / f"{index:03}.map").write_bytes(b"")
+        real_scandir = os.scandir
+        read = []
+
+        class Counting:
+            def __init__(self, path):
+                self.inner = real_scandir(path)
+
+            def __enter__(self):
+                self.inner.__enter__()
+                return self
+
+            def __exit__(self, *details):
+                return self.inner.__exit__(*details)
+
+            def __iter__(self):
+                for entry in self.inner:
+                    read.append(entry.name)
+                    yield entry
+
+        with unittest.mock.patch.object(tool, "MAX_MAP_FILES", 5), \
+                unittest.mock.patch.object(os, "scandir", Counting), \
+                unittest.mock.patch.object(
+                    os, "listdir", side_effect=AssertionError("listed")), \
+                within(20), self.assertRaises(tool.FormatError):
+            tool.read_code_map(maps)
+        # The sixth entry is the one that went over the limit.
+        self.assertEqual(len(read), 6)
+        with unittest.mock.patch.object(tool, "MAX_MAP_FILES", 5):
+            code, out, err = self.run_main(["--code-map", str(maps)])
+        self.assertEqual((code, out, len(err.strip().splitlines())), (1, "", 1))
+
+    def test_a_header_that_is_not_counts_is_one_error_line_and_a_failure(self) -> None:
+        for name, old, new in (
+                ("negative total", "guest 0", "guest -5"),
+                ("sign", "guest 0", "guest +5"),
+                ("not a number", "host 0", "host many"),
+                ("too long", "passes 10", "passes " + "9" * 30),
+                ("out of range", "passes 10", "passes " + "9" * 20),
+                ("unnamed", "passes 10", "10")):
+            profile = self.root / "bad.tsv"
+            profile.write_text(profile_text(guest=0).replace(old, new, 1))
+            code, out, err = self.run_main([str(profile)])
+            self.assertEqual(code, 1, name)
+            self.assertEqual(out, "", name)
+            self.assertEqual(len(err.strip().splitlines()), 1, (name, err))
+            self.assertNotIn("Traceback", err, name)
+
+    def test_ambiguous_samples_are_shown_apart_from_the_full_tables(self) -> None:
+        profile = self.root / "profile.tsv"
+        profile.write_text(profile_text(
+            blocks=[(4, 3, 0x1000, 0x1005, 1, 0xAB)], guest=10, ambiguous=5,
+            extra="\tdropped blocks 1"))
+        report = tool.attribute(tool.read_profile(profile), tool.Index())
+        self.assertEqual((report.lost_samples, report.ambiguous_samples), (6, 5))
+        self.assertIn("5 ambiguous", tool.render(report, 10, 0))
+        self.assertEqual(tool.as_json(report)["ambiguous_samples"], 5)
 
     def test_bad_profiles_are_one_error_line_and_a_failure(self) -> None:
         good_block = "block\t5\t1\t3\t0x1000\t0x1005\tlong64\t0x1\t0xab"
