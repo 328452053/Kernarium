@@ -919,6 +919,10 @@ void linux_segments(uml::cpu::x86_64::CpuState &cpu,
  * --require-growth then requires to have happened. */
 uml::cpu::x86_64::jit::FexEngineOptions jit_options{};
 bool require_growth = false;
+/* --code-buffer-bytes fixes each address space's code buffer at a small size,
+ * so that a compile finds it full and starts it over; --require-wraps then
+ * requires at least that many of those restarts. */
+std::uint64_t required_wraps = 0;
 /* --emitted-registers: check that no block FEXCore emits for the corpus
  * names x18 (fex_emitted_registers.hpp). */
 bool check_emitted_registers = false;
@@ -1928,9 +1932,23 @@ using Exclusions = std::map<std::string, std::string, std::less<>>;
 	}
 #if UML_FEX_ASM_JIT
 	const auto restarts = jit_harness().engine.code_buffer_restarts();
+	const auto wraps = jit_harness().engine.code_buffer_wraps();
 	if (require_growth && restarts == 0) {
 		print_result("no_growth", 0, 0, {},
 			"no compile outgrew its first code buffer");
+		++failures;
+	}
+	if (wraps < required_wraps) {
+		print_result("no_wrap", 0, 0, {},
+			"fewer compiles than required found the code buffer full");
+		++failures;
+	}
+	if (check_emitted_registers && wraps != 0) {
+		/* A buffer that starts over writes new blocks over the old ones
+		 * the scan has not read, and leaves old bytes after the new. */
+		print_result("wrapped", 0, 0, {},
+			"the code buffer started over during the scan; give the run "
+			"a larger --code-buffer-bytes");
 		++failures;
 	}
 	if (check_emitted_registers) {
@@ -1943,7 +1961,7 @@ using Exclusions = std::map<std::string, std::string, std::less<>>;
 		<< "records=" << record_count << '\t' << "cases=" << cases << '\t'
 		<< "failures=" << failures;
 #if UML_FEX_ASM_JIT
-	std::cout << '\t' << "restarts=" << restarts;
+	std::cout << '\t' << "restarts=" << restarts << '\t' << "wraps=" << wraps;
 #endif
 	if (!exclusions.empty()) {
 		std::uint32_t excluded{};
@@ -2616,6 +2634,28 @@ int main(int argc, char **argv)
 		} else if (option == "--require-growth") {
 			require_growth = true;
 			++index;
+		} else if (option == "--code-buffer-bytes" ||
+			option == "--require-wraps") {
+			const std::string_view value{argv[index + 1]};
+			std::uint64_t parsed_value{};
+			const auto parsed = std::from_chars(value.data(),
+				value.data() + value.size(), parsed_value);
+			if (parsed.ec != std::errc{} ||
+				parsed.ptr != value.data() + value.size() ||
+				parsed_value == 0 ||
+				(option == "--code-buffer-bytes" &&
+					(parsed_value % 16384 != 0 || parsed_value > UINT32_MAX))) {
+				print_result("malformed_input", 0, 0, {},
+					"--code-buffer-bytes needs a size in whole 16 KiB "
+					"pages and --require-wraps a positive count");
+				return 2;
+			}
+			if (option == "--require-wraps")
+				required_wraps = parsed_value;
+			else
+				jit_options.code_buffer_bytes =
+					static_cast<std::uint32_t>(parsed_value);
+			index += 2;
 		} else if (option == "--emitted-registers") {
 			check_emitted_registers = true;
 			++index;
@@ -2658,6 +2698,7 @@ int main(int argc, char **argv)
 #if UML_FEX_ASM_JIT
 		"usage: runner [--exclusions LIST] [--clobber-calls] "
 		"[--code-size-per-node BYTES] [--require-growth] "
+		"[--code-buffer-bytes BYTES] [--require-wraps COUNT] "
 		"[--emitted-registers] [--switch-sweep] CORPUS | "
 #else
 		"usage: runner [--exclusions LIST] [--clobber-calls] CORPUS | "

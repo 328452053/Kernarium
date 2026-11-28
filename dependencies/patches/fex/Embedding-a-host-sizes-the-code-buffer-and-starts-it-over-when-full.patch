@@ -1,0 +1,264 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Sun, 29 Nov 2026 07:11:58 +0900
+Subject: [PATCH] Embedding: a host sizes the code buffer and starts it over
+ when full
+
+A host whose executable memory is a fixed budget cannot take FEXCore's
+code buffers, which start at 16MB and double to 128MB while holding the
+old buffer and the new one. SetEmbedderCodeBufferBytes gives every code
+buffer of a context one size, and a compile that finds the buffer full
+then starts it over in place, dropping every translation, instead of
+growing. A fixed-size context has no larger buffer to start, so
+ClearCodeCache always clears in place there.
+
+The compile that wraps the buffer is running on behalf of a dispatch, and
+no executing code is returned to: a compile is entered from the
+dispatcher, which holds none of the buffer's addresses on return, and
+leaves to the block it compiled. ExitFunctionLink did return to code of
+the buffer it called from by linking the call site afterward, which now
+sits in the memory of the block just compiled; it compares the buffer's
+reset count across the compile as it compared the lookup cache's owner
+for a replaced buffer. Wraps are counted in the embedder state.
+
+The guard page the buffers protected for a write past the end is gone on
+Apple: the mapping an embedder serves cannot be protected, one that a
+debugger blessed would lose its execute permission for good, and every
+write is checked against the end of its buffer instead. The compile's
+temporary buffers keep no guard page there either.
+
+A code buffer whose memory could not be allocated stops the process too. With
+assertions compiled out it would hold no room, every compile would fail to
+fit and clear the cache again, and nothing would ever end.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ FEXCore/Source/Interface/Context/Context.h    |  3 +++
+ FEXCore/Source/Interface/Core/Core.cpp        |  3 +++
+ FEXCore/Source/Interface/Core/JIT/JIT.cpp     | 10 +++++++-
+ .../Core/SharedCodeBufferManager.cpp          | 24 +++++++++++++++----
+ .../Interface/Core/SharedCodeBufferManager.h  | 20 ++++++++++++++++
+ FEXCore/include/FEXCore/Core/Context.h        |  9 +++++++
+ FEXCore/include/FEXCore/Core/CoreState.h      |  3 +++
+ .../FEXCore/Utils/ThreadPoolAllocator.h       |  4 ++++
+ 8 files changed, 71 insertions(+), 5 deletions(-)
+
+diff --git a/FEXCore/Source/Interface/Context/Context.h b/FEXCore/Source/Interface/Context/Context.h
+index 5cf4f65d5c79ef6da837ba63e3e48aff18daea24..9ccf0c6eeec6dce3642fed7d5a99b3caded6aef8 100644
+--- a/FEXCore/Source/Interface/Context/Context.h
++++ b/FEXCore/Source/Interface/Context/Context.h
+@@ -187,6 +187,9 @@ public:
+   void SetEmbedderSegmented(bool Segmented) override {
+     EmbedderSegmented = Segmented;
+   }
++  void SetEmbedderCodeBufferBytes(size_t Bytes) override {
++    SetFixedSize(Bytes);
++  }
+   void ExecuteEmbedded(FEXCore::Core::InternalThreadState* Thread, bool SingleInst, uint32_t SingleInstFPMode) override;
+ 
+   void ExecuteThread(FEXCore::Core::InternalThreadState* Thread) override;
+diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
+index 90c386b5a7d19c7e82396aa8b20fb654aedb7670..a49fe933d52a781d34fa582ad3eecf8af5a4af3b 100644
+--- a/FEXCore/Source/Interface/Core/Core.cpp
++++ b/FEXCore/Source/Interface/Core/Core.cpp
+@@ -504,6 +504,9 @@ void ContextImpl::OnCodeBufferAllocated(const fextl::shared_ptr<CPU::CodeBuffer>
+ void ContextImpl::ClearCodeCache(FEXCore::Core::InternalThreadState* Thread, bool NewCodeBuffer) {
+   FEXCORE_PROFILE_INSTANT("ClearCodeCache");
+ 
++  // A host that fixed the size of its code buffers has no larger one to start.
++  NewCodeBuffer = NewCodeBuffer && !HasFixedSize();
++
+   if (NewCodeBuffer) {
+     // Allocate new CodeBuffer + L3 LookupCache and clear L1+L2 caches
+     Thread->CPUBackend->ClearCache();
+diff --git a/FEXCore/Source/Interface/Core/JIT/JIT.cpp b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
+index fd59ee0a28349eb0882d0c54f1d6a6572bc06770..d8644260b75e5a427addb0239a7cbfa66c4ae26c 100644
+--- a/FEXCore/Source/Interface/Core/JIT/JIT.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
+@@ -628,8 +628,11 @@ uint64_t Arm64JITCore::ExitFunctionLink(FEXCore::Core::CpuStateFrame* Frame, FEX
+     if (!HostCode) {
+       // Hold a reference to the code buffer, to avoid linking unmapped code if compilation triggers a recreation.
+       auto CodeBuffer = static_cast<Arm64JITCore*>(Thread->CPUBackend.get())->CurrentCodeBuffer;
++      const auto Resets = CodeBuffer->ResetCount();
+       HostCode = static_cast<Context::ContextImpl*>(Thread->CTX)->CompileBlock(Frame, GuestRip, 0);
+-      if (Thread->LookupCache->Shared != CodeBuffer->LookupCache.get()) {
++      // A buffer that started over holds none of the code this link was made from, and the thunk is now
++      // memory of the block just compiled.
++      if (Thread->LookupCache->Shared != CodeBuffer->LookupCache.get() || CodeBuffer->ResetCount() != Resets) {
+         return HostCode;
+       }
+     }
+@@ -929,6 +932,11 @@ CodeBuffer::CodeBufferAllocation Arm64JITCore::AllocateCodeBufferInSharedCache(s
+       }
+       // If it didn't fit then clear the buffer and try again.
+       // This has the possibility of migrating the SharedCodeBuffer. See above in `Arm64JITCore::ClearCache()`
++      // A buffer of a fixed size starts over in place instead: no executing code is returned to, because every
++      // path out of the compile goes through the dispatcher, and ExitFunctionLink checks it was not the caller's.
++      if (SharedCodeBuffers.HasFixedSize()) {
++        ++ThreadState->CurrentFrame->Embedder.CodeBufferWraps;
++      }
+       CTX->ClearCodeCache(ThreadState);
+       continue;
+     }
+diff --git a/FEXCore/Source/Interface/Core/SharedCodeBufferManager.cpp b/FEXCore/Source/Interface/Core/SharedCodeBufferManager.cpp
+index 30c9814f28615902eea1035f62466d7d233c5c83..aae5623fea2ecc13d43d4a66c83de2c4ffc7109e 100644
+--- a/FEXCore/Source/Interface/Core/SharedCodeBufferManager.cpp
++++ b/FEXCore/Source/Interface/Core/SharedCodeBufferManager.cpp
+@@ -19,14 +19,23 @@ static constexpr size_t MAX_CODE_SIZE = 1024 * 1024 * 128;
+ CodeBuffer::CodeBuffer(size_t Size, bool ShouldBeNamed)
+   : AllocatedSize(Size) {
+   Ptr = static_cast<uint8_t*>(FEXCore::Allocator::VirtualAlloc(Size, true));
+-  LOGMAN_THROW_A_FMT(!!Ptr, "Couldn't allocate code buffer");
++  if (!Ptr) {
++    // Always checked: a host whose executable memory is a fixed budget can run out of it, and a
++    // buffer with no memory would make every compile fail to fit and clear the cache again.
++    ERROR_AND_DIE_FMT("Couldn't allocate code buffer");
++  }
+ 
++#ifndef __APPLE__
+   // Protect the last page of the allocated buffer to trigger SIGSEGV on write access
+   uintptr_t LastPageAddr = AlignDown(reinterpret_cast<uintptr_t>(Ptr) + Size - 1, FEXCore::Utils::FEX_PAGE_SIZE);
+   if (!FEXCore::Allocator::VirtualProtect(reinterpret_cast<void*>(LastPageAddr), FEXCore::Utils::FEX_PAGE_SIZE,
+                                           FEXCore::Allocator::ProtectOptions::None)) {
+     LogMan::Msg::EFmt("Failed to mprotect last page of code buffer.");
+   }
++#endif
++  // An embedding host owns its executable memory: it cannot be protected here, and
++  // one that a debugger blessed would lose its execute permission for good. Every write
++  // is checked against the buffer's end instead, with no guard page.
+ 
+   if (ShouldBeNamed) {
+     FEXCore::Allocator::VirtualName("FEXMemJIT", Ptr, Size);
+@@ -90,14 +99,21 @@ fextl::shared_ptr<CodeBuffer> SharedCodeBufferManager::AllocateNew(size_t Size)
+ 
+ fextl::shared_ptr<CodeBuffer> SharedCodeBufferManager::GetLatest() {
+   if (!Latest) {
+-    AllocateNew(INITIAL_CODE_SIZE);
++    AllocateNew(FixedSize ? FixedSize : INITIAL_CODE_SIZE);
+   }
+   return Latest;
+ }
+ 
++void SharedCodeBufferManager::SetFixedSize(size_t Bytes) {
++  LOGMAN_THROW_A_FMT(!Latest, "The code buffer size is set before the first block compiles");
++  LOGMAN_THROW_A_FMT(Bytes % FEXCore::Utils::FEX_PAGE_SIZE == 0 && (Bytes == 0 || Bytes > FEXCore::Utils::FEX_PAGE_SIZE),
++                     "A code buffer is whole pages and holds at least one");
++  FixedSize = Bytes;
++}
++
+ fextl::shared_ptr<CodeBuffer> SharedCodeBufferManager::StartLargerCodeBuffer() {
+-  if (!Latest) {
+-    // Allocate initial CodeBuffer and return it
++  if (!Latest || FixedSize) {
++    // Allocate initial CodeBuffer and return it, or keep the one buffer there is
+     return GetLatest();
+   }
+ 
+diff --git a/FEXCore/Source/Interface/Core/SharedCodeBufferManager.h b/FEXCore/Source/Interface/Core/SharedCodeBufferManager.h
+index be7de210bcdf7b5542e072959fa0141da423f8fc..c28fcd3d911315fad55f90d67876453e92aa846d 100644
+--- a/FEXCore/Source/Interface/Core/SharedCodeBufferManager.h
++++ b/FEXCore/Source/Interface/Core/SharedCodeBufferManager.h
+@@ -84,6 +84,13 @@ struct CodeBuffer {
+   // Trivially reset the allocator.
+   void Reset() {
+     CodeBufferOffset = Ptr;
++    ++Resets;
++  }
++
++  // How many times the buffer has started over. A caller that held a position in it across a call that may
++  // compile compares the count to know whether the code it was in is still there.
++  uint64_t ResetCount() const {
++    return Resets;
+   }
+ 
+   // Returns the base of the buffer.
+@@ -98,6 +105,7 @@ private:
+ 
+   // Code buffer allocation information.
+   std::atomic<uint8_t*> CodeBufferOffset {};
++  uint64_t Resets {};
+ };
+ 
+ /**
+@@ -120,8 +128,19 @@ public:
+ 
+   // Allocate a new CodeBuffer with geometric growth up to an internal maximum.
+   // Subsequent calls to GetLatest will point to the returned buffer.
++  // With a fixed size there is no larger buffer: the one there is stays the latest.
+   fextl::shared_ptr<CodeBuffer> StartLargerCodeBuffer();
+ 
++  // Gives every code buffer this many bytes, and never a larger one, for a host whose executable memory is
++  // a fixed budget. The size is a multiple of the page. Zero, the default, starts at 16MB and grows.
++  // A buffer that fills starts over (see ClearCodeCache), so it only fits a context that one thread uses.
++  // Call before the first block compiles.
++  void SetFixedSize(size_t Bytes);
++
++  bool HasFixedSize() const {
++    return FixedSize != 0;
++  }
++
+   // Allocate a new CodeBuffer with maximum internal size.
+   // Subsequent calls to GetLatest will point to the returned buffer.
+   fextl::shared_ptr<CodeBuffer> StartMaximalCodeBuffer();
+@@ -130,6 +149,7 @@ public:
+ 
+ private:
+   fextl::shared_ptr<CodeBuffer> Latest;
++  size_t FixedSize {};
+ 
+   fextl::shared_ptr<CodeBuffer> AllocateNew(size_t Size);
+ 
+diff --git a/FEXCore/include/FEXCore/Core/Context.h b/FEXCore/include/FEXCore/Core/Context.h
+index 4926d177802683fbaa9189e0382dba6c4f07a291..76557d56ba6e8a14e55968d0efb4a1e4de26188f 100644
+--- a/FEXCore/include/FEXCore/Core/Context.h
++++ b/FEXCore/include/FEXCore/Core/Context.h
+@@ -100,6 +100,15 @@ public:
+    */
+   FEX_DEFAULT_VISIBILITY virtual void SetEmbedderSegmented(bool Segmented) = 0;
+ 
++  /**
++   * @brief Gives every code buffer of an embedded context this many bytes, a
++   * whole number of pages, and never a larger one, for a host whose executable
++   * memory is a fixed budget. Zero, the default, starts at 16MB and grows.
++   * A buffer that fills starts over: every translation goes, and a dispatch
++   * continues from the block it compiles first. Call before InitCore.
++   */
++  FEX_DEFAULT_VISIBILITY virtual void SetEmbedderCodeBufferBytes(size_t Bytes) = 0;
++
+   /**
+    * @brief Runs a thread until it exits through an embedder exit.
+    *
+diff --git a/FEXCore/include/FEXCore/Core/CoreState.h b/FEXCore/include/FEXCore/Core/CoreState.h
+index 9cd4892e387e0631be032454172c31793fcf99df..d87a8a3b78eafa4edba3294fc4008d791e4aec88 100644
+--- a/FEXCore/include/FEXCore/Core/CoreState.h
++++ b/FEXCore/include/FEXCore/Core/CoreState.h
+@@ -717,6 +717,9 @@ struct CpuStateFrame {
+     uint32_t CodeSizePerNode {};
+     // Compiles on this thread that restarted for a larger buffer.
+     uint32_t CodeBufferRestarts {};
++    // Compiles on this thread that found its fixed code buffer full and started
++    // it over, dropping every translation.
++    uint32_t CodeBufferWraps {};
+     // Compatibility mode: the inline checks of FS ([0]) and GS ([1]). An
+     // access at offset O through the segment passes when O - Low <= Span,
+     // unsigned; the host leaves 63 bytes of slack, so the check of an
+diff --git a/FEXCore/include/FEXCore/Utils/ThreadPoolAllocator.h b/FEXCore/include/FEXCore/Utils/ThreadPoolAllocator.h
+index 69e410c1f7fc438ceafb8e7634a2f5c41eddccb4..00b91762d746e0fc07001fa7fcaa333f54071b0f 100644
+--- a/FEXCore/include/FEXCore/Utils/ThreadPoolAllocator.h
++++ b/FEXCore/include/FEXCore/Utils/ThreadPoolAllocator.h
+@@ -420,11 +420,15 @@ public:
+ private:
+   void* Alloc(size_t Size) override {
+     auto Ptr = FEXCore::Allocator::VirtualAlloc(Size);
++#ifndef __APPLE__
++    // An embedding host bounds every write to these buffers itself, and a 4KB page is
++    // not the unit its memory is protected in.
+     uintptr_t LastPageAddr = AlignDown(reinterpret_cast<uintptr_t>(Ptr) + Size - 1, FEXCore::Utils::FEX_PAGE_SIZE);
+     if (!FEXCore::Allocator::VirtualProtect(reinterpret_cast<void*>(LastPageAddr), FEXCore::Utils::FEX_PAGE_SIZE,
+                                             FEXCore::Allocator::ProtectOptions::None)) {
+       LogMan::Msg::EFmt("Failed to mprotect last page of code buffer.");
+     }
++#endif
+     if (Name) {
+       FEXCore::Allocator::VirtualName(Name, Ptr, Size);
+     }

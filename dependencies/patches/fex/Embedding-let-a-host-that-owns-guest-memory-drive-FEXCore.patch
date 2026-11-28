@@ -59,8 +59,8 @@ itself; x18 stays reserved, and VirtualDontNeed zeroes.
  FEXCore/include/FEXCore/Core/Context.h        |  19 +
  FEXCore/include/FEXCore/Core/CoreState.h      | 114 +++++
  FEXCore/include/FEXCore/HLE/SyscallHandler.h  |   3 +
- .../include/FEXCore/Utils/AllocatorHooks.h    |  82 ++++
- 31 files changed, 1980 insertions(+), 235 deletions(-)
+ .../include/FEXCore/Utils/AllocatorHooks.h    |  83 ++++
+ 31 files changed, 1981 insertions(+), 235 deletions(-)
  create mode 100644 FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp
 
 diff --git a/CodeEmitter/CodeEmitter/Buffer.h b/CodeEmitter/CodeEmitter/Buffer.h
@@ -3323,7 +3323,7 @@ index 0ba0218e31cc6e95cc13174fd334d0a1f8de7570..0af77a40a0a1487bd4d800818e4032b7
  
  class SyscallHandler;
 diff --git a/FEXCore/include/FEXCore/Utils/AllocatorHooks.h b/FEXCore/include/FEXCore/Utils/AllocatorHooks.h
-index 3d88d07e0fba2794b62f989a9080ed6b0c83f447..50a210e15f7a5436da6970ce786431db9a012299 100644
+index 3d88d07e0fba2794b62f989a9080ed6b0c83f447..d527361579ea0c55124049b7b7f3fdde0246f728 100644
 --- a/FEXCore/include/FEXCore/Utils/AllocatorHooks.h
 +++ b/FEXCore/include/FEXCore/Utils/AllocatorHooks.h
 @@ -8,6 +8,8 @@
@@ -3335,7 +3335,7 @@ index 3d88d07e0fba2794b62f989a9080ed6b0c83f447..50a210e15f7a5436da6970ce786431db
  #else
  #include <malloc.h>
  #endif
-@@ -130,11 +132,65 @@ FEX_DEFAULT_VISIBILITY extern void VirtualName(const char* Name, void* Ptr, size
+@@ -130,11 +132,66 @@ FEX_DEFAULT_VISIBILITY extern void VirtualName(const char* Name, void* Ptr, size
  
  // All commit parameters are ignored here, they are unnecessary as Linux supports overcommit
  
@@ -3384,8 +3384,9 @@ index 3d88d07e0fba2794b62f989a9080ed6b0c83f447..50a210e15f7a5436da6970ce786431db
 +    if (!Hooks.Allocate) {
 +      ERROR_AND_DIE_FMT("FEXCore needs executable memory, but its embedder installed no hooks");
 +    }
-+    void* Ptr = Hooks.Allocate(Size);
-+    return Ptr ? Ptr : MAP_FAILED;
++    // The host's allocator answers nullptr when it cannot serve the request, which MAP_FAILED, a truthy
++    // pointer, would hide from a caller that tests for it.
++    return Hooks.Allocate(Size);
 +  }
 +#endif
    return FEXCore::Allocator::mmap(nullptr, Size, PROT_READ | PROT_WRITE | (Execute ? PROT_EXEC : 0), MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -3395,13 +3396,13 @@ index 3d88d07e0fba2794b62f989a9080ed6b0c83f447..50a210e15f7a5436da6970ce786431db
 +#ifdef __APPLE__
 +  if (Execute) {
 +    // The embedder's allocator places executable memory, never FEXCore.
-+    return Base == nullptr ? VirtualAlloc(Size, true, Commit) : MAP_FAILED;
++    return Base == nullptr ? VirtualAlloc(Size, true, Commit) : nullptr;
 +  }
 +#endif
    return FEXCore::Allocator::mmap(Base, Size, PROT_READ | PROT_WRITE | (Execute ? PROT_EXEC : 0), MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
  }
  
-@@ -142,7 +198,24 @@ inline void VirtualFree(void* Ptr, size_t Size) {
+@@ -142,7 +199,24 @@ inline void VirtualFree(void* Ptr, size_t Size) {
    FEXCore::Allocator::munmap(Ptr, Size);
  }
  inline void VirtualDontNeed(void* Ptr, size_t Size, bool Recommit = true) {
@@ -3426,7 +3427,7 @@ index 3d88d07e0fba2794b62f989a9080ed6b0c83f447..50a210e15f7a5436da6970ce786431db
  }
  inline bool VirtualProtect(void* Ptr, size_t Size, ProtectOptions options) {
    int prot {PROT_NONE};
-@@ -172,6 +245,15 @@ inline void VirtualTHPControl(const void* Ptr, size_t Size, THPControl Control)
+@@ -172,6 +246,15 @@ inline void VirtualTHPControl(const void* Ptr, size_t Size, THPControl Control)
  
  #endif
  

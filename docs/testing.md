@@ -2347,8 +2347,9 @@ with no decoder or semantic failures. The macOS unit tree also holds the JIT to
 `tests/unit/x86_64/jit_corpus_exclusions.tsv` and
 `tier_switch_exclusions.tsv`, whose rows fail the test when they stop matching.
 `ctest -N -L x86-64` lists the other x86-64 unit tests, whose headers say what
-they check; the `x86-64-jit-*` tests exist only on macOS, and the
-`ios-products-carry-no-fexcore` tooling test keeps FEXCore out of every iOS
+they check; the `x86-64-jit-*` tests exist only on macOS, each with a
+`-region` variant that runs on the executable-memory owner's region route, and
+the `ios-products-carry-no-fexcore` tooling test keeps FEXCore out of every iOS
 product, and `ios-products-carry-no-x86-engine` keeps the gadget engine out of
 every iOS binary but the x86_64 runtime.
 

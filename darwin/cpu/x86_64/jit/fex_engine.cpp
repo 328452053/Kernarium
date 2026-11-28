@@ -66,6 +66,11 @@ static_assert(callret_size / 2 >= maximum_dispatch_budget * 16,
 /* Address spaces one vCPU keeps translations for at once, in each store
  * ordering and floating-point mode it runs them in. */
 constexpr std::size_t maximum_spaces = 8;
+/* A debugger-prepared region is a fixed budget, so no code buffer grows into
+ * it and no lookup cache is left to its default. These are the sizes a
+ * process that sets none gets; the runtime's geometry sets them. */
+constexpr std::uint32_t region_code_buffer_bytes = 2U * 1024U * 1024U;
+constexpr std::uint32_t region_lookup_l1_entries = 64U * 1024U;
 
 constexpr std::uint64_t user_rflags_mask = 0x0000'0000'003f'7fd5ULL;
 
@@ -81,9 +86,11 @@ constexpr std::uint64_t user_rflags_mask = 0x0000'0000'003f'7fd5ULL;
 	return enabled;
 }
 
-void fex_message(LogMan::DebugLevels, const char *message)
+void fex_message(LogMan::DebugLevels level, const char *message)
 {
-	if (trace_enabled())
+	/* An assertion message precedes FEXCore's trap, which is all that is
+	 * left of it otherwise. */
+	if (level == LogMan::ASSERT || trace_enabled())
 		std::fprintf(stderr, "Darwin x86 JIT: FEXCore: %s\n", message);
 }
 
@@ -114,6 +121,8 @@ void initialize_fex_once()
 			.Allocate = &::uml::cpu::jit_memory::allocate,
 			.Free = &::uml::cpu::jit_memory::release,
 			.SetWritable = &::uml::cpu::jit_memory::set_writable,
+			.WritableAlias = &::uml::cpu::jit_memory::writable_alias,
+			.InvalidateInstructionCache = &::uml::cpu::jit_memory::invalidate_instruction_cache,
 		});
 		FEXCore::Config::Initialize();
 		using FEXCore::Config::Set;
@@ -125,6 +134,9 @@ void initialize_fex_once()
 		/* Full 80-bit x87 is a product requirement. */
 		Set(C::CONFIG_X87REDUCEDPRECISION, "0");
 		Set(C::CONFIG_IS64BIT_MODE, "1");
+		/* No second-level lookup cache: its reservation and backing are
+		 * address space and memory the engine never uses. */
+		Set(C::CONFIG_DISABLEL2CACHE, "1");
 	});
 }
 
@@ -715,8 +727,11 @@ struct FexEngine::Impl final {
 	 * element at a time. */
 	bool stepping{};
 	const std::uint32_t code_bytes_per_node;
-	/* Code-buffer restarts of the spaces already released. */
+	/* Code-buffer restarts and wraps of the spaces already released. */
 	std::uint64_t released_restarts{};
+	std::uint64_t released_wraps{};
+	const std::uint32_t code_buffer_bytes;
+	const std::uint32_t lookup_l1_entries;
 	bool (*const generation_live)(unsigned long) noexcept;
 	std::uint64_t recycled{};
 
@@ -726,6 +741,10 @@ struct FexEngine::Impl final {
 			  options.code_map_path : std::getenv("DARWIN_UML_X86_JIT_CODE_MAP"),
 			  options.code_map_page_limit)},
 		  code_bytes_per_node{options.code_bytes_per_node},
+		  code_buffer_bytes{options.code_buffer_bytes != 0 ? options.code_buffer_bytes :
+			  ::uml::cpu::jit_memory::debugger_route() ? region_code_buffer_bytes : 0U},
+		  lookup_l1_entries{options.lookup_l1_entries != 0 ? options.lookup_l1_entries :
+			  ::uml::cpu::jit_memory::debugger_route() ? region_lookup_l1_entries : 0U},
 		  generation_live{options.generation_live}
 	{}
 
@@ -737,6 +756,11 @@ struct FexEngine::Impl final {
 	[[nodiscard]] static std::uint64_t restarts(const Space &space) noexcept
 	{
 		return space.thread != nullptr ? space.thread->CurrentFrame->Embedder.CodeBufferRestarts : 0;
+	}
+
+	[[nodiscard]] static std::uint64_t wraps(const Space &space) noexcept
+	{
+		return space.thread != nullptr ? space.thread->CurrentFrame->Embedder.CodeBufferWraps : 0;
 	}
 
 	/* The space for `generation` and `mode` with `orders_stores` in
@@ -1782,6 +1806,7 @@ Space *FexEngine::Impl::create(unsigned long generation, ExecutionMode mode, boo
 			std::min_element(spaces.begin(), spaces.end(),
 				[](const auto &left, const auto &right) { return left->last_use < right->last_use; });
 		released_restarts += restarts(**oldest);
+		released_wraps += wraps(**oldest);
 		spaces.erase(oldest);
 	}
 	std::unique_ptr<Space> space;
@@ -1825,6 +1850,8 @@ Space *FexEngine::Impl::create(unsigned long generation, ExecutionMode mode, boo
 		space->context->EnableEmbedding();
 		space->context->SetEmbedderFPMode(fp_mode & ~space_segmented);
 		space->context->SetEmbedderSegmented((fp_mode & space_segmented) != 0);
+		space->context->SetEmbedderCodeBufferBytes(code_buffer_bytes);
+		space->context->SetEmbedderLookupCacheL1Entries(lookup_l1_entries);
 		if (!space->context->InitCore())
 			return nullptr;
 		if (code_map != nullptr)
@@ -1902,6 +1929,16 @@ std::uint64_t FexEngine::code_buffer_restarts() const noexcept
 	auto total = impl_->released_restarts;
 	for (const auto &space : impl_->spaces)
 		total += Impl::restarts(*space);
+	return total;
+}
+
+std::uint64_t FexEngine::code_buffer_wraps() const noexcept
+{
+	if (!impl_)
+		return 0;
+	auto total = impl_->released_wraps;
+	for (const auto &space : impl_->spaces)
+		total += Impl::wraps(*space);
 	return total;
 }
 
