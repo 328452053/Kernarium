@@ -146,7 +146,8 @@ threshold.
   malformed x86 image, a profile header that is not counts, and a tree or map
   directory past its work limit are one error line and a non-zero exit. The
   report says how many samples the profile's full tables could not list and
-  how many were ambiguous.
+  how many were ambiguous. A block that an executor still runs from an older
+  translation after its page changed is named by the newer content.
 
 ## Cache census
 

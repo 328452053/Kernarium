@@ -65,6 +65,7 @@ PF_X = 1
 PT_LOAD = 1
 SHT_SYMTAB = 2
 SHT_DYNSYM = 11
+SHT_NOBITS = 8
 SHF_ALLOC = 2
 SHF_EXECINSTR = 4
 ELF_MACHINES = {3: "i386", 62: "x86-64"}
@@ -269,13 +270,17 @@ class ElfFile:
 
     def _sections(self, shoff: int, size: int, count: int,
                   names_index: int) -> list[Section]:
-        # A section table the file cannot hold is as good as none: the
-        # segments place the code on their own.
-        minimum = 64 if self.wide else 40
-        if (count == 0 or shoff == 0 or size < minimum or
-                count > MAX_SECTION_HEADERS or
-                shoff + size * count > len(self.data)):
+        # An ELF file may have no sections: the segments place the code on
+        # their own. A table that is declared has to be there.
+        if count == 0 or shoff == 0:
             return []
+        minimum = 64 if self.wide else 40
+        if size < minimum:
+            raise FormatError("section header entries are too small")
+        if count > MAX_SECTION_HEADERS:
+            raise FormatError("too many section headers")
+        if shoff + size * count > len(self.data):
+            raise FormatError("the section table lies past the end of the file")
         raw = []
         for index in range(count):
             at = shoff + index * size
@@ -283,6 +288,11 @@ class ElfFile:
                 fields = struct.unpack_from("<IIQQQQIIQQ", self.data, at)
             else:
                 fields = struct.unpack_from("<IIIIIIIIII", self.data, at)
+            # A section that has bytes in the file (all but SHT_NULL and
+            # SHT_NOBITS) has them all.
+            if fields[1] not in (0, SHT_NOBITS) and fields[5] and \
+                    fields[4] + fields[5] > len(self.data):
+                raise FormatError("a section lies past the end of the file")
             raw.append(fields)
         self._raw_sections = raw
         names = b""
@@ -456,8 +466,8 @@ class PeFile:
             section = PeSection(name.rstrip(b"\0").decode("latin-1"), vsize,
                                 rva, raw_size, raw_offset, flags)
             # What a section loads comes out of the file: the data must be
-            # there before a page of it is counted.
-            if section.executable and section.loaded_size and \
+            # there before a page of it is counted or an export read.
+            if section.loaded_size and \
                     raw_offset + section.loaded_size > len(data):
                 raise FormatError("a PE section's data lies past the end "
                                   "of the file")

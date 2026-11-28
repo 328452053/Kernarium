@@ -514,14 +514,50 @@ class HostileInputTests(unittest.TestCase):
         for data in cases:
             with within(10), self.assertRaises(tool.FormatError):
                 tool.ElfFile(data)
-        # A section table that is no table (entry size zero, 65535 of them,
-        # every one a symbol table) is read as no sections.
+        # A section table that is declared and is no table (entry size zero,
+        # 65535 of them, every one a symbol table) is an error.
         sections = elf64_header(shoff=64, shentsize=0, shnum=65535) + \
             struct.pack("<IIQQQQIIQQ", 0, 2, 0, 0, 64, 64, 0, 0, 8, 24)
-        with within(10):
-            elf = tool.ElfFile(sections + bytes(64))
-            self.assertEqual(elf.sections, [])
-            self.assertIsNone(elf.symbol_at(0x401000))
+        with within(10), self.assertRaises(tool.FormatError):
+            tool.ElfFile(sections + bytes(64))
+
+    def test_a_file_cut_by_one_byte_is_a_format_error(self) -> None:
+        # What the fixtures end with is a section table (ELF) and an export
+        # section (PE); both are declared, so both have to be whole.
+        for name, data in (("elf", build_elf()),
+                           ("elf without symbols", build_elf(symbols=False)),
+                           ("pe", build_pe())):
+            tree = self.root / "cut" / name.replace(" ", "-")
+            tree.mkdir(parents=True)
+            (tree / "whole.bin").write_bytes(data)
+            index = tool.Index()
+            with within(20):
+                index.add_root("system", tree)
+            self.assertEqual(len(index.files), 1, name)
+            (tree / "whole.bin").write_bytes(data[:-1])
+            with within(20), self.assertRaises(tool.FormatError, msg=name) as caught:
+                tool.Index().add_root("system", tree)
+            self.assertIn("whole.bin", str(caught.exception), name)
+            profile = self.root / "profile.tsv"
+            profile.write_text(profile_text(guest=0))
+            code, out, err = self.run_main([str(profile), "--root", f"system={tree}"])
+            self.assertEqual((code, out, len(err.strip().splitlines())),
+                             (1, "", 1), name)
+
+    def test_an_elf_file_without_sections_is_still_accepted(self) -> None:
+        segment = struct.pack("<IIQQQQQQ", 1, 5, 0x1000, 0x401000, 0x401000,
+                              0x800, 0x800, 0x1000)
+        image = elf64_header(phnum=1, shoff=0, shnum=0) + segment
+        image += bytes(0x1000 - len(image)) + code(0x800, 5)
+        elf = tool.ElfFile(image)
+        self.assertEqual((elf.sections, elf.executable_pages()), ([], [1]))
+        tree = self.root / "tree"
+        tree.mkdir()
+        (tree / "bare.so").write_bytes(image)
+        index = tool.Index()
+        index.add_root("system", tree)
+        self.assertEqual([file.path for file in index.files], ["bare.so"])
+        self.assertEqual(index.skipped, 0)
 
     def test_truncated_headers_are_format_errors(self) -> None:
         pe = build_pe()
