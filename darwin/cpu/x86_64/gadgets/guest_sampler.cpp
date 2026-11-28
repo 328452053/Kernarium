@@ -7,6 +7,7 @@
 #include <mutex>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -174,8 +175,12 @@ public:
 
 	/* One pass over every carrier. */
 	void pass();
-	/* One sample of a block. */
+	/* One sample of a block, taken now, and one taken when `serial` page
+	 * changes had been numbered. */
 	void record(const SampledBlock &block) noexcept;
+	void record_taken_at(const SampledBlock &block,
+		std::uint64_t serial) noexcept;
+	[[nodiscard]] std::uint64_t serial() const noexcept;
 	/* One sample of a program counter, in a native run or outside one. */
 	void record_pc(std::uintptr_t pc, bool in_run) noexcept;
 	[[nodiscard]] SamplerStatistics statistics() const;
@@ -214,9 +219,20 @@ private:
 		bool immutable{};
 		bool capped{};
 	};
-	/* The contents one page held over time, the newest last. */
+	/* A content a page took, and the number of the change that gave it. */
+	struct PageVersion final {
+		std::uint64_t serial{};
+		std::uint64_t digest{};
+	};
+	/* The contents one page held over time, the newest last, and the last
+	 * two changes of what it holds. A sample names the content its page had
+	 * when it was taken, whichever it holds by the time the sample counts;
+	 * after more than one change since, or when a content's record was
+	 * refused, it names none. */
 	struct PageEntry final {
 		std::vector<PageRecord> records;
+		PageVersion current;
+		PageVersion previous;
 	};
 	struct BlockKey final {
 		std::uint64_t epoch{};
@@ -253,6 +269,9 @@ private:
 		bool read{};
 		bool in_run{};
 		SampledBlock block{};
+		/* The runtime and the page changes numbered when it was stopped. */
+		std::uint64_t epoch{};
+		std::uint64_t serial{};
 	};
 	/* Merged [begin, end) byte offsets within one page's content. */
 	using Ranges = std::vector<std::pair<std::uint16_t, std::uint16_t>>;
@@ -264,7 +283,12 @@ private:
 	void dump() noexcept;
 #endif
 	void sample(const Target &target, Raw &raw) noexcept;
-	void record_locked(const SampledBlock &block);
+	void record_locked(const SampledBlock &block, std::uint64_t epoch,
+		std::uint64_t serial);
+	/* The digest the page held at change number `serial`, if it is still
+	 * known and described. */
+	[[nodiscard]] std::optional<std::uint64_t> content_at(const PageKey &key,
+		std::uint64_t serial) const;
 	void count_pc_locked(std::uintptr_t pc, bool in_run);
 	[[nodiscard]] std::optional<PageRecord> page_record(
 		const TranslatedCode &code, std::uint64_t page,
@@ -282,6 +306,8 @@ private:
 	std::vector<std::unique_ptr<GuestSamplingSlot>> slots_;
 	std::vector<Target> targets_;
 	std::vector<Raw> raws_;
+	/* The carriers a pass left out, each once. */
+	std::unordered_set<thread_act_t> omitted_;
 	/* The tables, taken by the executing threads at a translation and by the
 	 * sampler outside every suspension. */
 	mutable std::mutex tables_mutex_;
@@ -289,6 +315,9 @@ private:
 	/* Counts the times the last slot went and a new one came: the guest
 	 * kernel of a restarted runtime numbers its address spaces afresh. */
 	std::atomic<std::uint64_t> epoch_{};
+	/* Counts the changes of what a page holds, in the order the tables took
+	 * them. It is read with a carrier stopped, which is why it is atomic. */
+	std::atomic<std::uint64_t> serial_{};
 	std::unordered_map<BlockKey, std::uint64_t, BlockKeyHash> blocks_;
 	std::unordered_map<PageKey, PageEntry, PageKeyHash> pages_;
 	std::size_t page_records_{};
@@ -445,6 +474,10 @@ void GuestSampler::sample(const Target &target, Raw &raw) noexcept
 		raw.block.end = run->context->program_end;
 		raw.block.thread = run->cpu->fs_base;
 		raw.block.mode = run->cpu->execution_mode;
+		/* Which content the block's page holds is settled when the sample
+		 * counts; these two say when it was taken. */
+		raw.epoch = epoch_.load(std::memory_order_relaxed);
+		raw.serial = serial_.load(std::memory_order_acquire);
 	}
 	thread_resume(target.thread);
 }
@@ -459,7 +492,7 @@ void GuestSampler::pass()
 		const auto self = pthread_mach_thread_np(pthread_self());
 		targets_.clear();
 		raws_.clear();
-		std::uint64_t skipped = 0;
+		omitted_.clear();
 		for (const auto &slot : slots_) {
 			if (slot->thread == MACH_PORT_NULL || slot->thread == self)
 				continue;
@@ -469,7 +502,7 @@ void GuestSampler::pass()
 				    }))
 				continue;
 			if (targets_.size() == maximum_carriers) {
-				++skipped;
+				omitted_.insert(slot->thread);
 				continue;
 			}
 			targets_.push_back({slot->thread});
@@ -479,9 +512,9 @@ void GuestSampler::pass()
 			sample(target, raw);
 			raws_.push_back(raw);
 		}
-		if (skipped != 0) {
+		if (!omitted_.empty()) {
 			const std::scoped_lock tables{tables_mutex_};
-			statistics_.skipped_carriers += skipped;
+			statistics_.skipped_carriers += omitted_.size();
 		}
 	}
 #ifdef UML_X86_GUEST_SAMPLER_TESTING
@@ -495,7 +528,7 @@ void GuestSampler::pass()
 			continue;
 		try {
 			if (raw.in_run)
-				record_locked(raw.block);
+				record_locked(raw.block, raw.epoch, raw.serial);
 			count_pc_locked(raw.pc, raw.in_run);
 		} catch (...) {
 		}
@@ -523,18 +556,44 @@ void GuestSampler::count_pc_locked(std::uintptr_t pc, bool in_run)
 	}
 }
 
-void GuestSampler::record_locked(const SampledBlock &block)
+std::optional<std::uint64_t> GuestSampler::content_at(const PageKey &key,
+	std::uint64_t serial) const
 {
-	const auto epoch = epoch_.load(std::memory_order_relaxed);
-	/* The content the block was translated from: what the entry page holds
-	 * now, since a change retranslates before it runs again. A later
-	 * retranslation adds a record and leaves this sample as it is. */
-	std::uint64_t digest = 0;
-	if (const auto found = pages_.find({epoch, block.generation,
-		    block.begin & ~std::uint64_t{code_page_size - 1}});
-	    found != pages_.end() && !found->second.records.empty())
-		digest = found->second.records.back().digest;
-	const BlockKey key{epoch, block, digest};
+	const auto found = pages_.find(key);
+	if (found == pages_.end())
+		return std::nullopt;
+	const auto &entry = found->second;
+	const PageVersion *held = nullptr;
+	if (entry.current.serial != 0 && serial >= entry.current.serial)
+		held = &entry.current;
+	else if (entry.previous.serial != 0 && serial >= entry.previous.serial)
+		held = &entry.previous;
+	if (held == nullptr)
+		return std::nullopt;
+	const auto &records = entry.records;
+	if (std::none_of(records.begin(), records.end(),
+		    [&](const PageRecord &record) {
+			    return record.digest == held->digest;
+		    }))
+		return std::nullopt;
+	return held->digest;
+}
+
+void GuestSampler::record_locked(const SampledBlock &block,
+	std::uint64_t epoch, std::uint64_t serial)
+{
+	/* The content the block was translated from is what its entry page held
+	 * when the sample was taken: the page may have been translated again
+	 * since, and a content whose record the table refused is not known. A
+	 * sample of neither is counted apart rather than given another code's
+	 * name. */
+	const auto digest = content_at({epoch, block.generation,
+		block.begin & ~std::uint64_t{code_page_size - 1}}, serial);
+	if (!digest) {
+		++statistics_.ambiguous;
+		return;
+	}
+	const BlockKey key{epoch, block, *digest};
 	if (const auto found = blocks_.find(key); found != blocks_.end()) {
 		++found->second;
 		return;
@@ -549,12 +608,23 @@ void GuestSampler::record_locked(const SampledBlock &block)
 #ifdef UML_X86_GUEST_SAMPLER_TESTING
 void GuestSampler::record(const SampledBlock &block) noexcept
 {
+	record_taken_at(block, serial_.load(std::memory_order_acquire));
+}
+
+void GuestSampler::record_taken_at(const SampledBlock &block,
+	std::uint64_t serial) noexcept
+{
 	const std::scoped_lock lock{tables_mutex_};
 	try {
-		record_locked(block);
+		record_locked(block, epoch_.load(std::memory_order_relaxed), serial);
 	} catch (...) {
 		++statistics_.dropped_blocks;
 	}
+}
+
+std::uint64_t GuestSampler::serial() const noexcept
+{
+	return serial_.load(std::memory_order_acquire);
 }
 
 void GuestSampler::record_pc(std::uintptr_t pc, bool in_run) noexcept
@@ -686,8 +756,8 @@ std::optional<GuestSampler::PageRecord> GuestSampler::page_record(
 		++statistics_.dropped_pages;
 		return record;
 	}
-	auto &records = (found != pages_.end() ? found->second :
-		pages_[key]).records;
+	auto &entry = found != pages_.end() ? found->second : pages_[key];
+	auto &records = entry.records;
 	const auto same = std::find_if(records.begin(), records.end(),
 		[&](const PageRecord &held) { return held.digest == record.digest; });
 	if (same != records.end()) {
@@ -698,6 +768,14 @@ std::optional<GuestSampler::PageRecord> GuestSampler::page_record(
 	} else {
 		records.push_back(record);
 		++page_records_;
+	}
+	/* From here the page holds this content, which the samples taken from
+	 * now on name; those taken before keep the one they were taken in. The
+	 * change is numbered whether or not the record fits. */
+	if (entry.current.serial == 0 || entry.current.digest != record.digest) {
+		entry.previous = entry.current;
+		entry.current = {serial_.fetch_add(1, std::memory_order_acq_rel) + 1,
+			record.digest};
 	}
 	statistics_.pages = page_records_;
 	return record;
@@ -873,13 +951,15 @@ void GuestSampler::dump() noexcept
 			std::fprintf(out,
 				"# x86 guest code samples\tpasses %llu\tsamples %llu\t"
 				"guest %llu\thost %llu\ttranslations %llu\t"
+				"ambiguous %llu\t"
 				"dropped blocks %llu\tdropped pages %llu\t"
 				"dropped code %llu\tdropped host %llu\t"
 				"dropped gadgets %llu\tskipped carriers %llu\t"
 				"failed dumps %llu\n",
 				llu(statistics.passes), llu(statistics.samples),
 				llu(statistics.guest), llu(statistics.host),
-				llu(statistics.translations), llu(statistics.dropped_blocks),
+				llu(statistics.translations), llu(statistics.ambiguous),
+				llu(statistics.dropped_blocks),
 				llu(statistics.dropped_pages), llu(statistics.dropped_code),
 				llu(statistics.dropped_host), llu(statistics.dropped_gadgets),
 				llu(statistics.skipped_carriers), llu(statistics.failed_dumps));
@@ -1002,6 +1082,12 @@ public:
 	}
 	void pass() override { sampler_.pass(); }
 	void record(const SampledBlock &block) noexcept override { sampler_.record(block); }
+	void record_taken_at(const SampledBlock &block,
+		std::uint64_t serial) noexcept override
+	{
+		sampler_.record_taken_at(block, serial);
+	}
+	std::uint64_t serial() const noexcept override { return sampler_.serial(); }
 	void record_pc(std::uintptr_t pc, bool in_run) noexcept override
 	{
 		sampler_.record_pc(pc, in_run);

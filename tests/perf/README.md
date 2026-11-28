@@ -143,7 +143,8 @@ threshold.
   blocks; pages no file has are listed as anonymous with their protection and
   size. A profile, a code map and every ELF or PE header are checked before
   they are used and a file that is not a regular file is not opened; the
-  report says how many samples the profile's full tables could not list.
+  report says how many samples the profile's full tables could not list and
+  how many were ambiguous.
 
 ## Cache census
 

@@ -343,10 +343,16 @@ needs nothing from the guest. Set `DARWIN_UML_X86_GUEST_SAMPLES` to `PATH` or
 native run is in from the run's execution context, which every link follow
 updates, and the executor records the pages and byte ranges of each
 translation by content digest (`../code_page_digest.hpp`). A sample names the
-digest its block was translated from, an address-space number is qualified by
-an epoch (the first executor after none starts one, as a restarted guest
-kernel numbers its address spaces afresh), and a page's run is the run of
-pages with the same read, write and execute permission. Every table is
+digest its block's page held when the sample was taken (the pass numbers each
+change of a page's content and stamps the sample with the count while the
+carrier is stopped); a sample whose page changed more than once since, or
+whose content's record the table refused, is counted as ambiguous and listed
+in no block. A block that another executor still runs from an earlier
+translation after the page changed is named by the newer content. An
+address-space number is qualified by an epoch (the first executor after none
+starts one, as a restarted guest kernel numbers its address spaces afresh),
+and a page's run is the run of pages with the same read, write and execute
+permission. Every table is
 bounded and the profile says what each refused. The profile file is replaced
 only by a complete new one. Off, an executor holds a null slot. The sampler
 does not survive a fork. The macOS x86-64 JIT records the entry blocks it

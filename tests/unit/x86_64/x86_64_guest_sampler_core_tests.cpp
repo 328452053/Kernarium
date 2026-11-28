@@ -303,15 +303,6 @@ void tables_are_bounded()
 	auto &sampler = *sampler_owner;
 	[[maybe_unused]] auto *slot = sampler.add();
 
-	/* Five distinct blocks into a table of three: two are dropped, and a
-	 * block the table holds still counts. */
-	for (std::uint64_t index = 0; index < 5; ++index)
-		sampler.record({1, 0x1000 + index * 16, 0x1004 + index * 16, 9,
-			x86_64::ExecutionMode::long64});
-	sampler.record({1, 0x1000, 0x1004, 9, x86_64::ExecutionMode::long64});
-	auto statistics = sampler.statistics();
-	require(statistics.dropped_blocks == 2, "two blocks did not fit");
-
 	/* Three pages with different content into room for two pages and two
 	 * contents. */
 	Memory memory{16384};
@@ -319,10 +310,25 @@ void tables_are_bounded()
 		memory.load(index * page, {0x90, static_cast<std::uint8_t>(index + 1)});
 	for (std::uint64_t index = 0; index < 3; ++index)
 		sampler.translated({1, index * page, 2}, memory, nullptr);
-	statistics = sampler.statistics();
+	auto statistics = sampler.statistics();
 	require(statistics.translations == 3, "three translations were told");
 	require(statistics.dropped_pages == 1, "the third page did not fit");
 	require(statistics.dropped_code == 1, "the third content did not fit");
+
+	/* Five distinct blocks into a table of three: two are dropped, and a
+	 * block the table holds still counts. */
+	for (std::uint64_t index = 0; index < 5; ++index)
+		sampler.record({1, 0x1000 + index * 16, 0x1004 + index * 16, 9,
+			x86_64::ExecutionMode::long64});
+	sampler.record({1, 0x1000, 0x1004, 9, x86_64::ExecutionMode::long64});
+	statistics = sampler.statistics();
+	require(statistics.dropped_blocks == 2, "two blocks did not fit");
+	/* The page the third translation could not hold has no content to name
+	 * a block of it by. */
+	sampler.record({1, 0x2000, 0x2004, 9, x86_64::ExecutionMode::long64});
+	require(sampler.statistics().ambiguous == 1 &&
+		sampler.statistics().dropped_blocks == 2,
+		"a block of a page that was refused is counted apart");
 
 	/* A pass with no carrier is a pass and nothing more. */
 	sampler.pass();
@@ -338,7 +344,8 @@ void tables_are_bounded()
 			require(number(fields[0]) == 2, "a held block counts again");
 	require(header_value(header, "dropped blocks") == 2 &&
 		header_value(header, "dropped pages") == 1 &&
-		header_value(header, "dropped code") == 1,
+		header_value(header, "dropped code") == 1 &&
+		header_value(header, "ambiguous") == 1,
 		"the header says what was refused");
 }
 
@@ -390,6 +397,11 @@ void dump_keeps_what_it_does_not_own()
 	const auto sampler_owner = diagnostics::make_sampler_under_test(options_for(path));
 	auto &sampler = *sampler_owner;
 	[[maybe_unused]] auto *slot = sampler.add();
+	Memory memory{0x5000};
+	memory.load(0x1000, {0x90, 0xeb, 0xfd});
+	memory.load(0x2000, {0x90, 0x90, 0xeb, 0xfc});
+	sampler.translated({1, 0x1000, 3}, memory, nullptr);
+	sampler.translated({1, 0x2000, 4}, memory, nullptr);
 	sampler.record({1, 0x1000, 0x1005, 9, x86_64::ExecutionMode::long64});
 	sampler.dump();
 	require(slurp(sibling) == "someone else's file\n",
@@ -475,6 +487,9 @@ void last_removal_waits_for_the_pass_in_flight()
 	const auto sampler_owner = diagnostics::make_sampler_under_test(options);
 	auto &sampler = *sampler_owner;
 	Carrier carrier{sampler};
+	Memory memory{0x5000};
+	memory.load(0x1000, {0x90, 0x90, 0x90, 0xeb, 0xfb});
+	sampler.translated({7, 0x1000, 5}, memory, nullptr);
 	carrier.enter(7, 0x1000, 0x1005);
 	std::atomic_bool in_pass{};
 	std::promise<void> release;
@@ -543,6 +558,116 @@ void samples_keep_the_content_they_were_taken_from()
 	for (const auto &[kind, fields] : lines)
 		pages += kind == "page" ? 1 : 0;
 	require(pages == 2, "each content has its page record");
+}
+
+/* The content of a sample is the one its page held when the sample was
+ * taken, not the one it holds when the sample counts. */
+void a_sample_keeps_the_content_of_the_moment_it_was_taken()
+{
+	Scratch scratch;
+	const auto path = scratch.directory() / "profile.tsv";
+	GuestMemory memory;
+	memory.map(page, {true, true, true});
+	memory.load(page, {0x48, 0xff, 0xc0, 0xeb, 0xfb});
+	const auto sampler_owner = diagnostics::make_sampler_under_test(options_for(path));
+	auto &sampler = *sampler_owner;
+	Carrier carrier{sampler};
+	Memory flat{0x5000};
+	flat.load(page, {0x48, 0xff, 0xc0, 0xeb, 0xfb});
+	const auto first = digest_of(flat, page);
+	const auto counts_now = [&](std::string &header) {
+		sampler.dump();
+		std::map<std::uint64_t, std::uint64_t> counts;
+		for (const auto &[kind, fields] : read_profile(path, header))
+			if (kind == "block")
+				counts[number(fields[7])] += number(fields[0]);
+		return counts;
+	};
+	std::string header;
+	sampler.translated({7, page, 5}, memory, nullptr);
+	carrier.enter(7, page, page + 5);
+	/* The carrier is stopped in the old code and let go; its page is
+	 * translated again as other code before the sample counts. */
+	sampler.before_aggregate([&] {
+		memory.load(page, {0x48, 0xff, 0xc8, 0xeb, 0xfb});
+		sampler.translated({7, page, 5}, memory, nullptr);
+	});
+	sampler.pass();
+	sampler.before_aggregate({});
+	flat.load(page, {0x48, 0xff, 0xc8, 0xeb, 0xfb});
+	const auto second = digest_of(flat, page);
+	require(first != second, "the two contents differ");
+	auto counts = counts_now(header);
+	require(counts.size() == 1 && counts[first] == 1 &&
+		header_value(header, "ambiguous") == 0,
+		"a sample of the old code stays with it when the page is translated again");
+	/* A sample after it is of the new one. */
+	sampler.pass();
+	counts = counts_now(header);
+	require(counts.size() == 2 && counts[first] == 1 && counts[second] == 1,
+		"a sample taken after the change is of the new code");
+
+	/* The same, for a sample told to the sampler by the time it was taken. */
+	const auto taken = sampler.serial();
+	memory.load(page, {0x48, 0xff, 0xc0, 0xeb, 0xfb});
+	sampler.translated({7, page, 5}, memory, nullptr);
+	sampler.record_taken_at({7, page, page + 5, 0x7000,
+		x86_64::ExecutionMode::long64}, taken);
+	counts = counts_now(header);
+	require(counts.size() == 2 && counts[first] == 1 && counts[second] == 2,
+		"a sample is of the content of the moment it was told to be taken at");
+
+	/* Two changes after a sample leave nothing that names its content. */
+	sampler.before_aggregate([&] {
+		memory.load(page, {0x48, 0xff, 0xc8, 0xeb, 0xfb});
+		sampler.translated({7, page, 5}, memory, nullptr);
+		memory.load(page, {0x90, 0x90, 0x90, 0xeb, 0xfb});
+		sampler.translated({7, page, 5}, memory, nullptr);
+	});
+	sampler.pass();
+	sampler.before_aggregate({});
+	counts = counts_now(header);
+	require(counts.size() == 2 && counts[first] == 1 && counts[second] == 2 &&
+		header_value(header, "ambiguous") == 1 && header_value(header, "guest") == 3,
+		"a sample whose content changed twice since is counted apart");
+}
+
+/* A page whose new content the table had no room for is not still the old
+ * content. */
+void a_refused_record_is_not_the_content_before_it()
+{
+	Scratch scratch;
+	const auto path = scratch.directory() / "profile.tsv";
+	auto options = options_for(path);
+	options.capacities.pages = 1;
+	GuestMemory memory;
+	memory.map(page, {true, true, true});
+	memory.load(page, {0x48, 0xff, 0xc0, 0xeb, 0xfb});
+	const auto sampler_owner = diagnostics::make_sampler_under_test(options);
+	auto &sampler = *sampler_owner;
+	[[maybe_unused]] auto *slot = sampler.add();
+	const diagnostics::SampledBlock block{3, page, page + 5, 9,
+		x86_64::ExecutionMode::long64};
+	Memory flat{0x5000};
+	flat.load(page, {0x48, 0xff, 0xc0, 0xeb, 0xfb});
+	const auto first = digest_of(flat, page);
+	sampler.translated({3, page, 5}, memory, nullptr);
+	for (int index = 0; index < 9; ++index)
+		sampler.record(block);
+	memory.load(page, {0x48, 0xff, 0xc8, 0xeb, 0xfb});
+	sampler.translated({3, page, 5}, memory, nullptr);
+	require(sampler.statistics().dropped_pages == 1, "the new content was refused");
+	sampler.record(block);
+	sampler.dump();
+	std::string header;
+	const auto lines = read_profile(path, header);
+	std::map<std::uint64_t, std::uint64_t> counts;
+	for (const auto &[kind, fields] : lines)
+		if (kind == "block")
+			counts[number(fields[7])] += number(fields[0]);
+	require(counts.size() == 1 && counts[first] == 9 &&
+		header_value(header, "ambiguous") == 1,
+		"nine samples of the old code and one of the refused new code are not ten of the old");
 }
 
 void a_restarted_runtime_is_a_new_epoch()
@@ -666,10 +791,15 @@ void carriers_beyond_a_pass_are_counted()
 	std::vector<diagnostics::GuestSamplingSlot *> slots;
 	for (std::size_t index = 0; index < carriers; ++index)
 		slots.push_back(sampler.add());
+	/* The last two carriers hold a second slot each. */
+	slots.push_back(sampler.add());
+	slots.push_back(sampler.add());
 	std::vector<std::thread> threads;
 	for (std::size_t index = 0; index < carriers; ++index)
 		threads.emplace_back([&, index] {
 			sampler.bind(*slots[index]);
+			if (index + 2 >= carriers)
+				sampler.bind(*slots[index + 2]);
 			bound.fetch_add(1);
 			while (!stop.load())
 				std::this_thread::sleep_for(std::chrono::milliseconds{5});
@@ -684,7 +814,7 @@ void carriers_beyond_a_pass_are_counted()
 	for (auto *slot : slots)
 		sampler.remove(*slot);
 	require(statistics.samples <= 256 && statistics.skipped_carriers == 2,
-		"the carriers past the pass's limit are counted, not silently lost");
+		"the carriers past the pass's limit are counted, once each");
 }
 
 } // namespace
@@ -712,6 +842,10 @@ int main(int argc, char **argv)
 	} else if (mode == "content") {
 		samples_keep_the_content_they_were_taken_from();
 		a_restarted_runtime_is_a_new_epoch();
+	} else if (mode == "retranslation") {
+		a_sample_keeps_the_content_of_the_moment_it_was_taken();
+	} else if (mode == "history") {
+		a_refused_record_is_not_the_content_before_it();
 	} else if (mode == "protection") {
 		a_run_is_what_the_protection_says();
 	} else if (mode == "tables") {

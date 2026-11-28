@@ -25,7 +25,8 @@
  * protection and the run of pages of the same protection around it (the host
  * sees runs of pages, not the guest kernel's mappings), and, by digest, the
  * byte ranges of the page that translated code covers. A sample names the
- * digest of the page its block was translated from. tests/perf's
+ * digest its block's page held when the sample was taken, or is counted as
+ * ambiguous. tests/perf's
  * symbolize_x86_guest_samples.py joins those to the files of an image tree.
  *
  * Set DARWIN_UML_X86_GUEST_SAMPLES to PATH or PATH:HZ (default 1000 passes

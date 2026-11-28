@@ -69,12 +69,17 @@ struct SamplerStatistics final {
 	std::uint64_t host{};
 	std::uint64_t translations{};
 	std::uint64_t pages{};
+	/* Guest samples whose page content cannot be named: the page changed
+	 * more than once after the sample, or its record was refused. They are
+	 * counted apart and listed in no block. */
+	std::uint64_t ambiguous{};
 	std::uint64_t dropped_blocks{};
 	std::uint64_t dropped_pages{};
 	std::uint64_t dropped_code{};
 	std::uint64_t dropped_host{};
 	std::uint64_t dropped_gadgets{};
-	/* Executors beyond the 256 a pass takes, counted at each pass. */
+	/* Carriers beyond the 256 a pass takes, each counted once at every pass
+	 * that leaves it out. */
 	std::uint64_t skipped_carriers{};
 	/* Profile writes that failed; the previous profile stays. */
 	std::uint64_t failed_dumps{};
@@ -107,8 +112,14 @@ public:
 		void *execution_context) noexcept = 0;
 	/* One pass over every carrier. */
 	virtual void pass() = 0;
-	/* One sample of a block, and of a program counter. */
+	/* One sample of a block, taken now, and one taken when the sampler had
+	 * numbered `serial` page changes. */
 	virtual void record(const SampledBlock &block) noexcept = 0;
+	virtual void record_taken_at(const SampledBlock &block,
+		std::uint64_t serial) noexcept = 0;
+	/* The page changes the sampler has numbered so far. */
+	[[nodiscard]] virtual std::uint64_t serial() const noexcept = 0;
+	/* One sample of a program counter. */
 	virtual void record_pc(std::uintptr_t pc, bool in_run) noexcept = 0;
 	[[nodiscard]] virtual SamplerStatistics statistics() const = 0;
 	/* The program counters whose names the dumps have kept. */
