@@ -320,6 +320,23 @@ a cold site; the cached sites of the gadget engine, which hold the same exit
 to the guest, are the unit tests' work (`arm64-pc-alignment-contract` and
 `arm64-gadget-indirect-links`).
 
+## BC.cond cases
+
+FEAT_HBC adds BC.cond, B.cond with bit 4 set and a hint that has no
+architectural effect. The virtual CPU implements it on every host and both
+engines run the word as B.cond, so the `arm64-bc-cond` record holds the cases
+the producer's checks, which dropped every BC.cond word as UNDEFINED, cannot:
+each condition code at each NZCV value, forward and backward; fused and
+unfused compare pairs; chained blocks that start with BC.cond; loops it closes;
+the last word of the code page; self branches; the 1 MiB displacement
+extremes; and the compare-retry exclusive loop with BC.NE, whose first
+conditional branch leaves a fused exclusive run.
+[`bc-cond-corpus.py`](../../../../tools/arm64-tests/bc-cond-corpus.py) authors
+the record from the architecture's ConditionHolds and CMP's NZCV, and
+`arm64-instruction-corpus-bc-cond` re-derives it. The runner retires at most 64
+instructions in a case, so no case reaches the block size at which an engine
+cuts a run of straight-line words.
+
 ## Compare-retry exclusive cases
 
 A compare-and-swap loop (`LDXR; CMP; B.NE alt; STXR; CBNZ`) whose mismatch

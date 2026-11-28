@@ -55,7 +55,9 @@ bool JitCompiler::emit_common_control_flow(std::uint32_t instruction, std::uint6
       emit_direct_branch(target, resulting_count);
       return true;
     }
-    if ((instruction & 0xff00'0010U) == 0x5400'0000U) {
+    /* B.cond and BC.cond (FEAT_HBC): bit 4 is the consistent-branch hint,
+     * which has no architectural effect, so both translate alike. */
+    if ((instruction & 0xff00'0000U) == 0x5400'0000U) {
       const auto target =
           pc + sign_extend((instruction >> 5) & 0x7ffffU, 19) * 4;
       emit_conditional_pc(instruction & 15U, target, pc + 4,
@@ -152,9 +154,6 @@ JitCompiler::Action JitCompiler::emit_instruction(std::uint32_t instruction, std
       emitter_.return_constant(Event::breakpoint, resulting_count);
       return Action::terminate;
     }
-    /* BC.cond needs FEAT_HBC, which the virtual CPU does not implement. */
-    if ((instruction & 0xff00'0010U) == 0x5400'0010U)
-      return reject();
     if (emit_common_control_flow(instruction, pc, resulting_count))
       return Action::terminate;
     if ((instruction & 0xffe0'001fU) == 0xd400'0002U ||

@@ -3,6 +3,7 @@
 
 #include "cpu/arm64/gadgets/program.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <set>
@@ -11,8 +12,6 @@ namespace uml::emulator::tests::base_control {
 namespace {
 
 namespace gadgets = arm64::gadgets;
-
-extern "C" void uml_arm64_gadget_illegal();
 
 void production_specialization()
 {
@@ -32,17 +31,16 @@ void production_specialization()
 			"B.cond targets were not resolved during translation");
 		entries.insert(built.program.words()[0]);
 
-		/* BC.cond needs FEAT_HBC, which the virtual CPU does not
-		 * implement. */
+		/* BC.cond (FEAT_HBC) is B.cond with its consistent-branch hint
+		 * set, which has no architectural effect: the same program. */
 		const auto consistent = gadgets::Builder{}.build(
 			base, std::array{instruction | 0x10U});
 		require(consistent.complete &&
-				consistent.program.words().size() == 2U &&
-				consistent.program.words()[0] ==
-					reinterpret_cast<std::uintptr_t>(
-						uml_arm64_gadget_illegal) &&
-				consistent.program.words()[1] == base,
-			"BC.cond did not select strict illegal");
+				consistent.program.words().size() == 3U &&
+				std::equal(built.program.words().begin(),
+					   built.program.words().end(),
+					   consistent.program.words().begin()),
+			"BC.cond did not build the program of B.cond");
 	}
 	require(entries.size() == 15U,
 		"B.cond did not select 14 conditions plus the always form");

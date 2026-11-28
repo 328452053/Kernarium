@@ -275,7 +275,7 @@ void compare_retry_region_uses_native_exclusives() {
   const auto group = (word >> 25) & 15U;
   const bool data_processing = group == 8U || group == 9U || group == 5U ||
                                group == 13U;
-  const bool branch = (word & 0xff00'0010U) == 0x5400'0000U ||
+  const bool branch = (word & 0xff00'0000U) == 0x5400'0000U ||
                       (word & 0x7e00'0000U) == 0x3400'0000U ||
                       (word & 0x7e00'0000U) == 0x3600'0000U;
   return data_processing || branch;

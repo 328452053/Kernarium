@@ -46,10 +46,12 @@ registers and the `/proc/cpuinfo` Features line.
 - CNTVCTSS_EL0 is read with the host instruction where FEAT_ECV exists and is
   UNDEFINED otherwise; CNTPCT_EL0 and CNTPCTSS_EL0 are UNDEFINED everywhere,
   because Linux gives EL0 no physical count.
-- FEAT_CSSC and FEAT_MOPS are implemented on every host (the host instruction,
-  or short base sequences), so their hwcaps are always set. MOPS is option B:
-  the prologue formats the registers and the epilogue moves every byte;
-  the JIT runs page-contained transfers inline.
+- FEAT_CSSC, FEAT_MOPS and FEAT_HBC are implemented on every host (the host
+  instruction, or short base sequences), so their hwcaps are always set. MOPS
+  is option B: the prologue formats the registers and the epilogue moves every
+  byte; the JIT runs page-contained transfers inline. BC.cond is B.cond (its
+  consistent-branch hint has no effect) in both engines, never the host's own
+  instruction.
 
 The corpus pins what it can (`arm64-base-system-registers` also pins the FPCR
 write mask for a CPU without FEAT_AFP on every host); the guest HWCAP sanity
