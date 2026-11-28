@@ -17,7 +17,9 @@ on the generated pack:
   records;
 - every arm64-absent-<feature> record is the rewrite's, every
   arm64-absent-mte-tbi case is the TBI variant of a kept case, and the
-  rewrite's addition counts match those records.
+  rewrite's addition counts match those records; and
+- --authored-only refreshes a partial dump (--features) and a dump made
+  before FEAT_HBC was retired, and refuses a feature it does not know.
 
 The rewrite's drop, strip and replacement counts describe the export it read,
 which the repository does not keep, so they are not checked beyond bounding
@@ -27,7 +29,10 @@ exercise FEAT_SME by design, and so do the SM = 0 vector-length records of
 sm0-vl-corpus.py and the top-byte-ignore equivalence records of
 tbi-memory-corpus.py, which rerun the native SME cases with a tagged base;
 arm64-instruction-corpus-sme-native, arm64-instruction-corpus-sm0-vl and
-arm64-instruction-corpus-tbi-equivalence check them.
+arm64-instruction-corpus-tbi-equivalence check them. The BC.cond records of
+bc-cond-corpus.py hold the encodings of FEAT_HBC, which the rewrite still
+drops from the producer's cases (RETIRED_FEATURES) and the virtual CPU
+implements; arm64-instruction-corpus-bc-cond checks them.
 """
 
 from __future__ import annotations
@@ -37,18 +42,21 @@ __import__("sys").dont_write_bytecode = True
 import collections
 import functools
 import importlib.util
+import json
 import pathlib
 import re
 import sys
+import tempfile
 
 
 REPOSITORY = pathlib.Path(__file__).resolve().parents[3]
 REWRITE = REPOSITORY / "tools" / "arm64-tests" / "absent-feature-corpus.py"
 TBI_NAME = re.compile(r"^(.*) with TBI tag 0x([0-9a-f]{2})$")
 # The producers of tools/arm64-tests/sme-native-corpus.py,
-# sm0-vl-corpus.py and the equivalence section of tbi-memory-corpus.py.
+# sm0-vl-corpus.py, the equivalence section of tbi-memory-corpus.py, and
+# bc-cond-corpus.py.
 NATIVE_PRODUCERS = ("arm64-sme-native", "arm64-sm0-vl",
-                    "arm64-tbi-equivalence")
+                    "arm64-tbi-equivalence", "arm64-bc-cond")
 
 
 def load_rewrite():
@@ -169,6 +177,46 @@ def check(rewrite, records: list[dict], step: dict) -> str:
             "cases are the rewrite's")
 
 
+def check_authored_only(rewrite) -> str:
+    """--authored-only on a partial dump and on a dump that names a retired
+    feature, as the rewrite's own steps leave them."""
+    def refresh(root: pathlib.Path, names: list[str]) -> dict:
+        header = {"meta": {"absent_features": {"features": names}}}
+        source = root / "source.jsonl"
+        output = root / "output.jsonl"
+        source.write_text(json.dumps(header) + "\n", encoding="utf-8")
+        status = rewrite.authored_only(source, output)
+        if status != 0:
+            raise SystemExit(f"--authored-only exited {status}")
+        lines = output.read_text(encoding="utf-8").splitlines()
+        return {"header": json.loads(lines[0]),
+                "records": [json.loads(line) for line in lines[1:]]}
+
+    with tempfile.TemporaryDirectory() as directory:
+        root = pathlib.Path(directory)
+        for names in (["ssbs"], ["ssbs", "hbc"]):
+            result = refresh(root, names)
+            step = result["header"]["meta"]["absent_features"]
+            records = [item["record"] for item in result["records"]]
+            if step["features"] != ["ssbs"] or \
+                    records != [item["record"] for feature in ["ssbs"]
+                                for item in rewrite.undefined_records(feature)]:
+                raise SystemExit(f"--authored-only on {names}: not the "
+                                 "records of the features that remain")
+            if sum(len(item["cases"]) for item in result["records"]) != \
+                    step["added_cases"]:
+                raise SystemExit(f"--authored-only on {names}: the added "
+                                 "case count does not match the records")
+        try:
+            refresh(root, ["ssbs", "no-such-feature"])
+        except SystemExit:
+            pass
+        else:
+            raise SystemExit("--authored-only accepted an unknown feature")
+    return ("--authored-only refreshes a partial dump and drops a retired "
+            "feature")
+
+
 def main() -> int:
     rewrite = load_rewrite()
     builder = rewrite.corpus
@@ -176,6 +224,7 @@ def main() -> int:
         pathlib.Path(sys.argv[1]).read_bytes())
     records = list(builder.dump_records(corpus))
     print(check(rewrite, records, corpus.meta["absent_features"]))
+    print(check_authored_only(rewrite))
     return 0
 
 

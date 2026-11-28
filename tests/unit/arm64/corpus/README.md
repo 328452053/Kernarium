@@ -193,8 +193,9 @@ appends them, so the steps run in this order, followed by one `--repack` and
 4. [native floating-point trap](#native-floating-point-trap-cases),
 5. [SM = 0 family](#sm--0-family-cases),
 6. [top-byte-ignore memory](#top-byte-ignore-memory-cases),
-7. [16 KiB retirement](#16-kib-retirement), and
-8. [invalid-encoding bits](#invalid-encoding-bits), always last.
+7. [BC.cond](#bccond-cases),
+8. [16 KiB retirement](#16-kib-retirement), and
+9. [invalid-encoding bits](#invalid-encoding-bits), always last.
 
 A hardware step's `--carry PACK` copies the pack's records for a request that
 is unchanged, so a regeneration that changes no request needs no host. Each
@@ -319,6 +320,24 @@ authors the `arm64-control-target` record, and
 a cold site; the cached sites of the gadget engine, which hold the same exit
 to the guest, are the unit tests' work (`arm64-pc-alignment-contract` and
 `arm64-gadget-indirect-links`).
+
+## BC.cond cases
+
+FEAT_HBC adds BC.cond, B.cond with bit 4 set and a hint that has no
+architectural effect. The virtual CPU implements it on every host and both
+engines run the word as B.cond. The producer's BC.cond cases ran the feature
+natively under a harness that enabled it, so the absent-feature step still
+drops them from an export, and the `arm64-bc-cond` record replaces them: each
+condition code at each NZCV value, forward and backward; fused and unfused
+compare pairs; chained blocks that start with BC.cond; loops it closes; the
+last word of the code page; self branches; the 1 MiB displacement extremes;
+and the compare-retry exclusive loop with BC.NE, whose first conditional
+branch leaves a fused exclusive run.
+[`bc-cond-corpus.py`](../../../../tools/arm64-tests/bc-cond-corpus.py) authors
+the record from the architecture's ConditionHolds and CMP's NZCV, and
+`arm64-instruction-corpus-bc-cond` re-derives it. The runner retires at most 64
+instructions in a case, so no case reaches the block size at which an engine
+cuts a run of straight-line words.
 
 ## Compare-retry exclusive cases
 

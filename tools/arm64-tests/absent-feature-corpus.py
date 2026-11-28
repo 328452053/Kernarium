@@ -15,13 +15,13 @@ and FEAT_D128, FEAT_LRCPC3, FEAT_LSCP, FEAT_LS64 with its _V and _ACCDATA
 forms, FEAT_LSFE, FEAT_LSUI, and FEAT_LOR, nor the FP/SIMD extensions FEAT_FP8
 with its dot-product, multiply-add, and matrix forms and FPMR,
 FEAT_F16F32DOT, FEAT_F16MM and FEAT_F16F32MM, FEAT_LUT, FEAT_FAMINMAX,
-FEAT_SM3, FEAT_SM4, and FEAT_FPRCVT, nor FEAT_CMPBR, FEAT_HBC, FEAT_SSBS,
-FEAT_XS, FEAT_WFxT, or any SVE or SME feature outside the SVE and SME
-profiles: their non-hint instructions are UNDEFINED, their hint-space
-instructions are NOPs, FPCR.EBF is RES0, and the ID registers report them
-absent. The producer checks predate that choice, and their harness enabled
-these features in most cases' state or ran their instructions, so this script
-rewrites a dump after export. For each named feature it
+FEAT_SM3, FEAT_SM4, and FEAT_FPRCVT, nor FEAT_CMPBR, FEAT_SSBS, FEAT_XS,
+FEAT_WFxT, or any SVE or SME feature outside the SVE and SME profiles: their
+non-hint instructions are UNDEFINED, their hint-space instructions are NOPs,
+FPCR.EBF is RES0, and the ID registers report them absent. The producer
+checks predate that choice, and their harness enabled these features in most
+cases' state or ran their instructions, so this script rewrites a dump after
+export. For each named feature it
 
 - drops every case that exercises the feature: one that uses its harness
   option, terminal event, or validator relation, or needs it natively without
@@ -94,6 +94,14 @@ top byte. TBI excludes the top byte from the address and the base is the
 instruction's only general register, so the architectural result is the kept
 one, except that a written-back base keeps its tag.
 
+FEAT_HBC was on this list until the virtual CPU implemented it: BC.cond is
+B.cond, and bc-cond-corpus.py writes its cases. The rewrite still drops the
+producer's FEAT_HBC cases from an export, as it always did (RETIRED_FEATURES):
+they came from a harness that enabled the feature, and the authored record
+replaces them with expectations of its own, so the export yields the producer
+cases of the accepted corpus. No arm64-absent-hbc record is written, and
+--authored-only drops the feature from the step of a dump made before.
+
 Run it on the output of lse2-alignment-corpus.py and --repack the result. A
 change of the encoding table or of the authored records alone needs no
 export: --authored-only rewrites the arm64-absent-<feature> records of a
@@ -143,7 +151,7 @@ SITE = "tools/arm64-tests/absent-feature-corpus.py"
 DEFAULT_FEATURES = ("mte", "gcs", "cpa", "pauth", "ebf16", "lse128",
                     "the", "lrcpc3", "lscp", "ls64", "lsfe", "lsui", "lor",
                     "fp8", "f16f32dot", "f16mm", "lut", "faminmax", "sm3",
-                    "sm4", "fprcvt", "cmpbr", "hbc", "ssbs", "sme", "xs",
+                    "sm4", "fprcvt", "cmpbr", "ssbs", "sme", "xs",
                     "wfxt", "sve")
 SVC = 0xD400_0001
 # Native requirements that were only the producer JIT's host gates: both
@@ -312,10 +320,6 @@ FEATURES = {
         tokens=("cmpbr",),
         conditions=("FEAT_CMPBR",),
         fields=()),
-    "hbc": Feature(
-        tokens=("hbc",),
-        conditions=("FEAT_HBC",),
-        fields=()),
     "ssbs": Feature(
         tokens=("ssbs",),
         conditions=("FEAT_SSBS",),
@@ -341,6 +345,19 @@ FEATURES = {
     "sve": Feature(
         tokens=("sve",),
         conditions=(),
+        fields=()),
+}
+
+# Features the virtual CPU implemented after the rewrite dropped their cases.
+# An export still holds the producer's cases for them, which ran the feature
+# natively under a harness that enabled it. They stay dropped, by the rules of
+# an absent feature (exercised_feature, encoding_feature), and the feature has
+# no arm64-absent record: bc-cond-corpus.py writes FEAT_HBC's cases. They are
+# part of every Rewriter and of no --features list.
+RETIRED_FEATURES = {
+    "hbc": Feature(
+        tokens=("hbc",),
+        conditions=("FEAT_HBC",),
         fields=()),
 }
 
@@ -606,11 +623,6 @@ UNDEFINED = {
         ("CBLO W imm", 0x757F_A007),
         ("CBEQ W imm", 0x75C0_2004), ("CBNE X imm", 0xF5FF_9FFE),
     ),
-    "hbc": (
-        ("BC.EQ", 0x5400_0030), ("BC.NE back", 0x54FF_FFF1),
-        ("BC.HS far", 0x547F_FFF2), ("BC.LT far back", 0x5480_001B),
-        ("BC.GT", 0x5400_005C), ("BC.AL", 0x5400_005E), ("BC.NV", 0x5400_005F),
-    ),
     "ssbs": (
         ("MSR SSBS 0", 0xD503_403F), ("MSR SSBS 1", 0xD503_413F),
     ),
@@ -671,6 +683,7 @@ def is_hint(value: int) -> bool:
 class Rewriter:
     def __init__(self, features: tuple[str, ...]) -> None:
         self.features = {name: FEATURES[name] for name in features}
+        self.features.update(RETIRED_FEATURES)
         self.classifier = corpus.Classifier()
         # Every non-hint encoding the features allocate: the allocation
         # predicates, each encoding of the decode partitions, and the system
@@ -1096,6 +1109,15 @@ def authored_only(dump: pathlib.Path, output: pathlib.Path) -> int:
     step = header["meta"].get("absent_features")
     if step is None:
         corpus.fail(f"{dump}: not a dump the absent-feature step rewrote")
+    # A dump made before a feature was retired still names it; a partial
+    # dump (--features) names the subset it was made with.
+    step["features"] = [feature for feature in step["features"]
+                        if feature not in RETIRED_FEATURES]
+    unknown = [feature for feature in step["features"]
+               if feature not in FEATURES]
+    if unknown:
+        corpus.fail(f"{dump}: features this script does not know: "
+                    f"{', '.join(unknown)}")
     fresh = [record for feature in step["features"]
              for record in undefined_records(feature)]
     kept = []

@@ -124,7 +124,7 @@
   ],
   "meta": {
     "absent_features": {
-      "added_cases": 3421,
+      "added_cases": 3414,
       "afp": {
         "added_requirement": 419,
         "controls": 2661,
@@ -189,7 +189,6 @@
         "sm4",
         "fprcvt",
         "cmpbr",
-        "hbc",
         "ssbs",
         "sme",
         "xs",
@@ -202,13 +201,19 @@
       },
       "input_sha256": "7b74bdb27b8faf17488472186b017c45da9b09f1aa67bf260f3a358c89dc1b60",
       "script": "tools/arm64-tests/absent-feature-corpus.py",
-      "sha256": "1b26b80dc7207e10c0fa3b4024b2dbc118e3ef119cc4b48dd18ade8a5d5c7e3a",
+      "sha256": "6f28e641ae216fb90646718425947d9a6b7936e6bf93e83b19bd4798fd31e7cb",
       "sme_table": {
         "file": "darwin/cpu/arm64/detail/sme_encodings.hpp",
         "sha256": "7f19856956b71484c327580b99547b0d5bba30c87f4b8d5097dd009e818509c8"
       },
       "stripped_cases": 109494,
       "tbi_replacement_cases": 4284
+    },
+    "bc_cond": {
+      "cases": 1832,
+      "script": "tools/arm64-tests/bc-cond-corpus.py",
+      "sha256": "fa7cca111090f7ef6468998bae9c67109592af5d065496e24e90d401dfc862b1",
+      "taken_cases": 970
     },
     "control_target": {
       "alignment_cases": 15,
@@ -283,10 +288,10 @@
     "invalid_encoding": {
       "classifier": {
         "file": "tools/arm64-tests/invalid_encoding.py",
-        "sha256": "d21bdb72a5a5241e0690caed8b8698087eea6b19bd4c8872c89b29af90798332"
+        "sha256": "2f0ee5e8a6132c6c57aa909c5aede8bf304a4ee6e56cb3865cded1663b31025a"
       },
-      "decided_cases": 22517,
-      "illegal_cases": 31116,
+      "decided_cases": 22510,
+      "illegal_cases": 31109,
       "script": "tools/arm64-tests/invalid-encoding-corpus.py",
       "sha256": "97de0ee0af7ccf96143e32a5144b593fd20073a0151f54757672113b3b223d1a",
       "tables": [
@@ -778,7 +783,6 @@
     "arm64-absent-sm4.jsonl",
     "arm64-absent-fprcvt.jsonl",
     "arm64-absent-cmpbr.jsonl",
-    "arm64-absent-hbc.jsonl",
     "arm64-absent-ssbs.jsonl",
     "arm64-absent-sme.jsonl",
     "arm64-absent-xs.jsonl",
@@ -793,7 +797,8 @@
     "arm64-tbi-equivalence.jsonl",
     "arm64-control-target.jsonl",
     "arm64-exclusive-mismatch.jsonl",
-    "arm64-exclusive-lifetime.jsonl"
+    "arm64-exclusive-lifetime.jsonl",
+    "arm64-bc-cond.jsonl"
   ],
   "records": [
     {
@@ -4409,10 +4414,6 @@
       "file": "arm64-absent-cmpbr.jsonl"
     },
     {
-      "name": "arm64-absent-hbc",
-      "file": "arm64-absent-hbc.jsonl"
-    },
-    {
       "name": "arm64-absent-ssbs",
       "file": "arm64-absent-ssbs.jsonl"
     },
@@ -4531,6 +4532,10 @@
     {
       "name": "arm64-exclusive-lifetime/4k",
       "file": "arm64-exclusive-lifetime.jsonl"
+    },
+    {
+      "name": "arm64-bc-cond/4k",
+      "file": "arm64-bc-cond.jsonl"
     }
   ]
 }
