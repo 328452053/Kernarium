@@ -116,6 +116,27 @@ lists the one record a handover changes. The x86 guest runners take
   `x86-64-jit-code-buffer-growth` makes every large unit grow). A space drops
   its translations without allocating, and a buffer grows only when the
   translations of one space fill it.
+- FEXCore writes executable memory only through the owner's `writable_alias`
+  and flushes, links to and frees the executable address, so the engine runs
+  on the owner's region route, where one blessed region stays read-execute for
+  good. A buffer has no guard page, and an allocation that fails stops the
+  process with a message instead of waiting for room. The `-region` variant of
+  every `x86-64-jit-*` and `x86-64-tier-switch-*` test links the region test
+  owner and prepares one region before `main`; a write to its executable
+  mapping, a protection change of it or an access past it stops the test.
+- `FexEngineOptions::code_buffer_bytes` (a multiple of 16 KiB) fixes the size
+  of every code buffer: it never grows, and a compile that finds it full drops
+  the space's translations and starts the buffer over in place
+  (`code_buffer_wraps()`; `x86-64-jit-code-buffer-wrap`). A unit too large for
+  the empty buffer is compiled again from half its instructions, down to one,
+  and only an instruction that does not fit stops the process
+  (`code_buffer_splits()`; `x86-64-jit-code-buffer-split`,
+  `x86-64-jit-large-unit`). The buffer is then one thread's, which the
+  engine's contexts are, and a second thread on a context is refused. On the
+  region route, a fixed budget, it defaults to 2 MiB, and `lookup_l1_entries`
+  bounds the lookup cache's first level (64 Ki entries). The cache has no
+  second level on any route. Sizes the host sets are checked in release builds
+  too.
 
 ## State at every exit
 

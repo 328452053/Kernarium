@@ -70,8 +70,9 @@ user-network contract it provides is in
 [`patches/fex`](patches/fex/series.tsv). It touches nothing the
 `x86-conformance` producers read, so one prepared FEX source serves both
 products. On Apple, FEXCore maps, frees, and write-enables executable memory
-only through hooks its embedder installs, and prefix verification rejects a
-FEXCore archive that toggles JIT write protection itself.
+only through hooks its embedder installs, writes it only through the hooks'
+writable alias, and prefix verification rejects a FEXCore archive that toggles
+JIT write protection itself.
 
 Kernarium's serial console uses libghostty-spm's `GhosttyTerminal`, an Xcode
 Swift Package pinned exactly in the Kernarium project and fetched by Swift
