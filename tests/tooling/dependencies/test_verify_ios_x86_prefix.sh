@@ -146,10 +146,10 @@ verify "$SIMULATOR" ios-simulator >/dev/null ||
 
 # A relative prefix and source root name the same files as absolute ones,
 # whichever directory the script runs in.
-(cd "$TEST_ROOT" && cmake -DPREFIX=device -DSOURCE_ROOT=source \
+(CDPATH= cd -- "$TEST_ROOT" && cmake -DPREFIX=device -DSOURCE_ROOT=source \
 	-DPLATFORM=ios -P "$VERIFIER") >/dev/null ||
 	fail "a valid device prefix was rejected under a relative path"
-(cd "$TEST_ROOT" && cmake -DPREFIX=simulator -DSOURCE_ROOT=./source \
+(CDPATH= cd -- "$TEST_ROOT" && cmake -DPREFIX=simulator -DSOURCE_ROOT=./source \
 	-DPLATFORM=ios-simulator -P "$VERIFIER") >/dev/null ||
 	fail "a valid Simulator prefix was rejected under a relative path"
 CASE="$TEST_ROOT/relative-extra-archive"
@@ -157,7 +157,7 @@ copy_fixture "$CASE"
 archive "$CASE/lib/libz.a" iphoneos arm64-apple-ios26.0
 relative_verify()
 {
-	(cd "$TEST_ROOT" && cmake -DPREFIX=relative-extra-archive \
+	(CDPATH= cd -- "$TEST_ROOT" && cmake -DPREFIX=relative-extra-archive \
 		-DSOURCE_ROOT=source -DPLATFORM=ios -P "$VERIFIER")
 }
 expect_cmake_diagnostic "relative-extra-archive/lib holds" relative_verify

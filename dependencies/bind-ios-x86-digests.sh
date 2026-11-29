@@ -28,7 +28,7 @@ RECEIPT=$2
 ROWS=$(mktemp "${TMPDIR:-/tmp}/uml-bind-digests.XXXXXX")
 trap 'rm -f -- "$ROWS"' EXIT HUP INT TERM
 (
-	cd -- "$PREFIX"
+	CDPATH= cd -- "$PREFIX"
 	find include share/uml-dependencies/licenses -type f | LC_ALL=C sort
 ) | while IFS= read -r path; do
 	digest=$(shasum -a 256 <"$PREFIX/$path" | awk '{ print $1 }')
