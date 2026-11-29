@@ -43,7 +43,9 @@ original_state()
 ORIGINAL_BEFORE=$(original_state)
 
 # A copy of that checkout, whose cephes build file carries an edit that Git
-# status cannot see and that fails the build if it is read.
+# status cannot see and that fails the build if it is read. The Simulator
+# product (ios-x86) is the FEX source alone, so nothing else is prepared beside
+# it.
 COPY="$TEST_ROOT/sources"
 mkdir "$COPY"
 cp -R "$FEX" "$COPY/fex"

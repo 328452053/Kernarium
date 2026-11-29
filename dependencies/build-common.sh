@@ -121,3 +121,18 @@ merge_neutral_image()
 	$RSYNC -a "$merge_image$NO_HOST_PREFIX/" "$merge_stage/" ||
 		fail "could not merge the install image into $merge_stage"
 }
+
+# stage_vixl_notice SOURCE-TREE DESTINATION: FEX's emitter source carries the
+# VIXL licence in the header comment of CodeEmitter/CodeEmitter/VixlUtils.inl,
+# and a binary that holds the emitter must reproduce it. Write that comment,
+# without its comment markers, to the file DESTINATION. fail() is the caller's.
+stage_vixl_notice()
+{
+	vixl_source=$1/CodeEmitter/CodeEmitter/VixlUtils.inl
+	[ -f "$vixl_source" ] || fail "the FEX tree has no $vixl_source"
+	awk 'NR == 1 { next } /^\/\// { sub(/^\/\/ ?/, ""); print; next } { exit }' \
+		"$vixl_source" > "$2" || fail "cannot write the VIXL notice: $2"
+	grep -q 'Copyright 2015, VIXL authors' "$2" &&
+		grep -q 'Redistributions in binary form must reproduce' "$2" ||
+		fail "the FEX tree carries no VIXL licence in $vixl_source"
+}

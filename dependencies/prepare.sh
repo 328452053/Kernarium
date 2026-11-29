@@ -39,7 +39,7 @@ usage()
 Usage: dependencies/prepare.sh [options]
 
 Options:
-  --product NAME  macos (default), ios-network, ios-x86,
+  --product NAME  macos (default), ios-network, ios-x86, ios-x86-device,
                   apple-gpu-vulkan-experiment, kernel-host-tools,
                   x86-conformance, andarium-accessibility, or all
   --root PATH     Prepared source root (default: external/sources); a source

@@ -159,10 +159,11 @@ if(UML_X86_64_USERSPACE_ONLY AND NOT UML_BUILD_X86_64_GUEST)
     message(FATAL_ERROR
         "The fixed x86_64 userspace slice requires the x86_64 gadget backend")
 endif()
-# The x86-64 JIT embeds FEXCore, which only the macOS dependency prefix
-# carries. It is a macOS product by design: no iOS product, XCFramework slice
-# or Kernarium runtime may build it, and the architecture audit and the iOS
-# package checks prove that it does not. The iOS x86_64 runtime runs gadgets.
+# The x86-64 JIT embeds FEXCore, which the macOS dependency prefix and the iOS
+# device prefix carry. It is a macOS product by design: no iOS product,
+# XCFramework slice or Kernarium runtime may build it or link FEXCore, and the
+# architecture audit and the iOS package checks prove that none does. The iOS
+# x86_64 runtime runs gadgets.
 if(UML_BUILD_X86_64_GUEST AND UML_TARGET_MACOS)
     set(_uml_x86_64_jit_default ON)
 else()

@@ -21,14 +21,15 @@ script below; per-platform contracts are under [`platforms/`](platforms).
 | `macos` | `build.sh` |
 | `apple-gpu-vulkan-experiment` | `build-apple-gpu.sh --platform macos\|ios\|ios-simulator` |
 | `ios-network` | `build-ios-network.sh --platform ios\|ios-simulator` |
-| `ios-x86` | `build-ios-x86.sh --platform ios\|ios-simulator` |
+| `ios-x86` | `build-ios-x86.sh --platform ios-simulator` |
+| `ios-x86-device` | `build-ios-x86.sh --platform ios` |
 | `kernel-host-tools` | `build-kernel-host-tools.sh`, after `prepare.sh --archive-manifest kernel-host-tools/archives.tsv` |
 | `x86-conformance` | none: prepared only |
 | `andarium-accessibility` | none: prepared only |
 
 - `macos`: non-graphics static host libraries at
   `.build/dependencies/macos-arm64-27`. It also carries FEXCore for the
-  macOS-only x86-64 JIT (no iOS product builds it) and libslirp.
+  macOS-only x86-64 JIT and libslirp.
 - `apple-gpu-vulkan-experiment`: the macOS and iOS device builds, where Mesa
   supplies the KosmicKrisp Vulkan driver and the Zink Gallium OpenGL driver on
   top of virglrenderer, libepoxy and the Venus protocol; and the iOS Simulator
@@ -40,15 +41,23 @@ script below; per-platform contracts are under [`platforms/`](platforms).
   packaging requires them, so rebuild an older prefix without symbols before
   archiving an application.
 - `ios-network`: the iOS GLib/libslirp network closure.
-- `ios-x86`: SoftFloat 3e and the 128-bit Cephes functions, which the x86-64
-  gadget engine needs, built from FEX's `External` directory for the iOS
-  device and Simulator (`ios-device-arm64/x86`, `ios-simulator-arm64/x86`). The
-  `KRuntime_X86_64` frameworks link them
+- `ios-x86`, `ios-x86-device`: SoftFloat 3e and the 128-bit Cephes functions,
+  which the x86-64 gadget engine needs, built from FEX's `External` directory
+  for the iOS Simulator (`ios-simulator-arm64/x86`, the FEX source alone) and
+  the iOS device (`ios-device-arm64/x86`). The device prefix also carries
+  FEXCore, which the x86-64 JIT needs, with fmt, xxHash, unordered_dense and
+  FEX's VIXL notice (`fex/vixl-LICENSE`); the Simulator prefix carries no
+  FEXCore, and a changed pin of fmt, xxHash or unordered_dense leaves it
+  current. The `KRuntime_X86_64` frameworks import them
   ([`cmake/IosX86Dependencies.cmake`](cmake/IosX86Dependencies.cmake)).
-  The prefix is current while the `fex` row and its patched source tree are
-  unchanged. The builder compiles that committed tree, never the working
-  directory, in a private environment, and the platform receipts bind the six
-  installed headers by digest.
+  A prefix is current while its product's rows and the patched FEX tree are
+  unchanged. The builder compiles those committed trees, never a working
+  directory, in a private environment. The platform receipts bind every
+  installed header and licence file by digest and each archive to symbols it
+  defines, and the verifier refuses a file the receipt lacks, a receipt row
+  without a file, and a device archive that imports a `pthread_jit_write_*`
+  function. [`bind-ios-x86-digests.sh`](bind-ios-x86-digests.sh) rewrites a
+  receipt's digest rows from a built prefix.
 - `kernel-host-tools`: pahole and the static libelf the Darwin kernel build
   uses for BTF, at `.build/dependencies/kernel-host-tools`; patch-managed
   Darwin ports that run only on the build host.

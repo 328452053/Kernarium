@@ -19,6 +19,9 @@ ExitFunctionLink patch call sites, jump thunks and link records through
 it. Instruction-cache maintenance goes through a hook of the host too,
 so that the host's own memory owner is the one place that publishes
 instructions.
+Without a hook, an Apple build flushes with sys_icache_invalidate,
+since the iOS SDK exports no __clear_cache that the compiler's builtin
+could call.
 
 ExitFunctionLink also cleaned the data cache line named by the value of
 the record's HostCode field, not by its address.
@@ -28,20 +31,26 @@ assertions are compiled out of a release build.
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
- CodeEmitter/CodeEmitter/Buffer.h              | 10 ++
+ CodeEmitter/CodeEmitter/Buffer.h              | 18 ++++
  .../Interface/Core/Dispatcher/Dispatcher.cpp  | 93 ++++++++++---------
  .../Interface/Core/Dispatcher/Dispatcher.h    | 11 +++
  FEXCore/Source/Interface/Core/JIT/JIT.cpp     | 22 +++--
  FEXCore/Source/Utils/Allocator.cpp            |  5 +-
+ FEXCore/Source/Utils/ArchHelpers/Arm64.cpp    |  8 ++
  .../include/FEXCore/Utils/AllocatorHooks.h    | 22 +++++
- 6 files changed, 110 insertions(+), 53 deletions(-)
+ 7 files changed, 126 insertions(+), 53 deletions(-)
 
 diff --git a/CodeEmitter/CodeEmitter/Buffer.h b/CodeEmitter/CodeEmitter/Buffer.h
-index 6688c9efdb1b0a2bce0a4000bedd3cceb720263e..9e43de0fd61f35de132718953050d4ebaac01b9b 100644
+index 6688c9efdb1b0a2bce0a4000bedd3cceb720263e..909331c34b52d5cd4c59b93aadf3c04b51afd2f1 100644
 --- a/CodeEmitter/CodeEmitter/Buffer.h
 +++ b/CodeEmitter/CodeEmitter/Buffer.h
-@@ -6,6 +6,12 @@
+@@ -4,8 +4,17 @@
+ #include <cstdint>
+ #include <cstring>
  #include <type_traits>
++#ifdef __APPLE__
++#include <libkern/OSCacheControl.h>
++#endif
  
  namespace ARMEmitter {
 +// Where an embedding host makes written instructions visible to instruction
@@ -53,7 +62,7 @@ index 6688c9efdb1b0a2bce0a4000bedd3cceb720263e..9e43de0fd61f35de132718953050d4eb
  class Buffer {
  public:
    Buffer() {
-@@ -82,6 +88,10 @@ public:
+@@ -82,7 +91,16 @@ public:
    }
  
    static void ClearICache(void* Begin, std::size_t Length) {
@@ -61,9 +70,15 @@ index 6688c9efdb1b0a2bce0a4000bedd3cceb720263e..9e43de0fd61f35de132718953050d4eb
 +      InstructionCacheInvalidator(Begin, Length);
 +      return;
 +    }
++#ifdef __APPLE__
++    // The iOS SDK exports no __clear_cache; this is what it does on Darwin.
++    sys_icache_invalidate(Begin, Length);
++#else
      __builtin___clear_cache(static_cast<char*>(Begin), static_cast<char*>(Begin) + Length);
++#endif
    }
  
+   size_t GetCursorOffset() const {
 diff --git a/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.cpp b/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.cpp
 index fbaa9f42ca4ae891c4e6def9222a466558f495a7..b3af26fe069fe85aa837846560dc6bdc3e15be89 100644
 --- a/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.cpp
@@ -540,6 +555,33 @@ index ecd27404fd9f4218fa564c1cfd800cfb36f09bff..ef9ce407f497074608d74a145a298125
  }
  
  const ExecutableMemoryHooks& GetExecutableMemoryHooks() {
+diff --git a/FEXCore/Source/Utils/ArchHelpers/Arm64.cpp b/FEXCore/Source/Utils/ArchHelpers/Arm64.cpp
+index 01e5bb22e93c0e6fcb4de625d02f0e536f887411..58b015230c0a66cc9d3382f681fd67563f2c6362 100644
+--- a/FEXCore/Source/Utils/ArchHelpers/Arm64.cpp
++++ b/FEXCore/Source/Utils/ArchHelpers/Arm64.cpp
+@@ -12,6 +12,9 @@
+ 
+ #include <atomic>
+ #include <cstdint>
++#ifdef __APPLE__
++#include <libkern/OSCacheControl.h>
++#endif
+ 
+ namespace FEXCore::ArchHelpers::Arm64 {
+ constexpr uint32_t CASPAL_MASK = 0xBF'E0'FC'00;
+@@ -120,7 +123,12 @@ static constexpr uint32_t GetRmReg(uint32_t Instr) {
+ }
+ 
+ static void ClearICache(void* Begin, std::size_t Length) {
++#ifdef __APPLE__
++  // The iOS SDK exports no __clear_cache; this is what it does on Darwin.
++  sys_icache_invalidate(Begin, Length);
++#else
+   __builtin___clear_cache(static_cast<char*>(Begin), static_cast<char*>(Begin) + Length);
++#endif
+ }
+ 
+ static __uint128_t LoadAcquire128(uint64_t Addr) {
 diff --git a/FEXCore/include/FEXCore/Utils/AllocatorHooks.h b/FEXCore/include/FEXCore/Utils/AllocatorHooks.h
 index d527361579ea0c55124049b7b7f3fdde0246f728..b20209542abc8ff019829ffc04fe24e0ab3038b5 100644
 --- a/FEXCore/include/FEXCore/Utils/AllocatorHooks.h
