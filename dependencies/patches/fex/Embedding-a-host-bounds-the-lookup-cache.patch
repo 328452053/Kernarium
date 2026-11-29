@@ -15,16 +15,20 @@ level starts at 8k entries and grows to a million by default; a host may
 bound the most it grows to, a power of two, for a context whose memory is
 a fixed budget.
 
+The size the host sets, and the mapping of the table, are checked in a release
+build too: a first level of fewer than 8k entries or of a size that is not a
+power of two stops the process with a message.
+
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
- FEXCore/Source/Interface/Context/Context.h    |  8 ++++
- FEXCore/Source/Interface/Core/LookupCache.cpp | 41 ++++++++++++-------
- FEXCore/Source/Interface/Core/LookupCache.h   | 26 +++++++-----
- FEXCore/include/FEXCore/Core/Context.h        |  7 ++++
- 4 files changed, 57 insertions(+), 25 deletions(-)
+ FEXCore/Source/Interface/Context/Context.h    |  8 +++
+ FEXCore/Source/Interface/Core/LookupCache.cpp | 49 +++++++++++++------
+ FEXCore/Source/Interface/Core/LookupCache.h   | 26 ++++++----
+ FEXCore/include/FEXCore/Core/Context.h        |  7 +++
+ 4 files changed, 65 insertions(+), 25 deletions(-)
 
 diff --git a/FEXCore/Source/Interface/Context/Context.h b/FEXCore/Source/Interface/Context/Context.h
-index 9ccf0c6eeec6dce3642fed7d5a99b3caded6aef8..7a9e7ad99ce97b7726a3939811702b74f03258ae 100644
+index dd848620943a0fd3feb166b08e83cc8587f6fadb..5ce5496b200ffb28f15ba32e696890e90ea60867 100644
 --- a/FEXCore/Source/Interface/Context/Context.h
 +++ b/FEXCore/Source/Interface/Context/Context.h
 @@ -21,6 +21,7 @@
@@ -57,19 +61,20 @@ index 9ccf0c6eeec6dce3642fed7d5a99b3caded6aef8..7a9e7ad99ce97b7726a3939811702b74
      bool NeedsPendingInterruptFaultCheck {false};
  
 diff --git a/FEXCore/Source/Interface/Core/LookupCache.cpp b/FEXCore/Source/Interface/Core/LookupCache.cpp
-index 17bbcc9f34297694da0c78825ce5498766f4d0b7..0992b6893c814f1fbdbf38422f9160eef7dfd53a 100644
+index 17bbcc9f34297694da0c78825ce5498766f4d0b7..2ec16aad7ce936a36d701b06a8886f74968c0690 100644
 --- a/FEXCore/Source/Interface/Core/LookupCache.cpp
 +++ b/FEXCore/Source/Interface/Core/LookupCache.cpp
-@@ -13,6 +13,8 @@ $end_info$
+@@ -13,6 +13,9 @@ $end_info$
  #include "Interface/Context/Context.h"
  #include "Interface/Core/LookupCache.h"
  
 +#include <algorithm>
++#include <bit>
 +
  namespace FEXCore {
  GuestToHostMap::GuestToHostMap()
    : BlockLinks_mbr {"FEXMem_BlockLinks"} {
-@@ -24,7 +26,14 @@ GuestToHostMap::GuestToHostMap()
+@@ -24,7 +27,19 @@ GuestToHostMap::GuestToHostMap()
  LookupCache::LookupCache(FEXCore::Context::ContextImpl* CTX)
    : ctx {CTX} {
  
@@ -77,6 +82,11 @@ index 17bbcc9f34297694da0c78825ce5498766f4d0b7..0992b6893c814f1fbdbf38422f9160ee
 +  // The second level is address space and memory a host that never uses it has no use for,
 +  // and the first level grows up to a size the host may bound.
 +  L2Enabled = !DisableL2Cache();
++  // Always checked: a size a release build took unchecked could index past the table, or into a first entry
++  // that a branch to guest address 1 would take for its own.
++  if (const auto Max = ctx->Config.MaxL1Entries; Max != 0 && (!std::has_single_bit(Max) || Max < DEFAULT_MIN_L1_ENTRIES)) {
++    ERROR_AND_DIE_FMT("The first-level lookup cache holds a power of two entries, at least {}: {} asked", DEFAULT_MIN_L1_ENTRIES, Max);
++  }
 +  MaxL1Entries = ctx->Config.MaxL1Entries ? ctx->Config.MaxL1Entries : DEFAULT_MAX_L1_ENTRIES;
 +  MinL1Entries = std::min<size_t>(DEFAULT_MIN_L1_ENTRIES, MaxL1Entries);
 +  CurrentL1Entries = MinL1Entries;
@@ -85,14 +95,16 @@ index 17bbcc9f34297694da0c78825ce5498766f4d0b7..0992b6893c814f1fbdbf38422f9160ee
  
    // Block cache ends up looking like this
    // PageMemoryMap[VirtualMemoryRegion >> 12]
-@@ -38,42 +47,44 @@ LookupCache::LookupCache(FEXCore::Context::ContextImpl* CTX)
+@@ -38,42 +53,46 @@ LookupCache::LookupCache(FEXCore::Context::ContextImpl* CTX)
    // Allocate a region of memory that we can use to back our block pointers
    // We need one pointer per page of virtual memory
    // At 64GB of virtual memory this will allocate 128MB of virtual memory space
 -  PagePointer = reinterpret_cast<uintptr_t>(FEXCore::Allocator::VirtualAlloc(TotalCacheSize, false, false));
 -  LOGMAN_THROW_A_FMT(PagePointer != -1ULL, "Failed to allocate PagePointer");
 +  Base = reinterpret_cast<uintptr_t>(FEXCore::Allocator::VirtualAlloc(TotalCacheSize, false, false));
-+  LOGMAN_THROW_A_FMT(Base != -1ULL, "Failed to allocate PagePointer");
++  if (Base == -1ULL || Base == 0) {
++    ERROR_AND_DIE_FMT("Failed to allocate the lookup cache of {} bytes", TotalCacheSize);
++  }
 +  PagePointer = L2Enabled ? Base : 0;
  
    // Disable THP on the Lookup cache.
@@ -143,7 +155,7 @@ index 17bbcc9f34297694da0c78825ce5498766f4d0b7..0992b6893c814f1fbdbf38422f9160ee
  
    // No need to free BlockLinks map.
    // These will get freed when their memory allocators are deallocated.
-@@ -90,7 +101,7 @@ void LookupCache::ClearL2Cache(const FEXCore::LookupCacheBaseLockToken& lk) {
+@@ -90,7 +109,7 @@ void LookupCache::ClearL2Cache(const FEXCore::LookupCacheBaseLockToken& lk) {
  void LookupCache::ClearThreadLocalCaches(const LookupCacheWriteLockToken&) {
    // TODO: Preserve code cache entries?
    // Clear L1 and L2 by clearing the full cache.
@@ -153,7 +165,7 @@ index 17bbcc9f34297694da0c78825ce5498766f4d0b7..0992b6893c814f1fbdbf38422f9160ee
  
    // TODO: Rename this member to avoid confusion with code caching
 diff --git a/FEXCore/Source/Interface/Core/LookupCache.h b/FEXCore/Source/Interface/Core/LookupCache.h
-index dd9ce8ef8c19a9f5e6b50fef8d8bb1ac78c0dc0a..ba5e628db8a83d028c90502bf7702ed3ff45dc59 100644
+index 34bd20c2bd1a2d5ec8e236e9fcf1273d10e68d45..3759b389e39e49a7daf4b02d67772416854e3f19 100644
 --- a/FEXCore/Source/Interface/Core/LookupCache.h
 +++ b/FEXCore/Source/Interface/Core/LookupCache.h
 @@ -191,7 +191,7 @@ public:
@@ -173,8 +185,8 @@ index dd9ce8ef8c19a9f5e6b50fef8d8bb1ac78c0dc0a..ba5e628db8a83d028c90502bf7702ed3
 +        if (CurrentL1Entries < MaxL1Entries) {
            // Entries whose address has the new mask bit set would be unreachable by InvalidateCache
            FEXCore::Allocator::VirtualDontNeed(reinterpret_cast<void*>(L1Pointer), CurrentL1Entries * sizeof(LookupCacheEntry), false);
- 
-@@ -259,13 +259,13 @@ public:
+           // The zeroed first entry would match a branch to guest address 0.
+@@ -261,13 +261,13 @@ public:
            AddL1Entry(GuestAddress, HostCode);
          }
        } else if (AveragePerSecond < DynamicL1CacheDecreaseCountHeuristic()) {
@@ -190,7 +202,7 @@ index dd9ce8ef8c19a9f5e6b50fef8d8bb1ac78c0dc0a..ba5e628db8a83d028c90502bf7702ed3
            FEXCore::Allocator::VirtualDontNeed(FirstZeroL1Entry, ZeroMemorySize, false);
  
            // Update the thread's L1 pointer mask to increase how much cache it uses.
-@@ -318,7 +318,7 @@ public:
+@@ -320,7 +320,7 @@ public:
        // and it hasn't been thoroughly tested
      }
  
@@ -199,7 +211,7 @@ index dd9ce8ef8c19a9f5e6b50fef8d8bb1ac78c0dc0a..ba5e628db8a83d028c90502bf7702ed3
        // Do full map
        Address = Address & (VirtualMemSize - 1);
        uint64_t PageOffset = Address & (0x0FFF);
-@@ -403,7 +403,7 @@ private:
+@@ -405,7 +405,7 @@ private:
      // Do L1
      AddL1Entry(Address, Entry.HostCode);
  
@@ -208,7 +220,7 @@ index dd9ce8ef8c19a9f5e6b50fef8d8bb1ac78c0dc0a..ba5e628db8a83d028c90502bf7702ed3
        // Do ful map
        auto FullAddress = Address;
        Address = Address & (VirtualMemSize - 1);
-@@ -453,9 +453,13 @@ private:
+@@ -455,9 +455,13 @@ private:
    // Maps from a page index to all blocks in the page that have at some point been fetched into L1/L2
    fextl::map<uint64_t, fextl::robin_set<uint64_t>> CachedCodePages;
  
@@ -222,7 +234,7 @@ index dd9ce8ef8c19a9f5e6b50fef8d8bb1ac78c0dc0a..ba5e628db8a83d028c90502bf7702ed3
    uintptr_t L1PointerMask;
  
    // An empty L1 entry's key. Zero, which a cleared entry holds, is no
-@@ -471,19 +475,21 @@ private:
+@@ -473,19 +477,21 @@ private:
  
    // Start with 8k entries in L1 to give 128KB of L1 cache to each thread.
    // Max out at 1 million entries to give each thread 16MB of L1 cache maximum.

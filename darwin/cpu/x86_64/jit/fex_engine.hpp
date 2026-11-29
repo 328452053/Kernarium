@@ -90,7 +90,9 @@ struct FexEngineOptions final {
 	 * A buffer of this size never grows: a compile that finds it full
 	 * drops every translation of the space and starts it over, so a
 	 * dispatch goes on from the block it compiled first
-	 * (code_buffer_wraps()). Zero is FEXCore's buffer, 16 MiB, which a
+	 * (code_buffer_wraps()), and a unit too large for the empty buffer is
+	 * compiled again from fewer of its instructions
+	 * (code_buffer_splits()). Zero is FEXCore's buffer, 16 MiB, which a
 	 * larger one replaces when translations fill it, except on a
 	 * debugger-prepared region (jit_memory::debugger_route()), whose
 	 * memory is a fixed budget: there it is a default size. */
@@ -185,6 +187,9 @@ public:
 	[[nodiscard]] std::uint64_t code_buffer_restarts() const noexcept;
 	/* Compiles that found a fixed code buffer full and started it over. */
 	[[nodiscard]] std::uint64_t code_buffer_wraps() const noexcept;
+	/* Units too large for an empty fixed code buffer, compiled again from
+	 * fewer of their instructions. */
+	[[nodiscard]] std::uint64_t code_buffer_splits() const noexcept;
 	/* How many spaces were made over a gone generation's instead of built. */
 	[[nodiscard]] std::uint64_t recycled_spaces() const noexcept;
 

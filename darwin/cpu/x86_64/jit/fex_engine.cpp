@@ -727,9 +727,10 @@ struct FexEngine::Impl final {
 	 * element at a time. */
 	bool stepping{};
 	const std::uint32_t code_bytes_per_node;
-	/* Code-buffer restarts and wraps of the spaces already released. */
+	/* Code-buffer restarts, wraps and splits of the spaces already released. */
 	std::uint64_t released_restarts{};
 	std::uint64_t released_wraps{};
+	std::uint64_t released_splits{};
 	const std::uint32_t code_buffer_bytes;
 	const std::uint32_t lookup_l1_entries;
 	bool (*const generation_live)(unsigned long) noexcept;
@@ -761,6 +762,11 @@ struct FexEngine::Impl final {
 	[[nodiscard]] static std::uint64_t wraps(const Space &space) noexcept
 	{
 		return space.thread != nullptr ? space.thread->CurrentFrame->Embedder.CodeBufferWraps : 0;
+	}
+
+	[[nodiscard]] static std::uint64_t splits(const Space &space) noexcept
+	{
+		return space.thread != nullptr ? space.thread->CurrentFrame->Embedder.CodeBufferSplits : 0;
 	}
 
 	/* The space for `generation` and `mode` with `orders_stores` in
@@ -1807,6 +1813,7 @@ Space *FexEngine::Impl::create(unsigned long generation, ExecutionMode mode, boo
 				[](const auto &left, const auto &right) { return left->last_use < right->last_use; });
 		released_restarts += restarts(**oldest);
 		released_wraps += wraps(**oldest);
+		released_splits += splits(**oldest);
 		spaces.erase(oldest);
 	}
 	std::unique_ptr<Space> space;
@@ -1939,6 +1946,16 @@ std::uint64_t FexEngine::code_buffer_wraps() const noexcept
 	auto total = impl_->released_wraps;
 	for (const auto &space : impl_->spaces)
 		total += Impl::wraps(*space);
+	return total;
+}
+
+std::uint64_t FexEngine::code_buffer_splits() const noexcept
+{
+	if (!impl_)
+		return 0;
+	auto total = impl_->released_splits;
+	for (const auto &space : impl_->spaces)
+		total += Impl::splits(*space);
 	return total;
 }
 

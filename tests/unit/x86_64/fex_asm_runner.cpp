@@ -923,6 +923,9 @@ bool require_growth = false;
  * so that a compile finds it full and starts it over; --require-wraps then
  * requires at least that many of those restarts. */
 std::uint64_t required_wraps = 0;
+/* --require-splits requires at least that many units too large for the
+ * fixed buffer, which the engine then compiles from fewer instructions. */
+std::uint64_t required_splits = 0;
 /* --emitted-registers: check that no block FEXCore emits for the corpus
  * names x18 (fex_emitted_registers.hpp). */
 bool check_emitted_registers = false;
@@ -1933,6 +1936,7 @@ using Exclusions = std::map<std::string, std::string, std::less<>>;
 #if UML_FEX_ASM_JIT
 	const auto restarts = jit_harness().engine.code_buffer_restarts();
 	const auto wraps = jit_harness().engine.code_buffer_wraps();
+	const auto splits = jit_harness().engine.code_buffer_splits();
 	if (require_growth && restarts == 0) {
 		print_result("no_growth", 0, 0, {},
 			"no compile outgrew its first code buffer");
@@ -1941,6 +1945,11 @@ using Exclusions = std::map<std::string, std::string, std::less<>>;
 	if (wraps < required_wraps) {
 		print_result("no_wrap", 0, 0, {},
 			"fewer compiles than required found the code buffer full");
+		++failures;
+	}
+	if (splits < required_splits) {
+		print_result("no_split", 0, 0, {},
+			"fewer units than required were too large for the code buffer");
 		++failures;
 	}
 	if (check_emitted_registers && wraps != 0) {
@@ -1961,7 +1970,8 @@ using Exclusions = std::map<std::string, std::string, std::less<>>;
 		<< "records=" << record_count << '\t' << "cases=" << cases << '\t'
 		<< "failures=" << failures;
 #if UML_FEX_ASM_JIT
-	std::cout << '\t' << "restarts=" << restarts << '\t' << "wraps=" << wraps;
+	std::cout << '\t' << "restarts=" << restarts << '\t' << "wraps=" << wraps
+		  << '\t' << "splits=" << splits;
 #endif
 	if (!exclusions.empty()) {
 		std::uint32_t excluded{};
@@ -2635,7 +2645,7 @@ int main(int argc, char **argv)
 			require_growth = true;
 			++index;
 		} else if (option == "--code-buffer-bytes" ||
-			option == "--require-wraps") {
+			option == "--require-wraps" || option == "--require-splits") {
 			const std::string_view value{argv[index + 1]};
 			std::uint64_t parsed_value{};
 			const auto parsed = std::from_chars(value.data(),
@@ -2647,11 +2657,14 @@ int main(int argc, char **argv)
 					(parsed_value % 16384 != 0 || parsed_value > UINT32_MAX))) {
 				print_result("malformed_input", 0, 0, {},
 					"--code-buffer-bytes needs a size in whole 16 KiB "
-					"pages and --require-wraps a positive count");
+					"pages and --require-wraps and --require-splits a "
+					"positive count");
 				return 2;
 			}
 			if (option == "--require-wraps")
 				required_wraps = parsed_value;
+			else if (option == "--require-splits")
+				required_splits = parsed_value;
 			else
 				jit_options.code_buffer_bytes =
 					static_cast<std::uint32_t>(parsed_value);
@@ -2699,6 +2712,7 @@ int main(int argc, char **argv)
 		"usage: runner [--exclusions LIST] [--clobber-calls] "
 		"[--code-size-per-node BYTES] [--require-growth] "
 		"[--code-buffer-bytes BYTES] [--require-wraps COUNT] "
+		"[--require-splits COUNT] "
 		"[--emitted-registers] [--switch-sweep] CORPUS | "
 #else
 		"usage: runner [--exclusions LIST] [--clobber-calls] CORPUS | "

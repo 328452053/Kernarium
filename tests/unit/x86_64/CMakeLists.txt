@@ -305,6 +305,15 @@ if(TARGET uml_x86_64_jit)
             --code-buffer-bytes 262144 --require-wraps 50 "${_corpus}"
         LABELS cpu;x86-64
         TIMEOUT 300)
+    # And from a buffer so small that some units do not fit it empty: the
+    # engine compiles each from fewer of its instructions, with the same
+    # results.
+    uml_add_unit_test(
+        NAME x86-64-jit-code-buffer-split${_n}
+        COMMAND uml_x86_64_fex_asm_jit_runner${_t} --exclusions "${_exclusions}"
+            --code-buffer-bytes 65536 --require-splits 20 "${_corpus}"
+        LABELS cpu;x86-64
+        TIMEOUT 300)
     # No block FEXCore emits for the corpus names x18, which Darwin clears
     # when it interrupts a thread.
     uml_add_unit_test(
@@ -408,6 +417,37 @@ if(TARGET uml_x86_64_jit)
     uml_add_unit_test(
         NAME x86-64-jit-alias${_n}
         COMMAND uml_x86_64_jit_alias_tests${_t}
+        LABELS cpu;x86-64
+        TIMEOUT 300)
+    # The lookup cache's first level grows under indirect branches that keep
+    # missing it, and a branch to guest address 0 afterwards is the guest's
+    # fault.
+    uml_add_x86_64_test_binary(uml_x86_64_jit_lookup_tests${_t}
+        x86_64_jit_lookup_tests.cpp JIT ${_region})
+    uml_add_unit_test(
+        NAME x86-64-jit-lookup${_n}
+        COMMAND uml_x86_64_jit_lookup_tests${_t}
+        LABELS cpu;x86-64
+        TIMEOUT 300)
+    # A unit of megabytes of host code: its cold paths, further from their
+    # users than a short address reaches, return to the right place after the
+    # unit moves into the code buffer, and a fixed buffer too small for it
+    # runs it as shorter units.
+    uml_add_x86_64_test_binary(uml_x86_64_jit_large_unit_tests${_t}
+        x86_64_jit_large_unit_tests.cpp JIT ${_region})
+    uml_add_unit_test(
+        NAME x86-64-jit-large-unit${_n}
+        COMMAND uml_x86_64_jit_large_unit_tests${_t}
+        LABELS cpu;x86-64
+        TIMEOUT 300)
+    # The sizes a host sets for the code buffer and the lookup cache are
+    # checked in a release build, and a bad one stops the process with a
+    # message.
+    uml_add_x86_64_test_binary(uml_x86_64_jit_host_size_tests${_t}
+        x86_64_jit_host_size_tests.cpp JIT ${_region})
+    uml_add_unit_test(
+        NAME x86-64-jit-host-sizes${_n}
+        COMMAND uml_x86_64_jit_host_size_tests${_t}
         LABELS cpu;x86-64
         TIMEOUT 300)
     # What a vCPU hands the JIT before each run: the stuck participants are
