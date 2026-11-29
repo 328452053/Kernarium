@@ -95,10 +95,12 @@ public struct ScreenReading: Equatable, Sendable {
 
     /// What the display has to show of the choices of Home's "Screen area":
     /// an iPhone and the folding phone's cover have a housing; an iPad and the
-    /// folding phone's inner display have none. A Mac and a Vision Pro, which
-    /// are not offered the option, count as having none.
+    /// folding phone's inner display have none. A display that is not offered
+    /// the option (a Mac, a Vision Pro, an iPhone with a home button) counts as
+    /// having none, so that the whole screen, which needs a housing to tell,
+    /// never becomes the option in force there.
     public var areaDisplay: ScreenAreaDisplay {
-        device == .phone && !pose.isInner ? .withHousing : .withoutHousing
+        device == .phone && !pose.isInner && GuestEdges.isOffered(self) ? .withHousing : .withoutHousing
     }
 }
 
@@ -119,6 +121,19 @@ public struct EdgesShape: Equatable, Sendable {
             self.y = y
             self.width = width
             self.height = height
+        }
+
+        /// The piece as a rectangle in the coordinates of `window`: a centred
+        /// piece from the window's centre, an anchored one from the edge it
+        /// names, its near side `x` from it and the piece running to it.
+        public func frame(in window: CGRect) -> CGRect {
+            let minX: CGFloat
+            switch anchor {
+            case .centre: minX = window.midX + x - width / 2
+            case .left: minX = window.minX + x
+            case .right: minX = window.maxX - x - width
+            }
+            return CGRect(x: minX, y: window.minY + y, width: width, height: height)
         }
     }
 
@@ -200,10 +215,23 @@ public struct WholeScreenLayout: Equatable, Sendable {
     public var safeGuest: CGRect
     /// Where Andarium's own pieces go: always the session's safe area.
     public var controls: CGRect
+    /// What the statistics capsule and the notices hang from the top of
+    /// (`HudPlacement`), where the guest has the whole display: `controls`
+    /// raised until the capsule sits below the housing Android is told. In
+    /// every other layout (an option that tells no housing, a bottom edge that
+    /// is not deferred, a guest beside the cover's camera, a landscape
+    /// window) it is `controls`. It applies once the guest takes the option's
+    /// area (`guest(covered:)`).
+    public var hud: CGRect
     public var shape: EdgesShape
 
     /// The guest's rectangle for the option's area, or for the safe area.
     public func guest(covered: Bool) -> CGRect { covered ? guest : safeGuest }
+
+    /// How far above the safe area's top edge `hud` hangs: what a view laid
+    /// out in the safe area takes off the capsule's margin. Zero when the hud
+    /// is `controls`.
+    public var hudLift: CGFloat { HudPlacement.lift(of: hud, from: controls) }
 }
 
 /// The kind of display the area is laid out on, as far as the shape Android is
@@ -319,6 +347,7 @@ public enum GuestEdges {
         var whole: CGRect
         let safe: CGRect
         var controls = reading.safeArea
+        var hud = controls
         if let fold = reading.fold, pose.folds {
             let planned: ScreenArea = bottomDeferred ? area : .safeArea
             let covered = SessionPlan(fold, area: planned, housingCovered: true)
@@ -327,6 +356,7 @@ public enum GuestEdges {
             whole = covered.guest
             safe = kept.guest
             controls = covered.controls
+            hud = covered.hud
             top = pose == .cover && area == .whole ? coverHousing(reading) : nil
             // The camera is not known: the guest keeps clear of its column.
             if pose == .cover, area == .whole, top == nil { return .unsettled }
@@ -356,7 +386,12 @@ public enum GuestEdges {
             whole = bottomArea(for: reading, bottomDeferred: bottomDeferred)
         }
         let shape = shape(reading, corners: corners, guest: whole, top: top, bottomDeferred: bottomDeferred, area: area)
-        return .layout(WholeScreenLayout(guest: whole, safeGuest: safe, controls: controls, shape: shape))
+        // A phone that is not folding, whose guest has the whole display and is told its housing: the capsule hangs
+        // below the housing. The cover's plan decides its own (`SessionPlan.hud`).
+        if !pose.folds, area == .whole, bottomDeferred, let told = shape.top {
+            hud = HudPlacement.frame(hangingFrom: controls, window: window, housing: told.frame(in: window))
+        }
+        return .layout(WholeScreenLayout(guest: whole, safeGuest: safe, controls: controls, hud: hud, shape: shape))
     }
 
     /// Option 2's rectangle on a scene that does not fold: the safe area, carried
@@ -444,15 +479,24 @@ public enum GuestEdges {
     /// The folding phone's cover camera: the narrow region the system
     /// reports.
     static func coverHousing(_ reading: ScreenReading) -> EdgesShape.Top? {
-        guard reading.pose == .cover, let region = narrowRegion(reading) else { return nil }
-        return reported(region, in: reading.window)
+        guard reading.pose == .cover else { return nil }
+        return coverHousing(window: reading.window, occlusions: reading.occlusions)
+    }
+
+    /// The camera of the cover whose window and active occlusion regions are
+    /// these, as the piece Android is told.
+    static func coverHousing(window: CGRect, occlusions: [CGRect]) -> EdgesShape.Top? {
+        narrowRegion(window: window, occlusions: occlusions).map { reported($0, in: window) }
     }
 
     /// The smallest active occlusion region narrower than `narrowRegionShare`
     /// of the window: the camera, inside the block the system keeps around it.
     private static func narrowRegion(_ reading: ScreenReading) -> CGRect? {
-        let window = reading.window
-        return reading.occlusions
+        narrowRegion(window: reading.window, occlusions: reading.occlusions)
+    }
+
+    private static func narrowRegion(window: CGRect, occlusions: [CGRect]) -> CGRect? {
+        occlusions
             .filter {
                 $0.isUsable && window.intersects($0) && $0.width < window.width * narrowRegionShare
                     && $0.height < window.height / 2 && !$0.isEmpty

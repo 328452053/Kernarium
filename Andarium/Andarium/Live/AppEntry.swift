@@ -148,6 +148,7 @@ struct AppEntry {
         // on the JIT engine when a debugger prepares its memory; the iPad app
         // on a Mac or a Vision Pro cannot, and the Simulator is not here.
         model.jitAvailable = JitStatus.available(simulator: false, host: model.padAppHost)
+        if model.jitAvailable { model.stikDebug = .live }
         #endif
         // The rulers offer no size the carried system's data disk would refuse.
         model.releaseMaximumGiB = storage.release.maximumGiB
@@ -249,6 +250,11 @@ struct AppEntry {
             // "Start in safe mode" is offered only where the image turns the argument on.
             model.rootSafeModeAvailable = carried?.root != nil && carried?.bootOptions.safeMode == true
             runtime.bluetoothOffered = carried?.bootOptions.bluetooth == true
+            // A release that names `edges` takes the screen's shape at boot: the start tells it (`AppModel.edgesToldAtBoot`).
+            model.releaseTakesEdgesAtBoot = carried?.bootOptions.edges == true
+            // The boot that told it and did not reach Android's completion is remembered across a relaunch.
+            model.edgesBootMarker = model.releaseTakesEdgesAtBoot
+                ? PauseMarker(url: markerDirectory.appendingPathComponent("edges-boot.json")) : nil
             // Home shows the Bluetooth row only in a build that has it, for a release that names it.
             model.bluetoothOffered = BluetoothFeature.offered(byRelease: runtime.bluetoothOffered)
             model.driver = runtime
@@ -394,7 +400,8 @@ struct AppEntry {
             }
         }
         if let mode = launch.start, model.alert == nil {
-            model.start(mode)
+            // Before the scene's first layout nothing says what shape Android is told at its boot.
+            await model.startAfterSceneReading(mode)
         }
     }
 

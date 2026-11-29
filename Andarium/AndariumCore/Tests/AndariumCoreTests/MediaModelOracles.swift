@@ -195,6 +195,21 @@ enum Oracles {
 
     // MARK: State invariants
 
+    /// Whether a look that waits on the sound window has a window to wait on:
+    /// the stream stopped within it (the look comes a little after it ends), or
+    /// the look is overdue, which a process that ran late leaves.
+    private static func recheckHasItsWindow(_ sim: Sim) -> Bool {
+        if let due = sim.world.timers[.outputRecheck]?.due, due <= sim.now { return true }
+        return sim.ghost.windowPending(at: sim.now - BackgroundMediaMachine.recheckSlack)
+            || liftStands(sim, at: sim.now - BackgroundMediaMachine.recheckSlack)
+    }
+
+    /// Whether the person's Play still lifts the throttle at `time`: the look
+    /// that ends the lift comes a little after its bound.
+    private static func liftStands(_ sim: Sim, at time: Double) -> Bool {
+        sim.observed.liftUntil.map { time <= $0 } ?? false
+    }
+
     static func checkState(_ sim: inout Sim) {
         let m = sim.machine
         let w = sim.world
@@ -258,17 +273,25 @@ enum Oracles {
             switch grace {
             case .keeping:
                 if armed[.grace] != nil || w.assertions.contains(.mediaGrace) { fail("I10: a grace while keeping") }
-            case .inGrace(let lossAt, let duration):
+            case .inGrace(let lossAt, let duration, _):
                 if armed[.grace] == nil || !w.assertions.contains(.mediaGrace) { fail("I10: a grace without its timer or assertion") }
                 // A grace that a changed session shortens past now ends at once.
                 if let due = w.timers[.grace]?.due, abs(due - max(lossAt + duration, sim.now)) > 1e-6, due >= sim.now {
                     fail("R11/I10: the grace ends at \(due - lossAt) s after the loss, not \(duration)")
                 }
                 if duration > 25 { fail("I10: a grace of \(duration) s") }
-                if armed[.outputRecheck] != nil { fail("I10: a recheck in a grace") }
+                // Only the throttle waits on a grace's sound window.
+                if armed[.outputRecheck] != nil, !recheckHasItsWindow(sim) {
+                    fail("I10: a recheck in a grace that no sound window waits in")
+                }
             }
         case .backgroundKept(let kept, _):
-            for kind in armed.keys where kind != .windowStart && kind != .pauseDeadline { fail("I12: timer \(kind) in backgroundKept") }
+            for kind in armed.keys where kind != .windowStart && kind != .pauseDeadline && kind != .outputRecheck {
+                fail("I12: timer \(kind) in backgroundKept")
+            }
+            if armed[.outputRecheck] != nil, kept != .window || !recheckHasItsWindow(sim) {
+                fail("I12: a recheck in a window that no sound window waits in")
+            }
             if (armed[.windowStart] != nil) != (kept == .awaitingWindow) { fail("I12: the window's timer and its state disagree") }
             if w.assertions.contains(.window) != (kept == .awaitingWindow) { fail("I12: the window's assertion and its state disagree") }
             if w.assertions.contains(.mediaGrace) || w.assertions.contains(.mediaRemote) || w.assertions.contains(.mediaQuiesce) {
@@ -319,6 +342,23 @@ enum Oracles {
                 // verdict itself, not by the look that comes after the slack.
                 if sim.ghost.keeps(at: sim.now) { fail("I10: in a grace on a verdict that holds") }
             }
+        }
+        // I17: behind the edge the vCPUs run at background priority while
+        // nothing is heard and at full speed while sound reaches the output,
+        // restated from the history; a look that is overdue (a late timer) may
+        // not have happened yet. Everywhere else they are not throttled.
+        switch m.run {
+        case .backgroundMedia, .backgroundKept(.window, _):
+            let overdue = w.timers.values.contains { $0.due <= sim.now }
+            if w.throttle != m.throttled { fail("I17: the effects and the state disagree on the throttle") }
+            if w.throttle, sim.ghost.heard(at: sim.now) { fail("I17: the vCPUs are throttled while sound reaches the output") }
+            if w.throttle, liftStands(sim, at: sim.now) { fail("I17: the vCPUs are throttled for the lift of the person's Play") }
+            if !w.throttle, !sim.ghost.heard(at: sim.now - BackgroundMediaMachine.recheckSlack), !overdue,
+               !liftStands(sim, at: sim.now - BackgroundMediaMachine.recheckSlack) {
+                fail("I17: the vCPUs run at full speed while nothing is heard")
+            }
+        default:
+            if w.throttle || m.throttled { fail("I17: throttled in \(m.run)") }
         }
         // Resumes outstanding are the runtime's, and bounded (D8).
         let outstanding = sim.outstanding.count

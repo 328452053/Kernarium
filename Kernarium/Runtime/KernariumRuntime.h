@@ -6,8 +6,12 @@
 #include <stdint.h>
 
 /* The loader takes this number and no other: 49 reads every nonzero use_jit as
- * a request for the JIT, which 51 no longer does (KERNARIUM_RUNTIME_ENGINE_). */
-#define KERNARIUM_RUNTIME_API_VERSION 53U
+ * a request for the JIT, which 51 no longer does (KERNARIUM_RUNTIME_ENGINE_);
+ * 52 adds hold_gpu_when_idle at the end of the table; 53 adds
+ * android_display_edges to the boot request and set_android_display_edges at
+ * the end of the table; 54 adds the x86-64 guest flavour; 55 adds the image
+ * boot request's fields to the boot request. */
+#define KERNARIUM_RUNTIME_API_VERSION 55U
 
 #if defined(__OBJC__)
 @class MTKView;
@@ -23,7 +27,7 @@ extern "C" {
 /* What the framework's embedded kernel boots. One framework carries exactly
  * one flavour, because the kernel ELF is fixed in its signed carrier.
  *
- * KERNARIUM_RUNTIME_GUEST_LINUX_X86_64 (runtime API 52) is a Linux guest whose
+ * KERNARIUM_RUNTIME_GUEST_LINUX_X86_64 (runtime API 54) is a Linux guest whose
  * userspace is x86-64, run on the gadget engine. It boots as a Linux guest
  * does, from rootfs_path and overlay_path, and its framework is named
  * KRuntime_X86_64_*. */
@@ -128,7 +132,7 @@ enum {
  * guest's writable layer, so a disk that must persist is never passed there
  * (the image shape below has a data disk of its own).
  *
- * Image guests (runtime API 53) supply image_path, an EROFS image that the
+ * Image guests (runtime API 55) supply image_path, an EROFS image that the
  * guest mounts read-only as its root, and data_disk_path, the guest's
  * persistent disk. The guest boots the image's own init, image_init (an
  * absolute path inside the image, or null for the kernel's own search), with no
@@ -273,7 +277,22 @@ enum {
  * turns the argument into Android's own safe mode for that boot, in which
  * Magisk turns its modules and Zygisk off; any other release ignores it. Zero,
  * and a request whose struct_size does not cover the field, add nothing. A
- * Linux guest ignores the field. */
+ * Linux guest ignores the field.
+ *
+ * android_display_edges (runtime API 53) tells an Android guest the shape of
+ * its screen's edges at boot, so that the guest lays itself out in its final
+ * area from its first frame: the text of androidboot.kernarium.edges, which the
+ * release's command-line file cannot set. It is the display edges request body
+ * made safe for a command line, "1/<W>x<H>/<top>/<bottom>/<rt>/<rb>/<pad>"
+ * (android_display_edges.hpp states the grammar and
+ * tests/unit/andarium/fixtures/edges-golden.txt holds the vectors); W and H are
+ * the guest display's pixels at rotation 0, exactly the size this request gives
+ * it. Null states none, and so does a request whose struct_size does not cover
+ * the field. The runtime reads it only from a request that covers it, no
+ * further than the longest value, and drops one that is not valid with a line
+ * on stderr: a screen shape never fails a boot. It is the run's first boot's
+ * value; set_android_display_edges gives the boots of a restart theirs. A
+ * recovery boot carries none, and a Linux guest ignores the field. */
 typedef struct kernarium_runtime_boot {
     uint32_t struct_size;
     uint32_t width;
@@ -303,6 +322,7 @@ typedef struct kernarium_runtime_boot {
     uint32_t android_aot_disabled;
     uint32_t android_root;
     uint32_t android_safe_mode;
+    const char* android_display_edges;
     const char* image_path;
     const char* image_init;
     const char* data_disk_path;
@@ -573,6 +593,59 @@ typedef int (*kernarium_runtime_send_console_input_function)(
  * Callers serialize their holds and releases: a release that overtakes a hold
  * still waiting for the camera is undone by that hold's close. */
 typedef int (*kernarium_runtime_set_gpu_hold_function)(int held);
+/* How hold_gpu_when_idle ended (runtime API 52). */
+enum {
+    /* No guest runs: the hold is asked for, applies when a guest starts, and
+     * nothing was waited for. */
+    KERNARIUM_RUNTIME_GPU_IDLE_NO_GUEST = 0,
+    /* The guest's GPU requests were quiet for the asked time and the hold was
+     * taken then. */
+    KERNARIUM_RUNTIME_GPU_IDLE_QUIET = 1,
+    /* They never were, and the hold was taken at the limit. */
+    KERNARIUM_RUNTIME_GPU_IDLE_LIMIT = 2,
+    /* The requests were held already, by the application's bound or an
+     * earlier hold: there was nothing to wait for. */
+    KERNARIUM_RUNTIME_GPU_IDLE_ALREADY_HELD = 3,
+};
+/* What hold_gpu_when_idle says of its wait. The caller sets struct_size to
+ * sizeof(kernarium_runtime_gpu_idle_hold); a smaller one is refused. */
+typedef struct kernarium_runtime_gpu_idle_hold {
+    uint32_t struct_size;
+    /* A KERNARIUM_RUNTIME_GPU_IDLE_ value. */
+    uint32_t outcome;
+    /* From the call to the hold taken, in milliseconds (the wait for a request
+     * that still runs once the hold is taken is not in it): the camera's wait
+     * of a hold of 1, the wait for the runtime's lock and the wait for quiet
+     * together. */
+    uint32_t waited_ms;
+} kernarium_runtime_gpu_idle_hold;
+/* Takes the hold of set_gpu_hold(1) once the guest's GPU requests have been
+ * quiet for `quiet_ms`, or `limit_ms` after the call, whichever comes first,
+ * and says which in `report` (nullable). The requests run as usual until the
+ * hold lands, so what the guest is finishing finishes. Quiet means no request
+ * running, no request the guest waits on behind a renderer fence and not yet
+ * answered, and none begun or ended for `quiet_ms`; one that begins or ends
+ * meanwhile starts the quiet time again. The decision and the hold are one
+ * step, so no request runs between them. The application calls it where it
+ * would hold, with the time its edge leaves as the limit: the limit also bounds
+ * the camera wait of a hold of 1 (a camera video that runs ends first, as there)
+ * and a hold at the limit waits one second for a request that is running, as
+ * set_gpu_hold does. The limit is a deadline fixed at the call: a wait for the
+ * runtime's own lock counts to it, and a call that gets the lock late holds at
+ * once. A `limit_ms` of 0 holds at once, and a camera video that runs is told to
+ * end all the same, with no wait for the guest to stop it. Like set_gpu_hold it keeps
+ * a guest that restarts from booting, from the moment of the call, until the
+ * requests are given back with set_gpu_hold(0).
+ *
+ * Returns what set_gpu_hold returns: 1 when the hold is in effect and no
+ * request was still running after one second, 0 when one was, and -1 when no
+ * guest is running (the hold applies when it starts); -EINVAL for a `report`
+ * whose struct_size is too small. The call waits on the caller's thread, as the
+ * hold does. */
+typedef int (*kernarium_runtime_hold_gpu_when_idle_function)(
+    uint32_t quiet_ms,
+    uint32_t limit_ms,
+    kernarium_runtime_gpu_idle_hold* report);
 /* Whether the guest's display is on: 1 while it has its primary scanout, 0
  * while it has none, as an Android screen that is off has not, and -1 when no
  * guest is running or its GPU has not started. A request the guest sent behind
@@ -1328,6 +1401,20 @@ enum {
  * the microphone through set_microphone. */
 typedef int (*kernarium_runtime_set_audio_background_function)(int mode);
 
+/* The value (runtime API 53) that every restart of the run carries as
+ * androidboot.kernarium.edges, in the grammar of
+ * kernarium_runtime_boot.android_display_edges; null or an empty string says
+ * none. The run's first boot carries its boot request's value whatever is
+ * called while it is set up, so the application calls this when what it would
+ * tell Android changes, and every restart the run makes (Android's own Restart,
+ * a reboot from Magisk, recovery and back) composes its argument again from the
+ * value held at that moment, a recovery boot excepted. A call made before a run
+ * starts is replaced by that run's request. Returns 0, or -EINVAL for a value that is not valid, which is
+ * dropped with a line on stderr and leaves the next boot with none: the call
+ * never fails a boot. A Linux guest ignores it. */
+typedef int (*kernarium_runtime_set_android_display_edges_function)(
+    const char* value);
+
 /* The application resolves only this versioned getter after loading exactly
  * one runtime framework. The table is immutable and remains valid until
  * process exit. The selected framework owns one host runtime and its
@@ -1385,6 +1472,9 @@ typedef struct kernarium_runtime_api {
     kernarium_runtime_set_audio_background_function set_audio_background;
     kernarium_runtime_get_audio_activity_function get_audio_activity;
     kernarium_runtime_jit_matches_prepared_function jit_matches_prepared;
+    kernarium_runtime_hold_gpu_when_idle_function hold_gpu_when_idle;
+    kernarium_runtime_set_android_display_edges_function
+        set_android_display_edges;
 } kernarium_runtime_api;
 
 #if defined(__GNUC__)

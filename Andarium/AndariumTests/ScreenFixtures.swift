@@ -15,6 +15,14 @@ enum ScreenFixtures {
             model: "iPhone19,2", nativeScale: 3)
     }
 
+    /// An iPhone with a home button: no housing, no strip, no corners, so it is offered no Screen area.
+    static func homeButtonPhone() -> ScreenReading {
+        let size = CGSize(width: 375, height: 667)
+        return ScreenReading(
+            device: .phone, window: CGRect(origin: .zero, size: size), safeArea: CGRect(origin: .zero, size: size),
+            corners: .uniform(0), cornersWindow: size, model: "iPhone14,6", nativeScale: 2)
+    }
+
     static func pad(size: CGSize = CGSize(width: 834, height: 1210)) -> ScreenReading {
         ScreenReading(
             device: .pad, window: CGRect(origin: .zero, size: size),
@@ -29,6 +37,19 @@ enum ScreenFixtures {
         let fold = FoldReading(
             window: window, safeArea: CGRect(x: 0, y: 0, width: 382, height: 644), hinge: .closed,
             occlusions: [CGRect(x: 399.67, y: 29.33, width: 37, height: 37), CGRect(x: 382, y: 0, width: 84, height: 82)])
+        return ScreenReading(
+            device: .phone, window: window, safeArea: fold.sessionSafeArea, occlusions: fold.occlusions,
+            corners: ScreenReading.Corners(topLeft: 8, topRight: 59, bottomLeft: 8, bottomRight: 59),
+            cornersWindow: window.size, model: "iPhone19,4", nativeScale: 3, fold: fold)
+    }
+
+    /// The cover with its camera over the safe area: a strip too narrow to hold it, so the safe area is the whole
+    /// width and the camera, which Android is told, is over the centred capsule's place.
+    static func coverUnderItsCamera() -> ScreenReading {
+        let window = CGRect(x: 0, y: 0, width: 466, height: 678)
+        let fold = FoldReading(
+            window: window, safeArea: CGRect(x: 0, y: 0, width: 466, height: 644), hinge: .closed,
+            occlusions: [CGRect(x: 399.67, y: 29.33, width: 37, height: 37)])
         return ScreenReading(
             device: .phone, window: window, safeArea: fold.sessionSafeArea, occlusions: fold.occlusions,
             corners: ScreenReading.Corners(topLeft: 8, topRight: 59, bottomLeft: 8, bottomRight: 59),

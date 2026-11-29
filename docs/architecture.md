@@ -378,6 +378,14 @@ the owner proves them by running a stub in the first and the last granule under
 a fault guard, and wires the region through the alias. It serves allocations
 from the region in 16 KiB granules; the JIT arena writes through
 `writable_alias` and publishes the instruction cache at the executable address.
+The kernel charges the process for every page-table entry that maps a page, so
+the owner gives the alias's entries back (`retire_written_pages`: its pages go
+inaccessible and writable again, wired throughout) after the preparation, for
+the finished pages of an arena as it fills (the arena's one writer, 256 KiB at
+a time) and for a range released, which holds the region in the footprint once;
+a kernel that refuses, or takes the wire with the entries (the preparation's
+call is checked, and the owner wires the pages again), leaves it charged twice
+and says so once.
 The region is sized from the process's JIT cache budget, which is the gadget
 cache's term of the guest memory budget (executors times the arena, the tracked
 store and the single-instruction arena), so the GPU budget and the memory limit
@@ -388,7 +396,8 @@ says why; it never fails. Andarium states the engine of every start to the
 runtime in `use_jit` (the JIT or the gadgets, runtime API 51), so `KERNARIUM_EXECUTION_ENGINE`
 never selects the engine of one of its starts. Andarium asks for the preparation through
 runtime API 30 (`prepare_jit`, `use_jit`) as soon as a debugger is attached
-(when it opens, when it becomes active with Home showing, and at a start),
+(when it opens, when it becomes active with Home showing, at a start, and every
+half second for at most 90 seconds after Home's "Turn on JIT" opened StikDebug),
 because StikDebug spins until it is served and is ended by the system within a
 minute; there is no switch, and the status Home shows is read from the process.
 The region then sits wired until the process ends, and a run that does not use
@@ -1124,7 +1133,14 @@ wait behind a held gate: the kernel reports its end through
 (`darwin/device/guest_end/guest_end.hpp`) are told, and the GPU service turns a
 closed gate to discarding, so every request completes with the device's answer
 for a request that did not run. `startNextConnection()` returns the gate to a
-plain hold for the next guest.
+plain hold for the next guest. The gate also tells how busy the guest's
+requests are: one that runs, one the device deferred behind a renderer fence
+and has not answered (the server reports the count), and when a request last
+began or ended. `holdWhenQuiet()` closes the gate once none runs, none is owed
+and none began or ended for the quiet time, or at the caller's deadline, and
+reports which (quiet counts only if its time was complete by the deadline); the
+decision and the closing are one step under the gate's lock, and the gate is
+open until then. A call that closes the gate ends the wait of the others.
 
 The [Virtio video devices](../darwin/device/video/README.md) bridge the shared
 V4L2 drivers to the platform VideoToolbox decoder and encoder over their own
@@ -1507,6 +1523,26 @@ takes the plain hold without the camera's wait (`set_gpu_hold` with 2), so the g
 is closed at 1.5 s after the edge and drained 2.5 s after it at the latest; a bound
 that fires while the other caller waits for the camera holds at once and ends that
 wait, and two holds that meet wait for a request that is running once.
+
+The hold of an Android guest that is kept running behind its screen
+(`hold_gpu_when_idle`, runtime API 52) is taken once the guest's GPU requests
+have been quiet, because the screen's windows finish their requests as it goes
+off and a hold in the middle leaves the application in front waiting on a fence
+until the return. After the application turns the screen off, the call holds when
+no request has run, been owed an answer behind a fence, begun or ended for the
+quiet time (200 ms), or at its limit, whichever comes first, and reports which
+and how long it waited (to the closing of the gate). The limit is what the edge's
+bound (1.5 s after the edge) has left, and the camera's wait of a hold of 1 runs
+inside it, so the gate is closed by the bound's time and drained 2.5 s after the
+edge at the latest, as for a hold that waits for nothing. The limit is one
+deadline, fixed at the call: the wait for the runtime's mutex (a reader of the
+guest's graphics memory may hold it) counts to it, and a call that gets the
+mutex late closes the gate at once. The camera is told its video ended even when
+nothing is left of the limit, with no wait for the guest to stop it. The
+runtime's mutex is held for the wait: the bound that takes the hold at its
+deadline meets the call there and finds the gate closed. A hold that follows no
+screen-off (the pause modes, a Picture in Picture window) stays immediate. Work a Venus guest submits through its shared ring, not
+through a request, is not seen by the gate; the limit covers it.
 
 The kernel's whole-file disk locks pass through the host's guest-file registry
 (`platform/guest_files`). On iOS, iPadOS, the Simulator and in Designed for

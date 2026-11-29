@@ -55,18 +55,30 @@ archive, and no other build is checked. The application must:
     silent audio output a test run asks for (KERNARIUM_AUDIO_OUTPUT): the name
     is in the code of no executable or embedded framework of an archive, which
     holds the device's slices alone.
-  - carry nothing of Bluetooth while the feature does not ship (BLUETOOTH_SHIPS
-    below): no NSBluetoothAlwaysUsageDescription or
-    NSBluetoothPeripheralUsageDescription in Info.plist, and no load command of
-    an executable, an embedded framework or a dylib beside the executable (where
-    a debug build keeps the code), strong or weak, for CoreBluetooth. The
-    Debug build has both; a Release archive that has either asks iOS for a
-    permission nobody can grant a use for.
+  - carry Bluetooth LE for the guest, central role only, and nothing else of
+    Bluetooth: the usage text iOS shows when the person turns it on
+    (NSBluetoothAlwaysUsageDescription, a non-empty string in Info.plist), and
+    a load command for the system's CoreBluetooth (its install name, strong or
+    weak) in every slice of the application's own executable, or in every
+    slice of its own debug dylib (<executable>.debug.dylib, which the
+    executable loads, where a debug build keeps the code). That is what the
+    application's ANDARIUM_BLUETOOTH condition compiles in. An archive without
+    the text has an app that iOS ends at the first use of Bluetooth; one
+    without the load command has none of the feature. The executable must
+    exist and be a Mach-O. No NSBluetoothPeripheralUsageDescription (the
+    peripheral role), no UIBackgroundModes entry and no
+    UIRequiredDeviceCapabilities entry that names Bluetooth, whether the array
+    lists it or the dictionary sets it true or false: the feature has no
+    background use and no device may be required to have Bluetooth or to lack
+    it.
 
 Every slice of a universal binary (either layout) is read with its own guest
 sections. A binary this check does not read is refused by name: a static
-archive, a 32-bit or byte-swapped Mach-O, and a universal binary with a slice
-that is not a 64-bit Mach-O or with no arm64 slice.
+archive, a 32-bit or byte-swapped Mach-O, a universal binary with a slice
+that is not a 64-bit Mach-O or with no arm64 slice, a Mach-O cut short of its
+header, and one whose load commands do not fit in it (a command smaller than
+its own header or past the end of its commands, or more commands than their
+size holds).
 
 An archive and an explicit install of Release both run the build phase (Xcode
 gives both the action install), and both produce what is handed out, so both
@@ -83,16 +95,23 @@ import plistlib
 import re
 import struct
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 
-# Whether Bluetooth for the guest ships in the archive being checked. It does
-# not yet: the radio is compiled into Debug builds only (ANDARIUM_BLUETOOTH,
-# Andarium/Config/Andarium.xcconfig), and the change that ships it sets this.
-BLUETOOTH_SHIPS = False
-
-# The Info.plist keys that ask iOS for Bluetooth, and the framework that is it.
-BLUETOOTH_USAGE_KEYS = ("NSBluetoothAlwaysUsageDescription", "NSBluetoothPeripheralUsageDescription")
+# Bluetooth LE for the guest ships in every archive (ANDARIUM_BLUETOOTH,
+# Andarium/Config/Andarium.xcconfig): the Info.plist key of its usage text, the
+# key of the peripheral role it does not use, and the framework that is Core
+# Bluetooth.
+BLUETOOTH_USAGE_KEY = "NSBluetoothAlwaysUsageDescription"
+BLUETOOTH_UNUSED_KEYS = ("NSBluetoothPeripheralUsageDescription",)
 CORE_BLUETOOTH = "CoreBluetooth.framework"
+# The install names of the system's framework, which is what a load command of
+# the application's code names: a library of any other path that happens to be
+# called CoreBluetooth is not the radio.
+CORE_BLUETOOTH_INSTALL_NAMES = (
+    "/System/Library/Frameworks/CoreBluetooth.framework/CoreBluetooth",
+    "/System/Library/Frameworks/CoreBluetooth.framework/Versions/A/CoreBluetooth",
+)
 
 # The Info.plist key the build writes the handle to
 # (Andarium/Config/Andarium.xcconfig).
@@ -214,6 +233,11 @@ UNREAD_CONTAINERS = {
 }
 LC_SEGMENT_64 = 0x19
 LC_SYMTAB = 0x2
+# The size of a 64-bit Mach-O header, where its load commands begin.
+HEADER_SIZE = 32
+# The smallest load command: its command and its size.
+LOAD_COMMAND_HEADER = 8
+CPU_TYPE_X86_64 = 0x01000007
 # The load commands that name a library the code needs: load, weak, re-export,
 # upward and lazy.
 LOAD_DYLIB_COMMANDS = {0xC, 0x80000018, 0x8000001F, 0x80000023, 0x20}
@@ -350,30 +374,53 @@ class UnsupportedContainer(Exception):
 
 
 def bluetooth_problems(info: dict) -> list[str]:
-    """The Bluetooth usage descriptions an Info.plist carries while Bluetooth does not ship."""
-    if BLUETOOTH_SHIPS:
-        return []
-    return [f"has {key}, but Bluetooth does not ship in this archive" for key in BLUETOOTH_USAGE_KEYS if key in info]
+    """What an Info.plist lacks of Bluetooth LE's usage text, and the Bluetooth keys and modes it carries that the
+    feature does not use."""
+    problems = []
+    text = info.get(BLUETOOTH_USAGE_KEY)
+    if not isinstance(text, str) or not text.strip():
+        problems.append(
+            f"has no {BLUETOOTH_USAGE_KEY} text, which iOS needs when the person turns Bluetooth LE on "
+            "(INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription of the application target)")
+    problems.extend(
+        f"has {key}, but Bluetooth LE here is central only" for key in BLUETOOTH_UNUSED_KEYS if key in info)
+    modes = info.get("UIBackgroundModes")
+    problems.extend(
+        f"UIBackgroundModes names {mode}, but Bluetooth LE here has no background use"
+        for mode in (modes if isinstance(modes, list) else []) if isinstance(mode, str) and "bluetooth" in mode.lower())
+    capabilities = info.get("UIRequiredDeviceCapabilities")
+    # An array lists the capabilities the device must have; a dictionary names each with whether the device must
+    # have it (true) or must not (false). Either way a Bluetooth name is a requirement on the hardware.
+    named = list(capabilities) if isinstance(capabilities, (list, dict)) else []
+    problems.extend(
+        f"UIRequiredDeviceCapabilities names {name}, but no device may be required to have Bluetooth or to lack it"
+        for name in named if isinstance(name, str) and "bluetooth" in name.lower())
+    return problems
 
 
-def mach_o_slices(data: bytes) -> tuple[int, list[int]] | None:
+def mach_o_slices(data: bytes) -> tuple[int, list[tuple[int, int]]] | None:
     """The offset of the slice that is checked as the code (the only one of a
-    thin file, the first arm64 one of a universal file) and the offset of every
-    slice, for a file that is a Mach-O; None for any other file. A universal
-    file in either of its two layouts is read one architecture at a time. A
-    container this check does not read, or a slice that is not a 64-bit
-    little-endian Mach-O, is an UnsupportedContainer."""
-    if len(data) < 8:
+    thin file, the first arm64 one of a universal file) and the offset and end
+    of every slice, for a file that is a Mach-O; None for any other file. A
+    universal file in either of its two layouts is read one architecture at a
+    time. A container this check does not read, a slice that is not a 64-bit
+    little-endian Mach-O, and a Mach-O cut short of its header, is an
+    UnsupportedContainer."""
+    if len(data) < 4:
         return None
     head = data[:4]
     if struct.unpack_from("<I", data, 0)[0] == MACHO_64:
-        return 0, [0]
+        if len(data) < HEADER_SIZE:
+            raise UnsupportedContainer("a Mach-O cut short of its header")
+        return 0, [(0, len(data))]
     if struct.unpack_from(">I", data, 0)[0] not in (FAT_MAGIC, FAT_MAGIC_64):
         if data[:8] == b"!<arch>\n":
             raise UnsupportedContainer("a static library archive")
         if head in UNREAD_CONTAINERS:
             raise UnsupportedContainer(UNREAD_CONTAINERS[head])
         return None
+    if len(data) < 8:
+        raise UnsupportedContainer("a universal binary cut short of its header")
     wide = struct.unpack_from(">I", data, 0)[0] == FAT_MAGIC_64
     count = struct.unpack_from(">I", data, 4)[0]
     if not 1 <= count <= MAX_ARCHITECTURES:
@@ -381,43 +428,68 @@ def mach_o_slices(data: bytes) -> tuple[int, list[int]] | None:
     entry = 32 if wide else 20
     if 8 + entry * count > len(data):
         raise UnsupportedContainer("a universal binary whose architecture table is cut short")
-    offsets = []
+    slices = []
     code = None
     for index in range(count):
         if wide:
             cpu, _sub, offset, size, _align, _reserved = struct.unpack_from(">IIQQII", data, 8 + entry * index)
         else:
             cpu, _sub, offset, size, _align = struct.unpack_from(">IIIII", data, 8 + entry * index)
-        if size < 32 or offset + size > len(data):
+        if size < HEADER_SIZE or offset + size > len(data):
             raise UnsupportedContainer(f"a universal binary whose architecture {index} lies outside the file")
         if struct.unpack_from("<I", data, offset)[0] != MACHO_64:
             raise UnsupportedContainer(f"a universal binary whose architecture {index} is not a 64-bit Mach-O")
-        offsets.append(offset)
+        slices.append((offset, offset + size))
         if code is None and cpu == CPU_TYPE_ARM64:
             code = offset
     if code is None:
         raise UnsupportedContainer("a universal binary with no arm64 architecture")
-    return code, offsets
+    return code, slices
 
 
-def guest_ranges(data: bytes, base: int) -> list[tuple[int, int]]:
+def load_commands(data: bytes, base: int, end: int | None = None) -> Iterator[tuple[int, int, int]]:
+    """The (command, position, size) of each load command of the Mach-O whose header is at `base` and whose
+    slice ends at `end` (the end of the file by default). A header that holds no room for its commands, more
+    commands than their size can hold (each is at least its own header), and a command that is smaller than its
+    header or runs past the commands are an UnsupportedContainer, so that a walk always ends."""
+    end = len(data) if end is None else end
+    if base + HEADER_SIZE > end:
+        raise UnsupportedContainer("a Mach-O cut short of its header")
+    count, total = struct.unpack_from("<II", data, base + 16)
+    commands_end = base + HEADER_SIZE + total
+    if commands_end > end:
+        raise UnsupportedContainer(f"a Mach-O whose {total} bytes of load commands run past its slice")
+    if count * LOAD_COMMAND_HEADER > total:
+        raise UnsupportedContainer(f"a Mach-O that claims {count} load commands in {total} bytes")
+    position = base + HEADER_SIZE
+    for index in range(count):
+        if position + LOAD_COMMAND_HEADER > commands_end:
+            raise UnsupportedContainer(f"a Mach-O whose load command {index} lies past its load commands")
+        command, size = struct.unpack_from("<II", data, position)
+        if size < LOAD_COMMAND_HEADER or position + size > commands_end:
+            raise UnsupportedContainer(
+                f"a Mach-O whose load command {index} has size {size}, outside its load commands")
+        yield command, position, size
+        position += size
+
+
+def guest_ranges(data: bytes, base: int, end: int | None = None) -> list[tuple[int, int]]:
     """File ranges of the sections that hold the guest."""
     found = []
-    count = struct.unpack_from("<I", data, base + 16)[0]
-    position = base + 32
-    for _ in range(count):
-        command, size = struct.unpack_from("<II", data, position)
-        if command == LC_SEGMENT_64:
-            sections = struct.unpack_from("<I", data, position + 64)[0]
-            entry = position + 72
-            for _ in range(sections):
-                name = data[entry:entry + 16].rstrip(b"\0").decode()
-                segment = data[entry + 16:entry + 32].rstrip(b"\0").decode()
-                length, offset = struct.unpack_from("<QI", data, entry + 40)
-                if (segment, name) in GUEST_SECTIONS:
-                    found.append((base + offset, base + offset + length))
-                entry += 80
-        position += size
+    for command, position, size in load_commands(data, base, end):
+        if command != LC_SEGMENT_64:
+            continue
+        sections = struct.unpack_from("<I", data, position + 64)[0]
+        if 72 + 80 * sections > size:
+            raise UnsupportedContainer(f"a Mach-O with a segment of {sections} sections that its command cannot hold")
+        entry = position + 72
+        for _ in range(sections):
+            name = data[entry:entry + 16].rstrip(b"\0").decode()
+            segment = data[entry + 16:entry + 32].rstrip(b"\0").decode()
+            length, offset = struct.unpack_from("<QI", data, entry + 40)
+            if (segment, name) in GUEST_SECTIONS:
+                found.append((base + offset, base + offset + length))
+            entry += 80
     return found
 
 
@@ -430,11 +502,11 @@ def host_code(path: Path) -> tuple[bytes, int] | None:
     found = mach_o_slices(data)
     if found is None:
         return None
-    base, offsets = found
+    base, slices = found
     buffer = bytearray(data)
-    for offset in offsets:
+    for offset, end in slices:
         try:
-            ranges = guest_ranges(data, offset)
+            ranges = guest_ranges(data, offset, end)
         except (struct.error, UnicodeDecodeError) as error:
             raise UnsupportedContainer(f"a Mach-O whose load commands at {offset} cannot be read ({error})") from error
         for start, end in ranges:
@@ -445,14 +517,10 @@ def host_code(path: Path) -> tuple[bytes, int] | None:
 def symbol_table(data: bytes, base: int) -> tuple[int, int, int, int] | None:
     """The symbol table of a Mach-O: the offset and count of its struct
     nlist_64 entries, and the offset and size of its string table."""
-    count = struct.unpack_from("<I", data, base + 16)[0]
-    position = base + 32
-    for _ in range(count):
-        command, size = struct.unpack_from("<II", data, position)
+    for command, position, _size in load_commands(data, base):
         if command == LC_SYMTAB:
             offset, symbols, strings, strings_size = struct.unpack_from("<IIII", data, position + 8)
             return base + offset, symbols, base + strings, strings_size
-        position += size
     return None
 
 
@@ -507,7 +575,8 @@ def build_host_traces(path: Path, debug_map: bool) -> list[str]:
             "object paths); strip -S it after dsymutil")
     data = without_debug_map(data, base)
     for label, pattern in HOST_PATHS:
-        paths = sorted({match.decode() for match in pattern.findall(data)})
+        # A path of the build host may not be UTF-8: it is named with escapes, never a traceback.
+        paths = sorted({match.decode("utf-8", "backslashreplace") for match in pattern.findall(data)})
         if paths:
             found.append(
                 f"names {label} ({len(paths)}): "
@@ -516,20 +585,19 @@ def build_host_traces(path: Path, debug_map: bool) -> list[str]:
 
 
 def loaded_libraries(data: bytes, base: int) -> list[str]:
-    """The install names of the libraries the load commands of a Mach-O name."""
+    """The install names of the libraries the load commands of a Mach-O name. A command whose library name lies
+    outside it is an UnsupportedContainer."""
     names = []
-    count = struct.unpack_from("<I", data, base + 16)[0]
-    position = base + 32
-    for _ in range(count):
-        command, size = struct.unpack_from("<II", data, position)
-        if size < 8:
-            break
+    for command, position, size in load_commands(data, base):
         if command in LOAD_DYLIB_COMMANDS:
+            if size < 24:
+                raise UnsupportedContainer("a Mach-O with a library load command too small to name a library")
             offset = struct.unpack_from("<I", data, position + 8)[0]
+            if not 24 <= offset < size:
+                raise UnsupportedContainer("a Mach-O with a load command that names a library outside itself")
             end = data.find(b"\0", position + offset, position + size)
             raw = data[position + offset:end if end > 0 else position + size]
             names.append(raw.decode("utf-8", "replace"))
-        position += size
     return names
 
 
@@ -589,17 +657,65 @@ def test_support_links(path: Path) -> list[str]:
     return found
 
 
-def bluetooth_links(path: Path) -> list[str]:
-    """Whether one Mach-O file loads CoreBluetooth (a strong or a weak load command) while Bluetooth does not ship."""
-    if BLUETOOTH_SHIPS:
+def slice_name(data: bytes, base: int) -> str:
+    """What the slice at `base` is, by its CPU type and subtype in the header."""
+    cpu, subtype = struct.unpack_from("<iI", data, base + 4)
+    if cpu == CPU_TYPE_ARM64:
+        return "arm64e" if subtype & 0xFFFFFF == 2 else "arm64"
+    return "x86_64" if cpu == CPU_TYPE_X86_64 else f"cpu {cpu:#x}"
+
+
+def slices_without_core_bluetooth(data: bytes, slices: list[tuple[int, int]]) -> list[tuple[int, list[str]]]:
+    """The slices of a Mach-O (the offset of each, and the libraries it loads) that have no load command for
+    the system's CoreBluetooth, strong or weak, by its install name."""
+    loaded = [(base, loaded_libraries(data, base)) for base, _end in slices]
+    return [(base, names) for base, names in loaded if not any(name in CORE_BLUETOOTH_INSTALL_NAMES for name in names)]
+
+
+def where(data: bytes, base: int, slices: list[tuple[int, int]]) -> str:
+    """Which slice a message is about, for a universal file."""
+    return f" in its {slice_name(data, base)} slice" if len(slices) > 1 else ""
+
+
+def application_problems(app: Path, info: dict) -> list[str]:
+    """What the application's own code lacks of Bluetooth LE. The executable its Info.plist names must exist, be a
+    Mach-O, and in every slice load the system's CoreBluetooth; a debug build keeps the code in
+    <executable>.debug.dylib, which the executable loads, and then every slice of that dylib must load it. Another
+    dylib beside the executable is not the application's code, and an embedded framework is not its radio. A
+    container this check cannot read is reported by the other checks."""
+    name = info.get("CFBundleExecutable")
+    if not isinstance(name, str) or not name or "/" in name:
+        return ["has no CFBundleExecutable in its Info.plist, so there is no application code to carry Bluetooth LE"]
+    binary = app / name
+    if not binary.is_file():
+        return [f"{name}: the executable that CFBundleExecutable names is not in the bundle"]
+    try:
+        data = binary.read_bytes()
+        found = mach_o_slices(data)
+        if found is None:
+            return [f"{name}: is no Mach-O executable, so it carries no Bluetooth LE"]
+        lacking = slices_without_core_bluetooth(data, found[1])
+        debug = f"{name}.debug.dylib"
+        own = {f"{prefix}/{debug}" for prefix in ("@rpath", "@executable_path", "@loader_path")}
+        direct = [(base, names) for base, names in lacking if not own.intersection(names)]
+        through = [base for base, names in lacking if own.intersection(names)]
+        problems = [
+            f"{name}: loads no {CORE_BLUETOOTH}{where(data, base, found[1])}, so this build has none of Bluetooth LE "
+            "(the ANDARIUM_BLUETOOTH condition of Andarium/Config/Andarium.xcconfig is not defined for it)"
+            for base, _names in direct]
+        if through:
+            dylib = (app / debug).read_bytes() if (app / debug).is_file() else None
+            slices = None if dylib is None else mach_o_slices(dylib)
+            if slices is None:
+                problems.append(f"{debug}: {name} loads its code from it, and it is no Mach-O in the bundle")
+            else:
+                problems.extend(
+                    f"{debug}: loads no {CORE_BLUETOOTH}{where(dylib, base, slices[1])}, so this build has none of "
+                    f"Bluetooth LE ({name} loads its code from it)"
+                    for base, _names in slices_without_core_bluetooth(dylib, slices[1]))
+        return problems
+    except (OSError, struct.error, UnsupportedContainer):
         return []
-    code = host_code(path)
-    if code is None:
-        return []
-    data, base = code
-    return [
-        f"loads {name}, but Bluetooth does not ship in this archive"
-        for name in loaded_libraries(data, base) if CORE_BLUETOOTH in name.split("/")]
 
 
 def names_in_host_code(path: Path, names: tuple[bytes, ...]) -> list[bytes] | None:
@@ -684,16 +800,15 @@ def main() -> int:
                 f"{name}: {trace}" for trace in build_host_traces(binary, debug_map=binary.parent != app))
             problems.extend(f"{name}: {link}" for link in test_support_links(binary))
             problems.extend(f"{name}: {setting}" for setting in simulator_only_settings(binary))
-            problems.extend(f"{name}: {link}" for link in bluetooth_links(binary))
             problems.extend(f"{name}: {bind}" for bind in flat_namespace_binds(binary))
         except UnsupportedContainer as error:
             problems.append(f"{name}: is {error}, which this check does not read")
         except (OSError, struct.error) as error:
             problems.append(f"{name}: cannot be read ({getattr(error, 'strerror', None) or error})")
+    problems.extend(application_problems(app, info))
     # A debug build keeps the application's code in a dylib beside the executable, which loads what the code uses.
     for binary in sorted(app.glob("*.dylib")):
         try:
-            problems.extend(f"{binary.name}: {link}" for link in bluetooth_links(binary))
             problems.extend(f"{binary.name}: {bind}" for bind in flat_namespace_binds(binary))
         except (OSError, struct.error, UnsupportedContainer) as error:
             problems.append(f"{binary.name}: cannot be read ({getattr(error, 'strerror', None) or error})")

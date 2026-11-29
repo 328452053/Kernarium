@@ -7,13 +7,26 @@ import Testing
 
 struct EdgesAreaRuleTests {
     private typealias Area = EdgesAreaRule.Area
-    private static let outcomes: [EdgesLink.Outcome] = [.none, .told, .failed]
+    private static let outcomes: [EdgesLink.Outcome] = [.none, .boot, .told, .failed]
 
     private func area(
         _ option: ScreenArea, helper: Bool = true, bottomIsSafe: Bool = false, _ outcome: EdgesLink.Outcome,
         covered: Bool = true
     ) -> Area {
         EdgesAreaRule.area(option: option, helper: helper, bottomIsSafe: bottomIsSafe, outcome: outcome, covered: covered)
+    }
+
+    // MARK: The cover's keys
+
+    @Test func theCoversKeysAreOnTheEdgeFromTheStartUnderWholeScreenUntilAnExchangeFails() {
+        for outcome in Self.outcomes {
+            #expect(
+                EdgesAreaRule.coverKeysOnTheEdge(option: .whole, helper: true, outcome: outcome) == (outcome != .failed),
+                "\(outcome)")
+            for (option, helper) in [(ScreenArea.safeArea, true), (.bottom, true), (.whole, false), (.bottom, false)] {
+                #expect(!EdgesAreaRule.coverKeysOnTheEdge(option: option, helper: helper, outcome: outcome), "\(option) \(helper) \(outcome)")
+            }
+        }
     }
 
     // MARK: The area
@@ -35,6 +48,12 @@ struct EdgesAreaRuleTests {
         }
     }
 
+    @Test func extendToBottomWithTheHelperTakesItsAreaFromTheFirstFrameOfABootThatWasTold() {
+        for covered in [true, false] { #expect(area(.bottom, .boot, covered: covered) == .bottom) }
+        // The bottom area of a window is its safe area, told or not.
+        #expect(area(.bottom, bottomIsSafe: true, .boot) == .safe)
+    }
+
     @Test func extendToBottomWithoutTheHelperHasItsAreaFromTheStart() {
         for outcome in Self.outcomes {
             #expect(area(.bottom, helper: false, outcome) == .bottom)
@@ -49,6 +68,13 @@ struct EdgesAreaRuleTests {
         #expect(area(.whole, .told, covered: false) == .bottom, "the camera stays clear")
         #expect(area(.whole, .failed, covered: true) == .safe, "kept to the safe area")
         #expect(area(.whole, .failed, covered: false) == .safe)
+    }
+
+    @Test func wholeScreenIsTheWholeScreenFromTheFirstFrameOfABootThatWasToldAndStillCovered() {
+        #expect(area(.whole, .boot, covered: true) == .whole)
+        #expect(area(.whole, .boot, covered: false) == .bottom, "a need the told shape does not cover keeps the camera clear")
+        #expect(area(.whole, helper: false, .boot) == .bottom, "without the helper Whole screen is Extend to bottom, told or not")
+        #expect(area(.safeArea, .boot) == .safe)
     }
 
     @Test func theBottomAreaOfAWindowIsItsSafeArea() {
@@ -73,7 +99,9 @@ struct EdgesAreaRuleTests {
                             case .whole: break
                             }
                             // Whole screen is given only to an answered, covered, helped option 3.
-                            if result == .whole { #expect(option == .whole && helper && outcome == .told && covered, "\(name)") }
+                            if result == .whole {
+                                #expect(option == .whole && helper && (outcome == .told || outcome == .boot) && covered, "\(name)")
+                            }
                             // A boot with the helper takes nothing before its first outcome.
                             if helper && outcome == .none { #expect(result == .safe, "\(name)") }
                         }
@@ -112,6 +140,7 @@ struct EdgesAreaRuleTests {
         for option in ScreenArea.allCases {
             #expect(notice(option, .told) == nil, "after an answer, \(option)")
             #expect(notice(option, .none) == nil, "before an outcome, \(option)")
+            #expect(notice(option, .boot) == nil, "a boot that was told has failed nothing, \(option)")
             #expect(notice(option, .failed, dismissed: true) == nil, "dismissed, \(option)")
         }
     }

@@ -112,7 +112,13 @@ fold is placed around the hinge (`FoldPose.spreads`): flat, upright or turned,
 every screen is laid out as on an iPad of the same size and shape.
 
 - **Cover.** The guest is an iPhone's width beside the strip the camera keeps,
-  which holds the side keys as an always-open column and the statistics.
+  which holds the side keys as an always-open column and the statistics. Under
+  Whole screen the keys are the closed, expanding keys of an iPhone on the
+  display's own edge below the camera from the start of a run, with the strip
+  holding only their handle until the guest takes the camera's column too (once
+  Android has been told the camera), and the statistics and notices hang from
+  the safe area's top: no column sits over Android's content. The column
+  returns only once an exchange with Android has failed, until one is answered.
 - **Inner display, upright.** The guest is one display across both halves, so
   moving the hinge never resizes Android, and the side keys stay on its edge.
   Bent, the statistics and notices hang from the trailing half and Andarium's
@@ -133,9 +139,15 @@ every screen is laid out as on an iPad of the same size and shape.
   Android has been told the camera. Standing, the guest is the upper half,
   which does not reach the bottom edge, and the choice changes nothing.
   Recovery, and a scene that does not fill its screen, defer nothing, so the
-  guest stays above the strip there. The side keys, the cover's column, the
-  statistics, the notices and the deck stay in the safe area
-  (`SessionPlan.controls`).
+  guest stays above the strip there. The closed side keys and the deck stay
+  in the safe area (`SessionPlan.controls`), and the statistics and the notices
+  hang from its top, below the housing under Whole screen
+  ([below](#the-screen-area)).
+  The cover's column is beside the guest, in the strip, under Safe area and
+  Extend to bottom, and under Whole screen only after a failed exchange; the
+  keys are the closed ones through a boot, a fold, Android's answer and a fall
+  back, and the session keeps whether they are open through every change of
+  form.
 - **Other screens.** Bent, Home is one page each side of the fold; flat it is
   Home as on an iPad, one scrolling list with Start at the foot of the screen.
   Flat, Welcome, the boot, the busy, low-space and end cards, and the cards
@@ -169,10 +181,10 @@ start, as Resolution's does.
   Android is told nothing, or `off` with the helper.
 - **Extend to bottom** carries the safe area down to the window's bottom edge
   and keeps every other inset, so that Android's status bar stays below the
-  housing and its keys sit above the strip's indicator. It is the default.
-  With the helper Android is told the strip (a band 0.4 of the guest's width,
-  the guest's whole width beside the cover's camera) and the corners the guest
-  meets, never a housing or a top piece.
+  housing and its keys sit above the strip's indicator. With the helper Android
+  is told the strip (a band 0.4 of the guest's width, the guest's whole width
+  beside the cover's camera) and the corners the guest meets, never a housing or
+  a top piece.
 - **Whole screen** takes every edge, and Android is told what the screen does
   not show so that its status bar, navigation bar and apps keep clear of it:
   the housing, the strip, and the corners' radii and padding, in the guest's own
@@ -181,10 +193,19 @@ start, as Resolution's does.
   without. A display without a housing (an iPad, the folding phone's inner
   display) lists two choices, and its whole screen is Extend to bottom's area;
   an iPad window keeps the guest in its safe area and is told the window's
-  corners.
+  corners. It is the default. While the guest has the whole display, in a
+  normal run (Android told, the bottom edge deferred), the session's statistics
+  capsule hangs centred below the housing, a fixed gap under its bottom edge,
+  and the notices below it follow it (`HudPlacement`, `WholeScreenLayout.hud`,
+  `SessionPlan.hud` on the cover). Every other state keeps the placement of its
+  pose, as does a window held sideways and a housing that is not over the safe
+  area (the cover's camera, in the strip beside it): the statistics and the
+  notices hang from the safe area's top, or from the half or the deck of a
+  folding display, and the cover's statistics are in its strip until Android is
+  told the camera. The side keys stay where they are.
 
 One value is stored for every display (`ScreenAreaPreference`,
-`andarium.screenArea`: `safeArea`, `bottom` or `whole`; `bottom` by default), and
+`andarium.screenArea`: `safeArea`, `bottom` or `whole`; `whole` by default), and
 what a display makes of it is `ScreenArea.inForce`: the option the guest runs
 with, which rewrites nothing, so that a stored `whole` returns to Whole screen
 when the release gains the helper. A display that shows only two choices shows
@@ -213,34 +234,61 @@ reads and runs them:
   needs: one adb shell that checks the user, writes the key and waits for the
   helper's answer, in 30 s at most, with an id of its own (`EdgesProtocol`,
   `EdgesShell`). A trigger while one runs asks for exactly one follow-up, sent
-  when it ends. An answer counts only with the boot and the id of the exchange
-  in flight, and is read as bytes: one ASCII line and its line ending. A start (a
-  launch, a restart in the process, the end of a run) cancels the exchange that
-  runs, and what it brings back is ignored. The scene is read again once it has
-  stopped changing for 300 ms, and while its readings disagree nothing is
-  needed. What Android holds is what its last answer confirmed; a failure, a
-  need that neither it nor the exchange in flight covers, and a start forget
-  it, so that Whole screen, once dropped, is not raised again before an answer
-  to a check sent after the trigger. An answer that a later trigger overtook
-  moves it to the shape confirmed while something is held, so that a grant the
-  new shape still covers stands. A release without the helper is asked nothing.
+  when it ends, or after the quiet period while a settle is pending; a change
+  of the scene that leaves the exchange stating another shape or window is such
+  a trigger at once, not at the settle, so its answer raises nothing. The
+  exchange is looked at when the change is reported, in the next turn once the
+  model has it, and just before its answer is judged. An answer counts only with
+  the boot and the id of the exchange in flight, and is read as bytes: one ASCII
+  line and its line ending. A start (a launch, a restart in the process, the
+  end of a run) cancels the exchange that runs, and what it brings back is
+  ignored. A start of a release that names `edges` among its boot options tells
+  Android the shape at its boot (`androidboot.kernarium.edges=`,
+  `EdgesBootValue`, for the guest display's own size): the link then holds the
+  shape from the start, the first exchange after boot is its check and its
+  repair, and a restart in place begins with what Android held, for the
+  display's size once any resize has ended. Only a normal start of a release
+  with the helper whose scene needs a shape, on a display the window fills (not
+  an iPad window), tells it; Recovery, reached by a start or by a restart in
+  place, is told none and stands in the safe area. A start at launch (the
+  automated one, a request to open an Android app) waits for the scene's first
+  reading, for 0.5 s at most, and past that starts as a release without the
+  option does. A boot that told a shape leaves a file from just before the
+  guest runs until that boot completes in Android, or the guest is erased, or
+  its memory is refused: while it is there, whatever ended the boot (a crash
+  that needs a relaunch, the person's stop, a power-off, a Recovery), the next
+  start that would tell a shape tells none, once, and removes it. A boot that
+  told nothing leaves the file of an earlier boot as it is, and so does a
+  Recovery, except the one that a restart after a completed boot armed the file
+  for. The scene is read again once it has stopped changing for 300 ms, and
+  while its readings disagree nothing is needed. What Android holds is what its
+  last answer confirmed; a failure, a need that neither it nor the exchange in
+  flight covers (at the trigger, and once Android is up at the scene's change
+  itself, for another display too, whether or not an exchange runs), and a
+  start forget it, so that Whole screen, once dropped, is
+  not raised again before an answer to a check sent after the trigger. An
+  answer that a later trigger overtook moves it to the shape confirmed while
+  something is held, so that a grant the new shape still covers stands. A
+  release without the helper is asked nothing.
 - **What the guest takes** (`EdgesAreaRule`) follows from the option, the
   helper, whether Extend to bottom's area is the safe area, and what the boot's
   exchanges have come to. Safe area takes the safe area. Extend to bottom takes
-  its area from the first outcome, an answer or a failure, on, and from the
-  start without the helper. Whole screen takes the whole screen only while
-  Android holds, and any exchange in flight carries, a shape that covers what
-  the scene needs now; while Android holds another shape it takes Extend to
-  bottom's area, and before the first answer and after a failure the safe area.
+  its area from the first outcome, an answer or a failure, on, from the start
+  of a boot that was told the shape, and from the start without the helper.
+  Whole screen takes the whole screen only while Android holds, and any
+  exchange in flight carries, a shape that covers what the scene needs now (a
+  boot that was told the shape holds it from the start); while Android holds
+  another shape it takes Extend to bottom's area, and before the first answer
+  of a boot that was not told, and after a failure, the safe area.
   The area follows the answer, so that a fold, a turn or a change of the
   window's size changes it as Android is told; the application keeps no frame
   of the old size.
 - **The notice** (`EdgesNoticeBanner`, `EdgesNotice.Kind`) says that Android was
   not told what the guest takes, after a failed exchange: "Android kept to the
   safe area" under "Whole screen", and "Android may be partly covered" under
-  "Extend to bottom" where the area stands below the safe area. It shows once a
-  run, and the person's dismissal holds for the run. A release without the helper
-  never shows one.
+  "Extend to bottom" where the area stands below the safe area. The person's
+  dismissal holds for that boot of Android only: a restart in place that fails
+  again shows it again. A release without the helper never shows one.
 
 The guest is resized only where its shape changes: between the cover and the
 inner display, between standing and the other turned poses, and where it takes
@@ -409,19 +457,20 @@ reads, as Debug does. A launch that sets no `ANDARIUM_` or
   the receiver is in the ignored `Config/Feedback.local.xcconfig`; an archive
   made without it has none, and its Info is the plain button.
 - Bluetooth for the guest ([Bluetooth controller](#runtime)) is compiled into
-  Debug builds only: `BLUETOOTH_CONDITION` in `Config/Andarium.xcconfig` is
-  `ANDARIUM_BLUETOOTH` there and empty in Release, and every Core Bluetooth
-  file of `Live/` sits under that condition. The `Andarium` target's Debug
-  configuration alone carries `NSBluetoothAlwaysUsageDescription` (the prompt's
-  text, with its translations in `InfoPlist.xcstrings`; `scripts/localization.py`
-  reads a key set for one configuration as a permission text of the target);
-  `AndariumPreview`'s Debug configuration inherits the condition but
-  has no `Live/` code and no usage key. `check-release-archive.py` refuses
-  an archive whose Info.plist has `NSBluetoothAlwaysUsageDescription` or
-  `NSBluetoothPeripheralUsageDescription`, or whose executable, embedded
-  framework or dylib beside the executable loads `CoreBluetooth.framework`
-  (strong or weak), until its `BLUETOOTH_SHIPS` constant says the feature
-  ships.
+  both configurations: `BLUETOOTH_CONDITION` in `Config/Andarium.xcconfig` is
+  `ANDARIUM_BLUETOOTH`, and every Core Bluetooth file of `Live/` sits under
+  that condition. The `Andarium` target carries
+  `NSBluetoothAlwaysUsageDescription` in both (the prompt's text, with its
+  translations in `InfoPlist.xcstrings`); `AndariumPreview` inherits the
+  condition but has no `Live/` code and no usage key. The feature is central
+  only, with no background mode. `check-release-archive.py` requires the usage
+  text, and a load command for the system's CoreBluetooth (its install name,
+  strong or weak) in every slice of the executable the Info.plist names, or of
+  its own `<executable>.debug.dylib` where a debug build keeps its code; the
+  executable must be there and be a Mach-O whose load commands lie within it.
+  It refuses `NSBluetoothPeripheralUsageDescription`, a `UIBackgroundModes`
+  entry or a `UIRequiredDeviceCapabilities` entry that names Bluetooth, whether
+  the array lists it or the dictionary sets it to true or false.
 
 An archive is made after the steps of [Build](#build), with
 `xcodebuild -project Andarium/Andarium.xcodeproj -scheme Andarium archive`.
@@ -561,8 +610,13 @@ and the launch (`Live/AppUpdateLaunch.swift`).
 
 - `sideload/source.json` is that file for Andarium: the AltStore source that
   [the README's sideloading section](../README.md#sideloading) tells people to
-  add, served from `main`, whose newest version's `size` and `date` are those of
-  its release's IPA (`guest-host-core` reads it with the application's own reader).
+  add, served from `main`. It is updated after a release is published, with
+  the size and the day of that release's IPA, so it may trail the version the
+  project builds; its newest version is never newer than the build, the entry
+  for the built build agrees with the project, no entry needs more iOS than the
+  project, and every app file and release page is the complete https address
+  under the repository the file names (`guest-host-core` reads it with the
+  application's own reader).
 - The address is compiled in, under the `UPDATE_NOTICE` definition, only in a
   Release build whose ignored `GuestHost/Config/Update.local.xcconfig` (from
   `Update.local.xcconfig.example`: a host, a path and the hosts links may name
@@ -570,7 +624,8 @@ and the launch (`Live/AppUpdateLaunch.swift`).
   the `UpdateSourceHost`, `UpdateSourcePath`, `UpdateLinkHosts` and
   `UpdateAppIdentifier` keys of `Info.plist`, with the original bundle
   identifier, and the two `LSApplicationQueriesSchemes` (`altstore`,
-  `sidestore`) that let the detail offer an installed tool. A fork or a Debug
+  `sidestore`; `stikdebug` is declared by every build) that let the detail offer
+  an installed tool. A fork or a Debug
   build has no address, no read and no notice. An archive refuses the
   example host and a malformed address
   (`scripts/check-release-archive.py`). Tests and captures name
@@ -727,9 +782,11 @@ control out.
   guest memory than a limit, an iPad, a device with haptics, a compass or a
   camera): the ribbon and its sheet announce only the entries the device meets.
   An entry can also name the feature it is about (Add to Home Screen, Send
-  feedback); the ribbon and its sheet show it only where the feature's own
-  rule offers it (for Send feedback, a build that names a receiver), asked
-  each time they are drawn. Info keeps every entry as written
+  feedback, Screen area); the ribbon and its sheet show it only where the
+  feature's own rule offers it (for Send feedback, a build that names a
+  receiver; for Screen area, a device whose scene has read a screen it suits),
+  asked each time they are drawn, so an answer that waits for the first layout
+  shows its entry then. Info keeps every entry as written
   (`WhatsNewRules`, `WhatsNewStore`). A launch with a launch setting, or one a
   test runs, shows no ribbon and keeps no record, and neither does a launch
   whose notes cannot be read, which also has no What's New row in Info.
@@ -753,8 +810,10 @@ address space holds, so this is a fallback.
   except in the media mode (`BackgroundMode.media`) and in Picture in Picture
   (below): while an Android app plays
   local media and its sound reaches the host's output (`MediaRule`), the guest
-  keeps running with its screen off (the power key, the GPU held, the vCPUs
-  throttled, the page cache trimmed), its storage is
+  keeps running with its screen off (the power key, the GPU held, the page
+  cache trimmed, and the vCPUs at the system's background priority while no
+  sound reaches the output: the sound path has about 20 ms of slack), its
+  storage is
   written back every minute and at a memory warning, and iOS shows the Now
   Playing card and the remote commands (`NowPlayingCenter`) that reach Android's
   session through the media channel (`MediaChannel`); a command is for the card
@@ -762,7 +821,10 @@ address space holds, so this is a fallback.
   another session or run became current while it waited; a card that waits to be
   taken away or replaced keeps the run it was shown for. The guest pauses once the
   media has ended, or once the guest has not told its session for 40 s (a read
-  that stalls, fails or cannot be read renews nothing). A Pause the host asked
+  that stalls, fails or cannot be read renews nothing). The person's Play from
+  iOS that reaches a guest in that grace runs its vCPUs at full speed until the
+  output starts or 2 s pass and restarts the grace once, so that a throttled
+  guest has time to start its sound. A Pause the host asked
   for (a route lost, a call) is held to a deadline of its own: a guest whose
   session still plays 8 s after it, or at the next edge, is paused whether or
   not Android obeyed and whatever the stream did meanwhile; a call over a
@@ -771,7 +833,17 @@ address space holds, so this is a fallback.
   second of the Pause is not told from Android ignoring it, and the guest is
   paused all the same. The GPU hold has its own 1.5 s deadline (`GuestGPUHoldBound`),
   which holds through a camera's shutdown, and the release in front is the last
-  word over a hold of it that is under way. The media channel reads at most once
+  word over a hold of it that is under way. The hold that follows the screen's
+  going off is taken once the guest's GPU requests have been quiet for 0.2 s
+  (`hold_gpu_when_idle`, runtime API 52), at that deadline at the latest: the
+  app in front tears its windows down as the screen goes off. A hold that
+  follows no screen-off (the pause modes, a Picture in Picture window) is
+  immediate. While the GPU is held the host answers what needs none of it and
+keeps in order what only changes the guest's graphics state (queries, Virgl
+state and teardown commands, a fence with them), so that Android's UI threads
+do not wait for the release on them; what needs the GPU waits for it
+([`darwin/device/gpu/README.md`](../darwin/device/gpu/README.md)). The media
+channel reads at most once
   a second (the request is stamped when the channel asks, so two source entries
   can be closer when the main actor was busy), gives a read 15 s and drops its
   late answer by the clock at receipt, asks a source nothing
@@ -806,8 +878,19 @@ address space holds, so this is a fallback.
   the edge and waits 3 s for iOS to show a floating window of Android's display
   (`GuestPictureInPicture`, in `GuestHost`; its playback session does not mix
   with other audio, so Now Playing works); once it shows, iOS keeps the GPU and
-  the process, the guest runs throttled with its page cache trimmed and Android's
-  screen on. Closing the window, a window that does not show, a call, a route
+  the process, the guest runs with its page cache trimmed and Android's
+  screen on, at background priority while it plays nothing and at full speed
+  while sound reaches the output. The priority follows the output's sound
+  window (a stream that runs, or stopped less than 3 s ago, and is not
+  digitally silent): it lifts when sound starts and returns 3 s after it
+  stops, so a gap between two tracks changes nothing. A release of a
+  stream that ran counts as a stop at that moment (one of a stream that stopped
+  keeps the stop's time), so the guest's recovery from an underrun (stop,
+  release, prepare, start within milliseconds) flips nothing, and a standby
+  returns the priority 3 s after its stop. A window also lifts it when the media
+  reader reports a session that began to play while no stream runs, before the
+  guest's stream opens, and keeps it lifted until the output starts or 2 s pass:
+  the 2 s are all the lift it has until an output has started. Closing the window, a window that does not show, a call, a route
   lost that nothing could end, a pause for space and the return end it. In
   both running modes the microphone stays closed in the
   background, a call pauses the guest, and the Now Playing passthrough stays;
@@ -844,9 +927,11 @@ address space holds, so this is a fallback.
   the application has a client that speaks its protocol
   (`MediaPassthrough.clientVersions`, the versions of `MediaBridgeProtocol`):
   `LiveRuntime.makeMediaSource` makes the reader (a `MediaSource`) of such an
-  image, `MediaBridgeChannel`, and nothing exists on any other image or on a
-  boot without the adb key. The reader is `MediaBridgeClient` of
-  `AndariumCore`: it runs the image's `kernarium_media serve` over an
+  image, `MediaBridgeChannel`, and nothing of it exists on any other image or
+  on a boot without the adb key; the output's sound alone is heard on every
+  image, which a Picture in Picture window kept for a game needs. The reader
+  is `MediaBridgeClient` of `AndariumCore`: it runs the image's
+  `kernarium_media serve` over an
   interactive adb stream and treats the guest as hostile. The decoder
   (`MediaBridgeDecoder`) enforces every bound of the golden frames again
   (frame and payload lengths before any allocation, exact layouts, strict
@@ -997,14 +1082,16 @@ address space holds, so this is a fallback.
   default and keeps nothing; `ANDARIUM_HEAT_LIMIT` (`1` or `0`) states it for
   the run ([Automation](#automation)).
   Home's Performance section has "120 Hz" (`HighRefreshPreference`, off by
-  default) below JIT's status, drawn only where the screen shows at least 100 frames a
+  default) as its first group, drawn only where the screen shows at least 100 frames a
   second (an iPhone Pro, an iPad Pro; a screen between 61 and 99 does not
   qualify), where the display size the next start would have can carry the 120
   Hz mode, and never on a Mac or Vision Pro; Settings has no row of it,
   because Home, which shows only while no guest runs, is where the guest's
   configuration is. The section is one heading over a group for each setting
-  that has an explanation (JIT's status, 120 Hz, AOT), each a panel with its
-  note beneath it where it has one, closer together than two sections are. The
+  that has an explanation (120 Hz, AOT, then JIT's status), each a panel with
+  its note beneath it where it has one, closer together than two sections are;
+  JIT's note, that it is experimental, is there in every state of the status.
+  The
   heading is drawn when one of the groups is, and a group that is not offered
   leaves out its note too.
   Turned on, the next start of Android asks the runtime for the 120 Hz display
@@ -1072,7 +1159,7 @@ address space holds, so this is a fallback.
   runs the controller and the bridge over a scripted radio against a TCP port
   that the macOS launcher's `--vsock-forward` points at the guest's stream.
 
-  A Debug build of the application on a device runs it
+  The application on a device runs it
   (`ANDARIUM_BLUETOOTH`, [Configurations](#configurations)), for a run that
   asks for it: the guest's Bluetooth switch is on, iOS allows Bluetooth, the
   Android release offers it (`ReleaseBootOptions.bluetooth`) and this is not
@@ -1229,7 +1316,7 @@ address space holds, so this is a fallback.
   asset catalog (`BluetoothMark.imageset`, a stroke drawn from the mark's
   geometry: SF Symbols has no public glyph for it), where the other rows show
   symbols. The row exists only in a build that has Bluetooth
-  (`BluetoothFeature.compiledIn`, the Debug-only `ANDARIUM_BLUETOOTH` of
+  (`BluetoothFeature.compiledIn`, the `ANDARIUM_BLUETOOTH` of
   [Configurations](#configurations)) and only for a release that names it
   (`ReleaseBootOptions.bluetooth`). iOS is asked only when the person turns it
   on, by a Core Bluetooth manager made for the question with the power alert
@@ -1456,9 +1543,9 @@ address space holds, so this is a fallback.
   `home-background-no-bridge`, `home-background-mac`,
   `home-background-mac-picture`, `settings-background-pause`,
   `settings-background-media` and `settings-background-picture` show it.
-- **JIT.** A build on an iPhone or an iPad has a JIT status as the first group
-  of Home's Performance section, drawn only once a virtual machine exists and
-  never on the Simulator, a Mac or a Vision Pro; there is no switch
+- **JIT.** A build on an iPhone or an iPad has a JIT status as the last group
+  of Home's Performance section, below AOT, drawn only once a virtual machine
+  exists and never on the Simulator, a Mac or a Vision Pro; there is no switch
   (`JitStatus`, one value, with the row in `Shared/JitStatusRow.swift`). An iOS
   device gives the JIT its executable memory only through a debugger attached to
   the process ([`docs/architecture.md`](../docs/architecture.md#executable-code)):
@@ -1480,7 +1567,27 @@ address space holds, so this is a fallback.
   so a change of memory that leaves the gadget cache's budget as it was keeps
   the status Active, and a change that does not (the vCPU count) says to close
   Andarium and open it from StikDebug again, until the value is set back. A row
-  with a step opens the wiki's JIT page. A start on an Active status boots on
+  with a step opens the wiki's JIT page. Where StikDebug can be opened
+  (`canOpenURL`; `stikdebug` is among `LSApplicationQueriesSchemes` in every
+  build), an Off row has "Turn on JIT" under it, on Home with no guest running
+  and in no other state. The control opens
+  `stikdebug://enable-jit?bundle-id=<own>&pid=<own>&script-name=universal.js`
+  (`StikDebugRequest`; the bundle identifier is read at run time, because a
+  sideloading tool signs a copy under another one) and nothing else. The row
+  says "Waiting for StikDebug" while Andarium reads whether a debugger is
+  attached every half second, for at most 90 seconds, only while Andarium is
+  the active application and Home shows with a virtual machine
+  (`JitStatus.call`, `AppModel.turnOnJit`); the 90 seconds hold whether or not
+  the system says that StikDebug was opened. The first attached read prepares
+  the memory as above. A return to the front serves an attached debugger
+  first, then goes on with the wait; leaving Home, erasing the virtual machine
+  or a start (which boots on the interpreter engine as ever) ends it. A
+  deadline or a call that could not be made ends it with "StikDebug did not
+  respond. Try again." (read out by VoiceOver, still opening the JIT page) and
+  the control again, until StikDebug can no longer be opened. A Debug build
+  offers the control too, but asks a debugger only as `ANDARIUM_JIT_DEBUGGER=1`
+  says, so there it times out unless that is set; the control completes in a
+  Release build. A start on an Active status boots on
   the JIT engine (with "Preparing JIT" on the boot screen while a request it
   caught is under way); otherwise it boots on gadgets, and says nothing,
   because the row said so before. No
@@ -1505,7 +1612,8 @@ address space holds, so this is a fallback.
   translated ahead of time
   ([`docs/architecture.md`](../docs/architecture.md#ahead-of-time-code)). A
   build that embeds `UmlArm64Aot.framework` (what Acknowledgements reads) has an
-  AOT group in Home's Performance section, below the JIT and 120 Hz groups: a
+  AOT group in Home's Performance section, below the 120 Hz group and above
+  JIT's: a
   switch, on by default and kept for the install
   (`TranslatedLibrariesPreference`), with the note beneath its panel; a fresh
   install and an update start on, and a harness launch starts on and keeps
@@ -1746,7 +1854,8 @@ is on. `AndariumCore/Adb` speaks the protocol.
   and, while VoiceOver runs, every few seconds. While VoiceOver runs and the
   screen reader is off, a card over Android says that VoiceOver cannot read
   Android's screen, that the screen reader can and how to come back (touch the
-  side keys, on the edge they are on: the keys report it as they move), and
+  side keys, on the edge they are on: the keys report their side as they move;
+  open, or in the cover's column or the deck, they name no edge), and
   asks; nothing turns the screen reader on but the person's own action, and
   turning it off, in Settings or in Android, ends the asking for the run.
   Turning it on says so with the way back, and so does the first read of a run
@@ -2102,6 +2211,9 @@ an image without the command.
 `ANDARIUM_ANDROID_APPS_PROBE=1`, with the probe, gives its session the played list of
 made-up Android apps that Add to Home Screen's preview screens use, in the cache and
 the App Shortcuts, so that Apple's Shortcuts shows their tiles under Andarium.
+`ANDARIUM_BLUETOOTH_REPORT_SECONDS` (5 to 600; a Debug build only) prints the run's
+Bluetooth report on the console every that many seconds while a normal run goes on
+and once more when it ends, each line behind `Andarium bluetooth report: `.
 `ANDARIUM_GUEST_INSTANCE=<name>` runs an isolated guest under
 `Library/TestGuests/<name>`, for tests that need a fresh guest while the
 ordinary guest or its pending update must be preserved. A file `free-space-mib`

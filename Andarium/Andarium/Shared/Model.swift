@@ -6,7 +6,8 @@ import SwiftUI
 
 /// A view that shows the guest's statistics.
 enum StatisticsViewer: Hashable {
-    /// The capsule over the session.
+    /// The statistics over the session: the capsule, or the figures in the
+    /// cover's strip.
     case pill
     /// The Stats rows of the session's Settings.
     case settings
@@ -77,10 +78,27 @@ final class SessionState {
     /// The side keys are open. The session owns it because a touch on the
     /// guest's display, which is another view, closes them.
     var sideKeysOpen = false
-    /// The edge the side keys are on, which they report as they appear and
-    /// move; nil where they are not on an edge (the key rail). The words that
-    /// send a person back to the keys name it.
-    var keysEdge: KeysEdge?
+    /// The side the closed side keys are on, as they last chose it. They
+    /// report it as they appear and move, in whatever form the keys are at the
+    /// moment, so that a change of form that ends where it began leaves it.
+    var keysSide: KeysEdge = .right
+    /// Whether the keys are in a form that has a side: on an edge, and not the
+    /// cover's column or the deck's row. The plan says it (`SessionPlan.keys`).
+    var keysOnAnEdge = false
+    /// The edge the words that send a person back to the keys name
+    /// (`ScreenReaderWords.wayBack`), derived from the form, the side and
+    /// whether the keys are open: the side the closed keys are on. None where
+    /// the keys have no side (the column, the deck), and none while they are
+    /// open: the open group stands beside the edge, and a touch on the edge
+    /// itself reaches the guest and closes them. Setting it is the keys
+    /// reporting a side.
+    var keysEdge: KeysEdge? {
+        get { keysOnAnEdge && !sideKeysOpen ? keysSide : nil }
+        set {
+            keysOnAnEdge = newValue != nil
+            if let newValue { keysSide = newValue }
+        }
+    }
     /// Android's screen reader in this session: what Android last said of it,
     /// a change under way and the card that asks about it.
     let reader = ScreenReaderSession()
@@ -120,6 +138,9 @@ final class AppModel {
                 refreshLocationNotice()
             }
             if (lifecycle.guest == nil) != (oldValue.guest == nil) { refreshNetworkWatch() }
+            // A call to StikDebug that waits for a debugger has nothing to start
+            // once Home is left or the virtual machine is erased.
+            if case .waiting = jit.call, lifecycle.phase != .home || lifecycle.guest == nil { endStikDebugWait() }
         }
     }
     var host: HostDevice
@@ -260,9 +281,23 @@ final class AppModel {
     var foldPose: FoldPose { fold?.pose ?? .plain }
     /// The session's layout on a folding display; nil elsewhere. The guest takes the
     /// area the rule gives it (`guestAreaKind`), and the cover's guest takes its
-    /// camera's column only under the whole screen (`EdgesAreaRule`).
+    /// camera's column only under the whole screen (`EdgesAreaRule`). The cover's keys
+    /// are the closed ones of its edge from the start of a run under the whole screen,
+    /// and its column only once an exchange has failed (`coverKeysOnTheEdge`).
     var sessionPlan: SessionPlan? {
-        fold.flatMap { SessionPlan($0, area: planArea, housingCovered: guestAreaKind == .whole) }
+        fold.flatMap {
+            SessionPlan(
+                $0, area: planArea, housingCovered: guestAreaKind == .whole, keysOnTheDisplayEdge: coverKeysOnTheEdge)
+        }
+    }
+
+    /// Whether the cover's keys are on the display's edge whatever the guest takes
+    /// (`EdgesAreaRule.coverKeysOnTheEdge`): where the session defers the bottom edge,
+    /// as the whole screen needs.
+    private var coverKeysOnTheEdge: Bool {
+        sessionDefersBottomEdge
+            && EdgesAreaRule.coverKeysOnTheEdge(
+                option: areaInForce, helper: displayEdges >= 1, outcome: edgesLink.outcome)
     }
 
     /// The option the folding display's guest takes now, where the session defers
@@ -366,7 +401,7 @@ final class AppModel {
     /// (`GuestEdges.need`).
     var lastSettledNeed: EdgesNeed?
     /// The person dismissed the notice that Android was not told what the guest
-    /// takes; it shows until then, in the run it belongs to.
+    /// takes; it shows until then, in the boot it belongs to.
     var edgesNoticeDismissed = false
 
     /// What this scene needs of the guest's rectangle and of Android under the
@@ -395,7 +430,7 @@ final class AppModel {
     /// The need the area and the notice go by: what the scene needs now, or while
     /// the readings disagree what it needed at the last settle, if that was for the
     /// same kind of display; none otherwise.
-    private var needForArea: EdgesNeed? {
+    var needForArea: EdgesNeed? {
         if let need = areaNeed { return need }
         guard let last = lastSettledNeed, let screen,
               last.displayClass == screen.edgesClass(bottomDeferred: sessionDefersBottomEdge, area: areaInForce)
@@ -444,6 +479,17 @@ final class AppModel {
         }
     }
 
+    /// How far above its ordinary place (the safe area's top edge and the margin) the
+    /// statistics capsule and the notices below it hang in a session that is not on a
+    /// folding display: while the guest has the whole screen, they hang below the sensor
+    /// housing Android was told (`HudPlacement`, `WholeScreenLayout.hud`); 0 otherwise. A
+    /// folding display's plan places them itself (`SessionPlan.hud`).
+    var hudLift: CGFloat {
+        guard sessionPlan == nil, guestAreaKind == .whole, let screen, screen.fillsScreen,
+              let layout = needForArea?.layout else { return 0 }
+        return layout.hudLift
+    }
+
     /// The session says that Android was not told what the guest takes, in the words
     /// of the option in force, unless the person dismissed it.
     var edgesNoticeKind: EdgesNotice.Kind? {
@@ -459,11 +505,117 @@ final class AppModel {
     }
 
     /// A run begins: nothing of an earlier one stands, and the person's dismissal
-    /// of the notice was for that run.
-    func edgesRunBegan() {
+    /// of the notice was for that run. `told` is the shape the start tells Android at
+    /// its boot (`edgesToldAtBoot`): the link holds it from the start, so the guest
+    /// takes the area it gives from its first frame (`EdgesAreaRule`).
+    func edgesRunBegan(told: EdgesPayload? = nil) {
         edgesLink = EdgesLink()
         lastSettledNeed = nil
         edgesNoticeDismissed = false
+        if let told { edgesLink.startTold(told) }
+    }
+
+    // MARK: The screen's shape at boot
+
+    /// Whether the installed release takes the screen's shape at boot: its manifest
+    /// names `edges` among the boot options (`ReleaseBootOptions.edges`), so that the
+    /// framework reads the kernel argument that carries it. A release that does not
+    /// is told nothing at boot, and the exchange after boot is its only way.
+    var releaseTakesEdgesAtBoot = false
+    /// The boot under way was told Android's shape (`edgesToldAtBoot`, and the runtime's launch and restarts, which
+    /// say what they told). It is the one the guest's first layout and the runtime's boot request are both made from,
+    /// so it is decided as the start is accepted.
+    var edgesBootToldAtStart = false
+    /// A boot that told Android its shape has not reached Android's completion: the file is there from just before the
+    /// guest runs until the boot completes, or the guest is erased. The next start that would tell a shape finds it
+    /// and tells none, once, so that a value the guest cannot boot with does not keep it from booting, whatever ended
+    /// the boot (a crash that needed a relaunch, the person's stop, a power-off). Nil where nothing keeps it.
+    var edgesBootMarker: PauseMarker?
+
+    /// The shape a start in `mode` tells Android at its boot, nil where it tells
+    /// none: a release that does not take it, a recovery start, a release with no
+    /// helper, a scene that needs nothing told or whose readings disagree, a window,
+    /// and the start after a boot that did not reach Android's completion
+    /// (`edgesBootMarker`). The value is
+    /// `EdgesBootValue`, made at the launch from this shape and the guest display's
+    /// size, which the guest's framework applies only where it is its display's own.
+    func edgesToldAtBoot(for mode: StartMode) -> EdgesPayload? {
+        guard releaseTakesEdgesAtBoot, mode == .normal, displayEdges >= 1, let need = edgesNeed,
+              need.layout != nil, need.payload.body != nil
+        else { return nil }
+        // A window keeps the safe rectangle the system draws, and takes its corners after boot.
+        if let screen, !screen.fillsScreen { return nil }
+        if edgesBootMarker?.consume() == true {
+            print("Andarium: the last start told Android the screen's shape at boot and ended before Android was up: this start tells none")
+            return nil
+        }
+        return need.payload
+    }
+
+    /// The guest was erased: nothing of the boots before it stands.
+    func edgesGuestErased() {
+        edgesBootToldAtStart = false
+        edgesBootMarker?.disarm()
+    }
+
+    /// How long a start that no person asked for waits for the scene's first reading before it starts as it is
+    /// (`awaitSceneReading`).
+    var sceneReadingBound = Duration.milliseconds(500)
+
+    /// Whether a start in `mode` would tell Android nothing at boot only because the scene has not been read yet: the
+    /// release takes the shape, the host is offered one, and the readings that need is made from are not here.
+    func edgesBootAwaitsScene(for mode: StartMode) -> Bool {
+        guard releaseTakesEdgesAtBoot, mode == .normal, displayEdges >= 1, screenArea != .safeArea, edgesNeed == nil
+        else { return false }
+        guard let screen else { return true }
+        return GuestEdges.isOffered(screen)
+    }
+
+    /// A start at launch (the automated one, a request to open an Android app) comes before the scene's first layout,
+    /// which brings the reading the shape is made from. It waits for the reading, within `sceneReadingBound`: with it
+    /// the start tells Android the shape at its boot, and without it the start is today's (nothing is told, the
+    /// exchange after boot is the only way) and nothing records a shape as told. A person's tap on Home is after the
+    /// first layout, and a release, a host or a mode that is told nothing waits for nothing.
+    func awaitSceneReading(for mode: StartMode) async {
+        guard edgesBootAwaitsScene(for: mode) else { return }
+        let began = ContinuousClock.now
+        while edgesBootAwaitsScene(for: mode), !Task.isCancelled {
+            let waited = ContinuousClock.now - began
+            if waited >= sceneReadingBound {
+                print("Andarium: the scene was not read within \(Self.milliseconds(waited)) ms: this start tells Android nothing at boot")
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        guard !Task.isCancelled else { return }
+        print("Andarium: the scene was read \(Self.milliseconds(ContinuousClock.now - began)) ms into the start")
+    }
+
+    private static func milliseconds(_ duration: Duration) -> Int {
+        Int(duration.components.seconds * 1000 + duration.components.attoseconds / 1_000_000_000_000_000)
+    }
+
+    /// Starts as `start(_:)` does, once the scene has been read or the wait for it is over. What the launch checked
+    /// before the wait is checked again: an alert that came up meanwhile is not started over.
+    func startAfterSceneReading(_ mode: StartMode) async {
+        await awaitSceneReading(for: mode)
+        guard alert == nil else { return }
+        start(mode)
+    }
+
+    /// What this launch tells Android of the screen's shape at boot, for a guest display of
+    /// `width` by `height` pixels: the shape the start decided, where the scene still needs
+    /// it and lays the guest out at that size, with the text of the kernel argument. Nil
+    /// otherwise: a launch whose display is another size than the layout's, or whose scene
+    /// changed since the start, tells nothing, and the guest starts as it does without it.
+    func edgesBootTelling(width: Int, height: Int) -> (payload: EdgesPayload, value: String)? {
+        guard edgesLink.outcome == .boot, let held = edgesLink.held, let need = edgesNeed, need.payload == held,
+              let layout = need.layout,
+              let expected = GuestDisplayLayout(scale: resolution, points: layout.guest.size, nativeScale: screenNativeScale),
+              expected.width == width, expected.height == height,
+              let value = EdgesBootValue.value(for: held, width: width, height: height)
+        else { return nil }
+        return (held, value)
     }
 
     /// The Simulator preview plays a failure: it has no helper to fail.
@@ -563,6 +715,34 @@ final class AppModel {
     /// Whether the preview, which has no runtime, plays prepared memory that
     /// holds the guest.
     var previewJitFits = true
+    // The call to StikDebug (Home's "Turn on JIT"): the application opens it
+    // with the process's own bundle identifier and identifier, and waits a
+    // bounded time for a debugger to attach, on Home only. The existing check
+    // then prepares the memory as for a debugger the person attached.
+    /// How the call reaches StikDebug; nil where nothing can (the preview, the
+    /// Simulator, a build without the JIT).
+    @ObservationIgnored var stikDebug: StikDebugLink?
+    /// StikDebug can be opened, as read when the attachment is (`refreshJit`);
+    /// the preview plays it.
+    var stikDebugOpenable = false
+    /// The clock the wait counts its limit by, in seconds, and what it sleeps
+    /// with between two reads; a test replaces both.
+    @ObservationIgnored var jitWaitClock: @MainActor () -> TimeInterval = { MonotonicClock.suspendingSeconds() }
+    @ObservationIgnored var jitWaitSleep: @MainActor (Duration) async -> Void = { duration in
+        try? await Task.sleep(for: duration)
+    }
+    /// The call to StikDebug, which answers when the system has opened it or
+    /// has not, and the wait for a debugger that is read at every turn of its
+    /// poll. A start, Home going away and the memory being prepared end both.
+    @ObservationIgnored private var stikDebugOpening: Task<Void, Never>?
+    @ObservationIgnored private var stikDebugPoll: Task<Void, Never>?
+    /// Tells the tasks of a call that ended from the ones of the call that
+    /// replaced it: a task that is still unwinding does nothing.
+    @ObservationIgnored private var stikDebugGeneration = 0
+    /// Home offers "Turn on JIT" (`JitStatus.offersTurnOn`).
+    var jitTurnOnOffered: Bool {
+        jit.offersTurnOn(stikDebugOpenable: stikDebugOpenable, homeShowing: phase == .home)
+    }
     /// The guest as the JIT sees it.
     private var jitGuestShape: JitShape? {
         guest.map { JitShape(memoryMiB: $0.memoryMiB, processorCount: $0.cores) }
@@ -586,9 +766,126 @@ final class AppModel {
     func refreshJit() {
         // Where the JIT is not offered the attachment is never read: no probe
         // reaches the process there.
-        guard jit.available, let driver else { return }
-        jit.debuggerAttached = driver.jitDebuggerAttached()
+        guard readJitDebugger() else { return }
+        let openable = stikDebug?.canOpen() ?? false
+        if stikDebugOpenable != openable { stikDebugOpenable = openable }
+        // The words of a timeout are no good where the call cannot be made
+        // again: StikDebug is gone, and nothing is offered under them.
+        if !openable, stikDebug != nil, case .timedOut = jit.call { jit.endedWait() }
     }
+    /// The attachment alone, which the wait reads at every turn; false where
+    /// the JIT is not offered or nothing can be read.
+    @discardableResult
+    private func readJitDebugger() -> Bool {
+        guard jit.available, let driver else { return false }
+        jit.debuggerAttached = driver.jitDebuggerAttached()
+        return true
+    }
+    /// The person taps "Turn on JIT": StikDebug is opened with this process
+    /// and its script, and the status waits for the debugger to attach. A tap
+    /// where Home does not offer it does nothing. The wait reads the
+    /// attachment every half second for at most 90 seconds, while Andarium is
+    /// the active application and Home shows with a virtual machine to start;
+    /// the first attached read prepares the memory as for any attached
+    /// debugger. The 90 seconds hold whether or not the system ever says that
+    /// StikDebug was opened. A call that cannot be made, or gets nothing in
+    /// time, leaves the status off with its words.
+    func turnOnJit() {
+        guard let link = stikDebug else { return }
+        guard jit.askStikDebug(at: jitWaitClock(), stikDebugOpenable: stikDebugOpenable, homeShowing: phase == .home)
+        else { return }
+        let before = jit.call
+        guard let identifier = link.bundleIdentifier(),
+            let url = StikDebugRequest.url(bundleIdentifier: identifier, processIdentifier: link.processIdentifier())
+        else {
+            jit.stikDebugDidNotOpen()
+            announceTimeout(from: before)
+            return
+        }
+        stopStikDebugTasks()
+        let generation = stikDebugGeneration
+        // The tap makes the application inactive, so the answer may come
+        // while the poll is paused; it is heard either way.
+        stikDebugOpening = Task { [weak self] in
+            let opened = await link.open(url)
+            guard let self, !Task.isCancelled, self.stikDebugGeneration == generation, !opened else { return }
+            let standing = self.jit.call
+            self.jit.stikDebugDidNotOpen()
+            self.stikDebugPoll?.cancel()
+            self.announceTimeout(from: standing)
+        }
+        if applicationActive { startStikDebugPoll() }
+    }
+    /// The poll of the wait: one at most, which holds the model only while it
+    /// looks, never across its sleep.
+    private func startStikDebugPoll() {
+        stikDebugPoll?.cancel()
+        let generation = stikDebugGeneration
+        stikDebugPoll = Task { [weak self] in
+            while let sleep = self?.stikDebugTick(generation: generation) {
+                await sleep(StikDebugRequest.pollInterval)
+            }
+        }
+    }
+    /// One look of the wait: what to sleep with before the next, or nil when
+    /// the wait is over (it ended, or this poll is no longer the call's).
+    private func stikDebugTick(generation: Int) -> (@MainActor (Duration) async -> Void)? {
+        guard !Task.isCancelled, generation == stikDebugGeneration else { return nil }
+        readJitDebugger()
+        let before = jit.call
+        switch jit.waited(at: jitWaitClock(), homeShowing: phase == .home && guest != nil) {
+        case .keepWaiting:
+            return jitWaitSleep
+        case .debuggerAttached:
+            prepareJitIfAttached()
+            return nil
+        case .over:
+            announceTimeout(from: before)
+            return nil
+        }
+    }
+    /// VoiceOver hears the call end in a timeout, once.
+    private func announceTimeout(from before: StikDebugCall) {
+        guard case .waiting = before, case .timedOut = jit.call else { return }
+        announce(JitStatusLook.timedOut.spoken)
+    }
+    /// Stops the tasks of the call: the open that has not answered and the
+    /// poll.
+    private func stopStikDebugTasks() {
+        stikDebugOpening?.cancel()
+        stikDebugPoll?.cancel()
+        stikDebugGeneration += 1
+    }
+    /// A start, or Home going away, ends the call and its wait: the guest
+    /// starts on the engine it would have, and nothing polls while it runs.
+    private func endStikDebugWait() {
+        stopStikDebugTasks()
+        jit.endedWait()
+    }
+    /// The application left the front or came back. A wait that goes on only
+    /// pauses while Andarium is not the active application (the tap itself
+    /// makes it inactive, and the call is still in flight), so nothing is read
+    /// meanwhile; on the return the check for an attached debugger has run
+    /// first, and the poll goes on if the wait does, to its deadline.
+    private func settleStikDebugWait() {
+        guard case .waiting = jit.call else { return }
+        if applicationActive {
+            startStikDebugPoll()
+        } else {
+            stikDebugPoll?.cancel()
+        }
+    }
+    deinit {
+        stikDebugOpening?.cancel()
+        stikDebugPoll?.cancel()
+    }
+    #if DEBUG
+    /// Waits for the poll of the wait, if still under way; a call that the
+    /// system has not answered is not waited for.
+    func waitForStikDebugCall() async {
+        await stikDebugPoll?.value
+    }
+    #endif
     /// Asks the debugger attached to Andarium for what the JIT needs, as often
     /// as it is called and once for each answer that a retry could change: the
     /// memory is prepared for the guest (`standard` while there is none, or
@@ -618,6 +915,8 @@ final class AppModel {
         refreshJit()
         guard let request = jit.request(for: shape) else { return nil }
         jit.began(request)
+        // The memory is being prepared: a call to StikDebug has done its part.
+        if case .prepare = request { stopStikDebugTasks() }
         let work = Task { [weak self] in
             let answer = await driver.prepareJit(wanted: request.wantsJit, shape: shape)
             self?.jitRequestEnded(request, answer: answer, shape: shape)
@@ -1057,9 +1356,13 @@ final class AppModel {
 
     // MARK: Statistics state
 
-    /// The views that show the statistics. Nothing is read while there are
-    /// none.
-    private(set) var statisticsViewers: Set<StatisticsViewer> = []
+    /// How many views of each kind show the statistics now. Nothing is read
+    /// while there are none. A view that takes another's place (the capsule of
+    /// one form of the keys for another's) appears before the one it replaces
+    /// goes, so a kind is counted, never merely present.
+    private var statisticsViewCounts: [StatisticsViewer: Int] = [:]
+    /// The kinds of view that show the statistics.
+    var statisticsViewers: Set<StatisticsViewer> { Set(statisticsViewCounts.keys) }
     /// Whether the application is the active one. The readings stop when it
     /// is not, and start again with a new baseline.
     var applicationActive = true {
@@ -1072,6 +1375,7 @@ final class AppModel {
                 // the return, with Home showing; a guest that runs is left
                 // alone.
                 if applicationActive, phase == .home { prepareJitIfAttached() } else { refreshJit() }
+                settleStikDebugWait()
                 refreshLocationNotice()
                 if applicationActive { reopenAdbListenerIfLost() }
             }
@@ -1229,12 +1533,16 @@ final class AppModel {
         self.createRequirementBytes = createRequirementBytes
         snapshots.app = self
         // The notes show an entry about a feature only where the feature's own
-        // rule offers it on this device.
+        // rule offers it on this device. The rules are asked each time the notes
+        // are drawn, and what they read here is observed: a rule that waits for
+        // the scene's first reading of the screen (`screen`) shows its entry as
+        // soon as it comes, and the launch's record does not depend on it.
         whatsNew.showsFeature = { [weak self] feature in
             guard let self else { return true }
             return switch feature {
             case .addToHomeScreen: hostOffersAddToHomeScreen
             case .sendFeedback: offersSendFeedback
+            case .screenArea: offersScreenArea
             }
         }
     }
@@ -1450,6 +1758,7 @@ final class AppModel {
     func erase() {
         guard let driver, guest != nil else {
             lifecycle.erase()
+            edgesGuestErased()
             smsSender.forget()
             textMessageNotice.reset()
             plan = .firstStart
@@ -1466,6 +1775,7 @@ final class AppModel {
             self.persistTask?.cancel()
             try await driver.erase(progress: progress)
             self.lifecycle.erase()
+            self.edgesGuestErased()
             self.smsSender.forget()
             self.textMessageNotice.reset()
             self.forgetSnapshots()
@@ -2233,6 +2543,8 @@ final class AppModel {
         guard !rootStateUnsaved else { return }
         switch lifecycle.start(mode, host: host, plan: plan) {
         case let .allowed(kind):
+            // A call to StikDebug that is still waiting ends with the start.
+            endStikDebugWait()
             // A request to open an Android app that waited for this answer starts with it.
             androidAppsPersonStarted()
             restoredSnapshot = nil
@@ -2287,6 +2599,12 @@ final class AppModel {
                 // ends after about a minute. The start joins this request
                 // (`startOnJit`).
                 askDebugger(for: JitShape(memoryMiB: begun.memoryMiB, processorCount: begun.cores))
+                // What Android is told of the screen's shape at this boot is decided here, before the
+                // guest's view lays out: the guest then takes the area the shape gives it from its first
+                // frame, and the launch makes the kernel argument from it (`edgesBootTelling`).
+                let told = edgesToldAtBoot(for: mode)
+                edgesBootToldAtStart = told != nil
+                edgesRunBegan(told: told)
                 driver.begin(guest: begun, mode: mode, kind: kind)
             }
         case .lowSpace: startBlocked = true
@@ -2361,6 +2679,14 @@ final class AppModel {
         cameraNoticeExpiry = nil
         cameraNotice.runEnded()
         endLocationRun()
+        // The boot that was told Android's shape is over: nothing it told stands. It counts as not completed for the
+        // next start (`edgesBootMarker`), unless the host would not give the guest its memory: the guest never ran
+        // it. A start that failed before the guest ran armed nothing, and leaves what an earlier boot owes alone.
+        if edgesBootToldAtStart {
+            edgesBootToldAtStart = false
+            edgesLink = EdgesLink()
+            if end.memoryRefusedMiB != nil { edgesBootMarker?.disarm() }
+        }
         runEnd = end
         runUptimeSeconds = uptimeSeconds
         rootAppInstalling = false
@@ -2891,9 +3217,9 @@ final class AppModel {
     /// (`StatsSampling.isWanted`), and one loop serves every view.
     func statistics(_ viewer: StatisticsViewer, visible: Bool) {
         if visible {
-            statisticsViewers.insert(viewer)
-        } else {
-            statisticsViewers.remove(viewer)
+            statisticsViewCounts[viewer, default: 0] += 1
+        } else if let count = statisticsViewCounts[viewer] {
+            statisticsViewCounts[viewer] = count > 1 ? count - 1 : nil
         }
         refreshStatistics()
     }
@@ -2902,7 +3228,7 @@ final class AppModel {
         var running = false
         if case .running = phase { running = true }
         return StatsSampling.isWanted(
-            viewers: statisticsViewers.count, applicationActive: applicationActive,
+            viewers: statisticsViewCounts.count, applicationActive: applicationActive,
             capable: capabilities.statistics, hasDriver: driver != nil, running: running
         )
     }
