@@ -5,9 +5,10 @@
 # gadget engine's two numeric libraries, Berkeley SoftFloat 3e and the 128-bit
 # Cephes functions, both from FEX's External directory. The device also gets
 # FEXCore, the x86-64 JIT's translator, with the fmt, xxHash and unordered_dense
-# it is built with; the Simulator carries no FEXCore. The script is offline: it
-# accepts only the already verified dependency sources maintained by
-# dependencies/prepare.sh.
+# it is built with; the Simulator carries no FEXCore. The Simulator build needs
+# the FEX source alone (product ios-x86) and the device build all four sources
+# (product ios-x86-device). The script is offline: it accepts only the already
+# verified dependency sources maintained by dependencies/prepare.sh.
 set -eu
 
 ROOT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
@@ -94,6 +95,7 @@ ios-simulator)
 	SDK_NAME=iphonesimulator
 	CMAKE_SYSROOT=iphonesimulator
 	WITH_FEXCORE=0
+	PRODUCT=ios-x86
 	RECEIPT_NAME=ios-simulator-x86-arm64.tsv
 	DEFAULT_PREFIX="$ROOT_DIR/.build/dependencies/ios-simulator-arm64/x86"
 	;;
@@ -101,6 +103,7 @@ ios)
 	SDK_NAME=iphoneos
 	CMAKE_SYSROOT=iphoneos
 	WITH_FEXCORE=1
+	PRODUCT=ios-x86-device
 	RECEIPT_NAME=ios-device-x86-arm64.tsv
 	DEFAULT_PREFIX="$ROOT_DIR/.build/dependencies/ios-device-arm64/x86"
 	;;
@@ -141,7 +144,7 @@ if [ -e "$PREFIX" ] || [ -L "$PREFIX" ]; then
 	exit 0
 fi
 
-"$ROOT_DIR/dependencies/prepare.sh" --product ios-x86 \
+"$ROOT_DIR/dependencies/prepare.sh" --product "$PRODUCT" \
 	--root "$SOURCE_ROOT" --verify
 
 . "$ROOT_DIR/dependencies/build-common.sh"
@@ -250,6 +253,9 @@ cp "$FEX_SOURCE/LICENSE" "$LICENSES/fex/"
 cp "$FEX_SOURCE/External/cephes/LICENSE" "$LICENSES/fex/cephes-LICENSE"
 
 if [ "$WITH_FEXCORE" -eq 1 ]; then
+	# FEXCore holds the emitter, whose source requires the VIXL licence to
+	# travel with a binary.
+	stage_vixl_notice "$FEX_SOURCE" "$LICENSES/fex/vixl-LICENSE"
 	# FEX builds fmt, xxHash and unordered_dense as its own submodules. Each
 	# unpatched source is staged from the tree of the commit its manifest row
 	# pins, which verification checked out.

@@ -43,15 +43,12 @@ original_state()
 ORIGINAL_BEFORE=$(original_state)
 
 # A copy of that checkout, whose cephes build file carries an edit that Git
-# status cannot see and that fails the build if it is read. The product's other
-# sources, which the Simulator build verifies and does not compile, are copied
-# beside it.
+# status cannot see and that fails the build if it is read. The Simulator
+# product (ios-x86) is the FEX source alone, so nothing else is prepared beside
+# it.
 COPY="$TEST_ROOT/sources"
 mkdir "$COPY"
 cp -R "$FEX" "$COPY/fex"
-for source in fmt xxhash unordered-dense; do
-	cp -R "$SOURCES/$source" "$COPY/$source"
-done
 git -C "$COPY/fex" update-index --skip-worktree External/cephes/CMakeLists.txt
 printf '\n%s\n' 'message(FATAL_ERROR "the working directory was built")' \
 	>>"$COPY/fex/External/cephes/CMakeLists.txt"
