@@ -28,7 +28,7 @@ script below; per-platform contracts are under [`platforms/`](platforms).
 
 - `macos`: non-graphics static host libraries at
   `.build/dependencies/macos-arm64-27`. It also carries FEXCore for the
-  macOS-only x86-64 JIT (no iOS product builds it) and libslirp.
+  macOS-only x86-64 JIT and libslirp.
 - `apple-gpu-vulkan-experiment`: the macOS and iOS device builds, where Mesa
   supplies the KosmicKrisp Vulkan driver and the Zink Gallium OpenGL driver on
   top of virglrenderer, libepoxy and the Venus protocol; and the iOS Simulator
@@ -43,11 +43,13 @@ script below; per-platform contracts are under [`platforms/`](platforms).
 - `ios-x86`: SoftFloat 3e and the 128-bit Cephes functions, which the x86-64
   gadget engine needs, built from FEX's `External` directory for the iOS
   device and Simulator (`ios-device-arm64/x86`, `ios-simulator-arm64/x86`). The
-  `KRuntime_X86_64` frameworks link them
+  device prefix also carries FEXCore, which the x86-64 JIT needs, with fmt,
+  xxHash and unordered_dense; the Simulator prefix carries no FEXCore. The
+  `KRuntime_X86_64` frameworks import them
   ([`cmake/IosX86Dependencies.cmake`](cmake/IosX86Dependencies.cmake)).
   The prefix is current while the `fex` row and its patched source tree are
-  unchanged. The builder compiles that committed tree, never the working
-  directory, in a private environment, and the platform receipts bind the six
+  unchanged. The builder compiles those committed trees, never a working
+  directory, in a private environment, and the platform receipts bind the
   installed headers by digest.
 - `kernel-host-tools`: pahole and the static libelf the Darwin kernel build
   uses for BTF, at `.build/dependencies/kernel-host-tools`; patch-managed

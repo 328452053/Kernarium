@@ -639,15 +639,17 @@ x86_64 kernel overlay.
 The iOS runtime has its own guest flavour
 (`KERNARIUM_RUNTIME_GUEST_LINUX_X86_64`) and boots as the Linux runtime does,
 from the x86_64 boot base, and executes the gadget engine alone. Its
-`ios-x86` dependency prefix carries SoftFloat and Cephes and no FEXCore, and
+`ios-x86` dependency prefix carries SoftFloat and Cephes, and on the device
+FEXCore with the libraries it is built with, which no iOS target links;
 `architecture-audit` and `scripts/check-no-x86-engine.py` keep the engine, with
 those two libraries, out of every other iOS tree and framework.
 
 On macOS the product can instead run its tasks on the x86-64 JIT, FEXCore
 embedded behind the static MMU (`--execution-engine jit`; the default is the
 gadget engine); the [JIT README](../darwin/cpu/x86_64/jit/README.md) records its
-contracts. The JIT is a macOS product only: the `macos` dependency prefix alone
-carries FEXCore, configuration refuses `UML_BUILD_X86_64_JIT` elsewhere,
+contracts. The JIT is a macOS product only: the `macos` dependency prefix and
+the iOS device `ios-x86` prefix carry FEXCore, but only macOS links it:
+configuration refuses `UML_BUILD_X86_64_JIT` elsewhere,
 `architecture-audit` rejects the JIT target and any FEXCore link fragment outside
 a macOS tree, and `scripts/check-no-fexcore.py` fails the iOS packaging on any
 FEXCore symbol; the x86_64 runtime alone may carry FEX's numeric library,

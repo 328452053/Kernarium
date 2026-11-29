@@ -10,10 +10,19 @@ trap 'rm -rf -- "$TEST_ROOT"' EXIT HUP INT TERM
 TEST_NAME=test-verify-ios-x86-prefix.sh
 . "$(dirname -- "$0")/../support/expect.sh"
 
+# Both platforms carry the first set; the device carries the second as well.
 ARCHIVES="libsoftfloat_3e.a libcephes_128bit.a"
 HEADERS="include/SoftFloat-3e/opts-GCC.h include/SoftFloat-3e/platform.h
 include/SoftFloat-3e/primitiveTypes.h include/SoftFloat-3e/softfloat.h
 include/SoftFloat-3e/softfloat_types.h include/cephes_128bit.h"
+LICENSES="fex/LICENSE fex/cephes-LICENSE"
+FEXCORE_ARCHIVES="libFEXCore.a libFEXCore_Base.a libJemallocDummy.a libfmt.a
+libxxhash.a"
+FEXCORE_HEADERS="include/FEXCore/Core/Context.h
+include/FEXCore/Utils/AllocatorHooks.h include/FEXCore/Config/ConfigValues.inl
+include/FEXCore/IR/IRDefines.inc include/fmt/format.h include/xxhash.h
+include/ankerl/unordered_dense.h"
+FEXCORE_LICENSES="fmt/LICENSE xxhash/LICENSE unordered-dense/LICENSE"
 
 # FIXTURE_ROOT is a source root whose platform receipts bind the digest of the
 # fixture's headers, in place of the pinned FEX headers' own. The real
@@ -28,7 +37,10 @@ cp "$ROOT_DIR/dependencies/patches/fex/series.tsv" \
 for receipt in ios-device-x86-arm64.tsv ios-simulator-x86-arm64.tsv; do
 	grep -v '^sha256:' "$ROOT_DIR/dependencies/platforms/$receipt" \
 		>"$FIXTURE_ROOT/dependencies/platforms/$receipt"
-	for header in $HEADERS; do
+	bound=$HEADERS
+	[ "$receipt" = ios-device-x86-arm64.tsv ] &&
+		bound="$HEADERS $FEXCORE_HEADERS"
+	for header in $bound; do
 		printf 'sha256:%s\t%s\n' "$header" "$FIXTURE_DIGEST" \
 			>>"$FIXTURE_ROOT/dependencies/platforms/$receipt"
 	done
@@ -59,19 +71,30 @@ archive()
 make_prefix()
 {
 	prefix=$1
+	archives=$ARCHIVES
+	headers=$HEADERS
+	licenses=$LICENSES
 	case "$2" in
 	ios) sdk=iphoneos target=arm64-apple-ios26.0
-		receipt=ios-device-x86-arm64.tsv ;;
+		receipt=ios-device-x86-arm64.tsv
+		archives="$ARCHIVES $FEXCORE_ARCHIVES"
+		headers="$HEADERS $FEXCORE_HEADERS"
+		licenses="$LICENSES $FEXCORE_LICENSES" ;;
 	ios-simulator) sdk=iphonesimulator target=arm64-apple-ios26.0-simulator
 		receipt=ios-simulator-x86-arm64.tsv ;;
 	esac
-	mkdir -p "$prefix/lib" "$prefix/include/SoftFloat-3e" \
-		"$prefix/share/uml-dependencies"
-	for name in $ARCHIVES; do
+	mkdir -p "$prefix/lib" "$prefix/share/uml-dependencies"
+	for name in $archives; do
 		archive "$prefix/lib/$name" "$sdk" "$target"
 	done
-	for header in $HEADERS; do
+	for header in $headers; do
+		mkdir -p "$prefix/$(dirname -- "$header")"
 		printf '%s\n' fixture >"$prefix/$header"
+	done
+	for license in $licenses; do
+		mkdir -p "$prefix/share/uml-dependencies/licenses/$(dirname -- "$license")"
+		printf '%s\n' fixture \
+			>"$prefix/share/uml-dependencies/licenses/$license"
 	done
 	cp "$ROOT_DIR/dependencies/manifest.tsv" \
 		"$prefix/share/uml-dependencies/manifest.tsv"
@@ -104,19 +127,21 @@ verify "$SIMULATOR" ios-simulator >/dev/null ||
 
 expect_cmake_diagnostic "Unsupported iOS x86 platform" \
 	verify "$DEVICE" macos
-expect_cmake_diagnostic "ios-device-x86-arm64.tsv" \
-	verify "$SIMULATOR" ios
+# The Simulator prefix has no FEXCore, which the device prefix must carry.
+expect_cmake_diagnostic "lib/libFEXCore.a" verify "$SIMULATOR" ios
 
 # Every archive is an arm64 archive for the platform at iOS 26.0.
 CASE="$TEST_ROOT/simulator-as-device"
-cp -R "$SIMULATOR" "$CASE"
-cp "$FIXTURE_ROOT/dependencies/platforms/ios-device-x86-arm64.tsv" \
-	"$CASE/share/uml-dependencies/"
+copy_fixture "$CASE"
+for name in $ARCHIVES $FEXCORE_ARCHIVES; do
+	archive "$CASE/lib/$name" iphonesimulator arm64-apple-ios26.0-simulator
+done
 expect_cmake_diagnostic "lib/libsoftfloat_3e.a" verify "$CASE" ios
 CASE="$TEST_ROOT/device-as-simulator"
-copy_fixture "$CASE"
-cp "$FIXTURE_ROOT/dependencies/platforms/ios-simulator-x86-arm64.tsv" \
-	"$CASE/share/uml-dependencies/"
+cp -R "$SIMULATOR" "$CASE"
+for name in $ARCHIVES; do
+	archive "$CASE/lib/$name" iphoneos arm64-apple-ios26.0
+done
 expect_cmake_diagnostic "lib/libsoftfloat_3e.a" verify "$CASE" ios-simulator
 
 CASE="$TEST_ROOT/simulator-member"
@@ -156,6 +181,85 @@ cp "$TEST_ROOT/libdynamic.dylib" "$CASE/lib/libcephes_128bit.a"
 expect_cmake_diagnostic "lib/libcephes_128bit.a is not a static archive" \
 	verify "$CASE" ios
 
+# FEXCore, fmt and xxHash are archives for the device at iOS 26.0 too.
+for name in $FEXCORE_ARCHIVES; do
+	CASE="$TEST_ROOT/simulator-$name"
+	copy_fixture "$CASE"
+	archive "$CASE/lib/$name" iphonesimulator arm64-apple-ios26.0-simulator
+	expect_cmake_diagnostic "lib/$name" verify "$CASE" ios
+	CASE="$TEST_ROOT/missing-$name"
+	copy_fixture "$CASE"
+	rm "$CASE/lib/$name"
+	expect_cmake_diagnostic "lib/$name" verify "$CASE" ios
+done
+CASE="$TEST_ROOT/old-fexcore-deployment-target"
+copy_fixture "$CASE"
+archive "$CASE/lib/libFEXCore.a" iphoneos arm64-apple-ios18.0
+expect_cmake_diagnostic "lib/libFEXCore.a" verify "$CASE" ios
+CASE="$TEST_ROOT/fexcore-dylib-as-archive"
+copy_fixture "$CASE"
+rm -f -- "$CASE/lib/libfmt.a"
+cp "$TEST_ROOT/libdynamic.dylib" "$CASE/lib/libfmt.a"
+expect_cmake_diagnostic "lib/libfmt.a is not a static archive" \
+	verify "$CASE" ios
+
+# FEXCore reaches executable memory through its embedder's hooks: no FEXCore
+# archive may toggle the JIT write protection itself.
+printf '%s\n' 'void pthread_jit_write_protect_np(int);' \
+	'void uml_ios_x86_jit(void) { pthread_jit_write_protect_np(0); }' \
+	>"$TEST_ROOT/jit.c"
+for name in libFEXCore.a libFEXCore_Base.a libJemallocDummy.a; do
+	CASE="$TEST_ROOT/jit-write-protect-$name"
+	copy_fixture "$CASE"
+	object="$TEST_ROOT/jit-object-$name.o"
+	xcrun --sdk iphoneos clang -target arm64-apple-ios26.0 -c \
+		"$TEST_ROOT/jit.c" -o "$object"
+	rm -f -- "$CASE/lib/$name"
+	xcrun ar rcs "$CASE/lib/$name" "$object"
+	expect_cmake_diagnostic "lib/$name writes JIT memory outside the executable-memory owner" \
+		verify "$CASE" ios
+done
+
+# The prefix holds its platform's archives and no other payload: the Simulator
+# carries no FEXCore, and a library nothing declares is refused.
+CASE="$TEST_ROOT/simulator-with-fexcore-archive"
+cp -R "$SIMULATOR" "$CASE"
+archive "$CASE/lib/libFEXCore.a" iphonesimulator \
+	arm64-apple-ios26.0-simulator
+expect_cmake_diagnostic "lib holds libFEXCore.a" verify "$CASE" ios-simulator
+CASE="$TEST_ROOT/simulator-with-fexcore-headers"
+cp -R "$SIMULATOR" "$CASE"
+mkdir -p "$CASE/include/FEXCore/Core"
+printf '%s\n' fixture >"$CASE/include/FEXCore/Core/Context.h"
+expect_cmake_diagnostic "the iOS Simulator prefix carries FEXCore" \
+	verify "$CASE" ios-simulator
+CASE="$TEST_ROOT/simulator-with-xxhash-header"
+cp -R "$SIMULATOR" "$CASE"
+printf '%s\n' fixture >"$CASE/include/xxhash.h"
+expect_cmake_diagnostic "the iOS Simulator prefix carries FEXCore" \
+	verify "$CASE" ios-simulator
+CASE="$TEST_ROOT/undeclared-device-archive"
+copy_fixture "$CASE"
+archive "$CASE/lib/libz.a" iphoneos arm64-apple-ios26.0
+expect_cmake_diagnostic "lib holds" verify "$CASE" ios
+CASE="$TEST_ROOT/undeclared-simulator-file"
+cp -R "$SIMULATOR" "$CASE"
+printf '%s\n' fixture >"$CASE/lib/libextra.dylib"
+expect_cmake_diagnostic "lib holds" verify "$CASE" ios-simulator
+
+# Each staged library carries its licence.
+for license in $LICENSES $FEXCORE_LICENSES; do
+	CASE="$TEST_ROOT/missing-licence-$(printf '%s' "$license" | tr / -)"
+	copy_fixture "$CASE"
+	rm "$CASE/share/uml-dependencies/licenses/$license"
+	expect_cmake_diagnostic "licenses/$license" verify "$CASE" ios
+done
+CASE="$TEST_ROOT/simulator-missing-licence"
+cp -R "$SIMULATOR" "$CASE"
+rm "$CASE/share/uml-dependencies/licenses/fex/cephes-LICENSE"
+expect_cmake_diagnostic "licenses/fex/cephes-LICENSE" \
+	verify "$CASE" ios-simulator
+
 # The receipt binds each header by digest.
 CASE="$TEST_ROOT/edited-header"
 copy_fixture "$CASE"
@@ -167,6 +271,12 @@ copy_fixture "$CASE"
 printf '%s\n' 'changed' >"$CASE/include/SoftFloat-3e/opts-GCC.h"
 expect_cmake_diagnostic "include/SoftFloat-3e/opts-GCC.h has sha256" \
 	verify "$CASE" ios
+for header in $FEXCORE_HEADERS; do
+	CASE="$TEST_ROOT/edited-$(printf '%s' "$header" | tr / -)"
+	copy_fixture "$CASE"
+	printf '%s\n' 'changed' >"$CASE/$header"
+	expect_cmake_diagnostic "$header has sha256" verify "$CASE" ios
+done
 UNBOUND="$TEST_ROOT/unbound-source"
 cp -R "$FIXTURE_ROOT" "$UNBOUND"
 grep -v 'sha256:include/cephes_128bit.h' \
