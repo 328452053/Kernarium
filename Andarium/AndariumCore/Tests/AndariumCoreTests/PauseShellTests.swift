@@ -52,6 +52,7 @@ private final class ShellEffects: PauseEffects {
 private final class ShellMedia: MediaBackgroundEffects {
     var ops: [AndroidMediaOp] = []
     func armGuestGPUHold(after seconds: TimeInterval) {}
+    func holdGuestGPUWhenIdle(quiet: TimeInterval) {}
     var guestDisplayActive: Bool? { true }
     func pressPowerKey() {}
     func waitForGuestDisplayOff(until deadline: DispatchTime) -> Bool { true }
@@ -303,7 +304,7 @@ struct PauseShellTests {
         rig.play()
         rig.guest.didEnterBackground()
         #expect(rig.guest.phase == .media)
-        rig.guest.audioEvent(.outputReleased)
+        rig.guest.audioEvent(.silence)
         #expect(rig.timers.liveTimers >= 1)
         #expect(rig.timers.liveAssertions == 1)
 
@@ -320,7 +321,7 @@ struct PauseShellTests {
         rig.play()
         rig.guest.didEnterBackground()
         let armed = rig.timers.timers.count
-        rig.guest.audioEvent(.outputReleased)
+        rig.guest.audioEvent(.silence)
         let graceOfFirstRun = rig.timers.live(since: armed)
         #expect(graceOfFirstRun.count == 1)
 
@@ -331,7 +332,7 @@ struct PauseShellTests {
         rig.play()
         rig.guest.didEnterBackground()
         let armedBySecond = rig.timers.timers.count
-        rig.guest.audioEvent(.outputReleased)
+        rig.guest.audioEvent(.silence)
         let graceOfSecondRun = rig.timers.live(since: armedBySecond)
         #expect(graceOfSecondRun.count == 1)
 

@@ -129,12 +129,17 @@ final class LiveRuntime: RuntimeDriver {
     var bluetoothOffered = false
     #if ANDARIUM_BLUETOOTH
     /// The run's Bluetooth: what the run asked for, the controller's identity, the session that owns the radio and the
-    /// stream to the guest's HAL. Only a Debug build has it.
+    /// stream to the guest's HAL.
     private lazy var bluetooth = BluetoothRun(
         identityFile: { [unowned self] in InstanceFiles(directory: storage.locations.directory).identity },
         // The access the Bluetooth row holds, which a start reads again first (`SystemBluetoothSource` is the one
         // place that reads Core Bluetooth's authorization).
         authorization: { [unowned self] in model?.bluetoothAccess.authorization ?? .notDetermined })
+    #endif
+    #if ANDARIUM_BLUETOOTH && DEBUG
+    /// The run's Bluetooth report on the console, for a harness launch that states its period
+    /// (`ANDARIUM_BLUETOOTH_REPORT_SECONDS`); a launch that states none has no loop and prints nothing.
+    let bluetoothReportConsole: BluetoothReportConsole
     #endif
     /// The game controllers iOS has connected, as HID devices in the guest.
     /// Their rumble plays on `hapticPlayer`, which a controller has whether or
@@ -233,10 +238,23 @@ final class LiveRuntime: RuntimeDriver {
     private let preferences: PreferenceKeeper
     /// What Android is told of the screen's edges (`EdgesRuntime`), over the
     /// guest's own adb shell.
-    private(set) lazy var edges = EdgesRuntime(model: model!, shell: { [weak self] command, limit in
-        guard let self else { throw CancellationError() }
-        return try await self.operations.shell(command, limit: limit)
-    })
+    private(set) lazy var edges: EdgesRuntime = {
+        let runtime = EdgesRuntime(model: model!, shell: { [weak self] command, limit in
+            guard let self else { throw CancellationError() }
+            return try await self.operations.shell(command, limit: limit)
+        })
+        runtime.heldChanged = { [weak self] held in self?.tellNextBoot(held) }
+        return runtime
+    }()
+    /// The shape the runtime's next boot is told (`tellNextBoot`): what a restart in place begins with, so that the
+    /// guest does not shrink across the reboot. Nil is none.
+    private(set) var toldToNextBoot: EdgesPayload?
+    /// Hands the runtime the value its next boot carries (API 53); a test replaces it.
+    var nextBootEdgesSink: (String?) -> Void = { _ = kernarium_runtime_loader_set_android_display_edges($0) }
+    /// The restart in place that armed `AppModel.edgesBootMarker` came after a boot that had completed, so the mark
+    /// belongs to that restart's boot alone: a Recovery that turns out to be the boot clears it. A mark an earlier
+    /// boot left, which an uncompleted boot's restart arms again, is not cleared by the Recovery that follows.
+    private var edgesMarkerArmedAfterCompletion = false
 
     private var pending: PendingRun? { didSet { publishSnapshotActivity() } }
     /// Which start the preparation in hand belongs to: a start the person
@@ -313,6 +331,9 @@ final class LiveRuntime: RuntimeDriver {
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) {
         self.jitDebugger = JitDebugger(environment: environment)
+        #if ANDARIUM_BLUETOOTH && DEBUG
+        bluetoothReportConsole = BluetoothReportConsole(period: BluetoothReportLaunch.stated(in: environment))
+        #endif
         self.thermalOpener = thermalOpener
         self.model = model
         self.keyboardMouse = keyboardMouse ?? KeyboardMouse.live(supportsMouse: model.host.supportsPointer) {
@@ -392,6 +413,11 @@ final class LiveRuntime: RuntimeDriver {
         // Bluetooth is read once, when the guest starts, as the camera is: reading the access asks nothing and makes
         // no manager.
         model.bluetooth = BluetoothController(model: model, source: SystemBluetoothSource())
+        #endif
+        #if ANDARIUM_BLUETOOTH && DEBUG
+        bluetoothReportConsole.report = { [weak self] in
+            self?.bluetoothReportEntry().map { String(decoding: $0.data, as: UTF8.self) }
+        }
         #endif
         kernarium_runtime_loader_set_camera_state_handler { @Sendable [weak model] state in
             MainActor.assumeIsolated { model?.cameraCaptureChanged(Self.cameraCapture(runtimeState: state)) }
@@ -560,9 +586,18 @@ final class LiveRuntime: RuntimeDriver {
         // Removing the guest screen can lay it out once more. A completed
         // run must not take ownership of that retired view again.
         guard pending != nil || launching else { return }
+        if self.view !== view { view.resizeDidEnd = { [weak self] in self?.handNextBootItsValue() } }
         self.view = view
         self.geometry = geometry
+        // A resize that is under way reports the sizes it passes through; the size it ends at is handed on then.
+        if !view.umlGuestResizeInProgress { handNextBootItsValue() }
         startIfReady()
+    }
+
+    /// The next boot's value is made from the display's size as well as from the shape Android holds: it follows a
+    /// rotation or a resize of the window that leaves the shape as it is.
+    private func handNextBootItsValue() {
+        if model?.releaseTakesEdgesAtBoot == true { tellNextBoot(edges.link.held) }
     }
 
     private func startIfReady() {
@@ -769,11 +804,18 @@ final class LiveRuntime: RuntimeDriver {
         let releasePath = storage.releaseDirectory.path
         let dataGiB = storage.dataGiB(for: run.guest)
         reachedBootCompleted = false
+        edgesMarkerArmedAfterCompletion = false
         normalRun = run.mode == .normal
-        // Nothing Android was told in an earlier run stands, and the person's
-        // dismissal of the notice was for that run.
-        model?.edgesRunBegan()
-        edges.begin()
+        // What Android is told of the screen's shape at this boot: the shape the start decided, for the size the
+        // guest's display has now, where the scene still needs it. Nothing Android was told in an earlier run
+        // stands, and the person's dismissal of the notice was for that run.
+        let edgesTold = model?.edgesBootTelling(width: Int(width), height: Int(height))
+        toldToNextBoot = edgesTold?.payload
+        edges.begin(told: edgesTold?.payload)
+        model?.edgesBootToldAtStart = edgesTold != nil
+        // A boot that was told the shape is not complete until Android says so: a relaunch that follows a crash
+        // finds the file and tells none (`AppModel.edgesBootMarker`).
+        let edgesMarkerToArm = edgesTold == nil ? nil : model?.edgesBootMarker
         beginPartialSweep()
         // The 120 Hz display is asked for at the start, for the size it boots
         // at, and the runtime decides once whether the run has it: the run
@@ -859,6 +901,7 @@ final class LiveRuntime: RuntimeDriver {
                 Task { @MainActor in self.finished(result: 0) }
                 return
             }
+            edgesMarkerToArm?.arm()
             #if DEBUG
             if let runOverride {
                 let result = runOverride()
@@ -873,7 +916,7 @@ final class LiveRuntime: RuntimeDriver {
                 processorCount: processorCount, adbKeyLine: adbKeyLine, timeZone: timeZone,
                 sessionRecordPath: sessionRecordPath, hostFeatures: hostFeatures, cameraMode: cameraMode,
                 cameraPath: cameraPath, extras: extras, rootBoot: rootBoot,
-                safeBoot: safeBoot
+                safeBoot: safeBoot, edgesValue: edgesTold?.value
             )
             stop.end()
             Task { @MainActor in self.finished(result: result) }
@@ -887,9 +930,12 @@ final class LiveRuntime: RuntimeDriver {
         width: UInt32, height: UInt32, dotsPerInch: UInt32, memoryMiB: UInt32,
         processorCount: UInt32, adbKeyLine: String?, timeZone: String?, sessionRecordPath: String?,
         hostFeatures: UInt32, cameraMode: UInt32, cameraPath: String?, extras: StartExtras, rootBoot: Bool,
-        safeBoot: Bool
+        safeBoot: Bool, edgesValue: String?
     ) -> Int32 {
-        dataDiskPath.withCString { dataDisk in
+        // The text lives until the run returns, which is as long as the runtime reads the request.
+        let edgesText = edgesValue.flatMap { strdup($0) }
+        defer { free(edgesText) }
+        return dataDiskPath.withCString { dataDisk in
             releasePath.withCString { release in
                 withOptionalCString(adbKeyLine) { adbKey in
                     withOptionalCString(timeZone) { zone in
@@ -936,6 +982,8 @@ final class LiveRuntime: RuntimeDriver {
                                 request.android_root = rootBoot ? 1 : 0
                                 // The run's first boot starts in Android's safe mode (API 47).
                                 request.android_safe_mode = safeBoot ? 1 : 0
+                                // The shape of the screen's edges the run's first boot is told (API 53), or none.
+                                request.android_display_edges = UnsafePointer(edgesText)
                                 return withUnsafePointer(to: &request) { kernarium_runtime_loader_run(view, $0) }
                             }
                         }
@@ -1264,7 +1312,7 @@ final class LiveRuntime: RuntimeDriver {
         clock.resume()
     }
 
-    private func reached(_ milestones: [BootMilestone], bootCompleted: Bool, recoveryStarted: Bool) {
+    func reached(_ milestones: [BootMilestone], bootCompleted: Bool, recoveryStarted: Bool) {
         guard let model else { return }
         // The guest's display exists, so the runtime has decided what it
         // granted the run: before the screen the run is shown on is.
@@ -1283,9 +1331,23 @@ final class LiveRuntime: RuntimeDriver {
         let seconds = Int(Date().timeIntervalSince(bootStartedAt))
         // Before the milestones: the boot screen ends at `.ready` and shows
         // what the guest turned out to be.
-        if recoveryStarted { model.bootTracker.noteRecovery() }
+        if recoveryStarted {
+            model.bootTracker.noteRecovery()
+            // Recovery is told no shape (the runtime leaves the argument out): what a restart in place carried over
+            // is not its, so the guest stands in the safe area and nothing is kept for the boot after it.
+            tellNextBoot(nil)
+            edges.begin(told: nil)
+            model.edgesBootToldAtStart = false
+            // The mark is cleared only if this restart armed it for the boot that turned out to be Recovery.
+            if edgesMarkerArmedAfterCompletion { model.edgesBootMarker?.disarm() }
+            edgesMarkerArmedAfterCompletion = false
+        }
         if bootCompleted {
             reachedBootCompleted = true
+            // Android's completion is the end of what a told boot owed (`AppModel.edgesBootMarker`): a boot that
+            // told nothing leaves what an earlier boot owes alone.
+            if model.edgesBootToldAtStart { model.edgesBootMarker?.disarm() }
+            edgesMarkerArmedAfterCompletion = false
             edges.androidIsUp()
             partialSweep?.guestBooted()
             updateThermal()
@@ -1300,6 +1362,21 @@ final class LiveRuntime: RuntimeDriver {
         }
     }
 
+    /// Gives the runtime the value that the guest's next boot in this run carries (API 53): what Android is taken
+    /// to hold, for the guest display's size now, or none where it is unknown, forgotten or failed, or the release
+    /// does not take the shape at boot. A race with the restart's composition is harmless: the framework checks the
+    /// size against its display's, and the exchange after boot checks the rest.
+    func tellNextBoot(_ held: EdgesPayload?) {
+        guard runActive else { return }
+        var value: String?
+        if model?.releaseTakesEdgesAtBoot == true, let held, let geometry {
+            let size = GuestInputCoordinateSpace.boundedDisplaySize(geometry.pixelSize)
+            value = EdgesBootValue.value(for: held, width: Int(size.width.rounded(.down)), height: Int(size.height.rounded(.down)))
+        }
+        toldToNextBoot = value == nil ? nil : held
+        nextBootEdgesSink(value)
+    }
+
     func guestRestarted(_ event: GuestRestartEvent) {
         print("Andarium: \(event)")
         // The old guest is gone as the restart begins, and the replacement
@@ -1311,8 +1388,13 @@ final class LiveRuntime: RuntimeDriver {
         model.guestRestartsCounted(restartCount)
         // The boot that follows is another one: it ends an update only by
         // reaching sys.boot_completed itself, and its console is read afresh.
+        let previousBootCompleted = reachedBootCompleted
         reachedBootCompleted = false
-        edges.begin()
+        // The boot that follows is told what Android held (`tellNextBoot`), so the guest keeps its area across it.
+        edges.begin(told: toldToNextBoot)
+        model.edgesBootToldAtStart = edges.link.outcome == .boot
+        if model.edgesBootToldAtStart { model.edgesBootMarker?.arm() }
+        edgesMarkerArmedAfterCompletion = model.edgesBootToldAtStart && previousBootCompleted
         console?.restarted()
         // No import outlives the restart (the browser stops its transfer
         // below and the guest's adb connections end with it), so the files of
@@ -1344,6 +1426,7 @@ final class LiveRuntime: RuntimeDriver {
     }
 
     private func finished(result: Int32) {
+        edgesMarkerArmedAfterCompletion = false
         partialSweep?.runEnded()
         partialSweep = nil
         edges.end()
@@ -1353,6 +1436,10 @@ final class LiveRuntime: RuntimeDriver {
         shuttingDown = false
         spaceAlertOpen = false
         motion.stop()
+        #if ANDARIUM_BLUETOOTH && DEBUG
+        // The last report, from what the run still holds: before the Bluetooth ends.
+        bluetoothReportConsole.end()
+        #endif
         #if ANDARIUM_BLUETOOTH
         bluetooth.end()
         #endif
@@ -1644,6 +1731,9 @@ final class LiveRuntime: RuntimeDriver {
     private func updateBluetooth() {
         #if ANDARIUM_BLUETOOTH
         bluetooth.update(running: normalRun, booted: reachedBootCompleted, foreground: active && !holdsGuestStill)
+        #endif
+        #if ANDARIUM_BLUETOOTH && DEBUG
+        bluetoothReportConsole.update(normalRun: normalRun)
         #endif
     }
 

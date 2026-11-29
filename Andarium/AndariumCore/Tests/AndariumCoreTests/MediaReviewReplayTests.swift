@@ -379,7 +379,7 @@ struct MediaReviewReplayTests {
     }
 
     @Test func foundAToggleThatWakesTheGuestIsAPlayWhateverPlaysWhenItGoesOut() {
-        let sim = replay([.aPlay, .started, .released, .enterBackground, .cmdToggle, .started, .resumeReturns])
+        let sim = replay([.aPlay, .started, .released, .wait4, .enterBackground, .cmdToggle, .started, .resumeReturns])
         #expect(count(sim, .pause) == 0)
     }
 
@@ -691,7 +691,7 @@ struct MediaReviewReplayTests {
     }
 
     @Test func soakAPlayAskedUnderAnotherSettingStillSupersedesTheStopThatWaitedInTheWake() {
-        let sim = replay([.aTitle, .started, .released, .enterBackground, .cmdPlay, .cmdStop, .modePause, .cmdPlay,
+        let sim = replay([.aTitle, .started, .released, .wait4, .enterBackground, .cmdPlay, .cmdStop, .modePause, .cmdPlay,
                           .started, .modeMedia, .resumeReturns])
         #expect(count(sim, .stop, to: Frames.a) == 0)
     }
@@ -802,6 +802,26 @@ struct MediaReviewReplayTests {
         #expect(count(replay(events), .pause) == 0, "the machine itself paused the other session")
         let found = violations(of: events, injecting: [.dispatch(.pause, package: Frames.b)])
         #expect(!found.isEmpty, "a Pause to a session that was not the pending Play's was accepted")
+    }
+
+    /// A hold that follows the screen's going off must wait for quiet, and the
+    /// screen must have been asked to go off and waited for first: the key
+    /// alone has toggled the model's display, so the oracle judges the
+    /// screen as the edge found it.
+    @Test func finalAHoldAfterThePowerKeyIsNotImmediateAndNotWithoutTheDisplayWait() {
+        let events: [Ev] = [.aPlay, .started, .enterBackground]
+        let sim = replay(events, logging: true)
+        #expect(sim.effectLog.contains { if case .holdGPUWhenIdle = $0 { true } else { false } },
+            "the machine's own keep did not wait for quiet")
+        let armed = Sim.M.Effect.armGPUHold(after: 1.5)
+        let immediate = violations(of: events, injecting: [armed, .pressPowerKey, .holdGPU])
+        #expect(immediate.contains { $0.hasPrefix("I16") }, "an immediate hold after the power key was accepted")
+        let noWait = violations(of: events, injecting: [armed, .pressPowerKey, .holdGPUWhenIdle(quiet: 0.2)])
+        #expect(noWait.contains { $0.hasPrefix("I16") }, "a hold that waits for quiet with no wait for the display was accepted")
+        let noKey = violations(of: events, injecting: [armed, .holdGPUWhenIdle(quiet: 0.2)])
+        #expect(noKey.contains { $0.hasPrefix("I16") }, "a hold that waits for quiet on a lit screen with no key was accepted")
+        let backwards = violations(of: events, injecting: [armed, .waitDisplayOff, .pressPowerKey, .holdGPUWhenIdle(quiet: 0.2)])
+        #expect(backwards.contains { $0.hasPrefix("I16") }, "a wait before its key was accepted")
     }
 
     /// An end that sent its Play has spent its claim: the interruption that

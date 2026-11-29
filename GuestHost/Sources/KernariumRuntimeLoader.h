@@ -76,6 +76,16 @@ void kernarium_runtime_loader_resume(void);
  * kernarium_runtime_set_gpu_hold_function. Returns the runtime's answer, or -1
  * when no runtime is loaded. */
 int kernarium_runtime_loader_set_gpu_hold(int held);
+/* Holds the guest's GPU requests once they have been quiet for `quiet_ms`, or
+ * `limit_ms` after the call, whichever comes first; see
+ * kernarium_runtime_hold_gpu_when_idle_function. `report` (nullable) says which
+ * and how long the call waited. Returns the runtime's answer, or -1 when no
+ * runtime is loaded (the report then says no guest runs); a report too small is
+ * refused with -EINVAL, loaded or not. */
+int kernarium_runtime_loader_hold_gpu_when_idle(
+    uint32_t quiet_ms,
+    uint32_t limit_ms,
+    kernarium_runtime_gpu_idle_hold* _Nullable report);
 /* Whether the guest's display is on; see
  * kernarium_runtime_guest_display_active_function. Returns the runtime's
  * answer, or -1 when no runtime is loaded. */
@@ -442,6 +452,14 @@ int kernarium_runtime_loader_audio_activity(
  * call made before a runtime is selected is not kept: the caller repeats it
  * after the selection. */
 int kernarium_runtime_loader_set_audio_background(int mode);
+/* Sets the value that every later boot of the run carries as the guest's
+ * display edges argument (runtime API 53; see
+ * kernarium_runtime_set_android_display_edges_function for the grammar); null or
+ * an empty string says none. Returns 0, or a negated errno: -ENODEV when no
+ * runtime is loaded, -EINVAL for a value the runtime refuses and drops. The
+ * run's first boot carries its boot request's value, and a call made before a
+ * run starts is replaced by that run's request. */
+int kernarium_runtime_loader_set_android_display_edges(const char* _Nullable value);
 int kernarium_runtime_loader_send_console_input(
     const void* buffer,
     size_t length);

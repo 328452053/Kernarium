@@ -65,6 +65,15 @@ its stores one instruction at a time while another vCPU reserves. The
 smallest budget one executor accepts is 825,944 bytes
 ([`jit_cache_geometry.hpp`](jit_cache_geometry.hpp)).
 
+A change to guest code takes out of use the chain links of the translations
+whose guest bytes it covers and leaves the others: a link record keeps the
+extent of the code its translation was made from, and the address space's
+history of code changes names what changed since the executor last looked.
+When the history cannot name it (a flush of the whole address space, more
+changes than one query takes, a ring that has moved on) every link of the
+address space goes, and each block is looked up and validated again before
+it chains.
+
 In every JIT run of a build that carries the ahead-of-time component, whether
 the run selects it or not, the budget also pays for its tables where it funds
 them: every executor's binder and entry-loop state and the process's verdict
@@ -227,7 +236,8 @@ cmake --workflow --preset check-unit
 ```
 
 The JIT's tests run on macOS, which also runs the iOS region route on a host
-variant of the owner (`arm64-jit-debugger-region`, `arm64-jit-memory-preparation`):
+variant of the owner (`arm64-jit-debugger-region`, `arm64-jit-debugger-footprint`,
+`arm64-jit-memory-preparation`):
 `ctest -R '^arm64-jit-'` (the AArch32 ones
 are `arm64-jit-a32-*` and `arm64-jit-executor-paths`). Instruction coverage is
 in [`docs/a64-instruction-coverage.md`](../../../../docs/a64-instruction-coverage.md)

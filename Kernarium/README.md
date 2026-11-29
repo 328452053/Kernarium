@@ -33,7 +33,7 @@ into this application and into Andarium.
 Kernarium uses `6.18`-series runtime frameworks for Linux
 (`KRuntime_6_18_4K`) and Android (`KRuntime_Android_6_18_4K`), both with 4 KiB
 guest pages, and embeds those two. A third, `KRuntime_X86_64_6_18_4K` (guest
-flavour `KERNARIUM_RUNTIME_GUEST_LINUX_X86_64`, runtime API 52), is the x86_64
+flavour `KERNARIUM_RUNTIME_GUEST_LINUX_X86_64`, runtime API 54), is the x86_64
 kernel slice, for an application that runs x86-64 userspace: it boots as the
 Linux runtime does, from the x86_64 boot base and an image of x86-64
 userspace, or by the [image boot](#image-boot) with a data disk of its own, has the
@@ -272,7 +272,17 @@ nonzero `android_safe_mode` (API 47) adds `androidboot.kernarium.safe_mode=1`
 to the run's first boot only, never to a recovery boot or a restart, which a
 release that carries the init file for it turns into Android's own safe mode
 for that boot ([Android](../android/lineage-24/README.md#root-files)); Kernarium
-sends none.
+sends none. The request also states the shape of the screen's edges Android is
+told at boot (`android_display_edges`, API 53), the text of
+`androidboot.kernarium.edges`: the display edges request body made safe for a
+command line, `1/<W>x<H>/<top>/<bottom>/<rt>/<rb>/<pad>`, at most 70 bytes
+(`uml::android::checkDisplayEdges`, shared with the macOS launcher's
+`--android-display-edges`; the vectors are
+`tests/unit/andarium/fixtures/edges-golden.txt`). It is the run's first boot's
+value whatever is called while the run starts, and `set_android_display_edges`
+(API 53) gives every restart its own, a recovery boot excepted. The runtime drops a value that is not valid with a
+line and never fails a boot over it; a release's command-line file cannot set
+the argument. Kernarium sends none.
 
 ## Devices and display
 

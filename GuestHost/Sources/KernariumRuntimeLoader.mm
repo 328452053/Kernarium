@@ -492,7 +492,9 @@ __attribute__((constructor)) void isolateGuestTimerFromApplicationThreads()
         api->set_audio_activity_callback == nullptr ||
         api->set_audio_background == nullptr ||
         api->get_audio_activity == nullptr ||
-        api->jit_matches_prepared == nullptr) {
+        api->jit_matches_prepared == nullptr ||
+        api->hold_gpu_when_idle == nullptr ||
+        api->set_android_display_edges == nullptr) {
         std::fputs("Kernarium: runtime API validation failed\n", stderr);
         return false;
     }
@@ -661,6 +663,26 @@ extern "C" int kernarium_runtime_loader_set_gpu_hold(int held)
 {
     const kernarium_runtime_api* runtime = api();
     return runtime == nullptr ? -1 : runtime->set_gpu_hold(held);
+}
+
+extern "C" int kernarium_runtime_loader_hold_gpu_when_idle(
+    uint32_t quietMs,
+    uint32_t limitMs,
+    kernarium_runtime_gpu_idle_hold* report)
+{
+    const kernarium_runtime_api* runtime = api();
+    if (runtime == nullptr) {
+        /* No guest, so nothing was waited for; a report too small is refused
+         * as the runtime refuses it. */
+        if (report != nullptr) {
+            if (report->struct_size < sizeof(*report))
+                return -EINVAL;
+            report->outcome = KERNARIUM_RUNTIME_GPU_IDLE_NO_GUEST;
+            report->waited_ms = 0;
+        }
+        return -1;
+    }
+    return runtime->hold_gpu_when_idle(quietMs, limitMs, report);
 }
 
 extern "C" int kernarium_runtime_loader_set_background_throttle(int enabled)
@@ -1182,6 +1204,12 @@ extern "C" int kernarium_runtime_loader_set_audio_background(int mode)
 {
     const kernarium_runtime_api* runtime = api();
     return runtime == nullptr ? -ENODEV : runtime->set_audio_background(mode);
+}
+
+extern "C" int kernarium_runtime_loader_set_android_display_edges(const char* _Nullable value)
+{
+    const kernarium_runtime_api* runtime = api();
+    return runtime == nullptr ? -ENODEV : runtime->set_android_display_edges(value);
 }
 
 extern "C" int kernarium_runtime_loader_set_camera_rotation(uint32_t degrees)

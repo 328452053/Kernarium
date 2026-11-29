@@ -12,8 +12,14 @@ import Observation
 ///   the scene needs (`AppModel.edgesNeed`) or of the window's size: the scene's inputs are read again after
 ///   `settleDelay` without a further change, since a fold or a turn changes the window first and the rest
 ///   after.
+/// - A change of the scene while an exchange is in flight overtakes it at once (the exchange was sent for the
+///   scene as it was), and the settle that follows states the new shape.
 /// - A start (a launch, a restart in the process, the end of a run) cancels the exchange that runs; what it
-///   brings back later carries the old boot and is ignored.
+///   brings back later carries the old boot and is ignored. A start can tell Android the shape at its boot
+///   (`begin(told:)`): the link then holds it from the start, and the exchange after boot is the check and the
+///   repair as any other.
+/// - What Android is taken to hold is handed on whenever it changes (`heldChanged`), so that a restart in place
+///   begins with it told.
 /// - A release whose image carries no helper (`SystemInfo.displayEdges`) is asked nothing.
 @MainActor
 final class EdgesRuntime {
@@ -43,6 +49,15 @@ final class EdgesRuntime {
     var sleep: @MainActor (Duration) async -> Void = { try? await Task.sleep(for: $0) }
     /// The runtime's log line, without its prefix.
     var log: @MainActor (String) -> Void = { print("Andarium: \($0)") }
+    /// What Android is taken to hold changed (nil: unknown, forgotten or failed), for the guest's next boot in this
+    /// run to be told it (`LiveRuntime`). Not called for a boot's own start: what it was told is the launch's.
+    var heldChanged: @MainActor (EdgesPayload?) -> Void = { _ in }
+    /// The held shape `heldChanged` was last told of, or the boot's own.
+    private var announcedHeld: EdgesPayload?
+    /// Runs a look at an exchange in flight in a turn of its own; a test holds it, to put an answer before it.
+    var scheduleLook: @MainActor (@escaping @MainActor () -> Void) -> Void = { look in
+        Task { @MainActor in look() }
+    }
 
     init(model: AppModel, makeID: @escaping () -> String = EdgesRequest.randomID, shell: @escaping Shell) {
         self.model = model
@@ -53,13 +68,22 @@ final class EdgesRuntime {
     // MARK: Events
 
     /// A guest starts, or restarts inside the process: nothing of an earlier boot stands, and the scene is
-    /// read at once.
-    func begin() {
+    /// read at once. The person's dismissal of the notice was for the boot that ended. `told` is the shape the
+    /// start tells Android at its boot (`EdgesBootValue`), which the link then holds: the guest has its area from the
+    /// first frame, and the first exchange after boot is its check.
+    func begin(told: EdgesPayload? = nil) {
         exchange?.cancel()
-        link.guestStarted()
+        if let told {
+            link.startTold(told)
+            if link.outcome == .boot { log("Android is told the screen's shape at boot (\(told.digest))") }
+        } else {
+            link.guestStarted()
+        }
+        announcedHeld = link.held
         lastTold = nil
         running = true
         model?.lastSettledNeed = nil
+        model?.edgesNoticeDismissed = false
         publish()
         settleNow()
         observe()
@@ -122,6 +146,14 @@ final class EdgesRuntime {
         guard running else { return }
         changes += 1
         observe()
+        // An exchange in flight, and a shape held, are looked at three times. The observation reports a change before
+        // the model has it, so a look now sees the scene as it was, which an earlier change of the same turn has
+        // already moved: a change and its undo in one turn leave no other trace. The look in the next turn sees the
+        // change, and an answer can resume before it, so the answer is looked at too, just before it is judged (`run`).
+        if link.sending != nil || link.held != nil {
+            overtakeExchange()
+            scheduleLook { [weak self] in self?.overtakeExchange() }
+        }
         guard settling == nil else { return }
         settling = Task { @MainActor [weak self] in
             while let self, !Task.isCancelled {
@@ -134,6 +166,25 @@ final class EdgesRuntime {
             settling = nil
             settleNow()
             observe()
+        }
+    }
+
+    /// A look at the scene. A shape Android is taken to hold that the scene no longer needs, or needs no longer for the
+    /// display it is on, is forgotten at once, with nothing in flight too, so that a change and its undo inside the
+    /// settle do not raise the area over a shape Android may have lost, and the settle that follows states the shape
+    /// again (`lastTold` is no record of what was sent for it). An exchange in flight was sent for the scene as it
+    /// was: where the scene needs another shape, or the window is another, it is overtaken at once, as a trigger
+    /// does, so that its answer, which can come before the settle ends, raises nothing and is no failure of the scene
+    /// that replaced it. The settle that follows states the new shape.
+    private func overtakeExchange() {
+        guard running, let model, model.displayEdges >= 1 else { return }
+        if link.sceneNeeds(model.needForArea?.payload) {
+            lastTold = nil
+            publish()
+        }
+        guard let flight = link.sending else { return }
+        if model.edgesNeed?.payload != flight.request.payload || model.screen?.window.size != lastTold?.window {
+            trigger(model.edgesNeed?.payload)
         }
     }
 
@@ -176,8 +227,14 @@ final class EdgesRuntime {
             } catch {
                 reply = .unreachable
             }
-            // A start since sent it makes the reply another boot's, which the link ignores.
-            let done = link.finished(ticket, reply, need: model?.edgesNeed?.payload, makeID: makeID)
+            // The reply can resume before the look that a change queued: the exchange it answers is looked at once
+            // more, here, so that no answer is judged as current for a scene that has changed under it. A start
+            // since sent it makes the reply another boot's, which the link ignores, and nothing is looked at for it.
+            if link.sending == ticket { overtakeExchange() }
+            // While the scene settles nothing is needed yet, so an overtaken answer sends no follow-up: the settle
+            // states the shape.
+            let done = link.finished(
+                ticket, reply, need: settling == nil ? model?.edgesNeed?.payload : nil, makeID: makeID)
             if let failure = done.failure { log("EDGES: \(failure.logText)") }
             run(done.next)
         }
@@ -186,5 +243,9 @@ final class EdgesRuntime {
     /// Hands what the link stands for to the model.
     private func publish() {
         if let model, model.edgesLink != link { model.edgesLink = link }
+        if link.held != announcedHeld {
+            announcedHeld = link.held
+            heldChanged(link.held)
+        }
     }
 }

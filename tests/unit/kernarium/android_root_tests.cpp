@@ -107,15 +107,16 @@ void aRequestThatEndsBeforeTheSafeWordNeverStatesIt()
     require(safeMode(boot));
 }
 
-void theSafeWordIsFollowedOnlyByTheImageFieldsAndTheApiIsTheOneThatAddedIt()
+void theSafeWordIsFollowedOnlyByTheDisplayEdgesPointerAndTheApiIsTheOneThatAddedIt()
 {
-    /* Nothing may follow the safe word unnoticed: the next member is the
-     * image request's first, after the padding its alignment needs
-     * (image_boot_tests checks the rest). */
+    /* Nothing but the display edges pointer (runtime API 53, in its own test)
+     * may follow the safe word unnoticed. */
     require(bootSizeBeforeSafeMode + sizeof(std::uint32_t) <=
             sizeof(kernarium_runtime_boot));
-    require(offsetof(kernarium_runtime_boot, image_path) -
-                (bootSizeBeforeSafeMode + sizeof(std::uint32_t)) <
+    require(offsetof(kernarium_runtime_boot, android_display_edges) >=
+            bootSizeBeforeSafeMode + sizeof(std::uint32_t));
+    require(offsetof(kernarium_runtime_boot, android_display_edges) -
+                bootSizeBeforeSafeMode <=
             sizeof(void*));
     require(KERNARIUM_RUNTIME_API_VERSION >= 47U);
 }
@@ -139,8 +140,8 @@ int main()
          anyNonzeroSafeWordAsksForTheSafeStart},
         {"a-request-that-ends-before-the-safe-word-never-states-it",
          aRequestThatEndsBeforeTheSafeWordNeverStatesIt},
-        {"the-safe-word-is-followed-only-by-the-image-fields-and-the-api-is-the-one-that-added-it",
-         theSafeWordIsFollowedOnlyByTheImageFieldsAndTheApiIsTheOneThatAddedIt},
+        {"the-safe-word-is-followed-only-by-the-display-edges-pointer-and-the-api-is-the-one-that-added-it",
+         theSafeWordIsFollowedOnlyByTheDisplayEdgesPointerAndTheApiIsTheOneThatAddedIt},
     };
     return uml::testing::runNamedTests(tests);
 }

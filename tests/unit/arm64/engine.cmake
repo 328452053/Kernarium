@@ -261,6 +261,21 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
         WITHOUT_HARNESS
         OBJECTS $<TARGET_OBJECTS:uml_cpu_executable_memory_region_test>
                 $<TARGET_OBJECTS:uml_arm64_jit_arena_region_test>)
+    # What that region costs the process: its entries in the footprint at
+    # preparation and while eight executors fill their arenas (the process
+    # holds the region once), and the kernel that refuses to give the alias's
+    # entries back, or unwires the pages with them (the region works, is
+    # wired, charged twice and says so once).
+    uml_add_arm64_unit_test(jit_debugger_footprint
+        NAME arm64-jit-debugger-footprint WITHOUT_HARNESS
+        OBJECTS $<TARGET_OBJECTS:uml_cpu_executable_memory_region_test>
+                $<TARGET_OBJECTS:uml_arm64_jit_arena_region_test>)
+    uml_add_unit_test(NAME arm64-jit-debugger-footprint-refused
+        COMMAND uml_arm64_jit_debugger_footprint_tests refused)
+    uml_add_unit_test(NAME arm64-jit-debugger-footprint-refused-later
+        COMMAND uml_arm64_jit_debugger_footprint_tests refused-later)
+    uml_add_unit_test(NAME arm64-jit-debugger-footprint-unwired
+        COMMAND uml_arm64_jit_debugger_footprint_tests unwired)
     # The request to the debugger when none serves it: the breakpoint is
     # stepped over, P_TRACED is read right before it, and a trap that is not a
     # request goes on.
@@ -300,20 +315,24 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
             illegal_runtime
             publication_gate
             reservation_alias
+            a64_indirect_targets
             exclusive_completion
             exclusive_run_fetch
             exclusive_run_runtime
             exclusive_run_contention
             reservation_life)
         set(_jit_test_objects ${UML_ARM64_RUNTIME_TEST_OBJECTS})
-        if(JIT_TEST STREQUAL "cache_validation")
+        if(JIT_TEST STREQUAL "cache_validation" OR
+           JIT_TEST STREQUAL "a64_indirect_targets")
             set(_jit_test_objects ${UML_ARM64_RUNTIME_DIAGNOSTIC_TEST_OBJECTS})
         endif()
         uml_add_arm64_unit_test(jit_${JIT_TEST} NAME arm64-jit-${JIT_TEST}
             WITHOUT_HARNESS OBJECTS ${_jit_test_objects})
     endforeach()
-    target_compile_definitions(uml_arm64_jit_cache_validation_tests PRIVATE
-        UML_JIT_RUNTIME_DIAGNOSTICS=1)
+    foreach(JIT_DIAGNOSTIC_TEST IN ITEMS cache_validation a64_indirect_targets)
+        target_compile_definitions(uml_arm64_jit_${JIT_DIAGNOSTIC_TEST}_tests
+            PRIVATE UML_JIT_RUNTIME_DIAGNOSTICS=1)
+    endforeach()
     set_property(TEST arm64-jit-publication_gate APPEND PROPERTY LABELS tsan)
 
     # The C entry points the guest kernel calls live in the guest selector.

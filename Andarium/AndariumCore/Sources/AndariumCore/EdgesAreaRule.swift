@@ -12,6 +12,9 @@ import Foundation
 /// | Whole screen (helper, housing) | safe | whole | bottom | safe |
 /// | Extend to bottom (no helper) | bottom from the start | | | |
 ///
+/// A boot that was told the shape (`EdgesLink.Outcome.boot`) counts as told for the area, so the guest takes the
+/// area from its first frame, and as none for the notice: nothing has failed.
+///
 /// Whole screen without a housing or without the helper is Extend to bottom (`ScreenArea.inForce`). The bottom area of a
 /// window is its safe area (`bottomIsSafe`).
 public enum EdgesAreaRule {
@@ -42,13 +45,27 @@ public enum EdgesAreaRule {
         case .safeArea:
             return .safe
         case .bottom:
-            // Strict boot: nothing beyond the safe area before the boot's first outcome. After a failure the area
-            // stands, told nothing.
+            // Strict boot: nothing beyond the safe area before the boot's first outcome, unless the boot was told.
+            // After a failure the area stands, told nothing.
             return outcome == .none || bottomIsSafe ? .safe : .bottom
         case .whole:
-            guard outcome == .told else { return .safe }
+            guard outcome == .told || outcome == .boot else { return .safe }
             return covered ? .whole : .bottom
         }
+    }
+
+    /// Whether the folding cover's side keys are the closed ones of the display's own edge (`SessionPlan`): under
+    /// Whole screen with the helper, from the first frame of a run and through every exchange, until one of this
+    /// boot fails. The keys' form then does not change at a boot, a fold or an answer, and the strip beside the guest
+    /// holds only their handle until the guest takes the strip. A failed exchange (a refusal, an answer that does not
+    /// match, no answer within the limit) gives the keys back their column beside the guest, which an answered
+    /// exchange takes away again. Under any other option, and without the helper, the form is the one `area` has.
+    /// - Parameters:
+    ///   - option: the option in force.
+    ///   - helper: the release carries the helper.
+    ///   - outcome: what the boot's exchanges have come to.
+    public static func coverKeysOnTheEdge(option: ScreenArea, helper: Bool, outcome: EdgesLink.Outcome) -> Bool {
+        helper && option == .whole && outcome != .failed
     }
 
     /// The notice the session shows: Android was not told what the guest takes, in the words of the option in

@@ -57,6 +57,12 @@ struct Observed {
     /// A Pause or Stop was sent, or the guest quiesced, since the last
     /// interruption began.
     var paused = false
+    /// Until when the vCPUs of a guest kept for media run at full speed for the
+    /// person's Play that was sent to it: that Play's time and the lift's
+    /// bound, until an output starts or the run leaves the media mode.
+    var liftUntil: Double?
+    /// The person's own Play has restarted the grace that runs.
+    var graceRestarted = false
 }
 
 struct World {
@@ -179,6 +185,8 @@ struct Sim {
         case .guestDidStart, .guestDidRestart, .guestDidEnd: world.guestSuspended = false
         default: break
         }
+        // And its vCPUs have no priority policy: the effect is asked again.
+        if case .guestDidRestart = input { world.throttle = false }
         var effects = machine.handle(input, env: env, at: now)
         if !injected.isEmpty {
             effects.insert(contentsOf: injected, at: 0)
@@ -203,6 +211,39 @@ struct Sim {
             switch effect {
             case .holdGPU:
                 if world.gpuHeld { fail("I1: holdGPU while held") }
+                // A hold that follows the screen's going off in the same edge
+                // is the hold that waits for quiet: the windows the screen
+                // tears down are still finishing their requests. The key
+                // alone is enough to tell, whether or not its wait was
+                // emitted.
+                let before = effects[..<index]
+                if before.contains(.pressPowerKey) || before.contains(.waitDisplayOff) {
+                    fail("I16: an immediate hold after the screen went off")
+                }
+                world.gpuHeld = true
+            case .holdGPUWhenIdle:
+                if world.gpuHeld { fail("I1: holdGPUWhenIdle while held") }
+                // Its limit is the bound armed before anything can wait, and
+                // the screen has been asked to go off before it lands.
+                if !effects[..<index].contains(where: { if case .armGPUHold = $0 { true } else { false } }) {
+                    fail("I16: a hold that waits for quiet with no bound armed")
+                }
+                // The screen as the edge found it: lit, and the key is
+                // pressed and its wait comes before the hold; dark, and
+                // neither is emitted (the key has toggled the world's display
+                // by now, so the world's display is not the one to judge by).
+                let before = effects[..<index]
+                if env.displayActive == true {
+                    guard let key = before.firstIndex(of: .pressPowerKey),
+                        let wait = before.firstIndex(of: .waitDisplayOff), key < wait
+                    else {
+                        fail("I16: a hold that waits for quiet where the screen was not asked to go off")
+                        world.gpuHeld = true
+                        continue
+                    }
+                } else if before.contains(.pressPowerKey) || before.contains(.waitDisplayOff) {
+                    fail("I16: a screen that was off already was asked to go off")
+                }
                 world.gpuHeld = true
             case .releaseGPU:
                 if !world.gpuHeld { fail("I1: releaseGPU while not held") }
@@ -220,7 +261,9 @@ struct Sim {
                     if !ends { fail("I12: the \(kind) assertion outlives the quiesce") }
                 }
             case .setTrim(let value): world.trim = value
-            case .setThrottle(let value): world.throttle = value
+            case .setThrottle(let value):
+                if world.throttle == value { fail("redundant setThrottle(\(value))") }
+                world.throttle = value
             case .setMicClosed(let value):
                 if world.micClosed == value, !isRestartReapply(input) { fail("redundant setMicClosed(\(value))") }
                 world.micClosed = value
@@ -263,7 +306,7 @@ struct Sim {
             case .endAssertion(let kind):
                 if !world.assertions.contains(kind) { fail("assertion \(kind) ended but not held") }
                 world.assertions.remove(kind)
-            case .armTimer(let kind, let after, let token):
+            case .armTimer(let kind, let after, let token, _):
                 if world.timers[kind] != nil { fail("timer \(kind) armed twice without a cancel") }
                 world.timers[kind] = (token, now + after)
             case .cancelTimer(let kind):
@@ -518,7 +561,8 @@ enum Explorer {
         case .backgroundMedia(let grace, let n):
             switch grace {
             case .keeping: parts.append("Mk\(n)")
-            case .inGrace(let lossAt, let duration): parts.append("Mg\(n)d\(Int(duration))a\(exact(sim.now - lossAt, cap: 26))")
+            case .inGrace(let lossAt, let duration, _):
+                parts.append("Mg\(n)d\(Int(duration))a\(exact(sim.now - lossAt, cap: 26))r\(sim.observed.graceRestarted)")
             }
         case .backgroundKept(let kept, let n): parts.append("K\(kept)\(n)")
         case .backgroundWaking(let stage, let origin, _, let n):
@@ -576,6 +620,8 @@ enum Explorer {
             if let armed = sim.world.timers[kind] { parts.append("t\(kind)\(remaining(armed.due, sim.now))") }
         }
         parts.append("w\(sim.world.display)\(sim.world.spacePauser)\(sim.outstanding.count)\(min(sim.orphans.count, 2))\(sim.staleRun >= 0)\(sim.world.guestSuspended)\(sim.front)")
+        parts.append("th\(sim.world.throttle)")
+        parts.append("lf\(sim.observed.liftUntil.map { sim.now <= $0 ? exact($0 - sim.now, cap: 2.1) : -3 } ?? -2)")
         parts.append("m\(sim.env.mode)")
         let g = sim.ghost
         parts.append("g\(g.live)\(g.outputRunning)\(g.silent)\(g.personPaused)\(g.beganSinceStart)\(g.cancelSinceBegan)\(g.endedYes)\(sim.observed.paused)\(g.userPlay)\(g.selectedOtherSinceBegan)\(g.beganPackage?.suffix(1) ?? "-")")
@@ -930,7 +976,7 @@ struct MediaModelFoundTests {
 
     @Test func aGraceThatAChangedSessionShortensPastNowEndsAtOnce() {
         let sim = replay([.aBuffer, .started, .stopped, .enterBackground, .wait15, .aPlay])
-        guard case .backgroundMedia(.inGrace(_, let duration), _) = sim.machine.run else {
+        guard case .backgroundMedia(.inGrace(_, let duration, _), _) = sim.machine.run else {
             Issue.record("not in a grace: \(sim.machine.run)")
             return
         }

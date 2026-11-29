@@ -7,8 +7,11 @@
 #include "output_claim.hpp"
 #include "playback_mute_clock.hpp"
 #include "playback_output_cycle.hpp"
+#include "platform/audio_figures.hpp"
 #include "playback_output_recovery.hpp"
+#include "playback_underrun.hpp"
 #include "protocol.hpp"
+#include "release_deferral.hpp"
 
 #import <AVFAudio/AVFAudio.h>
 #import <Foundation/Foundation.h>
@@ -165,6 +168,16 @@ private:
     std::size_t dequeuePosition_ {};
 };
 
+/* The host's clock for the underrun watch: nanoseconds on a steady clock, never
+ * 0. */
+[[nodiscard]] std::uint64_t steadyNanoseconds() noexcept
+{
+    return static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now().time_since_epoch())
+            .count()) + 1U;
+}
+
 struct PlaybackState final {
     struct Slot final {
         AVAudioPCMBuffer* __strong buffer {};
@@ -180,13 +193,20 @@ struct PlaybackState final {
 
     // `latencyBytes` is how long the period still takes to be heard (see
     // PlaybackCompletion): the periods still queued are the guest's to count.
+    // `consumedByOutput` is for the player's own completion handler: if the
+    // period was the last the player held, the player has run dry
+    // (UnderrunWatch).
     void finish(
         std::uint64_t requestId,
         PlaybackOutcome outcome,
-        std::uint32_t latencyBytes) noexcept
+        std::uint32_t latencyBytes,
+        bool consumedByOutput = false) noexcept
     {
-        if (!consumePending())
+        const auto before = consumePending();
+        if (before == 0)
             return;
+        if (consumedByOutput)
+            underruns.consumed(before - 1U, steadyNanoseconds());
         finished[static_cast<std::size_t>(outcome)].fetch_add(
             1, std::memory_order_relaxed);
         completions.push({
@@ -200,14 +220,15 @@ struct PlaybackState final {
     void discard() noexcept { (void)consumePending(); }
 
 private:
-    [[nodiscard]] bool consumePending() noexcept
+    // The periods that were pending before this one, 0 when none was.
+    [[nodiscard]] std::uint32_t consumePending() noexcept
     {
         auto previous = pending.load(std::memory_order_acquire);
         while (previous != 0 &&
                !pending.compare_exchange_weak(
                    previous, previous - 1U, std::memory_order_acq_rel)) {
         }
-        return previous != 0;
+        return previous;
     }
 
 public:
@@ -215,6 +236,8 @@ public:
     std::unique_ptr<Slot[]> slots;
     CompletionQueue completions;
     std::atomic<std::uint32_t> pending {};
+    // Whether the player ran out of sound while the stream played.
+    UnderrunWatch underruns;
     // Periods completed so far, by outcome, and how many of the played ones
     // a mute completed rather than the output: only the pace check reads
     // them.
@@ -567,6 +590,10 @@ public:
         @try {
             [player_ stop];
             [engine_ stop];
+            // A stream set up again ends at once, what a release that waited
+            // was to end included.
+            endDeferral_.forget();
+            disarmEndTimer();
             streamEnded();
 #if TARGET_OS_IPHONE
             endStreamMute();
@@ -645,7 +672,13 @@ public:
         if (!configured_ || state_->pending.load(std::memory_order_acquire) != 0)
             return false;
         @try {
-            if (!health_.mustReplace(outputRouteUp(engine_)))
+            // A release that waited keeps its own time through a prepare,
+            // and ends here when that has passed or the output must end it;
+            // the engine of one that still waits still runs, and needs no
+            // preparing.
+            serviceEnd(true);
+            if (!health_.mustReplace(outputRouteUp(engine_)) &&
+                !engine_.isRunning)
                 [engine_ prepare];
             prepared_ = true;
             faulted_ = false;
@@ -669,6 +702,11 @@ public:
         settleResumption();
 #endif
         refresh(false);
+        state_->underruns.forget();
+        // A release that waited for this start finds the engine running and
+        // the session claimed: both are the stream's again as they stand.
+        const bool kept = endDeferral_.started();
+        disarmEndTimer();
         // A paused output plays nothing and holds no session: the stream runs
         // and the device paces the guest until the mode changes.
         if (effective_ == BackgroundMode::paused) {
@@ -687,7 +725,7 @@ public:
                 enterMute();
                 return true;
             }
-            switch (takeNow()) {
+            switch (takeNow(kept)) {
             case Take::taken:
                 break;
             case Take::paused:
@@ -702,7 +740,7 @@ public:
             sessionReady = true;
         }
         if (!sessionReady) {
-            switch (takeNow()) {
+            switch (takeNow(kept)) {
             case Take::taken:
                 break;
             case Take::paused:
@@ -726,7 +764,7 @@ public:
             }
         }
 #else
-        switch (takeNow()) {
+        switch (takeNow(kept)) {
         case Take::taken:
             break;
         case Take::paused:
@@ -763,6 +801,7 @@ public:
             [player_ pause];
         } @catch (NSException*) {
         }
+        state_->underruns.forget();
         running_ = false;
 #if TARGET_OS_IPHONE
         cancelMuteTimer();
@@ -784,11 +823,18 @@ public:
         @try {
             refresh(false);
             [player_ stop];
-            [engine_ pause];
         } @catch (NSException*) {
         }
         abortPending();
-        streamEnded();
+        // The engine's pause and the session's return wait for a start that
+        // may follow at once (ReleaseDeferral), unless something ends the
+        // stream for good. The player has stopped and the periods are back
+        // whichever it is.
+        EndEffects effects {*this};
+        endDeferral_.released(std::chrono::steady_clock::now(),
+            ReleaseDeferral::mustEndAtRelease(endInputs(), engineRanStream()),
+            effects);
+        armEndTimer();
 #if TARGET_OS_IPHONE
         endStreamMute();
 #endif
@@ -812,7 +858,11 @@ public:
             [engine_ stop];
         } @catch (NSException*) {
         }
-        // The guest is quiesced or gone: the session goes back in every mode.
+        // The guest is quiesced or gone: the session goes back in every mode,
+        // and no release is left waiting; the timer that woke the thread for
+        // it is gone before the sink is.
+        endDeferral_.forget();
+        cancelEndTimer();
         claim_.release();
 #if TARGET_OS_IPHONE
         endStreamMute();
@@ -877,12 +927,20 @@ public:
 #if TARGET_OS_IPHONE
             if (muted_) {
                 // The mute clock completes the period; nothing is played.
+                state->underruns.forget();
                 if (queued == 0)
                     muteClock_.restart(MuteClock::Clock::now());
                 armMute();
                 return PlaybackEnqueueResult::accepted;
             }
 #endif
+            // The player had played all it was given before this period
+            // arrived, and the guest was playing: the host output underran.
+            if (running_ &&
+                state->underruns.arrived(queued, steadyNanoseconds(),
+                    static_cast<std::uint64_t>(outputCycle_ * 1e9))) {
+                ::uml::platform::noteAudioUnderrun();
+            }
             schedule(state, selectedIndex, ticket, requestId);
             return PlaybackEnqueueResult::accepted;
         } @catch (NSException*) {
@@ -905,6 +963,7 @@ public:
             // is applied when the engine is handed back.
             refresh();
             watchPace();
+            serviceEnd();
 #if TARGET_OS_IPHONE
             // A resumption in flight owns the engine: a configuration change
             // it provokes is acted on once it has ended.
@@ -1022,7 +1081,8 @@ private:
                       expected, 0, std::memory_order_acq_rel)) {
                   state->finish(requestId, PlaybackOutcome::played,
                       state->outputLatencyBytes.load(
-                          std::memory_order_relaxed));
+                          std::memory_order_relaxed),
+                      true);
               }
             }];
     }
@@ -1914,6 +1974,7 @@ private:
     void abortPending() noexcept
     {
         auto state = state_;
+        state->underruns.forget();
         for (std::size_t index = 0; index < state->slotCount; ++index) {
             const auto ticket =
                 state->slots[index].ticket.exchange(0, std::memory_order_acq_rel);
@@ -1972,7 +2033,7 @@ private:
             in.decided = decided_;
             in.modeSet = word.sets != modeSeen_;
             modeSeen_ = word.sets;
-            in.streamLive = prepared_ || running_;
+            in.streamLive = endDeferral_.live(prepared_, running_);
             in.running = running_ && mayStart;
 #if TARGET_OS_IPHONE
             in.interrupted = interrupted_;
@@ -2054,13 +2115,13 @@ private:
      * or the hold arrived, since the decision was taken). A second
      * supersession counts as a refusal, so a session that keeps moving cannot
      * keep the device thread asking. */
-    [[nodiscard]] Take takeNow()
+    [[nodiscard]] Take takeNow(bool keptByRelease = false)
     {
         for (int pass = 0; pass < 2; ++pass) {
             if (effective_ == BackgroundMode::paused)
                 return Take::paused;
-            const auto result = claim_.use(
-                effective_ == BackgroundMode::media, decided_);
+            const auto result =
+                claim_.useForStart(effective_, keptByRelease, decided_);
             if (result == session::Acquired::activated)
                 return Take::taken;
             if (result == session::Acquired::refused)
@@ -2088,15 +2149,125 @@ private:
         return Take::refused;
     }
 
-    /* A stream ended or was set up again: the session goes back, unless the
-     * media mode keeps it until the guest is quiesced. A claim that is no
-     * longer good is not kept in any mode: no stream is left to serve and
-     * nothing else would give it back. */
-    void streamEnded() noexcept
+    void streamEnded() noexcept { claim_.endStream(effective_); }
+
+    /* What the end of a stream does for ReleaseDeferral. */
+    struct EndEffects final : ReleaseDeferral::Effects {
+        explicit EndEffects(ApplePlaybackSink& sink) noexcept
+            : sink(sink)
+        {
+        }
+
+        void pauseEngine() noexcept override
+        {
+            @try {
+                [sink.engine_ pause];
+            } @catch (NSException*) {
+            }
+        }
+        void giveSessionBack() noexcept override { sink.streamEnded(); }
+
+        ApplePlaybackSink& sink;
+    };
+
+    [[nodiscard]] ReleaseDeferral::Inputs endInputs() const noexcept
     {
-        if (effective_ != BackgroundMode::media ||
-            (claim_.held() && !claim_.good()))
-            claim_.release();
+        return {
+            .effective = effective_,
+            .claimGood = claim_.good(),
+            .faulted = faulted_,
+#if TARGET_OS_IPHONE
+            .interrupted = interrupted_,
+            .muted = muted_,
+            .waitingForOutput = routeWait_.waiting(),
+            .resuming = resumption_ != nullptr,
+#endif
+        };
+    }
+
+    [[nodiscard]] bool mustEndAtOnce() const noexcept
+    {
+        return ReleaseDeferral::mustEndAtOnce(endInputs());
+    }
+
+    // Whether the engine is running with a route to play on.
+    [[nodiscard]] bool engineRanStream() const noexcept
+    {
+        @try {
+            return engine_.isRunning && outputRouteUp(engine_);
+        } @catch (NSException*) {
+            return false;
+        }
+    }
+
+    /* A release that waited is performed when its time has come, and at once
+     * when the output must end the stream after all: on every look of the
+     * device thread, which the timer wakes at the deadline. */
+    void serviceEnd(bool preparing = false) noexcept
+    {
+        if (!endDeferral_.pending())
+            return;
+        if (running_) {
+            // A start takes the release over before it runs the stream.
+            endDeferral_.forget();
+            disarmEndTimer();
+            return;
+        }
+        EndEffects effects {*this};
+        const auto now = std::chrono::steady_clock::now();
+        if (preparing)
+            endDeferral_.prepared(now, mustEndAtOnce(), effects);
+        else
+            endDeferral_.look(now, mustEndAtOnce(), effects);
+        if (!endDeferral_.pending())
+            disarmEndTimer();
+    }
+
+    // Wakes the device thread when a release that waits is due.
+    void armEndTimer()
+    {
+        if (!endDeferral_.pending()) {
+            disarmEndTimer();
+            return;
+        }
+        if (endTimer_ == nil) {
+            endTimer_ = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0,
+                dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0));
+            if (endTimer_ == nil)
+                return;
+            // The handler holds the notification state, which outlives the
+            // sink's use of it, and never the sink: a firing that comes after
+            // the sink is gone finds nothing to wake.
+            const std::weak_ptr<NotificationFlags> weakNotifications =
+                notifications_;
+            dispatch_source_set_event_handler(endTimer_, ^{
+              if (const auto flags = weakNotifications.lock())
+                  flags->wake->notify();
+            });
+            dispatch_resume(endTimer_);
+        }
+        const auto delay = std::max(std::chrono::steady_clock::duration::zero(),
+            endDeferral_.deadline() - std::chrono::steady_clock::now());
+        dispatch_source_set_timer(endTimer_,
+            dispatch_time(DISPATCH_TIME_NOW,
+                std::chrono::duration_cast<std::chrono::nanoseconds>(delay)
+                    .count()),
+            DISPATCH_TIME_FOREVER, NSEC_PER_MSEC);
+    }
+
+    void disarmEndTimer() noexcept
+    {
+        if (endTimer_ != nil)
+            dispatch_source_set_timer(
+                endTimer_, DISPATCH_TIME_FOREVER, DISPATCH_TIME_FOREVER, 0);
+    }
+
+    void cancelEndTimer() noexcept
+    {
+        if (endTimer_ != nil) {
+            dispatch_source_cancel(endTimer_);
+            endTimer_ = nil;
+        }
     }
 
     /* A device reset ends the guest the earlier requests were about. What the
@@ -2119,6 +2290,9 @@ private:
      * only after this. */
     void silenceOutput() noexcept
     {
+        // The engine pauses here, so no release is left waiting to pause it.
+        endDeferral_.forget();
+        disarmEndTimer();
         state_->epoch.fetch_add(1, std::memory_order_acq_rel);
         @try {
             [player_ stop];
@@ -2185,6 +2359,10 @@ private:
     Conditions conditions_;
     Claim claim_;
     OutputPlan plan_;
+    // The end of a stream that waits for a start, and the timer that wakes
+    // the device thread when it is due.
+    ReleaseDeferral endDeferral_;
+    dispatch_source_t __strong endTimer_ {};
     // What the last look read: the mode in force (paused while the host
     // holds the guest), the session's epoch before the notifications were
     // drained, how many times the application had set the mode, and the

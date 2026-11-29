@@ -12,7 +12,8 @@ every guest it runs.
 
 ## Timing
 
-The transport worker runs the device and polls one descriptor, which the
+The transport worker (`uml-audio`) runs the device at user-initiated quality of
+service, never real-time, and polls one descriptor, which the
 device's `PeriodClock` owns. The clock is the only time base the device uses,
 so tests inject one and advance it by hand. The Apple output signals the worker
 from AVFAudio callbacks through a bounded completion ring, and the callback path
@@ -39,6 +40,18 @@ from an output problem. A stopped stream holds its queued periods; a released
 stream returns every queued period at once, as the Virtio sound specification
 requires.
 
+## Underruns
+
+The Apple output counts the times it ran out of the guest's sound while the
+guest played (`UnderrunWatch`): the player had consumed every period it was
+given, and the next one reached it more than one output cycle later, so it
+played silence in between. The output's completion handler only stores the
+time the player ran dry; the device's thread, which hands the periods in,
+counts, so nothing on the audio thread takes a lock. A stream that ends counts
+nothing. The count is a platform figure (`platform/audio_figures.hpp`), and the
+session record's history rows carry it as `underruns`
+([`../../runtime/session_record.hpp`](../../runtime/session_record.hpp)).
+
 ## Latency
 
 A completed period's status reports, as the device latency, how long its sound
@@ -47,6 +60,30 @@ still takes to be heard. The guest adds it to the frames it still has queued
 output consumed reports the output's own latency, including the IO cycle by
 which it reads ahead, measured whenever the output starts; a period nothing
 plays (paced, muted or released) reports 0.
+
+## Release
+
+A guest recovers from an underrun by stopping, releasing, preparing and
+starting its stream within about ten milliseconds, and Android's output standby
+releases the stream too. A release therefore stops the player and hands its
+periods back at once, and waits `ReleaseDeferral::bound` (400 ms) for a start
+before it pauses the engine and gives the audio session back (`front`; the
+`media` mode keeps the session). A start inside the bound finds the engine
+running and the session claimed, and asks the system for neither. The first
+release's time is the only one: a prepare or a further release of a stream that
+was not started again does not move it, so a stream that is prepared and never
+started ends at it like any other, and a start after that asks for the session
+again. A release that waits counts as a live stream for the session's plan, so
+that the media mode giving way to the front mode (the return from Picture in
+Picture) keeps the claim for the start that follows, and a claim the system took
+is given back by the end, after the engine's pause. What the release owes at
+once is done at once (`ReleaseDeferral::mustEndAtOnce`): the host's pause or
+hold, a session the output does not hold or the system took, an interruption, an
+output that did not run the stream (failed, muted or waiting for a route or a
+session, or an engine with no route to play on at the release), a stream set up
+again with new parameters, and a reset. macOS has no session, so there only the
+engine's pause waits. The device thread's timer wakes it at the deadline, and
+the sink cancels the timer when it is reset or destroyed.
 
 ## Interruptions on iOS
 
@@ -88,7 +125,7 @@ not in front, through the `AudioBackground` it gives the service
 The mode is applied on the device thread, and setting it wakes that thread.
 
 - `front` is the output as described above: a stream's release gives the audio
-  session back.
+  session back (see [Release](#release)).
 - `paused` plays nothing, holds no session and refuses to take one. The output
   hands its queued periods back unplayed and the device paces the guest on its
   clock, so the guest sees no error and the system can suspend the application
@@ -296,8 +333,9 @@ changes are absent, since nothing is played.
 
 `virtio-sound-protocol` (with the activity events), `virtio-sound-microphone`
 (over fakes, never opening the microphone or showing a prompt),
-`audio-background-hold` (the mode, the observer and the session lease over a
-fake session), `audio-mute-clock`, `audio-output-cycle`,
+`audio-background-hold` (the mode, the observer, the session lease and the
+release that waits for a start, over a fake session), `audio-mute-clock`, `audio-output-cycle`, `audio-underrun` (when the output has run dry),
+`audio-service-thread` (the worker's quality of service),
 `audio-session-category` (the session's category and options),
 `guest-virtio-sound-suspend` (a guest suspended under a playing and a paused
 stream, see [`../../../kernel/common/README.md`](../../../kernel/common/README.md))
