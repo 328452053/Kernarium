@@ -373,6 +373,17 @@ template<std::size_t Steps>
 		guest_memory, memory_limit, executors, x86_jit_cache_steps);
 }
 
+/* The whole-process budget a JIT run takes: the x86-64 runtime that carries
+ * the FEXCore JIT (`x86_64_jit`) gets J, every other JIT the gadget cache's
+ * budget. */
+[[nodiscard]] constexpr std::size_t jit_cache_budget(std::size_t guest_memory,
+	std::size_t memory_limit, unsigned executors, bool x86_64_jit) noexcept
+{
+	return x86_64_jit ?
+		x86_jit_cache_budget(guest_memory, memory_limit, executors) :
+		gadget_cache_budget(guest_memory, memory_limit, executors);
+}
+
 /* A, E_rest and S of `set` with the x86-64 JIT's step for `memory_limit`
  * added to E_rest: the launch set of a guest that runs on the x86-64 JIT. */
 template<std::size_t Steps>

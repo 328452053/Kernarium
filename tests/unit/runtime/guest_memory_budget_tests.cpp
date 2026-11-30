@@ -1436,6 +1436,29 @@ void theCacheAndTheLaunchSetCountTheSameStep()
 	}
 }
 
+/* The budget a JIT run takes follows the runtime that carries the JIT: the
+ * x86-64 runtime with the FEXCore JIT gets the step, every other runtime the
+ * gadget cache's budget. */
+void theJitBudgetFollowsTheRuntimeThatCarriesIt()
+{
+	for (const auto &device : x86_classes) {
+		const auto limit = static_cast<std::size_t>(
+			std::uint64_t{device.limit_mib} * mib);
+		for (unsigned vcpus = 1; vcpus <= 8; ++vcpus)
+			for (std::size_t guest = 512; guest <= 9152; guest += 64) {
+				require(budget::jit_cache_budget(guest * mib, limit, vcpus,
+						false) ==
+						budget::gadget_cache_budget(guest * mib, limit, vcpus),
+					"an arm64 JIT got the x86-64 step");
+				require(budget::jit_cache_budget(guest * mib, limit, vcpus,
+						true) ==
+						budget::x86_jit_cache_budget(guest * mib, limit,
+							vcpus),
+					"the x86-64 JIT did not get its budget");
+			}
+	}
+}
+
 } // namespace
 
 int main()
@@ -1509,6 +1532,8 @@ int main()
 		{"the-named-table-gives-the-step-from-the-threshold-and-nothing-below",
 			theNamedTableGivesTheStepFromTheThresholdAndNothingBelow},
 		{"nothing-but-the-x86-jit-sees-the-step", nothingButTheX86JitSeesTheStep},
+		{"the-jit-budget-follows-the-runtime-that-carries-it",
+			theJitBudgetFollowsTheRuntimeThatCarriesIt},
 		{"the-cache-and-the-launch-set-count-the-same-step",
 			theCacheAndTheLaunchSetCountTheSameStep},
 	};

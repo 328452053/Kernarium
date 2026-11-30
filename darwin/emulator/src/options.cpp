@@ -523,16 +523,19 @@ EmulatorOptions prepare_emulator_options(
 		/* Under a process limit (--memory-limit=, the variable or the
 		 * host's own) the JIT's cache is the gadget cache's budget, the
 		 * one the GPU budget counts and the iOS runtime passes
-		 * (runtime::jit_cache_budget_for). The limit is read as the run
-		 * will see it: the run publishes the option after this. */
+		 * (runtime::jit_cache_budget_for), and the x86-64 runtime's own
+		 * step above it. The limit is read as the run will see it: the
+		 * run publishes the option after this. */
 		const auto limit = static_cast<std::size_t>(
 			::uml::platform::prospective_process_memory_limit_bytes(
 				prepared.memory_limit_bytes));
 		prepared.jit_cache_budget = limit == 0 ?
 			prepared.guest_memory_bytes / 2U :
-			::uml::runtime::guest_memory::gadget_cache_budget(
+			::uml::runtime::guest_memory::jit_cache_budget(
 				prepared.guest_memory_bytes, limit,
-				prepared.guest_cpus);
+				prepared.guest_cpus,
+				DARWIN_UML_X86_64_USERSPACE_ONLY != 0 &&
+					DARWIN_UML_X86_64_JIT != 0);
 	}
 	return prepared;
 }

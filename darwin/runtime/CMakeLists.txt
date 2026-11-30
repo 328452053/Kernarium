@@ -13,7 +13,7 @@ add_library(uml_static_runtime OBJECT
     ${CMAKE_CURRENT_SOURCE_DIR}/static_guest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/x86_gadget_runtime.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/x86_runtime_support.cpp)
-# The seam to the macOS-only x86-64 JIT; no other product compiles it.
+# The seam to the x86-64 JIT; no other product compiles it.
 if(UML_X86_64_JIT_RUNTIME)
     target_sources(uml_static_runtime PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/x86_jit_runtime.cpp)
