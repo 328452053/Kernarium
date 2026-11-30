@@ -10,6 +10,9 @@ import Testing
 @MainActor
 private final class Log {
     var calls: [String] = []
+    /// The throttle and the vCPU raise in the order they were asked, with the
+    /// quiesce that must come after the end of both.
+    var lift: [String] = []
 }
 
 @MainActor
@@ -32,6 +35,7 @@ private final class PauseFake: PauseEffects {
     }
     func quiesceGuest(reason: String, until deadline: DispatchTime?) {
         log.calls.append("quiesce(\(reason),\(deadline == nil ? "nowait" : "wait"))")
+        log.lift.append("quiesce")
         quiesceDeadlines.append(deadline)
     }
     func resumeGuest(finished: @escaping @MainActor () -> Void) {
@@ -83,11 +87,19 @@ private final class MediaFake: MediaBackgroundEffects {
         return display == false
     }
     func setPageCacheTrimming(_ enabled: Bool) { log.calls.append("trim(\(enabled))") }
-    func setBackgroundThrottle(_ enabled: Bool) { log.calls.append("throttle(\(enabled))") }
+    func setBackgroundThrottle(_ enabled: Bool) {
+        log.calls.append("throttle(\(enabled))")
+        log.lift.append("throttle(\(enabled))")
+    }
+    func setBackgroundBoost(_ raised: Bool) { log.lift.append("boost(\(raised))") }
     func setMicrophoneClosed(_ closed: Bool) { log.calls.append(closed ? "mic(closed)" : "mic(open)") }
     func setAudioBackground(_ mode: AudioBackground) {
         log.calls.append("audio(\(["front", "paused", "media"][mode.rawValue]))")
     }
+    /// Every word the output was told about the media session's pause, in
+    /// order (not in the log, which the flows assert as a whole).
+    var mediaPausedWords: [Bool] = []
+    func setMediaSessionPaused(_ paused: Bool) { mediaPausedWords.append(paused) }
     func stopPictureInPicture() { log.calls.append("stop-window") }
     /// Every package a command was sent to, in order.
     var dispatchedTo: [String] = []
@@ -188,6 +200,8 @@ private struct Rig {
     let log: Log
     let settings: Settings
     let clock: GuestRunClock
+    /// The marker's directory, removed when the rig goes.
+    private let scratch: ScratchDirectory
 
     init(mode: BackgroundMode = .media) throws {
         log = Log()
@@ -197,10 +211,8 @@ private struct Rig {
         settings = Settings()
         settings.mode = mode
         clock = GuestRunClock()
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("andarium-pause-media-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        marker = PauseMarker(url: directory.appendingPathComponent("pause.json"))
+        scratch = try ScratchDirectory("andarium-pause-media-")
+        marker = PauseMarker(url: scratch.url.appendingPathComponent("pause.json"))
         let settings = settings
         let timers = timers
         controller = PauseController(
@@ -226,7 +238,11 @@ private struct Rig {
         controller.audioEvent(.outputStarted)
     }
 
-    func clearCalls() { log.calls.removeAll() }
+    var lift: [String] { log.lift }
+    func clearCalls() {
+        log.calls.removeAll()
+        log.lift.removeAll()
+    }
 
     /// Android's output goes to standby: the stream stops and is released, and
     /// the sound window that leaves runs out, so that nothing sounds.
@@ -428,6 +444,32 @@ struct PauseMediaEdgeTests {
         #expect(rig.calls == plainPause)
     }
 
+    /// A launch can turn the modes off (`BackgroundModeAvailability`): a guest
+    /// that stores each of the three choices has Pause in force, pauses at the edge whatever plays, and no
+    /// Now Playing card is planned for what Android shows.
+    @Test func withTheModesOffAGuestThatStoresAnyChoicePausesAndShowsNoCard() throws {
+        let offer = BackgroundModeOffer(mediaPassthrough: true, pictureInPicture: true, availability: .off)
+        for stored in BackgroundMode.allCases {
+            let inForce = offer.effective(stored)
+            let rig = try Rig(mode: inForce)
+            rig.play()
+            let state = rig.controller.mediaState
+            #expect(state.session != nil, "\(stored)")
+            #expect(NowPlayingPlan.make(state: state, mode: inForce, now: rig.timers.now) == nil, "\(stored)")
+            rig.controller.didEnterBackground()
+            #expect(rig.controller.phase == .paused, "\(stored)")
+            #expect(rig.calls == plainPause, "\(stored)")
+            #expect(rig.clock.isPaused, "\(stored)")
+        }
+        // The same walk with the modes on keeps Android running for the media
+        // it stored, so the rows above prove the switch and not the rig.
+        let on = BackgroundModeOffer(mediaPassthrough: true, pictureInPicture: true, availability: .on)
+        let rig = try Rig(mode: on.effective(.media))
+        rig.play()
+        rig.controller.didEnterBackground()
+        #expect(rig.controller.phase == .media)
+    }
+
     @Test func thePictureInPictureModePausesWhereNoWindowCanShow() throws {
         let rig = try Rig(mode: .pictureInPicture)
         rig.play()
@@ -606,8 +648,10 @@ struct PauseMediaEdgeTests {
     @Test func aControllerWithNoMediaIsAsItWas() throws {
         let log = Log()
         let effects = PauseFake(log)
-        let marker = PauseMarker(url: FileManager.default.temporaryDirectory
-            .appendingPathComponent("andarium-no-media-\(UUID().uuidString)/pause.json"))
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("andarium-no-media-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let marker = PauseMarker(url: directory.appendingPathComponent("pause.json"))
         let controller = PauseController(effects: effects, marker: marker, spaceWait: { _ in })
         controller.guestDidStart()
         controller.mediaSessionDidChange(musicSession())
@@ -1288,6 +1332,281 @@ struct PauseMediaGraceTests {
 /// A guest that runs behind the screen is throttled only while no sound
 /// reaches the output: the sound path has about 20 ms of slack, which vCPUs at
 /// background priority do not keep.
+// MARK: The word that the media session is paused
+
+/// The output is told that the kept card says paused (it rests its engine for
+/// the guest's silence), after the guest's own answer and in the media mode
+/// only.
+@MainActor
+struct PauseMediaRestWordTests {
+    @Test func aSessionThatPlaysIsToldNothing() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.timers.advance(by: 30)
+        #expect(rig.media.mediaPausedWords.isEmpty)
+    }
+
+    @Test func theGuestsAnswerThatItPausedTellsTheOutputOnce() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.paused))
+        #expect(rig.media.mediaPausedWords == [true])
+        rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.paused, positionMs: 2_000))
+        rig.timers.advance(by: 5)
+        #expect(rig.media.mediaPausedWords == [true])
+    }
+
+    @Test func aTapAloneTellsTheOutputNothing() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.remoteCommand(.pause)
+        #expect(rig.calls.contains("dispatch(pause)"))
+        #expect(rig.media.mediaPausedWords.isEmpty)
+        // The guest's word follows, and the output hears it then.
+        rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.paused))
+        #expect(rig.media.mediaPausedWords == [true])
+    }
+
+    @Test func theGuestPlayingAgainWithdrawsIt() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.paused))
+        rig.controller.audioEvent(.outputStopped)
+        rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.playing))
+        rig.controller.audioEvent(.outputStarted)
+        #expect(rig.media.mediaPausedWords == [true, false])
+    }
+
+    @Test func aSessionThatEndsWithdrawsIt() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.paused))
+        rig.controller.mediaSessionDidChange(nil)
+        #expect(rig.media.mediaPausedWords == [true, false])
+    }
+
+    @Test func theQuiesceWithdrawsIt() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.paused))
+        rig.timers.advance(by: 11)
+        #expect(rig.controller.phase == .paused)
+        #expect(rig.calls.contains("audio(paused)"))
+        #expect(rig.media.mediaPausedWords == [true, false])
+    }
+
+    @Test func theReturnToTheFrontWithdrawsIt() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.paused))
+        rig.controller.willEnterForeground()
+        #expect(rig.calls.contains("audio(front)"))
+        #expect(rig.media.mediaPausedWords == [true, false])
+    }
+
+    @Test func aGuestThatRestartsWithdrawsIt() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.paused))
+        rig.controller.guestDidRestart()
+        #expect(rig.media.mediaPausedWords == [true, false])
+    }
+
+    @Test func aGuestThatEndsWithdrawsIt() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.paused))
+        rig.controller.guestDidEnd()
+        #expect(rig.media.mediaPausedWords == [true, false])
+    }
+
+    @Test func aPausedSessionInTheFrontIsToldNothing() throws {
+        let rig = try Rig()
+        rig.play()
+        rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.paused))
+        #expect(rig.media.mediaPausedWords.isEmpty)
+    }
+
+    /// With the background modes off (`BackgroundModeAvailability.off`) the
+    /// mode in force is Pause for every stored choice: no card is planned (and
+    /// the plan carries the remote commands, so none is enabled), no remote
+    /// command reaches Android, and the output is never told the session is
+    /// paused, exactly as for a guest that stores Pause.
+    @Test func withTheModesOffThereIsNoCardNoRemoteCommandAndNoLevel() throws {
+        let offer = BackgroundModeOffer(mediaPassthrough: true, pictureInPicture: true, availability: .off)
+        for stored in BackgroundMode.allCases {
+            let inForce = offer.effective(stored)
+            let rig = try Rig(mode: inForce)
+            rig.play()
+            rig.controller.didEnterBackground()
+            rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.paused))
+            rig.timers.advance(by: 30)
+            let state = rig.controller.mediaState
+            #expect(NowPlayingPlan.make(state: state, mode: inForce, now: rig.timers.now) == nil, "\(stored)")
+            #expect(!NowPlayingPlan.showsPaused(state: state, mode: inForce, now: rig.timers.now), "\(stored)")
+            rig.clearCalls()
+            for command in [RemoteCommand.play, .pause, .togglePlayPause, .nextTrack] {
+                rig.controller.remoteCommand(command)
+            }
+            #expect(!rig.calls.contains { $0.hasPrefix("dispatch") }, "\(stored)")
+            #expect(rig.media.mediaPausedWords.isEmpty, "\(stored)")
+        }
+        // The same walk with the modes on tells the output, so that the rows
+        // above prove the switch and not the rig.
+        let on = BackgroundModeOffer(mediaPassthrough: true, pictureInPicture: true, availability: .on)
+        let rig = try Rig(mode: on.effective(.media))
+        rig.leaveWhilePlaying()
+        rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.paused))
+        #expect(rig.media.mediaPausedWords == [true])
+    }
+
+    /// A session that says it plays while its sound is silent (a long quiet
+    /// passage, a track gap) is not one that paused: the card may say paused
+    /// for it, the output is told nothing and keeps playing its silence.
+    @Test func aPlayingSessionsLongSilentPassageIsToldNothing() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.mediaSessionDidChange(musicSession())
+        rig.controller.audioEvent(.silence)
+        rig.timers.advance(by: 120)
+        #expect(rig.media.mediaPausedWords.isEmpty)
+        rig.controller.mediaSessionDidChange(musicSession(positionMs: 90_000))
+        rig.timers.advance(by: 120)
+        #expect(rig.media.mediaPausedWords.isEmpty)
+    }
+
+    /// The application ends: the output is told the rest is over, and what the
+    /// guest says after the quiesce does not begin one again.
+    @Test func theQuiesceAtTerminationWithdrawsItAndItStaysWithdrawn() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.paused))
+        #expect(rig.media.mediaPausedWords == [true])
+        rig.controller.willTerminate()
+        #expect(rig.media.mediaPausedWords == [true, false])
+        rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.paused, positionMs: 5_000))
+        rig.timers.advance(by: 30)
+        #expect(rig.media.mediaPausedWords == [true, false])
+    }
+
+    @Test func thePauseModeTellsNothing() throws {
+        let rig = try Rig(mode: .pause)
+        rig.play()
+        rig.controller.didEnterBackground()
+        rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.paused))
+        #expect(rig.media.mediaPausedWords.isEmpty)
+    }
+}
+
+/// What the person asked of the session stands for the next Toggle until the
+/// guest answers or the bound passes: a frame that only carries news of the
+/// state the host saw does not drop it, and a Play that waits in a wake counts.
+@MainActor
+struct PauseMediaToggleIntentTests {
+    @Test func aNewFrameOfThePlayingSessionBetweenTwoTogglesDoesNotAskForThePauseTwice() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.clearCalls()
+        rig.controller.remoteCommand(.togglePlayPause)
+        // Android has not obeyed yet: a title and a position of the session
+        // that still says playing.
+        rig.controller.mediaSessionDidChange(musicSession(title: "Next", positionMs: 2_500))
+        rig.controller.remoteCommand(.togglePlayPause)
+        #expect(rig.calls == ["dispatch(pause)", "dispatch(play)"])
+    }
+
+    @Test func aReReadOfTheHeldFrameBetweenTwoTogglesDoesNotAskForThePauseTwice() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.mediaSessionDidChange(musicSession(source: .bridge, frame: 1))
+        rig.clearCalls()
+        rig.controller.remoteCommand(.togglePlayPause)
+        rig.controller.mediaSessionDidChange(musicSession(source: .bridge, frame: 1))
+        rig.controller.remoteCommand(.togglePlayPause)
+        #expect(rig.calls == ["dispatch(pause)", "dispatch(play)"])
+    }
+
+    @Test func aFrameThatAnswersThePauseAndThenContradictsItFollowsTheSession() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.clearCalls()
+        rig.controller.remoteCommand(.togglePlayPause)
+        rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.paused))
+        // The person plays in Android's own app right after: the next Toggle
+        // pauses.
+        rig.controller.mediaSessionDidChange(musicSession(positionMs: 3_000))
+        rig.controller.remoteCommand(.togglePlayPause)
+        #expect(rig.calls.filter { $0.hasPrefix("dispatch") } == ["dispatch(pause)", "dispatch(pause)"])
+    }
+
+    @Test func aFrameOfAnotherSessionEndsTheIntent() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.clearCalls()
+        rig.controller.remoteCommand(.togglePlayPause)
+        rig.controller.mediaSessionDidChange(musicSession(package: "com.example.other"))
+        rig.controller.remoteCommand(.togglePlayPause)
+        #expect(rig.media.dispatchedTo.suffix(2) == ["com.example.music", "com.example.other"])
+        #expect(rig.calls == ["dispatch(pause)", "dispatch(pause)"])
+    }
+
+    @Test func theBoundStillEndsAnIntentThatNothingAnswered() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.clearCalls()
+        rig.controller.remoteCommand(.togglePlayPause)
+        rig.controller.mediaSessionDidChange(musicSession(title: "Next"))
+        rig.timers.advance(by: MediaState.commandBound + 0.1)
+        rig.controller.remoteCommand(.togglePlayPause)
+        #expect(rig.calls == ["dispatch(pause)", "dispatch(pause)"])
+    }
+
+    /// The guest is paused behind the edge: the first Toggle wakes it with a
+    /// Play that waits for the resume.
+    private func wakeByAToggle(_ rig: Rig, actions: MediaActions = [.play, .pause, .skipToNext]) {
+        rig.leaveWhilePlaying()
+        rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.paused, actions: actions))
+        rig.timers.advance(by: 11)
+        rig.clearCalls()
+        rig.controller.remoteCommand(.togglePlayPause)
+    }
+
+    @Test func twoTogglesDuringAWakeAreAPlayAndAPauseThatCancelsIt() throws {
+        let rig = try Rig()
+        wakeByAToggle(rig)
+        rig.controller.remoteCommand(.togglePlayPause)
+        rig.effects.pendingResume?()
+        #expect(!rig.calls.contains("dispatch(play)"))
+        #expect(rig.controller.phase == .paused)
+    }
+
+    @Test func threeTogglesDuringAWakeSendOnePlay() throws {
+        let rig = try Rig()
+        wakeByAToggle(rig)
+        rig.controller.remoteCommand(.togglePlayPause)
+        rig.controller.remoteCommand(.togglePlayPause)
+        rig.effects.pendingResume?()
+        #expect(rig.calls.filter { $0 == "dispatch(play)" }.count == 1)
+    }
+
+    @Test func aStopThatCancelsTheWakesPlayCountsAsAskedForTheNextToggle() throws {
+        let rig = try Rig()
+        wakeByAToggle(rig, actions: [.play, .pause, .stop, .skipToNext])
+        rig.controller.remoteCommand(.stop)
+        rig.controller.remoteCommand(.togglePlayPause)
+        rig.effects.pendingResume?()
+        #expect(rig.calls.filter { $0 == "dispatch(play)" }.count == 1)
+    }
+
+    @Test func aSecondToggleOfASessionThatOffersNoPauseLeavesTheWakesPlayAlone() throws {
+        let rig = try Rig()
+        wakeByAToggle(rig, actions: [.play, .skipToNext])
+        rig.controller.remoteCommand(.togglePlayPause)
+        rig.effects.pendingResume?()
+        #expect(rig.calls.filter { $0 == "dispatch(play)" }.count == 1)
+    }
+}
+
 @MainActor
 struct PauseMediaThrottleTests {
     @Test func aGuestThatPlaysKeepsFullSpeedBehindTheEdgeAndAfterEverySessionFrame() throws {
@@ -1541,7 +1860,10 @@ struct PauseMediaRemoteTests {
         let dispatched = rig.calls.filter { $0.hasPrefix("dispatch") }
         #expect(Array(dispatched.prefix(3)) == ["dispatch(play)", "dispatch(next)", "dispatch(previous)"])
         #expect(dispatched.count == 4)
-        // Once the guest is back a command goes straight on.
+        // Once the guest is back a command goes straight on. The Play that
+        // went out stands for its bound as what the session will do, so the
+        // Toggle comes after it.
+        rig.timers.advance(by: MediaState.commandBound + 0.5)
         rig.clearCalls()
         rig.controller.remoteCommand(.togglePlayPause)
         #expect(rig.calls == ["dispatch(play)"])
@@ -3137,5 +3459,108 @@ struct PauseMediaPlayLiftTests {
         #expect(rig.calls == ["dispatch(play)"])
         rig.timers.advance(by: 30)
         #expect(rig.calls == ["dispatch(play)"])
+    }
+}
+
+// MARK: The raise of the vCPUs' quality of service
+
+/// The vCPUs run at the user-initiated quality of service exactly while the
+/// throttle is lifted for a guest that runs unseen: it is asked after the
+/// throttle's end and before the throttle's start, and ends before the guest is
+/// quiesced, returned to the foreground or ended.
+@MainActor
+struct PauseMediaBoostTests {
+    @Test func soundAtTheEdgeRaisesTheVcpusAndTheReturnGivesThemBack() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        #expect(rig.lift == ["boost(true)"])
+        #expect(rig.controller.isBoosted && !rig.controller.isThrottled)
+        rig.clearCalls()
+        rig.controller.willEnterForeground()
+        #expect(rig.lift == ["boost(false)"])
+        #expect(!rig.controller.isBoosted)
+    }
+
+    @Test func silenceEndsTheRaiseBeforeTheThrottleAndSoundBringsBackTheRaiseAfterTheThrottlesEnd() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.clearCalls()
+        rig.controller.audioEvent(.silence)
+        #expect(rig.lift == ["boost(false)", "throttle(true)"])
+        #expect(rig.controller.isThrottled && !rig.controller.isBoosted)
+        rig.controller.audioEvent(.sound)
+        #expect(rig.lift == ["boost(false)", "throttle(true)", "throttle(false)", "boost(true)"])
+        #expect(!rig.controller.isThrottled && rig.controller.isBoosted)
+    }
+
+    /// The page cache is trimmed with the measures and for as long as they
+    /// stand, as it was before the raise: the throttle's start and end during a
+    /// stay, which the sound decides, ask no trim, and the return asks it off.
+    @Test func theTrimStandsWithTheMeasuresWhateverTheSoundDoes() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        let trimAndThrottle = { rig.calls.filter { $0.hasPrefix("trim") || $0.hasPrefix("throttle") } }
+        #expect(trimAndThrottle() == ["trim(true)"])
+        rig.clearCalls()
+        rig.controller.audioEvent(.silence)
+        #expect(trimAndThrottle() == ["throttle(true)"])
+        rig.controller.audioEvent(.sound)
+        #expect(trimAndThrottle() == ["throttle(true)", "throttle(false)"])
+        rig.clearCalls()
+        rig.controller.willEnterForeground()
+        #expect(trimAndThrottle() == ["trim(false)"])
+    }
+
+    @Test func aThrottledGuestIsNeverRaised() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.standby()
+        rig.clearCalls()
+        rig.timers.advance(by: 0.5)
+        #expect(rig.controller.isThrottled && !rig.controller.isBoosted)
+        #expect(rig.lift.isEmpty)
+        // A guest that never played behind the edge is throttled and not raised.
+        let silent = try Rig()
+        silent.controller.didEnterBackground()
+        #expect(!silent.lift.contains("boost(true)"))
+    }
+
+    @Test func theRaiseEndsBeforeTheQuiesce() throws {
+        // Sound stops: the grace throttles, and the quiesce follows it; the raise
+        // has long ended. Every other way to a quiesce is held to the same by the
+        // model (`MediaModelTests`, I2).
+        let quiesced = try Rig()
+        quiesced.leaveWhilePlaying()
+        quiesced.standby()
+        quiesced.clearCalls()
+        quiesced.timers.advance(by: 10.1)
+        let order = quiesced.lift
+        let quiesce = try #require(order.firstIndex(of: "quiesce"))
+        #expect(!order[..<quiesce].contains("boost(true)"))
+        #expect(!quiesced.controller.isBoosted)
+    }
+
+    @Test func aGuestThatEndsOrRestartsLeavesNothingRaised() throws {
+        let ended = try Rig()
+        ended.leaveWhilePlaying()
+        ended.clearCalls()
+        ended.controller.guestDidEnd()
+        #expect(ended.lift == ["boost(false)"])
+        #expect(!ended.controller.isBoosted)
+        // The new kernel's vCPUs have no raise: the old one ends before the
+        // throttle that the restart applies again.
+        let restarted = try Rig()
+        restarted.leaveWhilePlaying()
+        restarted.clearCalls()
+        restarted.controller.guestDidRestart()
+        #expect(restarted.lift == ["boost(false)", "throttle(true)"])
+        #expect(!restarted.controller.isBoosted)
+    }
+
+    @Test func aGuestInTheForegroundIsNeverRaised() throws {
+        let rig = try Rig()
+        rig.play()
+        #expect(rig.lift.isEmpty)
+        #expect(!rig.controller.isBoosted)
     }
 }

@@ -15,16 +15,30 @@ import UIKit
 ///         xcodebuild test -scheme Andarium -destination 'platform=iOS Simulator,id=<simulator>' \
 ///         -only-testing:AndariumTests/MediaBackgroundGuestTests
 ///
+/// The class touches a guest only when the run names an isolated test
+/// instance (`ANDARIUM_GUEST_INSTANCE`, as the launch parses it): its cases
+/// set the guest's background choice, start it, and write Android's set-up
+/// flags, which no person's own guest may ever receive. Without one, a case
+/// does nothing and says so.
+///
+/// The two modes are offered unless the launch turns them off
+/// (`ANDARIUM_BACKGROUND_MODES=off`), so each case that keeps a guest running
+/// turns them on in its model, whatever the launch says.
+///
 /// The image's music player plays a tone the test writes to the guest's
-/// storage. The cases of the edge use an image of today, which has no media
-/// reader tool, so a test that needs the passthrough offered says so itself and
-/// reads through `DumpMediaSource`, which is how these tests see Android's
-/// session; the test of the gate leaves the model as a release has it. The one
+/// storage. The accepted image carries the media reader tool (every release
+/// from r30 on), so each case states what its model says of the passthrough:
+/// the cases of the edge say it is offered and read through `DumpMediaSource`,
+/// which is how these tests see Android's session, and the test of the gate
+/// says it is not, as the model of an image without the tool has it. The one
 /// case of the tool (`theMediaReaderToolOfTheImageGivesTheSessionItsPictureAndSeeking`,
 /// opt in with `TEST_RUNNER_ANDARIUM_MEDIA_BRIDGE_TESTS=1`) needs an image that
-/// carries it. What proves a guest is kept is that it answers adb and its CPU
-/// time goes on while the application is away; what proves one is held is that
-/// nothing answers and the CPU time stands still.
+/// carries it. A fresh test instance has not finished Android's setup, and
+/// Android drops media keys until it has (`playTone` completes it), so a
+/// command from iOS reaches the player only then. What proves a guest is kept
+/// is that it answers adb and its CPU time goes on while the application is
+/// away; what proves one is held is that nothing answers and the CPU time
+/// stands still.
 ///
 /// A Simulator run is silent: the scheme asks the runtime for its null audio
 /// output, whose activity events, which are what these tests read, are the real
@@ -32,26 +46,36 @@ import UIKit
 @Suite(.serialized)
 @MainActor
 struct MediaBackgroundGuestTests {
-    private static var enabled: Bool {
-        ProcessInfo.processInfo.environment["ANDARIUM_MEDIA_BACKGROUND_TESTS"] == "1"
+    /// Whether the run names an isolated test instance, parsed as the launch
+    /// parses it: a malformed name is none.
+    private static var isolatedInstance: Bool {
+        AppEntry.fromArguments().overrides.instance != nil
     }
 
-    private static var bridgeEnabled: Bool {
-        ProcessInfo.processInfo.environment["ANDARIUM_MEDIA_BRIDGE_TESTS"] == "1"
+    /// Whether a case behind `switchName` may touch a guest: its switch is on
+    /// and the run names an isolated instance. A run that asks for a case but
+    /// names no instance says that nothing ran.
+    private static func optedIn(_ switchName: String) -> Bool {
+        guard ProcessInfo.processInfo.environment[switchName] == "1" else { return false }
+        guard isolatedInstance else {
+            print("MEDIA_BG: \(switchName)=1 without an isolated test instance (ANDARIUM_GUEST_INSTANCE): no guest was touched")
+            return false
+        }
+        return true
     }
+
+    private static var enabled: Bool { optedIn("ANDARIUM_MEDIA_BACKGROUND_TESTS") }
+
+    private static var bridgeEnabled: Bool { optedIn("ANDARIUM_MEDIA_BRIDGE_TESTS") }
 
     /// The case of the held GPU (`aHeldGPUDoesNotStallAndroidsUIWhileMediaKeepsPlaying`)
     /// has its own switch, since it stays a minute and a half in the
     /// background; the opt-in above does not run it.
-    private static var gpuHoldEnabled: Bool {
-        ProcessInfo.processInfo.environment["ANDARIUM_GPU_HOLD_TESTS"] == "1"
-    }
+    private static var gpuHoldEnabled: Bool { optedIn("ANDARIUM_GPU_HOLD_TESTS") }
 
     /// The long stay of the same case (`aLongStayWithTheGPUHeldLeavesAndroidsUIAlone`)
     /// has its own: it takes a quarter of an hour or more.
-    private static var longStayEnabled: Bool {
-        ProcessInfo.processInfo.environment["ANDARIUM_MEDIA_LONG_STAY"] == "1"
-    }
+    private static var longStayEnabled: Bool { optedIn("ANDARIUM_MEDIA_LONG_STAY") }
 
     /// How long the long stay lasts, in seconds (900 to 1,200, 1,020 by
     /// default).
@@ -68,6 +92,10 @@ struct MediaBackgroundGuestTests {
 
     private static let player = "org.lineageos.twelve"
     private static let tone = "/sdcard/Music/probe-tone.wav"
+    /// What the guest's own setup would have set, so that Android takes media
+    /// keys from the test's instance (the same two settings the Files cases
+    /// of `GuestFilesGuestTests` put).
+    private static let completeSetup = "settings put global device_provisioned 1; settings put secure user_setup_complete 1"
 
     /// A reader that sees no session whatever plays: the case of a game, whose
     /// sound reaches the output with no media session behind it.
@@ -87,6 +115,7 @@ struct MediaBackgroundGuestTests {
         try await withAndroidGuest(cleanupCommand: Self.cleanup, prepare: { model in
             offered = model.mediaPassthroughOffered
             model.mediaPassthroughOffered = true
+            model.backgroundModes = .on
             model.guest?.background = .media
             runtime = try #require(model.driver as? LiveRuntime)
             runtime?.makeMediaSource = { DumpMediaSource(shell: AdbGuestShell(operations: $0)) }
@@ -156,6 +185,7 @@ struct MediaBackgroundGuestTests {
         try await withAndroidGuest(cleanupCommand: Self.cleanup, prepare: { model in
             offered = model.mediaPassthroughOffered
             model.mediaPassthroughOffered = true
+            model.backgroundModes = .on
             model.guest?.background = .media
             runtime = try #require(model.driver as? LiveRuntime)
             runtime?.makeMediaSource = { _ in NoSession() }
@@ -186,9 +216,12 @@ struct MediaBackgroundGuestTests {
         var offered = false
         defer { Self.restore(runtime, offered: offered) }
         try await withAndroidGuest(cleanupCommand: Self.cleanup, prepare: { model in
-            // The model as a release has it: the image's manifest says no
-            // bridge and no client exists. The person's choice is Media.
+            // The model of an image whose manifest says no bridge, which the
+            // staged image no longer is: no client exists. The person's
+            // choice is Media.
             offered = model.mediaPassthroughOffered
+            model.mediaPassthroughOffered = false
+            model.backgroundModes = .on
             model.guest?.background = .media
             runtime = try #require(model.driver as? LiveRuntime)
         }) { model, operations in
@@ -196,7 +229,11 @@ struct MediaBackgroundGuestTests {
             let driver = try #require(model.driver)
             #expect(!model.mediaPassthroughOffered)
             #expect(runtime.effectiveBackgroundMode == .pause)
-            #expect(!runtime.media.active && runtime.media.channel == nil && runtime.media.session == nil)
+            // The audio-session observer exists on every image (it is no part
+            // of the passthrough; `LiveMediaGateTests`): the reader, the
+            // channel and the card are not.
+            #expect(!runtime.media.active && runtime.media.channel == nil)
+            #expect(runtime.media.session != nil)
             try await Self.playTone(operations)
             try await Self.requireSound(runtime)
             Self.leave()
@@ -261,6 +298,7 @@ struct MediaBackgroundGuestTests {
         try await withAndroidGuest(cleanupCommand: Self.cleanup, prepare: { model in
             offered = model.mediaPassthroughOffered
             model.mediaPassthroughOffered = true
+            model.backgroundModes = .on
             model.guest?.background = .media
             runtime = try #require(model.driver as? LiveRuntime)
             runtime?.makeMediaSource = { DumpMediaSource(shell: AdbGuestShell(operations: $0)) }
@@ -390,6 +428,96 @@ struct MediaBackgroundGuestTests {
         }
     }
 
+    /// A client of the guest that starts while the GPU is held (the image's
+    /// EGL probe, which creates a context and draws) and then the trim of
+    /// SystemUI's and the launcher's render threads, whose `glFinish` at a
+    /// context's teardown is what an app's finalizer waits for (a person's
+    /// phone lost an app to that wait). Both render threads answer within two
+    /// seconds of the trim, the probe finishes at the return, and the two
+    /// processes are not replaced. A client's request the host cannot answer
+    /// while it holds the GPU waits behind the ones it can, not the other way
+    /// round.
+    ///
+    /// It needs `TEST_RUNNER_ANDARIUM_GPU_HOLD_TESTS=1`.
+    @Test(.timeLimit(.minutes(15)))
+    func aClientStartedWhileTheGPUIsHeldDoesNotKeepTheRenderThreadsWaiting() async throws {
+        guard Self.gpuHoldEnabled else { return }
+        var runtime: LiveRuntime?
+        var offered = false
+        defer { Self.restore(runtime, offered: offered) }
+        try await withAndroidGuest(cleanupCommand: Self.cleanup, prepare: { model in
+            offered = model.mediaPassthroughOffered
+            model.mediaPassthroughOffered = true
+            model.backgroundModes = .on
+            model.guest?.background = .media
+            runtime = try #require(model.driver as? LiveRuntime)
+            runtime?.makeMediaSource = { DumpMediaSource(shell: AdbGuestShell(operations: $0)) }
+        }) { model, operations in
+            let runtime = try #require(runtime)
+            try await Self.playTone(operations)
+            try await Self.requireSound(runtime)
+            let before = try await Self.uiState(operations)
+            let answeringBefore = try await Self.renderThreadsAnswer(operations)
+            Self.say("in front: \(before); render threads answer: \(answeringBefore)")
+            try #require(before.pids.count == Self.uiPackages.count, "SystemUI and the launcher are not both running: \(before)")
+
+            Self.leave()
+            try #require(
+                await Self.eventually(.seconds(60)) { runtime.pause.phase == .media },
+                "the guest was not kept: \(runtime.pause.phase) \(Self.soundState())")
+            try await Task.sleep(for: .seconds(8))
+
+            // The client starts, as an app does while the screen is off, and
+            // its first requests reach the held GPU.
+            let probeOutput = "/data/local/tmp/egl-probe.out"
+            let started = try await operations.shell(
+                "rm -f \(probeOutput); (nohup sh -c 'kernarium_egl_configs > \(probeOutput) 2>&1; echo rc=$? >> \(probeOutput)' > /dev/null 2>&1 &); sleep 1; echo started",
+                limit: .seconds(30))
+            try #require(started.text.contains("started"), "the probe did not start: \(started.text)")
+            try await Task.sleep(for: .seconds(5))
+
+            // The trim a stopped app gets, and the two seconds a render thread has.
+            let trim = Self.uiPackages.map { "am send-trim-memory --user 0 \($0) RUNNING_CRITICAL 2>&1" }.joined(separator: "; ")
+            let trimmed = try await operations.shell(trim, limit: .seconds(60))
+            Self.say("trim: rc \(String(describing: trimmed.exitCode)) \(trimmed.text.replacingOccurrences(of: "\n", with: " | "))")
+            try await Task.sleep(for: .seconds(2))
+            let answering = try await Self.renderThreadsAnswer(operations)
+            Self.say("2 s after the trim: render threads answer: \(answering)")
+            #expect(answering.count == Self.uiPackages.count && answering.values.allSatisfy { $0 },
+                    "a render thread waits for the held GPU after the trim: \(answering)")
+            // Not a call that took a moment: it answers again a few seconds later.
+            try await Task.sleep(for: .seconds(3))
+            let answeringLater = try await Self.renderThreadsAnswer(operations)
+            Self.say("5 s after the trim: render threads answer: \(answeringLater)")
+            #expect(answeringLater.count == Self.uiPackages.count && answeringLater.values.allSatisfy { $0 },
+                    "a render thread waits for the held GPU five seconds after the trim: \(answeringLater)")
+
+            // The return: the probe finishes, and nothing was replaced.
+            Self.returnToForeground()
+            try #require(
+                await Self.eventually(.seconds(60)) { runtime.pause.phase == .foreground },
+                "no foreground: \(runtime.pause.phase)")
+            var output = ""
+            let deadline = ContinuousClock.now + .seconds(60)
+            while ContinuousClock.now < deadline {
+                output = try await operations.shell("cat \(probeOutput)", limit: .seconds(30)).text
+                if output.contains("rc=") { break }
+                try await Task.sleep(for: .seconds(2))
+            }
+            Self.say("probe output after the return: \(output.replacingOccurrences(of: "\n", with: " | "))")
+            #expect(output.contains("rc=0") && output.contains("result: ok"), "the probe did not finish well: \(output)")
+            _ = try? await operations.shell("rm -f \(probeOutput)", limit: .seconds(30))
+
+            let after = try await Self.uiState(operations)
+            let answeringAfter = try await Self.renderThreadsAnswer(operations)
+            Self.say("after the return: \(after); render threads answer: \(answeringAfter)")
+            #expect(answeringAfter.values.allSatisfy { $0 }, "a render thread does not answer after the return: \(answeringAfter)")
+            #expect(after.pids == before.pids, "SystemUI or the launcher was replaced: \(before.pids) -> \(after.pids)")
+            #expect(after.crashRecords == before.crashRecords && after.crashEvents == before.crashEvents,
+                    "new crash or ANR records: \(before.crashRecords) / \(before.crashEvents) -> \(after.crashRecords) / \(after.crashEvents)")
+        }
+    }
+
     /// On an image that carries the media reader tool, with the application's
     /// own client (nothing is replaced): the host reads the session through
     /// the tool, which gives what `dumpsys` cannot (the duration, so the
@@ -410,6 +538,7 @@ struct MediaBackgroundGuestTests {
             // the other cases do; a release's manifest says it itself.
             offered = model.mediaPassthroughOffered
             model.mediaPassthroughOffered = true
+            model.backgroundModes = .on
             model.guest?.background = .media
             runtime = try #require(model.driver as? LiveRuntime)
             runtime?.makeMediaSource = { operations in
@@ -492,6 +621,10 @@ struct MediaBackgroundGuestTests {
     /// with no media session; the session is the one the library's own
     /// "Play random songs" button makes, which the test presses.
     private static func playTone(_ operations: AdbGuestOperations, lasting seconds: Int = 600) async throws {
+        // A fresh instance reads `device_provisioned` and `user_setup_complete`
+        // as 0, and Android then drops media keys ("user setup is in
+        // progress") while the dispatch still exits 0.
+        _ = try await operations.shell(completeSetup, limit: .seconds(30))
         var listing = ""
         for _ in 0..<3 where !listing.contains("probe-tone.wav") {
             let prepared = try await operations.shell(
@@ -705,6 +838,7 @@ struct MediaBackgroundGuestTests {
     /// out here too (it does nothing in the foreground).
     private static func restore(_ runtime: LiveRuntime?, offered: Bool) {
         runtime?.model?.mediaPassthroughOffered = offered
+        runtime?.model?.backgroundModes = BackgroundModesLaunch.availability(in: ProcessInfo.processInfo.environment)
         runtime?.makeMediaSource = LiveRuntime.productionMediaSource
         returnToForeground()
     }

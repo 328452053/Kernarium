@@ -9,9 +9,10 @@
  * a request for the JIT, which 51 no longer does (KERNARIUM_RUNTIME_ENGINE_);
  * 52 adds hold_gpu_when_idle at the end of the table; 53 adds
  * android_display_edges to the boot request and set_android_display_edges at
- * the end of the table; 54 adds the x86-64 guest flavour; 55 adds the image
- * boot request's fields to the boot request. */
-#define KERNARIUM_RUNTIME_API_VERSION 55U
+ * the end of the table; 54 adds set_background_qos at the end of the table;
+ * 55 adds set_audio_media_paused at the end of the table; 56 adds the x86-64
+ * guest flavour; 57 adds the image boot request's fields to the boot request. */
+#define KERNARIUM_RUNTIME_API_VERSION 57U
 
 #if defined(__OBJC__)
 @class MTKView;
@@ -27,7 +28,7 @@ extern "C" {
 /* What the framework's embedded kernel boots. One framework carries exactly
  * one flavour, because the kernel ELF is fixed in its signed carrier.
  *
- * KERNARIUM_RUNTIME_GUEST_LINUX_X86_64 (runtime API 54) is a Linux guest whose
+ * KERNARIUM_RUNTIME_GUEST_LINUX_X86_64 (runtime API 56) is a Linux guest whose
  * userspace is x86-64, run on the gadget engine. It boots as a Linux guest
  * does, from rootfs_path and overlay_path, and its framework is named
  * KRuntime_X86_64_*. */
@@ -132,7 +133,7 @@ enum {
  * guest's writable layer, so a disk that must persist is never passed there
  * (the image shape below has a data disk of its own).
  *
- * Image guests (runtime API 55) supply image_path, an EROFS image that the
+ * Image guests (runtime API 57) supply image_path, an EROFS image that the
  * guest mounts read-only as its root, and data_disk_path, the guest's
  * persistent disk. The guest boots the image's own init, image_init (an
  * absolute path inside the image, or null for the kernel's own search), with no
@@ -681,6 +682,22 @@ typedef int (*kernarium_runtime_set_frame_sink_function)(
  * the number of threads changed, or a negative value if the threads could not
  * be listed. */
 typedef int (*kernarium_runtime_set_background_throttle_function)(int enabled);
+/* Raises the guest's vCPU threads to the system's user-initiated quality of
+ * service (nonzero), or gives them back the one they had (zero). The
+ * application raises them while a sound reaches the host's output from a guest
+ * kept running behind a window the user is not looking at, since the threads
+ * keep the default quality of service, which the system runs mostly on the
+ * efficiency cores there, behind other work for longer than the sound's ring
+ * holds. The application never asks for it while it holds the threads down
+ * with set_background_throttle. The raise applies to the vCPU threads that
+ * exist when it is called and leaves the host's other threads alone; a raise
+ * already standing is renewed for the threads of now. It ends by itself
+ * before the threads can retire (when the guest reports its shutdown and when
+ * the application's stop is requested), and a raise asked for after that, until
+ * the next boot begins, raises nothing and answers zero. Returns the number of
+ * threads raised (or of raises ended, for zero), or a negative value if the
+ * threads could not be listed. */
+typedef int (*kernarium_runtime_set_background_qos_function)(int raised);
 /* Turns the guest's periodic page-cache trimming on (nonzero) or off, as
  * uml_emulator_set_page_cache_trimming does, and returns its result. A guest
  * boots with it off, as a guest in front of its user should be; the
@@ -1401,6 +1418,21 @@ enum {
  * the microphone through set_microphone. */
 typedef int (*kernarium_runtime_set_audio_background_function)(int mode);
 
+/* Says whether the media session the application keeps for the guest is paused
+ * (nonzero), or plays or is gone (zero), and returns 0 (runtime API 55). It is
+ * a level like the mode, which applies on the sound thread, which it wakes; the
+ * process starts with it off. While the mode is media and the level is on, an
+ * output on iOS that has been given digital silence for 150 ms (and for as long
+ * as the stream's whole buffer and the output's latency) pauses its engine, so
+ * that the system sees the output stop, and keeps the audio session. The
+ * guest's periods keep completing at the rate the output would have kept, and
+ * the engine starts again, off the sound thread, at the first period that is
+ * not silent and when the level goes off, the mode leaves media, or the host
+ * holds the guest. Nothing else the output does depends on it, and the output
+ * on macOS never rests. The application clears it when the media session plays,
+ * ends or is gone, and when the guest is quiesced. */
+typedef int (*kernarium_runtime_set_audio_media_paused_function)(int paused);
+
 /* The value (runtime API 53) that every restart of the run carries as
  * androidboot.kernarium.edges, in the grammar of
  * kernarium_runtime_boot.android_display_edges; null or an empty string says
@@ -1475,6 +1507,8 @@ typedef struct kernarium_runtime_api {
     kernarium_runtime_hold_gpu_when_idle_function hold_gpu_when_idle;
     kernarium_runtime_set_android_display_edges_function
         set_android_display_edges;
+    kernarium_runtime_set_background_qos_function set_background_qos;
+    kernarium_runtime_set_audio_media_paused_function set_audio_media_paused;
 } kernarium_runtime_api;
 
 #if defined(__GNUC__)

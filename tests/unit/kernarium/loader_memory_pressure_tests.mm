@@ -310,12 +310,50 @@ void displayEdgesTests()
     selectedApi.store(nullptr);
 }
 
+/* What the fake runtime was asked to do with the vCPU threads' quality of
+ * service, and what it answers. */
+struct FakeBackgroundQos {
+    int raised = -1;
+    int calls = 0;
+    int answer = 0;
+} fakeBackgroundQos;
+
+int fakeSetBackgroundQos(int raised)
+{
+    fakeBackgroundQos.raised = raised;
+    ++fakeBackgroundQos.calls;
+    return fakeBackgroundQos.answer;
+}
+
+/* The loader's raise says -1 with no runtime (and asks none), and with one
+ * forwards the request as given and hands the number of threads back. */
+void backgroundQosTests()
+{
+    selectedApi.store(nullptr);
+    check(kernarium_runtime_loader_set_background_qos(1) == -1, "the raise took effect with no runtime");
+    check(fakeBackgroundQos.calls == 0, "the raise reached a runtime with none loaded");
+
+    static kernarium_runtime_api table;
+    table = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    table.set_background_qos = fakeSetBackgroundQos;
+    selectedApi.store(&table);
+    fakeBackgroundQos.answer = 6;
+    check(kernarium_runtime_loader_set_background_qos(1) == 6, "the number of threads did not reach the caller");
+    check(fakeBackgroundQos.calls == 1 && fakeBackgroundQos.raised == 1, "the raise was not forwarded as asked");
+    check(kernarium_runtime_loader_set_background_qos(0) == 6 && fakeBackgroundQos.calls == 2 &&
+              fakeBackgroundQos.raised == 0,
+        "the end of the raise was not forwarded as asked");
+    selectedApi.store(nullptr);
+}
+
 /* The loader takes the table of its own version and refuses one of any other,
  * a table too short for the entries it reads, and one that lacks an entry
- * added since version 39. Versions 49 to 54 are refused by name: 49 reads
+ * added since version 39. Versions 49 to 56 are refused by name: 49 reads
  * every nonzero use_jit as a JIT request, 50 is another table's number, 51 has
  * no hold that waits for quiet, 52 no way to tell the guest the screen's shape,
- * 53 no x86-64 flavor and 54 no image boot request. */
+ * 53 no way to raise the vCPU threads' quality of service, 54 no way to say
+ * that the media session is paused, 55 no x86-64 flavor and 56 no image boot
+ * request. */
 void tableTests()
 {
     kernarium_runtime_api api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
@@ -334,15 +372,23 @@ void tableTests()
     }
     api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
 
-    for (const uint32_t version : {39U, 40U, 41U, 42U, 43U, 44U, 45U, 46U, 47U, 48U, 49U, 50U, 51U, 52U, 53U,
-             KERNARIUM_RUNTIME_API_VERSION - 1U, KERNARIUM_RUNTIME_API_VERSION + 1U}) {
+    for (const uint32_t version : {39U, 40U, 41U, 42U, 43U, 44U, 45U, 46U, 47U, 48U, 49U, 50U, 51U, 52U, 53U, 54U,
+             55U, KERNARIUM_RUNTIME_API_VERSION - 1U, KERNARIUM_RUNTIME_API_VERSION + 1U}) {
         api = fullTable(version);
         check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a table of another version was taken");
     }
 
     api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
-    api.struct_size = offsetof(kernarium_runtime_api, set_android_display_edges);
+    api.struct_size = offsetof(kernarium_runtime_api, set_audio_media_paused);
     check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a table without the last entry was taken");
+
+    api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.struct_size = offsetof(kernarium_runtime_api, set_background_qos);
+    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a table without the last two entries was taken");
+
+    api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.struct_size = offsetof(kernarium_runtime_api, set_android_display_edges);
+    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a table without the last two entries was taken");
 
     api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
     api.struct_size = offsetof(kernarium_runtime_api, hold_gpu_when_idle);
@@ -396,11 +442,21 @@ void tableTests()
     check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX),
         "a full-size table without set_android_display_edges was taken");
     api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.set_background_qos = nullptr;
+    check(api.struct_size == sizeof(api), "the table with no QoS raise is not of full size");
+    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a full-size table without set_background_qos was taken");
+    api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.set_audio_media_paused = nullptr;
+    check(api.struct_size == sizeof(api), "the table with no media paused setter is not of full size");
+    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX),
+        "a full-size table without set_audio_media_paused was taken");
+    api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
     check(validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "the table with every entry was refused");
 
     jitQueryTests();
     gpuIdleHoldTests();
     displayEdgesTests();
+    backgroundQosTests();
 
     std::puts("loader table: ok");
     std::fflush(stdout);
@@ -479,6 +535,15 @@ int fakeSetAudioBackground(int mode)
     if (mode < KERNARIUM_RUNTIME_AUDIO_BACKGROUND_FRONT || mode > KERNARIUM_RUNTIME_AUDIO_BACKGROUND_MEDIA)
         return -EINVAL;
     fakeAudio.mode = mode;
+    return 0;
+}
+
+/* What the fake runtime was told about the media session. */
+int fakeMediaPaused = -1;
+
+int fakeSetAudioMediaPaused(int paused)
+{
+    fakeMediaPaused = paused;
     return 0;
 }
 
@@ -682,12 +747,15 @@ void audioTests()
     table.set_input_status_callback = fakeSetInputStatusQuietly;
     table.set_audio_activity_callback = fakeSetAudioActivity;
     table.set_audio_background = fakeSetAudioBackground;
+    table.set_audio_media_paused = fakeSetAudioMediaPaused;
     table.get_audio_activity = fakeGetAudioActivity;
 
     /* No runtime: the mode has nowhere to go, the query has nothing to read
      * and a handler waits. */
     check(kernarium_runtime_loader_set_audio_background(KERNARIUM_RUNTIME_AUDIO_BACKGROUND_PAUSED) == -ENODEV,
         "a mode was accepted with no runtime");
+    check(kernarium_runtime_loader_set_audio_media_paused(1) == -ENODEV && fakeMediaPaused == -1,
+        "the media session's state was accepted with no runtime");
     int stream = -1;
     int silence = -1;
     check(kernarium_runtime_loader_audio_activity(&stream, &silence) == -ENODEV,
@@ -755,6 +823,12 @@ void audioTests()
     check(kernarium_runtime_loader_set_audio_background(9) == -EINVAL &&
             fakeAudio.mode == KERNARIUM_RUNTIME_AUDIO_BACKGROUND_PAUSED,
         "a mode the runtime refuses was not reported or changed the setting");
+
+    /* The media session's state reaches the runtime as the caller gave it. */
+    check(kernarium_runtime_loader_set_audio_media_paused(1) == 0 && fakeMediaPaused == 1,
+        "the media session's pause did not reach the runtime");
+    check(kernarium_runtime_loader_set_audio_media_paused(0) == 0 && fakeMediaPaused == 0,
+        "the media session's end of pause did not reach the runtime");
 
     /* The events reach the handler on the main queue, in order, and none
      * before the queue runs. */

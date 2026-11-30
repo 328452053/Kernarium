@@ -23,6 +23,9 @@ Rules every test follows:
   tooling test's bound is sized from its duration at gate concurrency on a
   loaded host, not alone. A wait inside a test for something the test started
   is bounded below the test's own bound and is never retried or unbounded.
+- A test removes what it makes under the per-user temporary directory on every
+  path: a Swift package test keeps it in a `ScratchDirectory` (or removes it in
+  a `defer`), a Java tooling test removes it in a `finally`.
 - CTest ends a timed-out test with SIGINT, then SIGKILL. A Python test keeps
   its scratch in a `with` block or a `tempfile.TemporaryDirectory`, because
   `unittest` runs no cleanup callback after `KeyboardInterrupt`.
@@ -579,7 +582,13 @@ Camera is off, drawn in a window) play iOS's
 permission with a fake and open no camera;
 the Simulator has no camera and `simctl privacy` cannot grant or revoke one, so
 the denied, restricted and absent states are shown by the preview
-(`-systemCamera` asks the Simulator's own permission). The Bluetooth setting's
+(`-systemCamera` asks the Simulator's own permission). Bluetooth LE is
+available only with `ANDARIUM_BLUETOOTH_LE=on` (`BluetoothLEAvailability`): the
+rows of the feature run with it (a hosted test sets it on the model, the preview
+takes `-bluetoothLE on`), and the rows of the value off (`BluetoothAvailabilityTests`,
+`BluetoothSwitchTests`, `BluetoothReportTests`, `BluetoothRowUITests`) check no
+row, no session, no controller, no feedback line and the stored switch left as it
+was. The Bluetooth setting's
 hosted tests (`BluetoothFlowTests`, `BluetoothWordsTests` and
 `BluetoothOfferTests` of `AndariumTests`, `BluetoothRowAccessibilityTests` for
 the row's order, label and hints in the accessibility tree, and
@@ -725,6 +734,11 @@ reads. `HomePerformanceTests` pin the order of Home's Performance section
 (120 Hz, AOT, JIT) and JIT's note beneath the status in each of its states.
 `LaunchEnvironmentTests` holds `ANDARIUM_AOT`, the harness setting that
 states the row for a run.
+The two background modes are offered unless `ANDARIUM_BACKGROUND_MODES=off`
+(`BackgroundModeAvailability`) turns them off: the rows of the modes run with
+the default, and the rows of the modes off give the setting (the Preview takes
+`-backgroundModes off`) and check Pause in force whatever a guest stores, no
+card, no section and the stored choice left as it was.
 `BackgroundSectionTests` and `BackgroundSectionUITests` (of
 `AndariumPreviewUITests`) check Home's Background section: one row, "When you
 leave", whose value is the choice in force (a mode that does not work is shown
@@ -977,9 +991,10 @@ settle apart from the change, the runtime's looks at an exchange in flight or a
 shape held (at the change, in the next turn and before its answer is judged,
 each a step of its own that a change or its undo can come between), a trigger,
 an answer that is late, repeated, of another id or boot, lost or refused without
-the shape's digest, a restart, a first boot that was told the shape, the full
-size also one that Android did not apply and a restart into either, and a fold
-while the readings disagree, the person dismissing the notice) through the real
+the shape's digest, Android beginning to power off or restart, a restart, a
+first boot that was told the shape, the full size also one that Android did not
+apply and a restart into either, and a fold while the readings disagree, the
+person dismissing the notice) through the real
 `EdgesLink` and `EdgesAreaRule`, which checks that the guest takes more than the
 safe area only while Android holds what covers the need (after an outside loss
 of what it holds, the Whole screen that stood at the next trigger may stand
@@ -1004,14 +1019,19 @@ included), a boot that was told the shape (its area from the first frame, a
 fold or a failed check before and after it, what is handed on for the next
 boot, a reading that comes during the kernel's start), `EdgesBootStartTests`
 what a start tells and when it tells none (a window tells none), how a start at
-launch waits for the scene's first reading (`AndroidAppsModelTests` for the
-requests that arrive during the wait), and, on the real runtime with a held
+launch waits for the scene's first reading and, on a folding iPhone, for the
+hinge's first report (`FoldReportWaitTests` of `AndariumCoreTests`, and rows of
+`FoldSessionHostingTests`; `AndroidAppsModelTests` for the requests that arrive
+during the wait), and, on the real runtime with a held
 run, the file a told boot leaves until Android's completion (a crash, a stop or
 a power-off before it, an erase, a restart in place, which boot owns it across
 a Recovery, a rescue, an untold boot and a start that failed, the next boot's
-value for another display size, and none while a resize is under way), the one
-follow-up, a restart during an exchange and a boot begun in the turn of
-another, a return to the
+value for another display size, and none while a resize is under way; a
+power-off that overtakes an exchange: no notice, no rotation alert, the restart
+told the shape held), the one follow-up, a restart during an exchange and a
+boot begun in the turn of another, Android going down (the exchange in flight
+let go, nothing sent after it, a failure before it kept, the next boot clean,
+a boot that completes again clean, a request init refuses), a return to the
 foreground (also while the readings disagree, or queued behind an exchange), a
 burst of changes and a change undone inside the settle (also a change of the
 gesture deferral before the first screen's settle ends), a fold during an
@@ -1084,11 +1104,9 @@ keeps every developer-owned `*.local.xcconfig` of Andarium out of Git
 (`andarium-feedback-receiver-setting`: the feature in Debug and Release exactly
 when a receiver is named, and never in the preview), Bluetooth's setting
 (`andarium-bluetooth-setting`: the condition and the usage text in Debug and
-Release alike, the condition and no text in the preview), the bug report form's
-installation dropdown (`andarium-install-method-form`: the tools of Send
-feedback's installation picker, in its order), the copy-mode document pickers
-(`andarium-document-pickers`), what any archive of Release must satisfy
-beyond its embedded artifacts (`andarium-release-archive`: the profile link to
+Release alike, the condition and no text in the preview), the copy-mode
+document pickers (`andarium-document-pickers`), what any archive of Release
+must satisfy beyond its embedded artifacts (`andarium-release-archive`: the profile link to
 X, the Send feedback receiver, the build host's paths and debug map, test bundles and linked test
 support, and Bluetooth LE: the usage text and a strong or weak CoreBluetooth load
 command in the executable or the dylib beside it, and no peripheral usage text, no
@@ -2380,6 +2398,10 @@ guest's reading of the interrupted record, and the clip's audio not to run on
 past its video by more than a second. Whether the guest stopped its streams
 inside the wait's bound is told, not required. The runner keeps the guest's log
 of each trial in `--output-dir`.
+`kernarium-vcpu-qos` (unit) runs the raise of the vCPU carriers' quality of service
+(`KernariumVcpuQos.hpp`) over stand-in threads named as the carriers are: the
+system's priority query reads the raise for the carriers and no other thread, and
+nothing stays held after an end, a restart or a destroyed raise.
 `kernarium-gpu-hold` (unit) runs the runtime's hold of the guest's GPU requests
 (`KernariumGpuHold.hpp`) over the real request gate, camera control and run loop,
 with clocks that start at the edge: the camera's wait within what a deadline

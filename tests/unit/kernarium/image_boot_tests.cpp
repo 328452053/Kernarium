@@ -167,7 +167,7 @@ void theLayoutIsTheDocumentedOne()
             offsetof(kernarium_runtime_boot, seed_path));
     require(offsetof(kernarium_runtime_boot, android_safe_mode) <
             offsetof(kernarium_runtime_boot, image_path));
-    require(KERNARIUM_RUNTIME_API_VERSION >= 55U);
+    require(KERNARIUM_RUNTIME_API_VERSION >= 57U);
 }
 
 void everyWrongCombinationOfShapesIsRefusedAndSaysWhy()
