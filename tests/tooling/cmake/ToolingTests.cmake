@@ -66,6 +66,7 @@ uml_add_tooling_test(
     COMMAND ${Python3_EXECUTABLE} -B
         ${PROJECT_SOURCE_DIR}/tests/tooling/cmake/test_check_no_x86_engine.py
         --checker ${PROJECT_SOURCE_DIR}/scripts/check-no-x86-engine.py
+        --fexcore-checker ${PROJECT_SOURCE_DIR}/scripts/check-no-fexcore.py
     LABELS audit;package
     TIMEOUT 120)
 

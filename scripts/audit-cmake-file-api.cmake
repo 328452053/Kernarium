@@ -374,21 +374,172 @@ function(uml_audit_x86_jit_fexcore_link PREFIX TARGET_NAME TARGET_JSON)
     endforeach()
 endfunction()
 
-# The iOS device x86_64 tree is a JIT product, but a single one: its final
-# targets (an executable, a shared library or framework, a module) other than
-# KernariumRuntime, installed or not, neither link FEXCore nor compile with the
-# JIT on. The targets that feed KernariumRuntime (objects, archives, interface
-# libraries) are the JIT's own.
-function(uml_audit_ios_x86_jit_final_consumers TARGET_NAME TARGET_JSON)
+# What makes a target carry the x86-64 JIT: it compiles with the definition
+# on, links FEXCore, or compiles one of the JIT's own sources. OUTPUT is what
+# says so, or empty.
+function(uml_x86_jit_carrier_reason TARGET_JSON OUTPUT)
+    set(${OUTPUT} "" PARENT_SCOPE)
+    string(JSON GROUP_COUNT ERROR_VARIABLE GROUP_ERROR
+        LENGTH "${TARGET_JSON}" compileGroups)
+    if(GROUP_ERROR)
+        set(GROUP_COUNT 0)
+    endif()
+    foreach(GROUP_INDEX RANGE 0 ${GROUP_COUNT})
+        if(GROUP_INDEX EQUAL GROUP_COUNT)
+            break()
+        endif()
+        string(JSON DEFINE_COUNT ERROR_VARIABLE DEFINE_ERROR
+            LENGTH "${TARGET_JSON}" compileGroups ${GROUP_INDEX} defines)
+        if(DEFINE_ERROR)
+            continue()
+        endif()
+        foreach(DEFINE_INDEX RANGE 0 ${DEFINE_COUNT})
+            if(DEFINE_INDEX EQUAL DEFINE_COUNT)
+                break()
+            endif()
+            string(JSON DEFINE GET "${TARGET_JSON}"
+                compileGroups ${GROUP_INDEX} defines ${DEFINE_INDEX} define)
+            if(DEFINE MATCHES "^DARWIN_UML_X86_64_JIT(=(.*))?$")
+                if(NOT CMAKE_MATCH_2 STREQUAL "0")
+                    set(${OUTPUT} "compiles with ${DEFINE}" PARENT_SCOPE)
+                    return()
+                endif()
+            endif()
+        endforeach()
+    endforeach()
+    string(JSON FRAGMENT_COUNT ERROR_VARIABLE FRAGMENT_ERROR
+        LENGTH "${TARGET_JSON}" link commandFragments)
+    if(NOT FRAGMENT_ERROR)
+        foreach(FRAGMENT_INDEX RANGE 0 ${FRAGMENT_COUNT})
+            if(FRAGMENT_INDEX EQUAL FRAGMENT_COUNT)
+                break()
+            endif()
+            string(JSON FRAGMENT GET "${TARGET_JSON}"
+                link commandFragments ${FRAGMENT_INDEX} fragment)
+            if(FRAGMENT MATCHES "FEXCore")
+                set(${OUTPUT} "links FEXCore: ${FRAGMENT}" PARENT_SCOPE)
+                return()
+            endif()
+        endforeach()
+    endif()
+    string(JSON SOURCE_COUNT ERROR_VARIABLE SOURCE_ERROR
+        LENGTH "${TARGET_JSON}" sources)
+    if(SOURCE_ERROR)
+        return()
+    endif()
+    foreach(SOURCE_INDEX RANGE 0 ${SOURCE_COUNT})
+        if(SOURCE_INDEX EQUAL SOURCE_COUNT)
+            break()
+        endif()
+        string(JSON SOURCE_PATH GET "${TARGET_JSON}"
+            sources ${SOURCE_INDEX} path)
+        cmake_path(ABSOLUTE_PATH SOURCE_PATH BASE_DIRECTORY "${SOURCE_ROOT}"
+            NORMALIZE OUTPUT_VARIABLE SOURCE_FILE)
+        cmake_path(IS_PREFIX SOURCE_ROOT "${SOURCE_FILE}" NORMALIZE
+            SOURCE_IN_TREE)
+        if(SOURCE_IN_TREE)
+            file(RELATIVE_PATH SOURCE_PATH "${SOURCE_ROOT}" "${SOURCE_FILE}")
+            if(SOURCE_PATH MATCHES
+               "^darwin/(cpu/x86_64/jit/|runtime/x86_jit_runtime\\.cpp$)")
+                set(${OUTPUT} "compiles ${SOURCE_PATH}" PARENT_SCOPE)
+                return()
+            endif()
+        endif()
+    endforeach()
+endfunction()
+
+# The binaries the iOS device x86_64 tree builds besides KernariumRuntime: an
+# executable, a shared library or module, and a static framework, whose
+# archive is a final binary of its own as the framework it is packaged as.
+function(uml_x86_jit_final_target TARGET_JSON OUTPUT)
     string(JSON TARGET_TYPE GET "${TARGET_JSON}" type)
-    if(NOT TARGET_TYPE MATCHES "^(EXECUTABLE|SHARED_LIBRARY|MODULE_LIBRARY)$" OR
-       TARGET_NAME STREQUAL "KernariumRuntime")
+    set(${OUTPUT} FALSE PARENT_SCOPE)
+    if(TARGET_TYPE MATCHES "^(EXECUTABLE|SHARED_LIBRARY|MODULE_LIBRARY)$")
+        set(${OUTPUT} TRUE PARENT_SCOPE)
+        return()
+    endif()
+    if(NOT TARGET_TYPE STREQUAL "STATIC_LIBRARY")
+        return()
+    endif()
+    string(JSON ARTIFACT_COUNT ERROR_VARIABLE ARTIFACT_ERROR
+        LENGTH "${TARGET_JSON}" artifacts)
+    if(ARTIFACT_ERROR)
+        return()
+    endif()
+    foreach(ARTIFACT_INDEX RANGE 0 ${ARTIFACT_COUNT})
+        if(ARTIFACT_INDEX EQUAL ARTIFACT_COUNT)
+            break()
+        endif()
+        string(JSON ARTIFACT GET "${TARGET_JSON}"
+            artifacts ${ARTIFACT_INDEX} path)
+        if(ARTIFACT MATCHES "\\.framework/")
+            set(${OUTPUT} TRUE PARENT_SCOPE)
+            return()
+        endif()
+    endforeach()
+endfunction()
+
+# Everything a final target consumes, objects, archives and frameworks it
+# links or takes the objects of, through every level of the file API's
+# dependencies, carries none of the JIT: a JIT-enabled object library or
+# archive that KernariumRuntime shares with a second final target puts the
+# JIT in that target too.
+function(uml_audit_x86_jit_consumed PREFIX FINAL_NAME FINAL_ID)
+    set(PENDING "${FINAL_ID}")
+    set(SEEN "${FINAL_ID}")
+    list(LENGTH PENDING PENDING_COUNT)
+    while(PENDING_COUNT GREATER 0)
+        list(POP_FRONT PENDING CURRENT_ID)
+        list(FIND TARGET_IDS "${CURRENT_ID}" CURRENT_INDEX)
+        if(NOT CURRENT_INDEX EQUAL -1)
+            list(GET TARGET_FILES ${CURRENT_INDEX} CURRENT_FILE)
+            file(READ "${REPLY_ROOT}/${CURRENT_FILE}" CURRENT_JSON)
+            if(NOT CURRENT_ID STREQUAL FINAL_ID)
+                uml_x86_jit_carrier_reason("${CURRENT_JSON}" CARRIER_REASON)
+                if(CARRIER_REASON)
+                    list(GET TARGET_NAMES ${CURRENT_INDEX} CURRENT_NAME)
+                    message(FATAL_ERROR
+                        "${PREFIX} ${FINAL_NAME} consumes ${CURRENT_NAME}, "
+                        "which ${CARRIER_REASON}")
+                endif()
+            endif()
+            string(JSON DEPENDENCY_COUNT ERROR_VARIABLE DEPENDENCY_ERROR
+                LENGTH "${CURRENT_JSON}" dependencies)
+            if(NOT DEPENDENCY_ERROR)
+                foreach(DEPENDENCY_INDEX RANGE 0 ${DEPENDENCY_COUNT})
+                    if(DEPENDENCY_INDEX EQUAL DEPENDENCY_COUNT)
+                        break()
+                    endif()
+                    string(JSON DEPENDENCY_ID GET "${CURRENT_JSON}"
+                        dependencies ${DEPENDENCY_INDEX} id)
+                    list(FIND SEEN "${DEPENDENCY_ID}" DEPENDENCY_SEEN)
+                    if(DEPENDENCY_SEEN EQUAL -1)
+                        list(APPEND SEEN "${DEPENDENCY_ID}")
+                        list(APPEND PENDING "${DEPENDENCY_ID}")
+                    endif()
+                endforeach()
+            endif()
+        endif()
+        list(LENGTH PENDING PENDING_COUNT)
+    endwhile()
+endfunction()
+
+# The iOS device x86_64 tree is a JIT product, but a single one: its final
+# targets (an executable, a shared library or framework, a module, a static
+# framework) other than KernariumRuntime, installed or not, neither link
+# FEXCore nor compile with the JIT on, and consume no target that does. The
+# targets that feed KernariumRuntime alone (objects, archives, interface
+# libraries) are the JIT's own.
+function(uml_audit_ios_x86_jit_final_consumers TARGET_NAME TARGET_ID TARGET_JSON)
+    uml_x86_jit_final_target("${TARGET_JSON}" TARGET_IS_FINAL)
+    if(NOT TARGET_IS_FINAL OR TARGET_NAME STREQUAL "KernariumRuntime")
         return()
     endif()
     set(PREFIX
         "x86-64 JIT in a final target other than KernariumRuntime of the iOS device x86_64 tree:")
     uml_audit_x86_jit_definition("${PREFIX}" "${TARGET_NAME}" "${TARGET_JSON}")
     uml_audit_x86_jit_fexcore_link("${PREFIX}" "${TARGET_NAME}" "${TARGET_JSON}")
+    uml_audit_x86_jit_consumed("${PREFIX}" "${TARGET_NAME}" "${TARGET_ID}")
 endfunction()
 
 function(uml_audit_x86_jit_scope TARGET_NAME TARGET_JSON)
@@ -632,8 +783,9 @@ foreach(INDEX RANGE 0 ${TARGET_COUNT})
     if(APPLE_PLATFORM STREQUAL "ios" AND
        MAINLINE_KERNEL_SLICE STREQUAL "x86_64")
         list(GET TARGET_NAMES ${INDEX} AUDITED_TARGET_NAME)
+        list(GET TARGET_IDS ${INDEX} AUDITED_TARGET_ID)
         uml_audit_ios_x86_jit_final_consumers(
-            "${AUDITED_TARGET_NAME}" "${TARGET_JSON}")
+            "${AUDITED_TARGET_NAME}" "${AUDITED_TARGET_ID}" "${TARGET_JSON}")
     endif()
     if(NOT APPLE_PLATFORM STREQUAL "macos" AND
        NOT MAINLINE_KERNEL_SLICE STREQUAL "x86_64")

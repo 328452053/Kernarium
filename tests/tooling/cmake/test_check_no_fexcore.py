@@ -8,6 +8,7 @@ from __future__ import annotations
 __import__("sys").dont_write_bytecode = True
 
 import argparse
+import re
 import shutil
 import subprocess
 import sys
@@ -280,6 +281,35 @@ def caller_failures(repository: Path) -> list[str]:
     return failures
 
 
+# What each application's archive phase may ask of the check: the Deckarium
+# application embeds the x86_64 runtime and is held to it, and every other
+# application is held to the default absence.
+PHASE_CALL = re.compile(
+    r'check-no-fexcore\.py\\"\s+((?:--[a-z0-9-]+\s+)*)\\"\$TARGET_BUILD_DIR'
+)
+APPLICATION_PHASES = {
+    "Deckarium/Deckarium.xcodeproj/project.xcproj": "--x86-64-application",
+    "Andarium/Andarium.xcodeproj/project.xcproj": "",
+    "Kernarium/Kernarium.xcodeproj/project.pbxproj": "",
+}
+
+
+def phase_failures(repository: Path) -> list[str]:
+    """Each application's archive phase calls the check once, as its products
+    allow: no FEXCore in the Kernarium and Andarium applications, the JIT in
+    the Deckarium runtime alone."""
+    failures = []
+    for name, expected in APPLICATION_PHASES.items():
+        text = (repository / name).read_text(encoding="utf-8")
+        calls = [match.group(1).strip() for match in PHASE_CALL.finditer(text)]
+        if calls != [expected]:
+            failures.append(
+                f"{name}: expected one archive call of the check with "
+                f"{expected!r}, found {calls}"
+            )
+    return failures
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--checker", type=Path, required=True)
@@ -501,6 +531,93 @@ def main() -> int:
          / "link-principal").unlink()
         (linked["principal"] / "ios-arm64/link-principal.framework"
          / "link-principal").symlink_to(jit)
+        # The device slice's name as a link whose target is gone, beside a valid
+        # Simulator slice: a link at a slice's name is refused, wherever it
+        # leads.
+        linked["dangling"] = xcframework(root, "link-dangling", {
+            "ios-arm64-simulator": numerics,
+        })
+        (root / "dangling-target").mkdir()
+        (linked["dangling"] / "ios-arm64").symlink_to(root / "dangling-target")
+        (root / "dangling-target").rmdir()
+        # The device principal emptied, with its dSYM kept: the JIT is in the
+        # dSYM, and the executable the scan would skip.
+        emptied = xcframework(root, "emptied", {
+            "ios-arm64": jit, "ios-arm64-simulator": numerics,
+        }, {f"ios-arm64/{dsym('emptied')}": jit})
+        empty_file = root / "empty.bin"
+        empty_file.write_bytes(b"")
+        shutil.copyfile(
+            empty_file, emptied / "ios-arm64/emptied.framework/emptied"
+        )
+        unknown_file = root / "unknown.bin"
+        unknown_file.write_bytes(b"not a binary\n")
+        unrecognized = xcframework(root, "unrecognized", {
+            "ios-arm64": jit,
+        }, {f"ios-arm64/{dsym('unrecognized')}": jit})
+        shutil.copyfile(
+            unknown_file,
+            unrecognized / "ios-arm64/unrecognized.framework/unrecognized",
+        )
+        # An application that embeds the x86_64 runtime as its one
+        # KRuntime_X86_64_* framework.
+        runtime_name = "KRuntime_X86_64_fixture"
+
+        def embedding(name: str, executable: Path, **frameworks: Path) -> Path:
+            bundle = root / f"{name}.app"
+            bundle.mkdir()
+            shutil.copyfile(executable, bundle / name)
+            (bundle / "Info.plist").write_text("", encoding="utf-8")
+            for framework, binary in frameworks.items():
+                directory = bundle / "Frameworks" / f"{framework}.framework"
+                directory.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(binary, directory / framework)
+            return bundle
+
+        apps = {
+            "app": embedding("Good", clean, **{
+                runtime_name: jit, "MesaEGL": clean,
+            }),
+            "executable": embedding("Executable", planted, **{
+                runtime_name: jit,
+            }),
+            "framework": embedding("Framework", clean, **{
+                runtime_name: jit, "MesaEGL": planted,
+            }),
+            "numerics": embedding("Numerics", clean, **{
+                runtime_name: jit, "MesaEGL": numerics,
+            }),
+            "runtime-numerics": embedding("RuntimeNumerics", clean, **{
+                runtime_name: numerics,
+            }),
+            "factory-only": embedding("FactoryOnly", clean, **{
+                runtime_name: jit_factory_only,
+            }),
+            "none": embedding("NoRuntime", clean, MesaEGL=clean),
+            "two": embedding("TwoRuntimes", clean, **{
+                runtime_name: jit, runtime_name + "_other": jit,
+            }),
+            "emptied": embedding("Emptied", clean, **{runtime_name: jit}),
+            "linked": embedding("Linked", clean, **{runtime_name: jit}),
+            "linked-frameworks": embedding("LinkedFrameworks", clean),
+            "stripped-name": embedding("Named", clean, **{
+                runtime_name: jit, "MesaEGL": stripped_copy,
+            }),
+        }
+        shutil.copyfile(
+            empty_file,
+            apps["emptied"] / "Frameworks" / f"{runtime_name}.framework"
+            / runtime_name,
+        )
+        shutil.rmtree(apps["linked"] / "Frameworks")
+        (apps["linked"] / "Frameworks").symlink_to(
+            apps["app"] / "Frameworks"
+        )
+        (apps["linked-frameworks"] / "Frameworks").mkdir()
+        (apps["linked-frameworks"] / "Frameworks"
+         / f"{runtime_name}.framework").symlink_to(
+            apps["app"] / "Frameworks" / f"{runtime_name}.framework"
+        )
         # The principal under another name than the XCFramework's.
         shutil.move(
             scoped["other-name"] / "ios-arm64/other-name.framework",
@@ -755,6 +872,96 @@ def main() -> int:
                 "holds no runtime executable no-principal.framework/"
                 "no-principal",
             ),
+            (
+                "runtime whose device slice is a link to a directory that is "
+                "gone",
+                ["--x86-64-runtime", linked["dangling"]], 1,
+                "ios-arm64: is a symlink",
+            ),
+            (
+                "runtime whose device executable is emptied beside its dSYM",
+                ["--x86-64-runtime", emptied], 1,
+                "emptied.framework/emptied is not a binary the check reads",
+            ),
+            (
+                "runtime whose device executable is not a binary",
+                ["--x86-64-runtime", unrecognized], 1,
+                "unrecognized.framework/unrecognized is not a binary the "
+                "check reads",
+            ),
+            # An application that embeds the x86_64 runtime: the JIT in that
+            # runtime's executable alone.
+            (
+                "application with the JIT in its runtime alone",
+                ["--x86-64-application", apps["app"]], 0,
+                "FEXCore is in the runtime alone of 3 binaries",
+            ),
+            (
+                "application whose own executable carries FEXCore",
+                ["--x86-64-application", apps["executable"]], 1,
+                "Executable: names 1 FEXCore symbol",
+            ),
+            (
+                "application whose other framework carries FEXCore",
+                ["--x86-64-application", apps["framework"]], 1,
+                "MesaEGL.framework/MesaEGL: names 1 FEXCore symbol",
+            ),
+            (
+                "application whose other framework carries the numeric library",
+                ["--x86-64-application", apps["numerics"]], 1,
+                "MesaEGL.framework/MesaEGL: names 3 FEXCore symbol",
+            ),
+            (
+                "application whose runtime holds the numeric library only",
+                ["--x86-64-application", apps["runtime-numerics"]], 1,
+                "defines no FEXCore context factory",
+            ),
+            (
+                "application whose runtime holds libFEXCore alone",
+                ["--x86-64-application", apps["factory-only"]], 1,
+                "defines no x86-64 JIT engine",
+            ),
+            (
+                "application whose other framework holds FEXCore's allocation "
+                "name",
+                ["--x86-64-application", apps["stripped-name"]], 1,
+                "FEXMemJIT",
+            ),
+            (
+                "application without the runtime",
+                ["--x86-64-application", apps["none"]], 1,
+                "holds 0 frameworks named KRuntime_X86_64_*.framework",
+            ),
+            (
+                "application with two runtimes",
+                ["--x86-64-application", apps["two"]], 1,
+                "holds 2 frameworks named KRuntime_X86_64_*.framework",
+            ),
+            (
+                "application whose runtime executable is emptied",
+                ["--x86-64-application", apps["emptied"]], 1,
+                "is not a binary the check reads",
+            ),
+            (
+                "application whose Frameworks directory is a link",
+                ["--x86-64-application", apps["linked"]], 1,
+                "Frameworks: is a symlink",
+            ),
+            (
+                "application whose runtime framework is a link",
+                ["--x86-64-application", apps["linked-frameworks"]], 1,
+                "is not a framework directory",
+            ),
+            (
+                "application that is not a directory",
+                ["--x86-64-application", jit], 1,
+                "is not an application directory",
+            ),
+            (
+                "nm fails on the application",
+                ["--nm", "false", "--x86-64-application", apps["app"]], 1,
+                "nm failed",
+            ),
             # Fail closed: a file the check cannot read or will not follow
             # fails with its path.
             (
@@ -852,7 +1059,9 @@ def main() -> int:
                     f"{expected} with {message!r}:\n{checked.stdout}"
                 )
 
-    failures.extend(caller_failures(options.checker.resolve().parent.parent))
+    repository = options.checker.resolve().parent.parent
+    failures.extend(caller_failures(repository))
+    failures.extend(phase_failures(repository))
     if failures:
         raise SystemExit("\n".join(failures))
     accepted = sum(1 for case in cases if case[2] == 0)

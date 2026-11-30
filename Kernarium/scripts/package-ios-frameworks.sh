@@ -673,7 +673,8 @@ fi
 # FEXCore the gadget engine links, in the Simulator slice. Every other binary
 # of it, and every other framework on every slice, is held to no FEXCore at
 # all. The x86_64 runtime also alone carries the gadget engine, which every
-# other framework is checked to lack and the runtime itself to have.
+# other framework is checked to lack and the runtime executable of each of its
+# slices (and its dSYM) to have: a helper beside it is held to the absence.
 for packaged in "$STAGE"/*.xcframework; do
 	packaged_name=${packaged##*/}
 	packaged_name=${packaged_name%.xcframework}
@@ -682,8 +683,8 @@ for packaged in "$STAGE"/*.xcframework; do
 			--x86-64-runtime "$packaged" ||
 			fail "$packaged_name does not carry FEXCore in its device slice alone"
 		"$PYTHON" -B "$ROOT_DIR/scripts/check-no-x86-engine.py" \
-			--present "$packaged" ||
-			fail "$packaged_name carries no x86-64 engine"
+			--x86-64-runtime "$packaged" ||
+			fail "$packaged_name carries no x86-64 engine in its runtime executable"
 	else
 		"$PYTHON" -B "$ROOT_DIR/scripts/check-no-fexcore.py" "$packaged" ||
 			fail "$packaged_name carries FEXCore"

@@ -31,7 +31,15 @@ two rules to its slices, and only to the runtime executable the XCFramework's
 name gives (NAME.framework/NAME) and its dSYM: ios-arm64, the device, is held
 to --present and ios-arm64-simulator to --allow-numerics. Every other binary of
 a slice, a nested framework or a helper among them, any other slice, and a
-binary outside the slices are held to the default.
+binary outside the slices are held to the default. A symlink at either slice's
+name fails, whatever it leads to, and the runtime executable must be a binary
+the check reads: an empty file or an unrecognized one fails with its path.
+
+--x86-64-application takes an application bundle that embeds the device slice
+of that runtime (Frameworks/KRuntime_X86_64_*.framework, the one framework of
+its name): the runtime executable is held to --present, as above, and every
+other binary of the bundle, the application's own executable, the other
+frameworks and any plug-in, to the default.
 """
 
 from __future__ import annotations
@@ -244,6 +252,25 @@ def runtime_files(entry: Path, name: str) -> tuple[Path, Path]:
     return principal, dsym
 
 
+def principal_failures(
+    entry: Path, name: str, principal: Path, scope: str
+) -> list[str]:
+    """What is wrong with the runtime executable of ENTRY held to SCOPE: it is
+    not there, or it is not a binary that reaches symbol inspection (an empty
+    file, or one of unrecognized contents, which the scan skips, so it would
+    pass as clean)."""
+    if scope == NONE:
+        return []
+    if not principal.is_file():
+        return [f"{entry}: holds no runtime executable {name}.framework/{name}"]
+    if container(principal) != "":
+        return [
+            f"{entry}: the runtime executable {name}.framework/{name} is not "
+            "a binary the check reads"
+        ]
+    return []
+
+
 def check_x86_64_runtime(root: Path, nm: list[str]) -> tuple[int, list[str]]:
     """The x86_64 runtime's XCFramework: the JIT in the device slice alone,
     and only in the runtime executable that the XCFramework's name gives and
@@ -256,7 +283,9 @@ def check_x86_64_runtime(root: Path, nm: list[str]) -> tuple[int, list[str]]:
     slices = 0
     for entry in sorted(root.iterdir()):
         if entry.is_symlink():
-            if hides_code(entry):
+            # A link at a slice's name is never followed, whatever it leads to
+            # or whether its target is still there.
+            if entry.name in (DEVICE_SLICE, SIMULATOR_SLICE) or hides_code(entry):
                 failures.append(
                     f"{entry}: is a symlink; the check does not follow it"
                 )
@@ -274,11 +303,7 @@ def check_x86_64_runtime(root: Path, nm: list[str]) -> tuple[int, list[str]]:
                 )
                 scope = NONE
             principal, dsym = runtime_files(entry, name)
-            if scope != NONE and not principal.is_file():
-                failures.append(
-                    f"{entry}: holds no runtime executable "
-                    f"{name}.framework/{name}"
-                )
+            failures.extend(principal_failures(entry, name, principal, scope))
             count, bad = check(
                 entry, NONE, nm, {principal: scope, dsym: scope}
             )
@@ -291,6 +316,40 @@ def check_x86_64_runtime(root: Path, nm: list[str]) -> tuple[int, list[str]]:
     if not slices:
         failures.append(f"{root}: holds no device or Simulator slice")
     return checked, failures
+
+
+# The framework an application embeds the x86_64 runtime as.
+APPLICATION_RUNTIME = "KRuntime_X86_64_*.framework"
+
+
+def check_x86_64_application(
+    root: Path, nm: list[str]
+) -> tuple[int, list[str]]:
+    """An application bundle with the x86_64 runtime embedded: the JIT in the
+    runtime executable of its one runtime framework, and no FEXCore in any
+    other binary of it."""
+    if not root.is_dir() or root.is_symlink():
+        return 0, [f"{root}: is not an application directory"]
+    frameworks = root / "Frameworks"
+    if frameworks.is_symlink():
+        return 0, [f"{frameworks}: is a symlink; the check does not follow it"]
+    runtimes = (
+        sorted(frameworks.glob(APPLICATION_RUNTIME))
+        if frameworks.is_dir() else []
+    )
+    if len(runtimes) != 1:
+        return 0, [
+            f"{root}: holds {len(runtimes)} frameworks named "
+            f"{APPLICATION_RUNTIME}, expected one"
+        ]
+    framework = runtimes[0]
+    if framework.is_symlink() or not framework.is_dir():
+        return 0, [f"{framework}: is not a framework directory"]
+    name = framework.name.removesuffix(".framework")
+    principal = framework / name
+    failures = principal_failures(framework, name, principal, JIT)
+    count, bad = check(root, NONE, nm, {principal: JIT})
+    return count, [*failures, *bad]
 
 
 def main() -> int:
@@ -319,6 +378,13 @@ def main() -> int:
         "in its device slice and to the numeric library in its Simulator "
         "slice",
     )
+    scopes.add_argument(
+        "--x86-64-application",
+        action="store_true",
+        help="hold each path, an application that embeds the device x86_64 "
+        "runtime, to the JIT in that runtime's executable and to no FEXCore "
+        "anywhere else",
+    )
     parser.add_argument("paths", nargs="+", type=Path)
     arguments = parser.parse_args()
 
@@ -336,6 +402,8 @@ def main() -> int:
             continue
         if arguments.x86_64_runtime:
             checked, bad = check_x86_64_runtime(root, nm)
+        elif arguments.x86_64_application:
+            checked, bad = check_x86_64_application(root, nm)
         else:
             checked, bad = check(root, scope, nm)
         total += checked
@@ -347,6 +415,8 @@ def main() -> int:
         print(f"the x86-64 JIT is in {total} binaries")
     elif arguments.x86_64_runtime:
         print(f"FEXCore is in the device slice alone of {total} binaries")
+    elif arguments.x86_64_application:
+        print(f"FEXCore is in the runtime alone of {total} binaries")
     else:
         print(f"no FEXCore in {total} binaries")
     return 0

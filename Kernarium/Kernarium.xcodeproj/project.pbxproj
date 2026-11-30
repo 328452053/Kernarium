@@ -193,6 +193,7 @@
 				8AF5E8CD302C966200B19616 /* Resources */,
 				A10000000000000000000020 /* Embed Frameworks */,
 				A10000000000000000000040 /* Embed KosmicKrisp (device only) */,
+				A10000000000000000000042 /* Check no FEXCore */,
 			);
 			buildRules = (
 			);
@@ -405,6 +406,25 @@
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
 			shellScript = "/usr/bin/env python3 -B \"$SRCROOT/../scripts/check-run-location.py\"\n";
+		};
+		A10000000000000000000042 /* Check no FEXCore */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Check no FEXCore";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "case \"$CONFIGURATION\" in Release) ;; *) exit 0 ;; esac\n[ \"$ACTION\" = install ] || exit 0\n/usr/bin/env python3 -B \"$SRCROOT/../scripts/check-no-fexcore.py\" \"$TARGET_BUILD_DIR/$WRAPPER_NAME\" &&\n/usr/bin/env python3 -B \"$SRCROOT/../scripts/check-no-x86-engine.py\" \"$TARGET_BUILD_DIR/$WRAPPER_NAME\"\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 
