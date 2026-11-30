@@ -213,6 +213,7 @@ KERNELS = {
             f"{MAINLINE}/config/mainline.fragment",
             f"{MAINLINE}/slices/x86_64/config/userspace.fragment",
         ),
+        "framework": "KRuntime_X86_64_6_18_4K",
     },
 }
 

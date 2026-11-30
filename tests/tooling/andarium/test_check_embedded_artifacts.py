@@ -1521,11 +1521,12 @@ class ConfigParityTests(unittest.TestCase):
 
 
 PROJECT = REPOSITORY / "Andarium/Andarium.xcodeproj/project.xcproj"
+DECKARIUM_PROJECT = REPOSITORY / "Deckarium/Deckarium.xcodeproj/project.xcproj"
 
 
-def build_phase(name: str) -> dict:
-    """The named script phase of the Andarium project (the format is JSON with trailing commas)."""
-    project = json.loads(re.sub(r",(\s*[}\]])", r"\1", PROJECT.read_text(encoding="utf-8")))
+def build_phase(name: str, project_file: Path = PROJECT) -> dict:
+    """The named script phase of an application's project (the format is JSON with trailing commas)."""
+    project = json.loads(re.sub(r",(\s*[}\]])", r"\1", project_file.read_text(encoding="utf-8")))
     found = []
 
     def walk(value) -> None:
@@ -1696,6 +1697,101 @@ class BuildPhaseTests(unittest.TestCase):
             with self.subTest(build):
                 result = self.run_phase(*build, fixture)
                 self.assertEqual(result.returncode, 0, result.stderr)
+
+
+X86_FRAMEWORK = "KRuntime_X86_64_6_18_4K"
+X86_DESCRIPTOR = "kernel/mainline-6.18/slices/x86_64/artifacts/accepted-4k.env"
+X86_METADATA = "kernel/mainline-6.18/slices/x86_64/patches/metadata.env"
+X86_CONFIG = "CONFIG_UML=y\nCONFIG_MODULES=n\nCONFIG_HZ=100\nCONFIG_BINFMT_MISC=y\n"
+
+
+class X86KernelFixture:
+    """A repository whose accepted x86_64 kernel bundle is current, and an application
+    that embeds the runtime framework that packages it."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.repo = root / "repo"
+        self.repo.mkdir()
+        git(self.repo, "init", "-q", ".")
+        write(self.repo, ".gitignore", "/.build/\n")
+        write(self.repo, "kernel/common/patches/0001-one.patch", "one\n")
+        write(self.repo, "kernel/mainline-6.18/patches/series/0001-two.patch", "two\n")
+        write(self.repo, "kernel/mainline-6.18/slices/x86_64/patches/series/0001-three.patch", "three\n")
+        write(self.repo, X86_METADATA, f"UML_KERNEL_FINAL_TREE='{TREE}'\n")
+        write(self.repo, "kernel/common/config/darwin-uml.fragment", "CONFIG_UML=y\nCONFIG_MODULES=n\n")
+        write(self.repo, "kernel/mainline-6.18/config/mainline.fragment", "CONFIG_HZ=100\n")
+        write(self.repo, "kernel/mainline-6.18/slices/x86_64/config/userspace.fragment", "CONFIG_BINFMT_MISC=y\n")
+        write(
+            self.repo, X86_DESCRIPTOR,
+            f"UML_KERNEL_ARTIFACT_RELEASE_ID='{KERNEL_ID}'\n"
+            f"UML_KERNEL_ARTIFACT_RELEASE='{KERNEL_RELEASE}'\n"
+            f"UML_KERNEL_ARTIFACT_FINAL_TREE='{TREE}'\n")
+        commit(self.repo, "accept the x86_64 kernel")
+        self.app = root / "Deckarium.app"
+
+    def package(self, framework: str | None = X86_FRAMEWORK, release: str = KERNEL_RELEASE) -> Path:
+        """The application, with the framework named FRAMEWORK holding a kernel of RELEASE, or none."""
+        shutil.rmtree(self.app, ignore_errors=True)
+        self.app.mkdir()
+        if framework is not None:
+            directory = self.app / "Frameworks" / f"{framework}.framework"
+            directory.mkdir(parents=True)
+            (directory / framework).write_bytes(macho({"__uml_elf": kernel_image(release, X86_CONFIG)}))
+        return self.app
+
+    def run(self, *arguments: str):
+        environment = {key: value for key, value in os.environ.items() if key != "PENDING_INPUTS_DECISION"}
+        return subprocess.run(
+            [sys.executable, "-B", str(SCRIPT), "--repository", str(self.repo), "--kernel", "x86_64", *arguments],
+            env=environment, check=False, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
+
+
+class X86KernelTests(unittest.TestCase):
+    """The x86_64 kernel is bound to the application that embeds its runtime, as the Android one is."""
+
+    def setUp(self) -> None:
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.fixture = X86KernelFixture(self.root)
+
+    def test_an_application_with_the_accepted_kernel_in_its_runtime_passes(self) -> None:
+        app = self.fixture.package()
+        result = self.fixture.run("--app", str(app))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("the packaged kernel holds every configuration symbol requested", result.stdout)
+
+    def test_an_application_without_the_runtime_framework_fails(self) -> None:
+        app = self.fixture.package(framework=None)
+        result = self.fixture.run("--app", str(app))
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn(f"the application embeds no {X86_FRAMEWORK}", result.stderr)
+
+    def test_an_application_whose_runtime_carries_another_kernel_fails(self) -> None:
+        app = self.fixture.package(release="6.18.98-g0badc0de0000")
+        result = self.fixture.run("--app", str(app))
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("is not the one", result.stderr)
+
+    def test_the_deckarium_archive_phase_checks_the_packaged_kernel_and_only_for_an_archive(self) -> None:
+        script = build_phase("Check embedded artifacts", DECKARIUM_PROJECT)["script"]
+        script = script if isinstance(script, str) else "\n".join(script)
+        self.assertIn("--kernel x86_64", script)
+        command = script.replace(
+            '"$SRCROOT/../scripts/check-embedded-artifacts.py"', f'"{SCRIPT}" --repository "{self.fixture.repo}"')
+        app = self.fixture.package(framework=None)
+        for configuration, action in (("Debug", "build"), ("Release", "build"), ("Release", "install")):
+            result = subprocess.run(
+                ["/bin/sh", "-c", command], check=False, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                timeout=120, env={
+                    "PATH": os.environ.get("PATH", "/usr/bin:/bin"), "CONFIGURATION": configuration, "ACTION": action,
+                    "SRCROOT": str(REPOSITORY / "Deckarium"), "TARGET_BUILD_DIR": str(app.parent),
+                    "WRAPPER_NAME": app.name})
+            with self.subTest((configuration, action)):
+                if (configuration, action) == ("Release", "install"):
+                    self.assertNotEqual(result.returncode, 0, result.stdout)
+                    self.assertIn(f"the application embeds no {X86_FRAMEWORK}", result.stderr)
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
 
 
 if __name__ == "__main__":
