@@ -52,10 +52,20 @@ public protocol MediaBackgroundEffects: AnyObject {
     /// Runs the guest's vCPUs at the system's background priority while it
     /// runs unseen.
     func setBackgroundThrottle(_ enabled: Bool)
+    /// Runs the guest's vCPUs at the user-initiated quality of service while
+    /// it runs unseen and its sound is lifted (`raised`), and gives them back
+    /// the one they had.
+    func setBackgroundBoost(_ raised: Bool)
     /// Closes the guest's microphone while it runs unseen: the guest records
     /// silence. `false` restores what the person's switch says.
     func setMicrophoneClosed(_ closed: Bool)
     func setAudioBackground(_ mode: AudioBackground)
+    /// Tells the output whether the media session the guest is kept for is
+    /// paused: its Now Playing card shows paused (`set_audio_media_paused` of
+    /// the runtime). The output then pauses its engine once the guest has
+    /// written only silence for a moment, and starts it again with the first
+    /// sound or when this is withdrawn.
+    func setMediaSessionPaused(_ paused: Bool)
     /// Closes the Picture in Picture window, which a window that is up over a
     /// guest that is paused would leave showing a picture that no longer moves.
     /// It does nothing while no window is up.

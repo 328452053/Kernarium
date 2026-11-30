@@ -464,6 +464,13 @@ struct BackgroundMediaMachine {
         /// lets the pauser go on.
         case wakeForSpaceRetry(generation: Int)
         case setTrim(Bool), setThrottle(Bool), setMicClosed(Bool), setAudio(AudioBackground)
+        /// Raises the guest's vCPU threads to the system's user-initiated
+        /// quality of service (true), or gives them back what they had.
+        case setBoost(Bool)
+        /// The guest's session says it is not playing in the Keep media
+        /// playing mode (`mediaPaused`): the output rests its engine while
+        /// the guest is silent.
+        case setMediaPaused(Bool)
         case dispatch(AndroidMediaOp, package: String)
         /// Closes the Picture in Picture window if one is up.
         case stopWindow
@@ -494,6 +501,9 @@ struct BackgroundMediaMachine {
     private(set) var screenTurnedOff = false
     private(set) var microphoneClosed = false
     private(set) var audio = AudioBackground.front
+    /// What the output was last told of the guest's session: it says paused
+    /// while the output is in the media mode (`syncMediaPaused`).
+    private(set) var mediaPaused = false
     private(set) var armedTimers: [TimerKind: Int] = [:]
     private(set) var assertions: Set<AssertionKind> = []
     private(set) var markerArmed = false
@@ -520,6 +530,15 @@ struct BackgroundMediaMachine {
     /// the runtime was last told. A guest that runs unseen is throttled only
     /// while no sound reaches the output (`syncThrottle`).
     private(set) var throttled = false
+    /// Whether the guest's vCPUs run at the system's user-initiated quality of
+    /// service: what the runtime was last told. They do exactly while a guest
+    /// that runs unseen has its measures and is not throttled, which is the
+    /// lift for its sound (`syncBoost`), and are given back before the
+    /// throttle holds them down and before the measures end.
+    private(set) var boosted = false
+    /// Whether the measures of a guest that runs unseen stand
+    /// (`applyMeasures` to `removeMeasures`).
+    private var measured = false
     /// Until when a window's vCPUs may be held at full speed for a sound that
     /// the media reader announced and the output has not started: set at the
     /// first announcement and kept until an output has started, whether the
@@ -577,6 +596,12 @@ struct BackgroundMediaMachine {
         case .noGuest, .terminated: false
         default: true
         }
+    }
+
+    /// The application will exit: nothing it says after this is for the
+    /// output to act on.
+    var isTerminated: Bool {
+        if case .terminated = run { true } else { false }
     }
 
     var isSpacePaused: Bool {
@@ -748,12 +773,29 @@ struct BackgroundMediaMachine {
         payLedger()
         syncThrottle()
         media.held = heldPackage
+        syncMediaPaused()
         let effects = out
         out = []
         return effects
     }
 
     // MARK: Helpers
+
+    /// The output rests its engine for a card that says paused, and for none
+    /// else: the guest's own session says it does not play (a tap changes
+    /// nothing until the guest says so, and a session that says it plays
+    /// while its sound is silent is not one that paused), only in the Keep
+    /// media playing mode (a Picture in Picture window passes the output
+    /// through untouched), and not for a run that is ending. So a quiesce, a
+    /// reset, a return to the front and the end of the session all clear it.
+    private mutating func syncMediaPaused() {
+        let paused = audio == .media && env.mode == .media && !isTerminated
+            && media.session?.isPlaying == false
+            && NowPlayingPlan.showsPaused(state: media, mode: env.mode, now: now)
+        guard mediaPaused != paused else { return }
+        mediaPaused = paused
+        out.append(.setMediaPaused(paused))
+    }
 
     private mutating func emitAudio(_ mode: AudioBackground) {
         guard audio != mode else { return }
@@ -814,8 +856,11 @@ struct BackgroundMediaMachine {
     }
 
     /// What a guest that runs unseen runs under: its page cache trimmed and,
-    /// while no sound reaches the output, its vCPUs at background priority.
+    /// while no sound reaches the output, its vCPUs at background priority; and
+    /// while one does, its vCPUs raised to the user-initiated quality of
+    /// service (`syncBoost`).
     private mutating func applyMeasures() {
+        measured = true
         out.append(.setTrim(true))
         setThrottle(!soundPlays)
     }
@@ -847,9 +892,24 @@ struct BackgroundMediaMachine {
     }
 
     private mutating func setThrottle(_ on: Bool) {
-        guard throttled != on else { return }
-        throttled = on
-        out.append(.setThrottle(on))
+        if throttled != on {
+            throttled = on
+            // The raise ends before the throttle holds the threads down.
+            if on { syncBoost() }
+            out.append(.setThrottle(on))
+        }
+        // And begins after the throttle's end.
+        syncBoost()
+    }
+
+    /// The vCPUs are raised exactly while the measures stand and the throttle
+    /// is off: the same lift the throttle's rule decides (`setThrottle` is its
+    /// only writer), so no second rule says when a guest's sound is lifted.
+    private mutating func syncBoost() {
+        let raised = measured && !throttled
+        guard boosted != raised else { return }
+        boosted = raised
+        out.append(.setBoost(raised))
     }
 
     /// A guest that runs unseen is throttled while it plays nothing, and runs
@@ -939,6 +999,7 @@ struct BackgroundMediaMachine {
     private mutating func removeMeasures() {
         cancelTimer(.outputRecheck)
         forgetSoundExpected()
+        measured = false
         setThrottle(false)
         out.append(.setTrim(false))
     }
@@ -973,6 +1034,7 @@ struct BackgroundMediaMachine {
               let op = NowPlayingPlan.op(for: command, state: media, now: now)
         else { return false }
         out.append(.dispatch(op, package: package))
+        media.commandSent(op, at: now)
         // What ends the playback pays a route loss that was carried.
         if op == .pause || op == .stop { ledger.settle(package: package) }
         // A Play that iOS authorised, or the person asked for, answers the
@@ -1061,6 +1123,9 @@ struct BackgroundMediaMachine {
         endAssertion(.window)
         if hadMeasures { removeMeasures() }
         if case .backgroundKept(let kept, _) = run { removeKeptMeasures(kept) }
+        // No raise outlives the guest, whatever run it ended in.
+        measured = false
+        syncBoost()
         openMicrophone()
         screenTurnedOff = false
         emitAudio(.front)
@@ -1766,7 +1831,7 @@ struct BackgroundMediaMachine {
             || (command == .togglePlayPause && NowPlayingPlan.op(for: .togglePlayPause, state: media, now: now) == .pause)
         // A toggle of what plays asks for a pause, offered or not; only a
         // toggle of what does not play asks for a Play.
-        let plays = command == .play || (command == .togglePlayPause && !media.isPlayingNow(at: now))
+        let plays = command == .play || (command == .togglePlayPause && !media.togglePlays(at: now))
         // The person's own Play is the person's word over the host's Pause.
         if plays { endAskedToEnd() }
         // A command that waits is what the person meant when they gave it: a
@@ -1788,7 +1853,16 @@ struct BackgroundMediaMachine {
             }
             let offered = env.mode.passesMediaThrough && effectiveRun.allowsMedia
                 && NowPlayingPlan.op(for: command, state: media, now: now) != nil
-            if endedByPerson(session, asked, owed, offered: offered) { return }
+            if endedByPerson(session, asked, owed, offered: offered) {
+                // The Pause or the Stop cancelled the wake's Play: a Toggle
+                // before the guest says anything finds it not playing, and
+                // asks for the Play.
+                if offered, asked == .pause || asked == .stop,
+                   case .backgroundWaking(.resuming, _, _, _) = run {
+                    media.commandSent(.pause, at: now)
+                }
+                return
+            }
         } else if command == .togglePlayPause && !plays {
             // A toggle of what plays asks for a pause that the session does
             // not offer: it cancels what waited for the media to play, and
@@ -1813,6 +1887,9 @@ struct BackgroundMediaMachine {
         case .backgroundWaking(.resuming(let startedEarly, var queue, var autoPlay, var cancelled), let origin, let wake, let resuming):
             // A wake that was ended takes nothing more, but a Play brings it back.
             if cancelled, !plays { return }
+            // A Toggle of what plays, with no Pause to ask for, leaves the Play
+            // that waits as it is: the wake sends it once.
+            if command == .togglePlayPause, !plays { return }
             if plays {
                 // What the person asks last stands: the Pause or Stop before
                 // it is not owed, and the Play that an interruption's end had
@@ -1822,6 +1899,9 @@ struct BackgroundMediaMachine {
             }
             if queue.count + (autoPlay == nil ? 0 : 1) < Self.queuedCommandLimit {
                 queue.append(PendingCommand(command: asked, package: session.package))
+                // A Toggle that comes before the wake sends it finds it
+                // playing, and asks for the Pause.
+                if asked == .play { media.commandSent(.play, at: now) }
             }
             run = .backgroundWaking(
                 stage: .resuming(startedEarly: startedEarly, queue: queue, autoPlay: autoPlay, cancelled: cancelled),
@@ -1831,6 +1911,9 @@ struct BackgroundMediaMachine {
         case .backgroundPaused(.none, let resuming, nil) where resuming == 0:
             startBackgroundWake(
                 origin: .user, queue: [PendingCommand(command: asked, package: session.package)], autoPlay: nil)
+            // A Toggle that comes before the wake sends the Play finds it
+            // playing, and asks for the Pause.
+            if asked == .play, case .backgroundWaking = run { media.commandSent(.play, at: now) }
         default:
             break
         }

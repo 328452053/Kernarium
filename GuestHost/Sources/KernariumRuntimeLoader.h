@@ -110,6 +110,11 @@ int kernarium_runtime_loader_read_guest_memory(
  * background policy; see kernarium_runtime_set_background_throttle_function.
  * Returns the number of threads changed, or -1 when no runtime is loaded. */
 int kernarium_runtime_loader_set_background_throttle(int enabled);
+/* Raises the guest's vCPU threads to the user-initiated quality of service
+ * (nonzero) or gives them back what they had (zero); see
+ * kernarium_runtime_set_background_qos_function. Returns the number of threads
+ * raised (or of raises ended), or -1 when no runtime is loaded. */
+int kernarium_runtime_loader_set_background_qos(int raised);
 /* Mirrors the guest's display to `sink`, or stops the mirror for a null sink;
  * see kernarium_runtime_set_frame_sink_function. Returns the runtime's answer,
  * or -1 when no runtime is loaded. */
@@ -456,6 +461,14 @@ int kernarium_runtime_loader_audio_activity(
  * call made before a runtime is selected is not kept: the caller repeats it
  * after the selection. */
 int kernarium_runtime_loader_set_audio_background(int mode);
+/* Says whether the media session the application keeps is paused (nonzero) or
+ * not (zero), so that the output rests its engine while the guest gives it
+ * only silence (runtime API 55; see
+ * kernarium_runtime_set_audio_media_paused_function). Returns 0, or -ENODEV
+ * when no runtime is loaded. The runtime keeps it for a guest that starts
+ * later, but a call made before a runtime is selected is not kept: the caller
+ * repeats it after the selection. */
+int kernarium_runtime_loader_set_audio_media_paused(int paused);
 /* Sets the value that every later boot of the run carries as the guest's
  * display edges argument (runtime API 53; see
  * kernarium_runtime_set_android_display_edges_function for the grammar); null or

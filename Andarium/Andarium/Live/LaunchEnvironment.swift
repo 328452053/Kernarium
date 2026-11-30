@@ -99,6 +99,52 @@ nonisolated enum TranslatedLibrariesLaunch {
     }
 }
 
+/// A harness launch's choice of the vCPU threads' quality of service while a
+/// sound plays behind the screen (`ANDARIUM_BACKGROUND_QOS`): `user-initiated`
+/// raises them for as long as the throttle is lifted for the sound, and
+/// `default` leaves them as they are, as the application did before the raise.
+/// Anything else is no setting, and the raise stands. It is how a device run
+/// compares the two, since the runner passes only `KERNARIUM_` and
+/// `ANDARIUM_` names; it keeps nothing, and a launch that states only it is
+/// still the person's own.
+nonisolated enum BackgroundQoSLaunch {
+    static let environmentName = "ANDARIUM_BACKGROUND_QOS"
+
+    static func raises(in environment: [String: String]) -> Bool {
+        environment[environmentName] != "default"
+    }
+}
+
+/// Whether a launch turns the two background modes that keep Android running
+/// behind the screen off (`ANDARIUM_BACKGROUND_MODES=off`;
+/// `BackgroundModeAvailability`). Anything else, and no setting, leaves them
+/// offered. Off, the mode in force is Pause, nothing names the others and the
+/// stored choice stays as it is. It is read once, at the launch, and is no
+/// setting that `LaunchOverrides` holds, so a launch that states only it is
+/// still the person's own.
+nonisolated enum BackgroundModesLaunch {
+    static let environmentName = "ANDARIUM_BACKGROUND_MODES"
+
+    static func availability(in environment: [String: String]) -> BackgroundModeAvailability {
+        BackgroundModeAvailability(launchValue: environment[environmentName])
+    }
+}
+
+/// Whether a harness launch offers Bluetooth LE for the guest
+/// (`ANDARIUM_BLUETOOTH_LE=on`; `BluetoothLEAvailability`). Anything else, and
+/// no setting, leaves it off, as in every shipped build: no row names it, no
+/// session is made, iOS is never asked for Bluetooth, and the guest's stored
+/// switch stays as it is. It is read once, at the launch, and is no setting
+/// that `LaunchOverrides` holds, so a launch that states only it is still the
+/// person's own.
+nonisolated enum BluetoothLELaunch {
+    static let environmentName = "ANDARIUM_BLUETOOTH_LE"
+
+    static func availability(in environment: [String: String]) -> BluetoothLEAvailability {
+        BluetoothLEAvailability(launchValue: environment[environmentName])
+    }
+}
+
 /// A harness launch's silent phone (`ANDARIUM_HAPTICS=0`): for that launch the
 /// device plays none of the guest's haptics, as it does while the person's
 /// Haptics switch is off, and the stored switch stays as it is. Anything else

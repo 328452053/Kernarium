@@ -69,8 +69,12 @@ struct World {
     var gpuHeld = false
     var trim = false
     var throttle = false
+    /// The vCPUs run at the user-initiated quality of service.
+    var boost = false
     var micClosed = false
     var audio = AudioBackground.front
+    /// What the output was last told about the kept card.
+    var mediaPaused = false
     var display = true
     var assertions: Set<BackgroundMediaMachine.AssertionKind> = []
     var timers: [BackgroundMediaMachine.TimerKind: (token: Int, due: Double)] = [:]
@@ -138,6 +142,8 @@ struct Sim {
     var outstanding: [Int] = []
     var orphans: [Int] = []
     var staleRun = -1
+    /// The last token given to a frame of the bridge (`MediaSession.frame`).
+    var lastFrame: UInt32 = 0
     var previous: Ev?
     var violations: [String] = []
     var trace: [Ev] = []
@@ -194,6 +200,10 @@ struct Sim {
         }
         if logEffects { effectLog += effects }
         absorb(effects, before: before, input: input, askableBefore: askableBefore, spacePausedBefore: spacePausedBefore)
+        if case .guestDidEnd = input, world.boost { fail("I17: a raise outlived the guest") }
+        // The page cache is trimmed with the measures, as before the raise: a
+        // throttled or raised guest is trimmed, whatever the sound does.
+        if world.throttle || world.boost, !world.trim { fail("I18: a throttled or raised guest is not trimmed") }
         return effects
     }
 
@@ -249,7 +259,9 @@ struct Sim {
                 if !world.gpuHeld { fail("I1: releaseGPU while not held") }
                 world.gpuHeld = false
             case .quiesce, .beginSpacePauser:
-                if world.trim || world.throttle { fail("I2: \(effect) while the guest is throttled or trimmed") }
+                if world.trim || world.throttle || world.boost {
+                    fail("I2: \(effect) while the guest is throttled, raised or trimmed")
+                }
                 world.guestSuspended = true
                 if case .beginSpacePauser = effect { world.spacePauser = true }
                 for kind in [M.AssertionKind.mediaGrace, .mediaRemote, .mediaQuiesce] where world.assertions.contains(kind) {
@@ -263,13 +275,25 @@ struct Sim {
             case .setTrim(let value): world.trim = value
             case .setThrottle(let value):
                 if world.throttle == value { fail("redundant setThrottle(\(value))") }
+                // The raise ends before the throttle holds the threads down.
+                if value, world.boost { fail("I17: the throttle began while the vCPUs were raised") }
                 world.throttle = value
+            case .setBoost(let value):
+                if world.boost == value { fail("redundant setBoost(\(value))") }
+                // The raise is the lift of a guest that runs unseen under its
+                // measures: never of a throttled guest, never without them.
+                if value, world.throttle || !world.trim { fail("I17: a raise of a throttled guest or one with no measures") }
+                world.boost = value
             case .setMicClosed(let value):
                 if world.micClosed == value, !isRestartReapply(input) { fail("redundant setMicClosed(\(value))") }
                 world.micClosed = value
             case .setAudio(let mode):
                 if world.audio == mode { fail("redundant setAudio(\(mode))") }
                 world.audio = mode
+            case .setMediaPaused(let paused):
+                if world.mediaPaused == paused { fail("redundant setMediaPaused(\(paused))") }
+                if paused, world.audio != .media { fail("I17: the output was told the session is paused outside the media mode") }
+                world.mediaPaused = paused
             case .pressPowerKey: world.display.toggle()
             case .waitDisplayOff: break
             // The model's world has no window: only the machine's own tests
@@ -349,6 +373,14 @@ struct Sim {
         return readAt + Self.readInterval
     }
 
+    /// A frame the tool writes is a new frame for the host, whatever it says.
+    mutating func stamped(_ session: MediaSession?) -> MediaSession? {
+        guard var session else { return nil }
+        lastFrame += 1
+        session.frame = lastFrame
+        return session
+    }
+
     mutating func advance(by seconds: Double) {
         let target = now + seconds
         while true {
@@ -356,14 +388,11 @@ struct Sim {
             if let read = nextReadDue, read <= target, timer == nil || read < timer!.value.due {
                 now = max(now, read)
                 let before = self
-                // What the reader reads is the session as it stands: a position
-                // that moves with the sound, and one the session stamps again.
-                var session = machine.media.session
-                if let current = session, current.updatedMs == 0, let ms = ghost.positionMs(at: now) {
-                    session = Frames.session(
-                        current.package, current.state, actions: current.actions, positionMs: Int64(ms.rounded()),
-                        updatedMs: 0, title: current.title)
-                }
+                // What the reader reads is the session as it stands: the bridge
+                // writes a frame only when the session says something new, so
+                // between frames it gives the frame it holds, with the position
+                // that frame stated, and the host carries the position on.
+                let session = machine.media.session
                 let input = M.Input.mediaSession(session, uptimeMs: nil, guestRun: runId)
                 let effects = feed(input)
                 ghost.readAt = now
@@ -392,11 +421,11 @@ struct Sim {
         switch ev {
         case .aPlay, .aBuffer, .aPause, .aSeek, .aStopOnly, .aNoActions, .aTitle, .aStamped, .bPause, .bPlay, .noSession:
             let frame = Frames.of(ev)!
-            effects = feed(.mediaSession(frame.session, uptimeMs: frame.uptimeMs, guestRun: runId))
+            effects = feed(.mediaSession(stamped(frame.session), uptimeMs: frame.uptimeMs, guestRun: runId))
         case .staleFrame:
             guard staleRun >= 0 else { return false }
             let frame = Frames.of(ev)!
-            effects = feed(.mediaSession(frame.session, uptimeMs: nil, guestRun: staleRun))
+            effects = feed(.mediaSession(stamped(frame.session), uptimeMs: nil, guestRun: staleRun))
         case .started: effects = feed(.audio(.outputStarted))
         case .stopped: effects = feed(.audio(.outputStopped))
         case .released: effects = feed(.audio(.outputReleased))
@@ -620,7 +649,7 @@ enum Explorer {
             if let armed = sim.world.timers[kind] { parts.append("t\(kind)\(remaining(armed.due, sim.now))") }
         }
         parts.append("w\(sim.world.display)\(sim.world.spacePauser)\(sim.outstanding.count)\(min(sim.orphans.count, 2))\(sim.staleRun >= 0)\(sim.world.guestSuspended)\(sim.front)")
-        parts.append("th\(sim.world.throttle)")
+        parts.append("th\(sim.world.throttle)\(sim.world.boost)")
         parts.append("lf\(sim.observed.liftUntil.map { sim.now <= $0 ? exact($0 - sim.now, cap: 2.1) : -3 } ?? -2)")
         parts.append("m\(sim.env.mode)")
         let g = sim.ghost
@@ -995,6 +1024,25 @@ struct MediaModelFoundTests {
     @Test func aToggleOfAnOutputThatIsSilentAsksForThePlay() {
         let sim = replay([.aPlay, .started, .silence, .cmdToggle])
         #expect(sim.dispatched.last?.0 == .play)
+    }
+
+    @Test func aSecondToggleBeforeTheGuestAnswersAsksForTheOppositeOfTheFirst() {
+        // The recording: the Pause the first Toggle asked for is not heard on
+        // the output yet, and the session has not said it paused.
+        let sim = replay([.aPlay, .started, .cmdToggle, .cmdToggle, .cmdToggle])
+        #expect(sim.dispatched.map { $0.0 } == [.pause, .play, .pause])
+    }
+
+    @Test func aToggleAfterTheGuestPausedWhileItsSoundStillEndsPlays() {
+        let sim = replay([.aPlay, .started, .cmdToggle, .aPause, .cmdToggle])
+        #expect(sim.dispatched.map { $0.0 } == [.pause, .play])
+    }
+
+    @Test func aToggleAfterTheGuestsAnswerThatContradictsItFollowsTheSession() {
+        // The person plays in Android's own app right after the Pause: the
+        // next Toggle pauses.
+        let sim = replay([.aPlay, .started, .cmdToggle, .aPause, .aPlay, .cmdToggle])
+        #expect(sim.dispatched.map { $0.0 } == [.pause, .pause])
     }
 
     @Test func togglingTheSpacePauseFasterThanTheGuestWakesAsksForNoMoreThanTheBound() {
