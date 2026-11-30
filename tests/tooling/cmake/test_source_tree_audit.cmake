@@ -301,7 +301,7 @@ list(APPEND ACCEPTED
 
 # The x86-64 JIT includes the shared x86 code and neither gadget engine, no
 # gadget engine or shared x86 source includes it, and outside the engine only
-# the macOS runtime seam does.
+# the runtime seam does.
 uml_write_audit_fixture(darwin/cpu/x86_64/jit/x86_jit_gadget_fixture.cpp
     "#include \"cpu/x86_64/gadgets/fixture.hpp\"")
 uml_write_audit_fixture(darwin/cpu/x86_64/jit/x86_jit_shared_fixture.cpp
@@ -317,12 +317,12 @@ uml_write_audit_fixture(darwin/runtime/runtime_x86_jit_fixture.cpp
 list(APPEND REJECTED
     "x86_jit_gadget_fixture\\.cpp: CPU source includes an engine implementation"
     "x86_gadget_x86_jit_fixture\\.cpp: CPU source includes an engine implementation"
-    "x86_gadget_x86_jit_fixture\\.cpp: only the macOS runtime seam"
+    "x86_gadget_x86_jit_fixture\\.cpp: only the runtime seam"
     "x86_shared_jit_fixture\\.cpp: CPU source includes an engine implementation"
-    "runtime_x86_jit_fixture\\.cpp: only the macOS runtime seam")
+    "runtime_x86_jit_fixture\\.cpp: only the runtime seam")
 list(APPEND ACCEPTED
     "x86_jit_shared_fixture\\.cpp: CPU source includes"
-    "x86_jit_runtime\\.cpp: only the macOS runtime seam")
+    "x86_jit_runtime\\.cpp: only the runtime seam")
 
 uml_write_audit_fixture(darwin/cpu/arm64/gadgets/gadget_owner.cpp
     "#include \"cpu/jit_memory/executable_memory.hpp\"")

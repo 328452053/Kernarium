@@ -38,7 +38,7 @@ investigation date.
 | arm64 gadget engine internals | [`../darwin/cpu/arm64/gadgets/README.md`](../darwin/cpu/arm64/gadgets/README.md) |
 | arm64 JIT engine internals | [`../darwin/cpu/arm64/jit/README.md`](../darwin/cpu/arm64/jit/README.md) |
 | x86-64 gadget engine contracts | [`../darwin/cpu/x86_64/gadgets/README.md`](../darwin/cpu/x86_64/gadgets/README.md) |
-| macOS-only x86-64 JIT contracts | [`../darwin/cpu/x86_64/jit/README.md`](../darwin/cpu/x86_64/jit/README.md) |
+| x86-64 JIT contracts (macOS and the iOS device x86_64 runtime) | [`../darwin/cpu/x86_64/jit/README.md`](../darwin/cpu/x86_64/jit/README.md) |
 | External dependencies | [`../dependencies/README.md`](../dependencies/README.md) |
 | Kernel families | [`../kernel/README.md`](../kernel/README.md) |
 | Shared kernel contracts | [`../kernel/common/README.md`](../kernel/common/README.md) |

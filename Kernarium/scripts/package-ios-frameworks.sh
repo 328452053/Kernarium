@@ -32,9 +32,10 @@
 # --automation then names its automation build, which boots host payloads as
 # the Linux one does, and --android-automation conflicts with it. Only that
 # runtime carries the x86-64 gadget engine: every other framework is checked
-# to carry none of it, and none carries FEXCore, which the x86-64 JIT embeds
-# and only macOS runs. The output directory is shared: Kernarium needs the
-# default full set, so package that again before building Kernarium.
+# to carry none of it, and none but the device slice of that runtime carries
+# FEXCore, which the x86-64 JIT embeds (the runtime's Simulator slice links
+# FEX's numeric library alone). The output directory is shared: Kernarium needs
+# the default full set, so package that again before building Kernarium.
 #
 # No packaged framework keeps the linker's debug map: it names the object files
 # of the build host (N_OSO stabs, absolute paths of the checkout and the
@@ -666,17 +667,20 @@ if has_sdk device; then
 	done
 fi
 
-# The x86-64 JIT and the FEXCore it embeds are macOS-only. The x86-64 gadget
-# engine links FEX's numeric library, whose namespace is FEXCore's, so that
-# runtime is held to FEXCore apart from it; it alone carries the engine, which
-# every other framework is checked to lack and the runtime itself to have.
+# The x86-64 JIT embeds FEXCore, and the device slice of the x86_64 runtime
+# alone carries it: that XCFramework's runtime executable and its dSYM are held
+# to the JIT in the device slice and to FEX's numeric library, the one part of
+# FEXCore the gadget engine links, in the Simulator slice. Every other binary
+# of it, and every other framework on every slice, is held to no FEXCore at
+# all. The x86_64 runtime also alone carries the gadget engine, which every
+# other framework is checked to lack and the runtime itself to have.
 for packaged in "$STAGE"/*.xcframework; do
 	packaged_name=${packaged##*/}
 	packaged_name=${packaged_name%.xcframework}
 	if [ "$packaged_name" = "$RUNTIME_X86_64_4K" ]; then
 		"$PYTHON" -B "$ROOT_DIR/scripts/check-no-fexcore.py" \
-			--allow-numerics "$packaged" ||
-			fail "$packaged_name carries FEXCore"
+			--x86-64-runtime "$packaged" ||
+			fail "$packaged_name does not carry FEXCore in its device slice alone"
 		"$PYTHON" -B "$ROOT_DIR/scripts/check-no-x86-engine.py" \
 			--present "$packaged" ||
 			fail "$packaged_name carries no x86-64 engine"
