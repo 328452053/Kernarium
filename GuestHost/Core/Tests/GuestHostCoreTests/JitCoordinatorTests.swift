@@ -15,6 +15,9 @@ private final class FakeDriver: JitDriver {
     var answer = JitAnswer.ready
     /// The preparation does not answer until `letGo`.
     var holds = false
+    /// A runtime that answers that no debugger is attached has none; a test
+    /// may keep it attached to see what a start asks again.
+    var detaches = true
     private(set) var asked: [(wanted: Bool, shape: JitShape)] = []
     private var held: CheckedContinuation<Void, Never>?
 
@@ -24,7 +27,7 @@ private final class FakeDriver: JitDriver {
     func prepareJit(wanted: Bool, shape: JitShape) async -> JitAnswer {
         asked.append((wanted, shape))
         if holds { await withCheckedContinuation { held = $0 } }
-        if answer == .noDebugger { attached = false }
+        if answer == .noDebugger, detaches { attached = false }
         return answer
     }
 
@@ -65,6 +68,22 @@ private final class Lines {
     var all: [String] = []
 }
 
+/// A sleep that lasts until the test says so.
+@MainActor
+private final class SleepGate {
+    private var waiting: CheckedContinuation<Void, Never>?
+    var isWaiting: Bool { waiting != nil }
+
+    func wait() async {
+        await withCheckedContinuation { waiting = $0 }
+    }
+
+    func release() {
+        waiting?.resume()
+        waiting = nil
+    }
+}
+
 /// A StikDebug that records what it was asked to open.
 @MainActor
 private final class FakeLink {
@@ -91,6 +110,8 @@ private struct Rig {
     let driver: FakeDriver
     let clock: Clock
     let lines: Lines
+    /// What the coordinator prints beside its start's sentence, whole.
+    let console: Lines
     let link: FakeLink
 
     init(
@@ -98,6 +119,7 @@ private struct Rig {
         step: TimeInterval = 1
     ) {
         let lines = Lines()
+        let console = Lines()
         coordinator = JitCoordinator(
             status: JitStatus(available: available, policy: policy), logPrefix: "App", engineName: "interpreter",
             fallbackLine: { $0.fallbackWhenNotUsed.map { "Started without JIT: \($0)" } })
@@ -107,10 +129,12 @@ private struct Rig {
         clock.step = step
         link = FakeLink()
         self.lines = lines
+        self.console = console
         host.driver = withDriver ? driver : nil
         coordinator.host = host
         coordinator.stikDebug = link.link
         coordinator.log = { lines.all.append($0) }
+        coordinator.console = { console.all.append($0) }
         let clock = clock
         coordinator.waitClock = { clock.now }
         coordinator.waitSleep = { _ in
@@ -276,13 +300,116 @@ struct JitCoordinatorTests {
         let before = rig.clock.now
         let result = await rig.coordinator.startOnJit(shape, boundSeconds: 60)
         #expect(result == .timedOut)
-        #expect(rig.clock.now - before <= 70, "the wait's own clock says it ended within the bound")
+        let waited = rig.clock.now - before
+        #expect(waited >= 60 && waited < 70, "the wait's own clock says it ended at the bound, \(waited) s")
         #expect(!rig.coordinator.preparingJit)
         // The preparation goes on and a later start finds its result.
         rig.driver.letGo()
         await rig.coordinator.waitForJit()
         let later = await rig.coordinator.startOnJit(shape, boundSeconds: 60)
         #expect(later == .jit)
+    }
+
+    // MARK: A start that timed out is over
+
+    /// A bounded start that timed out while the preparation was held, then
+    /// the preparation ending with `answer`: what the rig says afterwards.
+    private func timedOutThenEnded(
+        _ answer: JitAnswer, stillAttached: Bool = false
+    ) async -> Rig {
+        let rig = Rig(step: 10)
+        rig.driver.attached = true
+        rig.driver.holds = true
+        rig.driver.detaches = !stillAttached
+        rig.driver.answer = answer
+        let result = await rig.coordinator.startOnJit(shape, boundSeconds: 60)
+        #expect(result == .timedOut)
+        rig.driver.letGo()
+        await rig.coordinator.waitForJit()
+        for _ in 0..<50 { await Task.yield() }
+        return rig
+    }
+
+    @Test func aTimedOutStartThatItsPreparationEndsFailedAfterSaysNothingAndWritesNothing() async {
+        let rig = await timedOutThenEnded(.failed)
+        #expect(rig.lines.all.isEmpty, "the start's own sentence is the application's to say once")
+        #expect(!rig.console.all.contains { $0.contains("JIT ready") })
+        #expect(rig.coordinator.lastStartFallback == nil)
+        #expect(!rig.coordinator.preparingJit)
+        #expect(rig.driver.asked.count == 1)
+        // The preparation is what survived: its answer stands for the process.
+        #expect(rig.coordinator.lastPrepareAnswer == .failed)
+    }
+
+    @Test func aTimedOutStartThatItsPreparationEndsWithNoDebuggerAfterDoesNotAskAgain() async {
+        let rig = await timedOutThenEnded(.noDebugger, stillAttached: true)
+        #expect(rig.driver.attached, "a debugger is attached at the re-read, which a stale start would ask")
+        #expect(rig.driver.asked.count == 1, "an expired start never retries")
+        #expect(rig.lines.all.isEmpty)
+        #expect(!rig.console.all.contains { $0.contains("JIT ready") })
+        #expect(rig.coordinator.lastStartFallback == nil)
+        #expect(!rig.coordinator.preparingJit, "an expired start does not set the boot screen's line again")
+    }
+
+    @Test func aTimedOutStartThatItsPreparationEndsReadyAfterDoesNotSayTheJitIsReady() async {
+        let rig = await timedOutThenEnded(.ready)
+        #expect(!rig.console.all.contains { $0.contains("JIT ready") }, "\(rig.console.all)")
+        #expect(rig.lines.all.isEmpty)
+        #expect(rig.coordinator.lastStartFallback == nil)
+        // A later start finds the preparation and is the one that says it.
+        let later = await rig.coordinator.startOnJit(shape, boundSeconds: 60)
+        #expect(later == .jit)
+        #expect(rig.console.all.filter { $0 == "App: JIT ready" }.count == 1)
+    }
+
+    /// The answer comes while the start's watcher sleeps, as it does between
+    /// two of its looks: the start has to be over at its deadline by itself,
+    /// not by the watcher's next look.
+    @Test(arguments: [(-0.001, true), (0.0, false), (0.001, false)])
+    func anAnswerAtTheDeadlineIsTheStartsOnlyBeforeIt(offset: Double, usesJit: Bool) async {
+        let rig = Rig(step: 0)
+        let gate = SleepGate()
+        rig.coordinator.waitSleep = { _ in await gate.wait() }
+        rig.driver.attached = true
+        rig.driver.holds = true
+        let deadline = rig.clock.now + 60
+        let start = Task { await rig.coordinator.startOnJit(shape, boundSeconds: 60) }
+        for _ in 0..<100 where rig.driver.asked.isEmpty || !gate.isWaiting { await Task.yield() }
+        #expect(rig.driver.asked.count == 1 && gate.isWaiting)
+        rig.clock.now = deadline + offset
+        rig.driver.letGo()
+        // The start's own task ends with the answer; then the watcher looks.
+        for _ in 0..<50 { await Task.yield() }
+        gate.release()
+        let result = await start.value
+        #expect(result == (usesJit ? .jit : .timedOut), "answer at the deadline \(offset)")
+        #expect(rig.console.all.contains { $0.contains("JIT ready") } == usesJit)
+        #expect(rig.coordinator.lastStartFallback == nil)
+        #expect(!rig.coordinator.preparingJit)
+    }
+
+    @Test func aSecondStartWhileTheExpiredPreparationEndsIsTheOneThatSaysWhatItDid() async {
+        let rig = Rig(step: 0)
+        rig.driver.attached = true
+        rig.driver.holds = true
+        rig.driver.answer = .failed
+        let first = Task { await rig.coordinator.startOnJit(shape, boundSeconds: 60) }
+        for _ in 0..<100 where rig.driver.asked.isEmpty { await Task.yield() }
+        rig.clock.now += 60
+        #expect(await first.value == .timedOut)
+        // The next start waits for the same preparation.
+        let second = Task { await rig.coordinator.startOnJit(shape, boundSeconds: 60) }
+        for _ in 0..<100 where !rig.coordinator.preparingJit { await Task.yield() }
+        #expect(rig.coordinator.preparingJit, "the boot screen of the second start says Preparing JIT")
+        for _ in 0..<20 { await Task.yield() }
+        #expect(rig.coordinator.preparingJit, "the first start does not end it")
+        rig.driver.letGo()
+        #expect(await second.value == .withoutJit(.failed))
+        #expect(rig.lines.all == ["Started without JIT: failed"], "one line, the second start's")
+        #expect(rig.coordinator.lastStartFallback == .failed)
+        #expect(rig.driver.asked.count == 1)
+        for _ in 0..<50 { await Task.yield() }
+        #expect(rig.lines.all.count == 1)
     }
 
     // MARK: Home's call to StikDebug

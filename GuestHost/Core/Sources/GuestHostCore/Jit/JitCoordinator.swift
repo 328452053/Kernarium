@@ -67,6 +67,9 @@ public final class JitCoordinator {
     @ObservationIgnored public var stikDebug: StikDebugLink?
     /// Where a start's line about the JIT goes (the console); a test records it.
     @ObservationIgnored public var log: (String) -> Void
+    /// Where the coordinator's other lines go, each whole with the
+    /// application's name ("Andarium: JIT ready"); a test records them.
+    @ObservationIgnored public var console: (String) -> Void = { print($0) }
     /// The clock the wait counts its limit by, in seconds, and what it sleeps
     /// with between two reads; a test replaces both.
     @ObservationIgnored public var waitClock: @MainActor () -> TimeInterval = { MonotonicClock.suspendingSeconds() }
@@ -334,13 +337,18 @@ public final class JitCoordinator {
         jitWork = nil
         switch (request, answer) {
         case (.prepare, .ready):
-            print("\(logPrefix): JIT prepared for \(shape.memoryMiB) MiB, \(shape.processorCount) vCPUs")
+            say("JIT prepared for \(shape.memoryMiB) MiB, \(shape.processorCount) vCPUs")
         case (.detach, _):
-            print("\(logPrefix): this launch keeps the \(engineName) engine; the debugger was told to detach")
+            say("this launch keeps the \(engineName) engine; the debugger was told to detach")
         case (.prepare, _):
-            print("\(logPrefix): JIT was not prepared (\(answer))")
+            say("JIT was not prepared (\(answer))")
         }
         refresh()
+    }
+
+    /// A line of the coordinator's own, with the application's name.
+    private func say(_ sentence: String) {
+        console(Self.consoleLine(prefix: logPrefix, sentence))
     }
 
     /// Waits for the request to the debugger, if it is still under way.
@@ -357,11 +365,23 @@ public final class JitCoordinator {
     /// guest does not run under it. A start that cannot have the JIT runs
     /// without it and never fails; the application's own sentence says why.
     public func startOnJit(_ shape: JitShape) async -> Bool {
+        await decideStart(shape, ticket: nil)
+    }
+
+    /// The start itself, unbounded when `ticket` is nil. A bounded start has
+    /// a ticket, and acts only while the ticket lets it: once its time is up
+    /// it neither asks the debugger again, nor says anything, nor writes
+    /// state, whatever the preparation it waited for answers. It returns
+    /// whether the guest boots on the JIT, and says it in the ticket too.
+    @discardableResult
+    private func decideStart(_ shape: JitShape, ticket: StartTicket?) async -> Bool {
         guard status.available else {
             // Where the JIT is not offered the start still says so when the
             // application asks for the sentence.
+            guard mayDecide(ticket) else { return false }
             lastStartFallback = status.fallbackWhenNotUsed
             if let line = fallbackLine(status) { log(line) }
+            ticket?.settle(.withoutJit(lastStartFallback ?? .noDebugger))
             return false
         }
         // A request that ended because its debugger had gone leaves the memory
@@ -371,9 +391,13 @@ public final class JitCoordinator {
         while let work = askDebugger(for: shape) {
             if case .preparing = status.region { preparingJit = true }
             await work.value
+            guard mayDecide(ticket) else { return false }
             guard !retried, status.region == .unprepared else { break }
             retried = true
         }
+        // From here to the end nothing is awaited: what the start decides it
+        // settles in the same turn.
+        guard mayDecide(ticket) else { return false }
         preparingJit = false
         refresh()
         var current = status
@@ -381,12 +405,35 @@ public final class JitCoordinator {
             debuggerAttached: status.debuggerAttached, guest: shape, memoryFitsGuest: memoryFits(shape))
         if current.nextStartUsesJit {
             lastStartFallback = nil
-            print("\(logPrefix): JIT ready")
+            say("JIT ready")
+            ticket?.settle(.jit)
             return true
         }
         lastStartFallback = current.fallbackWhenNotUsed
         if let line = fallbackLine(current) { log(line) }
+        ticket?.settle(.withoutJit(lastStartFallback ?? .noDebugger))
         return false
+    }
+
+    /// Whether a start may act now: an unbounded one always; a bounded one
+    /// while it is running and its deadline has not come. A bounded start
+    /// that finds its time up expires here, and does nothing more.
+    private func mayDecide(_ ticket: StartTicket?) -> Bool {
+        guard let ticket else { return true }
+        guard ticket.isRunning else { return false }
+        if waitClock() >= ticket.deadline {
+            expire(ticket)
+            return false
+        }
+        return true
+    }
+
+    /// A bounded start's time is up: the boot screen's "Preparing JIT" ends,
+    /// and the preparation itself goes on.
+    private func expire(_ ticket: StartTicket) {
+        guard ticket.isRunning else { return }
+        ticket.expire()
+        preparingJit = false
     }
 
     /// How a bounded start ended (`startOnJit(_:boundSeconds:)`).
@@ -405,28 +452,47 @@ public final class JitCoordinator {
 
     /// A start that never waits for the preparation longer than
     /// `boundSeconds` of the wait's clock: it is `startOnJit` with a deadline.
-    /// When the bound passes the boot screen's "Preparing JIT" ends, the
-    /// application's fallback sentence is not logged (the application says
-    /// what it makes of `timedOut`), and the preparation itself is left to
-    /// finish, so that a later start finds its result.
+    /// The start decides once, before the deadline, or is over at it: a
+    /// preparation that answers at or after the deadline is not the start's
+    /// answer, and the start does nothing with it. When the bound passes the
+    /// boot screen's "Preparing JIT" ends, the application's fallback sentence
+    /// is not logged (the application says what it makes of `timedOut`), and
+    /// the preparation itself is left to finish, so that a later start finds
+    /// its result.
     public func startOnJit(_ shape: JitShape, boundSeconds: TimeInterval) async -> StartResult {
-        let deadline = waitClock() + boundSeconds
-        let outcome = StartOutcome()
-        Task { outcome.usesJit = await startOnJit(shape) }
-        while outcome.usesJit == nil {
-            if waitClock() >= deadline {
-                preparingJit = false
-                return .timedOut
+        let ticket = StartTicket(deadline: waitClock() + boundSeconds)
+        Task { await decideStart(shape, ticket: ticket) }
+        while ticket.isRunning {
+            if waitClock() >= ticket.deadline {
+                expire(ticket)
+                break
             }
             await waitSleep(Self.startPollInterval)
         }
-        if outcome.usesJit == true { return .jit }
-        return .withoutJit(lastStartFallback ?? .noDebugger)
+        return ticket.result ?? .timedOut
     }
 
-    /// The result of a start that is under way, which its watcher reads.
+    /// A bounded start's say over its own end: the decision settles it, or
+    /// its deadline expires it, whichever comes first, and the other then does
+    /// nothing.
     @MainActor
-    private final class StartOutcome {
-        var usesJit: Bool?
+    private final class StartTicket {
+        let deadline: TimeInterval
+        private(set) var result: StartResult?
+        private(set) var isRunning = true
+
+        init(deadline: TimeInterval) {
+            self.deadline = deadline
+        }
+
+        func settle(_ result: StartResult) {
+            guard isRunning else { return }
+            self.result = result
+            isRunning = false
+        }
+
+        func expire() {
+            isRunning = false
+        }
     }
 }
