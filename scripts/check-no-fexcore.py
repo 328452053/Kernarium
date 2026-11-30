@@ -15,10 +15,10 @@ that namespace, for the iOS Simulator's x86_64 runtime, and nothing else of
 FEXCore.
 
 --present asks for the JIT instead, for the iOS device x86_64 runtime: FEXCore
-is accepted, and every binary must define FEXCore's context factory in
-executable code, which the numeric library, a bare reference or any other
-FEXCore symbol cannot stand in for, so a runtime built without the JIT fails
-its packaging.
+is accepted, and every binary must define FEXCore's context factory and the
+first-party engine's constructor (FexEngine) in executable code, which the
+numeric library, a bare reference, any other FEXCore symbol or libFEXCore alone
+cannot stand in for, so a runtime built without the JIT fails its packaging.
 
 --x86-64-runtime takes the XCFramework of the x86_64 runtime and applies the
 two rules to its slices, and only to the runtime executable the XCFramework's
@@ -60,6 +60,10 @@ NUMERICS = re.compile(r"^_{1,2}ZN7FEXCore13cephes_128bit")
 # which only the engine calls, and nm's type letters of a symbol defined in a
 # text section (T external, t local).
 JIT_CONTEXT = re.compile(r"^_{1,2}ZN7FEXCore7Context7Context16CreateNewContext")
+# The first-party half of the JIT: the engine class that the runtime's seam
+# constructs, uml::cpu::x86_64::jit::FexEngine, whose constructor the packager's
+# strip keeps. Linking libFEXCore alone defines the factory without it.
+JIT_ENGINE = re.compile(r"^_{1,2}ZN3uml3cpu6x86_643jit9FexEngineC[12]E")
 IN_TEXT = "Tt"
 # The scopes a path is held to.
 NONE = "none"
@@ -105,16 +109,17 @@ def problems(path: Path, nm: list[str], scope: str) -> list[str]:
         return found
     rows = [line.split() for line in listed.stdout.splitlines() if line.split()]
     if scope == JIT:
-        defined = [
-            row[0]
-            for row in rows
-            if JIT_CONTEXT.match(row[0]) and len(row) > 1 and row[1] in IN_TEXT
-        ]
-        if not defined:
-            found.append(
-                f"{path}: defines no FEXCore context factory, so it carries "
-                "no x86-64 JIT"
-            )
+        for pattern, missing in (
+            (JIT_CONTEXT, "no FEXCore context factory, so it carries no "
+             "x86-64 JIT"),
+            (JIT_ENGINE, "no x86-64 JIT engine (the FexEngine of the "
+             "runtime's seam), so libFEXCore alone is not the JIT"),
+        ):
+            if not any(
+                pattern.match(row[0]) and len(row) > 1 and row[1] in IN_TEXT
+                for row in rows
+            ):
+                found.append(f"{path}: defines {missing}")
         return found
     symbols = [
         row[0]

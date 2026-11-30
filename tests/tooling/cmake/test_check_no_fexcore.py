@@ -63,13 +63,50 @@ JIT_DECLARATION = (
     "  static int CreateNewContext(const HostFeatures &features);\n"
     "}; } }\n"
 )
-JIT = (
+# libFEXCore alone: the factory defined, called by nothing of ours.
+JIT_FACTORY_ONLY = (
     JIT_DECLARATION
     + "int FEXCore::Context::Context::CreateNewContext("
     "const FEXCore::HostFeatures &features) { return features.value * 11; }\n"
     "int kernarium_fixture(int value) {\n"
     "  FEXCore::HostFeatures features{value};\n"
     "  return FEXCore::Context::Context::CreateNewContext(features);\n"
+    "}\n"
+)
+# The first-party JIT engine, whose constructor the runtime's seam always
+# links, and no FEXCore.
+ENGINE = (
+    "namespace uml::cpu::x86_64::jit {\n"
+    "struct FexEngine { explicit FexEngine(int capabilities); int value; };\n"
+    "FexEngine::FexEngine(int capabilities) : value(capabilities * 3) {}\n"
+    "}\n"
+    "int kernarium_fixture(int value) {\n"
+    "  return uml::cpu::x86_64::jit::FexEngine(value).value;\n"
+    "}\n"
+)
+# The same name in other namespaces is not the engine.
+ENGINE_ELSEWHERE = (
+    "namespace uml::cpu::x86_64 {\n"
+    "struct FexEngine { explicit FexEngine(int capabilities); int value; };\n"
+    "FexEngine::FexEngine(int capabilities) : value(capabilities * 5) {}\n"
+    "}\n"
+    "int kernarium_fixture(int value) {\n"
+    "  return uml::cpu::x86_64::FexEngine(value).value;\n"
+    "}\n"
+)
+# The JIT: the engine and the FEXCore it creates its contexts through.
+JIT = (
+    JIT_DECLARATION
+    + "int FEXCore::Context::Context::CreateNewContext("
+    "const FEXCore::HostFeatures &features) { return features.value * 11; }\n"
+    "namespace uml::cpu::x86_64::jit {\n"
+    "struct FexEngine { explicit FexEngine(int capabilities); int value; };\n"
+    "FexEngine::FexEngine(int capabilities) : value(capabilities * 3) {}\n"
+    "}\n"
+    "int kernarium_fixture(int value) {\n"
+    "  FEXCore::HostFeatures features{value};\n"
+    "  return FEXCore::Context::Context::CreateNewContext(features)\n"
+    "      + uml::cpu::x86_64::jit::FexEngine(value).value;\n"
     "}\n"
 )
 # A reference that nothing defines does not carry the JIT.
@@ -235,6 +272,13 @@ def main() -> int:
         nested = compile_object(root, "nested", NESTED)
         prefixed = compile_object(root, "prefixed", PREFIXED)
         jit = compile_object(root, "jit", JIT)
+        jit_factory_only = compile_object(
+            root, "jit-factory-only", JIT_FACTORY_ONLY
+        )
+        engine = compile_object(root, "engine", ENGINE)
+        engine_elsewhere = compile_object(
+            root, "engine-elsewhere", ENGINE_ELSEWHERE
+        )
         jit_referenced = compile_object(root, "jit-referenced", JIT_REFERENCED)
         jit_elsewhere = compile_object(root, "jit-elsewhere", JIT_ELSEWHERE)
         jit_renamed = compile_object(root, "jit-renamed", JIT_RENAMED)
@@ -274,6 +318,16 @@ def main() -> int:
         ])
         if jit_archived.returncode != 0:
             raise SystemExit(f"could not archive the fixture:\n{jit_archived.stdout}")
+        # FEXCore's factory beside an engine of another namespace.
+        factory_elsewhere = root / "libfactory-elsewhere.a"
+        factory_elsewhere_built = run([
+            "xcrun", "libtool", "-static", "-o", str(factory_elsewhere),
+            str(jit_factory_only), str(engine_elsewhere),
+        ])
+        if factory_elsewhere_built.returncode != 0:
+            raise SystemExit(
+                f"could not archive the fixture:\n{factory_elsewhere_built.stdout}"
+            )
         # The JIT beside FEXCore's allocation name, which it keeps.
         jit_named = root / "libjit-named.a"
         jit_named_built = run([
@@ -318,6 +372,10 @@ def main() -> int:
         # Only the named runtime executable and its dSYM are the runtime: any
         # other binary of a slice is held to the default.
         scoped = {
+            "factory-only": xcframework(root, "factory-only", {
+                "ios-arm64": jit_factory_only,
+                "ios-arm64-simulator": numerics,
+            }),
             "helper": xcframework(root, "helper", {
                 "ios-arm64": jit, "ios-arm64-simulator": numerics,
             }, {
@@ -429,6 +487,28 @@ def main() -> int:
                 "JIT with FEXCore's allocation name present",
                 ["--present", jit_named], 0,
                 "the x86-64 JIT is in 1 binaries",
+            ),
+            # libFEXCore alone is not the JIT: the engine must be linked too.
+            (
+                "FEXCore's factory alone present",
+                ["--present", jit_factory_only], 1,
+                "defines no x86-64 JIT engine",
+            ),
+            (
+                "FEXCore's factory beside the engine's name elsewhere present",
+                ["--present", factory_elsewhere], 1,
+                "defines no x86-64 JIT engine",
+            ),
+            (
+                "the engine alone present",
+                ["--present", engine], 1,
+                "defines no FEXCore context factory",
+            ),
+            (
+                "runtime whose device slice has libFEXCore alone",
+                ["--x86-64-runtime", scoped["factory-only"]], 1,
+                "ios-arm64/factory-only.framework/factory-only: defines no "
+                "x86-64 JIT engine",
             ),
             (
                 "clean object present",
