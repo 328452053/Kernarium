@@ -133,10 +133,11 @@ import sys
 from pathlib import Path, PurePosixPath
 
 HERE = Path(__file__).resolve().parents[1]
-for _tools in ("kernel/common/artifacts", "android/lineage-24/tools", "tools/aot", "Andarium/scripts"):
+for _tools in ("kernel/common/artifacts", "android/lineage-24/tools", "tools/aot", "Andarium/scripts", "scripts"):
     sys.path.insert(0, str(HERE / _tools))
 import acknowledgements as acknowledgements_generator  # noqa: E402
 import contract_checks  # noqa: E402
+import ios_runtime_framework as runtime  # noqa: E402
 import magisk_image  # noqa: E402
 import release_artifact  # noqa: E402
 import release_inputs  # noqa: E402
@@ -1299,9 +1300,10 @@ def check_kernel(repo, report, name, app):
 
     if app is None or "framework" not in kernel:
         return
-    framework = app / "Frameworks" / f"{kernel['framework']}.framework" / kernel["framework"]
-    if not framework.is_file():
-        report.error(f"the application embeds no {kernel['framework']} for {label}", str(framework))
+    # The file the loader opens: the one the framework's Info.plist declares.
+    framework, why = runtime.declared_executable(app / "Frameworks" / f"{kernel['framework']}.framework")
+    if framework is None or not framework.is_file():
+        report.error(f"the application embeds no {kernel['framework']} for {label}", why or str(framework))
         return
     image = macho_section(framework, ELF_SECTION)
     if image is None:

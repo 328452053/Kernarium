@@ -146,7 +146,7 @@ def macho(sections: dict, dylibs: tuple = ()) -> bytes:
         + struct.pack("<QQQQIIII", 0, offset + len(payload), 0, offset + len(payload), 7, 5, len(names), 0)
     )
     header = struct.pack(
-        "<IiiIIIII", 0xFEEDFACF, 0x0100000C, 0, 6, 2 + len(dylibs), command_size + len(required), 0, 0)
+        "<IiiIIIII", 0xFEEDFACF, 0x0100000C, 0, 6, 2 + len(dylibs), command_size + len(required), 0x80, 0)
     return header + segment + entries + required + payload
 
 
@@ -313,6 +313,7 @@ class Fixture:
         framework = app / "Frameworks" / f"{FRAMEWORK}.framework"
         framework.mkdir(parents=True)
         (framework / FRAMEWORK).write_bytes(macho({"__uml_elf": kernel_image(release, config, **builders)}))
+        (framework / "Info.plist").write_bytes(plistlib.dumps({"CFBundleExecutable": FRAMEWORK}))
         self.write_info(app)
         return app
 
@@ -1738,6 +1739,7 @@ class X86KernelFixture:
             directory = self.app / "Frameworks" / f"{framework}.framework"
             directory.mkdir(parents=True)
             (directory / framework).write_bytes(macho({"__uml_elf": kernel_image(release, X86_CONFIG)}))
+            (directory / "Info.plist").write_bytes(plistlib.dumps({"CFBundleExecutable": framework}))
         return self.app
 
     def run(self, *arguments: str):
@@ -1771,6 +1773,28 @@ class X86KernelTests(unittest.TestCase):
         result = self.fixture.run("--app", str(app))
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertIn("is not the one", result.stderr)
+
+    def test_the_kernel_is_read_from_the_file_the_runtime_declares_as_its_executable(self) -> None:
+        for declared_release, namesake_release, passes in (
+                (KERNEL_RELEASE, "6.18.98-g0badc0de0000", True), ("6.18.98-g0badc0de0000", KERNEL_RELEASE, False)):
+            app = self.fixture.package(release=namesake_release)
+            directory = app / "Frameworks" / f"{X86_FRAMEWORK}.framework"
+            (directory / "Declared").write_bytes(macho({"__uml_elf": kernel_image(declared_release, X86_CONFIG)}))
+            (directory / "Info.plist").write_bytes(plistlib.dumps({"CFBundleExecutable": "Declared"}))
+            result = self.fixture.run("--app", str(app))
+            with self.subTest(declared=declared_release):
+                if passes:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                else:
+                    self.assertNotEqual(result.returncode, 0, result.stdout)
+                    self.assertIn("is not the one", result.stderr)
+
+    def test_a_runtime_whose_info_plist_declares_no_executable_fails(self) -> None:
+        app = self.fixture.package()
+        (app / "Frameworks" / f"{X86_FRAMEWORK}.framework" / "Info.plist").write_bytes(plistlib.dumps({}))
+        result = self.fixture.run("--app", str(app))
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn(f"the application embeds no {X86_FRAMEWORK}", result.stderr)
 
     def test_the_deckarium_archive_phase_checks_the_packaged_kernel_and_only_for_an_archive(self) -> None:
         script = build_phase("Check embedded artifacts", DECKARIUM_PROJECT)["script"]
