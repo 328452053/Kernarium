@@ -245,6 +245,10 @@ public:
 	 * code buffer. Zero where the buffer grows instead of starting over, which
 	 * has no such limit. */
 	[[nodiscard]] std::size_t maximum_tracked_pages() const noexcept;
+	/* The entries of the first level of each space's lookup cache that the
+	 * engine gives FEXCore: the option's, or on a debugger-prepared region
+	 * its default. Zero is FEXCore's own, 1 Mi. */
+	[[nodiscard]] std::size_t lookup_l1_entries() const noexcept;
 
 	struct Impl;
 

@@ -235,6 +235,18 @@ void every_device_class_has_a_geometry_inside_its_budget()
 			what + ": region");
 		expect(geometry.executable_bytes() < total,
 			what + ": the region is under the whole budget");
+		/* What FEXCore is given is the geometry's: the engine's first
+		 * level and the pages its spaces may count are the figures the
+		 * budget charged for, whatever the route's default would be. */
+		const jit::FexEngine engine{
+			uml::platform::apple::probed_host_capabilities(),
+			jit::engine_options_for(geometry)};
+		expect(engine.lookup_l1_entries() == geometry.lookup_l1_entries &&
+				geometry.lookup_l1_entries < 64 * kib,
+			what + ": the first level FEXCore is given");
+		expect(engine.maximum_tracked_pages() ==
+				jit::maximum_tracked_pages_for(geometry.code_buffer_bytes),
+			what + ": the pages a space may count");
 		/* The step is the part of the budget the larger device gains. */
 		if (device.limit_mib >= 5632)
 			expect(geometry.executable_bytes() >

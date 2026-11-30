@@ -25,6 +25,10 @@ static_assert(code_page_registry_bytes >= CodePageRegistry::fixed_bytes,
 static_assert(std::has_single_bit(minimum_lookup_l1_entries) &&
 	std::has_single_bit(maximum_lookup_l1_entries) &&
 	minimum_lookup_l1_entries <= maximum_lookup_l1_entries);
+static_assert(std::bit_floor(
+		maximum_code_buffer_bytes / code_bytes_per_lookup_entry) ==
+		maximum_lookup_l1_entries,
+	"the cap on the lookup cache is what the largest buffer asks for");
 
 namespace {
 
@@ -65,7 +69,7 @@ std::size_t lookup_l1_entries_for(std::size_t buffer_bytes) noexcept
 	const auto wanted = buffer_bytes / code_bytes_per_lookup_entry;
 	if (wanted < minimum_lookup_l1_entries)
 		return minimum_lookup_l1_entries;
-	return std::min(std::bit_floor(wanted), maximum_lookup_l1_entries);
+	return std::bit_floor(wanted);
 }
 
 bool JitCacheGeometry::valid() const noexcept

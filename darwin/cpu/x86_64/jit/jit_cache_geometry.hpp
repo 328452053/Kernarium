@@ -56,8 +56,9 @@ inline constexpr std::size_t lookup_entry_bytes = 16;
 
 /* The first level of the lookup cache holds a power of two entries, from
  * FEXCore's smallest to a cap, and is sized from the code buffer: about one
- * entry for every code_bytes_per_lookup_entry bytes of it. A larger cache
- * only misses to the next level, which every lookup can use. */
+ * entry for every code_bytes_per_lookup_entry bytes of it. The cap is what the
+ * largest buffer asks for, so it never binds (a static_assert in
+ * jit_cache_geometry.cpp ties the two). */
 inline constexpr std::size_t minimum_lookup_l1_entries = 8U * 1024U;
 inline constexpr std::size_t maximum_lookup_l1_entries = 128U * 1024U;
 inline constexpr std::size_t code_bytes_per_lookup_entry = 256;

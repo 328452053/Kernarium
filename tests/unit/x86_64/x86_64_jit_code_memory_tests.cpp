@@ -501,13 +501,19 @@ void an_engine_runs_more_code_than_its_buffer_and_lookup_cache_hold()
 	const auto geometry = *jit::published_jit_cache_geometry();
 	constexpr std::size_t blocks = 40000;
 	expect(blocks > geometry.lookup_l1_entries,
-		"the program has fewer blocks than the lookup cache has entries");
+		"the program has fewer blocks than the geometry's lookup cache");
 	Program program;
 	build_chain(program, blocks);
 	every_generation_live = true;
 	auto options = jit::engine_options_for(geometry);
 	options.generation_live = &generation_live;
 	jit::FexEngine engine{uml::platform::apple::probed_host_capabilities(), options};
+	/* The count FEXCore received, not the one asked for: the workload above
+	 * is measured against it. */
+	expect(engine.lookup_l1_entries() == geometry.lookup_l1_entries,
+		"FEXCore got a first level other than the geometry's");
+	expect(blocks > engine.lookup_l1_entries(),
+		"the program has fewer blocks than the lookup cache FEXCore got");
 	const auto retired_before = owner::testing::retirement_attempts();
 	for (unsigned pass = 0; pass != 3; ++pass) {
 		bool finished = false;

@@ -2092,6 +2092,11 @@ std::size_t FexEngine::maximum_tracked_pages() const noexcept
 	return impl_ ? impl_->maximum_tracked_pages : 0;
 }
 
+std::size_t FexEngine::lookup_l1_entries() const noexcept
+{
+	return impl_ ? impl_->lookup_l1_entries : 0;
+}
+
 bool FexEngine::consumed_sequences(unsigned long generation, ExecutionMode mode,
 	std::uint64_t &mapping_sequence, std::uint64_t &code_sequence) const noexcept
 {
