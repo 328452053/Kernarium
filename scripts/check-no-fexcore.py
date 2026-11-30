@@ -1,14 +1,29 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Fail if an iOS product carries FEXCore.
+"""Check which iOS binaries carry FEXCore.
 
-The x86-64 JIT embeds FEXCore and is a macOS product only. Every Mach-O
-binary and static archive below each path must name no FEXCore symbol and
-hold none of FEXCore's own allocation names, which survive symbol stripping.
+The x86-64 JIT embeds FEXCore, and exactly one iOS binary carries it: the iOS
+device build of the x86_64 Kernarium runtime. Every other Mach-O binary and
+static archive of an iOS product, among them the arm64 Linux and Android
+runtimes, the iOS Simulator's runtimes and UMLEmulator.xcframework, must name
+no FEXCore symbol and hold none of FEXCore's own allocation names, which
+survive symbol stripping. That absence is the default.
 
 The x86-64 gadget engine links FEX's 128-bit numeric library, whose C++
 namespace is FEXCore::cephes_128bit. --allow-numerics accepts the symbols of
-that namespace, for the iOS x86_64 runtime alone, and nothing else of FEXCore.
+that namespace, for the iOS Simulator's x86_64 runtime, and nothing else of
+FEXCore.
+
+--present asks for the JIT instead, for the iOS device x86_64 runtime: FEXCore
+is accepted, and every binary must define FEXCore's context factory in
+executable code, which the numeric library, a bare reference or any other
+FEXCore symbol cannot stand in for, so a runtime built without the JIT fails
+its packaging.
+
+--x86-64-runtime takes the XCFramework of the x86_64 runtime and applies the
+two rules to its slices: ios-arm64, the device, is held to --present and
+ios-arm64-simulator to --allow-numerics. Any other slice, or a binary outside
+the slices, is held to the default.
 """
 
 from __future__ import annotations
@@ -39,6 +54,18 @@ NM_TIMEOUT_SECONDS = 300
 # uses: ZN7FEXCore13cephes_128bit is FEXCore::cephes_128bit, after the one or
 # two underscores a Mach-O symbol adds.
 NUMERICS = re.compile(r"^_{1,2}ZN7FEXCore13cephes_128bit")
+# The JIT's one entry into FEXCore, FEXCore::Context::Context::CreateNewContext,
+# which only the engine calls, and nm's type letters of a symbol defined in a
+# text section (T external, t local).
+JIT_CONTEXT = re.compile(r"^_{1,2}ZN7FEXCore7Context7Context16CreateNewContext")
+IN_TEXT = "Tt"
+# The scopes a path is held to.
+NONE = "none"
+NUMERICS_ONLY = "numerics"
+JIT = "jit"
+# The slices of the x86_64 runtime's XCFramework.
+DEVICE_SLICE = "ios-arm64"
+SIMULATOR_SLICE = "ios-arm64-simulator"
 
 
 def binaries(root: Path) -> list[Path]:
@@ -54,12 +81,13 @@ def binaries(root: Path) -> list[Path]:
     return found
 
 
-def problems(path: Path, nm: list[str], allow_numerics: bool) -> list[str]:
+def problems(path: Path, nm: list[str], scope: str) -> list[str]:
     found = []
     data = path.read_bytes()
-    for marker in MARKERS:
-        if marker in data:
-            found.append(f"{path}: holds FEXCore's {marker.decode()} name")
+    if scope != JIT:
+        for marker in MARKERS:
+            if marker in data:
+                found.append(f"{path}: holds FEXCore's {marker.decode()} name")
     listed = subprocess.run(
         [*nm, "-a", "-P", str(path)],
         check=False,
@@ -73,11 +101,24 @@ def problems(path: Path, nm: list[str], allow_numerics: bool) -> list[str]:
     if listed.returncode != 0:
         found.append(f"{path}: nm failed: {listed.stderr.strip()}")
         return found
+    rows = [line.split() for line in listed.stdout.splitlines() if line.split()]
+    if scope == JIT:
+        defined = [
+            row[0]
+            for row in rows
+            if JIT_CONTEXT.match(row[0]) and len(row) > 1 and row[1] in IN_TEXT
+        ]
+        if not defined:
+            found.append(
+                f"{path}: defines no FEXCore context factory, so it carries "
+                "no x86-64 JIT"
+            )
+        return found
     symbols = [
-        line.split()[0]
-        for line in listed.stdout.splitlines()
-        if line.split() and "FEXCore" in line.split()[0]
-        and not (allow_numerics and NUMERICS.match(line.split()[0]))
+        row[0]
+        for row in rows
+        if "FEXCore" in row[0]
+        and not (scope == NUMERICS_ONLY and NUMERICS.match(row[0]))
     ]
     if symbols:
         found.append(
@@ -87,6 +128,51 @@ def problems(path: Path, nm: list[str], allow_numerics: bool) -> list[str]:
     return found
 
 
+def check(root: Path, scope: str, nm: list[str]) -> tuple[int, list[str]]:
+    """The binaries under ROOT held to SCOPE, and what is wrong with them."""
+    found = binaries(root)
+    if not found:
+        return 0, [f"{root}: holds no Mach-O binary or archive"]
+    failures = []
+    for path in found:
+        failures.extend(problems(path, nm, scope))
+    return len(found), failures
+
+
+def check_x86_64_runtime(root: Path, nm: list[str]) -> tuple[int, list[str]]:
+    """The x86_64 runtime's XCFramework: the JIT in the device slice alone."""
+    if not root.is_dir():
+        return 0, [f"{root}: is not an XCFramework directory"]
+    checked = 0
+    failures = []
+    slices = 0
+    for entry in sorted(root.iterdir()):
+        if entry.is_symlink():
+            continue
+        if entry.is_dir():
+            slices += 1
+            if entry.name == DEVICE_SLICE:
+                scope = JIT
+            elif entry.name == SIMULATOR_SLICE:
+                scope = NUMERICS_ONLY
+            else:
+                failures.append(
+                    f"{entry}: the x86_64 runtime has a device and a "
+                    "Simulator slice only"
+                )
+                scope = NONE
+            count, bad = check(entry, scope, nm)
+        elif binaries(entry):
+            count, bad = check(entry, NONE, nm)
+        else:
+            continue
+        checked += count
+        failures.extend(bad)
+    if not slices:
+        failures.append(f"{root}: holds no device or Simulator slice")
+    return checked, failures
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -94,32 +180,55 @@ def main() -> int:
         default="xcrun nm",
         help="nm command that lists Mach-O files and archives",
     )
-    parser.add_argument(
+    scopes = parser.add_mutually_exclusive_group()
+    scopes.add_argument(
         "--allow-numerics",
         action="store_true",
         help="accept the FEXCore::cephes_128bit symbols of the x86-64 "
         "gadget engine",
     )
+    scopes.add_argument(
+        "--present",
+        action="store_true",
+        help="require the x86-64 JIT in every binary instead of its absence",
+    )
+    scopes.add_argument(
+        "--x86-64-runtime",
+        action="store_true",
+        help="hold each path, the x86_64 runtime's XCFramework, to the JIT "
+        "in its device slice and to the numeric library in its Simulator "
+        "slice",
+    )
     parser.add_argument("paths", nargs="+", type=Path)
     arguments = parser.parse_args()
 
     nm = arguments.nm.split()
-    checked = 0
+    scope = NONE
+    if arguments.allow_numerics:
+        scope = NUMERICS_ONLY
+    elif arguments.present:
+        scope = JIT
+    total = 0
     failures = []
     for root in arguments.paths:
         if not root.exists():
             failures.append(f"{root}: does not exist")
             continue
-        found = binaries(root)
-        if not found:
-            failures.append(f"{root}: holds no Mach-O binary or archive")
-        for path in found:
-            checked += 1
-            failures.extend(problems(path, nm, arguments.allow_numerics))
+        if arguments.x86_64_runtime:
+            checked, bad = check_x86_64_runtime(root, nm)
+        else:
+            checked, bad = check(root, scope, nm)
+        total += checked
+        failures.extend(bad)
     if failures:
         print("\n".join(failures), file=sys.stderr)
         return 1
-    print(f"no FEXCore in {checked} binaries")
+    if arguments.present:
+        print(f"the x86-64 JIT is in {total} binaries")
+    elif arguments.x86_64_runtime:
+        print(f"FEXCore is in the device slice alone of {total} binaries")
+    else:
+        print(f"no FEXCore in {total} binaries")
     return 0
 
 
