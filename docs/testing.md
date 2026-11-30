@@ -1216,7 +1216,10 @@ SELinux and requires the memory part with no `avc` denial.
 ### Deckarium
 
 `deckarium-core` (unit, macOS) runs the Swift package
-`Deckarium/DeckariumCore` with `swift test`: the on-screen gamepad's layout on
+`Deckarium/DeckariumCore` with `swift test`. The
+[JIT card](../Deckarium/README.md#jit-card)'s decision table covers its whole
+input space, and each precedence rule has its own test. The on-screen gamepad's
+layout is checked on
 the reference screens at every size each device offers (inside the safe area,
 the picture's hint band clear, every hit region at least 44 by 44 points and
 none overlapping another, the system buttons and stick keys clear of the
@@ -1236,9 +1239,10 @@ application declares one scene.
 
 The application builds with Xcode (`DeckariumPreview` is the Simulator build,
 `Deckarium` the device application, [targets](../Deckarium/README.md#targets)).
-`DeckariumTests` is hosted in `Deckarium` and `DeckariumPreviewUITests` drives
-the preview, each in its scheme's `test` action on a Simulator of the run's
-own:
+`DeckariumTests` is hosted in `Deckarium` (the JIT card's words and the device
+application's source) and `DeckariumPreviewUITests` drives the preview (each JIT
+card state by launch argument, and the Turn on JIT control), each in its
+scheme's `test` action on a Simulator of the run's own:
 
 ```sh
 xcodebuild -project Deckarium/Deckarium.xcodeproj -scheme Deckarium \
