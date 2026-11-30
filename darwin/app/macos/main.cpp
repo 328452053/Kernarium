@@ -434,7 +434,8 @@ struct PreparedArguments {
 	/* --gpu-budget-app=, --gpu-budget-engine= and --gpu-budget-headroom=:
 	 * A, E_rest and S of the host GPU's fixed budget
 	 * (platform/gpu_budget.hpp). */
-	uml::emulator::GpuBudgetParameters gpu_budget;
+	uml::emulator::GpuBudgetParameters gpu_budget{
+		.x86_64_jit_step = uml::emulator::x86_64_jit_runtime};
 	std::string console_socket;
 	std::string serial_socket;
 	std::vector<std::string> net_forwards;
@@ -782,6 +783,7 @@ PreparedArguments prepare_host_arguments(
 		} else if (valued("--gpu-budget-engine=")) {
 			prepared.gpu_budget.engine_rest =
 				parse_gpu_budget_option(argument, value);
+			prepared.gpu_budget.engine_rest_stated = true;
 		} else if (valued("--gpu-budget-headroom=")) {
 			prepared.gpu_budget.headroom =
 				parse_gpu_budget_option(argument, value);

@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 
 # uml_add_x86_64_test_binary(<target> <source> [GADGETS] [JIT] [REGION]
-#     [RUNNER] [LIBRARIES <libraries>...] [DEFINITIONS <definitions>...]
-#     [DEPENDS <targets>...])
+#     [UNPREPARED] [RUNNER] [LIBRARIES <libraries>...]
+#     [DEFINITIONS <definitions>...] [DEPENDS <targets>...])
 #
 # Builds <target> from <source> on the x86 shared target, with the gadget
 # engine for GADGETS and the FEXCore JIT for JIT, then any LIBRARIES. A RUNNER
@@ -11,9 +11,10 @@
 # the executable memory from the owner's region route, as an iOS device does,
 # in place of its macOS window: the binary prepares one region before main
 # (jit_region_prepare.cpp), whose executable mapping is read-execute for good
-# and is written only through its alias.
+# and is written only through its alias. UNPREPARED, with REGION, leaves the
+# preparation to the test, which makes the process's one region itself.
 function(uml_add_x86_64_test_binary TARGET SOURCE)
-    cmake_parse_arguments(PARSE_ARGV 2 _x86 "GADGETS;JIT;REGION;RUNNER" ""
+    cmake_parse_arguments(PARSE_ARGV 2 _x86 "GADGETS;JIT;REGION;UNPREPARED;RUNNER" ""
         "LIBRARIES;DEFINITIONS;DEPENDS")
     add_executable(${TARGET} ${SOURCE})
     target_link_libraries(${TARGET} PRIVATE uml_x86_64_target)
@@ -26,7 +27,9 @@ function(uml_add_x86_64_test_binary TARGET SOURCE)
     if(_x86_JIT AND _x86_REGION)
         target_link_libraries(${TARGET} PRIVATE uml_x86_64_jit
             uml_cpu_executable_memory_region_test UML::ThirdPartyFEXCore)
-        target_sources(${TARGET} PRIVATE jit_region_prepare.cpp)
+        if(NOT _x86_UNPREPARED)
+            target_sources(${TARGET} PRIVATE jit_region_prepare.cpp)
+        endif()
     elseif(_x86_JIT)
         target_link_libraries(${TARGET} PRIVATE uml_x86_64_jit
             uml_cpu_executable_memory UML::ThirdPartyFEXCore)
@@ -267,6 +270,8 @@ if(TARGET uml_x86_64_jit)
         set(_t "_region")
         set(_n "-region")
         set(_region REGION)
+        set(_prepared_by_test REGION UNPREPARED)
+        set(_route_define UML_X86_JIT_REGION=1)
         # The scan reads each buffer once, so no buffer may start over under
         # it: the region route's engines have a small buffer by default, and
         # eight address spaces of this size still fit its region.
@@ -275,6 +280,8 @@ if(TARGET uml_x86_64_jit)
         set(_t "")
         set(_n "")
         set(_region "")
+        set(_prepared_by_test "")
+        set(_route_define UML_X86_JIT_REGION=0)
         set(_scan_buffer "")
     endif()
     uml_add_x86_64_test_binary(uml_x86_64_fex_asm_jit_runner${_t} fex_asm_runner.cpp
@@ -479,5 +486,93 @@ if(TARGET uml_x86_64_jit)
         COMMAND uml_x86_64_jit_vnni_tests${_t}
         LABELS cpu;x86-64
         TIMEOUT 300)
+    # What one whole-process budget gives every engine on an iOS device, each
+    # named limit at its edges, the budget published once and the engines
+    # admitted to the region's capacity. The region variant takes the
+    # process's one region from the test.
+    uml_add_x86_64_test_binary(uml_x86_64_jit_geometry_tests${_t}
+        x86_64_jit_geometry_tests.cpp JIT ${_prepared_by_test}
+        DEFINITIONS ${_route_define})
+    uml_add_unit_test(
+        NAME x86-64-jit-geometry${_n}
+        COMMAND uml_x86_64_jit_geometry_tests${_t}
+        LABELS cpu;x86-64)
+    # The preparation of the executable memory as one step, over a registry
+    # and a region the test steers: a second preparation that asks while the
+    # first wires its region, a debugger that is not there, and what a commit
+    # holds. It touches neither the process's registry nor its region, so one
+    # route runs it.
+    if(_route STREQUAL "ordinary")
+        uml_add_x86_64_test_binary(uml_x86_64_jit_preparation_tests
+            x86_64_jit_preparation_tests.cpp JIT)
+        uml_add_unit_test(
+            NAME x86-64-jit-preparation
+            COMMAND uml_x86_64_jit_preparation_tests
+            LABELS cpu;x86-64)
+    endif()
+    # The runtime's seam to the JIT and the context that dispatches to it
+    # (the runtime's test variant, built with the x86-64 product's macros: the
+    # unit builds define them off), on the region route with the region left to
+    # the test.
+    if(_route STREQUAL "region")
+        uml_add_x86_64_test_binary(uml_x86_64_jit_seam_tests
+            x86_64_jit_seam_tests.cpp JIT REGION UNPREPARED
+            LIBRARIES UML::MemoryTestComponent UML::BridgeAbi
+            UML::RuntimeContract UML::Descriptor UML::RunRouting
+            UML::HostEnvironment UML::MemoryHeap uml_cpu_engine_factory
+            uml_static_guest_memory)
+        target_sources(uml_x86_64_jit_seam_tests PRIVATE
+            $<TARGET_OBJECTS:uml_runtime_x86_jit_test_variant>)
+        target_compile_options(uml_x86_64_jit_seam_tests PRIVATE
+            -UDARWIN_UML_X86_64_JIT -DDARWIN_UML_X86_64_JIT=1
+            -UDARWIN_UML_X86_64_USERSPACE_ONLY
+            -DDARWIN_UML_X86_64_USERSPACE_ONLY=1)
+        target_include_directories(uml_x86_64_jit_seam_tests PRIVATE
+            ${PROJECT_SOURCE_DIR}/darwin/memory
+            ${PROJECT_SOURCE_DIR}/darwin/memory/mmu)
+        uml_add_unit_test(
+            NAME x86-64-jit-seam
+            COMMAND uml_x86_64_jit_seam_tests
+            LABELS cpu;x86-64)
+        # The end of an engine through the seam's deleter under Guard Malloc,
+        # run directly because a protected launcher drops the variable.
+        if(EXISTS /usr/lib/libgmalloc.dylib)
+            uml_add_unit_test(
+                NAME x86-64-jit-seam-guard-malloc
+                COMMAND uml_x86_64_jit_seam_tests
+                LABELS cpu;x86-64
+                TIMEOUT 300)
+            set_property(TEST x86-64-jit-seam-guard-malloc APPEND
+                PROPERTY ENVIRONMENT
+                "DYLD_INSERT_LIBRARIES=/usr/lib/libgmalloc.dylib")
+        endif()
+    endif()
+    # The pages an engine writes through the alias and the blocks it keeps for
+    # its next context. The region variant prepares a region from a budget and
+    # runs engines past every figure of its geometry: more address spaces than
+    # contexts, more code than a buffer holds, more blocks than the first level
+    # of the lookup cache has entries.
+    uml_add_x86_64_test_binary(uml_x86_64_jit_code_memory_tests${_t}
+        x86_64_jit_code_memory_tests.cpp JIT ${_prepared_by_test}
+        DEFINITIONS ${_route_define})
+    uml_add_unit_test(
+        NAME x86-64-jit-code-memory${_n}
+        COMMAND uml_x86_64_jit_code_memory_tests${_t}
+        LABELS cpu;x86-64
+        TIMEOUT 300)
+    # The same binary under Guard Malloc, which a region engine's end must
+    # survive: the pages it wrote are given back as its blocks go, and nothing
+    # of it is read after it is freed. The binary runs directly, since a
+    # protected launcher such as nice drops DYLD_INSERT_LIBRARIES.
+    if(_n STREQUAL "-region" AND EXISTS /usr/lib/libgmalloc.dylib)
+        uml_add_unit_test(
+            NAME x86-64-jit-code-memory-region-guard-malloc
+            COMMAND uml_x86_64_jit_code_memory_tests${_t}
+            LABELS cpu;x86-64
+            TIMEOUT 300)
+        set_property(TEST x86-64-jit-code-memory-region-guard-malloc APPEND
+            PROPERTY ENVIRONMENT
+            "DYLD_INSERT_LIBRARIES=/usr/lib/libgmalloc.dylib")
+    endif()
     endforeach()
 endif()

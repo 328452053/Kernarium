@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* The sizes a host gives the x86-64 JIT's code buffers and lookup cache are
- * checked in a release build, where FEXCore's assertions are compiled out: a
- * size taken unchecked leaves a buffer with no room, which every compile
- * would clear the cache for again, forever, or a table a branch to guest
- * address 1 would read an empty entry of. A bad size stops the process with a
- * message, so each case runs in a process of its own: this program, run again
- * with the case's number. */
+/* The sizes a host gives the x86-64 JIT's code buffers and lookup cache, and
+ * the address spaces it may keep, are checked in a release build, where
+ * FEXCore's assertions are compiled out: a size taken unchecked leaves a
+ * buffer with no room, which every compile would clear the cache for again,
+ * forever, or a table a branch to guest address 1 would read an empty entry
+ * of, and a count taken unchecked asks the region for more contexts than it
+ * holds. A bad size stops the process with a message, so each case runs in a
+ * process of its own: this program, run again with the case's number. */
 #include "cpu/execution_types.hpp"
 #include "cpu/x86_64/cpu_state.hpp"
 #include "cpu/x86_64/jit/fex_engine.hpp"
@@ -46,6 +47,12 @@ const Case cases[] = {
 	{"a lookup cache of entries that are not a power of two",
 		{.lookup_l1_entries = 10000}, "power of two entries"},
 	{"a lookup cache smaller than its smallest size", {.lookup_l1_entries = 4096}, "power of two entries"},
+	{"an engine that keeps two address spaces", {.maximum_spaces = 2}, ""},
+	{"an engine that keeps the most address spaces",
+		{.maximum_spaces = x86_64::jit::maximum_spaces_limit}, ""},
+	{"an engine that keeps more address spaces than the limit",
+		{.maximum_spaces = x86_64::jit::maximum_spaces_limit + 1},
+		"at most 64 address spaces"},
 };
 
 /* The one case: an engine with the options, and one run of a program that

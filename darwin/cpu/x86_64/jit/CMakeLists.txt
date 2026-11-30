@@ -1,10 +1,15 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 
-# The macOS-only x86-64 JIT: FEXCore embedded behind the static MMU. The iOS
-# device prefix carries FEXCore too, but only a macOS configuration may create
-# this target (UML_BUILD_X86_64_JIT). Its engine kind lets it link the shared
-# x86 target and the executable-memory owner, never the gadget engine.
-add_library(uml_x86_64_jit OBJECT fex_engine.cpp)
+# The x86-64 JIT: FEXCore embedded behind the static MMU. The macOS prefix and
+# the iOS device prefix carry FEXCore, so only a configuration that builds the
+# x86-64 guest and has one may create this target (UML_BUILD_X86_64_JIT). Its
+# engine kind lets it link the shared x86 target and the executable-memory
+# owner, never the gadget engine.
+add_library(uml_x86_64_jit OBJECT
+    code_memory.cpp
+    fex_engine.cpp
+    jit_cache_geometry.cpp
+    jit_memory_preparation.cpp)
 uml_declare_architecture_target(uml_x86_64_jit cpu native)
 target_link_libraries(uml_x86_64_jit
     PUBLIC uml_x86_64_target

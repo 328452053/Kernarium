@@ -866,7 +866,16 @@ kernarium_runtime_loader_launch_memory_set(void)
             budget::launch_memory_set.engine_rest % budget::mebibyte == 0 &&
             budget::launch_memory_set.headroom % budget::mebibyte == 0,
         "the launch set is whole mebibytes");
-    return launchMemorySet(budget::launch_memory_set);
+    /* The x86-64 runtime carries a JIT whose code cache takes a step beyond
+     * the gadget cache's budget under a memory limit. The set an application
+     * takes from here goes into the runtime's boot (the GPU plan) and into the
+     * default and conservative sizes, so it is answered for the runtime the
+     * application has selected, and the application never works the step out
+     * for itself. The Simulator and a Mac state no limit, which has no step. */
+    const bool x86Runtime = api() != nullptr &&
+        selectedFlavor == KERNARIUM_RUNTIME_GUEST_LINUX_X86_64;
+    return launchMemorySet(budget::runtime_launch_memory_set(
+        x86Runtime, uml::platform::os_memory_limit_bytes()));
 }
 
 extern "C" kernarium_launch_memory_set

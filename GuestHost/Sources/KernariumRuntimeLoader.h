@@ -148,7 +148,11 @@ typedef struct kernarium_launch_memory_set {
  * in its boot request unless it states its own. The loader answers this and
  * the functions below itself, from the same header the runtime's budget comes
  * from: the runtime is loaded once, for the flavour a launch chooses, so the
- * settings cannot ask it. */
+ * settings cannot ask it. Once the x86-64 runtime is selected
+ * (KERNARIUM_RUNTIME_GUEST_LINUX_X86_64) the answer is that runtime's set:
+ * E_rest holds the step its JIT's code cache takes under a memory limit, which
+ * a caller then never adds. An application that runs only that runtime selects
+ * it before it asks. */
 kernarium_launch_memory_set kernarium_runtime_loader_launch_memory_set(void);
 /* The parameters the most guest RAM a person may choose is measured with: they
  * count none of A, E_rest and S. Only the maximum uses them. */
