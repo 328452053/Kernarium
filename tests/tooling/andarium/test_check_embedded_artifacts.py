@@ -111,6 +111,7 @@ def commit(repo: Path, message: str) -> str:
     return git(repo, "rev-parse", "HEAD")
 
 
+LC_ID_DYLIB = 0x0D
 LC_LOAD_DYLIB = 0x0C
 LC_LOAD_WEAK_DYLIB = 0x80000018
 
@@ -124,10 +125,12 @@ def dylib_command(command: int, name: str) -> bytes:
 
 def macho(sections: dict, dylibs: tuple = ()) -> bytes:
     """A thin arm64 Mach-O whose __TEXT segment holds the given sections and
-    that requires the given dependencies, as (load command, install name)."""
+    that requires the given dependencies, as (load command, install name). It
+    names itself, which `nm` needs of a dynamic library to read it."""
     names = list(sections)
     command_size = 72 + 80 * len(names)
-    required = b"".join(dylib_command(command, name) for command, name in dylibs)
+    required = dylib_command(LC_ID_DYLIB, "@rpath/fixture") + b"".join(
+        dylib_command(command, name) for command, name in dylibs)
     offset = 32 + command_size + len(required)
     entries = b""
     payload = b""
@@ -143,7 +146,7 @@ def macho(sections: dict, dylibs: tuple = ()) -> bytes:
         + struct.pack("<QQQQIIII", 0, offset + len(payload), 0, offset + len(payload), 7, 5, len(names), 0)
     )
     header = struct.pack(
-        "<IiiIIIII", 0xFEEDFACF, 0x0100000C, 0, 6, 1 + len(dylibs), command_size + len(required), 0, 0)
+        "<IiiIIIII", 0xFEEDFACF, 0x0100000C, 0, 6, 2 + len(dylibs), command_size + len(required), 0, 0)
     return header + segment + entries + required + payload
 
 
@@ -1630,9 +1633,12 @@ class BuildPhaseTests(unittest.TestCase):
 
     def test_the_phase_also_runs_the_release_archive_check(self) -> None:
         self.assertIn('"$SRCROOT/scripts/check-release-archive.py"', self.script)
+        # And that the archive carries neither FEXCore nor the x86-64 engine.
+        self.assertIn("check-no-fexcore.py", self.script)
+        self.assertIn("check-no-x86-engine.py", self.script)
         # Joined to the checks before it: a refusal of any one stops the archive.
         lines = [line for line in self.script.splitlines() if "check-" in line]
-        self.assertEqual(len(lines), 3, lines)
+        self.assertEqual(len(lines), 5, lines)
         for line in lines[:-1]:
             self.assertTrue(line.rstrip().endswith("&&"), line)
 
