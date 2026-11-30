@@ -320,7 +320,7 @@ void a_block_the_owner_takes_back_is_no_longer_given_back()
 #if UML_X86_JIT_REGION
 
 /* Engines under a published budget. One executor and 16 MiB give four
- * contexts of 3008 KiB: the region is exactly their blocks. */
+ * contexts of 2256 KiB: the region is exactly their blocks. */
 constexpr std::size_t budget_bytes = 16 * mib;
 constexpr unsigned budget_executors = 1;
 
@@ -401,7 +401,7 @@ void a_published_budget_prepares_the_region_and_admits_its_engines()
 	const auto geometry =
 		jit::derive_jit_cache_geometry(budget_bytes, budget_executors);
 	expect(geometry.valid() && geometry.spaces_per_executor == 4 &&
-			geometry.executable_bytes() == 4 * (3008 + 32) * kib,
+			geometry.executable_bytes() == 4 * (2256 + 32) * kib,
 		"the geometry of the test's budget");
 	expect(!owner::available() && !jit::jit_memory_ready() &&
 			!jit::jit_memory_prepared_for(budget_bytes, budget_executors),
@@ -527,9 +527,105 @@ void an_engine_runs_more_code_than_its_buffer_and_lookup_cache_hold()
 		static_cast<unsigned long long>(counters.retired_ranges),
 		owner::testing::retirement_attempts() - retired_before);
 	expect(counters.retired_ranges > 0, "no range of written pages was retired");
+	/* Every wrap dropped every translation, so the pages the space counted
+	 * for them were given back at the next dispatch. */
+	expect(engine.code_page_storage().reclaims > 0,
+		"the buffer started over and no pages were given back");
 	/* What it wrote is mostly given back: at most the threshold, and a page
 	 * of each range, waits. */
 	expect(engine.space_count() == 1, "one address space, one context");
+}
+
+/* `pages` blocks of `add eax, 1; jmp next`, each on a page of its own, the
+ * last ending in `syscall`: every block makes its engine count one more guest
+ * page. */
+void build_page_chain(Program &program, std::size_t pages)
+{
+	program.blocks = pages;
+	constexpr std::size_t page = 4096;
+	std::byte *const code = program.memory.add_region(code_base, pages * page, true);
+	for (std::size_t block = 0; block != pages; ++block) {
+		std::byte *const at = code + block * page;
+		const std::uint8_t add[] = {0x83, 0xc0, 0x01};
+		std::memcpy(at, add, sizeof add);
+		if (block + 1 == pages) {
+			const std::uint8_t end[] = {0x0f, 0x05};
+			std::memcpy(at + 3, end, sizeof end);
+		} else {
+			/* To the next page: 4096 - (3 + 5) bytes past the jump. */
+			const std::uint8_t jump[] = {0xe9, 0xf8, 0x0f, 0x00, 0x00};
+			std::memcpy(at + 3, jump, sizeof jump);
+		}
+	}
+}
+
+/* More guest pages than a context may count, through many dispatches: the
+ * pages the contexts count and the entries their registries keep stay under
+ * the limit the geometry charges (one dispatch's worth over it), because a
+ * context that counts more, and one whose buffer started over, drops
+ * everything it translated at the next dispatch and gives its pages back. */
+void an_engine_gives_back_the_pages_it_counted_across_many_wraps()
+{
+	const auto geometry = *jit::published_jit_cache_geometry();
+	constexpr std::size_t pages = 20000;
+	constexpr std::size_t dispatch_instructions = 2000;
+	/* A dispatch of this many instructions counts at most one page for each
+	 * block it runs: two instructions. */
+	constexpr std::size_t dispatch_pages = dispatch_instructions / 2 + 2;
+	const auto limit = jit::maximum_tracked_pages_for(geometry.code_buffer_bytes);
+	expect(limit != 0 && limit + dispatch_pages < pages,
+		"the chain has no more pages than a context may count");
+	Program program;
+	build_page_chain(program, pages);
+	every_generation_live = true;
+	auto options = jit::engine_options_for(geometry);
+	options.generation_live = &generation_live;
+	jit::FexEngine engine{uml::platform::apple::probed_host_capabilities(), options};
+	expect(engine.maximum_tracked_pages() == limit,
+		"the engine's limit is not the geometry's");
+	engine.apply_changes(1, x86_64::ExecutionMode::long64,
+		{.mapping_sequence = 1, .code_sequence = 1}, false);
+	std::size_t most_pages = 0;
+	std::size_t most_entries = 0;
+	bool finished = false;
+	uml::cpu::InterruptToken interrupt{};
+	x86_64::CpuState cpu{};
+	cpu.rip = code_base;
+	cpu.rflags = 0x202;
+	for (std::size_t runs = 0; runs != pages; ++runs) {
+		const auto result = engine.run(cpu, program.memory, {
+			.generation = 1,
+			.instruction_budget = dispatch_instructions,
+			.execution_context = nullptr,
+			.interrupt = &interrupt,
+			.orders_stores = false,
+		});
+		const auto storage = engine.code_page_storage();
+		most_pages = std::max(most_pages, storage.space_pages);
+		most_entries = std::max(most_entries, storage.registry_entries);
+		if (result.execution.reason == uml::cpu::ExitReason::system_call) {
+			finished = true;
+			break;
+		}
+		if (result.execution.reason != uml::cpu::ExitReason::instruction_budget)
+			break;
+	}
+	expect(finished && cpu.gpr(x86_64::Register::rax) == pages,
+		"the page chain ran to its system call");
+	const auto storage = engine.code_page_storage();
+	std::printf("page chain: %zu pages, limit %zu; most counted %zu, most "
+		"registry entries %zu, %llu gave-backs, %llu buffer wraps\n",
+		pages, limit, most_pages, most_entries,
+		static_cast<unsigned long long>(storage.reclaims),
+		static_cast<unsigned long long>(engine.code_buffer_wraps()));
+	expect(storage.reclaims > 0, "no space ever gave its pages back");
+	expect(most_pages <= limit + dispatch_pages,
+		"a space counted more pages than the limit its buffer is charged for");
+	expect(most_entries <= limit + dispatch_pages,
+		"a registry kept more entries than the limit its buffer is charged for");
+	expect(storage.space_pages <= limit + dispatch_pages &&
+			storage.registry_entries <= limit + dispatch_pages,
+		"the storage at the end is over the limit");
 }
 
 /* The region's blocks are the engine's until it ends, and then the next
@@ -574,6 +670,7 @@ int main()
 	a_published_budget_prepares_the_region_and_admits_its_engines();
 	an_engine_keeps_no_more_contexts_than_the_geometry_allows();
 	an_engine_runs_more_code_than_its_buffer_and_lookup_cache_hold();
+	an_engine_gives_back_the_pages_it_counted_across_many_wraps();
 	a_second_engine_takes_the_blocks_the_first_gave_back();
 #endif
 	if (failures != 0) {

@@ -63,9 +63,28 @@ inline constexpr std::size_t maximum_lookup_l1_entries = 128U * 1024U;
 inline constexpr std::size_t code_bytes_per_lookup_entry = 256;
 
 /* The metadata FEXCore keeps for the translations of a buffer (the block
- * list and links, the code-page registry) is charged as 1 / this much of the
- * buffer. */
+ * list and links) is charged as 1 / this much of the buffer. */
 inline constexpr std::size_t code_metadata_divisor = 8;
+
+/* The guest pages a context holds code for are counted in its address space's
+ * registry (cpu/x86_64/code_page_registry.hpp). The registry's fixed storage,
+ * its membership bits and counts, is charged to every context; its entries
+ * and the context's own set of the pages it counted are charged for the most
+ * pages a context may count, one for every code_bytes_per_tracked_page of its
+ * code buffer, each at tracked_page_entry_bytes. A context that counts more
+ * drops everything it translated at the next dispatch, and so does one whose
+ * buffer started over, so the entries do not outlive the translations
+ * (fex_engine.hpp, FexEngine::code_page_storage). */
+inline constexpr std::size_t code_page_registry_bytes = 288U * 1024U;
+inline constexpr std::size_t code_bytes_per_tracked_page = 512;
+inline constexpr std::size_t tracked_page_entry_bytes = 128;
+
+/* The most pages a context with a code buffer of `buffer_bytes` counts. */
+[[nodiscard]] constexpr std::size_t maximum_tracked_pages_for(
+	std::size_t buffer_bytes) noexcept
+{
+	return buffer_bytes / code_bytes_per_tracked_page;
+}
 
 /* The most one vCPU's engine takes whatever the budget: the arm64 JIT's
  * private cap, which the launch may lower (--jit-executor-cache-budget=). */

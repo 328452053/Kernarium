@@ -428,6 +428,9 @@ struct Space final {
 	CodePageRegistry::Participant participant;
 	/* The pages this space counted in the registry. */
 	std::unordered_set<std::uint64_t> code_pages;
+	/* The code-buffer wraps whose dropped translations this space has given
+	 * its pages back for (`reclaim_code_pages`). */
+	std::uint64_t wraps_seen{};
 	/* A participant the registry could not settle a page against, as the
 	 * join and the odd epoch it did not leave, with the pages of this space
 	 * that depend on it. The compile that registered such a page goes on,
@@ -619,6 +622,16 @@ struct Space final {
 			--*stuck_spaces;
 	}
 
+	/* At a boundary where the space runs no code and compiles none, before a
+	 * dispatch: gives back every page the space counted when its fixed code
+	 * buffer started over, which dropped every translation without telling the
+	 * embedder, or when it counts more pages than its buffer is charged for.
+	 * Everything it translated is dropped too, so no page is left counted for
+	 * code that is gone or held without its code, and the registry forgets the
+	 * pages nobody holds. A block compiled after the wrap is compiled again,
+	 * which costs one more translation of the block, once per wrap. */
+	void reclaim_code_pages() noexcept;
+
 	void release_code_pages() noexcept
 	{
 		if (registry)
@@ -757,6 +770,10 @@ struct FexEngine::Impl final {
 	bool (*const generation_live)(unsigned long) noexcept;
 	std::uint64_t recycled{};
 	std::uint64_t evicted{};
+	/* The most pages a space counts at a dispatch boundary, 0 for no limit,
+	 * and how often a space gave all its pages back. */
+	const std::size_t maximum_tracked_pages;
+	std::uint64_t code_page_reclaims{};
 
 	[[nodiscard]] static std::size_t checked_maximum_spaces(const FexEngineOptions &options) noexcept
 	{
@@ -783,7 +800,9 @@ struct FexEngine::Impl final {
 		  lookup_l1_entries{options.lookup_l1_entries != 0 ? options.lookup_l1_entries :
 			  ::uml::cpu::jit_memory::debugger_route() ? region_lookup_l1_entries : 0U},
 		  maximum_spaces{checked_maximum_spaces(options)},
-		  generation_live{options.generation_live}
+		  generation_live{options.generation_live},
+		  maximum_tracked_pages{code_buffer_bytes != 0 ?
+			  maximum_tracked_pages_for(code_buffer_bytes) : 0U}
 	{}
 
 	/* The scope every call that may allocate, write or free executable
@@ -2037,6 +2056,42 @@ CodeMemoryCounters FexEngine::code_memory_counters() const noexcept
 	return impl_ ? impl_->code_memory.counters() : CodeMemoryCounters{};
 }
 
+FexEngine::CodePageStorage FexEngine::code_page_storage() const noexcept
+{
+	CodePageStorage storage;
+	if (!impl_)
+		return storage;
+	storage.reclaims = impl_->code_page_reclaims;
+	std::vector<const CodePageRegistry *> counted;
+	for (const auto &space : impl_->spaces) {
+		storage.space_pages += space->code_pages.size();
+		if (!space->registry ||
+			std::find(counted.begin(), counted.end(), space->registry.get()) != counted.end())
+			continue;
+		counted.push_back(space->registry.get());
+		storage.registry_entries += space->registry->retained_entries();
+	}
+	return storage;
+}
+
+void Space::reclaim_code_pages() noexcept
+{
+	const auto wraps = FexEngine::Impl::wraps(*this);
+	const auto limit = engine->maximum_tracked_pages;
+	if (wraps == wraps_seen && (limit == 0 || code_pages.size() <= limit))
+		return;
+	wraps_seen = wraps;
+	clear_code();
+	if (registry && limit != 0)
+		registry->trim_idle(limit);
+	++engine->code_page_reclaims;
+}
+
+std::size_t FexEngine::maximum_tracked_pages() const noexcept
+{
+	return impl_ ? impl_->maximum_tracked_pages : 0;
+}
+
 bool FexEngine::consumed_sequences(unsigned long generation, ExecutionMode mode,
 	std::uint64_t &mapping_sequence, std::uint64_t &code_sequence) const noexcept
 {
@@ -2260,6 +2315,7 @@ JitRunResult FexEngine::dispatch(CpuState &cpu, GuestAddressSpace &memory, const
 	 * row: it runs no more, as for a space that could not be made. */
 	if (space->failed)
 		return run;
+	space->reclaim_code_pages();
 	run.stores_ordered = space->orders_stores;
 	space->last_use = ++impl_->clock;
 	impl_->memory = &memory;

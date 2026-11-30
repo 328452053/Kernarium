@@ -2,6 +2,7 @@
 #include "jit_cache_geometry.hpp"
 
 #include "cpu/jit_memory/executable_memory.hpp"
+#include "cpu/x86_64/code_page_registry.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -19,6 +20,8 @@ static_assert(minimum_code_buffer_bytes <= preferred_code_buffer_bytes &&
 	preferred_code_buffer_bytes <= maximum_code_buffer_bytes);
 static_assert(minimum_spaces_per_executor >= 1 &&
 	minimum_spaces_per_executor <= maximum_spaces_per_executor);
+static_assert(code_page_registry_bytes >= CodePageRegistry::fixed_bytes,
+	"the registry's fixed storage is charged to every context");
 static_assert(std::has_single_bit(minimum_lookup_l1_entries) &&
 	std::has_single_bit(maximum_lookup_l1_entries) &&
 	minimum_lookup_l1_entries <= maximum_lookup_l1_entries);
@@ -31,13 +34,21 @@ namespace {
 		executable_granule_bytes * executable_granule_bytes;
 }
 
-/* What one context holds for a code buffer of `buffer` bytes. */
-[[nodiscard]] std::size_t retained_for(std::size_t buffer) noexcept
+/* What one context holds for a code buffer of `buffer` bytes and a first
+ * level of `l1_entries`. */
+[[nodiscard]] std::size_t retained_with(std::size_t buffer,
+	std::size_t l1_entries) noexcept
 {
 	return buffer + dispatcher_bytes + software_tlb_bytes +
-		call_return_resident_bytes +
-		lookup_l1_entries_for(buffer) * lookup_entry_bytes +
-		buffer / code_metadata_divisor;
+		call_return_resident_bytes + l1_entries * lookup_entry_bytes +
+		buffer / code_metadata_divisor + code_page_registry_bytes +
+		maximum_tracked_pages_for(buffer) * tracked_page_entry_bytes;
+}
+
+/* ... with the first level the buffer is given. */
+[[nodiscard]] std::size_t retained_for(std::size_t buffer) noexcept
+{
+	return retained_with(buffer, lookup_l1_entries_for(buffer));
 }
 
 [[nodiscard]] bool pair_valid(std::size_t total_bytes, unsigned executors,
@@ -77,9 +88,7 @@ std::size_t JitCacheGeometry::executable_bytes_per_space() const noexcept
 
 std::size_t JitCacheGeometry::retained_bytes_per_space() const noexcept
 {
-	return code_buffer_bytes + dispatcher_bytes + software_tlb_bytes +
-		call_return_resident_bytes + lookup_l1_entries * lookup_entry_bytes +
-		code_buffer_bytes / code_metadata_divisor;
+	return retained_with(code_buffer_bytes, lookup_l1_entries);
 }
 
 std::size_t JitCacheGeometry::executable_bytes() const noexcept

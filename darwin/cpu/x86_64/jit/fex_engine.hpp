@@ -229,6 +229,23 @@ public:
 	 * gave back (code_memory.hpp). All zero elsewhere. */
 	[[nodiscard]] CodeMemoryCounters code_memory_counters() const noexcept;
 
+	/* The storage the guest pages the spaces hold code for take: the pages
+	 * the spaces count, the entries their registries keep (shared by the
+	 * spaces of one address space, counted once), and how often a space gave
+	 * them all back because its buffer started over or it counted more than
+	 * `maximum_tracked_pages`. */
+	struct CodePageStorage final {
+		std::size_t space_pages{};
+		std::size_t registry_entries{};
+		std::uint64_t reclaims{};
+	};
+	[[nodiscard]] CodePageStorage code_page_storage() const noexcept;
+	/* The most pages a space counts at a dispatch boundary
+	 * (jit_cache_geometry.hpp, maximum_tracked_pages_for): that of its fixed
+	 * code buffer. Zero where the buffer grows instead of starting over, which
+	 * has no such limit. */
+	[[nodiscard]] std::size_t maximum_tracked_pages() const noexcept;
+
 	struct Impl;
 
 private:
