@@ -404,6 +404,18 @@ template<std::size_t Steps>
 	return x86_launch_memory_set(memory_limit, x86_jit_cache_steps, set);
 }
 
+/* The launch set of a launch whose runtime is the x86-64 runtime with the
+ * FEXCore JIT (`x86_64_jit`) under `memory_limit`: that runtime's set, and
+ * for every other runtime `set` itself. The one place an application's or a
+ * launcher's launch set becomes the x86-64 JIT's, so the step is counted once
+ * wherever the set is used. */
+[[nodiscard]] constexpr LaunchMemorySet runtime_launch_memory_set(
+	bool x86_64_jit, std::uint64_t memory_limit,
+	const LaunchMemorySet &set = launch_memory_set) noexcept
+{
+	return x86_64_jit ? x86_launch_memory_set(memory_limit, set) : set;
+}
+
 /* B: the host GPU's budget a launch of `guest_mib` MiB of guest RAM gets at
  * `executors` vCPUs under `memory_limit` bytes (zero for none, which gives the
  * guest's RAM) with `set`, and whether the limit leaves it less than its

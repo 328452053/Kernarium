@@ -1459,6 +1459,36 @@ void theJitBudgetFollowsTheRuntimeThatCarriesIt()
 	}
 }
 
+/* What a launch set is follows the runtime that is loaded: the x86-64 JIT
+ * runtime's carries the step, every other runtime's is the baseline whatever
+ * the limit, and the step is counted in the set once, however many places ask
+ * for it. */
+void theLaunchSetFollowsTheRuntimeThatIsLoaded()
+{
+	for (const auto &device : x86_classes) {
+		const std::uint64_t limit = std::uint64_t{device.limit_mib} * mib;
+		const auto other = budget::runtime_launch_memory_set(false, limit);
+		require(other.application == budget::launch_memory_set.application &&
+				other.engine_rest == budget::launch_memory_set.engine_rest &&
+				other.headroom == budget::launch_memory_set.headroom,
+			"another runtime's launch set moved");
+		const auto x86 = budget::runtime_launch_memory_set(true, limit);
+		const auto direct = budget::x86_launch_memory_set(limit);
+		require(x86.application == direct.application &&
+				x86.engine_rest == direct.engine_rest &&
+				x86.headroom == direct.headroom,
+			"the x86-64 JIT runtime's launch set is not the table's");
+		require(x86.engine_rest ==
+				budget::launch_memory_set.engine_rest +
+					budget::x86_jit_cache_extra(limit),
+			"the step is in E_rest once");
+		/* No limit, no step: a Mac and the Simulator ask the baseline. */
+		const auto none = budget::runtime_launch_memory_set(true, 0);
+		require(none.engine_rest == budget::launch_memory_set.engine_rest,
+			"a host with no limit got a step");
+	}
+}
+
 } // namespace
 
 int main()
@@ -1534,6 +1564,8 @@ int main()
 		{"nothing-but-the-x86-jit-sees-the-step", nothingButTheX86JitSeesTheStep},
 		{"the-jit-budget-follows-the-runtime-that-carries-it",
 			theJitBudgetFollowsTheRuntimeThatCarriesIt},
+		{"the-launch-set-follows-the-runtime-that-is-loaded",
+			theLaunchSetFollowsTheRuntimeThatIsLoaded},
 		{"the-cache-and-the-launch-set-count-the-same-step",
 			theCacheAndTheLaunchSetCountTheSameStep},
 	};
