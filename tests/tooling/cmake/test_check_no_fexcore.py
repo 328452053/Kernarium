@@ -157,18 +157,41 @@ def run(command: list[str]) -> subprocess.CompletedProcess[str]:
     )
 
 
-def compile_object(root: Path, name: str, source: str) -> Path:
+def compile_object(
+    root: Path, name: str, source: str, arch: str = "arm64", *flags: str
+) -> Path:
     source_path = root / f"{name}.cpp"
     source_path.write_text(source, encoding="utf-8")
     output = root / f"{name}.o"
     built = run([
         "xcrun", "--sdk", "iphoneos", "clang++", "-std=c++20",
-        "-target", "arm64-apple-ios26.0", "-c", str(source_path),
+        "-target", f"{arch}-apple-ios26.0", *flags, "-c", str(source_path),
         "-o", str(output),
     ])
     if built.returncode != 0:
         raise SystemExit(f"could not compile {name}:\n{built.stdout}")
     return output
+
+
+def universal(output: Path, *objects: Path, fat64: bool = False) -> Path:
+    """A universal file of the given objects, one architecture each."""
+    built = run([
+        "xcrun", "lipo", "-create", *(["-fat64"] if fat64 else []),
+        *map(str, objects), "-output", str(output),
+    ])
+    if built.returncode != 0:
+        raise SystemExit(f"could not make {output.name}:\n{built.stdout}")
+    return output
+
+
+def app_with(root: Path, name: str, **members: Path) -> Path:
+    """An application directory holding a clean binary and the given files."""
+    directory = root / f"{name}.app"
+    directory.mkdir()
+    (directory / "Info.plist").write_text("", encoding="utf-8")
+    for member, source in members.items():
+        shutil.copyfile(source, directory / member)
+    return directory
 
 
 def xcframework(
@@ -336,6 +359,57 @@ def main() -> int:
         ])
         if jit_named_built.returncode != 0:
             raise SystemExit(f"could not archive the fixture:\n{jit_named_built.stdout}")
+        # One architecture of a universal file carries what the other lacks.
+        clean_e = compile_object(root, "clean-e", CLEAN, "arm64e")
+        planted_e = compile_object(root, "planted-e", PLANTED, "arm64e")
+        numerics_e = compile_object(root, "numerics-e", NUMERICS, "arm64e")
+        jit_e = compile_object(root, "jit-e", JIT, "arm64e")
+        clean_second = universal(root / "universal-second.o", clean, planted_e)
+        clean_second64 = universal(
+            root / "universal-second64.o", clean, planted_e, fat64=True
+        )
+        clean_both64 = universal(
+            root / "universal-clean64.o", clean, clean_e, fat64=True
+        )
+        numerics_second = universal(
+            root / "universal-numerics.o", numerics, planted_e
+        )
+        jit_both = universal(root / "universal-jit.o", jit, jit_e)
+        jit_first = universal(root / "universal-jit-first.o", jit, clean_e)
+        jit_second = universal(root / "universal-jit-second.o", clean, jit_e)
+        # What a package can hold that the check does not read, or does not
+        # follow: it must fail with its path, not be skipped.
+        thin = root / "thin.a"
+        thin.write_bytes(b"!<thin>\n")
+        elf = root / "elf.o"
+        elf.write_bytes(b"\x7fELF\x02\x01\x01\x00" + bytes(56))
+        bitcode = compile_object(
+            root, "bitcode", PLANTED, "arm64", "-flto"
+        )
+        unreadable = {
+            "thin": app_with(root, "thin", **{"Thin.a": thin, "Clean": clean}),
+            "elf": app_with(root, "elf", **{"Elf.o": elf, "Clean": clean}),
+            "bitcode": app_with(
+                root, "bitcode", **{"Bitcode.o": bitcode, "Clean": clean}
+            ),
+            "universal64": app_with(
+                root, "universal64", **{"Fat64": clean_second64, "Clean": clean}
+            ),
+            "universal64-clean": app_with(
+                root, "universal64-clean",
+                **{"Fat64": clean_both64, "Clean": clean},
+            ),
+            "link": app_with(root, "link", Clean=clean),
+            "link-directory": app_with(root, "link-directory", Clean=clean),
+            "link-text": app_with(root, "link-text", Clean=clean),
+        }
+        (unreadable["link"] / "Link").symlink_to(planted)
+        (unreadable["link-directory"] / "Frameworks").symlink_to(
+            unreadable["thin"]
+        )
+        (unreadable["link-text"] / "Notes").symlink_to(
+            unreadable["link-text"] / "Info.plist"
+        )
         # The x86_64 runtime's XCFramework in the shapes a package can take.
         runtime = {
             "runtime": xcframework(root, "runtime", {
@@ -411,6 +485,22 @@ def main() -> int:
                 "ios-arm64/Aux.framework/Aux": jit,
             }),
         }
+        linked = {
+            "slice": xcframework(root, "link-slice", {
+                "ios-arm64": jit, "ios-arm64-simulator": numerics,
+            }),
+            "principal": xcframework(root, "link-principal", {
+                "ios-arm64": jit, "ios-arm64-simulator": numerics,
+            }),
+        }
+        shutil.rmtree(linked["slice"] / "ios-arm64-simulator")
+        (linked["slice"] / "ios-arm64-simulator").symlink_to(
+            linked["slice"] / "ios-arm64"
+        )
+        (linked["principal"] / "ios-arm64/link-principal.framework"
+         / "link-principal").unlink()
+        (linked["principal"] / "ios-arm64/link-principal.framework"
+         / "link-principal").symlink_to(jit)
         # The principal under another name than the XCFramework's.
         shutil.move(
             scoped["other-name"] / "ios-arm64/other-name.framework",
@@ -664,6 +754,79 @@ def main() -> int:
                 ["--x86-64-runtime", scoped["no-principal"]], 1,
                 "holds no runtime executable no-principal.framework/"
                 "no-principal",
+            ),
+            # Fail closed: a file the check cannot read or will not follow
+            # fails with its path.
+            (
+                "universal file with FEXCore in its second architecture",
+                [clean_second], 1, "names 1 FEXCore symbol",
+            ),
+            (
+                "universal file with the numeric library allowed",
+                ["--allow-numerics", numerics_second], 1,
+                "names 1 FEXCore symbol",
+            ),
+            (
+                "universal file whose second architecture lacks the JIT",
+                ["--present", jit_first], 1,
+                "(arm64e): defines no FEXCore context factory",
+            ),
+            (
+                "universal file whose first architecture lacks the JIT",
+                ["--present", jit_second], 1,
+                "(arm64): defines no FEXCore context factory",
+            ),
+            (
+                "universal file with the JIT in both architectures",
+                ["--present", jit_both], 0,
+                "the x86-64 JIT is in 1 binaries",
+            ),
+            (
+                "64-bit universal file with FEXCore beside a clean binary",
+                [unreadable["universal64"]], 1, "Fat64: names 1 FEXCore symbol",
+            ),
+            (
+                "clean 64-bit universal file beside a clean binary",
+                [unreadable["universal64-clean"]], 0,
+                "no FEXCore in 2 binaries",
+            ),
+            (
+                "thin archive beside a clean binary",
+                [unreadable["thin"]], 1, "Thin.a: is a thin archive",
+            ),
+            (
+                "ELF object beside a clean binary",
+                [unreadable["elf"]], 1, "Elf.o: is an ELF object",
+            ),
+            (
+                "bitcode object with FEXCore beside a clean binary",
+                [unreadable["bitcode"]], 1, "Bitcode.o: names 1 FEXCore symbol",
+            ),
+            (
+                "symlink to a binary beside a clean binary",
+                [unreadable["link"]], 1, "Link: is a symlink",
+            ),
+            (
+                "symlink to a directory beside a clean binary",
+                [unreadable["link-directory"]], 1, "Frameworks: is a symlink",
+            ),
+            (
+                "symlink to a text file beside a clean binary",
+                [unreadable["link-text"]], 0, "no FEXCore in 1 binaries",
+            ),
+            (
+                "path that is a symlink to a binary",
+                [unreadable["link"] / "Link"], 1, "Link: is a symlink",
+            ),
+            (
+                "runtime whose Simulator slice is a symlink",
+                ["--x86-64-runtime", linked["slice"]], 1,
+                "ios-arm64-simulator: is a symlink",
+            ),
+            (
+                "runtime whose principal is a symlink",
+                ["--x86-64-runtime", linked["principal"]], 1,
+                "link-principal.framework/link-principal: is a symlink",
             ),
             # Every other framework is held to the default, on every slice:
             # the arm64 Linux and Android runtimes, the graphics frameworks,

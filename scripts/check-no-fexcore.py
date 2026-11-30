@@ -20,6 +20,12 @@ first-party engine's constructor (FexEngine) in executable code, which the
 numeric library, a bare reference, any other FEXCore symbol or libFEXCore alone
 cannot stand in for, so a runtime built without the JIT fails its packaging.
 
+The check fails closed. nm lists every architecture of a universal file, and
+each must meet the scope. A symlink to a directory or to a binary, a thin
+archive, an ELF object and a WebAssembly module are failures with their path,
+not skipped files; LLVM bitcode and universal files with 64-bit offsets are
+read like any other binary.
+
 --x86-64-runtime takes the XCFramework of the x86_64 runtime and applies the
 two rules to its slices, and only to the runtime executable the XCFramework's
 name gives (NAME.framework/NAME) and its dSYM: ios-arm64, the device, is held
@@ -39,7 +45,9 @@ import sys
 from pathlib import Path
 
 
-# Mach-O magics of both byte orders, thin and universal, and the ar magic.
+# What nm reads: Mach-O of both byte orders, thin and universal (32- and
+# 64-bit file offsets), the ar magic and LLVM bitcode, raw and in Apple's
+# wrapper.
 MAGICS = (
     bytes.fromhex("feedfacf"),
     bytes.fromhex("cffaedfe"),
@@ -47,7 +55,19 @@ MAGICS = (
     bytes.fromhex("cefaedfe"),
     bytes.fromhex("cafebabe"),
     bytes.fromhex("bebafeca"),
+    bytes.fromhex("cafebabf"),
+    bytes.fromhex("bfbafeca"),
     b"!<arch>\n",
+    bytes.fromhex("dec0170b"),
+    b"BC\xc0\xde",
+)
+# Containers that hold code and that the check does not read: a thin archive
+# keeps its members outside the file, so neither nm nor the allocation-name
+# scan reaches them here. A package that holds one fails, with its path.
+UNREAD = (
+    (b"!<thin>\n", "a thin archive"),
+    (b"\x7fELF", "an ELF object"),
+    (b"\x00asm", "a WebAssembly module"),
 )
 # The names FEXCore gives its code and backend mappings.
 MARKERS = (b"FEXMemJIT", b"FEXMem_CPUBackend")
@@ -65,6 +85,8 @@ JIT_CONTEXT = re.compile(r"^_{1,2}ZN7FEXCore7Context7Context16CreateNewContext")
 # strip keeps. Linking libFEXCore alone defines the factory without it.
 JIT_ENGINE = re.compile(r"^_{1,2}ZN3uml3cpu6x86_643jit9FexEngineC[12]E")
 IN_TEXT = "Tt"
+# nm's header of the symbols of one architecture of a universal file.
+ARCHITECTURE = re.compile(r"\(for architecture ([^)]+)\):\s*$")
 # The scopes a path is held to.
 NONE = "none"
 NUMERICS_ONLY = "numerics"
@@ -74,28 +96,63 @@ DEVICE_SLICE = "ios-arm64"
 SIMULATOR_SLICE = "ios-arm64-simulator"
 
 
-def binaries(root: Path) -> list[Path]:
+def binaries(root: Path) -> tuple[list[Path], list[str]]:
+    """The binaries under ROOT that nm reads, and a failure for each path the
+    check cannot read or will not follow: a symlink to a directory or a
+    binary, and a container it does not read."""
+    if root.is_symlink():
+        return [], [f"{root}: is a symlink; the check does not follow it"]
     candidates = [root] if root.is_file() else sorted(root.rglob("*"))
     found = []
+    failures = []
     for path in candidates:
-        if path.is_symlink() or not path.is_file():
+        if path.is_symlink():
+            if hides_code(path):
+                failures.append(
+                    f"{path}: is a symlink; the check does not follow it"
+                )
             continue
-        with path.open("rb") as handle:
-            head = handle.read(8)
-        if any(head.startswith(magic) for magic in MAGICS):
+        if not path.is_file():
+            continue
+        what = container(path)
+        if what is None:
+            continue
+        if what:
+            failures.append(
+                f"{path}: is {what}, which the check does not read"
+            )
+        else:
             found.append(path)
-    return found
+    return found, failures
 
 
-def problems(path: Path, nm: list[str], scope: str) -> list[str]:
-    found = []
-    data = path.read_bytes()
-    if scope != JIT:
-        for marker in MARKERS:
-            if marker in data:
-                found.append(f"{path}: holds FEXCore's {marker.decode()} name")
+def hides_code(link: Path) -> bool:
+    """Whether the symlink LINK leads to a directory or to a file of code,
+    which the check would then not look at."""
+    target = link.resolve()
+    return target.is_dir() or (
+        target.is_file() and container(target) is not None
+    )
+
+
+def container(path: Path) -> str | None:
+    """None when PATH holds no code the check looks for, an empty string
+    when nm reads it, and what it is when the check does not read it."""
+    with path.open("rb") as handle:
+        head = handle.read(8)
+    if any(head.startswith(magic) for magic in MAGICS):
+        return ""
+    for magic, what in UNREAD:
+        if head.startswith(magic):
+            return what
+    return None
+
+
+def listing(path: Path, nm: list[str]) -> tuple[dict[str, list[list[str]]], str]:
+    """The symbols nm lists in PATH for each architecture of it, keyed by the
+    architecture's name (empty for a file of one), and nm's complaint."""
     listed = subprocess.run(
-        [*nm, "-a", "-P", str(path)],
+        [*nm, "--arch=all", "-a", "-P", str(path)],
         check=False,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
@@ -105,24 +162,53 @@ def problems(path: Path, nm: list[str], scope: str) -> list[str]:
         timeout=NM_TIMEOUT_SECONDS,
     )
     if listed.returncode != 0:
-        found.append(f"{path}: nm failed: {listed.stderr.strip()}")
+        return {}, f"nm failed: {listed.stderr.strip()}"
+    groups: dict[str, list[list[str]]] = {"": []}
+    arch = ""
+    for line in listed.stdout.splitlines():
+        header = ARCHITECTURE.search(line)
+        if header:
+            arch = header.group(1)
+            groups.setdefault(arch, [])
+            continue
+        row = line.split()
+        # A name and a type; the lines that only name a file or a member end
+        # in a colon and have no type.
+        if len(row) >= 2:
+            groups[arch].append(row)
+    if len(groups) > 1 and not groups[""]:
+        del groups[""]
+    return groups, ""
+
+
+def problems(path: Path, nm: list[str], scope: str) -> list[str]:
+    found = []
+    data = path.read_bytes()
+    if scope != JIT:
+        for marker in MARKERS:
+            if marker in data:
+                found.append(f"{path}: holds FEXCore's {marker.decode()} name")
+    groups, complaint = listing(path, nm)
+    if complaint:
+        found.append(f"{path}: {complaint}")
         return found
-    rows = [line.split() for line in listed.stdout.splitlines() if line.split()]
     if scope == JIT:
-        for pattern, missing in (
-            (JIT_CONTEXT, "no FEXCore context factory, so it carries no "
-             "x86-64 JIT"),
-            (JIT_ENGINE, "no x86-64 JIT engine (the FexEngine of the "
-             "runtime's seam), so libFEXCore alone is not the JIT"),
-        ):
-            if not any(
-                pattern.match(row[0]) and len(row) > 1 and row[1] in IN_TEXT
-                for row in rows
+        for arch, rows in groups.items():
+            where = f"{path} ({arch})" if arch else f"{path}"
+            for pattern, missing in (
+                (JIT_CONTEXT, "no FEXCore context factory, so it carries no "
+                 "x86-64 JIT"),
+                (JIT_ENGINE, "no x86-64 JIT engine (the FexEngine of the "
+                 "runtime's seam), so libFEXCore alone is not the JIT"),
             ):
-                found.append(f"{path}: defines {missing}")
+                if not any(
+                    pattern.match(row[0]) and row[1] in IN_TEXT for row in rows
+                ):
+                    found.append(f"{where}: defines {missing}")
         return found
     symbols = [
         row[0]
+        for rows in groups.values()
         for row in rows
         if "FEXCore" in row[0]
         and not (scope == NUMERICS_ONLY and NUMERICS.match(row[0]))
@@ -140,10 +226,9 @@ def check(
 ) -> tuple[int, list[str]]:
     """The binaries under ROOT held to SCOPE, except those SCOPES names, and
     what is wrong with them."""
-    found = binaries(root)
-    if not found:
+    found, failures = binaries(root)
+    if not found and not failures:
         return 0, [f"{root}: holds no Mach-O binary or archive"]
-    failures = []
     for path in found:
         failures.extend(problems(path, nm, (scopes or {}).get(path, scope)))
     return len(found), failures
@@ -171,6 +256,10 @@ def check_x86_64_runtime(root: Path, nm: list[str]) -> tuple[int, list[str]]:
     slices = 0
     for entry in sorted(root.iterdir()):
         if entry.is_symlink():
+            if hides_code(entry):
+                failures.append(
+                    f"{entry}: is a symlink; the check does not follow it"
+                )
             continue
         if entry.is_dir():
             slices += 1
@@ -193,7 +282,7 @@ def check_x86_64_runtime(root: Path, nm: list[str]) -> tuple[int, list[str]]:
             count, bad = check(
                 entry, NONE, nm, {principal: scope, dsym: scope}
             )
-        elif binaries(entry):
+        elif container(entry) is not None:
             count, bad = check(entry, NONE, nm)
         else:
             continue
