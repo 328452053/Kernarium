@@ -160,22 +160,32 @@ if(UML_X86_64_USERSPACE_ONLY AND NOT UML_BUILD_X86_64_GUEST)
         "The fixed x86_64 userspace slice requires the x86_64 gadget backend")
 endif()
 # The x86-64 JIT embeds FEXCore, which the macOS dependency prefix and the iOS
-# device prefix carry. It is a macOS product by design: no iOS product,
-# XCFramework slice or Kernarium runtime may build it or link FEXCore, and the
-# architecture audit and the iOS package checks prove that none does. The iOS
-# x86_64 runtime runs gadgets.
-if(UML_BUILD_X86_64_GUEST AND UML_TARGET_MACOS)
+# device prefix carry. It is built in two products: a macOS tree, and the iOS
+# device runtime of the x86_64 slice, which reaches executable memory only
+# through a region a debugger has prepared. No other iOS product, XCFramework
+# slice or Kernarium runtime - the Simulator's x86_64 runtime, the arm64 Linux
+# runtime and the Android runtime among them - may build it or link FEXCore;
+# the architecture audit and the iOS package checks prove that none does. The
+# Simulator's x86_64 runtime runs gadgets.
+if(UML_TARGET_MACOS OR
+   (UML_APPLE_PLATFORM STREQUAL "ios" AND UML_X86_64_USERSPACE_ONLY))
+    set(_uml_x86_64_jit_scope ON)
+else()
+    set(_uml_x86_64_jit_scope OFF)
+endif()
+if(UML_BUILD_X86_64_GUEST AND _uml_x86_64_jit_scope)
     set(_uml_x86_64_jit_default ON)
 else()
     set(_uml_x86_64_jit_default OFF)
 endif()
 option(UML_BUILD_X86_64_JIT
-    "Build the macOS-only x86-64 JIT engine beside the x86-64 gadget engine"
+    "Build the x86-64 JIT engine (macOS and the iOS device x86_64 runtime) beside the x86-64 gadget engine"
     ${_uml_x86_64_jit_default})
-if(UML_BUILD_X86_64_JIT AND NOT UML_TARGET_MACOS)
+if(UML_BUILD_X86_64_JIT AND NOT _uml_x86_64_jit_scope)
     message(FATAL_ERROR
-        "The x86-64 JIT is macOS-only; UML_APPLE_PLATFORM="
-        "${UML_APPLE_PLATFORM} cannot build it")
+        "The x86-64 JIT is built for macOS and for the iOS device x86_64 "
+        "runtime alone; UML_APPLE_PLATFORM=${UML_APPLE_PLATFORM} with the "
+        "${UML_MAINLINE_KERNEL_SLICE} kernel slice cannot build it")
 endif()
 if(UML_BUILD_X86_64_JIT AND NOT UML_BUILD_X86_64_GUEST)
     message(FATAL_ERROR

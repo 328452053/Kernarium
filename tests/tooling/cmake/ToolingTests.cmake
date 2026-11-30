@@ -293,6 +293,19 @@ uml_add_tooling_test(
     LABELS audit;cpu
     TIMEOUT 240)
 
+# The x86-64 JIT is built for a macOS tree and for the iOS device runtime of the
+# x86_64 slice. The real iOS runtime presets refuse it everywhere else (the
+# Simulator, and the arm64 Linux and Android runtimes), build it for the device
+# runtime of the slice unasked, and leave it off for the Simulator's.
+uml_add_tooling_test(
+    NAME x86-64-jit-configure-scope
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/cmake/test_x86_jit_configure_scope.py
+        --cmake ${CMAKE_COMMAND}
+        --source ${PROJECT_SOURCE_DIR}
+    LABELS audit;cpu
+    TIMEOUT 240)
+
 # Every Apple product builds at the toolchain's one deployment target, so a
 # tree that caches another target, or is handed one, must fail to configure.
 uml_add_tooling_test(

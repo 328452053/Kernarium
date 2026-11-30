@@ -204,17 +204,18 @@
     },
     {
       "name": "kernarium-ios-device-x86_64",
-      "displayName": "Kernarium iOS device x86_64 runtime (4 KiB, gadgets)",
+      "displayName": "Kernarium iOS device x86_64 runtime (4 KiB, gadgets and the x86-64 JIT)",
       "inherits": "kernarium-ios-device",
       "binaryDir": "${sourceDir}/.build/kernarium-runtime-ios-device-x86_64-4k",
       "cacheVariables": {
         "UML_MAINLINE_KERNEL_SLICE": "x86_64",
+        "UML_BUILD_X86_64_JIT": true,
         "UML_IOS_X86_DEPENDENCY_PREFIX": "${sourceDir}/.build/dependencies/ios-device-arm64/x86"
       }
     },
     {
       "name": "kernarium-ios-device-x86_64-automation",
-      "displayName": "Kernarium iOS device x86_64 automation runtime (4 KiB, gadgets)",
+      "displayName": "Kernarium iOS device x86_64 automation runtime (4 KiB, gadgets and the x86-64 JIT)",
       "inherits": "kernarium-ios-device-x86_64",
       "binaryDir": "${sourceDir}/.build/kernarium-runtime-ios-device-x86_64-4k-automation",
       "cacheVariables": {
@@ -269,6 +270,7 @@
       "binaryDir": "${sourceDir}/.build/kernarium-runtime-ios-simulator-x86_64-4k",
       "cacheVariables": {
         "UML_MAINLINE_KERNEL_SLICE": "x86_64",
+        "UML_BUILD_X86_64_JIT": false,
         "UML_IOS_X86_DEPENDENCY_PREFIX": "${sourceDir}/.build/dependencies/ios-simulator-arm64/x86"
       }
     },

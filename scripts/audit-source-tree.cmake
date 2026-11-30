@@ -408,14 +408,15 @@ foreach(PATH IN LISTS LAYER_SOURCES)
         list(APPEND VIOLATIONS
             "${PATH}: only a JIT engine may include the executable-memory owner")
     endif()
-    # The x86-64 JIT is macOS-only. Outside the engine, only the runtime
-    # seam that the macOS build alone compiles includes it, so no source
-    # an iOS product builds can reach it.
+    # The x86-64 JIT is a macOS and iOS device x86_64 runtime product.
+    # Outside the engine, only the runtime seam that those builds alone
+    # compile includes it, so no source another iOS product builds can reach
+    # it.
     if(NOT SOURCE_PATH MATCHES "^darwin/cpu/x86_64/jit/" AND
        NOT SOURCE_PATH MATCHES "^darwin/runtime/x86_jit_runtime\\.cpp$" AND
        NORMALIZED_INCLUDE_TEXT MATCHES "(^|\n)(darwin/)?cpu/x86_64/jit/")
         list(APPEND VIOLATIONS
-            "${PATH}: only the macOS runtime seam may include the x86-64 JIT")
+            "${PATH}: only the runtime seam may include the x86-64 JIT")
     endif()
     # Sandboxed iOS can execute the precompiled gadget engine without a
     # dynamic-code entitlement. Keep executable allocation and
