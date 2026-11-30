@@ -1,13 +1,14 @@
 # GuestHost
 
-GuestHost is the iOS source that [Kernarium](../Kernarium/README.md) and
-[Andarium](../Andarium/README.md) share: what it takes to host one guest on a
-Kernarium runtime framework and show it. Each application compiles
+GuestHost is the iOS source that [Kernarium](../Kernarium/README.md),
+[Andarium](../Andarium/README.md) and [Deckarium](../Deckarium/README.md)
+share: what it takes to host one guest on a Kernarium runtime framework and
+show it. Each application compiles
 `GuestHost/Sources/` into its own module as a synchronized folder, so the types
 are `internal` and `@testable import Kernarium` reaches them. It is not a
 Swift package: the packages it would need are prebuilt XCFrameworks under
 `.build/` and the runtime header outside any package root. What needs neither
-(logic both applications decide the same way) is the exception: `Core/` is a
+(logic the applications decide the same way) is the exception: `Core/` is a
 package with no UIKit, SwiftUI or runtime dependency, tested with `swift test`
 (`guest-host-core`), and each application's own package or module imports it.
 
@@ -38,7 +39,13 @@ Core/                                  GuestHostCore, a Swift package both
                                        (Update/: the version file's reading and rules,
                                        the daily read, the record and its model, the
                                        words, and a String Catalog for them: see
-                                       Update notice below)
+                                       Update notice below), and the JIT's
+                                       executable-memory request (Jit/: the request,
+                                       answer and status, the call to StikDebug and
+                                       its bounded wait, the debugger gate, and the
+                                       coordinator that prepares the memory off the
+                                       main thread and decides what a start does;
+                                       the words stay in each application)
 Sources/KernariumRuntimeLoader.h/.mm   loads the embedded runtime framework and
                                        wraps its C API (Runtime/KernariumRuntime.h)
 Sources/GuestDisplay.swift             the Metal view that shows the guest's display,
@@ -65,6 +72,8 @@ Sources/MetalShaderCache.swift         the bound on Metal's per-application shad
 Sources/MesaShaderCache.swift          the place and size limit of Mesa's disk shader cache
 Sources/GuestProcessorLimit.swift      the vCPU count the applications default to and offer
                                        at most, as the loader answers it
+Sources/StikDebugLive.swift            the system's link to StikDebug (`canOpenURL`,
+                                       opening the call) for the JIT coordinator
 Config/Signing.xcconfig                the signing settings Kernarium's Xcode project
                                        uses as its base configuration and Andarium's
                                        `Config/Andarium.xcconfig` includes

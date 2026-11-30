@@ -421,7 +421,9 @@ reads, as Debug does. A launch that sets no `ANDARIUM_` or
   build phase of Release runs
   [`scripts/check-embedded-artifacts.py`](../scripts/check-embedded-artifacts.py)
   when the action is install, which an archive and an explicit install of
-  Release both run, and an ordinary Release build is not checked.
+  Release both run, and an ordinary Release build is not checked. The same
+  phase fails an archive that carries FEXCore or the x86-64 gadget engine in any
+  binary (`scripts/check-no-fexcore.py`, `scripts/check-no-x86-engine.py`).
   The check compares the accepted Android release and kernel descriptors with
   the commit's inputs, and the staged and packaged system and runtime with the
   descriptors, and fails naming the changed paths and commits. The staged and
