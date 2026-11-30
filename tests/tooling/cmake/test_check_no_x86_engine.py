@@ -8,6 +8,7 @@ from __future__ import annotations
 __import__("sys").dont_write_bytecode = True
 
 import argparse
+import plistlib
 import shutil
 import subprocess
 import sys
@@ -106,13 +107,13 @@ def run(command: list[str]) -> subprocess.CompletedProcess[str]:
     )
 
 
-def compile_object(root: Path, name: str, source: str) -> Path:
+def compile_object(root: Path, name: str, source: str, arch: str = "arm64") -> Path:
     source_path = root / f"{name}.cpp"
     source_path.write_text(source, encoding="utf-8")
-    output = root / f"{name}.o"
+    output = root / f"{name}.{arch}.o"
     built = run([
         "xcrun", "--sdk", "iphoneos", "clang++", "-std=c++20",
-        "-target", "arm64-apple-ios26.0", "-c", str(source_path),
+        "-target", f"{arch}-apple-ios26.0", "-c", str(source_path),
         "-o", str(output),
     ])
     if built.returncode != 0:
@@ -120,19 +121,62 @@ def compile_object(root: Path, name: str, source: str) -> Path:
     return output
 
 
+def dylib(root: Path, name: str, source: str, simulator: bool = False) -> Path:
+    """The dynamic library the loader can open, built from SOURCE for the
+    device or for the Simulator (a static archive or an object file is not
+    one, nor is a library for the other platform)."""
+    source_path = root / f"{name}-{'sim' if simulator else 'dev'}.cpp"
+    source_path.write_text(source, encoding="utf-8")
+    output = root / f"{name}-{'sim' if simulator else 'dev'}.dylib"
+    sdk, target = (
+        ("iphonesimulator", "arm64-apple-ios26.0-simulator") if simulator
+        else ("iphoneos", "arm64-apple-ios26.0")
+    )
+    built = run([
+        "xcrun", "--sdk", sdk, "clang++", "-std=c++20", "-target", target,
+        "-dynamiclib", "-Wl,-undefined,dynamic_lookup",
+        str(source_path), "-o", str(output),
+    ])
+    if built.returncode != 0:
+        raise SystemExit(f"could not link {name}:\n{built.stdout}")
+    return output
+
+
+def universal(output: Path, *objects: Path, fat64: bool = False) -> Path:
+    """A universal file of the given objects, one architecture each."""
+    built = run([
+        "xcrun", "lipo", "-create", *(["-fat64"] if fat64 else []),
+        *map(str, objects), "-output", str(output),
+    ])
+    if built.returncode != 0:
+        raise SystemExit(f"could not make {output.name}:\n{built.stdout}")
+    return output
+
+
+def write_info(framework: Path, executable: str | None) -> None:
+    """The framework's Info.plist, which declares its executable (none when
+    EXECUTABLE is None)."""
+    info = {} if executable is None else {"CFBundleExecutable": executable}
+    with (framework / "Info.plist").open("wb") as handle:
+        plistlib.dump(info, handle)
+
+
 def xcframework(
     root: Path,
     name: str,
     slices: dict[str, Path],
     beside: dict[str, Path] | None = None,
+    declared: str | None = "",
 ) -> Path:
     """An XCFramework NAME whose slices hold the given binaries as the runtime
-    executable NAME.framework/NAME, and BESIDE, binaries at other paths."""
+    executable NAME.framework/NAME, and BESIDE, binaries at other paths. Each
+    framework declares NAME as its executable, or DECLARED (None for none)."""
     bundle = root / f"{name}.xcframework"
     for slice_name, binary in slices.items():
         framework = bundle / slice_name / f"{name}.framework"
         framework.mkdir(parents=True)
         shutil.copyfile(binary, framework / name)
+        write_info(framework, name if declared == "" else declared)
     for relative, binary in (beside or {}).items():
         destination = bundle / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
@@ -151,9 +195,13 @@ def application(
     name: str,
     executable: Path,
     frameworks: dict[str, Path],
+    declared: dict[str, str | None] | None = None,
+    beside: dict[str, Path] | None = None,
 ) -> Path:
     """An application whose executable is the given binary and that embeds
-    the given frameworks, each as FRAMEWORK.framework/FRAMEWORK."""
+    the given frameworks, each as FRAMEWORK.framework/FRAMEWORK declaring
+    itself as its executable, or what DECLARED says (None for no
+    declaration), and BESIDE, binaries at other paths below the bundle."""
     bundle = root / f"{name}.app"
     bundle.mkdir()
     shutil.copyfile(executable, bundle / name)
@@ -162,6 +210,11 @@ def application(
         directory = bundle / "Frameworks" / f"{framework}.framework"
         directory.mkdir(parents=True)
         shutil.copyfile(binary, directory / framework)
+        write_info(directory, (declared or {}).get(framework, framework))
+    for relative, binary in (beside or {}).items():
+        destination = bundle / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(binary, destination)
     return bundle
 
 
@@ -224,75 +277,152 @@ def main() -> int:
         (empty / "Info.plist").write_text("", encoding="utf-8")
 
         runtime_object = compile_object(root, "runtime", RUNTIME)
+        # What the loader opens: dynamic libraries, for the device and for the
+        # Simulator.
+        runtime_device = dylib(root, "runtime", RUNTIME)
+        clean_device = dylib(root, "clean", CLEAN)
+        gadget_simulator = dylib(root, "gadget", GADGET, simulator=True)
+        clean_simulator = dylib(root, "clean", CLEAN, simulator=True)
+        runtime_simulator = dylib(root, "runtime", RUNTIME, simulator=True)
         empty_file = root / "empty.bin"
         empty_file.write_bytes(b"")
-        name = "KRuntime_X86_64_fixture"
+        name = "KRuntime_X86_64_fixture_4K"
         runtimes = {
             "runtime": xcframework(root, name, {
-                "ios-arm64": runtime_object,
-                "ios-arm64-simulator": gadget,
+                "ios-arm64": runtime_device,
+                "ios-arm64-simulator": gadget_simulator,
             }),
             # A clean helper beside the runtime executable, which the
             # FEXCore check accepts: the engine is not asked of it.
             "helper": xcframework(root, "helper", {
-                "ios-arm64": runtime_object,
-                "ios-arm64-simulator": gadget,
+                "ios-arm64": runtime_device,
+                "ios-arm64-simulator": gadget_simulator,
             }, {
                 "ios-arm64/Aux.framework/Aux": clean,
                 "ios-arm64-simulator/Aux.framework/Aux": clean,
             }),
             "helper-engine": xcframework(root, "helper-engine", {
-                "ios-arm64": runtime_object,
+                "ios-arm64": runtime_device,
             }, {"ios-arm64/Aux.framework/Aux": gadget}),
             "dsym": xcframework(root, "dsym", {
-                "ios-arm64": runtime_object,
+                "ios-arm64": runtime_device,
             }, {f"ios-arm64/{dsym('dsym')}": gadget}),
             "dsym-clean": xcframework(root, "dsym-clean", {
-                "ios-arm64": runtime_object,
+                "ios-arm64": runtime_device,
             }, {f"ios-arm64/{dsym('dsym-clean')}": clean}),
             "clean-slice": xcframework(root, "clean-slice", {
-                "ios-arm64": runtime_object, "ios-arm64-simulator": clean,
+                "ios-arm64": runtime_device, "ios-arm64-simulator": clean_simulator,
             }),
             "no-principal": xcframework(root, "no-principal", {
-                "ios-arm64": runtime_object,
+                "ios-arm64": runtime_device,
             }),
             "emptied": xcframework(root, "emptied", {
-                "ios-arm64": runtime_object,
+                "ios-arm64": runtime_device,
             }, {f"ios-arm64/{dsym('emptied')}": runtime_object}),
+            # What the loader opens is the framework's declared executable.
+            "declared-clean": xcframework(root, "declared-clean", {
+                "ios-arm64": runtime_device,
+            }, {"ios-arm64/declared-clean.framework/Other": clean_device},
+                declared="Other"),
+            "declared-engine": xcframework(root, "declared-engine", {
+                "ios-arm64": clean_device,
+            }, {"ios-arm64/declared-engine.framework/Other": runtime_device},
+                declared="Other"),
+            "no-declaration": xcframework(root, "no-declaration", {
+                "ios-arm64": runtime_device,
+            }, declared=None),
+            # The executable is a dynamic library of the slice's platform.
+            "object": xcframework(root, "object", {
+                "ios-arm64": runtime_object,
+            }),
+            "archive-runtime": xcframework(root, "archive-runtime", {
+                "ios-arm64": archive,
+            }),
+            "wrong-platform": xcframework(root, "wrong-platform", {
+                "ios-arm64": runtime_device,
+                "ios-arm64-simulator": runtime_device,
+            }),
         }
-        shutil.rmtree(
-            runtimes["no-principal"] / "ios-arm64/no-principal.framework")
-        (runtimes["no-principal"] / "ios-arm64/no-principal.framework"
-         ).mkdir()
+        (runtimes["no-principal"] / "ios-arm64/no-principal.framework" / "no-principal").unlink()
         shutil.copyfile(
             empty_file,
             runtimes["emptied"] / "ios-arm64/emptied.framework/emptied",
         )
+        # A clean Helper beside the runtime, as the loader excludes it.
+        helper = f"{name}_Helper"
+        other_runtime = "KRuntime_X86_64_other_4K"
         apps = {
             "app": application(root, "App", clean, {
-                name: runtime_object, "MesaEGL": clean,
+                name: runtime_device, "MesaEGL": clean,
             }),
             "executable": application(root, "Executable", gadget, {
-                name: runtime_object,
+                name: runtime_device,
             }),
             "framework": application(root, "Framework", clean, {
-                name: runtime_object, "MesaEGL": gadget,
+                name: runtime_device, "MesaEGL": gadget,
             }),
             "clean-runtime": application(root, "CleanRuntime", clean, {
-                name: clean,
+                name: clean_device,
             }),
             "none": application(root, "None", clean, {"MesaEGL": clean}),
             "two": application(root, "Two", clean, {
-                name: runtime_object, name + "_other": runtime_object,
+                name: runtime_device, other_runtime: runtime_device,
             }),
             "emptied": application(root, "Emptied", clean, {
+                name: runtime_device,
+            }),
+            "helper": application(root, "Helper", clean, {
+                name: runtime_device, helper: clean_device,
+            }),
+            "helper-only": application(root, "HelperOnly", clean, {
+                helper: runtime_device,
+            }),
+            "helper-engine": application(root, "HelperEngine", clean, {
+                name: runtime_device, helper: gadget,
+            }),
+            "declared-clean": application(root, "DeclaredClean", clean, {
+                name: runtime_device,
+            }, declared={name: "Other"}, beside={
+                f"Frameworks/{name}.framework/Other": clean_device}),
+            "declared-engine": application(root, "DeclaredEngine", clean, {
+                name: clean_device,
+            }, declared={name: "Other"}, beside={
+                f"Frameworks/{name}.framework/Other": runtime_device}),
+            "no-declaration": application(root, "NoDeclaration", clean, {
+                name: runtime_device,
+            }, declared={name: None}),
+            "object": application(root, "Object", clean, {
                 name: runtime_object,
+            }),
+            "archive-runtime": application(root, "ArchiveRuntime", clean, {
+                name: archive,
+            }),
+            "simulator-runtime": application(root, "SimulatorRuntime", clean, {
+                name: runtime_simulator,
             }),
         }
         shutil.copyfile(
             empty_file,
             apps["emptied"] / "Frameworks" / f"{name}.framework" / name,
         )
+        # Architectures: the engine in one slice of a universal file alone.
+        clean_e = compile_object(root, "clean", CLEAN, "arm64e")
+        engine_e = compile_object(root, "engine", CPP_ENGINE, "arm64e")
+        gadget_e = compile_object(root, "gadget", GADGET, "arm64e")
+        universals = {
+            "engine-in-e": universal(root / "engine-in-e.bin", clean, engine_e),
+            "engine-in-e-64": universal(
+                root / "engine-in-e-64.bin", clean, engine_e, fat64=True),
+            "gadget-in-e": universal(root / "gadget-in-e.bin", clean, gadget_e),
+            "gadget-in-both": universal(
+                root / "gadget-in-both.bin", gadget, gadget_e),
+            "gadget-in-both-64": universal(
+                root / "gadget-in-both-64.bin", gadget, gadget_e, fat64=True),
+            "gadget-in-arm64": universal(
+                root / "gadget-in-arm64.bin", gadget, clean_e),
+            "gadget-in-arm64-64": universal(
+                root / "gadget-in-arm64-64.bin", gadget, clean_e, fat64=True),
+        }
 
         absent = "carry no x86-64 engine"
         alone = "carry the x86-64 engine in the runtime alone"
@@ -377,13 +507,81 @@ def main() -> int:
              "defines no x86-64 gadget entry point"),
             ("application without the runtime",
              ["--x86-64-application", apps["none"]], 1,
-             "holds 0 frameworks named KRuntime_X86_64_*.framework"),
+             "holds 0 frameworks named KRuntime_X86_64_*_4K.framework"),
             ("application with two runtimes",
              ["--x86-64-application", apps["two"]], 1,
-             "holds 2 frameworks named KRuntime_X86_64_*.framework"),
+             "holds 2 frameworks named KRuntime_X86_64_*_4K.framework"),
             ("application whose runtime executable is empty",
              ["--x86-64-application", apps["emptied"]], 1,
              "is not a binary the check reads"),
+            # The runtime is the framework the loader takes and the executable
+            # it declares, a dynamic library: not a Helper beside it.
+            ("application with a clean Helper beside the runtime",
+             ["--x86-64-application", apps["helper"]], 0,
+             "3 binaries " + alone),
+            ("application whose only runtime-named framework is a Helper",
+             ["--x86-64-application", apps["helper-only"]], 1,
+             "holds 0 frameworks named KRuntime_X86_64_*_4K.framework"),
+            ("application whose Helper carries the engine",
+             ["--x86-64-application", apps["helper-engine"]], 1,
+             f"{helper}: names 1 x86-64 engine symbol"),
+            ("application whose declared executable is clean and its "
+             "namesake carries the engine",
+             ["--x86-64-application", apps["declared-clean"]], 1,
+             "Other: defines no x86-64 gadget entry point"),
+            ("application whose declared executable carries the engine",
+             ["--x86-64-application", apps["declared-engine"]], 0,
+             alone),
+            ("application whose runtime declares no executable",
+             ["--x86-64-application", apps["no-declaration"]], 1,
+             "declares no CFBundleExecutable"),
+            ("application whose runtime executable is an object file",
+             ["--x86-64-application", apps["object"]], 1,
+             "is Mach-O file type 1, not a dynamic library"),
+            ("application whose runtime executable is a static archive",
+             ["--x86-64-application", apps["archive-runtime"]], 1,
+             "is a static archive, not a dynamic library the loader loads"),
+            ("application whose runtime is built for the Simulator",
+             ["--x86-64-application", apps["simulator-runtime"]], 1,
+             "is built for the iOS Simulator, not iOS"),
+            # The runtime XCFramework holds the same.
+            ("runtime whose declared executable is clean",
+             ["--x86-64-runtime", runtimes["declared-clean"]], 1,
+             "defines no x86-64 gadget entry point"),
+            ("runtime whose declared executable carries the engine",
+             ["--x86-64-runtime", runtimes["declared-engine"]], 0, alone),
+            ("runtime that declares no executable",
+             ["--x86-64-runtime", runtimes["no-declaration"]], 1,
+             "declares no CFBundleExecutable"),
+            ("runtime whose executable is an object file",
+             ["--x86-64-runtime", runtimes["object"]], 1,
+             "is Mach-O file type 1, not a dynamic library"),
+            ("runtime whose executable is a static archive",
+             ["--x86-64-runtime", runtimes["archive-runtime"]], 1,
+             "is a static archive, not a dynamic library the loader loads"),
+            ("runtime whose Simulator slice is a device library",
+             ["--x86-64-runtime", runtimes["wrong-platform"]], 1,
+             "is built for iOS, not the iOS Simulator"),
+            # Every architecture of a universal file is read, FAT64 included.
+            ("engine in the arm64e slice alone",
+             [universals["engine-in-e"]], 1, "(arm64e): names"),
+            ("engine in the arm64e slice alone, 64-bit offsets",
+             [universals["engine-in-e-64"]], 1, "(arm64e): names"),
+            ("engine required, the entry point in arm64e alone",
+             ["--present", universals["gadget-in-e"]], 1,
+             "(arm64): defines no x86-64 gadget entry point"),
+            ("engine required, the entry point in arm64 alone",
+             ["--present", universals["gadget-in-arm64"]], 1,
+             "(arm64e): defines no x86-64 gadget entry point"),
+            ("engine required, the entry point in arm64 alone, 64-bit offsets",
+             ["--present", universals["gadget-in-arm64-64"]], 1,
+             "(arm64e): defines no x86-64 gadget entry point"),
+            ("engine required, the entry point in both slices",
+             ["--present", universals["gadget-in-both"]], 0,
+             "carry the x86-64 engine"),
+            ("engine required, the entry point in both slices, 64-bit offsets",
+             ["--present", universals["gadget-in-both-64"]], 0,
+             "carry the x86-64 engine"),
             # A failed nm is a failure, not a clean binary.
             ("nm fails", ["--nm", "false", clean], 1, "nm failed"),
             ("nm fails, engine required", ["--nm", "false", "--present", gadget],
