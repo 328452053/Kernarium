@@ -7,25 +7,27 @@
  * run with (jit_cache_geometry.hpp). The same shapes as the arm64 JIT's
  * preparation, which the runtime asks through the same calls. */
 
+#include "cpu/jit_memory/executable_memory.hpp"
 #include "cpu/jit_memory_status.hpp"
 #include "jit_cache_geometry.hpp"
 
-#include <atomic>
 #include <cstddef>
+#include <mutex>
 
 namespace uml::cpu::x86_64::jit {
 
 using ::uml::cpu::JitMemoryStatus;
 
-/* Prepares the region the whole-process budget `total_bytes` over `executors`
- * needs (every context of every engine, jit_cache_geometry.hpp) and publishes
- * the budget as the process's, so a run that sets the same pair finds both
- * ready. A host without the region route answers unsupported and publishes
- * nothing. Blocks for the seconds the debugger takes: call it from a worker
- * thread, before any engine exists. */
-[[nodiscard]] JitMemoryStatus prepare_jit_memory(std::size_t total_bytes,
-	unsigned executors,
-	std::size_t per_executor_bytes = default_cache_budget_per_executor) noexcept;
+/* The region an iOS device's debugger prepares, as the preparation asks for
+ * it: the process's is the executable-memory owner's
+ * (cpu/jit_memory/executable_memory.hpp). A parameter of the preparation, so
+ * that a unit test can steer it. */
+struct JitRegionProvider final {
+	/* Prepares a region of at least `bytes`, as prepare_debugger_region. */
+	::uml::cpu::jit_memory::RegionStatus (*prepare)(std::size_t bytes) noexcept;
+	/* The bytes of the region that is ready, zero before. */
+	std::size_t (*prepared_bytes)() noexcept;
+};
 
 /* The decision behind jit_memory_prepared_for, apart from where its inputs
  * come from: a region of `prepared_bytes` serves a budget whose region needs
@@ -39,54 +41,63 @@ using ::uml::cpu::JitMemoryStatus;
 		needed_bytes <= prepared_bytes && publishable;
 }
 
-/* Whether prepare_jit_memory with the same arguments would answer ready
- * without asking a debugger: a preparation has finished, its region holds the
- * bytes the budget needs, and the budget is the one it published. It changes
- * nothing and takes no lock, so any thread may ask as often as it likes;
- * while a preparation is under way it answers no. */
-[[nodiscard]] bool jit_memory_prepared_for(std::size_t total_bytes,
-	unsigned executors,
-	std::size_t per_executor_bytes = default_cache_budget_per_executor) noexcept;
-
 /* The region's bytes a budget needs, zero for an invalid budget. */
 [[nodiscard]] std::size_t jit_memory_region_bytes(std::size_t total_bytes,
 	unsigned executors,
 	std::size_t per_executor_bytes = default_cache_budget_per_executor) noexcept;
 
-/* Whether an engine may be made now: the executable memory is ready and, on
- * the region route, the budget its engines take their sizes from is
- * published too. Asked at every use, because on an iOS device both appear
- * when a debugger prepares the region, not before. */
-[[nodiscard]] bool jit_memory_ready() noexcept;
-
-/* What a finished preparation holds, as one value that never changes: the
- * region's bytes and the budget published with it. It is published once,
- * when both are in place, so a reader that sees it sees them together. */
-class JitPreparedSnapshot final {
+/* One preparation of the executable memory over a registry and a region: the
+ * check of the budget, the region's preparation and the commit of both are
+ * one step, taken by one caller at a time, so two preparations never wire a
+ * region for one budget and commit another, and a preparation that answers
+ * ready has committed what prepared_for reads. */
+class JitMemoryPreparer final {
 public:
-	constexpr JitPreparedSnapshot() noexcept = default;
+	JitMemoryPreparer(JitCacheRegistry &registry,
+		const JitRegionProvider &provider) noexcept :
+		registry_{registry}, provider_{provider}
+	{
+	}
 
-	/* Publishes the value if none was published; a later call is ignored. */
-	void publish(std::size_t region_bytes, std::size_t total_bytes,
+	/* Prepares the region the whole-process budget `total_bytes` over
+	 * `executors` needs (every context of every engine,
+	 * jit_cache_geometry.hpp) and commits the budget as the process's, so a
+	 * run that sets the same pair finds both ready. Blocks for the seconds the
+	 * debugger takes, and any other preparation meanwhile: call it from a
+	 * worker thread, before any engine exists. "No debugger" leaves nothing
+	 * behind, so a later call tries again. */
+	[[nodiscard]] JitMemoryStatus prepare(std::size_t total_bytes,
 		unsigned executors, std::size_t per_executor_bytes) noexcept;
 
-	/* Whether the published region holds what the budget needs and the budget
-	 * is the published one; false before anything is published. No lock. */
-	[[nodiscard]] bool serves(std::size_t total_bytes, unsigned executors,
-		std::size_t per_executor_bytes =
-			default_cache_budget_per_executor) const noexcept;
+	/* Whether prepare with the same arguments would answer ready without
+	 * asking a debugger: a preparation has committed, its region holds the
+	 * bytes the budget needs, and the budget is the one it committed. It
+	 * changes nothing and waits for no preparation, so any thread may ask as
+	 * often as it likes; while a preparation is under way it answers no. */
+	[[nodiscard]] bool prepared_for(std::size_t total_bytes, unsigned executors,
+		std::size_t per_executor_bytes) const noexcept;
 
 private:
-	struct Value final {
-		std::size_t region_bytes{};
-		std::size_t total_bytes{};
-		unsigned executors{};
-		std::size_t per_executor_bytes{};
-	};
-
-	std::atomic_flag claimed_{};
-	Value value_{};
-	std::atomic<bool> published_{false};
+	JitCacheRegistry &registry_;
+	JitRegionProvider provider_;
+	std::mutex mutex_;
 };
+
+/* The process's preparation over the process's registry and the owner's
+ * region. A host without the region route answers unsupported and commits
+ * nothing. */
+[[nodiscard]] JitMemoryStatus prepare_jit_memory(std::size_t total_bytes,
+	unsigned executors,
+	std::size_t per_executor_bytes = default_cache_budget_per_executor) noexcept;
+
+[[nodiscard]] bool jit_memory_prepared_for(std::size_t total_bytes,
+	unsigned executors,
+	std::size_t per_executor_bytes = default_cache_budget_per_executor) noexcept;
+
+/* Whether an engine may be made now: the executable memory is ready and, on
+ * the region route, a budget is committed with it. Asked at every use,
+ * because on an iOS device both appear when a debugger prepares the region,
+ * not before. */
+[[nodiscard]] bool jit_memory_ready() noexcept;
 
 } // namespace uml::cpu::x86_64::jit

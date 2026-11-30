@@ -339,6 +339,16 @@ void the_region_route_publishes_prepares_and_admits()
 		"the owner is not ready with its region");
 	expect(!jit::jit_memory_ready(),
 		"a region with no published budget is ready for an engine");
+	/* A budget published on its own over a region too small for it is not a
+	 * prepared process: the sizes and the admission of the engines wait for
+	 * the commit of the budget with its region. */
+	expect(jit::set_jit_cache_budget(total, executors),
+		"the budget was not published");
+	expect(!jit::jit_memory_ready() &&
+			!jit::published_jit_cache_geometry().has_value() &&
+			!jit::acquire_jit_executor() &&
+			!jit::jit_memory_prepared_for(total, executors),
+		"a budget over a region too small for it is ready");
 	expect(jit::prepare_jit_memory(total, executors) ==
 			jit::JitMemoryStatus::failed,
 		"a region smaller than the budget needs served it");

@@ -1,37 +1,22 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "jit_memory_preparation.hpp"
 
-#include "cpu/jit_memory/executable_memory.hpp"
-
 namespace uml::cpu::x86_64::jit {
 
 namespace {
 
-/* The process's one preparation, once it has finished. */
-JitPreparedSnapshot process_snapshot;
+namespace owner = ::uml::cpu::jit_memory;
+
+[[nodiscard]] JitMemoryPreparer &process_preparer() noexcept
+{
+	[[clang::no_destroy]] static JitMemoryPreparer value{
+		process_jit_cache_registry(),
+		{.prepare = &owner::prepare_debugger_region,
+			.prepared_bytes = &owner::prepared_region_bytes}};
+	return value;
+}
 
 } // namespace
-
-void JitPreparedSnapshot::publish(std::size_t region_bytes,
-	std::size_t total_bytes, unsigned executors,
-	std::size_t per_executor_bytes) noexcept
-{
-	if (claimed_.test_and_set(std::memory_order_acq_rel))
-		return;
-	value_ = Value{region_bytes, total_bytes, executors, per_executor_bytes};
-	published_.store(true, std::memory_order_release);
-}
-
-bool JitPreparedSnapshot::serves(std::size_t total_bytes, unsigned executors,
-	std::size_t per_executor_bytes) const noexcept
-{
-	if (!published_.load(std::memory_order_acquire))
-		return false;
-	return jit_prepared_region_serves(value_.region_bytes,
-		jit_memory_region_bytes(total_bytes, executors, per_executor_bytes),
-		value_.total_bytes == total_bytes && value_.executors == executors &&
-			value_.per_executor_bytes == per_executor_bytes);
-}
 
 std::size_t jit_memory_region_bytes(std::size_t total_bytes,
 	unsigned executors, std::size_t per_executor_bytes) noexcept
@@ -40,28 +25,29 @@ std::size_t jit_memory_region_bytes(std::size_t total_bytes,
 		total_bytes, executors, per_executor_bytes).executable_bytes();
 }
 
-JitMemoryStatus prepare_jit_memory(std::size_t total_bytes,
+JitMemoryStatus JitMemoryPreparer::prepare(std::size_t total_bytes,
 	unsigned executors, std::size_t per_executor_bytes) noexcept
 {
-	namespace owner = ::uml::cpu::jit_memory;
-	if (!owner::debugger_route())
-		return JitMemoryStatus::unsupported;
 	const auto bytes =
 		jit_memory_region_bytes(total_bytes, executors, per_executor_bytes);
 	if (bytes == 0)
 		return JitMemoryStatus::failed;
+	/* The check, the region and the commit are one step: a second preparation
+	 * waits here, so it sees the budget the first committed, never the
+	 * region the first wired without it. */
+	std::lock_guard lock{mutex_};
 	/* A budget other than the one an earlier run published cannot be set
 	 * again, whatever the region holds. */
-	if (!jit_cache_budget_publishable(
-			total_bytes, executors, per_executor_bytes))
+	if (!registry_.publishable(total_bytes, executors, per_executor_bytes))
 		return JitMemoryStatus::other_settings;
-	switch (owner::prepare_debugger_region(bytes)) {
+	switch (provider_.prepare(bytes)) {
 	case owner::RegionStatus::ready:
-		if (!set_jit_cache_budget(total_bytes, executors, per_executor_bytes))
-			return JitMemoryStatus::other_settings;
 		/* Only now are the region and the budget both in place. */
-		process_snapshot.publish(owner::prepared_region_bytes(), total_bytes,
-			executors, per_executor_bytes);
+		if (!registry_.commit(provider_.prepared_bytes(), total_bytes,
+				executors, per_executor_bytes))
+			return registry_.publishable(
+				       total_bytes, executors, per_executor_bytes) ?
+				JitMemoryStatus::failed : JitMemoryStatus::other_settings;
 		return JitMemoryStatus::ready;
 	case owner::RegionStatus::unsupported:
 		return JitMemoryStatus::unsupported;
@@ -74,17 +60,40 @@ JitMemoryStatus prepare_jit_memory(std::size_t total_bytes,
 	return JitMemoryStatus::failed;
 }
 
+bool JitMemoryPreparer::prepared_for(std::size_t total_bytes, unsigned executors,
+	std::size_t per_executor_bytes) const noexcept
+{
+	const auto committed = registry_.committed();
+	if (!committed)
+		return false;
+	return jit_prepared_region_serves(committed->region_bytes,
+		jit_memory_region_bytes(total_bytes, executors, per_executor_bytes),
+		committed->total_bytes == total_bytes &&
+			committed->executors == executors &&
+			committed->per_executor_bytes == per_executor_bytes);
+}
+
+JitMemoryStatus prepare_jit_memory(std::size_t total_bytes,
+	unsigned executors, std::size_t per_executor_bytes) noexcept
+{
+	if (!owner::debugger_route())
+		return JitMemoryStatus::unsupported;
+	return process_preparer().prepare(
+		total_bytes, executors, per_executor_bytes);
+}
+
 bool jit_memory_prepared_for(std::size_t total_bytes, unsigned executors,
 	std::size_t per_executor_bytes) noexcept
 {
-	return process_snapshot.serves(total_bytes, executors, per_executor_bytes);
+	return process_preparer().prepared_for(
+		total_bytes, executors, per_executor_bytes);
 }
 
 bool jit_memory_ready() noexcept
 {
-	return ::uml::cpu::jit_memory::available() &&
-		(!::uml::cpu::jit_memory::debugger_route() ||
-			published_jit_cache_geometry().has_value());
+	return owner::available() &&
+		(!owner::debugger_route() ||
+			process_jit_cache_registry().committed().has_value());
 }
 
 } // namespace uml::cpu::x86_64::jit

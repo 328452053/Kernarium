@@ -497,6 +497,19 @@ if(TARGET uml_x86_64_jit)
         NAME x86-64-jit-geometry${_n}
         COMMAND uml_x86_64_jit_geometry_tests${_t}
         LABELS cpu;x86-64)
+    # The preparation of the executable memory as one step, over a registry
+    # and a region the test steers: a second preparation that asks while the
+    # first wires its region, a debugger that is not there, and what a commit
+    # holds. It touches neither the process's registry nor its region, so one
+    # route runs it.
+    if(_route STREQUAL "ordinary")
+        uml_add_x86_64_test_binary(uml_x86_64_jit_preparation_tests
+            x86_64_jit_preparation_tests.cpp JIT)
+        uml_add_unit_test(
+            NAME x86-64-jit-preparation
+            COMMAND uml_x86_64_jit_preparation_tests
+            LABELS cpu;x86-64)
+    endif()
     # The pages an engine writes through the alias and the blocks it keeps for
     # its next context. The region variant prepares a region from a budget and
     # runs engines past every figure of its geometry: more address spaces than
