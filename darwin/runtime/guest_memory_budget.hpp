@@ -298,6 +298,101 @@ inline constexpr LaunchMemorySet launch_memory_set =
 inline constexpr LaunchMemorySet maximum_memory_set =
 	launch_memory_mib(0, 0, 0);
 
+/* The x86-64 JIT's code cache, which only the x86-64 runtime that runs the
+ * FEXCore JIT carries (DARWIN_UML_X86_64_JIT), takes more than the gadget
+ * cache's c(v, G) on a device with the memory to give it: the arm64 products,
+ * Android and every host that sets no limit keep c(v, G) alone.
+ *
+ *     J(v, G, L) = c(v, G) + j(L)
+ *     E_x86(v, G, L) = E(v, G) + j(L)
+ *
+ * j(L) is read from ONE table, below: the largest step whose limit is at most
+ * L, and zero under the first. The table is the whole policy: moving to
+ * another amount or another threshold changes its entries and nothing else.
+ * J is the whole-process budget the JIT's geometry divides among the vCPUs
+ * (cpu/x86_64/jit/jit_cache_geometry.hpp). E_x86 is E with j(L) added to
+ * E_rest, which is what x86_launch_memory_set returns: the GPU budget, the
+ * default guest RAM and the offered maximum of the x86-64 runtime take their
+ * launch set from there, so a step that raises j lowers B and, from a step
+ * large enough, the default.
+ *
+ * The step is 128 MiB from a limit of 5632 MiB, the 8 GiB iPhone, where B
+ * stays above its floor and the default guest RAM does not move. */
+struct X86JitCacheStep final {
+	/* The process limit L, in MiB, from which the step applies. */
+	std::uint32_t limit_mib;
+	/* The MiB the code cache takes beyond c(v, G). */
+	std::uint32_t extra_mib;
+};
+
+inline constexpr std::array<X86JitCacheStep, 1> x86_jit_cache_steps{{
+	{5632, 128},
+}};
+
+/* j(L), in bytes, under a table of steps in ascending limits (the named one,
+ * unless a test states another). A limit of zero, which is no limit, gets no
+ * step: the host that sets none keeps the gadget cache's budget. */
+template<std::size_t Steps>
+[[nodiscard]] constexpr std::uint64_t x86_jit_cache_extra(
+	std::uint64_t memory_limit,
+	const std::array<X86JitCacheStep, Steps> &table) noexcept
+{
+	if (memory_limit == 0)
+		return 0;
+	const std::uint64_t limit_mib = memory_limit / mebibyte;
+	std::uint64_t extra_mib = 0;
+	for (const auto &step : table)
+		if (limit_mib >= step.limit_mib)
+			extra_mib = step.extra_mib;
+	return extra_mib * mebibyte;
+}
+
+[[nodiscard]] constexpr std::uint64_t x86_jit_cache_extra(
+	std::uint64_t memory_limit) noexcept
+{
+	return x86_jit_cache_extra(memory_limit, x86_jit_cache_steps);
+}
+
+/* J(v, G, L): the whole-process budget of the x86-64 JIT's code cache for a
+ * guest of `guest_memory` bytes under `memory_limit` bytes at `executors`
+ * vCPUs. */
+template<std::size_t Steps>
+[[nodiscard]] constexpr std::size_t x86_jit_cache_budget(
+	std::size_t guest_memory, std::size_t memory_limit, unsigned executors,
+	const std::array<X86JitCacheStep, Steps> &table) noexcept
+{
+	return gadget_cache_budget(guest_memory, memory_limit, executors) +
+		static_cast<std::size_t>(x86_jit_cache_extra(memory_limit, table));
+}
+
+[[nodiscard]] constexpr std::size_t x86_jit_cache_budget(
+	std::size_t guest_memory, std::size_t memory_limit,
+	unsigned executors) noexcept
+{
+	return x86_jit_cache_budget(
+		guest_memory, memory_limit, executors, x86_jit_cache_steps);
+}
+
+/* A, E_rest and S of `set` with the x86-64 JIT's step for `memory_limit`
+ * added to E_rest: the launch set of a guest that runs on the x86-64 JIT. */
+template<std::size_t Steps>
+[[nodiscard]] constexpr LaunchMemorySet x86_launch_memory_set(
+	std::uint64_t memory_limit,
+	const std::array<X86JitCacheStep, Steps> &table,
+	const LaunchMemorySet &set = launch_memory_set) noexcept
+{
+	return {set.application,
+		set.engine_rest + x86_jit_cache_extra(memory_limit, table),
+		set.headroom};
+}
+
+[[nodiscard]] constexpr LaunchMemorySet x86_launch_memory_set(
+	std::uint64_t memory_limit,
+	const LaunchMemorySet &set = launch_memory_set) noexcept
+{
+	return x86_launch_memory_set(memory_limit, x86_jit_cache_steps, set);
+}
+
 /* B: the host GPU's budget a launch of `guest_mib` MiB of guest RAM gets at
  * `executors` vCPUs under `memory_limit` bytes (zero for none, which gives the
  * guest's RAM) with `set`, and whether the limit leaves it less than its

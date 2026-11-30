@@ -1259,6 +1259,183 @@ void aProcessWithNoRoomForAWindowAdmitsNoSizeAndOffersNone()
 		}
 }
 
+using X86Step = budget::X86JitCacheStep;
+
+/* The device classes the x86-64 JIT's step is stated for: the process limit L
+ * in MiB, the vCPU count the applications default to there, and the numbers
+ * each column of the step gives, as the design states them. `g` is the
+ * default guest RAM in MiB, `b` the host GPU's budget it keeps and `j` the
+ * JIT's code cache J(v, G, L), all in MiB. */
+struct X86Class final {
+	std::uint32_t limit_mib;
+	unsigned vcpus;
+	struct Column final {
+		std::uint32_t g;
+		std::uint32_t b;
+		std::uint32_t j;
+		bool short_of_floor;
+	};
+	Column plus_0;
+	Column plus_128;
+	Column plus_256;
+};
+
+constexpr std::array<X86Class, 7> x86_classes{{
+	{2867, 6, {1536, 501, 272, false}, {1536, 373, 400, false},
+		{1536, 352, 528, true}},
+	{4096, 6, {2560, 706, 272, false}, {2560, 578, 400, false},
+		{2560, 450, 528, false}},
+	{4608, 6, {3072, 706, 272, false}, {3072, 578, 400, false},
+		{3072, 450, 528, false}},
+	{5632, 6, {3584, 1218, 272, false}, {3584, 1090, 400, false},
+		{3072, 1474, 528, false}},
+	{6144, 8, {4096, 1177, 304, false}, {4096, 1049, 432, false},
+		{3584, 1433, 560, false}},
+	{8192, 6, {4096, 3266, 272, false}, {4096, 3138, 400, false},
+		{4096, 3010, 528, false}},
+	{12288, 8, {4096, 7321, 304, false}, {4096, 7193, 432, false},
+		{4096, 7065, 560, false}},
+}};
+
+template<std::size_t Steps>
+void theColumnIsWhatTheTableGives(const X86Class &device,
+	const X86Class::Column &expected,
+	const std::array<X86Step, Steps> &table, const std::string &column)
+{
+	const std::uint64_t limit = std::uint64_t{device.limit_mib} * mib;
+	const auto set = budget::x86_launch_memory_set(limit, table);
+	const auto chosen = budget::default_guest_memory(limit, device.vcpus, set);
+	const std::string what = column + " at " +
+		std::to_string(device.limit_mib) + " MiB";
+	require(chosen.mib == expected.g, "default guest RAM, " + what);
+	const auto gpu = budget::gpu_budget(limit, chosen.mib, device.vcpus, set);
+	require(gpu.bytes / mib == expected.b, "B, " + what);
+	require(gpu.short_of_floor == expected.short_of_floor,
+		"B against its floor, " + what);
+	require(budget::x86_jit_cache_budget(
+			static_cast<std::size_t>(chosen.mib * mib),
+			static_cast<std::size_t>(limit), device.vcpus, table) / mib ==
+			expected.j,
+		"J, " + what);
+}
+
+/* The one table is the whole policy: a column of the design is a table, and
+ * moving to another amount or another threshold is another table with no
+ * other change. Each column's numbers are the design's. */
+void theTableAloneMovesTheDeviceClassesBetweenTheDesignsColumns()
+{
+	constexpr std::array<X86Step, 0> plus_0{};
+	constexpr std::array<X86Step, 1> plus_128{{{0, 128}}};
+	constexpr std::array<X86Step, 1> plus_256{{{0, 256}}};
+	for (const auto &device : x86_classes) {
+		theColumnIsWhatTheTableGives(device, device.plus_0, plus_0, "+0");
+		theColumnIsWhatTheTableGives(device, device.plus_128, plus_128, "+128");
+		theColumnIsWhatTheTableGives(device, device.plus_256, plus_256, "+256");
+	}
+	/* The step of 128 MiB does not cut the default guest RAM of any class. */
+	for (const auto &device : x86_classes)
+		require(device.plus_128.g == device.plus_0.g,
+			"the +128 column moved a default");
+}
+
+/* The named table gives the +128 column from 5632 MiB and nothing under it,
+ * so the devices below keep the +0 column to the MiB. */
+void theNamedTableGivesTheStepFromTheThresholdAndNothingBelow()
+{
+	static_assert(budget::x86_jit_cache_steps.size() == 1);
+	static_assert(budget::x86_jit_cache_steps[0].limit_mib == 5632);
+	static_assert(budget::x86_jit_cache_steps[0].extra_mib == 128);
+	static_assert(budget::x86_jit_cache_extra(0) == 0,
+		"no limit, no step");
+	static_assert(budget::x86_jit_cache_extra(5631 * mib) == 0);
+	static_assert(budget::x86_jit_cache_extra(5632 * mib - 1) == 0,
+		"a byte under the threshold");
+	static_assert(budget::x86_jit_cache_extra(5632 * mib) == 128 * mib);
+	static_assert(budget::x86_jit_cache_extra(1ULL << 40) == 128 * mib);
+	for (const auto &device : x86_classes) {
+		const std::uint64_t limit = std::uint64_t{device.limit_mib} * mib;
+		const auto &expected = device.limit_mib >= 5632 ? device.plus_128 :
+			device.plus_0;
+		theColumnIsWhatTheTableGives(device, expected,
+			budget::x86_jit_cache_steps, "the named table");
+		require(budget::x86_jit_cache_extra(limit) ==
+				(device.limit_mib >= 5632 ? 128 * mib : 0),
+			"the step of a class");
+	}
+	/* The ascending steps of a larger table: the largest that applies. */
+	constexpr std::array<X86Step, 2> two{{{5632, 128}, {8192, 256}}};
+	static_assert(budget::x86_jit_cache_extra(6144 * mib, two) == 128 * mib);
+	static_assert(budget::x86_jit_cache_extra(8192 * mib, two) == 256 * mib);
+}
+
+/* Nothing but the x86-64 JIT reads the table: every other budget, set and
+ * default is a function of the arm64 numbers that were there, and an empty
+ * table is the identity of the x86-64 ones. */
+void nothingButTheX86JitSeesTheStep()
+{
+	static_assert(budget::launch_memory_set.application == 64 * mib);
+	static_assert(budget::launch_memory_set.engine_rest == 320 * mib);
+	static_assert(budget::launch_memory_set.headroom == 149 * mib);
+	static_assert(budget::maximum_memory_set.engine_rest == 0);
+	constexpr std::array<X86Step, 0> none{};
+	for (const auto &device : x86_classes) {
+		const std::uint64_t limit = std::uint64_t{device.limit_mib} * mib;
+		/* The arm64 products' default, budget and cache are the +0
+		 * column's, whatever the table says. */
+		const auto standard = budget::default_guest_memory(limit, device.vcpus);
+		const auto gpu = budget::gpu_budget(limit, standard.mib, device.vcpus);
+		require(standard.mib == device.plus_0.g, "an arm64 default moved");
+		require(gpu.bytes / mib == device.plus_0.b,
+			"an arm64 GPU budget moved");
+		require(budget::gadget_cache_budget(std::size_t{standard.mib} * mib,
+				static_cast<std::size_t>(limit), device.vcpus) / mib ==
+				device.plus_0.j,
+			"an arm64 gadget cache moved");
+		for (unsigned vcpus = 1; vcpus <= 8; ++vcpus)
+			for (std::size_t guest = 512; guest <= 8192; guest += 512)
+				require(budget::x86_jit_cache_budget(guest * mib,
+						static_cast<std::size_t>(limit), vcpus, none) ==
+						budget::gadget_cache_budget(guest * mib,
+							static_cast<std::size_t>(limit), vcpus),
+					"an empty table moved the cache");
+		const auto set = budget::x86_launch_memory_set(limit, none);
+		require(set.application == budget::launch_memory_set.application &&
+				set.engine_rest == budget::launch_memory_set.engine_rest &&
+				set.headroom == budget::launch_memory_set.headroom,
+			"an empty table moved the launch set");
+	}
+	/* A host that sets no limit has no step: the Mac keeps what it had. */
+	for (unsigned vcpus = 1; vcpus <= 8; ++vcpus)
+		for (std::size_t guest = 512; guest <= 9152; guest += 64)
+			require(budget::x86_jit_cache_budget(guest * mib, 0, vcpus) ==
+					budget::gadget_cache_budget(guest * mib, 0, vcpus),
+				"a host with no limit got the step");
+}
+
+/* The cache the run sets and the memory the launch set counts are the same
+ * step, so the GPU budget a launch shows is the one the run holds. */
+void theCacheAndTheLaunchSetCountTheSameStep()
+{
+	for (const auto &device : x86_classes) {
+		const std::uint64_t limit = std::uint64_t{device.limit_mib} * mib;
+		const auto set = budget::x86_launch_memory_set(limit);
+		for (unsigned vcpus = 1; vcpus <= 8; ++vcpus)
+			for (std::size_t guest = 512; guest <= 9152; guest += 64) {
+				const auto cache = budget::x86_jit_cache_budget(
+					guest * mib, static_cast<std::size_t>(limit), vcpus);
+				const auto gadget = budget::gadget_cache_budget(
+					guest * mib, static_cast<std::size_t>(limit), vcpus);
+				require(cache - gadget ==
+						set.engine_rest - budget::launch_memory_set.engine_rest,
+					"the cache and the launch set count other steps");
+				require(budget::engine_memory(cache, vcpus,
+						budget::launch_memory_set.engine_rest) ==
+						budget::engine_memory(gadget, vcpus, set.engine_rest),
+					"the engine's memory depends on where the step is added");
+			}
+	}
+}
+
 } // namespace
 
 int main()
@@ -1327,6 +1504,13 @@ int main()
 			anAddressSpaceHoldsTheCeilingTheDefaultAndEverySizeOffered},
 		{"a-process-with-no-room-for-a-window-admits-no-size-and-offers-none",
 			aProcessWithNoRoomForAWindowAdmitsNoSizeAndOffersNone},
+		{"the-table-alone-moves-the-device-classes-between-the-designs-columns",
+			theTableAloneMovesTheDeviceClassesBetweenTheDesignsColumns},
+		{"the-named-table-gives-the-step-from-the-threshold-and-nothing-below",
+			theNamedTableGivesTheStepFromTheThresholdAndNothingBelow},
+		{"nothing-but-the-x86-jit-sees-the-step", nothingButTheX86JitSeesTheStep},
+		{"the-cache-and-the-launch-set-count-the-same-step",
+			theCacheAndTheLaunchSetCountTheSameStep},
 	};
 	return uml::testing::runNamedTests(tests);
 }
