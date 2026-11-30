@@ -7,8 +7,9 @@ macOS tree and for the iOS device runtime of the x86_64 slice, and refuses
 UML_BUILD_X86_64_JIT in every other iOS configuration: the Simulator's
 runtimes of either slice, and the arm64 Linux and Android runtimes of the
 device. The refusal comes before any dependency is read, so each row stops at
-once; the one accepted row stops at the dependency prefix it is given on
-purpose, which is missing.
+once; the accepted rows stop at the dependency prefix they are given on purpose,
+which is missing. The device runtime of the x86_64 slice must have the JIT, so
+a tree that caches it off stops at configuration.
 """
 
 from __future__ import annotations
@@ -27,6 +28,13 @@ REFUSAL = (
     "The x86-64 JIT is built for macOS and for the iOS device x86_64 "
     "runtime alone; UML_APPLE_PLATFORM={platform} with the {slice} kernel "
     "slice cannot build it"
+)
+# The device x86_64 runtime carries the JIT: a tree that caches it off, as a
+# configuration made before the runtime built it does, must name the fix.
+REQUIRED = (
+    "The iOS device x86_64 runtime carries the x86-64 JIT, which "
+    "UML_BUILD_X86_64_JIT=OFF in this tree turns off; configure with "
+    "--fresh, or with -DUML_BUILD_X86_64_JIT=ON, to rebuild it"
 )
 MISSING_PREFIX = "Missing iOS x86 dependency"
 # The runtime trees need no GPU or network prefix to reach the JIT rule or the
@@ -117,6 +125,40 @@ def main() -> int:
                     f"{label}: the JIT was not refused with {expected!r}:\n"
                     f"{result.stdout}"
                 )
+
+        # The device runtime of the x86_64 slice must have it: a tree that
+        # caches it off stops at configuration instead of packaging a runtime
+        # without the JIT, and the Simulator's, which never has it, does not.
+        for label, preset in (
+            ("device-x86-off", "kernarium-ios-device-x86_64"),
+            ("device-x86-automation-off",
+             "kernarium-ios-device-x86_64-automation"),
+        ):
+            result, cached = configure(
+                options.cmake, options.source, root, label, preset,
+                "-DUML_BUILD_X86_64_JIT=OFF", *NO_PREFIXES,
+            )
+            rejected += 1
+            if result.returncode == 0 or REQUIRED not in normalized(
+                result.stdout
+            ):
+                failures.append(
+                    f"{label}: the JIT turned off was not refused with "
+                    f"{REQUIRED!r}:\n{result.stdout}"
+                )
+        result, cached = configure(
+            options.cmake, options.source, root, "simulator-x86-off",
+            "kernarium-ios-simulator-x86_64", "-DUML_BUILD_X86_64_JIT=OFF",
+            *NO_PREFIXES,
+        )
+        accepted += 1
+        if REQUIRED in normalized(result.stdout) or (
+            MISSING_PREFIX not in normalized(result.stdout)
+        ):
+            failures.append(
+                f"simulator-x86-off: the Simulator's runtime was asked for "
+                f"the JIT or stopped for another reason:\n{result.stdout}"
+            )
 
         # The device runtime of the x86_64 slice passes the rule and stops at
         # its missing prefix.

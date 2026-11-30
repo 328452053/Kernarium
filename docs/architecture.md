@@ -655,7 +655,8 @@ contracts. The JIT is built in two products, a macOS tree and the iOS device
 runtime of the x86_64 slice, which the `macos` and the device `ios-x86`
 dependency prefixes serve with FEXCore; no other tree links it. Configuration
 refuses `UML_BUILD_X86_64_JIT` elsewhere (the iOS Simulator, and the arm64
-Linux and Android runtimes); `architecture-audit` rejects, in any other tree,
+Linux and Android runtimes), and refuses it off in the device runtime;
+`architecture-audit` rejects, in any other tree,
 the JIT target and sources, the runtime seam, the `DARWIN_UML_X86_64_JIT`
 definition, the cache entry and any FEXCore link fragment, and in the iOS
 device tree any final target but `KernariumRuntime` that links FEXCore or

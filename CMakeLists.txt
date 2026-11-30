@@ -187,6 +187,16 @@ if(UML_BUILD_X86_64_JIT AND NOT _uml_x86_64_jit_scope)
         "runtime alone; UML_APPLE_PLATFORM=${UML_APPLE_PLATFORM} with the "
         "${UML_MAINLINE_KERNEL_SLICE} kernel slice cannot build it")
 endif()
+# The device runtime of the x86_64 slice carries the JIT, and its packaging
+# requires it. A tree configured before the runtime built it caches the option
+# off, which a rebuild keeps, so that tree stops here and not at packaging.
+if(UML_APPLE_PLATFORM STREQUAL "ios" AND UML_X86_64_USERSPACE_ONLY AND
+   NOT UML_BUILD_X86_64_JIT)
+    message(FATAL_ERROR
+        "The iOS device x86_64 runtime carries the x86-64 JIT, which "
+        "UML_BUILD_X86_64_JIT=OFF in this tree turns off; configure with "
+        "--fresh, or with -DUML_BUILD_X86_64_JIT=ON, to rebuild it")
+endif()
 if(UML_BUILD_X86_64_JIT AND NOT UML_BUILD_X86_64_GUEST)
     message(FATAL_ERROR
         "The x86-64 JIT runs the 4 KiB x86-64 guest, which this "
