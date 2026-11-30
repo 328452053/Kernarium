@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 
 # uml_add_x86_64_test_binary(<target> <source> [GADGETS] [JIT] [REGION]
-#     [RUNNER] [LIBRARIES <libraries>...] [DEFINITIONS <definitions>...]
-#     [DEPENDS <targets>...])
+#     [UNPREPARED] [RUNNER] [LIBRARIES <libraries>...]
+#     [DEFINITIONS <definitions>...] [DEPENDS <targets>...])
 #
 # Builds <target> from <source> on the x86 shared target, with the gadget
 # engine for GADGETS and the FEXCore JIT for JIT, then any LIBRARIES. A RUNNER
@@ -11,9 +11,10 @@
 # the executable memory from the owner's region route, as an iOS device does,
 # in place of its macOS window: the binary prepares one region before main
 # (jit_region_prepare.cpp), whose executable mapping is read-execute for good
-# and is written only through its alias.
+# and is written only through its alias. UNPREPARED, with REGION, leaves the
+# preparation to the test, which makes the process's one region itself.
 function(uml_add_x86_64_test_binary TARGET SOURCE)
-    cmake_parse_arguments(PARSE_ARGV 2 _x86 "GADGETS;JIT;REGION;RUNNER" ""
+    cmake_parse_arguments(PARSE_ARGV 2 _x86 "GADGETS;JIT;REGION;UNPREPARED;RUNNER" ""
         "LIBRARIES;DEFINITIONS;DEPENDS")
     add_executable(${TARGET} ${SOURCE})
     target_link_libraries(${TARGET} PRIVATE uml_x86_64_target)
@@ -26,7 +27,9 @@ function(uml_add_x86_64_test_binary TARGET SOURCE)
     if(_x86_JIT AND _x86_REGION)
         target_link_libraries(${TARGET} PRIVATE uml_x86_64_jit
             uml_cpu_executable_memory_region_test UML::ThirdPartyFEXCore)
-        target_sources(${TARGET} PRIVATE jit_region_prepare.cpp)
+        if(NOT _x86_UNPREPARED)
+            target_sources(${TARGET} PRIVATE jit_region_prepare.cpp)
+        endif()
     elseif(_x86_JIT)
         target_link_libraries(${TARGET} PRIVATE uml_x86_64_jit
             uml_cpu_executable_memory UML::ThirdPartyFEXCore)
@@ -267,6 +270,8 @@ if(TARGET uml_x86_64_jit)
         set(_t "_region")
         set(_n "-region")
         set(_region REGION)
+        set(_prepared_by_test REGION UNPREPARED)
+        set(_route_define UML_X86_JIT_REGION=1)
         # The scan reads each buffer once, so no buffer may start over under
         # it: the region route's engines have a small buffer by default, and
         # eight address spaces of this size still fit its region.
@@ -275,6 +280,8 @@ if(TARGET uml_x86_64_jit)
         set(_t "")
         set(_n "")
         set(_region "")
+        set(_prepared_by_test "")
+        set(_route_define UML_X86_JIT_REGION=0)
         set(_scan_buffer "")
     endif()
     uml_add_x86_64_test_binary(uml_x86_64_fex_asm_jit_runner${_t} fex_asm_runner.cpp
@@ -477,6 +484,30 @@ if(TARGET uml_x86_64_jit)
     uml_add_unit_test(
         NAME x86-64-jit-vnni${_n}
         COMMAND uml_x86_64_jit_vnni_tests${_t}
+        LABELS cpu;x86-64
+        TIMEOUT 300)
+    # What one whole-process budget gives every engine on an iOS device, each
+    # named limit at its edges, the budget published once and the engines
+    # admitted to the region's capacity. The region variant takes the
+    # process's one region from the test.
+    uml_add_x86_64_test_binary(uml_x86_64_jit_geometry_tests${_t}
+        x86_64_jit_geometry_tests.cpp JIT ${_prepared_by_test}
+        DEFINITIONS ${_route_define})
+    uml_add_unit_test(
+        NAME x86-64-jit-geometry${_n}
+        COMMAND uml_x86_64_jit_geometry_tests${_t}
+        LABELS cpu;x86-64)
+    # The pages an engine writes through the alias and the blocks it keeps for
+    # its next context. The region variant prepares a region from a budget and
+    # runs engines past every figure of its geometry: more address spaces than
+    # contexts, more code than a buffer holds, more blocks than the first level
+    # of the lookup cache has entries.
+    uml_add_x86_64_test_binary(uml_x86_64_jit_code_memory_tests${_t}
+        x86_64_jit_code_memory_tests.cpp JIT ${_prepared_by_test}
+        DEFINITIONS ${_route_define})
+    uml_add_unit_test(
+        NAME x86-64-jit-code-memory${_n}
+        COMMAND uml_x86_64_jit_code_memory_tests${_t}
         LABELS cpu;x86-64
         TIMEOUT 300)
     endforeach()

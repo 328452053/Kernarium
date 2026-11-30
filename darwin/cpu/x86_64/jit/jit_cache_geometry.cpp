@@ -1,0 +1,222 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include "jit_cache_geometry.hpp"
+
+#include "cpu/jit_memory/executable_memory.hpp"
+
+#include <algorithm>
+#include <bit>
+#include <limits>
+#include <mutex>
+
+namespace uml::cpu::x86_64::jit {
+
+static_assert(executable_granule_bytes == ::uml::cpu::jit_memory::host_page_bytes);
+static_assert(dispatcher_bytes % executable_granule_bytes == 0);
+static_assert(minimum_code_buffer_bytes % executable_granule_bytes == 0 &&
+	preferred_code_buffer_bytes % executable_granule_bytes == 0 &&
+	maximum_code_buffer_bytes % executable_granule_bytes == 0);
+static_assert(minimum_code_buffer_bytes <= preferred_code_buffer_bytes &&
+	preferred_code_buffer_bytes <= maximum_code_buffer_bytes);
+static_assert(minimum_spaces_per_executor >= 1 &&
+	minimum_spaces_per_executor <= maximum_spaces_per_executor);
+static_assert(std::has_single_bit(minimum_lookup_l1_entries) &&
+	std::has_single_bit(maximum_lookup_l1_entries) &&
+	minimum_lookup_l1_entries <= maximum_lookup_l1_entries);
+
+namespace {
+
+[[nodiscard]] constexpr std::size_t round_up(std::size_t bytes) noexcept
+{
+	return (bytes + executable_granule_bytes - 1U) /
+		executable_granule_bytes * executable_granule_bytes;
+}
+
+/* What one context holds for a code buffer of `buffer` bytes. */
+[[nodiscard]] std::size_t retained_for(std::size_t buffer) noexcept
+{
+	return buffer + dispatcher_bytes + software_tlb_bytes +
+		call_return_resident_bytes +
+		lookup_l1_entries_for(buffer) * lookup_entry_bytes +
+		buffer / code_metadata_divisor;
+}
+
+/* The mutable half of the process's configuration: the published budget, and
+ * the engines admitted under it. */
+struct Registry final {
+	std::mutex mutex;
+	bool published{};
+	std::size_t total_bytes{};
+	unsigned executors{};
+	std::size_t per_executor_bytes{};
+	JitCacheGeometry geometry{};
+	unsigned live_executors{};
+};
+
+[[nodiscard]] Registry &registry() noexcept
+{
+	[[clang::no_destroy]] static Registry value;
+	return value;
+}
+
+[[nodiscard]] bool pair_valid(std::size_t total_bytes, unsigned executors,
+	std::size_t per_executor_bytes) noexcept
+{
+	return total_bytes != 0 && per_executor_bytes != 0 && executors != 0 &&
+		executors <= maximum_executors;
+}
+
+} // namespace
+
+std::size_t lookup_l1_entries_for(std::size_t buffer_bytes) noexcept
+{
+	const auto wanted = buffer_bytes / code_bytes_per_lookup_entry;
+	if (wanted < minimum_lookup_l1_entries)
+		return minimum_lookup_l1_entries;
+	return std::min(std::bit_floor(wanted), maximum_lookup_l1_entries);
+}
+
+bool JitCacheGeometry::valid() const noexcept
+{
+	return executors != 0 && executors <= maximum_executors &&
+		spaces_per_executor >= minimum_spaces_per_executor &&
+		spaces_per_executor <= maximum_spaces_per_executor &&
+		code_buffer_bytes >= minimum_code_buffer_bytes &&
+		code_buffer_bytes <= maximum_code_buffer_bytes &&
+		code_buffer_bytes % executable_granule_bytes == 0 &&
+		std::has_single_bit(lookup_l1_entries) &&
+		lookup_l1_entries >= minimum_lookup_l1_entries &&
+		lookup_l1_entries <= maximum_lookup_l1_entries;
+}
+
+std::size_t JitCacheGeometry::executable_bytes_per_space() const noexcept
+{
+	return round_up(code_buffer_bytes) + round_up(dispatcher_bytes);
+}
+
+std::size_t JitCacheGeometry::retained_bytes_per_space() const noexcept
+{
+	return code_buffer_bytes + dispatcher_bytes + software_tlb_bytes +
+		call_return_resident_bytes + lookup_l1_entries * lookup_entry_bytes +
+		code_buffer_bytes / code_metadata_divisor;
+}
+
+std::size_t JitCacheGeometry::executable_bytes() const noexcept
+{
+	return valid() ?
+		executors * spaces_per_executor * executable_bytes_per_space() : 0;
+}
+
+std::size_t JitCacheGeometry::total_bytes() const noexcept
+{
+	return valid() ?
+		executors * spaces_per_executor * retained_bytes_per_space() : 0;
+}
+
+JitCacheGeometry derive_jit_cache_geometry(std::size_t total_bytes,
+	unsigned executors, std::size_t per_executor_bytes) noexcept
+{
+	if (!pair_valid(total_bytes, executors, per_executor_bytes))
+		return {};
+	const auto each = std::min(per_executor_bytes, total_bytes / executors);
+	for (auto spaces = maximum_spaces_per_executor;
+	     spaces >= minimum_spaces_per_executor; spaces /= 2) {
+		const auto share = each / spaces;
+		/* The largest buffer the share holds: retained_for only grows with
+		 * the buffer, so the buffers that fit are a prefix of the granules. */
+		if (retained_for(minimum_code_buffer_bytes) > share)
+			continue;
+		std::size_t low = minimum_code_buffer_bytes / executable_granule_bytes;
+		std::size_t high = maximum_code_buffer_bytes / executable_granule_bytes;
+		while (low < high) {
+			const auto middle = (low + high + 1) / 2;
+			if (retained_for(middle * executable_granule_bytes) <= share)
+				low = middle;
+			else
+				high = middle - 1;
+		}
+		const auto buffer = low * executable_granule_bytes;
+		if (buffer < preferred_code_buffer_bytes &&
+		    spaces / 2 >= minimum_spaces_per_executor)
+			continue;
+		return {.executors = executors,
+			.spaces_per_executor = spaces,
+			.code_buffer_bytes = buffer,
+			.lookup_l1_entries = lookup_l1_entries_for(buffer)};
+	}
+	return {};
+}
+
+bool set_jit_cache_budget(std::size_t total_bytes, unsigned executors,
+	std::size_t per_executor_bytes) noexcept
+{
+	if (!pair_valid(total_bytes, executors, per_executor_bytes))
+		return false;
+	if (!::uml::cpu::jit_memory::debugger_route())
+		return true;
+	const auto geometry =
+		derive_jit_cache_geometry(total_bytes, executors, per_executor_bytes);
+	if (!geometry.valid())
+		return false;
+	auto &state = registry();
+	std::lock_guard lock{state.mutex};
+	if (state.published)
+		return state.total_bytes == total_bytes &&
+			state.executors == executors &&
+			state.per_executor_bytes == per_executor_bytes;
+	state.published = true;
+	state.total_bytes = total_bytes;
+	state.executors = executors;
+	state.per_executor_bytes = per_executor_bytes;
+	state.geometry = geometry;
+	return true;
+}
+
+bool jit_cache_budget_publishable(std::size_t total_bytes, unsigned executors,
+	std::size_t per_executor_bytes) noexcept
+{
+	if (!pair_valid(total_bytes, executors, per_executor_bytes))
+		return false;
+	if (!::uml::cpu::jit_memory::debugger_route())
+		return true;
+	if (!derive_jit_cache_geometry(total_bytes, executors, per_executor_bytes)
+			.valid())
+		return false;
+	auto &state = registry();
+	std::lock_guard lock{state.mutex};
+	return !state.published ||
+		(state.total_bytes == total_bytes && state.executors == executors &&
+			state.per_executor_bytes == per_executor_bytes);
+}
+
+std::optional<JitCacheGeometry> published_jit_cache_geometry() noexcept
+{
+	auto &state = registry();
+	std::lock_guard lock{state.mutex};
+	if (!state.published)
+		return std::nullopt;
+	return state.geometry;
+}
+
+bool acquire_jit_executor() noexcept
+{
+	if (!::uml::cpu::jit_memory::debugger_route())
+		return true;
+	auto &state = registry();
+	std::lock_guard lock{state.mutex};
+	if (!state.published || state.live_executors >= state.geometry.executors)
+		return false;
+	++state.live_executors;
+	return true;
+}
+
+void release_jit_executor() noexcept
+{
+	if (!::uml::cpu::jit_memory::debugger_route())
+		return;
+	auto &state = registry();
+	std::lock_guard lock{state.mutex};
+	if (state.live_executors != 0)
+		--state.live_executors;
+}
+
+} // namespace uml::cpu::x86_64::jit

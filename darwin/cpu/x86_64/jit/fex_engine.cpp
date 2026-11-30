@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "cpu/x86_64/jit/fex_engine.hpp"
 
+#include "code_memory.hpp"
 #include "cpu/jit_memory/executable_memory.hpp"
 #include "cpu/x86_64/code_page_digest.hpp"
 #include "cpu/x86_64/code_page_registry.hpp"
@@ -63,9 +64,10 @@ constexpr std::int64_t maximum_dispatch_budget = 64 * 1024;
 constexpr std::size_t callret_size = Core::InternalThreadState::CALLRET_STACK_SIZE;
 static_assert(callret_size / 2 >= maximum_dispatch_budget * 16,
 	"a dispatch cannot leave the call-return stack");
-/* Address spaces one vCPU keeps translations for at once, in each store
- * ordering and floating-point mode it runs them in. */
-constexpr std::size_t maximum_spaces = 8;
+/* The address spaces one vCPU keeps translations for at once, in each store
+ * ordering and floating-point mode it runs them in, is
+ * FexEngineOptions::maximum_spaces, `default_maximum_spaces` if the options
+ * state none. */
 /* A debugger-prepared region is a fixed budget, so no code buffer grows into
  * it and no lookup cache is left to its default. These are the sizes a
  * process that sets none gets; the runtime's geometry sets them. */
@@ -117,13 +119,27 @@ void initialize_fex_once()
 		LogMan::Throw::InstallHandler(fex_throw);
 		/* FEXCore maps no executable memory of its own on Apple: the one
 		 * owner in this process serves its code buffers. */
-		FEXCore::Allocator::SetExecutableMemoryHooks({
-			.Allocate = &::uml::cpu::jit_memory::allocate,
-			.Free = &::uml::cpu::jit_memory::release,
-			.SetWritable = &::uml::cpu::jit_memory::set_writable,
-			.WritableAlias = &::uml::cpu::jit_memory::writable_alias,
-			.InvalidateInstructionCache = &::uml::cpu::jit_memory::invalidate_instruction_cache,
-		});
+		if (::uml::cpu::jit_memory::debugger_route()) {
+			/* A region is a fixed budget written through an alias the
+			 * process is charged for: the engine's CodeMemory sits between
+			 * FEXCore and the owner (code_memory.hpp). */
+			namespace hooks = ::uml::cpu::x86_64::jit::code_memory_hooks;
+			FEXCore::Allocator::SetExecutableMemoryHooks({
+				.Allocate = &hooks::allocate,
+				.Free = &hooks::release,
+				.SetWritable = &hooks::set_writable,
+				.WritableAlias = &hooks::writable_alias,
+				.InvalidateInstructionCache = &hooks::invalidate_instruction_cache,
+			});
+		} else {
+			FEXCore::Allocator::SetExecutableMemoryHooks({
+				.Allocate = &::uml::cpu::jit_memory::allocate,
+				.Free = &::uml::cpu::jit_memory::release,
+				.SetWritable = &::uml::cpu::jit_memory::set_writable,
+				.WritableAlias = &::uml::cpu::jit_memory::writable_alias,
+				.InvalidateInstructionCache = &::uml::cpu::jit_memory::invalidate_instruction_cache,
+			});
+		}
 		FEXCore::Config::Initialize();
 		using FEXCore::Config::Set;
 		namespace C = FEXCore::Config;
@@ -708,6 +724,10 @@ struct Space final {
 } // namespace
 
 struct FexEngine::Impl final {
+	/* The executable memory of the spaces, on the region route. Declared
+	 * before them, so it outlives them: their blocks go back to it. */
+	CodeMemory code_memory;
+	const bool region_route;
 	FEXCore::HostFeatures host_features;
 	FEXCore::SignalDelegator signal_delegator;
 	/* The spaces with participants stuck inside the engine to settle. After
@@ -733,11 +753,27 @@ struct FexEngine::Impl final {
 	std::uint64_t released_splits{};
 	const std::uint32_t code_buffer_bytes;
 	const std::uint32_t lookup_l1_entries;
+	const std::size_t maximum_spaces;
 	bool (*const generation_live)(unsigned long) noexcept;
 	std::uint64_t recycled{};
+	std::uint64_t evicted{};
+
+	[[nodiscard]] static std::size_t checked_maximum_spaces(const FexEngineOptions &options) noexcept
+	{
+		if (options.maximum_spaces > maximum_spaces_limit) {
+			/* Checked in release builds too: a count taken unchecked could
+			 * ask the region for more contexts than it holds. */
+			std::fprintf(stderr, "Darwin x86 JIT: an engine keeps at most %zu address spaces\n",
+				maximum_spaces_limit);
+			std::abort();
+		}
+		return options.maximum_spaces != 0 ? options.maximum_spaces : default_maximum_spaces;
+	}
 
 	Impl(const ::uml::platform::HostCapabilities &host, const FexEngineOptions &options)
-		: host_features{fex_host_features(host)},
+		: code_memory{2 * checked_maximum_spaces(options) + 2},
+		  region_route{::uml::cpu::jit_memory::debugger_route()},
+		  host_features{fex_host_features(host)},
 		  code_map{CodeMapRecorder::open(options.code_map_path != nullptr ?
 			  options.code_map_path : std::getenv("DARWIN_UML_X86_JIT_CODE_MAP"),
 			  options.code_map_page_limit)},
@@ -746,8 +782,16 @@ struct FexEngine::Impl final {
 			  ::uml::cpu::jit_memory::debugger_route() ? region_code_buffer_bytes : 0U},
 		  lookup_l1_entries{options.lookup_l1_entries != 0 ? options.lookup_l1_entries :
 			  ::uml::cpu::jit_memory::debugger_route() ? region_lookup_l1_entries : 0U},
+		  maximum_spaces{checked_maximum_spaces(options)},
 		  generation_live{options.generation_live}
 	{}
+
+	/* The scope every call that may allocate, write or free executable
+	 * memory runs in; none off the region route. */
+	[[nodiscard]] CodeMemoryScope memory_scope() noexcept
+	{
+		return CodeMemoryScope{region_route ? &code_memory : nullptr};
+	}
 
 	[[nodiscard]] bool gone(const Space &space) const noexcept
 	{
@@ -1815,6 +1859,7 @@ Space *FexEngine::Impl::create(unsigned long generation, ExecutionMode mode, boo
 		released_wraps += wraps(**oldest);
 		released_splits += splits(**oldest);
 		spaces.erase(oldest);
+		++evicted;
 	}
 	std::unique_ptr<Space> space;
 	try {
@@ -1927,7 +1972,15 @@ FexEngine::FexEngine(const ::uml::platform::HostCapabilities &host, FexEngineOpt
 	}
 }
 
-FexEngine::~FexEngine() = default;
+FexEngine::~FexEngine()
+{
+	/* The spaces free their blocks into the engine's CodeMemory, which gives
+	 * them back to the owner as it ends. */
+	if (impl_) {
+		const auto scope = impl_->memory_scope();
+		impl_.reset();
+	}
+}
 
 std::uint64_t FexEngine::code_buffer_restarts() const noexcept
 {
@@ -1964,6 +2017,21 @@ std::uint64_t FexEngine::recycled_spaces() const noexcept
 	return impl_ ? impl_->recycled : 0;
 }
 
+std::size_t FexEngine::space_count() const noexcept
+{
+	return impl_ ? impl_->spaces.size() : 0;
+}
+
+std::uint64_t FexEngine::evicted_spaces() const noexcept
+{
+	return impl_ ? impl_->evicted : 0;
+}
+
+CodeMemoryCounters FexEngine::code_memory_counters() const noexcept
+{
+	return impl_ ? impl_->code_memory.counters() : CodeMemoryCounters{};
+}
+
 bool FexEngine::consumed_sequences(unsigned long generation, ExecutionMode mode,
 	std::uint64_t &mapping_sequence, std::uint64_t &code_sequence) const noexcept
 {
@@ -1986,6 +2054,7 @@ void FexEngine::settle_stuck_participants(unsigned long generation, ExecutionMod
 {
 	if (!impl_ || impl_->stuck_spaces == 0)
 		return;
+	const auto scope = impl_->memory_scope();
 	for (auto &held : impl_->spaces)
 		if (held->generation == generation && held->mode == mode && held->has_stuck())
 			held->settle_stuck();
@@ -1996,6 +2065,7 @@ void FexEngine::apply_changes(unsigned long generation, ExecutionMode mode,
 {
 	if (!impl_)
 		return;
+	const auto scope = impl_->memory_scope();
 	bool found = false;
 	/* Every ordering's and floating-point mode's space translates the same
 	 * memory. */
@@ -2048,6 +2118,9 @@ JitRunResult FexEngine::run(CpuState &cpu, GuestAddressSpace &memory, const JitR
 	const auto budget = std::max<std::size_t>(request.instruction_budget, 1);
 	std::size_t retired = 0;
 	bool check = false;
+	/* Every write to executable memory this run makes is the engine's; the
+	 * pages it wrote are given back when the run ends. */
+	const CodeMemoryScope scope{impl_ && impl_->region_route ? &impl_->code_memory : nullptr};
 	/* After the model retired an instruction: whether the run ends. A step
 	 * ends after one, IRET may have set TF, and a far transfer that changed
 	 * the execution mode needs the caller's sync of the new mode. IRET also
@@ -2401,10 +2474,14 @@ JitRunResult FexEngine::dispatch(CpuState &cpu, GuestAddressSpace &memory, const
 	}
 }
 
+bool fex_engine_host_supported(const ::uml::platform::HostCapabilities &host) noexcept
+{
+	return host.has(::uml::platform::ArmFeature::lse2) && host.has(::uml::platform::ArmFeature::lse);
+}
+
 bool fex_engine_available(const ::uml::platform::HostCapabilities &host) noexcept
 {
-	return host.has(::uml::platform::ArmFeature::lse2) && host.has(::uml::platform::ArmFeature::lse) &&
-		::uml::cpu::jit_memory::available();
+	return fex_engine_host_supported(host) && ::uml::cpu::jit_memory::available();
 }
 
 } // namespace uml::cpu::x86_64::jit
