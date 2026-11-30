@@ -21,9 +21,11 @@ FEXCore symbol cannot stand in for, so a runtime built without the JIT fails
 its packaging.
 
 --x86-64-runtime takes the XCFramework of the x86_64 runtime and applies the
-two rules to its slices: ios-arm64, the device, is held to --present and
-ios-arm64-simulator to --allow-numerics. Any other slice, or a binary outside
-the slices, is held to the default.
+two rules to its slices, and only to the runtime executable the XCFramework's
+name gives (NAME.framework/NAME) and its dSYM: ios-arm64, the device, is held
+to --present and ios-arm64-simulator to --allow-numerics. Every other binary of
+a slice, a nested framework or a helper among them, any other slice, and a
+binary outside the slices are held to the default.
 """
 
 from __future__ import annotations
@@ -128,21 +130,37 @@ def problems(path: Path, nm: list[str], scope: str) -> list[str]:
     return found
 
 
-def check(root: Path, scope: str, nm: list[str]) -> tuple[int, list[str]]:
-    """The binaries under ROOT held to SCOPE, and what is wrong with them."""
+def check(
+    root: Path, scope: str, nm: list[str], scopes: dict[Path, str] | None = None
+) -> tuple[int, list[str]]:
+    """The binaries under ROOT held to SCOPE, except those SCOPES names, and
+    what is wrong with them."""
     found = binaries(root)
     if not found:
         return 0, [f"{root}: holds no Mach-O binary or archive"]
     failures = []
     for path in found:
-        failures.extend(problems(path, nm, scope))
+        failures.extend(problems(path, nm, (scopes or {}).get(path, scope)))
     return len(found), failures
 
 
+def runtime_files(entry: Path, name: str) -> tuple[Path, Path]:
+    """The runtime executable of a slice named NAME, and its dSYM."""
+    principal = entry / f"{name}.framework" / name
+    dsym = (
+        entry / "dSYMs" / f"{name}.framework.dSYM" / "Contents" / "Resources"
+        / "DWARF" / name
+    )
+    return principal, dsym
+
+
 def check_x86_64_runtime(root: Path, nm: list[str]) -> tuple[int, list[str]]:
-    """The x86_64 runtime's XCFramework: the JIT in the device slice alone."""
+    """The x86_64 runtime's XCFramework: the JIT in the device slice alone,
+    and only in the runtime executable that the XCFramework's name gives and
+    its dSYM. Every other binary of a slice is held to the default."""
     if not root.is_dir():
         return 0, [f"{root}: is not an XCFramework directory"]
+    name = root.name.removesuffix(".xcframework")
     checked = 0
     failures = []
     slices = 0
@@ -161,7 +179,15 @@ def check_x86_64_runtime(root: Path, nm: list[str]) -> tuple[int, list[str]]:
                     "Simulator slice only"
                 )
                 scope = NONE
-            count, bad = check(entry, scope, nm)
+            principal, dsym = runtime_files(entry, name)
+            if scope != NONE and not principal.is_file():
+                failures.append(
+                    f"{entry}: holds no runtime executable "
+                    f"{name}.framework/{name}"
+                )
+            count, bad = check(
+                entry, NONE, nm, {principal: scope, dsym: scope}
+            )
         elif binaries(entry):
             count, bad = check(entry, NONE, nm)
         else:

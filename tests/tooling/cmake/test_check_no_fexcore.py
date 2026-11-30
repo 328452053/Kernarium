@@ -134,16 +134,34 @@ def compile_object(root: Path, name: str, source: str) -> Path:
     return output
 
 
-def xcframework(root: Path, name: str, slices: dict[str, Path]) -> Path:
-    """An XCFramework whose slices hold the given binaries."""
+def xcframework(
+    root: Path,
+    name: str,
+    slices: dict[str, Path],
+    beside: dict[str, Path] | None = None,
+) -> Path:
+    """An XCFramework named NAME whose slices hold the given binaries as the
+    runtime executable NAME.framework/NAME, and BESIDE, binaries at other
+    paths below the XCFramework."""
     bundle = root / f"{name}.xcframework"
     for slice_name, binary in slices.items():
-        framework = bundle / slice_name / "Fixture.framework"
+        framework = bundle / slice_name / f"{name}.framework"
         framework.mkdir(parents=True)
-        shutil.copyfile(binary, framework / "Fixture")
+        shutil.copyfile(binary, framework / name)
+    for relative, binary in (beside or {}).items():
+        destination = bundle / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(binary, destination)
     bundle.mkdir(exist_ok=True)
     (bundle / "Info.plist").write_text("", encoding="utf-8")
     return bundle
+
+
+def dsym(name: str) -> str:
+    """Where a slice keeps the dSYM of the runtime executable NAME."""
+    return (
+        f"dSYMs/{name}.framework.dSYM/Contents/Resources/DWARF/{name}"
+    )
 
 
 def invocations(script: Path) -> list[tuple[str, str]]:
@@ -297,6 +315,53 @@ def main() -> int:
         }
         stray = xcframework(root, "stray", {"ios-arm64": jit})
         shutil.copyfile(planted, stray / "Stray")
+        # Only the named runtime executable and its dSYM are the runtime: any
+        # other binary of a slice is held to the default.
+        scoped = {
+            "helper": xcframework(root, "helper", {
+                "ios-arm64": jit, "ios-arm64-simulator": numerics,
+            }, {
+                "ios-arm64/Aux.framework/Aux": clean,
+                "ios-arm64-simulator/Aux.framework/Aux": clean,
+            }),
+            "dsym": xcframework(root, "dsym", {
+                "ios-arm64": jit, "ios-arm64-simulator": numerics,
+            }, {
+                f"ios-arm64/{dsym('dsym')}": jit,
+                f"ios-arm64-simulator/{dsym('dsym')}": numerics,
+            }),
+            "nested": xcframework(root, "nested", {
+                "ios-arm64": jit,
+            }, {
+                "ios-arm64/Aux.framework/Frameworks/nested.framework/"
+                "nested": jit,
+            }),
+            "nested-simulator": xcframework(root, "nested-simulator", {
+                "ios-arm64": jit, "ios-arm64-simulator": numerics,
+            }, {
+                "ios-arm64-simulator/Aux.framework/Aux": numerics,
+            }),
+            "other-dsym": xcframework(root, "other-dsym", {
+                "ios-arm64": jit,
+            }, {
+                f"ios-arm64/{dsym('other')}": jit,
+            }),
+            "other-name": xcframework(root, "other-name", {
+                "ios-arm64": jit,
+            }, {}),
+            "no-principal": xcframework(root, "no-principal", {}, {
+                "ios-arm64/Aux.framework/Aux": jit,
+            }),
+        }
+        # The principal under another name than the XCFramework's.
+        shutil.move(
+            scoped["other-name"] / "ios-arm64/other-name.framework",
+            scoped["other-name"] / "ios-arm64/Renamed.framework",
+        )
+        shutil.move(
+            scoped["other-name"] / "ios-arm64/Renamed.framework/other-name",
+            scoped["other-name"] / "ios-arm64/Renamed.framework/Renamed",
+        )
 
         cases = (
             ("clean object", [clean], 0, "no FEXCore in 1 binaries"),
@@ -427,26 +492,26 @@ def main() -> int:
             (
                 "runtime whose device slice has no JIT",
                 ["--x86-64-runtime", runtime["device-numerics"]], 1,
-                "ios-arm64/Fixture.framework/Fixture: defines no FEXCore "
-                "context factory",
+                "ios-arm64/device-numerics.framework/device-numerics: defines "
+                "no FEXCore context factory",
             ),
             (
                 "runtime whose device slice is clean",
                 ["--x86-64-runtime", runtime["device-clean"]], 1,
-                "ios-arm64/Fixture.framework/Fixture: defines no FEXCore "
-                "context factory",
+                "ios-arm64/device-clean.framework/device-clean: defines no "
+                "FEXCore context factory",
             ),
             (
                 "runtime whose Simulator slice has the JIT",
                 ["--x86-64-runtime", runtime["simulator-jit"]], 1,
-                "ios-arm64-simulator/Fixture.framework/Fixture: names 1 "
-                "FEXCore symbol",
+                "ios-arm64-simulator/simulator-jit.framework/simulator-jit: "
+                "names 1 FEXCore symbol",
             ),
             (
                 "runtime whose Simulator slice has FEXCore",
                 ["--x86-64-runtime", runtime["simulator-engine"]], 1,
-                "ios-arm64-simulator/Fixture.framework/Fixture: names 1 "
-                "FEXCore symbol",
+                "ios-arm64-simulator/simulator-engine.framework/"
+                "simulator-engine: names 1 FEXCore symbol",
             ),
             (
                 "runtime whose Simulator slice has FEXCore's allocation name",
@@ -480,6 +545,45 @@ def main() -> int:
                 "nm fails on the runtime",
                 ["--nm", "false", "--x86-64-runtime", runtime["runtime"]], 1,
                 "nm failed",
+            ),
+            (
+                "runtime with a clean helper beside the principal",
+                ["--x86-64-runtime", scoped["helper"]], 0,
+                "FEXCore is in the device slice alone of 4 binaries",
+            ),
+            (
+                "runtime with the dSYMs of its principal",
+                ["--x86-64-runtime", scoped["dsym"]], 0,
+                "FEXCore is in the device slice alone of 4 binaries",
+            ),
+            (
+                "runtime with a nested copy of the principal carrying FEXCore",
+                ["--x86-64-runtime", scoped["nested"]], 1,
+                "ios-arm64/Aux.framework/Frameworks/nested.framework/"
+                "nested: names 1 FEXCore symbol",
+            ),
+            (
+                "runtime with a helper of the Simulator slice carrying the "
+                "numeric library",
+                ["--x86-64-runtime", scoped["nested-simulator"]], 1,
+                "ios-arm64-simulator/Aux.framework/Aux: names",
+            ),
+            (
+                "runtime with the dSYM of another name carrying FEXCore",
+                ["--x86-64-runtime", scoped["other-dsym"]], 1,
+                "other.framework.dSYM/Contents/Resources/DWARF/other: names "
+                "1 FEXCore symbol",
+            ),
+            (
+                "runtime whose executable is not named as the XCFramework",
+                ["--x86-64-runtime", scoped["other-name"]], 1,
+                "holds no runtime executable other-name.framework/other-name",
+            ),
+            (
+                "runtime with FEXCore in a helper and no principal",
+                ["--x86-64-runtime", scoped["no-principal"]], 1,
+                "holds no runtime executable no-principal.framework/"
+                "no-principal",
             ),
             # Every other framework is held to the default, on every slice:
             # the arm64 Linux and Android runtimes, the graphics frameworks,

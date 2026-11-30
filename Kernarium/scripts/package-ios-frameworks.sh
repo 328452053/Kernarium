@@ -668,12 +668,12 @@ if has_sdk device; then
 fi
 
 # The x86-64 JIT embeds FEXCore, and the device slice of the x86_64 runtime
-# alone carries it: that XCFramework is held to the JIT in its device slice and
-# to FEX's numeric library, the one part of FEXCore the gadget engine links, in
-# its Simulator slice. Every other framework, on every slice, is held to no
-# FEXCore at all. The x86_64 runtime also alone carries the gadget engine,
-# which every other framework is checked to lack and the runtime itself to
-# have.
+# alone carries it: that XCFramework's runtime executable and its dSYM are held
+# to the JIT in the device slice and to FEX's numeric library, the one part of
+# FEXCore the gadget engine links, in the Simulator slice. Every other binary
+# of it, and every other framework on every slice, is held to no FEXCore at
+# all. The x86_64 runtime also alone carries the gadget engine, which every
+# other framework is checked to lack and the runtime itself to have.
 for packaged in "$STAGE"/*.xcframework; do
 	packaged_name=${packaged##*/}
 	packaged_name=${packaged_name%.xcframework}
