@@ -357,15 +357,15 @@ more writers. The x86-64 guest alone compiles it.
 Gadget streams, MMU backing, and shadow mappings are data. Only
 `darwin/cpu/jit_memory/executable_memory.cpp` may allocate executable memory,
 publish RW pages as RX, control JIT write protection, or publish the
-instruction cache; the arm64 JIT arena and FEXCore (through hooks the embedder
-installs) reach it only through that file, and the `native` engine kind and the
-source audit keep the gadget engines and shared CPU code from linking or
-including it. The one exception is Mesa llvmpipe's own LLVM JIT in the iOS
-Simulator product, whose GPU prefix alone carries LLVM; prefix verification and
-packaging reject it in the macOS and iOS device slices. On macOS the owner serves
-JIT memory from a window near the host image, because generated code calls into
-it and a far buffer made x87-heavy FEXCore code about a third slower; memory
-served again may hold its old bytes.
+instruction cache; the arm64 JIT arena and the x86-64 JIT's FEXCore (through
+hooks the embedder installs) reach it only through that file, and the `native`
+engine kind and the source audit keep the gadget engines and shared CPU code
+from linking or including it. The one exception is Mesa llvmpipe's own LLVM JIT
+in the iOS Simulator product, whose GPU prefix alone carries LLVM; prefix
+verification and packaging reject it in the macOS and iOS device slices. On
+macOS the owner serves JIT memory from a window near the host image, because
+generated code calls into it and a far buffer made x87-heavy FEXCore code about
+a third slower; memory served again may hold its old bytes.
 
 An iOS device has no `MAP_JIT` for a process that no debugger launched, so the
 owner makes executable memory there from one region that a debugger the user
@@ -376,8 +376,9 @@ length; the debugger writes one byte into each 16 KiB page of it, and a second
 request (`x16` 0) makes it detach. The pages stay executable with no debugger,
 the owner proves them by running a stub in the first and the last granule under
 a fault guard, and wires the region through the alias. It serves allocations
-from the region in 16 KiB granules; the JIT arena writes through
-`writable_alias` and publishes the instruction cache at the executable address.
+from the region in 16 KiB granules, to the arm64 runtimes' JIT arena and to the
+`KRuntime_X86_64_*` runtime's FEXCore alike; both write through
+`writable_alias` and publish the instruction cache at the executable address.
 The kernel charges the process for every page-table entry that maps a page, so
 the owner gives the alias's entries back (`retire_written_pages`: its pages go
 inaccessible and writable again, wired throughout) after the preparation, for
@@ -638,22 +639,30 @@ x86_64 kernel overlay.
 
 The iOS runtime has its own guest flavour
 (`KERNARIUM_RUNTIME_GUEST_LINUX_X86_64`) and boots as the Linux runtime does,
-from the x86_64 boot base, and executes the gadget engine alone. Its
-`ios-x86` dependency prefix carries SoftFloat and Cephes, and on the device
-FEXCore with the libraries it is built with, which no iOS target links;
+from the x86_64 boot base. Both builds execute the gadget engine; the device
+build also holds the x86-64 JIT, which a start uses only when a debugger has
+prepared the executable-memory region ([Executable code](#executable-code)),
+and the Simulator build never does. The `ios-x86` dependency prefix carries
+SoftFloat and Cephes, and on the device FEXCore with the libraries it is built
+with; only the device runtime links FEXCore.
 `architecture-audit` and `scripts/check-no-x86-engine.py` keep the engine, with
-those two libraries, out of every other iOS tree and framework.
+SoftFloat and Cephes, out of every other iOS tree and framework.
 
 On macOS the product can instead run its tasks on the x86-64 JIT, FEXCore
 embedded behind the static MMU (`--execution-engine jit`; the default is the
 gadget engine); the [JIT README](../darwin/cpu/x86_64/jit/README.md) records its
-contracts. The JIT is a macOS product only: the `macos` dependency prefix and
-the iOS device `ios-x86` prefix carry FEXCore, but only macOS links it:
-configuration refuses `UML_BUILD_X86_64_JIT` elsewhere,
-`architecture-audit` rejects the JIT target and any FEXCore link fragment outside
-a macOS tree, and `scripts/check-no-fexcore.py` fails the iOS packaging on any
-FEXCore symbol; the x86_64 runtime alone may carry FEX's numeric library,
-`FEXCore::cephes_128bit`, which the gadget engine links.
+contracts. The JIT is built in two products, a macOS tree and the iOS device
+runtime of the x86_64 slice, which the `macos` and the device `ios-x86`
+dependency prefixes serve with FEXCore; no other tree links it. Configuration
+refuses `UML_BUILD_X86_64_JIT` elsewhere (the iOS Simulator, and the arm64
+Linux and Android runtimes); `architecture-audit` rejects, in any other tree,
+the JIT target and sources, the runtime seam, the `DARWIN_UML_X86_64_JIT`
+definition, the cache entry and any FEXCore link fragment; and
+`scripts/check-no-fexcore.py` fails the iOS packaging on any FEXCore symbol
+outside the x86_64 runtime's device slice, which it requires to carry the JIT.
+The runtime's Simulator slice may carry FEX's numeric library,
+`FEXCore::cephes_128bit`, which the gadget engine links, and nothing else of
+FEXCore.
 
 ### Translation caches and guest debugging
 

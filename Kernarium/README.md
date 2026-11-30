@@ -37,12 +37,14 @@ flavour `KERNARIUM_RUNTIME_GUEST_LINUX_X86_64`, runtime API 54), is the x86_64
 kernel slice, for an application that runs x86-64 userspace: it boots as the
 Linux runtime does, from the x86_64 boot base and an image of x86-64
 userspace, or by the [image boot](#image-boot) with a data disk of its own, has the
-hardware keyboard, mouse and pointer, and executes the gadget engine alone. It carries no FEXCore, only
-the numeric libraries the engine takes from FEX (SoftFloat and Cephes), and no
-other framework carries the x86-64 engine. `package-ios-frameworks.sh
---runtimes x86_64` packages it. The names stay stable across patch releases
-and kernel commits, and each framework carries its kernel ELF in signed
-Mach-O `__TEXT` (see the
+hardware keyboard, mouse and pointer, and executes the gadget engine and, on
+the device once a debugger has prepared the executable-memory region, the
+x86-64 JIT. Its device slice carries FEXCore for the JIT and its Simulator
+slice only the numeric libraries the engine takes from FEX (SoftFloat and
+Cephes); no other framework carries FEXCore or the x86-64 engine.
+`package-ios-frameworks.sh --runtimes x86_64` packages it. The names stay
+stable across patch releases and kernel commits, and each framework carries its
+kernel ELF in signed Mach-O `__TEXT` (see the
 [architecture](../docs/architecture.md#memory-and-executable-code)). An
 application embeds the frameworks it uses, links none at launch, and loads
 exactly one for the process lifetime. Packaging includes each runtime's dSYM in its

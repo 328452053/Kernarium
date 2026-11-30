@@ -247,7 +247,7 @@ runners (`tests/integration/x86_64/run_guest_x86_64_*.py`, `run_v4l2_*.py`,
 `run_gpu_guest.py`) run directly with the `macos-x86_64` `uml-darwin` and an
 x86-64 EROFS image such as the [x86-64 LTP rootfs](../tools/rootfs/ltp-x86_64/README.md),
 and the `x86-64-guest-runners` tooling test checks their options without a
-guest. The runners take `--engine jit` for the macOS-only x86-64 JIT and
+guest. The runners take `--engine jit` for the x86-64 JIT and
 `UML_TEST_JIT_TIER=N` for the
 [tiered engine](../darwin/cpu/x86_64/jit/README.md#tiered-execution); a change
 that reaches either engine runs both. The
@@ -2434,8 +2434,9 @@ and a fixed port outside a slot.
 
 The x86 gadget engine's external campaign is the pinned FEX `x86-conformance`
 suite (x86-64 and i386 modes); for the gadget engine FEX is a test input only,
-and FEXCore is linked into nothing but the macOS-only x86-64 JIT (the iOS
-x86_64 runtime links only FEX's SoftFloat and Cephes libraries). Materialize
+and FEXCore is linked into nothing but the x86-64 JIT, which the macOS product
+and the iOS device x86_64 runtime build (the iOS Simulator's x86_64 runtime
+links only FEX's SoftFloat and Cephes libraries). Materialize
 each mode with `tools/fex-tests/build-asm-corpus.py` (generated data stays
 outside the repository) and run it with `tools/fex-tests/run-asm-corpus.py`;
 the JIT takes the same campaign through `uml_x86_64_fex_asm_jit_runner`. The
@@ -2448,8 +2449,12 @@ with no decoder or semantic failures. The macOS unit tree also holds the JIT to
 they check; the `x86-64-jit-*` tests exist only on macOS, each with a
 `-region` variant that runs on the executable-memory owner's region route, and
 the `ios-products-carry-no-fexcore` tooling test keeps FEXCore out of every iOS
-product, and `ios-products-carry-no-x86-engine` keeps the gadget engine out of
-every iOS binary but the x86_64 runtime.
+binary but the device slice of the x86_64 runtime, which it requires to carry
+it, `engine-kind-link-audit` keeps the JIT out of every build tree but the
+macOS ones and the iOS device x86_64 runtime's, `x86-64-jit-configure-scope`
+shows the real iOS runtime presets configure it for that runtime alone, and
+`ios-products-carry-no-x86-engine` keeps the gadget engine out of every iOS
+binary but the x86_64 runtime.
 
 ## Performance and external campaigns
 

@@ -41,8 +41,11 @@ avoid unrelated formatting churn. There is no repository-wide formatter.
   must not inherit Linux desktop rootfs discovery.
 - x86-64 userspace runs on the gadget engine on macOS, the iOS device and the
   iOS Simulator (the x86_64 kernel slice, in the `KRuntime_X86_64_*` Kernarium
-  runtime on iOS), and on the FEXCore JIT on macOS alone. No other iOS binary
-  carries the x86-64 engine.
+  runtime on iOS), and on the FEXCore JIT on macOS and on the iOS device in
+  `KRuntime_X86_64_*` alone (on iOS, only when a debugger has prepared the
+  executable-memory region). No other iOS binary — neither arm64 Linux,
+  Android, the iOS Simulator, nor `UMLEmulator.xcframework` — carries FEXCore
+  or the x86-64 engine.
 
 Keep C++20 code warning-clean under `-Wall -Wextra -Werror`, preserve SPDX
 headers, and follow adjacent formatting.
@@ -81,11 +84,11 @@ device -> memory / platform
   the sole `.ipp` exception; assembly `.inc` contracts are separate.
 - Host-project C implementation is forbidden except the external package
   consumer at `tests/consumer/apple/main.c`.
-- The gadget engines remain data-only. Executable allocation and
-  publication belong only to `darwin/cpu/jit_memory/executable_memory.cpp`;
-  the arm64 JIT arena and the macOS-only x86-64 JIT (through FEXCore's
-  executable-memory hooks) reach executable memory only through it. The one
-  exception is Mesa llvmpipe's own LLVM JIT, in the iOS Simulator product only.
+- The gadget engines remain data-only. Executable allocation and publication
+  belong only to `darwin/cpu/jit_memory/executable_memory.cpp`; the arm64 JIT
+  arena and the x86-64 JIT (through FEXCore's executable-memory hooks) reach
+  executable memory only through it. The one exception is Mesa llvmpipe's own
+  LLVM JIT, in the iOS Simulator product only.
 - Keep generated ABI copies, kernel patches, and dependency patches under
   their documented generators. Never edit generated output directly.
 
