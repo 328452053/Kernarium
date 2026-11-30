@@ -2490,7 +2490,11 @@ of that tree but the runtime, whatever it consumes,
 `x86-64-jit-configure-scope` shows the real iOS runtime presets configure it
 for that runtime alone, and `ios-products-carry-no-x86-engine` keeps the gadget
 engine out of every iOS binary but the runtime executable of the x86_64
-runtime, which it requires to carry it.
+runtime, which it requires to carry it in every architecture of a universal
+file. Both pick that executable as the loader does (a Helper framework is not
+the runtime, and the declared executable must be an arm64 dynamic library of the
+platform), and `andarium-embedded-artifacts` also holds Deckarium's archive
+phase to the packaged x86-64 kernel.
 
 ## Performance and external campaigns
 
