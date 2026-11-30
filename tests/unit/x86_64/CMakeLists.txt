@@ -510,9 +510,10 @@ if(TARGET uml_x86_64_jit)
             COMMAND uml_x86_64_jit_preparation_tests
             LABELS cpu;x86-64)
     endif()
-    # The runtime's seam to the JIT and the context that dispatches to it,
-    # built into the test with the x86-64 product's macros (the unit builds
-    # define them off), on the region route with the region left to the test.
+    # The runtime's seam to the JIT and the context that dispatches to it
+    # (the runtime's test variant, built with the x86-64 product's macros: the
+    # unit builds define them off), on the region route with the region left to
+    # the test.
     if(_route STREQUAL "region")
         uml_add_x86_64_test_binary(uml_x86_64_jit_seam_tests
             x86_64_jit_seam_tests.cpp JIT REGION UNPREPARED
@@ -521,10 +522,7 @@ if(TARGET uml_x86_64_jit)
             UML::HostEnvironment UML::MemoryHeap uml_cpu_engine_factory
             uml_static_guest_memory)
         target_sources(uml_x86_64_jit_seam_tests PRIVATE
-            ${PROJECT_SOURCE_DIR}/darwin/runtime/context.cpp
-            ${PROJECT_SOURCE_DIR}/darwin/runtime/native_kernel_layout.cpp
-            ${PROJECT_SOURCE_DIR}/darwin/runtime/x86_jit_runtime.cpp
-            ${PROJECT_SOURCE_DIR}/darwin/runtime/x86_runtime_support.cpp)
+            $<TARGET_OBJECTS:uml_runtime_x86_jit_test_variant>)
         target_compile_options(uml_x86_64_jit_seam_tests PRIVATE
             -UDARWIN_UML_X86_64_JIT -DDARWIN_UML_X86_64_JIT=1
             -UDARWIN_UML_X86_64_USERSPACE_ONLY
