@@ -47,7 +47,8 @@ and an explicit kernel argument overrides either. The x86_64 product defaults to
 `cgroup.memory=nokmem`: kernel-object charging is outside that compatibility
 slice, and an explicit `cgroup.memory=` overrides it. The same slice is the iOS
 device and Simulator `KRuntime_X86_64_6_18_4K` runtime, which runs the gadget
-engine alone ([Kernarium](../Kernarium/README.md#runtimes-and-runs)).
+engine and, on the device alone, the x86-64 JIT
+([Kernarium](../Kernarium/README.md#runtimes-and-runs)).
 
 Each macOS executable embeds an Info.plist (`app/macos/Info.plist.in`) that
 names its bundle identifier, by which Metal places the process's shader cache

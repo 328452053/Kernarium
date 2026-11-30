@@ -12,7 +12,7 @@ The pack is generated, never committed. The
 [source contract](../../../../tools/instruction-corpus/README.md) owns the
 table format.
 
-The same pack also runs through the macOS-only x86-64 JIT, as
+The same pack also runs through the x86-64 JIT on macOS, as
 `x86-64-jit-instruction-corpus`, `x86-64-jit-code-buffer-growth` and
 `x86-64-jit-emitted-registers`, against the classed exclusion list
 `../jit_corpus_exclusions.tsv`, and through the tiered engine as

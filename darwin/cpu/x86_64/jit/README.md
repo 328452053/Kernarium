@@ -2,12 +2,14 @@
 
 `fex_engine.cpp` runs x86-64 userspace, long64 and compat32, through FEXCore's
 x86 frontend, IR passes and arm64 backend, embedded so that guest memory stays
-behind the static MMU. It is a macOS product only;
+behind the static MMU. It is in two products: the macOS x86-64 product and the
+iOS device build of the `KRuntime_X86_64_*` Kernarium runtime, where it runs
+only once a debugger has prepared the executable-memory region.
 [architecture](../../../../docs/architecture.md#cpu-execution-and-scheduling)
-records how the build, the audit and the iOS packaging prove it. FEXCore comes
-from the pinned dependency and its maintained patch series
-(`dependencies/patches/fex/`). This file records the contracts that are not
-obvious from the code.
+records how the build, the audit and the iOS packaging prove that no other
+product has it. FEXCore comes from the pinned dependency and its maintained
+patch series (`dependencies/patches/fex/`). This file records the contracts
+that are not obvious from the code.
 
 ## Ownership
 
@@ -33,8 +35,10 @@ keeps unbalanced calls and returns inside that stack.
 On the x86-64 product, `--execution-engine jit` selects the engine and the
 default is the gadget engine, by name. Selecting the JIT fails where the build
 or host cannot run it (JIT memory with a write window, FEAT_LSE and FEAT_LSE2).
-The arm64 product's x86 test guest builds the engine for its unit tests only
-and runs x86 code on the gadget engine.
+On an iOS device JIT memory is the debugger-prepared region, so the JIT is
+available only once a debugger has prepared it. The arm64 product's x86 test
+guest builds the engine for its unit tests only and runs x86 code on the gadget
+engine.
 
 ## Tiered execution
 

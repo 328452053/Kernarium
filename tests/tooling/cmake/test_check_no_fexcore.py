@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Check that the iOS FEXCore check finds FEXCore however it is packaged."""
+"""Check that the iOS FEXCore check finds FEXCore however it is packaged, and
+accepts it in the iOS device x86_64 runtime alone."""
 
 from __future__ import annotations
 
@@ -54,6 +55,94 @@ PREFIXED = (
 STRIPPED = (
     'extern "C" const char *kernarium_name() { return "FEXMemJIT"; }\n'
 )
+# The x86-64 JIT creates its FEXCore contexts through one factory, which the
+# device runtime defines when it links FEXCore.
+JIT_DECLARATION = (
+    "namespace FEXCore { struct HostFeatures { int value; };\n"
+    "namespace Context { struct Context {\n"
+    "  static int CreateNewContext(const HostFeatures &features);\n"
+    "}; } }\n"
+)
+# libFEXCore alone: the factory defined, called by nothing of ours.
+JIT_FACTORY_ONLY = (
+    JIT_DECLARATION
+    + "int FEXCore::Context::Context::CreateNewContext("
+    "const FEXCore::HostFeatures &features) { return features.value * 11; }\n"
+    "int kernarium_fixture(int value) {\n"
+    "  FEXCore::HostFeatures features{value};\n"
+    "  return FEXCore::Context::Context::CreateNewContext(features);\n"
+    "}\n"
+)
+# The first-party JIT engine, whose constructor the runtime's seam always
+# links, and no FEXCore.
+ENGINE = (
+    "namespace uml::cpu::x86_64::jit {\n"
+    "struct FexEngine { explicit FexEngine(int capabilities); int value; };\n"
+    "FexEngine::FexEngine(int capabilities) : value(capabilities * 3) {}\n"
+    "}\n"
+    "int kernarium_fixture(int value) {\n"
+    "  return uml::cpu::x86_64::jit::FexEngine(value).value;\n"
+    "}\n"
+)
+# The same name in other namespaces is not the engine.
+ENGINE_ELSEWHERE = (
+    "namespace uml::cpu::x86_64 {\n"
+    "struct FexEngine { explicit FexEngine(int capabilities); int value; };\n"
+    "FexEngine::FexEngine(int capabilities) : value(capabilities * 5) {}\n"
+    "}\n"
+    "int kernarium_fixture(int value) {\n"
+    "  return uml::cpu::x86_64::FexEngine(value).value;\n"
+    "}\n"
+)
+# The JIT: the engine and the FEXCore it creates its contexts through.
+JIT = (
+    JIT_DECLARATION
+    + "int FEXCore::Context::Context::CreateNewContext("
+    "const FEXCore::HostFeatures &features) { return features.value * 11; }\n"
+    "namespace uml::cpu::x86_64::jit {\n"
+    "struct FexEngine { explicit FexEngine(int capabilities); int value; };\n"
+    "FexEngine::FexEngine(int capabilities) : value(capabilities * 3) {}\n"
+    "}\n"
+    "int kernarium_fixture(int value) {\n"
+    "  FEXCore::HostFeatures features{value};\n"
+    "  return FEXCore::Context::Context::CreateNewContext(features)\n"
+    "      + uml::cpu::x86_64::jit::FexEngine(value).value;\n"
+    "}\n"
+)
+# A reference that nothing defines does not carry the JIT.
+JIT_REFERENCED = (
+    JIT_DECLARATION
+    + "int kernarium_fixture(int value) {\n"
+    "  FEXCore::HostFeatures features{value};\n"
+    "  return FEXCore::Context::Context::CreateNewContext(features);\n"
+    "}\n"
+)
+# Neither does the same factory name in another namespace, or another name in
+# the factory's.
+JIT_ELSEWHERE = (
+    "namespace FEXCore { struct HostFeatures { int value; };\n"
+    "namespace Backend { namespace Context { struct Context {\n"
+    "  static int CreateNewContext(const HostFeatures &features);\n"
+    "}; } } }\n"
+    "int FEXCore::Backend::Context::Context::CreateNewContext("
+    "const FEXCore::HostFeatures &features) { return features.value * 13; }\n"
+    "int kernarium_fixture(int value) {\n"
+    "  FEXCore::HostFeatures features{value};\n"
+    "  return FEXCore::Backend::Context::Context::CreateNewContext(features);\n"
+    "}\n"
+)
+JIT_RENAMED = (
+    "namespace FEXCore { struct HostFeatures { int value; };\n"
+    "namespace Context { struct Context {\n"
+    "  static int CreateNewContextForTests(const HostFeatures &features);\n"
+    "}; } }\n"
+    "int FEXCore::Context::Context::CreateNewContextForTests("
+    "const FEXCore::HostFeatures &features) { return features.value * 17; }\n"
+    "int kernarium_fixture(int value) {\n"
+    "  FEXCore::HostFeatures features{value};\n"
+    "  return FEXCore::Context::Context::CreateNewContextForTests(features);\n"
+    "}\n"
+)
 
 
 def run(command: list[str]) -> subprocess.CompletedProcess[str]:
@@ -68,18 +157,127 @@ def run(command: list[str]) -> subprocess.CompletedProcess[str]:
     )
 
 
-def compile_object(root: Path, name: str, source: str) -> Path:
+def compile_object(
+    root: Path, name: str, source: str, arch: str = "arm64", *flags: str
+) -> Path:
     source_path = root / f"{name}.cpp"
     source_path.write_text(source, encoding="utf-8")
     output = root / f"{name}.o"
     built = run([
         "xcrun", "--sdk", "iphoneos", "clang++", "-std=c++20",
-        "-target", "arm64-apple-ios26.0", "-c", str(source_path),
+        "-target", f"{arch}-apple-ios26.0", *flags, "-c", str(source_path),
         "-o", str(output),
     ])
     if built.returncode != 0:
         raise SystemExit(f"could not compile {name}:\n{built.stdout}")
     return output
+
+
+def universal(output: Path, *objects: Path, fat64: bool = False) -> Path:
+    """A universal file of the given objects, one architecture each."""
+    built = run([
+        "xcrun", "lipo", "-create", *(["-fat64"] if fat64 else []),
+        *map(str, objects), "-output", str(output),
+    ])
+    if built.returncode != 0:
+        raise SystemExit(f"could not make {output.name}:\n{built.stdout}")
+    return output
+
+
+def app_with(root: Path, name: str, **members: Path) -> Path:
+    """An application directory holding a clean binary and the given files."""
+    directory = root / f"{name}.app"
+    directory.mkdir()
+    (directory / "Info.plist").write_text("", encoding="utf-8")
+    for member, source in members.items():
+        shutil.copyfile(source, directory / member)
+    return directory
+
+
+def xcframework(
+    root: Path,
+    name: str,
+    slices: dict[str, Path],
+    beside: dict[str, Path] | None = None,
+) -> Path:
+    """An XCFramework named NAME whose slices hold the given binaries as the
+    runtime executable NAME.framework/NAME, and BESIDE, binaries at other
+    paths below the XCFramework."""
+    bundle = root / f"{name}.xcframework"
+    for slice_name, binary in slices.items():
+        framework = bundle / slice_name / f"{name}.framework"
+        framework.mkdir(parents=True)
+        shutil.copyfile(binary, framework / name)
+    for relative, binary in (beside or {}).items():
+        destination = bundle / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(binary, destination)
+    bundle.mkdir(exist_ok=True)
+    (bundle / "Info.plist").write_text("", encoding="utf-8")
+    return bundle
+
+
+def dsym(name: str) -> str:
+    """Where a slice keeps the dSYM of the runtime executable NAME."""
+    return (
+        f"dSYMs/{name}.framework.dSYM/Contents/Resources/DWARF/{name}"
+    )
+
+
+def invocations(script: Path) -> list[tuple[str, str]]:
+    """Each call of the checker in a shell script: the branch of the
+    packager's per-framework loop it is in (runtime for the x86_64 runtime's,
+    other for every other framework's, none outside it), and its arguments."""
+    text = script.read_text(encoding="utf-8").replace("\\\n", " ")
+    branch = "none"
+    found = []
+    for line in text.splitlines():
+        if line.lstrip().startswith("#"):
+            continue
+        if '"$packaged_name" = "$RUNTIME_X86_64_4K"' in line:
+            branch = "runtime"
+        elif branch == "runtime" and line.strip() == "else":
+            branch = "other"
+        elif branch == "other" and line.strip() == "fi":
+            branch = "none"
+        _, marker, after = line.partition("check-no-fexcore.py")
+        if marker:
+            found.append((branch, after.lstrip('"').strip()))
+    return found
+
+
+def caller_failures(repository: Path) -> list[str]:
+    """Only the packager's x86_64 runtime branch may ask for the JIT; every
+    other call, in the packager, the XCFramework build and the Kernarium run,
+    is the default absence."""
+    failures = []
+    packager = repository / "Kernarium/scripts/package-ios-frameworks.sh"
+    calls = invocations(packager)
+    runtime = [args for branch, args in calls if branch == "runtime"]
+    other = [args for branch, args in calls if branch == "other"]
+    if len(calls) != 2 or len(runtime) != 1 or len(other) != 1:
+        failures.append(
+            f"{packager.name}: expected one call for the x86_64 runtime and "
+            f"one for every other framework, found {calls}"
+        )
+    elif not runtime[0].startswith("--x86-64-runtime ") or other[0].startswith(
+        "--"
+    ):
+        failures.append(
+            f"{packager.name}: the x86_64 runtime must be held to "
+            f"--x86-64-runtime and every other framework to the default, "
+            f"found {calls}"
+        )
+    for name in (
+        "scripts/build-xcframework.sh",
+        "Kernarium/scripts/run-ios-mac.sh",
+    ):
+        calls = invocations(repository / name)
+        if len(calls) != 1 or calls[0][1].startswith("--"):
+            failures.append(
+                f"{name}: expected one default call, found {calls}"
+            )
+    return failures
 
 
 def main() -> int:
@@ -96,6 +294,17 @@ def main() -> int:
         numerics = compile_object(root, "numerics", NUMERICS)
         nested = compile_object(root, "nested", NESTED)
         prefixed = compile_object(root, "prefixed", PREFIXED)
+        jit = compile_object(root, "jit", JIT)
+        jit_factory_only = compile_object(
+            root, "jit-factory-only", JIT_FACTORY_ONLY
+        )
+        engine = compile_object(root, "engine", ENGINE)
+        engine_elsewhere = compile_object(
+            root, "engine-elsewhere", ENGINE_ELSEWHERE
+        )
+        jit_referenced = compile_object(root, "jit-referenced", JIT_REFERENCED)
+        jit_elsewhere = compile_object(root, "jit-elsewhere", JIT_ELSEWHERE)
+        jit_renamed = compile_object(root, "jit-renamed", JIT_RENAMED)
         stripped_copy = root / "stripped-nosyms.o"
         shutil.copyfile(stripped, stripped_copy)
         strip = run(["xcrun", "strip", "-x", str(stripped_copy)])
@@ -124,6 +333,183 @@ def main() -> int:
         empty = root / "Empty.app"
         empty.mkdir()
         (empty / "Info.plist").write_text("", encoding="utf-8")
+        # The JIT beside a clean member in one archive.
+        jit_archive = root / "libjit.a"
+        jit_archived = run([
+            "xcrun", "libtool", "-static", "-o", str(jit_archive),
+            str(clean), str(jit),
+        ])
+        if jit_archived.returncode != 0:
+            raise SystemExit(f"could not archive the fixture:\n{jit_archived.stdout}")
+        # FEXCore's factory beside an engine of another namespace.
+        factory_elsewhere = root / "libfactory-elsewhere.a"
+        factory_elsewhere_built = run([
+            "xcrun", "libtool", "-static", "-o", str(factory_elsewhere),
+            str(jit_factory_only), str(engine_elsewhere),
+        ])
+        if factory_elsewhere_built.returncode != 0:
+            raise SystemExit(
+                f"could not archive the fixture:\n{factory_elsewhere_built.stdout}"
+            )
+        # The JIT beside FEXCore's allocation name, which it keeps.
+        jit_named = root / "libjit-named.a"
+        jit_named_built = run([
+            "xcrun", "libtool", "-static", "-o", str(jit_named),
+            str(jit), str(stripped),
+        ])
+        if jit_named_built.returncode != 0:
+            raise SystemExit(f"could not archive the fixture:\n{jit_named_built.stdout}")
+        # One architecture of a universal file carries what the other lacks.
+        clean_e = compile_object(root, "clean-e", CLEAN, "arm64e")
+        planted_e = compile_object(root, "planted-e", PLANTED, "arm64e")
+        numerics_e = compile_object(root, "numerics-e", NUMERICS, "arm64e")
+        jit_e = compile_object(root, "jit-e", JIT, "arm64e")
+        clean_second = universal(root / "universal-second.o", clean, planted_e)
+        clean_second64 = universal(
+            root / "universal-second64.o", clean, planted_e, fat64=True
+        )
+        clean_both64 = universal(
+            root / "universal-clean64.o", clean, clean_e, fat64=True
+        )
+        numerics_second = universal(
+            root / "universal-numerics.o", numerics, planted_e
+        )
+        jit_both = universal(root / "universal-jit.o", jit, jit_e)
+        jit_first = universal(root / "universal-jit-first.o", jit, clean_e)
+        jit_second = universal(root / "universal-jit-second.o", clean, jit_e)
+        # What a package can hold that the check does not read, or does not
+        # follow: it must fail with its path, not be skipped.
+        thin = root / "thin.a"
+        thin.write_bytes(b"!<thin>\n")
+        elf = root / "elf.o"
+        elf.write_bytes(b"\x7fELF\x02\x01\x01\x00" + bytes(56))
+        bitcode = compile_object(
+            root, "bitcode", PLANTED, "arm64", "-flto"
+        )
+        unreadable = {
+            "thin": app_with(root, "thin", **{"Thin.a": thin, "Clean": clean}),
+            "elf": app_with(root, "elf", **{"Elf.o": elf, "Clean": clean}),
+            "bitcode": app_with(
+                root, "bitcode", **{"Bitcode.o": bitcode, "Clean": clean}
+            ),
+            "universal64": app_with(
+                root, "universal64", **{"Fat64": clean_second64, "Clean": clean}
+            ),
+            "universal64-clean": app_with(
+                root, "universal64-clean",
+                **{"Fat64": clean_both64, "Clean": clean},
+            ),
+            "link": app_with(root, "link", Clean=clean),
+            "link-directory": app_with(root, "link-directory", Clean=clean),
+            "link-text": app_with(root, "link-text", Clean=clean),
+        }
+        (unreadable["link"] / "Link").symlink_to(planted)
+        (unreadable["link-directory"] / "Frameworks").symlink_to(
+            unreadable["thin"]
+        )
+        (unreadable["link-text"] / "Notes").symlink_to(
+            unreadable["link-text"] / "Info.plist"
+        )
+        # The x86_64 runtime's XCFramework in the shapes a package can take.
+        runtime = {
+            "runtime": xcframework(root, "runtime", {
+                "ios-arm64": jit, "ios-arm64-simulator": numerics,
+            }),
+            "device-only": xcframework(root, "device-only", {
+                "ios-arm64": jit,
+            }),
+            "simulator-only": xcframework(root, "simulator-only", {
+                "ios-arm64-simulator": numerics,
+            }),
+            "device-numerics": xcframework(root, "device-numerics", {
+                "ios-arm64": numerics, "ios-arm64-simulator": numerics,
+            }),
+            "device-clean": xcframework(root, "device-clean", {
+                "ios-arm64": clean, "ios-arm64-simulator": clean,
+            }),
+            "simulator-jit": xcframework(root, "simulator-jit", {
+                "ios-arm64": jit, "ios-arm64-simulator": jit,
+            }),
+            "simulator-engine": xcframework(root, "simulator-engine", {
+                "ios-arm64": jit, "ios-arm64-simulator": planted,
+            }),
+            "simulator-name": xcframework(root, "simulator-name", {
+                "ios-arm64": jit, "ios-arm64-simulator": stripped_copy,
+            }),
+            "other-slice": xcframework(root, "other-slice", {
+                "ios-arm64": jit, "ios-arm64-maccatalyst": jit,
+            }),
+            "no-slice": xcframework(root, "no-slice", {}),
+        }
+        stray = xcframework(root, "stray", {"ios-arm64": jit})
+        shutil.copyfile(planted, stray / "Stray")
+        # Only the named runtime executable and its dSYM are the runtime: any
+        # other binary of a slice is held to the default.
+        scoped = {
+            "factory-only": xcframework(root, "factory-only", {
+                "ios-arm64": jit_factory_only,
+                "ios-arm64-simulator": numerics,
+            }),
+            "helper": xcframework(root, "helper", {
+                "ios-arm64": jit, "ios-arm64-simulator": numerics,
+            }, {
+                "ios-arm64/Aux.framework/Aux": clean,
+                "ios-arm64-simulator/Aux.framework/Aux": clean,
+            }),
+            "dsym": xcframework(root, "dsym", {
+                "ios-arm64": jit, "ios-arm64-simulator": numerics,
+            }, {
+                f"ios-arm64/{dsym('dsym')}": jit,
+                f"ios-arm64-simulator/{dsym('dsym')}": numerics,
+            }),
+            "nested": xcframework(root, "nested", {
+                "ios-arm64": jit,
+            }, {
+                "ios-arm64/Aux.framework/Frameworks/nested.framework/"
+                "nested": jit,
+            }),
+            "nested-simulator": xcframework(root, "nested-simulator", {
+                "ios-arm64": jit, "ios-arm64-simulator": numerics,
+            }, {
+                "ios-arm64-simulator/Aux.framework/Aux": numerics,
+            }),
+            "other-dsym": xcframework(root, "other-dsym", {
+                "ios-arm64": jit,
+            }, {
+                f"ios-arm64/{dsym('other')}": jit,
+            }),
+            "other-name": xcframework(root, "other-name", {
+                "ios-arm64": jit,
+            }, {}),
+            "no-principal": xcframework(root, "no-principal", {}, {
+                "ios-arm64/Aux.framework/Aux": jit,
+            }),
+        }
+        linked = {
+            "slice": xcframework(root, "link-slice", {
+                "ios-arm64": jit, "ios-arm64-simulator": numerics,
+            }),
+            "principal": xcframework(root, "link-principal", {
+                "ios-arm64": jit, "ios-arm64-simulator": numerics,
+            }),
+        }
+        shutil.rmtree(linked["slice"] / "ios-arm64-simulator")
+        (linked["slice"] / "ios-arm64-simulator").symlink_to(
+            linked["slice"] / "ios-arm64"
+        )
+        (linked["principal"] / "ios-arm64/link-principal.framework"
+         / "link-principal").unlink()
+        (linked["principal"] / "ios-arm64/link-principal.framework"
+         / "link-principal").symlink_to(jit)
+        # The principal under another name than the XCFramework's.
+        shutil.move(
+            scoped["other-name"] / "ios-arm64/other-name.framework",
+            scoped["other-name"] / "ios-arm64/Renamed.framework",
+        )
+        shutil.move(
+            scoped["other-name"] / "ios-arm64/Renamed.framework/other-name",
+            scoped["other-name"] / "ios-arm64/Renamed.framework/Renamed",
+        )
 
         cases = (
             ("clean object", [clean], 0, "no FEXCore in 1 binaries"),
@@ -165,6 +551,295 @@ def main() -> int:
                 "stripped name with the numeric library allowed",
                 ["--allow-numerics", stripped_copy], 1, "FEXMemJIT",
             ),
+            # The JIT is FEXCore like any other: refused by default and with
+            # the numeric library allowed, which is every product but the
+            # iOS device x86_64 runtime.
+            ("JIT object", [jit], 1, "names 1 FEXCore symbol"),
+            (
+                "JIT object with the numeric library allowed",
+                ["--allow-numerics", jit], 1, "names 1 FEXCore symbol",
+            ),
+            (
+                "JIT archive member",
+                [jit_archive], 1, "FEXCore symbol",
+            ),
+            # --present asks for it: the iOS device x86_64 runtime.
+            (
+                "JIT object present",
+                ["--present", jit], 0, "the x86-64 JIT is in 1 binaries",
+            ),
+            (
+                "JIT archive member present",
+                ["--present", jit_archive], 0,
+                "the x86-64 JIT is in 1 binaries",
+            ),
+            (
+                "JIT with FEXCore's allocation name present",
+                ["--present", jit_named], 0,
+                "the x86-64 JIT is in 1 binaries",
+            ),
+            # libFEXCore alone is not the JIT: the engine must be linked too.
+            (
+                "FEXCore's factory alone present",
+                ["--present", jit_factory_only], 1,
+                "defines no x86-64 JIT engine",
+            ),
+            (
+                "FEXCore's factory beside the engine's name elsewhere present",
+                ["--present", factory_elsewhere], 1,
+                "defines no x86-64 JIT engine",
+            ),
+            (
+                "the engine alone present",
+                ["--present", engine], 1,
+                "defines no FEXCore context factory",
+            ),
+            (
+                "runtime whose device slice has libFEXCore alone",
+                ["--x86-64-runtime", scoped["factory-only"]], 1,
+                "ios-arm64/factory-only.framework/factory-only: defines no "
+                "x86-64 JIT engine",
+            ),
+            (
+                "clean object present",
+                ["--present", clean], 1, "defines no FEXCore context factory",
+            ),
+            (
+                "numeric library present",
+                ["--present", numerics], 1,
+                "defines no FEXCore context factory",
+            ),
+            (
+                "another FEXCore symbol present",
+                ["--present", planted], 1,
+                "defines no FEXCore context factory",
+            ),
+            (
+                "factory only referenced present",
+                ["--present", jit_referenced], 1,
+                "defines no FEXCore context factory",
+            ),
+            (
+                "factory name in another namespace present",
+                ["--present", jit_elsewhere], 1,
+                "defines no FEXCore context factory",
+            ),
+            (
+                "another name in the factory's namespace present",
+                ["--present", jit_renamed], 1,
+                "defines no FEXCore context factory",
+            ),
+            (
+                "JIT and a runtime without it present",
+                ["--present", jit, clean], 1,
+                "defines no FEXCore context factory",
+            ),
+            (
+                "bundle without binaries present",
+                ["--present", empty], 1, "no Mach-O binary",
+            ),
+            (
+                "nm fails with the JIT present",
+                ["--nm", "false", "--present", jit], 1, "nm failed",
+            ),
+            # The x86_64 runtime's XCFramework: the JIT in the device slice
+            # alone, the numeric library in the Simulator slice.
+            (
+                "runtime with the JIT in its device slice",
+                ["--x86-64-runtime", runtime["runtime"]], 0,
+                "FEXCore is in the device slice alone of 2 binaries",
+            ),
+            (
+                "runtime of the device slice alone",
+                ["--x86-64-runtime", runtime["device-only"]], 0,
+                "FEXCore is in the device slice alone of 1 binaries",
+            ),
+            (
+                "runtime of the Simulator slice alone",
+                ["--x86-64-runtime", runtime["simulator-only"]], 0,
+                "FEXCore is in the device slice alone of 1 binaries",
+            ),
+            (
+                "runtime whose device slice has no JIT",
+                ["--x86-64-runtime", runtime["device-numerics"]], 1,
+                "ios-arm64/device-numerics.framework/device-numerics: defines "
+                "no FEXCore context factory",
+            ),
+            (
+                "runtime whose device slice is clean",
+                ["--x86-64-runtime", runtime["device-clean"]], 1,
+                "ios-arm64/device-clean.framework/device-clean: defines no "
+                "FEXCore context factory",
+            ),
+            (
+                "runtime whose Simulator slice has the JIT",
+                ["--x86-64-runtime", runtime["simulator-jit"]], 1,
+                "ios-arm64-simulator/simulator-jit.framework/simulator-jit: "
+                "names 1 FEXCore symbol",
+            ),
+            (
+                "runtime whose Simulator slice has FEXCore",
+                ["--x86-64-runtime", runtime["simulator-engine"]], 1,
+                "ios-arm64-simulator/simulator-engine.framework/"
+                "simulator-engine: names 1 FEXCore symbol",
+            ),
+            (
+                "runtime whose Simulator slice has FEXCore's allocation name",
+                ["--x86-64-runtime", runtime["simulator-name"]], 1, "FEXMemJIT",
+            ),
+            (
+                "runtime with a slice of another platform",
+                ["--x86-64-runtime", runtime["other-slice"]], 1,
+                "the x86_64 runtime has a device and a Simulator slice only",
+            ),
+            (
+                "runtime with FEXCore beside its slices",
+                ["--x86-64-runtime", stray], 1,
+                "Stray: names 1 FEXCore symbol",
+            ),
+            (
+                "runtime without a slice",
+                ["--x86-64-runtime", runtime["no-slice"]], 1,
+                "holds no device or Simulator slice",
+            ),
+            (
+                "runtime that is not a directory",
+                ["--x86-64-runtime", jit], 1, "is not an XCFramework",
+            ),
+            (
+                "runtime that does not exist",
+                ["--x86-64-runtime", root / "missing.xcframework"], 1,
+                "does not exist",
+            ),
+            (
+                "nm fails on the runtime",
+                ["--nm", "false", "--x86-64-runtime", runtime["runtime"]], 1,
+                "nm failed",
+            ),
+            (
+                "runtime with a clean helper beside the principal",
+                ["--x86-64-runtime", scoped["helper"]], 0,
+                "FEXCore is in the device slice alone of 4 binaries",
+            ),
+            (
+                "runtime with the dSYMs of its principal",
+                ["--x86-64-runtime", scoped["dsym"]], 0,
+                "FEXCore is in the device slice alone of 4 binaries",
+            ),
+            (
+                "runtime with a nested copy of the principal carrying FEXCore",
+                ["--x86-64-runtime", scoped["nested"]], 1,
+                "ios-arm64/Aux.framework/Frameworks/nested.framework/"
+                "nested: names 1 FEXCore symbol",
+            ),
+            (
+                "runtime with a helper of the Simulator slice carrying the "
+                "numeric library",
+                ["--x86-64-runtime", scoped["nested-simulator"]], 1,
+                "ios-arm64-simulator/Aux.framework/Aux: names",
+            ),
+            (
+                "runtime with the dSYM of another name carrying FEXCore",
+                ["--x86-64-runtime", scoped["other-dsym"]], 1,
+                "other.framework.dSYM/Contents/Resources/DWARF/other: names "
+                "1 FEXCore symbol",
+            ),
+            (
+                "runtime whose executable is not named as the XCFramework",
+                ["--x86-64-runtime", scoped["other-name"]], 1,
+                "holds no runtime executable other-name.framework/other-name",
+            ),
+            (
+                "runtime with FEXCore in a helper and no principal",
+                ["--x86-64-runtime", scoped["no-principal"]], 1,
+                "holds no runtime executable no-principal.framework/"
+                "no-principal",
+            ),
+            # Fail closed: a file the check cannot read or will not follow
+            # fails with its path.
+            (
+                "universal file with FEXCore in its second architecture",
+                [clean_second], 1, "names 1 FEXCore symbol",
+            ),
+            (
+                "universal file with the numeric library allowed",
+                ["--allow-numerics", numerics_second], 1,
+                "names 1 FEXCore symbol",
+            ),
+            (
+                "universal file whose second architecture lacks the JIT",
+                ["--present", jit_first], 1,
+                "(arm64e): defines no FEXCore context factory",
+            ),
+            (
+                "universal file whose first architecture lacks the JIT",
+                ["--present", jit_second], 1,
+                "(arm64): defines no FEXCore context factory",
+            ),
+            (
+                "universal file with the JIT in both architectures",
+                ["--present", jit_both], 0,
+                "the x86-64 JIT is in 1 binaries",
+            ),
+            (
+                "64-bit universal file with FEXCore beside a clean binary",
+                [unreadable["universal64"]], 1, "Fat64: names 1 FEXCore symbol",
+            ),
+            (
+                "clean 64-bit universal file beside a clean binary",
+                [unreadable["universal64-clean"]], 0,
+                "no FEXCore in 2 binaries",
+            ),
+            (
+                "thin archive beside a clean binary",
+                [unreadable["thin"]], 1, "Thin.a: is a thin archive",
+            ),
+            (
+                "ELF object beside a clean binary",
+                [unreadable["elf"]], 1, "Elf.o: is an ELF object",
+            ),
+            (
+                "bitcode object with FEXCore beside a clean binary",
+                [unreadable["bitcode"]], 1, "Bitcode.o: names 1 FEXCore symbol",
+            ),
+            (
+                "symlink to a binary beside a clean binary",
+                [unreadable["link"]], 1, "Link: is a symlink",
+            ),
+            (
+                "symlink to a directory beside a clean binary",
+                [unreadable["link-directory"]], 1, "Frameworks: is a symlink",
+            ),
+            (
+                "symlink to a text file beside a clean binary",
+                [unreadable["link-text"]], 0, "no FEXCore in 1 binaries",
+            ),
+            (
+                "path that is a symlink to a binary",
+                [unreadable["link"] / "Link"], 1, "Link: is a symlink",
+            ),
+            (
+                "runtime whose Simulator slice is a symlink",
+                ["--x86-64-runtime", linked["slice"]], 1,
+                "ios-arm64-simulator: is a symlink",
+            ),
+            (
+                "runtime whose principal is a symlink",
+                ["--x86-64-runtime", linked["principal"]], 1,
+                "link-principal.framework/link-principal: is a symlink",
+            ),
+            # Every other framework is held to the default, on every slice:
+            # the arm64 Linux and Android runtimes, the graphics frameworks,
+            # and UMLEmulator.xcframework.
+            (
+                "other framework with the JIT in its device slice",
+                [runtime["device-only"]], 1, "names 1 FEXCore symbol",
+            ),
+            (
+                "other framework with the numeric library in its Simulator "
+                "slice",
+                [runtime["simulator-only"]], 1, "names",
+            ),
         )
         for label, paths, expected, message in cases:
             checked = run([
@@ -177,6 +852,7 @@ def main() -> int:
                     f"{expected} with {message!r}:\n{checked.stdout}"
                 )
 
+    failures.extend(caller_failures(options.checker.resolve().parent.parent))
     if failures:
         raise SystemExit("\n".join(failures))
     accepted = sum(1 for case in cases if case[2] == 0)

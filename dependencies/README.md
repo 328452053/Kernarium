@@ -29,7 +29,7 @@ script below; per-platform contracts are under [`platforms/`](platforms).
 
 - `macos`: non-graphics static host libraries at
   `.build/dependencies/macos-arm64-27`. It also carries FEXCore for the
-  macOS-only x86-64 JIT and libslirp.
+  x86-64 JIT and libslirp.
 - `apple-gpu-vulkan-experiment`: the macOS and iOS device builds, where Mesa
   supplies the KosmicKrisp Vulkan driver and the Zink Gallium OpenGL driver on
   top of virglrenderer, libepoxy and the Venus protocol; and the iOS Simulator
@@ -49,7 +49,8 @@ script below; per-platform contracts are under [`platforms/`](platforms).
   FEX's VIXL notice (`fex/vixl-LICENSE`); the Simulator prefix carries no
   FEXCore, and a changed pin of fmt, xxHash or unordered_dense leaves it
   current. The `KRuntime_X86_64` frameworks import them
-  ([`cmake/IosX86Dependencies.cmake`](cmake/IosX86Dependencies.cmake)).
+  ([`cmake/IosX86Dependencies.cmake`](cmake/IosX86Dependencies.cmake)), and
+  only the device framework links FEXCore.
   A prefix is current while its product's rows and the patched FEX tree are
   unchanged. The builder compiles those committed trees, never a working
   directory, in a private environment. The platform receipts bind every

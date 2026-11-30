@@ -41,6 +41,7 @@ set(APPLE_PLATFORM "unset")
 set(GPU_SOFTWARE_RENDERER_CACHE "")
 # A tree that names no slice is held to the arm64 rules.
 set(MAINLINE_KERNEL_SLICE "unset")
+set(X86_64_JIT_CACHE "")
 string(JSON CACHE_ENTRY_COUNT LENGTH "${CACHE_JSON}" entries)
 foreach(INDEX RANGE 0 ${CACHE_ENTRY_COUNT})
     if(INDEX EQUAL CACHE_ENTRY_COUNT)
@@ -54,6 +55,9 @@ foreach(INDEX RANGE 0 ${CACHE_ENTRY_COUNT})
             GET "${CACHE_JSON}" entries ${INDEX} value)
     elseif(CACHE_ENTRY_NAME STREQUAL "UML_MAINLINE_KERNEL_SLICE")
         string(JSON MAINLINE_KERNEL_SLICE
+            GET "${CACHE_JSON}" entries ${INDEX} value)
+    elseif(CACHE_ENTRY_NAME STREQUAL "UML_BUILD_X86_64_JIT")
+        string(JSON X86_64_JIT_CACHE
             GET "${CACHE_JSON}" entries ${INDEX} value)
     endif()
 endforeach()
@@ -289,17 +293,110 @@ foreach(TARGET_NAME IN LISTS ARCHITECTURE_TARGETS)
     endif()
 endforeach()
 
-# The x86-64 JIT embeds FEXCore and is a macOS product only. Outside a macOS
-# configuration no target may be the engine, compile its sources or the
-# runtime seam, compile a source that includes the engine, or link FEXCore.
-# The source-tree audit lets nothing but the engine and the seam include the
-# engine's headers, so these rules keep it out of every iOS product.
-function(uml_audit_macos_only_x86_jit TARGET_NAME TARGET_JSON)
+# The x86-64 JIT embeds FEXCore. It is in two products: a macOS tree, and the
+# iOS device runtime of the x86_64 slice. Every other tree - the iOS Simulator
+# with any slice, the arm64 Linux and Android runtimes of the iOS device, and a
+# tree that names no platform or no slice - has no JIT target, compiles none of
+# its sources or the runtime seam, compiles no source that includes the engine,
+# does not select it in the cache, compiles with DARWIN_UML_X86_64_JIT at 0
+# and links no FEXCore. The source-tree audit lets nothing but the engine and
+# the seam include the engine's headers, so these rules keep it out of every
+# other iOS product. Within the iOS device tree the JIT has one final target,
+# KernariumRuntime.
+if(APPLE_PLATFORM STREQUAL "macos" OR
+   (APPLE_PLATFORM STREQUAL "ios" AND
+    MAINLINE_KERNEL_SLICE STREQUAL "x86_64"))
+    set(X86_64_JIT_SCOPE TRUE)
+else()
+    set(X86_64_JIT_SCOPE FALSE)
+endif()
+set(X86_64_JIT_PREFIX
+    "x86-64 JIT outside macOS and the iOS device x86_64 runtime, in a UML_APPLE_PLATFORM=${APPLE_PLATFORM} configuration of the ${MAINLINE_KERNEL_SLICE} kernel slice:")
+if(NOT X86_64_JIT_SCOPE AND X86_64_JIT_CACHE)
+    message(FATAL_ERROR
+        "${X86_64_JIT_PREFIX} cache UML_BUILD_X86_64_JIT is ${X86_64_JIT_CACHE}")
+endif()
+# The x86-64 JIT's definition is 0 outside the JIT products; a bare definition
+# means 1, and the generator expression writes 0 or 1.
+function(uml_audit_x86_jit_definition PREFIX TARGET_NAME TARGET_JSON)
+    string(JSON GROUP_COUNT ERROR_VARIABLE GROUP_ERROR
+        LENGTH "${TARGET_JSON}" compileGroups)
+    if(GROUP_ERROR)
+        set(GROUP_COUNT 0)
+    endif()
+    foreach(GROUP_INDEX RANGE 0 ${GROUP_COUNT})
+        if(GROUP_INDEX EQUAL GROUP_COUNT)
+            break()
+        endif()
+        string(JSON DEFINE_COUNT ERROR_VARIABLE DEFINE_ERROR
+            LENGTH "${TARGET_JSON}" compileGroups ${GROUP_INDEX} defines)
+        if(DEFINE_ERROR)
+            continue()
+        endif()
+        foreach(DEFINE_INDEX RANGE 0 ${DEFINE_COUNT})
+            if(DEFINE_INDEX EQUAL DEFINE_COUNT)
+                break()
+            endif()
+            string(JSON DEFINE GET "${TARGET_JSON}"
+                compileGroups ${GROUP_INDEX} defines ${DEFINE_INDEX} define)
+            # A bare definition means 1; the generator expression writes 0
+            # or 1.
+            if(DEFINE MATCHES "^DARWIN_UML_X86_64_JIT(=(.*))?$")
+                set(DEFINE_VALUE "${CMAKE_MATCH_2}")
+                if(NOT DEFINE_VALUE STREQUAL "0")
+                    message(FATAL_ERROR
+                        "${PREFIX} ${TARGET_NAME} compiles with ${DEFINE}")
+                endif()
+            endif()
+        endforeach()
+    endforeach()
+endfunction()
+
+# No link fragment of a target names FEXCore. Only executables and shared
+# libraries carry link fragments; a static slice is covered by the source rules
+# and the packaged-product check.
+function(uml_audit_x86_jit_fexcore_link PREFIX TARGET_NAME TARGET_JSON)
+    string(JSON FRAGMENT_COUNT ERROR_VARIABLE FRAGMENT_ERROR
+        LENGTH "${TARGET_JSON}" link commandFragments)
+    if(FRAGMENT_ERROR)
+        return()
+    endif()
+    foreach(FRAGMENT_INDEX RANGE 0 ${FRAGMENT_COUNT})
+        if(FRAGMENT_INDEX EQUAL FRAGMENT_COUNT)
+            break()
+        endif()
+        string(JSON FRAGMENT GET "${TARGET_JSON}"
+            link commandFragments ${FRAGMENT_INDEX} fragment)
+        if(FRAGMENT MATCHES "FEXCore")
+            message(FATAL_ERROR
+                "${PREFIX} ${TARGET_NAME} links FEXCore: ${FRAGMENT}")
+        endif()
+    endforeach()
+endfunction()
+
+# The iOS device x86_64 tree is a JIT product, but a single one: its final
+# targets (an executable, a shared library or framework, a module) other than
+# KernariumRuntime, installed or not, neither link FEXCore nor compile with the
+# JIT on. The targets that feed KernariumRuntime (objects, archives, interface
+# libraries) are the JIT's own.
+function(uml_audit_ios_x86_jit_final_consumers TARGET_NAME TARGET_JSON)
+    string(JSON TARGET_TYPE GET "${TARGET_JSON}" type)
+    if(NOT TARGET_TYPE MATCHES "^(EXECUTABLE|SHARED_LIBRARY|MODULE_LIBRARY)$" OR
+       TARGET_NAME STREQUAL "KernariumRuntime")
+        return()
+    endif()
     set(PREFIX
-        "macOS-only x86-64 JIT in a UML_APPLE_PLATFORM=${APPLE_PLATFORM} configuration:")
+        "x86-64 JIT in a final target other than KernariumRuntime of the iOS device x86_64 tree:")
+    uml_audit_x86_jit_definition("${PREFIX}" "${TARGET_NAME}" "${TARGET_JSON}")
+    uml_audit_x86_jit_fexcore_link("${PREFIX}" "${TARGET_NAME}" "${TARGET_JSON}")
+endfunction()
+
+function(uml_audit_x86_jit_scope TARGET_NAME TARGET_JSON)
+    set(PREFIX "${X86_64_JIT_PREFIX}")
     if(TARGET_NAME STREQUAL "uml_x86_64_jit")
         message(FATAL_ERROR "${PREFIX} target ${TARGET_NAME}")
     endif()
+    uml_audit_x86_jit_definition("${PREFIX}" "${TARGET_NAME}" "${TARGET_JSON}")
     string(JSON SOURCE_COUNT ERROR_VARIABLE SOURCE_ERROR
         LENGTH "${TARGET_JSON}" sources)
     if(SOURCE_ERROR)
@@ -341,24 +438,7 @@ function(uml_audit_macos_only_x86_jit TARGET_NAME TARGET_JSON)
                 "includes cpu/x86_64/jit/")
         endif()
     endforeach()
-    # Only executables and shared libraries carry link fragments; a static
-    # slice is covered by the source rules and the packaged-product check.
-    string(JSON FRAGMENT_COUNT ERROR_VARIABLE FRAGMENT_ERROR
-        LENGTH "${TARGET_JSON}" link commandFragments)
-    if(FRAGMENT_ERROR)
-        return()
-    endif()
-    foreach(FRAGMENT_INDEX RANGE 0 ${FRAGMENT_COUNT})
-        if(FRAGMENT_INDEX EQUAL FRAGMENT_COUNT)
-            break()
-        endif()
-        string(JSON FRAGMENT GET "${TARGET_JSON}"
-            link commandFragments ${FRAGMENT_INDEX} fragment)
-        if(FRAGMENT MATCHES "FEXCore")
-            message(FATAL_ERROR
-                "${PREFIX} ${TARGET_NAME} links FEXCore: ${FRAGMENT}")
-        endif()
-    endforeach()
+    uml_audit_x86_jit_fexcore_link("${PREFIX}" "${TARGET_NAME}" "${TARGET_JSON}")
 endfunction()
 
 # The x86-64 gadget engine and the numeric libraries only it links (SoftFloat
@@ -545,9 +625,15 @@ foreach(INDEX RANGE 0 ${TARGET_COUNT})
     endif()
     list(GET TARGET_FILES ${INDEX} TARGET_FILE)
     file(READ "${REPLY_ROOT}/${TARGET_FILE}" TARGET_JSON)
-    if(NOT APPLE_PLATFORM STREQUAL "macos")
+    if(NOT X86_64_JIT_SCOPE)
         list(GET TARGET_NAMES ${INDEX} AUDITED_TARGET_NAME)
-        uml_audit_macos_only_x86_jit("${AUDITED_TARGET_NAME}" "${TARGET_JSON}")
+        uml_audit_x86_jit_scope("${AUDITED_TARGET_NAME}" "${TARGET_JSON}")
+    endif()
+    if(APPLE_PLATFORM STREQUAL "ios" AND
+       MAINLINE_KERNEL_SLICE STREQUAL "x86_64")
+        list(GET TARGET_NAMES ${INDEX} AUDITED_TARGET_NAME)
+        uml_audit_ios_x86_jit_final_consumers(
+            "${AUDITED_TARGET_NAME}" "${TARGET_JSON}")
     endif()
     if(NOT APPLE_PLATFORM STREQUAL "macos" AND
        NOT MAINLINE_KERNEL_SLICE STREQUAL "x86_64")

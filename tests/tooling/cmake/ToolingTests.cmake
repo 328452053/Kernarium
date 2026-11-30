@@ -40,9 +40,13 @@ uml_add_tooling_test(
 
 # The XCFramework, Kernarium framework and Kernarium app packaging run this
 # check on every iOS product; the fixtures show it finds FEXCore as a symbol,
-# an archive member, a nested framework and a stripped allocation name, and
-# that --allow-numerics, which the x86_64 runtime alone gets, accepts FEX's
-# numeric library and nothing else of FEXCore.
+# an archive member, a nested framework and a stripped allocation name, that
+# --allow-numerics accepts FEX's numeric library and nothing else of FEXCore,
+# that --present requires the x86-64 JIT's context factory in every binary, and
+# that --x86-64-runtime, which the x86_64 runtime's packaging alone gets,
+# accepts the JIT in its device slice and the numeric library in its Simulator
+# slice and refuses any other slice. Guard rows keep every other call of the
+# check, in the packager and in the other two scripts, at the default absence.
 uml_add_tooling_test(
     NAME ios-products-carry-no-fexcore
     COMMAND ${Python3_EXECUTABLE} -B
@@ -290,6 +294,19 @@ uml_add_tooling_test(
         ${PROJECT_SOURCE_DIR}/tests/tooling/cmake/test_engine_kind_link_audit.py
         --cmake ${CMAKE_COMMAND}
         --audit ${PROJECT_SOURCE_DIR}/scripts/audit-cmake-file-api.cmake
+    LABELS audit;cpu
+    TIMEOUT 240)
+
+# The x86-64 JIT is built for a macOS tree and for the iOS device runtime of the
+# x86_64 slice. The real iOS runtime presets refuse it everywhere else (the
+# Simulator, and the arm64 Linux and Android runtimes), build it for the device
+# runtime of the slice unasked, and leave it off for the Simulator's.
+uml_add_tooling_test(
+    NAME x86-64-jit-configure-scope
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/cmake/test_x86_jit_configure_scope.py
+        --cmake ${CMAKE_COMMAND}
+        --source ${PROJECT_SOURCE_DIR}
     LABELS audit;cpu
     TIMEOUT 240)
 
