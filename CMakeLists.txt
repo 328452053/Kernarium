@@ -120,8 +120,9 @@ if(NOT UML_MAINLINE_KERNEL_SLICE STREQUAL "arm64" AND
         "UML_MAINLINE_KERNEL_SLICE must be arm64 or x86_64")
 endif()
 # The x86_64 slice is a macOS executable and an iOS framework: on iOS the
-# Kernarium runtime is its only consumer, and its device and Simulator runtimes
-# run the x86-64 gadget engine alone.
+# Kernarium runtime is its only consumer. Its device runtime runs the x86-64
+# gadget engine and the x86-64 JIT; its Simulator runtime runs the x86-64
+# gadget engine alone.
 if(UML_MAINLINE_KERNEL_SLICE STREQUAL "x86_64" AND NOT UML_TARGET_MACOS AND
    NOT UML_BUILD_KERNARIUM_RUNTIME)
     message(FATAL_ERROR

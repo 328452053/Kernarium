@@ -219,6 +219,28 @@ def main() -> int:
                     f"expected one of {wanted}:\n{result.stdout}"
                 )
 
+    # The comment on the x86_64 slice states the contract the rows above hold:
+    # the device runtime runs the JIT beside the gadget engine, and only the
+    # Simulator's runs the gadget engine alone.
+    comment = re.sub(
+        r"\s*#\s*", " ",
+        (options.source / "CMakeLists.txt").read_text(encoding="utf-8"),
+    )
+    if "device and Simulator runtimes run the x86-64 gadget engine alone" in (
+        comment
+    ):
+        failures.append(
+            "CMakeLists.txt still says the device and Simulator x86_64 "
+            "runtimes run the gadget engine alone"
+        )
+    if "its Simulator runtime runs the x86-64 gadget engine alone" not in (
+        comment
+    ):
+        failures.append(
+            "CMakeLists.txt does not say that only the Simulator's x86_64 "
+            "runtime runs the gadget engine alone"
+        )
+
     if failures:
         raise SystemExit("\n".join(failures))
     print(
