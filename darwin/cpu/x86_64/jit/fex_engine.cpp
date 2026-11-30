@@ -674,6 +674,14 @@ struct Space final {
 		}
 	}
 
+	/* Gives back the registry entries nobody holds once they pass what the
+	 * space's buffer is charged for (CodePageRegistry::trim_idle). Every
+	 * clear does it: the pages the space counted were just released, and the
+	 * entries they leave idle would otherwise grow with every page the guest
+	 * ever ran, by a program that changes its code past the bounded change
+	 * history as much as by a buffer that starts over. */
+	void trim_registry() noexcept;
+
 	/* Drops every translation and starts the code buffer over: only this
 	 * space runs in its context, so nothing else names the code the next
 	 * block overwrites. A new, larger buffer would be a window the image
@@ -682,6 +690,7 @@ struct Space final {
 	{
 		context->ClearCodeCache(thread, false);
 		release_code_pages();
+		trim_registry();
 		drop_stuck();
 	}
 
@@ -2082,9 +2091,14 @@ void Space::reclaim_code_pages() noexcept
 		return;
 	wraps_seen = wraps;
 	clear_code();
+	++engine->code_page_reclaims;
+}
+
+void Space::trim_registry() noexcept
+{
+	const auto limit = engine->maximum_tracked_pages;
 	if (registry && limit != 0)
 		registry->trim_idle(limit);
-	++engine->code_page_reclaims;
 }
 
 std::size_t FexEngine::maximum_tracked_pages() const noexcept

@@ -565,21 +565,34 @@ void build_page_chain(Program &program, std::size_t pages)
 	}
 }
 
-/* More guest pages than a context may count, through many dispatches: the
- * pages the contexts count and the entries their registries keep stay under
- * the limit the geometry charges (one dispatch's worth over it), because a
- * context that counts more, and one whose buffer started over, drops
- * everything it translated at the next dispatch and gives its pages back. */
-void an_engine_gives_back_the_pages_it_counted_across_many_wraps()
+/* The most a run of the page chain held at a dispatch boundary. */
+struct ChainStorage final {
+	bool finished{};
+	std::size_t limit{};
+	std::size_t dispatch_pages{};
+	std::size_t most_pages{};
+	std::size_t most_entries{};
+	jit::FexEngine::CodePageStorage last{};
+	std::uint64_t wraps{};
+};
+
+/* Runs the chain of 20000 pages, a page for each block, in dispatches of 2000
+ * instructions to its system call, and measures what the engine holds for the
+ * pages at every boundary. With `invalidate` the guest changes code between
+ * the dispatches in a way the bounded change history cannot name (a program
+ * that keeps rewriting its own code), so the space drops every translation
+ * (apply_changes with all_code) before each. */
+ChainStorage run_page_chain(bool invalidate)
 {
 	const auto geometry = *jit::published_jit_cache_geometry();
 	constexpr std::size_t pages = 20000;
 	constexpr std::size_t dispatch_instructions = 2000;
+	ChainStorage chain;
 	/* A dispatch of this many instructions counts at most one page for each
 	 * block it runs: two instructions. */
-	constexpr std::size_t dispatch_pages = dispatch_instructions / 2 + 2;
-	const auto limit = jit::maximum_tracked_pages_for(geometry.code_buffer_bytes);
-	expect(limit != 0 && limit + dispatch_pages < pages,
+	chain.dispatch_pages = dispatch_instructions / 2 + 2;
+	chain.limit = jit::maximum_tracked_pages_for(geometry.code_buffer_bytes);
+	expect(chain.limit != 0 && chain.limit + chain.dispatch_pages < pages,
 		"the chain has no more pages than a context may count");
 	Program program;
 	build_page_chain(program, pages);
@@ -587,13 +600,16 @@ void an_engine_gives_back_the_pages_it_counted_across_many_wraps()
 	auto options = jit::engine_options_for(geometry);
 	options.generation_live = &generation_live;
 	jit::FexEngine engine{uml::platform::apple::probed_host_capabilities(), options};
-	expect(engine.maximum_tracked_pages() == limit,
+	expect(engine.maximum_tracked_pages() == chain.limit,
 		"the engine's limit is not the geometry's");
+	std::uint64_t code_sequence = 1;
 	engine.apply_changes(1, x86_64::ExecutionMode::long64,
-		{.mapping_sequence = 1, .code_sequence = 1}, false);
-	std::size_t most_pages = 0;
-	std::size_t most_entries = 0;
-	bool finished = false;
+		{.mapping_sequence = 1, .code_sequence = code_sequence}, false);
+	const auto measure = [&] {
+		const auto storage = engine.code_page_storage();
+		chain.most_pages = std::max(chain.most_pages, storage.space_pages);
+		chain.most_entries = std::max(chain.most_entries, storage.registry_entries);
+	};
 	uml::cpu::InterruptToken interrupt{};
 	x86_64::CpuState cpu{};
 	cpu.rip = code_base;
@@ -606,32 +622,72 @@ void an_engine_gives_back_the_pages_it_counted_across_many_wraps()
 			.interrupt = &interrupt,
 			.orders_stores = false,
 		});
-		const auto storage = engine.code_page_storage();
-		most_pages = std::max(most_pages, storage.space_pages);
-		most_entries = std::max(most_entries, storage.registry_entries);
+		measure();
 		if (result.execution.reason == uml::cpu::ExitReason::system_call) {
-			finished = true;
+			chain.finished = true;
 			break;
 		}
 		if (result.execution.reason != uml::cpu::ExitReason::instruction_budget)
 			break;
+		if (invalidate) {
+			engine.apply_changes(1, x86_64::ExecutionMode::long64,
+				{.mapping_sequence = 1, .code_sequence = ++code_sequence,
+					.all_code = true}, false);
+			measure();
+		}
 	}
-	expect(finished && cpu.gpr(x86_64::Register::rax) == pages,
-		"the page chain ran to its system call");
-	const auto storage = engine.code_page_storage();
-	std::printf("page chain: %zu pages, limit %zu; most counted %zu, most "
-		"registry entries %zu, %llu gave-backs, %llu buffer wraps\n",
-		pages, limit, most_pages, most_entries,
-		static_cast<unsigned long long>(storage.reclaims),
-		static_cast<unsigned long long>(engine.code_buffer_wraps()));
-	expect(storage.reclaims > 0, "no space ever gave its pages back");
-	expect(most_pages <= limit + dispatch_pages,
+	chain.finished = chain.finished && cpu.gpr(x86_64::Register::rax) == pages;
+	chain.last = engine.code_page_storage();
+	chain.wraps = engine.code_buffer_wraps();
+	return chain;
+}
+
+/* More guest pages than a context may count, through many dispatches: the
+ * pages the contexts count and the entries their registries keep stay under
+ * the limit the geometry charges (one dispatch's worth over it), because a
+ * context that counts more drops everything it translated at the next
+ * dispatch and gives its pages back. (The buffer does not start over in this
+ * chain; the row that wraps it is the long chain above.) */
+void an_engine_gives_back_the_pages_it_counted_past_its_limit()
+{
+	const auto chain = run_page_chain(false);
+	std::printf("page chain: limit %zu; most counted %zu, most registry "
+		"entries %zu, %llu gave-backs, %llu buffer wraps\n",
+		chain.limit, chain.most_pages, chain.most_entries,
+		static_cast<unsigned long long>(chain.last.reclaims),
+		static_cast<unsigned long long>(chain.wraps));
+	expect(chain.finished, "the page chain ran to its system call");
+	expect(chain.last.reclaims > 0, "no space ever gave its pages back");
+	expect(chain.most_pages <= chain.limit + chain.dispatch_pages,
 		"a space counted more pages than the limit its buffer is charged for");
-	expect(most_entries <= limit + dispatch_pages,
+	expect(chain.most_entries <= chain.limit + chain.dispatch_pages,
 		"a registry kept more entries than the limit its buffer is charged for");
-	expect(storage.space_pages <= limit + dispatch_pages &&
-			storage.registry_entries <= limit + dispatch_pages,
+	expect(chain.last.space_pages <= chain.limit + chain.dispatch_pages &&
+			chain.last.registry_entries <= chain.limit + chain.dispatch_pages,
 		"the storage at the end is over the limit");
+}
+
+/* The same chain under a guest that changes code past the bounded history
+ * before every dispatch: each full invalidation gives the pages the space
+ * counted back, so the space never counts more than the limit and the
+ * reclaim above never fires. The registry's entries for the pages go idle at
+ * that boundary and are given back there, or they would grow with every page
+ * the guest ever ran. */
+void an_engine_trims_its_registry_across_full_code_invalidations()
+{
+	const auto chain = run_page_chain(true);
+	std::printf("page chain with full invalidations: limit %zu; most counted "
+		"%zu, most registry entries %zu, %llu gave-backs\n",
+		chain.limit, chain.most_pages, chain.most_entries,
+		static_cast<unsigned long long>(chain.last.reclaims));
+	expect(chain.finished, "the page chain ran to its system call");
+	expect(chain.most_pages <= chain.limit + chain.dispatch_pages,
+		"a space counted more pages than the limit its buffer is charged for");
+	expect(chain.most_entries <= chain.limit + chain.dispatch_pages,
+		"full invalidations left the registry more entries than the limit its "
+		"buffer is charged for");
+	expect(chain.last.registry_entries <= chain.limit + chain.dispatch_pages,
+		"the registry at the end is over the limit");
 }
 
 /* The region's blocks are the engine's until it ends, and then the next
@@ -676,7 +732,8 @@ int main()
 	a_published_budget_prepares_the_region_and_admits_its_engines();
 	an_engine_keeps_no_more_contexts_than_the_geometry_allows();
 	an_engine_runs_more_code_than_its_buffer_and_lookup_cache_hold();
-	an_engine_gives_back_the_pages_it_counted_across_many_wraps();
+	an_engine_gives_back_the_pages_it_counted_past_its_limit();
+	an_engine_trims_its_registry_across_full_code_invalidations();
 	a_second_engine_takes_the_blocks_the_first_gave_back();
 #endif
 	if (failures != 0) {
