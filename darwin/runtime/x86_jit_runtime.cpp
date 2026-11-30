@@ -95,6 +95,31 @@ bool x86_jit_set_cache_budget(std::size_t total_bytes, unsigned executors,
 		total_bytes, executors, per_executor_bytes);
 }
 
+X86JitEngineStatus x86_jit_ensure_engine(X86JitEngine &engine) noexcept
+{
+	if (engine)
+		return X86JitEngineStatus::ready;
+	if (!x86_jit_available())
+		return X86JitEngineStatus::unavailable;
+	/* An iOS device's engines share one region that was prepared for the
+	 * budget's executors, so a vCPU beyond them has no room. */
+	if (!x86_64::jit::acquire_jit_executor())
+		return X86JitEngineStatus::no_room;
+	/* The sizes of a debugger-prepared region's engines are its budget's
+	 * geometry; the macOS engine keeps FEXCore's own. */
+	x86_64::jit::FexEngineOptions options;
+	if (const auto geometry = x86_64::jit::published_jit_cache_geometry())
+		options = x86_64::jit::engine_options_for(*geometry);
+	options.generation_live = &x86_generation_live;
+	engine.reset(new (std::nothrow) x86_64::jit::FexEngine(
+		::uml::platform::apple::probed_host_capabilities(), options));
+	if (!engine) {
+		x86_64::jit::release_jit_executor();
+		return X86JitEngineStatus::out_of_memory;
+	}
+	return X86JitEngineStatus::ready;
+}
+
 X86RunResult run_x86_jit(x86_64::CpuState &cpu, StaticGuestMemory &memory,
 	X86JitEngine &engine, unsigned long generation,
 	std::size_t instruction_budget,
@@ -103,32 +128,20 @@ X86RunResult run_x86_jit(x86_64::CpuState &cpu, StaticGuestMemory &memory,
 	X86RunResult run{};
 	auto &result = run.execution;
 	result.reason = ::uml::cpu::ExitReason::fatal;
-	if (!engine) {
-		if (!x86_jit_available()) {
-			std::fputs("Darwin x86 runtime: this host cannot run the "
-				"x86-64 JIT\n", stderr);
-			return run;
-		}
-		/* An iOS device's engines share one region that was prepared for
-		 * the budget's executors, so a vCPU beyond them has no room. */
-		if (!x86_64::jit::acquire_jit_executor()) {
-			std::fputs("Darwin x86 runtime: the executable memory the "
-				"x86-64 JIT was prepared with holds no more engines\n",
-				stderr);
-			return run;
-		}
-		/* The sizes of a debugger-prepared region's engines are its
-		 * budget's geometry; the macOS engine keeps FEXCore's own. */
-		x86_64::jit::FexEngineOptions options;
-		if (const auto geometry = x86_64::jit::published_jit_cache_geometry())
-			options = x86_64::jit::engine_options_for(*geometry);
-		options.generation_live = &x86_generation_live;
-		engine.reset(new (std::nothrow) x86_64::jit::FexEngine(
-			::uml::platform::apple::probed_host_capabilities(), options));
-		if (!engine) {
-			x86_64::jit::release_jit_executor();
-			return run;
-		}
+	switch (x86_jit_ensure_engine(engine)) {
+	case X86JitEngineStatus::ready:
+		break;
+	case X86JitEngineStatus::unavailable:
+		std::fputs("Darwin x86 runtime: this host cannot run the "
+			"x86-64 JIT\n", stderr);
+		return run;
+	case X86JitEngineStatus::no_room:
+		std::fputs("Darwin x86 runtime: the executable memory the "
+			"x86-64 JIT was prepared with holds no more engines\n",
+			stderr);
+		return run;
+	case X86JitEngineStatus::out_of_memory:
+		return run;
 	}
 	X86StaticExecutionScope execution{generation, cpu.rip};
 	if (!execution.entered())

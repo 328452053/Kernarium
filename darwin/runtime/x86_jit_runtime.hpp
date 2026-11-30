@@ -70,6 +70,23 @@ using X86JitEngine = std::unique_ptr<::uml::cpu::x86_64::jit::FexEngine,
 [[nodiscard]] bool x86_jit_set_cache_budget(std::size_t total_bytes,
 	unsigned executors, std::size_t per_executor_bytes) noexcept;
 
+/* The engine of a vCPU thread, made the first time the thread's dispatch
+ * selects it: what run_x86_jit does before it runs anything, so a boot that
+ * finds no engine can fall back to the gadget engine. The engine is admitted
+ * to the executable memory first (an iOS device's engines share one region
+ * prepared for the budget's executors), and its sizes are the published
+ * budget's geometry where there is one. */
+enum class X86JitEngineStatus : std::uint8_t {
+	ready,
+	/* The host lacks the features, or no executable memory is prepared. */
+	unavailable,
+	/* The prepared executable memory holds no more engines. */
+	no_room,
+	out_of_memory,
+};
+[[nodiscard]] X86JitEngineStatus x86_jit_ensure_engine(
+	X86JitEngine &engine) noexcept;
+
 /* One dispatch of x86 code. The result is the gadget runtime's, so the
  * caller reports it to Linux the same way. `mm_shared` is the
  * kernel's mark that another agent may observe the address space's memory
