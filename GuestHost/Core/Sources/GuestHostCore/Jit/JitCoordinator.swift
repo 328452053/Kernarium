@@ -384,6 +384,9 @@ public final class JitCoordinator {
             ticket?.settle(.withoutJit(lastStartFallback ?? .noDebugger))
             return false
         }
+        // A bounded start whose time is already up, because the process was
+        // held between the start and this first turn, asks and writes nothing.
+        guard mayDecide(ticket) else { return false }
         // A request that ended because its debugger had gone leaves the memory
         // unprepared, and another debugger may have attached while the answer
         // was on its way: it is asked once more.

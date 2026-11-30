@@ -439,6 +439,41 @@ struct JitCoordinatorTests {
         #expect(rig.lines.all.count == 1)
     }
 
+    /// The process is held between the start and its first decision (Start
+    /// tapped, the application suspended for the whole bound): the deadline
+    /// has passed before the decision runs, so it does nothing at all, not
+    /// even ask the debugger or put up the boot screen's line.
+    @Test(arguments: [JitAnswer.ready, .failed, .noDebugger])
+    func aStartWhoseTimeIsUpBeforeItsDecisionBeginsDoesNothingAtAll(answer: JitAnswer) async {
+        let rig = Rig(step: 0)
+        rig.driver.attached = true
+        rig.driver.answer = answer
+        let clock = rig.clock
+        // The first read sets the deadline; the next one is a minute past it.
+        var reads = 0
+        rig.coordinator.waitClock = {
+            reads += 1
+            if reads > 1 { clock.now += 1000 }
+            return clock.now
+        }
+        let result = await rig.coordinator.startOnJit(shape, boundSeconds: 60)
+        #expect(result == .timedOut)
+        // The decision queued with the start runs now.
+        for _ in 0..<50 { await Task.yield() }
+        await rig.coordinator.waitForJit()
+        #expect(rig.driver.asked.isEmpty, "an expired start never asks the debugger")
+        #expect(!rig.coordinator.preparingJit)
+        #expect(rig.lines.all.isEmpty)
+        #expect(rig.console.all.isEmpty)
+        #expect(rig.coordinator.lastStartFallback == nil)
+        #expect(rig.coordinator.status.region == .unprepared)
+        // Nothing of it is left: the next start is the one that asks, and decides.
+        rig.coordinator.waitClock = { clock.now }
+        let later = await rig.coordinator.startOnJit(shape, boundSeconds: 60)
+        #expect(later == (answer == .ready ? .jit : .withoutJit(answer)))
+        #expect(rig.driver.asked.count == 1)
+    }
+
     // MARK: Home's call to StikDebug
 
     @Test func turnOnOpensStikDebugWithThisProcessAndTheDebuggerEndsTheWait() async {
