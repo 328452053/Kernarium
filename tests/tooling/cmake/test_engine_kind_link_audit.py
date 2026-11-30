@@ -164,6 +164,57 @@ JIT_OTHER_PRODUCT_DEFINE = (
     "add_executable(product main.cpp)\n"
     "target_compile_definitions(product PRIVATE DARWIN_UML_X86_64_JIT=1)"
 )
+# A static framework is a final binary of its own, whatever feeds it; and
+# what KernariumRuntime consumes, a second final target may not.
+JIT_STATIC_FRAMEWORK = (
+    "add_library(Fw STATIC main.cpp)\n"
+    "set_target_properties(Fw PROPERTIES FRAMEWORK TRUE)\n"
+    "target_compile_definitions(Fw PRIVATE DARWIN_UML_X86_64_JIT=1)"
+)
+JIT_STATIC_FRAMEWORK_CLEAN = (
+    "add_library(Fw STATIC main.cpp)\n"
+    "set_target_properties(Fw PROPERTIES FRAMEWORK TRUE)"
+)
+JIT_STATIC_LIBRARY = (
+    "add_library(Plain STATIC main.cpp)\n"
+    "target_compile_definitions(Plain PRIVATE DARWIN_UML_X86_64_JIT=1)"
+)
+# An object library with the JIT on, which KernariumRuntime takes the objects
+# of.
+JIT_SHARED_OBJECTS = (
+    "add_library(sharedjit OBJECT main.cpp)\n"
+    "target_compile_definitions(sharedjit PRIVATE DARWIN_UML_X86_64_JIT=1)"
+)
+JIT_RUNTIME_OF_SHARED = (
+    "add_library(KernariumRuntime SHARED $<TARGET_OBJECTS:sharedjit>)\n"
+    "set_target_properties(KernariumRuntime PROPERTIES LINKER_LANGUAGE CXX)\n"
+    "target_link_libraries(KernariumRuntime PRIVATE "
+    "${CMAKE_BINARY_DIR}/prefix/lib/libFEXCore.a)\n"
+    "target_compile_definitions(KernariumRuntime PRIVATE "
+    "DARWIN_UML_X86_64_JIT=1)"
+)
+JIT_SECOND_OF_SHARED = (
+    "add_executable(second main.cpp)\n"
+    "target_link_libraries(second PRIVATE sharedjit)"
+)
+JIT_SECOND_OF_OBJECTS = (
+    "add_executable(second $<TARGET_OBJECTS:sharedjit>)\n"
+    "set_target_properties(second PROPERTIES LINKER_LANGUAGE CXX)"
+)
+JIT_SECOND_OF_SEAM = (
+    "add_executable(second main.cpp)\n"
+    "target_link_libraries(second PRIVATE seam)"
+)
+JIT_SECOND_THROUGH_ARCHIVE = (
+    "add_library(mid STATIC main.cpp)\n"
+    "target_link_libraries(mid PRIVATE sharedjit)\n"
+    "add_executable(second main.cpp)\n"
+    "target_link_libraries(second PRIVATE mid)"
+)
+JIT_SECOND_OF_CLEAN = (
+    "add_executable(second main.cpp)\n"
+    "target_link_libraries(second PRIVATE ordinary)"
+)
 JIT_FINAL_PREFIX = "x86-64 JIT in a final target other than KernariumRuntime of the iOS device x86_64 tree:"
 JIT_CACHE_ON = "UML_BUILD_X86_64_JIT:BOOL=ON"
 JIT_CACHE_OFF = "UML_BUILD_X86_64_JIT:BOOL=OFF"
@@ -729,6 +780,61 @@ def main() -> int:
                 [*JIT_FEEDERS, JIT_RUNTIME, JIT_OTHER_LIBRARY
                  + "\ninstall(TARGETS OtherRuntime LIBRARY DESTINATION lib)"],
                 JIT_FINAL_PREFIX + " OtherRuntime links FEXCore",
+            ),
+            "jit-device-x86-static-framework-define": (
+                "ios", (X86_SLICE, JIT_CACHE_ON),
+                [*JIT_FEEDERS, JIT_RUNTIME, JIT_STATIC_FRAMEWORK],
+                JIT_FINAL_PREFIX
+                + " Fw compiles with DARWIN_UML_X86_64_JIT=1",
+            ),
+            "jit-device-x86-static-framework-clean": (
+                "ios", (X86_SLICE, JIT_CACHE_ON),
+                [*JIT_FEEDERS, JIT_RUNTIME, JIT_STATIC_FRAMEWORK_CLEAN],
+                None,
+            ),
+            # A static library that is no framework feeds, so it is the
+            # JIT's own.
+            "jit-device-x86-static-feeder": (
+                "ios", (X86_SLICE, JIT_CACHE_ON),
+                [*JIT_FEEDERS, JIT_RUNTIME, JIT_STATIC_LIBRARY], None,
+            ),
+            # A JIT-enabled object library that KernariumRuntime and a second
+            # final target both consume puts the JIT in the second.
+            "jit-device-x86-shared-objects-linked": (
+                "ios", (X86_SLICE, JIT_CACHE_ON),
+                [JIT_SHARED_OBJECTS, JIT_RUNTIME_OF_SHARED,
+                 JIT_SECOND_OF_SHARED],
+                JIT_FINAL_PREFIX
+                + " second consumes sharedjit, which compiles with "
+                "DARWIN_UML_X86_64_JIT=1",
+            ),
+            "jit-device-x86-shared-objects-taken": (
+                "ios", (X86_SLICE, JIT_CACHE_ON),
+                [JIT_SHARED_OBJECTS, JIT_RUNTIME_OF_SHARED,
+                 JIT_SECOND_OF_OBJECTS],
+                JIT_FINAL_PREFIX
+                + " second consumes sharedjit, which compiles with "
+                "DARWIN_UML_X86_64_JIT=1",
+            ),
+            "jit-device-x86-shared-objects-through-archive": (
+                "ios", (X86_SLICE, JIT_CACHE_ON),
+                [JIT_SHARED_OBJECTS, JIT_RUNTIME_OF_SHARED,
+                 JIT_SECOND_THROUGH_ARCHIVE],
+                JIT_FINAL_PREFIX
+                + " second consumes sharedjit, which compiles with "
+                "DARWIN_UML_X86_64_JIT=1",
+            ),
+            "jit-device-x86-shared-seam": (
+                "ios", (X86_SLICE, JIT_CACHE_ON),
+                [*JIT_FEEDERS, JIT_RUNTIME, JIT_SECOND_OF_SEAM],
+                JIT_FINAL_PREFIX
+                + " second consumes seam, which compiles "
+                "darwin/runtime/x86_jit_runtime.cpp",
+            ),
+            "jit-device-x86-shared-with-runtime-alone": (
+                "ios", (X86_SLICE, JIT_CACHE_ON),
+                [JIT_SHARED_OBJECTS, JIT_RUNTIME_OF_SHARED, JIT_CLEAN,
+                 JIT_SECOND_OF_CLEAN], None,
             ),
             "jit-device-x86-no-fexcore-library": (
                 "ios", (X86_SLICE, JIT_CACHE_ON),

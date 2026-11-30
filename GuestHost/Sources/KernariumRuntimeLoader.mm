@@ -868,6 +868,13 @@ const uml::platform::ProcessEntitlementReading& processEntitlements()
 extern "C" kernarium_launch_memory_set
 kernarium_runtime_loader_launch_memory_set(void)
 {
+    return kernarium_runtime_loader_launch_memory_set_for_limit(
+        uml::platform::os_memory_limit_bytes());
+}
+
+extern "C" kernarium_launch_memory_set
+kernarium_runtime_loader_launch_memory_set_for_limit(uint64_t limitBytes)
+{
     namespace budget = uml::runtime::guest_memory;
     static_assert(
         budget::launch_memory_set.application % budget::mebibyte == 0 &&
@@ -882,8 +889,8 @@ kernarium_runtime_loader_launch_memory_set(void)
      * for itself. The Simulator and a Mac state no limit, which has no step. */
     const bool x86Runtime = api() != nullptr &&
         selectedFlavor == KERNARIUM_RUNTIME_GUEST_LINUX_X86_64;
-    return launchMemorySet(budget::runtime_launch_memory_set(
-        x86Runtime, uml::platform::os_memory_limit_bytes()));
+    return launchMemorySet(
+        budget::runtime_launch_memory_set(x86Runtime, limitBytes));
 }
 
 extern "C" kernarium_launch_memory_set

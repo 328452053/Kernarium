@@ -159,6 +159,11 @@ typedef struct kernarium_launch_memory_set {
  * a caller then never adds. An application that runs only that runtime selects
  * it before it asks. */
 kernarium_launch_memory_set kernarium_runtime_loader_launch_memory_set(void);
+/* The same for a memory limit the caller states in bytes, zero for none, in
+ * place of the one the system sets this process: the set the selected runtime
+ * answers under that limit. */
+kernarium_launch_memory_set kernarium_runtime_loader_launch_memory_set_for_limit(
+    uint64_t limit_bytes);
 /* The parameters the most guest RAM a person may choose is measured with: they
  * count none of A, E_rest and S. Only the maximum uses them. */
 kernarium_launch_memory_set kernarium_runtime_loader_maximum_memory_set(void);

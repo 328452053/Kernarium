@@ -1,0 +1,501 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import Foundation
+import Observation
+
+/// What the coordinator reads from the application that owns it, live, each
+/// time it needs it: the runtime's side, the guest, the screen and whether the
+/// application is in front. The application also hears the one thing the
+/// coordinator says aloud.
+@MainActor
+public protocol JitCoordinatorHost: AnyObject {
+    /// The runtime's side of the JIT, or nil where there is none (a preview, a
+    /// test without a runtime).
+    var jitDriver: (any JitDriver)? { get }
+    /// The guest as the JIT sees it, or nil with none.
+    var jitGuestShape: JitShape? { get }
+    /// Home shows (no start is under way and no guest runs).
+    var jitHomeShowing: Bool { get }
+    /// Home shows and there is a guest to start.
+    var jitHomeShowingWithGuest: Bool { get }
+    /// The application is the active one.
+    var jitApplicationActive: Bool { get }
+    /// The call to StikDebug ended in a timeout: the application announces it
+    /// (VoiceOver), once.
+    func jitAnnounceTimeout()
+}
+
+/// The preparation of the JIT's executable memory and the call to StikDebug,
+/// as an application drives them from its screens: when a debugger that
+/// serves the request is attached it is asked for what the guest needs, off
+/// the main thread; the person may ask StikDebug to attach, and a bounded
+/// wait follows; and a start waits for a request that is under way and says
+/// whether the guest boots on the JIT. The state is a `JitStatus`; this holds
+/// the tasks and the order.
+///
+/// The words are the application's: its log prefix, its fallback sentence and
+/// its announcement. Everything here is main-actor work; only the runtime's
+/// preparation (`JitDriver.prepareJit`) takes seconds, and it never blocks the
+/// main thread.
+@MainActor
+@Observable
+public final class JitCoordinator {
+    /// What the application says about the JIT, and what the process has done
+    /// about it. `currentStatus` adds the guest as it is now.
+    public var status: JitStatus
+    /// The debugger is preparing the executable memory for a start, which the
+    /// boot screen says while it takes the seconds it takes.
+    public var preparingJit = false
+    /// StikDebug can be opened, as read when the attachment is (`refresh`);
+    /// a preview plays it.
+    public var stikDebugOpenable = false
+    /// Whether a preview, which has no runtime, plays prepared memory that
+    /// holds the guest.
+    public var previewJitFits = true
+    /// What the runtime last answered to a request to prepare, or nil before
+    /// the first. A runtime that cannot make executable memory answers
+    /// `unsupported`, which the status keeps as one failure with the others.
+    public private(set) var lastPrepareAnswer: JitAnswer?
+    /// Why the last start that finished did not use the JIT, or nil when it
+    /// used it, or before the first start.
+    public private(set) var lastStartFallback: JitAnswer?
+
+    /// The application that owns this coordinator.
+    @ObservationIgnored public weak var host: (any JitCoordinatorHost)?
+    /// How the call reaches StikDebug; nil where nothing can (a preview, the
+    /// Simulator, a build without the JIT).
+    @ObservationIgnored public var stikDebug: StikDebugLink?
+    /// Where a start's line about the JIT goes (the console); a test records it.
+    @ObservationIgnored public var log: (String) -> Void
+    /// Where the coordinator's other lines go, each whole with the
+    /// application's name ("Andarium: JIT ready"); a test records them.
+    @ObservationIgnored public var console: (String) -> Void = { print($0) }
+    /// The clock the wait counts its limit by, in seconds, and what it sleeps
+    /// with between two reads; a test replaces both.
+    @ObservationIgnored public var waitClock: @MainActor () -> TimeInterval = { MonotonicClock.suspendingSeconds() }
+    @ObservationIgnored public var waitSleep: @MainActor (Duration) async -> Void = { duration in
+        try? await Task.sleep(for: duration)
+    }
+
+    /// The application's name on the lines the coordinator prints.
+    @ObservationIgnored public let logPrefix: String
+    @ObservationIgnored private let engineName: String
+    @ObservationIgnored private let fallbackLine: @MainActor (JitStatus) -> String?
+    /// The request to the debugger that is under way, which a start that comes
+    /// while it runs waits for.
+    @ObservationIgnored private var jitWork: Task<Void, Never>?
+    /// The guest the application offers, which the memory is prepared for
+    /// while there is none.
+    @ObservationIgnored private var jitStandard: JitShape?
+    /// The call to StikDebug, which answers when the system has opened it or
+    /// has not, and the wait for a debugger that is read at every turn of its
+    /// poll. A start, Home going away and the memory being prepared end both.
+    @ObservationIgnored private var stikDebugOpening: Task<Void, Never>?
+    @ObservationIgnored private var stikDebugPoll: Task<Void, Never>?
+    /// Tells the tasks of a call that ended from the ones of the call that
+    /// replaced it: a task that is still unwinding does nothing.
+    @ObservationIgnored private var stikDebugGeneration = 0
+
+    /// `logPrefix` names the application on the lines it prints ("Andarium:
+    /// JIT ready"), which its benchmark tooling reads, and `engineName` the
+    /// engine a launch keeps instead of the JIT ("gadget"). `fallbackLine`
+    /// says the sentence a start logs when it did not use the JIT, or nil for
+    /// none.
+    public init(
+        status: JitStatus,
+        logPrefix: String,
+        engineName: String,
+        fallbackLine: @escaping @MainActor (JitStatus) -> String?
+    ) {
+        self.status = status
+        self.logPrefix = logPrefix
+        self.engineName = engineName
+        self.fallbackLine = fallbackLine
+        log = { print(Self.consoleLine(prefix: logPrefix, $0)) }
+    }
+
+    /// A sentence as the console shows it: the application's name, a colon and
+    /// the sentence on one line, which the tooling that reads a run's console
+    /// takes by that shape.
+    public nonisolated static func consoleLine(prefix: String, _ sentence: String) -> String {
+        "\(prefix): \(sentence)"
+    }
+
+    isolated deinit {
+        stikDebugOpening?.cancel()
+        stikDebugPoll?.cancel()
+    }
+
+    private var driver: (any JitDriver)? { host?.jitDriver }
+    private var homeShowing: Bool { host?.jitHomeShowing ?? false }
+    private var homeShowingWithGuest: Bool { host?.jitHomeShowingWithGuest ?? false }
+    private var applicationActive: Bool { host?.jitApplicationActive ?? true }
+    private var guestShape: JitShape? { host?.jitGuestShape }
+
+    /// Home offers "Turn on JIT" (`JitStatus.offersTurnOn`).
+    public var turnOnOffered: Bool {
+        status.offersTurnOn(stikDebugOpenable: stikDebugOpenable, homeShowing: homeShowing)
+    }
+
+    /// What Home says now: the process's status with the guest as it is and
+    /// whether the memory that was prepared holds it.
+    public var currentStatus: JitStatus {
+        var current = status
+        let shape = guestShape
+        current.read(
+            debuggerAttached: status.debuggerAttached, guest: shape,
+            memoryFitsGuest: shape.map { memoryFits($0) } ?? false)
+        return current
+    }
+
+    private func memoryFits(_ shape: JitShape) -> Bool {
+        guard status.region == .prepared else { return false }
+        return driver?.jitMemoryFits(shape) ?? previewJitFits
+    }
+
+    /// Reads whether a debugger that serves the request is attached now. A
+    /// preview and a test without a driver play one through `status` itself.
+    public func refresh() {
+        // Where the JIT is not offered the attachment is never read: no probe
+        // reaches the process there.
+        guard readDebugger() else { return }
+        let openable = stikDebug?.canOpen() ?? false
+        if stikDebugOpenable != openable { stikDebugOpenable = openable }
+        // The words of a timeout are no good where the call cannot be made
+        // again: StikDebug is gone, and nothing is offered under them.
+        if !openable, stikDebug != nil, case .timedOut = status.call { status.endedWait() }
+    }
+
+    /// The attachment alone, which the wait reads at every turn; false where
+    /// the JIT is not offered or nothing can be read.
+    @discardableResult
+    private func readDebugger() -> Bool {
+        guard status.available, let driver else { return false }
+        status.debuggerAttached = driver.jitDebuggerAttached()
+        return true
+    }
+
+    // MARK: Home's call to StikDebug
+
+    /// The person asks "Turn on JIT": StikDebug is opened with this process
+    /// and its script, and the status waits for the debugger to attach. A tap
+    /// where Home does not offer it does nothing. The wait reads the
+    /// attachment every half second for at most 90 seconds, while the
+    /// application is the active one and Home shows with a virtual machine to
+    /// start; the first attached read prepares the memory as for any attached
+    /// debugger. The 90 seconds hold whether or not the system ever says that
+    /// StikDebug was opened. A call that cannot be made, or gets nothing in
+    /// time, leaves the status off with its words.
+    public func turnOn() {
+        guard let link = stikDebug else { return }
+        guard status.askStikDebug(at: waitClock(), stikDebugOpenable: stikDebugOpenable, homeShowing: homeShowing)
+        else { return }
+        let before = status.call
+        guard let identifier = link.bundleIdentifier(),
+            let url = StikDebugRequest.url(bundleIdentifier: identifier, processIdentifier: link.processIdentifier())
+        else {
+            status.stikDebugDidNotOpen()
+            announceTimeout(from: before)
+            return
+        }
+        stopStikDebugTasks()
+        let generation = stikDebugGeneration
+        // The tap makes the application inactive, so the answer may come
+        // while the poll is paused; it is heard either way.
+        stikDebugOpening = Task { [weak self] in
+            let opened = await link.open(url)
+            guard let self, !Task.isCancelled, self.stikDebugGeneration == generation, !opened else { return }
+            let standing = self.status.call
+            self.status.stikDebugDidNotOpen()
+            self.stikDebugPoll?.cancel()
+            self.announceTimeout(from: standing)
+        }
+        if applicationActive { startStikDebugPoll() }
+    }
+
+    /// The poll of the wait: one at most, which holds the coordinator only
+    /// while it looks, never across its sleep.
+    private func startStikDebugPoll() {
+        stikDebugPoll?.cancel()
+        let generation = stikDebugGeneration
+        stikDebugPoll = Task { [weak self] in
+            while let sleep = self?.stikDebugTick(generation: generation) {
+                await sleep(StikDebugRequest.pollInterval)
+            }
+        }
+    }
+
+    /// One look of the wait: what to sleep with before the next, or nil when
+    /// the wait is over (it ended, or this poll is no longer the call's).
+    private func stikDebugTick(generation: Int) -> (@MainActor (Duration) async -> Void)? {
+        guard !Task.isCancelled, generation == stikDebugGeneration else { return nil }
+        readDebugger()
+        let before = status.call
+        switch status.waited(at: waitClock(), homeShowing: homeShowingWithGuest) {
+        case .keepWaiting:
+            return waitSleep
+        case .debuggerAttached:
+            prepareIfAttached()
+            return nil
+        case .over:
+            announceTimeout(from: before)
+            return nil
+        }
+    }
+
+    /// The application announces the call's end in a timeout, once.
+    private func announceTimeout(from before: StikDebugCall) {
+        guard case .waiting = before, case .timedOut = status.call else { return }
+        host?.jitAnnounceTimeout()
+    }
+
+    /// Stops the tasks of the call: the open that has not answered and the
+    /// poll.
+    private func stopStikDebugTasks() {
+        stikDebugOpening?.cancel()
+        stikDebugPoll?.cancel()
+        stikDebugGeneration += 1
+    }
+
+    /// A start, or Home going away, ends the call and its wait: the guest
+    /// starts on the engine it would have, and nothing polls while it runs.
+    public func endStikDebugWait() {
+        stopStikDebugTasks()
+        status.endedWait()
+    }
+
+    /// The application left the front or came back. A wait that goes on only
+    /// pauses while the application is not the active one (the tap itself
+    /// makes it inactive, and the call is still in flight), so nothing is read
+    /// meanwhile; on the return the check for an attached debugger has run
+    /// first, and the poll goes on if the wait does, to its deadline.
+    public func settleStikDebugWait() {
+        guard case .waiting = status.call else { return }
+        if applicationActive {
+            startStikDebugPoll()
+        } else {
+            stikDebugPoll?.cancel()
+        }
+    }
+
+    #if DEBUG
+    /// Waits for the poll of the wait, if still under way; a call that the
+    /// system has not answered is not waited for.
+    public func waitForStikDebugCall() async {
+        await stikDebugPoll?.value
+    }
+    #endif
+
+    // MARK: The preparation
+
+    /// Asks the debugger attached to the application for what the JIT needs,
+    /// as often as it is called and once for each answer that a retry could
+    /// change: the memory is prepared for the guest (`standard` while there is
+    /// none, or when `replacingGuest` says the launch is about to make
+    /// another), or, for a launch that keeps the interpreting engine, the
+    /// debugger is told to go. Nothing is asked of a debugger that is not
+    /// attached, of one that already prepared the memory or failed to, or
+    /// while a request is under way. The work is off the main thread, Home
+    /// does not wait for it, and a start that comes while it runs waits for
+    /// it.
+    ///
+    /// An application calls it when it opens, when it becomes the active one
+    /// with Home showing, when Home's JIT card appears, and at a start:
+    /// StikDebug spins until it is served and the system ends it within a
+    /// minute, and it may attach to the application after it opened. It is
+    /// never called for Home while the guest runs: the engine cannot change
+    /// mid-run, and the request stops every thread until the debugger serves
+    /// it.
+    public func prepareIfAttached(standard: JitShape? = nil, replacingGuest: Bool = false) {
+        if let standard { jitStandard = standard }
+        guard let shape = (replacingGuest ? nil : guestShape) ?? jitStandard else { return }
+        askDebugger(for: shape)
+    }
+
+    /// The request to the attached debugger for a guest of `shape`: the task
+    /// that is under way, or the one this call starts, or nil for nothing.
+    @discardableResult
+    public func askDebugger(for shape: JitShape) -> Task<Void, Never>? {
+        guard status.available, let driver else { return nil }
+        if let jitWork { return jitWork }
+        refresh()
+        guard let request = status.request(for: shape) else { return nil }
+        status.began(request)
+        // The memory is being prepared: a call to StikDebug has done its part.
+        if case .prepare = request { stopStikDebugTasks() }
+        let work = Task { [weak self] in
+            let answer = await driver.prepareJit(wanted: request.wantsJit, shape: shape)
+            self?.requestEnded(request, answer: answer, shape: shape)
+        }
+        jitWork = work
+        return work
+    }
+
+    private func requestEnded(_ request: JitRequest, answer: JitAnswer, shape: JitShape) {
+        status.ended(request, with: answer)
+        if case .prepare = request { lastPrepareAnswer = answer }
+        jitWork = nil
+        switch (request, answer) {
+        case (.prepare, .ready):
+            say("JIT prepared for \(shape.memoryMiB) MiB, \(shape.processorCount) vCPUs")
+        case (.detach, _):
+            say("this launch keeps the \(engineName) engine; the debugger was told to detach")
+        case (.prepare, _):
+            say("JIT was not prepared (\(answer))")
+        }
+        refresh()
+    }
+
+    /// A line of the coordinator's own, with the application's name.
+    private func say(_ sentence: String) {
+        console(Self.consoleLine(prefix: logPrefix, sentence))
+    }
+
+    /// Waits for the request to the debugger, if it is still under way.
+    public func waitForJit() async {
+        await jitWork?.value
+    }
+
+    /// What a start does about the JIT for a guest of `shape`; true when the
+    /// guest boots on it. A request that is under way finishes first, and the
+    /// boot says "Preparing JIT" meanwhile; a debugger that is attached and
+    /// was not asked yet is asked here (Split View or a debugger attached
+    /// from the computer gives the application no sign), and a launch that
+    /// keeps the interpreting engine lets an attached debugger go, so that the
+    /// guest does not run under it. A start that cannot have the JIT runs
+    /// without it and never fails; the application's own sentence says why.
+    public func startOnJit(_ shape: JitShape) async -> Bool {
+        await decideStart(shape, ticket: nil)
+    }
+
+    /// The start itself, unbounded when `ticket` is nil. A bounded start has
+    /// a ticket, and acts only while the ticket lets it: once its time is up
+    /// it neither asks the debugger again, nor says anything, nor writes
+    /// state, whatever the preparation it waited for answers. It returns
+    /// whether the guest boots on the JIT, and says it in the ticket too.
+    @discardableResult
+    private func decideStart(_ shape: JitShape, ticket: StartTicket?) async -> Bool {
+        guard status.available else {
+            // Where the JIT is not offered the start still says so when the
+            // application asks for the sentence.
+            guard mayDecide(ticket) else { return false }
+            lastStartFallback = status.fallbackWhenNotUsed
+            if let line = fallbackLine(status) { log(line) }
+            ticket?.settle(.withoutJit(lastStartFallback ?? .noDebugger))
+            return false
+        }
+        // A bounded start whose time is already up, because the process was
+        // held between the start and this first turn, asks and writes nothing.
+        guard mayDecide(ticket) else { return false }
+        // A request that ended because its debugger had gone leaves the memory
+        // unprepared, and another debugger may have attached while the answer
+        // was on its way: it is asked once more.
+        var retried = false
+        while let work = askDebugger(for: shape) {
+            if case .preparing = status.region { preparingJit = true }
+            await work.value
+            guard mayDecide(ticket) else { return false }
+            guard !retried, status.region == .unprepared else { break }
+            retried = true
+        }
+        // From here to the end nothing is awaited: what the start decides it
+        // settles in the same turn.
+        guard mayDecide(ticket) else { return false }
+        preparingJit = false
+        refresh()
+        var current = status
+        current.read(
+            debuggerAttached: status.debuggerAttached, guest: shape, memoryFitsGuest: memoryFits(shape))
+        if current.nextStartUsesJit {
+            lastStartFallback = nil
+            say("JIT ready")
+            ticket?.settle(.jit)
+            return true
+        }
+        lastStartFallback = current.fallbackWhenNotUsed
+        if let line = fallbackLine(current) { log(line) }
+        ticket?.settle(.withoutJit(lastStartFallback ?? .noDebugger))
+        return false
+    }
+
+    /// Whether a start may act now: an unbounded one always; a bounded one
+    /// while it is running and its deadline has not come. A bounded start
+    /// that finds its time up expires here, and does nothing more.
+    private func mayDecide(_ ticket: StartTicket?) -> Bool {
+        guard let ticket else { return true }
+        guard ticket.isRunning else { return false }
+        if waitClock() >= ticket.deadline {
+            expire(ticket)
+            return false
+        }
+        return true
+    }
+
+    /// A bounded start's time is up: the boot screen's "Preparing JIT" ends,
+    /// and the preparation itself goes on.
+    private func expire(_ ticket: StartTicket) {
+        guard ticket.isRunning else { return }
+        ticket.expire()
+        preparingJit = false
+    }
+
+    /// How a bounded start ended (`startOnJit(_:boundSeconds:)`).
+    public enum StartResult: Equatable, Sendable {
+        /// The memory is prepared for the guest: the start runs on the JIT.
+        case jit
+        /// The start runs without the JIT, for this reason.
+        case withoutJit(JitAnswer)
+        /// The preparation was still under way when the bound passed: the
+        /// start goes on without waiting, and the preparation goes on too.
+        case timedOut
+    }
+
+    /// How often a bounded start looks whether the preparation has finished.
+    public static let startPollInterval = Duration.milliseconds(50)
+
+    /// A start that never waits for the preparation longer than
+    /// `boundSeconds` of the wait's clock: it is `startOnJit` with a deadline.
+    /// The start decides once, before the deadline, or is over at it: a
+    /// preparation that answers at or after the deadline is not the start's
+    /// answer, and the start does nothing with it. When the bound passes the
+    /// boot screen's "Preparing JIT" ends, the application's fallback sentence
+    /// is not logged (the application says what it makes of `timedOut`), and
+    /// the preparation itself is left to finish, so that a later start finds
+    /// its result.
+    public func startOnJit(_ shape: JitShape, boundSeconds: TimeInterval) async -> StartResult {
+        let ticket = StartTicket(deadline: waitClock() + boundSeconds)
+        Task { await decideStart(shape, ticket: ticket) }
+        while ticket.isRunning {
+            if waitClock() >= ticket.deadline {
+                expire(ticket)
+                break
+            }
+            await waitSleep(Self.startPollInterval)
+        }
+        return ticket.result ?? .timedOut
+    }
+
+    /// A bounded start's say over its own end: the decision settles it, or
+    /// its deadline expires it, whichever comes first, and the other then does
+    /// nothing.
+    @MainActor
+    private final class StartTicket {
+        let deadline: TimeInterval
+        private(set) var result: StartResult?
+        private(set) var isRunning = true
+
+        init(deadline: TimeInterval) {
+            self.deadline = deadline
+        }
+
+        func settle(_ result: StartResult) {
+            guard isRunning else { return }
+            self.result = result
+            isRunning = false
+        }
+
+        func expire() {
+            isRunning = false
+        }
+    }
+}

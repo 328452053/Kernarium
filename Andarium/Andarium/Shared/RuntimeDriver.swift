@@ -2,6 +2,7 @@
 
 import AndariumCore
 import Foundation
+import GuestHostCore
 #if FEEDBACK_MAIL
 import UIKit
 #endif
@@ -119,7 +120,7 @@ enum PermissionPrompt: Identifiable, Equatable {
 /// its run. The Simulator preview has no driver, and the model then plays the
 /// same steps against mock data.
 @MainActor
-protocol RuntimeDriver: AnyObject, OldAppsSource, AndroidAppsSource {
+protocol RuntimeDriver: AnyObject, OldAppsSource, AndroidAppsSource, JitDriver {
     func create(_ guest: Guest, progress: @escaping @Sendable (Double) -> Void) async throws -> Guest
     /// Deletes the guest and everything it stored, its choices included.
     func erase(progress: @escaping @Sendable (Double) -> Void) async throws
@@ -292,17 +293,6 @@ protocol RuntimeDriver: AnyObject, OldAppsSource, AndroidAppsSource {
     /// Seconds the guest has run in this session; nil while none runs.
     func runningSeconds() -> Int?
     #endif
-    /// Whether a debugger that serves the JIT is attached to Andarium now.
-    func jitDebuggerAttached() -> Bool
-    /// Whether the executable memory prepared for this process holds a guest
-    /// of `shape`, so that a start of it runs on the JIT. It asks no debugger
-    /// and never blocks.
-    func jitMemoryFits(_ shape: JitShape) -> Bool
-    /// Prepares the JIT's executable memory for `shape` when `wanted`, or
-    /// tells an attached debugger to leave when not, and says how it came
-    /// out. It takes the seconds the debugger takes and never blocks the main
-    /// thread. Without a servicing debugger it asks the runtime nothing.
-    func prepareJit(wanted: Bool, shape: JitShape) async -> JitAnswer
     /// The root the carried release holds (`RootRelease`), nil when it holds
     /// none: the boot screen's Magisk app step needs it.
     var rootRelease: RootRelease? { get }

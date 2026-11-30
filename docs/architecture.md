@@ -659,10 +659,16 @@ Linux and Android runtimes), and refuses it off in the device runtime;
 `architecture-audit` rejects, in any other tree,
 the JIT target and sources, the runtime seam, the `DARWIN_UML_X86_64_JIT`
 definition, the cache entry and any FEXCore link fragment, and in the iOS
-device tree any final target but `KernariumRuntime` that links FEXCore or
-compiles with the definition; and `scripts/check-no-fexcore.py` fails the iOS
-packaging on any FEXCore symbol outside the x86_64 runtime's device slice,
-which it requires to carry the JIT.
+device tree any final target (an executable, a shared library or module, a
+static framework) but `KernariumRuntime` that links FEXCore, compiles with the
+definition or consumes a target that does; and `scripts/check-no-fexcore.py`
+fails the iOS packaging on any FEXCore symbol outside the x86_64 runtime's
+device slice, which it requires to carry the JIT in its runtime executable
+alone: the framework the loader picks and the dynamic library its Info.plist
+declares, not a Helper beside it. An application that embeds the runtime
+(Deckarium) is held to the same in its Release archive (`--x86-64-application`),
+and the Kernarium and Andarium archives to no FEXCore and no gadget engine at
+all.
 The runtime's Simulator slice may carry FEX's numeric library,
 `FEXCore::cephes_128bit`, which the gadget engine links, and nothing else of
 FEXCore.

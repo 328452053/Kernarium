@@ -1257,10 +1257,16 @@ application declares one scene.
 
 The application builds with Xcode (`DeckariumPreview` is the Simulator build,
 `Deckarium` the device application, [targets](../Deckarium/README.md#targets)).
-`DeckariumTests` is hosted in `Deckarium` (the JIT card's words and the device
-application's source) and `DeckariumPreviewUITests` drives the preview (each JIT
-card state by launch argument, and the Turn on JIT control), each in its
-scheme's `test` action on a Simulator of the run's own:
+`DeckariumTests` is hosted in `Deckarium` (the JIT card's words, the device
+application's source over a fake runtime and debugger, the order of the launch
+against a recording loader, the loader's launch memory set for each memory
+limit once the x86-64 runtime is selected, the Start flow, and the console
+line against the tooling's expression) and `DeckariumPreviewUITests` drives the
+preview (each JIT card state by launch argument, the Turn on JIT control, the
+line above Start for each card, and a start on the Simulator's own card, which
+still runs), each in its scheme's `test` action on a Simulator of the run's own.
+`guest-host-core` also holds the JIT preparation, the call to StikDebug and the
+bounded start both applications share:
 
 ```sh
 xcodebuild -project Deckarium/Deckarium.xcodeproj -scheme Deckarium \
@@ -2476,11 +2482,19 @@ they check; the `x86-64-jit-*` tests exist only on macOS, each with a
 `-region` variant that runs on the executable-memory owner's region route, and
 the `ios-products-carry-no-fexcore` tooling test keeps FEXCore out of every iOS
 binary but the device slice of the x86_64 runtime, which it requires to carry
-it, `engine-kind-link-audit` keeps the JIT out of every build tree but the
-macOS ones and the iOS device x86_64 runtime's, `x86-64-jit-configure-scope`
-shows the real iOS runtime presets configure it for that runtime alone, and
-`ios-products-carry-no-x86-engine` keeps the gadget engine out of every iOS
-binary but the x86_64 runtime.
+it (in its runtime executable alone, in the XCFramework and in an application
+that embeds it), and holds each application's Release archive phase to its
+call, `engine-kind-link-audit` keeps the JIT out of every build tree but the
+macOS ones and the iOS device x86_64 runtime's, and out of every final target
+of that tree but the runtime, whatever it consumes,
+`x86-64-jit-configure-scope` shows the real iOS runtime presets configure it
+for that runtime alone, and `ios-products-carry-no-x86-engine` keeps the gadget
+engine out of every iOS binary but the runtime executable of the x86_64
+runtime, which it requires to carry it in every architecture of a universal
+file. Both pick that executable as the loader does (a Helper framework is not
+the runtime, and the declared executable must be an arm64 dynamic library of the
+platform), and `andarium-embedded-artifacts` also holds Deckarium's archive
+phase to the packaged x86-64 kernel.
 
 ## Performance and external campaigns
 

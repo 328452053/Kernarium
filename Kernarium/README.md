@@ -41,7 +41,9 @@ hardware keyboard, mouse and pointer, and executes the gadget engine and, on
 the device once a debugger has prepared the executable-memory region, the
 x86-64 JIT. Its device slice carries FEXCore for the JIT and its Simulator
 slice only the numeric libraries the engine takes from FEX (SoftFloat and
-Cephes); no other framework carries FEXCore or the x86-64 engine.
+Cephes); no other framework carries FEXCore or the x86-64 engine, and the
+Kernarium application's own Release archive is checked for neither
+(`scripts/check-no-fexcore.py`, `scripts/check-no-x86-engine.py`).
 `package-ios-frameworks.sh --runtimes x86_64` packages it. The names stay
 stable across patch releases and kernel commits, and each framework carries its
 kernel ELF in signed Mach-O `__TEXT` (see the

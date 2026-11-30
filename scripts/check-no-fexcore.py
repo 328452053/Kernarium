@@ -27,11 +27,23 @@ not skipped files; LLVM bitcode and universal files with 64-bit offsets are
 read like any other binary.
 
 --x86-64-runtime takes the XCFramework of the x86_64 runtime and applies the
-two rules to its slices, and only to the runtime executable the XCFramework's
-name gives (NAME.framework/NAME) and its dSYM: ios-arm64, the device, is held
-to --present and ios-arm64-simulator to --allow-numerics. Every other binary of
-a slice, a nested framework or a helper among them, any other slice, and a
-binary outside the slices are held to the default.
+two rules to its slices, and only to the runtime executable that the framework
+of each slice declares (the file its Info.plist names as CFBundleExecutable,
+which the loader opens) and its dSYM: ios-arm64, the device, is held to
+--present and ios-arm64-simulator to --allow-numerics. That executable must be
+an arm64 dynamic library of the platform of its slice (a static archive or an
+object file fails). Every other binary of a slice, a nested framework or a
+helper among them, any other slice, and a binary outside the slices are held
+to the default. A symlink at either slice's name fails, whatever it leads to,
+and the runtime executable must be a binary the check reads: an empty file or
+an unrecognized one fails with its path.
+
+--x86-64-application takes an application bundle that embeds the device slice
+of that runtime: the one framework the loader takes for it
+(Frameworks/KRuntime_X86_64_*_4K.framework; a Helper framework beside it is
+another framework) has its runtime executable held to --present, as above, and
+every other binary of the bundle, the application's own executable, the other
+frameworks and any plug-in, to the default.
 """
 
 from __future__ import annotations
@@ -43,6 +55,8 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+
+import ios_runtime_framework as runtime  # noqa: E402
 
 
 # What nm reads: Mach-O of both byte orders, thin and universal (32- and
@@ -234,20 +248,43 @@ def check(
     return len(found), failures
 
 
-def runtime_files(entry: Path, name: str) -> tuple[Path, Path]:
-    """The runtime executable of a slice named NAME, and its dSYM."""
-    principal = entry / f"{name}.framework" / name
-    dsym = (
+def dsym_of(entry: Path, name: str) -> Path:
+    """Where a slice keeps the dSYM of the runtime executable of the
+    framework NAME."""
+    return (
         entry / "dSYMs" / f"{name}.framework.dSYM" / "Contents" / "Resources"
         / "DWARF" / name
     )
-    return principal, dsym
+
+
+def principal_failures(
+    entry: Path, principal: Path, scope: str, platform: int
+) -> list[str]:
+    """What is wrong with the runtime executable PRINCIPAL below ENTRY held
+    to SCOPE: it is not there, or it is not a binary that reaches symbol
+    inspection (an empty file, or one of unrecognized contents, which the scan
+    skips, so it would pass as clean), or it is not a dynamic library the
+    loader can load on PLATFORM (a static archive, an object file)."""
+    if scope == NONE:
+        return []
+    shown = principal.relative_to(entry)
+    if principal.is_symlink():
+        return [f"{principal}: is a symlink; the check does not follow it"]
+    if not principal.is_file():
+        return [f"{entry}: holds no runtime executable {shown}"]
+    if container(principal) != "":
+        return [
+            f"{entry}: the runtime executable {shown} is not "
+            "a binary the check reads"
+        ]
+    return runtime.dylib_problems(principal, platform)
 
 
 def check_x86_64_runtime(root: Path, nm: list[str]) -> tuple[int, list[str]]:
     """The x86_64 runtime's XCFramework: the JIT in the device slice alone,
-    and only in the runtime executable that the XCFramework's name gives and
-    its dSYM. Every other binary of a slice is held to the default."""
+    and only in the runtime executable that the framework of each slice
+    declares (CFBundleExecutable, as the loader opens it) and its dSYM. Every
+    other binary of a slice is held to the default."""
     if not root.is_dir():
         return 0, [f"{root}: is not an XCFramework directory"]
     name = root.name.removesuffix(".xcframework")
@@ -256,7 +293,9 @@ def check_x86_64_runtime(root: Path, nm: list[str]) -> tuple[int, list[str]]:
     slices = 0
     for entry in sorted(root.iterdir()):
         if entry.is_symlink():
-            if hides_code(entry):
+            # A link at a slice's name is never followed, whatever it leads to
+            # or whether its target is still there.
+            if entry.name in (DEVICE_SLICE, SIMULATOR_SLICE) or hides_code(entry):
                 failures.append(
                     f"{entry}: is a symlink; the check does not follow it"
                 )
@@ -264,21 +303,33 @@ def check_x86_64_runtime(root: Path, nm: list[str]) -> tuple[int, list[str]]:
         if entry.is_dir():
             slices += 1
             if entry.name == DEVICE_SLICE:
-                scope = JIT
+                scope, platform = JIT, runtime.PLATFORM_IOS
             elif entry.name == SIMULATOR_SLICE:
-                scope = NUMERICS_ONLY
+                scope, platform = NUMERICS_ONLY, runtime.PLATFORM_IOS_SIMULATOR
             else:
                 failures.append(
                     f"{entry}: the x86_64 runtime has a device and a "
                     "Simulator slice only"
                 )
-                scope = NONE
-            principal, dsym = runtime_files(entry, name)
-            if scope != NONE and not principal.is_file():
-                failures.append(
-                    f"{entry}: holds no runtime executable "
-                    f"{name}.framework/{name}"
-                )
+                scope, platform = NONE, runtime.PLATFORM_IOS
+            framework = entry / f"{name}.framework"
+            principal = framework / name
+            if scope != NONE:
+                if not framework.is_dir():
+                    failures.append(
+                        f"{entry}: holds no runtime executable "
+                        f"{name}.framework/{name}"
+                    )
+                else:
+                    declared, why = runtime.declared_executable(framework)
+                    if declared is None:
+                        failures.append(why)
+                    else:
+                        principal = declared
+                        failures.extend(
+                            principal_failures(entry, principal, scope, platform)
+                        )
+            dsym = dsym_of(entry, name)
             count, bad = check(
                 entry, NONE, nm, {principal: scope, dsym: scope}
             )
@@ -291,6 +342,39 @@ def check_x86_64_runtime(root: Path, nm: list[str]) -> tuple[int, list[str]]:
     if not slices:
         failures.append(f"{root}: holds no device or Simulator slice")
     return checked, failures
+
+
+def check_x86_64_application(
+    root: Path, nm: list[str]
+) -> tuple[int, list[str]]:
+    """An application bundle with the x86_64 runtime embedded: the JIT in the
+    runtime executable that the loader opens (the one framework it takes for
+    the runtime, and the file its CFBundleExecutable names), and no FEXCore in
+    any other binary of it, a Helper framework among them."""
+    if not root.is_dir() or root.is_symlink():
+        return 0, [f"{root}: is not an application directory"]
+    frameworks = root / "Frameworks"
+    if frameworks.is_symlink():
+        return 0, [f"{frameworks}: is a symlink; the check does not follow it"]
+    runtimes = (
+        runtime.loader_frameworks(frameworks) if frameworks.is_dir() else []
+    )
+    if len(runtimes) != 1:
+        return 0, [
+            f"{root}: holds {len(runtimes)} frameworks named "
+            f"{runtime.APPLICATION_RUNTIME}, expected one"
+        ]
+    framework = runtimes[0]
+    if framework.is_symlink() or not framework.is_dir():
+        return 0, [f"{framework}: is not a framework directory"]
+    principal, why = runtime.declared_executable(framework)
+    if principal is None:
+        return 0, [why]
+    failures = principal_failures(
+        framework, principal, JIT, runtime.PLATFORM_IOS
+    )
+    count, bad = check(root, NONE, nm, {principal: JIT})
+    return count, [*failures, *bad]
 
 
 def main() -> int:
@@ -319,6 +403,13 @@ def main() -> int:
         "in its device slice and to the numeric library in its Simulator "
         "slice",
     )
+    scopes.add_argument(
+        "--x86-64-application",
+        action="store_true",
+        help="hold each path, an application that embeds the device x86_64 "
+        "runtime, to the JIT in that runtime's executable and to no FEXCore "
+        "anywhere else",
+    )
     parser.add_argument("paths", nargs="+", type=Path)
     arguments = parser.parse_args()
 
@@ -336,6 +427,8 @@ def main() -> int:
             continue
         if arguments.x86_64_runtime:
             checked, bad = check_x86_64_runtime(root, nm)
+        elif arguments.x86_64_application:
+            checked, bad = check_x86_64_application(root, nm)
         else:
             checked, bad = check(root, scope, nm)
         total += checked
@@ -347,6 +440,8 @@ def main() -> int:
         print(f"the x86-64 JIT is in {total} binaries")
     elif arguments.x86_64_runtime:
         print(f"FEXCore is in the device slice alone of {total} binaries")
+    elif arguments.x86_64_application:
+        print(f"FEXCore is in the runtime alone of {total} binaries")
     else:
         print(f"no FEXCore in {total} binaries")
     return 0
