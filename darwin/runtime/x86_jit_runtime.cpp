@@ -43,9 +43,30 @@ bool x86_jit_available() noexcept
 	return host_supported && x86_64::jit::jit_memory_ready();
 }
 
+bool x86_jit_available_on(
+	const ::uml::platform::HostCapabilities &host) noexcept
+{
+	return x86_64::jit::fex_engine_host_supported(host) &&
+		x86_64::jit::jit_memory_ready();
+}
+
 ::uml::cpu::JitMemoryStatus x86_jit_prepare_memory(std::size_t total_bytes,
 	unsigned executors, std::size_t per_executor_bytes) noexcept
 {
+	return x86_jit_prepare_memory_on(
+		::uml::platform::apple::probed_host_capabilities(), total_bytes,
+		executors, per_executor_bytes);
+}
+
+::uml::cpu::JitMemoryStatus x86_jit_prepare_memory_on(
+	const ::uml::platform::HostCapabilities &host, std::size_t total_bytes,
+	unsigned executors, std::size_t per_executor_bytes) noexcept
+{
+	/* Before a region is blessed: a host the engine cannot run on has no use
+	 * for one, and a preparation that answered ready for it would be a JIT
+	 * the run then refuses. */
+	if (!x86_64::jit::fex_engine_host_supported(host))
+		return ::uml::cpu::JitMemoryStatus::unsupported;
 	return x86_64::jit::prepare_jit_memory(
 		total_bytes, executors, per_executor_bytes);
 }
@@ -53,8 +74,18 @@ bool x86_jit_available() noexcept
 bool x86_jit_memory_prepared_for(std::size_t total_bytes, unsigned executors,
 	std::size_t per_executor_bytes) noexcept
 {
-	return x86_64::jit::jit_memory_prepared_for(
-		total_bytes, executors, per_executor_bytes);
+	return x86_jit_memory_prepared_for_on(
+		::uml::platform::apple::probed_host_capabilities(), total_bytes,
+		executors, per_executor_bytes);
+}
+
+bool x86_jit_memory_prepared_for_on(
+	const ::uml::platform::HostCapabilities &host, std::size_t total_bytes,
+	unsigned executors, std::size_t per_executor_bytes) noexcept
+{
+	return x86_64::jit::fex_engine_host_supported(host) &&
+		x86_64::jit::jit_memory_prepared_for(
+			total_bytes, executors, per_executor_bytes);
 }
 
 bool x86_jit_set_cache_budget(std::size_t total_bytes, unsigned executors,

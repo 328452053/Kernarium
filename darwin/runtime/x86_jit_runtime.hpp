@@ -13,6 +13,7 @@
 #include "cpu/jit_memory_status.hpp"
 #include "cpu/x86_64/cpu_state.hpp"
 #include "memory/static_guest_memory.hpp"
+#include "platform/host_capabilities.hpp"
 #include "runtime/x86_runtime_support.hpp"
 
 #include <cstddef>
@@ -40,6 +41,10 @@ using X86JitEngine = std::unique_ptr<::uml::cpu::x86_64::jit::FexEngine,
  * does. The runtime asks it before it selects the engine and falls back to
  * the gadget engine while it is no. */
 [[nodiscard]] bool x86_jit_available() noexcept;
+/* The same for a host with the features `host` states, which is not
+ * latched. */
+[[nodiscard]] bool x86_jit_available_on(
+	const ::uml::platform::HostCapabilities &host) noexcept;
 
 /* The x86-64 JIT's executable memory on an iOS device, sized from the budget a
  * run will set (cpu/x86_64/jit/jit_cache_geometry.hpp): the same questions the
@@ -48,12 +53,19 @@ using X86JitEngine = std::unique_ptr<::uml::cpu::x86_64::jit::FexEngine,
  * prepare blocks for the seconds the debugger takes, so call it from a worker
  * thread, before any engine exists; prepared_for reads and changes nothing;
  * set_cache_budget publishes the budget the engines take their sizes from. A
- * process without the region route answers unsupported and publishes
- * nothing. */
+ * process without the region route, and a host that lacks the features the
+ * engine needs, answers unsupported and prepares nothing, so a boot that asks
+ * for the JIT runs on the gadget engine. */
 [[nodiscard]] ::uml::cpu::JitMemoryStatus x86_jit_prepare_memory(
 	std::size_t total_bytes, unsigned executors,
 	std::size_t per_executor_bytes) noexcept;
+[[nodiscard]] ::uml::cpu::JitMemoryStatus x86_jit_prepare_memory_on(
+	const ::uml::platform::HostCapabilities &host, std::size_t total_bytes,
+	unsigned executors, std::size_t per_executor_bytes) noexcept;
 [[nodiscard]] bool x86_jit_memory_prepared_for(std::size_t total_bytes,
+	unsigned executors, std::size_t per_executor_bytes) noexcept;
+[[nodiscard]] bool x86_jit_memory_prepared_for_on(
+	const ::uml::platform::HostCapabilities &host, std::size_t total_bytes,
 	unsigned executors, std::size_t per_executor_bytes) noexcept;
 [[nodiscard]] bool x86_jit_set_cache_budget(std::size_t total_bytes,
 	unsigned executors, std::size_t per_executor_bytes) noexcept;

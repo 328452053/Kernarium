@@ -510,6 +510,26 @@ if(TARGET uml_x86_64_jit)
             COMMAND uml_x86_64_jit_preparation_tests
             LABELS cpu;x86-64)
     endif()
+    # The runtime's seam to the JIT, built into the test with the product's
+    # macro (the unit builds define it off), on the region route with the
+    # region left to the test.
+    if(_route STREQUAL "region")
+        uml_add_x86_64_test_binary(uml_x86_64_jit_seam_tests
+            x86_64_jit_seam_tests.cpp JIT REGION UNPREPARED
+            LIBRARIES UML::MemoryTestComponent UML::BridgeAbi)
+        target_sources(uml_x86_64_jit_seam_tests PRIVATE
+            ${PROJECT_SOURCE_DIR}/darwin/runtime/x86_jit_runtime.cpp
+            ${PROJECT_SOURCE_DIR}/darwin/runtime/x86_runtime_support.cpp)
+        target_compile_options(uml_x86_64_jit_seam_tests PRIVATE
+            -UDARWIN_UML_X86_64_JIT -DDARWIN_UML_X86_64_JIT=1)
+        target_include_directories(uml_x86_64_jit_seam_tests PRIVATE
+            ${PROJECT_SOURCE_DIR}/darwin/memory
+            ${PROJECT_SOURCE_DIR}/darwin/memory/mmu)
+        uml_add_unit_test(
+            NAME x86-64-jit-seam
+            COMMAND uml_x86_64_jit_seam_tests
+            LABELS cpu;x86-64)
+    endif()
     # The pages an engine writes through the alias and the blocks it keeps for
     # its next context. The region variant prepares a region from a budget and
     # runs engines past every figure of its geometry: more address spaces than
