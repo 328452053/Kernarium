@@ -262,6 +262,33 @@ struct JitCoordinatorTests {
         #expect(!rig.coordinator.preparingJit)
     }
 
+    /// The unbounded start is the one Andarium makes: it has no deadline, so a
+    /// preparation that ends long after any bound still is the start's answer,
+    /// and the start says the same lines as it always did.
+    @Test(arguments: [(JitAnswer.ready, true), (.noDebugger, false)])
+    func anUnboundedStartDecidesHoweverLateItsPreparationEnds(answer: JitAnswer, usesJit: Bool) async {
+        let rig = Rig(step: 0)
+        rig.driver.attached = true
+        rig.driver.holds = true
+        rig.driver.answer = answer
+        let start = Task { await rig.coordinator.startOnJit(shape) }
+        for _ in 0..<100 where !rig.coordinator.preparingJit { await Task.yield() }
+        #expect(rig.coordinator.preparingJit)
+        rig.clock.now += 1_000_000
+        rig.driver.letGo()
+        #expect(await start.value == usesJit)
+        #expect(!rig.coordinator.preparingJit)
+        if usesJit {
+            #expect(rig.console.all == ["App: JIT prepared for 4096 MiB, 6 vCPUs", "App: JIT ready"])
+            #expect(rig.lines.all.isEmpty)
+            #expect(rig.coordinator.lastStartFallback == nil)
+        } else {
+            #expect(rig.console.all == ["App: JIT was not prepared (noDebugger)"])
+            #expect(rig.lines.all == ["Started without JIT: noDebugger"])
+            #expect(rig.coordinator.lastStartFallback == .noDebugger)
+        }
+    }
+
     @Test func aStartWhereTheJitIsNotAvailableRunsWithoutItAndAsksNothing() async {
         let rig = Rig(available: false)
         rig.driver.attached = true
