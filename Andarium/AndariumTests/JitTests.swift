@@ -3,6 +3,7 @@
 import AndariumCore
 import AndariumCoreTestSupport
 import Foundation
+import GuestHostCore
 import Testing
 @testable import Andarium
 

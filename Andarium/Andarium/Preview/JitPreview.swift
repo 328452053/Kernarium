@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 import Foundation
+import GuestHostCore
 
 extension AppModel {
     /// Plays one of the JIT's states, as the preview has no runtime to reach
