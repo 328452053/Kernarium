@@ -1975,9 +1975,14 @@ FexEngine::FexEngine(const ::uml::platform::HostCapabilities &host, FexEngineOpt
 FexEngine::~FexEngine()
 {
 	/* The spaces free their blocks into the engine's CodeMemory, which gives
-	 * them back to the owner as it ends. */
+	 * them back to the owner as it ends. The scope ends with the spaces, while
+	 * the CodeMemory it points at is alive: its destructor flushes the pages
+	 * the spaces wrote, and Impl, which holds CodeMemory, dies after it. */
 	if (impl_) {
-		const auto scope = impl_->memory_scope();
+		{
+			const auto scope = impl_->memory_scope();
+			impl_->spaces.clear();
+		}
 		impl_.reset();
 	}
 }

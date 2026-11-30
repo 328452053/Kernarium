@@ -510,5 +510,19 @@ if(TARGET uml_x86_64_jit)
         COMMAND uml_x86_64_jit_code_memory_tests${_t}
         LABELS cpu;x86-64
         TIMEOUT 300)
+    # The same binary under Guard Malloc, which a region engine's end must
+    # survive: the pages it wrote are given back as its blocks go, and nothing
+    # of it is read after it is freed. The binary runs directly, since a
+    # protected launcher such as nice drops DYLD_INSERT_LIBRARIES.
+    if(_n STREQUAL "-region" AND EXISTS /usr/lib/libgmalloc.dylib)
+        uml_add_unit_test(
+            NAME x86-64-jit-code-memory-region-guard-malloc
+            COMMAND uml_x86_64_jit_code_memory_tests${_t}
+            LABELS cpu;x86-64
+            TIMEOUT 300)
+        set_property(TEST x86-64-jit-code-memory-region-guard-malloc APPEND
+            PROPERTY ENVIRONMENT
+            "DYLD_INSERT_LIBRARIES=/usr/lib/libgmalloc.dylib")
+    endif()
     endforeach()
 endif()
