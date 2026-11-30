@@ -1338,34 +1338,67 @@ void theTableAloneMovesTheDeviceClassesBetweenTheDesignsColumns()
 			"the +128 column moved a default");
 }
 
-/* The named table gives the +128 column from 5632 MiB and nothing under it,
- * so the devices below keep the +0 column to the MiB. */
-void theNamedTableGivesTheStepFromTheThresholdAndNothingBelow()
+/* The named table is the owner's: +128 MiB from a limit of 5632 MiB and +256
+ * MiB from 8192 MiB, nothing under the first. A device class is on the column
+ * of the step it gets, so those below keep the +0 column to the MiB. */
+void theNamedTableGivesTheStepFromEachThresholdAndNothingBelow()
 {
-	static_assert(budget::x86_jit_cache_steps.size() == 1);
+	static_assert(budget::x86_jit_cache_steps.size() == 2);
 	static_assert(budget::x86_jit_cache_steps[0].limit_mib == 5632);
 	static_assert(budget::x86_jit_cache_steps[0].extra_mib == 128);
+	static_assert(budget::x86_jit_cache_steps[1].limit_mib == 8192);
+	static_assert(budget::x86_jit_cache_steps[1].extra_mib == 256);
+	static_assert(budget::x86_jit_cache_steps_ascend(
+		budget::x86_jit_cache_steps));
 	static_assert(budget::x86_jit_cache_extra(0) == 0,
 		"no limit, no step");
 	static_assert(budget::x86_jit_cache_extra(5631 * mib) == 0);
 	static_assert(budget::x86_jit_cache_extra(5632 * mib - 1) == 0,
-		"a byte under the threshold");
+		"a byte under the first threshold");
 	static_assert(budget::x86_jit_cache_extra(5632 * mib) == 128 * mib);
-	static_assert(budget::x86_jit_cache_extra(1ULL << 40) == 128 * mib);
+	static_assert(budget::x86_jit_cache_extra(8192 * mib - 1) == 128 * mib,
+		"a byte under the second threshold");
+	static_assert(budget::x86_jit_cache_extra(8192 * mib) == 256 * mib);
+	static_assert(budget::x86_jit_cache_extra(1ULL << 40) == 256 * mib);
 	for (const auto &device : x86_classes) {
 		const std::uint64_t limit = std::uint64_t{device.limit_mib} * mib;
-		const auto &expected = device.limit_mib >= 5632 ? device.plus_128 :
-			device.plus_0;
+		const auto &expected = device.limit_mib >= 8192 ? device.plus_256 :
+			device.limit_mib >= 5632 ? device.plus_128 : device.plus_0;
 		theColumnIsWhatTheTableGives(device, expected,
 			budget::x86_jit_cache_steps, "the named table");
 		require(budget::x86_jit_cache_extra(limit) ==
-				(device.limit_mib >= 5632 ? 128 * mib : 0),
+				(device.limit_mib >= 8192 ? 256 * mib :
+					device.limit_mib >= 5632 ? 128 * mib : 0),
 			"the step of a class");
 	}
-	/* The ascending steps of a larger table: the largest that applies. */
-	constexpr std::array<X86Step, 2> two{{{5632, 128}, {8192, 256}}};
-	static_assert(budget::x86_jit_cache_extra(6144 * mib, two) == 128 * mib);
-	static_assert(budget::x86_jit_cache_extra(8192 * mib, two) == 256 * mib);
+	/* The largest step that applies, in a table of three. */
+	constexpr std::array<X86Step, 3> three{{
+		{4096, 64}, {6144, 128}, {16384, 512}}};
+	static_assert(budget::x86_jit_cache_steps_ascend(three));
+	static_assert(budget::x86_jit_cache_extra(4095 * mib, three) == 0);
+	static_assert(budget::x86_jit_cache_extra(5000 * mib, three) == 64 * mib);
+	static_assert(budget::x86_jit_cache_extra(6144 * mib, three) == 128 * mib);
+	static_assert(budget::x86_jit_cache_extra(20000 * mib, three) ==
+		512 * mib);
+}
+
+/* A table is read by its order: the limits ascend and no two are one, or the
+ * step a limit gets would depend on where it was written. */
+void aTableOutOfOrderOrWithARepeatedLimitIsRefused()
+{
+	static_assert(budget::x86_jit_cache_steps_ascend(
+		std::array<X86Step, 0>{}), "no step is in order");
+	static_assert(budget::x86_jit_cache_steps_ascend(
+		std::array<X86Step, 1>{{{5632, 128}}}));
+	static_assert(!budget::x86_jit_cache_steps_ascend(
+			std::array<X86Step, 2>{{{8192, 256}, {5632, 128}}}),
+		"descending limits");
+	static_assert(!budget::x86_jit_cache_steps_ascend(
+			std::array<X86Step, 2>{{{5632, 128}, {5632, 256}}}),
+		"one limit twice");
+	static_assert(!budget::x86_jit_cache_steps_ascend(
+			std::array<X86Step, 3>{{{4096, 64}, {8192, 256}, {6144, 128}}}),
+		"one step out of place");
 }
 
 /* Nothing but the x86-64 JIT reads the table: every other budget, set and
@@ -1559,8 +1592,10 @@ int main()
 			aProcessWithNoRoomForAWindowAdmitsNoSizeAndOffersNone},
 		{"the-table-alone-moves-the-device-classes-between-the-designs-columns",
 			theTableAloneMovesTheDeviceClassesBetweenTheDesignsColumns},
-		{"the-named-table-gives-the-step-from-the-threshold-and-nothing-below",
-			theNamedTableGivesTheStepFromTheThresholdAndNothingBelow},
+		{"the-named-table-gives-the-step-from-each-threshold-and-nothing-below",
+			theNamedTableGivesTheStepFromEachThresholdAndNothingBelow},
+		{"a-table-out-of-order-or-with-a-repeated-limit-is-refused",
+			aTableOutOfOrderOrWithARepeatedLimitIsRefused},
 		{"nothing-but-the-x86-jit-sees-the-step", nothingButTheX86JitSeesTheStep},
 		{"the-jit-budget-follows-the-runtime-that-carries-it",
 			theJitBudgetFollowsTheRuntimeThatCarriesIt},

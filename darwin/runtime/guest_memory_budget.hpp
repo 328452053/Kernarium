@@ -314,10 +314,7 @@ inline constexpr LaunchMemorySet maximum_memory_set =
  * E_rest, which is what x86_launch_memory_set returns: the GPU budget, the
  * default guest RAM and the offered maximum of the x86-64 runtime take their
  * launch set from there, so a step that raises j lowers B and, from a step
- * large enough, the default.
- *
- * The step is 128 MiB from a limit of 5632 MiB, the 8 GiB iPhone, where B
- * stays above its floor and the default guest RAM does not move. */
+ * large enough, the default. */
 struct X86JitCacheStep final {
 	/* The process limit L, in MiB, from which the step applies. */
 	std::uint32_t limit_mib;
@@ -325,9 +322,25 @@ struct X86JitCacheStep final {
 	std::uint32_t extra_mib;
 };
 
-inline constexpr std::array<X86JitCacheStep, 1> x86_jit_cache_steps{{
+/* Whether a table's limits ascend strictly: x86_jit_cache_extra takes the
+ * last step whose limit is at most L, so a table out of order or with two
+ * steps at one limit would answer by its order rather than its values. */
+template<std::size_t Steps>
+[[nodiscard]] constexpr bool x86_jit_cache_steps_ascend(
+	const std::array<X86JitCacheStep, Steps> &table) noexcept
+{
+	for (std::size_t index = 1; index < Steps; ++index)
+		if (table[index].limit_mib <= table[index - 1].limit_mib)
+			return false;
+	return true;
+}
+
+inline constexpr std::array<X86JitCacheStep, 2> x86_jit_cache_steps{{
 	{5632, 128},
+	{8192, 256},
 }};
+static_assert(x86_jit_cache_steps_ascend(x86_jit_cache_steps),
+	"the limits of the x86-64 JIT's cache steps ascend and are distinct");
 
 /* j(L), in bytes, under a table of steps in ascending limits (the named one,
  * unless a test states another). A limit of zero, which is no limit, gets no
