@@ -135,6 +135,36 @@ JIT_DEFINE_OFF = (
     "target_compile_definitions(product PRIVATE DARWIN_UML_X86_64_JIT=0)"
 )
 JIT_ALL = [JIT_TARGET, JIT_SEAM, JIT_INCLUDE, JIT_LINK, JIT_CLEAN]
+# The iOS device x86_64 tree's one final target that may carry the JIT, and
+# the pieces that feed it; any other executable or shared library may not.
+JIT_RUNTIME = (
+    "add_library(KernariumRuntime SHARED main.cpp)\n"
+    "target_link_libraries(KernariumRuntime PRIVATE "
+    "${CMAKE_BINARY_DIR}/prefix/lib/libFEXCore.a)\n"
+    "target_compile_definitions(KernariumRuntime PRIVATE "
+    "DARWIN_UML_X86_64_JIT=1)"
+)
+JIT_FEEDERS = [JIT_TARGET, JIT_SEAM, JIT_INCLUDE, JIT_CLEAN]
+JIT_OTHER_LIBRARY = (
+    "add_library(OtherRuntime SHARED main.cpp)\n"
+    "target_link_libraries(OtherRuntime PRIVATE "
+    "${CMAKE_BINARY_DIR}/prefix/lib/libFEXCore.a)"
+)
+JIT_OTHER_LIBRARY_DEFINE = (
+    "add_library(OtherRuntime SHARED main.cpp)\n"
+    "target_compile_definitions(OtherRuntime PRIVATE "
+    "DARWIN_UML_X86_64_JIT=1)"
+)
+JIT_OTHER_MODULE = (
+    "add_library(OtherModule MODULE main.cpp)\n"
+    "target_link_libraries(OtherModule PRIVATE "
+    "${CMAKE_BINARY_DIR}/prefix/lib/libFEXCore.a)"
+)
+JIT_OTHER_PRODUCT_DEFINE = (
+    "add_executable(product main.cpp)\n"
+    "target_compile_definitions(product PRIVATE DARWIN_UML_X86_64_JIT=1)"
+)
+JIT_FINAL_PREFIX = "x86-64 JIT in a final target other than KernariumRuntime of the iOS device x86_64 tree:"
 JIT_CACHE_ON = "UML_BUILD_X86_64_JIT:BOOL=ON"
 JIT_CACHE_OFF = "UML_BUILD_X86_64_JIT:BOOL=OFF"
 JIT_PREFIX = "x86-64 JIT outside macOS and the iOS device x86_64 runtime, in a UML_APPLE_PLATFORM="
@@ -665,7 +695,46 @@ def main() -> int:
             ),
             "jit-all-device-x86-slice": (
                 "ios", (X86_SLICE, JIT_CACHE_ON),
-                [*JIT_ALL, JIT_DEFINE.split("\n", 1)[1]], None,
+                [*JIT_FEEDERS, JIT_RUNTIME], None,
+            ),
+            # In that tree only KernariumRuntime is a final target that may
+            # link FEXCore or compile with the JIT on, installed or not.
+            "jit-device-x86-product-link": (
+                "ios", (X86_SLICE, JIT_CACHE_ON), [JIT_LINK],
+                JIT_FINAL_PREFIX + " product links FEXCore",
+            ),
+            "jit-device-x86-product-define": (
+                "ios", (X86_SLICE, JIT_CACHE_ON), [JIT_OTHER_PRODUCT_DEFINE],
+                JIT_FINAL_PREFIX
+                + " product compiles with DARWIN_UML_X86_64_JIT=1",
+            ),
+            "jit-device-x86-library-link": (
+                "ios", (X86_SLICE, JIT_CACHE_ON),
+                [*JIT_FEEDERS, JIT_RUNTIME, JIT_OTHER_LIBRARY],
+                JIT_FINAL_PREFIX + " OtherRuntime links FEXCore",
+            ),
+            "jit-device-x86-library-define": (
+                "ios", (X86_SLICE, JIT_CACHE_ON),
+                [*JIT_FEEDERS, JIT_RUNTIME, JIT_OTHER_LIBRARY_DEFINE],
+                JIT_FINAL_PREFIX
+                + " OtherRuntime compiles with DARWIN_UML_X86_64_JIT=1",
+            ),
+            "jit-device-x86-module-link": (
+                "ios", (X86_SLICE, JIT_CACHE_ON),
+                [*JIT_FEEDERS, JIT_RUNTIME, JIT_OTHER_MODULE],
+                JIT_FINAL_PREFIX + " OtherModule links FEXCore",
+            ),
+            "jit-device-x86-installed-library": (
+                "ios", (X86_SLICE, JIT_CACHE_ON),
+                [*JIT_FEEDERS, JIT_RUNTIME, JIT_OTHER_LIBRARY
+                 + "\ninstall(TARGETS OtherRuntime LIBRARY DESTINATION lib)"],
+                JIT_FINAL_PREFIX + " OtherRuntime links FEXCore",
+            ),
+            "jit-device-x86-no-fexcore-library": (
+                "ios", (X86_SLICE, JIT_CACHE_ON),
+                [*JIT_FEEDERS, JIT_RUNTIME,
+                 "add_library(Plain SHARED main.cpp)\n"
+                 "add_executable(tool main.cpp)"], None,
             ),
         }
         for label, (platform, cache, body, message) in jit_graphs.items():
@@ -702,7 +771,8 @@ def main() -> int:
                 rejected += 1
                 if (
                     audited.returncode == 0
-                    or JIT_PREFIX not in output
+                    or (JIT_PREFIX not in output
+                        and not message.startswith(JIT_FINAL_PREFIX))
                     or message not in output
                 ):
                     failures.append(f"accepted {label}:\n{audited.stdout}")
@@ -892,7 +962,11 @@ def main() -> int:
                 "ios", [JIT_TARGET], (X86_SLICE,), None, None,
             ),
             "x86-slice-fexcore-link-ios": (
-                "ios", [JIT_LINK], (X86_SLICE,), None, None,
+                "ios", [JIT_LINK], (X86_SLICE,), JIT_FINAL_PREFIX,
+                "product links FEXCore",
+            ),
+            "x86-slice-fexcore-runtime-ios": (
+                "ios", [JIT_RUNTIME], (X86_SLICE,), None, None,
             ),
             "x86-slice-jit-source-simulator": (
                 "ios-simulator",

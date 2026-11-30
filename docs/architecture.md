@@ -657,9 +657,11 @@ dependency prefixes serve with FEXCore; no other tree links it. Configuration
 refuses `UML_BUILD_X86_64_JIT` elsewhere (the iOS Simulator, and the arm64
 Linux and Android runtimes); `architecture-audit` rejects, in any other tree,
 the JIT target and sources, the runtime seam, the `DARWIN_UML_X86_64_JIT`
-definition, the cache entry and any FEXCore link fragment; and
-`scripts/check-no-fexcore.py` fails the iOS packaging on any FEXCore symbol
-outside the x86_64 runtime's device slice, which it requires to carry the JIT.
+definition, the cache entry and any FEXCore link fragment, and in the iOS
+device tree any final target but `KernariumRuntime` that links FEXCore or
+compiles with the definition; and `scripts/check-no-fexcore.py` fails the iOS
+packaging on any FEXCore symbol outside the x86_64 runtime's device slice,
+which it requires to carry the JIT.
 The runtime's Simulator slice may carry FEX's numeric library,
 `FEXCore::cephes_128bit`, which the gadget engine links, and nothing else of
 FEXCore.

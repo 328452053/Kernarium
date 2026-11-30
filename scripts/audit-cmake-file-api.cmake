@@ -301,7 +301,8 @@ endforeach()
 # does not select it in the cache, compiles with DARWIN_UML_X86_64_JIT at 0
 # and links no FEXCore. The source-tree audit lets nothing but the engine and
 # the seam include the engine's headers, so these rules keep it out of every
-# other iOS product.
+# other iOS product. Within the iOS device tree the JIT has one final target,
+# KernariumRuntime.
 if(APPLE_PLATFORM STREQUAL "macos" OR
    (APPLE_PLATFORM STREQUAL "ios" AND
     MAINLINE_KERNEL_SLICE STREQUAL "x86_64"))
@@ -315,11 +316,9 @@ if(NOT X86_64_JIT_SCOPE AND X86_64_JIT_CACHE)
     message(FATAL_ERROR
         "${X86_64_JIT_PREFIX} cache UML_BUILD_X86_64_JIT is ${X86_64_JIT_CACHE}")
 endif()
-function(uml_audit_x86_jit_scope TARGET_NAME TARGET_JSON)
-    set(PREFIX "${X86_64_JIT_PREFIX}")
-    if(TARGET_NAME STREQUAL "uml_x86_64_jit")
-        message(FATAL_ERROR "${PREFIX} target ${TARGET_NAME}")
-    endif()
+# The x86-64 JIT's definition is 0 outside the JIT products; a bare definition
+# means 1, and the generator expression writes 0 or 1.
+function(uml_audit_x86_jit_definition PREFIX TARGET_NAME TARGET_JSON)
     string(JSON GROUP_COUNT ERROR_VARIABLE GROUP_ERROR
         LENGTH "${TARGET_JSON}" compileGroups)
     if(GROUP_ERROR)
@@ -351,6 +350,53 @@ function(uml_audit_x86_jit_scope TARGET_NAME TARGET_JSON)
             endif()
         endforeach()
     endforeach()
+endfunction()
+
+# No link fragment of a target names FEXCore. Only executables and shared
+# libraries carry link fragments; a static slice is covered by the source rules
+# and the packaged-product check.
+function(uml_audit_x86_jit_fexcore_link PREFIX TARGET_NAME TARGET_JSON)
+    string(JSON FRAGMENT_COUNT ERROR_VARIABLE FRAGMENT_ERROR
+        LENGTH "${TARGET_JSON}" link commandFragments)
+    if(FRAGMENT_ERROR)
+        return()
+    endif()
+    foreach(FRAGMENT_INDEX RANGE 0 ${FRAGMENT_COUNT})
+        if(FRAGMENT_INDEX EQUAL FRAGMENT_COUNT)
+            break()
+        endif()
+        string(JSON FRAGMENT GET "${TARGET_JSON}"
+            link commandFragments ${FRAGMENT_INDEX} fragment)
+        if(FRAGMENT MATCHES "FEXCore")
+            message(FATAL_ERROR
+                "${PREFIX} ${TARGET_NAME} links FEXCore: ${FRAGMENT}")
+        endif()
+    endforeach()
+endfunction()
+
+# The iOS device x86_64 tree is a JIT product, but a single one: its final
+# targets (an executable, a shared library or framework, a module) other than
+# KernariumRuntime, installed or not, neither link FEXCore nor compile with the
+# JIT on. The targets that feed KernariumRuntime (objects, archives, interface
+# libraries) are the JIT's own.
+function(uml_audit_ios_x86_jit_final_consumers TARGET_NAME TARGET_JSON)
+    string(JSON TARGET_TYPE GET "${TARGET_JSON}" type)
+    if(NOT TARGET_TYPE MATCHES "^(EXECUTABLE|SHARED_LIBRARY|MODULE_LIBRARY)$" OR
+       TARGET_NAME STREQUAL "KernariumRuntime")
+        return()
+    endif()
+    set(PREFIX
+        "x86-64 JIT in a final target other than KernariumRuntime of the iOS device x86_64 tree:")
+    uml_audit_x86_jit_definition("${PREFIX}" "${TARGET_NAME}" "${TARGET_JSON}")
+    uml_audit_x86_jit_fexcore_link("${PREFIX}" "${TARGET_NAME}" "${TARGET_JSON}")
+endfunction()
+
+function(uml_audit_x86_jit_scope TARGET_NAME TARGET_JSON)
+    set(PREFIX "${X86_64_JIT_PREFIX}")
+    if(TARGET_NAME STREQUAL "uml_x86_64_jit")
+        message(FATAL_ERROR "${PREFIX} target ${TARGET_NAME}")
+    endif()
+    uml_audit_x86_jit_definition("${PREFIX}" "${TARGET_NAME}" "${TARGET_JSON}")
     string(JSON SOURCE_COUNT ERROR_VARIABLE SOURCE_ERROR
         LENGTH "${TARGET_JSON}" sources)
     if(SOURCE_ERROR)
@@ -392,24 +438,7 @@ function(uml_audit_x86_jit_scope TARGET_NAME TARGET_JSON)
                 "includes cpu/x86_64/jit/")
         endif()
     endforeach()
-    # Only executables and shared libraries carry link fragments; a static
-    # slice is covered by the source rules and the packaged-product check.
-    string(JSON FRAGMENT_COUNT ERROR_VARIABLE FRAGMENT_ERROR
-        LENGTH "${TARGET_JSON}" link commandFragments)
-    if(FRAGMENT_ERROR)
-        return()
-    endif()
-    foreach(FRAGMENT_INDEX RANGE 0 ${FRAGMENT_COUNT})
-        if(FRAGMENT_INDEX EQUAL FRAGMENT_COUNT)
-            break()
-        endif()
-        string(JSON FRAGMENT GET "${TARGET_JSON}"
-            link commandFragments ${FRAGMENT_INDEX} fragment)
-        if(FRAGMENT MATCHES "FEXCore")
-            message(FATAL_ERROR
-                "${PREFIX} ${TARGET_NAME} links FEXCore: ${FRAGMENT}")
-        endif()
-    endforeach()
+    uml_audit_x86_jit_fexcore_link("${PREFIX}" "${TARGET_NAME}" "${TARGET_JSON}")
 endfunction()
 
 # The x86-64 gadget engine and the numeric libraries only it links (SoftFloat
@@ -599,6 +628,12 @@ foreach(INDEX RANGE 0 ${TARGET_COUNT})
     if(NOT X86_64_JIT_SCOPE)
         list(GET TARGET_NAMES ${INDEX} AUDITED_TARGET_NAME)
         uml_audit_x86_jit_scope("${AUDITED_TARGET_NAME}" "${TARGET_JSON}")
+    endif()
+    if(APPLE_PLATFORM STREQUAL "ios" AND
+       MAINLINE_KERNEL_SLICE STREQUAL "x86_64")
+        list(GET TARGET_NAMES ${INDEX} AUDITED_TARGET_NAME)
+        uml_audit_ios_x86_jit_final_consumers(
+            "${AUDITED_TARGET_NAME}" "${TARGET_JSON}")
     endif()
     if(NOT APPLE_PLATFORM STREQUAL "macos" AND
        NOT MAINLINE_KERNEL_SLICE STREQUAL "x86_64")
