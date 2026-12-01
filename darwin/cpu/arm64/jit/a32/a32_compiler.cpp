@@ -73,6 +73,10 @@ A32Compiler::A32Compiler(void *link_context, LinkResolver link_resolver,
   emitter_.attach_flag_clobber(this, [](void *context) {
     static_cast<A32Compiler *>(context)->spill_flags_for_internal_clobber();
   });
+  attach_vector_flush_prelude(
+      this, [](void *context, std::uint32_t mask) {
+        static_cast<A32Compiler *>(context)->flush_d_shadows_for_exit(mask);
+      });
 }
 
 std::uint64_t A32Compiler::key_at(std::uint32_t pc) const noexcept {
@@ -236,8 +240,11 @@ void A32Compiler::record_loop_plan() {
   for (std::size_t index = 0; index < plan_.gpr.size() && uses_[order[index]] != 0U;
        ++index)
     plan_.gpr[index] = order[index];
+  /* A slot a shadow holds belongs to no Q register. */
   for (std::size_t index = 0; index < vector_slots_.size(); ++index)
-    plan_.vector[index] = vector_slots_[index].guest;
+    plan_.vector[index] = vector_slots_[index].guest == reserved_guest
+                              ? unbound_guest
+                              : vector_slots_[index].guest;
 }
 
 /* The registers the loop holds are loaded and marked dirty before the head,
@@ -273,6 +280,8 @@ void A32Compiler::apply_loop_plan() {
 /* The back edge: while the budget lasts the loop goes round, and the other
  * arm leaves as a branch does. */
 A32Compiler::Flow A32Compiler::emit_loop_branch() {
+  /* The head holds no shadow: the Q registers take theirs. */
+  forget_d_shadows();
   const auto &d = cur();
   const unsigned condition = d.inst.cond;
   const std::size_t iteration = block_.size();
@@ -306,6 +315,12 @@ void A32Compiler::emit_block() {
   count_ = 0;
   terminated_ = false;
   forget_s_shadows();
+  /* The first slots hold S shadows' scratch registers, which no Q register
+   * may take whatever the slots left to the D shadows. */
+  if (gpr_cache_enabled_)
+    for (std::size_t index = 0; index < pinned_vector_slot_count; ++index)
+      if (vector_slots_[index].guest == unbound_guest)
+        vector_slots_[index].guest = reserved_guest;
   if (looping_)
     apply_loop_plan();
   while (count_ < block_.size()) {
@@ -340,6 +355,7 @@ A32Compiler::Flow A32Compiler::emit_instruction() {
   const auto &d = cur();
   const auto &inst = d.inst;
   begin_s_shadows();
+  begin_d_shadows();
   if (count_ + 1U == block_.size()) {
     if (probing_)
       record_loop_plan();
@@ -603,6 +619,7 @@ Arm64Emitter::Label A32Compiler::cold_exit(ColdPath::Kind kind) {
                    .dirty_gprs = dirty_gpr_mask(),
                    .dirty_vectors = dirty_vector_mask(),
                    .flags = snapshot_flags()});
+  snapshot_d_shadows(cold_.back());
   return label;
 }
 

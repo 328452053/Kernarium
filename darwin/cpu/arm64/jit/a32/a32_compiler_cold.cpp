@@ -41,6 +41,10 @@ void A32Compiler::emit_cold_paths() {
     } counter{counted, 3U + static_cast<std::size_t>(cold.kind)};
     set_exit_gpr_mask(cold.dirty_gprs);
     set_exit_vector_mask(cold.dirty_vectors);
+    for (std::size_t index = 0; index < 2U * cold.pending_count; ++index)
+      exit_pending_[index] = cold.pending[index];
+    exit_pending_count_ = cold.pending_count;
+    exit_pending_set_ = true;
     bind(cold.label);
     /* Every edge leading here is flag-neutral: publish the translation-time
      * snapshot on this arm only, then let the exit consume CpuState. */
@@ -84,6 +88,7 @@ void A32Compiler::emit_cold_paths() {
       emit_deferred_exclusive(cold);
       break;
     }
+    exit_pending_set_ = false;
   }
 }
 

@@ -423,6 +423,15 @@ private:
   allocate_vector_slot(unsigned guest);
   void flush_gprs(std::uint16_t mask);
   void flush_vectors(std::uint32_t mask);
+  /* Called with the mask before the stores of flush_vectors, for a
+   * translation whose vector registers hold a value that has not reached
+   * the register that is stored (the A32 translation's D shadows). */
+  using VectorFlushPrelude = void (*)(void *, std::uint32_t);
+  void attach_vector_flush_prelude(void *context,
+                                   VectorFlushPrelude prelude) noexcept {
+    vector_flush_context_ = context;
+    vector_flush_prelude_ = prelude;
+  }
 
   const ::uml::cpu::HostCapabilities &host_{::uml::cpu::host_capabilities()};
   std::array<GprSlot, resident_gpr_hosts.size()> gpr_slots_{};
@@ -440,6 +449,8 @@ private:
   bool exit_gpr_mask_set_{};
   bool exit_vector_mask_set_{};
   bool gpr_cache_enabled_{};
+  void *vector_flush_context_{};
+  VectorFlushPrelude vector_flush_prelude_{};
   void *family_emitter_{};
   bool *family_native_fp_{};
   void *link_context_{};

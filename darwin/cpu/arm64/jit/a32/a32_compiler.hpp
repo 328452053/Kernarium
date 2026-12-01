@@ -116,6 +116,10 @@ private:
     std::uint16_t dirty_gprs{};
     std::uint32_t dirty_vectors{};
     GuestFlagsState flags{GuestFlagsState::memory};
+    /* The dirty D shadows at the edge (see flush_d_shadows_for_exit): pairs
+     * of the slot of Q n and the slot of the shadow. */
+    std::array<std::uint8_t, 12> pending{};
+    std::uint8_t pending_count{};
     std::uint64_t target{};
     /* A rollback that a predecessor's registers survive (a fused run that
      * may be linked to): the hosts that hold the registers the run
@@ -396,6 +400,50 @@ private:
    * bits. */
   [[nodiscard]] unsigned s_use(unsigned s, unsigned scratch);
   void s_write(unsigned s, unsigned result);
+  /* A Q register's host register, which a Q register that has no resident
+   * slot stages in `fallback`. Every access to the vectors comes through
+   * these, so that the shadow of D(2n+1) can make way for Q n and any access
+   * to Q n finds the high half current. `low_only` is a read of the low half
+   * only, `keeps_high` a write of the low half only. */
+  [[nodiscard]] NativeVector read_q(unsigned q, unsigned fallback,
+                                    bool low_only = false);
+  [[nodiscard]] NativeVector write_q(unsigned q, bool reads_old,
+                                     unsigned fallback, bool keeps_high = false);
+  /* D shadows: D(2n+1) is the high half of Q n, so every VFP operation on an
+   * odd D register moved it out of the vector and back into it around the
+   * operation. In an unconditional VFP instruction an odd D register that is
+   * read, loaded or written keeps its value in a vector register that no Q
+   * register holds (a slot of the resident bank that is unbound, which no
+   * scratch use and no call out of the block touches), and the instructions
+   * that follow take it from there. A shadow is written back: the Q register
+   * lags behind it (the shadow is dirty) until something reads Q n, an
+   * instruction that does not know shadows begins, a Q register needs the
+   * slot, or the block leaves: every exit and every cold path writes the dirty
+   * shadows into their Q registers first (flush_d_shadows_for_exit, which
+   * the vector flush calls), from the shadows the translation held where the
+   * path was made. A write to Q n retires the shadow. begin_d_shadows()
+   * classifies the instruction about to be translated: it leaves the shadows
+   * alone, writes them back and forgets them, or may use and make them. */
+  void begin_d_shadows();
+  void forget_d_shadows();
+  /* Retires the shadow of D n, writing it back first when the instruction
+   * goes on to read the other half of Q n. */
+  void drop_d_shadow(unsigned d, bool write_back);
+  void write_back_d_shadow(std::size_t entry);
+  [[nodiscard]] std::size_t find_d_shadow(unsigned d) const noexcept;
+  void release_d_shadow(std::size_t entry) noexcept;
+  /* The host register of D n's shadow where the instruction may use shadows
+   * and it has one, or -1. */
+  [[nodiscard]] int d_shadow_host(unsigned d) noexcept;
+  /* The host register of the shadow D n takes, or -1 where the instruction
+   * may not make shadows or none can be held. */
+  [[nodiscard]] int take_d_shadow(unsigned d);
+  [[nodiscard]] unsigned d_result(unsigned d);
+  void ensure_q_slot(unsigned q);
+  /* The A32 side of the vector flush: the dirty shadows that the Q registers
+   * of `mask` wait for. */
+  void flush_d_shadows_for_exit(std::uint32_t mask);
+  void snapshot_d_shadows(ColdPath &path) const noexcept;
   /* S shadows: in a run of instructions that leave V0-V4 and V7 alone, an
    * S register that was read from its lane or written keeps a copy in the
    * low lane of one of them, which the next read takes instead of the lane.
@@ -413,7 +461,7 @@ private:
   [[nodiscard]] unsigned take_s_shadow(unsigned s) noexcept;
   /* The register the last instruction of a VFP operation on S or D n
    * writes, for fp_write: S n's shadow when the instruction may use them. */
-  [[nodiscard]] unsigned fp_result(unsigned r, bool dp) noexcept;
+  [[nodiscard]] unsigned fp_result(unsigned r, bool dp);
   /* A VFP operand: a single or a double register. */
   [[nodiscard]] unsigned fp_use(unsigned r, bool dp, unsigned scratch) {
     return dp ? d_use(r, scratch) : s_use(r, scratch);
@@ -578,6 +626,30 @@ private:
   std::size_t s_shadow_clock_{};
   unsigned s_shadow_pinned_{};
   bool s_shadowing_{};
+  /* The D shadows: the odd D register each holds, the slot of the resident
+   * bank that is its host (marked in vector_slots_ so that no Q register
+   * takes it), the clock of its last use and whether Q n lags behind it; the
+   * shadows the instruction being translated holds; whether it may use and
+   * make them. */
+  struct DShadow final {
+    int d{-1};
+    std::size_t slot{};
+    std::size_t used{};
+    bool dirty{};
+  };
+  static constexpr std::size_t d_shadow_limit = 6;
+  /* What a slot that no Q register may take holds as its guest. */
+  static constexpr unsigned reserved_guest = unbound_guest + 1U;
+  std::array<DShadow, d_shadow_limit> d_shadows_{};
+  std::size_t d_shadow_clock_{};
+  unsigned d_shadow_pinned_{};
+  bool d_shadowing_{};
+  /* The dirty shadows of the cold path being emitted: pairs of the slot of
+   * Q n and of its shadow. */
+  static_assert(decltype(ColdPath::pending){}.size() == 2 * d_shadow_limit);
+  std::array<std::uint8_t, 2 * d_shadow_limit> exit_pending_{};
+  std::size_t exit_pending_count_{};
+  bool exit_pending_set_{};
   bool looping_{};
   LoopPlan plan_{};
   Arm64Emitter::Label loop_head_{};
