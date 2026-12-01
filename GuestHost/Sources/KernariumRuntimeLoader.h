@@ -183,9 +183,13 @@ kernarium_launch_memory_set kernarium_runtime_loader_maximum_memory_set(void);
  * ends here at most. */
 uint32_t kernarium_runtime_loader_guest_memory_ceiling_mib(void);
 /* What the process's signing and the system's measurements say of the two
- * capabilities an iOS application needs to hold a virtual machine's memory,
+ * capabilities that give an iOS application the memory for a virtual machine,
  * Increased Memory Limit and Extended Virtual Addressing
- * (darwin/platform/apple/os_process_entitlements.hpp). The status fields are a
+ * (darwin/platform/apple/os_process_entitlements.hpp). Increased Memory Limit
+ * also gives the process the large address space on a device where it takes
+ * effect; Extended Virtual Addressing is optional, its status `missing` only
+ * where the process's limited address space holds no guest at all and
+ * `not applicable` where it holds one. The status fields are a
  * KERNARIUM_ENTITLEMENT_STATUS_ value, the key fields a KERNARIUM_ENTITLEMENT_KEY_
  * value; the figures are the readings the status was decided from, in bytes. */
 #define KERNARIUM_ENTITLEMENT_STATUS_NOT_APPLICABLE 0
@@ -480,6 +484,20 @@ int kernarium_runtime_loader_set_audio_background(int mode);
  * later, but a call made before a runtime is selected is not kept: the caller
  * repeats it after the selection. */
 int kernarium_runtime_loader_set_audio_media_paused(int paused);
+/* Sets how much sound the output may hold for the guest's media behind the
+ * screen, in milliseconds, 0 for none (runtime API 57; see
+ * kernarium_runtime_set_audio_cushion_function). Returns 0, or a negated
+ * errno: -ENODEV when no runtime is loaded, -EINVAL for a value the runtime
+ * refuses. The runtime keeps it for a guest that starts later, but a call made
+ * before a runtime is selected is not kept: the caller repeats it after the
+ * selection. */
+int kernarium_runtime_loader_set_audio_cushion(uint32_t milliseconds);
+/* Tells the output what became of the media its cushion holds (a
+ * KERNARIUM_RUNTIME_AUDIO_CUSHION_ value; see
+ * kernarium_runtime_audio_cushion_command_function). Returns 0, or a negated
+ * errno: -ENODEV when no runtime is loaded, -EINVAL for a value the runtime
+ * refuses. */
+int kernarium_runtime_loader_audio_cushion_command(int command);
 /* Sets the value that every later boot of the run carries as the guest's
  * display edges argument (runtime API 53; see
  * kernarium_runtime_set_android_display_edges_function for the grammar); null or

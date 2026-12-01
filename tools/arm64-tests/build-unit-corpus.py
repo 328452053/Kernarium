@@ -1624,6 +1624,10 @@ def metadata(corpus: Corpus, pack: bytes) -> dict[str, bytes]:
            if "control_target" in corpus.meta else {}),
         **({"indirect_polymorphic": corpus.meta["indirect_polymorphic"]}
            if "indirect_polymorphic" in corpus.meta else {}),
+        **({"lowered_words": corpus.meta["lowered_words"]}
+           if "lowered_words" in corpus.meta else {}),
+        **({"fp_environment": corpus.meta["fp_environment"]}
+           if "fp_environment" in corpus.meta else {}),
         **({"exclusive_mismatch": corpus.meta["exclusive_mismatch"]}
            if "exclusive_mismatch" in corpus.meta else {}),
         **({"exclusive_lifetime": corpus.meta["exclusive_lifetime"]}
@@ -1834,6 +1838,13 @@ def check(options: argparse.Namespace) -> int:
             (REPOSITORY / target["script"]).read_bytes()) != target["sha256"]:
         stale.append(target["script"] + " (not the indirect-branch target "
                      "records' script)")
+    # And the FP-environment records.
+    environment = corpus.meta.get("fp_environment")
+    if environment is not None and sha256(
+            (REPOSITORY / environment["script"]).read_bytes()) != \
+            environment["sha256"]:
+        stale.append(environment["script"] + " (not the FP-environment "
+                     "records' script)")
     # And the polymorphic indirect-branch records.
     polymorphic = corpus.meta.get("indirect_polymorphic")
     if polymorphic is not None and sha256(
@@ -1841,6 +1852,13 @@ def check(options: argparse.Namespace) -> int:
             polymorphic["sha256"]:
         stale.append(polymorphic["script"] + " (not the polymorphic "
                      "indirect-branch records' script)")
+    # And the mid-unit cases of the words the JIT's v2 backend lowers.
+    lowered = corpus.meta.get("lowered_words")
+    if lowered is not None and sha256(
+            (REPOSITORY / lowered["script"]).read_bytes()) != \
+            lowered["sha256"]:
+        stale.append(lowered["script"] + " (not the lowered-words records' "
+                     "script)")
     # And the compare-retry exclusive records.
     mismatch = corpus.meta.get("exclusive_mismatch")
     if mismatch is not None and sha256(

@@ -76,6 +76,15 @@ constexpr std::size_t direct_link_record_budget_stride = 400U;
 constexpr std::size_t v2_unit_budget_stride = 224U;
 constexpr std::size_t v2_edges_per_unit_x2 = 4U;
 constexpr std::size_t v2_legacy_record_divisor = 4U;
+/* The saved words of a v2 executor's blocks. A unit is a superblock of up to
+ * 64 instructions, so it keeps more words than a legacy block, and the words of
+ * a set run out sooner. */
+constexpr std::size_t v2_saved_guest_word_bytes_per_set = 384U;
+/* The tracked-store arena holds the legacy compiler's variants of the units
+ * that run while a reservation is held: a few hundred KiB at most in the
+ * workloads that hold one, so the v2 executor keeps half of what the legacy
+ * backend does, and a full one is cleared and refilled. */
+constexpr std::size_t v2_tracked_store_divisor = 2U;
 
 /* Darwin supports 4 KiB and 16 KiB host pages. Charging every mapping at the
  * larger granule plus one granule of VM/allocation metadata keeps the policy
@@ -184,7 +193,7 @@ bool JitCacheGeometry::valid() const noexcept
 
 std::size_t JitCacheGeometry::saved_guest_word_bytes() const noexcept
 {
-	return cache_sets * saved_guest_word_bytes_per_set;
+	return cache_sets * saved_word_bytes_per_set;
 }
 
 std::size_t JitCacheGeometry::total_bytes() const noexcept
@@ -269,6 +278,16 @@ JitCacheGeometry rebalance_jit_cache_geometry_for_v2(
 			minimum_arena_bytes / direct_link_record_budget_stride,
 			arena / (direct_link_record_budget_stride *
 				 v2_legacy_record_divisor));
+		/* The two halves go together: the saved words cost what a set's
+		 * indirect records freed, and then a little less. A legacy block
+		 * that finds the records full leaves unlinked, which is correct. */
+		geometry.indirect_links = std::max<std::size_t>(
+			1U, legacy.indirect_links / v2_legacy_record_divisor);
+		geometry.saved_word_bytes_per_set =
+			v2_saved_guest_word_bytes_per_set;
+		geometry.tracked_store_arena_bytes = std::max(
+			minimum_tracked_store_bytes,
+			legacy.tracked_store_arena_bytes / v2_tracked_store_divisor);
 		return geometry;
 	};
 	/* The largest arena that fits where the legacy geometry did. A budget

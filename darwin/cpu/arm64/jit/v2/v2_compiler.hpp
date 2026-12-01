@@ -13,13 +13,21 @@ namespace uml::cpu::arm64::jit::v2 {
  * What v2 lowers (the README of cpu/arm64/jit states what v2 is): the
  * integer data-processing classes (add/subtract, logical, move wide,
  * bitfield, extract, shifts, multiply, divide, conditional select and
- * compare, bit counts), ADR and ADRP, and the branches B, BL, B.cond, CBZ,
- * CBNZ, TBZ, TBNZ, BR, BLR and RET, each of which ends its unit and leaves
- * through the dispatcher. Every other word, and every word whose encoding is
- * reserved or unimplemented, is not lowered: a unit ends before it and the
- * dispatcher gives the PC of that word to the legacy backend. A predicate
- * here is strict, so that a word v2 accepts is one the host runs as the
- * guest's own instruction, with its registers substituted.
+ * compare, bit counts), ADR and ADRP, the branches B, BL, B.cond, CBZ, CBNZ,
+ * TBZ, TBNZ, BR, BLR and RET, loads and stores (v2_memory.hpp, with the
+ * ordered and single-copy atomic forms, and exclusive runs, v2_exclusive.hpp),
+ * floating-point and Advanced SIMD data processing (v2_fp.hpp), and
+ * barriers, hints and system-register moves (v2_system.hpp). A unit is a
+ * superblock: it goes on past a conditional branch, up to the sixth, and
+ * ends after an unconditional branch, after MSR FPCR, or at
+ * maximum_unit_instructions, and it leaves through the dispatcher. Every
+ * other word, and every word whose encoding is reserved or unimplemented, is
+ * not lowered: a unit ends before it and the dispatcher gives the PC of that
+ * word to the legacy backend. A predicate here is strict, so that a word v2
+ * accepts is one the host runs as the guest's own instruction, with its
+ * registers substituted. SVC, BRK, CRC32, IC IVAU, the NZCV moves, the
+ * data-cache cleans and FEAT_MOPS (v2_mops.hpp) are lowered too, and SVC, BRK,
+ * IC IVAU and a FEAT_MOPS prologue or epilogue end their unit.
  */
 [[nodiscard]] bool lowers(std::uint32_t word) noexcept;
 
@@ -30,8 +38,10 @@ namespace uml::cpu::arm64::jit::v2 {
 [[nodiscard]] bool is_conditional_branch(std::uint32_t word) noexcept;
 
 /* How many of the leading `words` one unit covers: up to
- * maximum_unit_instructions, ending after the first branch and before the
- * first word that is not lowered. Zero when the first word is not lowered. */
+ * maximum_unit_instructions, ending after the sixth conditional branch or
+ * the first other branch (or MSR FPCR) and before the first word that is not
+ * lowered. A load-exclusive that begins an exclusive run is the unit of the
+ * run. Zero when the first word is not lowered. */
 [[nodiscard]] std::size_t unit_length(
 	std::span<const std::uint32_t> words) noexcept;
 

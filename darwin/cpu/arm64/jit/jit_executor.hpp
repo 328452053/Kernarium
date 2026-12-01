@@ -36,6 +36,8 @@ struct JitExecutorDiagnosticsOptions final {
 	std::optional<std::size_t> saved_word_capacity;
 	/* Caps the v2 backend's tables of units and of links the same way. */
 	std::optional<std::size_t> v2_unit_capacity;
+	/* The records the table of cold stubs holds, at most. */
+	std::optional<std::size_t> v2_site_capacity;
 	std::optional<std::size_t> v2_edge_capacity;
 	/* False runs the v2 backend's units unlinked: the dispatcher makes no
 	 * link and trains no entry of the table of indirect targets, so every
@@ -110,10 +112,10 @@ struct JitCacheValidationDiagnostics final {
 	std::uint64_t v2_guest_instructions{};
 	std::uint64_t v2_words{};
 	std::uint64_t v2_dispatches{};
+	/* The flags the last unit entered ran with (UML_V2_FLAG_VECTORS and
+	 * UML_V2_FLAG_NATIVE_FP): what the dispatch set up. */
+	std::uint64_t v2_dispatch_flags{};
 	std::uint64_t v2_handoffs_zero_length{};
-	/* Of the zero-length handoffs, those at an SVC: the word a program
-	 * that no longer traps ends on, which v2 does not lower. */
-	std::uint64_t v2_handoffs_zero_length_svc{};
 	std::uint64_t v2_handoffs_refused{};
 	std::uint64_t v2_handoffs_sme{};
 	std::uint64_t v2_handoffs_step{};
@@ -128,6 +130,9 @@ struct JitCacheValidationDiagnostics final {
 	 * counted. */
 	std::uint64_t v2_memory_units{};
 	std::uint64_t v2_refills{};
+	/* The refills that a run's own stub took (one probe for several accesses),
+	 * not those of the accesses of a straddle, each behind a probe of its own. */
+	std::uint64_t v2_run_refills{};
 	std::uint64_t v2_terminals{};
 	/* The units compiled that are a fused exclusive run, and the entries
 	 * into them (a cache hit included); a run that went as a tracked
@@ -161,6 +166,8 @@ struct JitCacheValidationDiagnostics final {
 	std::uint64_t v2_indirect_trains{};
 	std::uint64_t v2_edge_pool_resets{};
 	std::uint64_t v2_unit_pool_resets{};
+	/* The cache recycled because the table of the stubs' records was full. */
+	std::uint64_t v2_site_table_resets{};
 	std::uint64_t v2_ranged_passes{};
 	std::uint64_t v2_units_retired{};
 	std::uint64_t v2_link_wipes{};
@@ -245,6 +252,9 @@ public:
 	cache_validation_diagnostics() const noexcept;
 	[[nodiscard]] JitIndirectLinkDiagnostics
 	indirect_link_diagnostics() const noexcept;
+	/* Whether a miss in the executor's TLB is filled through the execution
+	 * context the executor holds (once one was made: begin_execution). */
+	[[nodiscard]] bool tlb_fills_through_execution_context() const noexcept;
 #endif
 
 private:

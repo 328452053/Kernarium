@@ -207,9 +207,11 @@ appends them, so the steps run in this order, followed by one `--repack` and
 4. [native floating-point trap](#native-floating-point-trap-cases),
 5. [SM = 0 family](#sm--0-family-cases),
 6. [top-byte-ignore memory](#top-byte-ignore-memory-cases),
-7. [BC.cond](#bccond-cases),
-8. [16 KiB retirement](#16-kib-retirement), and
-9. [invalid-encoding bits](#invalid-encoding-bits), always last.
+7. [16 KiB retirement](#16-kib-retirement),
+8. [lowered words](#lowered-words-in-the-middle-of-a-unit),
+9. [FP environment](#fp-environment-cases),
+10. [BC.cond](#bccond-cases), and
+11. [invalid-encoding bits](#invalid-encoding-bits), always last.
 
 A hardware step's `--carry PACK` copies the pack's records for a request that
 is unchanged, so a regeneration that changes no request needs no host. Each
@@ -334,6 +336,23 @@ expectation is the architecture's, and
 `arm64-instruction-corpus-indirect-polymorphic` re-derives it with an
 interpreter of its own. Faulting targets are the next section's.
 
+## Lowered words in the middle of a unit
+
+The words the JIT's v2 backend lowers to a unit's own code or to a helper of
+the unit (SVC, BRK, CRC32 and CRC32C, IC IVAU, DC CVAU, CVAC and CIVAC, MRS and
+MSR of NZCV, and the FEAT_MOPS sequences) have accepted cases that run each as
+the entry word. A unit meets them after other words, where its retired count,
+the PC an event leaves and the restart after a fault in a sequence depend on
+the word's place in the unit.
+[`lowered-words-corpus.py`](../../../../tools/arm64-tests/lowered-words-corpus.py)
+authors the `arm64-lowered-words` record from the accepted cases of those words
+alone: each is an accepted case with an ADD, three words of arithmetic, or a
+CBZ that is not taken and an ADD in front of it, over registers the accepted
+program and its state leave alone. The architecture's result for the word is
+the accepted case's; the words in front change their registers, the retired
+count and the PC. `arm64-instruction-corpus-lowered-words` re-derives each case
+from its accepted case with an interpreter of its own.
+
 ## Indirect-branch target cases
 
 BR, BLR, RET and the fused epilogue (LDP X29, X30, [SP], #16 ; RET) take their
@@ -423,6 +442,31 @@ record for 16 KiB alone is deleted, and a deleted case whose entry word no
 encodings do not shrink. The step is not idempotent: a dump taken from the
 pack itself is already retired, so skip it there and go straight to the
 invalid-encoding step.
+
+## FP-environment cases
+
+The JIT's v2 backend holds the guest's FPCR and the cumulative FPSR flags in the
+host's registers only for a unit with a SIMD&FP word that reads FPCR or writes
+FPSR, so a word it takes for one that does neither runs under the host's
+environment, and what it raised is lost. Each case is `add x27, x27, #1` ;
+the word ; `b .+4` ; `mrs x28, fpsr` ; `svc`: the word runs in a unit that an
+integer word began, and the next unit's own environment makes the FPSR read
+exact. Every case runs under a guest FPCR other than the default and a vector
+file of saturating lanes or floating-point corners.
+[`fp-environment-corpus.py`](../../../../tools/arm64-tests/fp-environment-corpus.py)
+authors the `arm64-fp-environment` records: `users`, every lowered SIMD&FP class
+that reads FPCR or writes FPSR (the saturating integer words set FPSR.QC), and
+`free`, a sample of the classes that do neither, which the host leaves FPSR
+alone for. Any arm64 Mac records them, twice from clean directories with
+identical responses; the cases of the `afp` group need FEAT_AFP or FEAT_BF16,
+and a host with both records them through a second request. They show that
+FPCR.NEP changes the scalar FABS and FNEG, that the free sample ignores FPCR.AH,
+NEP and FIZ, and that the BFloat16 conversions follow the rounding mode, the
+flush and the flags. The
+estimate words (FRECPE, FRSQRTE) are left out, since FEAT_RPRES, which the
+host decides, changes their result. The expectation is the host's, never an
+engine's, and `arm64-instruction-corpus-fp-environment` re-derives everything
+else from the script.
 
 ## Invalid-encoding bits
 

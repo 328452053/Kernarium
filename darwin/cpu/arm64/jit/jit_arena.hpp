@@ -144,8 +144,9 @@ public:
 	 * the address is not a word the arena has stored. */
 	[[nodiscard]] bool patch_word(void *address, std::uint32_t word,
 				      PatchedPageSet &patched) noexcept;
-	/* Gives back the pages of `patched`: the owner does it before the arena
-	 * resets, so that the fill that wrote them ends with them given back. */
+	/* Gives back the pages of `patched`, a call for each run of pages that
+	 * follow each other: the owner does it before the arena resets, so that
+	 * the fill that wrote them ends with them given back. */
 	void give_back_patched(PatchedPageSet &patched) noexcept;
 
 	[[nodiscard]] static bool available() noexcept;

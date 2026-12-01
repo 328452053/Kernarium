@@ -1126,8 +1126,6 @@ struct V2Counts final {
   std::uint64_t units_entered{};
   /* The dispatches the executor handed to the legacy backend, by reason. */
   std::uint64_t handed_zero_length{};
-  /* Of the zero-length handoffs, those at an SVC. */
-  std::uint64_t handed_zero_length_svc{};
   std::uint64_t handed_refused{};
   std::uint64_t handed_sme{};
   std::uint64_t handed_step{};
@@ -1173,19 +1171,17 @@ struct V2Counts final {
    * case entered in the state `entry`: an SME mode, which the executor
    * counts on every dispatch, a cached one too, or an enabled
    * floating-point trap outside streaming mode (a single step is no state
-   * of a case), after which the program may go on, to its SVC, which v2 does
-   * not lower, once the entry word has cleared the trap: the one zero-length
-   * handoff that is design is at an SVC. Anything else, a refused unit, a
-   * zero-length handoff at another word and a hit on the legacy translation
-   * that left behind, is v2 declining a word it should lower; a handoff the
-   * entry state does not explain is not design. */
+   * of a case). Anything else, a refused unit, a zero-length handoff and a
+   * hit on the legacy translation that left behind, is v2 declining a word
+   * it should lower; a handoff the entry state does not explain is not
+   * design. */
   [[nodiscard]] bool by_design(const arm64::CpuState &entry) const noexcept {
     const bool sme = (entry.svcr & arm64::svcr_mask) != 0U;
     const bool trap =
         arm64::detail::enabled_exception_flags(entry.effective_fpcr()) != 0U &&
         (entry.svcr & arm64::svcr_sm) == 0U;
     return handed_refused == 0U && handed_step == 0U && handed_cached == 0U &&
-           handed_zero_length == handed_zero_length_svc &&
+           handed_zero_length == 0U &&
            handed_sme + handed_trap != 0U &&
            (handed_sme == 0U || sme) && (handed_trap == 0U || trap);
   }
@@ -1195,7 +1191,6 @@ struct V2Counts final {
             words - before.words,
             units_entered - before.units_entered,
             handed_zero_length - before.handed_zero_length,
-            handed_zero_length_svc - before.handed_zero_length_svc,
             handed_refused - before.handed_refused,
             handed_sme - before.handed_sme,
             handed_step - before.handed_step,
@@ -1225,7 +1220,6 @@ struct V2Counts final {
     words += other.words;
     units_entered += other.units_entered;
     handed_zero_length += other.handed_zero_length;
-    handed_zero_length_svc += other.handed_zero_length_svc;
     handed_refused += other.handed_refused;
     handed_sme += other.handed_sme;
     handed_step += other.handed_step;
@@ -1252,24 +1246,20 @@ struct V2Counts final {
   }
 };
 
-/* The rules `by_design` applies, on the counts of the reviewer's two cases:
- * a program that starts with a floating-point trap enabled and clears it
- * with its entry word, then ends on an SVC that v2 does not lower (one
- * zero-length handoff, at the SVC), and one whose word after the clearing
- * write, a register move v2 lowers, was declined (one zero-length handoff,
- * at the move). Only the first is design. */
-[[nodiscard]] bool by_design_excuses_only_an_svc() {
+/* The rules `by_design` applies, on the counts of a program that starts with
+ * a floating-point trap enabled and clears it with its entry word: the
+ * handoff the trap causes is design, and a zero-length handoff after it is
+ * not, at whatever word (a register move v2 lowers, or the SVC it ends on,
+ * which v2 lowers too). */
+[[nodiscard]] bool by_design_excuses_no_zero_length_handoff() {
   arm64::CpuState trapped_entry{};
   trapped_entry.fpcr = 0x0000'0100U;
   V2Counts trapped{};
   trapped.handed_trap = 1;
-  V2Counts at_svc = trapped;
-  at_svc.handed_zero_length = 1;
-  at_svc.handed_zero_length_svc = 1;
-  V2Counts at_move = trapped;
-  at_move.handed_zero_length = 1;
-  return trapped.by_design(trapped_entry) && at_svc.by_design(trapped_entry) &&
-         !at_move.by_design(trapped_entry) &&
+  V2Counts then_declined = trapped;
+  then_declined.handed_zero_length = 1;
+  return trapped.by_design(trapped_entry) &&
+         !then_declined.by_design(trapped_entry) &&
          !trapped.by_design(arm64::CpuState{});
 }
 
@@ -1346,7 +1336,6 @@ public:
               seen.v2_words,
               seen.v2_dispatches,
               seen.v2_handoffs_zero_length,
-              seen.v2_handoffs_zero_length_svc,
               seen.v2_handoffs_refused,
               seen.v2_handoffs_sme,
               seen.v2_handoffs_step,
@@ -2453,9 +2442,7 @@ private:
                       "executor entered no unit (compiled " +
                       std::to_string(seen.units_compiled) +
                       ", handed off: zero-length " +
-                      std::to_string(seen.handed_zero_length) + " (" +
-                      std::to_string(seen.handed_zero_length_svc) +
-                      " at an SVC)" +
+                      std::to_string(seen.handed_zero_length) +
                       ", refused " + std::to_string(seen.handed_refused) +
                       ", sme " + std::to_string(seen.handed_sme) +
                       ", step " + std::to_string(seen.handed_step) +
@@ -3337,9 +3324,9 @@ int main(int argc, char **argv) {
     }
     if (options->inject)
       return inject_faults(corpus, *options, records) ? 0 : 1;
-    if (options->run_jit_v2 && !by_design_excuses_only_an_svc()) {
-      std::fprintf(stderr, "jit-v2 lane: a handoff after a trap is excused "
-                           "at a word other than the SVC\n");
+    if (options->run_jit_v2 && !by_design_excuses_no_zero_length_handoff()) {
+      std::fprintf(stderr, "jit-v2 lane: a zero-length handoff after a trap "
+                           "is excused\n");
       return 1;
     }
     /* The v2 lane runs beside the legacy JIT's, two live executors. */
@@ -3418,7 +3405,7 @@ int main(int argc, char **argv) {
                   "units-entered=%" PRIu64 " units-compiled=%" PRIu64
                   " guest-instructions-compiled=%" PRIu64
                   " words-compiled=%" PRIu64
-                  " handoffs(zero-length=%" PRIu64 " of-them-at-an-svc=%" PRIu64
+                  " handoffs(zero-length=%" PRIu64
                   " refused-install=%" PRIu64
                   " sme-mode=%" PRIu64 " step=%" PRIu64 " trap=%" PRIu64
                   " cached-legacy=%" PRIu64 " tracked=%" PRIu64
@@ -3427,7 +3414,7 @@ int main(int argc, char **argv) {
                   counts.v2_entry_entered, counts.v2_entry_by_design,
                   counts.v2_not_run, seen.units_entered, seen.units_compiled,
                   seen.guest_instructions, seen.words, seen.handed_zero_length,
-                  seen.handed_zero_length_svc, seen.handed_refused, seen.handed_sme, seen.handed_step,
+                  seen.handed_refused, seen.handed_sme, seen.handed_step,
                   seen.handed_trap, seen.handed_cached, seen.handed_tracked,
                   seen.handed_tracked_single, counts.v2_lane_comparisons,
                   counts.v2_mismatches);

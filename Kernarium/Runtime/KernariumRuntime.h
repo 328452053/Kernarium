@@ -11,9 +11,10 @@
  * android_display_edges to the boot request and set_android_display_edges at
  * the end of the table; 54 adds set_background_qos at the end of the table;
  * 55 adds set_audio_media_paused at the end of the table; 56 adds
- * read_gpu_waiters at the end of the table; 57 adds the x86-64 guest flavour;
- * 58 adds the image boot request's fields to the boot request. */
-#define KERNARIUM_RUNTIME_API_VERSION 58U
+ * read_gpu_waiters at the end of the table; 57 adds set_audio_cushion and
+ * audio_cushion_command at the end of the table; 58 adds the x86-64 guest
+ * flavour; 59 adds the image boot request's fields to the boot request. */
+#define KERNARIUM_RUNTIME_API_VERSION 59U
 
 #if defined(__OBJC__)
 @class MTKView;
@@ -29,7 +30,7 @@ extern "C" {
 /* What the framework's embedded kernel boots. One framework carries exactly
  * one flavour, because the kernel ELF is fixed in its signed carrier.
  *
- * KERNARIUM_RUNTIME_GUEST_LINUX_X86_64 (runtime API 57) is a Linux guest whose
+ * KERNARIUM_RUNTIME_GUEST_LINUX_X86_64 (runtime API 58) is a Linux guest whose
  * userspace is x86-64, run on the gadget engine. It boots as a Linux guest
  * does, from rootfs_path and overlay_path, and its framework is named
  * KRuntime_X86_64_*. */
@@ -134,7 +135,7 @@ enum {
  * guest's writable layer, so a disk that must persist is never passed there
  * (the image shape below has a data disk of its own).
  *
- * Image guests (runtime API 58) supply image_path, an EROFS image that the
+ * Image guests (runtime API 59) supply image_path, an EROFS image that the
  * guest mounts read-only as its root, and data_disk_path, the guest's
  * persistent disk. The guest boots the image's own init, image_init (an
  * absolute path inside the image, or null for the kernel's own search), with no
@@ -1479,6 +1480,51 @@ typedef int (*kernarium_runtime_set_audio_background_function)(int mode);
  * ends or is gone, and when the guest is quiesced. */
 typedef int (*kernarium_runtime_set_audio_media_paused_function)(int paused);
 
+/* The longest media cushion the output accepts, in milliseconds. */
+#define KERNARIUM_RUNTIME_AUDIO_CUSHION_MAXIMUM_MS 6000U
+
+/* Sets how much sound the output may hold for the guest's media behind the
+ * screen, in milliseconds (runtime API 57), and returns 0, or -EINVAL for more
+ * than KERNARIUM_RUNTIME_AUDIO_CUSHION_MAXIMUM_MS (nothing changes). 0, the
+ * value the process starts with, leaves the output exactly as it was without
+ * the cushion. It is a level like the mode, which applies on the sound thread,
+ * which it wakes, and it stays with the process: a guest that starts later
+ * follows it.
+ *
+ * While the mode is media and the host does not hold the guest, a playback
+ * stream whose period is long (1024 frames or more: the image's deep-buffer
+ * output, not its low-latency one) counts its periods as played before the
+ * output has played them, up to this much sound ahead, and keeps the sound in
+ * buffers of its own (60 KiB for each 320 ms at 48 kHz stereo). The guest
+ * refills faster than real time until the cushion is full, so that a stall of
+ * the guest shorter than the cushion costs no sound; every completion reports
+ * the sound ahead in its latency, so the guest's position and its
+ * timestamps stay the position that is heard. The guest's last period is never
+ * counted until the next arrives (so the guest never runs out of periods and
+ * never restarts its stream), a stop of the stream plays the cushion out, and
+ * leaving the media mode for the front drains it at half of real time without
+ * a jump. In front nothing changes. */
+typedef int (*kernarium_runtime_set_audio_cushion_function)(
+    uint32_t milliseconds);
+
+enum {
+    /* The person (or the guest's session) paused the media: the output stops
+     * playing and keeps what it holds. */
+    KERNARIUM_RUNTIME_AUDIO_CUSHION_HOLD = 1,
+    /* The media plays again: the output plays on from where it stopped. */
+    KERNARIUM_RUNTIME_AUDIO_CUSHION_RESUME = 2,
+    /* A seek, a skip or a track change: the output drops the sound it holds
+     * ahead of the guest. */
+    KERNARIUM_RUNTIME_AUDIO_CUSHION_FLUSH = 3,
+};
+/* Tells the output what became of the media the cushion holds (a
+ * KERNARIUM_RUNTIME_AUDIO_CUSHION_ value; runtime API 57) and returns 0, or
+ * -EINVAL for another value. Each is a level or a count the sound thread reads
+ * on its next turn, which the call wakes. A hold stays until the resume (or
+ * until the application ends the run); it has no effect on a stream that has
+ * no cushion. */
+typedef int (*kernarium_runtime_audio_cushion_command_function)(int command);
+
 /* The value (runtime API 53) that every restart of the run carries as
  * androidboot.kernarium.edges, in the grammar of
  * kernarium_runtime_boot.android_display_edges; null or an empty string says
@@ -1556,6 +1602,8 @@ typedef struct kernarium_runtime_api {
     kernarium_runtime_set_background_qos_function set_background_qos;
     kernarium_runtime_set_audio_media_paused_function set_audio_media_paused;
     kernarium_runtime_read_gpu_waiters_function read_gpu_waiters;
+    kernarium_runtime_set_audio_cushion_function set_audio_cushion;
+    kernarium_runtime_audio_cushion_command_function audio_cushion_command;
 } kernarium_runtime_api;
 
 #if defined(__GNUC__)

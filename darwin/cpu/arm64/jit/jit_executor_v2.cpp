@@ -33,28 +33,12 @@ static_assert(v2::maximum_unit_instructions == maximum_block_instructions);
 
 namespace {
 
-/* The side records of a placed unit's cold stubs (v2_runtime.hpp). */
-void register_sites(v2::SiteTable &table, const v2::UnitBuilder &unit,
-                    const void *code) noexcept {
-  const auto base = reinterpret_cast<std::uint64_t>(code);
-  for (const auto &record : unit.sites()) {
-    v2::MemSite site;
-    site.pc = unit.pc() + 4U * std::uint64_t{record.index};
-    /* The fault and the helper leave without retiring the instruction. */
-    site.refund = static_cast<std::uint32_t>(unit.length()) - record.index;
-    site.instruction = record.instruction;
-    site.stub = base + 4U * std::uint64_t{record.stub_word};
-    site.resume = record.terminal_only
-                      ? 0U
-                      : base + 4U * std::uint64_t{record.resume_word};
-    site.helper = record.helper;
-    site.write = record.write;
-    site.span = record.span;
-    site.align = record.align;
-    site.sp_base = record.sp_base;
-    table.add(site);
-  }
+#if UML_JIT_RUNTIME_DIAGNOSTICS || UML_JIT_MEASUREMENT
+const v2::ContextEntries &original_entries() noexcept {
+  static const v2::ContextEntries entries = v2::RuntimeContext{}.entries;
+  return entries;
 }
+#endif
 
 #if UML_JIT_RUNTIME_DIAGNOSTICS
 /* A diagnostics executor counts what its units' accesses do: the context's
@@ -66,17 +50,16 @@ thread_local JitCacheValidationDiagnostics *counting = nullptr;
 thread_local void (*refill_observer)(void *) = nullptr;
 thread_local void *refill_observer_context = nullptr;
 
-const v2::ContextEntries &original_entries() noexcept {
-  static const v2::ContextEntries entries = v2::RuntimeContext{}.entries;
-  return entries;
-}
-
 v2::RefillResult counting_refill(v2::RuntimeContext *context,
                                  ::uml::memory::Tlb *tlb, std::uint64_t stub,
                                  std::uint64_t address,
                                  std::uint64_t guest_sp) noexcept {
-  if (counting != nullptr)
+  if (counting != nullptr) {
     ++counting->v2_refills;
+    if (const auto *site = context->sites.find(stub);
+        site != nullptr && site->run)
+      ++counting->v2_run_refills;
+  }
   if (refill_observer != nullptr)
     refill_observer(refill_observer_context);
   return original_entries().refill(context, tlb, stub, address, guest_sp);
@@ -91,6 +74,50 @@ std::uint64_t counting_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
 }
 #endif
 
+#if UML_JIT_MEASUREMENT
+/* A measurement executor counts the same, in the counters of the executor that
+ * is running a unit on this thread, through entries that replace the
+ * context's. A refill that did not resume is classified by the order of the
+ * original's own checks (v2_runtime.cpp), from the site it returned. */
+thread_local JitMeasurement *measuring = nullptr;
+
+v2::RefillResult measured_refill(v2::RuntimeContext *context,
+                                 ::uml::memory::Tlb *tlb, std::uint64_t stub,
+                                 std::uint64_t address,
+                                 std::uint64_t guest_sp) noexcept {
+  const auto result =
+      original_entries().refill(context, tlb, stub, address, guest_sp);
+  auto *counters = measuring;
+  if (counters == nullptr)
+    return result;
+  ++counters->v2_refills;
+  counters->v2_refill_site_records += context->sites.size();
+  if (result.resume != 0U) {
+    ++counters->v2_refill_resumed;
+    return result;
+  }
+  const auto *site = reinterpret_cast<const v2::MemSite *>(result.value);
+  if (site->helper == v2::Helper::fatal || site->resume == 0 ||
+      (site->sp_base && (guest_sp & 15U) != 0) ||
+      (address & (site->align() - 1U)) != 0U)
+    ++counters->v2_refill_term_other;
+  else if ((address & (page_size - 1U)) + site->span > page_size)
+    ++(site->run ? counters->v2_refill_term_run_cross
+                 : counters->v2_refill_term_cross);
+  else
+    ++counters->v2_refill_term_fault;
+  return result;
+}
+
+std::uint64_t measured_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
+                                const v2::MemSite *site,
+                                v2::RuntimeContext *context) noexcept {
+  if (measuring != nullptr)
+    ++measuring->v2_terminals;
+  return original_entries().terminal(cpu, tlb, site, context);
+}
+#endif
+
 } // namespace
 
 [[nodiscard]] CompiledBlock *JitExecutor::Implementation::compile_v2_block(
@@ -98,10 +125,12 @@ std::uint64_t counting_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
     std::uint64_t pc, std::span<const std::uint32_t> fetched) {
   const auto length = v2::unit_length(fetched);
   if (length == 0) {
+#if UML_JIT_MEASUREMENT
+    if (!fetched.empty())
+      count_v2_decline(measurement_, fetched[0]);
+#endif
 #if UML_JIT_RUNTIME_DIAGNOSTICS
     ++cache_validation_diagnostics_.v2_handoffs_zero_length;
-    if (!fetched.empty() && (fetched[0] & 0xffe0'001fU) == 0xd400'0001U)
-      ++cache_validation_diagnostics_.v2_handoffs_zero_length_svc;
 #endif
     return nullptr;
   }
@@ -123,14 +152,44 @@ std::uint64_t counting_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
     arena_.reset();
   }
   /* The room for the unit's stubs' records is made before the unit is placed,
-   * so that a placed unit always has them. */
-  if (!unit.ok() || !v2_context_->sites.reserve_more(unit.sites().size())) {
+   * so that a placed unit always has them. A stub carries the index of its
+   * record, which the unit is numbered with as it is placed: from the size of
+   * the table, taken here, after the recycling above, and again from the
+   * cleared table when the arena is reset below. */
+  auto &sites = v2_context_->sites;
+  if (!unit.ok()) {
 #if UML_JIT_RUNTIME_DIAGNOSTICS
     ++cache_validation_diagnostics_.v2_handoffs_refused;
 #endif
     return nullptr;
   }
-  auto installed = v2::install(arena_, unit.words(), unit.fixups());
+  if (!sites.reserve_more(unit.sites().size())) {
+    /* A table that is full recycles the cache, as a full arena does: the
+     * records go with the stubs they number. A table that could not hold the
+     * unit's records when empty would only recycle again for the next one. */
+    if (unit.sites().size() > sites.capacity()) {
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+      ++cache_validation_diagnostics_.v2_handoffs_refused;
+#endif
+      return nullptr;
+    }
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+    ++cache_validation_diagnostics_.v2_site_table_resets;
+#endif
+#if UML_JIT_MEASUREMENT
+    ++measurement_.v2_site_table_resets;
+#endif
+    clear_cache();
+    arena_.reset();
+    if (!sites.reserve_more(unit.sites().size())) {
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+      ++cache_validation_diagnostics_.v2_handoffs_refused;
+#endif
+      return nullptr;
+    }
+  }
+  auto site_base = static_cast<std::uint32_t>(sites.size());
+  auto installed = v2::install(arena_, unit, site_base);
   if (installed.status == v2::InstallStatus::arena_full) {
     /* The cache's recycling, as a full arena takes the legacy backend's. */
 #if UML_JIT_RUNTIME_DIAGNOSTICS
@@ -141,7 +200,14 @@ std::uint64_t counting_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
 #endif
     clear_cache();
     arena_.reset();
-    installed = v2::install(arena_, unit.words(), unit.fixups());
+    if (!sites.reserve_more(unit.sites().size())) {
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+      ++cache_validation_diagnostics_.v2_handoffs_refused;
+#endif
+      return nullptr;
+    }
+    site_base = static_cast<std::uint32_t>(sites.size());
+    installed = v2::install(arena_, unit, site_base);
   }
   if (installed.status != v2::InstallStatus::installed) {
 #if UML_JIT_RUNTIME_DIAGNOSTICS
@@ -149,7 +215,16 @@ std::uint64_t counting_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
 #endif
     return nullptr;
   }
-  register_sites(v2_context_->sites, unit, installed.code);
+  if (!v2::register_sites(sites, unit, installed.code, site_base)) {
+    /* The table is not the one the unit was numbered from: its stubs would
+     * name other units' records (it never is). */
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+    ++cache_validation_diagnostics_.v2_handoffs_refused;
+#endif
+    clear_cache();
+    arena_.reset();
+    return nullptr;
+  }
   const auto id = links.patches.add_unit(
       {.key = key,
        .entry = installed.code,
@@ -288,6 +363,9 @@ void JitExecutor::Implementation::v2_sync_links(unsigned long generation,
         },
         &links.patches);
     (void)cleared;
+#if UML_JIT_MEASUREMENT
+    v2_measure_retirement(cleared);
+#endif
 #if UML_JIT_RUNTIME_DIAGNOSTICS
     cache_validation_diagnostics_.v2_units_retired += units;
     cache_validation_diagnostics_.v2_indirect_clears += cleared;
@@ -340,6 +418,52 @@ void JitExecutor::Implementation::v2_forget_displaced_contexts() noexcept {
   return v2_context_->links->patches.dead(
       static_cast<v2::UnitId>(block.internal_entry));
 }
+
+#if UML_JIT_MEASUREMENT
+void JitExecutor::Implementation::v2_measure_training(
+    std::uint64_t target, std::uint64_t tag_bits, v2::UnitId owner,
+    std::uint64_t key_before) {
+  auto &links = *v2_context_->links;
+  ++measurement_.v2_probe_trains;
+  if (probe_shadow_ == nullptr)
+    probe_shadow_ = std::make_unique<v2::ProbeShadow>();
+  const auto verdict =
+      probe_shadow_->miss(target, tag_bits, owner, key_before);
+  measurement_.v2_shadow_served_2way += verdict.two_way;
+  measurement_.v2_shadow_served_8k += verdict.wide;
+  measurement_.v2_shadow_served_any += verdict.any;
+  measurement_.v2_shadow_desyncs += verdict.desync;
+  /* The entry the training replaced named another target that was still
+   * live, unless its unit has been retired since (a context that was wiped
+   * leaves such entries behind). */
+  if (key_before != 0 && key_before != (target | tag_bits)) {
+    if (verdict.prior_owner != v2::no_unit &&
+        links.patches.dead(verdict.prior_owner))
+      ++measurement_.v2_probe_displaced_dead;
+    else if ((key_before >> 48U) == (tag_bits >> 48U))
+      ++measurement_.v2_probe_displaced_same;
+    else
+      ++measurement_.v2_probe_displaced_other;
+  }
+}
+
+void JitExecutor::Implementation::v2_measure_retirement(
+    std::size_t cleared) noexcept {
+  measurement_.v2_probe_retired += cleared;
+  if (probe_shadow_ == nullptr)
+    return;
+  const auto &patches = v2_context_->links->patches;
+  probe_shadow_->retire([&patches](v2::UnitId unit) noexcept {
+    return patches.dead(unit);
+  });
+}
+
+void JitExecutor::Implementation::v2_measure_clear() noexcept {
+  ++measurement_.v2_probe_clears;
+  if (probe_shadow_ != nullptr)
+    probe_shadow_->clear();
+}
+#endif
 
 void JitExecutor::Implementation::v2_prepare_entry(
     CpuState &cpu, unsigned long generation, std::uint64_t code_changes,
@@ -406,18 +530,26 @@ void JitExecutor::Implementation::v2_prepare_entry(
       }
     }
     if (pending.indirect) {
-#if UML_JIT_MEASUREMENT
-      ++measurement_.v2_indirect_misses;
-#endif
 #if UML_JIT_RUNTIME_DIAGNOSTICS
       ++cache_validation_diagnostics_.v2_indirect_misses;
 #endif
       /* Any unit but one that only a dispatch may enter: the unit tests
        * what it needs of the dispatch at its own entry. */
+#if UML_JIT_MEASUREMENT
+      const auto key_before =
+          links.indirect
+              .entries()[v2::IndirectTable::index_of(
+                  translation_key_pc(block_key))]
+              .key;
+#endif
       if (!links.patches.dispatch_only(unit) &&
           links.indirect.train(translation_key_pc(block_key),
                                pending.tag_bits,
                                links.patches.entry_of(unit), unit)) {
+#if UML_JIT_MEASUREMENT
+        v2_measure_training(translation_key_pc(block_key), pending.tag_bits,
+                            unit, key_before);
+#endif
 #if UML_JIT_RUNTIME_DIAGNOSTICS
         ++cache_validation_diagnostics_.v2_indirect_trains;
 #endif
@@ -426,6 +558,13 @@ void JitExecutor::Implementation::v2_prepare_entry(
   }
   links.tag_bits = v2::indirect_tag_bits(links.indirect.tag_for(context),
                                          translation_key_mode(block.key));
+#if UML_JIT_MEASUREMENT
+  /* The tags ran out and the table was cleared whole. */
+  if (context.round != measured_tag_round_) {
+    measured_tag_round_ = context.round;
+    v2_measure_clear();
+  }
+#endif
   v2_context_->itab = links.indirect.entries();
   v2_context_->tag = links.tag_bits;
 }
@@ -464,20 +603,48 @@ void JitExecutor::Implementation::v2_note_exit(CpuState &cpu,
 /* A unit that holds SIMD or FP words runs with the guest's vectors in
  * q0-q31, which the trampoline loads from CpuState: the lazily loaded image
  * is made current first, and the guest's FP environment is live in the
- * host's registers where the unit computes in floating point, as a legacy
- * block's is (the dispatch's restore commits it at the end of the run). The
- * flags say which of the two the dispatch set up: a unit entered by a link or
- * an indirect hit tests them at its entry, and leaves before it ran anything
- * when they are not what it needs. */
+ * host's registers where a word of the unit reads FPCR or writes FPSR, as a
+ * legacy block's is (the dispatch's restore commits it at the end of the
+ * run). The flags say which of the two the dispatch set up: a unit entered by
+ * a link or an indirect hit tests them at its entry, and leaves before it ran
+ * anything when they are not what it needs.
+ *
+ * A dispatch that sets up what a unit does not need costs a guard exit when
+ * the next unit does, so two things carry over. The vectors stay loaded for
+ * the next few dispatches after a unit that held them (the trampoline moves
+ * them as it does for that unit), only while the guest's image is already
+ * loaded: a unit with no SIMD&FP word never loads the deferred image of a
+ * thread that has none, and the window ends with the run, a change of vCPU
+ * and the cache. The environment is advertised when the guest's pair is
+ * already physically installed (gadget_fp_active: the previous unit's, an
+ * ahead-of-time step's, a legacy block's), but only with the vectors, which
+ * the entry test of a unit that needs it relies on (the flag implies loaded
+ * vectors), and never in the AArch32 engine's Standard mode (a32_fp_standard,
+ * which the guest's FPCR does not describe). */
 void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
                                                       const CompiledBlock &block) {
   v2_context_->flags = 0;
-  if (!block.accesses_fp_state)
+  if (block.accesses_fp_state) {
+    v2_vectors_warm_ = v2_vector_window;
+  } else if (v2_vectors_warm_ != 0U && cpu.fp_loaded) {
+    --v2_vectors_warm_;
+#if UML_JIT_MEASUREMENT
+    ++measurement_.v2_warm_vector_dispatches;
+#endif
+  } else {
+    v2_vectors_warm_ = 0;
     return;
+  }
   cpu.access_fp_state();
   v2_context_->flags = UML_V2_FLAG_VECTORS;
   if (block.native_fp) {
+    /* The Standard mode that an AArch32 block left is not the guest's FPCR:
+     * the environment starts again from the guest's. */
+    if (cpu.gadget_fp_active && cpu.a32_fp_standard != 0U)
+      arm64::restore_native_fp_environment(cpu);
     activate_native_fp_environment(cpu);
+    v2_context_->flags |= UML_V2_FLAG_NATIVE_FP;
+  } else if (cpu.gadget_fp_active && cpu.a32_fp_standard == 0U) {
     v2_context_->flags |= UML_V2_FLAG_NATIVE_FP;
   }
 }
@@ -498,14 +665,20 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
     const std::uint64_t needs =
         (block.accesses_fp_state ? std::uint64_t{UML_V2_FLAG_VECTORS} : 0U) |
         (block.native_fp ? std::uint64_t{UML_V2_FLAG_NATIVE_FP} : 0U);
-    if (measured_exit_pc_ == cpu.pc && (needs & ~measured_exit_flags_) != 0U)
+    if (measured_exit_pc_ == cpu.pc && (needs & ~measured_exit_flags_) != 0U) {
       ++measurement_.v2_guard_exits;
+      measurement_.v2_guard_exits_vectors +=
+          (needs & ~measured_exit_flags_ & UML_V2_FLAG_VECTORS) != 0U;
+    }
     measured_exit_pc_ = ~std::uint64_t{0};
   }
 #endif
   const auto *code = reinterpret_cast<const void *>(callable_address(
       reinterpret_cast<const void *>(block.function)));
   prepare_v2_fp_state(cpu, block);
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+  cache_validation_diagnostics_.v2_dispatch_flags = v2_context_->flags;
+#endif
   v2_context_->deferred_exclusive = 0;
   v2_context_->site = nullptr;
   v2_context_->indirect_miss = 0;
@@ -529,6 +702,11 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
   refill_observer = v2_on_refill_;
   refill_observer_context = v2_on_refill_context_;
 #endif
+#if UML_JIT_MEASUREMENT
+  if (v2_context_->entries.refill != &measured_refill)
+    v2_context_->entries = {&measured_refill, &measured_terminal};
+  measuring = &measurement_;
+#endif
   /* The AOT step never chains and runs only what the unit holds. */
   const auto result = v2::enter(cpu, tlb_, *v2_context_, code,
                                 block.instruction_count, one_block, tracked);
@@ -536,10 +714,21 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
   counting = nullptr;
   refill_observer = nullptr;
 #endif
+#if UML_JIT_MEASUREMENT
+  measuring = nullptr;
+#endif
   debug_check_host_streaming_state(host_capabilities_);
   const auto [event, retired] = unpack_jit_result(result);
   executed = retired;
 #if UML_JIT_MEASUREMENT
+  measurement_.v2_probe_hits_host += v2_context_->probe_hits & 0xffffU;
+  measurement_.v2_probe_hits_frame += v2_context_->probe_hits >> 16U;
+  v2_context_->probe_hits = 0;
+  /* A miss is counted where the unit left, not where the dispatcher trains:
+   * one that ends elsewhere (the unit it led to is declined and legacy runs it,
+   * a fetch fault) is a miss all the same. */
+  if (v2_context_->indirect_miss != 0U)
+    ++measurement_.v2_indirect_misses;
   /* An exit that is no link site, indirect miss or charge that failed (a
    * run whose budget is spent retired nearly all of it). */
   if (event == Event::continued && v2_context_->site == nullptr &&
