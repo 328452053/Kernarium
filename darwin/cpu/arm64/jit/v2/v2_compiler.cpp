@@ -439,7 +439,8 @@ void lower_branch(UnitBuilder &unit, std::uint32_t word, const Decoded &decoded,
 		/* A target in a host register that BLR leaves alone is probed in
 		 * the table of indirect targets, in place; any other is moved to
 		 * scratch0 first (it is read before BLR writes the link register)
-		 * and left to the dispatcher. */
+		 * and probed there. XZR is the target 0, which no entry names: it
+		 * leaves for the dispatcher. */
 		if (guest_in_host(rn) && !(links && rn == 30U)) {
 			if (links)
 				unit.load_constant(30, pc + 4U);
@@ -454,7 +455,10 @@ void lower_branch(UnitBuilder &unit, std::uint32_t word, const Decoded &decoded,
 			unit.emit(encode::move_x(scratch0, rn));
 		if (decoded.kind == Kind::branch_register_link)
 			unit.load_constant(30, pc + 4U);
-		unit.exit_register(ExitKind::end, index);
+		if (rn == 31U)
+			unit.exit_register(ExitKind::end, index);
+		else
+			unit.exit_indirect(ExitKind::end, index, scratch0);
 		return;
 	}
 	case Kind::data_processing:

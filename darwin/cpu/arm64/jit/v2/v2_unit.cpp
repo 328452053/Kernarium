@@ -179,7 +179,7 @@ void UnitBuilder::exit_indirect(ExitKind kind, std::uint32_t index,
 {
 	const auto row = exit_row(kind);
 	if (!thunk_has_exit(row.event) || row.resume != Resume::target ||
-	    !guest_in_host(host)) {
+	    (!guest_in_host(host) && host != scratch0)) {
 		failed_ = true;
 		return;
 	}
@@ -192,23 +192,51 @@ void UnitBuilder::exit_indirect(ExitKind kind, std::uint32_t index,
 	 * misaligned target differs in its low bits from any key that was
 	 * trained; an entry that was never trained or was cleared is zero, and
 	 * the tag is not. No instruction here sets the flags. */
-	emit(encode::load_pair(scratch0, scratch2, 31, UML_V2_SLOT_ITAB));
-	emit(encode::ubfx(scratch1, host, 48, 16));
-	const auto high = emit_forward(encode::compare_nonzero(scratch1),
+	std::size_t high;
+	std::size_t differs;
+	if (host == scratch0) {
+		/* The target is in T0 and no other register holds it: all of bits
+		 * 63:48 are tested before the tag is merged over them, T2 keeps the
+		 * key so that the target is whole again on a miss, and T0 is not
+		 * written before the probe can no longer leave with it. */
+		emit(encode::ubfx(scratch1, scratch0, 48, 16));
+		high = emit_forward(encode::compare_nonzero(scratch1),
+				    FixupKind::condition19);
+		emit(encode::load_pair(scratch1, scratch2, 31, UML_V2_SLOT_ITAB));
+		emit(encode::orr_x(scratch2, scratch2, scratch0));
+		emit(encode::eor_shifted_right(scratch0, scratch0, scratch0,
+					       indirect_fold_shift));
+		emit(encode::ubfx(scratch0, scratch0, indirect_index_shift,
+				  indirect_index_bits));
+		emit(encode::add_shifted(scratch1, scratch1, scratch0, 4));
+		emit(encode::load_pair(scratch0, scratch1, scratch1, 0));
+		emit(encode::eor_shifted_right(scratch0, scratch0, scratch2, 0));
+		differs = emit_forward(encode::compare_nonzero(scratch0),
 				       FixupKind::condition19);
-	emit(encode::eor_shifted_right(scratch1, host, host, indirect_fold_shift));
-	emit(encode::ubfx(scratch1, scratch1, indirect_index_shift,
-			  indirect_index_bits));
-	emit(encode::add_shifted(scratch0, scratch0, scratch1, 4));
-	emit(encode::orr_x(scratch2, scratch2, host));
-	emit(encode::load_pair(scratch1, scratch0, scratch0, 0));
-	emit(encode::eor_shifted_right(scratch1, scratch1, scratch2, 0));
-	const auto differs = emit_forward(encode::compare_nonzero(scratch1),
-					  FixupKind::condition19);
-	emit(encode::branch_register(scratch0));
-	bind_forward(high);
-	bind_forward(differs);
-	emit(encode::move_x(scratch0, host));
+		emit(encode::branch_register(scratch1));
+		bind_forward(differs);
+		emit(encode::ubfx(scratch0, scratch2, 0, 48));
+		bind_forward(high);
+	} else {
+		emit(encode::load_pair(scratch0, scratch2, 31, UML_V2_SLOT_ITAB));
+		emit(encode::ubfx(scratch1, host, 48, 16));
+		high = emit_forward(encode::compare_nonzero(scratch1),
+				    FixupKind::condition19);
+		emit(encode::eor_shifted_right(scratch1, host, host,
+					       indirect_fold_shift));
+		emit(encode::ubfx(scratch1, scratch1, indirect_index_shift,
+				  indirect_index_bits));
+		emit(encode::add_shifted(scratch0, scratch0, scratch1, 4));
+		emit(encode::orr_x(scratch2, scratch2, host));
+		emit(encode::load_pair(scratch1, scratch0, scratch0, 0));
+		emit(encode::eor_shifted_right(scratch1, scratch1, scratch2, 0));
+		differs = emit_forward(encode::compare_nonzero(scratch1),
+				       FixupKind::condition19);
+		emit(encode::branch_register(scratch0));
+		bind_forward(high);
+		bind_forward(differs);
+		emit(encode::move_x(scratch0, host));
+	}
 	const auto word = count_;
 	emit(encode::branch);
 	if (!fixups_.add({.word = static_cast<std::uint16_t>(word),

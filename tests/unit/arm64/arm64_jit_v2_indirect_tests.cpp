@@ -91,6 +91,25 @@ void require_same_step(const Step &legacy, const Step &v2_step)
 	require(v2_step.pc == legacy.pc);
 }
 
+void write_mapped32(unsigned long generation, std::uint64_t address,
+		    std::uint32_t value)
+{
+	void *destination = nullptr;
+	require(darwin_uml_static_vm_translate(generation, address,
+					       DARWIN_UML_STATIC_WRITE,
+					       &destination) ==
+		DARWIN_UML_STATIC_TRANSLATED);
+	std::memcpy(destination, &value, sizeof(value));
+}
+
+/* A word of the program rewritten, and the change published. */
+void change_code(unsigned long generation, std::uint64_t address,
+		 std::uint32_t value)
+{
+	write_mapped32(generation, address, value);
+	darwin_uml_static_vm_invalidate_code(address);
+}
+
 /* The entry of a target as the rows' model computes it, written out here
  * rather than taken from the table, so that a change of the function is a
  * change of this row too. */
@@ -270,6 +289,289 @@ void the_probe_and_the_trainer_agree_on_every_entry()
 	require(misses == expected_misses);
 }
 
+/* ---- branches through a register that no host register holds ------------ */
+
+/* BR, BLR and RET through x<rn>. */
+enum class Branch : unsigned { br, blr, ret };
+
+[[nodiscard]] constexpr std::uint32_t branch_word(Branch kind,
+						  unsigned rn) noexcept
+{
+	switch (kind) {
+	case Branch::br:
+		return 0xd61f'0000U | (rn << 5U);
+	case Branch::blr:
+		return 0xd63f'0000U | (rn << 5U);
+	case Branch::ret:
+		return 0xd65f'0000U | (rn << 5U);
+	}
+	return 0;
+}
+
+constexpr std::array<unsigned, 9> frame_registers{18, 23, 24, 25, 26,
+						  27, 28, 29, 30};
+/* The registers the branch reads from the frame (the virtual ones) and x30,
+ * which BLR writes. */
+constexpr std::uint32_t mov_x0_x30 = 0xaa1e'03e0U;
+constexpr std::uint64_t function_at = 0x1000;
+
+/* The function the branches go to: x0 = x30 (the link register the branch left),
+ * then a system call, so that a run shows the link register's value at the
+ * target's first instruction. */
+void put_probe_function(Image &image, std::uint64_t target)
+{
+	image.put(target - code_base, {mov_x0_x30, svc});
+}
+
+[[nodiscard]] arm64::CpuState through(unsigned rn, std::uint64_t target)
+{
+	arm64::CpuState cpu{};
+	cpu.pc = code_base;
+	cpu.registers[rn] = target;
+	cpu.registers[30] = rn == 30 ? target : 0x7777'0000ULL;
+	return cpu;
+}
+
+void require_same_state(const Step &legacy, const Step &v2_step)
+{
+	require_same_step(legacy, v2_step);
+	require(v2_step.cpu.registers == legacy.cpu.registers);
+	require(v2_step.cpu.sp == legacy.cpu.sp);
+}
+
+/* A branch through each register the frame holds, and BLR x30, trains the
+ * table when it misses and enters the target from the table when it hits,
+ * the same way as one through a host register; the link register BLR writes is
+ * the return address on both, and BLR x30 reads x30 before it. */
+void a_branch_through_a_frame_register_probes_the_table()
+{
+	for (const auto kind : {Branch::br, Branch::blr, Branch::ret}) {
+		for (const auto rn : frame_registers) {
+			/* RET x30 and BR x30 already probed: the row still runs them as
+			 * the control that the harness is right. */
+			const auto target = at(function_at);
+			Image image;
+			image.put(0, {branch_word(kind, rn)});
+			put_probe_function(image, target);
+			Step script[2][3];
+			for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
+				Machine machine{next_generation++, image.words, data_pages,
+						true, 4};
+				auto executor = make_with(backend);
+				const auto index = backend == JitBackend::v2 ? 1 : 0;
+				for (int run_index = 0; run_index < 3; ++run_index) {
+					auto cpu = through(rn, target);
+					script[index][run_index] = step(executor, machine, cpu);
+				}
+			}
+			for (int run_index = 0; run_index < 3; ++run_index)
+				require_same_state(script[0][run_index], script[1][run_index]);
+			/* x0 is the link register the target saw: the old x30 for BR and RET,
+			 * the return address for BLR. */
+			const auto link = kind == Branch::blr ? at(4)
+							      : (rn == 30 ? target : 0x7777'0000ULL);
+			require(script[1][0].x0 == link && script[1][2].x0 == link);
+			if (kind == Branch::blr)
+				require(script[1][2].cpu.registers[30] == at(4));
+			/* The first run missed and trained, the others hit: the chain is one
+			 * dispatch, the table is not asked again. */
+			require(script[1][0].counts.indirect_misses == 1 &&
+				script[1][0].counts.indirect_trains == 1);
+			for (int run_index = 1; run_index < 3; ++run_index) {
+				require(script[1][run_index].counts.indirect_misses == 0 &&
+					script[1][run_index].counts.indirect_trains == 0);
+				require(script[1][run_index].dispatches == 1);
+			}
+		}
+	}
+}
+
+/* A target no entry may name, through each frame register, BLR x30 included,
+ * with the guest's top-byte ignore on and off: a tag in the top byte, a bit of the
+ * tag field of the key (the bits that the dispatch's own tag and mode occupy in
+ * a key, 48 to 63, each of them), and bits above 47 together. After the
+ * table was trained for the clean target in the same mode, the run is the
+ * dispatcher's ordinary fetch, the same as the legacy backend's, and runs none
+ * of the trained code. */
+void a_target_no_entry_may_name_is_the_dispatchers_through_a_frame_register()
+{
+	std::vector<std::uint64_t> bad;
+	bad.push_back(tag);
+	for (unsigned bit = 48; bit < 64; ++bit)
+		bad.push_back(std::uint64_t{1} << bit);
+	bad.push_back(std::uint64_t{0x1ff} << 51U);
+	bad.push_back(std::uint64_t{0xffff} << 48U);
+	const auto clean = at(function_at);
+	for (const bool tbi : {false, true}) {
+		for (const auto rn : frame_registers) {
+			for (const auto kind : {Branch::br, Branch::blr}) {
+				Image image;
+				image.put(0, {branch_word(kind, rn)});
+				put_probe_function(image, clean);
+				for (const auto extra : bad) {
+					Step result[2];
+					for (const auto backend :
+					     {JitBackend::legacy, JitBackend::v2}) {
+						Machine machine{next_generation++, image.words,
+								data_pages, true, 4};
+						auto executor = make_with(backend);
+						/* The table holds the clean target in this mode. */
+						for (int run_index = 0; run_index < 2; ++run_index) {
+							auto cpu = through(rn, clean);
+							cpu.tbi_enabled = tbi;
+							(void)step(executor, machine, cpu);
+						}
+						auto cpu = through(rn, clean | extra);
+						cpu.tbi_enabled = tbi;
+						result[backend == JitBackend::v2 ? 1 : 0] =
+							step(executor, machine, cpu);
+					}
+					require_same_state(result[0], result[1]);
+					require(result[1].event == Event::memory_fault);
+					require(result[1].x0 == 0);
+					/* None of it trained the table, and no hit ran. */
+					require(result[1].counts.indirect_trains == 0);
+				}
+			}
+		}
+	}
+}
+
+/* A misaligned target never matches the aligned target a unit trained, through
+ * each frame register: the PC alignment fault is the legacy backend's. */
+void a_misaligned_target_through_a_frame_register_is_the_dispatchers()
+{
+	const auto clean = at(function_at);
+	for (const auto rn : frame_registers) {
+		for (const std::uint64_t offset : {1U, 2U, 3U}) {
+			Image image;
+			image.put(0, {branch_word(Branch::br, rn)});
+			put_probe_function(image, clean);
+			Step result[2];
+			for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
+				Machine machine{next_generation++, image.words, data_pages,
+						true, 4};
+				auto executor = make_with(backend);
+				for (int run_index = 0; run_index < 2; ++run_index) {
+					auto cpu = through(rn, clean);
+					(void)step(executor, machine, cpu);
+				}
+				auto cpu = through(rn, clean + offset);
+				result[backend == JitBackend::v2 ? 1 : 0] =
+					step(executor, machine, cpu);
+			}
+			require_same_state(result[0], result[1]);
+			require(result[1].x0 == 0 && result[1].counts.indirect_trains == 0);
+		}
+	}
+}
+
+/* BLR x30 keeps the old x30 as the target on a hit and on a miss: the branch
+ * goes to what x30 held, and x30 holds the return address when the target
+ * runs. */
+void blr_x30_goes_to_the_old_x30_and_leaves_the_return_address()
+{
+	const auto target = at(function_at);
+	Image image;
+	image.put(0, {add_x0(4), branch_word(Branch::blr, 30)});
+	put_probe_function(image, target);
+	Step script[2][2];
+	for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
+		Machine machine{next_generation++, image.words, data_pages, true, 4};
+		auto executor = make_with(backend);
+		for (int run_index = 0; run_index < 2; ++run_index) {
+			auto cpu = through(30, target);
+			script[backend == JitBackend::v2 ? 1 : 0][run_index] =
+				step(executor, machine, cpu);
+		}
+	}
+	for (int run_index = 0; run_index < 2; ++run_index) {
+		require_same_state(script[0][run_index], script[1][run_index]);
+		/* x0 was 4 before the branch, then the target moved x30 into it. */
+		require(script[1][run_index].x0 == at(8));
+		require(script[1][run_index].cpu.registers[30] == at(8));
+	}
+	require(script[1][0].counts.indirect_misses == 1);
+	require(script[1][1].counts.indirect_misses == 0 &&
+		script[1][1].dispatches == 1);
+}
+
+/* The unit a frame register's branch trained for is retired by a change to its
+ * code: the next branch to it misses, and runs the new code, not the old unit. */
+void a_retired_target_is_not_entered_from_a_frame_register_branch()
+{
+	const auto target = at(function_at);
+	for (const auto rn : {unsigned{18}, unsigned{24}, unsigned{29}, unsigned{30}}) {
+		Image image;
+		image.put(0, {rn == 30 ? branch_word(Branch::blr, rn)
+				       : branch_word(Branch::br, rn)});
+		image.put(function_at, {add_x0(1), svc});
+		Step script[2][4];
+		for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
+			Machine machine{next_generation++, image.words, data_pages, true,
+					4};
+			auto executor = make_with(backend);
+			const auto index = backend == JitBackend::v2 ? 1 : 0;
+			for (int run_index = 0; run_index < 2; ++run_index) {
+				auto cpu = through(rn, target);
+				script[index][run_index] = step(executor, machine, cpu);
+			}
+			change_code(machine.generation(), target, add_x0(8));
+			for (int run_index = 2; run_index < 4; ++run_index) {
+				auto cpu = through(rn, target);
+				script[index][run_index] = step(executor, machine, cpu);
+			}
+		}
+		for (int run_index = 0; run_index < 4; ++run_index)
+			require_same_step(script[0][run_index], script[1][run_index]);
+		require(script[1][1].x0 == 1 && script[1][2].x0 == 8 &&
+			script[1][3].x0 == 8);
+		/* The hit before the change, and after it a miss that trained the
+		 * rewritten unit, which the next run hit. */
+		require(script[1][1].counts.indirect_misses == 0);
+		require(script[1][2].counts.units_retired == 1 &&
+			script[1][2].counts.indirect_clears == 1 &&
+			script[1][2].counts.indirect_misses == 1 &&
+			script[1][2].counts.indirect_trains == 1);
+		require(script[1][3].counts.indirect_misses == 0);
+	}
+}
+
+/* An entry that one address space trained is not one in another, whichever
+ * register the branch reads: the second space's code runs. */
+void a_frame_register_branch_does_not_hit_an_entry_of_another_address_space()
+{
+	const auto target = at(function_at);
+	for (const auto rn : {unsigned{23}, unsigned{26}, unsigned{30}}) {
+		Image first;
+		first.put(0, {rn == 30 ? branch_word(Branch::blr, rn)
+				       : branch_word(Branch::br, rn)});
+		first.put(function_at, {add_x0(2), svc});
+		Image second = first;
+		second.put(function_at, {add_x0(6), svc});
+		Step script[2][3];
+		for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
+			Machine one{next_generation++, first.words, data_pages, true, 4};
+			Machine other{next_generation++, second.words, data_pages, true,
+				      4};
+			auto executor = make_with(backend);
+			const auto index = backend == JitBackend::v2 ? 1 : 0;
+			for (int run_index = 0; run_index < 2; ++run_index) {
+				auto cpu = through(rn, target);
+				script[index][run_index] = step(executor, one, cpu);
+			}
+			auto cpu = through(rn, target);
+			script[index][2] = step(executor, other, cpu);
+		}
+		for (int run_index = 0; run_index < 3; ++run_index)
+			require_same_step(script[0][run_index], script[1][run_index]);
+		require(script[1][1].x0 == 2 && script[1][2].x0 == 6);
+		require(script[1][1].counts.indirect_misses == 0);
+		require(script[1][2].counts.indirect_misses == 1 &&
+			script[1][2].counts.indirect_trains == 1);
+	}
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -284,6 +586,12 @@ int main(int argc, char **argv)
 	ROW(two_targets_a_page_and_sixteen_kib_apart_stay_trained);
 	ROW(a_fold_collision_is_a_miss_and_never_a_wrong_jump);
 	ROW(the_probe_and_the_trainer_agree_on_every_entry);
+	ROW(a_branch_through_a_frame_register_probes_the_table);
+	ROW(a_target_no_entry_may_name_is_the_dispatchers_through_a_frame_register);
+	ROW(a_misaligned_target_through_a_frame_register_is_the_dispatchers);
+	ROW(blr_x30_goes_to_the_old_x30_and_leaves_the_return_address);
+	ROW(a_retired_target_is_not_entered_from_a_frame_register_branch);
+	ROW(a_frame_register_branch_does_not_hit_an_entry_of_another_address_space);
 	if (rows_run == 0) {
 		std::fprintf(stderr, "no row matches \"%s\"\n", only_row);
 		return 1;
