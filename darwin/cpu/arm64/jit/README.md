@@ -362,9 +362,10 @@ family's lowering; these contracts span them.
 `-DUML_JIT_MEASUREMENT=ON` at configure compiles `jit_measurement.{hpp,cpp}`
 into the executor a product links: counters of the guest instructions each
 path retires (v2 units, legacy blocks, the ahead-of-time series and its
-steps), the cost of compiling on each backend, how often each table
-recycled the cache, and the links v2 made and refused (by whether the
-target is of another mode), the indirect misses and the (estimated) exits at
+steps), the dispatcher's entries, the series' calls, the entries they made and
+those that ran out their budget, the cost of compiling on each backend, how
+often each table recycled the cache, and the links v2 made and refused (by
+whether the target is of another mode), the indirect misses and the (estimated) exits at
 a unit's entry test, the dispatches that begin under a held reservation with
 what they retired, by whether the unit has stores, the entries of v2's
 memory slow path with the reason each one that did not resume left through the
