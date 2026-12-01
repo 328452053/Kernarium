@@ -929,6 +929,19 @@ memory-heavy single-core workloads, so a shorter probe is a general saving.
 | Keep the vector registers in the host across links as the core registers are | Not built. Vector spills and fills are a few percent of executed host instructions, for a fixed binding of the A64 compiler's dynamic vector residency and every helper that reads the vectors. |
 | Fold the alignment test into the tag compare | Not built. The alignment test is a small share of the executed host instructions, not a gain a paired run resolves. |
 
+## AArch32 JIT: second round of a 32-bit CPU benchmark
+
+Each fix was a one-fix build of the product against the base on the 1-vCPU
+single-core workloads, in alternating order, at least four runs a side, and kept only
+above a stated gain on the workloads it targets and with no workload outside
+the runs' own range.
+
+| Attempt | Disposition and lesson |
+| --- | --- |
+| Keep the odd double-precision registers in host registers across a run of VFP instructions | Accepted. An odd D register is the high half of a Q register, which has no host register of its own, so every double-precision operation on it moved the value through scratch (a DUP in, the operation, an INS back) and a chain of them waited on that latency. Odd D registers now take write-back copies in the vector slots a block leaves free, written back at spill, side exit, helper call, fault and block exit. The workloads that lean on doubles gained a third and more, and the rest stayed within their runs' range. The cost is the aliasing contract: every Q read or write and every S access that overlaps a copy has a rule, which random programs against the gadget engine hold exact. |
+| Lower register-controlled shifts without a flag-setting instruction, so the guest's live flags stay in the host | Rejected and reverted. The old lowering compared the amount with 32, which clobbered the host flags and sent live guest flags through memory around the shift. The shift-heavy workload moved by under 1%, inside the base's run-to-run range. Count how often a block holds the exact pattern (live flags, then a shift by register) before lowering for it. |
+| Hoist the Advanced SIMD float guard's constants and its rounding-mode test to once per block | Rejected on an upper bound, nothing built. A probe that holds the four constants in vector registers for the block and drops the rounding-mode test altogether (unsafe, so it bounds the real change from above) gained 2.3% on the workload that runs the guarded operations most, below the 2.4% line, and cost another workload 2.6% by taking four of the block's resident vector slots. Bound a hoist with the probe that removes the work before building the safe form. |
+
 ## AArch32: AES-XTS and Face Detection
 
 With the JIT well behind aarch64 single-core, AES-XTS and Face Detection were
