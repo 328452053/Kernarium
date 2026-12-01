@@ -177,6 +177,21 @@ void these_words_are_lowered()
 		Word{0xd53b'4420U, "mrs x0, fpsr"},
 		Word{0xd51b'4420U, "msr fpsr, x0"},
 		Word{0xd50b'7420U, "dc zva, x0"},
+		Word{0xd400'0001U, "svc #0"},
+		Word{0xd41f'ffe1U, "svc #0xffff"},
+		Word{0xd420'0000U, "brk #0"},
+		Word{0xd43f'ffe0U, "brk #0xffff"},
+		Word{0xd50b'7520U, "ic ivau, x0"},
+		Word{0xd50b'753fU, "ic ivau, xzr"},
+		Word{0xd50b'753eU, "ic ivau, x30"},
+		Word{0xd53b'4200U, "mrs x0, nzcv"},
+		Word{0xd53b'421fU, "mrs xzr, nzcv"},
+		Word{0xd51b'4200U, "msr nzcv, x0"},
+		Word{0xd51b'421fU, "msr nzcv, xzr"},
+		Word{0xd50b'7b20U, "dc cvau, x0"},
+		Word{0xd50b'7a20U, "dc cvac, x0"},
+		Word{0xd50b'7e20U, "dc civac, x0"},
+		Word{0xd50b'7b3fU, "dc cvau, xzr"},
 	};
 	for (const auto &word : words) {
 		if (!v2::lowers(word.word))
@@ -189,11 +204,11 @@ void these_words_are_left_to_the_legacy_backend()
 {
 	const std::array words{
 		/* Words v2 has no lowering for yet. */
-		Word{0xd400'0001U, "svc #0"},
-		Word{0xd420'0000U, "brk #0"},
 		Word{0xd503'305fU, "clrex"},
-		Word{0xd50b'7520U, "ic ivau, x0"},
-		Word{0xd50b'7b20U, "dc cvau, x0"},
+		/* The exception words that are not SVC and BRK. */
+		Word{0xd400'0002U, "hvc #0"},
+		Word{0xd400'0003U, "smc #0"},
+		Word{0xd440'0000U, "hlt #0"},
 		Word{0xd53b'e040U, "mrs x0, cntvct_el0"},
 		Word{0xd503'323fU, "dsb nxs"},
 		Word{0xd503'31ffU, "sb with a nonzero option"},
@@ -215,9 +230,6 @@ void these_words_are_left_to_the_legacy_backend()
 		Word{0xf862'6c20U, "ldraa x0, [x1, #0]!"},
 		Word{0xf9c0'0000U, "load/store size 3, opc 3"},
 		Word{0xb9c0'0000U, "load/store size 2, opc 3"},
-		Word{0xd53b'4200U, "mrs x0, nzcv"},
-		Word{0xd51b'4200U, "msr nzcv, x0"},
-		Word{0x1ac0'4000U, "crc32b w0, w0, w0"},
 		Word{0x1ac0'6000U, "smax w0, w0, w0"},
 		Word{0x11c0'0000U, "smax w0, w0, #0"},
 		Word{0xdac0'2000U, "abs x0, x0"},
@@ -266,6 +278,8 @@ void a_unit_ends_at_a_branch_and_before_a_word_that_is_not_lowered()
 {
 	constexpr std::uint32_t add = 0x9100'0400U;
 	constexpr std::uint32_t svc = 0xd400'0001U;
+	constexpr std::uint32_t brk = 0xd420'0000U;
+	constexpr std::uint32_t clrex = 0xd503'305fU;
 	/* LDXR: exclusive, so the legacy backend's. */
 	constexpr std::uint32_t load = 0xc85f'7c00U;
 	constexpr std::uint32_t branch = 0x1400'0004U;
@@ -274,10 +288,15 @@ void a_unit_ends_at_a_branch_and_before_a_word_that_is_not_lowered()
 		return v2::unit_length(words);
 	};
 	require(length({}) == 0);
-	require(length({svc}) == 0);
+	require(length({clrex}) == 0);
+	/* SVC and BRK end their unit, with the words before them in it. */
+	require(length({svc}) == 1 && length({brk}) == 1);
+	require(v2::ends_unit(svc) && v2::ends_unit(brk));
+	require(length({add, add, svc, add}) == 3);
+	require(length({add, brk, add}) == 2);
+	require(length({add, add, clrex, add}) == 2);
 	require(length({load, add}) == 0);
 	require(length({add}) == 1);
-	require(length({add, add, svc, add}) == 2);
 	require(length({add, load, add}) == 1);
 	require(length({add, branch, add}) == 2);
 	require(length({branch}) == 1);
@@ -321,7 +340,8 @@ void a_unit_goes_on_past_conditional_branches_up_to_the_sixth()
 	require(length({add, cbz, add, tbnz, add, b_eq, add}) == 7);
 	require(length({add, b_al, add}) == 2);
 	require(length({add, b_nv, add}) == 2);
-	require(length({add, cbz, svc, add}) == 2);
+	require(length({add, cbz, svc, add}) == 3);
+	require(length({cbz, add, cbz, svc, add}) == 4);
 	require(length({cbz, msr_fpcr, add}) == 2);
 	/* The sixth conditional ends the unit and the seventh begins another. */
 	require(length({cbz, add, cbz, add, cbz, add, cbz, add, cbz, add, cbz, add,
@@ -1111,8 +1131,9 @@ void an_isb_leaves_at_the_next_instruction_when_the_code_changed()
 
 /* The test of what the dispatch set up that follows a unit's charge: a unit
  * that holds SIMD&FP words keeps the two words after the charge for it, and
- * tests the vectors' flag, or the native FP flag where it computes in
- * floating point. Another unit has no such words. */
+ * tests the vectors' flag, or the native FP flag where a word reads or sets the
+ * guest FPCR or FPSR (floating point, and the saturating integer words that set
+ * the saturation flag). Another unit has no such words. */
 void a_unit_that_holds_simd_or_fp_words_tests_the_dispatch_flags_at_its_entry()
 {
 	struct Case final {
@@ -1129,9 +1150,13 @@ void a_unit_that_holds_simd_or_fp_words_tests_the_dispatch_flags_at_its_entry()
 		Case{0xd503'201fU, -1, "nop"},
 		Case{0x1400'0004U, -1, "b .+16"},
 		Case{0x1e61'2800U, 1, "fadd d0, d0, d1"},
-		Case{0x4ea1'1c20U, 1, "mov v0.16b, v1.16b"},
+		Case{0x4ea1'1c20U, 0, "mov v0.16b, v1.16b"},
+		Case{0x4ea2'8420U, 0, "add v0.4s, v1.4s, v2.4s"},
+		Case{0x4ea2'0c20U, 1, "sqadd v0.4s, v1.4s, v2.4s"},
+		Case{0x4ea0'3820U, 1, "suqadd v0.4s, v1.4s"},
+		Case{0x4e22'd420U, 1, "fadd v0.4s, v1.4s, v2.4s"},
 		Case{0x9e62'0000U, 1, "scvtf d0, x0"},
-		Case{0x9e66'0000U, 1, "fmov x0, d0"},
+		Case{0x9e66'0000U, 0, "fmov x0, d0"},
 		Case{0x1e61'2000U, 1, "fcmp d0, d1"},
 		Case{0x3dc0'0000U, 0, "ldr q0, [x0]"},
 		Case{0x3d80'0000U, 0, "str q0, [x0]"},
@@ -1252,11 +1277,57 @@ void a_unit_that_holds_the_vectors_needs_the_words_for_the_test()
 	require(!twice.ok());
 }
 
+/* An exit names an instruction of its unit: the refund is the words after it
+ * (and it too when it does not retire), so an exit past the unit's last word is
+ * one the builder cannot make right. It fails the builder, whichever way the
+ * exit leaves, rather than emit a refund of a negative count. */
+void an_exit_past_the_end_of_its_unit_fails_the_builder()
+{
+	using v2::ExitKind;
+	constexpr std::uint32_t length = 4;
+	constexpr std::uint64_t target = unit_pc + 0x100;
+	/* The exits that retire their word: the last word is the last they can
+	 * name. */
+	for (const auto kind : {ExitKind::conditional, ExitKind::end, ExitKind::system_call,
+				ExitKind::breakpoint, ExitKind::illegal, ExitKind::semantic,
+				ExitKind::code_changed}) {
+		for (const std::uint32_t index : {length - 1U, length, length + 1U, 1000U}) {
+			const bool valid = index < length;
+			v2::UnitBuilder direct{unit_pc, length};
+			direct.exit(kind, index, target);
+			require(direct.ok() == valid);
+			v2::UnitBuilder through_register{unit_pc, length};
+			through_register.exit_register(kind, index);
+			require(through_register.ok() == valid);
+			if (kind == ExitKind::conditional || kind == ExitKind::end) {
+				v2::UnitBuilder linked{unit_pc, length};
+				linked.link_exit(kind, index, target);
+				require(linked.ok() == valid);
+				v2::UnitBuilder indirect{unit_pc, length};
+				indirect.exit_indirect(kind, index, 1);
+				require(indirect.ok() == valid);
+			}
+		}
+	}
+	/* The exits that do not: one past the last word retires and refunds
+	 * nothing, and the next is out of the unit. */
+	for (const auto kind : {ExitKind::fault, ExitKind::deferred_exclusive,
+				ExitKind::back_edge}) {
+		for (const std::uint32_t index : {length - 1U, length, length + 1U, 1000U}) {
+			const bool valid = index <= length;
+			v2::UnitBuilder direct{unit_pc, length};
+			direct.exit(kind, index, target);
+			require(direct.ok() == valid);
+		}
+	}
+}
+
 int main()
 {
 	require(jit_available() == 1);
 	a_unit_that_holds_simd_or_fp_words_tests_the_dispatch_flags_at_its_entry();
 	a_unit_that_holds_the_vectors_needs_the_words_for_the_test();
+	an_exit_past_the_end_of_its_unit_fails_the_builder();
 	every_word_v2_lowers_is_placed_with_the_test_it_needs();
 	these_words_are_lowered();
 	these_words_are_left_to_the_legacy_backend();

@@ -23,6 +23,14 @@ struct FpForm final {
 	 * the destination (Rd); register 31 is the zero register in both. */
 	enum class General : std::uint8_t { none, source, destination };
 	General general{General::none};
+	/* Whether the word reads FPCR or writes FPSR (the rounding and flush
+	 * modes, the default NaN, FPCR.AH and NEP, the cumulative exception
+	 * flags and QC), and so needs the guest's FP environment live in the
+	 * host's registers. The word that does not (a bitwise, move, permute or
+	 * integer arithmetic word that does not saturate, and the crypto words)
+	 * needs only the guest's vectors. Only the words decode_fp() proves
+	 * environment-free say false; one it cannot classify is a user. */
+	bool real_fp_env{true};
 };
 
 /* The form of `word` when v2 lowers it. The decision is the legacy backend's
@@ -33,6 +41,11 @@ struct FpForm final {
  * allocation the virtual CPU does not implement. */
 [[nodiscard]] std::optional<FpForm> decode_fp(
 	std::uint32_t word, const ::uml::cpu::HostCapabilities &host) noexcept;
+
+/* Whether `word` is one of the classes decode_fp() proves environment-free
+ * (the allow-list that real_fp_env is the complement of). Any other word,
+ * accepted or not, is a user of the environment. */
+[[nodiscard]] bool environment_free(std::uint32_t word) noexcept;
 
 /* Lowers `word`, a word decode_fp() accepted. */
 void lower_fp(UnitBuilder &unit, std::uint32_t word,

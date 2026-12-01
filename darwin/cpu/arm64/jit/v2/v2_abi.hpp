@@ -38,6 +38,13 @@ enum class Helper : std::uint8_t {
 	/* DC ZVA: nothing to run, the memory fault the translation recorded
 	 * is the instruction's. */
 	fault,
+	/* IC IVAU: the word is the unit's last, and the helper publishes the
+	 * code change of the address its register names. */
+	code_synchronize,
+	/* FEAT_MOPS: one stage the helper runs (a prologue or an epilogue), and
+	 * a prologue with the main stage and epilogue after it as one. */
+	mops,
+	mops_sequence,
 	fatal,
 };
 
@@ -86,7 +93,8 @@ static_assert(offsetof(CpuState, vectors) == UML_GADGET_CPU_V0);
 static_assert(UML_GADGET_CPU_V0 + 31 * 16 <= 1008);
 static_assert(UML_V2_BRIDGE_Q + 32 * 16 == UML_V2_BRIDGE_BYTES);
 static_assert(UML_V2_BRIDGE_BYTES % 16 == 0);
-static_assert(UML_V2_BRIDGE_FPCR + 16 == UML_V2_BRIDGE_Q);
+static_assert(UML_V2_BRIDGE_FPCR + 16 == UML_V2_BRIDGE_ACTIVE);
+static_assert(UML_V2_BRIDGE_ACTIVE + 16 == UML_V2_BRIDGE_Q);
 static_assert(UML_V2_BRIDGE_X30 + 16 == UML_V2_BRIDGE_FPCR);
 static_assert(UML_V2_BRIDGE_X30 == 18 * 8);
 static_assert(UML_V2_FRAME_BYTES % 16 == 0);
@@ -297,14 +305,32 @@ struct ExitRow final {
 /* An entry of the table of indirect targets that an indirect branch probes:
  * its key is the guest target with the dispatch's tag (a nonzero value in the
  * bits above 47, which no guest address has), and the unit's host entry. The
- * probe indexes the table by the target's bits 13:2 and takes 16 bytes an
- * entry. */
+ * entries are 16 bytes each. */
 struct alignas(16) IndirectEntry final {
 	std::uint64_t key{};
 	std::uint64_t entry{};
 };
 inline constexpr std::size_t indirect_entry_count = 4096;
 static_assert(sizeof(IndirectEntry) == 16);
+
+/* The index of a target: its bits 13:2 xor-ed with its bits 25:14, so that
+ * targets a multiple of 16 KiB apart (the span of bits 13:2 alone) do not
+ * share an entry unless the bits above 13 cancel. The probe a unit holds and
+ * the trainer both take it from here. A probe's index only picks the entry:
+ * the comparison of the whole key decides a hit, so two targets that share an
+ * entry cost a miss, never a wrong jump. */
+inline constexpr unsigned indirect_index_shift = 2;
+inline constexpr unsigned indirect_index_bits = 12;
+inline constexpr unsigned indirect_fold_shift = 12;
+static_assert(indirect_entry_count == (std::size_t{1} << indirect_index_bits));
+
+[[nodiscard]] constexpr std::size_t indirect_index_of(
+	std::uint64_t target) noexcept
+{
+	return static_cast<std::size_t>(
+		((target ^ (target >> indirect_fold_shift)) >> indirect_index_shift) &
+		(indirect_entry_count - 1U));
+}
 
 /* A table that names no target, which a context that has no links probes. */
 [[nodiscard]] const IndirectEntry *empty_indirect_table() noexcept;

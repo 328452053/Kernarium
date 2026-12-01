@@ -187,14 +187,29 @@ it use the legacy backend alone, and any word but `v2` does the same. The units
 of v2 hold the integer and the floating-point and Advanced SIMD
 data-processing words, ADR, ADRP, the loads and stores (SIMD&FP, structure,
 ordered and atomic accesses and DC ZVA among them), the exclusive runs above,
-the barriers and the system registers of the thread pointer and the
-floating-point state, every HINT word (a NOP for a guest with none of the
+CRC32 and CRC32C of every size on a host that has them, the barriers and
+the system registers of the thread pointer, the floating-point state and the
+flags (NZCV, one host word each way, since a unit's flags are the host's), DC CVAU, CVAC and CIVAC
+(no code, as in the legacy backend and the gadget engine: the word names an
+address and faults on none), SVC
+and BRK (each ends its unit in the exit of its
+event: the system call resumes after the SVC, the breakpoint at the BRK, both
+retire, and a unit whose entry charge fails runs neither), IC IVAU (it ends its
+unit in the terminal exit of a helper (which runs under the host's FP
+environment) that publishes the code change of its address and leaves the PC
+after it, and an address nothing maps is the note
+the entry loop turns into a fault at the word), FEAT_MOPS (the prologue and the
+epilogue of CPY, CPYF and SET end their unit in the terminal exit of the legacy
+backend's helper, a prologue followed by the main stage and epilogue of its
+operation is one call of it, the main stage is no code, and the sequence is
+never split by the length of a unit), every HINT word (a NOP for a guest with none of the
 extensions they belong to, as the legacy backend lowers them), the prefetches
 PRFM and PRFUM in the forms it lowers (a NOP too), and the branches. A unit is a superblock of at most 64
 instructions: it goes on past a conditional branch, up to the sixth, and ends
 after B, BL, BR, BLR, RET, a conditional branch that is always taken, a write
-to FPCR (the mode its following words run in), a word it does not lower and
-the end of the fetched words. The taken side of a forward conditional is a
+to FPCR (the mode its following words run in), SVC, BRK, IC IVAU and a FEAT_MOPS
+prologue or epilogue, a word it does
+not lower and the end of the fetched words. The taken side of a forward conditional is a
 linked exit refunding what the unit did not run; a branch to an earlier
 instruction of the unit is a back-edge that charges the passes it repeats and
 leaves for the dispatcher at its target when the budget cannot pay, so a
@@ -213,18 +228,38 @@ executor holds at least once), leaves the run's miss to its stub, which hands
 the first access to the helper, and is placed all the same. The dispatcher
 links a unit's direct exits to the units they lead to, patching only `nop` to
 `b` words through the arena's writer, to a unit of the same mode; an indirect
-branch probes a table of targets keyed by address space and mode; a unit that
+branch (BR, BLR and RET through any register, BLR x30 included, but not XZR)
+probes a table of targets keyed by address space and mode, at the entry its
+target's bits 13:2 xor-ed with its bits 25:14 select, and a target with a bit
+set above 47 (a tag, a non-canonical address) leaves for the dispatcher with
+all of it as the PC; a unit that
 holds SIMD&FP words tests at its entry that its dispatch set up the guest's
-vectors and, where it computes in floating point, its FP environment, and
+vectors and, where a word reads FPCR or writes FPSR, its FP environment, and
 leaves before it ran anything when it did not, so a link or an indirect hit
-may enter it from a unit that set up less and the dispatcher enters it again;
-a change to guest code
+may enter it from a unit that set up less and the dispatcher enters it again.
+A dispatch keeps the guest's vectors loaded for the sixteen after one that held
+them, while the guest's image is loaded (the run, a change of vCPU, a recycled
+cache and a deferred image end the window), and advertises the FP environment
+with them when the guest's pair is installed and the AArch32 engine's Standard
+mode (`CpuState::a32_fp_standard`) is not, so a dispatch that begins at a unit
+with no SIMD&FP word does not leave the next unit that needs them; a unit
+that needs the environment starts the guest's over the Standard mode.
+A change to guest code
 retires the units it touches and takes back the links to them; a full table
 of units, or of the records of its stubs, recycles the cache when the next
 unit is compiled, and a full table of links at the next dispatch, each before any unit is entered. A
 load or store probes the TLB inline; a miss refills and resumes in the unit,
 an access that itself crosses a page end or faults takes the legacy terminal
-helper. Every dispatch that
+helper. The refill is C++ and
+runs under the host's FP environment, so its bridge saves what the unit has
+live and no more: the whole vector file when the dispatch's flags say the unit
+holds it (with them clear the guest's vectors are in CpuState), and the guest's
+FPCR and FPSR only while its environment is live in the host's registers
+(`CpuState::gadget_fp_active`, which an ahead-of-time step, a legacy block or a
+dispatch that needed no environment leaves live whatever the flags say), when
+it installs the host's pair for the call and the guest's after. A terminal exit
+leaves the host's pair installed, commits the guest's FPSR to CpuState and ends
+the environment before its helper runs. Every dispatch that
 may run a store holds the block store publication, so the store is no link
 requirement. While a reservation is held a unit with stores runs as the legacy
 tracked variant, and one without chains as a legacy block without stores does,
@@ -244,6 +279,15 @@ units reach through the frame and that table of records, at its capacity, are
 charged to the executor's budget, which is the legacy executor's: the code
 arena takes what they leave, and one whose budget cannot fund them beside the
 smallest code arena runs the legacy backend.
+A SIMD&FP word needs the environment unless `v2_fp.cpp` lists its class as
+free of it: the moves and permutes of bits, the integer arithmetic, compares,
+reductions and shifts that do not saturate, the dot products and matrix
+multiplies of 8-bit integers, the polynomial and cryptographic transforms and
+the modified immediates, which need the vectors alone. The saturating words set
+FPSR.QC, and FABS, FNEG, BFCVT and every word that rounds, compares or converts
+as floating point read the FPCR (its AH and NEP bits change what even a
+negation leaves), so a class that is not listed, including one that a later
+change to the decoder adds, is a user of the environment.
 Every other word, a guest in an SME mode, a single step and trapped floating
 point run on the legacy backend, which compiles a block from the PC that v2
 hands over; so does AArch32.
@@ -344,21 +388,35 @@ steps), the cost of compiling on each backend, how often each table
 recycled the cache (and the direct-link records the table held at each clear,
 against its capacity), and the links v2 made and refused (by whether the
 target is of another mode), the AArch32 executor's dispatches (a chain of
-linked blocks is one), the guest instructions they retired, the
-one-instruction translations it ran and the atomics it handed back to the
-executor, the indirect misses and the (estimated) exits at
-a unit's entry test, what ended each AArch32 dispatch (a system call, a
-fault, another guest event, an indirect miss, the chain budget, any other
-return), the calls of the AArch32 helper, the links its chains took, and
-the words of code the compiles stored (by kind of cold path), the
-dispatches that begin under a held reservation with what they retired,
-by whether the unit has stores, and the entries of v2's memory slow path with the reason each one that did not resume left through the
-terminal exit, with a reporter that writes their sum over the process's
-executors to stderr as one `JITMEAS` line every ten seconds and at exit (it
-takes no signal, which the guest kernel and the host own, and has no other
-trigger), followed on macOS by the instructions and cycles the host counted
-for the process (those do not depend on the load of the machine). It is the
-build for a phone measurement and holds no test hook.
+linked blocks is one) with the instructions they retired and what ended each
+(a system call, a fault, another guest event, an indirect miss, the chain
+budget, any other return), the one-instruction translations it ran, the
+atomics it handed back, the calls of the AArch32 helper, the links its chains
+took and the words of code its compiles stored (by kind of cold path), the
+indirect misses and the (estimated) exits at
+a unit's entry test, the dispatches that begin under a held reservation with
+what they retired, by whether the unit has stores, the entries of v2's
+memory slow path with the reason each one that did not resume left through the
+terminal exit, the dispatches a v2 executor hands to the legacy backend and the
+compiles that find a word v2 does not lower at a unit's start (by the class of
+the word: SVC, BRK, CRC32, IC IVAU, FEAT_MOPS, NZCV, DC CVAU, CVAC and CIVAC,
+any other), the probes of the table
+of indirect targets (the hits, which the units count themselves, through a
+host register and through a frame register; the misses, counted where the unit
+left, and of them the trainings; the entries a training replaced, a
+retirement cleared and a clearing took; and, from `v2/v2_probe_shadow.hpp`,
+the share of the trained misses that a second way, a table of twice the
+entries and a table with no capacity would have served), with a reporter that
+writes their sum over the process's executors to stderr as one `JITMEAS` line
+every ten seconds, at exit and, tagged `snap`, whenever the process receives
+SIGINFO (the edges of a measured phase). The reporter's thread watches SIGINFO
+on a kqueue and installs no handler, so nothing of the host's or the guest
+kernel's handling of any signal changes, and a snapshot is taken in every run
+of the process. On macOS the line ends with the instructions and cycles the
+host counted for the process and its user and system time (those do not depend
+on the load of the machine; the iOS SDKs do not publish them). The sum reads
+the executors' counters while they run: a line taken in a run is approximate.
+It is the build for a phone measurement and holds no test hook.
 `scripts/check-no-aot-diagnostics.py` refuses it in every package that does
 not name it (`package-ios-frameworks.sh --jit-measurement`), the Andarium
 archive and the XCFrameworks included.
