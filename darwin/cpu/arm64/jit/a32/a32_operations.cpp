@@ -177,4 +177,17 @@ bool continues_past(const aarch32::Instruction &inst) noexcept {
   }
 }
 
+bool conditional_branch(const aarch32::Instruction &inst) noexcept {
+  if (inst.status != aarch32::Status::ok || inst.next_it.bits() != 0U)
+    return false;
+  switch (op_info(inst.form).op) {
+  case Op::b:
+    return inst.cond < 14U;
+  case Op::cbz: case Op::cbnz:
+    return true;
+  default:
+    return false;
+  }
+}
+
 } // namespace uml::cpu::arm64::jit::a32

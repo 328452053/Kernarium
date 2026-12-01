@@ -68,6 +68,12 @@ protected:
   [[nodiscard]] bool gprs_kept_across_links() const noexcept {
     return resident_across_links_;
   }
+  /* Every link the translation takes adds one to the chain's count
+   * (JitChainState::link_transitions): three words at the link, for the
+   * measurement build's executor to ask for. */
+  void count_link_transitions(bool count) noexcept {
+    count_link_transitions_ = count;
+  }
   void begin_link_observation() noexcept;
   [[nodiscard]] std::size_t direct_link_refusals() const noexcept;
   [[nodiscard]] std::size_t indirect_link_refusals() const noexcept;
@@ -426,6 +432,7 @@ private:
   std::size_t window_saved_limit_{};
   std::uint16_t exit_gpr_mask_{};
   bool resident_across_links_{};
+  bool count_link_transitions_{};
   unsigned link_pointer_{12U};
   unsigned link_scratch_{13U};
   std::uint32_t exit_vector_mask_{};
