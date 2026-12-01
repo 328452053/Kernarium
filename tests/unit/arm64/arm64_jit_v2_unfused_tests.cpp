@@ -725,6 +725,105 @@ void casp_swaps_both_halves_in_every_register_mapping()
 	}
 }
 
+/* The program one word per dispatch on each backend, from the memory of
+ * `run_with`: the legacy backend's single-instruction route and v2's
+ * hand-over to it. */
+[[nodiscard]] std::array<Result, 2> single_stepped(
+	const std::vector<std::uint32_t> &words, const arm64::CpuState &initial,
+	Cells memory)
+{
+	std::array<Result, 2> finals;
+	for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
+		Machine machine{next_generation++, words};
+		machine.put_data64(slot_offset, memory.low);
+		machine.put_data64(slot_offset + 8U, memory.high);
+		auto executor = make_executor(backend);
+		executor.set_single_step(true);
+		auto cpu = initial;
+		StaticGuestMemory guest;
+		require(executor.begin_execution(machine.generation(), cpu.pc));
+		Result result;
+		for (std::size_t dispatch = 0; dispatch < 200; ++dispatch) {
+			std::size_t executed = 0;
+			result.event = executor.run_block(cpu, guest, machine.generation(),
+							  executed);
+			result.executed += executed;
+			if (result.event != Event::continued)
+				break;
+		}
+		executor.end_execution();
+		result.cpu = cpu;
+		result.data = machine.data();
+		finals[backend == JitBackend::v2 ? 1U : 0U] = std::move(result);
+	}
+	return finals;
+}
+
+/* CASP is FEAT_LSE: a guest that is not told of it gets the illegal
+ * instruction at the word, with nothing retired for it, no register
+ * written and no memory touched, on the unit's route, the legacy
+ * backend's and a single step. The baseline pair exclusives stay. */
+void casp_is_illegal_where_the_guest_has_no_lse()
+{
+	auto profile = capability_profiles().front();
+	profile.supported.reset(static_cast<std::size_t>(uml::cpu::ArmFeature::lse));
+	const uml::cpu::HostCapabilitiesScope scope{profile};
+	const auto add = add_sub_immediate(true, false, false, 8, 8, 1);
+	for (const bool wide : {false, true}) {
+		for (const bool acquire : {false, true}) {
+			for (const bool release : {false, true}) {
+				const std::uint64_t low = wide ? 0x1111'2222'3333'4444ULL
+							       : 0x5555'6666ULL;
+				const std::uint64_t high = wide ? 0x5555'6666'7777'8888ULL
+								: 0x7777'8888ULL;
+				const Cells memory = wide ? Cells{low, high}
+							  : Cells{(high << 32) | low, 0};
+				auto cpu = start();
+				cpu.registers[2] = low;
+				cpu.registers[3] = high;
+				cpu.registers[4] = 0xaaaa'bbbb'cccc'ddddULL;
+				cpu.registers[5] = 0x1234'5678'9abc'def0ULL;
+				const auto word = casp(wide, acquire, release, 2, 4, 1);
+				/* Neither backend translates the word: v2 does not lower
+				 * it and the legacy backend rejects it as its own
+				 * illegal instruction. */
+				require(!v2::lowers(word));
+				require(legacy_rejects(word));
+				const std::vector<std::uint32_t> words{add, word, add, system_call};
+				const auto routes = [&] {
+					const auto pair = run_with(words, cpu, memory);
+					const auto stepped = single_stepped(words, cpu, memory);
+					return std::array<Result, 4>{pair.legacy, pair.v2, stepped[0],
+								     stepped[1]};
+				}();
+				for (const auto &result : routes) {
+					require(result.event == Event::illegal_instruction);
+					require(result.cpu.pc == code_base + 4U);
+					require(result.executed == 1U);
+					require(result.cpu.registers[8] == cpu.registers[8] + 1U);
+					for (unsigned index = 2; index < 6; ++index)
+						require(result.cpu.registers[index] == cpu.registers[index]);
+					require(data_word(result, slot_offset) == memory.low);
+					require(data_word(result, slot_offset + 8U) == memory.high);
+					require_no_monitor(result);
+				}
+			}
+		}
+	}
+	/* LDXP and STXP are baseline: the pair loop completes. */
+	for (const bool wide : {false, true}) {
+		const auto words = loop(
+			load_pair_exclusive(wide, false, 3, 4, 1),
+			{add_sub_immediate(true, false, false, 3, 3, 1),
+			 add_sub_immediate(true, false, false, 4, 4, 2)},
+			store_pair_exclusive(wide, false, 5, 3, 4, 1));
+		const auto result = run_with(words, start(), {0x10, 0x20});
+		require(result.v2.event == Event::system_call);
+		require(result.v2.cpu.registers[5] == 0);
+		require(data_word(result.v2, slot_offset, wide ? 8U : 4U) == 0x11U);
+	}
+}
+
 /* UDF is the guest's illegal instruction at the word, with nothing retired
  * for it; the words before it retired. */
 void udf_is_an_illegal_instruction_at_the_word()
@@ -835,6 +934,7 @@ int main(int argc, char **argv)
 	ROW(a_signal_between_the_pair_loses_no_update);
 	ROW(two_vcpus_contending_for_a_word_lose_no_update);
 	ROW(casp_swaps_both_halves_in_every_register_mapping);
+	ROW(casp_is_illegal_where_the_guest_has_no_lse);
 	ROW(udf_is_an_illegal_instruction_at_the_word);
 	ROW(a_load_exclusive_after_other_words_still_fuses_its_run);
 	ROW(single_stepping_a_loop_with_exclusives_completes_it);

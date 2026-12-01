@@ -7,6 +7,7 @@
 #include "cpu/arm64/jit/jit_reservation_life.hpp"
 #include "cpu/arm64/jit/v2/v2_layout.h"
 #include "cpu/arm64/jit/v2/v2_probe.hpp"
+#include "cpu/host_capabilities.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -151,9 +152,13 @@ bool is_deferred_exclusive(std::uint32_t word) noexcept
 	const unsigned second = (word >> 10U) & 31U;
 	const unsigned size = word >> 30U;
 	if ((word & 0xbfa0'0000U) == 0x0820'0000U) {
-		/* CASP: Rt2 is 31, and Rs and Rt name an even register. */
+		/* CASP: Rt2 is 31, and Rs and Rt name an even register. It is
+		 * FEAT_LSE: a guest that is not told of the extension has the
+		 * illegal instruction, which the legacy backend reports. */
 		const unsigned replacement = word & 31U;
-		return second == 31U && (status & 1U) == 0U &&
+		return ::uml::cpu::host_capabilities().has(
+			       ::uml::cpu::ArmFeature::lse) &&
+		       second == 31U && (status & 1U) == 0U &&
 		       (replacement & 1U) == 0U && size <= 1U;
 	}
 	if ((word & 0xbfa0'0000U) == 0x8820'0000U) {
