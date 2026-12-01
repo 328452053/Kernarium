@@ -1985,6 +1985,47 @@ void double_precision_page_crossing() {
   }
 }
 
+/* Fourteen Q registers bound leave two slots for shadows, and a run of odd
+ * doubles that needs more takes the slot of the least recently used shadow,
+ * instead of going without: the run moves each lane in and out once per use,
+ * not once per instruction. */
+void double_precision_eviction() {
+  Xorshift random{0xe71c'7100'002aULL};
+  std::vector<std::uint32_t> words{vmsr_r1};
+  for (unsigned q = 0; q < 14; ++q)
+    words.push_back(vmov_pair(0xec50'0b10U, 2 * q, 0, 1));
+  // Two pairs of odd doubles, each used for a while: the second takes the
+  // slots of the first.
+  for (const unsigned a : {1U, 5U}) {
+    for (unsigned i = 0; i < 4; ++i) {
+      words.push_back(vfp_double(0x0e30'0b00U, a, a, a + 2));      // vadd.f64 Da, Da, Db
+      words.push_back(vfp_double(0x0e20'0b00U, a + 2, a, a + 2));  // vmul.f64 Db, Da, Db
+    }
+  }
+  words.push_back(vmov_pair(0xec50'0b10U, 1, 4, 5));
+  words.push_back(vmov_pair(0xec50'0b10U, 5, 6, 7));
+  words.push_back(arm_svc);
+  check_double_run(0x1a32'6e00U, words, random, 4, 10000);
+  Fixture fixture{0x1a32'6e01U, 2};
+  std::size_t index = 0;
+  for (const auto word : words)
+    fixture.code32(4 * index++, {word});
+  std::vector<std::byte> bytes(4 * index);
+  fixture.read_code(0, bytes);
+  const auto compiled = ::uml::cpu::arm64::jit::testing::compile_a32_block(
+      key::a32_key(code_base), bytes);
+  const auto dups = std::count_if(
+      compiled.code.words.begin(), compiled.code.words.end(),
+      [](std::uint32_t word) { return (word & 0xffff'fc00U) == 0x5e18'0400U; });
+  const auto inserts = std::count_if(
+      compiled.code.words.begin(), compiled.code.words.end(),
+      [](std::uint32_t word) { return (word & 0xffff'fc00U) == 0x6e18'0400U; });
+  // Each pair is read from its lanes once and written back once, by the
+  // eviction of the first and at the exit.
+  require(dups == 4);
+  require(inserts == 4);
+}
+
 /* A run of doubles that read and write odd registers moves each lane of the
  * Q register in and out once, not around every instruction. */
 void double_precision_shape() {
@@ -2021,10 +2062,10 @@ void double_precision_shape() {
 int main(int argc, char **argv) {
   const uml::testing::RuntimeTestRoute runtime_route;
   require(jit_available() == 1);
-  // An argument selects the rows of the D shadows (bits 0 to 4 and 6 to 11) and,
+  // An argument selects the rows of the D shadows (bits 0 to 4 and 6 to 12) and,
   // with bit 5, the older ones.
   const unsigned rows =
-      argc > 1 ? static_cast<unsigned>(std::strtoul(argv[1], nullptr, 0)) : 0xfffU;
+      argc > 1 ? static_cast<unsigned>(std::strtoul(argv[1], nullptr, 0)) : 0x1fffU;
   if ((rows & 0x20U) != 0U) {
     floating_point_environment();
     floating_point_modes_across_blocks();
@@ -2067,6 +2108,8 @@ int main(int argc, char **argv) {
     double_precision_fifteen_q();
   if ((rows & 2048U) != 0U)
     double_precision_page_crossing();
+  if ((rows & 4096U) != 0U)
+    double_precision_eviction();
   std::puts("arm64-jit-a32-vector: ok");
   return 0;
 }

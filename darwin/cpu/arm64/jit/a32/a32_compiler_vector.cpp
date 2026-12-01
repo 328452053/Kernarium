@@ -476,38 +476,39 @@ int A32Compiler::take_d_shadow(unsigned d) {
     return -1;
   if (const int host = d_shadow_host(d); host >= 0)
     return host;
-  /* A free entry or the least recently used one the instruction does not
-   * read. */
-  std::size_t chosen = d_shadows_.size();
+  /* A free entry takes an unbound slot, the nearest the end (the Q registers
+   * take them from the start); with none, the least recently used entry the
+   * instruction does not read gives up its own. */
+  std::size_t free_entry = d_shadows_.size();
+  std::size_t lru_entry = d_shadows_.size();
   for (std::size_t entry = 0; entry < d_shadows_.size(); ++entry) {
     if ((d_shadow_pinned_ & (1U << entry)) != 0U)
       continue;
     if (d_shadows_[entry].d < 0) {
-      chosen = entry;
-      break;
+      if (free_entry == d_shadows_.size())
+        free_entry = entry;
+    } else if (lru_entry == d_shadows_.size() ||
+               d_shadows_[entry].used < d_shadows_[lru_entry].used) {
+      lru_entry = entry;
     }
-    if (chosen == d_shadows_.size() ||
-        d_shadows_[entry].used < d_shadows_[chosen].used)
-      chosen = entry;
   }
-  if (chosen == d_shadows_.size())
-    return -1;
-  std::size_t slot = d_shadows_[chosen].slot;
-  if (d_shadows_[chosen].d >= 0) {
-    write_back_d_shadow(chosen);
-  } else {
-    /* The unbound slot nearest the end: the Q registers take them from the
-     * start. */
-    slot = vector_slots_.size();
+  std::size_t slot = vector_slots_.size();
+  if (free_entry != d_shadows_.size())
     for (std::size_t index = vector_slots_.size();
          index-- > pinned_vector_slot_count;)
       if (vector_slots_[index].guest == unbound_guest) {
         slot = index;
         break;
       }
-    if (slot == vector_slots_.size())
-      return -1;
+  std::size_t chosen = free_entry;
+  if (slot != vector_slots_.size()) {
     vector_slots_[slot] = {.guest = reserved_guest};
+  } else if (lru_entry != d_shadows_.size()) {
+    chosen = lru_entry;
+    slot = d_shadows_[chosen].slot;
+    write_back_d_shadow(chosen);
+  } else {
+    return -1;
   }
   d_shadows_[chosen] = {.d = static_cast<int>(d), .slot = slot,
                         .used = ++d_shadow_clock_, .dirty = false};
