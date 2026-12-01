@@ -3016,8 +3016,10 @@ void linked_cas_on_a_read_only_page(unsigned long generation) {
 
 /* A fused run that a predecessor links to, left by each of its exits, in A32
  * and in T32: the compare holds (the run's own end) and fails (the rollback),
- * and an address the run cannot start on, which is not aligned, not mapped or
- * not writable and sends the block to the exclusive helper. Both of a
+ * an address the run cannot start on, which is not aligned, not mapped or
+ * not writable and sends the block to the exclusive helper, and a page that
+ * is writable and not readable, where the write's probe passes and the
+ * load's own read faults (the run's direct fault exit). Both of a
  * translation's exits publish the fifteen registers through its one
  * write-back, and the block of each ISA is reached from two predecessors that
  * keep r4 and r9 in their hosts. Every pass ends in the state of the
@@ -3025,8 +3027,8 @@ void linked_cas_on_a_read_only_page(unsigned long generation) {
  * retired and the fault. Each native pass is followed by a CLREX when a store
  * that faulted left the reservation open, or the next dispatches would track
  * the stores and not chain.
- * Mutant: the exit to the exclusive helper of a T32 run publishes no
- * register. */
+ * Mutants: the exit to the exclusive helper of a T32 run publishes no
+ * register; the direct fault exit of a T32 run publishes none. */
 void linked_run_leaves_by_every_exit(unsigned long generation) {
   struct Access final {
     const char *name;
@@ -3036,11 +3038,13 @@ void linked_run_leaves_by_every_exit(unsigned long generation) {
   // The kernel's page of helpers is readable and not writable and its word is
   // zero, so against zero the compare holds and the store is what faults.
   constexpr std::uint32_t read_only = 0xffff'0800U;
+  constexpr std::uint32_t write_only = 0x5300'0000U;
   const Access accesses[] = {{"holds", data_base, 41U},
                              {"fails", data_base, 42U},
                              {"unaligned", data_base + 2U, 41U},
                              {"unmapped", 0x6000'0000U, 41U},
-                             {"read-only", read_only, 0U}};
+                             {"read-only", read_only, 0U},
+                             {"write-only", write_only, 41U}};
   constexpr std::size_t loop_offset = 0x100;
   constexpr std::size_t direct_offset = 0;
   constexpr std::size_t indirect_offset = 0x80;
@@ -3049,6 +3053,7 @@ void linked_run_leaves_by_every_exit(unsigned long generation) {
   for (const bool thumb : {false, true}) {
     Fixture fixture{id++};
     fixture.map_code_alias(0xffff'0000U);
+    fixture.map_write_only_alias(write_only, 0);
     put_predecessors(fixture, thumb, direct_offset, indirect_offset,
                      loop_offset);
     std::size_t size;
