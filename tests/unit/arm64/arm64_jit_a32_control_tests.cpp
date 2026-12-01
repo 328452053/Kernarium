@@ -220,7 +220,8 @@ void registers_survive_budget_returns_in_a_chain() {
 /* A linked block loads the fifteen core registers once, before its internal
  * entry (which a linked predecessor skips), and a linked exit writes none of
  * them back: the registers are written back only where the block returns to
- * the executor, in its cold paths, and then as pairs. */
+ * the executor, by one subroutine of the block that every such return calls,
+ * and then as pairs. */
 void linked_blocks_keep_the_registers_in_the_host() {
   Fixture fixture{0x1a32'0c16, 2, 2};
   fixture.code32(0, {0xe280'0001U,  // add r0, r0, #1
@@ -263,9 +264,21 @@ void linked_blocks_keep_the_registers_in_the_host() {
   // ...none after it, and no write-back before the branch into the successor.
   require(count(code, code.internal_entry_word, code.hot_words, true) == 0U);
   require(count(code, code.internal_entry_word, jump, false) == 0U);
-  // The return that follows a refused link writes all fifteen back: seven
-  // pairs and a single.
-  require(count(code, jump, code.hot_words, false) == 8U);
+  // The return that follows a refused link writes all fifteen back, by a call
+  // of the block's subroutine in its cold words: seven pairs and a single,
+  // then the return.
+  require(count(code, jump, code.hot_words, false) == 0U);
+  std::size_t call = jump;
+  while (call < code.hot_words && (code.words[call] & 0xfc00'0000U) != 0x9400'0000U)
+    ++call;
+  require(call < code.hot_words);
+  const auto displacement =
+      static_cast<std::int32_t>(code.words[call] << 6) >> 6; // imm26, signed
+  const auto subroutine = static_cast<std::size_t>(
+      static_cast<std::ptrdiff_t>(call) + displacement);
+  require(subroutine >= code.hot_words && subroutine + 9U <= code.words.size());
+  require(count(code, subroutine, subroutine + 8U, false) == 8U);
+  require(code.words[subroutine + 8U] == 0xd65f'03c0U);
   // The unlinked block loads what it uses and writes back what it changed
   // before the exit.
   require(count(unlinked.code, unlinked.code.internal_entry_word,

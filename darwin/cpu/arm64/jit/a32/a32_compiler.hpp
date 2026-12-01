@@ -237,7 +237,8 @@ private:
   void emit_cold_paths();
   void emit_slow_helper(const ColdPath &cold);
   /* The words that the cold paths of one translation share: the call of the
-   * slow helper, and the refill of the TLB. */
+   * slow helper, the write-back of the kept registers and the refill of the
+   * TLB. */
   void emit_shared_tails();
   void emit_deferred_exclusive(const ColdPath &cold);
   [[nodiscard]] ResidencyMark mark_residency() const;

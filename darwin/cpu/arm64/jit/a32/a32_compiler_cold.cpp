@@ -126,6 +126,17 @@ void A32Compiler::emit_shared_tails() {
     emitter_.return_dynamic(0U);
     counted(3U + static_cast<std::size_t>(ColdPath::Kind::slow), first);
   }
+  if (bulk_flush_label_) {
+    const auto first = emitter_.size();
+    bind(*bulk_flush_label_);
+    for (unsigned guest = 0; guest + 1U < 15U; guest += 2U)
+      emitter_.store_pair_x(resident_gpr_hosts[guest],
+                            resident_gpr_hosts[guest + 1U], 15,
+                            register_offset(guest, false));
+    emitter_.store_x(resident_gpr_hosts[14], 15, register_offset(14U, false));
+    emit(0xd65f'03c0U); // ret
+    counted(3U + static_cast<std::size_t>(ColdPath::Kind::branch), first);
+  }
   for (unsigned write = 0; write < 2U; ++write) {
     if (!refill_tail_[write])
       continue;

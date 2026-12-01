@@ -62,8 +62,10 @@ A32Compiler::A32Compiler(void *link_context, LinkResolver link_resolver,
    * block; an unlinked one (the tracked-store variant, the single
    * instruction) is entered from and returns to the executor. */
   kept_gprs_ = link_resolver != nullptr && !track_direct_stores_;
-  if (kept_gprs_)
+  if (kept_gprs_) {
     keep_gprs_across_links();
+    share_gpr_write_back();
+  }
   attach_link_resolver(link_context, link_resolver);
   attach_indirect_link_resolver(link_context, indirect_link_resolver);
   emitter_.attach_exit_flush(this, [](void *context) {
@@ -136,6 +138,7 @@ Result A32Compiler::compile(const Request &request) {
   flags_held_by_vmrs_ = ~std::size_t{0};
   slow_tail_.reset();
   refill_tail_ = {};
+  bulk_flush_label_.reset();
   decode_block(request);
   Result result;
   if (block_.empty())
