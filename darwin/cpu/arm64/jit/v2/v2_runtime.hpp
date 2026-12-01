@@ -167,9 +167,8 @@ struct RuntimeContext final {
 	 * (Helper::exclusive), or zero: the dispatcher runs it once the unit's
 	 * publication has ended, and clears it before each unit. */
 	std::uint32_t deferred_exclusive{};
-	/* What a measurement build's units counted (UML_V2_CTX_PROBE_HOST). */
-	std::uint64_t probe_hits_host{};
-	std::uint64_t probe_hits_frame{};
+	/* What a measurement build's units counted (UML_V2_CTX_PROBE_HITS). */
+	std::uint32_t probe_hits{};
 	SiteTable sites;
 	UnitBuilder unit;
 	/* The links between units, which the executor makes (null for a context
@@ -184,10 +183,7 @@ static_assert(offsetof(RuntimeContext, itab) == UML_V2_CTX_ITAB);
 static_assert(offsetof(RuntimeContext, tag) == UML_V2_CTX_TAG);
 static_assert(offsetof(RuntimeContext, site) == UML_V2_CTX_SITE);
 static_assert(offsetof(RuntimeContext, indirect_miss) == UML_V2_CTX_INDIRECT);
-static_assert(offsetof(RuntimeContext, probe_hits_host) ==
-	      UML_V2_CTX_PROBE_HOST);
-static_assert(offsetof(RuntimeContext, probe_hits_frame) ==
-	      UML_V2_CTX_PROBE_FRAME);
+static_assert(offsetof(RuntimeContext, probe_hits) == UML_V2_CTX_PROBE_HITS);
 
 /* Makes `arena` a v2 arena: slabs of slab_bytes, each with the thunks. */
 inline void use_slabs(jit::detail::ExecutableArena &arena) noexcept

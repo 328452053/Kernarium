@@ -611,10 +611,9 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
   const auto [event, retired] = unpack_jit_result(result);
   executed = retired;
 #if UML_JIT_MEASUREMENT
-  measurement_.v2_probe_hits_host += v2_context_->probe_hits_host;
-  measurement_.v2_probe_hits_frame += v2_context_->probe_hits_frame;
-  v2_context_->probe_hits_host = 0;
-  v2_context_->probe_hits_frame = 0;
+  measurement_.v2_probe_hits_host += v2_context_->probe_hits & 0xffffU;
+  measurement_.v2_probe_hits_frame += v2_context_->probe_hits >> 16U;
+  v2_context_->probe_hits = 0;
   /* An exit that is no link site, indirect miss or charge that failed (a
    * run whose budget is spent retired nearly all of it). */
   if (event == Event::continued && v2_context_->site == nullptr &&

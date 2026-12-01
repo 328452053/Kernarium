@@ -196,13 +196,15 @@ void UnitBuilder::exit_indirect(ExitKind kind, std::uint32_t index,
 	std::size_t differs;
 #if UML_JIT_MEASUREMENT
 	/* A hit counts itself in the context (a measurement build): `base` and
-	 * `work` are scratch registers that the hit no longer needs. */
+	 * `work` are scratch registers that the hit no longer needs, `frame`
+	 * says which half of the word counts. */
 	const auto count_hit = [this](unsigned base, unsigned work,
-				      unsigned offset) noexcept {
+				      bool frame) noexcept {
 		emit(encode::load_x(base, 31, UML_V2_SLOT_CTX));
-		emit(encode::load_x(work, base, offset));
-		emit(encode::add_immediate(work, work, 1));
-		emit(encode::store_x(work, base, offset));
+		emit(encode::load_w(work, base, UML_V2_CTX_PROBE_HITS));
+		emit(frame ? encode::add_immediate_shifted(work, work, 16)
+			   : encode::add_immediate(work, work, 1));
+		emit(encode::store_w(work, base, UML_V2_CTX_PROBE_HITS));
 	};
 #endif
 	if (host == scratch0) {
@@ -225,7 +227,7 @@ void UnitBuilder::exit_indirect(ExitKind kind, std::uint32_t index,
 		differs = emit_forward(encode::compare_nonzero(scratch0),
 				       FixupKind::condition19);
 #if UML_JIT_MEASUREMENT
-		count_hit(scratch0, scratch2, UML_V2_CTX_PROBE_FRAME);
+		count_hit(scratch0, scratch2, true);
 #endif
 		emit(encode::branch_register(scratch1));
 		bind_forward(differs);
@@ -247,7 +249,7 @@ void UnitBuilder::exit_indirect(ExitKind kind, std::uint32_t index,
 		differs = emit_forward(encode::compare_nonzero(scratch1),
 				       FixupKind::condition19);
 #if UML_JIT_MEASUREMENT
-		count_hit(scratch1, scratch2, UML_V2_CTX_PROBE_HOST);
+		count_hit(scratch1, scratch2, false);
 #endif
 		emit(encode::branch_register(scratch0));
 		bind_forward(high);
