@@ -12,8 +12,12 @@
 #include "arm64_jit_v2_rows.hpp"
 
 #include "cpu/arm64/jit/v2/v2_compiler.hpp"
+#include "cpu/arm64/jit/v2/v2_cssc.hpp"
+#include "cpu/arm64/jit/v2/v2_unit.hpp"
 #include "cpu/host_capabilities.hpp"
 
+#include <algorithm>
+#include <utility>
 #include <vector>
 
 using namespace uml::emulator::tests;
@@ -426,6 +430,339 @@ void a_word_of_an_extension_is_lowered_where_the_host_has_it_and_illegal_where_n
 	}
 }
 
+/* FEAT_CSSC. Where the host has the extension a unit runs the host's own word;
+ * where it does not (this machine's case) v2 lowers the word itself. Either
+ * way the guest's registers and flags are the architecture's. */
+enum class Cssc : unsigned {
+	count_trailing_zeros,
+	population_count,
+	absolute_value,
+	signed_maximum,
+	unsigned_maximum,
+	signed_minimum,
+	unsigned_minimum,
+};
+
+struct CsscWord final {
+	Cssc operation{};
+	bool wide{};
+	bool immediate{};
+	unsigned rd{}, rn{}, rm{}, imm8{};
+};
+
+[[nodiscard]] constexpr std::uint32_t encode(const CsscWord &word)
+{
+	const std::uint32_t sf = word.wide ? 0x8000'0000U : 0U;
+	const std::uint32_t registers = (word.rn << 5) | word.rd;
+	switch (word.operation) {
+	case Cssc::count_trailing_zeros:
+		return sf | 0x5ac0'1800U | registers;
+	case Cssc::population_count:
+		return sf | 0x5ac0'1c00U | registers;
+	case Cssc::absolute_value:
+		return sf | 0x5ac0'2000U | registers;
+	default:
+		break;
+	}
+	/* SMAX, UMAX, SMIN, UMIN. */
+	const auto extremum = static_cast<unsigned>(word.operation) - 3U;
+	if (word.immediate)
+		return sf | 0x11c0'0000U | (extremum << 18) | (word.imm8 << 10) | registers;
+	return sf | 0x1ac0'6000U | (word.rm << 16) | (extremum << 10) | registers;
+}
+
+/* The pseudocode of the instructions: the operands at the width of the word,
+ * the immediate of SMAX and SMIN signed and of UMAX and UMIN unsigned. */
+[[nodiscard]] std::uint64_t cssc_result(const CsscWord &word, std::uint64_t a,
+					std::uint64_t b)
+{
+	const unsigned bits = word.wide ? 64U : 32U;
+	const std::uint64_t mask = word.wide ? ~0ULL : 0xffff'ffffULL;
+	const auto signed_of = [&](std::uint64_t value) {
+		return word.wide ? static_cast<std::int64_t>(value)
+				 : std::int64_t{static_cast<std::int32_t>(value)};
+	};
+	a &= mask;
+	if (word.immediate) {
+		const bool is_signed = word.operation == Cssc::signed_maximum ||
+				       word.operation == Cssc::signed_minimum;
+		b = is_signed ? static_cast<std::uint64_t>(
+					std::int64_t{static_cast<std::int8_t>(word.imm8)})
+			      : word.imm8;
+	}
+	b &= mask;
+	switch (word.operation) {
+	case Cssc::count_trailing_zeros: {
+		unsigned count = 0;
+		while (count < bits && ((a >> count) & 1U) == 0U)
+			++count;
+		return count;
+	}
+	case Cssc::population_count: {
+		unsigned count = 0;
+		for (unsigned bit = 0; bit < bits; ++bit)
+			count += (a >> bit) & 1U;
+		return count;
+	}
+	case Cssc::absolute_value: {
+		const auto value = signed_of(a);
+		const auto magnitude = value < 0 ? 0ULL - static_cast<std::uint64_t>(value)
+						 : static_cast<std::uint64_t>(value);
+		return magnitude & mask;
+	}
+	case Cssc::signed_maximum:
+		return signed_of(a) >= signed_of(b) ? a : b;
+	case Cssc::unsigned_maximum:
+		return a >= b ? a : b;
+	case Cssc::signed_minimum:
+		return signed_of(a) <= signed_of(b) ? a : b;
+	case Cssc::unsigned_minimum:
+		return a <= b ? a : b;
+	}
+	return 0;
+}
+
+/* One word between lowered words: the destination holds the architecture's
+ * result, the flags are what they were, and no other register changed. */
+void check_cssc(const CsscWord &word, std::uint64_t a, std::uint64_t b, std::uint32_t nzcv)
+{
+	auto cpu = initial_state();
+	cpu.nzcv = nzcv;
+	if (word.rn != 31U)
+		cpu.registers[word.rn] = a;
+	if (!word.immediate && word.rm != 31U)
+		cpu.registers[word.rm] = b;
+	const std::uint64_t first = word.rn == 31U ? 0U : cpu.registers[word.rn];
+	const std::uint64_t second = word.immediate || word.rm == 31U ? 0U : cpu.registers[word.rm];
+	const auto expected = cssc_result(word, first, second);
+	const auto before = cpu;
+	const auto result = both({add_x0_one, encode(word), svc}, cpu);
+	require(result.v2.event == Event::system_call);
+	require_v2_ran(result.v2, 3);
+	require(static_cast<std::uint32_t>(result.v2.cpu.nzcv) == nzcv);
+	for (unsigned reg = 0; reg < 31; ++reg) {
+		std::uint64_t wanted = before.registers[reg];
+		if (reg == 0U)
+			wanted += 1U;
+		if (reg == word.rd)
+			wanted = expected;
+		if (result.v2.cpu.registers[reg] != wanted)
+			std::fprintf(stderr,
+				     "cssc %08x x%u: %016llx, wanted %016llx (a %016llx b %016llx)\n",
+				     encode(word), reg,
+				     static_cast<unsigned long long>(result.v2.cpu.registers[reg]),
+				     static_cast<unsigned long long>(wanted),
+				     static_cast<unsigned long long>(first),
+				     static_cast<unsigned long long>(second));
+		require(result.v2.cpu.registers[reg] == wanted);
+	}
+}
+
+constexpr std::uint64_t cssc_values[] = {
+	0x0, 0x1, 0x2, 0x3, 0x7f, 0x80, 0xff, 0x100, 0x7fff'ffffULL, 0x8000'0000ULL,
+	0xffff'ffffULL, 0x1'0000'0000ULL, 0xdead'beef'0000'0005ULL,
+	0x7fff'ffff'ffff'ffffULL, 0x8000'0000'0000'0000ULL, 0xffff'ffff'ffff'ffffULL,
+	0xffff'ffff'ffff'ff80ULL, 0x8000'0000'0000'0001ULL};
+
+/* CTZ, CNT and ABS at both widths, with a source and a destination in the
+ * host's registers, in the frame, the same, and the zero register. */
+void ctz_cnt_and_abs_give_the_architectures_result()
+{
+	constexpr std::pair<unsigned, unsigned> registers[] = {
+		{5, 3}, {5, 5}, {24, 3}, {3, 24}, {24, 24}, {31, 3}, {5, 31}, {24, 31}};
+	unsigned index = 0;
+	for (const auto operation :
+	     {Cssc::count_trailing_zeros, Cssc::population_count, Cssc::absolute_value})
+		for (const bool wide : {false, true})
+			for (const auto [rd, rn] : registers)
+				for (const auto value : cssc_values)
+					check_cssc({.operation = operation, .wide = wide, .rd = rd, .rn = rn},
+						   value, 0, (index++ % 16U) << 28);
+}
+
+constexpr std::uint64_t pair_values[] = {
+	0x0, 0x1, 0x5, 0x7f, 0x80, 0xff, 0x7fff'ffffULL, 0x8000'0000ULL, 0xffff'ffffULL,
+	0x1'0000'0005ULL, 0x8000'0000'0000'0000ULL, 0xffff'ffff'ffff'ffffULL};
+
+/* SMAX, UMAX, SMIN and UMIN (register) for every pair of values, at both
+ * widths (the W form compares the low halves: 0x1'0000'0005 and 5 are equal). */
+void the_extrema_of_two_registers_give_the_architectures_result()
+{
+	unsigned index = 0;
+	for (const auto operation : {Cssc::signed_maximum, Cssc::unsigned_maximum,
+				     Cssc::signed_minimum, Cssc::unsigned_minimum})
+		for (const bool wide : {false, true})
+			for (const auto a : pair_values)
+				for (const auto b : pair_values)
+					check_cssc({.operation = operation, .wide = wide, .rd = 5, .rn = 3, .rm = 4},
+						   a, b, (index++ % 16U) << 28);
+}
+
+/* The same words with their three registers in every place the host and the
+ * frame hold a register, aliased and as the zero register. */
+void the_extrema_keep_their_operands_when_the_registers_alias_or_live_in_the_frame()
+{
+	constexpr unsigned triples[][3] = {{5, 3, 4},   {5, 5, 4},    {5, 3, 5},    {5, 5, 5},
+					   {24, 3, 4},  {24, 24, 4},  {24, 3, 24},  {24, 24, 24},
+					   {5, 24, 25}, {24, 25, 23}, {31, 3, 4},   {5, 31, 4},
+					   {5, 3, 31},  {3, 31, 31}};
+	constexpr std::uint64_t values[] = {0x1, 0xffff'ffff'ffff'ffffULL, 0x1'0000'0005ULL, 0x8000'0000ULL};
+	unsigned index = 0;
+	for (const auto operation : {Cssc::signed_maximum, Cssc::unsigned_maximum,
+				     Cssc::signed_minimum, Cssc::unsigned_minimum})
+		for (const bool wide : {false, true})
+			for (const auto &triple : triples)
+				for (const auto a : values)
+					for (const auto b : values)
+						check_cssc({.operation = operation, .wide = wide,
+							    .rd = triple[0], .rn = triple[1], .rm = triple[2]},
+							   a, b, (index++ % 16U) << 28);
+}
+
+/* The extrema compare, and the guest's flags are the same after them whatever
+ * they were before, for each of the sixteen states and both outcomes. */
+void the_extrema_leave_every_flag_state_as_it_was()
+{
+	constexpr std::pair<std::uint64_t, std::uint64_t> pairs[] = {
+		{1, 2}, {2, 1}, {5, 5}, {0x8000'0000ULL, 1}, {1, 0xffff'ffff'ffff'ffffULL}};
+	for (std::uint32_t state = 0; state < 16; ++state)
+		for (const auto operation : {Cssc::signed_maximum, Cssc::unsigned_maximum,
+					     Cssc::signed_minimum, Cssc::unsigned_minimum})
+			for (const bool wide : {false, true})
+				for (const auto &[a, b] : pairs) {
+					check_cssc({.operation = operation, .wide = wide, .rd = 5, .rn = 3, .rm = 4},
+						   a, b, state << 28);
+					check_cssc({.operation = operation, .wide = wide, .immediate = true,
+						    .rd = 24, .rn = 3, .imm8 = 0x80},
+						   a, b, state << 28);
+				}
+}
+
+/* The immediate forms: SMAX and SMIN read it as signed (0x80 is -128 and 0xff is
+ * -1), UMAX and UMIN as unsigned (0xff is 255), at both widths. */
+void the_extrema_with_an_immediate_give_the_architectures_result()
+{
+	constexpr std::pair<unsigned, unsigned> registers[] = {
+		{5, 3}, {5, 5}, {24, 24}, {24, 3}, {5, 24}, {5, 31}, {31, 3}, {3, 31}};
+	constexpr std::uint64_t values[] = {
+		0x0, 0x1, 0x7f, 0x80, 0xff, 0x7fff'ffffULL, 0x8000'0000ULL,
+		0xffff'ffff'ffff'ff80ULL, 0xffff'ffff'ffff'ffffULL};
+	unsigned index = 0;
+	for (const auto operation : {Cssc::signed_maximum, Cssc::unsigned_maximum,
+				     Cssc::signed_minimum, Cssc::unsigned_minimum})
+		for (const bool wide : {false, true})
+			for (const unsigned imm8 : {0x0U, 0x1U, 0x7fU, 0x80U, 0xffU})
+				for (const auto [rd, rn] : registers)
+					for (const auto value : values)
+						check_cssc({.operation = operation, .wide = wide,
+							    .immediate = true, .rd = rd, .rn = rn,
+							    .imm8 = imm8},
+							   value, 0, (index++ % 16U) << 28);
+}
+
+/* A host with the extension runs its own word, with the registers of the unit
+ * substituted; a host without it runs no word of the extension: v2 emits the
+ * integer sequences instead. A word is lowered either way. */
+void a_host_with_the_extension_runs_its_own_word_and_one_without_runs_none()
+{
+	auto with = capability_profiles().front();
+	with.cssc = true;
+	with.supported.set(static_cast<std::size_t>(ArmFeature::cssc));
+	auto without = with;
+	without.cssc = false;
+	without.supported.reset(static_cast<std::size_t>(ArmFeature::cssc));
+	const CsscWord words[] = {
+		{.operation = Cssc::count_trailing_zeros, .wide = true, .rd = 5, .rn = 3},
+		{.operation = Cssc::population_count, .rd = 5, .rn = 3},
+		{.operation = Cssc::absolute_value, .wide = true, .rd = 5, .rn = 3},
+		{.operation = Cssc::signed_maximum, .wide = true, .rd = 5, .rn = 3, .rm = 4},
+		{.operation = Cssc::unsigned_minimum, .rd = 5, .rn = 3, .rm = 4},
+		{.operation = Cssc::signed_minimum, .wide = true, .immediate = true, .rd = 5, .rn = 3, .imm8 = 0x80},
+		{.operation = Cssc::unsigned_maximum, .immediate = true, .rd = 5, .rn = 3, .imm8 = 0xff},
+	};
+	constexpr std::uint64_t pc = 0x4f00'0000;
+	for (const auto &word : words) {
+		const auto guest = encode(word);
+		const auto lowered = [&](const uml::cpu::HostCapabilities &profile) {
+			const uml::cpu::HostCapabilitiesScope scope{profile};
+			require(v2::lowers(guest));
+			const std::vector<std::uint32_t> program{guest};
+			v2::UnitBuilder unit{pc, program.size()};
+			v2::lower_unit(unit, program);
+			require(unit.ok());
+			const auto emitted = unit.words();
+			return std::vector<std::uint32_t>(emitted.begin(), emitted.end());
+		};
+		const auto native = lowered(with);
+		require(std::count(native.begin(), native.end(), guest) == 1,
+			"the host's own word is not in the unit");
+		const auto emulated = lowered(without);
+		for (const auto emitted : emulated)
+			require(!v2::decode_cssc(emitted).has_value(),
+				"a word of the extension is in the unit of a host without it");
+		require(emulated.size() > native.size());
+	}
+	/* A destination that is the zero register is no work at all: the unit of
+	 * the word holds only what every unit does, whichever the operation. */
+	const auto size_of = [&](std::uint32_t guest) {
+		const uml::cpu::HostCapabilitiesScope scope{without};
+		const std::vector<std::uint32_t> program{guest};
+		v2::UnitBuilder unit{pc, program.size()};
+		v2::lower_unit(unit, program);
+		require(unit.ok());
+		return unit.words().size();
+	};
+	std::size_t fixed = 0;
+	for (const auto operation : {Cssc::count_trailing_zeros, Cssc::population_count,
+				     Cssc::absolute_value, Cssc::signed_maximum,
+				     Cssc::unsigned_minimum})
+		for (const bool immediate : {false, true}) {
+			if (immediate && operation <= Cssc::absolute_value)
+				continue;
+			CsscWord word{.operation = operation, .wide = true, .immediate = immediate,
+				      .rd = 31, .rn = 24, .rm = 3, .imm8 = 0x7f};
+			const auto size = size_of(encode(word));
+			if (fixed == 0)
+				fixed = size;
+			require(size == fixed, "a write to the zero register left code behind");
+			word.rd = 5;
+			require(size_of(encode(word)) > fixed);
+		}
+}
+
+/* A word is the extension's exactly where the encoding is: the neighbours the
+ * architecture leaves unallocated, and the flag-setting class they sit in,
+ * are not lowered. */
+void the_neighbours_of_the_extension_are_not_lowered()
+{
+	auto profiles = capability_profiles();
+	auto claiming = profiles.front();
+	claiming.cssc = true;
+	claiming.supported.set(static_cast<std::size_t>(ArmFeature::cssc));
+	profiles.push_back(claiming);
+	for (const auto &profile : profiles) {
+		const uml::cpu::HostCapabilitiesScope scope{profile};
+		for (const std::uint32_t word : {
+			     0x5ac0'2400U | 5U | (3U << 5),  // the one-source operation after ABS
+			     0x5ac0'1800U | 5U | (3U << 5) | (1U << 16), // opcode2 not zero
+			     0x3ac0'6000U | 5U | (3U << 5) | (4U << 16), // S set
+			     0x1ac0'7000U | 5U | (3U << 5) | (4U << 16), // 0111 in bits 15:12
+			     0x11c0'0000U | (1U << 20) | 5U | (3U << 5), // immediate form, bit 20
+			     0x31c0'0000U | 5U | (3U << 5),              // S set
+			     0x51c0'0000U | 5U | (3U << 5),              // op set
+		     })
+			require(!v2::lowers(word) && !v2::decode_cssc(word).has_value(),
+				"an unallocated neighbour of the extension is lowered");
+	}
+	/* And the allocated words are lowered on every profile. */
+	for (const auto &profile : profiles) {
+		const uml::cpu::HostCapabilitiesScope scope{profile};
+		for (const std::uint32_t word : {0xdac0'1860U, 0x5ac0'1c60U, 0xdac0'2060U,
+						 0x9ac4'6060U, 0x1ac4'6c60U, 0x91cf'ffffU})
+			require(v2::lowers(word));
+	}
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -444,6 +781,13 @@ int main(int argc, char **argv)
 	ROW(daif_moves_the_mask_bits_and_is_illegal_where_el0_may_not_use_it);
 	ROW(svc_and_brk_end_the_unit_and_retire_as_the_design_states);
 	ROW(a_word_of_an_extension_is_lowered_where_the_host_has_it_and_illegal_where_not);
+	ROW(ctz_cnt_and_abs_give_the_architectures_result);
+	ROW(the_extrema_of_two_registers_give_the_architectures_result);
+	ROW(the_extrema_keep_their_operands_when_the_registers_alias_or_live_in_the_frame);
+	ROW(the_extrema_leave_every_flag_state_as_it_was);
+	ROW(the_extrema_with_an_immediate_give_the_architectures_result);
+	ROW(a_host_with_the_extension_runs_its_own_word_and_one_without_runs_none);
+	ROW(the_neighbours_of_the_extension_are_not_lowered);
 	if (rows_run == 0) {
 		std::fprintf(stderr, "no row matches \"%s\"\n", only_row);
 		return 1;

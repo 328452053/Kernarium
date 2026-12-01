@@ -74,11 +74,6 @@ const std::vector<ClassWord> &classes()
 		{0xf862'6c20U, "ldraa x0, [x1, #0]!", Guest::undefined},
 		{0xf9c0'0000U, "load/store size 3, opc 3", Guest::undefined},
 		/* Integer words of extensions. */
-		{0x1ac0'6000U, "smax w0, w0, w0", Guest::by_host},
-		{0x11c0'0000U, "smax w0, w0, #0", Guest::by_host},
-		{0xdac0'2000U, "abs x0, x0", Guest::by_host},
-		{0xdac0'1800U, "ctz x0, x0", Guest::by_host},
-		{0xdac0'1c00U, "cnt x0, x0", Guest::by_host},
 		{0xdac1'0020U, "pacia x0, x1", Guest::undefined},
 		{0xdac1'43e0U, "xpaci x0", Guest::undefined},
 		{0xd500'401fU, "cfinv", Guest::by_host},

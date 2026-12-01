@@ -193,6 +193,19 @@ void these_words_are_lowered()
 		Word{0xd50b'7a20U, "dc cvac, x0"},
 		Word{0xd50b'7e20U, "dc civac, x0"},
 		Word{0xd50b'7b3fU, "dc cvau, xzr"},
+		/* The counters and the interrupt masks. */
+		Word{0xd53b'e000U, "mrs x0, cntfrq_el0"},
+		Word{0xd53b'e05fU, "mrs xzr, cntvct_el0"},
+		Word{0xd503'40dfU, "msr daifset, #0"},
+		Word{0xd503'4fffU, "msr daifclr, #15"},
+		/* FEAT_CSSC: the host's own word or the emulation. */
+		Word{0x1ac0'6000U, "smax w0, w0, w0"},
+		Word{0x9ac0'6c00U, "umin x0, x0, x0"},
+		Word{0x11c0'0000U, "smax w0, w0, #0"},
+		Word{0x91cf'ffffU, "umin xzr, xzr, #255"},
+		Word{0xdac0'2000U, "abs x0, x0"},
+		Word{0x5ac0'1800U, "ctz w0, w0"},
+		Word{0xdac0'1c00U, "cnt x0, x0"},
 	};
 	for (const auto &word : words) {
 		if (!v2::lowers(word.word))
@@ -230,11 +243,6 @@ void these_words_are_left_to_the_legacy_backend()
 		Word{0xf862'6c20U, "ldraa x0, [x1, #0]!"},
 		Word{0xf9c0'0000U, "load/store size 3, opc 3"},
 		Word{0xb9c0'0000U, "load/store size 2, opc 3"},
-		Word{0x1ac0'6000U, "smax w0, w0, w0"},
-		Word{0x11c0'0000U, "smax w0, w0, #0"},
-		Word{0xdac0'2000U, "abs x0, x0"},
-		Word{0xdac0'1800U, "ctz x0, x0"},
-		Word{0xdac0'1c00U, "cnt x0, x0"},
 		/* Authenticated branches and the BC.cond of FEAT_HBC. */
 		Word{0xd61f'0800U, "braaz x0"},
 		Word{0xd65f'0bffU, "retaa"},

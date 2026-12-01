@@ -2,6 +2,7 @@
 #include "cpu/arm64/jit/v2/v2_compiler.hpp"
 
 #include "cpu/arm64/detail/instruction_primitives.hpp"
+#include "cpu/arm64/jit/v2/v2_cssc.hpp"
 #include "cpu/arm64/jit/v2/v2_exclusive.hpp"
 #include "cpu/arm64/jit/v2/v2_fp.hpp"
 #include "cpu/arm64/jit/v2/v2_memory.hpp"
@@ -52,6 +53,8 @@ enum class Kind : std::uint8_t {
 	branch_register_link,
 	memory,
 	fp_data,
+	/* A FEAT_CSSC word on a host without the extension (v2_cssc.hpp). */
+	cssc,
 	/* A system word, and one that ends its unit (MSR FPCR, SVC, BRK). */
 	system,
 	system_end,
@@ -71,6 +74,8 @@ struct Decoded final {
 	FpForm fp{};
 	/* The word, for Kind::system and Kind::system_end. */
 	SystemForm system{};
+	/* The word, for Kind::cssc. */
+	CsscForm cssc{};
 };
 
 [[nodiscard]] constexpr bool wide(std::uint32_t word) noexcept
@@ -219,6 +224,17 @@ struct Decoded final {
 	    (word & 0xffff'bc1fU) == 0x3a00'080dU)
 		return host_has(ArmFeature::flag_m) ? data_processing({.rn = z})
 						    : std::nullopt;
+	/* FEAT_CSSC: CTZ, CNT and ABS, and SMAX, UMAX, SMIN and UMIN (register and
+	 * immediate forms). The host's own word where the host has the extension,
+	 * with the registers substituted; otherwise the lowering of v2_cssc.hpp. */
+	if (const auto form = decode_cssc(word)) {
+		const bool two_sources = !form->immediate &&
+					 (word & 0x7fe0'f000U) == 0x1ac0'6000U;
+		const Shape shape{.rd = z, .rn = z, .rm = two_sources ? z : Role::none};
+		if (::uml::cpu::host_capabilities().cssc)
+			return data_processing(shape);
+		return Decoded{Kind::cssc, shape, {}, {}, {}, *form};
+	}
 	/* RBIT, REV16, REV32, REV, CLZ, CLS. */
 	if ((word & 0x7fff'8000U) == 0x5ac0'0000U) {
 		const unsigned operation = (word >> 10) & 31U;
@@ -285,7 +301,7 @@ struct Decoded final {
 {
 	return kind != Kind::data_processing && kind != Kind::pc_relative &&
 	       kind != Kind::memory && kind != Kind::fp_data &&
-	       kind != Kind::system && kind != Kind::hint;
+	       kind != Kind::cssc && kind != Kind::system && kind != Kind::hint;
 }
 
 /* B.cond, CBZ, CBNZ, TBZ and TBNZ: a unit goes on past them. */
@@ -506,6 +522,7 @@ void lower_branch(UnitBuilder &unit, std::uint32_t word, const Decoded &decoded,
 	case Kind::pc_relative:
 	case Kind::memory:
 	case Kind::fp_data:
+	case Kind::cssc:
 	case Kind::system:
 	case Kind::hint:
 	case Kind::system_end:
@@ -758,6 +775,9 @@ void lower_unit(UnitBuilder &unit,
 		}
 		case Kind::fp_data:
 			lower_fp(unit, words[index], decoded->fp);
+			break;
+		case Kind::cssc:
+			lower_cssc_emulated(unit, words[index], decoded->cssc);
 			break;
 		case Kind::system:
 			lower_system(unit, words[index], decoded->system, index);

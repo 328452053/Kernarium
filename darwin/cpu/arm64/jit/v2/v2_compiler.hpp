@@ -28,7 +28,8 @@ namespace uml::cpu::arm64::jit::v2 {
  * accepts is one the host runs as the guest's own instruction, with its
  * registers substituted. SVC, BRK, CRC32, IC IVAU, the NZCV moves, the
  * data-cache cleans, the flag-manipulation words of FEAT_FlagM and FlagM2
- * (where the host has them) and FEAT_MOPS (v2_mops.hpp) are lowered too, and
+ * (where the host has them), FEAT_CSSC (the host's own, or v2_cssc.hpp's
+ * sequences without it) and FEAT_MOPS (v2_mops.hpp) are lowered too, and
  * SVC, BRK, IC IVAU and a FEAT_MOPS prologue or epilogue end their unit.
  */
 [[nodiscard]] bool lowers(std::uint32_t word) noexcept;

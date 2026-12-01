@@ -200,7 +200,9 @@ with FEAT_ECV, CNTVCTSS_EL0), DIT (its register forms and its immediate form
 need FEAT_DIT and keep PSTATE.DIT in a byte of the guest's state, the register
 holding it in bit 24), MSR DAIFSet and DAIFClr (illegal at the word, retiring
 nothing, where the guest's state says EL0 may not use them), the FEAT_FlagM and
-FlagM2 words (the host's own, with the flags the host's), every HINT word (a
+FlagM2 words (the host's own, with the flags the host's), the FEAT_CSSC words
+(the host's own with the extension; without it, integer sequences that touch
+no vector register and leave the flags as they were), every HINT word (a
 NOP for a guest with none of the
 extensions they belong to, as the legacy backend lowers them), the prefetches
 PRFM and PRFUM in the forms it lowers (a NOP too), and the branches. A unit is a superblock of at most 64
