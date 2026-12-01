@@ -261,6 +261,7 @@ JitExecutor::Implementation::translate_a32_single(
     auto compiler = make_compiler();
 #if UML_JIT_MEASUREMENT
     compiler.count_link_transitions(true);
+    compiler.count_memory_traffic(true);
 #endif
     auto compiled = compiler.compile(request);
     const auto valid_compilation = [&](const jit::a32::Result &candidate) {
@@ -336,6 +337,7 @@ JitExecutor::Implementation::translate_a32_single(
       auto retry_compiler = make_compiler();
 #if UML_JIT_MEASUREMENT
       retry_compiler.count_link_transitions(true);
+      retry_compiler.count_memory_traffic(true);
 #endif
       auto retry = retry_compiler.compile(request);
       if (!valid_compilation(retry))
@@ -409,6 +411,10 @@ JitExecutor::Implementation::translate_a32_single(
     measurement_.a32_helper_calls +=
         std::exchange(jit_measurement_a32_helper_calls, std::uint64_t{});
     measurement_.a32_link_transitions += chain.link_transitions;
+    measurement_.a32_memory_accesses += chain.memory_accesses;
+    measurement_.a32_tlb_probes_hot += chain.tlb_probes_hot;
+    measurement_.a32_tlb_probes_cold += chain.tlb_probes_cold;
+    measurement_.a32_tlb_refills += chain.tlb_refills;
     if (event == Event::system_call)
       ++measurement_.a32_end_system_call;
     else if (event == Event::memory_fault)

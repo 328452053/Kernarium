@@ -173,6 +173,13 @@ namespace uml::cpu::arm64 {
   X(a32_end_unlinked)                                                          \
   X(a32_helper_calls)                                                          \
   X(a32_link_transitions)                                                      \
+  /* What the translations counted: the guest memory instructions executed   \
+   * inline, the tag lookups of the hot paths and of the cold paths, and the   \
+   * refills (JitChainState). */                                                \
+  X(a32_memory_accesses)                                                       \
+  X(a32_tlb_probes_hot)                                                        \
+  X(a32_tlb_probes_cold)                                                       \
+  X(a32_tlb_refills)                                                           \
   X(a32_compiled_instructions)                                                 \
   X(a32_compiled_words)                                                        \
   X(a32_compiled_hot_words)                                                    \
