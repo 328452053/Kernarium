@@ -18,6 +18,7 @@
 
 #include <array>
 #include <cstdio>
+#include <span>
 #include <vector>
 
 using namespace uml::emulator::tests;
@@ -179,6 +180,18 @@ void a_stage_entered_alone_is_the_legacy_backends()
 			const auto cpu = operation(family, data_base + 0x1100, data_base + 0x100, 0x40);
 			const auto result = both(words, cpu);
 			require(result.v2.event == result.legacy.event);
+			/* The words ran in v2's units, none handed over. The main
+			 * stage is no code and the program runs to its SVC; the
+			 * epilogue, with the flags and count of no prologue, is the
+			 * architecture's illegal instruction. */
+			require(result.v2.v2_counts.units != 0 && result.v2.v2_counts.refused == 0);
+			if (stage == 1U) {
+				require(result.v2.event == Event::system_call);
+				require_v2_ran(result.v2, 3);
+			} else {
+				require(result.v2.event == Event::illegal_instruction &&
+					result.v2.executed == 0);
+			}
 		}
 		/* After a prologue of its own, in another unit. */
 		const std::vector<std::uint32_t> words{
@@ -187,6 +200,8 @@ void a_stage_entered_alone_is_the_legacy_backends()
 		};
 		const auto result = both(words, operation(family, data_base + 0x1100, data_base + 0x100, 0x40));
 		require(result.v2.event == Event::system_call);
+		require_v2_ran(result.v2, result.v2.executed);
+		require(result.v2.v2_counts.units != 0);
 	}
 }
 
@@ -264,24 +279,120 @@ void a_unit_with_a_store_and_a_sequence_is_tracked_while_a_reservation_is_held()
 	require(direct.v2.data == tracked.v2.data);
 }
 
+/* What a prologue of `family` leaves of an operation's state: the registers
+ * and flags an epilogue entered on its own then finds. */
+[[nodiscard]] arm64::CpuState after_prologue(Family family, std::uint64_t destination,
+					      std::uint64_t source, std::uint64_t count)
+{
+	const std::vector<std::uint32_t> words{stage_word(family, 0), svc};
+	const auto result = both(words, operation(family, destination, source, count),
+				 [](Machine &) {}, data_pages, 0, 1);
+	require(result.v2.event == Event::continued && result.v2.executed == 1);
+	auto cpu = result.v2.cpu;
+	cpu.pc = code_base;
+	return cpu;
+}
+
+constexpr std::uint64_t lone_destination = data_base + 0x1100;
+constexpr std::uint64_t lone_source = data_base + 0x100;
+constexpr std::uint64_t lone_count = 0x40;
+
 /* An epilogue the helper runs alone is no direct store of its unit, as in the
  * legacy backend: the helper invalidates the reservation granules it writes,
- * so a unit with such an epilogue needs no tracked variant. */
+ * so a unit with such an epilogue needs no tracked variant while a reservation
+ * is held. The epilogue has the state a prologue left it, so it does transfer:
+ * it ends in the event the legacy backend's does and the bytes are in memory. */
 void a_lone_epilogue_is_no_direct_store_of_its_unit()
 {
 	for (const auto family : families) {
 		const std::vector<std::uint32_t> words{
-			add_x0_one,
+			0x9100'0508U,  // add x8, x8, #1
 			stage_word(family, 2),
 			svc,
 		};
-		require(v2::mops_sequence_length(words) == 1);
-		const auto cpu = operation(family, data_base + 0x1100, data_base + 0x100, 0x40);
+		/* The epilogue is a sequence of one where it stands. */
+		require(v2::mops_sequence_length(std::span{words}.subspan(1)) == 1);
+		require(v2::unit_length(words) == 2);
+		const auto cpu = after_prologue(family, lone_destination, lone_source, lone_count);
 		arm64::CpuState holder{};
 		require(arm64::begin_jit_reservation(holder));
 		const auto held = both(words, cpu, [](Machine &) {}, data_pages, 0, 1);
 		arm64::end_jit_reservation(holder);
+		require(held.v2.event == Event::continued && held.v2.executed == 2);
+		require_v2_ran(held.v2, 2);
 		require(held.v2.v2_counts.tracked == 0 && held.v2.v2_counts.units == 1);
+		require(held.v2.cpu.registers[2] == 0);
+		require(held.v2.data == after_transfer(family, data_pages, lone_destination,
+						       lone_source, lone_count));
+	}
+}
+
+/* The reason the epilogue needs no tracked variant: a store of the epilogue
+ * ends the reservation another virtual CPU holds when it writes the granule,
+ * and leaves it when it does not. The holder takes the reservation with an
+ * exclusive load before the epilogue runs and stores exclusively after it. */
+void a_lone_epilogue_ends_the_reservation_of_the_granules_it_writes()
+{
+	constexpr auto ldxrb = [](unsigned base, unsigned rt) noexcept {
+		return 0x085f'7c00U | (base << 5U) | rt;
+	};
+	constexpr auto stxrb = [](unsigned status, unsigned base, unsigned rt) noexcept {
+		return 0x0800'7c00U | (status << 16U) | (base << 5U) | rt;
+	};
+	for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
+		for (const auto family : families) {
+			for (const bool inside : {true, false}) {
+				const std::vector<std::uint32_t> words{
+					ldxrb(1, 5),     // the holder, at code_base
+					svc,
+					stxrb(6, 1, 4),  // code_base + 8
+					svc,
+					0x9100'0508U,    // the writer, at code_base + 16
+					stage_word(family, 2),
+					svc,
+				};
+				/* The state the epilogue finds is made before the two
+				 * executors exist: the cache admits two at once. */
+				auto writer =
+					after_prologue(family, lone_destination, lone_source, lone_count);
+				writer.pc = code_base + 16;
+				Machine machine{next_generation++, words};
+				auto holder_executor = make_executor(backend);
+				auto writer_executor = make_executor(backend);
+				StaticGuestMemory memory;
+				const std::uint64_t address =
+					inside ? lone_destination + 0x20 : lone_destination + 0x500;
+				arm64::CpuState holder{};
+				holder.pc = code_base;
+				holder.registers[1] = address;
+				holder.registers[4] = 0xc7;
+				std::size_t executed = 0;
+				require(holder_executor.begin_execution(machine.generation(), holder.pc));
+				require(holder_executor.run_block(holder, memory, machine.generation(),
+								   executed) == Event::continued);
+				/* The reservation is held. */
+				require(holder.exclusive_size == 1);
+				require(writer_executor.begin_execution(machine.generation(), writer.pc));
+				Event event = Event::continued;
+				for (unsigned block = 0; block < 4 && event == Event::continued; ++block)
+					event = writer_executor.run_block(writer, memory,
+									  machine.generation(), executed);
+				writer_executor.end_execution();
+				require(event == Event::system_call);
+				require(writer.registers[2] == 0);
+				holder.pc = code_base + 8;
+				require(holder_executor.run_block(holder, memory, machine.generation(),
+								   executed) == Event::continued);
+				holder_executor.end_execution();
+				/* The store-exclusive fails exactly where the epilogue wrote. */
+				require(holder.registers[6] == (inside ? 1U : 0U));
+				auto expected = after_transfer(family, data_pages, lone_destination,
+							       lone_source, lone_count);
+				if (!inside)
+					expected[address - data_base] = std::byte{0xc7};
+				require(machine.data() == expected);
+			}
+		}
 	}
 }
 
@@ -363,6 +474,13 @@ void tagged_addresses_are_the_helpers_as_they_are_the_legacy_backends()
 			cpu.tbi_enabled = tbi;
 			const auto result = both(words, cpu);
 			require(result.v2.event == result.legacy.event);
+			/* The sequence ran in v2's unit, whatever it did with the
+			 * address: a fault retires two of its three words. */
+			require(result.v2.v2_counts.units != 0 &&
+				result.v2.v2_counts.refused == 0);
+			require(result.v2.v2_counts.guest_instructions ==
+				(result.v2.event == Event::system_call ? result.v2.executed
+								      : result.v2.executed + 1U));
 		}
 	}
 }
@@ -432,6 +550,7 @@ int main(int argc, char **argv)
 	ROW(the_main_stage_is_no_code_in_its_unit);
 	ROW(a_unit_with_a_store_and_a_sequence_is_tracked_while_a_reservation_is_held);
 	ROW(a_lone_epilogue_is_no_direct_store_of_its_unit);
+	ROW(a_lone_epilogue_ends_the_reservation_of_the_granules_it_writes);
 	ROW(a_sequence_in_the_middle_of_a_unit_resumes_after_it);
 	ROW(the_length_of_a_unit_never_splits_a_sequence);
 	ROW(a_loop_of_sequences_retires_what_the_legacy_backend_does);
