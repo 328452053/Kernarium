@@ -1136,6 +1136,32 @@ void a_conditional_branch_reads_the_flags_msr_nzcv_wrote()
 	}
 }
 
+/* The probe of the sweeps below: a word the legacy backend rejects as an
+ * illegal instruction ends its block at the word as a word it translates at the
+ * end of a block does, and is told from it. */
+void the_legacy_probe_tells_a_rejected_word_from_a_translated_one()
+{
+	for (const std::uint32_t word :
+	     {0x0000'0000U,  // udf #0
+	      0xd400'0002U,  // hvc #0
+	      0xd400'0003U,  // smc #0
+	      0xd440'0000U,  // hlt #0
+	      0xd50b'7c20U,  // dc cvap, x0
+	      0xd50b'7620U}) {  // dc gva, x0
+		if (!legacy_rejects(word))
+			std::fprintf(stderr, "legacy does not reject %08x\n", word);
+		require(legacy_rejects(word));
+		require(!legacy_translates_alone(word));
+		require(!legacy_translation(word).translated);
+	}
+	for (const std::uint32_t word : {svc, 0xd420'0000U, ic_ivau(1)}) {
+		require(!legacy_rejects(word));
+		require(legacy_translates_alone(word));
+	}
+	require(!legacy_rejects(add_x0_one) && !legacy_translates_alone(add_x0_one));
+	require(legacy_translation(add_x0_one).translated);
+}
+
 /* The lowering decision of the system class is the legacy backend's: v2
  * lowers a word only when the legacy backend translates it, and lowers
  * every word of the classes it takes that the legacy backend translates,
@@ -1212,8 +1238,7 @@ void the_system_lowering_decision_is_the_legacy_backends()
 		/* Every word within two bits of IC IVAU and of MRS and MSR of NZCV,
 		 * the neighbours that name another operation or none: v2 lowers
 		 * the words of the classes it names and no other of the system
-		 * space (the legacy backend's probe of a block's last word cannot
-		 * tell a word it rejects from one it ends the block at). */
+		 * space, and of the exception class SVC and BRK alone. */
 		const auto neighbour = [&](std::uint32_t word) {
 			check(word);
 			if ((word >> 24) != 0xd5U && (word >> 24) != 0xd4U)
@@ -1222,8 +1247,11 @@ void the_system_lowering_decision_is_the_legacy_backends()
 				std::fprintf(stderr, "a neighbour differs at %08x\n", word);
 			require(v2::lowers(word) == lowered_system_class(word));
 		};
+		/* SVC and BRK and the exceptions the legacy backend rejects (HVC, SMC, HLT)
+		 * among the seeds. */
 		for (const auto near : {ic_ivau(0), ic_ivau(31), mrs_nzcv(0), msr_nzcv(31),
-					0xd50b'7b20U, 0xd50b'7a3fU, 0xd50b'7e21U}) {
+					0xd50b'7b20U, 0xd50b'7a3fU, 0xd50b'7e21U, 0xd400'0001U,
+					0xd420'0000U, 0xd400'0002U, 0xd400'0003U, 0xd440'0000U}) {
 			neighbour(near);
 			for (unsigned first = 0; first < 32; ++first) {
 				neighbour(near ^ (1U << first));
@@ -1280,6 +1308,7 @@ int main(int argc, char **argv)
 	ROW(nzcv_is_read_and_written_through_every_kind_of_register);
 	ROW(nzcv_survives_a_cold_exit_of_the_unit);
 	ROW(a_conditional_branch_reads_the_flags_msr_nzcv_wrote);
+	ROW(the_legacy_probe_tells_a_rejected_word_from_a_translated_one);
 	ROW(the_system_lowering_decision_is_the_legacy_backends);
 	if (rows_run == 0) {
 		std::fprintf(stderr, "no row matches \"%s\"\n", only_row);

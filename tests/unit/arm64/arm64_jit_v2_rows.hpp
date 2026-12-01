@@ -443,13 +443,30 @@ struct LegacyTranslation final {
 	return result;
 }
 
+/* Whether the legacy backend rejects the word as an illegal instruction of its
+ * own (the compiler's `reject`: a word with no encoding at all, a reserved
+ * form, an exception it does not take), which ends the block at the word as a
+ * translation of a block's last word does. The block it emits holds no trace
+ * of the word, so it is the block of the word that has no encoding. */
+[[nodiscard]] inline bool legacy_rejects(std::uint32_t word)
+{
+	const std::array<std::uint32_t, 2> guest{word, svc};
+	const std::array<std::uint32_t, 2> unencoded{0U, svc};
+	const auto compiled = jit_test::compile_block(0x5b00'0000, guest);
+	const auto reference = jit_test::compile_block(0x5b00'0000, unencoded);
+	return compiled.guest_instructions == 1 && !compiled.guest_illegal &&
+	       reference.guest_instructions == 1 && compiled.words == reference.words;
+}
+
 /* What the legacy backend does with a word that ends its block (SVC, BRK, IC
- * IVAU): it translates the word alone, or it does not. */
+ * IVAU): it translates the word alone, or it does not. A word it rejects as
+ * illegal also ends its block at the word, and is no translation. */
 [[nodiscard]] inline bool legacy_translates_alone(std::uint32_t word)
 {
 	const std::array<std::uint32_t, 2> guest{word, svc};
 	const auto compiled = jit_test::compile_block(0x5b00'0000, guest);
-	return compiled.guest_instructions == 1 && !compiled.guest_illegal;
+	return compiled.guest_instructions == 1 && !compiled.guest_illegal &&
+	       !legacy_rejects(word);
 }
 
 /* The profiles the decision is checked on: the host's own, the baseline of
