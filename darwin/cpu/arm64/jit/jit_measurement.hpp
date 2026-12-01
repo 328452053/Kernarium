@@ -108,7 +108,11 @@ namespace uml::cpu::arm64 {
   X(a32_held_dispatches)                                                       \
   X(a32_singles)                                                               \
   X(a32_deferred_exclusives)                                                   \
-  X(a32_compiles)
+  X(a32_compiles)                                                              \
+  /* The direct-link records the table held at each clear of the cache (their \
+   * sum), against the table's capacity: how close the table came to recycling \
+   * the cache before the arena did. */                                        \
+  X(link_records_at_clear)
 
 struct JitMeasurement final {
 #define UML_JIT_MEASUREMENT_DECLARE(name) std::uint64_t name{};
