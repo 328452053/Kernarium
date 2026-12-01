@@ -1270,6 +1270,20 @@ void the_bridge_keeps_what_the_refill_may_not_change()
 	}
 }
 
+/* A refill that names the number it was handed and has the unit take the
+ * terminal exit of a site that no record numbers. */
+v2::RefillResult numbering_refill(v2::RuntimeContext *, uml::memory::Tlb *,
+				  std::uint64_t stub, std::uint64_t address,
+				  std::uint64_t guest_sp) noexcept
+{
+	static const v2::MemSite fatal{.helper = v2::Helper::fatal};
+	++refill_seen.calls;
+	refill_seen.stub = stub;
+	refill_seen.address = address;
+	refill_seen.guest_sp = guest_sp;
+	return {0, reinterpret_cast<std::uint64_t>(&fatal)};
+}
+
 /* A unit is numbered from the base it is installed with: each stub carries the
  * index of its site in the order of the unit's sites, a stub that was not
  * numbered carries the number no record has, and placing the unit again
@@ -1291,6 +1305,16 @@ void install_numbers_the_stubs_from_the_base_it_is_given()
 		require(installed.status == v2::InstallStatus::installed);
 		for (std::size_t site = 0; site < 3; ++site)
 			require(stub_number(unit, site) == base + site);
+		/* The installed code carries the number, not the builder's words
+		 * alone: the first access misses, and the refill is handed the
+		 * first stub's number, whose upper half is in its own word. */
+		fixture.context.entries.refill = &numbering_refill;
+		refill_seen = {};
+		CpuState cpu = distinct_state();
+		cpu.registers[1] = 0x6000'0000'1000ULL;
+		cpu.pc = unit_pc;
+		require(fixture.run(installed.code, cpu).event == Event::fatal);
+		require(refill_seen.calls == 1 && refill_seen.stub == base);
 	}
 	/* Numbers that would reach the placeholder are refused with the arena
 	 * as it was. */

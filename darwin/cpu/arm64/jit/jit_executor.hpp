@@ -130,6 +130,9 @@ struct JitCacheValidationDiagnostics final {
 	 * counted. */
 	std::uint64_t v2_memory_units{};
 	std::uint64_t v2_refills{};
+	/* The refills that a run's own stub took (one probe for several accesses),
+	 * not those of the accesses of a straddle, each behind a probe of its own. */
+	std::uint64_t v2_run_refills{};
 	std::uint64_t v2_terminals{};
 	/* The units compiled that are a fused exclusive run, and the entries
 	 * into them (a cache hit included); a run that went as a tracked

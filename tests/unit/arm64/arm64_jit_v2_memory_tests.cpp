@@ -1128,6 +1128,41 @@ void a_run_of_bytes_crosses_exactly_when_its_last_byte_does()
 	}
 }
 
+/* The selector's last byte is the run's: two byte loads 31 apart (a span of
+ * 32, which has no straddle) and 32 apart (33, which has one). A run that ends
+ * on the last byte of the page is served by its own stub's refill, one unit
+ * and no terminal, whichever the span; a run one byte past it has the helper
+ * run its first load when the span is 32, and each load behind its own probe,
+ * with no refill of the run's stub, when it is 33. */
+void the_selector_pins_the_last_byte_of_spans_32_and_33()
+{
+	for (const unsigned last : {31U, 32U}) {
+		const unsigned span = last + 1U;
+		const std::vector<std::uint32_t> words{
+			0x3940'0000U | (1U << 5U) | 5U,                   // ldrb w5, [x1]
+			0x3940'0000U | (last << 10U) | (1U << 5U) | 6U,   // ldrb w6, [x1, #last]
+			svc,
+		};
+		for (const bool fits : {true, false}) {
+			auto cpu = initial_state();
+			cpu.registers[1] = data_base + page - (fits ? span : span - 1U);
+			const auto result = both(words, cpu);
+			require(result.v2.event == Event::system_call);
+			const auto &counts = result.v2.v2_counts;
+			require(counts.refused == 0);
+			if (fits) {
+				require(counts.units == 1 && counts.terminals == 0 &&
+					counts.refills == 1 && counts.run_refills == 1);
+			} else if (span == 32U) {
+				require(counts.terminals == 1 && counts.run_refills == 1);
+			} else {
+				require(counts.units == 1 && counts.terminals == 0 &&
+					counts.run_refills == 0 && counts.refills >= 1);
+			}
+		}
+	}
+}
+
 /* The stubs of the units placed after the cache is recycled are numbered from
  * the table the recycling emptied: a full table of units, and a full arena
  * (whose unit is placed again from an empty table), each in the middle of a run
@@ -1302,6 +1337,7 @@ int main(int argc, char **argv)
 	ROW(recycling_the_cache_numbers_the_next_units_sites_from_zero);
 	ROW(a_run_across_a_page_end_runs_each_access_behind_its_own_probe);
 	ROW(a_run_of_bytes_crosses_exactly_when_its_last_byte_does);
+	ROW(the_selector_pins_the_last_byte_of_spans_32_and_33);
 	ROW(a_run_that_reaches_an_unmapped_page_faults_at_the_access_that_does);
 	ROW(three_stores_before_an_unmapped_page_leave_the_first_two_visible);
 	ROW(three_vector_stores_before_an_unmapped_page_leave_the_first_two_visible);

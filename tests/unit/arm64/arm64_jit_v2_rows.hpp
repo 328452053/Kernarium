@@ -154,6 +154,8 @@ struct V2Counts final {
 	std::uint64_t terminals{};
 	/* The accesses that missed the TLB and refilled it. */
 	std::uint64_t refills{};
+	/* Of those, the ones that a run's own stub took. */
+	std::uint64_t run_refills{};
 	/* The links between units (jit_executor.hpp). */
 	std::uint64_t links{};
 	std::uint64_t link_refusals{};
@@ -189,6 +191,7 @@ struct V2Counts final {
 		diagnostics.arena_resets,
 		diagnostics.v2_terminals,
 		diagnostics.v2_refills,
+		diagnostics.v2_run_refills,
 		diagnostics.v2_links_made,
 		diagnostics.v2_link_refusals,
 		diagnostics.v2_link_site_exits,
@@ -221,6 +224,7 @@ struct V2Counts final {
 		after.arena_resets - before.arena_resets,
 		after.terminals - before.terminals,
 		after.refills - before.refills,
+		after.run_refills - before.run_refills,
 		after.links - before.links,
 		after.link_refusals - before.link_refusals,
 		after.link_site_exits - before.link_site_exits,

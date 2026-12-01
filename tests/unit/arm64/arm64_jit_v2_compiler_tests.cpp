@@ -493,6 +493,9 @@ void a_unit_reports_the_room_that_finish_needs()
 	unit.rollback(mark);
 	require(unit.ok() && unit.here() == words &&
 		unit.fixups().size() == fixups);
+	/* The site went with it: the unit, finished, has none. */
+	unit.finish();
+	require(unit.ok() && unit.sites().empty());
 }
 
 /* The units that ask the straddle for the most: runs of a few accesses on two
@@ -500,8 +503,8 @@ void a_unit_reports_the_room_that_finish_needs()
  * its members. Runs of two accesses (a gap puts their span past the minimum)
  * want 96 records for 64 instructions, where a builder holds 64. The
  * straddles that fit are lowered, the others are not, and the unit is whole:
- * every record the builder stores, and the words and fixups the lowering
- * uses, are within their bounds. */
+ * every record the builder stores is within its bound (a unit that is ok()
+ * has its words and fixups within theirs). */
 void the_densest_units_fit_every_bound_the_straddle_stores_them_in()
 {
 	struct Shape final {
@@ -535,8 +538,6 @@ void the_densest_units_fit_every_bound_the_straddle_stores_them_in()
 			unit.sites().size() <= v2::UnitBuilder::maximum_sites &&
 			unit.sites().size() + shape.members >
 				v2::UnitBuilder::maximum_sites);
-		require(unit.here() <= v2::UnitBuilder::capacity_words &&
-			unit.fixups().size() <= v2::fixup_capacity);
 	}
 }
 

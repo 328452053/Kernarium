@@ -54,8 +54,12 @@ v2::RefillResult counting_refill(v2::RuntimeContext *context,
                                  ::uml::memory::Tlb *tlb, std::uint64_t stub,
                                  std::uint64_t address,
                                  std::uint64_t guest_sp) noexcept {
-  if (counting != nullptr)
+  if (counting != nullptr) {
     ++counting->v2_refills;
+    if (const auto *site = context->sites.find(stub);
+        site != nullptr && site->run)
+      ++counting->v2_run_refills;
+  }
   if (refill_observer != nullptr)
     refill_observer(refill_observer_context);
   return original_entries().refill(context, tlb, stub, address, guest_sp);
