@@ -116,7 +116,7 @@ void every_ordered_and_atomic_form_matches_the_legacy_backend()
 	const auto &result = runs.v2_cold;
 	require(result.event == Event::system_call);
 	require(result.executed == words.size());
-	require_v2_ran_warm(runs, words.size() - 1);
+	require_v2_ran_warm(runs, words.size());
 	require(result.v2_counts.units == 1);
 	/* The program stored and exchanged: the data changed. */
 	Machine fresh{next_generation++, words};
@@ -186,7 +186,7 @@ void require_alignment_faults(const std::vector<Misaligned> &rows)
 			require(result.fault_address ==
 				row.base + static_cast<std::uint64_t>(row.displacement));
 			require(result.fault_access == row.access);
-			require_v2_ran_warm(runs, prefix + 1);
+			require_v2_ran_warm(runs, prefix + 2);
 			require(result.v2_counts.terminals == 1);
 			require(runs.v2_warm.v2_counts.terminals == 1);
 			/* The access did nothing before it faulted. */
@@ -273,9 +273,10 @@ void a_misaligned_access_inside_a_block_is_done_by_the_helper()
 				continue;
 			require(result.event == Event::system_call);
 			require(result.executed == words.size());
-			/* The unit of the words up to the one after the access, which
-			 * leaves it through the helper, and the unit of that word. */
-			require_v2_ran_warm(runs, retired_before + 3U);
+			/* The unit of the words up to the SVC, which leaves at the
+			 * access through the helper, and the unit of the word after
+			 * it and the SVC. */
+			require_v2_ran_warm(runs, retired_before + 5U);
 			require(result.v2_counts.units == 2);
 			require(result.v2_counts.terminals == 1);
 			require(runs.v2_warm.v2_counts.terminals == 1);
@@ -304,7 +305,7 @@ void a_misaligned_sp_is_the_alignment_fault_for_the_ordered_forms()
 			const auto untagged = result.fault_address & 0x00ff'ffff'ffff'ffffULL;
 			require(untagged == data_base + 0x808 ||
 				untagged == data_base + 0x808 + 12);
-			require_v2_ran_warm(runs, 1);
+			require_v2_ran_warm(runs, 2);
 			require(result.cpu.sp == cpu.sp);
 		}
 	}
@@ -336,7 +337,7 @@ void a_misaligned_atomic_runs_the_legacy_helper_after_the_unit()
 			require(result.cpu.pc == code_base + 4 * retired_before);
 			require(result.fault_alignment);
 			require(result.fault_address == row.base);
-			require_v2_ran_warm(runs, retired_before + 2U);
+			require_v2_ran_warm(runs, retired_before + 3U);
 			require(result.v2_counts.terminals == 1);
 			require(result.cpu.registers[0] ==
 				cpu.registers[0] + (before == 1U ? 1U : 0U));
@@ -375,7 +376,7 @@ void an_ordered_or_atomic_access_to_an_unmapped_page_faults_at_its_word()
 		require(result.executed == 1);
 		require(result.cpu.pc == code_base + 4);
 		require(!result.fault_alignment);
-		require_v2_ran_warm(runs, 2);
+		require_v2_ran_warm(runs, 3);
 		require(result.v2_counts.terminals == 1);
 		Machine fresh{next_generation++, words};
 		require(result.data == fresh.data());

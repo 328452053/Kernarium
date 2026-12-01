@@ -43,7 +43,7 @@ enum class Kind : std::uint8_t {
 	branch_register_link,
 	memory,
 	fp_data,
-	/* A system word, and one that ends its unit (MSR FPCR). */
+	/* A system word, and one that ends its unit (MSR FPCR, SVC, BRK). */
 	system,
 	system_end,
 	/* A HINT: a word that does nothing the guest can see. */

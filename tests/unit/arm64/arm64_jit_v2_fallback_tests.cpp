@@ -47,9 +47,7 @@ struct ClassWord final {
 const std::vector<ClassWord> &classes()
 {
 	static const std::vector<ClassWord> words{
-		/* Exceptions and returns. */
-		{0xd400'0001U, "svc #0", Guest::valid},
-		{0xd420'0000U, "brk #0", Guest::valid},
+		/* Exceptions and returns (SVC and BRK are v2's own). */
 		{0xd440'0000U, "hlt #0", Guest::undefined},
 		{0xd69f'03e0U, "eret", Guest::undefined},
 		{0x0000'0000U, "udf #0", Guest::undefined},
@@ -193,10 +191,10 @@ void every_word_v2_does_not_lower_runs_on_the_legacy_backend()
 			continue;
 		/* The word is the first of its program: v2 handed its PC over. The
 		 * legacy block it started may end at the word (a system word
-		 * does), after which v2 takes the next dispatch, so that the one
-		 * instruction after the word is the most v2 compiles. */
+		 * does), after which v2 takes the next dispatch, so that the add
+		 * and the system call after the word are the most v2 compiles. */
 		if (pair.v2.v2_counts.zero_length == 0 ||
-		    pair.v2.v2_counts.guest_instructions > 1)
+		    pair.v2.v2_counts.guest_instructions > 2)
 			std::fprintf(stderr,
 				     "%s: v2 ran %llu in %llu units, %llu dispatches, "
 				     "hand-offs %llu, executed %zu\n",
@@ -211,7 +209,7 @@ void every_word_v2_does_not_lower_runs_on_the_legacy_backend()
 					     pair.v2.v2_counts.zero_length),
 				     pair.v2.executed);
 		require(pair.v2.v2_counts.zero_length >= 1);
-		require(pair.v2.v2_counts.guest_instructions <= 1);
+		require(pair.v2.v2_counts.guest_instructions <= 2);
 	}
 	require(wrong == 0);
 }
@@ -237,7 +235,7 @@ void the_default_executor_leaves_what_the_legacy_backend_leaves()
 		if (v2::lowers(entry.word))
 			continue;
 		require(result.v2_counts.zero_length >= 1);
-		require(result.v2_counts.guest_instructions <= 1);
+		require(result.v2_counts.guest_instructions <= 2);
 	}
 }
 
@@ -247,8 +245,7 @@ void the_default_executor_leaves_what_the_legacy_backend_leaves()
 void a_class_word_in_the_middle_of_a_program_leaves_one_legacy_dispatch()
 {
 	for (const auto &entry : classes()) {
-		if (entry.guest != Guest::valid || entry.word == 0xd400'0001U ||
-		    entry.word == 0xd420'0000U)
+		if (entry.guest != Guest::valid)
 			continue;
 		const std::vector<std::uint32_t> words{add_x0_one, entry.word,
 						       add_x0_one, svc};

@@ -159,7 +159,7 @@ void every_class_matches_the_legacy_backend_under_each_fp_environment()
 		const auto &result = runs.v2_cold;
 		require(result.event == Event::system_call);
 		require(result.executed == words.size());
-		require_v2_ran_warm(runs, words.size() - 1);
+		require_v2_ran_warm(runs, words.size());
 		/* The program computed: the vector file changed, and the
 		 * cumulative status kept the bits it had and gained others. */
 		require(std::memcmp(result.cpu.vectors.data(), initial.vectors.data(),
@@ -207,7 +207,7 @@ void general_registers_of_the_words_follow_the_guest_map()
 	const auto runs = twice(words, cpu);
 	const auto &result = runs.v2_cold;
 	require(result.event == Event::system_call);
-	require_v2_ran_warm(runs, words.size() - 1);
+	require_v2_ran_warm(runs, words.size());
 	/* The frame's registers were read and written as the words say. */
 	std::uint64_t v2_low = 0;
 	std::memcpy(&v2_low, result.cpu.vectors[2].bytes.data(), sizeof(v2_low));
@@ -267,9 +267,9 @@ void vectors_and_the_fp_environment_survive_a_refill_and_a_terminal()
 	const auto &result = runs.v2_cold;
 	require(result.event == Event::system_call);
 	require(result.executed == words.size());
-	/* The unit of eight, and after the terminal the unit of the three words
-	 * behind the crossing access. */
-	require_v2_ran(result, 11);
+	/* The unit of nine (the SVC ends it), and after the terminal the unit
+	 * of the four words behind the crossing access. */
+	require_v2_ran(result, 13);
 	require(result.v2_counts.units == 2);
 	require(result.v2_counts.refills >= 1);
 	require(result.v2_counts.terminals == 1);
@@ -481,7 +481,7 @@ void every_simd_and_fp_access_form_matches_the_legacy_backend()
 	const auto &result = runs.v2_cold;
 	require(result.event == Event::system_call);
 	require(result.executed == words.size());
-	require_v2_ran_warm(runs, words.size() - 1);
+	require_v2_ran_warm(runs, words.size());
 	/* The program loaded and stored: the vectors and the data changed. */
 	require(std::memcmp(result.cpu.vectors.data(), cpu.vectors.data(),
 			    sizeof(cpu.vectors)) != 0);
@@ -510,9 +510,10 @@ void simd_accesses_across_a_page_end_are_the_legacy_backends()
 	const auto &result = runs.v2_cold;
 	require(result.event == Event::system_call);
 	require(result.executed == words.size());
-	/* The four units of 4, 3, 2 and 1 words, each ended by its first. */
-	require_v2_ran(result, 10);
-	require(result.v2_counts.units == 4 && result.v2_counts.terminals == 4);
+	/* The units of 5, 4, 3 and 2 words, each ended by its first access, and
+	 * the SVC's own. */
+	require_v2_ran(result, 15);
+	require(result.v2_counts.units == 5 && result.v2_counts.terminals == 4);
 	require(runs.v2_warm.v2_counts.terminals == 4);
 	/* The pair store after the quad store wrote across the page end: the
 	 * last eight bytes of the first page are v1's high half, and the first
@@ -543,7 +544,7 @@ void a_misaligned_sp_is_the_alignment_fault_for_every_simd_form()
 		require(result.v2.executed == 0);
 		require(result.v2.fault_alignment);
 		require(result.v2.fault_address == cpu.sp);
-		require_v2_ran(result.v2, 1);
+		require_v2_ran(result.v2, 2);
 		require(result.v2.v2_counts.terminals == 1);
 	}
 }
@@ -577,7 +578,7 @@ void a_simd_access_to_an_unmapped_page_faults_at_its_word()
 		require(result.v2.event == Event::memory_fault);
 		require(result.v2.executed == 1);
 		require(result.v2.cpu.pc == code_base + 4);
-		require_v2_ran(result.v2, 2);
+		require_v2_ran(result.v2, 3);
 		require(result.v2.v2_counts.terminals == 1);
 		/* The unmapped page was written by none of it. */
 		Machine fresh{next_generation++, words};

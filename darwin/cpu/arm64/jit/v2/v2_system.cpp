@@ -44,6 +44,12 @@ constexpr std::uint32_t dmb_base = 0xd503'30bfU;
 constexpr std::uint32_t dsb_base = 0xd503'309fU;
 constexpr std::uint32_t sb_word = 0xd503'30ffU;
 
+/* SVC #imm16 (LL = 1) and BRK #imm16 (LL = 0), compared under the mask that
+ * leaves the immediate out. */
+constexpr std::uint32_t svc_base = 0xd400'0001U;
+constexpr std::uint32_t brk_base = 0xd420'0000U;
+constexpr std::uint32_t exception_mask = 0xffe0'001fU;
+
 /* The system register words, with Rt cleared. */
 constexpr std::uint32_t mrs_tpidr = 0xd53b'd040U;
 constexpr std::uint32_t msr_tpidr = 0xd51b'd040U;
@@ -118,6 +124,14 @@ std::optional<SystemForm> decode_system(std::uint32_t word) noexcept
 	}
 	if ((word & 0xffff'f0ffU) == isb_base) {
 		form.kind = Kind::code_barrier;
+		return form;
+	}
+	if ((word & exception_mask) == svc_base) {
+		form.kind = Kind::supervisor_call;
+		return form;
+	}
+	if ((word & exception_mask) == brk_base) {
+		form.kind = Kind::breakpoint;
 		return form;
 	}
 	switch (word & 0xffff'ffe0U) {
@@ -266,6 +280,14 @@ void lower_system(UnitBuilder &unit, std::uint32_t word, const SystemForm &form,
 		unit.note_fp_environment();
 		return;
 	}
+	case Kind::supervisor_call:
+		/* The registers and flags go to CpuState in the exit's thunk, as
+		 * at every other. */
+		unit.exit(ExitKind::system_call, index);
+		return;
+	case Kind::breakpoint:
+		unit.exit(ExitKind::breakpoint, index);
+		return;
 	}
 	unit.fail();
 }

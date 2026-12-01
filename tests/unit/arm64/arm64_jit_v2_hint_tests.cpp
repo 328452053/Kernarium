@@ -72,15 +72,15 @@ void every_hint_word_is_lowered_and_runs_inside_v2()
 		const auto first = both({word, add_x0_one, svc}, initial);
 		require(first.v2.event == Event::system_call);
 		require_registers_untouched(first.v2.cpu, initial, 1);
-		require_v2_ran(first.v2, 2);
+		require_v2_ran(first.v2, 3);
 		require(first.v2.v2_counts.units == 1);
 		const auto middle = both({add_x0_one, word, add_x0_one, svc}, initial);
 		require(middle.v2.event == Event::system_call);
 		require_registers_untouched(middle.v2.cpu, initial, 2);
-		require_v2_ran(middle.v2, 3);
+		require_v2_ran(middle.v2, 4);
 		require(middle.v2.v2_counts.units == 1);
-		/* Only the system call is the legacy backend's. */
-		require(middle.v2.v2_counts.zero_length == 1);
+		/* The system call is v2's own: nothing is handed over. */
+		require(middle.v2.v2_counts.zero_length == 0);
 	}
 }
 
@@ -98,7 +98,7 @@ void a_run_of_hints_to_a_branch_is_one_unit()
 	const auto pair = both(words, initial);
 	require(pair.v2.event == Event::system_call);
 	require_registers_untouched(pair.v2.cpu, initial, 1);
-	require_v2_ran(pair.v2, words.size() - 1U);
+	require_v2_ran(pair.v2, words.size());
 }
 
 /* PRFM and PRFUM in each form the legacy backend lowers: the literal, the
@@ -163,7 +163,7 @@ void a_prefetch_is_a_nop_in_the_unit()
 		const auto pair = both(program, initial);
 		require(pair.v2.event == Event::system_call);
 		require_registers_untouched(pair.v2.cpu, initial, 1);
-		require_v2_ran(pair.v2, count + 1U);
+		require_v2_ran(pair.v2, count + 2U);
 		require(pair.v2.v2_counts.units == 1);
 		Machine fresh{next_generation++, program};
 		require(pair.v2.data == fresh.data());
@@ -220,9 +220,9 @@ void a_function_with_pointer_authentication_hints_stays_inside_v2()
 	const auto pair = both(words, initial);
 	require(pair.v2.event == Event::system_call);
 	require(pair.v2.cpu.registers[0] == initial.registers[0] + 1U);
-	/* The call, the function's six words and the add after it. */
-	require_v2_ran(pair.v2, 1U + 5U + 1U);
-	require(pair.v2.v2_counts.zero_length == 1);
+	/* The call, the function's five words, the add after it and the SVC. */
+	require_v2_ran(pair.v2, 1U + 5U + 1U + 1U);
+	require(pair.v2.v2_counts.zero_length == 0);
 	std::uint64_t first = 0;
 	std::uint64_t second = 0;
 	std::memcpy(&first, pair.v2.data.data() + 0x100, sizeof(first));
@@ -248,7 +248,7 @@ void the_entry_and_return_shapes_run_again_from_the_cache()
 	const auto runs = twice(words, initial);
 	require(runs.v2_cold.event == Event::system_call);
 	require(runs.v2_warm.event == Event::system_call);
-	require_v2_ran_warm(runs, 1U + 4U + 1U);
+	require_v2_ran_warm(runs, 1U + 4U + 1U + 1U);
 }
 
 } // namespace

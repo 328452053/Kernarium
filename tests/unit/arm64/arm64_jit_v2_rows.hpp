@@ -51,6 +51,9 @@ inline constexpr std::uint64_t unmapped = data_base + data_pages * page;
 inline constexpr std::uint64_t tag = 0xab00'0000'0000'0000ULL;
 
 inline constexpr std::uint32_t svc = 0xd400'0001U;
+/* A word v2 hands to the legacy backend and that changes nothing a row reads
+ * (the guest has no exclusive monitor open). */
+inline constexpr std::uint32_t clrex = 0xd503'305fU;
 inline constexpr std::uint32_t add_x0_one = 0x9100'0400U;
 
 /* `arena` is the code arena's size, 0 for the default. */
@@ -432,6 +435,15 @@ struct LegacyTranslation final {
 	LegacyTranslation result;
 	result.translated = compiled.guest_instructions == 2 && !compiled.guest_illegal;
 	return result;
+}
+
+/* What the legacy backend does with a word that ends its block (SVC, BRK, IC
+ * IVAU): it translates the word alone, or it does not. */
+[[nodiscard]] inline bool legacy_translates_alone(std::uint32_t word)
+{
+	const std::array<std::uint32_t, 2> guest{word, svc};
+	const auto compiled = jit_test::compile_block(0x5b00'0000, guest);
+	return compiled.guest_instructions == 1 && !compiled.guest_illegal;
 }
 
 /* The profiles the decision is checked on: the host's own, the baseline of

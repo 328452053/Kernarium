@@ -176,6 +176,10 @@ void these_words_are_lowered()
 		Word{0xd53b'4420U, "mrs x0, fpsr"},
 		Word{0xd51b'4420U, "msr fpsr, x0"},
 		Word{0xd50b'7420U, "dc zva, x0"},
+		Word{0xd400'0001U, "svc #0"},
+		Word{0xd41f'ffe1U, "svc #0xffff"},
+		Word{0xd420'0000U, "brk #0"},
+		Word{0xd43f'ffe0U, "brk #0xffff"},
 	};
 	for (const auto &word : words) {
 		if (!v2::lowers(word.word))
@@ -188,9 +192,11 @@ void these_words_are_left_to_the_legacy_backend()
 {
 	const std::array words{
 		/* Words v2 has no lowering for yet. */
-		Word{0xd400'0001U, "svc #0"},
-		Word{0xd420'0000U, "brk #0"},
 		Word{0xd503'305fU, "clrex"},
+		/* The exception words that are not SVC and BRK. */
+		Word{0xd400'0002U, "hvc #0"},
+		Word{0xd400'0003U, "smc #0"},
+		Word{0xd440'0000U, "hlt #0"},
 		Word{0xd50b'7520U, "ic ivau, x0"},
 		Word{0xd50b'7b20U, "dc cvau, x0"},
 		Word{0xd53b'e040U, "mrs x0, cntvct_el0"},
@@ -265,6 +271,8 @@ void a_unit_ends_at_a_branch_and_before_a_word_that_is_not_lowered()
 {
 	constexpr std::uint32_t add = 0x9100'0400U;
 	constexpr std::uint32_t svc = 0xd400'0001U;
+	constexpr std::uint32_t brk = 0xd420'0000U;
+	constexpr std::uint32_t clrex = 0xd503'305fU;
 	/* LDXR: exclusive, so the legacy backend's. */
 	constexpr std::uint32_t load = 0xc85f'7c00U;
 	constexpr std::uint32_t branch = 0x1400'0004U;
@@ -273,10 +281,15 @@ void a_unit_ends_at_a_branch_and_before_a_word_that_is_not_lowered()
 		return v2::unit_length(words);
 	};
 	require(length({}) == 0);
-	require(length({svc}) == 0);
+	require(length({clrex}) == 0);
+	/* SVC and BRK end their unit, with the words before them in it. */
+	require(length({svc}) == 1 && length({brk}) == 1);
+	require(v2::ends_unit(svc) && v2::ends_unit(brk));
+	require(length({add, add, svc, add}) == 3);
+	require(length({add, brk, add}) == 2);
+	require(length({add, add, clrex, add}) == 2);
 	require(length({load, add}) == 0);
 	require(length({add}) == 1);
-	require(length({add, add, svc, add}) == 2);
 	require(length({add, load, add}) == 1);
 	require(length({add, branch, add}) == 2);
 	require(length({branch}) == 1);
@@ -320,7 +333,8 @@ void a_unit_goes_on_past_conditional_branches_up_to_the_sixth()
 	require(length({add, cbz, add, tbnz, add, b_eq, add}) == 7);
 	require(length({add, b_al, add}) == 2);
 	require(length({add, b_nv, add}) == 2);
-	require(length({add, cbz, svc, add}) == 2);
+	require(length({add, cbz, svc, add}) == 3);
+	require(length({cbz, add, cbz, svc, add}) == 4);
 	require(length({cbz, msr_fpcr, add}) == 2);
 	/* The sixth conditional ends the unit and the seventh begins another. */
 	require(length({cbz, add, cbz, add, cbz, add, cbz, add, cbz, add, cbz, add,

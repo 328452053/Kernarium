@@ -89,7 +89,7 @@ void every_addressing_mode_matches_the_legacy_backend()
 	const auto result = both(words, cpu);
 	require(result.v2.event == Event::system_call);
 	require(result.v2.executed == words.size());
-	require_v2_ran(result.v2, words.size() - 1);
+	require_v2_ran(result.v2, words.size());
 	/* The program did write. */
 	Machine fresh{next_generation++, words};
 	require(result.v2.data != fresh.data());
@@ -115,13 +115,14 @@ void an_access_across_a_page_end_is_the_legacy_backends()
 	require(result.v2.executed == words.size());
 	/* Every access crosses: each leaves its unit through the helper, and the
 	 * run goes on in a unit of its own that begins after it, so that the
-	 * units overlap (6, 5, 4, 3, 2 and 1 instructions). The load of the
+	 * units overlap (7, 6, 5, 4, 3, 2 and 1 instructions, the SVC in each).
+	 * The load of the
 	 * third and the pair after it share one probe, whose span crosses: the
 	 * helper runs the first of them alone, and the pair is the first access
 	 * of the next unit. */
 	require(result.v2.v2_counts.refused == 0 &&
-		result.v2.v2_counts.units == 6 &&
-		result.v2.v2_counts.guest_instructions == 21);
+		result.v2.v2_counts.units == 7 &&
+		result.v2.v2_counts.guest_instructions == 28);
 	/* The pair stored x3 at the page end less 12 and x4 across the page end,
 	 * after the crossing store of x3 there: the bytes are the pair's. */
 	std::uint64_t at_pair = 0;
@@ -167,8 +168,9 @@ void a_store_to_an_unmapped_page_faults_with_the_instruction_not_retired()
 			require(!result.v2.fault_alignment);
 			require(result.v2.fault_address ==
 				(crossing ? unmapped : unmapped + 16));
-			/* A fault does not run the instruction after it. */
-			require(result.v2.v2_counts.guest_instructions == 4);
+			/* A fault does not run the instruction after it, which is
+			 * compiled with it. */
+			require(result.v2.v2_counts.guest_instructions == 5);
 			require(load ? result.v2.cpu.registers[4] == cpu.registers[4]
 				     : result.v2.data == result.legacy.data);
 			/* The last four bytes of the last page are the pattern's. */
@@ -292,8 +294,9 @@ void a_load_into_its_own_base_keeps_the_loaded_value()
 		const auto alone = both({overlap.word, svc}, initial_state());
 		require(alone.v2.event == Event::system_call);
 		require(alone.v2.executed == 2);
-		/* The access alone was compiled, and none left for the helper. */
-		require_v2_ran(alone.v2, 1);
+		/* The access and the SVC were compiled, and none left for the
+		 * helper. */
+		require_v2_ran(alone.v2, 2);
 		require(alone.v2.v2_counts.terminals == 0);
 		std::uint64_t expected = overlap.writeback;
 		if (overlap.value_at != 0)
@@ -375,9 +378,9 @@ void an_sp_access_that_leaves_its_block_at_a_page_end_faults()
 		require(result.v2.executed == 3);
 		require(result.v2.fault_address == unmapped);
 		require(result.v2.fault_access == row.access);
-		/* The four words were compiled, and the access that leaves its
+		/* The five words were compiled, and the access that leaves its
 		 * page is the one that went to the helper. */
-		require_v2_ran(result.v2, 4);
+		require_v2_ran(result.v2, 5);
 		require(result.v2.v2_counts.terminals == 1);
 	}
 }
@@ -399,15 +402,16 @@ void a_store_to_a_page_cached_for_reads_only_faults()
 	require(read_only.v2.executed == 1 && read_only.v2.cpu.pc == code_base + 4);
 	require(read_only.v2.fault_access == Access::write);
 	require(read_only.v2.fault_address == cpu.registers[1]);
-	/* The load and the store were compiled; the store went to the helper. */
-	require_v2_ran(read_only.v2, 2);
+	/* The load, the store and the SVC were compiled; the store went to the
+	 * helper. */
+	require_v2_ran(read_only.v2, 3);
 	require(read_only.v2.v2_counts.terminals == 1);
 	Machine fresh{next_generation++, words};
 	require(read_only.v2.data == fresh.data());
 	const auto writable = both(words, cpu);
 	require(writable.v2.event == Event::system_call);
 	require(writable.v2.executed == words.size());
-	require_v2_ran(writable.v2, 2);
+	require_v2_ran(writable.v2, 3);
 	require(writable.v2.v2_counts.terminals == 0);
 	std::uint64_t stored = 0;
 	std::memcpy(&stored, writable.v2.data.data() + 0x100, sizeof(stored));
@@ -434,8 +438,9 @@ void a_simd_structure_load_across_the_page_end_faults_on_the_second_page()
 	require(result.v2.cpu.pc == code_base + 4);
 	require(result.v2.fault_access == Access::read);
 	require(result.v2.fault_address == unmapped);
-	/* Both words are v2's, and the ld1 left through its terminal exit. */
-	require_v2_ran(result.v2, 2);
+	/* The three words are v2's, and the ld1 left through its terminal
+	 * exit. */
+	require_v2_ran(result.v2, 3);
 	require(result.v2.v2_counts.units == 1 &&
 		result.v2.v2_counts.terminals == 1);
 	/* The unit's ldr read the page: x5 is the data there. */
@@ -582,7 +587,7 @@ void the_fp_environment_survives_a_refill()
 	require(product == 0);
 	/* The write of FPCR ends its unit, the branch the next, and the unit with
 	 * the load ran through a refill. */
-	require_v2_ran(result.v2, words.size() - 1);
+	require_v2_ran(result.v2, words.size());
 	require(result.v2.v2_counts.units == 3 && result.v2.v2_counts.dispatches == 3);
 	require(result.v2.v2_counts.refills >= 1);
 }
