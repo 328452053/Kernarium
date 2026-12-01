@@ -11,6 +11,8 @@
 #include "runtime_test_route.hpp"
 
 #include "cpu/arm64/aarch32/semantics_exit_counters.hpp"
+#include "cpu/arm64/jit/jit_compile_arena.hpp"
+#include "cpu/arm64/jit/jit_emitter.hpp"
 
 #include <array>
 #include <cstdio>
@@ -1071,6 +1073,42 @@ void high_pc_through_the_slow_tail(unsigned long generation) {
   }
 }
 
+/* The shared frame that loads the kept registers is the emitter's only for an
+ * extended frame and no host SME mode. Asked for with a host SME mode, or
+ * without the extended frame, the emitter is invalid and finish() returns no
+ * translation (the executor then runs the instruction on its own), where it
+ * would have emitted an inline frame for a body that expects the fifteen
+ * registers loaded. The valid combination starts with the word that points
+ * the shared routine at the body, and the frames that load nothing keep their
+ * inline frame in the same cases.
+ * Mutant: the emitter does not check the combination. */
+void kept_frame_needs_what_loads_it() {
+  using ::uml::cpu::arm64::Arm64Emitter;
+  using Frame = Arm64Emitter::SharedFrame;
+  const auto first_word = [](Frame frame, bool extended, std::uint8_t sme_mode) {
+    ::uml::cpu::arm64::jit::CompileArena arena{64U * 1024U};
+    Arm64Emitter emitter{std::size_t{1} << 18U, &arena};
+    emitter.set_extended_frame(extended);
+    emitter.set_sme_host_mode(sme_mode);
+    emitter.set_shared_frame(frame);
+    emitter.prologue();
+    emitter.epilogue();
+    const auto words = emitter.finish();
+    return words.empty() ? std::uint32_t{0} : words.front();
+  };
+  constexpr std::uint32_t adr_x3_body = 0x1000'0063U;
+  if (first_word(Frame::kept, true, 0) != adr_x3_body)
+    fail(Isa::a32, 0, "kept_frame", "the valid combination did not translate");
+  if (first_word(Frame::kept, true, 1) != 0U)
+    fail(Isa::a32, 0, "kept_frame", "a host SME mode was accepted");
+  if (first_word(Frame::kept, false, 0) != 0U)
+    fail(Isa::a32, 0, "kept_frame", "a frame that is not extended was accepted");
+  if (first_word(Frame::plain, true, 1) == 0U ||
+      first_word(Frame::plain, false, 0) == 0U ||
+      first_word(Frame::none, true, 1) == 0U)
+    fail(Isa::a32, 0, "kept_frame", "a frame that needs nothing was refused");
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -1095,6 +1133,7 @@ int main(int argc, char **argv) {
   ROW(table_branch_faults_match_the_control(0x1a32'0b0b));
   ROW(it_block_fault_resumes(0x1a32'0b0c));
   ROW(high_pc_through_the_slow_tail(0x1a32'0b0d));
+  ROW(kept_frame_needs_what_loads_it());
 #undef ROW
   std::puts("arm64-jit-a32-shared-exits: ok");
   return 0;
