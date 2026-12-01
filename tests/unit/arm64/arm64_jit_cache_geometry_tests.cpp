@@ -759,6 +759,12 @@ void the_v2_total_charges_the_context_and_the_stub_records()
  * every one is funded. */
 void the_budgets_that_fund_v2_are_pinned_in_bytes()
 {
+	namespace v2 = ::uml::cpu::arm64::jit::v2;
+	/* The budgets below include the executor's context and the record of a
+	 * stub; a change of either moves them, and they are pinned again then. */
+	static_assert(sizeof(v2::RuntimeContext) == 13'512U &&
+			      sizeof(v2::MemSite) == 24U,
+		      "the pinned budgets depend on these sizes");
 	const auto funded = [](std::size_t total) {
 		const auto legacy = arm64::derive_jit_cache_geometry(total, 1, 256U * mib);
 		return legacy.valid() &&

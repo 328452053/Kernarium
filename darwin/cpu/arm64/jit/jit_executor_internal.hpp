@@ -31,6 +31,9 @@
 #if UML_AOT
 #include "cpu/arm64/aot/aot_entry_loop.hpp"
 #endif
+#if UML_JIT_MEASUREMENT
+#include "v2/v2_probe_shadow.hpp"
+#endif
 
 namespace uml::cpu::arm64 {
 
@@ -364,6 +367,15 @@ private:
                         const CompiledBlock &block);
   void v2_note_exit(CpuState &cpu, unsigned long generation,
                     std::uint64_t code_changes, const CompiledBlock &block);
+#if UML_JIT_MEASUREMENT
+  /* A measurement build's view of the table of indirect targets: a miss that
+   * trained it (`key_before` is what its entry named), the units a
+   * retirement cleared entries of, a clearing of the whole table. */
+  void v2_measure_training(std::uint64_t target, std::uint64_t tag_bits,
+                           jit::v2::UnitId owner, std::uint64_t key_before);
+  void v2_measure_retirement(std::size_t cleared) noexcept;
+  void v2_measure_clear() noexcept;
+#endif
   /* Makes CpuState's vectors current and the FP environment live for a unit
    * that holds SIMD or FP words, and tells the trampoline whether to load
    * them. */
@@ -590,6 +602,11 @@ private:
 #if UML_JIT_MEASUREMENT
   /* The counters of a phone measurement build (jit_measurement.hpp). */
   JitMeasurement measurement_{};
+  /* What other tables of indirect targets would have served of the misses
+   * (v2/v2_probe_shadow.hpp; made at the first training, its tables are
+   * large), and the round of the tags it was last fed. */
+  std::unique_ptr<jit::v2::ProbeShadow> probe_shadow_;
+  std::uint32_t measured_tag_round_{1};
   /* Where the last v2 run left with no link site and no indirect miss, and
    * the flags it ran with: the next dispatch at that PC of a unit that needs
    * more than those flags counts as a guard exit. */

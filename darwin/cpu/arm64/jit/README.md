@@ -219,7 +219,11 @@ executor holds at least once), leaves the run's miss to its stub, which hands
 the first access to the helper, and is placed all the same. The dispatcher
 links a unit's direct exits to the units they lead to, patching only `nop` to
 `b` words through the arena's writer, to a unit of the same mode; an indirect
-branch probes a table of targets keyed by address space and mode; a unit that
+branch (BR, BLR and RET through any register, BLR x30 included, but not XZR)
+probes a table of targets keyed by address space and mode, at the entry its
+target's bits 13:2 xor-ed with its bits 25:14 select, and a target with a bit
+set above 47 (a tag, a non-canonical address) leaves for the dispatcher with
+all of it as the PC; a unit that
 holds SIMD&FP words tests at its entry that its dispatch set up the guest's
 vectors and, where a word reads FPCR or writes FPSR, its FP environment, and
 leaves before it ran anything when it did not, so a link or an indirect hit
@@ -367,13 +371,23 @@ memory slow path with the reason each one that did not resume left through the
 terminal exit, the dispatches a v2 executor hands to the legacy backend and the
 compiles that find a word v2 does not lower at a unit's start (by the class of
 the word: SVC, BRK, CRC32, IC IVAU, FEAT_MOPS, NZCV, DC CVAU, CVAC and CIVAC,
-any other), with a reporter that writes their sum over the process's executors
-to stderr as one `JITMEAS` line every ten seconds and at exit (it takes no
-signal, which the guest kernel and the host own, and has no other trigger),
-followed on macOS by the instructions and cycles the host counted for the
-process and its user and system time (those do not depend on the load of the
-machine; the iOS SDKs do not publish them). It is the build for a phone
-measurement and holds no test hook.
+any other), the probes of the table
+of indirect targets (the hits, which the units count themselves, through a
+host register and through a frame register; the misses, counted where the unit
+left, and of them the trainings; the entries a training replaced, a
+retirement cleared and a clearing took; and, from `v2/v2_probe_shadow.hpp`,
+the share of the trained misses that a second way, a table of twice the
+entries and a table with no capacity would have served), with a reporter that
+writes their sum over the process's executors to stderr as one `JITMEAS` line
+every ten seconds, at exit and, tagged `snap`, whenever the process receives
+SIGINFO (the edges of a measured phase). The reporter's thread watches SIGINFO
+on a kqueue and installs no handler, so nothing of the host's or the guest
+kernel's handling of any signal changes, and a snapshot is taken in every run
+of the process. On macOS the line ends with the instructions and cycles the
+host counted for the process and its user and system time (those do not depend
+on the load of the machine; the iOS SDKs do not publish them). The sum reads
+the executors' counters while they run: a line taken in a run is approximate.
+It is the build for a phone measurement and holds no test hook.
 `scripts/check-no-aot-diagnostics.py` refuses it in every package that does
 not name it (`package-ios-frameworks.sh --jit-measurement`), the Andarium
 archive and the XCFrameworks included.

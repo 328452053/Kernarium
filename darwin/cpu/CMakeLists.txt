@@ -533,6 +533,10 @@ set(_uml_cpu_jit_sources
     ${_uml_cpu_jit_a32_sources})
 
 _uml_add_cpu_objects(uml_arm64_jit native ${_uml_cpu_jit_sources})
+# A measurement build's units count the hits of their indirect probes
+# (v2_unit.cpp); no object layout depends on it.
+target_compile_definitions(uml_arm64_jit PRIVATE
+    UML_JIT_MEASUREMENT=$<BOOL:${UML_JIT_MEASUREMENT}>)
 target_link_libraries(uml_arm64_jit PRIVATE
     uml_cpu_executable_memory
     uml_arm64_aarch32_decoder

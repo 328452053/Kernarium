@@ -4,10 +4,10 @@
 // UML_JIT_MEASUREMENT, off): what a run of the JIT executor retires on each
 // path, what compiling costs, and how often the cache is recycled, summed
 // over every executor of the process and written to stderr as one JITMEAS
-// line every ten seconds and at exit (the difference of two lines is what ran
-// between them; the process takes no signal). The line ends with the
-// instructions and cycles the host counted for the whole process, and its
-// user and system time, where the OS reports them.
+// line every ten seconds, at exit and on SIGINFO (the difference of two lines
+// is what ran between them). The line ends with the instructions and cycles
+// the host counted for the whole process, and its user and system time, where
+// the OS reports them.
 //
 // This is not the test diagnostics (UML_JIT_RUNTIME_DIAGNOSTICS): it holds no
 // hook a test drives and adds a few counter stores per dispatch, so a
@@ -93,6 +93,32 @@ namespace uml::cpu::arm64 {
   X(v2_unit_pool_resets)                                                       \
   X(v2_site_table_resets)                                                      \
   X(v2_edge_pool_resets)                                                       \
+  /* The probes of v2's table of indirect targets. The units count their      \
+   * hits (through a host register; through a frame register or BLR x30);     \
+   * the executor counts the misses (v2_indirect_misses, where the unit left, \
+   * so that a miss whose target v2 declines or that faults is one too) and,  \
+   * of them, the trainings; the misses that did not train are the            \
+   * difference. The dispatcher counts the trainings that put a target in     \
+   * the entry of another that was still named (of the same address space,    \
+   * of another that holds a tag, of one whose unit was retired already), the \
+   * entries a retirement cleared and the whole clearings. The shadow tables  \
+   * see every training and retirement and say how many of the trained        \
+   * misses a second way (4096 sets of two, replaced in turn), a table of     \
+   * 8192 entries and a table that forgets nothing would have served; the     \
+   * desyncs are the misses at which the shadow of the real table differed    \
+   * from it (a fault of the shadow, zero when it is right). */               \
+  X(v2_probe_hits_host)                                                        \
+  X(v2_probe_hits_frame)                                                       \
+  X(v2_probe_trains)                                                           \
+  X(v2_probe_displaced_same)                                                   \
+  X(v2_probe_displaced_other)                                                  \
+  X(v2_probe_displaced_dead)                                                   \
+  X(v2_probe_retired)                                                          \
+  X(v2_probe_clears)                                                           \
+  X(v2_shadow_served_2way)                                                     \
+  X(v2_shadow_served_8k)                                                       \
+  X(v2_shadow_served_any)                                                      \
+  X(v2_shadow_desyncs)                                                         \
   /* Blocks stored without the guest words that validate them. */              \
   X(saved_word_shortfalls)                                                     \
   /* The host ticks and the number of the compiles that missed the cache, of  \
