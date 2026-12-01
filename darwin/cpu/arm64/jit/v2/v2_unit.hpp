@@ -415,9 +415,12 @@ public:
 	void link_exit(ExitKind kind, std::uint32_t index,
 		       std::uint64_t target) noexcept;
 	/* A leaving indirect branch through the host register `host` (not a
-	 * scratch register, and not one that is written before the branch): the
-	 * probe of the table of targets, the branch to what it names, and, on a
-	 * miss, the exit with the target as the PC and the miss noted. */
+	 * scratch register, and not one that is written before the branch), or
+	 * through scratch0 with the target in it (a register of the frame loaded
+	 * there, or the one BLR is about to write): the probe of the table of
+	 * targets, the branch to what it names, and, on a miss, the exit with the
+	 * target as the PC and the miss noted. A target with any bit above 47 set
+	 * leaves at once with all of it as the PC, whatever the table holds. */
 	void exit_indirect(ExitKind kind, std::uint32_t index,
 			   unsigned host) noexcept;
 

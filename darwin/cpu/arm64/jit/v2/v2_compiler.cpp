@@ -5,6 +5,7 @@
 #include "cpu/arm64/jit/v2/v2_exclusive.hpp"
 #include "cpu/arm64/jit/v2/v2_fp.hpp"
 #include "cpu/arm64/jit/v2/v2_memory.hpp"
+#include "cpu/arm64/jit/v2/v2_mops.hpp"
 #include "cpu/arm64/jit/v2/v2_system.hpp"
 #include "cpu/host_capabilities.hpp"
 
@@ -43,11 +44,14 @@ enum class Kind : std::uint8_t {
 	branch_register_link,
 	memory,
 	fp_data,
-	/* A system word, and one that ends its unit (MSR FPCR). */
+	/* A system word, and one that ends its unit (MSR FPCR, SVC, BRK). */
 	system,
 	system_end,
 	/* A HINT: a word that does nothing the guest can see. */
 	hint,
+	/* A FEAT_MOPS prologue or epilogue: the unit's last word, or the first of
+	 * the three words of a sequence that ends it. */
+	mops_end,
 };
 
 struct Decoded final {
@@ -183,6 +187,15 @@ struct Decoded final {
 	default:
 		break;
 	}
+	/* CRC32{B,H,W,X} and CRC32C{B,H,W,X}: the host's own word, where the host
+	 * has the extension. The X forms are the ones with sf set, and the
+	 * others with it are reserved, which the legacy backend reports. */
+	if ((word & 0x7fe0'e000U) == 0x1ac0'4000U) {
+		if (!::uml::cpu::host_capabilities().crc32 ||
+		    wide(word) != (((word >> 10) & 3U) == 3U))
+			return std::nullopt;
+		return data_processing({.rd = z, .rn = z, .rm = z});
+	}
 	/* RBIT, REV16, REV32, REV, CLZ, CLS. */
 	if ((word & 0x7fff'8000U) == 0x5ac0'0000U) {
 		const unsigned operation = (word >> 10) & 31U;
@@ -227,6 +240,11 @@ struct Decoded final {
 	    (word & 0xffe0'0c00U) == 0xf880'0000U ||
 	    ((word & 0xffe0'0c00U) == 0xf8a0'0800U && (word & 0x4000U) != 0U))
 		return Decoded{Kind::hint, {}};
+	/* FEAT_MOPS: the main stage does nothing, as the legacy backend lowers
+	 * it; the prologue and the epilogue are the helper's. */
+	if (MopsStage stage; decode_mops_stage(word, stage))
+		return stage == MopsStage::main ? Decoded{Kind::hint, {}}
+						: Decoded{Kind::mops_end, {}};
 	/* Barriers and the system registers v2 lowers. */
 	if (const auto form = decode_system(word))
 		return Decoded{form->ends_unit() ? Kind::system_end : Kind::system,
@@ -439,7 +457,8 @@ void lower_branch(UnitBuilder &unit, std::uint32_t word, const Decoded &decoded,
 		/* A target in a host register that BLR leaves alone is probed in
 		 * the table of indirect targets, in place; any other is moved to
 		 * scratch0 first (it is read before BLR writes the link register)
-		 * and left to the dispatcher. */
+		 * and probed there. XZR is the target 0, which no entry names: it
+		 * leaves for the dispatcher. */
 		if (guest_in_host(rn) && !(links && rn == 30U)) {
 			if (links)
 				unit.load_constant(30, pc + 4U);
@@ -454,7 +473,10 @@ void lower_branch(UnitBuilder &unit, std::uint32_t word, const Decoded &decoded,
 			unit.emit(encode::move_x(scratch0, rn));
 		if (decoded.kind == Kind::branch_register_link)
 			unit.load_constant(30, pc + 4U);
-		unit.exit_register(ExitKind::end, index);
+		if (rn == 31U)
+			unit.exit_register(ExitKind::end, index);
+		else
+			unit.exit_indirect(ExitKind::end, index, scratch0);
 		return;
 	}
 	case Kind::data_processing:
@@ -464,6 +486,7 @@ void lower_branch(UnitBuilder &unit, std::uint32_t word, const Decoded &decoded,
 	case Kind::system:
 	case Kind::hint:
 	case Kind::system_end:
+	case Kind::mops_end:
 		break;
 	}
 	unit.fail();
@@ -612,6 +635,22 @@ std::size_t unit_length(std::span<const std::uint32_t> words) noexcept
 		const auto decoded = decode(words[length]);
 		if (!decoded)
 			break;
+		if (decoded->kind == Kind::mops_end) {
+			/* A prologue and its main stage and epilogue are one helper
+			 * call, which a unit never splits: a prologue whose words the
+			 * limit would cut off begins the next unit, where they are
+			 * visible. The sequence ends the unit. */
+			const auto sequence = mops_sequence_length(words.subspan(length));
+			MopsStage stage;
+			const bool prologue =
+				decode_mops_stage(words[length], stage) &&
+				stage == MopsStage::prologue;
+			if (length + (prologue ? 3U : sequence) >
+				    maximum_unit_instructions &&
+			    length != 0)
+				break;
+			return length + sequence;
+		}
 		++length;
 		if (!is_branch(decoded->kind))
 			continue;
@@ -704,6 +743,21 @@ void lower_unit(UnitBuilder &unit,
 			lower_system(unit, words[index], decoded->system, index);
 			ended = true;
 			break;
+		case Kind::mops_end: {
+			const auto sequence =
+				mops_sequence_length(words.subspan(index));
+			if (index + sequence != words.size()) {
+				unit.fail();
+				return;
+			}
+			lower_mops(unit, words[index], index, sequence);
+			for (std::size_t member = 1; member < sequence; ++member)
+				unit.begin_instruction(
+					static_cast<std::uint32_t>(index + member));
+			index += static_cast<std::uint32_t>(sequence);
+			ended = true;
+			continue;
+		}
 		case Kind::hint:
 			lower_hint(unit, words[index]);
 			break;

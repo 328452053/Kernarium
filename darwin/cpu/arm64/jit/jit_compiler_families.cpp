@@ -634,6 +634,18 @@ std::uint32_t JitCompilerFamilies::dirty_vector_mask() const noexcept {
 
 void JitCompilerFamilies::flush_gprs(std::uint16_t mask) {
   auto &emitter = *static_cast<Arm64Emitter *>(family_emitter_);
+  if (bulk_gpr_flush_ && resident_across_links_ && mask == 0x7fffU) {
+    bool whole = true;
+    for (std::size_t index = 0; index < 15U; ++index)
+      whole = whole && gpr_slots_[index].guest == index &&
+              !gpr_slots_[index].stack_pointer;
+    if (whole) {
+      if (!bulk_flush_label_)
+        bulk_flush_label_ = emitter.make_label();
+      emitter.branch_link(*bulk_flush_label_);
+      return;
+    }
+  }
   for (std::size_t index = 0; index < gpr_slots_.size(); ++index) {
     const auto &slot = gpr_slots_[index];
     if ((mask & (1U << index)) == 0U || slot.guest == unbound_guest)

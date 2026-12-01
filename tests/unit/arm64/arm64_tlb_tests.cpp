@@ -176,6 +176,48 @@ void narrow_unmap_invalidates_its_pages()
 	require(cached(*tlb, base + 3 * page));
 }
 
+/* A page that appears where none was moves no sequence, so the entries of a
+ * vCPU beside the one that faulted stay, and its next access finds the new
+ * page. A page that is replaced still retires its entries, and only those. */
+void first_touch_keeps_a_siblings_entries()
+{
+	constexpr unsigned long generation = 225;
+	constexpr std::uint64_t base = 0x2c00'0000;
+	Mapping mapping{generation, base, 2};
+	uml::testing::ScratchBacking added{"uml-tlb-added.XXXXXX", 2 * page};
+	const auto map = [&](std::uint64_t address, std::size_t offset) {
+		require(darwin_uml_static_vm_map_generation(generation,
+			reinterpret_cast<void *>(address), added.descriptor(),
+			offset, page, PROT_READ | PROT_WRITE, 0, 1) == 0);
+	};
+	auto tlb = std::make_unique<Tlb>();
+	tlb->prepare(generation, changes(generation));
+	fill(*tlb, base, 2);
+	const auto before = changes(generation);
+	/* The same TLB misses on the page before it appears, and finds it after
+	 * without having been told of a change. */
+	require(tlb->translate(base + 2 * page, Access::write) == nullptr);
+
+	require(darwin_uml_static_vm_batch_begin(generation) == 0);
+	map(base + 2 * page, 0);
+	require(darwin_uml_static_vm_batch_end() == 0);
+	require(changes(generation) == before);
+	tlb->prepare(generation, changes(generation));
+	require(cached(*tlb, base) && cached(*tlb, base + page));
+	require(tlb->translate(base + 2 * page, Access::write) != nullptr);
+	require(cached(*tlb, base + 2 * page));
+
+	std::byte *const first = tlb->translate(base, Access::read);
+	require(darwin_uml_static_vm_batch_begin(generation) == 0);
+	map(base, page);
+	require(darwin_uml_static_vm_batch_end() == 0);
+	require(changes(generation) != before);
+	tlb->prepare(generation, changes(generation));
+	require(!cached(*tlb, base));
+	require(cached(*tlb, base + page) && cached(*tlb, base + 2 * page));
+	require(tlb->translate(base, Access::read) != first);
+}
+
 /* Whether the page's read and write entries are present. */
 [[nodiscard]] bool has_entry(const Tlb &tlb, std::uint64_t address,
 	Access access)
@@ -511,6 +553,7 @@ int main()
 	generation_switch_clears_every_filled_set();
 	wide_unmap_invalidates_only_its_range();
 	narrow_unmap_invalidates_its_pages();
+	first_touch_keeps_a_siblings_entries();
 	exclusive_load_fills_the_write_entry();
 	exclusive_load_of_a_read_only_page();
 	tagged_aliases_follow_a_narrow_unmap();

@@ -6,13 +6,18 @@
 
 #if UML_JIT_MEASUREMENT
 
+#include "cpu/arm64/detail/memory_copy_set.hpp"
+
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
 #include <mach/mach_time.h>
 #include <mutex>
+#include <sys/event.h>
 #include <thread>
 #include <unistd.h>
 #include <vector>
@@ -76,6 +81,55 @@ void report(const char *tag) {
 
 std::uint64_t jit_measurement_ticks() noexcept { return mach_absolute_time(); }
 
+V2DeclineClass classify_v2_decline(std::uint32_t word) noexcept {
+  if ((word & 0xffe0'001fU) == 0xd400'0001U)
+    return V2DeclineClass::svc;
+  if ((word & 0xffe0'001fU) == 0xd420'0000U)
+    return V2DeclineClass::brk;
+  if ((word & 0x7fe0'e000U) == 0x1ac0'4000U)
+    return V2DeclineClass::crc32;
+  if ((word & 0xffff'ffe0U) == 0xd50b'7520U)
+    return V2DeclineClass::ic_ivau;
+  if (arm64::detail::decode_mops(word).recognized)
+    return V2DeclineClass::mops;
+  if ((word & 0xffdf'ffe0U) == 0xd51b'4200U)
+    return V2DeclineClass::nzcv;
+  if ((word & 0xffff'ffe0U) == 0xd50b'7a20U ||
+      (word & 0xffff'ffe0U) == 0xd50b'7b20U ||
+      (word & 0xffff'ffe0U) == 0xd50b'7e20U)
+    return V2DeclineClass::dc_clean;
+  return V2DeclineClass::other;
+}
+
+void count_v2_decline(JitMeasurement &counters, std::uint32_t word) noexcept {
+  switch (classify_v2_decline(word)) {
+  case V2DeclineClass::svc:
+    ++counters.v2_decline_svc;
+    return;
+  case V2DeclineClass::brk:
+    ++counters.v2_decline_brk;
+    return;
+  case V2DeclineClass::crc32:
+    ++counters.v2_decline_crc32;
+    return;
+  case V2DeclineClass::ic_ivau:
+    ++counters.v2_decline_ic_ivau;
+    return;
+  case V2DeclineClass::mops:
+    ++counters.v2_decline_mops;
+    return;
+  case V2DeclineClass::nzcv:
+    ++counters.v2_decline_nzcv;
+    return;
+  case V2DeclineClass::dc_clean:
+    ++counters.v2_decline_dc_clean;
+    return;
+  case V2DeclineClass::other:
+    break;
+  }
+  ++counters.v2_decline_other;
+}
+
 void register_jit_measurement(const JitMeasurement *counters, bool v2) {
   auto &state = registry();
   std::lock_guard lock{state.mutex};
@@ -86,13 +140,51 @@ void register_jit_measurement(const JitMeasurement *counters, bool v2) {
     return;
   state.started = true;
   std::atexit([] { report("final"); });
-  /* The reporter takes no signal and has no other trigger: the guest kernel
-   * and the host own every signal, and a run that reads the counters between
-   * steps reads the lines of the tick. */
-  std::thread{[] {
+  /* A SIGINFO asks the reporter for a line at once, tagged "snap", so that a
+   * run can read the counters at the edges of the phase it measures. The
+   * reporter's thread watches the signal on a kqueue: nothing of the host's
+   * or of the guest kernel's handling of SIGINFO (its action, flags and mask,
+   * which a run's signal scope restores at its end) is taken or changed, and no
+   * thread ever runs a handler for it. (Not SIGUSR1: the guest kernel's CPUs
+   * wake each other with it.) The queue is made here, so that a signal sent
+   * after the first executor exists is never missed. */
+  int queue = kqueue();
+  if (queue >= 0) {
+    struct kevent change;
+    EV_SET(&change, SIGINFO, EVFILT_SIGNAL, EV_ADD | EV_ENABLE | EV_CLEAR, 0, 0,
+           nullptr);
+    if (kevent(queue, &change, 1, nullptr, 0, nullptr) != 0) {
+      close(queue);
+      queue = -1;
+    }
+  }
+  std::thread{[queue] {
+    using namespace std::chrono;
+    auto next_tick = steady_clock::now() + seconds{10};
     for (;;) {
-      std::this_thread::sleep_for(std::chrono::seconds{10});
-      report("tick");
+      const auto now = steady_clock::now();
+      const auto left = next_tick > now ? next_tick - now : steady_clock::duration{};
+      bool snapshot = false;
+      if (queue >= 0) {
+        timespec limit{};
+        const auto nanos = duration_cast<std::chrono::nanoseconds>(left).count();
+        limit.tv_sec = static_cast<time_t>(nanos / 1'000'000'000);
+        limit.tv_nsec = static_cast<long>(nanos % 1'000'000'000);
+        struct kevent event;
+        const auto got = kevent(queue, nullptr, 0, &event, 1, &limit);
+        snapshot = got > 0 && event.filter == EVFILT_SIGNAL;
+        /* A queue that fails other than by a signal must not spin. */
+        if (got < 0 && errno != EINTR)
+          std::this_thread::sleep_for(milliseconds{50});
+      } else {
+        std::this_thread::sleep_for(left);
+      }
+      if (snapshot)
+        report("snap");
+      if (steady_clock::now() >= next_tick) {
+        next_tick += seconds{10};
+        report("tick");
+      }
     }
   }}.detach();
 }

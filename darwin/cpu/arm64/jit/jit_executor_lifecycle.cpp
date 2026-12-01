@@ -161,6 +161,7 @@ JitExecutor::Implementation::~Implementation() {
 }
 
 void JitExecutor::Implementation::end_execution() noexcept {
+  v2_vectors_warm_ = 0;
   thread_cells_ = {};
   pending_indirect_ = {};
   if (v2_context_ != nullptr)

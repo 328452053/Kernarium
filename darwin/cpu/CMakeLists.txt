@@ -517,12 +517,14 @@ set(_uml_cpu_jit_sources
     ${CMAKE_CURRENT_SOURCE_DIR}/arm64/jit/jit_compiler_simd_permute.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/arm64/jit/jit_emitter.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/arm64/jit/jit_tlb_translate.S
+    ${CMAKE_CURRENT_SOURCE_DIR}/arm64/jit/jit_a32_frame.S
     ${CMAKE_CURRENT_SOURCE_DIR}/arm64/jit/v2/v2_compiler.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/arm64/jit/v2/v2_fixups.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/arm64/jit/v2/v2_fp.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/arm64/jit/v2/v2_system.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/arm64/jit/v2/v2_exclusive.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/arm64/jit/v2/v2_memory.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/arm64/jit/v2/v2_mops.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/arm64/jit/v2/v2_patch_table.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/arm64/jit/v2/v2_indirect.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/arm64/jit/v2/v2_runtime.cpp
@@ -532,6 +534,10 @@ set(_uml_cpu_jit_sources
     ${_uml_cpu_jit_a32_sources})
 
 _uml_add_cpu_objects(uml_arm64_jit native ${_uml_cpu_jit_sources})
+# A measurement build's units count the hits of their indirect probes
+# (v2_unit.cpp); no object layout depends on it.
+target_compile_definitions(uml_arm64_jit PRIVATE
+    UML_JIT_MEASUREMENT=$<BOOL:${UML_JIT_MEASUREMENT}>)
 target_link_libraries(uml_arm64_jit PRIVATE
     uml_cpu_executable_memory
     uml_arm64_aarch32_decoder

@@ -51,6 +51,9 @@ inline constexpr std::uint64_t unmapped = data_base + data_pages * page;
 inline constexpr std::uint64_t tag = 0xab00'0000'0000'0000ULL;
 
 inline constexpr std::uint32_t svc = 0xd400'0001U;
+/* A word v2 hands to the legacy backend and that changes nothing a row reads
+ * (the guest has no exclusive monitor open). */
+inline constexpr std::uint32_t clrex = 0xd503'305fU;
 inline constexpr std::uint32_t add_x0_one = 0x9100'0400U;
 
 /* `arena` is the code arena's size, 0 for the default. */
@@ -103,6 +106,12 @@ public:
 		std::vector<std::byte> bytes(page);
 		code_.get(0, bytes);
 		return bytes;
+	}
+
+	/* The data pages' bytes from `offset`, as an earlier run left them. */
+	void put_data(std::size_t offset, std::span<const std::byte> bytes)
+	{
+		data_.put(offset, bytes);
 	}
 
 	void put_data64(std::size_t offset, std::uint64_t value)
@@ -440,6 +449,32 @@ struct LegacyTranslation final {
 	LegacyTranslation result;
 	result.translated = compiled.guest_instructions == 2 && !compiled.guest_illegal;
 	return result;
+}
+
+/* Whether the legacy backend rejects the word as an illegal instruction of its
+ * own (the compiler's `reject`: a word with no encoding at all, a reserved
+ * form, an exception it does not take), which ends the block at the word as a
+ * translation of a block's last word does. The block it emits holds no trace
+ * of the word, so it is the block of the word that has no encoding. */
+[[nodiscard]] inline bool legacy_rejects(std::uint32_t word)
+{
+	const std::array<std::uint32_t, 2> guest{word, svc};
+	const std::array<std::uint32_t, 2> unencoded{0U, svc};
+	const auto compiled = jit_test::compile_block(0x5b00'0000, guest);
+	const auto reference = jit_test::compile_block(0x5b00'0000, unencoded);
+	return compiled.guest_instructions == 1 && !compiled.guest_illegal &&
+	       reference.guest_instructions == 1 && compiled.words == reference.words;
+}
+
+/* What the legacy backend does with a word that ends its block (SVC, BRK, IC
+ * IVAU): it translates the word alone, or it does not. A word it rejects as
+ * illegal also ends its block at the word, and is no translation. */
+[[nodiscard]] inline bool legacy_translates_alone(std::uint32_t word)
+{
+	const std::array<std::uint32_t, 2> guest{word, svc};
+	const auto compiled = jit_test::compile_block(0x5b00'0000, guest);
+	return compiled.guest_instructions == 1 && !compiled.guest_illegal &&
+	       !legacy_rejects(word);
 }
 
 /* The profiles the decision is checked on: the host's own, the baseline of

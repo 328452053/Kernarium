@@ -1,0 +1,183 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * The integer words the v2 backend lowers to the host's own word where the
+ * host has the extension: CRC32 and CRC32C of every size. The same guest
+ * programs run by an executor with the v2 backend and by one with the legacy
+ * backend must leave the same registers, memory, event and retired count; the
+ * rows also state that v2 ran the words itself, that the reserved forms and a
+ * host without the extension are the legacy backend's, and that the decision
+ * to lower a word is the legacy backend's. The instruction corpus holds the
+ * architectural results (arm64-base-crc-*).
+ */
+#include "arm64_jit_v2_rows.hpp"
+
+#include "cpu/arm64/jit/v2/v2_compiler.hpp"
+#include "cpu/host_capabilities.hpp"
+
+#include <array>
+#include <cstdio>
+
+using namespace uml::emulator::tests;
+
+namespace {
+
+using namespace v2_rows;
+namespace v2 = uml::cpu::arm64::jit::v2;
+
+/* CRC32{B,H,W,X} and CRC32C{B,H,W,X}: sf is set for the X forms alone. */
+[[nodiscard]] constexpr std::uint32_t crc32(unsigned size, bool castagnoli,
+					    unsigned rd, unsigned rn,
+					    unsigned rm) noexcept
+{
+	return 0x1ac0'4000U | (size == 3U ? 0x8000'0000U : 0U) | (rm << 16) |
+	       (castagnoli ? 0x1000U : 0U) | (size << 10) | (rn << 5) | rd;
+}
+
+/* The registers a word names, through every kind of guest register: pinned,
+ * the frame's (x18, x24 and x29), the zero register as a source and as the
+ * destination, and the destination as a source. */
+struct Registers final {
+	unsigned rd, rn, rm;
+};
+
+constexpr std::array<Registers, 9> register_shapes{{
+	{5, 6, 7},    {18, 24, 29}, {31, 6, 7},  {5, 31, 31}, {24, 24, 24},
+	{5, 5, 5},    {29, 18, 0},  {0, 31, 7},  {30, 3, 18},
+}};
+
+[[nodiscard]] arm64::CpuState crc_state()
+{
+	auto cpu = initial_state();
+	for (unsigned index = 0; index < 31; ++index)
+		cpu.registers[index] = 0x0123'4567'89ab'cdefULL * (index + 3U) ^
+				       (0xfedc'ba98'7654'3210ULL >> index);
+	return cpu;
+}
+
+/* Every form through every shape of registers, in one unit. */
+void every_crc32_form_matches_the_legacy_backend()
+{
+	if (!uml::cpu::host_capabilities().crc32)
+		return;
+	std::vector<std::uint32_t> words;
+	for (const bool castagnoli : {false, true})
+		for (unsigned size = 0; size < 4; ++size)
+			for (const auto &shape : register_shapes)
+				words.push_back(
+					crc32(size, castagnoli, shape.rd, shape.rn, shape.rm));
+	for (const auto word : words)
+		require(v2::lowers(word));
+	words.push_back(svc);
+	const auto cpu = crc_state();
+	const auto runs = twice(words, cpu);
+	const auto &result = runs.v2_cold;
+	require(result.event == Event::system_call);
+	require(result.executed == words.size());
+	require_v2_ran_warm(runs, words.size());
+	require(result.v2_counts.zero_length == 0);
+	/* The program computed: the destinations changed. */
+	require(result.cpu.registers[5] != cpu.registers[5] &&
+		result.cpu.registers[18] != cpu.registers[18]);
+	/* A CRC32 of a 32-bit accumulator leaves the upper half clear. */
+	require((result.cpu.registers[24] >> 32) == 0);
+}
+
+/* A word the guest profile and the host together reserve or lack is the
+ * legacy backend's, and the guest sees what it sees there. */
+void the_reserved_forms_are_the_legacy_backends()
+{
+	for (const bool castagnoli : {false, true}) {
+		for (unsigned size = 0; size < 4; ++size) {
+			/* The reserved pairing of sf and sz. */
+			const auto valid = crc32(size, castagnoli, 5, 6, 7);
+			const auto reserved = valid ^ 0x8000'0000U;
+			require(!v2::lowers(reserved));
+			const auto result = both({reserved, svc}, crc_state());
+			require(result.v2.event == Event::illegal_instruction &&
+				result.v2.executed == 0);
+			require(result.v2.v2_counts.zero_length == 1 &&
+				result.v2.v2_counts.guest_instructions == 0);
+		}
+	}
+}
+
+/* A host without the extension leaves the valid forms to the legacy backend,
+ * which does them in software, and both backends agree. */
+void a_host_without_crc32_leaves_the_words_to_the_legacy_backend()
+{
+	auto without = uml::platform::apple::probed_host_capabilities();
+	without.crc32 = false;
+	without.supported.reset(static_cast<std::size_t>(uml::cpu::ArmFeature::crc32));
+	const uml::cpu::HostCapabilitiesScope scope{without};
+	for (const bool castagnoli : {false, true}) {
+		for (unsigned size = 0; size < 4; ++size) {
+			const auto word = crc32(size, castagnoli, 5, 6, 7);
+			require(!v2::lowers(word));
+			const std::vector<std::uint32_t> words{word, svc};
+			const auto result = both(words, crc_state());
+			require(result.v2.event == result.legacy.event);
+			require(result.v2.v2_counts.zero_length >= 1);
+		}
+	}
+}
+
+/* The decision to lower a CRC32 word is the legacy backend's, on the host's
+ * own profile and on one without the extension, for every form and for
+ * registers of each kind. */
+void the_crc32_lowering_decision_is_the_legacy_backends()
+{
+	const auto host = uml::platform::apple::probed_host_capabilities();
+	auto without = host;
+	without.crc32 = false;
+	without.supported.reset(static_cast<std::size_t>(uml::cpu::ArmFeature::crc32));
+	std::size_t lowered = 0;
+	for (const auto &profile : {host, without}) {
+		const uml::cpu::HostCapabilitiesScope scope{profile};
+		for (unsigned size = 0; size < 4; ++size) {
+			for (const bool castagnoli : {false, true}) {
+				for (const bool wide : {false, true}) {
+					for (const unsigned rd : {0U, 5U, 18U, 30U, 31U}) {
+						for (const unsigned rn : {0U, 24U, 31U}) {
+							for (const unsigned rm : {7U, 29U, 31U}) {
+								auto word = crc32(size, castagnoli, rd, rn, rm);
+								word = (word & 0x7fff'ffffU) |
+								       (wide ? 0x8000'0000U : 0U);
+								const bool v2_lowers = v2::lowers(word);
+								const bool legacy =
+									legacy_translation(word).translated;
+								if (v2_lowers != legacy)
+									std::fprintf(stderr,
+										     "decisions differ at %08x\n",
+										     word);
+								require(v2_lowers == legacy);
+								lowered += v2_lowers;
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	require(!host.crc32 || lowered != 0);
+}
+
+} // namespace
+
+int main(int argc, char **argv)
+{
+	if (argc > 1)
+		only_row = argv[1];
+	const uml::testing::RuntimeTestRoute runtime_route;
+	require(arm64::set_jit_cache_budget(256U * 1024U * 1024U, 2));
+	require(jit_available() == 1);
+	std::signal(SIGABRT, &report_row);
+	ROW(every_crc32_form_matches_the_legacy_backend);
+	ROW(the_reserved_forms_are_the_legacy_backends);
+	ROW(a_host_without_crc32_leaves_the_words_to_the_legacy_backend);
+	ROW(the_crc32_lowering_decision_is_the_legacy_backends);
+	if (rows_run == 0) {
+		std::fprintf(stderr, "no row matches \"%s\"\n", only_row);
+		return 1;
+	}
+	return 0;
+}

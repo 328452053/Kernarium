@@ -3,6 +3,8 @@
 
 #include "cpu/arm64/jit/v2/v2_links.hpp"
 
+#include "cpu/arm64/code_synchronization.hpp"
+#include "cpu/arm64/fp_environment.hpp"
 #include "cpu/arm64/jit/jit_semantic_memory.hpp"
 #include "uml_darwin_guest.h"
 
@@ -197,6 +199,36 @@ std::uint64_t terminal(::uml::cpu::arm64::CpuState *cpu, ::uml::memory::Tlb *tlb
 		/* The translation that failed recorded the address and the
 		 * access, as the legacy backend's own cold exit leaves them. */
 		return pack_jit_result(Event::memory_fault, 0);
+	case Helper::code_synchronize: {
+		/* IC IVAU as the legacy backend runs it: the address is the
+		 * register's, with the top byte dropped where the guest ignores
+		 * it and zero for the zero register, the PC is the next
+		 * instruction's, and the word counts as retired. An address the
+		 * address space maps nothing at leaves a note that the executor
+		 * turns into a read fault at this instruction, which it takes
+		 * back from the PC and the retired count. The bridge is host
+		 * C++, so it runs under the host's FP environment, which a
+		 * unit that used the guest's has not restored. */
+		::uml::cpu::arm64::restore_native_fp_environment(*cpu);
+		const unsigned source = site->instruction & 31U;
+		std::uint64_t address = 0;
+		if (source != 31U) {
+			address = cpu->registers[source];
+			if (cpu->tbi_enabled)
+				address &= (std::uint64_t{1} << 56) - 1U;
+		}
+		uml_arm64_guest_code_synchronize(address);
+		cpu->pc += sizeof(std::uint32_t);
+		return pack_jit_result(Event::continued, 1);
+	}
+	case Helper::mops:
+		/* The legacy backend's helper, for the stage alone: the prologue
+		 * formats the registers, the epilogue transfers and restarts. */
+		return uml_arm64_jit_execute_mops(cpu, tlb, site->instruction, 1U);
+	case Helper::mops_sequence:
+		/* The prologue, the main stage and the epilogue, which retires
+		 * the first two before it faults. */
+		return uml_arm64_jit_execute_mops(cpu, tlb, site->instruction, 3U);
 	case Helper::fatal:
 		break;
 	}

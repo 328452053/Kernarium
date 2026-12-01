@@ -742,6 +742,7 @@ void JitExecutor::Implementation::select_cpu(CpuState &cpu) noexcept {
   if (current_cpu_ == &cpu)
     return;
   pending_indirect_ = {};
+  v2_vectors_warm_ = 0;
   if (current_cpu_ != nullptr) {
     arm64::restore_native_fp_environment(*current_cpu_);
     /* The run on the vCPU left ends here, as end_execution ends it. */
