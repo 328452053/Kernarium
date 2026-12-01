@@ -288,13 +288,13 @@
         },
         "request_sha256": "ec9e8480009877c4cdc4c769d21c05659bee32efb3d66553e4e0bce46cac1b89"
       },
-      "cases": 808,
+      "cases": 838,
       "events": {
-        "system-call": 808
+        "system-call": 838
       },
-      "request_sha256": "b589191acd59cc77354b437ba22896a87e7579aba327e77accf689ed48da9a15",
+      "request_sha256": "375fbd71b189b3bf62eaff279821c20795057daa37ceb01bad5898dc65459a8a",
       "script": "tools/arm64-tests/fp-environment-corpus.py",
-      "sha256": "2133b661b65be00b7d9a0013f30f1c0e23c0b8dec81562c8d21776da64c0691f"
+      "sha256": "6481ffa0abd10ea5b78f35a3c19a0f42a3204a8a81830f4485fbb425d97205f7"
     },
     "indirect_polymorphic": {
       "cases": 6,

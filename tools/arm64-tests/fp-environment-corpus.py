@@ -17,11 +17,15 @@ so that the word runs in a unit that an integer word began, the dispatch has
 not installed the guest's environment for it unless the engine knows it needs
 it, and the guest's FPSR is read by the next unit, whose own environment makes
 the read exact whatever the word's unit did. Every case runs under a guest
-FPCR other than the default and a vector file whose lanes saturate (every
-integer width) or are floating-point corners (signalling and quiet NaNs,
-infinities, denormals, the smallest normals, values that overflow, underflow
-and are inexact): the registers, the vectors and the FPSR the host leaves are
-the expectation.
+FPCR (the users group also under the default) and a vector file whose lanes
+saturate (every integer width) or are floating-point corners (signalling and
+quiet NaNs, infinities, denormals, the smallest normals, values that overflow,
+underflow and are inexact): the registers, the vectors and the FPSR the host
+leaves are the expectation. A user word that those files leave inert (the
+doubling multiplies and SQABS saturate only at the minimum of their width,
+SUQADD at the largest signed byte, and FCVT, FCVTZS and SCVTF need an input
+that is inexact in the result) runs once more over a file of its own, so
+that a wrong "free" for it shows in the status or the result.
 
     fp-environment-corpus.py --request fp.request
     sme_native_oracle fp.request fp.response       (on an arm64 Mac)
@@ -143,7 +147,7 @@ USERS = (
     (0x1e20418b, "fmov s11, s12"),
     (0x1e612000, "fcmp d0, d1"),
     (0x1e232050, "fcmpe s2, s3"),
-    (0x1e650484, "fccmp d4, d5, #0x4, eq"),
+    (0x1e651484, "fccmp d4, d5, #0x4, ne"),
     (0x1e68bce6, "fcsel d6, d7, d8, lt"),
     (0x1e380020, "fcvtzs w0, s1"),
     (0x9e790041, "fcvtzu x1, d2"),
@@ -406,6 +410,40 @@ FILLS = (
                CORNERS[(i * 3 + 7) % len(CORNERS)]) for i in range(32)}),
 )
 
+
+
+def uniform(low: int, high: int) -> dict[int, bytes]:
+    """A vector file with the same 128 bits in every register."""
+    return {i: lanes(low, high) for i in range(32)}
+
+
+# The users group's own fills, for the words that the two above leave inert:
+# a word that saturates only at the minimum of its width (the doubling
+# multiplies, SQABS), at the largest signed byte (SUQADD) or converts a value
+# that is inexact in its result (FCVT, FCVTZS, SCVTF) names registers that
+# the per-register fills above give other lanes. Every register holds the
+# lanes, so the table's register numbers do not matter. FILLS itself is the
+# afp request's and stays as it is.
+USER_EXTRA_FILLS = {
+    "INT32_MIN lanes": uniform(0x8000_0000_8000_0000, 0x8000_0000_8000_0000),
+    "INT64_MIN lanes": uniform(0x8000_0000_0000_0000, 0x8000_0000_0000_0000),
+    "inexact lanes": uniform(0x3F80_0001_3F80_0001, 0x3F80_0001_3F80_0001),
+    "largest signed bytes": uniform(0x7F7F_7F7F_7F7F_7F7F,
+                                    0x7F7F_7F7F_7F7F_7F7F),
+}
+USER_EXTRA_FILL_OF = {
+    0x1e23c128: "inexact lanes",          # fcvt h8, s9
+    0x1e380020: "inexact lanes",          # fcvtzs w0, s1
+    0x4e61dbbc: "inexact lanes",          # scvtf.2d v28, v29
+    0x6eb2b630: "INT32_MIN lanes",        # sqrdmulh.4s v16, v17, v18
+    0x4ea2b420: "INT32_MIN lanes",        # sqdmulh.4s v0, v1, v2
+    0x6ea2b420: "INT32_MIN lanes",        # sqrdmulh.4s v0, v1, v2
+    0x0ea2d020: "INT32_MIN lanes",        # sqdmull.2d v0, v1, v2
+    0x4f82b020: "INT32_MIN lanes",        # sqdmull2.2d v0, v1, v2[0]
+    0x4ee07820: "INT64_MIN lanes",        # sqabs.2d v0, v1
+    0x5e203820: "largest signed bytes",   # suqadd b0, b1
+}
+
 USER_FPCRS = (("FPCR default", 0), ("FPCR RZ", RZ),
               ("FPCR FZ DN", FZ | DN))
 FREE_FPCRS = (("FPCR RZ FZ DN", RZ | FZ | DN),)
@@ -480,8 +518,12 @@ def drafts() -> tuple[Draft, ...]:
     for group, table, fpcrs in (("users", USERS, USER_FPCRS),
                                 ("free", FREE, FREE_FPCRS)):
         for word, name in table:
+            fills = FILLS
+            if group == "users" and word in USER_EXTRA_FILL_OF:
+                extra = USER_EXTRA_FILL_OF[word]
+                fills = FILLS + ((extra, USER_EXTRA_FILLS[extra]),)
             for fpcr_name, fpcr in fpcrs:
-                for fill_name, fill in FILLS:
+                for fill_name, fill in fills:
                     out.append(Draft(group,
                                      f"{name}, {fpcr_name}, {fill_name}",
                                      word, fpcr, fill, native_of(name)))
