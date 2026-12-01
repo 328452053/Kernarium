@@ -10,16 +10,11 @@
 
 #include <array>
 #include <atomic>
-#include <chrono>
 #include <csignal>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
-#include <fcntl.h>
 #include <pthread.h>
 #include <string>
-#include <thread>
-#include <unistd.h>
 
 #if !UML_JIT_MEASUREMENT
 #error "this test is built with the measurement counters on"
@@ -31,7 +26,6 @@ namespace arm64 = ::uml::cpu::arm64;
 
 using uml::testing::require;
 
-std::string trigger_path;
 std::atomic<int> sigusr1_handled{0};
 
 void count_sigusr1(int, siginfo_t *, void *) { ++sigusr1_handled; }
@@ -135,44 +129,6 @@ void the_reporter_left_the_sigusr1_handler_alone()
 		"a thread-directed SIGUSR1 missed the handler after the reporter");
 }
 
-/* A file named by UML_JIT_MEASUREMENT_TRIGGER asks for a line at once, tagged
- * snap: a run driven in steps reads the counters between them. The line goes to
- * stderr, which this redirects to a file for the wait, bounded; the reporter
- * removes the trigger when it writes. */
-void a_trigger_file_writes_a_snapshot_line()
-{
-	arm64::JitMeasurement counters{};
-	counters.v2_terminals = 977;
-	arm64::register_jit_measurement(&counters, true);
-	std::FILE *scratch = std::tmpfile();
-	require(scratch != nullptr, "no scratch file for the snapshot");
-	const int file = ::fileno(scratch);
-	std::fflush(stderr);
-	const int saved = ::dup(2);
-	require(saved >= 0 && ::dup2(file, 2) >= 0, "stderr was not redirected");
-	const int trigger = ::open(trigger_path.c_str(), O_CREAT | O_WRONLY, 0600);
-	require(trigger >= 0, "the trigger was not made");
-	::close(trigger);
-	std::string written;
-	const auto deadline =
-		std::chrono::steady_clock::now() + std::chrono::seconds{5};
-	while (std::chrono::steady_clock::now() < deadline &&
-	       !has(written, " v2_terminals=977 ")) {
-		std::this_thread::sleep_for(std::chrono::milliseconds{50});
-		std::array<char, 8192> chunk{};
-		const auto size = ::pread(file, chunk.data(), chunk.size() - 1, 0);
-		written.assign(chunk.data(), size > 0 ? static_cast<std::size_t>(size) : 0U);
-	}
-	::dup2(saved, 2);
-	::close(saved);
-	std::fclose(scratch);
-	arm64::unregister_jit_measurement(&counters);
-	require(has(written, "JITMEAS snap ") && has(written, " v2_terminals=977 "),
-		"the trigger did not write a snapshot line");
-	require(::access(trigger_path.c_str(), F_OK) != 0,
-		"the reporter left the trigger in place");
-}
-
 void a_line_that_does_not_fit_is_the_capacity()
 {
 	std::array<char, 32> text{};
@@ -185,16 +141,10 @@ void a_line_that_does_not_fit_is_the_capacity()
 
 int main()
 {
-	const char *const temporary = std::getenv("TMPDIR");
-	trigger_path = std::string{temporary != nullptr ? temporary : "/tmp"} +
-		       "/uml-jit-measurement-trigger." + std::to_string(::getpid());
-	::unlink(trigger_path.c_str());
-	::setenv("UML_JIT_MEASUREMENT_TRIGGER", trigger_path.c_str(), 1);
 	install_a_sigusr1_handler_like_the_kernels();
 	the_line_sums_live_and_retired_executors();
 	every_counter_is_named_in_the_line();
 	the_line_carries_the_instructions_the_host_counted();
-	a_trigger_file_writes_a_snapshot_line();
 	a_line_that_does_not_fit_is_the_capacity();
 	the_reporter_left_the_sigusr1_handler_alone();
 	std::puts("jit measurement tests passed");

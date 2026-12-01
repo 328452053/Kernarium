@@ -13,7 +13,6 @@
 #include <ctime>
 #include <mach/mach_time.h>
 #include <mutex>
-#include <string>
 #include <thread>
 #include <unistd.h>
 #include <vector>
@@ -40,14 +39,6 @@ struct Registry final {
   unsigned v2_created{};
   bool started{};
 };
-
-/* A file named by UML_JIT_MEASUREMENT_TRIGGER asks for a line of its own (tag
- * "snap") at once, so that a run that is driven in steps reads the counters
- * between them: the reporter removes the file when it writes the line. No
- * signal asks, because the guest kernel and the host own every one. */
-[[nodiscard]] bool snapshot_requested(const std::string &trigger) {
-  return !trigger.empty() && ::unlink(trigger.c_str()) == 0;
-}
 
 /* Never destroyed: the thread and the exit hook outlive static destruction. */
 Registry &registry() {
@@ -92,19 +83,13 @@ void register_jit_measurement(const JitMeasurement *counters, bool v2) {
     return;
   state.started = true;
   std::atexit([] { report("final"); });
-  /* Read here, before the thread: the environment is not changed behind it. */
-  const char *const named = std::getenv("UML_JIT_MEASUREMENT_TRIGGER");
-  std::thread{[trigger = std::string{named != nullptr ? named : ""}] {
-    constexpr unsigned ticks_per_line = 100;
-    unsigned ticks = 0;
+  /* The reporter takes no signal and has no other trigger: the guest kernel
+   * and the host own every signal, and a run that reads the counters between
+   * steps reads the lines of the tick. */
+  std::thread{[] {
     for (;;) {
-      std::this_thread::sleep_for(std::chrono::milliseconds{100});
-      if (snapshot_requested(trigger))
-        report("snap");
-      if (++ticks == ticks_per_line) {
-        ticks = 0;
-        report("tick");
-      }
+      std::this_thread::sleep_for(std::chrono::seconds{10});
+      report("tick");
     }
   }}.detach();
 }
