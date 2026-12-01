@@ -263,6 +263,12 @@ JitExecutor::Implementation::translate_a32_single(
     compiler.count_link_transitions(true);
 #endif
     auto compiled = compiler.compile(request);
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+    cache_validation_diagnostics_.direct_link_refusals +=
+        compiled.translation.direct_link_refusals;
+    cache_validation_diagnostics_.indirect_link_refusals +=
+        compiled.translation.indirect_link_refusals;
+#endif
     const auto valid_compilation = [&](const jit::a32::Result &candidate) {
       const auto &translation = candidate.translation;
       return !translation.words.empty() &&
@@ -327,6 +333,11 @@ JitExecutor::Implementation::translate_a32_single(
     if (stored) {
       block = install(compiled, stored);
     } else {
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+      ++(stored.links_exhausted
+             ? cache_validation_diagnostics_.link_table_resets
+             : cache_validation_diagnostics_.arena_resets);
+#endif
 #if UML_JIT_MEASUREMENT
       ++(stored.links_exhausted ? measurement_.link_table_resets
                                 : measurement_.arena_resets);
@@ -338,6 +349,12 @@ JitExecutor::Implementation::translate_a32_single(
       retry_compiler.count_link_transitions(true);
 #endif
       auto retry = retry_compiler.compile(request);
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+      cache_validation_diagnostics_.direct_link_refusals +=
+          retry.translation.direct_link_refusals;
+      cache_validation_diagnostics_.indirect_link_refusals +=
+          retry.translation.indirect_link_refusals;
+#endif
       if (!valid_compilation(retry))
         return run_a32_single(cpu, memory, executed);
       stored = arena_.store_block(key, retry.translation.words,

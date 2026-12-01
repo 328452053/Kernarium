@@ -489,6 +489,12 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
         OBJECTS ${UML_ARM64_RUNTIME_DIAGNOSTIC_TEST_OBJECTS})
     target_compile_definitions(uml_arm64_jit_executor_paths_tests PRIVATE
         UML_JIT_RUNTIME_DIAGNOSTICS=1)
+    # What the executor does when a table of link records or a code arena is
+    # full, in each instruction set.
+    uml_add_arm64_unit_test(jit_unlinked_when_full WITHOUT_HARNESS
+        OBJECTS ${UML_ARM64_RUNTIME_DIAGNOSTIC_TEST_OBJECTS})
+    target_compile_definitions(uml_arm64_jit_unlinked_when_full_tests PRIVATE
+        UML_JIT_RUNTIME_DIAGNOSTICS=1)
     uml_add_arm64_unit_test(jit_a32_vector WITHOUT_HARNESS
         OBJECTS ${UML_ARM64_COUNTING_RUNTIME_TEST_OBJECTS})
     # The AArch32 instruction corpus (aarch32_corpus/README.md) on the JIT.
