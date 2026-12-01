@@ -29,6 +29,7 @@
 
 #include "cpu/arm64/aarch32/semantics_exit_counters.hpp"
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cstdio>
@@ -1219,6 +1220,9 @@ std::vector<std::uint32_t> double_run_program(Xorshift &random, bool loop,
   };
   const std::size_t body = words.size();
   const unsigned length = 8U + random.below(60);
+  /* The conditional branches: the index of each and the instructions it
+   * skips. */
+  std::vector<std::pair<std::size_t, unsigned>> branches;
   for (unsigned i = 0; i < length; ++i) {
     const unsigned kind = random.below(100);
     if (kind < 30) {
@@ -1313,13 +1317,25 @@ std::vector<std::uint32_t> double_run_program(Xorshift &random, bool loop,
                       r() << 12 |
                       (random.below(2) != 0 ? 60U + random.below(4)
                                             : random.below(128)));
-    } else if (kind < 99) {
+    } else if (kind < 98) {
       // A conditional double-precision operation.
       const std::uint32_t word = vfp_double(pick(three), d(), d(), d());
       words.push_back((word & 0x0fff'ffffU) | random.below(14) << 28);
+    } else if (kind < 99) {
+      // vcmp, vmrs APSR_nzcv, fpscr and a conditional branch forward over a
+      // few instructions, which the translation goes on past.
+      words.push_back(vfp_double(0x0eb4'0b40U, d(), 0, d()));
+      words.push_back(vmrs_apsr);
+      branches.push_back({words.size(), 1U + random.below(3)});
+      words.push_back(0x0a00'0000U | random.below(14) << 28);
     } else {
       words.push_back(0xeee1'ca10U); // vmsr fpscr, r12
     }
+  }
+  /* A branch lands on an instruction of the body or on what follows it. */
+  for (const auto &[index, skipped] : branches) {
+    const std::size_t target = std::min(index + 1U + skipped, words.size());
+    words[index] |= static_cast<std::uint32_t>(target - index - 2U) & 0x00ff'ffffU;
   }
   if (loop) {
     words.push_back(0xe259'9001U); // subs r9, r9, #1
