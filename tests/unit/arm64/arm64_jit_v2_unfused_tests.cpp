@@ -211,7 +211,7 @@ void a_store_exclusive_with_no_reservation_fails()
  * allows and a warm run does not do. */
 [[nodiscard]] std::vector<Both> warm_runs(const std::vector<std::uint32_t> &words,
 					  const arm64::CpuState &cpu, Cells memory,
-					  std::size_t passes)
+					  std::size_t passes, bool compare = true)
 {
 	std::vector<Both> results(passes);
 	for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
@@ -227,8 +227,9 @@ void a_store_exclusive_with_no_reservation_fails()
 						       : results[pass].v2) = std::move(result);
 		}
 	}
-	for (const auto &pair : results)
-		require_same(pair.legacy, pair.v2, false);
+	if (compare)
+		for (const auto &pair : results)
+			require_same(pair.legacy, pair.v2, false);
 	return results;
 }
 
@@ -524,6 +525,92 @@ void a_signal_between_the_pair_loses_no_update()
 	}
 }
 
+/* CASP: the pair compared and swapped, both halves, in the registers the
+ * guest maps to the host's and to the frame (x22 and x23 among them: x23 is
+ * the host's stack pointer of the guest), at both widths and every
+ * ordering. A mismatch writes nothing and returns what the memory held. */
+[[nodiscard]] std::uint32_t casp(bool wide, bool acquire, bool release,
+				 unsigned compare, unsigned replacement,
+				 unsigned base)
+{
+	return (wide ? 0x4820'7c00U : 0x0820'7c00U) | (acquire ? 0x0040'0000U : 0U) |
+	       (release ? 0x0000'8000U : 0U) | (compare << 16) | (base << 5) | replacement;
+}
+
+/* The words between a load-exclusive and its store-exclusive may include a
+ * store to another word: the unit that holds the store and ends in the
+ * store-exclusive runs as its tracked variant up to the store-exclusive while
+ * the reservation is held, and the pair completes at its first attempt, as
+ * the legacy backend completes it, with no site learned as long and no word
+ * run singly, cold and warm. */
+void a_store_before_the_store_exclusive_keeps_the_first_attempt()
+{
+	const auto add = add_sub_immediate(true, false, false, 8, 8, 1);
+	const std::vector<std::uint32_t> words{
+		load_exclusive(3, false, 3, 1), add, add, add, add,
+		store_x(10, 7), add_sub_immediate(true, false, false, 3, 3, 1),
+		store_exclusive(3, false, 5, 3, 1), system_call};
+	auto cpu = start();
+	cpu.registers[8] = 0;
+	cpu.registers[10] = 0x1234;
+	const auto pairs = warm_runs(words, cpu, {0x40, 0}, 3);
+	for (const auto &pair : pairs) {
+		for (const auto *side : {&pair.legacy, &pair.v2}) {
+			require(side->event == Event::system_call);
+			require(side->cpu.registers[5] == 0);
+			require(side->cpu.registers[8] == 4);
+			require(data_word(*side, slot_offset) == 0x41);
+			require(data_word(*side, other_offset) == 0x1234);
+			require(!arm64::reservation_site_is_long(side->cpu.jit_reservation,
+								 code_base));
+			require_no_monitor(*side);
+		}
+		const auto &counts = pair.v2.v2_counts;
+		require(counts.tracked_single == 0,
+			"a word of the unit ran singly under the reservation");
+		require(counts.tracked >= 1, "the unit ran as no tracked variant");
+		require(counts.zero_length == 0 && counts.refused == 0);
+	}
+	/* The store-exclusive of the warm passes is the word of a unit of its
+	 * own; only the first pass compiles. */
+	require(pairs[1].v2.v2_counts.units == 0 && pairs[2].v2.v2_counts.units == 0);
+}
+
+/* The same under a reservation another word holds: the unit that holds a
+ * store to a third word and ends in CASP runs as its tracked variant, and
+ * the CASP completes. */
+void a_store_before_a_casp_under_a_reservation_runs_tracked()
+{
+	const auto add = add_sub_immediate(true, false, false, 8, 8, 1);
+	const std::vector<std::uint32_t> words{
+		load_exclusive(3, false, 11, 6), add, add,
+		store_x(10, 7), casp(true, false, false, 2, 4, 1), system_call};
+	auto cpu = start();
+	cpu.registers[6] = data_base + 0x1c0;
+	cpu.registers[8] = 0;
+	cpu.registers[10] = 0x1234;
+	cpu.registers[2] = 0x1111;
+	cpu.registers[3] = 0x2222;
+	cpu.registers[4] = 0xaaaa;
+	cpu.registers[5] = 0xbbbb;
+	const auto pairs = warm_runs(words, cpu, {0x1111, 0x2222}, 3);
+	for (const auto &pair : pairs) {
+		for (const auto *side : {&pair.legacy, &pair.v2}) {
+			require(side->event == Event::system_call);
+			require(side->cpu.registers[2] == 0x1111 &&
+				side->cpu.registers[3] == 0x2222);
+			require(data_word(*side, slot_offset) == 0xaaaa &&
+				data_word(*side, slot_offset + 8U) == 0xbbbb);
+			require(data_word(*side, other_offset) == 0x1234);
+		}
+		const auto &counts = pair.v2.v2_counts;
+		require(counts.tracked_single == 0,
+			"a word of the unit ran singly under the reservation");
+		require(counts.tracked >= 1, "the unit ran as no tracked variant");
+		require(counts.zero_length == 0 && counts.refused == 0);
+	}
+}
+
 /* Two vCPUs, one executor each, increment one word through a loop no run
  * fuses: every update lands, whichever way the store-exclusives of the two
  * interleave. */
@@ -570,18 +657,6 @@ void two_vcpus_contending_for_a_word_lose_no_update()
 			require(results[0].v2_counts.terminals >= increments);
 		}
 	}
-}
-
-/* CASP: the pair compared and swapped, both halves, in the registers the
- * guest maps to the host's and to the frame (x22 and x23 among them: x23 is
- * the host's stack pointer of the guest), at both widths and every
- * ordering. A mismatch writes nothing and returns what the memory held. */
-[[nodiscard]] std::uint32_t casp(bool wide, bool acquire, bool release,
-				 unsigned compare, unsigned replacement,
-				 unsigned base)
-{
-	return (wide ? 0x4820'7c00U : 0x0820'7c00U) | (acquire ? 0x0040'0000U : 0U) |
-	       (release ? 0x0000'8000U : 0U) | (compare << 16) | (base << 5) | replacement;
 }
 
 void casp_swaps_both_halves_in_every_register_mapping()
@@ -763,6 +838,8 @@ int main(int argc, char **argv)
 	ROW(udf_is_an_illegal_instruction_at_the_word);
 	ROW(a_load_exclusive_after_other_words_still_fuses_its_run);
 	ROW(single_stepping_a_loop_with_exclusives_completes_it);
+	ROW(a_store_before_the_store_exclusive_keeps_the_first_attempt);
+	ROW(a_store_before_a_casp_under_a_reservation_runs_tracked);
 	if (rows_run == 0) {
 		std::fprintf(stderr, "no row matches \"%s\"\n", only_row);
 		return 1;

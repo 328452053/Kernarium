@@ -843,17 +843,25 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
   const auto prefix_mask = prefix >= 64U ? ~std::uint64_t{0}
                                          : (std::uint64_t{1} << prefix) - 1U;
   /* The rule: a variant that ends before the unit does so at a conditional
-   * branch, where the legacy block stops and the unit goes on, or it is not
-   * used. Otherwise it stopped at a word the legacy block hands to a helper
-   * (a load-exclusive) or at its own register limit, and its store mask
-   * says nothing of the stores after it: the helper of such a block runs
-   * inside the publication that the unit's own stores open, where it can wait
-   * for another vCPU's turn that waits for this publication. The dispatch then
-   * runs one instruction, outside any publication. */
+   * branch, where the legacy block stops and the unit goes on, or at the
+   * unit's last word when that is an exclusive the dispatcher runs (a
+   * store-exclusive or CASP after the unit's stores), or it is not used.
+   * Otherwise it stopped at a word the legacy block hands to a helper (a
+   * load-exclusive) or at its own register limit, and its store mask says
+   * nothing of the stores after it: the helper of such a block runs inside
+   * the publication that the unit's own stores open, where it can wait for
+   * another vCPU's turn that waits for this publication. The dispatch then
+   * runs one instruction, outside any publication. The exclusive that ends a
+   * unit is the next dispatch's one-word unit, run outside the publication
+   * as a deferred word is. */
+  const bool ends_before_the_exclusive =
+      prefix + 1U == block.instruction_count &&
+      v2::is_deferred_exclusive(instructions[prefix]);
   if (compiled.words.empty() || prefix == 0U ||
       prefix > block.instruction_count ||
       (prefix < block.instruction_count &&
-       !v2::is_conditional_branch(instructions[prefix - 1U])) ||
+       !v2::is_conditional_branch(instructions[prefix - 1U]) &&
+       !ends_before_the_exclusive) ||
       !valid_link_state_metadata(compiled.accesses_fp_state,
                                  compiled.native_fp) ||
       compiled.direct_memory_write_mask !=
