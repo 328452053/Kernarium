@@ -180,6 +180,9 @@ void these_words_are_lowered()
 		Word{0xd41f'ffe1U, "svc #0xffff"},
 		Word{0xd420'0000U, "brk #0"},
 		Word{0xd43f'ffe0U, "brk #0xffff"},
+		Word{0xd50b'7520U, "ic ivau, x0"},
+		Word{0xd50b'753fU, "ic ivau, xzr"},
+		Word{0xd50b'753eU, "ic ivau, x30"},
 	};
 	for (const auto &word : words) {
 		if (!v2::lowers(word.word))
@@ -197,7 +200,6 @@ void these_words_are_left_to_the_legacy_backend()
 		Word{0xd400'0002U, "hvc #0"},
 		Word{0xd400'0003U, "smc #0"},
 		Word{0xd440'0000U, "hlt #0"},
-		Word{0xd50b'7520U, "ic ivau, x0"},
 		Word{0xd50b'7b20U, "dc cvau, x0"},
 		Word{0xd53b'e040U, "mrs x0, cntvct_el0"},
 		Word{0xd503'323fU, "dsb nxs"},

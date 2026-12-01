@@ -1,17 +1,19 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
  * The v2 backend's system words: barriers, ISB, the thread register, FPCR,
- * FPSR, the constant registers, DC ZVA, SVC and BRK. The same guest programs run by an
- * executor with the v2 backend and by one with the legacy backend must leave
+ * FPSR, the constant registers, DC ZVA, SVC, BRK and IC IVAU. The same guest
+ * programs run by an executor with the v2 backend and by one with the legacy backend must leave
  * the same registers, memory, event, retired count and fault report, cold and
  * again from the cache; each row also states that v2 lowered and ran the
  * words.
  */
 #include "arm64_jit_v2_rows.hpp"
+#include "static_mmu_test_support.hpp"
 
 #include "cpu/arm64/jit/v2/v2_compiler.hpp"
 #include "cpu/arm64/jit/v2/v2_system.hpp"
 
+#include "cpu/arm64/code_synchronization.hpp"
 #include "cpu/arm64/id_registers.hpp"
 
 #include <array>
@@ -623,6 +625,227 @@ void a_unit_with_a_store_and_an_svc_is_tracked_while_a_reservation_is_held()
 	require(direct.v2.data == tracked.v2.data);
 }
 
+/* IC IVAU, Xt. */
+[[nodiscard]] constexpr std::uint32_t ic_ivau(unsigned rt) noexcept
+{
+	return 0xd50b'7520U | rt;
+}
+
+/* One backend's run of a program for `blocks` blocks, with the unmapped-address
+ * note IC IVAU leaves for the entry loop (code_synchronization.hpp) taken
+ * after it, as the loop takes it. */
+struct Noted final {
+	Result result;
+	bool pending{};
+	std::uint64_t address{};
+};
+
+[[nodiscard]] Noted run_noted(JitBackend backend,
+			      const std::vector<std::uint32_t> &words,
+			      arm64::CpuState cpu, std::size_t blocks = 1)
+{
+	Machine machine{next_generation++, words};
+	auto executor = make_executor(backend);
+	auto &note = arm64::unmapped_code_note();
+	note.clear();
+	Noted noted;
+	noted.result = run(executor, machine, cpu, blocks);
+	noted.pending = note.take(noted.address);
+	return noted;
+}
+
+/* IC IVAU ends its unit, leaves the PC after itself, retires, and the words
+ * around it are the units before and after. */
+void ic_ivau_ends_a_unit_and_leaves_as_the_legacy_backend_does()
+{
+	const std::vector<std::uint32_t> words{
+		add_x0_one,
+		ic_ivau(1),
+		add_x0_one,
+		svc,
+	};
+	require(v2::lowers(ic_ivau(1)) && v2::ends_unit(ic_ivau(1)));
+	require(v2::unit_length(words) == 2);
+	const auto initial = initial_state();
+	const auto result = both(words, initial);
+	require(result.v2.event == Event::system_call && result.v2.executed == 4);
+	require(result.v2.cpu.registers[0] == initial.registers[0] + 2U);
+	require(result.v2.cpu.pc == code_base + 16);
+	/* Two units of two words, and nothing handed over. */
+	require_v2_ran(result.v2, 4);
+	require(result.v2.v2_counts.units == 2 &&
+		result.v2.v2_counts.zero_length == 0);
+	const auto runs = twice(words, initial);
+	require_v2_ran_warm(runs, 4);
+	require(runs.v2_warm.event == Event::system_call);
+}
+
+/* The word alone is a unit of one, and its run is one retired instruction at
+ * the PC after it. */
+void an_ic_ivau_alone_is_a_unit_of_one()
+{
+	const auto result = both({ic_ivau(1)}, initial_state(), [](Machine &) {},
+				 data_pages, 0, 1);
+	require(result.v2.event == Event::continued && result.v2.executed == 1);
+	require(result.v2.cpu.pc == code_base + 4);
+	require_v2_ran(result.v2, 1);
+	require(result.v2.v2_counts.units == 1 &&
+		result.v2.v2_counts.zero_length == 0);
+}
+
+/* The address is the register the word names, whichever kind of register it
+ * is: the helper finds the registers the unit stored. A page the guest maps
+ * is no note, and an address nothing maps, the zero register's null page
+ * among them, is the note the entry loop turns into a fault at the word. */
+void ic_ivau_names_its_address_through_every_kind_of_register()
+{
+	for (const unsigned rt : {0U, 1U, 5U, 17U, 18U, 19U, 22U, 23U, 24U, 28U, 29U, 30U, 31U}) {
+		for (const std::uint64_t address : {data_base + 0x100, unmapped + 0x40}) {
+			auto cpu = initial_state();
+			if (rt != 31U)
+				cpu.registers[rt] = address;
+			const std::vector<std::uint32_t> words{
+				0xeb03'007fU,  // cmp x3, x3: no register changes
+				ic_ivau(rt),
+				svc,
+			};
+			const auto legacy = run_noted(JitBackend::legacy, words, cpu);
+			const auto v2_run = run_noted(JitBackend::v2, words, cpu);
+			const bool expect_note = rt == 31U || address == unmapped + 0x40;
+			const std::uint64_t named = rt == 31U ? 0U : address;
+			for (const auto *run_result : {&legacy, &v2_run}) {
+				require(run_result->result.event == Event::continued);
+				/* The word retired, and the PC is after it: the entry
+				 * loop takes both back when it reports the fault. */
+				require(run_result->result.executed == 2);
+				require(run_result->result.cpu.pc == code_base + 8);
+				require(run_result->pending == expect_note);
+				require(!expect_note || run_result->address == named);
+			}
+			require(v2_run.result.cpu.registers == legacy.result.cpu.registers);
+			require(v2_run.result.v2_counts.guest_instructions == 2 &&
+				v2_run.result.v2_counts.units == 1 &&
+				v2_run.result.v2_counts.zero_length == 0);
+		}
+	}
+}
+
+/* The address is untagged where the guest ignores the top byte, as a load's
+ * is, and left as it is where it does not. */
+void ic_ivau_untags_its_address_where_the_guest_ignores_the_top_byte()
+{
+	for (const bool tbi : {false, true}) {
+		for (const std::uint64_t address : {data_base + 0x100, unmapped + 0x40}) {
+			auto cpu = initial_state();
+			cpu.tbi_enabled = tbi;
+			cpu.registers[1] = tag | address;
+			const std::vector<std::uint32_t> words{ic_ivau(1), svc};
+			const auto legacy = run_noted(JitBackend::legacy, words, cpu);
+			const auto v2_run = run_noted(JitBackend::v2, words, cpu);
+			/* Where the tag is ignored the note names the untagged address
+			 * of a page nothing maps, and none for a page the guest maps. Where
+			 * it is not, the address goes to the bridge as it is, and the
+			 * backends agree on what the bridge does with it. */
+			for (const auto *run_result : {&legacy, &v2_run})
+				require(run_result->result.event == Event::continued &&
+					run_result->result.executed == 1);
+			require(v2_run.pending == legacy.pending);
+			require(!legacy.pending || v2_run.address == legacy.address);
+			if (tbi) {
+				const bool unmapped_page = address == unmapped + 0x40;
+				require(legacy.pending == unmapped_page);
+				require(!unmapped_page || legacy.address == address);
+			}
+			require(v2_run.result.v2_counts.guest_instructions == 1);
+		}
+	}
+}
+
+/* The word publishes the code change of the frame its address names to the
+ * address spaces that translated it: the guest's generation hears of a change
+ * to the page its own code is on, as it does from the legacy backend. */
+void ic_ivau_publishes_the_code_change_of_the_frame_it_names()
+{
+	std::array<std::uint64_t, 2> heard{};
+	for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
+		const std::vector<std::uint32_t> words{add_x0_one, ic_ivau(1), svc};
+		Machine machine{next_generation++, words};
+		auto executor = make_executor(backend);
+		auto cpu = initial_state();
+		cpu.registers[1] = code_base;
+		const auto before = darwin_uml_static_vm_code_changes(machine.generation());
+		const auto result = run(executor, machine, cpu, 1);
+		require(result.event == Event::continued && result.executed == 2);
+		heard[backend == JitBackend::legacy ? 0 : 1] =
+			darwin_uml_static_vm_code_changes(machine.generation()) - before;
+	}
+	require(heard[0] != 0);
+	require(heard[1] == heard[0]);
+}
+
+/* Stores and loads before the word, in its unit: the memory is as the legacy
+ * backend leaves it. */
+void ic_ivau_after_a_store_publishes_the_store_as_the_legacy_backend_does()
+{
+	const std::vector<std::uint32_t> words{
+		0xf900'0023U,  // str x3, [x1]
+		0xf940'0025U,  // ldr x5, [x1]
+		ic_ivau(1),
+		0xf900'0424U,  // str x4, [x1, #8]
+		svc,
+	};
+	const auto result = both(words, initial_state());
+	require(result.v2.event == Event::system_call && result.v2.executed == 5);
+	require(result.v2.cpu.registers[5] == initial_state().registers[3]);
+	require_v2_ran(result.v2, 5);
+	require(result.v2.v2_counts.units == 2 && result.v2.v2_counts.zero_length == 0);
+}
+
+/* A loop whose every pass runs the word retires and spends budget as the
+ * legacy backend does, link and refund of the terminal exit included. */
+void a_loop_of_ic_ivau_retires_what_the_legacy_backend_does()
+{
+	const std::vector<std::uint32_t> words{
+		add_x0_one,
+		ic_ivau(1),
+		0xd100'0442U,  // sub x2, x2, #1
+		0xb5ff'ffa2U,  // cbnz x2, .-12 (to the add)
+		svc,
+	};
+	auto cpu = initial_state();
+	cpu.registers[0] = 0;
+	cpu.registers[2] = 50;
+	const auto result = both(words, cpu, [](Machine &) {}, data_pages, 0, 200);
+	require(result.v2.event == Event::system_call);
+	require(result.v2.executed == 4U * 50U + 1U);
+	require(result.v2.cpu.registers[0] == 50U);
+	require(result.v2.v2_counts.zero_length == 0);
+}
+
+/* A unit with a store and an IC IVAU is the legacy backend's tracked variant
+ * while a reservation is held, and runs the word as the legacy backend does. */
+void a_unit_with_a_store_and_an_ic_ivau_is_tracked_while_a_reservation_is_held()
+{
+	const std::vector<std::uint32_t> words{
+		0xf900'0023U,  // str x3, [x1]
+		add_x0_one,
+		ic_ivau(1),
+	};
+	const auto cpu = initial_state();
+	arm64::CpuState holder{};
+	require(arm64::begin_jit_reservation(holder));
+	const auto tracked = both(words, cpu, [](Machine &) {}, data_pages, 0, 1);
+	arm64::end_jit_reservation(holder);
+	require(tracked.v2.event == Event::continued && tracked.v2.executed == 3);
+	require(tracked.v2.cpu.pc == code_base + 12);
+	require(tracked.v2.v2_counts.units == 1 && tracked.v2.v2_counts.tracked == 1 &&
+		tracked.v2.v2_counts.tracked_single == 0 &&
+		tracked.v2.v2_counts.dispatches == 0);
+	const auto direct = both(words, cpu, [](Machine &) {}, data_pages, 0, 1);
+	require(direct.v2.v2_counts.tracked == 0 && direct.v2.v2_counts.dispatches == 1);
+	require(direct.v2.data == tracked.v2.data);
+}
+
 /* The lowering decision of the system class is the legacy backend's: v2
  * lowers a word only when the legacy backend translates it, and lowers
  * every word of the classes it takes that the legacy backend translates,
@@ -641,6 +864,7 @@ void a_unit_with_a_store_and_an_svc_is_tracked_while_a_reservation_is_held()
 	       system == 0xd51b'4420U || system == 0xd50b'7420U ||
 	       (word & 0xffe0'001fU) == 0xd400'0001U ||  // svc
 	       (word & 0xffe0'001fU) == 0xd420'0000U ||  // brk
+	       system == 0xd50b'7520U ||                 // ic ivau
 	       uml::cpu::arm64::detail::emulated_id_register(word);
 }
 
@@ -692,6 +916,35 @@ void the_system_lowering_decision_is_the_legacy_backends()
 				check(changed);
 			}
 		}
+		/* Every word within two bits of IC IVAU, the neighbours that name
+		 * another operation or none: v2 lowers the word of IC IVAU with
+		 * any Rt and no other but DC ZVA, a store, and SVC and BRK (the
+		 * legacy backend's probe of a block's last word cannot tell a word
+		 * it rejects from one it ends the block at). */
+		const auto ic_class = [](std::uint32_t word) {
+			return (word & 0xffff'ffe0U) == 0xd50b'7520U ||
+			       (word & 0xffff'ffe0U) == 0xd50b'7420U ||
+			       (word & 0xffe0'001fU) == 0xd400'0001U ||
+			       (word & 0xffe0'001fU) == 0xd420'0000U;
+		};
+		const auto neighbour = [&](std::uint32_t word) {
+			check(word);
+			/* Within the system space; a word of another class is lowered
+			 * as its own. */
+			if ((word >> 24) != 0xd5U && (word >> 24) != 0xd4U)
+				return;
+			if (v2::lowers(word) != ic_class(word))
+				std::fprintf(stderr, "a neighbour of IC IVAU differs at %08x\n", word);
+			require(v2::lowers(word) == ic_class(word));
+		};
+		for (const auto near : {ic_ivau(0), ic_ivau(31)}) {
+			neighbour(near);
+			for (unsigned first = 0; first < 32; ++first) {
+				neighbour(near ^ (1U << first));
+				for (unsigned second = first + 1; second < 32; ++second)
+					neighbour(near ^ (1U << first) ^ (1U << second));
+			}
+		}
 		for (std::size_t count = 0; count < 20'000; ++count)
 			check(0xd500'0000U | (static_cast<std::uint32_t>(next()) & 0x00ff'ffffU));
 	}
@@ -724,6 +977,14 @@ int main(int argc, char **argv)
 	ROW(an_svc_after_a_conditional_branch_ends_the_superblock);
 	ROW(an_svc_whose_entry_charge_fails_executes_nothing);
 	ROW(a_unit_with_a_store_and_an_svc_is_tracked_while_a_reservation_is_held);
+	ROW(ic_ivau_ends_a_unit_and_leaves_as_the_legacy_backend_does);
+	ROW(an_ic_ivau_alone_is_a_unit_of_one);
+	ROW(ic_ivau_names_its_address_through_every_kind_of_register);
+	ROW(ic_ivau_untags_its_address_where_the_guest_ignores_the_top_byte);
+	ROW(ic_ivau_publishes_the_code_change_of_the_frame_it_names);
+	ROW(ic_ivau_after_a_store_publishes_the_store_as_the_legacy_backend_does);
+	ROW(a_loop_of_ic_ivau_retires_what_the_legacy_backend_does);
+	ROW(a_unit_with_a_store_and_an_ic_ivau_is_tracked_while_a_reservation_is_held);
 	ROW(the_system_lowering_decision_is_the_legacy_backends);
 	if (rows_run == 0) {
 		std::fprintf(stderr, "no row matches \"%s\"\n", only_row);

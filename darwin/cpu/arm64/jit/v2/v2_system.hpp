@@ -14,7 +14,7 @@ namespace uml::cpu::arm64::jit::v2 {
  * changes leaves at the next instruction when another vCPU changed code),
  * reads and writes of TPIDR_EL0, FPCR and FPSR, the system registers that
  * are constants (TPIDRRO_EL0, DCZID_EL0, CTR_EL0 and the identification
- * registers Linux emulates), SVC and BRK, and nothing else: every other
+ * registers Linux emulates), SVC and BRK, and IC IVAU, and nothing else: every other
  * system word ends the unit before it and is the legacy backend's. DC ZVA is
  * a store of its block and is lowered with the memory accesses
  * (v2_memory.hpp).
@@ -23,7 +23,11 @@ namespace uml::cpu::arm64::jit::v2 {
  * operation, so that an exception trap it enables reaches the dispatcher's
  * check before the next word runs. SVC and BRK end their unit in the exit
  * that names their event: the system call resumes after the SVC, the
- * breakpoint at the BRK, and both count as retired.
+ * breakpoint at the BRK, and both count as retired. IC IVAU ends its unit in
+ * the terminal exit of a helper that publishes the code change of its
+ * address, leaving the PC after the word and counting it as retired; the
+ * executor reports an address nothing is mapped at as a read fault at the
+ * word.
  */
 struct SystemForm final {
 	enum class Kind : std::uint8_t {
@@ -42,17 +46,19 @@ struct SystemForm final {
 		/* SVC and BRK: the unit's last word. */
 		supervisor_call,
 		breakpoint,
+		/* IC IVAU: the unit's last word. */
+		code_synchronize,
 	};
 	Kind kind{Kind::barrier};
 	/* The transfer register Rt (31 is the zero register). */
 	std::uint8_t rt{};
 	std::uint64_t value{};
-	/* Whether the word ends its unit: a write of the guest's FPCR, SVC and
-	 * BRK. */
+	/* Whether the word ends its unit: a write of the guest's FPCR, SVC, BRK
+	 * and IC IVAU. */
 	[[nodiscard]] bool ends_unit() const noexcept
 	{
 		return kind == Kind::fpcr_write || kind == Kind::supervisor_call ||
-		       kind == Kind::breakpoint;
+		       kind == Kind::breakpoint || kind == Kind::code_synchronize;
 	}
 };
 

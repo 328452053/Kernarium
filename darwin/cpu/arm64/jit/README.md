@@ -178,12 +178,15 @@ CRC32 and CRC32C of every size on a host that has them, the barriers and
 the system registers of the thread pointer and the floating-point state, SVC
 and BRK (each ends its unit in the exit of its
 event: the system call resumes after the SVC, the breakpoint at the BRK, both
-retire, and a unit whose entry charge fails runs neither), every HINT word (a NOP for a guest with none of the
+retire, and a unit whose entry charge fails runs neither), IC IVAU (it ends its
+unit in the terminal exit of a helper that publishes the code change of its
+address and leaves the PC after it, and an address nothing maps is the note
+the entry loop turns into a fault at the word), every HINT word (a NOP for a guest with none of the
 extensions they belong to, as the legacy backend lowers them), the prefetches
 PRFM and PRFUM in the forms it lowers (a NOP too), and the branches. A unit is a superblock of at most 64
 instructions: it goes on past a conditional branch, up to the sixth, and ends
 after B, BL, BR, BLR, RET, a conditional branch that is always taken, a write
-to FPCR (the mode its following words run in), SVC and BRK, a word it does
+to FPCR (the mode its following words run in), SVC, BRK and IC IVAU, a word it does
 not lower and the end of the fetched words. The taken side of a forward conditional is a
 linked exit refunding what the unit did not run; a branch to an earlier
 instruction of the unit is a back-edge that charges the passes it repeats and

@@ -38,6 +38,9 @@ enum class Helper : std::uint8_t {
 	/* DC ZVA: nothing to run, the memory fault the translation recorded
 	 * is the instruction's. */
 	fault,
+	/* IC IVAU: the word is the unit's last, and the helper publishes the
+	 * code change of the address its register names. */
+	code_synchronize,
 	fatal,
 };
 

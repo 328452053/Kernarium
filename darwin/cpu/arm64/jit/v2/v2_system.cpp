@@ -61,6 +61,9 @@ constexpr std::uint32_t msr_fpcr = 0xd51b'4400U;
 constexpr std::uint32_t mrs_fpsr = 0xd53b'4420U;
 constexpr std::uint32_t msr_fpsr = 0xd51b'4420U;
 
+/* IC IVAU, Xt, with Rt cleared. */
+constexpr std::uint32_t ic_ivau = 0xd50b'7520U;
+
 /* DCZID_EL0 holds a 64-byte block (the log2 of its words), and CTR_EL0 the
  * cache geometry the guest is told (the legacy backend's constants). */
 constexpr std::uint64_t dczid_value = 4;
@@ -164,6 +167,9 @@ std::optional<SystemForm> decode_system(std::uint32_t word) noexcept
 		return form;
 	case msr_fpsr:
 		form.kind = Kind::fpsr_write;
+		return form;
+	case ic_ivau:
+		form.kind = Kind::code_synchronize;
 		return form;
 	default:
 		break;
@@ -288,6 +294,20 @@ void lower_system(UnitBuilder &unit, std::uint32_t word, const SystemForm &form,
 	case Kind::breakpoint:
 		unit.exit(ExitKind::breakpoint, index);
 		return;
+	case Kind::code_synchronize: {
+		/* The unit leaves for the helper that publishes the code change
+		 * (v2_runtime.cpp), as the legacy backend's block ends at the
+		 * word to do. No refill ever resumes the stub. */
+		const auto leave = unit.emit_forward(encode::branch,
+						     FixupKind::branch26);
+		SiteRecord site;
+		site.instruction = word;
+		site.index = static_cast<std::uint8_t>(index);
+		site.helper = Helper::code_synchronize;
+		site.terminal_only = true;
+		unit.add_site(static_cast<std::uint16_t>(leave), no_word, site);
+		return;
+	}
 	}
 	unit.fail();
 }

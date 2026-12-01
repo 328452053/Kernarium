@@ -51,10 +51,10 @@ const std::vector<ClassWord> &classes()
 		{0xd440'0000U, "hlt #0", Guest::undefined},
 		{0xd69f'03e0U, "eret", Guest::undefined},
 		{0x0000'0000U, "udf #0", Guest::undefined},
-		/* Barriers v2 does not lower and cache maintenance. */
+		/* Barriers v2 does not lower and cache maintenance (IC IVAU is
+		 * v2's own). */
 		{0xd503'305fU, "clrex", Guest::valid},
 		{0xd503'323fU, "dsb nxs", Guest::by_host},
-		{0xd50b'7520U, "ic ivau, x0", Guest::valid},
 		{0xd50b'7b20U, "dc cvau, x0", Guest::valid},
 		{0xd50b'7e20U, "dc civac, x0", Guest::valid},
 		{0xd50b'7a20U, "dc cvac, x0", Guest::valid},
