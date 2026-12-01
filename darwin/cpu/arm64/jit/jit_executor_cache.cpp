@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "jit_executor_internal.hpp"
+#include "v2/v2_links.hpp"
+
+#include "v2/v2_runtime.hpp"
 
 #include "cpu/arm64/aarch32/guest_key.hpp"
 #include "cpu/arm64/aarch32/guest_validation.hpp"
@@ -193,9 +196,15 @@ CompiledBlock &JitExecutor::Implementation::store_native(unsigned long generatio
     std::copy(guest_words.begin(), guest_words.end(), saved);
     block.saved_guest_words = saved;
   }
+#if UML_JIT_RUNTIME_DIAGNOSTICS || UML_JIT_MEASUREMENT
+  else {
 #if UML_JIT_RUNTIME_DIAGNOSTICS
-  else
     ++cache_validation_diagnostics_.saved_word_shortfalls;
+#endif
+#if UML_JIT_MEASUREMENT
+    ++measurement_.saved_word_shortfalls;
+#endif
+  }
 #endif
   block.function = function;
   block.internal_entry = internal_entry;
@@ -230,6 +239,9 @@ CompiledBlock &JitExecutor::Implementation::store_native(unsigned long generatio
 }
 
 void JitExecutor::Implementation::clear_cache() noexcept {
+#if UML_JIT_MEASUREMENT
+  ++measurement_.cache_clears;
+#endif
   for (auto &set : *block_cache_)
     set = {};
   const auto generation = link_generation_;
@@ -249,6 +261,16 @@ void JitExecutor::Implementation::clear_cache() noexcept {
                 JitIndirectTarget{});
   pending_indirect_ = {};
   tracked_store_arena_.reset();
+  /* The cold stubs of the cleared units go with them, and the links between
+   * them (the arena's code is discarded next, so no patched word is
+   * written). */
+  if (v2_context_ != nullptr) {
+    v2_context_->sites.clear();
+    v2_context_->links->reset();
+  }
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+  v2_unit_kinds_.clear();
+#endif
   saved_words_used_ = 0;
   link_generation_ = 0;
   link_code_changes_ = 0;

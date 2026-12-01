@@ -24,6 +24,10 @@
 # the Simulator's silent audio output setting: its Simulator slices carry it and
 # no device slice does.
 #
+# --jit-measurement packages a phone measurement build (UML_JIT_MEASUREMENT=ON
+# at configure): the JIT executor then carries its counters and their reporter,
+# which every other package is checked not to hold.
+#
 # --runtimes android packages the Android runtime alone, for Andarium, whose
 # builds need not build the Linux runtime (--automation, which packages it,
 # conflicts with it). --runtimes x86_64 packages the x86-64 Linux runtime
@@ -56,7 +60,9 @@
 # it is the runtime tree's own configuration (UML_AOT_MODE, UML_AOT_ARTIFACT);
 # the Linux runtime never does. An archive of Andarium's Release configuration
 # embeds it only while the accepted AOT descriptor allows it
-# (scripts/check-embedded-artifacts.py --aot).
+# (scripts/check-embedded-artifacts.py --aot). Each of its slices is signed ad
+# hoc after the strip, so a build that embeds without code signing carries a
+# binary whose signature is intact.
 #
 # KernariumTests also links HostBattery.xcframework: the Apple battery
 # provider's archive, as the Android runtime links it, with its header. The
@@ -77,9 +83,10 @@ fail()
 
 AUTOMATION=0
 ANDROID_AUTOMATION=0
+JIT_MEASUREMENT=0
 RUNTIMES=all
 SDKS=
-USAGE="usage: package-ios-frameworks.sh [--sdk device|simulator]... [--automation] [--android-automation] [--runtimes all|android|x86_64]"
+USAGE="usage: package-ios-frameworks.sh [--sdk device|simulator]... [--automation] [--android-automation] [--jit-measurement] [--runtimes all|android|x86_64]"
 while [ "$#" -gt 0 ]; do
 	case "$1" in
 	--sdk)
@@ -96,6 +103,7 @@ while [ "$#" -gt 0 ]; do
 		;;
 	--automation) AUTOMATION=1 ;;
 	--android-automation) ANDROID_AUTOMATION=1 ;;
+	--jit-measurement) JIT_MEASUREMENT=1 ;;
 	--runtimes)
 		[ "$#" -ge 2 ] || fail "$USAGE"
 		RUNTIMES=$2
@@ -148,6 +156,7 @@ find_tool NM nm
 find_tool STRIP strip
 find_tool PYTHON python3
 find_tool DSYMUTIL dsymutil
+find_tool CODESIGN codesign
 
 RUNTIME_4K="KRuntime_6_18_4K"
 
@@ -483,6 +492,14 @@ for framework in $RUNTIME_FRAMEWORKS; do
 done
 for framework in $AOT_FRAMEWORKS; do
 	install_privacy_manifest "$framework" "$framework"
+	# Its build signs the bundle (darwin/cpu/arm64/aot), and strip renews only
+	# a linker's signature: sign each stripped slice again, with the manifest
+	# in the seal, or a build without code signing embeds a binary whose pages
+	# dyld refuses. Xcode signs it again for a device build or an archive.
+	for slice_framework in "$STAGE/$framework.xcframework"/*/"$framework.framework"; do
+		"$CODESIGN" --force --sign - "$slice_framework" ||
+			fail "could not sign the stripped $slice_framework"
+	done
 done
 for framework in $GPU_FRAMEWORKS; do
 	[ ! -d "$STAGE/$framework.xcframework" ] ||
@@ -693,9 +710,16 @@ for packaged in "$STAGE"/*.xcframework; do
 	fi
 done
 
-# The AOT runtime's diagnostics build is for tests only.
-"$PYTHON" -B "$ROOT_DIR/scripts/check-no-aot-diagnostics.py" "$STAGE" ||
-	fail "a packaged iOS framework carries the AOT diagnostics build"
+# The AOT runtime's diagnostics build is for tests only, and the JIT
+# executor's measurement build for a package that names it.
+if [ "$JIT_MEASUREMENT" -eq 1 ]; then
+	"$PYTHON" -B "$ROOT_DIR/scripts/check-no-aot-diagnostics.py" \
+		--allow-jit-measurement "$STAGE" ||
+		fail "a packaged iOS framework carries the AOT diagnostics build"
+else
+	"$PYTHON" -B "$ROOT_DIR/scripts/check-no-aot-diagnostics.py" "$STAGE" ||
+		fail "a packaged iOS framework carries the AOT diagnostics build or the JIT measurement build (--jit-measurement packages the latter)"
+fi
 
 # Publish with one atomic rename, so the XCFrameworks are never absent and a
 # concurrent run is never moved below another's tree: the first publish is an

@@ -109,6 +109,12 @@ template <bool Aot>
     if ((cpu.pc & (alignof(std::uint32_t) - 1U)) != 0U)
       return Event::pc_alignment;
     cpu.access_sme_state();
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+    /* A v2 executor hands every dispatch in an SME mode to the legacy
+     * backend, a cached translation of it included. */
+    if (v2_)
+      ++cache_validation_diagnostics_.v2_handoffs_sme;
+#endif
     /* XNU resets FPSR on every kernel entry while a thread is in streaming
      * mode, so SM=1 code keeps the guest's FPCR and FPSR in CpuState and
      * never runs with the native environment active. */
@@ -136,8 +142,18 @@ template <bool Aot>
 #if UML_JIT_RUNTIME_DIAGNOSTICS
     indirect_link_diagnostics_.unsafe_target_refusals +=
         pending_source.has_value();
+    if (v2_ && guest_sme_mode(cpu) == 0U)
+      ++(single_step_ ? cache_validation_diagnostics_.v2_handoffs_step
+                      : cache_validation_diagnostics_.v2_handoffs_trap);
 #endif
+#if UML_JIT_MEASUREMENT
+    /* The one instruction this path runs is the legacy backend's. */
+    const auto stepped = run_floating_exception_mode(cpu, memory, executed);
+    measurement_.retired_legacy += executed;
+    return stepped;
+#else
     return run_floating_exception_mode(cpu, memory, executed);
+#endif
   }
 
 #if UML_AOT
@@ -145,8 +161,12 @@ template <bool Aot>
   if constexpr (Aot) {
     if (guest_sme_mode(cpu) == 0U) {
       if (const auto event = run_aot_series(cpu, memory, generation, sequences,
-                                            cells, executed))
+                                            cells, executed)) {
+#if UML_JIT_MEASUREMENT
+        measurement_.retired_aot_series += executed;
+#endif
         return *event;
+      }
     }
   }
 #endif
@@ -163,23 +183,57 @@ template <bool Aot>
 [[nodiscard]] Event JitExecutor::Implementation::run_block(
     CpuState &cpu, StaticGuestMemory &memory, unsigned long generation,
     std::size_t &executed) {
+#if UML_JIT_MEASUREMENT
+  const auto event = run_block_body<false>(cpu, memory, generation, executed);
+  measurement_.retired_all += executed;
+  return event;
+#else
   return run_block_body<false>(cpu, memory, generation, executed);
+#endif
 }
 
 #if UML_AOT
 [[nodiscard]] Event JitExecutor::Implementation::run_aot_block(
     CpuState &cpu, StaticGuestMemory &memory, unsigned long generation,
     std::size_t &executed) {
+#if UML_JIT_MEASUREMENT
+  const auto event = run_block_body<true>(cpu, memory, generation, executed);
+  measurement_.retired_all += executed;
+  return event;
+#else
   return run_block_body<true>(cpu, memory, generation, executed);
+#endif
 }
 #endif
 
-[[nodiscard]] Event JitExecutor::Implementation::run_translated_block(
+template <bool V2>
+[[nodiscard]] Event JitExecutor::Implementation::run_translated_block_of(
     CpuState &cpu, StaticGuestMemory &memory, unsigned long generation,
     std::uint64_t code_changes, std::uint64_t block_key,
     std::optional<std::uint64_t> pending_source, const ThreadCells &cells,
     bool one_block, std::size_t &executed) {
+  if constexpr (V2)
+    v2_prepare_dispatch(generation, code_changes);
   auto *block = find(generation, code_changes, block_key, memory);
+  if constexpr (V2) {
+    /* A unit a change to guest code retired is never entered again: its
+     * block is recompiled. */
+    if (block != nullptr && block->v2 && v2_unit_dead(*block)) {
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+      ++cache_validation_diagnostics_.v2_retired_lookups;
+#endif
+      *block = {};
+      block = nullptr;
+    }
+    if (block != nullptr && block->v2)
+      return run_v2_block(cpu, memory, cells, *block, generation, code_changes,
+                          block_key, one_block, executed);
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+    /* A legacy block that an earlier handoff left in the cache. */
+    if (block != nullptr && guest_sme_mode(cpu) == 0U)
+      ++cache_validation_diagnostics_.v2_handoffs_cached;
+#endif
+  }
   if (block == nullptr) {
     const auto mode = guest_translation_mode(cpu);
     const auto key = translation_key(cpu.pc, mode);
@@ -187,7 +241,8 @@ template <bool Aot>
     /* The span ends at the first block end; a lock sequence's is read on to
      * its store-exclusive (exclusive_run_span). A speculative fetch failure
      * leaves the ordinary prefix intact. */
-    const auto count = fetch_translation_words(
+    /* A v2 unit is a superblock: it goes on past a conditional branch. */
+    const auto count = fetch_block_words<V2>(
         cpu.pc, instructions,
         [&](std::uint64_t address, std::uint32_t &word) {
           std::array<std::byte, sizeof(std::uint32_t)> encoded{};
@@ -201,6 +256,32 @@ template <bool Aot>
       return Event::memory_fault;
     }
     const auto fetched = std::span{instructions}.first(count);
+    /* A v2 executor lowers what v2 does, and the legacy backend the rest. */
+    if constexpr (V2) {
+      if (guest_sme_mode(cpu) == 0U) {
+#if UML_JIT_MEASUREMENT
+        const auto compile_start = jit_measurement_ticks();
+#endif
+        auto *unit = compile_v2_block(generation, code_changes, key, cpu.pc,
+                                      fetched);
+#if UML_JIT_MEASUREMENT
+        measurement_.compile_ticks_v2 += jit_measurement_ticks() - compile_start;
+        ++measurement_.compiles_v2;
+        measurement_.v2_declined += unit == nullptr;
+#endif
+        if (unit != nullptr)
+          return run_v2_block(cpu, memory, cells, *unit, generation,
+                              code_changes, block_key, one_block, executed);
+      }
+    }
+#if UML_JIT_MEASUREMENT
+    /* The legacy compile's own time, charged before anything runs. */
+    const auto legacy_start = jit_measurement_ticks();
+    const auto charge_legacy_compile = [&] {
+      measurement_.compile_ticks_legacy += jit_measurement_ticks() - legacy_start;
+      ++measurement_.compiles_legacy;
+    };
+#endif
     compile_arena_.reset();
     JitCompiler compiler{
         this, &Implementation::resolve_block_link, false,
@@ -242,8 +323,12 @@ template <bool Aot>
             candidate.guest_illegal
         );
       };
-      if (!valid_compilation(compiled))
+      if (!valid_compilation(compiled)) {
+#if UML_JIT_MEASUREMENT
+        charge_legacy_compile();
+#endif
         return run_single_instruction(cpu, instructions[0], executed);
+      }
       /* Link records are keyed by address-space generation and leave only
        * with the whole cache, so exited address spaces keep theirs. A site
        * refused by a table that holds records recycles the cache, as a
@@ -262,6 +347,10 @@ template <bool Aot>
           ++cache_validation_diagnostics_.link_table_resets;
         else
           ++cache_validation_diagnostics_.arena_resets;
+#endif
+#if UML_JIT_MEASUREMENT
+        ++(stored.links_exhausted ? measurement_.link_table_resets
+                                  : measurement_.arena_resets);
 #endif
         clear_cache();
         arena_.reset();
@@ -288,17 +377,28 @@ template <bool Aot>
         cache_validation_diagnostics_.indirect_link_refusals +=
             retry_compiled.indirect_link_refusals;
 #endif
-        if (!valid_compilation(retry_compiled))
+        if (!valid_compilation(retry_compiled)) {
+#if UML_JIT_MEASUREMENT
+          charge_legacy_compile();
+#endif
           return run_single_instruction(cpu, instructions[0], executed);
+        }
         stored = arena_.store_block(
             key, retry_compiled.words,
             retry_compiled.relocations, {}, links_, empty_link_,
             generation);
-        if (!stored)
+        if (!stored) {
+#if UML_JIT_MEASUREMENT
+          charge_legacy_compile();
+#endif
           return run_single_instruction(cpu, instructions[0], executed);
+        }
         block = install_compilation(retry_compiled, stored);
       }
     }
+#if UML_JIT_MEASUREMENT
+    charge_legacy_compile();
+#endif
   }
   if (pending_source)
     train_indirect(*pending_source, *block);
@@ -890,6 +990,19 @@ struct JitExecutor::Implementation::AotHost final {
    * again: with any set, the instruction runs alone, as the run's own cold
    * path runs it. The mode of the translation is the guest's, which
    * rewritten code leaves as it found it. */
+#if UML_JIT_MEASUREMENT
+  const auto event =
+      (single_step_ ||
+       (arm64::detail::enabled_exception_flags(cpu.effective_fpcr()) != 0U &&
+        (cpu.svcr & svcr_sm) == 0U))
+          ? run_floating_exception_mode(cpu, memory, executed)
+          : run_translated_block(
+                cpu, memory, generation, sequences.code_changes,
+                translation_key(cpu.pc, guest_translation_mode(cpu)),
+                std::nullopt, cells, true, executed);
+  measurement_.retired_aot_steps += executed;
+  return event;
+#else
   if (single_step_ ||
       (arm64::detail::enabled_exception_flags(cpu.effective_fpcr()) != 0U &&
        (cpu.svcr & svcr_sm) == 0U))
@@ -898,6 +1011,7 @@ struct JitExecutor::Implementation::AotHost final {
       cpu, memory, generation, sequences.code_changes,
       translation_key(cpu.pc, guest_translation_mode(cpu)), std::nullopt,
       cells, true, executed);
+#endif
 }
 #endif
 

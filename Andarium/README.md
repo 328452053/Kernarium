@@ -825,7 +825,16 @@ address space holds, so this is a fallback.
   (`BackgroundModeAvailability`) turns the two modes off: the mode in force is
   then Pause for every guest whatever it stores (the stored choice is neither
   read nor changed), nothing on screen names the modes, and Now Playing shows
-  no card. In the media mode, while an Android app plays
+  no card. Android's background audio hardening, which mutes an app that is not
+  in front unless a foreground service of it may control audio, is off for the
+  guest's apps in every setting: the run sends the shell's
+  `cmd audio set-hardening disable` once at each Android boot
+  (`AudioHardeningOff`), as soon as the shell answers and again until Android
+  takes it, for 10 minutes of the guest's running time at most; a guest the
+  host holds still is asked again at its resume, a Recovery start is asked for
+  the Android its reboot starts, and a framework restart that keeps the kernel
+  (init starts the zygote again) is asked again at its completion. In the media
+  mode, while an Android app plays
   local media and its sound reaches the host's output (`MediaRule`), the guest
   keeps running with its screen off (the power key, the GPU held, the page
   cache trimmed, and the vCPUs at the system's background priority while no
@@ -838,7 +847,15 @@ address space holds, so this is a fallback.
   session through the media channel (`MediaChannel`); a command is for the card
   that stood when iOS handed it over (`RemoteCardBinding`) and reaches nobody if
   another session or run became current while it waited; a card that waits to be
-  taken away or replaced keeps the run it was shown for. The guest pauses once the
+  taken away or replaced keeps the run it was shown for. While the GPU is held
+  for a guest that keeps running, the app processes with a GPU request waiting
+  that have no activity, no sound, no foreground service of their own and are
+  not persistent (a process that is foreground only through a service bound
+  by its own app (the same package and uid), as Chrome's GPU process is while
+  the browser plays, may be frozen) are frozen with Android's freezer, and
+  thawed at every release
+  and again while the application is in front if Android did not
+  (`HeldGPUFreezeSession`). The guest pauses once the
   media has ended, or once the guest has not told its session for 40 s (a read
   that stalls, fails or cannot be read renews nothing). The person's Play from
   iOS that reaches a guest in that grace runs its vCPUs at full speed until the

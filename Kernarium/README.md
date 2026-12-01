@@ -33,7 +33,7 @@ into this application and into Andarium.
 Kernarium uses `6.18`-series runtime frameworks for Linux
 (`KRuntime_6_18_4K`) and Android (`KRuntime_Android_6_18_4K`), both with 4 KiB
 guest pages, and embeds those two. A third, `KRuntime_X86_64_6_18_4K` (guest
-flavour `KERNARIUM_RUNTIME_GUEST_LINUX_X86_64`, runtime API 56), is the x86_64
+flavour `KERNARIUM_RUNTIME_GUEST_LINUX_X86_64`, runtime API 57), is the x86_64
 kernel slice, for an application that runs x86-64 userspace: it boots as the
 Linux runtime does, from the x86_64 boot base and an image of x86-64
 userspace, or by the [image boot](#image-boot) with a data disk of its own, has the
@@ -601,6 +601,8 @@ runtime API 27), which Andarium shows as VRAM; Kernarium reads none of them.
 process, and whether the guest's own low-memory killer reclaims them
 (`guest_reclaims`, API 29;
 [`docs/graphics.md`](../docs/graphics.md#device-memory-budget)).
+`read_gpu_waiters` names the guest processes with a request waiting behind a
+closed GPU hold.
 
 ## Simulator
 

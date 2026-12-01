@@ -6,6 +6,7 @@
 #include "jit_cache_geometry.hpp"
 #include "jit_compile_arena.hpp"
 #include "jit_executor.hpp"
+#include "jit_measurement.hpp"
 #include "jit_publication.hpp"
 #include "jit_runtime_contract.hpp"
 #include "uml_darwin_static_mmu.h"
@@ -35,6 +36,10 @@ namespace uml::cpu::arm64 {
 
 namespace jit::a32 {
 struct Result;
+}
+
+namespace jit::v2 {
+struct RuntimeContext;
 }
 
 using ::uml::memory::Access;
@@ -121,6 +126,12 @@ private:
    * (see holds_saved_words), or the variant cannot be stored. */
   [[nodiscard]] JitFunction
   tracked_store_function(CompiledBlock &block, StaticGuestMemory &memory);
+  /* The same for a v2 unit, which is a superblock: the legacy backend's
+   * variant of it is the block that ends at the superblock's first branch,
+   * which the dispatch that runs it retires before it goes on from the
+   * dispatcher. */
+  [[nodiscard]] JitFunction
+  tracked_store_function_v2(CompiledBlock &block, StaticGuestMemory &memory);
   /* Whether `fetched`, the block's guest bytes read again, are the saved
    * words its validation holds. A block that kept no words (the arena was
    * full) has nothing to compare with, so no variant built from memory can
@@ -312,6 +323,61 @@ private:
   );
   void clear_cache() noexcept;
 
+  /* The v2 backend (jit_executor_v2.cpp). compile_v2_block lowers the words
+   * of `fetched` that v2 lowers and stores them as the cache's block for
+   * `key`, or returns null when v2 has none (the PC's first word is not one
+   * it lowers, or the unit cannot be placed) and the legacy backend compiles
+   * it. run_v2_block runs the block: a dispatch enters at the unit, and the
+   * AOT step (`one_block`) past its charge. compile_v2_block keeps its
+   * unit's few KiB out of the frame of the dispatch path. */
+  [[nodiscard, gnu::noinline]] CompiledBlock *compile_v2_block(
+      unsigned long generation, std::uint64_t changes, std::uint64_t key,
+      std::uint64_t pc, std::span<const std::uint32_t> fetched);
+  struct ThreadCells;
+  [[nodiscard]] Event run_v2_block(CpuState &cpu, StaticGuestMemory &memory,
+                                   const ThreadCells &cells,
+                                   CompiledBlock &block,
+                                   unsigned long generation,
+                                   std::uint64_t code_changes,
+                                   std::uint64_t block_key, bool one_block,
+                                   std::size_t &executed);
+  /* The links between v2 units. The dispatcher alone writes them, outside
+   * any unit: v2_prepare_dispatch runs before a dispatch looks anything up
+   * (it recycles the cache when a table of links was full, and brings the
+   * address space's links up to date with the guest's code, retiring the
+   * units a change touched), v2_prepare_entry before a unit is entered (it
+   * links the site the last unit left by to this one, or trains the table of
+   * indirect targets, if the run is the one the exit led to), and
+   * v2_note_exit after (it keeps how the unit left). A retired unit is
+   * dead, and its cached block is dropped at its next lookup. */
+  void v2_prepare_dispatch(unsigned long generation, std::uint64_t code_changes);
+  void v2_sync_links(unsigned long generation, std::uint64_t code_changes);
+  /* Restores the patches of every link context that legacy has given to
+   * another address space since the last look (not the selected one, which
+   * v2_sync_links brings up to date), and drops its tags and entries: its
+   * owner is gone, as the legacy records of it are. */
+  void v2_forget_displaced_contexts() noexcept;
+  [[nodiscard]] bool v2_unit_dead(const CompiledBlock &block) const noexcept;
+  void v2_prepare_entry(CpuState &cpu, unsigned long generation,
+                        std::uint64_t code_changes, std::uint64_t block_key,
+                        const CompiledBlock &block);
+  void v2_note_exit(CpuState &cpu, unsigned long generation,
+                    std::uint64_t code_changes, const CompiledBlock &block);
+  /* Makes CpuState's vectors current and the FP environment live for a unit
+   * that holds SIMD or FP words, and tells the trampoline whether to load
+   * them. */
+  void prepare_v2_fp_state(CpuState &cpu, const CompiledBlock &block);
+  /* The two ways a v2 block runs: the unit itself, and the legacy backend's
+   * tracked variant of its words (run_v2_block publishes the block's stores
+   * as the legacy path does, and a reservation held by any vCPU tracks them). */
+  [[nodiscard]] Event enter_v2_unit(CpuState &cpu, CompiledBlock &block,
+                                    unsigned long generation,
+                                    std::uint64_t code_changes,
+                                    bool one_block, std::size_t &executed);
+  [[nodiscard]] Event enter_v2_tracked(CpuState &cpu, CompiledBlock &block,
+                                       JitFunction tracked,
+                                       std::size_t &executed);
+
   // The AArch32 entry (jit_executor_a32.cpp), which stores, installs and
   // publishes through the A64 functions above; a T32 block counts its saved
   // halfwords apart from its instructions.
@@ -422,6 +488,35 @@ private:
       CpuState &cpu, StaticGuestMemory &memory, unsigned long generation,
       std::uint64_t code_changes, std::uint64_t block_key,
       std::optional<std::uint64_t> pending_source, const ThreadCells &cells,
+      bool one_block, std::size_t &executed) {
+#if UML_JIT_MEASUREMENT
+    /* A run that entered a v2 unit counted a v2 dispatch. */
+    const auto v2_before = measurement_.v2_dispatches;
+    const auto event =
+#else
+    return
+#endif
+        v2_ ? run_translated_block_of<true>(
+                  cpu, memory, generation, code_changes, block_key,
+                  pending_source, cells, one_block, executed)
+            : run_translated_block_of<false>(
+                  cpu, memory, generation, code_changes, block_key,
+                  pending_source, cells, one_block, executed);
+#if UML_JIT_MEASUREMENT
+    (measurement_.v2_dispatches != v2_before ? measurement_.retired_v2
+                                             : measurement_.retired_legacy) +=
+        executed;
+    return event;
+#endif
+  }
+  /* The body of run_translated_block for an executor of one backend: the
+   * legacy instantiation holds no v2 code, so that the legacy cache hit
+   * costs the choice of instantiation and nothing in its own path. */
+  template <bool V2>
+  [[nodiscard, gnu::noinline]] Event run_translated_block_of(
+      CpuState &cpu, StaticGuestMemory &memory, unsigned long generation,
+      std::uint64_t code_changes, std::uint64_t block_key,
+      std::optional<std::uint64_t> pending_source, const ThreadCells &cells,
       bool one_block, std::size_t &executed);
   /* The ahead-of-time component's state of this executor, made by the first
    * run that enters it (the member is there in every build, so that the
@@ -446,12 +541,28 @@ private:
       std::size_t &executed);
 #endif
   bool aot_selected_{};
+  /* The options selected the second A64 backend (cpu/arm64/jit/v2). */
+  bool v2_{};
   CpuState *current_cpu_{};
   std::uint32_t floating_point_syndrome_{};
 #if UML_JIT_RUNTIME_DIAGNOSTICS
   JitCacheValidationDiagnostics cache_validation_diagnostics_{};
   JitIndirectLinkDiagnostics indirect_link_diagnostics_{};
   bool dispatch_reserved_{};
+  /* What the counts of the units a dispatch enters ask of each unit, by the
+   * unit's number: whether it holds a memory access (v2_memory_units) and
+   * whether it is a fused exclusive run (v2_exclusive_run_entries) or a
+   * superblock (v2_superblock_entries). One byte
+   * read on a dispatch; a unit past the end has neither. */
+  static constexpr std::uint8_t v2_unit_memory = 1;
+  static constexpr std::uint8_t v2_unit_exclusive_run = 2;
+  static constexpr std::uint8_t v2_unit_superblock = 4;
+  std::vector<std::uint8_t> v2_unit_kinds_;
+  /* diagnostics.before_v2_history_read and its argument. */
+  void (*v2_before_history_read_)(void *){};
+  void *v2_before_history_read_context_{};
+  void (*v2_on_refill_)(void *){};
+  void *v2_on_refill_context_{};
 #endif
   PendingIndirect pending_indirect_{};
   bool preempted_{};
@@ -461,6 +572,19 @@ private:
 #endif
   bool link_sequence_initialized_{};
   ::uml::cpu::HostCapabilities host_capabilities_;
+  /* What a v2 unit reaches through its frame: the entries of its memory slow
+   * path and the sites of its cold stubs; made with the executor when it is
+   * a v2 one. Last, so that no other member moves. */
+  std::unique_ptr<jit::v2::RuntimeContext> v2_context_;
+#if UML_JIT_MEASUREMENT
+  /* The counters of a phone measurement build (jit_measurement.hpp). */
+  JitMeasurement measurement_{};
+  /* Where the last v2 run left with no link site and no indirect miss, and
+   * the flags it ran with: the next dispatch at that PC of a unit that needs
+   * more than those flags counts as a guard exit. */
+  std::uint64_t measured_exit_pc_{~std::uint64_t{0}};
+  std::uint64_t measured_exit_flags_{};
+#endif
 };
 
 #if UML_AOT

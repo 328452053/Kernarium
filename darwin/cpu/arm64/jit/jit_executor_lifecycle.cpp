@@ -2,6 +2,8 @@
 
 #include "jit_executor_internal.hpp"
 #include "jit_reservation_life.hpp"
+#include "v2/v2_links.hpp"
+#include "v2/v2_runtime.hpp"
 
 #include <algorithm>
 
@@ -20,13 +22,30 @@ namespace {
 } // namespace
 #endif
 
+namespace {
+
+/* Whether the executor runs the v2 backend: it was asked to, and the budget
+ * funds the v2 tables (rebalance_jit_cache_geometry_for_v2); otherwise it is
+ * a legacy executor, as when v2 was not asked for. */
+[[nodiscard]] bool v2_funded(const JitExecutorOptions &options,
+                             const JitCacheGeometry &legacy) noexcept {
+  return options.jit_backend == ::uml::cpu::JitBackend::v2 &&
+         rebalance_jit_cache_geometry_for_v2(legacy).valid();
+}
+
+} // namespace
+
 JitExecutor::Implementation::Implementation(
     JitCacheExecutorLease lease, JitExecutorOptions options
 #if UML_JIT_RUNTIME_DIAGNOSTICS
     , JitExecutorDiagnosticsOptions diagnostics
 #endif
 )
-    : cache_lease_{std::move(lease)}, geometry_{cache_lease_.geometry()},
+    : cache_lease_{std::move(lease)},
+      geometry_{v2_funded(options, cache_lease_.geometry())
+                    ? rebalance_jit_cache_geometry_for_v2(
+                          cache_lease_.geometry())
+                    : cache_lease_.geometry()},
       block_cache_{std::make_unique<BlockCache>(geometry_.cache_sets)},
 #if UML_JIT_RUNTIME_DIAGNOSTICS
       saved_words_capacity_{diagnostic_table_capacity(
@@ -61,6 +80,7 @@ JitExecutor::Implementation::Implementation(
       tracked_store_arena_{geometry_.tracked_store_arena_bytes},
       single_instruction_arena_{single_instruction_arena_size},
       compile_arena_{compile_arena_bytes},
+      v2_{v2_funded(options, cache_lease_.geometry())},
 #if UML_JIT_RUNTIME_DIAGNOSTICS
       reuse_validated_stale_blocks_{
           diagnostics.reuse_validated_stale_blocks},
@@ -70,6 +90,30 @@ JitExecutor::Implementation::Implementation(
   // allocation and publication-registry bookkeeping in every build flavor.
   static_assert(sizeof(Implementation) <= sizeof(Tlb) + 48U * 1024U);
   tlb_.unaligned_atomics = host_capabilities_.has(ArmFeature::lse2);
+  /* The arena's slabs each begin with the thunks v2's units exit through. */
+  if (v2_) {
+    ::uml::cpu::arm64::jit::v2::use_slabs(arena_);
+    v2_context_ = std::make_unique<::uml::cpu::arm64::jit::v2::RuntimeContext>(
+        ::uml::cpu::arm64::jit::v2::site_capacity(arena_.size()));
+    const auto tables = jit_v2_tables(geometry_.arena_bytes);
+    auto v2_units = tables.units;
+    auto v2_edges = tables.edges;
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+    v2_units = diagnostic_table_capacity(diagnostics.v2_unit_capacity, v2_units);
+    v2_edges = diagnostic_table_capacity(diagnostics.v2_edge_capacity, v2_edges);
+    cache_validation_diagnostics_.v2_unit_capacity = v2_units;
+    cache_validation_diagnostics_.v2_edge_capacity = v2_edges;
+#endif
+    v2_context_->links = std::make_unique<::uml::cpu::arm64::jit::v2::LinkState>(
+        v2_units, v2_edges, arena_);
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+    v2_context_->links->enabled = diagnostics.v2_links;
+    v2_before_history_read_ = diagnostics.before_v2_history_read;
+    v2_before_history_read_context_ = diagnostics.before_v2_history_read_context;
+    v2_on_refill_ = diagnostics.on_v2_refill;
+    v2_on_refill_context_ = diagnostics.on_v2_refill_context;
+#endif
+  }
 #if UML_AOT
   aot_selected_ = ::uml::cpu::arm64::aot::enabled();
 #endif
@@ -79,9 +123,15 @@ JitExecutor::Implementation::Implementation(
   indirect_link_diagnostics_.table_capacity = indirect_links_.capacity();
 #endif
   register_jit_store_participant(store_participant_);
+#if UML_JIT_MEASUREMENT
+  register_jit_measurement(&measurement_, v2_);
+#endif
 }
 
 JitExecutor::Implementation::~Implementation() {
+#if UML_JIT_MEASUREMENT
+  unregister_jit_measurement(&measurement_);
+#endif
   if (current_cpu_ != nullptr) {
     arm64::restore_native_fp_environment(*current_cpu_);
     note_run_end(*current_cpu_);
@@ -107,6 +157,8 @@ JitExecutor::Implementation::~Implementation() {
 void JitExecutor::Implementation::end_execution() noexcept {
   thread_cells_ = {};
   pending_indirect_ = {};
+  if (v2_context_ != nullptr)
+    v2_context_->links->pending = {};
   prepared_memory_ = nullptr;
   /* A clearing by the bound ends with its run: the entry that follows
    * cleared the monitor, so the next store-exclusive's failure is the

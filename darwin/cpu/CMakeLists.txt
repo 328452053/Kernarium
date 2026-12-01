@@ -52,6 +52,12 @@ if(NOT DEFINED UML_AOT_BOOT_CODE)
 endif()
 option(UML_AOT_DIAGNOSTICS
     "Compose the AOT runtime variant with its counters, report and test switches (never for a product)" OFF)
+# The JIT executor's phone measurement counters and their reporter
+# (arm64/jit/jit_measurement.hpp). Not the test diagnostics: it carries no test
+# hook. scripts/check-no-aot-diagnostics.py refuses a binary that holds it
+# unless the packaging says it is a measurement build.
+option(UML_JIT_MEASUREMENT
+    "Compile the JIT executor's measurement counters and their reporter, for a phone measurement build (never for a product)" OFF)
 set(UML_AOT_INSTANCE_CAPACITY 2048 CACHE STRING
     "How many library instances each executor thread's AOT binder holds before it replaces the oldest")
 if(NOT UML_AOT_INSTANCE_CAPACITY MATCHES "^[0-9]+$" OR
@@ -511,6 +517,17 @@ set(_uml_cpu_jit_sources
     ${CMAKE_CURRENT_SOURCE_DIR}/arm64/jit/jit_compiler_simd_permute.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/arm64/jit/jit_emitter.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/arm64/jit/jit_tlb_translate.S
+    ${CMAKE_CURRENT_SOURCE_DIR}/arm64/jit/v2/v2_compiler.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/arm64/jit/v2/v2_fixups.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/arm64/jit/v2/v2_fp.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/arm64/jit/v2/v2_system.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/arm64/jit/v2/v2_exclusive.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/arm64/jit/v2/v2_memory.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/arm64/jit/v2/v2_patch_table.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/arm64/jit/v2/v2_indirect.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/arm64/jit/v2/v2_runtime.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/arm64/jit/v2/v2_trampolines.S
+    ${CMAKE_CURRENT_SOURCE_DIR}/arm64/jit/v2/v2_unit.cpp
     ${_uml_cpu_jit_sme_sources}
     ${_uml_cpu_jit_a32_sources})
 
@@ -530,6 +547,7 @@ set(_uml_cpu_jit_executor_sources
     arm64/jit/jit_executor_lifecycle.cpp
     arm64/jit/jit_executor_pool.cpp
     arm64/jit/jit_executor_linking.cpp
+    arm64/jit/jit_executor_v2.cpp
     arm64/jit/jit_linking.cpp
     arm64/jit/jit_memory_preparation.cpp
     arm64/jit/jit_publication_state.cpp
@@ -540,14 +558,23 @@ set(_uml_cpu_jit_executor_sources
     arm64/jit/jit_semantic_reservation.cpp
     ${_uml_cpu_jit_executor_sme_sources})
 
-# The executor and its diagnostics variant differ in one definition.
+# The executor and its diagnostics variant differ in one definition. A
+# measurement build (UML_JIT_MEASUREMENT) adds the counters to the executor
+# that a product links, never to the diagnostics variant.
 function(_uml_add_jit_executor TARGET DIAGNOSTICS)
-    _uml_add_cpu_objects(${TARGET} native ${_uml_cpu_jit_executor_sources})
+    set(_measurement 0)
+    set(_sources ${_uml_cpu_jit_executor_sources})
+    if(UML_JIT_MEASUREMENT AND NOT DIAGNOSTICS)
+        set(_measurement 1)
+        list(APPEND _sources arm64/jit/jit_measurement.cpp)
+    endif()
+    _uml_add_cpu_objects(${TARGET} native ${_sources})
     target_link_libraries(${TARGET} PUBLIC
         uml_arm64_jit
         uml_arm64_execution_helpers)
     target_compile_definitions(${TARGET} PRIVATE
         UML_JIT_RUNTIME_DIAGNOSTICS=${DIAGNOSTICS}
+        UML_JIT_MEASUREMENT=${_measurement}
         UML_AOT=$<BOOL:${UML_AOT}>)
     # The executor enters rewritten code (cpu/arm64/aot), and a diagnostics
     # build of the component carries the hooks that count it.
@@ -603,12 +630,22 @@ if(UML_BUILD_UNIT_TESTS)
         uml_arm64_jit
         uml_arm64_execution_helpers)
 
+    # The measurement counters' reporter compiled with the option on, whatever
+    # the build's own value is: the unit test of its sums links it, and the
+    # packaging check is shown to refuse it.
+    _uml_add_cpu_objects(uml_arm64_jit_measurement_probe native
+        arm64/jit/jit_measurement.cpp)
+    target_compile_definitions(uml_arm64_jit_measurement_probe PRIVATE
+        UML_JIT_MEASUREMENT=1)
+
     # The arena and its link tables, for the host test that composes them with
     # the executable-memory owner's region route
     # (uml_cpu_executable_memory_region_test) instead of its macOS window.
     _uml_add_cpu_objects(uml_arm64_jit_arena_region_test native
         arm64/jit/jit_arena.cpp
-        arm64/jit/jit_linking.cpp)
+        arm64/jit/jit_linking.cpp
+        arm64/jit/v2/v2_indirect.cpp
+        arm64/jit/v2/v2_patch_table.cpp)
 endif()
 
 # The gadget executor with SLOTS cache slots; ARGN adds definitions after the
