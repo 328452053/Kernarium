@@ -295,8 +295,9 @@ target is of another mode), the indirect misses and the (estimated) exits at
 a unit's entry test, the dispatches that begin under a held reservation with
 what they retired, by whether the unit has stores, with a reporter that
 writes their sum over the process's executors to stderr as one `JITMEAS` line
-every ten seconds and at exit. It is the build for a phone measurement and
-holds no test hook.
+every ten seconds, at exit and, tagged `snap`, whenever the process receives
+SIGUSR1 (the edges of a measured phase). It is the build for a phone
+measurement and holds no test hook.
 `scripts/check-no-aot-diagnostics.py` refuses it in every package that does
 not name it (`package-ios-frameworks.sh --jit-measurement`), the Andarium
 archive and the XCFrameworks included.

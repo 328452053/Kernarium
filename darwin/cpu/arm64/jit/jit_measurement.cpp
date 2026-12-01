@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
@@ -27,6 +28,13 @@ struct Registry final {
   unsigned v2_created{};
   bool started{};
 };
+
+/* A SIGUSR1 asks the reporter for a line at once, tagged "snap", so that a run
+ * can read the counters at the edges of the phase it measures. The handler
+ * only raises the flag; the reporter's thread writes the line. */
+volatile std::sig_atomic_t snapshot_requested = 0;
+
+void request_snapshot(int) noexcept { snapshot_requested = 1; }
 
 /* Never destroyed: the thread and the exit hook outlive static destruction. */
 Registry &registry() {
@@ -71,10 +79,25 @@ void register_jit_measurement(const JitMeasurement *counters, bool v2) {
     return;
   state.started = true;
   std::atexit([] { report("final"); });
+  /* SA_RESTART: the signal must not fail a system call of the emulator. */
+  struct sigaction action {};
+  action.sa_handler = &request_snapshot;
+  sigemptyset(&action.sa_mask);
+  action.sa_flags = SA_RESTART;
+  sigaction(SIGUSR1, &action, nullptr);
   std::thread{[] {
+    using namespace std::chrono;
+    auto next_tick = steady_clock::now() + seconds{10};
     for (;;) {
-      std::this_thread::sleep_for(std::chrono::seconds{10});
-      report("tick");
+      std::this_thread::sleep_for(milliseconds{50});
+      if (snapshot_requested != 0) {
+        snapshot_requested = 0;
+        report("snap");
+      }
+      if (steady_clock::now() >= next_tick) {
+        next_tick += seconds{10};
+        report("tick");
+      }
     }
   }}.detach();
 }
