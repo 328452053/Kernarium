@@ -99,7 +99,7 @@ v2::RefillResult measured_refill(v2::RuntimeContext *context,
   const auto *site = reinterpret_cast<const v2::MemSite *>(result.value);
   if (site->helper == v2::Helper::fatal || site->resume == 0 ||
       (site->sp_base && (guest_sp & 15U) != 0) ||
-      (address & (std::uint64_t{site->align} - 1U)) != 0U)
+      (address & (site->align() - 1U)) != 0U)
     ++counters->v2_refill_term_other;
   else if ((address & (page_size - 1U)) + site->span > page_size)
     ++(site->run ? counters->v2_refill_term_run_cross

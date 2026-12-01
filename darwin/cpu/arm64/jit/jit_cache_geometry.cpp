@@ -80,6 +80,11 @@ constexpr std::size_t v2_legacy_record_divisor = 4U;
  * 64 instructions, so it keeps more words than a legacy block, and the words of
  * a set run out sooner. */
 constexpr std::size_t v2_saved_guest_word_bytes_per_set = 384U;
+/* The tracked-store arena holds the legacy compiler's variants of the units
+ * that run while a reservation is held: a few hundred KiB at most in the
+ * workloads that hold one, so the v2 executor keeps half of what the legacy
+ * backend does, and a full one is cleared and refilled. */
+constexpr std::size_t v2_tracked_store_divisor = 2U;
 
 /* Darwin supports 4 KiB and 16 KiB host pages. Charging every mapping at the
  * larger granule plus one granule of VM/allocation metadata keeps the policy
@@ -280,6 +285,9 @@ JitCacheGeometry rebalance_jit_cache_geometry_for_v2(
 			1U, legacy.indirect_links / v2_legacy_record_divisor);
 		geometry.saved_word_bytes_per_set =
 			v2_saved_guest_word_bytes_per_set;
+		geometry.tracked_store_arena_bytes = std::max(
+			minimum_tracked_store_bytes,
+			legacy.tracked_store_arena_bytes / v2_tracked_store_divisor);
 		return geometry;
 	};
 	/* The largest arena that fits where the legacy geometry did. A budget

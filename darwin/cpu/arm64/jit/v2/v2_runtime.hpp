@@ -36,38 +36,48 @@ struct MemSite final {
 	std::uint32_t refund{};
 	/* The guest word, which the helper runs. */
 	std::uint32_t instruction{};
-	/* Where the unit goes on after a refill that proved the access, or zero
-	 * when the stub is no TLB miss (a check that failed) and is never a
-	 * refill. */
-	std::uint64_t resume{};
-	Helper helper{Helper::memory};
-	/* Whether the access writes, and how many bytes from the address it
-	 * covers (a pair's two registers included). */
-	bool write{};
+	/* Where the unit goes on after a refill that proved the access, as a
+	 * byte offset from the base of the arena (SiteTable::base), or zero when
+	 * the stub is no TLB miss (a check that failed) and is never a refill.
+	 * The offset is from the arena, not from its slab: an arena of several
+	 * slabs has one table. */
+	std::uint32_t resume{};
+	/* How many bytes from the address the access covers (a pair's two
+	 * registers included). */
 	std::uint16_t span{};
-	/* The alignment its address needs for the translation to serve it: an
-	 * ordered or atomic access that is not aligned is the helper's, which
-	 * raises its alignment fault, whatever the page holds. */
-	std::uint8_t align{1};
+	Helper helper{Helper::memory};
+	/* Whether the access writes. */
+	std::uint8_t write : 1 {};
 	/* The access is through SP, whose alignment the stub is also reached
 	 * for: a misaligned SP is the terminal exit with no refill. */
-	bool sp_base{};
+	std::uint8_t sp_base : 1 {};
 	/* The site is a run's: the helper runs its first access alone. */
-	bool run{};
+	std::uint8_t run : 1 {};
+	/* The alignment its address needs for the translation to serve it, as
+	 * a power of two: an ordered or atomic access that is not aligned is the
+	 * helper's, which raises its alignment fault, whatever the page holds. */
+	std::uint8_t align_log2 : 3 {};
+
+	[[nodiscard]] std::uint64_t align() const noexcept
+	{
+		return std::uint64_t{1} << align_log2;
+	}
 };
 
 static_assert(offsetof(MemSite, pc) == UML_V2_SITE_PC);
 static_assert(offsetof(MemSite, refund) == UML_V2_SITE_REFUND);
-/* The table holds one for each 48 bytes of arena, and the cache budget
+/* The table holds one for each 64 bytes of arena, and the cache budget
  * charges it at its capacity. */
-static_assert(sizeof(MemSite) == 32);
+static_assert(sizeof(MemSite) == 24);
 
-/* The sites an arena of `arena_bytes` may have records for: one for each 48
- * bytes (an access takes at least 36: its probe, the access and its stub),
- * and the sites of one unit at the least. A table at its capacity recycles
- * the cache when the next unit is compiled, as a full arena does, so that the
- * records stay within about the arena's size in memory. */
-inline constexpr std::size_t site_bytes_per_record = 48;
+/* The sites an arena of `arena_bytes` may have records for: one for each 64
+ * bytes (an access takes at least 36: its probe, the access and its stub, and
+ * the units of a compiler's workload average about 90 bytes of arena for each
+ * site), and the sites of one unit at the least. A table at its capacity
+ * recycles the cache when the next unit is compiled, as a full arena does, so
+ * that the records stay within about two fifths of the arena's size in
+ * memory. */
+inline constexpr std::size_t site_bytes_per_record = 64;
 
 [[nodiscard]] constexpr std::size_t site_capacity(
 	std::size_t arena_bytes) noexcept
@@ -108,8 +118,13 @@ public:
 	void clear() noexcept;
 	[[nodiscard]] std::size_t size() const noexcept { return sites_.size(); }
 	[[nodiscard]] std::size_t capacity() const noexcept { return capacity_; }
+	/* The base of the arena that the records' resume offsets are from: set
+	 * once, before a unit is registered. */
+	void set_base(const void *arena_base) noexcept { base_ = arena_base; }
+	[[nodiscard]] const void *base() const noexcept { return base_; }
 
 private:
+	const void *base_{};
 	std::size_t capacity_;
 	std::vector<MemSite> sites_;
 };

@@ -1233,9 +1233,11 @@ void units_that_want_more_sites_than_fit_are_placed_at_the_least_arena()
 				 16 * 1024, 4 * units + 2000);
 	require(result.v2.event == Event::system_call);
 	require(result.v2.executed == words.size() && result.v2.v2_counts.refused == 0);
-	/* The arena held about four units: it was reset, and each unit was
-	 * placed again. */
-	require(result.v2.v2_counts.arena_resets >= 1 &&
+	/* The arena or the table of the stubs' records (256 of them at the least
+	 * arena) held about four units: the cache was recycled, and each unit
+	 * was placed again. */
+	require(result.v2.v2_counts.arena_resets +
+				result.v2.v2_counts.site_table_resets >= 1 &&
 		result.v2.v2_counts.units >= units);
 	/* A run with a straddle crosses the page end behind its own probes; the
 	 * others (half of the 32 of a unit or more) leave through the helper. */

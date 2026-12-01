@@ -1046,10 +1046,10 @@ void sixty_four_alternating_base_loads_compile()
 
 /*
  * The table of the stubs' records holds one buffer, of the capacity the
- * geometry charged (a site for each 48 bytes of arena), taken when the first
+ * geometry charged (a site for each 64 bytes of arena), taken when the first
  * unit needs it: a table that grew would hold the old buffer and the new at
  * once, above what was funded. 2,049 overlapping units of 64 loads on two
- * alternating bases put 131,136 sites in a table of 235,000, past the point
+ * alternating bases put 131,136 sites in a table of 176,000, past the point
  * where a table that doubled has to take the funded capacity beside the half
  * it holds.
  */

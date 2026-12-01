@@ -7,6 +7,8 @@
 #include "uml_darwin_guest.h"
 
 #include <algorithm>
+#include <bit>
+#include <limits>
 #include <new>
 
 extern "C" {
@@ -145,7 +147,7 @@ RefillResult refill(RuntimeContext *context, ::uml::memory::Tlb *tlb,
 		return terminal;
 	/* An access the translation serves only aligned: the page being there
 	 * does not admit it. */
-	if ((address & (std::uint64_t{site->align} - 1U)) != 0U)
+	if ((address & (site->align() - 1U)) != 0U)
 		return terminal;
 	/* The page's translation serves the access only when every byte of its
 	 * span is in that page: anything else (a page crossing, a fault) is for
@@ -158,7 +160,8 @@ RefillResult refill(RuntimeContext *context, ::uml::memory::Tlb *tlb,
 						     : ::uml::memory::Access::read);
 	if (host == nullptr)
 		return terminal;
-	return {site->resume, reinterpret_cast<std::uint64_t>(host) - address};
+	return {reinterpret_cast<std::uint64_t>(context->sites.base()) + site->resume,
+		reinterpret_cast<std::uint64_t>(host) - address};
 }
 
 std::uint64_t terminal(::uml::cpu::arm64::CpuState *cpu, ::uml::memory::Tlb *tlb,
@@ -238,9 +241,15 @@ Installed install(jit::detail::ExecutableArena &arena,
 bool register_sites(SiteTable &table, const UnitBuilder &unit,
 		    const void *code, std::uint32_t site_base) noexcept
 {
-	if (table.size() != site_base)
+	if (table.size() != site_base || table.base() == nullptr)
 		return false;
+	const auto arena = reinterpret_cast<std::uint64_t>(table.base());
 	const auto base = reinterpret_cast<std::uint64_t>(code);
+	/* The offsets are 32 bits: the code is in the arena (no more than half a
+	 * gigabyte) and past its base, below which the difference wraps. */
+	if (base - arena + 4U * unit.length() >
+	    std::numeric_limits<std::uint32_t>::max())
+		return false;
 	for (const auto &record : unit.sites()) {
 		MemSite site;
 		site.pc = unit.pc() + 4U * std::uint64_t{record.index};
@@ -250,11 +259,13 @@ bool register_sites(SiteTable &table, const UnitBuilder &unit,
 		site.instruction = record.instruction;
 		site.resume = record.terminal_only
 				      ? 0U
-				      : base + 4U * std::uint64_t{record.resume_word};
+				      : static_cast<std::uint32_t>(
+						base - arena +
+						4U * std::uint64_t{record.resume_word});
 		site.helper = record.helper;
 		site.write = record.write;
 		site.span = record.span;
-		site.align = record.align;
+		site.align_log2 = static_cast<std::uint8_t>(std::countr_zero(record.align));
 		site.sp_base = record.sp_base;
 		site.run = record.run;
 		table.add(site);

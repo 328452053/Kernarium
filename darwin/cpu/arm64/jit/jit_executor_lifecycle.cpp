@@ -99,6 +99,7 @@ JitExecutor::Implementation::Implementation(
 #endif
     v2_context_ = std::make_unique<::uml::cpu::arm64::jit::v2::RuntimeContext>(
         v2_sites);
+    v2_context_->sites.set_base(arena_.base());
     const auto tables = jit_v2_tables(geometry_.arena_bytes);
     auto v2_units = tables.units;
     auto v2_edges = tables.edges;

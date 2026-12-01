@@ -223,8 +223,10 @@ holding no publication: its budget fails the charge of every unit with stores,
 which leaves at its entry before it ran anything, and the dispatcher runs that
 unit tracked. Each
 stub of a memory access carries the number of its record, which a unit is
-numbered with as it is placed, from the size of the table of records (32 bytes
-each, one for each 48 bytes of arena at the most): the table is emptied with
+numbered with as it is placed, from the size of the table of records (24 bytes
+each, one for each 64 bytes of arena at the most; where a unit resumes after a
+refill is a 32-bit offset from the base of the arena, which holds for every
+slab of it): the table is emptied with
 the arena, a unit placed again after a reset is numbered again, and a number
 that no record has (a stub that was never numbered carries the last) takes the
 fatal exit. A unit that would pass the table's capacity stays on the backend
