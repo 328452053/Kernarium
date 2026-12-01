@@ -264,7 +264,23 @@ std::size_t jit_v2_total_bytes(const JitCacheGeometry &geometry) noexcept
 		::uml::cpu::arm64::jit::v2::site_capacity(geometry.arena_bytes),
 		sizeof(::uml::cpu::arm64::jit::v2::MemSite));
 	checked_add(total, 9U * allocation_allowance);
+	/* The executor's compile arena is smaller than the legacy executor's by
+	 * what the context has grown (jit_v2_compile_arena_bytes): total_bytes()
+	 * charged it whole. */
+	if (total != std::numeric_limits<std::size_t>::max())
+		total -= compile_arena_bytes - jit_v2_compile_arena_bytes();
 	return total;
+}
+
+std::size_t jit_v2_compile_arena_bytes() noexcept
+{
+	constexpr auto growth = sizeof(::uml::cpu::arm64::jit::v2::RuntimeContext) -
+		::uml::cpu::arm64::jit::v2::funded_context_bytes;
+	/* A later stage that grows the context past this is a decision about the
+	 * compile arena that this does not make: half of it stays. */
+	static_assert(growth <= compile_arena_bytes / 2U,
+		"the context has outgrown what the compile arena can pay");
+	return compile_arena_bytes - growth;
 }
 
 JitCacheGeometry rebalance_jit_cache_geometry_for_v2(

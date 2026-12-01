@@ -51,7 +51,9 @@ min(cap, budget / executors), where the cap is 256 MiB unless a lower one is
 configured; a budget beyond the executors' caps is not allocated, and no
 translation is shared between executors
 ([history](../../../../docs/optimization-history.md#jit-cold-code-per-process)).
-The compile arena (64 KiB)
+The compile arena (64 KiB; a v2 executor's is smaller by what its runtime
+context has grown past the bytes the budgets were derived with, so the context
+is paid from it and no budget moves)
 and the link tables are charged to each executor's share, and a link record is
 funded for every 400 bytes of code arena, so the accounted budget does not
 change and the code arena takes what the link tables leave. Device preparation
@@ -214,7 +216,7 @@ probe misses first asks whether its span leaves its page: if it does, its
 accesses run again
 behind probes of their own, in program order, each with its own stub, and the
 unit goes on after the run; a unit with no room for that cold path, in words,
-fixups or stubs (a unit holds records for 64 stubs, which the table of every
+fixups or stubs (a unit holds records for 128 stubs, which the table of every
 executor holds at least once), leaves the run's miss to its stub, which hands
 the first access to the helper, and is placed all the same. The dispatcher
 links a unit's direct exits to the units they lead to, patching only `nop` to
@@ -235,10 +237,16 @@ with them when the guest's pair is installed and the AArch32 engine's Standard
 mode (`CpuState::a32_fp_standard`) is not, so a dispatch that begins at a unit
 with no SIMD&FP word does not leave the next unit that needs them; a unit
 that needs the environment starts the guest's over the Standard mode.
-A change to guest code
+A unit that overflows the builder it is lowered into (its words, fixups or
+records of stubs; a word a lowering refuses is no overflow) is lowered again
+from the first half of its words, and from the first half of those, down to one
+word, at most six times; the words after the prefix are the next units, and a
+builder that holds not even one word hands the word to the legacy backend. A change to guest code
 retires the units it touches and takes back the links to them; a full table
-of units, or of the records of its stubs, recycles the cache when the next
-unit is compiled, and a full table of links at the next dispatch, each before any unit is entered. A
+of units, or of the records of its stubs, or a full arena, recycles the cache
+once when the next unit is compiled and the unit is placed again (one still not
+placed is the legacy backend's), and a full table of links at the next
+dispatch, each before any unit is entered. A
 load or store probes the TLB inline; a miss refills and resumes in the unit,
 an access that itself crosses a page end or faults takes the legacy terminal
 helper. The refill is C++ and

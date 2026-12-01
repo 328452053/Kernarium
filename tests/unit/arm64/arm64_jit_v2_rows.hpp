@@ -56,12 +56,15 @@ inline constexpr std::uint32_t svc = 0xd400'0001U;
 inline constexpr std::uint32_t clrex = 0xd503'305fU;
 inline constexpr std::uint32_t add_x0_one = 0x9100'0400U;
 
-/* `arena` is the code arena's size, 0 for the default. */
-[[nodiscard]] inline JitExecutor make_executor(JitBackend backend,
-					std::size_t arena = 0)
+/* `arena` is the code arena's size, 0 for the default; `diagnostics` caps
+ * the tables and the builder of the v2 backend, for a row that exhausts one. */
+[[nodiscard]] inline JitExecutor make_executor(
+	JitBackend backend, std::size_t arena = 0,
+	JitExecutorDiagnosticsOptions diagnostics = {})
 {
-	return JitExecutor{JitExecutorOptions{.jit_backend = backend},
-			   JitExecutorDiagnosticsOptions{.code_arena_size = arena}};
+	if (arena != 0)
+		diagnostics.code_arena_size = arena;
+	return JitExecutor{JitExecutorOptions{.jit_backend = backend}, diagnostics};
 }
 
 /* The guest's memory: the program at the start of a code page, two pages of
@@ -184,6 +187,11 @@ struct V2Counts final {
 	std::uint64_t superblock_entries{};
 	std::uint64_t retired{};
 	std::uint64_t superblock_retired{};
+	/* The units the builder could not hold, lowered again from a prefix of
+	 * their words (each halving counts), and the units placed after the one
+	 * recycle of the cache that a compile makes. */
+	std::uint64_t prefix_relowers{};
+	std::uint64_t placed_after_recycle{};
 };
 
 [[nodiscard]] inline V2Counts counts_of(const JitExecutor &executor)
@@ -217,7 +225,9 @@ struct V2Counts final {
 		diagnostics.v2_superblock_units,
 		diagnostics.v2_superblock_entries,
 		diagnostics.v2_retired,
-		diagnostics.v2_superblock_retired};
+		diagnostics.v2_superblock_retired,
+		diagnostics.v2_prefix_relowers,
+		diagnostics.v2_placed_after_recycle};
 }
 
 [[nodiscard]] inline V2Counts operator-(const V2Counts &after, const V2Counts &before)
@@ -250,7 +260,9 @@ struct V2Counts final {
 		after.superblock_units - before.superblock_units,
 		after.superblock_entries - before.superblock_entries,
 		after.retired - before.retired,
-		after.superblock_retired - before.superblock_retired};
+		after.superblock_retired - before.superblock_retired,
+		after.prefix_relowers - before.prefix_relowers,
+		after.placed_after_recycle - before.placed_after_recycle};
 }
 
 struct Result final {
@@ -349,13 +361,14 @@ template <typename Prepare>
 [[nodiscard]] Both both(const std::vector<std::uint32_t> &words,
 			arm64::CpuState initial, Prepare &&prepare,
 			std::size_t pages = data_pages, std::size_t arena = 0,
-			std::size_t blocks = 64, bool writable = true)
+			std::size_t blocks = 64, bool writable = true,
+			JitExecutorDiagnosticsOptions diagnostics = {})
 {
 	Both pair;
 	for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
 		Machine machine{next_generation++, words, pages, writable};
 		prepare(machine);
-		auto executor = make_executor(backend, arena);
+		auto executor = make_executor(backend, arena, diagnostics);
 		auto cpu = initial;
 		auto result = run(executor, machine, cpu, blocks);
 		(backend == JitBackend::legacy ? pair.legacy : pair.v2) =

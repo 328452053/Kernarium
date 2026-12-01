@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <initializer_list>
 #include <memory>
+#include <span>
 #include <vector>
 
 using namespace uml::emulator::tests;
@@ -433,8 +434,8 @@ void adjacent_accesses_through_one_base_share_a_probe()
 	constexpr std::uint32_t vector_c = 0x3dc0'0822U;       // ldr q2, [x1, #32]
 	require(words_of({vector_a, vector_b, vector_c}).second == 4);
 	/* A unit of twenty-one runs of three vector loads has stubs for the
-	 * straddles that fit beside its own twenty-one: the unit holds at most
-	 * sixty-four. */
+	 * straddles that fit beside its own twenty-one: a builder cut to sixty-four
+	 * records holds at most that. */
 	{
 		std::vector<std::uint32_t> many;
 		for (unsigned run = 0; run < 21; ++run) {
@@ -443,7 +444,10 @@ void adjacent_accesses_through_one_base_share_a_probe()
 			many.push_back(0x3dc0'0400U | (base << 5U) | 1U);
 			many.push_back(0x3dc0'0800U | (base << 5U) | 2U);
 		}
-		v2::UnitBuilder unit{unit_pc, many.size()};
+		v2::UnitBuilder unit;
+		unit.limit(v2::UnitBuilder::capacity_words,
+			   v2::maximum_unit_instructions);
+		unit.reset(unit_pc, many.size());
 		v2::lower_unit(unit, many);
 		require(unit.ok() && unit.sites().size() > 21 &&
 			unit.sites().size() <= v2::maximum_unit_instructions &&
@@ -466,6 +470,84 @@ void adjacent_accesses_through_one_base_share_a_probe()
 
 /* The room a cold lowering after a unit's last word leaves for what
  * finish() emits: its words, its fixups and the stub of every access. */
+/* A builder that runs out of words, fixups or records of stubs says so, and a
+ * lowering that refuses a form does not: only the first is a unit that a
+ * prefix of its words may fit (the executor lowers it again from one). The
+ * limit a test sets is the bound; a reset or a rollback gives the room back. */
+void a_builder_out_of_room_is_exhausted_and_a_refusal_is_not()
+{
+	{
+		/* Words: exactly the limit fit, the next does not. */
+		v2::UnitBuilder unit;
+		unit.limit(8, v2::UnitBuilder::maximum_sites);
+		unit.reset(unit_pc, 1);
+		const auto start = unit.here();
+		require(start < 8);
+		while (unit.here() < 8)
+			unit.emit(v2::encode::nop);
+		require(unit.ok() && !unit.exhausted() && unit.here() == 8);
+		unit.emit(v2::encode::nop);
+		require(!unit.ok() && unit.exhausted());
+		/* A reset keeps the limit and gives the room back. */
+		unit.reset(unit_pc, 1);
+		require(unit.ok() && !unit.exhausted() && unit.here() == start);
+		for (unsigned index = 0; index < 9; ++index)
+			unit.emit(v2::encode::nop);
+		require(!unit.ok() && unit.exhausted());
+	}
+	{
+		/* Records of stubs: the limit's worth, then not one more. */
+		v2::UnitBuilder unit;
+		unit.limit(v2::UnitBuilder::capacity_words, 3);
+		unit.reset(unit_pc, 1);
+		v2::SiteRecord site;
+		for (unsigned index = 0; index < 3; ++index)
+			unit.add_site(v2::no_word, v2::no_word, site);
+		require(unit.ok() && !unit.exhausted());
+		unit.add_site(v2::no_word, v2::no_word, site);
+		require(!unit.ok() && unit.exhausted());
+	}
+	{
+		/* Fixups: the table's capacity, whatever the words. */
+		v2::UnitBuilder unit{unit_pc, 1};
+		while (unit.ok() && unit.fixups().size() < v2::fixup_capacity + 1U)
+			(void)unit.emit_forward(v2::encode::compare_nonzero(0),
+						v2::FixupKind::condition19);
+		require(!unit.ok() && unit.exhausted());
+	}
+	{
+		/* A refusal is no shortage of room. */
+		v2::UnitBuilder unit{unit_pc, 1};
+		unit.fail();
+		require(!unit.ok() && !unit.exhausted());
+	}
+	{
+		/* A rollback to a checkpoint before the overflow undoes it. */
+		v2::UnitBuilder unit;
+		unit.limit(4, v2::UnitBuilder::maximum_sites);
+		unit.reset(unit_pc, 1);
+		const auto mark = unit.checkpoint();
+		for (unsigned index = 0; index < 5; ++index)
+			unit.emit(v2::encode::nop);
+		require(!unit.ok() && unit.exhausted());
+		unit.rollback(mark);
+		require(unit.ok() && !unit.exhausted());
+	}
+	{
+		/* A lowering of more words than the builder holds is exhausted,
+		 * and one of a prefix of them fits. */
+		const std::vector<std::uint32_t> adds(16, 0x9100'0400U);
+		v2::UnitBuilder unit;
+		unit.limit(20, v2::UnitBuilder::maximum_sites);
+		unit.reset(unit_pc, adds.size());
+		v2::lower_unit(unit, adds);
+		require(!unit.ok() && unit.exhausted());
+		unit.reset(unit_pc, 2);
+		v2::lower_unit(unit, std::span{adds}.first(2));
+		require(unit.ok() && !unit.exhausted());
+	}
+}
+
 void a_unit_reports_the_room_that_finish_needs()
 {
 	constexpr std::size_t exit_words = 6;
@@ -548,16 +630,31 @@ void the_densest_units_fit_every_bound_the_straddle_stores_them_in()
 			}
 		}
 		const auto wanted = shape.runs * (1U + shape.members);
-		require(wanted > v2::UnitBuilder::maximum_sites);
-		v2::UnitBuilder unit{unit_pc, words.size()};
+		/* A builder holds a record for the stub of every instruction and
+		 * for every member of a straddle: more of the straddles are
+		 * lowered than a record for each instruction held (what the
+		 * fixups of the unit leave room for is the bound that is left). */
+		constexpr std::size_t bound = v2::maximum_unit_instructions;
+		{
+			require(wanted <= v2::UnitBuilder::maximum_sites);
+			v2::UnitBuilder unit{unit_pc, words.size()};
+			v2::lower_unit(unit, words);
+			require(unit.ok() && unit.sites().size() > bound &&
+				unit.sites().size() <= wanted);
+		}
+		/* A builder cut to a record for each instruction, as the first
+		 * builder was, holds the straddles that fit. */
+		require(wanted > bound);
+		v2::UnitBuilder unit;
+		unit.limit(v2::UnitBuilder::capacity_words, bound);
+		unit.reset(unit_pc, words.size());
 		v2::lower_unit(unit, words);
 		require(unit.ok());
 		/* The ones that fit: all the unit's own, and as many straddles as
 		 * the records left hold. */
 		require(unit.sites().size() > shape.runs &&
-			unit.sites().size() <= v2::UnitBuilder::maximum_sites &&
-			unit.sites().size() + shape.members >
-				v2::UnitBuilder::maximum_sites);
+			unit.sites().size() <= bound &&
+			unit.sites().size() + shape.members > bound);
 	}
 }
 
@@ -1337,6 +1434,7 @@ int main()
 	the_densest_units_fit_every_bound_the_straddle_stores_them_in();
 	adjacent_accesses_through_one_base_share_a_probe();
 	a_unit_reports_the_room_that_finish_needs();
+	a_builder_out_of_room_is_exhausted_and_a_refusal_is_not();
 	an_exclusive_run_is_a_unit_of_its_own();
 	a_run_with_a_side_exit_rolls_back_through_a_clrex();
 	register_31_is_the_zero_register_or_the_stack_pointer_by_form();

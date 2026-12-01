@@ -1528,7 +1528,7 @@ void a_site_table_refuses_what_would_pass_its_capacity()
 	/* An arena's capacity is one record to 64 bytes, and a unit's worth at
 	 * the least. */
 	require(v2::site_capacity(16 * 1024) == 256);
-	require(v2::site_capacity(1024) == v2::maximum_unit_instructions);
+	require(v2::site_capacity(1024) == v2::UnitBuilder::maximum_sites);
 }
 
 /* A hit never calls the refill; a miss calls it once and the unit goes on at

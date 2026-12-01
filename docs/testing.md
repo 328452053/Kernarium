@@ -1572,7 +1572,10 @@ blocker in every one of them.
   `arm64-jit-v2_fallback` runs each class of word v2 leaves to the legacy
   backend first in a program, and a guest in an SME mode, on both, and
   `arm64-jit-v2_hint` states that all 128 HINT words run inside v2 and change
-  nothing; the JIT
+  nothing, and `arm64-jit-v2_exhaustion` cuts the builder, the tables and the
+  arena so that a unit does not fit, and requires the prefix re-lower, the one
+  recycle and the hand-off to the legacy backend to give the program's own
+  result; the JIT
   tests whose subject is the legacy backend's own block shape select it, and
   `DARWIN_UML_A64_JIT_BACKEND=legacy` runs a default-configured JIT test or
   guest on it for diagnosis. The lane's v2 engine is an

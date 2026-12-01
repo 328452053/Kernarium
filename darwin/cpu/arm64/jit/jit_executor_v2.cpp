@@ -123,7 +123,7 @@ std::uint64_t measured_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
 [[nodiscard]] CompiledBlock *JitExecutor::Implementation::compile_v2_block(
     unsigned long generation, std::uint64_t changes, std::uint64_t key,
     std::uint64_t pc, std::span<const std::uint32_t> fetched) {
-  const auto length = v2::unit_length(fetched);
+  auto length = v2::unit_length(fetched);
   if (length == 0) {
 #if UML_JIT_MEASUREMENT
     if (!fetched.empty())
@@ -135,109 +135,128 @@ std::uint64_t measured_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
     return nullptr;
   }
   const bool tbi = (translation_key_mode(key) & translation_mode_tbi) != 0U;
-  /* The executor's own builder: its 12 KiB are not on this frame. */
+  /* The executor's own builder: its bytes are not on this frame. */
   auto &unit = v2_context_->unit;
   unit.reset(pc, length, tbi);
   v2::lower_unit(unit, fetched.first(length));
-  /* A table of units that is full recycles the cache, as a full arena does. */
-  auto &links = *v2_context_->links;
-  if (unit.ok() && !links.patches.has_room()) {
+  /* A unit the builder could not hold (its words, its fixups or the records
+   * of its stubs ran out; a word that a lowering refuses is no such unit) is
+   * lowered again from the first half of its words, and from the first half
+   * of those if it still does not fit, down to one word: at most six times.
+   * The prefix is a unit as the end of the fetched words makes one, so the
+   * charge, the refunds, the span and the saved words are those of its own
+   * length, and the words after it begin the next unit. */
+  while (!unit.ok() && unit.exhausted() && length > 1U) {
 #if UML_JIT_RUNTIME_DIAGNOSTICS
-    ++cache_validation_diagnostics_.v2_unit_pool_resets;
+    ++cache_validation_diagnostics_.v2_prefix_relowers;
 #endif
-#if UML_JIT_MEASUREMENT
-    ++measurement_.v2_unit_pool_resets;
-#endif
-    clear_cache();
-    arena_.reset();
+    length = v2::unit_length(fetched.first(length / 2U));
+    if (length == 0U)
+      break;
+    unit.reset(pc, length, tbi);
+    v2::lower_unit(unit, fetched.first(length));
   }
+  if (length == 0U || !unit.ok()) {
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+    ++cache_validation_diagnostics_.v2_handoffs_refused;
+#endif
+    return nullptr;
+  }
+  auto &links = *v2_context_->links;
   /* The room for the unit's stubs' records is made before the unit is placed,
    * so that a placed unit always has them. A stub carries the index of its
    * record, which the unit is numbered with as it is placed: from the size of
-   * the table, taken here, after the recycling above, and again from the
-   * cleared table when the arena is reset below. */
+   * the table, taken here, and again from the cleared table after the
+   * recycle below.
+   *
+   * A table of units, the table of records or the arena that has no room for
+   * the unit recycles the cache, once: the tables go with the arena (the
+   * cache's recycling is one operation, clear_cache() and the arena's reset)
+   * and the unit is placed again from the top. What is still not placed after
+   * that is refused: an empty table and arena hold any unit the builder does,
+   * except in a run whose capacities a test has cut. */
   auto &sites = v2_context_->sites;
-  if (!unit.ok()) {
+  v2::Installed installed;
+  v2::UnitId id = v2::no_unit;
+  bool recycled = false;
+  for (;;) {
+    enum class Full : std::uint8_t { none, units, records, arena };
+    auto full = Full::none;
+    if (!links.patches.has_room()) {
+      full = Full::units;
+    } else if (!sites.reserve_more(unit.sites().size())) {
+      /* A table that could not hold the unit's records when empty would only
+       * recycle again for the next one. */
+      if (unit.sites().size() > sites.capacity()) {
 #if UML_JIT_RUNTIME_DIAGNOSTICS
-    ++cache_validation_diagnostics_.v2_handoffs_refused;
+        ++cache_validation_diagnostics_.v2_handoffs_refused;
 #endif
-    return nullptr;
-  }
-  if (!sites.reserve_more(unit.sites().size())) {
-    /* A table that is full recycles the cache, as a full arena does: the
-     * records go with the stubs they number. A table that could not hold the
-     * unit's records when empty would only recycle again for the next one. */
-    if (unit.sites().size() > sites.capacity()) {
+        return nullptr;
+      }
+      full = Full::records;
+    } else {
+      const auto site_base = static_cast<std::uint32_t>(sites.size());
+      installed = v2::install(arena_, unit, site_base);
+      if (installed.status == v2::InstallStatus::arena_full) {
+        full = Full::arena;
+      } else if (installed.status != v2::InstallStatus::installed) {
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+        ++cache_validation_diagnostics_.v2_handoffs_refused;
+#endif
+        return nullptr;
+      } else if (!v2::register_sites(sites, unit, installed.code, site_base)) {
+        /* The table is not the one the unit was numbered from: its stubs
+         * would name other units' records (it never is). */
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+        ++cache_validation_diagnostics_.v2_handoffs_refused;
+#endif
+        clear_cache();
+        arena_.reset();
+        return nullptr;
+      } else {
+        id = links.patches.add_unit(
+            {.key = key,
+             .entry = installed.code,
+             .code_bytes =
+                 static_cast<std::uint32_t>(unit.words().size_bytes()),
+             .span_bytes = static_cast<std::uint16_t>(4U * length),
+             .dispatch_only = unit.restores_entry_state()});
+        /* A table that has no room for the unit it had room for (it never
+         * is): the code that was placed goes with the recycle. */
+        if (id == v2::no_unit)
+          full = Full::units;
+      }
+    }
+    if (full == Full::none)
+      break;
+    if (recycled) {
 #if UML_JIT_RUNTIME_DIAGNOSTICS
       ++cache_validation_diagnostics_.v2_handoffs_refused;
 #endif
       return nullptr;
     }
 #if UML_JIT_RUNTIME_DIAGNOSTICS
-    ++cache_validation_diagnostics_.v2_site_table_resets;
+    if (full == Full::units)
+      ++cache_validation_diagnostics_.v2_unit_pool_resets;
+    else if (full == Full::records)
+      ++cache_validation_diagnostics_.v2_site_table_resets;
+    else
+      ++cache_validation_diagnostics_.arena_resets;
 #endif
 #if UML_JIT_MEASUREMENT
-    ++measurement_.v2_site_table_resets;
+    if (full == Full::units)
+      ++measurement_.v2_unit_pool_resets;
+    else if (full == Full::records)
+      ++measurement_.v2_site_table_resets;
+    else
+      ++measurement_.arena_resets;
 #endif
     clear_cache();
     arena_.reset();
-    if (!sites.reserve_more(unit.sites().size())) {
-#if UML_JIT_RUNTIME_DIAGNOSTICS
-      ++cache_validation_diagnostics_.v2_handoffs_refused;
-#endif
-      return nullptr;
-    }
-  }
-  auto site_base = static_cast<std::uint32_t>(sites.size());
-  auto installed = v2::install(arena_, unit, site_base);
-  if (installed.status == v2::InstallStatus::arena_full) {
-    /* The cache's recycling, as a full arena takes the legacy backend's. */
-#if UML_JIT_RUNTIME_DIAGNOSTICS
-    ++cache_validation_diagnostics_.arena_resets;
-#endif
-#if UML_JIT_MEASUREMENT
-    ++measurement_.arena_resets;
-#endif
-    clear_cache();
-    arena_.reset();
-    if (!sites.reserve_more(unit.sites().size())) {
-#if UML_JIT_RUNTIME_DIAGNOSTICS
-      ++cache_validation_diagnostics_.v2_handoffs_refused;
-#endif
-      return nullptr;
-    }
-    site_base = static_cast<std::uint32_t>(sites.size());
-    installed = v2::install(arena_, unit, site_base);
-  }
-  if (installed.status != v2::InstallStatus::installed) {
-#if UML_JIT_RUNTIME_DIAGNOSTICS
-    ++cache_validation_diagnostics_.v2_handoffs_refused;
-#endif
-    return nullptr;
-  }
-  if (!v2::register_sites(sites, unit, installed.code, site_base)) {
-    /* The table is not the one the unit was numbered from: its stubs would
-     * name other units' records (it never is). */
-#if UML_JIT_RUNTIME_DIAGNOSTICS
-    ++cache_validation_diagnostics_.v2_handoffs_refused;
-#endif
-    clear_cache();
-    arena_.reset();
-    return nullptr;
-  }
-  const auto id = links.patches.add_unit(
-      {.key = key,
-       .entry = installed.code,
-       .code_bytes = static_cast<std::uint32_t>(unit.words().size_bytes()),
-       .span_bytes = static_cast<std::uint16_t>(4U * length),
-       .dispatch_only = unit.restores_entry_state()});
-  if (id == v2::no_unit) {
-    /* An arena that was reset without the cache (it never is): start over. */
-    clear_cache();
-    arena_.reset();
-    return nullptr;
+    recycled = true;
   }
 #if UML_JIT_RUNTIME_DIAGNOSTICS
+  cache_validation_diagnostics_.v2_placed_after_recycle += recycled;
   if (links.patches.units() > cache_validation_diagnostics_.v2_unit_high_water)
     cache_validation_diagnostics_.v2_unit_high_water = links.patches.units();
   if (v2_unit_kinds_.size() <= id)
