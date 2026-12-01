@@ -193,7 +193,8 @@ dispatch retires at most 4,096 instructions whatever a unit holds, and the
 ahead-of-time step returns at a back-edge's target. The accesses of adjacent
 instructions through one base register in one direction share one probe (a
 run of at most 4,096 bytes, split at a back-edge's target), and SP's alignment
-is tested once on each path through a unit. A run of 33 bytes or more whose
+is tested once on each path through a unit. A run of 33 bytes or more, or any
+run through SP that does not lie in one of its 16-byte blocks, whose
 probe misses first asks whether its span leaves its page: if it does, its
 accesses run again
 behind probes of their own, in program order, each with its own stub, and the

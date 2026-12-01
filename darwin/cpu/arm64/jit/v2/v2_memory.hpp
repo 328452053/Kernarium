@@ -112,8 +112,19 @@ inline constexpr std::size_t maximum_run = 8;
 
 /* The least span of a run that gets a straddle. Runs of up to 32 bytes
  * cross a page end rarely (the crossings of a workload are those of its long
- * copies), and their cold path costs words in every unit that holds one. */
+ * copies), and their cold path costs words in every unit that holds one. A run
+ * through SP is the exception and has none: SP is 16-byte aligned and a frame
+ * is a few pairs, so a frame that sits on a page end crosses on every call
+ * that makes it, which was most of a hot loop's crossings. Any run through SP
+ * that does not lie in one of its 16-byte blocks (lower_run's `whole`) can
+ * cross, and gets one. */
 inline constexpr unsigned run_straddle_minimum_span = 33;
+
+[[nodiscard]] constexpr bool run_straddle_wanted(bool sp_base, bool whole,
+						 unsigned span) noexcept
+{
+	return !whole && (sp_base || span >= run_straddle_minimum_span);
+}
 
 /* A run whose span may cross a page end, which one probe cannot serve: the
  * unit's last word is followed by the run's accesses again, each behind a

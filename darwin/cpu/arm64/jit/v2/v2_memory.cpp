@@ -984,7 +984,7 @@ std::optional<RunStraddle> lower_run(UnitBuilder &unit,
 	site.span = static_cast<std::uint16_t>(span);
 	site.run = true;
 	unit.add_site(miss_branch, sp_branch, site);
-	if (whole || span < run_straddle_minimum_span)
+	if (!run_straddle_wanted(sp_base, whole, span))
 		return std::nullopt;
 	return RunStraddle{
 		.miss_branch = miss_branch,

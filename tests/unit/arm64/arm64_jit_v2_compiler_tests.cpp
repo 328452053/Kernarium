@@ -1262,9 +1262,9 @@ int main()
 	a_unit_ends_at_a_branch_and_before_a_word_that_is_not_lowered();
 	a_unit_goes_on_past_conditional_branches_up_to_the_sixth();
 	a_unit_pays_for_one_alignment_test_through_sp();
+	the_densest_units_fit_every_bound_the_straddle_stores_them_in();
 	adjacent_accesses_through_one_base_share_a_probe();
 	a_unit_reports_the_room_that_finish_needs();
-	the_densest_units_fit_every_bound_the_straddle_stores_them_in();
 	an_exclusive_run_is_a_unit_of_its_own();
 	a_run_with_a_side_exit_rolls_back_through_a_clrex();
 	register_31_is_the_zero_register_or_the_stack_pointer_by_form();

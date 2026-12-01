@@ -884,7 +884,8 @@ void a_run_across_a_page_end_runs_each_access_behind_its_own_probe()
 	for (const auto &shape : run_shapes) {
 		for (unsigned count = 2; count <= 8; ++count) {
 			const auto words = run_words(shape, count);
-			const bool straddled = count * shape.step >= v2::run_straddle_minimum_span;
+			const bool straddled =
+				shape.sp_base || count * shape.step >= v2::run_straddle_minimum_span;
 			for (unsigned before = 0; before <= count; ++before) {
 				/* `before` accesses end at the page end. SP is 16-aligned. */
 				const auto distance = std::uint64_t{before} * shape.step;
@@ -937,7 +938,8 @@ void a_run_that_reaches_an_unmapped_page_faults_at_the_access_that_does()
 				/* The access that faulted went to the helper, once, and
 				 * the accesses before it stayed in the unit (a run too
 				 * short for a straddle leaves after each access). */
-				if (count * shape.step >= v2::run_straddle_minimum_span)
+				if (shape.sp_base ||
+				    count * shape.step >= v2::run_straddle_minimum_span)
 					require(result.v2.v2_counts.units == 1 &&
 						result.v2.v2_counts.terminals == 1);
 			}
@@ -1201,6 +1203,31 @@ void a_full_site_table_stops_refusing_when_the_arena_recycles()
 	require(result.v2.v2_counts.refused * 10 <= result.v2.v2_counts.units);
 }
 
+/* A frame on a page end: two stores through SP, 8 bytes each and 16 apart
+ * from the lowest, a run of 16 bytes that is not in one 16-byte block, so its
+ * span reaches the next page. Whether or not the run is long, a run through
+ * SP gets a straddle: each store runs behind its own probe, and no store
+ * leaves through the helper. */
+void a_frame_on_a_page_end_is_crossed_without_the_helper()
+{
+	const std::vector<std::uint32_t> words{
+		0xf90007e1,  // str x1, [sp, #8]
+		0xf9000be2,  // str x2, [sp, #16]
+		svc,
+	};
+	for (const std::uint64_t below : {16U, 32U, 48U}) {
+		auto cpu = initial_state();
+		cpu.sp = data_base + page - below;
+		cpu.registers[1] = 0x1111'1111'1111'1111ULL;
+		cpu.registers[2] = 0x2222'2222'2222'2222ULL;
+		const auto result = both(words, cpu);
+		require(result.v2.event == Event::system_call);
+		require(result.v2.v2_counts.units == 1 &&
+			result.v2.v2_counts.terminals == 0);
+		require_v2_ran(result.v2, 2);
+	}
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -1241,6 +1268,7 @@ int main(int argc, char **argv)
 	ROW(a_unit_with_more_runs_than_straddles_still_runs_across_a_page_end);
 	ROW(units_that_want_more_sites_than_fit_are_placed_at_the_least_arena);
 	ROW(a_full_site_table_stops_refusing_when_the_arena_recycles);
+	ROW(a_frame_on_a_page_end_is_crossed_without_the_helper);
 	if (rows_run == 0) {
 		std::fprintf(stderr, "no row matches \"%s\"\n", only_row);
 		return 1;
