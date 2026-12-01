@@ -93,8 +93,13 @@ JitExecutor::Implementation::Implementation(
   /* The arena's slabs each begin with the thunks v2's units exit through. */
   if (v2_) {
     ::uml::cpu::arm64::jit::v2::use_slabs(arena_);
+    auto v2_sites = ::uml::cpu::arm64::jit::v2::site_capacity(arena_.size());
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+    v2_sites = diagnostic_table_capacity(diagnostics.v2_site_capacity, v2_sites);
+#endif
     v2_context_ = std::make_unique<::uml::cpu::arm64::jit::v2::RuntimeContext>(
-        ::uml::cpu::arm64::jit::v2::site_capacity(arena_.size()));
+        v2_sites);
+    v2_context_->sites.set_base(arena_.base());
     const auto tables = jit_v2_tables(geometry_.arena_bytes);
     auto v2_units = tables.units;
     auto v2_edges = tables.edges;
@@ -138,6 +143,7 @@ JitExecutor::Implementation::~Implementation() {
   }
   release_current_reservation();
   unregister_jit_store_participant(store_participant_);
+  tlb_.execution_context = nullptr;
   darwin_uml_static_vm_execution_context_destroy(execution_context_);
 }
 
@@ -210,6 +216,12 @@ JitExecutor::Implementation::cache_validation_diagnostics() const noexcept {
 [[nodiscard]] JitIndirectLinkDiagnostics
 JitExecutor::Implementation::indirect_link_diagnostics() const noexcept {
   return indirect_link_diagnostics_;
+}
+
+[[nodiscard]] bool
+JitExecutor::Implementation::tlb_fills_through_execution_context() const noexcept {
+  return execution_context_ != nullptr &&
+         tlb_.execution_context == execution_context_;
 }
 #endif
 
@@ -339,6 +351,11 @@ JitExecutor::indirect_link_diagnostics() const noexcept {
   return implementation_ == nullptr
              ? JitIndirectLinkDiagnostics{}
              : implementation_->indirect_link_diagnostics();
+}
+
+bool JitExecutor::tlb_fills_through_execution_context() const noexcept {
+  return implementation_ != nullptr &&
+         implementation_->tlb_fills_through_execution_context();
 }
 #endif
 

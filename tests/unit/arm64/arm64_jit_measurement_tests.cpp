@@ -9,8 +9,11 @@
 #include "require.hpp"
 
 #include <array>
+#include <atomic>
+#include <csignal>
 #include <cstdio>
 #include <cstring>
+#include <pthread.h>
 #include <string>
 
 #if !UML_JIT_MEASUREMENT
@@ -22,6 +25,10 @@ namespace {
 namespace arm64 = ::uml::cpu::arm64;
 
 using uml::testing::require;
+
+std::atomic<int> sigusr1_handled{0};
+
+void count_sigusr1(int, siginfo_t *, void *) { ++sigusr1_handled; }
 
 [[nodiscard]] std::string line(const char *tag = "test") {
 	std::array<char, 4096> text{};
@@ -81,6 +88,47 @@ void every_counter_is_named_in_the_line()
 #undef UML_JIT_MEASUREMENT_NAMED
 }
 
+/* The host's count of what the process retired closes the line, for a run
+ * whose time depends on the load of the machine. */
+void the_line_carries_the_instructions_the_host_counted()
+{
+	const auto text = line();
+	require(has(text, " ru_insns=") && has(text, " ru_cycles=") &&
+			has(text, " ru_user_ns=") && has(text, " ru_sys_ns="),
+		"the host's counts are missing from the line");
+}
+
+/* The reporter takes no signal: the guest kernel wakes a vCPU with SIGUSR1,
+ * through a handler it installs on the alternate stack and without
+ * SA_RESTART, and a thread-directed SIGUSR1 must reach that handler after the
+ * reporter starts as before. The handler is installed before the first
+ * executor is registered (main), which is what starts the reporter, and this
+ * row, the last, finds it, its flags and its delivery as they were. */
+void install_a_sigusr1_handler_like_the_kernels()
+{
+	struct sigaction wanted{};
+	wanted.sa_sigaction = &count_sigusr1;
+	wanted.sa_flags = SA_SIGINFO | SA_ONSTACK;
+	sigemptyset(&wanted.sa_mask);
+	require(::sigaction(SIGUSR1, &wanted, nullptr) == 0, "no handler");
+	require(::pthread_kill(::pthread_self(), SIGUSR1) == 0 &&
+			sigusr1_handled.load() == 1,
+		"the handler does not run before the reporter");
+}
+
+void the_reporter_left_the_sigusr1_handler_alone()
+{
+	struct sigaction now{};
+	require(::sigaction(SIGUSR1, nullptr, &now) == 0, "no handler read");
+	require(now.sa_sigaction == &count_sigusr1 &&
+			(now.sa_flags & (SA_SIGINFO | SA_ONSTACK | SA_RESTART)) ==
+				(SA_SIGINFO | SA_ONSTACK),
+		"the reporter replaced the SIGUSR1 handler or its flags");
+	require(::pthread_kill(::pthread_self(), SIGUSR1) == 0 &&
+			sigusr1_handled.load() == 2,
+		"a thread-directed SIGUSR1 missed the handler after the reporter");
+}
+
 void a_line_that_does_not_fit_is_the_capacity()
 {
 	std::array<char, 32> text{};
@@ -93,9 +141,12 @@ void a_line_that_does_not_fit_is_the_capacity()
 
 int main()
 {
+	install_a_sigusr1_handler_like_the_kernels();
 	the_line_sums_live_and_retired_executors();
 	every_counter_is_named_in_the_line();
+	the_line_carries_the_instructions_the_host_counted();
 	a_line_that_does_not_fit_is_the_capacity();
+	the_reporter_left_the_sigusr1_handler_alone();
 	std::puts("jit measurement tests passed");
 	return 0;
 }

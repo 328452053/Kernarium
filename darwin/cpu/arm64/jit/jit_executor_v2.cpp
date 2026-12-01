@@ -33,28 +33,12 @@ static_assert(v2::maximum_unit_instructions == maximum_block_instructions);
 
 namespace {
 
-/* The side records of a placed unit's cold stubs (v2_runtime.hpp). */
-void register_sites(v2::SiteTable &table, const v2::UnitBuilder &unit,
-                    const void *code) noexcept {
-  const auto base = reinterpret_cast<std::uint64_t>(code);
-  for (const auto &record : unit.sites()) {
-    v2::MemSite site;
-    site.pc = unit.pc() + 4U * std::uint64_t{record.index};
-    /* The fault and the helper leave without retiring the instruction. */
-    site.refund = static_cast<std::uint32_t>(unit.length()) - record.index;
-    site.instruction = record.instruction;
-    site.stub = base + 4U * std::uint64_t{record.stub_word};
-    site.resume = record.terminal_only
-                      ? 0U
-                      : base + 4U * std::uint64_t{record.resume_word};
-    site.helper = record.helper;
-    site.write = record.write;
-    site.span = record.span;
-    site.align = record.align;
-    site.sp_base = record.sp_base;
-    table.add(site);
-  }
+#if UML_JIT_RUNTIME_DIAGNOSTICS || UML_JIT_MEASUREMENT
+const v2::ContextEntries &original_entries() noexcept {
+  static const v2::ContextEntries entries = v2::RuntimeContext{}.entries;
+  return entries;
 }
+#endif
 
 #if UML_JIT_RUNTIME_DIAGNOSTICS
 /* A diagnostics executor counts what its units' accesses do: the context's
@@ -66,17 +50,16 @@ thread_local JitCacheValidationDiagnostics *counting = nullptr;
 thread_local void (*refill_observer)(void *) = nullptr;
 thread_local void *refill_observer_context = nullptr;
 
-const v2::ContextEntries &original_entries() noexcept {
-  static const v2::ContextEntries entries = v2::RuntimeContext{}.entries;
-  return entries;
-}
-
 v2::RefillResult counting_refill(v2::RuntimeContext *context,
                                  ::uml::memory::Tlb *tlb, std::uint64_t stub,
                                  std::uint64_t address,
                                  std::uint64_t guest_sp) noexcept {
-  if (counting != nullptr)
+  if (counting != nullptr) {
     ++counting->v2_refills;
+    if (const auto *site = context->sites.find(stub);
+        site != nullptr && site->run)
+      ++counting->v2_run_refills;
+  }
   if (refill_observer != nullptr)
     refill_observer(refill_observer_context);
   return original_entries().refill(context, tlb, stub, address, guest_sp);
@@ -87,6 +70,50 @@ std::uint64_t counting_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
                                 v2::RuntimeContext *context) noexcept {
   if (counting != nullptr)
     ++counting->v2_terminals;
+  return original_entries().terminal(cpu, tlb, site, context);
+}
+#endif
+
+#if UML_JIT_MEASUREMENT
+/* A measurement executor counts the same, in the counters of the executor that
+ * is running a unit on this thread, through entries that replace the
+ * context's. A refill that did not resume is classified by the order of the
+ * original's own checks (v2_runtime.cpp), from the site it returned. */
+thread_local JitMeasurement *measuring = nullptr;
+
+v2::RefillResult measured_refill(v2::RuntimeContext *context,
+                                 ::uml::memory::Tlb *tlb, std::uint64_t stub,
+                                 std::uint64_t address,
+                                 std::uint64_t guest_sp) noexcept {
+  const auto result =
+      original_entries().refill(context, tlb, stub, address, guest_sp);
+  auto *counters = measuring;
+  if (counters == nullptr)
+    return result;
+  ++counters->v2_refills;
+  counters->v2_refill_site_records += context->sites.size();
+  if (result.resume != 0U) {
+    ++counters->v2_refill_resumed;
+    return result;
+  }
+  const auto *site = reinterpret_cast<const v2::MemSite *>(result.value);
+  if (site->helper == v2::Helper::fatal || site->resume == 0 ||
+      (site->sp_base && (guest_sp & 15U) != 0) ||
+      (address & (site->align() - 1U)) != 0U)
+    ++counters->v2_refill_term_other;
+  else if ((address & (page_size - 1U)) + site->span > page_size)
+    ++(site->run ? counters->v2_refill_term_run_cross
+                 : counters->v2_refill_term_cross);
+  else
+    ++counters->v2_refill_term_fault;
+  return result;
+}
+
+std::uint64_t measured_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
+                                const v2::MemSite *site,
+                                v2::RuntimeContext *context) noexcept {
+  if (measuring != nullptr)
+    ++measuring->v2_terminals;
   return original_entries().terminal(cpu, tlb, site, context);
 }
 #endif
@@ -123,14 +150,44 @@ std::uint64_t counting_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
     arena_.reset();
   }
   /* The room for the unit's stubs' records is made before the unit is placed,
-   * so that a placed unit always has them. */
-  if (!unit.ok() || !v2_context_->sites.reserve_more(unit.sites().size())) {
+   * so that a placed unit always has them. A stub carries the index of its
+   * record, which the unit is numbered with as it is placed: from the size of
+   * the table, taken here, after the recycling above, and again from the
+   * cleared table when the arena is reset below. */
+  auto &sites = v2_context_->sites;
+  if (!unit.ok()) {
 #if UML_JIT_RUNTIME_DIAGNOSTICS
     ++cache_validation_diagnostics_.v2_handoffs_refused;
 #endif
     return nullptr;
   }
-  auto installed = v2::install(arena_, unit.words(), unit.fixups());
+  if (!sites.reserve_more(unit.sites().size())) {
+    /* A table that is full recycles the cache, as a full arena does: the
+     * records go with the stubs they number. A table that could not hold the
+     * unit's records when empty would only recycle again for the next one. */
+    if (unit.sites().size() > sites.capacity()) {
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+      ++cache_validation_diagnostics_.v2_handoffs_refused;
+#endif
+      return nullptr;
+    }
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+    ++cache_validation_diagnostics_.v2_site_table_resets;
+#endif
+#if UML_JIT_MEASUREMENT
+    ++measurement_.v2_site_table_resets;
+#endif
+    clear_cache();
+    arena_.reset();
+    if (!sites.reserve_more(unit.sites().size())) {
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+      ++cache_validation_diagnostics_.v2_handoffs_refused;
+#endif
+      return nullptr;
+    }
+  }
+  auto site_base = static_cast<std::uint32_t>(sites.size());
+  auto installed = v2::install(arena_, unit, site_base);
   if (installed.status == v2::InstallStatus::arena_full) {
     /* The cache's recycling, as a full arena takes the legacy backend's. */
 #if UML_JIT_RUNTIME_DIAGNOSTICS
@@ -141,7 +198,14 @@ std::uint64_t counting_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
 #endif
     clear_cache();
     arena_.reset();
-    installed = v2::install(arena_, unit.words(), unit.fixups());
+    if (!sites.reserve_more(unit.sites().size())) {
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+      ++cache_validation_diagnostics_.v2_handoffs_refused;
+#endif
+      return nullptr;
+    }
+    site_base = static_cast<std::uint32_t>(sites.size());
+    installed = v2::install(arena_, unit, site_base);
   }
   if (installed.status != v2::InstallStatus::installed) {
 #if UML_JIT_RUNTIME_DIAGNOSTICS
@@ -149,7 +213,16 @@ std::uint64_t counting_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
 #endif
     return nullptr;
   }
-  register_sites(v2_context_->sites, unit, installed.code);
+  if (!v2::register_sites(sites, unit, installed.code, site_base)) {
+    /* The table is not the one the unit was numbered from: its stubs would
+     * name other units' records (it never is). */
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+    ++cache_validation_diagnostics_.v2_handoffs_refused;
+#endif
+    clear_cache();
+    arena_.reset();
+    return nullptr;
+  }
   const auto id = links.patches.add_unit(
       {.key = key,
        .entry = installed.code,
@@ -529,12 +602,20 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
   refill_observer = v2_on_refill_;
   refill_observer_context = v2_on_refill_context_;
 #endif
+#if UML_JIT_MEASUREMENT
+  if (v2_context_->entries.refill != &measured_refill)
+    v2_context_->entries = {&measured_refill, &measured_terminal};
+  measuring = &measurement_;
+#endif
   /* The AOT step never chains and runs only what the unit holds. */
   const auto result = v2::enter(cpu, tlb_, *v2_context_, code,
                                 block.instruction_count, one_block, tracked);
 #if UML_JIT_RUNTIME_DIAGNOSTICS
   counting = nullptr;
   refill_observer = nullptr;
+#endif
+#if UML_JIT_MEASUREMENT
+  measuring = nullptr;
 #endif
   debug_check_host_streaming_state(host_capabilities_);
   const auto [event, retired] = unpack_jit_result(result);

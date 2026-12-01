@@ -14,7 +14,19 @@
 #include <mach/mach_time.h>
 #include <mutex>
 #include <thread>
+#include <unistd.h>
 #include <vector>
+
+/* What the process retired on the host comes from proc_pid_rusage, which the
+ * iOS SDKs do not publish: libproc.h exists on macOS only, and a phone
+ * measurement reports its line without these four counts. */
+#if __has_include(<libproc.h>)
+#include <libproc.h>
+#include <sys/resource.h>
+#define UML_JIT_MEASUREMENT_RUSAGE 1
+#else
+#define UML_JIT_MEASUREMENT_RUSAGE 0
+#endif
 
 namespace uml::cpu::arm64 {
 namespace {
@@ -48,7 +60,7 @@ void add(JitMeasurement &sum, const JitMeasurement &part) {
 }
 
 void report(const char *tag) {
-  char line[2048];
+  char line[4096];
   const auto used = format_jit_measurement(
       line, sizeof line, tag, static_cast<std::uint64_t>(std::time(nullptr)),
       jit_measurement_ticks());
@@ -71,6 +83,9 @@ void register_jit_measurement(const JitMeasurement *counters, bool v2) {
     return;
   state.started = true;
   std::atexit([] { report("final"); });
+  /* The reporter takes no signal and has no other trigger: the guest kernel
+   * and the host own every signal, and a run that reads the counters between
+   * steps reads the lines of the tick. */
   std::thread{[] {
     for (;;) {
       std::this_thread::sleep_for(std::chrono::seconds{10});
@@ -121,6 +136,19 @@ std::size_t format_jit_measurement(char *out, std::size_t capacity,
   append(" compile_ns_v2=%llu compile_ns_legacy=%llu",
          static_cast<unsigned long long>(nanoseconds(sum.compile_ticks_v2)),
          static_cast<unsigned long long>(nanoseconds(sum.compile_ticks_legacy)));
+  /* What the whole process retired on the host, which does not depend on the
+   * load of the machine that ran it: the instructions and cycles its threads
+   * counted, and its user and system time. */
+#if UML_JIT_MEASUREMENT_RUSAGE
+  rusage_info_v4 usage{};
+  if (proc_pid_rusage(getpid(), RUSAGE_INFO_V4,
+                      reinterpret_cast<rusage_info_t *>(&usage)) == 0)
+    append(" ru_insns=%llu ru_cycles=%llu ru_user_ns=%llu ru_sys_ns=%llu",
+           static_cast<unsigned long long>(usage.ri_instructions),
+           static_cast<unsigned long long>(usage.ri_cycles),
+           static_cast<unsigned long long>(nanoseconds(usage.ri_user_time)),
+           static_cast<unsigned long long>(nanoseconds(usage.ri_system_time)));
+#endif
   return used;
 }
 

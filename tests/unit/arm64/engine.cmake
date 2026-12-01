@@ -312,6 +312,10 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
     # Words of pages already given back, rewritten by the v2 backend's links.
     uml_add_unit_test(NAME arm64-jit-debugger-footprint-patched
         COMMAND uml_arm64_jit_debugger_footprint_tests patched)
+    # The calls that give those pages back: one for each run of pages that
+    # follow each other.
+    uml_add_unit_test(NAME arm64-jit-debugger-footprint-patched-shapes
+        COMMAND uml_arm64_jit_debugger_footprint_tests patched-shapes)
     # The request to the debugger when none serves it: the breakpoint is
     # stepped over, P_TRACED is read right before it, and a trap that is not a
     # request goes on.

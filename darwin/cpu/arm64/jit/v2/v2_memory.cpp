@@ -892,11 +892,12 @@ std::size_t run_length(std::span<const RunMember> members) noexcept
 	return count;
 }
 
-void lower_run(UnitBuilder &unit, std::span<const RunMember> members) noexcept
+std::optional<RunStraddle> lower_run(UnitBuilder &unit,
+				     std::span<const RunMember> members) noexcept
 {
 	if (members.size() < 2 || members.size() > maximum_run) {
 		unit.fail();
-		return;
+		return std::nullopt;
 	}
 	const auto &first = members[0].form;
 	const bool sp_base = first.rn == 31U;
@@ -932,7 +933,7 @@ void lower_run(UnitBuilder &unit, std::span<const RunMember> members) noexcept
 		const std::int64_t offset = std::int64_t{form.displacement} - low;
 		if (!run_offset_encodes(form, offset)) {
 			unit.fail();
-			return;
+			return std::nullopt;
 		}
 		if (form.pair) {
 			unsigned one = form.rt;
@@ -981,7 +982,63 @@ void lower_run(UnitBuilder &unit, std::span<const RunMember> members) noexcept
 	site.write = write;
 	site.sp_base = sp_base;
 	site.span = static_cast<std::uint16_t>(span);
+	site.run = true;
 	unit.add_site(miss_branch, sp_branch, site);
+	if (!run_straddle_wanted(sp_base, whole, span))
+		return std::nullopt;
+	return RunStraddle{
+		.miss_branch = miss_branch,
+		.site = static_cast<std::uint16_t>(unit.last_site()),
+		.done = static_cast<std::uint16_t>(unit.here()),
+		.span = static_cast<std::uint16_t>(span),
+		.first_index = members[0].index,
+		.count = static_cast<std::uint8_t>(members.size()),
+		.sp_base = sp_base,
+	};
+}
+
+void lower_straddle(UnitBuilder &unit, const RunStraddle &straddle,
+		    std::span<const std::uint32_t> words) noexcept
+{
+	if (!unit.ok() || straddle.count < 2 || straddle.count > maximum_run ||
+	    straddle.first_index + straddle.count > words.size() ||
+	    straddle.span < 2U || straddle.span > page_bytes)
+		return;
+	std::array<RunMember, maximum_run> members;
+	for (std::size_t member = 0; member < straddle.count; ++member) {
+		const auto index = straddle.first_index + member;
+		const auto form = decode_memory(words[index]);
+		if (!form)
+			return;
+		members[member] = {words[index], *form,
+				   static_cast<std::uint32_t>(index)};
+	}
+	const auto mark = unit.checkpoint();
+	/* The run's probe has left on a miss with the lowest address in
+	 * scratch0, which nothing has touched. The span crosses a page end when
+	 * the offset of its last byte in the page carries out of the page. */
+	unit.bind_forward(straddle.miss_branch);
+	unit.emit(encode::ubfx(t1, t0, 0, page_shift));
+	unit.emit(encode::add_immediate(t1, t1, straddle.span - 1U));
+	const auto inside = unit.emit_forward(
+		encode::test_bit_zero_w(t1, page_shift), FixupKind::test14);
+	/* The run's own check of SP, which led here, has passed. */
+	if (straddle.sp_base)
+		unit.prove_sp();
+	for (std::size_t member = 0; member < straddle.count; ++member)
+		lower_memory(unit, members[member].word, members[member].form,
+			     members[member].index);
+	unit.branch_back(straddle.done);
+	if (unit.room_for_finish()) {
+		unit.divert_site_branch(straddle.site, straddle.miss_branch,
+					static_cast<std::uint16_t>(inside));
+		if (unit.ok()) {
+			if (!mark.sp_proven)
+				unit.forget_sp();
+			return;
+		}
+	}
+	unit.rollback(mark);
 }
 
 } // namespace uml::cpu::arm64::jit::v2
