@@ -984,8 +984,12 @@ void monitor_ends_as_a_whole(unsigned long generation) {
   for (unsigned attempt = 0; attempt < 16U && fixture.read32(0) != 6U;
        ++attempt) {
     cpu.pc = key::a32_key(code_base + loop_offset);
-    require(stepper.block(cpu) == EngineEvent::continued);
-    require(stepper.executed == 5U);
+    // The run is linked to: a failed store goes round again in the same
+    // dispatch, and a store that took ends in the SVC after it.
+    const auto event = stepper.block(cpu);
+    require(event == EngineEvent::continued ||
+            event == EngineEvent::system_call);
+    require(stepper.executed >= 5U);
     require(cpu.exclusive_size == 0U && cpu.exclusive_key == 0U);
   }
   require(fixture.read32(0) == 6U);
@@ -1827,6 +1831,62 @@ void tracked_variant_has_the_blocks_stores(unsigned long generation) {
   }
 }
 
+/* A fused run with no exit that leaves it has nothing to put back, so a
+ * predecessor links to it and the registers and flags it left reach it: `mov
+ * r4; mov r9; cmp r6, r6; b loop` into an atomic add of the carry. After the
+ * first pass the whole pass is one dispatch, the add is exact (the carry is
+ * the predecessor's), and the predecessor's registers are intact. The run in
+ * Thumb is a link target too.
+ * Mutant: a fused run is never a link target, so the chain ends at the
+ * predecessor and the pass takes two dispatches. */
+void fused_run_without_an_exit_is_a_link_target(unsigned long generation) {
+  Fixture fixture{generation};
+  constexpr std::size_t loop_offset = 0x40;
+  constexpr int loop_word = loop_offset / 4;
+  fixture.code32(0, {0xe3a0'4064U,  // mov r4, #100
+                     0xe3a0'90c8U,  // mov r9, #200
+                     0xe156'0006U,  // cmp r6, r6 (the carry is set)
+                     arm_branch(14, 3, loop_word)});
+  fixture.code32(loop_offset,
+                 {arm_ldrex_r2, 0xe2a2'2000U /* adc r2, r2, #0 */,
+                  arm_strex_r3_r2, arm_cmp_r3_0,
+                  arm_branch(ne, loop_word + 4, loop_word), arm_svc});
+  fixture.code16(0x80, {0xe850, 0x2f00, 0x3201, 0xe840, 0x2300, 0x2b00,
+                        thumb_branch(ne, 6, 0), 0xdf00});
+  const auto linkable = [&](std::size_t offset, std::size_t units,
+                            bool thumb) {
+    std::vector<std::byte> code(units * (thumb ? 2 : 4));
+    fixture.read_code(offset, code);
+    const auto key = thumb ? key::t32_key(code_base + offset)
+                           : key::a32_key(code_base + offset);
+    return ::uml::cpu::arm64::jit::testing::compile_a32_linked_block(key, code)
+        .code.link_target_safe;
+  };
+  require(linkable(loop_offset, 6, false));
+  require(linkable(0x80, 8, true));
+
+  Stepper stepper{fixture, Fixture::task(false).pc};
+  for (unsigned pass = 0; pass < 6U; ++pass) {
+    fixture.data32(0, 40);
+    auto cpu = Fixture::task(false);
+    cpu.registers[0] = data_base;
+    cpu.registers[4] = 1;
+    cpu.registers[9] = 2;
+    unsigned dispatches = 0;
+    auto event = EngineEvent::continued;
+    while (event == EngineEvent::continued && dispatches < 100U) {
+      event = stepper.block(cpu);
+      ++dispatches;
+    }
+    require(event == EngineEvent::system_call);
+    require(fixture.read32(0) == 41U && cpu.registers[2] == 41U &&
+            cpu.registers[3] == 0U);
+    require(cpu.registers[4] == 100U && cpu.registers[9] == 200U);
+    if (pass >= 2U)
+      require(dispatches == 1U);
+  }
+}
+
 /* Every dispatch holds the store publication, so a chain that begins at a
  * block without stores runs on into one with stores: `mov; b` into a loop that
  * stores. Once both are translated and linked, the whole pass is one dispatch.
@@ -2058,6 +2118,7 @@ int main() {
   rollback_leaves_the_state_at_the_load(0x1a32'0470, false);
   rollback_leaves_the_state_at_the_load(0x1a32'0471, true);
   fused_block_is_not_a_link_target(0x1a32'0480);
+  fused_run_without_an_exit_is_a_link_target(0x1a32'0481);
   byte_and_halfword_runs(0x1a32'0404);
   faults_and_alignment(0x1a32'0406);
   two_threads_count_exactly(0x1a32'0407);

@@ -116,7 +116,10 @@ reads, never the base. A branch that leaves discards the attempt: the
 load-exclusive re-executes on the software reservation and the guest takes the
 branch from there, so no exit clears the monitor and continues. The
 tracked-store variant fuses the same runs and records the store's range only
-after a host store that succeeded. A run the decoder or the pool of seven
+after a host store that succeeded. A run with no exit that leaves it (no
+conditional branch, no conditional store) may be linked to, and the AArch32
+compiler links the block that precedes it; one that can leave is entered only
+from the executor. A run the decoder or the pool of seven
 scratch registers cannot take is a block of one semantic instruction.
 `jit_compiler_exclusive_run.cpp` states what fuses.
 

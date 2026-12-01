@@ -195,15 +195,18 @@ std::size_t A32Compiler::try_fuse_exclusive() {
   const auto slow = cold_exit(ColdPath::Kind::exclusive_slow);
   const auto fault = cold_exit(ColdPath::Kind::memory_fault);
   /*
-   * The exit that discards the run. A fused block is entered only from the
-   * executor (it begins with an exclusive, so it is never a link target), which
-   * loads every core register from CpuState, and the run writes no CpuState
-   * slot before an exit. The exit therefore publishes nothing, whatever the
-   * kept-register hosts hold: both of its masks are empty, and its flags are
-   * the memory state of this point, before load_flags() below.
+   * The exit that discards the run. A run with such an exit is entered only
+   * from the executor, which loads every core register from CpuState, and the
+   * run writes no CpuState slot before an exit. The exit therefore publishes
+   * nothing, whatever the kept-register hosts hold: both of its masks are
+   * empty, and its flags are the memory state of this point, before
+   * load_flags() below. A predecessor that leaves its registers in their hosts
+   * would lose what the run changed, so such a block is no link target. A run
+   * with no exit has no state to put back and may be linked to.
    */
+  const bool exits = leaves || conditional;
   Arm64Emitter::Label rollback{};
-  if (leaves || conditional) {
+  if (exits) {
     rollback = cold_exit(ColdPath::Kind::exclusive_rollback);
     cold_.back().dirty_gprs = 0;
     cold_.back().dirty_vectors = 0;
@@ -277,7 +280,7 @@ std::size_t A32Compiler::try_fuse_exclusive() {
   commit_native_gpr(loaded, load.t, false);
   if (pair)
     commit_native_gpr(loaded_high, load.t2, false);
-  link_target_safe_ = false;
+  link_target_safe_ = !exits && gprs_kept_across_links();
   count_ = 1;
   for (; count_ < store_index; ++count_) {
     if (continues_past(cur().inst))

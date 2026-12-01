@@ -349,13 +349,13 @@ A32Compiler::Flow A32Compiler::emit_instruction() {
     exit_illegal();
     return Flow::end;
   }
-  /* A reservation-establishing helper waits for every other vCPU's published
-   * store block, so it cannot run inside a publication an earlier
-   * instruction or a linked predecessor began: such an instruction opens its
-   * own block, which no predecessor chains into (as the A64 compiler does). */
+  /* An exclusive opens its own block, which a predecessor links to only when
+   * the run fuses and can be linked to (try_fuse_exclusive): the helper that
+   * runs any other waits for every other vCPU's published store block, and
+   * so it runs after the dispatch's publication, not inside a chain's. */
   if (is_exclusive_op(op_info(inst.form).op)) {
     if (count_ != 0U) {
-      exit_continue_at(key_of(d), d.it, count_);
+      exit_direct(key_of(d), d.it, count_);
       return Flow::split;
     }
     link_target_safe_ = false;
