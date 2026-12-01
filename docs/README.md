@@ -53,16 +53,4 @@ generators, together with what each one owns: the guest sources, patch series
 and boot files a producer builds from, and the runner for a corpus a generator
 writes. CMake and CTest may read or run those files in place.
 
-The project is licensed under GPL-2.0-or-later, with Apache-2.0 for the code
-that goes into the Android image and the licence of the patched project for a
-patch to another project. The root [`LICENSE`](../LICENSE) is the GPL-2.0 text
-and [`../LICENSES/`](../LICENSES/README.md) holds the rest.
-
-A document states the current contract of the subject it owns; rationale and
-decisions stay out of tracked files (the documentation policy in
-[`../AGENTS.md`](../AGENTS.md)). Machine-readable manifests, identities, and
-test inventories are the source of truth for exact lists and counts.
-
-The repository intentionally has no handoff, progress, evidence-index, or
-dated investigation documents. Durable results belong in the owner above;
-implementation history belongs in Git.
+Documentation policy is in [`../AGENTS.md`](../AGENTS.md).

@@ -2,11 +2,11 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """The AArch32 instruction corpus: source tables to pack.
 
-tests/unit/arm64/aarch32_corpus/README.md owns the source format and the
-case model; this module owns the pack layout. It reads the source tables
-listed by an index (kind "aarch32"), checks every row, and writes the pack the
-unit runner reads. It runs no engine and no oracle: the tables hold the
-architectural inputs and what the oracle observed.
+tests/unit/arm64/aarch32_corpus/README.md owns the case model; this module
+owns the JSONL case keys (CASE_KEYS) and the pack layout. It reads the source
+tables listed by an index (kind "aarch32"), checks every row, and writes the
+pack the unit runner reads. It runs no engine and no oracle: the tables hold
+the architectural inputs and what the oracle observed.
 """
 
 from __future__ import annotations
@@ -56,6 +56,17 @@ FLAG_NAMES = {"t": FLAG_THUMB, "s": FLAG_STRAIGHT, "u": FLAG_MEMORY_UNCHECKED, "
 # Events are signal numbers; 0 is a program that reached an exit stub, and
 # SVC (a syscall event) is 255.
 EVENTS = {0: "none", 4: "SIGILL", 5: "SIGTRAP", 7: "SIGBUS", 8: "SIGFPE", 11: "SIGSEGV", 255: "svc"}
+# The keys of one JSONL case: n name; f the inventory encoding of the
+# instruction under test; i "A" or "T"; p the program in hexadecimal (words or
+# halfwords); t the ordinal of the instruction under test; o the program's byte
+# offset from the code base (default 0); s the starting-state recipe and si the
+# changes to it; d the data fill (default hash32) and dp the data patches
+# [offset, bytes]; x the registers that differ from the start when the program
+# ends or faults; e the event (a signal number, 255 for a system call), fi the
+# halfword index of the instruction it was raised at and fa the fault address;
+# k the instructions retired before the event or in all; m the data
+# bytes the program changed [offset, bytes]; fl flags (s straight-line, x ended
+# in Thumb state).
 CASE_KEYS = {"n", "f", "i", "p", "t", "s", "si", "d", "dp", "x", "e", "fi", "fa", "k", "m", "fl", "o"}
 
 

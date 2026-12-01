@@ -2094,6 +2094,8 @@ final class LiveRuntime: RuntimeDriver {
     }
 
     private func reportThermalState(_ phase: ConsoleReport.ThermalPhase) {
+        // systemUptime is a required-reason API (system boot time) that
+        // Config/PrivacyInfo.xcprivacy does not declare.
         print(ConsoleReport.thermal(
             phase: phase, state: ProcessInfo.processInfo.thermalState,
             uptime: ProcessInfo.processInfo.systemUptime, heatLimitOn: model?.heatLimitOn ?? true
