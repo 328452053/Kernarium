@@ -16,7 +16,8 @@ namespace uml::cpu::arm64::jit::v2 {
  * compare, bit counts), ADR and ADRP, the branches B, BL, B.cond, CBZ, CBNZ,
  * TBZ, TBNZ, BR, BLR and RET, loads and stores (v2_memory.hpp, with the
  * ordered and single-copy atomic forms, and exclusive runs, v2_exclusive.hpp),
- * floating-point and Advanced SIMD data processing (v2_fp.hpp), and
+ * floating-point and Advanced SIMD data processing (v2_fp.hpp; FJCVTZS, FCADD
+ * and FCMLA among them, where the host has FEAT_JSCVT and FEAT_FCMA), and
  * barriers, hints and system-register moves (v2_system.hpp; the counters, DIT
  * and the interrupt masks among them). A unit is a
  * superblock: it goes on past a conditional branch, up to the sixth, and

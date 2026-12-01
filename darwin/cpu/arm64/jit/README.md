@@ -178,8 +178,10 @@ An executor compiles A64 into the units of `v2/` where it can, which is the
 default; `DARWIN_UML_A64_JIT_BACKEND=legacy` is a diagnostics switch that makes
 it use the legacy backend alone, and any word but `v2` does the same. The units
 of v2 hold the integer and the floating-point and Advanced SIMD
-data-processing words, ADR, ADRP, the loads and stores (SIMD&FP, structure,
-ordered and atomic accesses and DC ZVA among them), the exclusive runs above,
+data-processing words (FJCVTZS with the correction of its flags on a host that
+needs one, and FCADD and FCMLA, among them), ADR, ADRP, the loads and stores
+(SIMD&FP, structure, ordered and atomic accesses and DC ZVA among them), the
+exclusive runs above,
 CRC32 and CRC32C of every size on a host that has them, the barriers and
 the system registers of the thread pointer, the floating-point state and the
 flags (NZCV, one host word each way, since a unit's flags are the host's), DC CVAU, CVAC and CIVAC

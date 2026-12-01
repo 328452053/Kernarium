@@ -248,10 +248,6 @@ void these_words_are_left_to_the_legacy_backend()
 		Word{0xd65f'0bffU, "retaa"},
 		Word{0x5400'0010U, "bc.eq ."},
 		Word{0xd69f'03e0U, "eret"},
-		/* FJCVTZS, FCADD and FCMLA are the legacy backend's. */
-		Word{0x1e7e'0000U, "fjcvtzs w0, d0"},
-		Word{0x6e82'e420U, "fcadd v0.4s, v1.4s, v2.4s, #90"},
-		Word{0x6e82'c420U, "fcmla v0.4s, v1.4s, v2.4s, #0"},
 		/* Reserved floating-point encodings. */
 		Word{0x1ea0'2800U, "fadd with type 2"},
 		Word{0x2e21'7800U, "fp8 conversion"},

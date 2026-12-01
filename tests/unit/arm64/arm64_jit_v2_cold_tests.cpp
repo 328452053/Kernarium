@@ -17,6 +17,9 @@
 #include "cpu/host_capabilities.hpp"
 
 #include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstring>
 #include <utility>
 #include <vector>
 
@@ -371,7 +374,7 @@ void svc_and_brk_end_the_unit_and_retire_as_the_design_states()
 	auto profiles = capability_profiles();
 	const auto probed = profiles.front();
 	for (const auto feature : {ArmFeature::dit, ArmFeature::ecv, ArmFeature::flag_m,
-				   ArmFeature::flag_m2}) {
+				   ArmFeature::flag_m2, ArmFeature::jscvt, ArmFeature::fcma}) {
 		auto host = probed;
 		host.supported.reset(static_cast<std::size_t>(feature));
 		profiles.push_back(host);
@@ -392,6 +395,10 @@ void a_word_of_an_extension_is_lowered_where_the_host_has_it_and_illegal_where_n
 	struct Gated final {
 		std::uint32_t word;
 		ArmFeature feature;
+		/* The word is a vector word: the host's Advanced SIMD is needed too. */
+		bool vector{};
+		/* The word is of half precision: and so is the host's FP16. */
+		bool half{};
 	};
 	const Gated gated[] = {
 		{cfinv, ArmFeature::flag_m},
@@ -404,6 +411,12 @@ void a_word_of_an_extension_is_lowered_where_the_host_has_it_and_illegal_where_n
 		{0xd51b'42a0U | 3U, ArmFeature::dit},
 		{0xd503'415fU, ArmFeature::dit},
 		{0xd53b'e0c0U | 5U, ArmFeature::ecv},
+		{0x1e7e'0065U, ArmFeature::jscvt},
+		{0x6e82'e420U, ArmFeature::fcma, true},
+		{0x6e82'c420U, ArmFeature::fcma, true},
+		{0x6f82'1020U, ArmFeature::fcma, true},
+		{0x6e42'e420U, ArmFeature::fcma, true, true},
+		{0x6e42'c420U, ArmFeature::fcma, true, true},
 	};
 	const auto real = capability_profiles().front();
 	for (const auto &profile : gated_profiles()) {
@@ -413,7 +426,9 @@ void a_word_of_an_extension_is_lowered_where_the_host_has_it_and_illegal_where_n
 		 * word the machine cannot execute. */
 		const bool runnable = (profile.supported & ~real.supported).none();
 		for (const auto &entry : gated) {
-			const bool has = profile.has(entry.feature);
+			const bool has = profile.has(entry.feature) &&
+					 (!entry.vector || profile.advanced_simd) &&
+					 (!entry.half || profile.fp16);
 			require(v2::lowers(entry.word) == has);
 			if (!runnable)
 				continue;
@@ -754,12 +769,324 @@ void the_neighbours_of_the_extension_are_not_lowered()
 			require(!v2::lowers(word) && !v2::decode_cssc(word).has_value(),
 				"an unallocated neighbour of the extension is lowered");
 	}
+	/* The reserved forms of FCADD and FCMLA: a half-precision size of none,
+	 * the double with a half-width vector, the single by element with a half
+	 * vector or with L set. */
+	for (const auto &profile : profiles) {
+		const uml::cpu::HostCapabilitiesScope scope{profile};
+		for (const std::uint32_t word :
+		     {0x6e02'e420U, 0x6e02'c420U, 0x2ec2'e420U, 0x2ec2'c420U, 0x2f82'1020U,
+		      0x6fa2'1020U})
+			require(!v2::lowers(word), "a reserved complex word is lowered");
+	}
 	/* And the allocated words are lowered on every profile. */
 	for (const auto &profile : profiles) {
 		const uml::cpu::HostCapabilitiesScope scope{profile};
 		for (const std::uint32_t word : {0xdac0'1860U, 0x5ac0'1c60U, 0xdac0'2060U,
 						 0x9ac4'6060U, 0x1ac4'6c60U, 0x91cf'ffffU})
 			require(v2::lowers(word));
+	}
+}
+
+/* FJCVTZS: ECMAScript's ToInt32 of a double, and the flags the instruction
+ * defines (N, C and V clear, Z set when the conversion was exact). */
+struct Js final {
+	std::uint32_t result;
+	/* The flags are the instruction's definition for an operand of the
+	 * 32-bit range; outside it the row compares the two backends alone. */
+	bool flags_known;
+	bool exact;
+};
+
+[[nodiscard]] Js javascript_to_int32(double value)
+{
+	if (std::isnan(value) || std::isinf(value))
+		return {0, true, false};
+	const double truncated = std::trunc(value);
+	const double wrapped = std::fmod(truncated, 4294967296.0);
+	const auto integer = static_cast<std::int64_t>(wrapped);
+	const bool in_range = truncated >= -2147483648.0 && truncated <= 2147483647.0;
+	/* Z says the double is exactly the integer: minus zero is not (the
+	 * result is +0 and the sign is lost), which is what a JavaScript engine
+	 * tests the flag for. */
+	const bool exact = truncated == value && !(value == 0.0 && std::signbit(value));
+	return {static_cast<std::uint32_t>(integer), in_range, exact};
+}
+
+constexpr std::uint64_t doubles[] = {
+	0x0000'0000'0000'0000ULL, 0x8000'0000'0000'0000ULL, 0x3ff0'0000'0000'0000ULL,
+	0xbff0'0000'0000'0000ULL, 0x3fe0'0000'0000'0000ULL, 0xbfe0'0000'0000'0000ULL,
+	0x400e'0000'0000'0000ULL, 0xc00e'0000'0000'0000ULL,
+	0x41df'ffff'ffc0'0000ULL, /* 2147483647.0 */
+	0x41e0'0000'0000'0000ULL, /* 2147483648.0 */
+	0xc1e0'0000'0000'0000ULL, /* -2147483648.0 */
+	0xc1e0'0000'0020'0000ULL, /* -2147483649.0 */
+	0x41f0'0000'0140'0000ULL, /* 4294967301.0 */
+	0x4202'a05f'2010'0000ULL, /* 10000000000.5 */
+	0x43e0'0000'0000'0000ULL, /* 2^63 */
+	0x7e37'e43c'8800'759cULL, /* 1e300 */
+	0x7ff8'0000'0000'0000ULL, 0x7ff0'0000'0000'0000ULL, 0xfff0'0000'0000'0000ULL,
+	0x0000'0000'0000'0001ULL, /* the smallest subnormal */
+	0x000f'ffff'ffff'ffffULL, /* the largest subnormal */
+	0x8000'0000'0000'0001ULL, 0x0000'0100'0000'0000ULL};
+
+/* FJCVTZS Wd, Dn on the two settings of the host characterization: a host
+ * whose word sets the flags wrongly for a subnormal gets the unit's
+ * correction, and one whose word does not gets none; the guest sees the
+ * instruction's definition either way. */
+void fjcvtzs_gives_the_javascript_conversion_and_its_flags()
+{
+	for (const bool correct : {false, true}) {
+		auto profile = capability_profiles().front();
+		profile.jscvt_subnormal_flags_correct = correct;
+		const uml::cpu::HostCapabilitiesScope scope{profile};
+		if (!profile.has(ArmFeature::jscvt))
+			continue;
+		for (const unsigned rd : {5U, 24U, 31U}) {
+			for (const auto bits : doubles) {
+				auto cpu = fp_state(0);
+				cpu.registers[5] = 0x1234;
+				std::memcpy(cpu.vectors[3].bytes.data(), &bits, sizeof(bits));
+				double value;
+				std::memcpy(&value, &bits, sizeof(value));
+				const auto js = javascript_to_int32(value);
+				const std::uint32_t fjcvtzs = 0x1e7e'0060U | rd;
+				const auto result = both({add_x0_one, fjcvtzs, mrs_nzcv_x0 | 7U, svc}, cpu);
+				require(result.v2.event == Event::system_call);
+				require_v2_ran(result.v2, 4);
+				if (rd != 31U)
+					require(result.v2.cpu.registers[rd] == js.result);
+				else
+					require(result.v2.cpu.registers[5] == 0x1234);
+				const auto flags = static_cast<std::uint32_t>(result.v2.cpu.registers[7]);
+				require((flags & 0xb000'0000U) == 0);
+				if (js.flags_known && ((flags >> 30) & 1U) != (js.exact ? 1U : 0U))
+					std::fprintf(stderr,
+						     "fjcvtzs of %016llx: flags %08x, correct %d rd %u\n",
+						     static_cast<unsigned long long>(bits), flags,
+						     correct, rd);
+				if (js.flags_known)
+					require(((flags >> 30) & 1U) == (js.exact ? 1U : 0U));
+			}
+		}
+	}
+}
+
+/* The correction is in the unit exactly where the host needs it. */
+void the_subnormal_correction_is_emitted_only_for_a_host_that_needs_it()
+{
+	constexpr std::uint64_t pc = 0x4f00'0000;
+	const auto size_of = [&](bool correct, std::uint32_t word) {
+		auto profile = capability_profiles().front();
+		profile.jscvt_subnormal_flags_correct = correct;
+		const uml::cpu::HostCapabilitiesScope scope{profile};
+		const std::vector<std::uint32_t> program{word};
+		v2::UnitBuilder unit{pc, program.size()};
+		v2::lower_unit(unit, program);
+		require(unit.ok());
+		return unit.words().size();
+	};
+	if (!capability_profiles().front().has(ArmFeature::jscvt))
+		return;
+	for (const std::uint32_t word : {0x1e7e'0065U, 0x1e7e'0078U, 0x1e7e'007fU})
+		require(size_of(false, word) > size_of(true, word),
+			"the host that needs the correction got none");
+	require(size_of(true, 0x1e7e'0065U) == size_of(true, 0x1e7e'0062U));
+	/* The correction: the source's bits in an integer register, its
+	 * exponent, a branch past it for a normal number, its fraction, a branch
+	 * past it for zero, and the flags cleared; and nothing of it on a host
+	 * whose word is right. */
+	const auto words_of = [&](bool correct, std::uint32_t word) {
+		auto profile = capability_profiles().front();
+		profile.jscvt_subnormal_flags_correct = correct;
+		const uml::cpu::HostCapabilitiesScope scope{profile};
+		const std::vector<std::uint32_t> program{word};
+		v2::UnitBuilder unit{pc, program.size()};
+		v2::lower_unit(unit, program);
+		require(unit.ok());
+		const auto emitted = unit.words();
+		return std::vector<std::uint32_t>(emitted.begin(), emitted.end());
+	};
+	const auto count_of = [](const std::vector<std::uint32_t> &words, std::uint32_t mask,
+				 std::uint32_t value) {
+		return std::count_if(words.begin(), words.end(),
+				     [&](std::uint32_t word) { return (word & mask) == value; });
+	};
+	const auto corrected = words_of(false, 0x1e7e'0065U);
+	const auto right = words_of(true, 0x1e7e'0065U);
+	require(count_of(corrected, 0xffff'ffffU, 0xd51b'421fU) == 1);       // msr nzcv, xzr
+	require(count_of(corrected, 0xffff'fc00U, 0x9e66'0000U) == 1);       // fmov x, d
+	require(count_of(corrected, 0xffff'fc00U, 0xd374'f800U) == 1);       // ubfx #52, #11
+	require(count_of(corrected, 0xffff'fc00U, 0xd374'cc00U) == 1);       // lsl #12
+	require(count_of(corrected, 0xff00'0000U, 0xb500'0000U) >= 1);       // cbnz
+	require(count_of(corrected, 0xff00'0000U, 0xb400'0000U) >= 1);       // cbz
+	require(count_of(right, 0xffff'ffffU, 0xd51b'421fU) == 0);
+	require(count_of(right, 0xffff'fc00U, 0x9e66'0000U) == 0);
+	/* The host's own word is in both. */
+	require(count_of(corrected, 0xffff'ffffU, 0x1e7e'0065U) == 1);
+	require(count_of(right, 0xffff'ffffU, 0x1e7e'0065U) == 1);
+}
+
+/* FCADD and FCMLA: the complex arithmetic the instruction defines, over
+ * integers small enough that every width computes them exactly. */
+enum class ComplexOp { add, multiply_accumulate };
+
+struct ComplexCase final {
+	ComplexOp operation;
+	/* The rotation in units of 90 degrees (FCADD has 1 and 3). */
+	unsigned rotation;
+	bool by_element;
+	/* The pair of the multiplier that every pair of the vector uses. */
+	unsigned index;
+	bool full;
+	/* 1 half, 2 single, 3 double. */
+	unsigned size;
+};
+
+[[nodiscard]] std::uint32_t complex_word(const ComplexCase &c, unsigned rd,
+					 unsigned rn, unsigned rm)
+{
+	const std::uint32_t common = (c.full ? 0x4000'0000U : 0U) | (c.size << 22) |
+				     (rn << 5) | rd;
+	if (c.by_element) {
+		const unsigned h = c.size == 1U ? (c.index >> 1) & 1U : c.index & 1U;
+		const unsigned l = c.size == 1U ? c.index & 1U : 0U;
+		return 0x2f00'1000U | common | (l << 21) | ((rm >> 4) << 20) |
+		       ((rm & 15U) << 16) | (c.rotation << 13) | (h << 11);
+	}
+	if (c.operation == ComplexOp::add)
+		return 0x2e00'e400U | common | (rm << 16) | ((c.rotation == 3U ? 1U : 0U) << 12);
+	return 0x2e00'c400U | common | (rm << 16) | (c.rotation << 11);
+}
+
+using Vector16 = std::array<std::byte, 16>;
+
+template <typename T>
+[[nodiscard]] Vector16 complex_result(const ComplexCase &c, const Vector16 &d,
+				      const Vector16 &n, const Vector16 &m)
+{
+	constexpr std::size_t per_vector = 16 / sizeof(T);
+	const std::size_t lanes = c.full ? per_vector : per_vector / 2;
+	std::array<T, per_vector> dd{}, nn{}, mm{}, rr{};
+	std::memcpy(dd.data(), d.data(), 16);
+	std::memcpy(nn.data(), n.data(), 16);
+	std::memcpy(mm.data(), m.data(), 16);
+	for (std::size_t pair = 0; pair < lanes / 2; ++pair) {
+		const T nre = nn[2 * pair], nim = nn[2 * pair + 1];
+		const std::size_t multiplier = c.by_element ? c.index : pair;
+		const T mre = mm[2 * multiplier], mim = mm[2 * multiplier + 1];
+		T re = dd[2 * pair], im = dd[2 * pair + 1];
+		if (c.operation == ComplexOp::add) {
+			if (c.rotation == 1U) {
+				re = static_cast<T>(nre - mim);
+				im = static_cast<T>(nim + mre);
+			} else {
+				re = static_cast<T>(nre + mim);
+				im = static_cast<T>(nim - mre);
+			}
+		} else {
+			switch (c.rotation) {
+			case 0:
+				re = static_cast<T>(re + nre * mre);
+				im = static_cast<T>(im + nre * mim);
+				break;
+			case 1:
+				re = static_cast<T>(re - nim * mim);
+				im = static_cast<T>(im + nim * mre);
+				break;
+			case 2:
+				re = static_cast<T>(re - nre * mre);
+				im = static_cast<T>(im - nre * mim);
+				break;
+			default:
+				re = static_cast<T>(re + nim * mim);
+				im = static_cast<T>(im - nim * mre);
+				break;
+			}
+		}
+		rr[2 * pair] = re;
+		rr[2 * pair + 1] = im;
+	}
+	Vector16 result{};
+	std::memcpy(result.data(), rr.data(), 16);
+	return result;
+}
+
+template <typename T>
+void put_small_integers(Vector16 &vector, int seed)
+{
+	std::array<T, 16 / sizeof(T)> lanes{};
+	for (std::size_t lane = 0; lane < lanes.size(); ++lane)
+		lanes[lane] = static_cast<T>(((static_cast<int>(lane) * 7 + seed * 3) % 9) - 4);
+	std::memcpy(vector.data(), lanes.data(), 16);
+}
+
+template <typename T>
+void check_complex(const ComplexCase &c)
+{
+	const unsigned rd = 0, rn = 1, rm = 2;
+	auto cpu = fp_state(0);
+	Vector16 d{}, n{}, m{};
+	put_small_integers<T>(d, 1);
+	put_small_integers<T>(n, 2);
+	put_small_integers<T>(m, 5);
+	std::memcpy(cpu.vectors[rd].bytes.data(), d.data(), 16);
+	std::memcpy(cpu.vectors[rn].bytes.data(), n.data(), 16);
+	std::memcpy(cpu.vectors[rm].bytes.data(), m.data(), 16);
+	const auto word = complex_word(c, rd, rn, rm);
+	const auto expected = complex_result<T>(c, d, n, m);
+	const auto result = both({add_x0_one, word, svc}, cpu);
+	require(result.v2.event == Event::system_call);
+	require_v2_ran(result.v2, 3);
+	Vector16 got{};
+	std::memcpy(got.data(), result.v2.cpu.vectors[rd].bytes.data(), 16);
+	if (got != expected)
+		std::fprintf(stderr, "complex word %08x\n", word);
+	require(got == expected);
+	for (const unsigned reg : {rn, rm})
+		require(std::memcmp(result.v2.cpu.vectors[reg].bytes.data(),
+				    reg == rn ? n.data() : m.data(), 16) == 0);
+}
+
+void fcadd_and_fcmla_give_the_complex_arithmetic()
+{
+	if (!host_has(ArmFeature::fcma))
+		return;
+	for (const bool full : {false, true}) {
+		for (const unsigned size : {2U, 3U}) {
+			if (size == 3U && !full)
+				continue;
+			const auto run = [&](const ComplexCase &c) {
+				if (size == 2U)
+					check_complex<float>(c);
+				else
+					check_complex<double>(c);
+			};
+			for (const unsigned rotation : {1U, 3U})
+				run({ComplexOp::add, rotation, false, 0, full, size});
+			for (const unsigned rotation : {0U, 1U, 2U, 3U})
+				run({ComplexOp::multiply_accumulate, rotation, false, 0, full, size});
+		}
+		if (host_has(ArmFeature::fp16)) {
+			for (const unsigned rotation : {1U, 3U})
+				check_complex<_Float16>({ComplexOp::add, rotation, false, 0, full, 1});
+			for (const unsigned rotation : {0U, 1U, 2U, 3U})
+				check_complex<_Float16>(
+					{ComplexOp::multiply_accumulate, rotation, false, 0, full, 1});
+		}
+	}
+	/* By element: the one pair of the multiplier, for every pair. */
+	for (const unsigned rotation : {0U, 1U, 2U, 3U}) {
+		for (const unsigned index : {0U, 1U})
+			check_complex<float>({ComplexOp::multiply_accumulate, rotation, true, index, true, 2});
+		if (host_has(ArmFeature::fp16))
+			for (const unsigned index : {0U, 1U, 2U, 3U})
+				check_complex<_Float16>(
+					{ComplexOp::multiply_accumulate, rotation, true, index, true, 1});
+		if (host_has(ArmFeature::fp16))
+			for (const unsigned index : {0U, 1U})
+				check_complex<_Float16>(
+					{ComplexOp::multiply_accumulate, rotation, true, index, false, 1});
 	}
 }
 
@@ -788,6 +1115,9 @@ int main(int argc, char **argv)
 	ROW(the_extrema_with_an_immediate_give_the_architectures_result);
 	ROW(a_host_with_the_extension_runs_its_own_word_and_one_without_runs_none);
 	ROW(the_neighbours_of_the_extension_are_not_lowered);
+	ROW(fjcvtzs_gives_the_javascript_conversion_and_its_flags);
+	ROW(the_subnormal_correction_is_emitted_only_for_a_host_that_needs_it);
+	ROW(fcadd_and_fcmla_give_the_complex_arithmetic);
 	if (rows_run == 0) {
 		std::fprintf(stderr, "no row matches \"%s\"\n", only_row);
 		return 1;
