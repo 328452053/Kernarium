@@ -124,7 +124,8 @@ ExecutableArena::StoredBlock ExecutableArena::store_block(
 	std::span<const std::uintptr_t> values,
 	JitBlockLinkTable &links,
 	JitBlockLink &empty_link,
-	unsigned long generation) noexcept
+	unsigned long generation,
+	bool allow_unlinked) noexcept
 {
 	if (!values.empty() && relocations.size() != values.size())
 		return {};
@@ -163,7 +164,7 @@ ExecutableArena::StoredBlock ExecutableArena::store_block(
 	if (mapping_ == nullptr || bytes == 0 || aligned > size_ ||
 	    bytes > size_ - aligned)
 		return {};
-	if (links.size() != 0 &&
+	if (!allow_unlinked && links.size() != 0 &&
 	    missing_count > links.capacity() - links.size())
 		return {.links_exhausted = true};
 	const auto code_end = aligned + bytes;

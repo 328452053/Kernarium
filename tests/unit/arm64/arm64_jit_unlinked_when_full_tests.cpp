@@ -2,9 +2,15 @@
 /* What the JIT executor does when its table of link records (or of indirect
  * sites) cannot take the block it is about to store:
  *
+ * - an executor of the second A64 backend (v2), whose tables the geometry
+ *   divides because its legacy blocks leave unlinked when they are full,
+ *   stores the block with the records that fit and runs it through the
+ *   dispatcher where they do not, in the legacy A64 entry, the A32 and the
+ *   T32 entries alike. No record is made later: records go only with the
+ *   cache, which a full arena recycles. The table's full state never
+ *   recycles the cache, the direct table's and the indirect one's;
  * - an executor of the legacy backend alone recycles the whole cache and
- *   counts the reset as the table's, whichever entry (A64, A32 or T32) ran
- *   into it;
+ *   counts the reset as the table's, whichever entry ran into it;
  * - a full arena recycles the cache, whatever the tables hold.
  *
  * A program is a chain of blocks, each a few instructions and a direct (or an
@@ -20,10 +26,13 @@
 #include "cpu/arm64/jit/jit_executor.hpp"
 #include "memory/static_guest_memory.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
+#include <numeric>
 #include <optional>
 #include <span>
 #include <vector>
@@ -42,6 +51,7 @@ using arm64::JitExecutorOptions;
 using uml::memory::StaticGuestMemory;
 
 constexpr std::uint32_t code_base = 0x00f0'0000U;
+constexpr std::uint32_t data_base = 0x00f8'0000U;
 /* A block holds at most five words, so the chain's blocks lie 32 bytes
  * apart and a branch to the next one is a fixed distance. */
 constexpr std::uint32_t stride = 32;
@@ -49,8 +59,10 @@ constexpr std::size_t blocks = 20;
 
 enum class Isa { a64, a32, t32 };
 /* How a block leaves: a direct branch to the next block, or an indirect one
- * whose target a register advances by a stride each time. */
-enum class Flavor { direct, indirect };
+ * whose target a register advances by a stride each time. An exclusive chain
+ * (A32) has every third block begin with a load-exclusive and end its run at
+ * the store-exclusive that follows, then leave by a direct branch. */
+enum class Flavor { direct, indirect, exclusive };
 
 [[nodiscard]] const char *name(Isa isa) noexcept
 {
@@ -59,18 +71,29 @@ enum class Flavor { direct, indirect };
 
 [[nodiscard]] const char *name(Flavor flavor) noexcept
 {
-	return flavor == Flavor::direct ? "direct" : "indirect";
+	return flavor == Flavor::direct ? "direct" :
+	       flavor == Flavor::indirect ? "indirect" : "exclusive";
 }
 
 /* The code of the chain, in a generation of its own. Every block adds one
  * to r0 (x0), and the last ends with a system call. */
 class Chain final {
 public:
-	Chain(unsigned long generation, Isa isa, Flavor flavor)
-		: generation_{generation}, isa_{isa}, flavor_{flavor}, backing_{1},
-		  mapping_{generation, code_base, backing_, 1}
+	Chain(unsigned long generation, Isa isa, Flavor flavor,
+	      std::size_t count = blocks)
+		: generation_{generation}, isa_{isa}, flavor_{flavor}, count_{count},
+		  backing_{(count * stride + DARWIN_UML_GUEST_PAGE_SIZE - 1) /
+			   DARWIN_UML_GUEST_PAGE_SIZE},
+		  mapping_{generation, code_base, backing_,
+			   (count * stride + DARWIN_UML_GUEST_PAGE_SIZE - 1) /
+				   DARWIN_UML_GUEST_PAGE_SIZE}
 	{
-		for (std::size_t index = 0; index < blocks; ++index)
+		if (flavor_ == Flavor::exclusive) {
+			data_backing_.emplace(1);
+			data_mapping_.emplace(generation, data_base, *data_backing_, 1,
+					      PROT_READ | PROT_WRITE, false);
+		}
+		for (std::size_t index = 0; index < count_; ++index)
 			write_block(index, 1);
 	}
 
@@ -99,9 +122,17 @@ public:
 		return block_words(index, 1).size();
 	}
 
+	/* Whether block `index` is a fused exclusive run. */
+	[[nodiscard]] bool exclusive_run(std::size_t index) const
+	{
+		return flavor_ == Flavor::exclusive && index + 1 != count_ &&
+		       index % 3 == 1;
+	}
+
 	[[nodiscard]] arm64::CpuState task() const
 	{
 		arm64::CpuState cpu{};
+		cpu.registers[6] = data_base;
 		if (isa_ == Isa::a64) {
 			cpu.pc = code_base;
 			cpu.registers[5] = code_base;
@@ -118,7 +149,18 @@ public:
 		return cpu;
 	}
 
+	/* The word the exclusive runs count in. */
+	[[nodiscard]] std::uint32_t counter() const
+	{
+		std::uint32_t value = 0;
+		data_backing_->get(0, std::as_writable_bytes(std::span{&value, 1}));
+		return value;
+	}
+	void reset_counter() { data_backing_->put32(0, 0); }
+
 	[[nodiscard]] Isa isa() const noexcept { return isa_; }
+	[[nodiscard]] Flavor flavor() const noexcept { return flavor_; }
+	[[nodiscard]] std::size_t count() const noexcept { return count_; }
 	[[nodiscard]] unsigned long generation() const noexcept
 	{
 		return generation_;
@@ -129,7 +171,7 @@ private:
 	[[nodiscard]] std::vector<std::uint32_t> block_words(
 		std::size_t index, std::uint32_t step) const
 	{
-		const bool last = index + 1 == blocks;
+		const bool last = index + 1 == count_;
 		std::vector<std::uint32_t> words;
 		switch (isa_) {
 		case Isa::a64:
@@ -148,14 +190,26 @@ private:
 			}
 			break;
 		case Isa::a32:
+			if (exclusive_run(index)) {
+				/* An increment that retries when its store fails, as a
+				 * guest's does: a TLB refill between the two ends the
+				 * host's monitor. */
+				words.push_back(0xe196'2f9fU); // ldrex r2, [r6]
+				words.push_back(0xe282'2001U); // add r2, r2, #1
+				words.push_back(0xe186'3f92U); // strex r3, r2, [r6]
+				words.push_back(0xe353'0000U); // cmp r3, #0
+				words.push_back(0x1aff'fffaU); // bne -24 (the ldrex)
+			}
 			words.push_back(0xe280'0000U | step); // add r0, r0, #step
 			if (last) {
 				words.push_back(0xef00'0000U); // svc #0
-			} else if (flavor_ == Flavor::direct) {
-				words.push_back(0xea00'0005U); // b +20
-			} else {
+			} else if (flavor_ == Flavor::indirect) {
 				words.push_back(0xe285'5020U); // add r5, r5, #32
 				words.push_back(0xe12f'ff15U); // bx r5
+			} else if (exclusive_run(index)) {
+				words.push_back(0xea00'0000U); // b +0
+			} else {
+				words.push_back(0xea00'0005U); // b +20
 			}
 			break;
 		case Isa::t32:
@@ -176,8 +230,11 @@ private:
 	unsigned long generation_;
 	Isa isa_;
 	Flavor flavor_;
+	std::size_t count_;
 	JitBacking backing_;
 	JitMapping mapping_;
+	std::optional<JitBacking> data_backing_;
+	std::optional<GenerationMapping> data_mapping_;
 };
 
 [[nodiscard]] JitExecutor make_executor(JitBackend backend,
@@ -200,29 +257,51 @@ struct Pass final {
 	EngineEvent event{};
 };
 
+/* A run of the executor: the entries of one pass belong to it, as the
+ * entries of a vCPU's run do, so that a pending indirect branch trains its
+ * site at the next entry. */
+class Execution final {
+public:
+	Execution(JitExecutor &executor, const Chain &chain,
+		  const arm64::CpuState &cpu)
+		: executor_{executor}
+	{
+		require(executor_.begin_execution(chain.generation(), cpu.pc));
+	}
+	~Execution() { executor_.end_execution(); }
+	Execution(const Execution &) = delete;
+	Execution &operator=(const Execution &) = delete;
+
+private:
+	JitExecutor &executor_;
+};
+
 /* One entry into `executor`, through the A64 or the AArch32 block entry the
  * chain's ISA selects. */
 [[nodiscard]] std::size_t enter(JitExecutor &executor,
 	StaticGuestMemory &memory, const Chain &chain, arm64::CpuState &cpu,
 	EngineEvent &event)
 {
-	require(executor.begin_execution(chain.generation(), cpu.pc));
 	std::size_t executed = 0;
 	event = chain.isa() == Isa::a64 ?
 		executor.run_block(cpu, memory, chain.generation(), executed) :
 		executor.run_a32_block(cpu, memory, chain.generation(), executed);
-	executor.end_execution();
 	return executed;
 }
 
 /* The chain from its first block to its system call; `added` is what r0 (x0)
  * holds at the end. */
 [[nodiscard]] Pass run_pass(JitExecutor &executor, StaticGuestMemory &memory,
-	const Chain &chain, std::uint64_t added = blocks)
+	Chain &chain, std::uint64_t added = 0)
 {
+	if (added == 0)
+		added = chain.count();
 	Pass pass;
 	auto cpu = chain.task();
-	for (std::size_t entry = 0; entry < 4U * blocks; ++entry) {
+	if (chain.flavor() == Flavor::exclusive)
+		chain.reset_counter();
+	const Execution execution{executor, chain, cpu};
+	for (std::size_t entry = 0; entry < 8U * chain.count(); ++entry) {
 		const auto executed = enter(executor, memory, chain, cpu, pass.event);
 		pass.entries.push_back(executed);
 		if (pass.event == EngineEvent::system_call) {
@@ -236,12 +315,13 @@ struct Pass final {
 	return pass;
 }
 
-/* A legacy executor recycles the cache when a table is full, and counts the
- * reset as the table's, in the entry of every ISA. */
+
+/* The legacy backend alone recycles the cache when a table is full, and
+ * counts the reset as the table's, in the entry of every ISA. */
 void a_legacy_executor_counts_the_resets_its_tables_cause(
 	Isa isa, Flavor flavor, unsigned long generation)
 {
-	const Chain chain{generation, isa, flavor};
+	Chain chain{generation, isa, flavor};
 	/* Eight records hold the first blocks of a direct chain (each asks for
 	 * its own and its target's); three sites hold the first of an indirect
 	 * one. */
@@ -263,17 +343,270 @@ void a_legacy_executor_counts_the_resets_its_tables_cause(
 		static_cast<unsigned long long>(cache.link_table_resets));
 }
 
+/* The entries of a warm pass when `linked` blocks chain from the first and
+ * the rest are entered one by one: the table that ran out of records leaves
+ * every later block (its exit, its own record, or both) unlinked. */
+[[nodiscard]] std::vector<std::size_t> entries_with(const Chain &chain,
+	std::size_t linked)
+{
+	std::vector<std::size_t> entries{0};
+	for (std::size_t index = 0; index < linked; ++index)
+		entries.front() += chain.retired(index);
+	for (std::size_t index = linked; index < chain.count(); ++index)
+		entries.push_back(chain.retired(index));
+	return entries;
+}
+
+/* A pass over a chain whose blocks nothing has compiled: each entry compiles
+ * the block it reaches and runs it, since the successor's record has no
+ * entry yet. */
+void require_cold(const Pass &pass, const Chain &chain)
+{
+	require(pass.entries.size() == chain.count(),
+		"a cold chain took other entries than one for each block");
+	for (std::size_t index = 0; index < chain.count(); ++index)
+		require(pass.entries[index] == chain.retired(index),
+			"a cold entry ran other instructions than its block");
+}
+
+/* The table of records is full: the blocks that find no room for their
+ * records are stored all the same, run through the dispatcher, and are never
+ * linked later, while the records the table has go on serving the blocks
+ * that hold them. */
+void a_full_link_table_stores_blocks_unlinked(Isa isa, unsigned long generation)
+{
+	constexpr std::size_t capacity = 8;
+	Chain chain{generation, isa, Flavor::direct};
+	auto executor = make_executor(JitBackend::v2, capacity);
+	StaticGuestMemory memory;
+	require_cold(run_pass(executor, memory, chain), chain);
+	const auto cold = executor.cache_validation_diagnostics();
+	require(cold.translations == blocks, "a block was translated again");
+	require(cold.link_table_resets == 0 && cold.arena_resets == 0,
+		"a full link table recycled the cache");
+	/* The first eight keys have records, and a block's exit needs the record
+	 * of the next one: the exit of the eighth block and every later block
+	 * have none, and the blocks after the eighth have none of their own. */
+	require(cold.target_link_refusals == blocks - capacity,
+		"the blocks without a record of their own were not counted");
+	require(cold.direct_link_refusals == blocks - capacity,
+		"the exits without a record were not counted");
+	require(cold.direct_link_table_high_water == capacity);
+	if (isa == Isa::a64)
+		require(cold.v2_units == 0 && cold.v2_handoffs_zero_length >= blocks,
+			"the A64 blocks were not the legacy backend's");
+	for (unsigned round = 0; round < 3; ++round)
+		require(run_pass(executor, memory, chain).entries ==
+				entries_with(chain, capacity),
+			"the chain did not end where the records ran out");
+	const auto warm = executor.cache_validation_diagnostics();
+	require(warm.translations == blocks && warm.link_table_resets == 0 &&
+			warm.arena_resets == 0 &&
+			warm.target_link_refusals == cold.target_link_refusals,
+		"a warm pass made links or recycled the cache");
+	std::printf("a full link table stores %s blocks unlinked\n", name(isa));
+}
+
+/* An indirect branch whose site found no room runs as an unlinked exit: the
+ * dispatcher takes the target, whose block is never entered through the
+ * site. */
+void a_full_indirect_table_stores_blocks_unlinked(
+	Isa isa, unsigned long generation)
+{
+	constexpr std::size_t sites = 3;
+	Chain chain{generation, isa, Flavor::indirect};
+	auto executor = make_executor(JitBackend::v2, std::nullopt, sites);
+	StaticGuestMemory memory;
+	require_cold(run_pass(executor, memory, chain), chain);
+	const auto cold = executor.cache_validation_diagnostics();
+	require(cold.translations == blocks);
+	require(cold.link_table_resets == 0 && cold.arena_resets == 0,
+		"a full table of indirect sites recycled the cache");
+	require(cold.indirect_link_refusals == blocks - 1 - sites,
+		"the refused sites were not counted");
+	const auto table = executor.indirect_link_diagnostics();
+	require(table.table_high_water == sites && table.capacity_refusals >= 1);
+	/* The three sites that were made chain into the block after them. */
+	for (unsigned round = 0; round < 3; ++round)
+		require(run_pass(executor, memory, chain).entries ==
+				entries_with(chain, sites + 1),
+			"the chain did not end at the first refused site");
+	std::printf("a full table of indirect sites stores %s blocks unlinked\n",
+		name(isa));
+}
+
+/* A full arena recycles the cache whatever the tables hold, and the
+ * recycled executor goes on. */
+void a_full_arena_still_recycles_the_cache(Isa isa, unsigned long generation)
+{
+	Chain chain{generation, isa, Flavor::direct, 120};
+	auto executor = make_executor(JitBackend::v2, std::nullopt, std::nullopt,
+				      16U * 1024U);
+	StaticGuestMemory memory;
+	for (unsigned round = 0; round < 3; ++round)
+		require(run_pass(executor, memory, chain).event ==
+			EngineEvent::system_call);
+	const auto cache = executor.cache_validation_diagnostics();
+	require(cache.arena_resets >= 1, "the arena did not fill");
+	require(cache.link_table_resets == 0,
+		"a link table recycled the cache that the arena had to");
+	std::printf("a full arena recycles the %s cache (%llu resets)\n",
+		name(isa), static_cast<unsigned long long>(cache.arena_resets));
+}
+
+/* The records free up with the cache and not before: the cache recycled by
+ * a full arena has an empty table, and the blocks stored after it link
+ * again, up to the records it holds. */
+void a_recycled_cache_links_again(Isa isa, unsigned long generation)
+{
+	constexpr std::size_t capacity = 8;
+	Chain filler{generation, isa, Flavor::direct, 120};
+	Chain chain{generation + 1, isa, Flavor::direct};
+	auto executor = make_executor(JitBackend::v2, capacity, std::nullopt,
+				      16U * 1024U);
+	StaticGuestMemory memory;
+	/* Another address space runs until the arena fills and is recycled; the
+	 * block that caused it holds a record of its own and its target's. */
+	auto cpu = filler.task();
+	EngineEvent event{};
+	const Execution execution{executor, filler, cpu};
+	for (std::size_t entry = 0;
+	     executor.cache_validation_diagnostics().arena_resets == 0; ++entry) {
+		require(entry < 8U * filler.count(), "the arena never filled");
+		(void)enter(executor, memory, filler, cpu, event);
+		require(event == EngineEvent::continued,
+			"the filler's blocks ended other than by a branch");
+	}
+	require(executor.cache_validation_diagnostics().link_table_resets == 0,
+		"a full link table recycled the cache");
+	constexpr std::size_t held = 2;
+	require_cold(run_pass(executor, memory, chain), chain);
+	require(run_pass(executor, memory, chain).entries ==
+			entries_with(chain, capacity - held),
+		"the recycled cache did not hand out its records again");
+	const auto cache = executor.cache_validation_diagnostics();
+	require(cache.arena_resets == 1 && cache.link_table_resets == 0,
+		"the cache was recycled again");
+	std::printf("a recycled %s cache links again\n", name(isa));
+}
+
+/* Code rewritten under a block, linked or not, is found: the block is
+ * translated again, with the record it had or none. */
+void changed_code_runs_whether_or_not_its_blocks_are_linked(
+	Isa isa, unsigned long generation)
+{
+	constexpr std::size_t capacity = 8;
+	Chain chain{generation, isa, Flavor::direct};
+	auto executor = make_executor(JitBackend::v2, capacity);
+	StaticGuestMemory memory;
+	require_cold(run_pass(executor, memory, chain), chain);
+	require(run_pass(executor, memory, chain).entries ==
+			entries_with(chain, capacity),
+		"the chain did not end where the records ran out");
+	/* Block 3 has its record and block 12 has none. */
+	chain.write_block(3, 5);
+	chain.write_block(12, 7);
+	for (unsigned round = 0; round < 2; ++round)
+		(void)run_pass(executor, memory, chain, blocks + 4 + 6);
+	require(run_pass(executor, memory, chain, blocks + 4 + 6).entries ==
+			entries_with(chain, capacity),
+		"the links did not form again after the rewrite");
+	const auto cache = executor.cache_validation_diagnostics();
+	require(cache.translations == blocks + 2 && cache.link_table_resets == 0 &&
+			cache.arena_resets == 0,
+		"the rewrite translated other blocks than the two it changed");
+	std::printf("rewritten %s code runs with a full link table\n", name(isa));
+}
+
+/* A single step runs one instruction at a time, linked block or not. */
+void single_steps_run_with_a_full_link_table(Isa isa, unsigned long generation)
+{
+	constexpr std::size_t capacity = 8;
+	Chain chain{generation, isa, Flavor::direct};
+	auto executor = make_executor(JitBackend::v2, capacity);
+	StaticGuestMemory memory;
+	require_cold(run_pass(executor, memory, chain), chain);
+	executor.set_single_step(true);
+	const auto stepped = run_pass(executor, memory, chain);
+	executor.set_single_step(false);
+	std::size_t instructions = 0;
+	for (std::size_t index = 0; index < chain.count(); ++index)
+		instructions += chain.retired(index);
+	require(stepped.entries == std::vector<std::size_t>(instructions, 1),
+		"a step retired other than one instruction");
+	require(run_pass(executor, memory, chain).entries ==
+			entries_with(chain, capacity),
+		"the steps changed the links the chain had");
+	const auto cache = executor.cache_validation_diagnostics();
+	require(cache.link_table_resets == 0 && cache.arena_resets == 0,
+		"a full link table recycled the cache");
+	std::printf("%s single steps run with a full link table\n", name(isa));
+}
+
+/* Fused exclusive runs with their predecessors and successors linked or not:
+ * every run counts once whatever the table held when it was stored. */
+void exclusive_runs_run_beside_unlinked_blocks(unsigned long generation,
+	std::size_t capacity)
+{
+	Chain chain{generation, Isa::a32, Flavor::exclusive};
+	auto executor = make_executor(JitBackend::v2, capacity);
+	StaticGuestMemory memory;
+	std::uint32_t runs = 0;
+	for (std::size_t index = 0; index < chain.count(); ++index)
+		runs += chain.exclusive_run(index);
+	require(runs >= 5, "the chain has few exclusive runs");
+	/* A run that retries enters again, so the entries of any pass are at
+	 * least a block's apiece. */
+	require(run_pass(executor, memory, chain).entries.size() >= chain.count());
+	require(chain.counter() == runs, "an exclusive run did not store");
+	const auto cold = executor.cache_validation_diagnostics().translations;
+	for (unsigned round = 0; round < 3; ++round) {
+		const auto pass = run_pass(executor, memory, chain);
+		require(chain.counter() == runs, "an exclusive run did not store");
+		require(pass.entries.size() > chain.count() - capacity,
+			"the blocks past the table's records were chained");
+	}
+	const auto cache = executor.cache_validation_diagnostics();
+	require(cache.translations == cold && cache.link_table_resets == 0 &&
+			cache.arena_resets == 0,
+		"a full link table recycled the cache or translated again");
+	std::printf("exclusive runs beside a table of %zu records\n", capacity);
+}
+
 } // namespace
 
-int main()
+int main(int argc, char **argv)
 {
+	/* A row's name selects it alone; no name runs them all. */
+	const auto selected = [&](const char *row) {
+		return argc < 2 || std::strcmp(argv[1], row) == 0;
+	};
 	const uml::testing::RuntimeTestRoute runtime_route;
 	require(arm64::set_jit_cache_budget(256U * 1024U * 1024U, 2));
 	require(jit_available() == 1);
 	unsigned long generation = 0x30b3'4000UL;
-	for (const auto isa : {Isa::a64, Isa::a32, Isa::t32})
-		for (const auto flavor : {Flavor::direct, Flavor::indirect})
-			a_legacy_executor_counts_the_resets_its_tables_cause(
-				isa, flavor, generation++);
+	const auto next = [&] { return generation += 4; };
+	for (const auto isa : {Isa::a64, Isa::a32, Isa::t32}) {
+		if (selected("legacy"))
+			for (const auto flavor : {Flavor::direct, Flavor::indirect})
+				a_legacy_executor_counts_the_resets_its_tables_cause(
+					isa, flavor, next());
+		if (selected("table"))
+			a_full_link_table_stores_blocks_unlinked(isa, next());
+		if (selected("indirect"))
+			a_full_indirect_table_stores_blocks_unlinked(isa, next());
+		if (selected("arena"))
+			a_full_arena_still_recycles_the_cache(isa, next());
+		if (selected("recycled"))
+			a_recycled_cache_links_again(isa, next());
+		if (selected("rewrite"))
+			changed_code_runs_whether_or_not_its_blocks_are_linked(
+				isa, next());
+		if (selected("step"))
+			single_steps_run_with_a_full_link_table(isa, next());
+	}
+	if (selected("exclusive"))
+		for (const std::size_t capacity : {4U, 5U, 9U})
+			exclusive_runs_run_beside_unlinked_blocks(next(), capacity);
 	return 0;
 }

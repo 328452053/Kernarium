@@ -592,6 +592,85 @@ void direct_link_records_are_writable_outside_the_code_arena()
 		"a repeated target allocated duplicate mutable activation state");
 }
 
+/* A table that holds records but has no room for a block's fails the store,
+ * and a caller that allows unlinked blocks has it stored with the records
+ * that fit, the block's own first: an exit that has no record points at the
+ * empty one, which no chain can enter. */
+void a_full_table_fails_the_store_unless_unlinked_blocks_are_allowed()
+{
+	constexpr std::uint64_t held = 0x9000;
+	constexpr std::array<std::uint32_t, 4> words{};
+	const auto relocations = [](std::uint64_t first, std::uint64_t second) {
+		return std::array{
+			arm64::JitRelocation{
+				.word = 0,
+				.key = first,
+				.kind = arm64::JitRelocationKind::direct_link,
+			},
+			arm64::JitRelocation{
+				.word = 2,
+				.key = second,
+				.kind = arm64::JitRelocationKind::direct_link,
+			},
+		};
+	};
+	const auto literal = [](const arm64::jit::detail::ExecutableArena::StoredBlock
+					&stored, std::size_t index) {
+		std::uint64_t value{};
+		std::memcpy(&value,
+			    static_cast<const std::byte *>(stored.code) + 8U * index,
+			    sizeof(value));
+		return value;
+	};
+	arm64::JitBlockLinkTable links{3};
+	arm64::JitBlockLink empty{.guest_pc = 1};
+	arm64::jit::detail::ExecutableArena arena{16U * 1024U};
+	require(arena.valid(), "the JIT arena could not be allocated");
+	auto *record = links.find_or_create(held);
+	require(record != nullptr);
+	/* A block of two exits needs three records, and two are free: refused. */
+	const auto exits = relocations(0x2000, 0x3000);
+	const auto refused = arena.store_block(0x1000, words, exits, {}, links, empty);
+	require(!refused && refused.links_exhausted && links.size() == 1,
+		"a table without room for a block's records stored it");
+	/* Allowed, it is stored: its own record first, then the first target's;
+	 * the second target has none and the exit leaves through the empty one. */
+	const auto unlinked = arena.store_block(
+		0x1000, words, exits, {}, links, empty, 0, true);
+	require(static_cast<bool>(unlinked) && !unlinked.links_exhausted &&
+			links.size() == 3,
+		"an unlinked block was not stored");
+	require(unlinked.target_link == links.find(0x1000) &&
+			unlinked.target_link != nullptr,
+		"the block's own record was not the first one made");
+	require(literal(unlinked, 0) ==
+			reinterpret_cast<std::uintptr_t>(links.find(0x2000)) &&
+			links.find(0x2000) != nullptr,
+		"an exit that had room did not take its record");
+	require(literal(unlinked, 1) == reinterpret_cast<std::uintptr_t>(&empty) &&
+			links.find(0x3000) == nullptr &&
+			unlinked.direct_link_refusals == 1,
+		"an exit without room did not leave through the empty record");
+	/* The table is full: a block takes no record, keeps the ones that
+	 * exist, and the rest leave through the empty record. */
+	const auto exits_again = relocations(held, 0x4000);
+	const auto bare = arena.store_block(
+		0x5000, words, exits_again, {}, links, empty, 0, true);
+	require(static_cast<bool>(bare) && bare.target_link == nullptr &&
+			bare.direct_link_refusals == 1 && links.size() == 3,
+		"a block that found the table full was not stored without a record");
+	require(literal(bare, 0) == reinterpret_cast<std::uintptr_t>(record) &&
+			literal(bare, 1) == reinterpret_cast<std::uintptr_t>(&empty),
+		"an exit to a record that exists was not linked to it");
+	/* Recycling the table is what makes room again. */
+	links.clear();
+	const auto again = arena.store_block(
+		0x5000, words, exits_again, {}, links, empty, 0, true);
+	require(static_cast<bool>(again) && again.target_link != nullptr &&
+			again.direct_link_refusals == 0 && links.size() == 3,
+		"a recycled table did not take the block's records");
+}
+
 /* An executor of the v2 backend has the legacy geometry of its budget less
  * what its own tables and runtime context cost (the table of the stubs'
  * records at its capacity), taken out of the code arena and the legacy link
@@ -1020,6 +1099,7 @@ int main()
 		a_standalone_executor_lease_is_excluded_by_a_managed_session();
 		fixed_link_tables_are_stable_bounded_and_reusable();
 		direct_link_records_are_writable_outside_the_code_arena();
+		a_full_table_fails_the_store_unless_unlinked_blocks_are_allowed();
 		return EXIT_SUCCESS;
 	} catch (const std::exception &error) {
 		return std::fprintf(stderr, "JIT cache geometry test failed: %s\n",

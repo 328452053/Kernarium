@@ -324,12 +324,15 @@ JitExecutor::Implementation::translate_a32_single(
           compiled_translation.link_target_safe, compiled_translation.native_fp,
           compiled_translation.guest_illegal);
     };
+    /* A block whose links the tables cannot take runs unlinked in an
+     * executor of the second A64 backend, whose geometry sizes them for
+     * that; the legacy backend alone recycles the cache instead. */
     jit::detail::ExecutableArena::StoredBlock stored{.links_exhausted = true};
-    if (compiled.translation.indirect_link_refusals == 0 ||
+    if (v2_ || compiled.translation.indirect_link_refusals == 0 ||
         indirect_links_.size() == 0)
       stored = arena_.store_block(key, compiled.translation.words,
                                   compiled.translation.relocations, {},
-                                  links_, empty_link_, generation);
+                                  links_, empty_link_, generation, v2_);
     if (stored) {
       block = install(compiled, stored);
     } else {
@@ -359,7 +362,7 @@ JitExecutor::Implementation::translate_a32_single(
         return run_a32_single(cpu, memory, executed);
       stored = arena_.store_block(key, retry.translation.words,
                                   retry.translation.relocations, {}, links_,
-                                  empty_link_, generation);
+                                  empty_link_, generation, v2_);
       if (!stored)
         return run_a32_single(cpu, memory, executed);
       block = install(retry, stored);

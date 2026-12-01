@@ -61,7 +61,8 @@ constexpr std::size_t maximum_tracked_store_bytes = 32U * 1024U * 1024U;
  * fill to about three quarters when the arena is full, so the arena is the
  * limit and no table recycles the cache first. Records are keyed by address
  * space and reclaimed with the whole cache, so a workload that reaches the
- * table capacity first recycles the cache as a full arena does.
+ * table capacity first recycles the cache as a full arena does (in an
+ * executor of the v2 backend it stores the block unlinked instead).
  */
 constexpr std::size_t direct_link_record_budget_stride = 400U;
 
@@ -77,10 +78,10 @@ constexpr std::size_t v2_unit_budget_stride = 224U;
 constexpr std::size_t v2_edges_per_unit_x2 = 4U;
 constexpr std::size_t v2_legacy_record_divisor = 4U;
 /* The direct-link records are kept at a half of the legacy count rather than a
- * quarter: the AArch32 executor's blocks fill them, and at a quarter a
- * session that starts 32-bit applications recycles the whole cache, 64-bit
- * code included, through the table before the arena fills. The arena gives
- * back what the table takes, within the bytes a quarter accounted. */
+ * quarter: the AArch32 executor's blocks fill them, and the blocks stored
+ * after they are full run unlinked, so at a quarter a session that starts
+ * 32-bit applications leaves more of its blocks without a chain. The arena
+ * gives back what the table takes, within the bytes a quarter accounted. */
 constexpr std::size_t v2_block_link_divisor = 2U;
 /* The saved words of a v2 executor's blocks. A unit is a superblock of up to
  * 64 instructions, so it keeps more words than a legacy block, and the words of
