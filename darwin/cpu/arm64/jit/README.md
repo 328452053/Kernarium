@@ -312,9 +312,11 @@ executor hands to the legacy backend and the compiles that find a word v2 does
 not lower at a unit's start (by the class of the word: SVC, BRK, CRC32, IC IVAU,
 FEAT_MOPS, NZCV, DC CVAU, CVAC and CIVAC, any other), with a reporter that
 writes their sum over the process's executors to stderr as one `JITMEAS` line
-every ten seconds, at exit and on `SIGUSR1` (a `snap` line, with the
-instructions and cycles the process has retired where the OS reports them). It is the build for a phone measurement and
-holds no test hook.
+every ten seconds and at exit (with the instructions and cycles the process
+has retired where the OS reports them; the difference of two lines is what ran
+between them, and the reporter takes no signal, which the guest kernel's own
+handlers need). It is the build for a phone measurement and holds no test
+hook.
 `scripts/check-no-aot-diagnostics.py` refuses it in every package that does
 not name it (`package-ios-frameworks.sh --jit-measurement`), the Andarium
 archive and the XCFrameworks included.

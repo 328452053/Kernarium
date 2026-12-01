@@ -10,7 +10,6 @@
 
 #include <algorithm>
 #include <chrono>
-#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
@@ -41,12 +40,6 @@ struct Registry final {
   unsigned v2_created{};
   bool started{};
 };
-
-/* SIGUSR1 asks for a line of its own (tag "snap"), written by the thread
- * below: the difference of two snaps is the counters of what ran between. */
-volatile std::sig_atomic_t snapshot_requested = 0;
-
-void request_snapshot(int) noexcept { snapshot_requested = 1; }
 
 /* Never destroyed: the thread and the exit hook outlive static destruction. */
 Registry &registry() {
@@ -139,21 +132,14 @@ void register_jit_measurement(const JitMeasurement *counters, bool v2) {
   if (state.started)
     return;
   state.started = true;
-  std::signal(SIGUSR1, request_snapshot);
   std::atexit([] { report("final"); });
   std::thread{[] {
-    /* The tick every ten seconds, and a snap within 50 ms of a request. */
-    unsigned polls = 0;
+    /* The tick every ten seconds. The process installs no signal handler:
+     * the guest kernel's own handlers (SIGUSR1 wakes a vCPU) are the only
+     * ones, so a run measures what the product does. */
     for (;;) {
-      std::this_thread::sleep_for(std::chrono::milliseconds{50});
-      if (snapshot_requested != 0) {
-        snapshot_requested = 0;
-        report("snap");
-      }
-      if (++polls == 200) {
-        polls = 0;
-        report("tick");
-      }
+      std::this_thread::sleep_for(std::chrono::seconds{10});
+      report("tick");
     }
   }}.detach();
 }
