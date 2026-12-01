@@ -1016,7 +1016,8 @@ struct Interference final {
 [[nodiscard]] Outcome run_outcome(Fixture &fixture, Stepper &stepper,
                                   arm64::CpuState cpu, std::uint32_t memory,
                                   std::size_t offset = 0,
-                                  Interference *interference = nullptr) {
+                                  Interference *interference = nullptr,
+                                  std::size_t clrex_offset = 0) {
   fixture.data32(offset, memory);
   fixture.data32(offset + 4U, high_word(memory));
   Outcome outcome;
@@ -1048,6 +1049,13 @@ struct Interference final {
   outcome.exclusive_key = cpu.exclusive_key;
   outcome.memory = fixture.read32(offset);
   outcome.memory_high = fixture.read32(offset + 4U);
+  /* A run that ends on a fault may leave its reservation open (a store that
+   * faulted has no say in the monitor), which makes the executor's next
+   * dispatches track the stores: a CLREX block ends it. */
+  if (clrex_offset != 0U && cpu.exclusive_size != 0U) {
+    cpu.pc = key::a32_key(code_base + static_cast<std::uint32_t>(clrex_offset));
+    (void)stepper.block(cpu);
+  }
   return outcome;
 }
 
@@ -2659,6 +2667,353 @@ void exclusive_helper_waits_outside_the_publication(unsigned long generation) {
   require(!open_at_the_gate);
 }
 
+/* The words that bring a linked run its registers in the hosts: a store, two
+ * moves, then a jump to the loop by `b` (at `direct`) or by `bx r10` (at
+ * `indirect`, r10 naming the loop: the loops below overwrite lr and sp). */
+void put_predecessors(Fixture &fixture, bool thumb, std::size_t direct,
+                      std::size_t indirect, std::size_t loop) {
+  if (thumb) {
+    const int loop_half = static_cast<int>(loop / 2);
+    fixture.code16(direct,
+                   {0xf8c8, 0x5000,  // str.w r5, [r8]
+                    0x2464,          // movs r4, #100
+                    0xf04f, 0x09c8,  // mov.w r9, #200
+                    static_cast<std::uint16_t>(
+                        0xe000U | (static_cast<std::uint32_t>(
+                                       loop_half - static_cast<int>(direct / 2) -
+                                       5 - 2) &
+                                   0x7ffU))});  // b the loop
+    fixture.code16(indirect, {0xf8c8, 0x5000, 0x2464, 0xf04f, 0x09c8,
+                              0x4750});  // bx r10
+    return;
+  }
+  fixture.code32(direct,
+                 {0xe588'5000U, 0xe3a0'4064U, 0xe3a0'90c8U,
+                  arm_branch(14, static_cast<int>(direct / 4) + 3,
+                             static_cast<int>(loop / 4))});
+  fixture.code32(indirect, {0xe588'5000U, 0xe3a0'4064U, 0xe3a0'90c8U,
+                            0xe12f'ff1aU});  // bx r10
+}
+
+/* The compare-and-swap loop of the linked rows in A32, `1: ldr; [add r4, r4,
+ * #1;] cmp; bne 2f; store; cmp status, #0; bne 1b; svc; 2: store2; cmp
+ * status2, #0; bne 1b; svc`, with the words of a form. */
+[[nodiscard]] std::vector<std::uint32_t>
+arm_linked_loop(std::uint32_t load, std::uint32_t middle,
+                std::uint32_t compare,
+                std::uint32_t store, std::uint32_t store_status,
+                std::uint32_t store2, std::uint32_t status2) {
+  std::vector<std::uint32_t> words{load};
+  if (middle != 0U)
+    words.push_back(middle);
+  words.push_back(compare);
+  const auto exit_at = words.size();
+  words.push_back(0);
+  words.push_back(store);
+  words.push_back(store_status);
+  words.push_back(0);
+  const auto retry1 = words.size() - 1U;
+  words.push_back(arm_svc);
+  const auto second = words.size();
+  words.push_back(store2);
+  words.push_back(status2);
+  words.push_back(0);
+  const auto retry2 = words.size() - 1U;
+  words.push_back(arm_svc);
+  words[exit_at] = arm_branch(ne, static_cast<int>(exit_at),
+                              static_cast<int>(second));
+  words[retry1] = arm_branch(ne, static_cast<int>(retry1), 0);
+  words[retry2] = arm_branch(ne, static_cast<int>(retry2), 0);
+  return words;
+}
+
+/* The same in T32, from halfwords with their indexes patched. */
+[[nodiscard]] std::vector<std::uint16_t>
+thumb_linked_loop(std::vector<std::uint16_t> load,
+                  std::vector<std::uint16_t> middle,
+                  std::vector<std::uint16_t> compare,
+                  std::vector<std::uint16_t> store,
+                  std::vector<std::uint16_t> store_status,
+                  std::vector<std::uint16_t> store2,
+                  std::vector<std::uint16_t> status2) {
+  std::vector<std::uint16_t> halves = std::move(load);
+  halves.insert(halves.end(), middle.begin(), middle.end());
+  halves.insert(halves.end(), compare.begin(), compare.end());
+  const auto exit_at = halves.size();
+  halves.push_back(0);
+  halves.insert(halves.end(), store.begin(), store.end());
+  halves.insert(halves.end(), store_status.begin(), store_status.end());
+  halves.push_back(0);
+  const auto retry1 = halves.size() - 1U;
+  halves.push_back(0xdf00);
+  const auto second = halves.size();
+  halves.insert(halves.end(), store2.begin(), store2.end());
+  halves.insert(halves.end(), status2.begin(), status2.end());
+  halves.push_back(0);
+  const auto retry2 = halves.size() - 1U;
+  halves.push_back(0xdf00);
+  halves[exit_at] = thumb_branch(ne, static_cast<int>(exit_at),
+                                 static_cast<int>(second));
+  halves[retry1] = thumb_branch(ne, static_cast<int>(retry1), 0);
+  halves[retry2] = thumb_branch(ne, static_cast<int>(retry2), 0);
+  return halves;
+}
+
+/* One pass of the predecessor into the loop on a native stepper and, as the
+ * control, on single-stepping from the same memory: the dispatches the native
+ * pass took, and the states. */
+struct LinkedPass final {
+  EngineEvent event{};
+  unsigned dispatches{};
+  arm64::CpuState cpu{};
+  std::uint32_t low{};
+  std::uint32_t high{};
+  std::uint32_t side{};
+};
+
+[[nodiscard]] LinkedPass linked_pass(Fixture &fixture, Stepper &stepper,
+                                     arm64::CpuState cpu, std::uint32_t low,
+                                     std::uint32_t high) {
+  fixture.data32(0, low);
+  fixture.data32(4, high);
+  fixture.data32(64, 0);
+  LinkedPass pass{EngineEvent::continued, 0, cpu};
+  while (pass.event == EngineEvent::continued && pass.dispatches < 100U) {
+    pass.event = stepper.block(pass.cpu);
+    ++pass.dispatches;
+  }
+  pass.low = fixture.read32(0);
+  pass.high = fixture.read32(4);
+  pass.side = fixture.read32(64);
+  return pass;
+}
+
+/* A fused run that a predecessor links to and that rolls back two registers,
+ * by form: the doubleword load (r2 and r3; r12 and sp in A32, r2 and lr in
+ * T32), a word load into lr with `add r4, r4, #1` beside it, and a word load
+ * into r3 with an add to lr or sp (A32) or lr (T32) beside it. A pass whose
+ * compare holds is one dispatch once the chain is linked; one whose compare
+ * fails takes the rollback, which puts both registers back from the copies
+ * taken before the load and publishes all fifteen, and ends in the state of
+ * the single-stepped control: registers, flags and both words of memory. The
+ * predecessors keep r4 and r9 in their hosts, so a restore that misses a
+ * register, or puts one in the wrong host (sp and lr are the last two of the
+ * fifteen), shows in the state. The load's own registers are written again
+ * when the load runs once more, so the adds are what the row sees put back.
+ * Mutant: the second of the two registers is restored into the host of r9. */
+void linked_run_rolls_back_two_registers(unsigned long generation) {
+  struct Form final {
+    const char *name;
+    bool thumb;
+    bool pair;
+    std::vector<std::uint32_t> arm;
+    std::vector<std::uint16_t> halves;
+  };
+  constexpr std::uint32_t strexd_r4 = 0xe1a0'4f96U;   // strexd r4, r6, r7, [r0]
+  constexpr std::uint32_t cmp_r4_0 = 0xe354'0000U;
+  constexpr std::uint32_t strex_r12 = 0xe180'cf92U;   // strex r12, r2, [r0]
+  constexpr std::uint32_t strex_r6 = 0xe180'6f97U;    // strex r6, r7, [r0]
+  std::vector<Form> forms;
+  forms.push_back({"A32 ldrexd r2, r3", false, true,
+                   arm_linked_loop(0xe1b0'2f9fU, 0U, 0xe152'0001U, strexd_r4,
+                                   cmp_r4_0, strexd_r4, cmp_r4_0),
+                   {}});
+  forms.push_back({"A32 ldrexd r12, sp", false, true,
+                   arm_linked_loop(0xe1b0'cf9fU, 0U, 0xe15c'0001U, strexd_r4,
+                                   cmp_r4_0, strexd_r4, cmp_r4_0),
+                   {}});
+  forms.push_back({"A32 ldrex lr, add r4", false, false,
+                   arm_linked_loop(0xe190'ef9fU, 0xe284'4001U, 0xe15e'0001U, strex_r12,
+                                   arm_cmp_r12_0, strex_r6, arm_cmp_r6_0),
+                   {}});
+  forms.push_back({"A32 ldrex r3, add lr", false, false,
+                   arm_linked_loop(arm_ldrex_r3, 0xe28e'e001U, arm_cmp_r3_r1,
+                                   strex_r12, arm_cmp_r12_0, strex_r6,
+                                   arm_cmp_r6_0),
+                   {}});
+  forms.push_back({"A32 ldrex r3, add sp", false, false,
+                   arm_linked_loop(arm_ldrex_r3, 0xe28d'd001U, arm_cmp_r3_r1,
+                                   strex_r12, arm_cmp_r12_0, strex_r6,
+                                   arm_cmp_r6_0),
+                   {}});
+  forms.push_back({"T32 ldrexd r2, lr", true, true, {},
+                   thumb_linked_loop({0xe8d0, 0x2e7f}, {}, {0x428a},
+                                     {0xe8c0, 0x6774}, {0x2c00},
+                                     {0xe8c0, 0x6774}, {0x2c00})});
+  forms.push_back({"T32 ldrex lr, adds r4", true, false, {},
+                   thumb_linked_loop({0xe850, 0xef00}, {0x3401}, {0x458e},
+                                     {0xe840, 0x2c00}, {0xf1bc, 0x0f00},
+                                     {0xe840, 0x7600}, {0x2e00})});
+  forms.push_back({"T32 ldrex r3, add.w lr", true, false, {},
+                   thumb_linked_loop({0xe850, 0x3f00}, {0xf10e, 0x0e01},
+                                     {0x428b}, {0xe840, 0x2c00},
+                                     {0xf1bc, 0x0f00}, {0xe840, 0x7600},
+                                     {0x2e00})});
+  unsigned long id = generation;
+  for (const auto &form : forms) {
+    Fixture fixture{id++};
+    constexpr std::size_t loop_offset = 0x100;
+    constexpr std::size_t direct_offset = 0;
+    constexpr std::size_t indirect_offset = 0x80;
+    put_predecessors(fixture, form.thumb, direct_offset, indirect_offset,
+                     loop_offset);
+    std::size_t size;
+    if (form.thumb) {
+      size = form.halves.size() * 2U;
+      for (std::size_t index = 0; index < form.halves.size(); ++index)
+        fixture.code16(loop_offset + index * 2U, {form.halves[index]});
+    } else {
+      size = form.arm.size() * 4U;
+      for (std::size_t index = 0; index < form.arm.size(); ++index)
+        fixture.code32(loop_offset + index * 4U, {form.arm[index]});
+    }
+    std::vector<std::byte> code(size);
+    fixture.read_code(loop_offset, code);
+    const auto loop_key =
+        form.thumb ? key::t32_key(code_base + loop_offset)
+                   : key::a32_key(code_base + loop_offset);
+    const auto compiled =
+        ::uml::cpu::arm64::jit::testing::compile_a32_linked_block(loop_key, code);
+    if (!compiled.code.link_target_safe ||
+        compiled.code.guest_instructions < (form.pair ? 6U : 7U)) {
+      std::fprintf(stderr, "%s: the loop is not one fused run a block links to\n",
+                   form.name);
+      std::abort();
+    }
+    const auto start = [&](std::size_t offset, std::uint32_t expected) {
+      return start_state(
+          form.thumb, offset,
+          {{1, expected}, {2, 42}, {4, 1}, {5, 0x1234}, {6, 9}, {7, 43},
+           {8, data_base + 64}, {9, 2},
+           {10, (code_base + loop_offset) | (form.thumb ? 1U : 0U)}});
+    };
+    Stepper stepper{fixture, Fixture::task(form.thumb).pc};
+    // The loop is translated first, entered on its own and taking its store.
+    {
+      auto cpu = start_state(form.thumb, loop_offset,
+                             {{1, 41}, {2, 42}, {6, 9}, {7, 43}});
+      fixture.data32(0, 41);
+      fixture.data32(4, 7);
+      require(fixture.run(cpu, 4096).reason == ExitReason::system_call);
+    }
+    for (unsigned round = 0; round < 4U; ++round) {
+      for (const auto offset : {direct_offset, indirect_offset}) {
+        for (const bool holds : {true, false}) {
+          const auto native = linked_pass(fixture, stepper,
+                                          start(offset, holds ? 41U : 42U), 41, 7);
+          if (native.event != EngineEvent::system_call) {
+            std::fprintf(stderr, "%s: the pass did not reach the SVC (%d)\n",
+                         form.name, static_cast<int>(native.event));
+            std::abort();
+          }
+          Stepper control{fixture, Fixture::task(form.thumb).pc};
+          control.executor.set_single_step(true);
+          const auto semantic = linked_pass(fixture, control,
+                                            start(offset, holds ? 41U : 42U), 41, 7);
+          if (native.cpu.registers != semantic.cpu.registers ||
+              native.cpu.nzcv != semantic.cpu.nzcv ||
+              native.low != semantic.low || native.high != semantic.high ||
+              native.side != semantic.side || native.side != 0x1234U) {
+            std::fprintf(stderr,
+                         "%s (%s, %s, round %u): the state differs from the "
+                         "single-stepped control\n",
+                         form.name, offset == direct_offset ? "b" : "bx",
+                         holds ? "holds" : "fails", round);
+            for (unsigned index = 0; index < 15U; ++index)
+              if (native.cpu.registers[index] != semantic.cpu.registers[index])
+                std::fprintf(stderr, "  r%u: %llx, control %llx\n", index,
+                             static_cast<unsigned long long>(
+                                 native.cpu.registers[index]),
+                             static_cast<unsigned long long>(
+                                 semantic.cpu.registers[index]));
+            std::abort();
+          }
+          if (holds && round >= 2U && native.dispatches != 1U) {
+            std::fprintf(stderr, "%s: a pass that holds took %u dispatches\n",
+                         form.name, native.dispatches);
+            std::abort();
+          }
+        }
+      }
+    }
+  }
+}
+
+/* A fused run that a predecessor links to, on a page that is read-only: the
+ * run does not start (the store's translation for write fails first, so the
+ * block leaves for the exclusive helper before anything is written), the
+ * instructions run one at a time as the semantic path runs them, and the
+ * store faults with the registers the predecessor left in the hosts, written
+ * back as the control has them: the load, the `add`, the flags, the
+ * instructions retired and the fault's address and access.
+ * The chain is followed from the second pass on: the predecessor and the
+ * run's block start are one dispatch, which leaves for the helper. Each pass
+ * of the control is its own executor, and the native executor's reservation
+ * (left open by the store that faulted) is ended by a CLREX, or the next
+ * dispatches would track stores and not chain.
+ * Mutant: the exit to the exclusive helper of a linked run publishes no
+ * register, so the predecessor's r4 and r9 are lost. */
+void linked_cas_on_a_read_only_page(unsigned long generation) {
+  Fixture fixture{generation};
+  fixture.map_code_alias(0xffff'0000U);
+  // The kernel's page of helpers is readable and not writable; its word is
+  // zero, so the compare against r1 = 0 holds and the store is what faults.
+  constexpr std::uint32_t read_only = 0xffff'0800U;
+  constexpr std::size_t loop_offset = 0x40;
+  constexpr std::size_t direct_offset = 0;
+  constexpr std::size_t indirect_offset = 0x80;
+  put_predecessors(fixture, false, direct_offset, indirect_offset, loop_offset);
+  const auto loop =
+      arm_linked_loop(arm_ldrex_r3, 0xe284'4001U, arm_cmp_r3_r1, arm_strex_r12_r2,
+                      arm_cmp_r12_0, arm_strex_r6_r7, arm_cmp_r6_0);
+  for (std::size_t index = 0; index < loop.size(); ++index)
+    fixture.code32(loop_offset + index * 4U, {loop[index]});
+  std::vector<std::byte> code(loop.size() * 4U);
+  fixture.read_code(loop_offset, code);
+  require(::uml::cpu::arm64::jit::testing::compile_a32_linked_block(
+              key::a32_key(code_base + loop_offset), code)
+              .code.link_target_safe);
+
+  constexpr std::size_t clrex_offset = 0x1c0;
+  fixture.code32(clrex_offset, {arm_clrex, arm_svc});
+  Stepper native{fixture, Fixture::task(false).pc};
+  const auto start = [&](std::size_t offset) {
+    return start_state(false, offset,
+                       {{0, read_only}, {1, 0}, {2, 42}, {4, 1}, {5, 0x1234},
+                        {6, 9}, {7, 43}, {8, data_base + 64}, {9, 2},
+                        {10, code_base + loop_offset}});
+  };
+  // The loop is translated first, entered on its own and taking its store.
+  {
+    auto cpu = start_state(false, loop_offset, {{1, 41}, {2, 42}, {7, 43}});
+    fixture.data32(0, 41);
+    require(fixture.run(cpu, 4096).reason == ExitReason::system_call);
+  }
+  for (unsigned round = 0; round < 4U; ++round) {
+    for (const auto offset : {direct_offset, indirect_offset}) {
+      fixture.data32(64, 0);
+      const auto fused = run_outcome(fixture, native, start(offset), 0, 0,
+                                     nullptr, clrex_offset);
+      const auto side = fixture.read32(64);
+      fixture.data32(64, 0);
+      Stepper control{fixture, Fixture::task(false).pc};
+      control.executor.set_single_step(true);
+      const auto semantic = run_outcome(fixture, control, start(offset), 0);
+      require(!semantic.finished && semantic.event == EngineEvent::memory_fault);
+      require(semantic.fault_address == read_only && !semantic.fault_alignment);
+      require(side == 0x1234U && fixture.read32(64) == 0x1234U);
+      // The reservation after a store that faulted is not the architecture's
+      // to say (see cas_faults_match_semantic), so it is not compared.
+      require(fused.registers == semantic.registers && fused.pc == semantic.pc &&
+              fused.nzcv == semantic.nzcv && fused.memory == semantic.memory &&
+              fused.retired == semantic.retired && fused.event == semantic.event &&
+              fused.fault_address == semantic.fault_address &&
+              fused.fault_alignment == semantic.fault_alignment);
+      require(fused.registers[4] == 101U && fused.registers[9] == 200U);
+    }
+  }
+}
+
 } // namespace
 
 /* A 64-bit counter two threads increment with LDREXD, ADDS, ADC, STREXD, and
@@ -2781,6 +3136,8 @@ int main(int argc, char **argv) {
   ROW(store_free_entry_chains_into_stores(0x1a32'04a0));
   ROW(store_free_entry_under_a_reservation_tracks_the_store(0x1a32'04a1));
   ROW(exclusive_helper_waits_outside_the_publication(0x1a32'04a2));
+  ROW(linked_cas_on_a_read_only_page(0x1a32'7400));
+  ROW(linked_run_rolls_back_two_registers(0x1a32'7500));
 #undef ROW
   std::puts("arm64-jit-a32-exclusive: ok");
   return 0;
