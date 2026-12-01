@@ -55,9 +55,6 @@ const std::vector<ClassWord> &classes()
 		 * v2's own). */
 		{0xd503'305fU, "clrex", Guest::valid},
 		{0xd503'323fU, "dsb nxs", Guest::by_host},
-		{0xd50b'7b20U, "dc cvau, x0", Guest::valid},
-		{0xd50b'7e20U, "dc civac, x0", Guest::valid},
-		{0xd50b'7a20U, "dc cvac, x0", Guest::valid},
 		/* System registers it does not name. */
 		{0xd53b'e05fU, "mrs xzr, cntvct_el0", Guest::valid},
 		{0xd53b'e000U, "mrs x0, cntfrq_el0", Guest::valid},

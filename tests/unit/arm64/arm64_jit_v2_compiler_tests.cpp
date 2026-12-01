@@ -187,6 +187,10 @@ void these_words_are_lowered()
 		Word{0xd53b'421fU, "mrs xzr, nzcv"},
 		Word{0xd51b'4200U, "msr nzcv, x0"},
 		Word{0xd51b'421fU, "msr nzcv, xzr"},
+		Word{0xd50b'7b20U, "dc cvau, x0"},
+		Word{0xd50b'7a20U, "dc cvac, x0"},
+		Word{0xd50b'7e20U, "dc civac, x0"},
+		Word{0xd50b'7b3fU, "dc cvau, xzr"},
 	};
 	for (const auto &word : words) {
 		if (!v2::lowers(word.word))
@@ -204,7 +208,6 @@ void these_words_are_left_to_the_legacy_backend()
 		Word{0xd400'0002U, "hvc #0"},
 		Word{0xd400'0003U, "smc #0"},
 		Word{0xd440'0000U, "hlt #0"},
-		Word{0xd50b'7b20U, "dc cvau, x0"},
 		Word{0xd53b'e040U, "mrs x0, cntvct_el0"},
 		Word{0xd503'323fU, "dsb nxs"},
 		Word{0xd503'31ffU, "sb with a nonzero option"},

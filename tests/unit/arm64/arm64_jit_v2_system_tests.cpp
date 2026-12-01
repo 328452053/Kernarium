@@ -912,6 +912,65 @@ void a_unit_with_a_store_and_an_ic_ivau_is_tracked_while_a_reservation_is_held()
 	require(direct.v2.data == tracked.v2.data);
 }
 
+/* DC CVAU, DC CVAC and DC CIVAC, Xt. */
+constexpr std::array<std::uint32_t, 3> dc_clean_words{0xd50b'7b20U, 0xd50b'7a20U,
+						      0xd50b'7e20U};
+
+/* The words are no code in their unit: the unit holds the words around them,
+ * and the guest sees what the legacy backend gives it, whatever the register
+ * holds: an address the guest maps, one nothing maps, the null page, a tagged
+ * address, and the registers of the frame. None faults, and none leaves the
+ * note that IC IVAU does. */
+void dc_cvau_cvac_and_civac_are_nops_in_their_unit()
+{
+	for (const auto operation : dc_clean_words) {
+		for (const unsigned rt : {1U, 5U, 18U, 24U, 29U, 30U, 31U}) {
+			for (const std::uint64_t address :
+			     {data_base + 0x100, unmapped + 0x40, std::uint64_t{0},
+			      tag | (data_base + 0x100)}) {
+				auto cpu = initial_state();
+				if (rt != 31U)
+					cpu.registers[rt] = address;
+				const std::vector<std::uint32_t> words{
+					add_x0_one,
+					operation | rt,
+					add_x0_one,
+					svc,
+				};
+				require(v2::lowers(operation | rt) && !v2::ends_unit(operation | rt));
+				require(v2::unit_length(words) == 4);
+				arm64::unmapped_code_note().clear();
+				const auto result = both(words, cpu);
+				require(!arm64::has_unmapped_code_synchronization());
+				require(result.v2.event == Event::system_call &&
+					result.v2.executed == 4);
+				require(result.v2.cpu.registers[0] == cpu.registers[0] + 2U);
+				require_v2_ran(result.v2, 4);
+				/* The word is no break in the unit. */
+				require(result.v2.v2_counts.units == 1 &&
+					result.v2.v2_counts.zero_length == 0);
+			}
+		}
+	}
+}
+
+/* The word alone, and as the first and the last of a unit. */
+void a_dc_clean_word_alone_or_at_the_ends_of_a_unit_is_the_legacy_backends()
+{
+	for (const auto operation : dc_clean_words) {
+		const auto word = operation | 1U;
+		for (const auto &words : {std::vector<std::uint32_t>{word, svc},
+					  std::vector<std::uint32_t>{word, add_x0_one, svc},
+					  std::vector<std::uint32_t>{add_x0_one, word, svc},
+					  std::vector<std::uint32_t>{word, word, word, svc}}) {
+			const auto result = both(words, initial_state());
+			require(result.v2.event == Event::system_call);
+			require_v2_ran(result.v2, words.size());
+			require(result.v2.v2_counts.units == 1);
+		}
+	}
+}
+
 /* MRS Xt, NZCV and MSR NZCV, Xt. */
 [[nodiscard]] constexpr std::uint32_t mrs_nzcv(unsigned rt) noexcept
 {
@@ -1052,6 +1111,8 @@ void a_conditional_branch_reads_the_flags_msr_nzcv_wrote()
 	       (word & 0xffe0'001fU) == 0xd420'0000U ||  // brk
 	       system == 0xd50b'7520U ||                 // ic ivau
 	       system == 0xd53b'4200U || system == 0xd51b'4200U ||  // nzcv
+	       system == 0xd50b'7a20U || system == 0xd50b'7b20U ||  // dc cvac, cvau
+	       system == 0xd50b'7e20U ||                 // dc civac
 	       uml::cpu::arm64::detail::emulated_id_register(word);
 }
 
@@ -1116,7 +1177,8 @@ void the_system_lowering_decision_is_the_legacy_backends()
 				std::fprintf(stderr, "a neighbour differs at %08x\n", word);
 			require(v2::lowers(word) == lowered_system_class(word));
 		};
-		for (const auto near : {ic_ivau(0), ic_ivau(31), mrs_nzcv(0), msr_nzcv(31)}) {
+		for (const auto near : {ic_ivau(0), ic_ivau(31), mrs_nzcv(0), msr_nzcv(31),
+					0xd50b'7b20U, 0xd50b'7a3fU, 0xd50b'7e21U}) {
 			neighbour(near);
 			for (unsigned first = 0; first < 32; ++first) {
 				neighbour(near ^ (1U << first));
@@ -1166,6 +1228,8 @@ int main(int argc, char **argv)
 	ROW(ic_ivau_after_a_store_publishes_the_store_as_the_legacy_backend_does);
 	ROW(a_loop_of_ic_ivau_retires_what_the_legacy_backend_does);
 	ROW(a_unit_with_a_store_and_an_ic_ivau_is_tracked_while_a_reservation_is_held);
+	ROW(dc_cvau_cvac_and_civac_are_nops_in_their_unit);
+	ROW(a_dc_clean_word_alone_or_at_the_ends_of_a_unit_is_the_legacy_backends);
 	ROW(mrs_and_msr_nzcv_stay_in_the_unit_and_are_the_guests_flags);
 	ROW(nzcv_is_read_and_written_through_every_kind_of_register);
 	ROW(nzcv_survives_a_cold_exit_of_the_unit);

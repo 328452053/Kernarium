@@ -176,7 +176,9 @@ data-processing words, ADR, ADRP, the loads and stores (SIMD&FP, structure,
 ordered and atomic accesses and DC ZVA among them), the exclusive runs above,
 CRC32 and CRC32C of every size on a host that has them, the barriers and
 the system registers of the thread pointer, the floating-point state and the
-flags (NZCV, one host word each way, since a unit's flags are the host's), SVC
+flags (NZCV, one host word each way, since a unit's flags are the host's), DC CVAU, CVAC and CIVAC
+(no code, as in the legacy backend and the gadget engine: the word names an
+address and faults on none), SVC
 and BRK (each ends its unit in the exit of its
 event: the system call resumes after the SVC, the breakpoint at the BRK, both
 retire, and a unit whose entry charge fails runs neither), IC IVAU (it ends its

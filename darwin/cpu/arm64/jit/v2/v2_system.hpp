@@ -15,8 +15,11 @@ namespace uml::cpu::arm64::jit::v2 {
  * reads and writes of TPIDR_EL0, FPCR and FPSR, the system registers that
  * are constants (TPIDRRO_EL0, DCZID_EL0, CTR_EL0 and the identification
  * registers Linux emulates), NZCV (the flags are the host's inside a unit, so
- * the read and the write are one host word each), SVC and BRK, and IC IVAU,
- * and nothing else: every other
+ * the read and the write are one host word each), DC CVAU, CVAC and CIVAC
+ * (nothing: the guest's writes are already in the memory the code is read
+ * from, and the instruction names an address and faults on none, as in the
+ * legacy backend and the gadget engine), SVC and BRK, and IC IVAU, and
+ * nothing else: every other
  * system word ends the unit before it and is the legacy backend's. DC ZVA is
  * a store of its block and is lowered with the memory accesses
  * (v2_memory.hpp).
@@ -53,6 +56,8 @@ struct SystemForm final {
 		/* MRS and MSR of NZCV. */
 		nzcv_read,
 		nzcv_write,
+		/* DC CVAU, CVAC and CIVAC: no code. */
+		cache_clean,
 	};
 	Kind kind{Kind::barrier};
 	/* The transfer register Rt (31 is the zero register). */

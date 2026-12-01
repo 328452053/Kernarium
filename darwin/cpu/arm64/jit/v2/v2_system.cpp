@@ -65,6 +65,11 @@ constexpr std::uint32_t msr_fpsr = 0xd51b'4420U;
 constexpr std::uint32_t mrs_nzcv = 0xd53b'4200U;
 constexpr std::uint32_t msr_nzcv = 0xd51b'4200U;
 
+/* DC CVAU, DC CVAC and DC CIVAC, Xt, with Rt cleared. */
+constexpr std::uint32_t dc_cvac = 0xd50b'7a20U;
+constexpr std::uint32_t dc_cvau = 0xd50b'7b20U;
+constexpr std::uint32_t dc_civac = 0xd50b'7e20U;
+
 /* IC IVAU, Xt, with Rt cleared. */
 constexpr std::uint32_t ic_ivau = 0xd50b'7520U;
 
@@ -177,6 +182,11 @@ std::optional<SystemForm> decode_system(std::uint32_t word) noexcept
 		return form;
 	case msr_nzcv:
 		form.kind = Kind::nzcv_write;
+		return form;
+	case dc_cvac:
+	case dc_cvau:
+	case dc_civac:
+		form.kind = Kind::cache_clean;
 		return form;
 	case ic_ivau:
 		form.kind = Kind::code_synchronize;
@@ -313,6 +323,10 @@ void lower_system(UnitBuilder &unit, std::uint32_t word, const SystemForm &form,
 		unit.emit(msr_nzcv | source);
 		return;
 	}
+	case Kind::cache_clean:
+		/* Nothing: guest writes already reach the memory the code is read
+		 * from, and the word reads no register and takes no fault. */
+		return;
 	case Kind::supervisor_call:
 		/* The registers and flags go to CpuState in the exit's thunk, as
 		 * at every other. */
