@@ -556,8 +556,7 @@ A32Compiler::Flow A32Compiler::emit_dsp_multiply(const OpInfo &info) {
 
 A32Compiler::Flow A32Compiler::emit_parallel(const OpInfo &info) {
   const auto &o = cur().inst.operands;
-  if (info.mode == ParallelMode::saturating || o.d == 15 || o.n == 15 ||
-      o.m == 15)
+  if (parallel_through_helper(cur().inst))
     return emit_arith_through_helper();
   constexpr unsigned v_a = 0;
   constexpr unsigned v_b = 1;

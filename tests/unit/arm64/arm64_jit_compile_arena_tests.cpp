@@ -114,6 +114,19 @@ const std::array<std::vector<std::uint16_t>, 2> t32_blocks{{
 	{0x2001U, 0x3001U, 0x6801U, 0x6041U, 0xe002U},
 }};
 
+/* Groups of accesses that share a probe of the TLB, both slots of a block at
+ * once: loads through one base and stores through another, interleaved. */
+const std::vector<std::uint32_t> a32_grouped{
+	0xe5901000U /* ldr r1, [r0] */, 0xe5842000U /* str r2, [r4] */,
+	0xe5903004U /* ldr r3, [r0, #4] */, 0xe5845004U /* str r5, [r4, #4] */,
+	0xe5906008U /* ldr r6, [r0, #8] */, 0xe5847008U /* str r7, [r4, #8] */,
+	0xe12fff1eU /* bx lr */};
+const std::vector<std::uint16_t> t32_grouped{
+	0x6801U /* ldr r1, [r0] */, 0x6023U /* str r3, [r4] */,
+	0x6842U /* ldr r2, [r0, #4] */, 0x6065U /* str r5, [r4, #4] */,
+	0x6886U /* ldr r6, [r0, #8] */, 0x60a7U /* str r7, [r4, #8] */,
+	0x4770U /* bx lr */};
+
 std::vector<std::byte> bytes_of(const std::vector<std::uint32_t> &words)
 {
 	std::vector<std::byte> bytes(words.size() * sizeof(std::uint32_t));
@@ -235,11 +248,22 @@ void a_compilation_that_fits_the_arena_allocates_nothing()
 		require(!result.translation.words.empty());
 		require(allocations == 0,
 			"an AArch32 compilation in the arena allocated from the heap");
+		return result;
 	};
 	for (const auto &block : a32_blocks)
 		check_aarch32(arm64::aarch32::a32_key(0x10000), bytes_of(block));
 	for (const auto &block : t32_blocks)
 		check_aarch32(arm64::aarch32::t32_key(0x10000), bytes_of(block));
+	/* The planning of the groups takes nothing from the heap either, and
+	 * both of the slots are in use. */
+	const auto a32 = check_aarch32(arm64::aarch32::a32_key(0x10000),
+		bytes_of(a32_grouped));
+	require(a32.grouped_leaders == 2 && a32.grouped_followers == 4,
+		"the A32 block's two groups were not planned");
+	const auto t32 = check_aarch32(arm64::aarch32::t32_key(0x10000),
+		bytes_of(t32_grouped));
+	require(t32.grouped_leaders == 2 && t32.grouped_followers == 4,
+		"the T32 block's two groups were not planned");
 }
 
 void an_arena_that_is_too_small_still_compiles_the_same_block()

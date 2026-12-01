@@ -39,6 +39,10 @@ struct Result final {
    * T32 (aarch32::isa_unit_bytes of the key's ISA). The translation's
    * guest_instructions counts instructions. */
   std::size_t guest_units{};
+  /* The leaders and the followers of the groups the translation probes for
+   * (what a test reads to know a group was planned). */
+  std::size_t grouped_leaders{};
+  std::size_t grouped_followers{};
 };
 
 /* The AArch32 compiler of the JIT: a block of A32 or T32
@@ -174,6 +178,65 @@ private:
     bool fold{};
   };
 
+  /* A group of accesses one probe of the TLB serves (plan_probe_groups): the
+   * leader probes the page of the group's lowest byte and, when the whole
+   * span lies in it, leaves the host pointer of that byte in a slot (x21, or
+   * the unused word at [sp, #120] of the frame); each follower finds it
+   * there. A zero slot means the span straddles a page and the follower
+   * probes for itself. */
+  enum class ProbeRole : std::uint8_t { none, leader, follower };
+  struct ProbeEntry final {
+    ProbeRole role{ProbeRole::none};
+    std::uint8_t slot{};
+    std::uint8_t base{};
+    bool store{};
+    /* The follower's alignment follows from the leader's, which was checked. */
+    bool align_proven{};
+    /* The bytes of the group, and this access's lowest byte (a leader's: the
+     * offset of the pointer the probe computes from the access's own) from
+     * the group's. */
+    std::uint16_t span{};
+    std::uint16_t disp{};
+    std::uint16_t bytes{};
+    /* The access's displacement from its base register as it stands. */
+    std::int32_t offset{};
+  };
+
+  /* The leader's miss: the span straddles a page (the slot is cleared and the
+   * leader probes as an access of its own) or the page is not in the TLB
+   * (refilled for the leader's address, which is the one that may fault). */
+  struct LeaderColdPath final {
+    Arm64Emitter::Label label;
+    Arm64Emitter::Label continuation;
+    Arm64Emitter::Label slow;
+    unsigned address;
+    ::uml::memory::Access access;
+    std::uint8_t slot;
+    std::uint16_t span;
+    std::uint16_t rel;
+    std::size_t bytes;
+    unsigned aligned;
+    std::optional<Arm64Emitter::Label> crossing;
+  };
+
+  /* A follower whose slot is zero: the access as an ungrouped one would be,
+   * from the base register as it stood at the follower. */
+  struct FollowerColdPath final {
+    Arm64Emitter::Label label;
+    Arm64Emitter::Label continuation;
+    Arm64Emitter::Label slow;
+    ::uml::memory::Access access;
+    std::uint8_t base;
+    std::uint8_t host;
+    bool in_host;
+    bool align_check;
+    std::uint8_t align;
+    std::int32_t offset;
+    std::size_t bytes;
+    unsigned aligned;
+    std::optional<Arm64Emitter::Label> crossing;
+  };
+
   /* A host register holding a W value and, for a destination, how it is
    * committed. */
   struct Dest final {
@@ -274,6 +337,7 @@ private:
   void exit_direct(std::uint64_t target_key, std::uint8_t it,
                    std::size_t count);
   void exit_indirect(unsigned key_register);
+  void restore_link_selector();
   void exit_continue_at(std::uint64_t pc_key, std::uint8_t it,
                         std::size_t count);
   [[nodiscard]] Arm64Emitter::Label cold_exit(ColdPath::Kind kind);
@@ -346,14 +410,49 @@ private:
                       std::optional<Arm64Emitter::Label> crossing =
                           std::nullopt,
                       unsigned aligned = 0, bool fold = false);
+  /* emit_translate for an access that is not the leader of a group. */
+  void emit_translate_plain(unsigned address, ::uml::memory::Access access,
+                            Arm64Emitter::Label slow,
+                            Arm64Emitter::Label fault, std::size_t bytes,
+                            std::optional<Arm64Emitter::Label> crossing,
+                            unsigned aligned, bool fold);
+  void emit_translate_leader(unsigned address, ::uml::memory::Access access,
+                             Arm64Emitter::Label slow,
+                             Arm64Emitter::Label fault, std::size_t bytes,
+                             std::optional<Arm64Emitter::Label> crossing,
+                             unsigned aligned, const ProbeEntry &entry);
+  /* A follower's address, in x8, from its group's slot; its alignment is
+   * checked here unless the leader's proves it. */
+  void emit_follower(Arm64Emitter::Label slow, unsigned align,
+                     std::size_t bytes, ::uml::memory::Access access,
+                     std::optional<Arm64Emitter::Label> crossing,
+                     unsigned aligned, const ProbeEntry &entry);
+  void emit_leader_cold(const LeaderColdPath &path);
+  void emit_follower_cold(const FollowerColdPath &path);
+  /* Fixes the groups of the block (a32_probe_group.cpp). */
+  void plan_probe_groups();
+  [[nodiscard]] const ProbeEntry *probe_entry() const noexcept {
+    return count_ < probe_groups_.size() &&
+                   probe_groups_[count_].role != ProbeRole::none
+               ? &probe_groups_[count_]
+               : nullptr;
+  }
+  /* The instruction being lowered is what the plan assumed of it. */
+  void verify_probe_entry(const ProbeEntry &entry, unsigned base, bool store,
+                          std::size_t bytes, std::int64_t offset) const;
+  /* A load of a register that is the base of an open group, which the plan
+   * did not expect, would leave the slot stale: it aborts. */
+  void audit_probe_write(unsigned guest) const;
+  /* Adds to a counter of the memory traffic when the translation counts it
+   * (the measurement build). It uses x10 and no flag. */
+  void count_traffic(std::size_t field, unsigned amount = 1U);
+  /* def for the write to a group's base that the plan expects (a constant
+   * writeback). */
+  [[nodiscard]] Dest def_planned(unsigned r, bool reads_old, unsigned fallback);
   /* x1 takes the page number of `address` and x0 the TLB entry's address. */
   void emit_tlb_index(unsigned address);
   void emit_translation_cold(const TranslationColdPath &path);
   void emit_crossing_cold(const CrossingColdPath &path);
-  /* Where the translation counts what it executes (JitChainState): add
-   * `amount` to the word at `field`. Nothing is emitted unless the
-   * measurement build's executor asked for the counts. */
-  void count_traffic(std::size_t field, unsigned amount = 1U);
   void emit_alignment_check(unsigned address, unsigned alignment,
                             Arm64Emitter::Label slow);
   /* The address of a single or paired transfer in x8 (the base for a
@@ -609,7 +708,24 @@ private:
   ArenaVector<ColdPath> cold_;
   ArenaVector<TranslationColdPath> translation_cold_;
   ArenaVector<CrossingColdPath> crossing_cold_;
+  ArenaVector<LeaderColdPath> leader_cold_;
+  ArenaVector<FollowerColdPath> follower_cold_;
   ArenaVector<FloatColdPath> float_cold_;
+  /* The plan of the groups (plan_probe_groups), by instruction. */
+  std::array<ProbeEntry, maximum_block_instructions> probe_groups_{};
+  /* The bases of the groups open before each instruction, as a mask of the
+   * core registers. */
+  std::array<std::uint16_t, maximum_block_instructions> probe_bases_{};
+  /* The translation uses x21 for a group, so every linked exit puts the
+   * link selector back first. */
+  bool x21_used_{};
+  /* The leaders and followers of the plan: Result's counts. */
+  std::size_t grouped_leaders_{};
+  std::size_t grouped_followers_{};
+  /* Set while the lowering writes the base register the way the plan
+   * expects: a constant writeback. */
+  bool planned_write_{};
+  bool count_memory_traffic_{};
   /* The index of the VMRS APSR_nzcv, FPSCR whose flags the host NZCV already
    * holds, because the VCMP before it left them there and nothing came
    * between. */
@@ -666,7 +782,6 @@ private:
   std::array<std::uint8_t, 2 * d_shadow_limit> exit_pending_{};
   std::size_t exit_pending_count_{};
   bool exit_pending_set_{};
-  bool count_memory_traffic_{};
   bool looping_{};
   LoopPlan plan_{};
   Arm64Emitter::Label loop_head_{};

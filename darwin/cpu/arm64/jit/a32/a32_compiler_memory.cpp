@@ -25,6 +25,7 @@
 #include "memory/tlb.hpp"
 
 #include <bit>
+#include <cstdlib>
 
 namespace uml::cpu::arm64::jit::a32 {
 
@@ -34,6 +35,14 @@ using aarch32::SRType;
 namespace {
 
 constexpr unsigned writeback_m = 1;
+
+/* An immediate displacement as the plan of the groups reads it. */
+std::int64_t signed_offset(bool add, std::uint32_t imm) noexcept {
+  return add ? static_cast<std::int64_t>(imm) : -static_cast<std::int64_t>(imm);
+}
+/* The word of the frame that holds the second group's slot (a free one of
+ * the extended frame, jit_emitter.cpp). */
+constexpr unsigned slot_one_offset = 120;
 
 } // namespace
 
@@ -56,6 +65,23 @@ void A32Compiler::emit_translate(unsigned address, Access access,
                                  unsigned aligned, bool fold) {
   count_traffic(offsetof(JitChainState, memory_accesses));
   count_traffic(offsetof(JitChainState, tlb_probes_hot));
+  if (const auto *entry = probe_entry();
+      entry != nullptr && entry->role == ProbeRole::leader) {
+    /* A grouped access takes the host pointer, not the delta of a fold. */
+    if (fold)
+      std::abort();
+    emit_translate_leader(address, access, fallback, fault, bytes, crossing,
+                          aligned, *entry);
+    return;
+  }
+  emit_translate_plain(address, access, fallback, fault, bytes, crossing,
+                       aligned, fold);
+}
+
+void A32Compiler::emit_translate_plain(
+    unsigned address, Access access, Arm64Emitter::Label fallback,
+    Arm64Emitter::Label fault, std::size_t bytes,
+    std::optional<Arm64Emitter::Label> crossing, unsigned aligned, bool fold) {
   const auto crossing_target = crossing.value_or(fallback);
   /* The register whose page the entry's tag is compared with. */
   [[maybe_unused]] unsigned tag_address = address;
@@ -189,6 +215,185 @@ void A32Compiler::emit_translation_cold(const TranslationColdPath &path) {
     emitter_.move_x(path.address, 0);
     emitter_.compare_zero(path.fault, path.address, true, false);
   }
+  emitter_.branch(path.continuation);
+}
+
+/* The leader of a group probes for all of it (see a32_probe_group.cpp): the
+ * entry of the page of the group's lowest byte, compared with the tag of its
+ * highest. A hit proves that every byte of every member is in the page, so
+ * the leader leaves the host pointer of the lowest byte in the group's slot
+ * for the followers and takes its own host pointer, as an ungrouped access
+ * does. The group's lowest byte is rel bytes below the leader's. */
+void A32Compiler::emit_translate_leader(
+    unsigned address, Access access, Arm64Emitter::Label slow,
+    Arm64Emitter::Label fault, std::size_t bytes,
+    std::optional<Arm64Emitter::Label> crossing, unsigned aligned,
+    const ProbeEntry &entry) {
+  (void)fault;
+  constexpr unsigned base_scratch = 16;
+  const unsigned base_va = entry.disp == 0U ? address : base_scratch;
+  if (entry.disp != 0U)
+    emit(enc::sub_i(base_scratch, address, entry.disp));
+  emitter_.add_immediate(1, base_va, static_cast<unsigned>(entry.span - 1U));
+  const unsigned page_offset = access == Access::write ? 16U : 0U;
+  const auto cold = emitter_.make_label();
+  const auto complete = emitter_.make_label();
+  emitter_.ubfm(0, base_va, page_shift,
+                page_shift + ::uml::memory::tlb_index_bits - 1U);
+  emitter_.add_shifted(0, 14, 0, 5);
+  emitter_.load_pair_x(2, 9, 0, page_offset);
+  emitter_.emit(0xca40'0042U | (page_shift << 10) |
+                (1U << 16)); // eor x2, x2, x1, lsr #12
+  emitter_.compare_zero(cold, 2, true, true);
+  if (entry.slot == 0U) {
+    emitter_.add_shifted(21, base_va, 9, 0);
+    if (entry.disp == 0U)
+      emitter_.move_x(address, 21);
+    else
+      emitter_.add_shifted(address, address, 9, 0);
+  } else if (entry.disp == 0U) {
+    emitter_.add_shifted(address, address, 9, 0);
+    emitter_.store_x(address, 31, slot_one_offset);
+  } else {
+    emitter_.add_shifted(0, base_va, 9, 0);
+    emitter_.store_x(0, 31, slot_one_offset);
+    emitter_.add_shifted(address, address, 9, 0);
+  }
+  emitter_.bind(complete);
+  leader_cold_.push_back({
+      .label = cold,
+      .continuation = complete,
+      .slow = slow,
+      .address = address,
+      .access = access,
+      .slot = entry.slot,
+      .span = entry.span,
+      .rel = entry.disp,
+      .bytes = bytes,
+      .aligned = aligned,
+      .crossing = crossing,
+  });
+}
+
+/* The leader's miss. A span that straddles a page cannot be proven by one
+ * probe: the slot is cleared, so each follower probes for itself, and the
+ * leader translates as an access of its own (staging a load that crosses,
+ * as it would ungrouped). Otherwise the page is not in the TLB and is filled
+ * for the leader's own address, the one that may fault. */
+void A32Compiler::emit_leader_cold(const LeaderColdPath &path) {
+  emitter_.bind(path.label);
+  const unsigned base_va = path.rel == 0U ? path.address : 16U;
+  const auto straddle = emitter_.make_label();
+  emitter_.ubfm(0, base_va, 0, page_shift - 1);
+  emitter_.add_immediate(0, 0, static_cast<unsigned>(path.span - 1U));
+  emitter_.test_zero(straddle, 0, page_shift, true);
+
+  count_traffic(offsetof(JitChainState, tlb_refills));
+  const unsigned write = path.access == Access::write ? 1U : 0U;
+  if (!refill_tail_[write])
+    refill_tail_[write] = emitter_.make_label();
+  emitter_.move_x(1, path.address);
+  emitter_.branch_link(*refill_tail_[write]);
+  emitter_.compare_zero(path.slow, 0, true, false);
+  if (path.slot == 0U) {
+    if (path.rel == 0U)
+      emitter_.move_x(21, 0);
+    else
+      emitter_.subtract_immediate(21, 0, path.rel);
+  } else if (path.rel == 0U) {
+    emitter_.store_x(0, 31, slot_one_offset);
+  } else {
+    emitter_.subtract_immediate(1, 0, path.rel);
+    emitter_.store_x(1, 31, slot_one_offset);
+  }
+  emitter_.move_x(path.address, 0);
+  emitter_.branch(path.continuation);
+
+  emitter_.bind(straddle);
+  if (path.slot == 0U)
+    emitter_.move_x(21, 31);
+  else
+    emitter_.store_x(31, 31, slot_one_offset);
+  count_traffic(offsetof(JitChainState, tlb_probes_cold));
+  emit_translate_plain(path.address, path.access, path.slow, path.slow,
+                       path.bytes, path.crossing, path.aligned, false);
+  emitter_.branch(path.continuation);
+}
+
+/* A follower takes its host pointer from its group's slot: the pointer of
+ * the group's lowest byte, which the leader proved and left, plus the
+ * follower's distance from it. A zero slot is a straddle (emit_leader_cold):
+ * the follower is then an access of its own (emit_follower_cold). The
+ * alignment of an access the leader's does not prove is tested here, on the
+ * host pointer, which has the guest address's low bits. */
+void A32Compiler::emit_follower(Arm64Emitter::Label slow, unsigned align,
+                                std::size_t bytes, Access access,
+                                std::optional<Arm64Emitter::Label> crossing,
+                                unsigned aligned, const ProbeEntry &entry) {
+  count_traffic(offsetof(JitChainState, memory_accesses));
+  const auto cold = emitter_.make_label();
+  const auto ready = emitter_.make_label();
+  if (entry.slot == 0U) {
+    emitter_.compare_zero(cold, 21, true, false);
+    if (entry.disp == 0U)
+      emitter_.move_x(address_register, 21);
+    else
+      emitter_.add_immediate(address_register, 21, entry.disp);
+  } else {
+    emitter_.load_x(address_register, 31, slot_one_offset);
+    emitter_.compare_zero(cold, address_register, true, false);
+    if (entry.disp != 0U)
+      emitter_.add_immediate(address_register, address_register, entry.disp);
+  }
+  const bool align_check = align > 1U && !entry.align_proven;
+  if (align_check)
+    emit_alignment_check(address_register, align, slow);
+  emitter_.bind(ready);
+  FollowerColdPath path{
+      .label = cold,
+      .continuation = ready,
+      .slow = slow,
+      .access = access,
+      .base = entry.base,
+      .host = 0,
+      .in_host = false,
+      .align_check = align_check,
+      .align = static_cast<std::uint8_t>(align),
+      .offset = entry.offset,
+      .bytes = bytes,
+      .aligned = aligned,
+      .crossing = crossing,
+  };
+  /* The base as the access would read it: in its host register if it has
+   * one, else from the CpuState. */
+  if (const auto slot = find_gpr_slot(entry.base, false);
+      slot && gpr_slots_[*slot].loaded) {
+    path.in_host = true;
+    path.host = static_cast<std::uint8_t>(gpr_host(*slot));
+  }
+  follower_cold_.push_back(path);
+}
+
+void A32Compiler::emit_follower_cold(const FollowerColdPath &path) {
+  emitter_.bind(path.label);
+  count_traffic(offsetof(JitChainState, tlb_probes_cold));
+  unsigned source = path.host;
+  if (!path.in_host) {
+    emitter_.load_w(address_register, 15, register_offset(path.base, false));
+    source = address_register;
+  }
+  if (path.offset > 0)
+    emit(enc::add_i(address_register, source,
+                    static_cast<unsigned>(path.offset)));
+  else if (path.offset < 0)
+    emit(enc::sub_i(address_register, source,
+                    static_cast<unsigned>(-path.offset)));
+  else if (source != address_register)
+    emit(enc::mov(address_register, source));
+  if (path.align_check)
+    emit_alignment_check(address_register, path.align, path.slow);
+  emit_translate_plain(address_register, path.access, path.slow, path.slow,
+                       path.bytes, path.crossing, path.aligned, false);
   emitter_.branch(path.continuation);
 }
 
@@ -340,7 +545,7 @@ void A32Compiler::form_address(const Transfer &transfer) {
  * from the registers as they stand now (a load's destination is never the
  * offset register: that case takes the helper). */
 void A32Compiler::write_back(const Transfer &transfer) {
-  const auto dest = def(transfer.n, true, fallback_m);
+  const auto dest = def_planned(transfer.n, true, fallback_m);
   const unsigned host = dest.native.host;
   if (!transfer.register_offset) {
     if (transfer.imm != 0U)
@@ -373,23 +578,35 @@ A32Compiler::Flow A32Compiler::emit_single(const Transfer &transfer) {
     mark_direct_memory_write();
   const auto slow = cold_exit(ColdPath::Kind::slow);
   const auto fault = slow;
-  form_address(transfer);
-  /* A load-acquire and a store-release fault unless aligned to the size; the
-   * helper reports it. */
-  if (transfer.ordered)
-    emit_alignment_check(address_register, transfer.bytes, slow);
+  const auto *group = probe_entry();
+  if (group != nullptr)
+    verify_probe_entry(*group, transfer.n, store, transfer.bytes,
+                       transfer.index ? signed_offset(transfer.add, transfer.imm)
+                                      : 0);
   /* The access adds the translation's delta itself, [x9, w8, uxtw], where a
    * form exists: not for the acquire and release forms, nor for a store that
-   * records the host pointer or whose value is read into x9. */
+   * records the host pointer or whose value is read into x9, nor for one that
+   * a group probes for. */
   const bool fold =
-      !transfer.ordered &&
+      group == nullptr && !transfer.ordered &&
       !(store && (transfer.t == 15U ||
                   (track_direct_stores_ &&
                    count_ < maximum_block_instructions)));
-  emit_translate(address_register, store ? Access::write : Access::read, slow,
-                 fault, transfer.bytes, std::nullopt,
-                 transfer.ordered ? static_cast<unsigned>(transfer.bytes) : 0U,
-                 fold);
+  if (group != nullptr && group->role == ProbeRole::follower) {
+    emit_follower(slow, 1U, transfer.bytes,
+                  store ? Access::write : Access::read, std::nullopt, 0U,
+                  *group);
+  } else {
+    form_address(transfer);
+    /* A load-acquire and a store-release fault unless aligned to the size; the
+     * helper reports it. */
+    if (transfer.ordered)
+      emit_alignment_check(address_register, transfer.bytes, slow);
+    emit_translate(address_register, store ? Access::write : Access::read, slow,
+                   fault, transfer.bytes, std::nullopt,
+                   transfer.ordered ? static_cast<unsigned>(transfer.bytes) : 0U,
+                   fold);
+  }
   const unsigned size_field = transfer.bytes == 1U ? 0U
                               : transfer.bytes == 2U ? 1U
                                                      : 2U;
@@ -473,12 +690,27 @@ A32Compiler::Flow A32Compiler::emit_pair(const Transfer &transfer) {
     mark_direct_memory_write();
   const auto slow = cold_exit(ColdPath::Kind::slow);
   const auto fault = slow;
-  form_address(transfer);
-  /* MemA: a doubleword transfer faults unless word aligned; the helper
-   * reports it. */
-  emit_alignment_check(address_register, 4, slow);
-  emit_translate(address_register, store ? Access::write : Access::read, slow,
-                 fault, 8);
+  if (const auto *group = probe_entry(); group != nullptr) {
+    verify_probe_entry(*group, transfer.n, store, 8U,
+                       transfer.index ? signed_offset(transfer.add, transfer.imm)
+                                      : 0);
+    if (group->role == ProbeRole::follower) {
+      emit_follower(slow, 4U, 8U, store ? Access::write : Access::read,
+                    std::nullopt, 0U, *group);
+    } else {
+      form_address(transfer);
+      emit_alignment_check(address_register, 4, slow);
+      emit_translate(address_register, store ? Access::write : Access::read,
+                     slow, fault, 8);
+    }
+  } else {
+    form_address(transfer);
+    /* MemA: a doubleword transfer faults unless word aligned; the helper
+     * reports it. */
+    emit_alignment_check(address_register, 4, slow);
+    emit_translate(address_register, store ? Access::write : Access::read, slow,
+                   fault, 8);
+  }
   if (store) {
     track_direct_store(address_register, 8);
     const unsigned first = use(transfer.t, fallback_n);
@@ -510,25 +742,40 @@ A32Compiler::Flow A32Compiler::emit_multiple(const Transfer &transfer) {
     mark_direct_memory_write();
   const auto slow = cold_exit(ColdPath::Kind::slow);
   const auto fault = slow;
-  const unsigned n = use(transfer.n, fallback_n);
-  switch (transfer.mode) {
-  case Transfer::Mode::ia:
-    if (n != address_register)
-      emit(enc::mov(address_register, n));
-    break;
-  case Transfer::Mode::ib:
-    emit(enc::add_i(address_register, n, 4));
-    break;
-  case Transfer::Mode::da:
-    emit(enc::sub_i(address_register, n, span - 4U));
-    break;
-  case Transfer::Mode::db:
-    emit(enc::sub_i(address_register, n, span));
-    break;
+  const auto *group = probe_entry();
+  if (group != nullptr) {
+    const std::int64_t offset =
+        transfer.mode == Transfer::Mode::ia   ? 0
+        : transfer.mode == Transfer::Mode::ib ? 4
+        : transfer.mode == Transfer::Mode::da
+            ? -static_cast<std::int64_t>(span) + 4
+            : -static_cast<std::int64_t>(span);
+    verify_probe_entry(*group, transfer.n, store, span, offset);
   }
-  emit_alignment_check(address_register, 4, slow);
-  emit_translate(address_register, store ? Access::write : Access::read, slow,
-                 fault, span);
+  if (group != nullptr && group->role == ProbeRole::follower) {
+    emit_follower(slow, 4U, span, store ? Access::write : Access::read,
+                  std::nullopt, 0U, *group);
+  } else {
+    const unsigned n = use(transfer.n, fallback_n);
+    switch (transfer.mode) {
+    case Transfer::Mode::ia:
+      if (n != address_register)
+        emit(enc::mov(address_register, n));
+      break;
+    case Transfer::Mode::ib:
+      emit(enc::add_i(address_register, n, 4));
+      break;
+    case Transfer::Mode::da:
+      emit(enc::sub_i(address_register, n, span - 4U));
+      break;
+    case Transfer::Mode::db:
+      emit(enc::sub_i(address_register, n, span));
+      break;
+    }
+    emit_alignment_check(address_register, 4, slow);
+    emit_translate(address_register, store ? Access::write : Access::read, slow,
+                   fault, span);
+  }
   if (store)
     track_direct_store(address_register, span);
   unsigned offset = 0;
@@ -552,7 +799,7 @@ A32Compiler::Flow A32Compiler::emit_multiple(const Transfer &transfer) {
     offset += 4U;
   }
   if (transfer.wback) {
-    const auto dest = def(transfer.n, true, fallback_m);
+    const auto dest = def_planned(transfer.n, true, fallback_m);
     const unsigned host = dest.native.host;
     const bool up = transfer.mode == Transfer::Mode::ia ||
                     transfer.mode == Transfer::Mode::ib;

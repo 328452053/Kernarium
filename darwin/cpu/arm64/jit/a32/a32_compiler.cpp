@@ -51,6 +51,8 @@ A32Compiler::A32Compiler(void *link_context, LinkResolver link_resolver,
       cold_{ArenaAllocator<ColdPath>{arena}},
       translation_cold_{ArenaAllocator<TranslationColdPath>{arena}},
       crossing_cold_{ArenaAllocator<CrossingColdPath>{arena}},
+      leader_cold_{ArenaAllocator<LeaderColdPath>{arena}},
+      follower_cold_{ArenaAllocator<FollowerColdPath>{arena}},
       float_cold_{ArenaAllocator<FloatColdPath>{arena}},
       track_direct_stores_{track_direct_stores},
       profile_{decode_profile(host_capabilities())} {
@@ -171,6 +173,7 @@ Result A32Compiler::compile(const Request &request) {
   if (kept_gprs_)
     load_kept_gprs();
   const auto internal_entry_word = emitter_.size();
+  plan_probe_groups();
   emit_block();
   const auto instructions = count_;
   const auto hot_words = emitter_.size();
@@ -193,6 +196,8 @@ Result A32Compiler::compile(const Request &request) {
   translation.native_fp = native_fp_;
   translation.guest_illegal = guest_illegal_;
   result.guest_units = units_consumed_;
+  result.grouped_leaders = grouped_leaders_;
+  result.grouped_followers = grouped_followers_;
   return result;
 }
 
@@ -597,6 +602,7 @@ void A32Compiler::exit_direct(std::uint64_t target_key, std::uint8_t it,
     exit_continue_at(target_key, it, count);
     return;
   }
+  restore_link_selector();
   emit_linked_exit(target_key, count);
 }
 
@@ -610,8 +616,17 @@ void A32Compiler::exit_indirect(unsigned key_register) {
     return_constant(Event::continued, count_ + 1U);
     return;
   }
+  restore_link_selector();
   emit_indirect_linked_exit(key_register, false, key_of(cur()), count_ + 1U,
                             IndirectTargetTable::aarch32);
+}
+
+/* A group of the translation may have left a pointer in x21, which holds the
+ * link selector for the linked exits; a translation without one does not
+ * touch it. */
+void A32Compiler::restore_link_selector() {
+  if (x21_used_)
+    emitter_.load_b(21, 19, offsetof(JitChainState, link_selector));
 }
 
 void A32Compiler::emit_code_change_check() {

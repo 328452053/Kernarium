@@ -64,6 +64,10 @@ compile_block(std::uint64_t pc,
 struct A32Compilation final {
   CompiledCode code;
   std::size_t guest_units{};
+  /* The leaders and the followers of the groups of accesses that share a
+   * probe of the TLB. */
+  std::size_t grouped_leaders{};
+  std::size_t grouped_followers{};
 };
 [[nodiscard]] A32Compilation
 compile_a32_block(std::uint64_t key, std::span<const std::byte> bytes,

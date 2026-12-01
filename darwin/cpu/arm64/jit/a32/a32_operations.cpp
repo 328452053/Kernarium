@@ -138,6 +138,12 @@ bool is_library_form(aarch32::Form form) noexcept {
   }
 }
 
+bool parallel_through_helper(const aarch32::Instruction &inst) noexcept {
+  const auto &o = inst.operands;
+  return op_info(inst.form).mode == ParallelMode::saturating || o.d == 15 ||
+         o.n == 15 || o.m == 15;
+}
+
 bool ends_block(const aarch32::Instruction &inst) noexcept {
   if (inst.status == aarch32::Status::undefined)
     return true;

@@ -82,9 +82,18 @@ A32Compiler::Dest A32Compiler::def(unsigned r, bool reads_old,
     return {{fallback, false}, 15U};
   if (probing_)
     ++uses_[r];
+  audit_probe_write(r);
   if (predicated_)
     return {{predicated_result, false}, r};
   return {write_native_gpr(r, false, reads_old, fallback), r};
+}
+
+A32Compiler::Dest A32Compiler::def_planned(unsigned r, bool reads_old,
+                                           unsigned fallback) {
+  planned_write_ = true;
+  const auto dest = def(r, reads_old, fallback);
+  planned_write_ = false;
+  return dest;
 }
 
 void A32Compiler::done(const Dest &dest) {

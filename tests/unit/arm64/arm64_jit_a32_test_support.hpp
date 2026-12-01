@@ -91,11 +91,12 @@ public:
   /* Page `page` of the data again at `address` (data_pages permitting), so a
    * test can put two pages next to each other in the guest that are not next
    * to each other in the host. */
-  void map_data_alias(std::uint32_t address, std::size_t page) {
+  void map_data_alias(std::uint32_t address, std::size_t page,
+                      int protection = PROT_READ | PROT_WRITE) {
     require(darwin_uml_static_vm_map_generation(
                 generation_, reinterpret_cast<void *>(std::uintptr_t{address}),
-                data_.descriptor(), page * guest_page, guest_page,
-                PROT_READ | PROT_WRITE, 1, 1) == 0);
+                data_.descriptor(), page * guest_page, guest_page, protection,
+                1, 1) == 0);
   }
   void code_byte(std::size_t offset, std::byte value) {
     code_.put(offset, std::span{&value, 1});
