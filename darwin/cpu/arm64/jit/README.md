@@ -220,6 +220,16 @@ Every other word, a guest in an SME mode, a single step and trapped floating
 point run on the legacy backend, which compiles a block from the PC that v2
 hands over; so does AArch32.
 
+## Software TLB
+
+Both A64 backends and AArch32 share the executor's one TLB
+([`darwin/memory/tlb.hpp`](../../../memory/tlb.hpp)). A miss is filled through
+the executor's execution context (`Tlb::execution_context`), which the
+executor sets when it makes the context for a generation and clears before it
+drops one, as the gadget engine does: the page is resolved in the generation's
+own state while the context is entered, not through the calling thread's
+address space.
+
 ## Streaming mode
 
 The JIT follows the streaming-mode rules that the

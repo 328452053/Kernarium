@@ -245,6 +245,9 @@ public:
 	cache_validation_diagnostics() const noexcept;
 	[[nodiscard]] JitIndirectLinkDiagnostics
 	indirect_link_diagnostics() const noexcept;
+	/* Whether a miss in the executor's TLB is filled through the execution
+	 * context the executor holds (once one was made: begin_execution). */
+	[[nodiscard]] bool tlb_fills_through_execution_context() const noexcept;
 #endif
 
 private:

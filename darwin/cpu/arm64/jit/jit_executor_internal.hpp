@@ -96,6 +96,7 @@ public:
   cache_validation_diagnostics() const noexcept;
   [[nodiscard]] JitIndirectLinkDiagnostics
   indirect_link_diagnostics() const noexcept;
+  [[nodiscard]] bool tlb_fills_through_execution_context() const noexcept;
 #endif
 
 private:

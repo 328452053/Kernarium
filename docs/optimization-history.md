@@ -819,6 +819,22 @@ functions 11 against 7.5.
 | Promote a table hit into the site's next cell, as the gadget engine's lookup does | Dropped. A site whose hot target the cold ones displaced from its two cells (one target in six of eight calls, two others once each) ran about 4% faster, and with the hot one in five of eight and three others once each no faster, while a site that cycles more targets than it has cells paid a load and a store pair at every branch for cells that never hit: 7 to 11% slower for returns and 16 to 20% for calls through a table (cycles per guest instruction, alternating runs, medians). A hit that trains nothing is cheaper than one that trains cells the next branch will not use. |
 | A ring of return records, as the gadget engine keeps for returns | Not built. The table alone leaves every polymorphic row ahead of the gadget engine, and a ring would add a push to every call and a pop to every return, which the monomorphic rows (1.2 cycles a guest instruction) would pay for. |
 
+## JIT v2 backend: time outside the units
+
+The v2 backend runs a unit's guest instructions in straight host code, so the
+host instructions that remain per guest instruction sit in the exits: the
+refill of the software TLB, the terminal helper for an access the unit cannot
+finish, and the cache that holds the sites. Rows count what each exit costs
+with the measurement build (`UML_JIT_MEASUREMENT`): refills, terminals by
+cause, and host instructions per retired guest instruction of single-core
+Geekbench workloads. The guest's instruction count of a browser workload
+varies from run to run, so the host instructions per guest instruction of
+such a workload only compare across runs that retire the same count.
+
+| Attempt | Disposition and lesson |
+| --- | --- |
+| Give the JIT executor's TLB its execution context, as the gadget executor does | Accepted. A refill reached the address space through the thread-local lookups of the context-free path, about 340 host instructions of the 800 a refill cost; a loop of loads that each miss ran 798 host instructions per refill without the context and 458 with it, for the legacy and v2 backends alike. In Geekbench runs it is a 2% to 4% drop of host instructions per guest instruction where refills are numerous (Asset Compression, one in a thousand guest instructions: 5.68 and 5.48 became 5.47 and 5.36) and inside the noise where they are few (File Compression, one in 5,700: 3.51 and 3.50 became 3.45 and 3.52). A refill count moves 10% to 70% between runs of one binary, so a before and after pair needs a loop that misses on purpose, which a workload does not. The context is made after the executor's first address space and replaced with it, and the row that fails without it asks the executor whether its TLB fills through it, because nothing else in the guest's results changes. |
+
 ## AArch32 JIT: floating-point environment
 
 The JIT lowers AArch32 in `cpu/arm64/jit/a32`. The work was ordered by the

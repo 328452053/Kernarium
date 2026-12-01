@@ -138,6 +138,7 @@ JitExecutor::Implementation::~Implementation() {
   }
   release_current_reservation();
   unregister_jit_store_participant(store_participant_);
+  tlb_.execution_context = nullptr;
   darwin_uml_static_vm_execution_context_destroy(execution_context_);
 }
 
@@ -210,6 +211,12 @@ JitExecutor::Implementation::cache_validation_diagnostics() const noexcept {
 [[nodiscard]] JitIndirectLinkDiagnostics
 JitExecutor::Implementation::indirect_link_diagnostics() const noexcept {
   return indirect_link_diagnostics_;
+}
+
+[[nodiscard]] bool
+JitExecutor::Implementation::tlb_fills_through_execution_context() const noexcept {
+  return execution_context_ != nullptr &&
+         tlb_.execution_context == execution_context_;
 }
 #endif
 
@@ -339,6 +346,11 @@ JitExecutor::indirect_link_diagnostics() const noexcept {
   return implementation_ == nullptr
              ? JitIndirectLinkDiagnostics{}
              : implementation_->indirect_link_diagnostics();
+}
+
+bool JitExecutor::tlb_fills_through_execution_context() const noexcept {
+  return implementation_ != nullptr &&
+         implementation_->tlb_fills_through_execution_context();
 }
 #endif
 

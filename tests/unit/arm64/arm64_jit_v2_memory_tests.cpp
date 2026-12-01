@@ -745,6 +745,35 @@ void a_unit_after_one_with_stores_is_not_tracked()
 	require(result.v2.v2_counts.dispatches == 1);
 }
 
+/* A miss in the executor's TLB is filled through the execution context the
+ * executor holds, which resolves the page in the generation's own state and
+ * not through the calling thread's address space and active generation. The
+ * TLB takes the context the executor makes at the first begin_execution of a
+ * generation, and takes the one that replaces it, for both backends. */
+void a_tlb_miss_is_filled_through_the_executors_execution_context()
+{
+	const std::vector<std::uint32_t> words{
+		0xf9400025,  // ldr x5, [x1]
+		svc,
+	};
+	for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
+		auto executor = make_executor(backend);
+		/* No run has made a context yet. */
+		require(!executor.tlb_fills_through_execution_context());
+		/* Two address spaces' generations, one after the other: the second
+		 * replaces the context the first made. */
+		for (std::size_t round = 0; round < 3; ++round) {
+			Machine machine{next_generation++, words};
+			auto cpu = initial_state();
+			const auto result = run(executor, machine, cpu);
+			require(result.event == Event::system_call);
+			std::uint64_t pattern = 0;
+			std::memcpy(&pattern, machine.data().data() + 0x100, sizeof(pattern));
+			require(result.cpu.registers[5] == pattern);
+			require(executor.tlb_fills_through_execution_context());
+		}
+	}
+}
 
 } // namespace
 
@@ -774,6 +803,7 @@ int main(int argc, char **argv)
 	ROW(an_sp_access_that_leaves_its_block_at_a_page_end_faults);
 	ROW(a_store_to_a_page_cached_for_reads_only_faults);
 	ROW(a_full_site_table_refuses_the_next_unit_and_legacy_compiles_it);
+	ROW(a_tlb_miss_is_filled_through_the_executors_execution_context);
 	if (rows_run == 0) {
 		std::fprintf(stderr, "no row matches \"%s\"\n", only_row);
 		return 1;
