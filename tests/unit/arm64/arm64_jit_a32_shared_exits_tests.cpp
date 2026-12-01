@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /* The exits that the cold paths of one AArch32 translation share: the call of
- * the slow helper, the refill of the TLB, a fault, and the write-back of the
- * registers a chain of linked blocks keeps in the host. Each row runs the
- * same program from two different blocks, in A32 and in T32, through every
- * one of its sites, and checks the guest state exactly: the instructions
- * retired, the fault and its address and access, the registers that the
- * instructions before the exit changed and the ones they did not, and the
- * program counter the exit left. The rows hold whichever way the paths are
- * laid out. */
+ * the slow helper, the refill of the TLB (which leaves the host flags alone),
+ * a fault, the write-back of the registers a translation keeps in the host,
+ * and the frame that every exit leaves through. Each row runs the same
+ * program from two different blocks, in A32 and in T32, through every one of
+ * its sites, and checks the guest state exactly: the instructions retired,
+ * the fault and its address and access, every register, and the program
+ * counter the exit left. The rows hold whichever way the paths are laid out. */
 #include "arm64_jit_a32_test_support.hpp"
 #include "runtime_test_route.hpp"
 
@@ -46,10 +45,13 @@ constexpr std::uint32_t read_only = 0x5200'0000U;
   std::abort();
 }
 
-/* One instruction of the rows' programs in either instruction set. Registers
- * are r0-r7, which both encodings reach. */
+/* One instruction of the rows' programs in either instruction set. The
+ * loads, stores and arithmetic use r0-r7, which both encodings reach. */
 struct Insn final {
-  enum Kind { mov, add, ldr, str, ldr_wb, str_wb, svc, branch, beq, bx_lr, udf, it_eq_t_t_e, cmp } kind;
+  enum Kind {
+    mov, mov_reg, mov_eq, mov_ne, add, ldr, str, ldr_wb, str_wb, svc, branch,
+    beq, bx_lr, udf, it_eq_t_t_e, cmp
+  } kind;
   unsigned rd{}, rn{};
   std::uint32_t imm{};
   /* A branch's target, as a code offset. */
@@ -58,6 +60,17 @@ struct Insn final {
 
 [[nodiscard]] Insn mov(unsigned rd, std::uint32_t imm) {
   return {Insn::mov, rd, 0, imm};
+}
+/* MOV rd, rm: any registers. */
+[[nodiscard]] Insn mov_reg(unsigned rd, unsigned rm) {
+  return {Insn::mov_reg, rd, rm};
+}
+/* MOVEQ and MOVNE rd, #imm: in T32, an IT block of one and the move. */
+[[nodiscard]] Insn mov_eq(unsigned rd, std::uint32_t imm) {
+  return {Insn::mov_eq, rd, 0, imm};
+}
+[[nodiscard]] Insn mov_ne(unsigned rd, std::uint32_t imm) {
+  return {Insn::mov_ne, rd, 0, imm};
 }
 [[nodiscard]] Insn add(unsigned rd, unsigned rn, std::uint32_t imm) {
   return {Insn::add, rd, rn, imm};
@@ -98,6 +111,9 @@ void place(Fixture &fixture, Isa isa, std::size_t offset,
       std::uint32_t w = 0;
       switch (i.kind) {
       case Insn::mov: w = 0xe3a0'0000U | i.rd << 12 | i.imm; break;
+      case Insn::mov_reg: w = 0xe1a0'0000U | i.rd << 12 | i.rn; break;
+      case Insn::mov_eq: w = 0x03a0'0000U | i.rd << 12 | i.imm; break;
+      case Insn::mov_ne: w = 0x13a0'0000U | i.rd << 12 | i.imm; break;
       case Insn::add: w = 0xe280'0000U | i.rn << 16 | i.rd << 12 | i.imm; break;
       case Insn::ldr: w = 0xe590'0000U | i.rn << 16 | i.rd << 12 | i.imm; break;
       case Insn::str: w = 0xe580'0000U | i.rn << 16 | i.rd << 12 | i.imm; break;
@@ -130,6 +146,17 @@ void place(Fixture &fixture, Isa isa, std::size_t offset,
       std::uint16_t h = 0;
       switch (i.kind) {
       case Insn::mov: h = static_cast<std::uint16_t>(0x2000U | i.rd << 8 | i.imm); break;
+      case Insn::mov_reg:
+        h = static_cast<std::uint16_t>(0x4600U | (i.rd >> 3) << 7 | i.rn << 3 |
+                                       (i.rd & 7U));
+        break;
+      case Insn::mov_eq:
+      case Insn::mov_ne:
+        fixture.code16(at, {static_cast<std::uint16_t>(
+                               i.kind == Insn::mov_eq ? 0xbf08U : 0xbf18U)});
+        at += 2;
+        h = static_cast<std::uint16_t>(0x2000U | i.rd << 8 | i.imm);
+        break;
       case Insn::add: h = static_cast<std::uint16_t>(0x1c00U | i.imm << 6 | i.rn << 3 | i.rd); break;
       case Insn::ldr: h = static_cast<std::uint16_t>(0x6800U | (i.imm / 4U) << 6 | i.rn << 3 | i.rd); break;
       case Insn::str: h = static_cast<std::uint16_t>(0x6000U | (i.imm / 4U) << 6 | i.rn << 3 | i.rd); break;
@@ -163,6 +190,16 @@ void place(Fixture &fixture, Isa isa, std::size_t offset,
     }
     at += unit(isa);
   }
+}
+
+/* The instructions a program retires when it runs to its end: T32's
+ * conditional moves are two (the IT instruction and the move). */
+[[nodiscard]] std::size_t retired_of(Isa isa, const std::vector<Insn> &program) {
+  std::size_t retired = program.size();
+  if (isa == Isa::t32)
+    for (const auto &i : program)
+      retired += i.kind == Insn::mov_eq || i.kind == Insn::mov_ne ? 1U : 0U;
+  return retired;
 }
 
 struct Regs final {
@@ -233,8 +270,12 @@ void check(Fixture &fixture, Isa isa, std::size_t offset, const char *row,
   if (e.retired != unchecked && result.retired_instructions != e.retired)
     bad("retired instructions");
   if (e.reason == ExitReason::memory_fault) {
-    if (result.fault.address != e.fault_address)
-      bad("fault address");
+    if (result.fault.address != e.fault_address) {
+      std::snprintf(text, sizeof text, "fault address %llx, expected %x",
+                    static_cast<unsigned long long>(result.fault.address),
+                    e.fault_address);
+      fail(isa, offset, row, text);
+    }
     if ((result.fault.access == ::uml::memory::MemoryAccess::write) != e.fault_write)
       bad("fault access");
     if (result.fault.alignment)
@@ -430,53 +471,77 @@ void read_only_page(unsigned long generation) {
   }
 }
 
+/* A program that gives every register a value of its own: r0-r7 directly, and
+ * r8-r14 through r0, which it then sets back. */
+[[nodiscard]] std::vector<Insn> every_register_prelude() {
+  std::vector<Insn> prelude;
+  for (unsigned i = 0; i < 8; ++i)
+    prelude.push_back(mov(i, 0x40U + i));
+  for (unsigned i = 8; i < 15; ++i) {
+    prelude.push_back(mov(0, 0x50U + i));
+    prelude.push_back(mov_reg(i, 0));
+  }
+  prelude.push_back(mov(0, 0x40U));
+  return prelude;
+}
+
+[[nodiscard]] Regs after_every_register_prelude(Regs start) {
+  for (unsigned i = 0; i < 8; ++i)
+    start.r[i] = 0x40U + i;
+  for (unsigned i = 8; i < 15; ++i)
+    start.r[i] = 0x50U + i;
+  return start;
+}
+
 /* Registers that a chain of linked blocks keeps in the host are written back
  * whole when the second block faults: the ones the first block changed, the
- * ones the second did, and the fifteen that nothing touched. The second run
- * follows the link. */
+ * ones the second did, and the ones that nothing touched. The second and third
+ * runs follow the link. */
 void write_back_after_a_link(unsigned long generation) {
   Fixture fixture{generation, 2, 2};
   fill_data(fixture, 2);
   for (const auto isa : both) {
-    const std::size_t second = 0x80;
-    const std::vector<Insn> first_block = {mov(0, 10), mov(4, 5), add(5, 4, 2),
-                                           branch_to(second)};
+    const std::size_t second = 0x100;
+    auto first_block = every_register_prelude();
+    first_block.push_back(branch_to(second));
     const std::vector<Insn> second_block = {mov(1, 7), ldr(6, 2), svc()};
     place(fixture, isa, 0, first_block);
     place(fixture, isa, second, second_block);
     Regs start = initial();
-    start.r[2] = unmapped;
+    // The first block sets r2 to 0x42, an address nothing maps.
     Expected e;
     e.reason = ExitReason::memory_fault;
-    e.retired = first_block.size() + 1;
-    e.fault_address = unmapped;
+    e.fault_address = 0x42U;
+    e.retired = retired_of(isa, first_block) + 1U;
     e.pc_offset = second + unit(isa);
-    e.regs = start;
-    e.regs.r[0] = 10;
+    e.regs = after_every_register_prelude(start);
     e.regs.r[1] = 7;
-    e.regs.r[4] = 5;
-    e.regs.r[5] = 7;
     for (unsigned run = 0; run < 3; ++run)
       check(fixture, isa, 0, "write_back_after_a_link", start, e);
   }
 }
 
-
 /* The same register state at every kind of exit: a block that gives the
- * low registers values ends in a supervisor call, an undefined instruction,
- * an indirect branch, a taken and a not-taken conditional branch, or runs on
+ * registers values ends in a supervisor call, an undefined instruction, an
+ * indirect branch, a taken and a not-taken conditional branch, or runs on
  * into a loop that the budget stops. The kept registers are all written back
- * at each, the ones the block did not touch included (the link register
- * holds the indirect branch's target). */
-void every_exit_writes_back(unsigned long generation) {
+ * at each, the ones the block did not touch included. With `high` the block
+ * gives r8-r14 values too, and no exit is an indirect branch (the link
+ * register would be its target). */
+void every_exit_writes_back(unsigned long generation, bool high) {
   Fixture fixture{generation, 2, 2};
   for (const auto isa : both) {
     const unsigned count = isa == Isa::a32 ? 13U : 8U;
     const std::size_t u = unit(isa);
-    const std::size_t target = 0x80;
+    const std::size_t target = 0x100;
     std::vector<Insn> prelude;
-    for (unsigned i = 0; i < count; ++i)
-      prelude.push_back(mov(i, 0x40U + i));
+    if (high) {
+      prelude = every_register_prelude();
+    } else {
+      for (unsigned i = 0; i < count; ++i)
+        prelude.push_back(mov(i, 0x40U + i));
+    }
+    const std::size_t prelude_units = retired_of(isa, prelude);
     struct Exit final {
       const char *name;
       std::vector<Insn> tail;
@@ -487,19 +552,17 @@ void every_exit_writes_back(unsigned long generation) {
       std::size_t retired_after;
       bool in_target;
       std::size_t pc_after;
-      std::uint32_t flags;
-      std::size_t budget;
     };
-    const std::vector<Exit> exits = {
-        {"svc", {svc()}, ExitReason::system_call, 1, false, u, 0, 4096},
-        {"undefined", {udf()}, ExitReason::illegal_instruction, 0, false, 0, 0,
-         4096},
-        {"bx lr", {bx_lr()}, ExitReason::system_call, 2, true, u, 0, 4096},
+    std::vector<Exit> exits = {
+        {"svc", {svc()}, ExitReason::system_call, 1, false, u},
+        {"undefined", {udf()}, ExitReason::illegal_instruction, 0, false, 0},
         {"beq taken", {cmp(0, 0), beq(target), svc()}, ExitReason::system_call,
-         3, true, u, 0, 4096},
+         3, true, u},
         {"beq not taken", {cmp(0, 1), beq(target), svc()},
-         ExitReason::system_call, 3, false, 3 * u, 0, 4096},
+         ExitReason::system_call, 3, false, 3 * u},
     };
+    if (!high)
+      exits.push_back({"bx lr", {bx_lr()}, ExitReason::system_call, 2, true, u});
     for (const auto &exit : exits) {
       std::vector<Insn> block = prelude;
       block.insert(block.end(), exit.tail.begin(), exit.tail.end());
@@ -510,33 +573,70 @@ void every_exit_writes_back(unsigned long generation) {
                     (isa == Isa::t32 ? 1U : 0U);
       Expected e;
       e.reason = exit.reason;
-      e.retired = prelude.size() + exit.retired_after;
+      e.retired = prelude_units + exit.retired_after;
       e.pc_offset = exit.in_target ? target + exit.pc_after
-                                   : prelude.size() * u + exit.pc_after;
-      e.regs = start;
-      for (unsigned i = 0; i < count; ++i)
-        e.regs.r[i] = 0x40U + i;
-      e.nzcv = exit.flags;
+                                   : (block.size() - exit.tail.size()) * u +
+                                         exit.pc_after;
+      if (high) {
+        e.regs = after_every_register_prelude(start);
+      } else {
+        e.regs = start;
+        for (unsigned i = 0; i < count; ++i)
+          e.regs.r[i] = 0x40U + i;
+      }
       for (unsigned run = 0; run < 3; ++run)
-        check(fixture, isa, 0, exit.name, start, e, exit.budget);
+        check(fixture, isa, 0, exit.name, start, e);
     }
     // A block that jumps to a loop: the budget stops it in the loop's block,
     // and the registers go back to the task.
-    place(fixture, isa, 0, [&] {
-      auto block = prelude;
-      block.push_back(branch_to(target));
-      return block;
-    }());
+    auto block = prelude;
+    block.push_back(branch_to(target));
+    place(fixture, isa, 0, block);
     place(fixture, isa, target, {branch_to(target)});
     Regs start = initial();
     Expected e;
     e.reason = ExitReason::instruction_budget;
     e.pc_offset = target;
-    e.regs = start;
-    for (unsigned i = 0; i < count; ++i)
-      e.regs.r[i] = 0x40U + i;
+    if (high) {
+      e.regs = after_every_register_prelude(start);
+    } else {
+      e.regs = start;
+      for (unsigned i = 0; i < count; ++i)
+        e.regs.r[i] = 0x40U + i;
+    }
     for (unsigned run = 0; run < 3; ++run)
       check(fixture, isa, 0, "budget", start, e, 50);
+  }
+}
+
+/* The flags that a guest instruction set stay in the host across the refill of
+ * the TLB, the read's and the write's: the conditional moves after the access
+ * see them. */
+void refill_keeps_the_flags(unsigned long generation) {
+  Fixture fixture{generation, 2, 4};
+  fill_data(fixture, 4);
+  const std::vector<Insn> program = {
+      cmp(0, 1), ldr(4, 2), str(6, 3), mov_eq(5, 1), mov_ne(7, 2), svc()};
+  for (const auto isa : both) {
+    for (const std::size_t offset : {std::size_t{0}, std::size_t{0x100}}) {
+      place(fixture, isa, offset, program);
+      for (const bool equal : {true, false}) {
+        Regs start = initial();
+        start.r[0] = 5;
+        start.r[1] = equal ? 5U : 6U;
+        start.r[2] = data_base + static_cast<std::uint32_t>(guest_page) + 8U;
+        start.r[3] = data_base + 3U * static_cast<std::uint32_t>(guest_page);
+        Expected e;
+        e.retired = retired_of(isa, program);
+        e.regs = start;
+        e.regs.r[4] = data_word(guest_page + 8);
+        if (equal)
+          e.regs.r[5] = 1;
+        else
+          e.regs.r[7] = 2;
+        check(fixture, isa, offset, "refill_keeps_the_flags", start, e);
+      }
+    }
   }
 }
 
@@ -608,7 +708,9 @@ int main(int argc, char **argv) {
   ROW(refill_sites(0x1a32'0b03));
   ROW(read_only_page(0x1a32'0b04));
   ROW(write_back_after_a_link(0x1a32'0b05));
-  ROW(every_exit_writes_back(0x1a32'0b06));
+  ROW(every_exit_writes_back(0x1a32'0b06, false));
+  ROW(every_exit_writes_back(0x1a32'0b08, true));
+  ROW(refill_keeps_the_flags(0x1a32'0b09));
   ROW(slow_helper_in_an_it_block(0x1a32'0b07));
 #undef ROW
   std::puts("arm64-jit-a32-shared-exits: ok");
