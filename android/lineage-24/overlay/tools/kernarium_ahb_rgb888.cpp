@@ -43,6 +43,18 @@
  * Beside them: a buffer that is also for the CPU is refused (neither supported nor allocated), a buffer for the CPU
  * alone is reported unsupported (and not allocated), and a buffer for the GPU and the display's overlay allocates.
  *
+ * The Vulkan driver must not call such a buffer importable. The renderer has no 24-bit image, so for a GPU buffer of
+ * this format the driver refuses what a Vulkan application asks about it:
+ *
+ *  - vulkan-query-refused: the image-format query over a hardware buffer answers VK_ERROR_FORMAT_NOT_SUPPORTED;
+ *  - vulkan-properties-refused: the properties of a buffer that was allocated anyway answer
+ *    VK_ERROR_INVALID_EXTERNAL_HANDLE, as a format that cannot be sampled has no sampled-image feature to report;
+ *  - vulkan-import-fails: an import tried anyway fails in one of its steps and the process lives on;
+ *  - vulkan-query-subset and vulkan-properties-sampled hold for every format of the driver's equivalence table (the
+ *    "matrix" notes show each): the query over a hardware buffer accepts no usage and flag combination that the
+ *    plain query refuses, and the properties of a 64x64 GPU buffer that allocates are refused or include the
+ *    sampled-image feature. Only the 24-bit format differs between a driver that has the refusals and one that has not.
+ *
  * Every check prints one line, "PASS name" or "FAIL name: why", and a line that starts with two spaces is a note of
  * the case above it. The last line is "PASS: N checks, M failed" or "FAIL: N checks, M failed". The exit status is 0
  * when every check passed and 1 otherwise. A run with no OpenGL ES context fails the checks that need one.
@@ -62,6 +74,8 @@
 #include <GLES3/gl31.h>
 #include <GLES2/gl2ext.h>
 #include <android/hardware_buffer.h>
+#include <vulkan/vulkan.h>
+#include <vulkan/vulkan_android.h>
 
 namespace {
 
@@ -737,9 +751,419 @@ void checkBuffer(const Gl* g, uint32_t width, uint32_t height) {
     AHardwareBuffer_release(buffer);
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// Vulkan: what the driver says about the same buffers. A GPU buffer of this format is backed by a four-byte format
+// the renderer has no 24-bit image for, so the driver must not call the buffer importable or describe it with
+// features that make the import fail.
+
+const char* resultName(VkResult result) {
+    switch (result) {
+        case VK_SUCCESS:
+            return "VK_SUCCESS";
+        case VK_ERROR_FORMAT_NOT_SUPPORTED:
+            return "VK_ERROR_FORMAT_NOT_SUPPORTED";
+        case VK_ERROR_INVALID_EXTERNAL_HANDLE:
+            return "VK_ERROR_INVALID_EXTERNAL_HANDLE";
+        case VK_ERROR_OUT_OF_HOST_MEMORY:
+            return "VK_ERROR_OUT_OF_HOST_MEMORY";
+        case VK_ERROR_OUT_OF_DEVICE_MEMORY:
+            return "VK_ERROR_OUT_OF_DEVICE_MEMORY";
+        case VK_ERROR_INITIALIZATION_FAILED:
+            return "VK_ERROR_INITIALIZATION_FAILED";
+        case VK_ERROR_DEVICE_LOST:
+            return "VK_ERROR_DEVICE_LOST";
+        case VK_ERROR_UNKNOWN:
+            return "VK_ERROR_UNKNOWN";
+        default: {
+            static char text[32];
+            snprintf(text, sizeof text, "VkResult(%d)", static_cast<int>(result));
+            return text;
+        }
+    }
+}
+
+struct Vk {
+    VkInstance instance = VK_NULL_HANDLE;
+    VkPhysicalDevice physical = VK_NULL_HANDLE;
+    VkDevice device = VK_NULL_HANDLE;
+    PFN_vkGetAndroidHardwareBufferPropertiesANDROID getProperties = nullptr;
+    char problem[160] = {};
+};
+
+constexpr uint32_t kMaxExtensions = 256;
+
+bool createVk(Vk* vk) {
+    VkApplicationInfo app = {};
+    app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
+    app.apiVersion = VK_API_VERSION_1_1;
+    VkInstanceCreateInfo instanceInfo = {};
+    instanceInfo.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+    instanceInfo.pApplicationInfo = &app;
+    VkResult r = vkCreateInstance(&instanceInfo, nullptr, &vk->instance);
+    if (r != VK_SUCCESS) {
+        snprintf(vk->problem, sizeof vk->problem, "vkCreateInstance -> %s", resultName(r));
+        return false;
+    }
+    uint32_t count = 1;
+    r = vkEnumeratePhysicalDevices(vk->instance, &count, &vk->physical);
+    if ((r != VK_SUCCESS && r != VK_INCOMPLETE) || count == 0) {
+        snprintf(vk->problem, sizeof vk->problem, "no physical device (%s)", resultName(r));
+        return false;
+    }
+
+    static VkExtensionProperties offered[kMaxExtensions];
+    uint32_t offeredCount = kMaxExtensions;
+    vkEnumerateDeviceExtensionProperties(vk->physical, nullptr, &offeredCount, offered);
+    if (offeredCount > kMaxExtensions) offeredCount = kMaxExtensions;
+    bool haveBuffer = false, haveForeign = false;
+    for (uint32_t i = 0; i < offeredCount; i++) {
+        if (!strcmp(offered[i].extensionName, VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME)) {
+            haveBuffer = true;
+        }
+        if (!strcmp(offered[i].extensionName, VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME)) haveForeign = true;
+    }
+    if (!haveBuffer) {
+        snprintf(vk->problem, sizeof vk->problem, "the driver does not offer %s",
+                 VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME);
+        return false;
+    }
+
+    const char* extensions[2];
+    uint32_t extensionCount = 0;
+    extensions[extensionCount++] = VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME;
+    if (haveForeign) extensions[extensionCount++] = VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME;
+
+    VkPhysicalDeviceSamplerYcbcrConversionFeatures offeredYcbcr = {};
+    offeredYcbcr.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLER_YCBCR_CONVERSION_FEATURES;
+    VkPhysicalDeviceFeatures2 features = {};
+    features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+    features.pNext = &offeredYcbcr;
+    vkGetPhysicalDeviceFeatures2(vk->physical, &features);
+    VkPhysicalDeviceSamplerYcbcrConversionFeatures ycbcr = {};
+    ycbcr.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLER_YCBCR_CONVERSION_FEATURES;
+    ycbcr.samplerYcbcrConversion = offeredYcbcr.samplerYcbcrConversion;
+
+    float priority = 1.0f;
+    VkDeviceQueueCreateInfo queueInfo = {};
+    queueInfo.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
+    queueInfo.queueFamilyIndex = 0;
+    queueInfo.queueCount = 1;
+    queueInfo.pQueuePriorities = &priority;
+    VkDeviceCreateInfo deviceInfo = {};
+    deviceInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
+    deviceInfo.pNext = &ycbcr;
+    deviceInfo.queueCreateInfoCount = 1;
+    deviceInfo.pQueueCreateInfos = &queueInfo;
+    deviceInfo.enabledExtensionCount = extensionCount;
+    deviceInfo.ppEnabledExtensionNames = extensions;
+    r = vkCreateDevice(vk->physical, &deviceInfo, nullptr, &vk->device);
+    if (r != VK_SUCCESS) {
+        snprintf(vk->problem, sizeof vk->problem, "vkCreateDevice -> %s", resultName(r));
+        return false;
+    }
+    vk->getProperties = reinterpret_cast<PFN_vkGetAndroidHardwareBufferPropertiesANDROID>(
+            vkGetDeviceProcAddr(vk->device, "vkGetAndroidHardwareBufferPropertiesANDROID"));
+    if (!vk->getProperties) {
+        snprintf(vk->problem, sizeof vk->problem, "no vkGetAndroidHardwareBufferPropertiesANDROID");
+        return false;
+    }
+    return true;
+}
+
+void destroyVk(Vk* vk) {
+    if (vk->device != VK_NULL_HANDLE) vkDestroyDevice(vk->device, nullptr);
+    if (vk->instance != VK_NULL_HANDLE) vkDestroyInstance(vk->instance, nullptr);
+    *vk = Vk();
+}
+
+// The answer to "can an image of this format be created over a hardware buffer, or, with `asBuffer` false, plainly".
+VkResult queryImage(const Vk& vk, VkFormat format, VkImageUsageFlags usage, VkImageCreateFlags flags, bool asBuffer) {
+    VkPhysicalDeviceExternalImageFormatInfo external = {};
+    external.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO;
+    external.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID;
+    VkPhysicalDeviceImageFormatInfo2 info = {};
+    info.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2;
+    info.pNext = asBuffer ? &external : nullptr;
+    info.format = format;
+    info.type = VK_IMAGE_TYPE_2D;
+    info.tiling = VK_IMAGE_TILING_OPTIMAL;
+    info.usage = usage;
+    info.flags = flags;
+    VkExternalImageFormatProperties externalProperties = {};
+    externalProperties.sType = VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES;
+    VkImageFormatProperties2 properties = {};
+    properties.sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2;
+    properties.pNext = asBuffer ? &externalProperties : nullptr;
+    return vkGetPhysicalDeviceImageFormatProperties2(vk.physical, &info, &properties);
+}
+
+struct BufferProperties {
+    VkResult result;
+    VkFormat format;
+    VkFormatFeatureFlags features;
+};
+
+BufferProperties describeBuffer(const Vk& vk, AHardwareBuffer* buffer) {
+    VkAndroidHardwareBufferFormatPropertiesANDROID format = {};
+    format.sType = VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_FORMAT_PROPERTIES_ANDROID;
+    VkAndroidHardwareBufferPropertiesANDROID properties = {};
+    properties.sType = VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_PROPERTIES_ANDROID;
+    properties.pNext = &format;
+    BufferProperties out = {};
+    out.result = vk.getProperties(vk.device, buffer, &properties);
+    out.format = format.format;
+    out.features = format.formatFeatures;
+    return out;
+}
+
+// The query for a GPU buffer of this format is refused, whatever the usage.
+bool queryRefused(const Vk& vk, char* why, size_t whySize) {
+    const VkImageUsageFlags usages[] = {
+            VK_IMAGE_USAGE_SAMPLED_BIT,
+            VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+            VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                    VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+    };
+    bool ok = true;
+    size_t used = 0;
+    why[0] = 0;
+    for (VkImageUsageFlags usage : usages) {
+        const VkResult result = queryImage(vk, VK_FORMAT_R8G8B8_UNORM, usage, 0, true);
+        note("query R8G8B8_UNORM over a hardware buffer, usage 0x%x: %s", static_cast<unsigned>(usage),
+             resultName(result));
+        if (result != VK_ERROR_FORMAT_NOT_SUPPORTED) {
+            ok = false;
+            if (used < whySize) {
+                used += snprintf(why + used, whySize - used, "%susage 0x%x: %s", used ? "; " : "",
+                                 static_cast<unsigned>(usage), resultName(result));
+            }
+        }
+    }
+    return ok;
+}
+
+// The same buffer exists anyway (an application allocated it): its properties are refused.
+bool propertiesRefused(const Vk& vk, AHardwareBuffer* buffer, char* why, size_t whySize) {
+    if (!buffer) {
+        snprintf(why, whySize, "no buffer");
+        return false;
+    }
+    const BufferProperties properties = describeBuffer(vk, buffer);
+    note("properties of the buffer: %s format %d features 0x%x", resultName(properties.result),
+         static_cast<int>(properties.format), static_cast<unsigned>(properties.features));
+    snprintf(why, whySize, "vkGetAndroidHardwareBufferPropertiesANDROID -> %s (format %d, features 0x%x), wanted %s",
+             resultName(properties.result), static_cast<int>(properties.format),
+             static_cast<unsigned>(properties.features), resultName(VK_ERROR_INVALID_EXTERNAL_HANDLE));
+    return properties.result == VK_ERROR_INVALID_EXTERNAL_HANDLE;
+}
+
+// An import tried anyway fails in one of its steps and does not crash (a crash leaves no verdict line).
+bool importFails(const Vk& vk, AHardwareBuffer* buffer, char* why, size_t whySize) {
+    if (!buffer) {
+        snprintf(why, whySize, "no buffer");
+        return false;
+    }
+    AHardwareBuffer_Desc desc = {};
+    AHardwareBuffer_describe(buffer, &desc);
+    VkExternalMemoryImageCreateInfo external = {};
+    external.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO;
+    external.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID;
+    VkImageCreateInfo imageInfo = {};
+    imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+    imageInfo.pNext = &external;
+    imageInfo.imageType = VK_IMAGE_TYPE_2D;
+    imageInfo.format = VK_FORMAT_R8G8B8_UNORM;
+    imageInfo.extent = {desc.width, desc.height, 1};
+    imageInfo.mipLevels = 1;
+    imageInfo.arrayLayers = 1;
+    imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
+    imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
+    imageInfo.usage = VK_IMAGE_USAGE_SAMPLED_BIT;
+    imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    VkImage image = VK_NULL_HANDLE;
+    VkResult result = vkCreateImage(vk.device, &imageInfo, nullptr, &image);
+    if (result != VK_SUCCESS) {
+        note("import: vkCreateImage -> %s", resultName(result));
+        return true;
+    }
+
+    VkImportAndroidHardwareBufferInfoANDROID import = {};
+    import.sType = VK_STRUCTURE_TYPE_IMPORT_ANDROID_HARDWARE_BUFFER_INFO_ANDROID;
+    import.buffer = buffer;
+    VkMemoryDedicatedAllocateInfo dedicated = {};
+    dedicated.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO;
+    dedicated.pNext = &import;
+    dedicated.image = image;
+    VkMemoryAllocateInfo allocation = {};
+    allocation.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    allocation.pNext = &dedicated;
+    allocation.allocationSize = ((static_cast<VkDeviceSize>(desc.stride) * 4 * desc.height) + 4095) & ~VkDeviceSize{4095};
+    allocation.memoryTypeIndex = 0;
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+    result = vkAllocateMemory(vk.device, &allocation, nullptr, &memory);
+    if (result != VK_SUCCESS) {
+        note("import: vkCreateImage -> VK_SUCCESS, vkAllocateMemory -> %s", resultName(result));
+        vkDestroyImage(vk.device, image, nullptr);
+        return true;
+    }
+    result = vkBindImageMemory(vk.device, image, memory, 0);
+    note("import: vkCreateImage and vkAllocateMemory -> VK_SUCCESS, vkBindImageMemory -> %s", resultName(result));
+    vkFreeMemory(vk.device, memory, nullptr);
+    vkDestroyImage(vk.device, image, nullptr);
+    snprintf(why, whySize, "the import of a buffer the driver refused to describe succeeded up to the bind (%s)",
+             resultName(result));
+    return result != VK_SUCCESS;
+}
+
+struct MatrixFormat {
+    VkFormat vk;
+    uint32_t ahb;
+    const char* name;
+    bool depthStencil;
+    bool queried;  // false where no Vulkan format maps to the buffer format (X8 is the four-byte format with alpha)
+};
+
+// The AHB formats that have a Vulkan equivalent, as the driver's equivalence table lists them. The buffer format of
+// the last (BGRA, HAL_PIXEL_FORMAT_BGRA_8888) is not in the NDK.
+constexpr MatrixFormat kMatrixFormats[] = {
+        {VK_FORMAT_R8G8B8A8_UNORM, AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM, "R8G8B8A8", false, true},
+        {VK_FORMAT_R8G8B8A8_UNORM, AHARDWAREBUFFER_FORMAT_R8G8B8X8_UNORM, "R8G8B8X8", false, false},
+        {VK_FORMAT_R8G8B8_UNORM, AHARDWAREBUFFER_FORMAT_R8G8B8_UNORM, "R8G8B8", false, true},
+        {VK_FORMAT_R5G6B5_UNORM_PACK16, AHARDWAREBUFFER_FORMAT_R5G6B5_UNORM, "R5G6B5", false, true},
+        {VK_FORMAT_R16G16B16A16_SFLOAT, AHARDWAREBUFFER_FORMAT_R16G16B16A16_FLOAT, "R16G16B16A16F", false, true},
+        {VK_FORMAT_A2B10G10R10_UNORM_PACK32, AHARDWAREBUFFER_FORMAT_R10G10B10A2_UNORM, "R10G10B10A2", false, true},
+        {VK_FORMAT_D16_UNORM, AHARDWAREBUFFER_FORMAT_D16_UNORM, "D16", true, true},
+        {VK_FORMAT_X8_D24_UNORM_PACK32, AHARDWAREBUFFER_FORMAT_D24_UNORM, "D24", true, true},
+        {VK_FORMAT_D24_UNORM_S8_UINT, AHARDWAREBUFFER_FORMAT_D24_UNORM_S8_UINT, "D24S8", true, true},
+        {VK_FORMAT_D32_SFLOAT, AHARDWAREBUFFER_FORMAT_D32_FLOAT, "D32F", true, true},
+        {VK_FORMAT_D32_SFLOAT_S8_UINT, AHARDWAREBUFFER_FORMAT_D32_FLOAT_S8_UINT, "D32FS8", true, true},
+        {VK_FORMAT_S8_UINT, AHARDWAREBUFFER_FORMAT_S8_UINT, "S8", true, true},
+        {VK_FORMAT_R8_UNORM, AHARDWAREBUFFER_FORMAT_R8_UNORM, "R8", false, true},
+        {VK_FORMAT_B8G8R8A8_UNORM, 5, "B8G8R8A8", false, true},
+};
+
+// For every format and every usage and flag combination a conformance test draws from, the buffer query agrees with
+// the plain query (whatever it accepts, the renderer accepts), and the properties of a 64x64 GPU buffer that the
+// allocator gives are refused or include the sampled-image feature. A row of notes shows both for each format.
+void matrixChecks(const Vk& vk, bool* queryOk, char* queryWhy, size_t queryWhySize, bool* sampledOk, char* sampledWhy,
+                  size_t sampledWhySize) {
+    *queryOk = true;
+    *sampledOk = true;
+    size_t queryUsed = 0, sampledUsed = 0;
+    queryWhy[0] = 0;
+    sampledWhy[0] = 0;
+    for (const MatrixFormat& format : kMatrixFormats) {
+        const VkImageUsageFlags usageBits[5] = {
+                VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_USAGE_SAMPLED_BIT,
+                VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT,
+                format.depthStencil ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
+                                    : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT};
+        const VkImageCreateFlags flagBits[3] = {VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT,
+                                                VK_IMAGE_CREATE_EXTENDED_USAGE_BIT,
+                                                VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT};
+        int tested = 0, bufferOk = 0, bothOk = 0, bufferOnly = 0, rendererOnly = 0;
+        if (format.queried) {
+            for (unsigned combo = 0; combo < 256; combo++) {
+                VkImageUsageFlags usage = 0;
+                VkImageCreateFlags flags = 0;
+                for (int i = 0; i < 5; i++) {
+                    if (combo & (1u << i)) usage |= usageBits[i];
+                }
+                for (int i = 0; i < 3; i++) {
+                    if (combo & (1u << (5 + i))) flags |= flagBits[i];
+                }
+                const bool drawn = usage & (VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT |
+                                            usageBits[4]);
+                if (!drawn && !(flags & VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT)) continue;
+                tested++;
+                const VkResult asBuffer = queryImage(vk, format.vk, usage, flags, true);
+                const VkResult plain = queryImage(vk, format.vk, usage, flags, false);
+                if (asBuffer == VK_SUCCESS) bufferOk++;
+                if (asBuffer == VK_SUCCESS && plain == VK_SUCCESS) bothOk++;
+                if (asBuffer == VK_SUCCESS && plain != VK_SUCCESS) bufferOnly++;
+                if (asBuffer != VK_SUCCESS && plain == VK_SUCCESS) rendererOnly++;
+            }
+        }
+        if (bufferOnly > 0) {
+            *queryOk = false;
+            if (queryUsed < queryWhySize) {
+                queryUsed += snprintf(queryWhy + queryUsed, queryWhySize - queryUsed, "%s%s: %d of %d combinations",
+                                      queryUsed ? "; " : "", format.name, bufferOnly, tested);
+            }
+        }
+
+        AHardwareBuffer_Desc desc = {};
+        desc.width = 64;
+        desc.height = 64;
+        desc.layers = 1;
+        desc.format = format.ahb;
+        desc.usage = format.depthStencil ? AHARDWAREBUFFER_USAGE_GPU_FRAMEBUFFER
+                                         : AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE;
+        AHardwareBuffer* buffer = nullptr;
+        char properties[96] = "not allocated";
+        if (AHardwareBuffer_allocate(&desc, &buffer) == 0 && buffer) {
+            const BufferProperties described = describeBuffer(vk, buffer);
+            const bool unsampled = described.result == VK_SUCCESS && described.format != VK_FORMAT_UNDEFINED &&
+                                   !(described.features & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT);
+            snprintf(properties, sizeof properties, "%s format %d features 0x%x%s", resultName(described.result),
+                     static_cast<int>(described.format), static_cast<unsigned>(described.features),
+                     unsampled ? " (no sampled-image feature)" : "");
+            if (unsampled) {
+                *sampledOk = false;
+                if (sampledUsed < sampledWhySize) {
+                    sampledUsed += snprintf(sampledWhy + sampledUsed, sampledWhySize - sampledUsed,
+                                            "%s%s: format %d features 0x%x", sampledUsed ? "; " : "", format.name,
+                                            static_cast<int>(described.format),
+                                            static_cast<unsigned>(described.features));
+                }
+            }
+            AHardwareBuffer_release(buffer);
+        }
+        note("matrix %-13s combinations %3d: buffer-supported %3d, renderer-supported too %3d, buffer-only %3d, "
+             "renderer-only %3d | 64x64 buffer: %s",
+             format.name, tested, bufferOk, bothOk, bufferOnly, rendererOnly, properties);
+    }
+}
+
+// The five checks of the driver's side. Without a device each fails with the reason there is none.
+void vulkanChecks(const Vk* vk, const char* problem) {
+    static const char* const names[] = {"vulkan-query-refused", "vulkan-properties-refused", "vulkan-import-fails",
+                                        "vulkan-query-subset", "vulkan-properties-sampled"};
+    char why[320];
+    if (!vk) {
+        snprintf(why, sizeof why, "no Vulkan device: %s", problem);
+        for (const char* name : names) verdict(false, name, why);
+        return;
+    }
+    verdict(queryRefused(*vk, why, sizeof why), names[0], why);
+
+    // The buffer of the usage the check of each size allocates, and the driver's answers about it.
+    AHardwareBuffer_Desc desc = {};
+    desc.width = 240;
+    desc.height = 400;
+    desc.layers = 1;
+    desc.format = kFormat;
+    desc.usage = kGpuUsage;
+    AHardwareBuffer* buffer = nullptr;
+    if (AHardwareBuffer_allocate(&desc, &buffer) != 0) buffer = nullptr;
+    if (!buffer) note("the GPU buffer of this format does not allocate: there is nothing to describe or import");
+    verdict(propertiesRefused(*vk, buffer, why, sizeof why), names[1], why);
+    verdict(importFails(*vk, buffer, why, sizeof why), names[2], why);
+    if (buffer) AHardwareBuffer_release(buffer);
+
+    bool queryOk = false, sampledOk = false;
+    char sampledWhy[320];
+    matrixChecks(*vk, &queryOk, why, sizeof why, &sampledOk, sampledWhy, sizeof sampledWhy);
+    verdict(queryOk, names[3], why);
+    verdict(sampledOk, names[4], sampledWhy);
+}
+
 }  // namespace
 
 int main() {
+    // A line at a time, so that a crash leaves the lines before it.
+    setvbuf(stdout, nullptr, _IOLBF, 0);
     Gl gl;
     const bool haveGl = createGl(&gl);
     if (!haveGl) note("no usable OpenGL ES context: the checks over the texture, the framebuffer and the copies fail");
@@ -774,6 +1198,14 @@ int main() {
                  static_cast<unsigned>(answer.rc));
         verdict(answer.supported == 1 && answer.buffer, "overlay-allocates", why);
         if (answer.buffer) AHardwareBuffer_release(answer.buffer);
+    }
+
+    {
+        Vk vk;
+        const bool haveVk = createVk(&vk);
+        if (!haveVk) note("no usable Vulkan device: %s", vk.problem);
+        vulkanChecks(haveVk ? &vk : nullptr, vk.problem);
+        destroyVk(&vk);
     }
 
     printf("%s: %d checks, %d failed\n", gTally.failed ? "FAIL" : "PASS", gTally.checks, gTally.failed);
