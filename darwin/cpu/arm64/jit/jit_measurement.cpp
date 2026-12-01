@@ -8,17 +8,26 @@
 
 #include <algorithm>
 #include <chrono>
-#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
-#include <libproc.h>
 #include <mach/mach_time.h>
 #include <mutex>
-#include <sys/resource.h>
+#include <string>
 #include <thread>
 #include <unistd.h>
 #include <vector>
+
+/* What the process retired on the host comes from proc_pid_rusage, which the
+ * iOS SDKs do not publish: libproc.h exists on macOS only, and a phone
+ * measurement reports its line without these four counts. */
+#if __has_include(<libproc.h>)
+#include <libproc.h>
+#include <sys/resource.h>
+#define UML_JIT_MEASUREMENT_RUSAGE 1
+#else
+#define UML_JIT_MEASUREMENT_RUSAGE 0
+#endif
 
 namespace uml::cpu::arm64 {
 namespace {
@@ -32,11 +41,13 @@ struct Registry final {
   bool started{};
 };
 
-/* SIGUSR1 asks for a line of its own (tag "snap") at once, so that a run that
- * is driven in steps reads the counters between them. */
-volatile std::sig_atomic_t snapshot_requested = 0;
-
-void request_snapshot(int) noexcept { snapshot_requested = 1; }
+/* A file named by UML_JIT_MEASUREMENT_TRIGGER asks for a line of its own (tag
+ * "snap") at once, so that a run that is driven in steps reads the counters
+ * between them: the reporter removes the file when it writes the line. No
+ * signal asks, because the guest kernel and the host own every one. */
+[[nodiscard]] bool snapshot_requested(const std::string &trigger) {
+  return !trigger.empty() && ::unlink(trigger.c_str()) == 0;
+}
 
 /* Never destroyed: the thread and the exit hook outlive static destruction. */
 Registry &registry() {
@@ -80,17 +91,16 @@ void register_jit_measurement(const JitMeasurement *counters, bool v2) {
   if (state.started)
     return;
   state.started = true;
-  std::signal(SIGUSR1, request_snapshot);
   std::atexit([] { report("final"); });
-  std::thread{[] {
+  /* Read here, before the thread: the environment is not changed behind it. */
+  const char *const named = std::getenv("UML_JIT_MEASUREMENT_TRIGGER");
+  std::thread{[trigger = std::string{named != nullptr ? named : ""}] {
     constexpr unsigned ticks_per_line = 100;
     unsigned ticks = 0;
     for (;;) {
       std::this_thread::sleep_for(std::chrono::milliseconds{100});
-      if (snapshot_requested != 0) {
-        snapshot_requested = 0;
+      if (snapshot_requested(trigger))
         report("snap");
-      }
       if (++ticks == ticks_per_line) {
         ticks = 0;
         report("tick");
@@ -144,6 +154,7 @@ std::size_t format_jit_measurement(char *out, std::size_t capacity,
   /* What the whole process retired on the host, which does not depend on the
    * load of the machine that ran it: the instructions and cycles its threads
    * counted, and its user and system time. */
+#if UML_JIT_MEASUREMENT_RUSAGE
   rusage_info_v4 usage{};
   if (proc_pid_rusage(getpid(), RUSAGE_INFO_V4,
                       reinterpret_cast<rusage_info_t *>(&usage)) == 0)
@@ -152,6 +163,7 @@ std::size_t format_jit_measurement(char *out, std::size_t capacity,
            static_cast<unsigned long long>(usage.ri_cycles),
            static_cast<unsigned long long>(nanoseconds(usage.ri_user_time)),
            static_cast<unsigned long long>(nanoseconds(usage.ri_system_time)));
+#endif
   return used;
 }
 

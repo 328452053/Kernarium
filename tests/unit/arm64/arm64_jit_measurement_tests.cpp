@@ -9,10 +9,14 @@
 #include "require.hpp"
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <csignal>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <fcntl.h>
+#include <pthread.h>
 #include <string>
 #include <thread>
 #include <unistd.h>
@@ -26,6 +30,11 @@ namespace {
 namespace arm64 = ::uml::cpu::arm64;
 
 using uml::testing::require;
+
+std::string trigger_path;
+std::atomic<int> sigusr1_handled{0};
+
+void count_sigusr1(int, siginfo_t *, void *) { ++sigusr1_handled; }
 
 [[nodiscard]] std::string line(const char *tag = "test") {
 	std::array<char, 4096> text{};
@@ -95,10 +104,42 @@ void the_line_carries_the_instructions_the_host_counted()
 		"the host's counts are missing from the line");
 }
 
-/* SIGUSR1 asks for a line at once, tagged snap: a run driven in steps reads
- * the counters between them. The line goes to stderr, which this redirects to a
- * file for the wait, bounded. */
-void a_signal_writes_a_snapshot_line()
+/* The reporter takes no signal: the guest kernel wakes a vCPU with SIGUSR1,
+ * through a handler it installs on the alternate stack and without
+ * SA_RESTART, and a thread-directed SIGUSR1 must reach that handler after the
+ * reporter starts as before. The handler is installed before the first
+ * executor is registered (main), which is what starts the reporter, and this
+ * row, the last, finds it, its flags and its delivery as they were. */
+void install_a_sigusr1_handler_like_the_kernels()
+{
+	struct sigaction wanted{};
+	wanted.sa_sigaction = &count_sigusr1;
+	wanted.sa_flags = SA_SIGINFO | SA_ONSTACK;
+	sigemptyset(&wanted.sa_mask);
+	require(::sigaction(SIGUSR1, &wanted, nullptr) == 0, "no handler");
+	require(::pthread_kill(::pthread_self(), SIGUSR1) == 0 &&
+			sigusr1_handled.load() == 1,
+		"the handler does not run before the reporter");
+}
+
+void the_reporter_left_the_sigusr1_handler_alone()
+{
+	struct sigaction now{};
+	require(::sigaction(SIGUSR1, nullptr, &now) == 0, "no handler read");
+	require(now.sa_sigaction == &count_sigusr1 &&
+			(now.sa_flags & (SA_SIGINFO | SA_ONSTACK | SA_RESTART)) ==
+				(SA_SIGINFO | SA_ONSTACK),
+		"the reporter replaced the SIGUSR1 handler or its flags");
+	require(::pthread_kill(::pthread_self(), SIGUSR1) == 0 &&
+			sigusr1_handled.load() == 2,
+		"a thread-directed SIGUSR1 missed the handler after the reporter");
+}
+
+/* A file named by UML_JIT_MEASUREMENT_TRIGGER asks for a line at once, tagged
+ * snap: a run driven in steps reads the counters between them. The line goes to
+ * stderr, which this redirects to a file for the wait, bounded; the reporter
+ * removes the trigger when it writes. */
+void a_trigger_file_writes_a_snapshot_line()
 {
 	arm64::JitMeasurement counters{};
 	counters.v2_terminals = 977;
@@ -109,7 +150,9 @@ void a_signal_writes_a_snapshot_line()
 	std::fflush(stderr);
 	const int saved = ::dup(2);
 	require(saved >= 0 && ::dup2(file, 2) >= 0, "stderr was not redirected");
-	std::raise(SIGUSR1);
+	const int trigger = ::open(trigger_path.c_str(), O_CREAT | O_WRONLY, 0600);
+	require(trigger >= 0, "the trigger was not made");
+	::close(trigger);
 	std::string written;
 	const auto deadline =
 		std::chrono::steady_clock::now() + std::chrono::seconds{5};
@@ -125,7 +168,9 @@ void a_signal_writes_a_snapshot_line()
 	std::fclose(scratch);
 	arm64::unregister_jit_measurement(&counters);
 	require(has(written, "JITMEAS snap ") && has(written, " v2_terminals=977 "),
-		"the signal did not write a snapshot line");
+		"the trigger did not write a snapshot line");
+	require(::access(trigger_path.c_str(), F_OK) != 0,
+		"the reporter left the trigger in place");
 }
 
 void a_line_that_does_not_fit_is_the_capacity()
@@ -140,11 +185,18 @@ void a_line_that_does_not_fit_is_the_capacity()
 
 int main()
 {
+	const char *const temporary = std::getenv("TMPDIR");
+	trigger_path = std::string{temporary != nullptr ? temporary : "/tmp"} +
+		       "/uml-jit-measurement-trigger." + std::to_string(::getpid());
+	::unlink(trigger_path.c_str());
+	::setenv("UML_JIT_MEASUREMENT_TRIGGER", trigger_path.c_str(), 1);
+	install_a_sigusr1_handler_like_the_kernels();
 	the_line_sums_live_and_retired_executors();
 	every_counter_is_named_in_the_line();
 	the_line_carries_the_instructions_the_host_counted();
-	a_signal_writes_a_snapshot_line();
+	a_trigger_file_writes_a_snapshot_line();
 	a_line_that_does_not_fit_is_the_capacity();
+	the_reporter_left_the_sigusr1_handler_alone();
 	std::puts("jit measurement tests passed");
 	return 0;
 }

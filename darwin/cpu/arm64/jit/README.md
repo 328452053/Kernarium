@@ -323,9 +323,11 @@ a unit's entry test, the dispatches that begin under a held reservation with
 what they retired, by whether the unit has stores, and the entries of v2's
 memory slow path with the reason each one that did not resume left through the
 terminal exit, with a reporter that writes their sum over the process's
-executors to stderr as one `JITMEAS` line every ten seconds, at exit and on
-`SIGUSR1`, followed by the instructions and cycles the host counted for the
-process (those do not depend on the load of the machine). It is the build for
+executors to stderr as one `JITMEAS` line every ten seconds, at exit and when
+the file named by `UML_JIT_MEASUREMENT_TRIGGER` appears (the reporter removes
+it; it takes no signal, which the guest kernel and the host own), followed on
+macOS by the instructions and cycles the host counted for the process (those
+do not depend on the load of the machine). It is the build for
 a phone measurement and holds no test hook.
 `scripts/check-no-aot-diagnostics.py` refuses it in every package that does
 not name it (`package-ios-frameworks.sh --jit-measurement`), the Andarium
