@@ -185,9 +185,10 @@ needs one, and FCADD and FCMLA, among them), ADR, ADRP, the loads and stores
 (SIMD&FP, structure, ordered and atomic accesses and DC ZVA among them), the
 exclusive runs above
 and the exclusives no run fuses (a load-exclusive or store-exclusive, LDXP,
-STXP and CASP in every size and ordering, each its unit's last word: the unit
-leaves for the dispatcher, which runs the word once the unit's publication has
-ended), CLREX (the software monitor's every field cleared, the unit's last
+STXP and, for a guest told of FEAT_LSE, CASP in every size and ordering, each
+its unit's last word: the unit leaves for the dispatcher, which runs the word
+once the unit's publication has ended; without LSE CASP is illegal at the
+word), CLREX (the software monitor's every field cleared, the unit's last
 word) and UDF (illegal at the word, nothing retired for it),
 CRC32 and CRC32C of every size on a host that has them, the barriers and
 the system registers of the thread pointer, the floating-point state and the
@@ -209,7 +210,9 @@ with FEAT_ECV, CNTVCTSS_EL0), DIT (its register forms and its immediate form
 need FEAT_DIT and keep PSTATE.DIT in a byte of the guest's state, the register
 holding it in bit 24), MSR DAIFSet and DAIFClr (illegal at the word, retiring
 nothing, where the guest's state says EL0 may not use them), the FEAT_FlagM and
-FlagM2 words (the host's own, with the flags the host's), the FEAT_CSSC words
+FlagM2 words (the host's own, with the flags the host's; AXFLAG and XAFLAG
+need both features, as the guest is told of FlagM2 only with FlagM), the
+FEAT_CSSC words
 (the host's own with the extension; without it, integer sequences that touch
 no vector register and leave the flags as they were), every HINT word (a
 NOP for a guest with none of the
