@@ -38,6 +38,14 @@ namespace uml::cpu::arm64 {
   X(retired_aot_series)                                                        \
   X(retired_aot_steps)                                                         \
   X(retired_all)                                                               \
+  /* The dispatcher's entries (every run of the executor's run_block), the    \
+   * calls of the ahead-of-time series among them, the entries of rewritten   \
+   * code the series made, and those that ran out the budget they were given  \
+   * (each ends its series: the dispatcher looks the same address up again). */ \
+  X(dispatches)                                                                \
+  X(aot_series)                                                                \
+  X(aot_entries)                                                               \
+  X(aot_budget_exits)                                                          \
   /* v2: the units compiled, the guest instructions and executable words      \
    * they hold, the units entered, and the compiles it declined (the legacy   \
    * backend then lowers the block). */                                        \

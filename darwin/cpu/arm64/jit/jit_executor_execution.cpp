@@ -46,6 +46,9 @@ template <bool Aot>
     executed = 0;
     return Event::fatal;
   }
+#if UML_JIT_MEASUREMENT
+  ++measurement_.dispatches;
+#endif
   const auto cells = thread_cells();
   const ::uml::cpu::HostCapabilitiesScope capabilities_scope{
       host_capabilities_, *cells.host_capabilities};
@@ -957,8 +960,17 @@ struct JitExecutor::Implementation::AotHost final {
                                     *cells.store_participant};
     if (publication.needs_tracking())
       return std::nullopt;
+#if UML_JIT_MEASUREMENT
+    const auto entered = ::uml::cpu::arm64::aot::enter(
+        cpu, executor.tlb_, hit, budget, cross);
+    ++executor.measurement_.aot_entries;
+    executor.measurement_.aot_budget_exits +=
+        entered.reason == ::uml::cpu::arm64::aot::Reason::budget;
+    return entered;
+#else
     return ::uml::cpu::arm64::aot::enter(cpu, executor.tlb_, hit, budget,
                                          cross);
+#endif
   }
   /* The JIT has no cheap way to run one instruction, so the block at the PC
    * runs, and the series ends after it. */
@@ -976,6 +988,9 @@ struct JitExecutor::Implementation::AotHost final {
     std::size_t &executed) {
   if (!aot_)
     aot_ = std::make_unique<AotState>();
+#if UML_JIT_MEASUREMENT
+  ++measurement_.aot_series;
+#endif
   AotHost host{*this, generation, sequences, cells};
   return ::uml::cpu::arm64::aot::EntryLoop<AotHost>::run(
       host, aot_->entry, cpu, memory, generation, sequences.code_changes,

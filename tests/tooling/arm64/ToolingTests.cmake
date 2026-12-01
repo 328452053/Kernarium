@@ -15,6 +15,16 @@ uml_add_tooling_test(
     LABELS cpu
     TIMEOUT 60)
 
+# The units a diagnostics build rewrites against the report's counter tables:
+# the check the build runs after the rewriter, and the list's own size.
+uml_add_tooling_test(
+    NAME arm64-aot-library-slots
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/arm64/test_aot_library_slots.py
+        --cmake ${CMAKE_COMMAND}
+    LABELS cpu
+    TIMEOUT 60)
+
 # The AOT artifact of an Android release: verify accepts the one its release,
 # descriptor and tools name, and refuses a changed blob, release, generator
 # input or library list.
