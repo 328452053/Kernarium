@@ -217,11 +217,12 @@ void registers_survive_budget_returns_in_a_chain() {
   require(cpu.registers[7] == outer);
 }
 
-/* A linked block loads the fifteen core registers once, before its internal
- * entry (which a linked predecessor skips), and a linked exit writes none of
- * them back: the registers are written back only where the block returns to
- * the executor, by one subroutine of the block that every such return calls,
- * and then as pairs. */
+/* A linked block has the fifteen core registers loaded once, before its
+ * internal entry (which a linked predecessor skips): its first words jump to
+ * the shared enter routine that loads them, which is not part of the block. A
+ * linked exit writes none of them back: the registers are written back only
+ * where the block returns to the executor, by one subroutine of the block
+ * that every such return calls, and then as pairs. */
 void linked_blocks_keep_the_registers_in_the_host() {
   Fixture fixture{0x1a32'0c16, 2, 2};
   fixture.code32(0, {0xe280'0001U,  // add r0, r0, #1
@@ -253,16 +254,21 @@ void linked_blocks_keep_the_registers_in_the_host() {
     return transfers;
   };
   const auto &code = linked.code;
-  // The branch into the successor.
-  std::size_t jump = 0;
+  // The branch into the successor, after the frame's own.
+  std::size_t jump = code.internal_entry_word;
   while (jump < code.words.size() &&
          (code.words[jump] & 0xffff'fc1fU) != 0xd61f'0000U)
     ++jump;
   require(jump < code.hot_words);
-  // Eight loads (seven pairs and a single) before the internal entry...
-  require(count(code, 0, code.internal_entry_word, true) == 8U);
-  // ...none after it, and no write-back before the branch into the successor.
-  require(count(code, code.internal_entry_word, code.hot_words, true) == 0U);
+  // The words before the internal entry are the frame's jump: adr x3 (the
+  // body that follows), ldr x16 (the enter routine's address) and br x16. The
+  // loads are the routine's, so there are none in the block...
+  require(code.internal_entry_word == 3U);
+  require(code.words[0] == 0x1000'0063U);
+  require((code.words[1] & 0xff00'001fU) == 0x5800'0010U);
+  require(code.words[2] == 0xd61f'0200U);
+  require(count(code, 0, code.hot_words, true) == 0U);
+  // ...and no write-back before the branch into the successor.
   require(count(code, code.internal_entry_word, jump, false) == 0U);
   // The return that follows a refused link writes all fifteen back, by a call
   // of the block's subroutine in its cold words: seven pairs and a single,

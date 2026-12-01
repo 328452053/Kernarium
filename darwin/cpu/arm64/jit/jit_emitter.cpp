@@ -2,6 +2,7 @@
 
 #include "jit_emitter.hpp"
 
+#include "jit_a32_frame.hpp"
 #include "jit_sme_transition.hpp"
 
 namespace uml::cpu::arm64 {
@@ -325,6 +326,20 @@ void Arm64Emitter::prologue() {
      * store lowering consumes that stable stack ABI. x19-x21 remain private
      * to the outer generated invocation and survive every host helper.
      */
+    if (shared_frame_ != SharedFrame::none && extended_frame_ &&
+        sme_host_mode_ == 0U) {
+      /* x3 is the body, which follows these three words. */
+      emit(0x1000'0063U); // adr x3, .+12
+      load_stable_pointer(
+          16, callable_address(
+                  shared_frame_ == SharedFrame::kept
+                      ? reinterpret_cast<const void *>(
+                            &uml_arm64_jit_a32_enter_kept)
+                      : reinterpret_cast<const void *>(
+                            &uml_arm64_jit_a32_enter)));
+      emit(0xd61f'0200U); // br x16
+      return;
+    }
     emit(extended_frame_ ? 0xa9b8'7bfdU  // stp x29, x30, [sp, #-128]!
                          : 0xa9bc'7bfdU); // stp x29, x30, [sp, #-64]!
     emit(0x9100'03fdU); // mov x29, sp
@@ -365,6 +380,14 @@ void Arm64Emitter::epilogue() {
     }
     epilogue_label_ = make_label();
     bind(epilogue_label_);
+    if (shared_frame_ != SharedFrame::none && extended_frame_ &&
+        sme_host_mode_ == 0U) {
+      load_stable_pointer(
+          16, callable_address(reinterpret_cast<const void *>(
+                  &uml_arm64_jit_a32_leave)));
+      emit(0xd61f'0200U); // br x16
+      return;
+    }
     /*
      * Leave streaming mode before returning to C++; after a terminal
      * helper's own leave this finds nothing to do. It keeps x0, the result.

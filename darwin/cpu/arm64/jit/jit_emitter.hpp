@@ -144,6 +144,12 @@ public:
   void set_extended_frame(bool extended) noexcept {
     extended_frame_ = extended;
   }
+  /* The frame's words are the shared routines of jit_a32_frame.S: the
+   * prologue is three words that jump to them, the epilogue a jump to the
+   * leave routine. Only an extended frame has them; `kept` loads the core
+   * registers into the hosts of a translation that keeps them. */
+  enum class SharedFrame : std::uint8_t { none, plain, kept };
+  void set_shared_frame(SharedFrame frame) noexcept { shared_frame_ = frame; }
   void prologue();
   void epilogue();
   void return_constant(Event event, std::size_t instructions);
@@ -190,6 +196,7 @@ private:
   bool extended_frame_{};
   /* The one copy of the epilogue, once an exit has emitted it. */
   Label epilogue_label_{unbound};
+  SharedFrame shared_frame_{SharedFrame::none};
 };
 
 [[nodiscard]] constexpr std::size_t
