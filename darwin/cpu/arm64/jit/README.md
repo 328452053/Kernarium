@@ -393,13 +393,14 @@ family's lowering; these contracts span them.
 `-DUML_JIT_MEASUREMENT=ON` at configure compiles `jit_measurement.{hpp,cpp}`
 into the executor a product links: counters of the guest instructions each
 path retires (v2 units, legacy blocks, the ahead-of-time series and its
-steps), the cost of compiling on each backend, how often each table
-recycled the cache (and the direct-link records the table held at each clear,
-against its capacity), and the links v2 made and refused (by whether the
-target is of another mode), the AArch32 executor's dispatches (a chain of
-linked blocks is one) with the instructions they retired and what ended each
-(a system call, a fault, another guest event, an indirect miss, the chain
-budget, any other return), the one-instruction translations it ran, the
+steps), the dispatcher's entries, the series' calls, the entries they made and
+those that ran out their budget, the cost of compiling on each backend, how
+often each table recycled the cache (and the direct-link records the table held
+at each clear, against its capacity), and the links v2 made and refused (by
+whether the target is of another mode), the AArch32 executor's dispatches (a
+chain of linked blocks is one) with the instructions they retired and what
+ended each (a system call, a fault, another guest event, an indirect miss, the
+chain budget, any other return), the one-instruction translations it ran, the
 atomics it handed back, the calls of the AArch32 helper, the links its chains
 took and the words of code its compiles stored (by kind of cold path), the
 indirect misses and the (estimated) exits at
