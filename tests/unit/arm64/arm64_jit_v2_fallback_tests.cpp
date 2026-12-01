@@ -92,10 +92,11 @@ const std::vector<ClassWord> &classes()
 		{0xdac1'43e0U, "xpaci x0", Guest::undefined},
 		{0xd500'401fU, "cfinv", Guest::by_host},
 		{0xba00'0400U, "rmif x0, #0, #0", Guest::by_host},
-		/* Branches with an authenticated or hinted form. */
+		/* Branches with an authenticated form, which the guest lacks, and the
+		 * BC.cond of FEAT_HBC, which both engines run as the B.cond it is. */
 		{0xd61f'0800U, "braaz x0", Guest::undefined},
 		{0xd65f'0bffU, "retaa", Guest::undefined},
-		{0x5400'0010U, "bc.eq .", Guest::undefined},
+		{0x5400'0010U, "bc.eq .", Guest::valid},
 		/* Floating point and Advanced SIMD v2 does not lower. */
 		{0x1e7e'0000U, "fjcvtzs w0, d0", Guest::by_host},
 		{0x6e82'e420U, "fcadd v0.4s, v1.4s, v2.4s, #90", Guest::by_host},
