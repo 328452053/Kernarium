@@ -819,6 +819,21 @@ functions 11 against 7.5.
 | Promote a table hit into the site's next cell, as the gadget engine's lookup does | Dropped. A site whose hot target the cold ones displaced from its two cells (one target in six of eight calls, two others once each) ran about 4% faster, and with the hot one in five of eight and three others once each no faster, while a site that cycles more targets than it has cells paid a load and a store pair at every branch for cells that never hit: 7 to 11% slower for returns and 16 to 20% for calls through a table (cycles per guest instruction, alternating runs, medians). A hit that trains nothing is cheaper than one that trains cells the next branch will not use. |
 | A ring of return records, as the gadget engine keeps for returns | Not built. The table alone leaves every polymorphic row ahead of the gadget engine, and a ring would add a push to every call and a pop to every return, which the monomorphic rows (1.2 cycles a guest instruction) would pay for. |
 
+## JIT v2 backend: time outside the units
+
+A v2 unit holds several times fewer host instructions per guest instruction
+than a legacy block, yet the workloads gain less than that: much of a vCPU's
+time is spent leaving the units (an indirect branch that missed its table, a
+branch through a register the unit does not hold, a link that could not be
+made) and in what runs between them. Rows are paired counters on Geekbench
+single-core and an Android boot, which do not depend on the host's load:
+dispatcher entries and indirect misses per guest instruction the units
+retired.
+
+| Attempt | Disposition and lesson |
+| --- | --- |
+| Fold the target's bits 25:14 into the index of the v2 table of indirect targets (the index was bits 13:2, so targets a multiple of 16 KiB apart shared an entry) | Accepted. Indirect misses per guest instruction fell by 37% on HTML5 Browser, 43% on PDF Renderer and 51% on Text Processing, and the dispatcher's entries per instruction by 22% on Text Processing; Clang moved by 3% (its misses are capacity, which the fold does not touch), and the workloads with a few thousand misses in all (File Compression, Navigation, Asset Compression) by tens of percent either way, a fold sends some targets together that the low bits kept apart. The probe in a unit and the dispatcher's trainer take the index from one function, and a row models the table and checks every second-pass lookup against it; a hit still compares the whole key, so a collision is a miss and never a wrong jump. |
+
 ## AArch32 JIT: floating-point environment
 
 The JIT lowers AArch32 in `cpu/arm64/jit/a32`. The work was ordered by the

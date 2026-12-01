@@ -193,7 +193,8 @@ the unit leaves), and SP's alignment is tested once on each path through a
 unit. The dispatcher
 links a unit's direct exits to the units they lead to, patching only `nop` to
 `b` words through the arena's writer, to a unit of the same mode; an indirect
-branch probes a table of targets keyed by address space and mode; a unit that
+branch probes a table of targets keyed by address space and mode, at the entry
+its target's bits 13:2 xor-ed with its bits 25:14 select; a unit that
 holds SIMD&FP words tests at its entry that its dispatch set up the guest's
 vectors and, where it computes in floating point, its FP environment, and
 leaves before it ran anything when it did not, so a link or an indirect hit

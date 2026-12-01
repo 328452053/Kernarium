@@ -375,6 +375,7 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
             v2_system
             v2_exclusive
             v2_links
+            v2_indirect
             v2_chain
             v2_superblock
             v2_smc_fuzz
@@ -391,6 +392,7 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
            JIT_TEST STREQUAL "v2_ordered" OR
            JIT_TEST STREQUAL "v2_system" OR
            JIT_TEST STREQUAL "v2_exclusive" OR
+           JIT_TEST STREQUAL "v2_indirect" OR
            JIT_TEST STREQUAL "v2_chain" OR
            JIT_TEST STREQUAL "v2_superblock" OR
            JIT_TEST STREQUAL "v2_smc_fuzz" OR
@@ -406,7 +408,8 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
     foreach(JIT_DIAGNOSTIC_TEST IN ITEMS cache_validation a64_indirect_targets
             exclusive_run_contention
             v2_executor v2_memory v2_fp v2_ordered v2_system v2_exclusive
-            v2_chain v2_superblock v2_smc_fuzz v2_budget v2_fallback v2_hint)
+            v2_indirect v2_chain v2_superblock v2_smc_fuzz v2_budget
+            v2_fallback v2_hint)
         target_compile_definitions(uml_arm64_jit_${JIT_DIAGNOSTIC_TEST}_tests
             PRIVATE UML_JIT_RUNTIME_DIAGNOSTICS=1)
     endforeach()

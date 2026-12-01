@@ -171,8 +171,8 @@ void UnitBuilder::link_exit(ExitKind kind, std::uint32_t index,
 		failed_ = true;
 }
 
-static_assert(indirect_entry_count == 4096 && sizeof(IndirectEntry) == 16,
-	      "the probe's index is 12 bits and its entries 16 bytes");
+static_assert(sizeof(IndirectEntry) == 16,
+	      "the probe scales the index by 16, the size of an entry");
 
 void UnitBuilder::exit_indirect(ExitKind kind, std::uint32_t index,
 				unsigned host) noexcept
@@ -196,7 +196,9 @@ void UnitBuilder::exit_indirect(ExitKind kind, std::uint32_t index,
 	emit(encode::ubfx(scratch1, host, 48, 16));
 	const auto high = emit_forward(encode::compare_nonzero(scratch1),
 				       FixupKind::condition19);
-	emit(encode::ubfx(scratch1, host, 2, 12));
+	emit(encode::eor_shifted_right(scratch1, host, host, indirect_fold_shift));
+	emit(encode::ubfx(scratch1, scratch1, indirect_index_shift,
+			  indirect_index_bits));
 	emit(encode::add_shifted(scratch0, scratch0, scratch1, 4));
 	emit(encode::orr_x(scratch2, scratch2, host));
 	emit(encode::load_pair(scratch1, scratch0, scratch0, 0));
