@@ -35,7 +35,8 @@ runner = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = runner
 SPEC.loader.exec_module(runner)
 
-SUMMARY = "PASS: 36 checks, 0 failed\n"
+CHECKS = 39
+SUMMARY = f"PASS: {CHECKS} checks, 0 failed\n"
 
 
 def fixture(name: str) -> str:
@@ -72,10 +73,10 @@ class FixtureTests(unittest.TestCase):
     def test_the_image_with_the_change_is_a_proof(self) -> None:
         report = runner.parse(fixture("fixed-image.txt"))
         self.assertEqual(runner.evaluate(report), [])
-        self.assertEqual(report.final, ("PASS", 36, 0))
+        self.assertEqual(report.final, ("PASS", CHECKS, 0))
         self.assertEqual(report.exit_status, 0)
         self.assertEqual([check.name for check in report.checks], runner.required_checks())
-        self.assertIn("36 of 36 checks passed (36 required)", runner.summary(report))
+        self.assertIn(f"{CHECKS} of {CHECKS} checks passed ({CHECKS} required)", runner.summary(report))
 
     def test_notes_belong_to_the_check_that_follows_them(self) -> None:
         by_name = {check.name: check for check in runner.parse(fixture("fixed-image.txt")).checks}
@@ -90,7 +91,7 @@ class FixtureTests(unittest.TestCase):
     def test_the_accepted_release_fails_where_it_did(self) -> None:
         """The accepted release as a guest ran it: no GPU-only buffer, and a CPU-only buffer reported supported."""
         report = runner.parse(fixture("accepted-image.txt"))
-        self.assertEqual(report.final, ("FAIL", 36, 35))
+        self.assertEqual(report.final, ("FAIL", CHECKS, CHECKS - 1))
         self.assertEqual(report.exit_status, 1)
         verdicts = {check.name: check.verdict for check in report.checks}
         # The two baseline outcomes of the global checks, as observed: every combination with the CPU is refused
@@ -106,16 +107,39 @@ class FixtureTests(unittest.TestCase):
         self.assertTrue(any(problem.startswith("cpu-only-unsupported FAIL: usage 0x33: supported 1, allocate -12")
                             for problem in problems), problems)
         self.assertFalse(any(problem.startswith("gpu-cpu-refused") for problem in problems), problems)
-        self.assertIn("1 of 36 checks passed (36 required)", runner.summary(report))
+        self.assertIn(f"1 of {CHECKS} checks passed ({CHECKS} required)", runner.summary(report))
 
     def test_a_failed_check_is_a_problem_with_its_reason(self) -> None:
         text = replacing(fixture("fixed-image.txt"), "PASS alpha-clear-241x400",
                          "FAIL alpha-clear-241x400: texture (64,128,192,64), renderbuffer (200,100,50,10)")
-        text = replacing(text, "PASS: 36 checks", "FAIL: 36 checks, 1 failed")
+        text = replacing(text, "PASS: ", f"FAIL: {CHECKS} checks, 1 failed")
         text = replacing(text, runner.EXIT_MARKER, f"{runner.EXIT_MARKER}1")
         problems = runner.evaluate(runner.parse(text))
         self.assertIn("alpha-clear-241x400 FAIL: texture (64,128,192,64), renderbuffer (200,100,50,10)", problems)
         self.assertIn("the last line says FAIL", problems)
+
+    def test_views_over_independent_storage_are_a_failure(self) -> None:
+        """What the tool printed on the image with the renderbuffer backed by storage of its own (every other check passed)."""
+        reason = ("the renderbuffer cleared (200,100,50,10): read through the texture (64,128,192,255), sampled "
+                  "(64,128,192,255); then the texture cleared (64,128,192,64): read through the renderbuffer "
+                  "(200,100,50,255); GL errors 0x0 0x0 0x0 0x0; wanted (200,100,50,255) twice, then (64,128,192,255)")
+        text = fixture("fixed-image.txt")
+        for width, height in runner.SIZES:
+            text = replacing(text, f"PASS shared-storage-{width}x{height}", f"FAIL shared-storage-{width}x{height}: {reason}")
+        text = replacing(text, "PASS: ", f"FAIL: {CHECKS} checks, 3 failed")
+        text = replacing(text, runner.EXIT_MARKER, f"{runner.EXIT_MARKER}1")
+        problems = runner.evaluate(runner.parse(text))
+        self.assertEqual(problems, ["the last line says FAIL"] +
+                         [f"shared-storage-{w}x{h} FAIL: {reason}" for w, h in runner.SIZES])
+
+    def test_a_sampler_that_never_drew_is_a_failure(self) -> None:
+        """The sentinel the tool clears the sampling target to, read where the draw did not happen."""
+        text = replacing(fixture("fixed-image.txt"), "PASS alpha-sampled-241x400",
+                         "FAIL alpha-sampled-241x400: sampled (1,2,3,4) with GL error 0x0, wanted (64,128,192,255) and none")
+        text = replacing(text, "PASS: ", f"FAIL: {CHECKS} checks, 1 failed")
+        text = replacing(text, runner.EXIT_MARKER, f"{runner.EXIT_MARKER}1")
+        self.assertIn("alpha-sampled-241x400 FAIL: sampled (1,2,3,4) with GL error 0x0, wanted (64,128,192,255) and none",
+                      runner.evaluate(runner.parse(text)))
 
     def test_a_failure_needs_a_reason(self) -> None:
         with self.assertRaises(runner.Failure):
@@ -124,13 +148,13 @@ class FixtureTests(unittest.TestCase):
     def test_every_check_is_required(self) -> None:
         for name in runner.required_checks():
             with self.subTest(check=name):
-                text = replacing(without_check(fixture("fixed-image.txt"), name), "PASS: 36 checks",
-                                 "PASS: 35 checks, 0 failed")
+                text = replacing(without_check(fixture("fixed-image.txt"), name), "PASS: ",
+                                 f"PASS: {CHECKS - 1} checks, 0 failed")
                 self.assertEqual(runner.evaluate(runner.parse(text)), [f"the check {name} has no line"])
 
     def test_a_check_printed_twice_or_unknown_is_a_problem(self) -> None:
         body, marker = split_marker(fixture("fixed-image.txt"))
-        body = body[:-len(SUMMARY)] + "PASS supported-240x400\nPASS invented-check\nPASS: 38 checks, 0 failed\n"
+        body = body[:-len(SUMMARY)] + f"PASS supported-240x400\nPASS invented-check\nPASS: {CHECKS + 2} checks, 0 failed\n"
         problems = runner.evaluate(runner.parse(body + marker))
         self.assertIn("supported-240x400 was printed 2 times", problems)
         self.assertIn("checks the runner does not know: invented-check", problems)
@@ -144,20 +168,28 @@ class FixtureTests(unittest.TestCase):
         self.assertTrue(any("exited 0 but its last line says FAIL" in problem for problem in problems), problems)
 
     def test_the_counts_of_the_last_line_must_match_the_lines(self) -> None:
-        text = replacing(fixture("fixed-image.txt"), "PASS: 36 checks", "PASS: 35 checks, 0 failed")
+        text = replacing(fixture("fixed-image.txt"), "PASS: ", f"PASS: {CHECKS - 1} checks, 0 failed")
         problems = runner.evaluate(runner.parse(text))
-        self.assertTrue(any("counts 35 checks and 0 failed, the lines hold 36 and 0" in problem
+        self.assertTrue(any(f"counts {CHECKS - 1} checks and 0 failed, the lines hold {CHECKS} and 0" in problem
                             for problem in problems), problems)
-        text = replacing(fixture("accepted-image.txt"), "FAIL: 36 checks", "FAIL: 36 checks, 3 failed")
+        text = replacing(fixture("accepted-image.txt"), "FAIL: ", f"FAIL: {CHECKS} checks, 3 failed")
         problems = runner.evaluate(runner.parse(text))
-        self.assertTrue(any("counts 36 checks and 3 failed, the lines hold 36 and 35" in problem
+        self.assertTrue(any(f"counts {CHECKS} checks and 3 failed, the lines hold {CHECKS} and {CHECKS - 1}" in problem
                             for problem in problems), problems)
 
     def test_a_tool_that_did_not_finish_has_no_proof(self) -> None:
         body, _ = split_marker(fixture("fixed-image.txt"))
-        partial = "".join(body.splitlines(keepends=True)[:20])
-        self.assertEqual(runner.evaluate(runner.parse(partial + f"{runner.EXIT_MARKER}139\n")),
-                         ["the tool printed no last line (it did not finish)"])
+        lines = body.splitlines(keepends=True)
+        stopped = ["the tool printed no last line (it did not finish)"]
+        for count in range(len(lines)):
+            with self.subTest(lines=count):
+                problems = runner.evaluate(runner.parse("".join(lines[:count]) + f"{runner.EXIT_MARKER}139\n"))
+                self.assertEqual(problems[:1], stopped)
+                # Stopped after a note, before the check it belongs to: the note is reported.
+                if count and lines[count - 1].startswith("  "):
+                    self.assertEqual(problems, stopped + [f"its last note: {lines[count - 1].strip()}"])
+                else:
+                    self.assertEqual(problems, stopped)
 
     def test_a_line_that_is_none_of_the_tools_is_refused(self) -> None:
         body, marker = split_marker(fixture("fixed-image.txt"))

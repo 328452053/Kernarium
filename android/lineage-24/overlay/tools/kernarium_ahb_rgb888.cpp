@@ -33,6 +33,9 @@
  *    glEGLImageTargetTexStorageEXT where the driver offers it;
  *  - a complete framebuffer over the texture, and over a renderbuffer, and a clear whose alpha is below one that
  *    reads back with alpha 255, as the texture samples with alpha 255;
+ *  - one storage behind the texture and the renderbuffer: what a clear through the renderbuffer leaves is read
+ *    back, and sampled, through the texture before it is rewritten, and the texture's rewrite is read through the
+ *    renderbuffer. Every sampling draw starts from a sentinel in its target and is followed by a glGetError;
  *  - glTexSubImage2D with GL_RGB over the texture, and glCopyImageSubDataOES to and from a GL_RGB8 texture, read
  *    back pixel for pixel;
  *  - a CPU lock refused.
@@ -300,31 +303,51 @@ bool pixelIs(const uint8_t* got, int r, int g, int b, int a) {
     return closeTo(got[0], r) && closeTo(got[1], g) && closeTo(got[2], b) && got[3] == a;
 }
 
+// Reads the middle pixel of the bound framebuffer, which is `width` by `height`; the GL error, if any.
+GLenum readMiddle(uint32_t width, uint32_t height, uint8_t* out) {
+    glFinish();
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    drainErrors();
+    glReadPixels(static_cast<GLint>(width / 2), static_cast<GLint>(height / 2), 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, out);
+    return glGetError();
+}
+
 // Clears the bound framebuffer to a colour with alpha below one and reads the middle pixel.
-void clearAndRead(uint32_t width, uint32_t height, const GLfloat* color, uint8_t* out) {
+GLenum clearAndRead(uint32_t width, uint32_t height, const GLfloat* color, uint8_t* out) {
+    drainErrors();
     glViewport(0, 0, static_cast<GLsizei>(width), static_cast<GLsizei>(height));
     glDisable(GL_SCISSOR_TEST);
     glClearColor(color[0], color[1], color[2], color[3]);
     glClear(GL_COLOR_BUFFER_BIT);
-    glFinish();
-    glPixelStorei(GL_PACK_ALIGNMENT, 1);
-    glReadPixels(static_cast<GLint>(width / 2), static_cast<GLint>(height / 2), 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, out);
+    const GLenum cleared = glGetError();
+    const GLenum read = readMiddle(width, height, out);
+    return cleared != GL_NO_ERROR ? cleared : read;
 }
 
-// Draws the middle texel of `texture` into the RGBA8 target and reads it.
-void sampleMiddle(const Gl& g, GLuint texture, uint8_t* out) {
+// What the sampling target holds before each draw. No check expects it, and its alpha is not 255, so a draw that
+// never happened, or that a GL error cut short, shows as this value and not as the colour of an earlier draw.
+constexpr uint8_t kSentinel[4] = {1, 2, 3, 4};
+
+// Clears the RGBA8 target to the sentinel, draws the middle texel of `texture` into it and reads it; the GL error of
+// the draw and the read, if any.
+GLenum sampleMiddle(const Gl& g, GLuint texture, uint8_t* out) {
+    drainErrors();
     glBindFramebuffer(GL_FRAMEBUFFER, g.probeFramebuffer);
     glViewport(0, 0, kProbeSize, kProbeSize);
     glDisable(GL_BLEND);
     glDisable(GL_SCISSOR_TEST);
+    glClearColor(kSentinel[0] / 255.0f, kSentinel[1] / 255.0f, kSentinel[2] / 255.0f, kSentinel[3] / 255.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
     glUseProgram(g.program);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, texture);
     glUniform1i(g.textureLocation, 0);
     glDrawArrays(GL_TRIANGLES, 0, 3);
     glFinish();
-    glPixelStorei(GL_PACK_ALIGNMENT, 1);
-    glReadPixels(kProbeSize / 2, kProbeSize / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, out);
+    const GLenum drawn = glGetError();
+    drainErrors();
+    const GLenum read = readMiddle(kProbeSize, kProbeSize, out);
+    return drawn != GL_NO_ERROR ? drawn : read;
 }
 
 // Uploads the picture of `seed` as tightly packed GL_RGB rows into the bound texture.
@@ -409,7 +432,7 @@ GLuint framebufferOver(GLuint texture) {
 
 // The GL checks of one imported buffer, each named after its size.
 void checkGl(const Gl& g, AHardwareBuffer* buffer, uint32_t width, uint32_t height) {
-    char name[96], why[256];
+    char name[96], why[512];
     Import im;
     why[0] = 0;
     const bool imported = importBuffer(g, buffer, width, height, &im, why, sizeof why);
@@ -417,7 +440,8 @@ void checkGl(const Gl& g, AHardwareBuffer* buffer, uint32_t width, uint32_t heig
     if (!imported) {
         verdict(false, name, why);
         static const char* const dependent[] = {"framebuffer-texture", "framebuffer-renderbuffer", "alpha-clear",
-                                                "alpha-sampled", "upload", "copy"};
+                                                "shared-storage",      "alpha-sampled",            "upload",
+                                                "copy"};
         for (const char* d : dependent) {
             snprintf(name, sizeof name, "%s-%ux%u", d, width, height);
             verdict(false, name, "the buffer could not be imported");
@@ -452,17 +476,15 @@ void checkGl(const Gl& g, AHardwareBuffer* buffer, uint32_t width, uint32_t heig
         verdict(fromTarget == GL_RGB8 && storageOk, name, why);
     }
 
-    // The texture as a framebuffer attachment, and what a clear with alpha below one leaves in it.
+    // The texture as a framebuffer attachment.
     glBindFramebuffer(GL_FRAMEBUFFER, im.framebuffer);
     const GLenum textureStatus = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+    const bool textureComplete = textureStatus == GL_FRAMEBUFFER_COMPLETE;
     snprintf(name, sizeof name, "framebuffer-texture-%ux%u", width, height);
     snprintf(why, sizeof why, "glCheckFramebufferStatus 0x%x, wanted GL_FRAMEBUFFER_COMPLETE", textureStatus);
-    verdict(textureStatus == GL_FRAMEBUFFER_COMPLETE, name, why);
+    verdict(textureComplete, name, why);
 
-    uint8_t read[4] = {};
-    const GLfloat color[4] = {64.0f / 255.0f, 128.0f / 255.0f, 192.0f / 255.0f, 64.0f / 255.0f};
-    if (textureStatus == GL_FRAMEBUFFER_COMPLETE) clearAndRead(width, height, color, read);
-
+    // The renderbuffer over the same image, as a framebuffer attachment.
     GLuint renderbuffer = 0, renderbufferFramebuffer = 0;
     glGenRenderbuffers(1, &renderbuffer);
     glBindRenderbuffer(GL_RENDERBUFFER, renderbuffer);
@@ -473,38 +495,71 @@ void checkGl(const Gl& g, AHardwareBuffer* buffer, uint32_t width, uint32_t heig
     glBindFramebuffer(GL_FRAMEBUFFER, renderbufferFramebuffer);
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, renderbuffer);
     const GLenum renderbufferStatus = glCheckFramebufferStatus(GL_FRAMEBUFFER);
-    uint8_t renderbufferRead[4] = {};
-    const GLfloat otherColor[4] = {200.0f / 255.0f, 100.0f / 255.0f, 50.0f / 255.0f, 10.0f / 255.0f};
-    if (renderbufferError == GL_NO_ERROR && renderbufferStatus == GL_FRAMEBUFFER_COMPLETE) {
-        clearAndRead(width, height, otherColor, renderbufferRead);
-    }
+    const bool renderbufferComplete = renderbufferError == GL_NO_ERROR && renderbufferStatus == GL_FRAMEBUFFER_COMPLETE;
     snprintf(name, sizeof name, "framebuffer-renderbuffer-%ux%u", width, height);
     snprintf(why, sizeof why, "glEGLImageTargetRenderbufferStorageOES -> GL error 0x%x, glCheckFramebufferStatus 0x%x",
              renderbufferError, renderbufferStatus);
-    verdict(renderbufferError == GL_NO_ERROR && renderbufferStatus == GL_FRAMEBUFFER_COMPLETE, name, why);
+    verdict(renderbufferComplete, name, why);
+
+    // The format has no alpha channel: a clear with alpha below one reads back with alpha 255, through the texture
+    // and, with another colour, through the renderbuffer.
+    const GLfloat textureColor[4] = {64.0f / 255.0f, 128.0f / 255.0f, 192.0f / 255.0f, 64.0f / 255.0f};
+    const GLfloat renderbufferColor[4] = {200.0f / 255.0f, 100.0f / 255.0f, 50.0f / 255.0f, 10.0f / 255.0f};
+    uint8_t textureRead[4] = {}, renderbufferRead[4] = {};
+    if (textureComplete) {
+        glBindFramebuffer(GL_FRAMEBUFFER, im.framebuffer);
+        clearAndRead(width, height, textureColor, textureRead);
+    }
+    if (renderbufferComplete) {
+        glBindFramebuffer(GL_FRAMEBUFFER, renderbufferFramebuffer);
+        clearAndRead(width, height, renderbufferColor, renderbufferRead);
+    }
+    snprintf(name, sizeof name, "alpha-clear-%ux%u", width, height);
+    snprintf(why, sizeof why, "texture (%u,%u,%u,%u), renderbuffer (%u,%u,%u,%u), wanted (64,128,192,255) and "
+             "(200,100,50,255)", textureRead[0], textureRead[1], textureRead[2], textureRead[3], renderbufferRead[0],
+             renderbufferRead[1], renderbufferRead[2], renderbufferRead[3]);
+    verdict(pixelIs(textureRead, 64, 128, 192, 255) && pixelIs(renderbufferRead, 200, 100, 50, 255), name, why);
+
+    // One storage behind both views. The renderbuffer's clear, which nothing has rewritten, is what the texture holds:
+    // read through the texture's framebuffer and sampled through the texture. Then the texture's framebuffer is
+    // cleared again and the renderbuffer reads that. Views with storage of their own (each clear and each read passes
+    // above) would show the texture's earlier clear and the renderbuffer's.
+    snprintf(name, sizeof name, "shared-storage-%ux%u", width, height);
+    if (textureComplete && renderbufferComplete) {
+        uint8_t throughTexture[4] = {}, sampledRenderbuffer[4] = {}, throughRenderbuffer[4] = {};
+        glBindFramebuffer(GL_FRAMEBUFFER, im.framebuffer);
+        const GLenum readError = readMiddle(width, height, throughTexture);
+        const GLenum sampleError = sampleMiddle(g, im.texture, sampledRenderbuffer);
+        glBindFramebuffer(GL_FRAMEBUFFER, im.framebuffer);
+        const GLenum clearError = clearAndRead(width, height, textureColor, textureRead);
+        glBindFramebuffer(GL_FRAMEBUFFER, renderbufferFramebuffer);
+        const GLenum renderbufferReadError = readMiddle(width, height, throughRenderbuffer);
+        snprintf(why, sizeof why,
+                 "the renderbuffer cleared (200,100,50,10): read through the texture (%u,%u,%u,%u), sampled (%u,%u,%u,%u); "
+                 "then the texture cleared (64,128,192,64): read through the renderbuffer (%u,%u,%u,%u); GL errors 0x%x "
+                 "0x%x 0x%x 0x%x; wanted (200,100,50,255) twice, then (64,128,192,255)",
+                 throughTexture[0], throughTexture[1], throughTexture[2], throughTexture[3], sampledRenderbuffer[0],
+                 sampledRenderbuffer[1], sampledRenderbuffer[2], sampledRenderbuffer[3], throughRenderbuffer[0],
+                 throughRenderbuffer[1], throughRenderbuffer[2], throughRenderbuffer[3], readError, sampleError,
+                 clearError, renderbufferReadError);
+        verdict(readError == GL_NO_ERROR && sampleError == GL_NO_ERROR && clearError == GL_NO_ERROR &&
+                        renderbufferReadError == GL_NO_ERROR && pixelIs(throughTexture, 200, 100, 50, 255) &&
+                        pixelIs(sampledRenderbuffer, 200, 100, 50, 255) && pixelIs(throughRenderbuffer, 64, 128, 192, 255),
+                name, why);
+    } else {
+        verdict(false, name, "the texture and the renderbuffer are not both complete framebuffers");
+    }
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glDeleteFramebuffers(1, &renderbufferFramebuffer);
     glDeleteRenderbuffers(1, &renderbuffer);
 
-    // The format has no alpha channel: a clear with alpha 64/255 reads back with alpha 255, in the texture and in
-    // the renderbuffer alike.
-    snprintf(name, sizeof name, "alpha-clear-%ux%u", width, height);
-    snprintf(why, sizeof why, "texture (%u,%u,%u,%u), renderbuffer (%u,%u,%u,%u), wanted (64,128,192,255) and "
-             "(200,100,50,255)", read[0], read[1], read[2], read[3], renderbufferRead[0], renderbufferRead[1],
-             renderbufferRead[2], renderbufferRead[3]);
-    verdict(pixelIs(read, 64, 128, 192, 255) && pixelIs(renderbufferRead, 200, 100, 50, 255), name, why);
-
-    // The same buffer, cleared again through the texture, sampled by a shader: the sampler returns alpha 1.
-    if (textureStatus == GL_FRAMEBUFFER_COMPLETE) {
-        glBindFramebuffer(GL_FRAMEBUFFER, im.framebuffer);
-        clearAndRead(width, height, color, read);
-    }
+    // The texture as the sampler reads it, after the texture's own clear: alpha 1, and no GL error.
     uint8_t sampled[4] = {};
-    sampleMiddle(g, im.texture, sampled);
+    const GLenum samplerError = textureComplete ? sampleMiddle(g, im.texture, sampled) : GL_INVALID_OPERATION;
     snprintf(name, sizeof name, "alpha-sampled-%ux%u", width, height);
-    snprintf(why, sizeof why, "sampled (%u,%u,%u,%u), wanted (64,128,192,255)", sampled[0], sampled[1], sampled[2],
-             sampled[3]);
-    verdict(pixelIs(sampled, 64, 128, 192, 255), name, why);
+    snprintf(why, sizeof why, "sampled (%u,%u,%u,%u) with GL error 0x%x, wanted (64,128,192,255) and none", sampled[0],
+             sampled[1], sampled[2], sampled[3], samplerError);
+    verdict(samplerError == GL_NO_ERROR && pixelIs(sampled, 64, 128, 192, 255), name, why);
 
     // glTexSubImage2D with GL_RGB over the texture, read back pixel for pixel.
     snprintf(name, sizeof name, "upload-%ux%u", width, height);
@@ -621,9 +676,11 @@ void checkBuffer(const Gl* g, uint32_t width, uint32_t height) {
     snprintf(why, sizeof why, "AHardwareBuffer_allocate -> %d (0x%08x)", rc, static_cast<unsigned>(rc));
     verdict(rc == 0 && buffer, name, why);
     if (rc != 0 || !buffer) {
-        static const char* const dependent[] = {"described",          "texture-format", "framebuffer-texture",
-                                                "framebuffer-renderbuffer", "alpha-clear", "alpha-sampled",
-                                                "upload",             "copy",           "lock-refused"};
+        static const char* const dependent[] = {"described",     "texture-format",
+                                                "framebuffer-texture",   "framebuffer-renderbuffer",
+                                                "alpha-clear",   "shared-storage",
+                                                "alpha-sampled", "upload",
+                                                "copy",          "lock-refused"};
         for (const char* check : dependent) {
             snprintf(name, sizeof name, "%s-%ux%u", check, width, height);
             verdict(false, name, "no buffer");
@@ -651,8 +708,8 @@ void checkBuffer(const Gl* g, uint32_t width, uint32_t height) {
         checkGl(*g, buffer, width, height);
     } else {
         static const char* const needGl[] = {"texture-format", "framebuffer-texture", "framebuffer-renderbuffer",
-                                             "alpha-clear",    "alpha-sampled",       "upload",
-                                             "copy"};
+                                             "alpha-clear",    "shared-storage",      "alpha-sampled",
+                                             "upload",         "copy"};
         for (const char* check : needGl) {
             snprintf(name, sizeof name, "%s-%ux%u", check, width, height);
             verdict(false, name, "no OpenGL ES context");

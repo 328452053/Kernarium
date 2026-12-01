@@ -7,6 +7,7 @@ PASS texture-format-240x400
 PASS framebuffer-texture-240x400
 PASS framebuffer-renderbuffer-240x400
 PASS alpha-clear-240x400
+PASS shared-storage-240x400
 PASS alpha-sampled-240x400
 PASS upload-240x400
 PASS copy-240x400
@@ -21,6 +22,7 @@ PASS texture-format-241x400
 PASS framebuffer-texture-241x400
 PASS framebuffer-renderbuffer-241x400
 PASS alpha-clear-241x400
+PASS shared-storage-241x400
 PASS alpha-sampled-241x400
 PASS upload-241x400
 PASS copy-241x400
@@ -35,6 +37,7 @@ PASS texture-format-240x320
 PASS framebuffer-texture-240x320
 PASS framebuffer-renderbuffer-240x320
 PASS alpha-clear-240x320
+PASS shared-storage-240x320
 PASS alpha-sampled-240x320
 PASS upload-240x320
 PASS copy-240x320
@@ -51,5 +54,5 @@ PASS gpu-cpu-refused
 PASS cpu-only-unsupported
   overlay: isSupported=1 allocate=0
 PASS overlay-allocates
-PASS: 36 checks, 0 failed
+PASS: 39 checks, 0 failed
 kernarium-exit=0

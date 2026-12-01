@@ -5,6 +5,7 @@ FAIL texture-format-240x400: no buffer
 FAIL framebuffer-texture-240x400: no buffer
 FAIL framebuffer-renderbuffer-240x400: no buffer
 FAIL alpha-clear-240x400: no buffer
+FAIL shared-storage-240x400: no buffer
 FAIL alpha-sampled-240x400: no buffer
 FAIL upload-240x400: no buffer
 FAIL copy-240x400: no buffer
@@ -16,6 +17,7 @@ FAIL texture-format-241x400: no buffer
 FAIL framebuffer-texture-241x400: no buffer
 FAIL framebuffer-renderbuffer-241x400: no buffer
 FAIL alpha-clear-241x400: no buffer
+FAIL shared-storage-241x400: no buffer
 FAIL alpha-sampled-241x400: no buffer
 FAIL upload-241x400: no buffer
 FAIL copy-241x400: no buffer
@@ -27,6 +29,7 @@ FAIL texture-format-240x320: no buffer
 FAIL framebuffer-texture-240x320: no buffer
 FAIL framebuffer-renderbuffer-240x320: no buffer
 FAIL alpha-clear-240x320: no buffer
+FAIL shared-storage-240x320: no buffer
 FAIL alpha-sampled-240x320: no buffer
 FAIL upload-240x320: no buffer
 FAIL copy-240x320: no buffer
@@ -42,5 +45,5 @@ PASS gpu-cpu-refused
 FAIL cpu-only-unsupported: usage 0x33: supported 1, allocate -12; usage 0x2: supported 1, allocate -12; usage 0x20: supported 1, allocate -12
   overlay: isSupported=0 allocate=-2147483648
 FAIL overlay-allocates: isSupported 0, allocate -2147483648 (0x80000000)
-FAIL: 36 checks, 35 failed
+FAIL: 39 checks, 38 failed
 kernarium-exit=1

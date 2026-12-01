@@ -8,11 +8,11 @@ user over adb. The host has no 24-bit pixel format, so the guest's buffer
 allocator backs a 24-bit RGB buffer that only the GPU touches with the
 four-byte X format and refuses every one that the CPU could index at three
 bytes a pixel. For each of the sizes 240x400, 241x400 and 240x320 the tool
-allocates such a buffer, checks it as a GL_RGB8 texture and renderbuffer, reads
-its alpha as 255, uploads and copies pixels into and out of it, and finds a CPU
-lock refused; beside them a buffer for the GPU and the CPU is refused, one for
-the CPU alone is reported unsupported, and one for the GPU and the overlay
-allocates.
+allocates such a buffer, checks its stride, checks it as a GL_RGB8 texture and
+renderbuffer over one storage, reads its alpha as 255, uploads and copies
+pixels into and out of it, and finds a CPU lock refused; beside them a buffer
+for the GPU and the CPU is refused, one for the CPU alone is reported
+unsupported, and one for the GPU and the overlay allocates.
 
 The runner reads the tool's lines and fails when:
 
@@ -62,7 +62,8 @@ TOOL_SECONDS = 900
 SIZES = ((240, 400), (241, 400), (240, 320))
 # The checks of each size, in the order the tool prints them, and the checks that stand alone.
 SIZE_CHECKS = ("supported", "allocated", "described", "texture-format", "framebuffer-texture",
-               "framebuffer-renderbuffer", "alpha-clear", "alpha-sampled", "upload", "copy", "lock-refused")
+               "framebuffer-renderbuffer", "alpha-clear", "shared-storage", "alpha-sampled", "upload", "copy",
+               "lock-refused")
 GLOBAL_CHECKS = ("gpu-cpu-refused", "cpu-only-unsupported", "overlay-allocates")
 
 EXIT_LINE = re.compile(re.escape(EXIT_MARKER) + r"(\d+)")
@@ -89,6 +90,7 @@ class Report:
     checks: list[Check] = dataclasses.field(default_factory=list)
     final: tuple[str, int, int] | None = None
     exit_status: int | None = None
+    stray_notes: list[str] = dataclasses.field(default_factory=list)
 
 
 def parse(output: str) -> Report:
@@ -128,14 +130,16 @@ def parse(output: str) -> Report:
             continue
         raise Failure(f"line {number} is none of the tool's lines: {line!r}")
     if pending_notes and report.final is None:
-        raise Failure(f"notes without a check at the end of the output: {pending_notes!r}")
+        # A tool that stopped after a note and before the check it belongs to: no last line, so evaluate says so.
+        report.stray_notes = pending_notes
     return report
 
 
 def evaluate(report: Report) -> list[str]:
     """What is wrong with a report; nothing when it is a proof."""
     if report.final is None:
-        return ["the tool printed no last line (it did not finish)"]
+        stopped = ["the tool printed no last line (it did not finish)"]
+        return stopped + [f"its last note: {report.stray_notes[-1]}"] if report.stray_notes else stopped
     problems: list[str] = []
     verdict, total, failed = report.final
     if report.exit_status is None:
