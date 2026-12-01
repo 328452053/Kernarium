@@ -506,9 +506,9 @@ private:
                   cpu, memory, generation, code_changes, block_key,
                   pending_source, cells, one_block, executed);
 #if UML_JIT_MEASUREMENT
-    (measurement_.v2_dispatches != v2_before ? measurement_.retired_v2
-                                             : measurement_.retired_legacy) +=
-        executed;
+    const bool ran_v2 = measurement_.v2_dispatches != v2_before;
+    (ran_v2 ? measurement_.retired_v2 : measurement_.retired_legacy) += executed;
+    measurement_.legacy_dispatches += v2_ && !ran_v2;
     return event;
 #endif
   }

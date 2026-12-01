@@ -9,6 +9,7 @@
 #include "require.hpp"
 
 #include <array>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -81,6 +82,46 @@ void every_counter_is_named_in_the_line()
 #undef UML_JIT_MEASUREMENT_NAMED
 }
 
+/* A compile that hands a word over counts it by the class of that word: the
+ * words v2 lowers to cover the gap are the ones the classes name. */
+void a_handed_over_word_is_counted_by_its_class()
+{
+	using Class = arm64::V2DeclineClass;
+	struct Row final {
+		std::uint32_t word;
+		Class expected;
+	};
+	constexpr std::array<Row, 14> rows{{
+		{0xd400'0001U, Class::svc},     /* svc #0 */
+		{0xd41f'ffe1U, Class::svc},     /* svc #0xffff */
+		{0xd420'0000U, Class::brk},     /* brk #0 */
+		{0xd43f'ffe0U, Class::brk},     /* brk #0xffff */
+		{0x1ac0'4000U, Class::crc32},   /* crc32b w0, w0, w0 */
+		{0x9ac3'4c41U, Class::crc32},   /* crc32x w1, w2, x3 */
+		{0xd50b'7520U, Class::ic_ivau}, /* ic ivau, x0 */
+		{0xd50b'753fU, Class::ic_ivau}, /* ic ivau, xzr */
+		{0x1901'0440U, Class::mops},    /* cpyfp [x0]!, [x1]!, x2! */
+		{0x1941'0440U, Class::mops},    /* cpyfm */
+		{0x1981'0440U, Class::mops},    /* cpyfe */
+		{0x19c1'0440U, Class::mops},    /* setp [x0]!, x2!, x1 */
+		{0xd400'0002U, Class::other},   /* hvc */
+		{0xd503'3f5fU, Class::other},   /* clrex */
+	}};
+	for (const auto &row : rows)
+		require(arm64::classify_v2_decline(row.word) == row.expected,
+			"a word is classed as the word it is");
+	arm64::JitMeasurement counters{};
+	for (const auto &row : rows)
+		arm64::count_v2_decline(counters, row.word);
+	require(counters.v2_decline_svc == 2 && counters.v2_decline_brk == 2 &&
+			counters.v2_decline_crc32 == 2 &&
+			counters.v2_decline_ic_ivau == 2 &&
+			counters.v2_decline_mops == 4 && counters.v2_decline_other == 2,
+		"each class counts its own words");
+	require(counters.legacy_dispatches == 0,
+		"a decline is not a dispatch");
+}
+
 void a_line_that_does_not_fit_is_the_capacity()
 {
 	std::array<char, 32> text{};
@@ -95,6 +136,7 @@ int main()
 {
 	the_line_sums_live_and_retired_executors();
 	every_counter_is_named_in_the_line();
+	a_handed_over_word_is_counted_by_its_class();
 	a_line_that_does_not_fit_is_the_capacity();
 	std::puts("jit measurement tests passed");
 	return 0;

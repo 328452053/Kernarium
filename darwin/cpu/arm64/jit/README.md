@@ -293,7 +293,10 @@ steps), the cost of compiling on each backend, how often each table
 recycled the cache, and the links v2 made and refused (by whether the
 target is of another mode), the indirect misses and the (estimated) exits at
 a unit's entry test, the dispatches that begin under a held reservation with
-what they retired, by whether the unit has stores, with a reporter that
+what they retired, by whether the unit has stores, the dispatches a v2
+executor hands to the legacy backend and the compiles that find a word v2 does
+not lower at a unit's start (by the class of the word: SVC, BRK, CRC32, IC IVAU,
+FEAT_MOPS, any other), with a reporter that
 writes their sum over the process's executors to stderr as one `JITMEAS` line
 every ten seconds and at exit. It is the build for a phone measurement and
 holds no test hook.
