@@ -33,6 +33,7 @@ RUNNERS = {
     "run_android_orientation": (TESTS / "integration/android/run_android_orientation.py", 5586),
     "run_android_vulkan_smoke": (TESTS / "integration/android/run_android_vulkan_smoke.py", 5587),
     "run_android_root_safe_mode": (TESTS / "integration/android/run_android_root_safe_mode.py", 5588),
+    "run_android_rgb888_buffers": (TESTS / "integration/android/run_android_rgb888_buffers.py", 5592),
     "android_launch_suite": (TESTS / "perf/android_launch_suite.py", 5601),
 }
 SLOT = "21300"

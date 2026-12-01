@@ -2016,6 +2016,14 @@ mapped, written by another process, read by the GPU and imported, also by anothe
 instance started with exec (while the exporter lives, after it freed the memory,
 and with the fd and its mapping outliving both devices). Its reading of
 the tool's lines is the tooling test `android17-vulkan-smoke-runner`.
+`android-rgb888-buffers` (integration) registers when
+`UML_ANDROID_RGB888_BUFFERS_RELEASE` names a release and runs the image's
+`kernarium_ahb_rgb888` in a guest: a 24-bit RGB hardware buffer for the GPU
+alone allocates at 240x400, 241x400 and 240x320 and works as a texture and a
+renderbuffer, reads as opaque, takes an upload and a copy and refuses a CPU
+lock, while one for the GPU and the CPU is refused and one for the CPU alone
+is reported unsupported. Its reading of the tool's lines is the tooling test
+`android17-rgb888-runner`.
 `android-video-suspend` (integration) registers when
 `UML_ANDROID_VIDEO_SUSPEND_RELEASE` names the release: the gallery's decoder and
 `screenrecord`'s encoder run across a suspend by the host's route (asked again
