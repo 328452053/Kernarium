@@ -71,6 +71,7 @@ namespace uml::cpu::arm64 {
   X(arena_resets)                                                              \
   X(link_table_resets)                                                         \
   X(v2_unit_pool_resets)                                                       \
+  X(v2_site_table_resets)                                                      \
   X(v2_edge_pool_resets)                                                       \
   /* Blocks stored without the guest words that validate them. */              \
   X(saved_word_shortfalls)                                                     \

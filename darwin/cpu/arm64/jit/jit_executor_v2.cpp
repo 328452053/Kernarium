@@ -151,11 +151,36 @@ std::uint64_t measured_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
    * the table, taken here, after the recycling above, and again from the
    * cleared table when the arena is reset below. */
   auto &sites = v2_context_->sites;
-  if (!unit.ok() || !sites.reserve_more(unit.sites().size())) {
+  if (!unit.ok()) {
 #if UML_JIT_RUNTIME_DIAGNOSTICS
     ++cache_validation_diagnostics_.v2_handoffs_refused;
 #endif
     return nullptr;
+  }
+  if (!sites.reserve_more(unit.sites().size())) {
+    /* A table that is full recycles the cache, as a full arena does: the
+     * records go with the stubs they number. A table that could not hold the
+     * unit's records when empty would only recycle again for the next one. */
+    if (unit.sites().size() > sites.capacity()) {
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+      ++cache_validation_diagnostics_.v2_handoffs_refused;
+#endif
+      return nullptr;
+    }
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+    ++cache_validation_diagnostics_.v2_site_table_resets;
+#endif
+#if UML_JIT_MEASUREMENT
+    ++measurement_.v2_site_table_resets;
+#endif
+    clear_cache();
+    arena_.reset();
+    if (!sites.reserve_more(unit.sites().size())) {
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+      ++cache_validation_diagnostics_.v2_handoffs_refused;
+#endif
+      return nullptr;
+    }
   }
   auto site_base = static_cast<std::uint32_t>(sites.size());
   auto installed = v2::install(arena_, unit, site_base);

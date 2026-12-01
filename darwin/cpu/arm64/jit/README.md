@@ -211,8 +211,8 @@ leaves before it ran anything when it did not, so a link or an indirect hit
 may enter it from a unit that set up less and the dispatcher enters it again;
 a change to guest code
 retires the units it touches and takes back the links to them; a full table
-of units recycles the cache when the next unit is compiled, and a full table
-of links at the next dispatch, each before any unit is entered. A
+of units, or of the records of its stubs, recycles the cache when the next
+unit is compiled, and a full table of links at the next dispatch, each before any unit is entered. A
 load or store probes the TLB inline; a miss refills and resumes in the unit,
 an access that itself crosses a page end or faults takes the legacy terminal
 helper. Every dispatch that

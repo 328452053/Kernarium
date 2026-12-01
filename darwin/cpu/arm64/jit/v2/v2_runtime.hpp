@@ -64,9 +64,9 @@ static_assert(sizeof(MemSite) == 32);
 
 /* The sites an arena of `arena_bytes` may have records for: one for each 48
  * bytes (an access takes at least 36: its probe, the access and its stub),
- * and the sites of one unit at the least. A table at its capacity refuses the
- * next unit, which the legacy backend then compiles, so that the records stay
- * within about the arena's size in memory. */
+ * and the sites of one unit at the least. A table at its capacity recycles
+ * the cache when the next unit is compiled, as a full arena does, so that the
+ * records stay within about the arena's size in memory. */
 inline constexpr std::size_t site_bytes_per_record = 48;
 
 [[nodiscard]] constexpr std::size_t site_capacity(

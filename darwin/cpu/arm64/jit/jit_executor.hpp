@@ -36,6 +36,8 @@ struct JitExecutorDiagnosticsOptions final {
 	std::optional<std::size_t> saved_word_capacity;
 	/* Caps the v2 backend's tables of units and of links the same way. */
 	std::optional<std::size_t> v2_unit_capacity;
+	/* The records the table of cold stubs holds, at most. */
+	std::optional<std::size_t> v2_site_capacity;
 	std::optional<std::size_t> v2_edge_capacity;
 	/* False runs the v2 backend's units unlinked: the dispatcher makes no
 	 * link and trains no entry of the table of indirect targets, so every
@@ -161,6 +163,8 @@ struct JitCacheValidationDiagnostics final {
 	std::uint64_t v2_indirect_trains{};
 	std::uint64_t v2_edge_pool_resets{};
 	std::uint64_t v2_unit_pool_resets{};
+	/* The cache recycled because the table of the stubs' records was full. */
+	std::uint64_t v2_site_table_resets{};
 	std::uint64_t v2_ranged_passes{};
 	std::uint64_t v2_units_retired{};
 	std::uint64_t v2_link_wipes{};

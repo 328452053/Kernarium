@@ -162,6 +162,8 @@ struct V2Counts final {
 	std::uint64_t indirect_trains{};
 	std::uint64_t edge_pool_resets{};
 	std::uint64_t unit_pool_resets{};
+	/* The cache recycled because the table of the stubs' records was full. */
+	std::uint64_t site_table_resets{};
 	std::uint64_t ranged_passes{};
 	std::uint64_t units_retired{};
 	std::uint64_t link_wipes{};
@@ -194,6 +196,7 @@ struct V2Counts final {
 		diagnostics.v2_indirect_trains,
 		diagnostics.v2_edge_pool_resets,
 		diagnostics.v2_unit_pool_resets,
+		diagnostics.v2_site_table_resets,
 		diagnostics.v2_ranged_passes,
 		diagnostics.v2_units_retired,
 		diagnostics.v2_link_wipes,
@@ -225,6 +228,7 @@ struct V2Counts final {
 		after.indirect_trains - before.indirect_trains,
 		after.edge_pool_resets - before.edge_pool_resets,
 		after.unit_pool_resets - before.unit_pool_resets,
+		after.site_table_resets - before.site_table_resets,
 		after.ranged_passes - before.ranged_passes,
 		after.units_retired - before.units_retired,
 		after.link_wipes - before.link_wipes,

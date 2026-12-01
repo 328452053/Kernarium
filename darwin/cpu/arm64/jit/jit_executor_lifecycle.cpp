@@ -93,8 +93,12 @@ JitExecutor::Implementation::Implementation(
   /* The arena's slabs each begin with the thunks v2's units exit through. */
   if (v2_) {
     ::uml::cpu::arm64::jit::v2::use_slabs(arena_);
+    auto v2_sites = ::uml::cpu::arm64::jit::v2::site_capacity(arena_.size());
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+    v2_sites = diagnostic_table_capacity(diagnostics.v2_site_capacity, v2_sites);
+#endif
     v2_context_ = std::make_unique<::uml::cpu::arm64::jit::v2::RuntimeContext>(
-        ::uml::cpu::arm64::jit::v2::site_capacity(arena_.size()));
+        v2_sites);
     const auto tables = jit_v2_tables(geometry_.arena_bytes);
     auto v2_units = tables.units;
     auto v2_edges = tables.edges;
