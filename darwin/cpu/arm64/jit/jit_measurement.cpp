@@ -29,9 +29,10 @@ struct Registry final {
   bool started{};
 };
 
-/* A SIGUSR1 asks the reporter for a line at once, tagged "snap", so that a run
+/* A SIGINFO asks the reporter for a line at once, tagged "snap", so that a run
  * can read the counters at the edges of the phase it measures. The handler
- * only raises the flag; the reporter's thread writes the line. */
+ * only raises the flag; the reporter's thread writes the line. (Not SIGUSR1:
+ * the guest kernel's CPUs wake each other with it.) */
 volatile std::sig_atomic_t snapshot_requested = 0;
 
 void request_snapshot(int) noexcept { snapshot_requested = 1; }
@@ -84,7 +85,7 @@ void register_jit_measurement(const JitMeasurement *counters, bool v2) {
   action.sa_handler = &request_snapshot;
   sigemptyset(&action.sa_mask);
   action.sa_flags = SA_RESTART;
-  sigaction(SIGUSR1, &action, nullptr);
+  sigaction(SIGINFO, &action, nullptr);
   std::thread{[] {
     using namespace std::chrono;
     auto next_tick = steady_clock::now() + seconds{10};
