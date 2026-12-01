@@ -123,6 +123,10 @@ JitExecutor::Implementation::translate_a32_single(
       uml_arm64_jit_a32_execute(&cpu, &tlb_, word, cpu.pc, cpu.a32_itstate);
   const auto [event, retired] = unpack_jit_result(result);
   executed = prefix + retired;
+#if UML_JIT_MEASUREMENT
+  ++measurement_.a32_deferred_exclusives;
+  measurement_.a32_retired += retired;
+#endif
   if (event == Event::memory_fault)
     tlb_.discard(tlb_.fault_address);
   return event;
@@ -135,6 +139,9 @@ JitExecutor::Implementation::translate_a32_single(
   executed = 0;
 #if UML_JIT_RUNTIME_DIAGNOSTICS
   sample_dispatch();
+#endif
+#if UML_JIT_MEASUREMENT
+  ++measurement_.a32_singles;
 #endif
   alignas(8) std::array<std::byte, 4> bytes{};
   const auto key = cpu.pc;
@@ -158,6 +165,9 @@ JitExecutor::Implementation::translate_a32_single(
   if (!published)
     return Event::fatal;
   auto event = *published;
+#if UML_JIT_MEASUREMENT
+  measurement_.a32_retired += executed;
+#endif
   if (deferred_exclusive != 0U)
     event = run_deferred_a32_exclusive(cpu, deferred_exclusive, executed);
   reconcile_reservation(cpu, executed);
@@ -242,6 +252,9 @@ JitExecutor::Implementation::translate_a32_single(
     const jit::a32::Request request{
         .key = key, .bytes = std::span<const std::byte>{bytes}.first(length)};
     compile_arena_.reset();
+#if UML_JIT_MEASUREMENT
+    ++measurement_.a32_compiles;
+#endif
     auto compiler = make_compiler();
     auto compiled = compiler.compile(request);
     const auto valid_compilation = [&](const jit::a32::Result &candidate) {
@@ -288,6 +301,10 @@ JitExecutor::Implementation::translate_a32_single(
     if (stored) {
       block = install(compiled, stored);
     } else {
+#if UML_JIT_MEASUREMENT
+      ++(stored.links_exhausted ? measurement_.link_table_resets
+                                : measurement_.arena_resets);
+#endif
       clear_cache();
       arena_.reset();
       auto retry_compiler = make_compiler();
@@ -312,6 +329,9 @@ JitExecutor::Implementation::translate_a32_single(
                                   bool tracked_stores) -> Event {
 #if UML_JIT_RUNTIME_DIAGNOSTICS
     count_dispatch();
+#endif
+#if UML_JIT_MEASUREMENT
+    ++measurement_.a32_dispatches;
 #endif
     if (tracked_stores)
       tracked_store_ranges_.fill({});
@@ -351,6 +371,10 @@ JitExecutor::Implementation::translate_a32_single(
                current_executed;
     if (event == Event::memory_fault)
       tlb_.discard(tlb_.fault_address);
+#if UML_JIT_MEASUREMENT
+    measurement_.a32_retired += executed;
+    measurement_.a32_held_dispatches += tracked_stores;
+#endif
     if (event == Event::continued && chain.indirect_miss != nullptr)
       record_pending_indirect(chain.indirect_miss, chain.indirect_source_pc,
                               cpu, generation, sequences.code_changes);

@@ -320,7 +320,10 @@ into the executor a product links: counters of the guest instructions each
 path retires (v2 units, legacy blocks, the ahead-of-time series and its
 steps), the cost of compiling on each backend, how often each table
 recycled the cache, and the links v2 made and refused (by whether the
-target is of another mode), the indirect misses and the (estimated) exits at
+target is of another mode), the AArch32 executor's dispatches (a chain of
+linked blocks is one), the guest instructions they retired, the
+one-instruction translations it ran and the atomics it handed back to the
+executor, the indirect misses and the (estimated) exits at
 a unit's entry test, the dispatches that begin under a held reservation with
 what they retired, by whether the unit has stores, and the entries of v2's
 memory slow path with the reason each one that did not resume left through the

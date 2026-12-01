@@ -96,7 +96,19 @@ namespace uml::cpu::arm64 {
   X(v2_refill_term_fault)                                                      \
   X(v2_refill_term_other)                                                      \
   X(v2_refill_site_records)                                                    \
-  X(v2_terminals)
+  X(v2_terminals)                                                              \
+  /* AArch32: the entries of the executor (each is one dispatch, which a      \
+   * chain of linked blocks may run on), the guest instructions they retired,  \
+   * the dispatches that began under a held reservation (they run the tracked  \
+   * variant of a block with stores), the one-instruction translations run     \
+   * without a block, the atomics a block handed back to the executor, and the \
+   * compiles of blocks. The recycled caches above count AArch32's too. */    \
+  X(a32_dispatches)                                                            \
+  X(a32_retired)                                                               \
+  X(a32_held_dispatches)                                                       \
+  X(a32_singles)                                                               \
+  X(a32_deferred_exclusives)                                                   \
+  X(a32_compiles)
 
 struct JitMeasurement final {
 #define UML_JIT_MEASUREMENT_DECLARE(name) std::uint64_t name{};
