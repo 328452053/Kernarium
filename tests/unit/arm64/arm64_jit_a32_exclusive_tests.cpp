@@ -3014,6 +3014,120 @@ void linked_cas_on_a_read_only_page(unsigned long generation) {
   }
 }
 
+/* A fused run that a predecessor links to, left by each of its exits, in A32
+ * and in T32: the compare holds (the run's own end) and fails (the rollback),
+ * and an address the run cannot start on, which is not aligned, not mapped or
+ * not writable and sends the block to the exclusive helper. Both of a
+ * translation's exits publish the fifteen registers through its one
+ * write-back, and the block of each ISA is reached from two predecessors that
+ * keep r4 and r9 in their hosts. Every pass ends in the state of the
+ * single-stepped control: registers, flags, the word, the instructions
+ * retired and the fault. Each native pass is followed by a CLREX when a store
+ * that faulted left the reservation open, or the next dispatches would track
+ * the stores and not chain.
+ * Mutant: the exit to the exclusive helper of a T32 run publishes no
+ * register. */
+void linked_run_leaves_by_every_exit(unsigned long generation) {
+  struct Access final {
+    const char *name;
+    std::uint32_t address;
+    std::uint32_t expected;
+  };
+  // The kernel's page of helpers is readable and not writable and its word is
+  // zero, so against zero the compare holds and the store is what faults.
+  constexpr std::uint32_t read_only = 0xffff'0800U;
+  const Access accesses[] = {{"holds", data_base, 41U},
+                             {"fails", data_base, 42U},
+                             {"unaligned", data_base + 2U, 41U},
+                             {"unmapped", 0x6000'0000U, 41U},
+                             {"read-only", read_only, 0U}};
+  constexpr std::size_t loop_offset = 0x100;
+  constexpr std::size_t direct_offset = 0;
+  constexpr std::size_t indirect_offset = 0x80;
+  constexpr std::size_t clrex_offset = 0x1c0;
+  unsigned long id = generation;
+  for (const bool thumb : {false, true}) {
+    Fixture fixture{id++};
+    fixture.map_code_alias(0xffff'0000U);
+    put_predecessors(fixture, thumb, direct_offset, indirect_offset,
+                     loop_offset);
+    std::size_t size;
+    if (thumb) {
+      const auto halves = thumb_linked_loop(
+          {0xe850, 0x3f00}, {0x3401}, {0x428b}, {0xe840, 0x2c00},
+          {0xf1bc, 0x0f00}, {0xe840, 0x7600}, {0x2e00});
+      size = halves.size() * 2U;
+      for (std::size_t index = 0; index < halves.size(); ++index)
+        fixture.code16(loop_offset + index * 2U, {halves[index]});
+    } else {
+      const auto words = arm_linked_loop(
+          arm_ldrex_r3, 0xe284'4001U, arm_cmp_r3_r1, arm_strex_r12_r2,
+          arm_cmp_r12_0, arm_strex_r6_r7, arm_cmp_r6_0);
+      size = words.size() * 4U;
+      for (std::size_t index = 0; index < words.size(); ++index)
+        fixture.code32(loop_offset + index * 4U, {words[index]});
+    }
+    fixture.code32(clrex_offset, {arm_clrex, arm_svc});
+    std::vector<std::byte> code(size);
+    fixture.read_code(loop_offset, code);
+    const auto loop_key = thumb ? key::t32_key(code_base + loop_offset)
+                                : key::a32_key(code_base + loop_offset);
+    const auto compiled =
+        ::uml::cpu::arm64::jit::testing::compile_a32_linked_block(loop_key, code);
+    require(compiled.code.link_target_safe && compiled.code.guest_instructions >= 7U);
+    const auto start = [&](std::size_t offset, const Access &access) {
+      return start_state(
+          thumb, offset,
+          {{0, access.address}, {1, access.expected}, {2, 42}, {4, 1},
+           {5, 0x1234}, {6, 9}, {7, 43}, {8, data_base + 64}, {9, 2},
+           {10, (code_base + loop_offset) | (thumb ? 1U : 0U)}});
+    };
+    Stepper native{fixture, Fixture::task(thumb).pc};
+    // The loop is translated first, entered on its own and taking its store.
+    {
+      auto cpu = start_state(thumb, loop_offset, {{1, 41}, {2, 42}, {7, 43}});
+      fixture.data32(0, 41);
+      require(fixture.run(cpu, 4096).reason == ExitReason::system_call);
+    }
+    for (unsigned round = 0; round < 3U; ++round) {
+      for (const auto &access : accesses) {
+        for (const auto offset : {direct_offset, indirect_offset}) {
+          fixture.data32(64, 0);
+          const auto fused = run_outcome(fixture, native, start(offset, access),
+                                         41, 0, nullptr, clrex_offset);
+          const auto side = fixture.read32(64);
+          fixture.data32(64, 0);
+          Stepper control{fixture, Fixture::task(thumb).pc};
+          control.executor.set_single_step(true);
+          const auto semantic =
+              run_outcome(fixture, control, start(offset, access), 41);
+          // The reservation after a store that faulted is not the
+          // architecture's to say, so it is not compared.
+          const bool same =
+              fused.registers == semantic.registers && fused.pc == semantic.pc &&
+              fused.nzcv == semantic.nzcv && fused.memory == semantic.memory &&
+              fused.retired == semantic.retired && fused.event == semantic.event &&
+              fused.fault_address == semantic.fault_address &&
+              fused.fault_alignment == semantic.fault_alignment;
+          if (!same || side != 0x1234U || fused.registers[9] != 200U) {
+            std::fprintf(stderr,
+                         "%s %s (%s, round %u): the state differs from the "
+                         "single-stepped control (r4 %llu, control %llu; r9 "
+                         "%llu; retired %zu, control %zu; side %x)\n",
+                         thumb ? "T32" : "A32", access.name,
+                         offset == direct_offset ? "b" : "bx", round,
+                         static_cast<unsigned long long>(fused.registers[4]),
+                         static_cast<unsigned long long>(semantic.registers[4]),
+                         static_cast<unsigned long long>(fused.registers[9]),
+                         fused.retired, semantic.retired, side);
+            std::abort();
+          }
+        }
+      }
+    }
+  }
+}
+
 } // namespace
 
 /* A 64-bit counter two threads increment with LDREXD, ADDS, ADC, STREXD, and
@@ -3138,6 +3252,7 @@ int main(int argc, char **argv) {
   ROW(exclusive_helper_waits_outside_the_publication(0x1a32'04a2));
   ROW(linked_cas_on_a_read_only_page(0x1a32'7400));
   ROW(linked_run_rolls_back_two_registers(0x1a32'7500));
+  ROW(linked_run_leaves_by_every_exit(0x1a32'7600));
 #undef ROW
   std::puts("arm64-jit-a32-exclusive: ok");
   return 0;
