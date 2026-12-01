@@ -198,8 +198,9 @@ probe misses first asks whether its span leaves its page: if it does, its
 accesses run again
 behind probes of their own, in program order, each with its own stub, and the
 unit goes on after the run; a unit with no room for that cold path, in words,
-fixups or stubs, leaves the run's miss to its stub, which hands the first
-access to the helper. The dispatcher
+fixups or stubs (a unit holds records for 64 stubs, which the table of every
+executor holds at least once), leaves the run's miss to its stub, which hands
+the first access to the helper, and is placed all the same. The dispatcher
 links a unit's direct exits to the units they lead to, patching only `nop` to
 `b` words through the arena's writer, to a unit of the same mode; an indirect
 branch probes a table of targets keyed by address space and mode; a unit that

@@ -1143,6 +1143,64 @@ void recycling_the_cache_numbers_the_next_units_sites_from_zero()
 	}
 }
 
+/* At the least arena a v2 geometry has (16 KiB) units of 64 loads in runs of
+ * two, each wanting more records than a builder holds, are placed one after
+ * another across the resets of the arena. Each is lowered with the straddles
+ * that fit and none is refused: the runs without one leave through the helper
+ * when they cross a page end, and the result is the legacy backend's. */
+void units_that_want_more_sites_than_fit_are_placed_at_the_least_arena()
+{
+	constexpr std::size_t units = 12;
+	std::vector<std::uint32_t> words;
+	for (std::size_t unit = 0; unit < units; ++unit) {
+		for (unsigned run = 0; run < 32; ++run) {
+			const unsigned base = run % 2U == 0U ? 1U : 2U;
+			words.push_back(0xf940'0000U | (base << 5U) | 5U);  // ldr x5, [xb]
+			words.push_back(0xf940'0000U | (5U << 10U) | (base << 5U) |
+					6U);                                 // ldr x6, [xb, #40]
+		}
+	}
+	words.push_back(svc);
+	auto cpu = initial_state();
+	cpu.registers[1] = data_base + page - 20;
+	cpu.registers[2] = data_base + page - 12;
+	const auto result = both(words, cpu, [](Machine &) {}, data_pages,
+				 16 * 1024, 4 * units + 2000);
+	require(result.v2.event == Event::system_call);
+	require(result.v2.executed == words.size() && result.v2.v2_counts.refused == 0);
+	/* The arena held about four units: it was reset, and each unit was
+	 * placed again. */
+	require(result.v2.v2_counts.arena_resets >= 1 &&
+		result.v2.v2_counts.units >= units);
+	/* A run with a straddle crosses the page end behind its own probes; the
+	 * others (half of the 32 of a unit or more) leave through the helper. */
+	require(result.v2.v2_counts.terminals > 0 &&
+		result.v2.v2_counts.terminals < units * 32 / 2);
+}
+
+/* A table of records that is full refuses units until the arena recycles,
+ * which the legacy backend's blocks take it to: the refusals are a few of the
+ * placements, not each of them. */
+void a_full_site_table_stops_refusing_when_the_arena_recycles()
+{
+	constexpr std::size_t units = 60;
+	std::vector<std::uint32_t> words;
+	for (std::size_t unit = 0; unit < units; ++unit) {
+		for (std::size_t load = 0; load < 24; ++load)
+			words.push_back(load % 2 == 0 ? 0xf9400022    // ldr x2, [x1]
+						      : 0xf94000e2);  // ldr x2, [x7]
+		words.push_back(0x14000001);                         // b .+4
+	}
+	words.push_back(svc);
+	auto cpu = initial_state();
+	cpu.registers[7] = data_base + 0x180;
+	const auto result = both(words, cpu, [](Machine &) {}, data_pages,
+				 16 * 1024, 4 * units);
+	require(result.v2.v2_counts.refused >= 1 &&
+		result.v2.v2_counts.arena_resets >= 1);
+	require(result.v2.v2_counts.refused * 10 <= result.v2.v2_counts.units);
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -1181,6 +1239,8 @@ int main(int argc, char **argv)
 	ROW(a_member_that_crosses_a_page_end_leaves_through_the_helper);
 	ROW(a_misaligned_sp_before_a_page_end_is_the_alignment_fault);
 	ROW(a_unit_with_more_runs_than_straddles_still_runs_across_a_page_end);
+	ROW(units_that_want_more_sites_than_fit_are_placed_at_the_least_arena);
+	ROW(a_full_site_table_stops_refusing_when_the_arena_recycles);
 	if (rows_run == 0) {
 		std::fprintf(stderr, "no row matches \"%s\"\n", only_row);
 		return 1;

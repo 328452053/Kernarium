@@ -301,6 +301,14 @@ public:
 	 * and the charge and exits take the few more. */
 	static constexpr std::size_t capacity_words = 2048;
 
+	/* The records of cold stubs a unit holds, one for each instruction of
+	 * its lowering proper. A run's straddle lowers each member again behind
+	 * a stub of its own, so a unit of runs of two accesses asks for half as
+	 * many again (96 for 64 instructions): the straddles that would pass this
+	 * are not lowered (room_for_finish) and the unit is placed without them.
+	 * The least table of records holds all of a unit's (v2_runtime.hpp). */
+	static constexpr std::size_t maximum_sites = maximum_unit_instructions;
+
 	/* A unit of `length` instructions, 1 to 64, at guest `pc`, for guest
 	 * data addresses that ignore their top byte or not (`tbi`). */
 	UnitBuilder(std::uint64_t pc, std::size_t length,
@@ -515,9 +523,9 @@ private:
 	std::array<std::uint32_t, capacity_words> words_{};
 	std::size_t count_{};
 	FixupTable fixups_;
-	std::array<PendingSite, maximum_unit_instructions> pending_{};
+	std::array<PendingSite, maximum_sites> pending_{};
 	std::size_t pending_count_{};
-	std::array<SiteRecord, maximum_unit_instructions> sites_{};
+	std::array<SiteRecord, maximum_sites> sites_{};
 	std::size_t site_count_{};
 	/* The first word of each instruction's lowering. */
 	std::array<std::uint16_t, maximum_unit_instructions> word_of_{};

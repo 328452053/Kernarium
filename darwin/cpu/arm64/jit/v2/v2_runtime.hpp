@@ -73,9 +73,14 @@ inline constexpr std::size_t site_bytes_per_record = 48;
 	std::size_t arena_bytes) noexcept
 {
 	const auto capacity = arena_bytes / site_bytes_per_record;
-	return capacity < maximum_unit_instructions ? maximum_unit_instructions
-						    : capacity;
+	return capacity < UnitBuilder::maximum_sites ? UnitBuilder::maximum_sites
+						     : capacity;
 }
+
+/* A table of no arena holds the records of one unit of the most a builder
+ * keeps: a unit that an empty table refused would be refused on every
+ * attempt. */
+static_assert(site_capacity(0) >= UnitBuilder::maximum_sites);
 
 /* The sites of one executor's arena, in the order their units were placed in
  * it: a stub carries the index of its site, which a unit is numbered with

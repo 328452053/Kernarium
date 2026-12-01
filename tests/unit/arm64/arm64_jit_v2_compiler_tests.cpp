@@ -495,6 +495,51 @@ void a_unit_reports_the_room_that_finish_needs()
 		unit.fixups().size() == fixups);
 }
 
+/* The units that ask the straddle for the most: runs of a few accesses on two
+ * alternating bases, each run wanting a record for itself and one for each of
+ * its members. Runs of two accesses (a gap puts their span past the minimum)
+ * want 96 records for 64 instructions, where a builder holds 64. The
+ * straddles that fit are lowered, the others are not, and the unit is whole:
+ * every record the builder stores, and the words and fixups the lowering
+ * uses, are within their bounds. */
+void the_densest_units_fit_every_bound_the_straddle_stores_them_in()
+{
+	struct Shape final {
+		unsigned runs;
+		unsigned members;
+		bool vector;
+	};
+	for (const auto shape : {Shape{32, 2, false}, Shape{21, 3, true},
+				 Shape{8, 8, false}}) {
+		std::vector<std::uint32_t> words;
+		for (unsigned run = 0; run < shape.runs; ++run) {
+			const unsigned base = run % 2U == 0U ? 1U : 2U;
+			for (unsigned member = 0; member < shape.members; ++member) {
+				/* Two loads 40 bytes apart, three of 16 bytes
+				 * each, or eight of 8: all span 33 or more. */
+				const unsigned offset =
+					shape.members == 2U && member == 1U ? 5U : member;
+				words.push_back((shape.vector ? 0x3dc0'0000U : 0xf940'0000U) |
+						(offset << 10U) | (base << 5U) |
+						(shape.vector ? member : 5U + member));
+			}
+		}
+		const auto wanted = shape.runs * (1U + shape.members);
+		require(wanted > v2::UnitBuilder::maximum_sites);
+		v2::UnitBuilder unit{unit_pc, words.size()};
+		v2::lower_unit(unit, words);
+		require(unit.ok());
+		/* The ones that fit: all the unit's own, and as many straddles as
+		 * the records left hold. */
+		require(unit.sites().size() > shape.runs &&
+			unit.sites().size() <= v2::UnitBuilder::maximum_sites &&
+			unit.sites().size() + shape.members >
+				v2::UnitBuilder::maximum_sites);
+		require(unit.here() <= v2::UnitBuilder::capacity_words &&
+			unit.fixups().size() <= v2::fixup_capacity);
+	}
+}
+
 /* A load-exclusive that begins a run the judge accepts is a unit of its own,
  * from the load through the store-exclusive: the words before it end in the
  * word before the load, and the words after it begin the next unit. */
@@ -1219,6 +1264,7 @@ int main()
 	a_unit_pays_for_one_alignment_test_through_sp();
 	adjacent_accesses_through_one_base_share_a_probe();
 	a_unit_reports_the_room_that_finish_needs();
+	the_densest_units_fit_every_bound_the_straddle_stores_them_in();
 	an_exclusive_run_is_a_unit_of_its_own();
 	a_run_with_a_side_exit_rolls_back_through_a_clrex();
 	register_31_is_the_zero_register_or_the_stack_pointer_by_form();

@@ -783,6 +783,25 @@ void the_budgets_that_fund_v2_are_pinned_in_bytes()
 		"the geometry at the smallest funded budget moved");
 }
 
+/* A unit of the most words a builder holds, and the records of the most stubs
+ * it holds, are placed in the least arena a v2 geometry has, beside its slab's
+ * copy of the thunks: a unit no arena could hold would be refused on every
+ * attempt, and would recycle the cache each time. */
+void the_largest_unit_fits_the_least_v2_arena()
+{
+	namespace v2 = ::uml::cpu::arm64::jit::v2;
+	const auto legacy = arm64::derive_jit_cache_geometry(1'041'880U, 1, 256U * mib);
+	const auto v2_geometry = arm64::rebalance_jit_cache_geometry_for_v2(legacy);
+	require(v2_geometry.valid() && v2_geometry.arena_bytes == 16'384U,
+		"the least v2 arena moved");
+	const auto thunk = (v2::thunk_words().size_bytes() + 15U) & ~std::size_t{15};
+	require(thunk + v2::UnitBuilder::capacity_words * sizeof(std::uint32_t) <=
+			v2_geometry.arena_bytes,
+		"a unit of the most words does not fit the least arena");
+	require(v2::site_capacity(v2_geometry.arena_bytes) >= v2::UnitBuilder::maximum_sites,
+		"the least table does not hold one unit's records");
+}
+
 /* One tight ordinary cap, in bytes: ten executors of 4 GiB under 32 MiB each,
  * where the v2 total is the legacy total to within a mapping granule. */
 void a_tight_cap_is_pinned_in_bytes()
@@ -893,6 +912,7 @@ int main()
 		the_v2_total_charges_the_context_and_the_stub_records();
 		the_budgets_that_fund_v2_are_pinned_in_bytes();
 		a_tight_cap_is_pinned_in_bytes();
+		the_largest_unit_fits_the_least_v2_arena();
 		the_phone_geometry_is_pinned_per_executor_count();
 		the_budget_splits_by_executor_count_alone();
 		the_aot_tables_are_charged_only_where_the_budget_funds_them();
