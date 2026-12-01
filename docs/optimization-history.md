@@ -701,6 +701,24 @@ workload not named was level.
 | Run VADD, VSUB and VMUL of singles in either environment | Accepted. A result of nonzero operands with exponent field 64 to 191 is normal, so with round to nearest and no NaN both environments agree. The test is integer arithmetic on operand bits before the instruction, since testing the result would leave flags behind. |
 | Give a VLD1 or VST1 copy without an alignment hint its own gadgets | Accepted. The general structure gadget serves hinted and unhinted accesses and all three writebacks, so the 16-byte copy that is 29 percent of Gaussian Blur's samples ran a dozen unneeded tests; trim a kernel's hottest gadget. |
 
+## AArch32 JIT atomics and links
+
+A 32-bit application's atomics left its translated code for the helper at
+every attempt, and its blocks filled the v2 geometry's link table. Counted in
+dispatcher entries per million guest instructions and in host instructions per
+guest instruction on the measurement build: an atomic add ran 56 and a
+compare-and-swap 328 host instructions per guest instruction, about 111,000
+entries per million; an Android session with two 32-bit applications made about
+5,700 entries per million and cleared the whole cache 15 times, 7 of them
+through the link table.
+
+| Attempt | Disposition and lesson |
+| --- | --- |
+| Fuse the compare-and-swap shape of a load-exclusive run (a conditional exit that goes back, a barrier between the load and the store) | Accepted. The same shapes run 6 and 5 host instructions per guest instruction with no helper call. The barrier stays outside the host's pair, as a store-release and a barrier after it. The compiled form leaves for out-of-line failure code, not for the load itself, so a branch back to the load still ends the block. Count entries by shape: the exit was the cost, not the helper. |
+| Keep a fused exclusive run a link target | Accepted. A rolled-back attempt re-runs the load in the executor and needs the registers as they were at the load; a run that overwrites at most two puts them back from two scratch registers, and one that overwrites more stays unlinked. A link target must be able to put its state back, not only to run. |
+| Hold the store publication at every AArch32 entry, and run an exclusive helper only after it ends | Accepted. A block without stores ran unpublished and could not chain into one with stores, so chains ended at the first store. The helper waits for other vCPUs' publications, so inside one it deadlocks against the exclusive gate; it is always deferred. |
+| Keep a direct-link record for every 800 bytes of v2 arena, not 1,600 | Accepted, with a cost in code. At a quarter of the legacy records a session that started two 32-bit applications cleared the cache through the link table 8 times; at a half and at the legacy count, 0. A half costs the arena 2.5% and the legacy count 7.4%; the accounted total is the same either way. A table that fills before its arena recycles every mode's code: size it for the busiest mode that shares it, and count the records at each clear. |
+
 ## JIT semantic-helper exits
 
 A JIT memory word that falls back to its semantic helper switches the FP
