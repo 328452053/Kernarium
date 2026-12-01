@@ -80,7 +80,7 @@ constexpr std::size_t v2_legacy_record_divisor = 4U;
  * quarter: the AArch32 executor's blocks fill them, and at a quarter a
  * session that starts 32-bit applications recycles the whole cache, 64-bit
  * code included, through the table before the arena fills. The arena gives
- * back what the table takes, so the total is the legacy one. */
+ * back what the table takes, within the bytes a quarter accounted. */
 constexpr std::size_t v2_block_link_divisor = 2U;
 /* The saved words of a v2 executor's blocks. A unit is a superblock of up to
  * 64 instructions, so it keeps more words than a legacy block, and the words of
@@ -276,14 +276,16 @@ std::size_t jit_v2_total_bytes(const JitCacheGeometry &geometry) noexcept
 JitCacheGeometry rebalance_jit_cache_geometry_for_v2(
 	const JitCacheGeometry &legacy) noexcept
 {
-	const auto target = legacy.total_bytes();
-	const auto with_arena = [&](std::size_t arena) noexcept {
+	if (!legacy.valid())
+		return {};
+	const auto with_arena = [&](std::size_t arena,
+				    std::size_t block_link_divisor) noexcept {
 		auto geometry = legacy;
 		geometry.arena_bytes = arena;
 		geometry.block_links = std::max<std::size_t>(
 			minimum_arena_bytes / direct_link_record_budget_stride,
 			arena / (direct_link_record_budget_stride *
-				 v2_block_link_divisor));
+				 block_link_divisor));
 		/* The two halves go together: the saved words cost what a set's
 		 * indirect records freed, and then a little less. A legacy block
 		 * that finds the records full leaves unlinked, which is correct. */
@@ -296,23 +298,41 @@ JitCacheGeometry rebalance_jit_cache_geometry_for_v2(
 			legacy.tracked_store_arena_bytes / v2_tracked_store_divisor);
 		return geometry;
 	};
-	/* The largest arena that fits where the legacy geometry did. A budget
-	 * that does not fund the tables beside the smallest arena has no v2
+	/* The largest arena whose geometry accounts `ceiling` bytes at most; none
+	 * when not even the smallest does. */
+	const auto largest = [&](std::size_t ceiling,
+				 std::size_t block_link_divisor) noexcept {
+		auto low = minimum_arena_bytes;
+		auto high = legacy.arena_bytes;
+		if (low > high)
+			low = high;
+		if (jit_v2_total_bytes(with_arena(low, block_link_divisor)) >
+		    ceiling)
+			return JitCacheGeometry{};
+		while (low < high) {
+			const auto candidate = low + (high - low + 1U) / 2U;
+			if (jit_v2_total_bytes(with_arena(
+				    candidate, block_link_divisor)) <= ceiling)
+				low = candidate;
+			else
+				high = candidate - 1U;
+		}
+		return with_arena(low, block_link_divisor);
+	};
+	/* The largest arena that fits where the legacy geometry did, with a
+	 * quarter of its link records: what the executor accounts. A budget that
+	 * does not fund the tables beside the smallest arena has no v2
 	 * geometry. */
-	auto low = minimum_arena_bytes;
-	auto high = legacy.arena_bytes;
-	if (low > high)
-		low = high;
-	if (!legacy.valid() || jit_v2_total_bytes(with_arena(low)) > target)
+	const auto quarter = largest(legacy.total_bytes(), v2_legacy_record_divisor);
+	if (!quarter.valid())
 		return {};
-	while (low < high) {
-		const auto candidate = low + (high - low + 1U) / 2U;
-		if (jit_v2_total_bytes(with_arena(candidate)) <= target)
-			low = candidate;
-		else
-			high = candidate - 1U;
-	}
-	return with_arena(low);
+	/* The records are kept at a half of the legacy count in the bytes the
+	 * quarter accounts, never past them: the slack that a mapping granule
+	 * leaves there is not the arena's to spend. */
+	const auto accounted = jit_v2_total_bytes(quarter);
+	const auto geometry = largest(accounted, v2_block_link_divisor);
+	return geometry.valid() && jit_v2_total_bytes(geometry) <= accounted
+		? geometry : quarter;
 }
 
 std::size_t JitCacheGeometry::executable_bytes() const noexcept

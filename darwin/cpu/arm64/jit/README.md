@@ -67,7 +67,8 @@ quarter: the records of a set that the trim frees pay for the words, and the
 legacy geometry and the region a device is prepared from keep their bytes;
 the same geometry funds a direct-link record for every 800 bytes of arena,
 because the AArch32 executor's blocks fill the table and a full table
-recycles the whole cache); a
+recycles the whole cache, and accounts no more than it did with a quarter of
+the legacy records); a
 block that finds the arena full runs without them, is retranslated when stale, and runs
 its stores one instruction at a time while another vCPU reserves. The
 smallest budget one executor accepts is 825,944 bytes
