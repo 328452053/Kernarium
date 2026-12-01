@@ -295,6 +295,7 @@ struct BlockRun final {
   std::array<std::uint64_t, 31> registers{};
   std::uint32_t nzcv{};
   std::uint32_t memory{};
+  std::uint64_t pc{};
 };
 
 [[nodiscard]] arm64::CpuState start_state(bool thumb, std::size_t offset,
@@ -327,6 +328,7 @@ struct BlockRun final {
   run.finished = event == EngineEvent::system_call;
   run.registers = cpu.registers;
   run.nzcv = cpu.nzcv;
+  run.pc = cpu.pc;
   run.memory = fixture.read32(0);
   executor.end_execution();
   return run;
@@ -2334,6 +2336,130 @@ void linked_run_puts_back_what_it_overwrote(unsigned long generation) {
   }
 }
 
+/* The same loop in Thumb, entered by a predecessor that stores and sets r4 and
+ * r9, by `b` and by `bx lr`, once the loop is translated as one fused run
+ * and linked to: a pass whose compare holds is one dispatch, and one whose
+ * compare fails takes the exit through the rollback, which puts back what the
+ * run overwrote (r3 and r4) before the architecture's own `add` runs, and
+ * ends in the state of the single-stepped control.
+ * Then a guest store over the compare (a breakpoint in its place) takes the
+ * translation and the links to it out of use, so that the next pass runs the
+ * new code: the load, one `add` and the breakpoint, with the loaded value in
+ * r3, r4 raised once, the status register as it was and the memory
+ * unchanged, as single-stepping leaves them. With the compare written back
+ * the passes finish as they did (the load, a block of its own while the
+ * breakpoint stood, is not translated again, so the run is not fused again).
+ * Mutants: the rollback does not put the registers back (r4 is raised twice
+ * in a failing pass); the links are not taken out of use when the code
+ * changes (the pass finishes through the old run, with no breakpoint). */
+void linked_thumb_run_rolls_back_and_follows_a_code_change(
+    unsigned long generation) {
+  Fixture fixture{generation};
+  constexpr std::size_t loop_offset = 0x100;
+  constexpr std::size_t direct_offset = 0;
+  constexpr std::size_t indirect_offset = 0x80;
+  constexpr int loop_half = loop_offset / 2;
+  constexpr std::size_t compare_offset = loop_offset + 8;
+  constexpr std::uint16_t cmp_r3_r1 = 0x428b;
+  constexpr std::uint16_t bkpt = 0xbe01;
+  const auto branch = [](int from, int to) {
+    return static_cast<std::uint16_t>(
+        0xe000U | (static_cast<std::uint32_t>(to - from - 2) & 0x7ffU));
+  };
+  fixture.code16(direct_offset,
+                 {0xf8c8, 0x5000,        // str.w r5, [r8]
+                  0x2464,                // movs r4, #100
+                  0xf04f, 0x09c8,        // mov.w r9, #200
+                  branch(5, loop_half)});  // b the loop
+  fixture.code16(indirect_offset,
+                 {0xf8c8, 0x5000, 0x2464, 0xf04f, 0x09c8,
+                  0x4770});              // bx lr
+  // 1: ldrex r3,[r0]; add.w r4,r4,#1; cmp r3,r1; bne 2f;
+  // strex r5,r2,[r0]; cmp r5,#0; bne 1b; svc;
+  // 2: strex r6,r7,[r0]; cmp r6,#0; bne 1b; svc
+  fixture.code16(loop_offset,
+                 {0xe850, 0x3f00, 0xf104, 0x0401, cmp_r3_r1,
+                  thumb_branch(ne, 5, 11), 0xe840, 0x2500, 0x2d00,
+                  thumb_branch(ne, 9, 0), 0xdf00, 0xe840, 0x7600, 0x2e00,
+                  thumb_branch(ne, 14, 0), 0xdf00});
+  std::vector<std::byte> code(16U * 2U);
+  fixture.read_code(loop_offset, code);
+  require(::uml::cpu::arm64::jit::testing::compile_a32_linked_block(
+              key::t32_key(code_base + loop_offset), code)
+              .code.link_target_safe);
+
+  Stepper stepper{fixture, Fixture::task(true).pc};
+  const auto start = [&](std::size_t offset, std::uint32_t expected) {
+    return start_state(true, offset,
+                       {{1, expected}, {2, 42}, {4, 1}, {5, 0x1234}, {6, 9},
+                        {7, 43}, {8, data_base + 64}, {9, 2},
+                        {14, (code_base + loop_offset) | 1U}});
+  };
+  struct Pass final {
+    EngineEvent event{};
+    unsigned dispatches{};
+    arm64::CpuState cpu{};
+  };
+  const auto pass = [&](std::size_t offset, bool holds) {
+    Pass result{EngineEvent::continued, 0, start(offset, holds ? 41U : 42U)};
+    fixture.data32(0, 41);
+    while (result.event == EngineEvent::continued && result.dispatches < 100U) {
+      result.event = stepper.block(result.cpu);
+      ++result.dispatches;
+    }
+    return result;
+  };
+  // The loop is translated first, entered on its own and taking its store.
+  {
+    auto cpu = start_state(true, loop_offset, {{1, 41}, {2, 42}, {7, 43}});
+    fixture.data32(0, 41);
+    require(fixture.run(cpu, 4096).reason == ExitReason::system_call);
+  }
+  const auto finishes = [&](bool linked) {
+    for (unsigned round = 0; round < 4U; ++round) {
+      for (const auto offset : {direct_offset, indirect_offset}) {
+        for (const bool holds : {true, false}) {
+          const auto result = pass(offset, holds);
+          const auto memory = fixture.read32(0);
+          require(result.event == EngineEvent::system_call);
+          require(result.cpu.registers[3] == 41U &&
+                  result.cpu.registers[4] == 101U &&
+                  result.cpu.registers[9] == 200U);
+          require(memory == (holds ? 42U : 43U) && fixture.read32(64) == 0x1234U);
+          if (linked && holds && round >= 2U)
+            require(result.dispatches == 1U);
+          fixture.data32(0, 41);
+          const auto control =
+              run_blocks(fixture, start(offset, holds ? 41U : 42U), true);
+          require(control.finished && result.cpu.registers == control.registers &&
+                  result.cpu.nzcv == control.nzcv && memory == control.memory);
+        }
+      }
+    }
+  };
+  finishes(true);
+
+  fixture.code16(compare_offset, {bkpt});
+  for (const auto offset : {direct_offset, indirect_offset}) {
+    const auto result = pass(offset, true);
+    require(result.event == EngineEvent::breakpoint);
+    // The control: every instruction a dispatch of its own, on the same code.
+    const auto memory = fixture.read32(0);
+    fixture.data32(0, 41);
+    const auto control = run_blocks(fixture, start(offset, 41U), true);
+    require(!control.finished);
+    require(result.cpu.registers == control.registers &&
+            result.cpu.nzcv == control.nzcv && result.cpu.pc == control.pc &&
+            memory == control.memory);
+    require(result.cpu.pc == key::t32_key(code_base + compare_offset));
+    require(result.cpu.registers[3] == 41U && result.cpu.registers[4] == 101U);
+    require(result.cpu.registers[5] == 0x1234U && memory == 41U);
+  }
+
+  fixture.code16(compare_offset, {cmp_r3_r1});
+  finishes(false);
+}
+
 /* A fused run with no exit that leaves it has nothing to put back, so a
  * predecessor links to it and the registers and flags it left reach it: `mov
  * r4; mov r9; cmp r6, r6; b loop` into an atomic add of the carry. After the
@@ -2629,6 +2755,7 @@ int main(int argc, char **argv) {
   ROW(rollback_leaves_the_state_at_the_load(0x1a32'0470, false));
   ROW(rollback_leaves_the_state_at_the_load(0x1a32'0471, true));
   ROW(linked_run_puts_back_what_it_overwrote(0x1a32'0480));
+  ROW(linked_thumb_run_rolls_back_and_follows_a_code_change(0x1a32'04b0));
   ROW(fused_run_without_an_exit_is_a_link_target(0x1a32'0481));
   ROW(byte_and_halfword_runs(0x1a32'0404));
   ROW(faults_and_alignment(0x1a32'0406));
