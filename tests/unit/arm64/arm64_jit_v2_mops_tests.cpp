@@ -99,29 +99,68 @@ void a_sequence_is_one_helper_call_and_matches_the_legacy_backend()
 	}
 }
 
+/* The data pages as an operation of `family` leaves them when `done` bytes of
+ * its transfer have been made: the fill value, or the source's bytes, in the
+ * bytes from the destination on. */
+[[nodiscard]] std::vector<std::byte> after_transfer(Family family, std::size_t pages,
+						     std::uint64_t destination,
+						     std::uint64_t source,
+						     std::uint64_t done)
+{
+	/* The pages the machine starts with; the program is no part of them. */
+	std::vector<std::byte> bytes = Machine{next_generation++, {svc}, pages}.data();
+	const auto from = bytes;
+	for (std::uint64_t offset = 0; offset < done; ++offset)
+		bytes[destination - data_base + offset] =
+			family == Family::set ? std::byte{0xa5}
+					      : from[source - data_base + offset];
+	return bytes;
+}
+
 /* A fault in the epilogue leaves the prologue and the main stage retired, the
- * PC at the epilogue and the registers as far as the transfer got, and the
- * epilogue then restarts alone from there, as a stage of its own, once the page
- * is there. */
+ * PC at the epilogue and the registers where the transfer got, the bytes it
+ * made in memory, and the first byte the page does not hold as the fault's
+ * address. The epilogue then restarts alone from there, as a stage of its own,
+ * once the page is there, and finishes the transfer: the destination as a whole
+ * is what the operation makes. */
 void a_fault_in_the_epilogue_restarts_at_the_epilogue()
 {
+	constexpr std::uint64_t source = data_base + 0x100;
+	constexpr std::uint64_t destination = unmapped - 0x180;
+	constexpr std::uint64_t total = 0x400;
+	constexpr std::uint64_t done = 0x180;
 	for (const auto family : families) {
 		std::vector<std::uint32_t> words;
 		append_sequence(words, family);
 		words.push_back(svc);
 		/* The destination runs off the two mapped pages. */
-		const auto cpu = operation(family, unmapped - 0x180, data_base + 0x100, 0x400);
+		const auto cpu = operation(family, destination, source, total);
 		const auto fault = both(words, cpu);
 		require(fault.v2.event == Event::memory_fault);
 		require(fault.v2.executed == 2);
 		require(fault.v2.cpu.pc == code_base + 8);
-		require(fault.v2.fault_address >= unmapped - 0x180);
-		/* The restart, with a third page the second run can write. */
+		require(fault.v2.fault_address == unmapped);
+		require(fault.v2.fault_access == Access::write);
+		/* The registers are where the bytes made leave them. */
+		require(fault.v2.cpu.registers[0] == unmapped);
+		require(fault.v2.cpu.registers[2] == total - done);
+		require(family == Family::set ? fault.v2.cpu.registers[1] == 0xa5U
+					      : fault.v2.cpu.registers[1] == source + done);
+		/* The bytes before the page are written. */
+		require(fault.v2.data == after_transfer(family, data_pages, destination,
+							source, done));
+		/* The restart, with a third page the second run can write, and the
+		 * bytes of the first run in the pages it had. */
 		auto again = fault.v2.cpu;
-		const auto restart = both(words, again, [](Machine &) {}, 3);
+		const auto kept = fault.v2.data;
+		const auto restart = both(words, again, [&](Machine &machine) {
+			machine.put_data(0, kept);
+		}, 3);
 		require(restart.v2.event == Event::system_call);
 		require(restart.v2.executed == 2);
 		require(restart.v2.cpu.registers[2] == 0);
+		require(restart.v2.cpu.registers[0] == destination + total);
+		require(restart.v2.data == after_transfer(family, 3, destination, source, total));
 	}
 }
 

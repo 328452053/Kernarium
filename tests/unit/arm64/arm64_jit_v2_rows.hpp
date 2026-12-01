@@ -108,6 +108,12 @@ public:
 		return bytes;
 	}
 
+	/* The data pages' bytes from `offset`, as an earlier run left them. */
+	void put_data(std::size_t offset, std::span<const std::byte> bytes)
+	{
+		data_.put(offset, bytes);
+	}
+
 	void put_data64(std::size_t offset, std::uint64_t value)
 	{
 		data_.put(offset, std::as_bytes(std::span{&value, 1}));
