@@ -856,6 +856,11 @@ void JitCompilerFamilies::emit_linked_exit(std::uint64_t target,
 
   emitter.compare_register(20, 9);
   emitter.branch_condition(fallback, 3); // LO
+  if (count_link_transitions_) {
+    emitter.load_x(9, 19, offsetof(JitChainState, link_transitions));
+    emitter.add_immediate(9, 9, 1);
+    emitter.store_x(9, 19, offsetof(JitChainState, link_transitions));
+  }
 
   /*
    * x15/x14 still hold CpuState/TLB, and the outer frame owns all chain
@@ -978,6 +983,11 @@ void JitCompilerFamilies::emit_indirect_linked_exit(
 
   emitter.compare_register(20, 9);
   emitter.branch_condition(fallback, 3); // LO
+  if (count_link_transitions_) {
+    emitter.load_x(9, 19, offsetof(JitChainState, link_transitions));
+    emitter.add_immediate(9, 9, 1);
+    emitter.store_x(9, 19, offsetof(JitChainState, link_transitions));
+  }
 
   emitter.branch_register(site_register);
 

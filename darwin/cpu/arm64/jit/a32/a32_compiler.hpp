@@ -64,6 +64,7 @@ public:
                        CompileArena *arena = nullptr) noexcept;
 
   [[nodiscard]] Result compile(const Request &request);
+  using JitCompilerFamilies::count_link_transitions;
 
 private:
   using Instruction = aarch32::Instruction;
@@ -116,6 +117,12 @@ private:
     std::uint32_t dirty_vectors{};
     GuestFlagsState flags{GuestFlagsState::memory};
     std::uint64_t target{};
+    /* A rollback that a predecessor's registers survive (a fused run that
+     * may be linked to): the hosts that hold the registers the run
+     * overwrote, and the scratch hosts that hold their old values. */
+    std::uint8_t restores{};
+    std::array<std::uint8_t, 2> restore_host{};
+    std::array<std::uint8_t, 2> restore_from{};
   };
 
   /* A guarded floating-point operation whose operands or result were not
@@ -594,6 +601,7 @@ private:
   enum class FpMode : std::uint8_t { unknown, guest, standard };
   FpMode fp_mode_{FpMode::unknown};
   bool link_target_safe_{true};
+  std::array<std::uint32_t, 10> cold_words_{};
   bool guest_illegal_{};
   std::uint64_t memory_write_mask_{};
   std::uint64_t direct_memory_write_mask_{};
