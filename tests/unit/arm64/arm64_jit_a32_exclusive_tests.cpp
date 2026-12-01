@@ -2018,43 +2018,74 @@ void cas_signal_between_the_load_and_the_store(unsigned long generation) {
 /* Two vCPUs increment a counter by compare-and-swap, with a barrier before the
  * store and the retry to the top: no increment is lost. A run whose compare
  * finds the other's value is discarded, and the retry reloads it.
+ * The first increment of each is staged: both vCPUs load the counter, the
+ * first makes its increment, and only then does the second compare, so its
+ * compare is a mismatch (a stale value) that must leave the run without a
+ * store. After it the vCPUs run free against each other.
  * Mutant: the compare's branch is not taken out of the run, so the store
- * writes a value made from a stale one and increments are lost. */
+ * writes a value made from a stale one: the counter is 1, not 2, after the
+ * staged increments, and increments are lost. */
 void two_threads_count_by_compare_and_swap(unsigned long generation) {
   Fixture fixture{generation};
   fixture.code32(0, {0xe590'1000U,  // 0: ldr r1, [r0]
                      0xe281'5001U,  // 1: add r5, r1, #1
-                     arm_ldrex_r2,  // 2: ldrex r2, [r0]
-                     arm_cmp_r2_r1, // 3: cmp r2, r1
-                     arm_branch(ne, 4, 0), arm_dmb_ish,
-                     0xe180'3f95U,  // 6: strex r3, r5, [r0]
-                     arm_cmp_r3_0, arm_branch(ne, 8, 0),
-                     0xe254'4001U,  // 9: subs r4, r4, #1
-                     arm_branch(ne, 10, 0), arm_svc});
+                     0xe356'0000U,  // 2: cmp r6, #0
+                     0x1f00'0000U,  // 3: svcne (the staging stop)
+                     arm_ldrex_r2,  // 4: ldrex r2, [r0]
+                     arm_cmp_r2_r1, // 5: cmp r2, r1
+                     arm_branch(ne, 6, 0), arm_dmb_ish,
+                     0xe180'3f95U,  // 8: strex r3, r5, [r0]
+                     arm_cmp_r3_0, arm_branch(ne, 10, 0),
+                     0xe254'4001U,  // 11: subs r4, r4, #1
+                     arm_branch(ne, 12, 0), arm_svc});
   fixture.data32(0, 0);
   constexpr unsigned iterations = 20000;
   std::atomic<bool> go{false};
   std::atomic<unsigned> done{0};
-  const auto worker = [&] {
-    const auto engine = Fixture::new_engine();
-    auto cpu = Fixture::task(false);
-    cpu.registers[0] = data_base;
-    cpu.registers[4] = iterations;
-    while (!go.load())
-      std::this_thread::yield();
+  std::atomic<unsigned> staged{0};
+  std::atomic<unsigned> stage{0};
+  const auto run_until_system_call = [&](::uml::cpu::CpuEngine &engine,
+                                        auto &cpu) {
     for (;;) {
-      const auto result = fixture.run_on(*engine, cpu, 1u << 20);
+      const auto result = fixture.run_on(engine, cpu, 1u << 20);
       if (result.reason == ExitReason::system_call)
-        break;
+        return;
       require(result.reason == ExitReason::instruction_budget ||
               result.reason == ExitReason::interrupt);
     }
+  };
+  const auto worker = [&](unsigned index) {
+    const auto engine = Fixture::new_engine();
+    auto cpu = Fixture::task(false);
+    const auto entry = cpu.pc;
+    cpu.registers[0] = data_base;
+    cpu.registers[4] = 1;  // the staged increment
+    cpu.registers[6] = 1;  // stop after the load
+    while (!go.load())
+      std::this_thread::yield();
+    run_until_system_call(*engine, cpu);
+    require(cpu.registers[1] == 0U);  // both loaded the zero
+    ++staged;
+    while (staged.load() != 2U)
+      std::this_thread::yield();
+    // The first vCPU increments, then the second, whose value is stale.
+    while (stage.load() != index)
+      std::this_thread::yield();
+    cpu.registers[6] = 0;
+    run_until_system_call(*engine, cpu);
+    require(fixture.read32(0) == index + 1U);
+    ++stage;
+    while (stage.load() != 2U)
+      std::this_thread::yield();
+    cpu.pc = entry;
+    cpu.registers[4] = iterations - 1U;
+    run_until_system_call(*engine, cpu);
     ++done;
   };
   uml::testing::Watchdog watchdog{"two vCPUs by compare-and-swap",
                                   std::chrono::seconds{90}};
-  BigThread first{worker};
-  BigThread second{worker};
+  BigThread first{[&] { worker(0); }};
+  BigThread second{[&] { worker(1); }};
   go = true;
   first.join();
   second.join();
