@@ -15,6 +15,7 @@
 
 #include "cpu/arm64/jit/jit_reservation_life.hpp"
 #include "cpu/arm64/jit/v2/v2_compiler.hpp"
+#include "runtime/guest_entry.hpp"
 
 #include <array>
 #include <atomic>
@@ -426,6 +427,29 @@ void the_faults_of_an_unfused_exclusive_are_reported_at_the_word()
 	}
 }
 
+/* The re-entry of a guest the production entry makes (an interrupted run
+ * resumed, a signal frame returned to) discards the monitor, as the
+ * architecture allows (runtime/guest_entry.hpp). This clears it and runs one
+ * dispatch at a time to the first store-exclusive, whose status is then in
+ * w5: the store-exclusive of the retry loop's first attempt, which must
+ * fail, with the memory as it was. */
+[[nodiscard]] Result resume_to_the_first_store_exclusive(JitExecutor &executor,
+							 const Machine &machine,
+							 arm64::CpuState &cpu)
+{
+	uml::runtime::clear_entry_monitor(cpu);
+	constexpr std::uint64_t unset = 0xdead'beefULL;
+	cpu.registers[5] = unset;
+	for (unsigned dispatch = 0; dispatch < 8; ++dispatch) {
+		auto result = run(executor, machine, cpu, 1);
+		require(result.event == Event::continued);
+		if (result.cpu.registers[5] != unset)
+			return result;
+	}
+	require(false, "no store-exclusive ran after the resumption");
+	return {};
+}
+
 /* The run ends and begins again between the load and the store, as a signal
  * or another task's slice does: the store-exclusive that follows may not
  * publish what the stale load computed, and the loop retries to a result that
@@ -449,6 +473,12 @@ void a_run_that_ends_between_the_pair_never_publishes_a_stale_store()
 			require(first.cpu.registers[3] == 0x100);
 			if (changed)
 				machine.put_data64(slot_offset, 0x200);
+			const auto attempt = resume_to_the_first_store_exclusive(
+				executor, machine, cpu);
+			require(attempt.cpu.registers[5] == 1,
+				"the first store-exclusive after the re-entry succeeded");
+			require(data_word(attempt, slot_offset) == (changed ? 0x200U : 0x100U));
+			require_no_monitor(attempt);
 			const auto second = run(executor, machine, cpu);
 			require(second.event == Event::system_call);
 			finals[backend == JitBackend::v2 ? 1U : 0U] = second;
@@ -504,14 +534,18 @@ void a_signal_between_the_pair_loses_no_update()
 			cpu.pc = code_base + 4U * handler_word;
 			const auto handled = run(executor, machine, cpu);
 			require(handled.event == Event::system_call);
-			/* The frame holds the registers; the monitor is the vCPU's. */
-			frame.exclusive_address = cpu.exclusive_address;
-			frame.exclusive_size = cpu.exclusive_size;
-			frame.exclusive_key = cpu.exclusive_key;
-			frame.exclusive_value = cpu.exclusive_value;
-			frame.exclusive_value2 = cpu.exclusive_value2;
-			frame.exclusive_version = cpu.exclusive_version;
+			/* The frame holds the registers; returning to it is an entry
+			 * of the guest, which discards the monitor. */
 			cpu = frame;
+			const auto attempt = resume_to_the_first_store_exclusive(
+				executor, machine, cpu);
+			require(attempt.cpu.registers[5] == 1,
+				"the first store-exclusive after the signal succeeded");
+			require(data_word(attempt, slot_offset) ==
+				(writes_the_word ? 0x110U : 0x100U));
+			require(data_word(attempt, other_offset) ==
+				(writes_the_word ? 0x500U : 0x510U));
+			require_no_monitor(attempt);
 			const auto resumed = run(executor, machine, cpu);
 			require(resumed.event == Event::system_call);
 			finals[backend == JitBackend::v2 ? 1U : 0U] = resumed;
