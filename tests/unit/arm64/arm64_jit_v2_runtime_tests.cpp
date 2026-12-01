@@ -23,6 +23,7 @@
 #include <cstring>
 #include <dlfcn.h>
 #include <execinfo.h>
+#include <limits>
 #include <memory>
 #include <pthread.h>
 #include <set>
@@ -1641,9 +1642,11 @@ void a_site_of_the_first_slab_works_after_a_later_slab_is_filled()
 }
 
 /* A record names where its unit resumes by 32 bits from the arena's base: a
- * table with no base, a unit below it and a unit more than 32 bits above it
- * are refused with nothing added (the executor recycles the cache), and the
- * arena's own base takes the unit. */
+ * table with no base, a unit below it (by however few bytes) and a unit whose
+ * emitted words reach past 32 bits from it are refused with nothing added
+ * (the executor recycles the cache), and the arena's own base and the last
+ * place the whole unit still fits take the unit. The bound is the emitted
+ * host extent, which is longer than the guest length. */
 void a_unit_the_records_cannot_name_is_not_registered()
 {
 	Fixture fixture;
@@ -1653,20 +1656,57 @@ void a_unit_the_records_cannot_name_is_not_registered()
 	unit.emit(add_x0_one);
 	unit.exit(ExitKind::end, 3, unit_pc + 12);
 	const auto *code = fixture.install(unit);
-	const auto place = [&](const void *base) {
+	/* A long unit, whose own length is a good part of the wrap below. */
+	UnitBuilder wide{unit_pc, 64};
+	for (std::uint32_t index = 0; index < 31; ++index)
+		wide.emit(add_x0_one);
+	lower_access(wide, 0xf940'0c20U, 31);
+	for (std::uint32_t index = 32; index < 64; ++index)
+		wide.emit(add_x0_one);
+	wide.exit(ExitKind::end, 64, unit_pc + 256);
+	const auto *wide_code = fixture.install(wide);
+	require(unit.here() > unit.length() && wide.here() > wide.length());
+
+	const auto place = [&](const UnitBuilder &built, const void *at,
+			       const void *base) {
 		v2::SiteTable table{16};
-		require(table.reserve_more(unit.sites().size()));
+		require(table.reserve_more(built.sites().size()));
 		if (base != nullptr)
 			table.set_base(base);
-		const auto taken = v2::register_sites(table, unit, code, 0);
-		require(table.size() == (taken ? unit.sites().size() : 0));
+		const auto taken = v2::register_sites(table, built, at, 0);
+		require(table.size() == (taken ? built.sites().size() : 0));
 		return taken;
 	};
+	const auto beside = [](const void *at, std::int64_t offset) {
+		return reinterpret_cast<const void *>(
+			reinterpret_cast<std::uintptr_t>(at) +
+			static_cast<std::uintptr_t>(offset));
+	};
 	const auto address = reinterpret_cast<std::uintptr_t>(code);
-	require(!place(nullptr));
-	require(!place(reinterpret_cast<const void *>(address + 4096)));
-	require(!place(reinterpret_cast<const void *>(address - (std::uintptr_t{5} << 30))));
-	require(place(fixture.arena.base()));
+	require(!place(unit, code, nullptr));
+	require(!place(unit, code, reinterpret_cast<const void *>(address + 4096)));
+	require(!place(unit, code, reinterpret_cast<const void *>(address - (std::uintptr_t{5} << 30))));
+	require(place(unit, code, fixture.arena.base()));
+
+	/* Below the base by less than the unit's guest length in bytes: the
+	 * difference wraps back into the 32 bits. */
+	for (const std::int64_t below : {4, 8, 12})
+		require(!place(unit, code, beside(code, below)));
+	for (const std::int64_t below : {4, 64, 252, 256})
+		require(!place(wide, wide_code, beside(wide_code, below)));
+
+	/* Above the base by up to 32 bits less the unit's words, which an
+	 * offset past that cannot name; the guest length alone undercounts
+	 * them. */
+	constexpr std::int64_t most = std::numeric_limits<std::uint32_t>::max();
+	for (const auto *built : {&unit, &wide}) {
+		const auto *at = built == &unit ? code : wide_code;
+		const auto words = static_cast<std::int64_t>(built->here());
+		const auto guest = static_cast<std::int64_t>(built->length());
+		require(place(*built, at, beside(at, -(most - 4 * words))));
+		require(!place(*built, at, beside(at, -(most - 4 * words + 1))));
+		require(!place(*built, at, beside(at, -(most - 4 * guest))));
+	}
 }
 
 /* With top-byte-ignore the unit untags the address of every base before it

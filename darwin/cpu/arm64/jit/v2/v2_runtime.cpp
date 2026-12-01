@@ -245,10 +245,12 @@ bool register_sites(SiteTable &table, const UnitBuilder &unit,
 		return false;
 	const auto arena = reinterpret_cast<std::uint64_t>(table.base());
 	const auto base = reinterpret_cast<std::uint64_t>(code);
-	/* The offsets are 32 bits: the code is in the arena (no more than half a
-	 * gigabyte) and past its base, below which the difference wraps. */
-	if (base - arena + 4U * unit.length() >
-	    std::numeric_limits<std::uint32_t>::max())
+	/* The offsets are 32 bits from the arena's base: the unit starts at or
+	 * above it (below, the difference wraps) and its whole emitted extent,
+	 * not its guest length, ends within them. Nothing is added otherwise. */
+	const auto code_bytes = std::uint64_t{4} * unit.here();
+	if (base < arena ||
+	    base - arena > std::numeric_limits<std::uint32_t>::max() - code_bytes)
 		return false;
 	for (const auto &record : unit.sites()) {
 		MemSite site;
