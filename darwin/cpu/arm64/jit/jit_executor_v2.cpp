@@ -362,7 +362,8 @@ void JitExecutor::Implementation::v2_measure_training(
    * live, unless its unit has been retired since (a context that was wiped
    * leaves such entries behind). */
   if (key_before != 0 && key_before != (target | tag_bits)) {
-    if (links.patches.dead(verdict.prior_owner))
+    if (verdict.prior_owner != v2::no_unit &&
+        links.patches.dead(verdict.prior_owner))
       ++measurement_.v2_probe_displaced_dead;
     else if ((key_before >> 48U) == (tag_bits >> 48U))
       ++measurement_.v2_probe_displaced_same;
@@ -454,9 +455,6 @@ void JitExecutor::Implementation::v2_prepare_entry(
       }
     }
     if (pending.indirect) {
-#if UML_JIT_MEASUREMENT
-      ++measurement_.v2_indirect_misses;
-#endif
 #if UML_JIT_RUNTIME_DIAGNOSTICS
       ++cache_validation_diagnostics_.v2_indirect_misses;
 #endif
@@ -481,11 +479,6 @@ void JitExecutor::Implementation::v2_prepare_entry(
         ++cache_validation_diagnostics_.v2_indirect_trains;
 #endif
       }
-#if UML_JIT_MEASUREMENT
-      else {
-        ++measurement_.v2_probe_unkeyed;
-      }
-#endif
     }
   }
   links.tag_bits = v2::indirect_tag_bits(links.indirect.tag_for(context),
@@ -614,6 +607,11 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
   measurement_.v2_probe_hits_host += v2_context_->probe_hits & 0xffffU;
   measurement_.v2_probe_hits_frame += v2_context_->probe_hits >> 16U;
   v2_context_->probe_hits = 0;
+  /* A miss is counted where the unit left, not where the dispatcher trains:
+   * one that ends elsewhere (the unit it led to is declined and legacy runs it,
+   * a fetch fault) is a miss all the same. */
+  if (v2_context_->indirect_miss != 0U)
+    ++measurement_.v2_indirect_misses;
   /* An exit that is no link site, indirect miss or charge that failed (a
    * run whose budget is spent retired nearly all of it). */
   if (event == Event::continued && v2_context_->site == nullptr &&

@@ -52,10 +52,11 @@ public:
 	};
 
 	/* A trained miss of `target` under `tag_bits`, owned by `owner`, which found
-	 * `real_key_before` in the real table's entry; trains every shadow. */
+	 * `real_key_before` in the real table's entry; trains every shadow. A new
+	 * key allocates in the unbounded one: a failure is the caller's to catch,
+	 * where the engine's own error boundary is. */
 	[[nodiscard]] Verdict miss(std::uint64_t target, std::uint64_t tag_bits,
-				   UnitId owner,
-				   std::uint64_t real_key_before) noexcept
+				   UnitId owner, std::uint64_t real_key_before)
 	{
 		const auto key = target | tag_bits;
 		const auto set = indirect_index_of(target);

@@ -7,6 +7,7 @@
 #if UML_JIT_MEASUREMENT
 
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <csignal>
 #include <cstdio>
@@ -14,7 +15,9 @@
 #include <ctime>
 #include <mach/mach_time.h>
 #include <mutex>
+#include <sys/event.h>
 #include <thread>
+#include <unistd.h>
 #include <vector>
 
 namespace uml::cpu::arm64 {
@@ -28,14 +31,6 @@ struct Registry final {
   unsigned v2_created{};
   bool started{};
 };
-
-/* A SIGINFO asks the reporter for a line at once, tagged "snap", so that a run
- * can read the counters at the edges of the phase it measures. The handler
- * only raises the flag; the reporter's thread writes the line. (Not SIGUSR1:
- * the guest kernel's CPUs wake each other with it.) */
-volatile std::sig_atomic_t snapshot_requested = 0;
-
-void request_snapshot(int) noexcept { snapshot_requested = 1; }
 
 /* Never destroyed: the thread and the exit hook outlive static destruction. */
 Registry &registry() {
@@ -80,21 +75,47 @@ void register_jit_measurement(const JitMeasurement *counters, bool v2) {
     return;
   state.started = true;
   std::atexit([] { report("final"); });
-  /* SA_RESTART: the signal must not fail a system call of the emulator. */
-  struct sigaction action {};
-  action.sa_handler = &request_snapshot;
-  sigemptyset(&action.sa_mask);
-  action.sa_flags = SA_RESTART;
-  sigaction(SIGINFO, &action, nullptr);
-  std::thread{[] {
+  /* A SIGINFO asks the reporter for a line at once, tagged "snap", so that a
+   * run can read the counters at the edges of the phase it measures. The
+   * reporter's thread watches the signal on a kqueue: nothing of the host's
+   * or of the guest kernel's handling of SIGINFO (its action, flags and mask,
+   * which a run's signal scope restores at its end) is taken or changed, and no
+   * thread ever runs a handler for it. (Not SIGUSR1: the guest kernel's CPUs
+   * wake each other with it.) The queue is made here, so that a signal sent
+   * after the first executor exists is never missed. */
+  int queue = kqueue();
+  if (queue >= 0) {
+    struct kevent change;
+    EV_SET(&change, SIGINFO, EVFILT_SIGNAL, EV_ADD | EV_ENABLE | EV_CLEAR, 0, 0,
+           nullptr);
+    if (kevent(queue, &change, 1, nullptr, 0, nullptr) != 0) {
+      close(queue);
+      queue = -1;
+    }
+  }
+  std::thread{[queue] {
     using namespace std::chrono;
     auto next_tick = steady_clock::now() + seconds{10};
     for (;;) {
-      std::this_thread::sleep_for(milliseconds{50});
-      if (snapshot_requested != 0) {
-        snapshot_requested = 0;
-        report("snap");
+      const auto now = steady_clock::now();
+      const auto left = next_tick > now ? next_tick - now : steady_clock::duration{};
+      bool snapshot = false;
+      if (queue >= 0) {
+        timespec limit{};
+        const auto nanos = duration_cast<std::chrono::nanoseconds>(left).count();
+        limit.tv_sec = static_cast<time_t>(nanos / 1'000'000'000);
+        limit.tv_nsec = static_cast<long>(nanos % 1'000'000'000);
+        struct kevent event;
+        const auto got = kevent(queue, nullptr, 0, &event, 1, &limit);
+        snapshot = got > 0 && event.filter == EVFILT_SIGNAL;
+        /* A queue that fails other than by a signal must not spin. */
+        if (got < 0 && errno != EINTR)
+          std::this_thread::sleep_for(milliseconds{50});
+      } else {
+        std::this_thread::sleep_for(left);
       }
+      if (snapshot)
+        report("snap");
       if (steady_clock::now() >= next_tick) {
         next_tick += seconds{10};
         report("tick");
