@@ -1624,6 +1624,8 @@ def metadata(corpus: Corpus, pack: bytes) -> dict[str, bytes]:
            if "control_target" in corpus.meta else {}),
         **({"indirect_polymorphic": corpus.meta["indirect_polymorphic"]}
            if "indirect_polymorphic" in corpus.meta else {}),
+        **({"lowered_words": corpus.meta["lowered_words"]}
+           if "lowered_words" in corpus.meta else {}),
         **({"exclusive_mismatch": corpus.meta["exclusive_mismatch"]}
            if "exclusive_mismatch" in corpus.meta else {}),
         **({"exclusive_lifetime": corpus.meta["exclusive_lifetime"]}
@@ -1839,6 +1841,13 @@ def check(options: argparse.Namespace) -> int:
             polymorphic["sha256"]:
         stale.append(polymorphic["script"] + " (not the polymorphic "
                      "indirect-branch records' script)")
+    # And the mid-unit cases of the words the JIT's v2 backend lowers.
+    lowered = corpus.meta.get("lowered_words")
+    if lowered is not None and sha256(
+            (REPOSITORY / lowered["script"]).read_bytes()) != \
+            lowered["sha256"]:
+        stale.append(lowered["script"] + " (not the lowered-words records' "
+                     "script)")
     # And the compare-retry exclusive records.
     mismatch = corpus.meta.get("exclusive_mismatch")
     if mismatch is not None and sha256(

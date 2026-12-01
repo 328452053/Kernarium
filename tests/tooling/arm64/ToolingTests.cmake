@@ -225,6 +225,14 @@ uml_add_tooling_test(
     TIMEOUT 300)
 
 uml_add_tooling_test(
+    NAME arm64-instruction-corpus-lowered-words
+    COMMAND ${Python3_EXECUTABLE}
+        ${PROJECT_SOURCE_DIR}/tests/tooling/arm64/test_arm64_instruction_corpus_lowered_words.py
+        ${UML_ARM64_INSTRUCTION_CORPUS}
+    LABELS cpu
+    TIMEOUT 300)
+
+uml_add_tooling_test(
     NAME arm64-instruction-corpus-control-target
     COMMAND ${Python3_EXECUTABLE}
         ${PROJECT_SOURCE_DIR}/tests/tooling/arm64/test_arm64_instruction_corpus_control_target.py

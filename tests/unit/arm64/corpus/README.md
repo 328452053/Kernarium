@@ -333,6 +333,23 @@ expectation is the architecture's, and
 `arm64-instruction-corpus-indirect-polymorphic` re-derives it with an
 interpreter of its own. Faulting targets are the next section's.
 
+## Lowered words in the middle of a unit
+
+The words the JIT's v2 backend lowers to a unit's own code or to a helper of
+the unit (SVC, BRK, CRC32 and CRC32C, IC IVAU, DC CVAU, CVAC and CIVAC, MRS and
+MSR of NZCV, and the FEAT_MOPS sequences) have accepted cases that run each as
+the entry word. A unit meets them after other words, where its retired count,
+the PC an event leaves and the restart after a fault in a sequence depend on
+the word's place in the unit.
+[`lowered-words-corpus.py`](../../../../tools/arm64-tests/lowered-words-corpus.py)
+authors the `arm64-lowered-words` record from the accepted cases of those words
+alone: each is an accepted case with an ADD, three words of arithmetic, or a
+CBZ that is not taken and an ADD in front of it, over registers the accepted
+program and its state leave alone. The architecture's result for the word is
+the accepted case's; the words in front change their registers, the retired
+count and the PC. `arm64-instruction-corpus-lowered-words` re-derives each case
+from its accepted case with an interpreter of its own.
+
 ## Indirect-branch target cases
 
 BR, BLR, RET and the fused epilogue (LDP X29, X30, [SP], #16 ; RET) take their

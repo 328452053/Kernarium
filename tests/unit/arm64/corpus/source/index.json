@@ -310,6 +310,12 @@
         }
       ]
     },
+    "lowered_words": {
+      "cases": 59,
+      "faulting_cases": 6,
+      "script": "tools/arm64-tests/lowered-words-corpus.py",
+      "sha256": "36b021e6a103ec2a2d6e4aacab8224bcb0eb533436c06141c4f2a3b141c3b7ab"
+    },
     "lse2_alignment": {
       "added_cases": 53,
       "removed_cases": 78,
@@ -807,7 +813,8 @@
     "arm64-exclusive-mismatch.jsonl",
     "arm64-exclusive-lifetime.jsonl",
     "arm64-ordered-inline.jsonl",
-    "arm64-indirect-polymorphic.jsonl"
+    "arm64-indirect-polymorphic.jsonl",
+    "arm64-lowered-words.jsonl"
   ],
   "records": [
     {
@@ -4553,6 +4560,10 @@
     {
       "name": "arm64-indirect-polymorphic/4k",
       "file": "arm64-indirect-polymorphic.jsonl"
+    },
+    {
+      "name": "arm64-lowered-words/4k",
+      "file": "arm64-lowered-words.jsonl"
     }
   ]
 }
