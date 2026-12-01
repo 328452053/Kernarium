@@ -817,10 +817,10 @@ void a_tight_cap_is_pinned_in_bytes()
 	require(legacy.total_bytes() == 33'551'896U &&
 			legacy.arena_bytes == 22'085'632U && legacy.block_links == 55'214U,
 		"the legacy geometry of the tight cap moved");
-	require(v2_geometry.arena_bytes == 14'887'039U &&
-			v2_geometry.block_links == 9'304U && tables.units == 66'459U &&
-			tables.edges == 132'918U &&
-			arm64::jit_v2_total_bytes(v2_geometry) == 33'551'888U,
+	require(v2_geometry.arena_bytes == 14'499'840U &&
+			v2_geometry.block_links == 18'124U && tables.units == 64'731U &&
+			tables.edges == 129'462U &&
+			arm64::jit_v2_total_bytes(v2_geometry) == 33'543'160U,
 		"the v2 geometry of the tight cap moved");
 }
 
@@ -842,25 +842,25 @@ void the_phone_geometry_is_pinned_per_executor_count()
 	};
 	/* One whole budget of 272 MiB. */
 	const std::array<Row, 8> whole{{
-		{1u, 272u, 268'424'344U, 202'964'992U, 122'503'168U},
-		{2u, 272u, 140'312'536U, 106'479'616U, 64'183'423U},
-		{3u, 272u, 92'951'832U, 65'126'400U, 39'665'664U},
-		{4u, 272u, 69'269'656U, 52'133'888U, 31'377'247U},
-		{5u, 272u, 55'047'000U, 39'714'816U, 24'051'712U},
-		{6u, 272u, 45'588'888U, 31'457'280U, 19'120'128U},
-		{7u, 272u, 38'816'408U, 29'392'896U, 17'629'184U},
-		{8u, 272u, 33'739'288U, 24'952'832U, 14'974'976U},
+		{1u, 272u, 268'424'344U, 202'964'992U, 119'341'695U},
+		{2u, 272u, 140'312'536U, 106'479'616U, 62'538'783U},
+		{3u, 272u, 92'951'832U, 65'126'400U, 38'682'624U},
+		{4u, 272u, 69'269'656U, 52'133'888U, 30'572'544U},
+		{5u, 272u, 55'047'000U, 39'714'816U, 23'465'119U},
+		{6u, 272u, 45'588'888U, 31'457'280U, 18'644'992U},
+		{7u, 272u, 38'816'408U, 29'392'896U, 17'185'855U},
+		{8u, 272u, 33'739'288U, 24'952'832U, 14'592'031U},
 	}};
 	/* The budget each executor count has on the phone. */
 	const std::array<Row, 8> per_count{{
-		{1u, 160u, 164'945'624U, 114'425'856U, 68'911'104U},
-		{2u, 192u, 98'355'160U, 69'844'992U, 42'471'967U},
-		{3u, 224u, 76'174'616U, 58'163'200U, 34'979'840U},
-		{4u, 256u, 65'067'480U, 48'463'872U, 29'196'288U},
-		{5u, 272u, 55'047'000U, 39'714'816U, 24'051'712U},
-		{6u, 272u, 45'588'888U, 31'457'280U, 19'120'128U},
-		{7u, 304u, 43'618'840U, 29'736'960U, 18'100'095U},
-		{8u, 304u, 37'941'464U, 28'622'848U, 17'170'432U},
+		{1u, 160u, 164'945'624U, 114'425'856U, 67'164'831U},
+		{2u, 192u, 98'355'160U, 69'844'992U, 41'435'136U},
+		{3u, 224u, 76'174'616U, 58'163'200U, 34'099'999U},
+		{4u, 256u, 65'067'480U, 48'463'872U, 28'442'624U},
+		{5u, 272u, 55'047'000U, 39'714'816U, 23'465'119U},
+		{6u, 272u, 45'588'888U, 31'457'280U, 18'644'992U},
+		{7u, 304u, 43'618'840U, 29'736'960U, 17'645'568U},
+		{8u, 304u, 37'941'464U, 28'622'848U, 16'733'375U},
 	}};
 	for (const auto *table : {&whole, &per_count}) {
 		for (const auto &row : *table) {
@@ -912,6 +912,33 @@ void the_phone_geometry_is_pinned_per_executor_count()
 	}
 }
 
+/* The v2 geometry keeps a direct-link record for each 800 bytes of its arena
+ * (a half of the legacy geometry's count at the same arena, a quarter of it
+ * at the legacy arena), at the budgets of the phone and of a Mac: the
+ * AArch32 executor's blocks fill the table, and a table that fills first
+ * recycles the whole cache. The records cost no more than the arena they
+ * displace: the total stays the legacy one. */
+void the_v2_link_table_holds_a_record_for_each_800_arena_bytes()
+{
+	constexpr std::size_t least_records = 16U * 1024U / 400U;
+	for (const unsigned executors : {1U, 2U, 3U, 4U, 5U, 6U, 7U, 8U}) {
+		for (const std::size_t total : {160U * mib, 272U * mib, 4096U * mib}) {
+			const auto legacy = arm64::derive_jit_cache_geometry(total, executors);
+			if (!legacy.valid())
+				continue;
+			const auto v2_geometry = arm64::rebalance_jit_cache_geometry_for_v2(legacy);
+			if (!v2_geometry.valid())
+				continue;
+			require(v2_geometry.block_links ==
+					std::max<std::size_t>(least_records,
+						v2_geometry.arena_bytes / 800U),
+				"the v2 link table does not hold a record for 800 bytes");
+			require(arm64::jit_v2_total_bytes(v2_geometry) <= legacy.total_bytes(),
+				"the v2 link table grew the executor's memory");
+		}
+	}
+}
+
 } // namespace
 
 int main()
@@ -928,6 +955,7 @@ int main()
 		a_tight_cap_is_pinned_in_bytes();
 		the_largest_unit_fits_the_least_v2_arena();
 		the_phone_geometry_is_pinned_per_executor_count();
+		the_v2_link_table_holds_a_record_for_each_800_arena_bytes();
 		the_budget_splits_by_executor_count_alone();
 		the_aot_tables_are_charged_only_where_the_budget_funds_them();
 		publication_is_an_atomic_first_valid_pair();

@@ -76,6 +76,12 @@ constexpr std::size_t direct_link_record_budget_stride = 400U;
 constexpr std::size_t v2_unit_budget_stride = 224U;
 constexpr std::size_t v2_edges_per_unit_x2 = 4U;
 constexpr std::size_t v2_legacy_record_divisor = 4U;
+/* The direct-link records are kept at a half of the legacy count rather than a
+ * quarter: the AArch32 executor's blocks fill them, and at a quarter a
+ * session that starts 32-bit applications recycles the whole cache, 64-bit
+ * code included, through the table before the arena fills. The arena gives
+ * back what the table takes, so the total is the legacy one. */
+constexpr std::size_t v2_block_link_divisor = 2U;
 /* The saved words of a v2 executor's blocks. A unit is a superblock of up to
  * 64 instructions, so it keeps more words than a legacy block, and the words of
  * a set run out sooner. */
@@ -277,7 +283,7 @@ JitCacheGeometry rebalance_jit_cache_geometry_for_v2(
 		geometry.block_links = std::max<std::size_t>(
 			minimum_arena_bytes / direct_link_record_budget_stride,
 			arena / (direct_link_record_budget_stride *
-				 v2_legacy_record_divisor));
+				 v2_block_link_divisor));
 		/* The two halves go together: the saved words cost what a set's
 		 * indirect records freed, and then a little less. A legacy block
 		 * that finds the records full leaves unlinked, which is correct. */
