@@ -1844,38 +1844,55 @@ void double_precision_loop_accumulator() {
   }
 }
 
-/* A host loop that holds a shadow of D1, binds Q1 and Q3 to Q15 and writes
- * Q14 and Q15, and then leaves by a side exit, reads Q14 under a condition,
- * or faults in its second pass: every Q register has the slot the planning
- * pass gave it, or the back edge and the exits lose what a pass wrote. */
+/* A host loop that holds shadows of D1 and D5, binds fourteen Q registers
+ * and accumulates in Q14 and Q15, and then leaves by a side exit, reads Q14
+ * under a condition, or faults, in its last pass: every Q register has the
+ * slot the planning pass gave it, or the back edge and the exits lose what a
+ * pass wrote. The arguments after the rows give the variants (bit 0 the side
+ * exit, 1 the read, 2 the fault), the Q registers it reads and its
+ * accumulators (0 add, 1 multiply and accumulate). */
+unsigned loop_pressure_variants = 7U;
+unsigned loop_reads = 14U;
+unsigned loop_acc = 0U;
+
 void double_precision_loop_pressure() {
   Xorshift random{0x100f'1e55'0026ULL};
   enum class Leaves { side_exit, conditional_read, late_fault };
   unsigned program = 0;
   for (const auto leaves : {Leaves::side_exit, Leaves::conditional_read,
                             Leaves::late_fault}) {
+    if ((loop_pressure_variants >> static_cast<unsigned>(leaves) & 1U) == 0U)
+      continue;
     for (const unsigned passes : {2U, 3U}) {
       std::vector<std::uint32_t> words{vmsr_r1, 0xe3a0'9000U | passes};
       const std::size_t body = words.size();
       words.push_back(0xeeb7'5b00U); // vmov.f64 d5, #1.0
       words.push_back(0xeeb7'1b00U); // vmov.f64 d1, #1.0
-      for (unsigned q = 1; q < 14; ++q)
+      for (unsigned q = 1; q < loop_reads; ++q)
         if (q != 2)
           words.push_back(vmov_pair(0xec50'0b10U, 2 * q, 0, 1));
-      words.push_back(vfp_double(0x0e30'0b00U, 29, 1, 29)); // vadd.f64 d29, d1, d29
-      words.push_back(vfp_double(0x0e30'0b00U, 30, 1, 30)); // vadd.f64 d30, d1, d30
-      words.push_back(0xe359'0002U);                         // cmp r9, #2
+      if (loop_acc == 0U) {
+        words.push_back(vfp_double(0x0e30'0b00U, 29, 1, 29));
+        words.push_back(vfp_double(0x0e30'0b00U, 30, 1, 30));
+      } else {
+        words.push_back(vfp_double(0x0e00'0b00U, 28, 1, 5));
+        words.push_back(vfp_double(0x0e00'0b00U, 30, 1, 5));
+      }
       switch (leaves) {
       case Leaves::side_exit:
-        // beq past the loop's end, which the translation goes on past.
+        // cmp r9, #1; beq past the loop's end, which the translation goes on
+        // past: the exit is in the last pass, from a host loop.
+        words.push_back(0xe359'0001U);
         words.push_back(0x0a00'0001U);
         break;
       case Leaves::conditional_read:
-        // vmovne r4, r5, d28: Q14 read under a condition.
+        // cmp r9, #2; vmovne r4, r5, d28: Q14 read under a condition.
+        words.push_back(0xe359'0002U);
         words.push_back((vmov_pair(0xec50'0b10U, 28, 4, 5) & 0x0fff'ffffU) |
                         0x1000'0000U);
         break;
       case Leaves::late_fault:
+        words.push_back(0xe359'0001U); // cmp r9, #1
         words.push_back(0x0598'0000U); // ldreq r0, [r8]
         break;
       }
@@ -1892,6 +1909,12 @@ void double_precision_loop_pressure() {
                               : ExitReason::system_call,
                        [&](arm64::CpuState &cpu) {
                          cpu.registers[8] = 0x6000'0000U;
+                         // The accumulators and D1 hold numbers that a
+                         // pass changes.
+                         set_half64(cpu, 14, 0, 0x4008'0000'0000'0000ULL);
+                         set_half64(cpu, 14, 1, 0x3ff0'0000'0000'0000ULL);
+                         set_half64(cpu, 15, 0, 0x4000'0000'0000'0000ULL);
+                         set_half64(cpu, 0, 1, 0x3ff0'0000'0000'0000ULL);
                        });
       ++program;
     }
@@ -2086,6 +2109,13 @@ int main(int argc, char **argv) {
       argc > 2 ? static_cast<unsigned>(std::strtoul(argv[2], nullptr, 0)) : 240U;
   const std::uint64_t seed =
       argc > 3 ? std::strtoull(argv[3], nullptr, 0) : 0xd5ad'0d64'beefULL;
+  // A fourth argument selects the variants of the host loop's row.
+  if (argc > 4)
+    loop_pressure_variants = static_cast<unsigned>(std::strtoul(argv[4], nullptr, 0));
+  if (argc > 5)
+    loop_reads = static_cast<unsigned>(std::strtoul(argv[5], nullptr, 0));
+  if (argc > 6)
+    loop_acc = static_cast<unsigned>(std::strtoul(argv[6], nullptr, 0));
   if ((rows & 1U) != 0U)
     double_precision_random_runs(programs, seed);
   if ((rows & 2U) != 0U)
