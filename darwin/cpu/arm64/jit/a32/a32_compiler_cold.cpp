@@ -85,20 +85,45 @@ void A32Compiler::emit_cold_paths() {
       break;
     }
   }
+  emit_shared_tails();
 }
 
 void A32Compiler::emit_slow_helper(const ColdPath &cold) {
-  /* The helper restores the host's own FPCR and FPSR before it runs. */
+  /* The helper restores the host's own FPCR and FPSR before it runs. The call
+   * is shared by every slow path of the translation: this one flushes what it
+   * holds and passes its instruction, its key without the bits every key of
+   * the translation has and, packed, its ITSTATE and the instructions the
+   * block retired before it. */
   const auto &d = cur();
-  store_pc(key_of(d));
   spill_gprs_for_terminal_call();
+  if (!slow_tail_)
+    slow_tail_ = emitter_.make_label();
+  emitter_.load_constant(2, d.inst.word);
+  emitter_.load_constant(3, key_of(d) & ~key_base());
+  emitter_.load_constant(
+      4, d.it | (static_cast<std::uint64_t>(cold.index) << 8U));
+  emitter_.branch(*slow_tail_);
+}
+
+void A32Compiler::emit_shared_tails() {
+  if (!slow_tail_)
+    return;
+  const auto first = emitter_.size();
+  /* Nothing flushes in a tail: every path that reaches it has done so. */
+  set_exit_gpr_mask(0);
+  set_exit_vector_mask(0);
+  assume_flags_in_memory();
+  bind(*slow_tail_);
+  /* x3 holds the key without its top bits. */
+  emit(0xf2e0'0003U | ((key_base() >> 48U) << 5U)); // movk x3, #.., lsl #48
+  emitter_.store_x(3, 15, offsetof(CpuState, pc));
   emitter_.move_x(0, 15);
   emitter_.move_x(1, 14);
-  emitter_.load_constant(2, d.inst.word);
-  emitter_.load_constant(3, key_of(d));
-  emitter_.load_constant(4, d.it);
-  emitter_.call(reinterpret_cast<const void *>(&uml_arm64_jit_a32_execute));
-  emitter_.return_dynamic(cold.index + 1U);
+  emitter_.call(
+      reinterpret_cast<const void *>(&uml_arm64_jit_a32_execute_in_block));
+  emitter_.return_dynamic(0U);
+  cold_words_[3U + static_cast<std::size_t>(ColdPath::Kind::slow)] +=
+      static_cast<std::uint32_t>(emitter_.size() - first);
 }
 
 void A32Compiler::emit_deferred_exclusive(const ColdPath &cold) {
