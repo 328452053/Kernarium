@@ -14,13 +14,25 @@ namespace uml::cpu::arm64::jit::v2 {
  * changes leaves at the next instruction when another vCPU changed code),
  * reads and writes of TPIDR_EL0, FPCR and FPSR, the system registers that
  * are constants (TPIDRRO_EL0, DCZID_EL0, CTR_EL0 and the identification
- * registers Linux emulates), and nothing else: every other system word ends
- * the unit before it and is the legacy backend's. DC ZVA is a store of its
- * block and is lowered with the memory accesses (v2_memory.hpp).
+ * registers Linux emulates), NZCV (the flags are the host's inside a unit, so
+ * the read and the write are one host word each), DC CVAU, CVAC and CIVAC
+ * (nothing: the guest's writes are already in the memory the code is read
+ * from, and the instruction names an address and faults on none, as in the
+ * legacy backend and the gadget engine), SVC and BRK, and IC IVAU, and
+ * nothing else: every other
+ * system word ends the unit before it and is the legacy backend's. DC ZVA is
+ * a store of its block and is lowered with the memory accesses
+ * (v2_memory.hpp).
  *
  * A write of FPCR leaves its unit through the unlinked exit of a semantic
  * operation, so that an exception trap it enables reaches the dispatcher's
- * check before the next word runs.
+ * check before the next word runs. SVC and BRK end their unit in the exit
+ * that names their event: the system call resumes after the SVC, the
+ * breakpoint at the BRK, and both count as retired. IC IVAU ends its unit in
+ * the terminal exit of a helper that publishes the code change of its
+ * address, leaving the PC after the word and counting it as retired; the
+ * executor reports an address nothing is mapped at as a read fault at the
+ * word.
  */
 struct SystemForm final {
 	enum class Kind : std::uint8_t {
@@ -36,15 +48,27 @@ struct SystemForm final {
 		fpcr_write,
 		fpsr_read,
 		fpsr_write,
+		/* SVC and BRK: the unit's last word. */
+		supervisor_call,
+		breakpoint,
+		/* IC IVAU: the unit's last word. */
+		code_synchronize,
+		/* MRS and MSR of NZCV. */
+		nzcv_read,
+		nzcv_write,
+		/* DC CVAU, CVAC and CIVAC: no code. */
+		cache_clean,
 	};
 	Kind kind{Kind::barrier};
 	/* The transfer register Rt (31 is the zero register). */
 	std::uint8_t rt{};
 	std::uint64_t value{};
-	/* Whether the guest's FPCR or FPSR is written, so that the unit ends. */
+	/* Whether the word ends its unit: a write of the guest's FPCR, SVC, BRK
+	 * and IC IVAU. */
 	[[nodiscard]] bool ends_unit() const noexcept
 	{
-		return kind == Kind::fpcr_write;
+		return kind == Kind::fpcr_write || kind == Kind::supervisor_call ||
+		       kind == Kind::breakpoint || kind == Kind::code_synchronize;
 	}
 };
 

@@ -7,6 +7,7 @@
  */
 #include "jit_exclusive_run_support.hpp"
 #include "jit_test_support.hpp"
+#include "cpu/arm64/fp_environment.hpp"
 #include "cpu/arm64/jit/jit_runtime_contract.hpp"
 #include "cpu/arm64/jit/v2/v2_compiler.hpp"
 #include "cpu/arm64/jit/v2/v2_indirect.hpp"
@@ -1105,9 +1106,6 @@ v2::RefillResult plain_refill(v2::RuntimeContext *context,
 	       (rn << 5U) | rt;
 }
 
-constexpr std::uint32_t msr_fpcr_x26 = 0xd51b'441aU;
-constexpr std::uint32_t msr_fpsr_x26 = 0xd51b'443aU;
-
 [[nodiscard]] constexpr std::uint32_t mrs_fpcr(unsigned rt)
 {
 	return 0xd53b'4400U | rt;
@@ -1188,87 +1186,223 @@ void a_unit_holding_the_guest_vectors_returns_the_callers_d8_to_d15()
 	}
 }
 
+/* The environment pairs of the bridge rows: the guest's (FZ, and the
+ * cumulative flags with QC), the host's that CpuState keeps for it, and what
+ * the clobbering refill writes over whatever it finds. */
+constexpr std::uint64_t bridge_guest_fpcr = 0x0100'0000U;
+constexpr std::uint64_t bridge_guest_fpsr = 0x0800'0013U;
+constexpr std::uint64_t bridge_host_fpcr = 0x00c0'0000U;
+constexpr std::uint64_t clobbered_fpcr = 0x0300'0000U;
+constexpr std::uint64_t clobbered_fpsr_bits = 0x9fU;
+
+/* How a run of the bridge is set up. */
+struct BridgeCase final {
+	/* The dispatch's flags (UML_V2_FLAG_*). */
+	std::uint64_t flags{};
+	/* Whether the guest's FP environment is live in the host's registers
+	 * (CpuState::gadget_fp_active), whatever the flags say. */
+	bool active{};
+	/* The FPSR of the host pair CpuState keeps for an active environment. */
+	std::uint64_t host_fpsr{0x10};
+	/* The guest's FPSR while it is active. */
+	std::uint64_t guest_fpsr{bridge_guest_fpsr};
+	decltype(v2::ContextEntries::refill) refill{&clobbering_refill};
+	/* Null leaves the context's own terminal function. */
+	decltype(v2::ContextEntries::terminal) terminal{};
+};
+
+/* What a run of the bridge left. */
+struct BridgeRun final {
+	Outcome outcome{};
+	CpuState before{};
+	CpuState cpu{};
+	/* q0-q31 as the unit saw them after the refill (words 0-63), then its
+	 * FPCR, its FPSR and the x16 and x17 the refill left. */
+	std::array<std::uint64_t, 68> dump{};
+	/* The host's FPCR and FPSR once the unit left, before the process's own
+	 * are back. */
+	std::uint64_t hardware_fpcr{};
+	std::uint64_t hardware_fpsr{};
+};
+
+/* Runs the unit with `fpcr` and `fpsr` in the host's registers and returns
+ * the pair the unit left there. The process's own pair is back afterwards. */
+[[gnu::noinline]] Outcome run_under_environment(Fixture &fixture,
+						const void *code, CpuState &cpu,
+						std::uint64_t fpcr,
+						std::uint64_t fpsr,
+						std::uint64_t &final_fpcr,
+						std::uint64_t &final_fpsr)
+{
+	std::uint64_t saved_fpcr = 0;
+	std::uint64_t saved_fpsr = 0;
+	asm volatile("mrs %0, fpcr" : "=r"(saved_fpcr));
+	asm volatile("mrs %0, fpsr" : "=r"(saved_fpsr));
+	asm volatile("msr fpcr, %0" ::"r"(fpcr));
+	asm volatile("msr fpsr, %0" ::"r"(fpsr));
+	const auto outcome = run_keeping_d8_to_d15(fixture, code, cpu);
+	asm volatile("mrs %0, fpcr" : "=r"(final_fpcr));
+	asm volatile("mrs %0, fpsr" : "=r"(final_fpsr));
+	asm volatile("msr fpcr, %0" ::"r"(saved_fpcr));
+	asm volatile("msr fpsr, %0" ::"r"(saved_fpsr));
+	return outcome;
+}
+
+alignas(4096) std::array<std::uint64_t, 512> bridge_host_page{};
+alignas(16) std::array<std::uint64_t, 68> bridge_dump{};
+
+/* The unit: instruction 0 fills the vector file, instruction 1 is a load
+ * that misses, and what follows it dumps what the refill left to the unit. */
+[[nodiscard]] BridgeRun run_bridge_case(const BridgeCase &setup)
+{
+	Fixture fixture;
+	bridge_host_page = {};
+	bridge_host_page[1] = 0x0f0f'1e1e'2d2d'3c3cULL;
+	bridge_dump = {};
+	refill_host_page = reinterpret_cast<std::uintptr_t>(bridge_host_page.data());
+	refill_seen = {};
+	fixture.context.entries.refill = setup.refill;
+	if (setup.terminal != nullptr)
+		fixture.context.entries.terminal = setup.terminal;
+	fixture.context.flags = setup.flags;
+
+	UnitBuilder unit{unit_pc, 2};
+	for (unsigned index = 0; index < 32; ++index) {
+		unit.load_constant(v2::scratch0, q_pattern(index));
+		unit.emit(dup_2d(index, v2::scratch0));
+	}
+	lower_access(unit, 0xf940'0020U, 1);
+	for (unsigned pair = 0; pair < 16; ++pair)
+		unit.emit(stp_q(2 * pair, 2 * pair + 1, 2, 32 * pair));
+	/* x16 and x17 as the refill left them to the unit, before the reads of
+	 * the FP environment reuse them. */
+	unit.emit(0xf900'0000U | (66U << 10U) | (2U << 5U) | 16U);
+	unit.emit(0xf900'0000U | (67U << 10U) | (2U << 5U) | 17U);
+	unit.emit(mrs_fpcr(16));
+	unit.emit(mrs_fpsr(17));
+	unit.emit(0xf900'0000U | (64U << 10U) | (2U << 5U) | 16U);
+	unit.emit(0xf900'0000U | (65U << 10U) | (2U << 5U) | 17U);
+	unit.exit(ExitKind::end, 1, unit_pc + 8);
+	const auto *code = fixture.install(unit);
+	record_sites(fixture.context, unit, code);
+
+	BridgeRun run;
+	run.cpu = distinct_state();
+	run.cpu.registers[1] = 0x6000'0000'0000ULL + 8;
+	run.cpu.registers[2] = reinterpret_cast<std::uintptr_t>(bridge_dump.data());
+	run.cpu.nzcv = 0x6000'0000U;
+	run.cpu.sp = 0x7fff'0000'1230ULL;
+	run.before = run.cpu;
+	std::uint64_t fpcr = bridge_host_fpcr;
+	std::uint64_t fpsr = setup.host_fpsr;
+	if (setup.active) {
+		run.cpu.gadget_fp_active = true;
+		run.cpu.gadget_host_fpcr = bridge_host_fpcr;
+		run.cpu.gadget_host_fpsr = setup.host_fpsr;
+		fpcr = bridge_guest_fpcr;
+		fpsr = setup.guest_fpsr;
+	}
+	run.outcome = run_under_environment(fixture, code, run.cpu, fpcr, fpsr,
+					    run.hardware_fpcr, run.hardware_fpsr);
+	run.dump = bridge_dump;
+	return run;
+}
+
+/* What every run of the bridge keeps, whatever the unit holds: the unit's
+ * registers and flags, and the access's result. */
+void require_bridge_kept_the_guest_registers(const BridgeRun &run)
+{
+	require(run.outcome.event == Event::continued);
+	/* Both instructions retired, the access through the refill. */
+	require(run.outcome.retired == 2);
+	require(refill_seen.calls == 1);
+	require(refill_seen.address == run.before.registers[1]);
+	require(refill_seen.guest_sp == run.before.sp);
+	require(run.cpu.registers[0] == bridge_host_page[1]);
+	for (unsigned index = 3; index < 16; ++index)
+		require(run.cpu.registers[index] == run.before.registers[index]);
+	/* The refill clobbered x16 and x17: the unit has its own back. */
+	require(run.dump[66] == run.before.registers[16]);
+	require(run.dump[67] == run.before.registers[17]);
+	require(run.cpu.registers[30] == run.before.registers[30]);
+	require(run.cpu.nzcv == run.before.nzcv);
+}
+
 /* The refill may use every caller-saved register, every vector register and
- * the flags and the FP environment, and the unit goes on with its own. */
+ * the flags and the FP environment, and the unit goes on with its own: the
+ * vector file when its dispatch says it holds it, and the guest's FP pair
+ * when that is live in the host's registers (whether the dispatch's flags
+ * ask for the environment or not). */
 void the_bridge_keeps_what_the_refill_may_not_change()
 {
-	for (const bool host_pair : {false, true}) {
-		Fixture fixture;
-		alignas(4096) static std::array<std::uint64_t, 512> host_page{};
-		alignas(16) static std::array<std::uint64_t, 68> dump{};
-		host_page = {};
-		host_page[1] = 0x0f0f'1e1e'2d2d'3c3cULL;
-		refill_host_page = reinterpret_cast<std::uintptr_t>(host_page.data());
-		refill_seen = {};
-		fixture.context.entries.refill = &clobbering_refill;
-
-		constexpr std::uint64_t guest_fpcr = 0x0100'0000U;
-		constexpr std::uint64_t guest_fpsr = 0x0000'0003U;
-		UnitBuilder unit{unit_pc, 2};
-		/* Instruction 0 sets the vector registers and the FP environment. */
-		for (unsigned index = 0; index < 32; ++index) {
-			unit.load_constant(v2::scratch0, q_pattern(index));
-			unit.emit(dup_2d(index, v2::scratch0));
+	for (const bool active : {false, true}) {
+		for (const std::uint64_t flags :
+		     {std::uint64_t{UML_V2_FLAG_VECTORS},
+		      std::uint64_t{UML_V2_FLAG_VECTORS | UML_V2_FLAG_NATIVE_FP}}) {
+			const auto run =
+				run_bridge_case({.flags = flags, .active = active});
+			require_bridge_kept_the_guest_registers(run);
+			/* All 32 registers in full survive. */
+			for (unsigned index = 0; index < 32; ++index)
+				require(run.dump[2 * index] == q_pattern(index) &&
+					run.dump[2 * index + 1] == q_pattern(index));
+			if (active) {
+				/* The refill saw the host pair, and the unit has the
+				 * guest's own back. */
+				require(refill_seen.fpcr == bridge_host_fpcr);
+				require(refill_seen.fpsr == 0x10U);
+				require(run.dump[64] == bridge_guest_fpcr);
+				require(run.dump[65] == bridge_guest_fpsr);
+				require(run.cpu.registers[17] == bridge_guest_fpsr);
+				require(run.cpu.gadget_fp_active);
+				require(run.hardware_fpcr == bridge_guest_fpcr);
+				require(run.hardware_fpsr == bridge_guest_fpsr);
+			} else {
+				/* Nothing of the guest's is in the host's registers:
+				 * the refill saw the pair the host had, and the bridge
+				 * puts no pair back, so what it left is the unit's
+				 * (the switches are serializing, and the bridge makes
+				 * none that no guest state asks for). */
+				require(refill_seen.fpcr == bridge_host_fpcr);
+				require(refill_seen.fpsr == 0x10U);
+				require(run.dump[64] == clobbered_fpcr);
+				require((run.dump[65] & clobbered_fpsr_bits) ==
+					clobbered_fpsr_bits);
+				require(!run.cpu.gadget_fp_active);
+			}
 		}
-		unit.load_constant(v2::scratch0, guest_fpcr);
-		unit.emit(msr_fpcr_x26);
-		unit.load_constant(v2::scratch0, guest_fpsr);
-		unit.emit(msr_fpsr_x26);
-		/* Instruction 1: ldr x0, [x1], which misses. */
-		lower_access(unit, 0xf940'0020U, 1);
-		for (unsigned pair = 0; pair < 16; ++pair)
-			unit.emit(stp_q(2 * pair, 2 * pair + 1, 2, 32 * pair));
-		/* x16 and x17 as the refill left them to the unit, before the
-		 * reads of the FP environment reuse them. */
-		unit.emit(0xf900'0000U | (66U << 10U) | (2U << 5U) | 16U);
-		unit.emit(0xf900'0000U | (67U << 10U) | (2U << 5U) | 17U);
-		unit.emit(mrs_fpcr(16));
-		unit.emit(mrs_fpsr(17));
-		unit.emit(0xf900'0000U | (64U << 10U) | (2U << 5U) | 16U);
-		unit.emit(0xf900'0000U | (65U << 10U) | (2U << 5U) | 17U);
-		unit.exit(ExitKind::end, 1, unit_pc + 8);
-		const auto *code = fixture.install(unit);
-		record_sites(fixture.context, unit, code);
+	}
+}
 
-		CpuState cpu = distinct_state();
-		cpu.registers[1] = 0x6000'0000'0000ULL + 8;
-		cpu.registers[2] = reinterpret_cast<std::uintptr_t>(dump.data());
-		cpu.nzcv = 0x6000'0000U;
-		cpu.sp = 0x7fff'0000'1230ULL;
-		const auto before = cpu;
-		/* The host pair the bridge installs when the guest's environment is
-		 * live in the host (CpuState::gadget_fp_active). */
-		cpu.gadget_fp_active = host_pair;
-		cpu.gadget_host_fpcr = 0x00c0'0000U;
-		cpu.gadget_host_fpsr = 0x0000'0010U;
-		std::uint64_t saved_fpcr = 0;
-		asm volatile("mrs %0, fpcr" : "=r"(saved_fpcr));
-		const auto outcome = run_keeping_d8_to_d15(fixture, code, cpu);
-		asm volatile("msr fpcr, %0" ::"r"(saved_fpcr));
-		require(outcome.event == Event::continued);
-		/* Both instructions retired, the access through the refill. */
-		require(outcome.retired == 2);
-		require(refill_seen.calls == 1);
-		require(refill_seen.address == before.registers[1]);
-		require(refill_seen.guest_sp == before.sp);
-		require(cpu.registers[0] == host_page[1]);
-		for (unsigned index = 3; index < 16; ++index)
-			require(cpu.registers[index] == before.registers[index]);
-		require(cpu.registers[17] == guest_fpsr);
-		/* The refill clobbered x16 and x17: the unit has its own back. */
-		require(dump[66] == before.registers[16]);
-		require(dump[67] == before.registers[17]);
-		require(cpu.registers[30] == before.registers[30]);
-		require(cpu.nzcv == before.nzcv);
-		for (unsigned index = 0; index < 32; ++index)
-			require(dump[2 * index] == q_pattern(index) &&
-				dump[2 * index + 1] == q_pattern(index));
-		/* The guest's own environment is what the unit sees after. */
-		require(dump[64] == guest_fpcr && dump[65] == guest_fpsr);
-		/* The refill saw the host pair when it was installed, and the
-		 * guest's own environment when it was not. */
-		require(refill_seen.fpcr == (host_pair ? 0x00c0'0000U : guest_fpcr));
-		require(refill_seen.fpsr == (host_pair ? 0x10U : guest_fpsr));
+/* A unit whose dispatch holds no vectors has none in q0-q31 (the guest's are
+ * in CpuState), so the bridge spills and reloads none: what the refill did
+ * to the caller-saved vector registers stays. The guest's FP environment may
+ * still be live then (an AOT step, a legacy block or a dispatch that needed
+ * none left it), and is the bridge's to protect all the same. */
+void the_bridge_spills_the_vectors_only_for_a_unit_that_holds_them()
+{
+	for (const bool active : {false, true}) {
+		const auto run = run_bridge_case({.flags = 0, .active = active});
+		require_bridge_kept_the_guest_registers(run);
+		/* The clobbered registers that no calling convention preserves
+		 * were not restored (v8-v15's low halves are the callee's to
+		 * keep, and the refill's compiler does). */
+		for (unsigned index = 0; index < 32; ++index) {
+			if (index >= 8 && index < 16)
+				continue;
+			require(run.dump[2 * index] == ~std::uint64_t{0} &&
+				run.dump[2 * index + 1] == ~std::uint64_t{0});
+		}
+		require(refill_seen.fpcr == bridge_host_fpcr);
+		require(refill_seen.fpsr == 0x10U);
+		if (active) {
+			require(run.dump[64] == bridge_guest_fpcr);
+			require(run.dump[65] == bridge_guest_fpsr);
+			require(run.cpu.gadget_fp_active);
+		} else {
+			require(run.dump[64] == clobbered_fpcr);
+			require(!run.cpu.gadget_fp_active);
+		}
 	}
 }
 
@@ -1641,6 +1775,116 @@ void a_site_of_the_first_slab_works_after_a_later_slab_is_filled()
 	}
 }
 
+/* A terminal helper that does what the executor's materializer does before
+ * the semantic path may look at CpuState: it ends the guest's environment,
+ * which commits the status the hardware holds. */
+std::uint64_t materializing_terminal(CpuState *cpu, uml::memory::Tlb *,
+				     const v2::MemSite *,
+				     v2::RuntimeContext *) noexcept
+{
+	arm64::restore_native_fp_environment(*cpu);
+	cpu->access_fp_state();
+	return arm64::pack_jit_result(Event::memory_fault, 0);
+}
+
+/* The host pair is what the hardware holds once a terminal exit has run, and
+ * the guest's FPSR (its cumulative flags and QC among them) is CpuState's,
+ * whatever the dispatch's flags were. */
+void require_the_environment_ended_with_the_guests_status(
+	const BridgeRun &run, const BridgeCase &setup)
+{
+	require(run.hardware_fpcr == bridge_host_fpcr);
+	require(run.hardware_fpsr == setup.host_fpsr);
+	require(!run.cpu.gadget_fp_active);
+	require(run.cpu.fpsr == (setup.guest_fpsr & arm64::fpsr_writable_mask));
+}
+
+/* A refill that refuses takes the terminal exit, whose helper runs on
+ * CpuState. The guest's pair is in the host's registers while the unit runs,
+ * and the helper's materializer samples that register: the bridge has to give
+ * it the guest's status (the host's pair is what it must find installed, and
+ * the status committed, before the helper starts). With the guest's QC set
+ * and the host's FPSR zero, losing the guest's pair loses QC. */
+void a_terminal_refill_keeps_the_guests_fpsr_for_the_materializer()
+{
+	for (const std::uint64_t flags :
+	     {std::uint64_t{0}, std::uint64_t{UML_V2_FLAG_VECTORS},
+	      std::uint64_t{UML_V2_FLAG_VECTORS | UML_V2_FLAG_NATIVE_FP}}) {
+		for (const std::uint64_t guest_fpsr :
+		     {std::uint64_t{0x0800'0000U}, bridge_guest_fpsr}) {
+			const BridgeCase setup{.flags = flags,
+					       .active = true,
+					       .host_fpsr = 0,
+					       .guest_fpsr = guest_fpsr,
+					       .refill = &refusing_refill,
+					       .terminal = &materializing_terminal};
+			const auto run = run_bridge_case(setup);
+			require(run.outcome.event == Event::memory_fault);
+			require(run.outcome.retired == 1);
+			/* The helper ran with CpuState holding the guest's FPSR. */
+			require_the_environment_ended_with_the_guests_status(run,
+									     setup);
+			require((run.cpu.fpsr & 0x0800'0000U) != 0);
+		}
+	}
+}
+
+/* The exits that leave the materializing to a later boundary (a fault, and
+ * an atomic left to the dispatcher) end the same way: the guest's status is
+ * CpuState's, and the boundary that restores the environment finds nothing
+ * live to sample. */
+void a_fault_or_deferred_exit_leaves_the_guests_fpsr_to_the_later_boundary()
+{
+	for (const auto helper : {v2::Helper::fault, v2::Helper::exclusive}) {
+		for (const std::uint64_t flags :
+		     {std::uint64_t{0},
+		      std::uint64_t{UML_V2_FLAG_VECTORS | UML_V2_FLAG_NATIVE_FP}}) {
+			Fixture fixture;
+			fixture.context.flags = flags;
+			constexpr std::uint32_t load_word = 0xf940'0020U;
+			UnitBuilder unit{unit_pc, 1};
+			lower_access(unit, load_word, 0);
+			unit.exit(ExitKind::end, 0, unit_pc + 4);
+			const auto *code = fixture.install(unit);
+			/* The site's record names the helper the executor's
+			 * own terminal function runs, with no resume; the stub
+			 * carries the number of the record's place. */
+			require(fixture.context.sites.reserve_more(1));
+			require(stub_number(unit, 0) == fixture.context.sites.size());
+			v2::MemSite site;
+			site.pc = unit_pc;
+			site.refund = 1;
+			site.instruction = load_word;
+			site.helper = helper;
+			site.span = 8;
+			fixture.context.sites.add(site);
+
+			CpuState cpu = distinct_state();
+			cpu.registers[1] = 0x6000'0000'0000ULL;
+			cpu.gadget_fp_active = true;
+			cpu.gadget_host_fpcr = bridge_host_fpcr;
+			cpu.gadget_host_fpsr = 0;
+			std::uint64_t final_fpcr = 0;
+			std::uint64_t final_fpsr = 0;
+			const auto outcome = run_under_environment(
+				fixture, code, cpu, bridge_guest_fpcr,
+				bridge_guest_fpsr, final_fpcr, final_fpsr);
+			require(outcome.event == (helper == v2::Helper::fault
+							  ? Event::memory_fault
+							  : Event::continued));
+			require(outcome.retired == 0);
+			require(fixture.context.deferred_exclusive ==
+				(helper == v2::Helper::exclusive ? load_word : 0U));
+			/* What the executor does at the boundary that follows. */
+			arm64::restore_native_fp_environment(cpu);
+			require(cpu.fpsr == bridge_guest_fpsr);
+			require(!cpu.gadget_fp_active);
+			require(final_fpcr == bridge_host_fpcr);
+			require(final_fpsr == 0);
+		}
+	}
+}
+
 /* A record names where its unit resumes by 32 bits from the arena's base: a
  * table with no base, a unit below it (by however few bytes) and a unit whose
  * emitted words reach past 32 bits from it are refused with nothing added
@@ -1654,7 +1898,7 @@ void a_unit_the_records_cannot_name_is_not_registered()
 	unit.emit(add_x0_one);
 	lower_access(unit, 0xf940'0c20U, 1);
 	unit.emit(add_x0_one);
-	unit.exit(ExitKind::end, 3, unit_pc + 12);
+	unit.exit(ExitKind::end, 2, unit_pc + 12);
 	const auto *code = fixture.install(unit);
 	/* A long unit, whose own length is a good part of the wrap below. */
 	UnitBuilder wide{unit_pc, 64};
@@ -1663,7 +1907,7 @@ void a_unit_the_records_cannot_name_is_not_registered()
 	lower_access(wide, 0xf940'0c20U, 31);
 	for (std::uint32_t index = 32; index < 64; ++index)
 		wide.emit(add_x0_one);
-	wide.exit(ExitKind::end, 64, unit_pc + 256);
+	wide.exit(ExitKind::end, 63, unit_pc + 256);
 	const auto *wide_code = fixture.install(wide);
 	require(unit.here() > unit.length() && wide.here() > wide.length());
 
@@ -2009,11 +2253,14 @@ int main(int argc, char **argv)
 	ROW(a_unit_that_does_not_reach_is_refused_and_stores_nothing);
 	ROW(a_unit_holding_the_guest_vectors_returns_the_callers_d8_to_d15);
 	ROW(the_bridge_keeps_what_the_refill_may_not_change);
+	ROW(the_bridge_spills_the_vectors_only_for_a_unit_that_holds_them);
 	ROW(install_numbers_the_stubs_from_the_base_it_is_given);
 	ROW(a_stub_that_no_record_numbers_takes_the_fatal_exit);
 	ROW(a_site_table_refuses_what_would_pass_its_capacity);
 	ROW(a_hit_skips_the_refill_and_a_miss_calls_it_once);
 	ROW(the_terminal_exit_reports_the_instruction_and_its_count);
+	ROW(a_terminal_refill_keeps_the_guests_fpsr_for_the_materializer);
+	ROW(a_fault_or_deferred_exit_leaves_the_guests_fpsr_to_the_later_boundary);
 	ROW(top_byte_ignore_probes_the_untagged_address);
 	ROW(a_misaligned_sp_leaves_through_the_check_when_the_page_is_cached);
 	ROW(a_step_through_a_memory_unit_retires_what_it_runs);

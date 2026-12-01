@@ -4,8 +4,10 @@
 // UML_JIT_MEASUREMENT, off): what a run of the JIT executor retires on each
 // path, what compiling costs, and how often the cache is recycled, summed
 // over every executor of the process and written to stderr as one JITMEAS
-// line every ten seconds and at exit, with the instructions and cycles the
-// host counted for the whole process.
+// line every ten seconds, at exit and on SIGINFO (the difference of two lines
+// is what ran between them). The line ends with the instructions and cycles
+// the host counted for the whole process, and its user and system time, where
+// the OS reports them.
 //
 // This is not the test diagnostics (UML_JIT_RUNTIME_DIAGNOSTICS): it holds no
 // hook a test drives and adds a few counter stores per dispatch, so a
@@ -44,6 +46,18 @@ namespace uml::cpu::arm64 {
   X(v2_words)                                                                  \
   X(v2_dispatches)                                                             \
   X(v2_declined)                                                               \
+  /* v2 handing over: the dispatches of a v2 executor that ran the legacy      \
+   * backend, and the compiles that found a word v2 does not lower at the      \
+   * start of a unit, by the class of that word (V2DeclineClass). */           \
+  X(legacy_dispatches)                                                         \
+  X(v2_decline_svc)                                                            \
+  X(v2_decline_brk)                                                            \
+  X(v2_decline_crc32)                                                          \
+  X(v2_decline_ic_ivau)                                                        \
+  X(v2_decline_mops)                                                           \
+  X(v2_decline_nzcv)                                                           \
+  X(v2_decline_dc_clean)                                                       \
+  X(v2_decline_other)                                                          \
   /* v2: the links made at an exit, the exits a link was refused at because    \
    * the target is of another translation mode and for any other reason,       \
    * the indirect branches that missed the table and went to the dispatcher,   \
@@ -57,6 +71,12 @@ namespace uml::cpu::arm64 {
   X(v2_link_refusals_other)                                                    \
   X(v2_indirect_misses)                                                        \
   X(v2_guard_exits)                                                            \
+  /* Of those, the units that needed the vectors the dispatch had not loaded  \
+   * (the rest needed the FP environment that it had not installed). */       \
+  X(v2_guard_exits_vectors)                                                    \
+  /* The integer units a dispatch entered with the guest's vectors loaded     \
+   * because a unit before them held them (the warm window). */               \
+  X(v2_warm_vector_dispatches)                                                 \
   /* v2 under a held reservation (the dispatch's publication tracks stores):  \
    * the dispatches that began at a unit without stores, which chain or run   \
    * alone, and at a unit with stores, which runs as the legacy tracked       \
@@ -73,6 +93,32 @@ namespace uml::cpu::arm64 {
   X(v2_unit_pool_resets)                                                       \
   X(v2_site_table_resets)                                                      \
   X(v2_edge_pool_resets)                                                       \
+  /* The probes of v2's table of indirect targets. The units count their      \
+   * hits (through a host register; through a frame register or BLR x30);     \
+   * the executor counts the misses (v2_indirect_misses, where the unit left, \
+   * so that a miss whose target v2 declines or that faults is one too) and,  \
+   * of them, the trainings; the misses that did not train are the            \
+   * difference. The dispatcher counts the trainings that put a target in     \
+   * the entry of another that was still named (of the same address space,    \
+   * of another that holds a tag, of one whose unit was retired already), the \
+   * entries a retirement cleared and the whole clearings. The shadow tables  \
+   * see every training and retirement and say how many of the trained        \
+   * misses a second way (4096 sets of two, replaced in turn), a table of     \
+   * 8192 entries and a table that forgets nothing would have served; the     \
+   * desyncs are the misses at which the shadow of the real table differed    \
+   * from it (a fault of the shadow, zero when it is right). */               \
+  X(v2_probe_hits_host)                                                        \
+  X(v2_probe_hits_frame)                                                       \
+  X(v2_probe_trains)                                                           \
+  X(v2_probe_displaced_same)                                                   \
+  X(v2_probe_displaced_other)                                                  \
+  X(v2_probe_displaced_dead)                                                   \
+  X(v2_probe_retired)                                                          \
+  X(v2_probe_clears)                                                           \
+  X(v2_shadow_served_2way)                                                     \
+  X(v2_shadow_served_8k)                                                       \
+  X(v2_shadow_served_any)                                                      \
+  X(v2_shadow_desyncs)                                                         \
   /* Blocks stored without the guest words that validate them. */              \
   X(saved_word_shortfalls)                                                     \
   /* The host ticks and the number of the compiles that missed the cache, of  \
@@ -160,6 +206,25 @@ struct JitMeasurement final {
 /* The calls of the AArch32 helper on this thread since the executor last
  * took them. */
 extern thread_local std::uint64_t jit_measurement_a32_helper_calls;
+
+/* The word a v2 compile found first and does not lower, by what it is. */
+enum class V2DeclineClass : std::uint8_t {
+  svc,
+  brk,
+  crc32,
+  ic_ivau,
+  mops,
+  /* MRS and MSR of NZCV. */
+  nzcv,
+  /* DC CVAU, CVAC and CIVAC. */
+  dc_clean,
+  other,
+};
+
+[[nodiscard]] V2DeclineClass classify_v2_decline(std::uint32_t word) noexcept;
+
+/* Counts one compile that handed `word` over (a v2_decline_* counter). */
+void count_v2_decline(JitMeasurement &counters, std::uint32_t word) noexcept;
 
 /* An executor's counters count in the process's line from the first call
  * until the second, which folds them into the sum of the retired. The

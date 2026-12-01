@@ -639,7 +639,16 @@ the sound device produces them, by
 `virtio-sound-protocol` (the events, the silence count and the query read while
 the device runs, over two playback streams), `audio-background-hold` (the output's rules and the hub's
 hold, over fakes) and `audio-background-hold-device` (the host's hold against
-the real device). The output's own handling of the modes, the claim and the
+the real device). The media cushion is checked by `audio-media-cushion` (its
+account), `audio-media-cushion-device` (the device over a player model on a
+test clock, with the held sound of a stream the guest ends),
+`audio-media-cushion-transport` (the periods such a stream offers before its
+START, behind the real transport), the cushion rows
+of `audio-output-rest` and `kernarium-loader-api-table`, `audio-output-recovery`
+(what a failed start or restart of its output is, how the wait ends and what
+the poll asks), and, for when the
+policy tells it to hold, resume or flush, by `andarium-core`
+(`MediaCushionPlanTests`). The output's own handling of the modes, the claim and the
 hold on iOS is in `apple-audio-interruption`, whose binary runs only the cases
 named on its command line.
 
@@ -697,7 +706,9 @@ and the keys the build writes (`UPDATE_SOURCE_HOST=example.com` and
 preview, where a made-up version file is read by the real rules.
 `EntitlementNoticeScreenTests` check Home's and Welcome's card for a memory
 capability the signing lacks (each state, How to fix reaching the project's
-page, no close button, Start possible, none in a session or in the Simulator),
+page, no close button, Start possible, none in a session or in the Simulator,
+and the two measured devices without either key: no card on the iPad mini, the
+Increased Memory Limit card only on the iPhone 15 Pro Max),
 `platform-process-entitlements` the decision over every combination of the
 system's measurements and the signature's keys and the reader of the
 signature's blob.
@@ -1576,7 +1587,8 @@ blocker in every one of them.
 - `arm64-instruction-corpus` runs the generated A64 corpus through both
   engines; the special records (native SME, absent features, the SM = 0 family,
   top-byte ignore, indirect-branch targets, mid-block ordered accesses,
-  compare-retry and long-reservation exclusives, native floating-point traps)
+  compare-retry and long-reservation exclusives, native floating-point traps,
+  the FP environment a unit installs)
   have their own `arm64-instruction-corpus-*` and `arm64-absent-*` tests that
   re-derive them from their generators, and records that need SME or
   FEAT_AFP/BF16 run only on a host that has them.
