@@ -1575,7 +1575,11 @@ blocker in every one of them.
   nothing, and `arm64-jit-v2_exhaustion` cuts the builder, the tables and the
   arena so that a unit does not fit, and requires the prefix re-lower, the one
   recycle and the hand-off to the legacy backend to give the program's own
-  result; the JIT
+  result, `arm64-jit-v2_cold` runs the words v2 lowers as the host's own
+  instruction or by emulation (FEAT_CSSC, FJCVTZS, FCADD and FCMLA, the
+  FlagM words) under host profiles that have and lack each extension, and
+  `arm64-jit-v2_unfused` runs the exclusives no run fuses, CASP, CLREX and UDF
+  through the dispatcher's helper against the legacy backend; the JIT
   tests whose subject is the legacy backend's own block shape select it, and
   `DARWIN_UML_A64_JIT_BACKEND=legacy` runs a default-configured JIT test or
   guest on it for diagnosis. The lane's v2 engine is an
