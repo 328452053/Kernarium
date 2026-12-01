@@ -965,6 +965,8 @@ struct Outcome final {
   EngineEvent event{};
   std::uint64_t fault_address{};
   bool fault_alignment{};
+  /* The direction of the access that faulted. */
+  ::uml::memory::Access fault_access{};
   [[nodiscard]] bool same_state(const Outcome &other) const {
     return registers == other.registers && pc == other.pc &&
            nzcv == other.nzcv && memory == other.memory &&
@@ -973,7 +975,8 @@ struct Outcome final {
            exclusive_key == other.exclusive_key && retired == other.retired &&
            event == other.event &&
            (finished || (fault_address == other.fault_address &&
-                         fault_alignment == other.fault_alignment));
+                         fault_alignment == other.fault_alignment &&
+                         fault_access == other.fault_access));
   }
 };
 
@@ -1041,6 +1044,7 @@ struct Interference final {
   if (!outcome.finished) {
     outcome.fault_address = stepper.executor.fault_address();
     outcome.fault_alignment = stepper.executor.fault_alignment();
+    outcome.fault_access = stepper.executor.fault_access();
   }
   outcome.registers = cpu.registers;
   outcome.pc = cpu.pc;
@@ -1896,13 +1900,16 @@ void cas_faults_match_semantic(unsigned long generation) {
     std::uint32_t address;
     std::size_t retired;
     bool alignment;
+    /* The direction of the access that faults: the load's read, or the
+     * store's write. */
+    bool write;
   };
   // The kernel's page of helpers is readable and not writable: its word is the
   // load's, and the compare against it holds, so the store is what faults.
   constexpr std::uint32_t read_only = 0xffff'0800U;
-  for (const auto &access : {Access{0x6000'0000U, 0U, false},
-                             Access{data_base + 2U, 0U, true},
-                             Access{read_only, 5U, false}}) {
+  for (const auto &access : {Access{0x6000'0000U, 0U, false, false},
+                             Access{data_base + 2U, 0U, true, false},
+                             Access{read_only, 5U, false, true}}) {
     const auto start = [&] {
       auto cpu = Fixture::task(false);
       cpu.registers[0] = access.address;
@@ -1919,6 +1926,8 @@ void cas_faults_match_semantic(unsigned long generation) {
     require(!semantic.finished && semantic.event == EngineEvent::memory_fault);
     require(semantic.fault_address == access.address);
     require(semantic.fault_alignment == access.alignment);
+    require(semantic.fault_access == (access.write ? ::uml::memory::Access::write
+                                                    : ::uml::memory::Access::read));
     require(semantic.retired == access.retired);
     // Whether the reservation is still open after a store that faulted is
     // not the architecture's to say (a single-stepped run ends it as old, a
@@ -1927,7 +1936,8 @@ void cas_faults_match_semantic(unsigned long generation) {
             fused.nzcv == semantic.nzcv && fused.memory == semantic.memory &&
             fused.retired == semantic.retired && fused.event == semantic.event &&
             fused.fault_address == semantic.fault_address &&
-            fused.fault_alignment == semantic.fault_alignment);
+            fused.fault_alignment == semantic.fault_alignment &&
+            fused.fault_access == semantic.fault_access);
   }
 }
 
@@ -3001,6 +3011,8 @@ void linked_cas_on_a_read_only_page(unsigned long generation) {
       const auto semantic = run_outcome(fixture, control, start(offset), 0);
       require(!semantic.finished && semantic.event == EngineEvent::memory_fault);
       require(semantic.fault_address == read_only && !semantic.fault_alignment);
+      // The load read the page: it is the store that faulted, a write.
+      require(semantic.fault_access == ::uml::memory::Access::write);
       require(side == 0x1234U && fixture.read32(64) == 0x1234U);
       // The reservation after a store that faulted is not the architecture's
       // to say (see cas_faults_match_semantic), so it is not compared.
@@ -3008,7 +3020,8 @@ void linked_cas_on_a_read_only_page(unsigned long generation) {
               fused.nzcv == semantic.nzcv && fused.memory == semantic.memory &&
               fused.retired == semantic.retired && fused.event == semantic.event &&
               fused.fault_address == semantic.fault_address &&
-              fused.fault_alignment == semantic.fault_alignment);
+              fused.fault_alignment == semantic.fault_alignment &&
+              fused.fault_access == semantic.fault_access);
       require(fused.registers[4] == 101U && fused.registers[9] == 200U);
     }
   }
@@ -3034,17 +3047,21 @@ void linked_run_leaves_by_every_exit(unsigned long generation) {
     const char *name;
     std::uint32_t address;
     std::uint32_t expected;
+    /* Whether it faults, and in which direction: the load's read, or the
+     * store's write. */
+    bool faults;
+    bool write;
   };
   // The kernel's page of helpers is readable and not writable and its word is
   // zero, so against zero the compare holds and the store is what faults.
   constexpr std::uint32_t read_only = 0xffff'0800U;
   constexpr std::uint32_t write_only = 0x5300'0000U;
-  const Access accesses[] = {{"holds", data_base, 41U},
-                             {"fails", data_base, 42U},
-                             {"unaligned", data_base + 2U, 41U},
-                             {"unmapped", 0x6000'0000U, 41U},
-                             {"read-only", read_only, 0U},
-                             {"write-only", write_only, 41U}};
+  const Access accesses[] = {{"holds", data_base, 41U, false, false},
+                             {"fails", data_base, 42U, false, false},
+                             {"unaligned", data_base + 2U, 41U, true, false},
+                             {"unmapped", 0x6000'0000U, 41U, true, false},
+                             {"read-only", read_only, 0U, true, true},
+                             {"write-only", write_only, 41U, true, false}};
   constexpr std::size_t loop_offset = 0x100;
   constexpr std::size_t direct_offset = 0;
   constexpr std::size_t indirect_offset = 0x80;
@@ -3113,7 +3130,12 @@ void linked_run_leaves_by_every_exit(unsigned long generation) {
               fused.nzcv == semantic.nzcv && fused.memory == semantic.memory &&
               fused.retired == semantic.retired && fused.event == semantic.event &&
               fused.fault_address == semantic.fault_address &&
-              fused.fault_alignment == semantic.fault_alignment;
+              fused.fault_alignment == semantic.fault_alignment &&
+              fused.fault_access == semantic.fault_access;
+          const auto direction = access.write ? ::uml::memory::Access::write
+                                              : ::uml::memory::Access::read;
+          require(semantic.finished != access.faults &&
+                  (!access.faults || semantic.fault_access == direction));
           if (!same || side != 0x1234U || fused.registers[9] != 200U) {
             std::fprintf(stderr,
                          "%s %s (%s, round %u): the state differs from the "
