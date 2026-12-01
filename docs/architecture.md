@@ -221,7 +221,9 @@ fit in it. The loader measures the run once at launch, for that process alone
 (`platform/apple/os_address_space.hpp`: the Simulator, a macOS process and an
 entitled application are not measured and are answered as they always were), and
 `address_space_guest_memory_mib` turns it into the largest RAM that fits, which
-bounds C, the offered sizes and the defaults alike. The same reading, with the
+bounds C, the offered sizes and the defaults alike, and no more than 1536 MiB is
+offered there (`limited_address_space_guest_memory_maximum_mib`); a saved guest
+above it is taken down to it when it loads. The same reading, with the
 memory limit, the device's memory and the signature's entitlements, decides
 whether the application was signed with Increased Memory Limit, which also gives
 the process the large address space, and with Extended Virtual Addressing, which
