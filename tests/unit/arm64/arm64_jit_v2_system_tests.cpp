@@ -912,6 +912,51 @@ void a_unit_with_a_store_and_an_ic_ivau_is_tracked_while_a_reservation_is_held()
 	require(direct.v2.data == tracked.v2.data);
 }
 
+/* The helper is host C++ (the address space's frame bookkeeping, which does
+ * floating-point arithmetic when it first sees a generation), so it runs under
+ * the host's FP environment as every other helper of a unit does: a unit that
+ * used the guest's FPCR and FPSR has them live in the hardware, and the word
+ * puts the host's back before it calls out and leaves the guest's in the CPU
+ * state. */
+void ic_ivau_runs_its_helper_under_the_host_fp_environment()
+{
+	/* A mapped page, the generation's own code page, and a high address the
+	 * bridge hands to the generation-zero bookkeeping, which the first such
+	 * word of a process allocates. */
+	for (const std::uint64_t address :
+	     {data_base + 0x100, code_base, tag | data_base}) {
+		const std::vector<std::uint32_t> words{
+			0x1e62'2840U,  // fadd d0, d2, d2: exact, and the unit's FP state
+			ic_ivau(1),
+			svc,
+		};
+		Machine machine{next_generation++, words};
+		auto executor = make_executor(JitBackend::v2);
+		/* Flush to zero and round toward zero, no flags raised. */
+		auto cpu = fp_state(0x01c0'0000U, 0);
+		cpu.registers[1] = address;
+		cpu.tbi_enabled = false;
+		std::uint64_t host_fpcr = 0;
+		__asm__ volatile("mrs %0, fpcr" : "=r"(host_fpcr));
+		StaticGuestMemory memory;
+		require(executor.begin_execution(machine.generation(), cpu.pc));
+		std::size_t executed = 0;
+		const auto event =
+			executor.run_block(cpu, memory, machine.generation(), executed);
+		std::uint64_t hardware_fpcr = ~std::uint64_t{0};
+		__asm__ volatile("mrs %0, fpcr" : "=r"(hardware_fpcr));
+		require(event == Event::continued && executed == 2);
+		/* The host's environment is the hardware's and the guest's is no
+		 * longer live. */
+		require(!cpu.gadget_fp_active);
+		require(hardware_fpcr == host_fpcr);
+		executor.end_execution();
+		/* The guest's own values are the state's. */
+		require(cpu.fpcr == 0x01c0'0000U && cpu.fpsr == 0);
+		require(cpu.pc == code_base + 8);
+	}
+}
+
 /* DC CVAU, DC CVAC and DC CIVAC, Xt. */
 constexpr std::array<std::uint32_t, 3> dc_clean_words{0xd50b'7b20U, 0xd50b'7a20U,
 						      0xd50b'7e20U};
@@ -1228,6 +1273,7 @@ int main(int argc, char **argv)
 	ROW(ic_ivau_after_a_store_publishes_the_store_as_the_legacy_backend_does);
 	ROW(a_loop_of_ic_ivau_retires_what_the_legacy_backend_does);
 	ROW(a_unit_with_a_store_and_an_ic_ivau_is_tracked_while_a_reservation_is_held);
+	ROW(ic_ivau_runs_its_helper_under_the_host_fp_environment);
 	ROW(dc_cvau_cvac_and_civac_are_nops_in_their_unit);
 	ROW(a_dc_clean_word_alone_or_at_the_ends_of_a_unit_is_the_legacy_backends);
 	ROW(mrs_and_msr_nzcv_stay_in_the_unit_and_are_the_guests_flags);

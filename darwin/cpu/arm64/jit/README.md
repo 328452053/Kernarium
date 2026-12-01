@@ -182,8 +182,9 @@ address and faults on none), SVC
 and BRK (each ends its unit in the exit of its
 event: the system call resumes after the SVC, the breakpoint at the BRK, both
 retire, and a unit whose entry charge fails runs neither), IC IVAU (it ends its
-unit in the terminal exit of a helper that publishes the code change of its
-address and leaves the PC after it, and an address nothing maps is the note
+unit in the terminal exit of a helper (which runs under the host's FP
+environment) that publishes the code change of its address and leaves the PC
+after it, and an address nothing maps is the note
 the entry loop turns into a fault at the word), FEAT_MOPS (the prologue and the
 epilogue of CPY, CPYF and SET end their unit in the terminal exit of the legacy
 backend's helper, a prologue followed by the main stage and epilogue of its

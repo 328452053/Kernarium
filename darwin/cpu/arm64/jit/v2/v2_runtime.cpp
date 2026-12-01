@@ -4,6 +4,7 @@
 #include "cpu/arm64/jit/v2/v2_links.hpp"
 
 #include "cpu/arm64/code_synchronization.hpp"
+#include "cpu/arm64/fp_environment.hpp"
 #include "cpu/arm64/jit/jit_semantic_memory.hpp"
 #include "uml_darwin_guest.h"
 
@@ -209,7 +210,10 @@ std::uint64_t terminal(::uml::cpu::arm64::CpuState *cpu, ::uml::memory::Tlb *tlb
 		 * instruction's, and the word counts as retired. An address the
 		 * address space maps nothing at leaves a note that the executor
 		 * turns into a read fault at this instruction, which it takes
-		 * back from the PC and the retired count. */
+		 * back from the PC and the retired count. The bridge is host
+		 * C++, so it runs under the host's FP environment, which a
+		 * unit that used the guest's has not restored. */
+		::uml::cpu::arm64::restore_native_fp_environment(*cpu);
 		const unsigned source = site->instruction & 31U;
 		std::uint64_t address = 0;
 		if (source != 31U) {
