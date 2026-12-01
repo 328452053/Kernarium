@@ -1637,6 +1637,18 @@ void double_precision_exits() {
   run(with_epilogue(prelude({0xe586'0000U})), ExitReason::memory_fault, unmapped);
   run(with_epilogue(prelude({0xed96'9b00U})), ExitReason::memory_fault, unmapped);
   run(with_epilogue(prelude({0xed86'9b00U})), ExitReason::memory_fault, unmapped);
+  // A fault with every one of the six shadows dirty (D1, D3, D5, D7, D9 and
+  // D11, each the sum of the even registers around it).
+  {
+    std::vector<std::uint32_t> six;
+    for (unsigned d = 1; d < 12; d += 2)
+      six.push_back(vfp_double(0x0e30'0b00U, d, d - 1U, d + 1U));
+    six.push_back(0xe596'0000U);
+    std::vector<std::uint32_t> words = prelude({});
+    words.insert(words.end(), six.begin(), six.end());
+    words.push_back(arm_svc);
+    run(words, ExitReason::memory_fault, unmapped);
+  }
   // A fault after a read of Q1 and Q2 made the shadows clean.
   run(with_epilogue(prelude({neon_read, 0xe596'0000U})),
       ExitReason::memory_fault, unmapped);
