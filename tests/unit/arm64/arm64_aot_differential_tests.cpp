@@ -5427,17 +5427,18 @@ void a_step_that_cannot_be_built_keeps_the_count_of_its_entry(
 
 	struct Run final {
 		bool threw;
-		/* Whether the failure was injected: the call made that many
-		 * allocations. */
+		/* Whether the failure was met: the call made more allocations
+		 * than `allowed`. */
 		bool injected;
 		EngineEvent event;
 		std::size_t executed;
 		arm64::CpuState cpu;
 	};
 	enum class Failing { none, one, every };
-	/* One dispatch of the AOT block on a fresh executor, whose first
-	 * `allowed` allocations succeed and whose next one fails (Failing::one),
-	 * or which and every later one fail (Failing::every). */
+	/* One dispatch of the AOT block on a fresh executor. Its first `allowed`
+	 * allocations succeed, and then the next one fails (Failing::one) or
+	 * every later one does (Failing::every); with Failing::none none fails
+	 * and the allocations are counted. */
 	unsigned long next_id = 5700;
 	const auto run = [&](Failing failing, std::size_t allowed) {
 		Fixture f{next_id++, image};
