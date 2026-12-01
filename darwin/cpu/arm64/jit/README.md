@@ -197,8 +197,15 @@ branch probes a table of targets keyed by address space and mode; a unit that
 holds SIMD&FP words tests at its entry that its dispatch set up the guest's
 vectors and, where a word reads FPCR or writes FPSR, its FP environment, and
 leaves before it ran anything when it did not, so a link or an indirect hit
-may enter it from a unit that set up less and the dispatcher enters it again;
-a change to guest code
+may enter it from a unit that set up less and the dispatcher enters it again.
+A dispatch keeps the guest's vectors loaded for the sixteen after one that held
+them, while the guest's image is loaded (the run, a change of vCPU, a recycled
+cache and a deferred image end the window), and advertises the FP environment
+with them when the guest's pair is installed and the AArch32 engine's Standard
+mode (`CpuState::a32_fp_standard`) is not, so a dispatch that begins at a unit
+with no SIMD&FP word does not leave the next unit that needs them; a unit
+that needs the environment starts the guest's over the Standard mode.
+A change to guest code
 retires the units it touches and takes back the links to them; a full table
 of units recycles the cache when the next unit is compiled, and a full table
 of links at the next dispatch, each before any unit is entered. A

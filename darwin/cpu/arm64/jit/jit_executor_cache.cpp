@@ -242,6 +242,7 @@ void JitExecutor::Implementation::clear_cache() noexcept {
 #if UML_JIT_MEASUREMENT
   ++measurement_.cache_clears;
 #endif
+  v2_vectors_warm_ = 0;
   for (auto &set : *block_cache_)
     set = {};
   const auto generation = link_generation_;

@@ -579,6 +579,13 @@ private:
    * path and the sites of its cold stubs; made with the executor when it is
    * a v2 one. Last, so that no other member moves. */
   std::unique_ptr<jit::v2::RuntimeContext> v2_context_;
+  /* How many more dispatches of a unit with no SIMD&FP word keep the guest's
+   * vectors loaded after a unit that held them (see prepare_v2_fp_state):
+   * zero for a run that has not held them, and again at the end of a run, on
+   * a change of vCPU and with the cache. */
+  std::uint8_t v2_vectors_warm_{};
+  /* The dispatches after a unit that held the vectors that keep them loaded. */
+  static constexpr std::uint8_t v2_vector_window = 16;
 #if UML_JIT_MEASUREMENT
   /* The counters of a phone measurement build (jit_measurement.hpp). */
   JitMeasurement measurement_{};

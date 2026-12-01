@@ -464,20 +464,48 @@ void JitExecutor::Implementation::v2_note_exit(CpuState &cpu,
 /* A unit that holds SIMD or FP words runs with the guest's vectors in
  * q0-q31, which the trampoline loads from CpuState: the lazily loaded image
  * is made current first, and the guest's FP environment is live in the
- * host's registers where the unit computes in floating point, as a legacy
- * block's is (the dispatch's restore commits it at the end of the run). The
- * flags say which of the two the dispatch set up: a unit entered by a link or
- * an indirect hit tests them at its entry, and leaves before it ran anything
- * when they are not what it needs. */
+ * host's registers where a word of the unit reads FPCR or writes FPSR, as a
+ * legacy block's is (the dispatch's restore commits it at the end of the
+ * run). The flags say which of the two the dispatch set up: a unit entered by
+ * a link or an indirect hit tests them at its entry, and leaves before it ran
+ * anything when they are not what it needs.
+ *
+ * A dispatch that sets up what a unit does not need costs a guard exit when
+ * the next unit does, so two things carry over. The vectors stay loaded for
+ * the next few dispatches after a unit that held them (the trampoline moves
+ * them as it does for that unit), only while the guest's image is already
+ * loaded: a unit with no SIMD&FP word never loads the deferred image of a
+ * thread that has none, and the window ends with the run, a change of vCPU
+ * and the cache. The environment is advertised when the guest's pair is
+ * already physically installed (gadget_fp_active: the previous unit's, an
+ * ahead-of-time step's, a legacy block's), but only with the vectors, which
+ * the entry test of a unit that needs it relies on (the flag implies loaded
+ * vectors), and never in the AArch32 engine's Standard mode (a32_fp_standard,
+ * which the guest's FPCR does not describe). */
 void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
                                                       const CompiledBlock &block) {
   v2_context_->flags = 0;
-  if (!block.accesses_fp_state)
+  if (block.accesses_fp_state) {
+    v2_vectors_warm_ = v2_vector_window;
+  } else if (v2_vectors_warm_ != 0U && cpu.fp_loaded) {
+    --v2_vectors_warm_;
+#if UML_JIT_MEASUREMENT
+    ++measurement_.v2_warm_vector_dispatches;
+#endif
+  } else {
+    v2_vectors_warm_ = 0;
     return;
+  }
   cpu.access_fp_state();
   v2_context_->flags = UML_V2_FLAG_VECTORS;
   if (block.native_fp) {
+    /* The Standard mode that an AArch32 block left is not the guest's FPCR:
+     * the environment starts again from the guest's. */
+    if (cpu.gadget_fp_active && cpu.a32_fp_standard != 0U)
+      arm64::restore_native_fp_environment(cpu);
     activate_native_fp_environment(cpu);
+    v2_context_->flags |= UML_V2_FLAG_NATIVE_FP;
+  } else if (cpu.gadget_fp_active && cpu.a32_fp_standard == 0U) {
     v2_context_->flags |= UML_V2_FLAG_NATIVE_FP;
   }
 }
@@ -498,14 +526,20 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
     const std::uint64_t needs =
         (block.accesses_fp_state ? std::uint64_t{UML_V2_FLAG_VECTORS} : 0U) |
         (block.native_fp ? std::uint64_t{UML_V2_FLAG_NATIVE_FP} : 0U);
-    if (measured_exit_pc_ == cpu.pc && (needs & ~measured_exit_flags_) != 0U)
+    if (measured_exit_pc_ == cpu.pc && (needs & ~measured_exit_flags_) != 0U) {
       ++measurement_.v2_guard_exits;
+      measurement_.v2_guard_exits_vectors +=
+          (needs & ~measured_exit_flags_ & UML_V2_FLAG_VECTORS) != 0U;
+    }
     measured_exit_pc_ = ~std::uint64_t{0};
   }
 #endif
   const auto *code = reinterpret_cast<const void *>(callable_address(
       reinterpret_cast<const void *>(block.function)));
   prepare_v2_fp_state(cpu, block);
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+  cache_validation_diagnostics_.v2_dispatch_flags = v2_context_->flags;
+#endif
   v2_context_->deferred_exclusive = 0;
   v2_context_->site = nullptr;
   v2_context_->indirect_miss = 0;

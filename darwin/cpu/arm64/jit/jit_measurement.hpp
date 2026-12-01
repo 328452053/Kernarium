@@ -56,6 +56,12 @@ namespace uml::cpu::arm64 {
   X(v2_link_refusals_other)                                                    \
   X(v2_indirect_misses)                                                        \
   X(v2_guard_exits)                                                            \
+  /* Of those, the units that needed the vectors the dispatch had not loaded  \
+   * (the rest needed the FP environment that it had not installed). */       \
+  X(v2_guard_exits_vectors)                                                    \
+  /* The integer units a dispatch entered with the guest's vectors loaded     \
+   * because a unit before them held them (the warm window). */               \
+  X(v2_warm_vector_dispatches)                                                 \
   /* v2 under a held reservation (the dispatch's publication tracks stores):  \
    * the dispatches that began at a unit without stores, which chain or run   \
    * alone, and at a unit with stores, which runs as the legacy tracked       \

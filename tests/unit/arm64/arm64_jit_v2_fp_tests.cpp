@@ -11,6 +11,7 @@
 
 #include "cpu/arm64/detail/floating_complex.hpp"
 #include "cpu/arm64/floating_controls.hpp"
+#include "cpu/arm64/jit/jit_semantic_memory.hpp"
 #include "cpu/arm64/jit/v2/v2_compiler.hpp"
 #include "cpu/arm64/jit/v2/v2_fp.hpp"
 #include "cpu/engine_factory.hpp"
@@ -1214,6 +1215,393 @@ void each_environment_free_word_matches_the_gadget_engine()
 	std::fprintf(stderr, "free: %zu words, %zu runs\n", words.size(), runs);
 }
 
+/* The flags a dispatch set up (the vectors, the guest's FP environment), as
+ * the executor left them after each dispatch of a run that the row drives
+ * block by block, so that it can change a vCPU's state, switch vCPUs, end the
+ * run and begin it again between two dispatches. */
+constexpr std::uint64_t vectors_flag = std::uint64_t{1} << v2::vectors_flag_bit;
+constexpr std::uint64_t environment_flag = std::uint64_t{1}
+					   << v2::native_fp_flag_bit;
+constexpr std::uint64_t no_unit = ~std::uint64_t{0};
+
+class Driver final {
+public:
+	explicit Driver(std::size_t arena = 0)
+		: executor_{make_executor(JitBackend::v2, arena)}
+	{
+	}
+
+	void begin(const Machine &machine, const arm64::CpuState &cpu)
+	{
+		generation_ = machine.generation();
+		require(executor_.begin_execution(generation_, cpu.pc));
+	}
+
+	/* One dispatch: the flags it ran with, or `no_unit` where it entered no
+	 * unit (a word v2 does not lower, as an SVC). */
+	[[nodiscard]] std::uint64_t step(arm64::CpuState &cpu)
+	{
+		const auto before = executor_.cache_validation_diagnostics();
+		std::size_t executed = 0;
+		event = executor_.run_block(cpu, memory_, generation_, executed);
+		const auto after = executor_.cache_validation_diagnostics();
+		resets = after.arena_resets - before.arena_resets +
+			 after.v2_unit_pool_resets - before.v2_unit_pool_resets;
+		return after.v2_dispatches == before.v2_dispatches
+			       ? no_unit
+			       : after.v2_dispatch_flags;
+	}
+
+	void end() { executor_.end_execution(); }
+
+	Event event{};
+	/* The caches recycled by the last dispatch. */
+	std::uint64_t resets{};
+
+private:
+	JitExecutor executor_;
+	StaticGuestMemory memory_;
+	unsigned long generation_{};
+};
+
+constexpr std::uint32_t mov_v0_v1 = 0x4ea1'1c20U;       // mov v0.16b, v1.16b
+constexpr std::uint32_t sqadd_v0 = 0x4ea2'0c20U;        // sqadd v0.4s, v1.4s, v2.4s
+constexpr std::uint32_t fadd_d0 = 0x1e62'2820U;         // fadd d0, d1, d2
+constexpr std::uint32_t add_v0 = 0x4ea1'8400U;          // add v0.4s, v0.4s, v1.4s
+constexpr std::uint64_t unit_bytes = 8;
+
+/* The program of `first`, a word of a unit of its own, and `integer` units of
+ * an add each (every unit ends at its branch, so a dispatch apiece the first
+ * time through), then the SVC. */
+[[nodiscard]] std::vector<std::uint32_t> unit_chain(std::uint32_t first,
+						    unsigned integer)
+{
+	std::vector<std::uint32_t> words{first, branch_next};
+	for (unsigned index = 0; index < integer; ++index) {
+		words.push_back(add_x0_one);
+		words.push_back(branch_next);
+	}
+	words.push_back(svc);
+	return words;
+}
+
+/* Every dispatch of the run, until it ends with an event that is not a
+ * continued run; `state` is left as the run left it, the environment given
+ * back. */
+[[nodiscard]] std::vector<std::uint64_t>
+run_dispatches(Driver &driver, const Machine &machine, arm64::CpuState &cpu,
+	       std::size_t limit = 128)
+{
+	std::vector<std::uint64_t> flags;
+	driver.begin(machine, cpu);
+	for (std::size_t block = 0; block < limit; ++block) {
+		const auto set_up = driver.step(cpu);
+		if (set_up != no_unit)
+			flags.push_back(set_up);
+		if (driver.event != Event::continued)
+			break;
+	}
+	driver.end();
+	return flags;
+}
+
+constexpr unsigned vector_window = 16;
+
+/* A unit that holds the guest's vectors leaves them loaded for the next
+ * dispatches: an integer unit that follows it, from the dispatcher, is entered
+ * with them, so that a unit it chains to that needs them does not leave at its
+ * entry. The window ends after sixteen such dispatches, and the next one
+ * sets up nothing again. The vectors in CpuState are what the guest's are after
+ * each of them, which is what a helper, a fault, a signal frame and an
+ * ahead-of-time step read. */
+void the_vectors_stay_loaded_for_the_dispatches_after_a_unit_that_held_them()
+{
+	const auto words = unit_chain(mov_v0_v1, vector_window + 3);
+	Machine machine{next_generation++, words};
+	auto cpu = fp_state(0);
+	Driver driver;
+	driver.begin(machine, cpu);
+	std::vector<std::uint64_t> flags;
+	for (unsigned dispatch = 0; dispatch < vector_window + 4; ++dispatch) {
+		const auto set_up = driver.step(cpu);
+		require(set_up != no_unit);
+		flags.push_back(set_up);
+		/* Committed at every dispatch's end: v0 is v1 from the first. */
+		require(std::memcmp(cpu.vectors[0].bytes.data(),
+				    cpu.vectors[1].bytes.data(), 16) == 0);
+		if (dispatch == 0)
+			cpu.fp_dirty = false;
+		else if (dispatch == 1)
+			/* The vectors of the dispatch are the image's: it is dirty
+			 * again. */
+			require(cpu.fp_dirty);
+	}
+	driver.end();
+	require(flags[0] == vectors_flag);
+	for (unsigned dispatch = 1; dispatch <= vector_window; ++dispatch)
+		require(flags[dispatch] == vectors_flag);
+	require(flags[vector_window + 1] == 0);
+	require(flags[vector_window + 2] == 0);
+	require(!cpu.gadget_fp_active);
+}
+
+/* The guest's FP environment, once installed, is advertised with the vectors
+ * to the dispatches of the window, and to nothing else: not after the window
+ * (the flag implies loaded vectors), not in the AArch32 engine's Standard
+ * mode, which the guest's FPCR does not describe, and a unit that needs the
+ * environment and finds the Standard mode installed starts the guest's. */
+void the_environment_that_is_installed_is_advertised_with_the_vectors()
+{
+	/* A unit that needs it, then integer units. */
+	{
+		const auto words = unit_chain(fadd_d0, vector_window + 3);
+		Machine machine{next_generation++, words};
+		auto cpu = fp_state(0);
+		Driver driver;
+		driver.begin(machine, cpu);
+		std::vector<std::uint64_t> flags;
+		for (unsigned dispatch = 0; dispatch < vector_window + 4;
+		     ++dispatch) {
+			flags.push_back(driver.step(cpu));
+			/* The environment stays installed after the window. */
+			require(cpu.gadget_fp_active);
+		}
+		driver.end();
+		require(!cpu.gadget_fp_active);
+		for (unsigned dispatch = 0; dispatch <= vector_window; ++dispatch)
+			require(flags[dispatch] ==
+				(vectors_flag | environment_flag));
+		require(flags[vector_window + 1] == 0);
+		require(flags[vector_window + 2] == 0);
+	}
+	/* A unit that holds the vectors only leaves no environment to
+	 * advertise. */
+	{
+		const auto words = unit_chain(mov_v0_v1, 4);
+		Machine machine{next_generation++, words};
+		auto cpu = fp_state(0);
+		Driver driver;
+		const auto flags = run_dispatches(driver, machine, cpu);
+		require(flags.size() == 5);
+		for (const auto set_up : flags)
+			require(set_up == vectors_flag);
+	}
+	/* An environment that a legacy block or an ahead-of-time step left
+	 * installed is the guest's: it goes with the vectors. */
+	{
+		const auto words = unit_chain(mov_v0_v1, 4);
+		Machine machine{next_generation++, words};
+		auto cpu = fp_state(0x0040'0000);
+		arm64::activate_native_fp_environment(cpu);
+		Driver driver;
+		const auto flags = run_dispatches(driver, machine, cpu);
+		require(flags.size() == 5);
+		for (const auto set_up : flags)
+			require(set_up == (vectors_flag | environment_flag));
+		require(!cpu.gadget_fp_active);
+	}
+	/* The Standard mode that a fast AArch32 block leaves installed is not
+	 * handed to a unit. */
+	{
+		const auto words = unit_chain(mov_v0_v1, 4);
+		Machine machine{next_generation++, words};
+		auto cpu = fp_state(0x0040'0000);
+		arm64::activate_native_fp_environment(cpu);
+		cpu.a32_fp_standard = 1;
+		Driver driver;
+		const auto flags = run_dispatches(driver, machine, cpu);
+		require(flags.size() == 5);
+		for (const auto set_up : flags)
+			require(set_up == vectors_flag);
+	}
+	/* A unit that needs the environment, entered with the Standard mode
+	 * installed, rounds as the guest's FPCR says (toward zero: 1.0 plus
+	 * three quarters of an ulp is 1.0), and says so in the guest's FPSR. */
+	{
+		const std::vector<std::uint32_t> words{fadd_d0, branch_next, svc};
+		Machine machine{next_generation++, words};
+		auto cpu = fp_state(0x00c0'0000);
+		const std::uint64_t one = 0x3ff0'0000'0000'0000ULL;
+		const std::uint64_t three_quarters_of_an_ulp = 0x3ca8'0000'0000'0000ULL;
+		std::memcpy(cpu.vectors[1].bytes.data(), &one, sizeof(one));
+		std::memcpy(cpu.vectors[2].bytes.data(), &three_quarters_of_an_ulp,
+			    sizeof(three_quarters_of_an_ulp));
+		arm64::activate_native_fp_environment(cpu);
+		/* What an AArch32 block does: the host's FPCR is the Standard
+		 * value (nearest, no flush) and the environment says so. */
+		const std::uint64_t standard = 0;
+		__asm__ volatile("msr fpcr, %0" : : "r"(standard) : "memory");
+		cpu.a32_fp_standard = 1;
+		Driver driver;
+		const auto flags = run_dispatches(driver, machine, cpu);
+		require(!flags.empty() &&
+			flags[0] == (vectors_flag | environment_flag));
+		std::uint64_t sum = 0;
+		std::memcpy(&sum, cpu.vectors[0].bytes.data(), sizeof(sum));
+		require(sum == one);
+		require((cpu.fpsr & 0x10U) != 0);
+	}
+}
+
+/* A window belongs to the run, the vCPU and the cache that opened it: a unit
+ * with no SIMD&FP word never loads the deferred image of a thread that has
+ * none, nor marks another vCPU's image dirty, and the next run begins with
+ * nothing set up. */
+void the_window_ends_with_the_run_the_vcpu_and_the_cache()
+{
+	const auto words = unit_chain(mov_v0_v1, 12);
+	/* The image of the thread is deferred after the window was opened (a
+	 * context switch in the guest): the next integer unit does not load
+	 * it. */
+	{
+		Machine machine{next_generation++, words};
+		auto cpu = fp_state(0);
+		Driver driver;
+		driver.begin(machine, cpu);
+		require(driver.step(cpu) == vectors_flag);
+		std::array<std::byte, sizeof(cpu.vectors)> image{};
+		cpu.defer_fp_load(image.data(), 0, 0, 0xffff'ffffU);
+		const auto set_up = driver.step(cpu);
+		driver.end();
+		require(set_up == 0);
+		require(!cpu.fp_loaded && !cpu.fp_dirty);
+	}
+	/* Another vCPU, with its image loaded, entered at an integer unit. */
+	{
+		Machine machine{next_generation++, words};
+		auto first = fp_state(0);
+		auto second = fp_state(0);
+		second.pc = code_base + 2 * unit_bytes;
+		second.fp_dirty = false;
+		Driver driver;
+		driver.begin(machine, first);
+		require(driver.step(first) == vectors_flag);
+		require(driver.step(first) == vectors_flag);
+		const auto set_up = driver.step(second);
+		driver.end();
+		require(set_up == 0);
+		require(!second.fp_dirty);
+	}
+	/* The run ends and another begins on the same vCPU. */
+	{
+		Machine machine{next_generation++, words};
+		auto cpu = fp_state(0);
+		Driver driver;
+		driver.begin(machine, cpu);
+		require(driver.step(cpu) == vectors_flag);
+		driver.end();
+		cpu.fp_dirty = false;
+		driver.begin(machine, cpu);
+		const auto set_up = driver.step(cpu);
+		driver.end();
+		require(set_up == 0);
+		require(!cpu.fp_dirty);
+	}
+}
+
+/* A cache that is recycled (a full arena here) ends the window with the
+ * units it held: the next dispatch, of a unit compiled after the recycling,
+ * sets up nothing until a unit that holds the vectors is entered. */
+void a_recycled_cache_ends_the_window()
+{
+	/* The arena recycles after a fixed number of units, which a period of
+	 * seven leaves to fall on an integer unit. */
+	constexpr unsigned repeats = 180;
+	constexpr unsigned period = 7;
+	std::vector<std::uint32_t> words;
+	for (unsigned repeat = 0; repeat < repeats; ++repeat) {
+		words.insert(words.end(), {mov_v0_v1, branch_next});
+		for (unsigned index = 1; index < period; ++index)
+			words.insert(words.end(), {add_x0_one, branch_next});
+	}
+	words.push_back(svc);
+	Machine machine{next_generation++, words, data_pages, true, 3};
+	auto cpu = fp_state(0);
+	Driver driver{16 * 1024};
+	driver.begin(machine, cpu);
+	bool warm = false;
+	std::size_t recycled_integer_units = 0;
+	for (std::size_t block = 0; block < period * repeats + 8; ++block) {
+		const auto unit = (cpu.pc - code_base) / unit_bytes;
+		const bool vectors_unit = unit % period == 0;
+		const auto set_up = driver.step(cpu);
+		if (set_up == no_unit)
+			break;
+		if (driver.resets != 0) {
+			warm = false;
+			recycled_integer_units += !vectors_unit;
+		}
+		if (vectors_unit)
+			warm = true;
+		require(set_up == (warm ? vectors_flag : 0));
+		if (driver.event != Event::continued)
+			break;
+	}
+	driver.end();
+	require(recycled_integer_units > 1);
+}
+
+/* What a helper, a fault and the end of the run read after the window: the
+ * program, run on the legacy backend and on v2, leaves the same vectors and
+ * the guest's FPSR with its saturation flag (a user of the environment sets
+ * it; a unit entered with the flags the window carries commits it as a terminal
+ * exit must). */
+void a_terminal_exit_in_the_window_leaves_the_state_the_legacy_backend_leaves()
+{
+	/* The vectors of the guest: lanes that saturate. */
+	auto initial = fp_state(0);
+	for (unsigned lane = 0; lane < 4; ++lane) {
+		const std::uint32_t saturating = 0x7fff'ffffU;
+		const std::uint32_t one = 1;
+		std::memcpy(initial.vectors[1].bytes.data() + 4U * lane, &saturating, 4);
+		std::memcpy(initial.vectors[2].bytes.data() + 4U * lane, &one, 4);
+	}
+	initial.registers[6] = unmapped;
+	const std::uint32_t load = 0xf940'00c5U;  // ldr x5, [x6]
+	const auto prepare = [](Machine &) {};
+	for (const auto saturating : {sqadd_v0, fadd_d0}) {
+		for (const auto end : {load, svc}) {
+			std::vector<std::uint32_t> words{saturating, branch_next};
+			for (unsigned index = 0; index < 3; ++index)
+				words.insert(words.end(), {add_x0_one, branch_next});
+			words.push_back(end);
+			words.push_back(svc);
+			const auto pair = both(words, initial, prepare);
+			if (saturating == sqadd_v0)
+				require((pair.v2.cpu.fpsr & 0x0800'0000U) != 0);
+		}
+	}
+	/* A load across a page end goes to the helper and the run goes on. */
+	{
+		auto crossing = initial;
+		crossing.registers[6] = data_base + page - 4;
+		std::vector<std::uint32_t> words{sqadd_v0, branch_next};
+		words.insert(words.end(), {add_x0_one, branch_next});
+		words.insert(words.end(), {load, branch_next});
+		words.insert(words.end(), {add_x0_one, branch_next, svc});
+		const auto pair = both(words, crossing, prepare);
+		require((pair.v2.cpu.fpsr & 0x0800'0000U) != 0);
+		require(pair.v2.v2_counts.terminals > 0);
+	}
+	/* The window's second pass: the loop chains its units, so that a fault
+	 * leaves the vectors that the chain computed. */
+	{
+		auto loop = initial;
+		loop.registers[7] = 4;
+		const std::vector<std::uint32_t> words{
+			add_v0,         // add v0.4s, v0.4s, v1.4s
+			branch_next,
+			add_x0_one,
+			0xd100'04e7U,   // sub x7, x7, #1
+			0xb5ff'ff87U,   // cbnz x7, -16 (to the add of v0)
+			load,           // ldr x5, [x6]
+			svc,
+		};
+		const auto pair = both(words, loop, prepare);
+		require(pair.v2.event == Event::memory_fault);
+	}
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -1240,6 +1628,11 @@ int main(int argc, char **argv)
 	ROW(the_classification_of_the_extension_words_is_the_documented_one);
 	ROW(each_word_that_needs_the_environment_matches_the_gadget_engine);
 	ROW(each_environment_free_word_matches_the_gadget_engine);
+	ROW(the_vectors_stay_loaded_for_the_dispatches_after_a_unit_that_held_them);
+	ROW(the_environment_that_is_installed_is_advertised_with_the_vectors);
+	ROW(the_window_ends_with_the_run_the_vcpu_and_the_cache);
+	ROW(a_recycled_cache_ends_the_window);
+	ROW(a_terminal_exit_in_the_window_leaves_the_state_the_legacy_backend_leaves);
 	if (rows_run == 0) {
 		std::fprintf(stderr, "no row matches \"%s\"\n", only_row);
 		return 1;
