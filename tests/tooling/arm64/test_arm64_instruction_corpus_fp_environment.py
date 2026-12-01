@@ -15,7 +15,9 @@ the records of the request the script writes now:
   its own MRS read of FPSR (x28) is the FPSR the case ends with;
 - the cases of the users group show the environment: some set the saturation
   flag, some raise another cumulative flag, and none of the free group
-  changes FPSR.
+  changes FPSR; and
+- a word of the free group, run again under FPCR.AH, NEP and FIZ on a
+  FEAT_AFP host, ends in the state it ends in without them.
 
 build-unit-corpus.py --check already refuses a pack whose recorded script
 hash is stale.
@@ -36,6 +38,9 @@ GENERATOR = REPOSITORY / "tools" / "arm64-tests" / "fp-environment-corpus.py"
 
 QC = 1 << 27
 CUMULATIVE = 0x9F
+# The free group's FPCR, and the same with the FEAT_AFP controls set.
+FREE_CONTROLS = ", FPCR RZ FZ DN, "
+AFP_CONTROLS = ", FPCR RZ FZ DN AH NEP FIZ, "
 
 
 def load_generator():
@@ -88,7 +93,8 @@ def check(env, lines: list[str], meta: dict) -> str:
         raise SystemExit("the FP-environment records are not the script's "
                          "groups")
     total = 0
-    saturated = raised = 0
+    saturated = raised = paired = 0
+    free_expected: dict[str, dict] = {}
     for record in chosen:
         group = record["record"].split("/", 1)[1]
         if (record["site"], record["profiles"], record["options"]) != \
@@ -113,14 +119,28 @@ def check(env, lines: list[str], meta: dict) -> str:
             if group == "users":
                 saturated += bool(fpsr & QC)
                 raised += bool(fpsr & CUMULATIVE)
+            elif group == "free":
+                free_expected[draft.name] = case["expected"]
+            elif AFP_CONTROLS in draft.name:
+                twin = draft.name.replace(AFP_CONTROLS, FREE_CONTROLS)
+                if twin in free_expected:
+                    if free_expected[twin] != case["expected"]:
+                        raise SystemExit(f"{draft.name}: FPCR.AH, NEP or "
+                                         "FIZ changes a word of the free "
+                                         "group")
+                    paired += 1
             total += 1
     if not saturated or not raised:
         raise SystemExit("the users group never sets FPSR.QC or a "
                          "cumulative flag, so it does not show the "
                          "environment")
+    if ("afp" in meta) != bool(paired):
+        raise SystemExit("the FEAT_AFP free-group cases are not paired with "
+                         "the free group's")
     return (f"FP-environment records: {total} cases in {len(chosen)} "
-            f"records re-derived from {env.SITE}; {saturated} set FPSR.QC "
-            f"and {raised} raise a cumulative flag")
+            f"records re-derived from {env.SITE}; {saturated} set FPSR.QC, "
+            f"{raised} raise a cumulative flag and {paired} free-group words "
+            "agree under FPCR.AH, NEP and FIZ")
 
 
 def main() -> int:

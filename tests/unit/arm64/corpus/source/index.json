@@ -281,13 +281,20 @@
       "sha256": "218c08a25f6fa3001f64a275e84eb5583c263a83747aa7f96fdd43ba7b2a78ef"
     },
     "fp_environment": {
-      "cases": 766,
-      "events": {
-        "system-call": 766
+      "afp": {
+        "cases": 414,
+        "events": {
+          "system-call": 414
+        },
+        "request_sha256": "ec9e8480009877c4cdc4c769d21c05659bee32efb3d66553e4e0bce46cac1b89"
       },
-      "request_sha256": "74eea986796501d4650f0b130761fbac0c992b802878eaa0a29a8de81a771748",
+      "cases": 808,
+      "events": {
+        "system-call": 808
+      },
+      "request_sha256": "b589191acd59cc77354b437ba22896a87e7579aba327e77accf689ed48da9a15",
       "script": "tools/arm64-tests/fp-environment-corpus.py",
-      "sha256": "98ae1c272c28c6d3572b8c1faa1507c15c860ac0366c2a637b9b8bb54c257070"
+      "sha256": "2133b661b65be00b7d9a0013f30f1c0e23c0b8dec81562c8d21776da64c0691f"
     },
     "indirect_polymorphic": {
       "cases": 6,
@@ -4570,6 +4577,10 @@
     },
     {
       "name": "arm64-fp-environment/free",
+      "file": "arm64-fp-environment.jsonl"
+    },
+    {
+      "name": "arm64-fp-environment/afp",
       "file": "arm64-fp-environment.jsonl"
     }
   ]

@@ -35,13 +35,18 @@ arm64-fp-environment records after it, replacing any it held, which cover
   floating-point words, and the saturating integer words, SUQADD and USQADD
   among them, which set FPSR.QC), under each rounding mode and flush;
 - free: a sample of the classes that do neither (bit moves, permutes, integer
-  arithmetic, compares, reductions and shifts that do not saturate, the dot
-  products and the polynomial and cryptographic words), under a flushing,
-  default-NaN, round-to-zero FPCR; and
-- afp: the cases that need FEAT_AFP or FEAT_BF16, which the M1 lacks
-  (FPCR.AH, FIZ and NEP over FABS, FNEG, FMOV and FCSEL, and the BFloat16
-  conversions). --afp-request writes it, and --afp-response adds its records
-  from a FEAT_AFP and FEAT_BF16 host, the M4.
+  arithmetic, compares, reductions and shifts that do not saturate, the moves
+  between general and vector registers, scalar copies and ADDP, the modified
+  immediates, the dot products and the polynomial and cryptographic words),
+  under a flushing, default-NaN, round-to-zero FPCR; and
+- afp: the cases that need FEAT_AFP or FEAT_BF16, which the M1 lacks:
+  FPCR.AH, FIZ and NEP over FABS, FNEG, FMOV and FCSEL (NEP keeps the
+  destination's upper lanes for the scalar FABS and FNEG); the free
+  sample again under FPCR.AH, NEP and FIZ, to show that none of those words
+  reads them; and the BFloat16 conversions over lanes whose rounding, overflow,
+  NaN and denormal handling show under each rounding mode and flush.
+  --afp-request writes it, and --afp-response adds its records from a
+  FEAT_AFP and FEAT_BF16 host, the M4.
 
 The estimate words (FRECPE, FRSQRTE) are left out: their result depends on
 FEAT_RPRES, which the host decides. The expectation is the host's, never an
@@ -338,6 +343,30 @@ FREE = (
     (0xce91a020, "xar.2d v0, v1, v17, #0x28"),
     (0xce987c20, "xar.2d v0, v1, v24, #0x1f"),
     (0xce995820, "xar.2d v0, v1, v25, #0x16"),
+    # The scalar and general-register words of the free classes: the moves
+    # between general and vector registers, scalar ADDP and DUP, the
+    # modified immediates, INS, UMOV and SMOV.
+    (0x1e270020, "fmov s0, w1"),
+    (0x1e260062, "fmov w2, s3"),
+    (0x9e6700a4, "fmov d4, x5"),
+    (0x9e6600e6, "fmov x6, d7"),
+    (0x9eaf0128, "fmov.d v8[1], x9"),
+    (0x9eae016a, "fmov.d x10, v11[1]"),
+    (0x5ef1b9ac, "addp.2d d12, v13"),
+    (0x2f05e54e, "movi d14, #0xff00ff00ff00ff00"),
+    (0x6f02e6af, "movi.2d v15, #0xff00ff00ff00ff"),
+    (0x6f03f610, "fmov.2d v16, #1.00000000"),
+    (0x4f04f491, "fmov.4s v17, #-2.50000000"),
+    (0x5e180672, "mov d18, v19[1]"),
+    (0x5e1406b4, "mov s20, v21[2]"),
+    (0x5e0706f6, "mov b22, v23[3]"),
+    (0x0e073f38, "umov.b w24, v25[3]"),
+    (0x4e0c2f7a, "smov.s x26, v27[1]"),
+    (0x6e1807bc, "mov.d v28[1], v29[0]"),
+    (0x4e0c1c3e, "mov.s v30[1], w1"),
+    (0x4e040c62, "dup.4s v2, w3"),
+    (0x4e0e04a4, "dup.8h v4, v5[3]"),
+    (0x6f012426, "mvni.4s v6, #0x21, lsl #8"),
 )
 
 
@@ -398,6 +427,34 @@ BF16_WORDS = (
     (0x0EA1_6820, "bfcvtn v0.4h, v1.4s", ("bf16",)),
 )
 
+RP, RM = 1 << 22, 2 << 22
+BF16_FPCRS = (("FPCR default", 0), ("FPCR RZ", RZ), ("FPCR RP", RP),
+              ("FPCR RM", RM), ("FPCR FZ DN", FZ | DN))
+# Single-precision lanes whose BFloat16 conversion depends on the rounding
+# mode (a tie's upper half, a value just below 1.0, a negative one), overflows
+# (the largest finite value), raises Invalid Operation (a signalling NaN), keeps
+# a quiet NaN's payload, or is a denormal that a flush changes.
+BF16_LANES = (
+    ("above half", 0x3F80_8001),
+    ("overflow", 0x7F7F_FFFF),
+    ("signalling NaN", 0x7F80_0001),
+    ("denormal", 0x0000_0001),
+    ("just below one", 0x3F7F_FFFF),
+    ("quiet NaN payload", 0x7FC0_0001),
+    ("negative above half", 0xBF80_8001),
+    ("large denormal", 0x0040_0000),
+)
+BF16_FILLS = tuple(
+    (f"lane 0 {name}",
+     {i: b"".join(BF16_LANES[(k + lane) % len(BF16_LANES)][1]
+                  .to_bytes(4, "little") for lane in range(4))
+      for i in range(32)})
+    for k, (name, _value) in enumerate(BF16_LANES))
+# The free sample under every FPCR bit the base profile also has, and the
+# FEAT_AFP controls: a word that reads none of them leaves the result the
+# free group records without the controls.
+FREE_AFP_FPCRS = (("FPCR RZ FZ DN AH NEP FIZ", RZ | FZ | DN | AH | NEP | FIZ),)
+
 
 @dataclass
 class Draft:
@@ -439,9 +496,16 @@ def afp_host_drafts() -> tuple[Draft, ...]:
             out.append(Draft("afp", f"{name}, {fpcr_name}", word, fpcr,
                              corners, BASE + ("afp",) + extra))
     for word, name, extra in BF16_WORDS:
-        for fpcr_name, fpcr in (("FPCR default", 0), ("FPCR RZ", RZ)):
-            out.append(Draft("afp", f"{name}, {fpcr_name}", word, fpcr,
-                             corners, BASE + extra))
+        for fpcr_name, fpcr in BF16_FPCRS:
+            for fill_name, fill in BF16_FILLS:
+                out.append(Draft("afp", f"{name}, {fpcr_name}, {fill_name}",
+                                 word, fpcr, fill, BASE + extra))
+    for word, name in FREE:
+        for fpcr_name, fpcr in FREE_AFP_FPCRS:
+            for fill_name, fill in FILLS:
+                out.append(Draft("afp", f"{name}, {fpcr_name}, {fill_name}",
+                                 word, fpcr, fill,
+                                 native_of(name) + ("afp",)))
     return tuple(out)
 
 

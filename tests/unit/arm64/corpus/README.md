@@ -421,8 +421,11 @@ authors the `arm64-fp-environment` records: `users`, every lowered SIMD&FP class
 that reads FPCR or writes FPSR (the saturating integer words set FPSR.QC), and
 `free`, a sample of the classes that do neither, which the host leaves FPSR
 alone for. Any arm64 Mac records them, twice from clean directories with
-identical responses; the cases of the optional `afp` group need FEAT_AFP or
-FEAT_BF16, and a host with both adds them through a second request. The
+identical responses; the cases of the `afp` group need FEAT_AFP or FEAT_BF16,
+and a host with both records them through a second request. They show that
+FPCR.NEP changes the scalar FABS and FNEG, that the free sample ignores FPCR.AH,
+NEP and FIZ, and that the BFloat16 conversions follow the rounding mode, the
+flush and the flags. The
 estimate words (FRECPE, FRSQRTE) are left out, since FEAT_RPRES, which the
 host decides, changes their result. The expectation is the host's, never an
 engine's, and `arm64-instruction-corpus-fp-environment` re-derives everything
