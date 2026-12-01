@@ -26,7 +26,9 @@
  * For each of the sizes 240x400, 241x400 and 240x320 (an odd width has a row padded to the pixel stride) a buffer
  * with the usage GPU_SAMPLED_IMAGE | GPU_FRAMEBUFFER is checked for:
  *
- *  - supported, allocated, and described with the format and the size that were asked for;
+ *  - supported, allocated, and described with the format, the size, the layer count and the usage that were asked
+ *    for, at the stride of the four-byte plane that backs the buffer: a row of four bytes a pixel, padded to
+ *    16 bytes (240, 244 and 240 pixels for the sizes below);
  *  - an OpenGL ES texture over it whose internal format is GL_RGB8, by glEGLImageTargetTexture2DOES and by
  *    glEGLImageTargetTexStorageEXT where the driver offers it;
  *  - a complete framebuffer over the texture, and over a renderbuffer, and a clear whose alpha is below one that
@@ -280,6 +282,14 @@ bool importBuffer(const Gl& g, AHardwareBuffer* buffer, uint32_t width, uint32_t
     glBindFramebuffer(GL_FRAMEBUFFER, im->framebuffer);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, im->texture, 0);
     return true;
+}
+
+// The row stride in pixels that the allocator reports for a buffer of `width`: the buffer is backed by a four-byte
+// pixel, and the row of it is padded to 16 bytes. A stride of three bytes a pixel (241 for a width of 241) would put
+// a row that a consumer indexes at the wrong place.
+uint32_t expectedStride(uint32_t width) {
+    const uint32_t rowBytes = (width * 4 + 15) / 16 * 16;
+    return rowBytes / 4;
 }
 
 bool closeTo(int got, int want) {
@@ -626,11 +636,15 @@ void checkBuffer(const Gl* g, uint32_t width, uint32_t height) {
     note("described %ux%u layers %u format %u usage 0x%llx stride %u", described.width, described.height,
          described.layers, described.format, static_cast<unsigned long long>(described.usage), described.stride);
     snprintf(name, sizeof name, "described-%ux%u", width, height);
-    snprintf(why, sizeof why, "described %ux%u format %u stride %u, wanted %ux%u format %u and a stride of at least "
-             "the width", described.width, described.height, described.format, described.stride, width, height,
-             kFormat);
-    verdict(described.width == width && described.height == height && described.format == kFormat &&
-                    described.stride >= width,
+    snprintf(why, sizeof why,
+             "described %ux%u layers %u format %u usage 0x%llx stride %u, wanted %ux%u layers 1 format %u usage 0x%llx "
+             "and a stride of %u (a four-byte row padded to 16 bytes)",
+             described.width, described.height, described.layers, described.format,
+             static_cast<unsigned long long>(described.usage), described.stride, width, height, kFormat,
+             static_cast<unsigned long long>(kGpuUsage), expectedStride(width));
+    verdict(described.width == width && described.height == height && described.layers == 1 &&
+                    described.format == kFormat && described.usage == kGpuUsage &&
+                    described.stride == expectedStride(width),
             name, why);
 
     if (g) {
