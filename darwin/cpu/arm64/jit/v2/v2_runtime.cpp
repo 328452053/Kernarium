@@ -221,6 +221,14 @@ std::uint64_t terminal(::uml::cpu::arm64::CpuState *cpu, ::uml::memory::Tlb *tlb
 		cpu->pc += sizeof(std::uint32_t);
 		return pack_jit_result(Event::continued, 1);
 	}
+	case Helper::mops:
+		/* The legacy backend's helper, for the stage alone: the prologue
+		 * formats the registers, the epilogue transfers and restarts. */
+		return uml_arm64_jit_execute_mops(cpu, tlb, site->instruction, 1U);
+	case Helper::mops_sequence:
+		/* The prologue, the main stage and the epilogue, which retires
+		 * the first two before it faults. */
+		return uml_arm64_jit_execute_mops(cpu, tlb, site->instruction, 3U);
 	case Helper::fatal:
 		break;
 	}

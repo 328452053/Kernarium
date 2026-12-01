@@ -184,12 +184,17 @@ event: the system call resumes after the SVC, the breakpoint at the BRK, both
 retire, and a unit whose entry charge fails runs neither), IC IVAU (it ends its
 unit in the terminal exit of a helper that publishes the code change of its
 address and leaves the PC after it, and an address nothing maps is the note
-the entry loop turns into a fault at the word), every HINT word (a NOP for a guest with none of the
+the entry loop turns into a fault at the word), FEAT_MOPS (the prologue and the
+epilogue of CPY, CPYF and SET end their unit in the terminal exit of the legacy
+backend's helper, a prologue followed by the main stage and epilogue of its
+operation is one call of it, the main stage is no code, and the sequence is
+never split by the length of a unit), every HINT word (a NOP for a guest with none of the
 extensions they belong to, as the legacy backend lowers them), the prefetches
 PRFM and PRFUM in the forms it lowers (a NOP too), and the branches. A unit is a superblock of at most 64
 instructions: it goes on past a conditional branch, up to the sixth, and ends
 after B, BL, BR, BLR, RET, a conditional branch that is always taken, a write
-to FPCR (the mode its following words run in), SVC, BRK and IC IVAU, a word it does
+to FPCR (the mode its following words run in), SVC, BRK, IC IVAU and a FEAT_MOPS
+prologue or epilogue, a word it does
 not lower and the end of the fetched words. The taken side of a forward conditional is a
 linked exit refunding what the unit did not run; a branch to an earlier
 instruction of the unit is a back-edge that charges the passes it repeats and
@@ -305,7 +310,7 @@ a unit's entry test, the dispatches that begin under a held reservation with
 what they retired, by whether the unit has stores, the dispatches a v2
 executor hands to the legacy backend and the compiles that find a word v2 does
 not lower at a unit's start (by the class of the word: SVC, BRK, CRC32, IC IVAU,
-FEAT_MOPS, any other), with a reporter that
+FEAT_MOPS, NZCV, DC CVAU, CVAC and CIVAC, any other), with a reporter that
 writes their sum over the process's executors to stderr as one `JITMEAS` line
 every ten seconds, at exit and on `SIGUSR1` (a `snap` line, with the
 instructions and cycles the process has retired where the OS reports them). It is the build for a phone measurement and

@@ -382,7 +382,8 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
             v2_density
             v2_fallback
             v2_hint
-            v2_integer)
+            v2_integer
+            v2_mops)
         set(_jit_test_objects ${UML_ARM64_RUNTIME_TEST_OBJECTS})
         if(JIT_TEST STREQUAL "cache_validation" OR
            JIT_TEST STREQUAL "a64_indirect_targets" OR
@@ -399,6 +400,7 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
            JIT_TEST STREQUAL "v2_fallback" OR
            JIT_TEST STREQUAL "v2_hint" OR
            JIT_TEST STREQUAL "v2_integer" OR
+           JIT_TEST STREQUAL "v2_mops" OR
            JIT_TEST STREQUAL "exclusive_run_contention")
             set(_jit_test_objects ${UML_ARM64_RUNTIME_DIAGNOSTIC_TEST_OBJECTS})
         endif()
@@ -409,7 +411,8 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
             exclusive_run_contention
             v2_executor v2_memory v2_fp v2_ordered v2_system v2_exclusive
             v2_chain v2_superblock v2_smc_fuzz v2_budget v2_fallback v2_hint
-            v2_integer)
+            v2_integer
+            v2_mops)
         target_compile_definitions(uml_arm64_jit_${JIT_DIAGNOSTIC_TEST}_tests
             PRIVATE UML_JIT_RUNTIME_DIAGNOSTICS=1)
     endforeach()

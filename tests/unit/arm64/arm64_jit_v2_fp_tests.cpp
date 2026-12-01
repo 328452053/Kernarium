@@ -658,9 +658,12 @@ void the_access_lowering_decision_is_the_legacy_backends_over_the_class()
 	const auto check = [&](std::uint32_t word) {
 		const bool v2_lowers = v2::lowers(word);
 		const auto legacy = legacy_translation(word);
-		if (v2_lowers && !legacy.translated)
+		/* A word that ends a block (a FEAT_MOPS prologue or epilogue) is
+		 * translated alone. */
+		const bool translated = legacy.translated || legacy_translates_alone(word);
+		if (v2_lowers && !translated)
 			std::fprintf(stderr, "v2 lowers %08x, legacy does not\n", word);
-		require(!v2_lowers || legacy.translated);
+		require(!v2_lowers || translated);
 		if (ordinary_access_word(word)) {
 			if (v2_lowers != legacy.translated)
 				std::fprintf(stderr, "decisions differ at %08x\n", word);
