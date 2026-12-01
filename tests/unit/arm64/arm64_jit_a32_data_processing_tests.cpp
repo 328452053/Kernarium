@@ -11,6 +11,7 @@
 
 #include "cpu/arm64/aarch32/semantics_exit_counters.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -361,6 +362,220 @@ void parallel_arithmetic() {
   require(aarch32::a32_library_exit_total() == 0U);
 }
 
+// ---------------------------------------------------------------------------
+// Register-controlled shifts. Every amount of the register's low byte (the
+// bits above it are noise) for each shift type, in every form that shifts its
+// operand by a register without setting flags, with the guest's flags live in
+// the host (a compare before the shift) and with them in memory (the shift
+// opens the block). The flags a shift leaves alone must reach the
+// instructions after it, and the lowering of the live case must not touch the
+// host flags.
+
+/* The shift types in the instruction's type field (2 is ASR). */
+constexpr unsigned type_lsl = 0, type_lsr = 1, type_ror = 3;
+
+/* Whether a word is `mrs xN, nzcv` or `msr nzcv, xN`. */
+bool reads_host_flags(std::uint32_t word) {
+  return (word & 0xffff'ffe0U) == 0xd53b'4200U;
+}
+bool writes_host_flags(std::uint32_t word) {
+  return (word & 0xffff'ffe0U) == 0xd51b'4200U;
+}
+
+struct ShiftForm final {
+  const char *name;
+  std::uint32_t (*word)(unsigned type);
+};
+
+constexpr ShiftForm shift_forms[] = {
+    {"mov", [](unsigned t) { return a32_dp_rsr(14, ref::DpOp::mov, false, 2, 0, 3, t, 4); }},
+    {"movne", [](unsigned t) { return a32_dp_rsr(1, ref::DpOp::mov, false, 2, 0, 3, t, 4); }},
+    {"mvn", [](unsigned t) { return a32_dp_rsr(14, ref::DpOp::mvn, false, 2, 0, 3, t, 4); }},
+    {"add", [](unsigned t) { return a32_dp_rsr(14, ref::DpOp::add, false, 2, 1, 3, t, 4); }},
+    {"adds", [](unsigned t) { return a32_dp_rsr(14, ref::DpOp::add, true, 2, 1, 3, t, 4); }},
+    {"adc", [](unsigned t) { return a32_dp_rsr(14, ref::DpOp::adc, false, 2, 1, 3, t, 4); }},
+    {"rsbcs", [](unsigned t) { return a32_dp_rsr(2, ref::DpOp::rsb, false, 2, 1, 3, t, 4); }},
+    {"eor", [](unsigned t) { return a32_dp_rsr(14, ref::DpOp::eor, false, 2, 1, 3, t, 4); }},
+};
+
+void register_shift_amounts_a32() {
+  Fixture fixture{0x1a32'0302, 4};
+  Random random{0x5b1f'7a11};
+  constexpr std::uint32_t operands[] = {0x8000'0001U, 0xfedc'ba98U, 0x7fff'ffffU,
+                                        1U, 0U};
+  const auto compare = a32_dp_reg(14, ref::DpOp::cmp, true, 0, 6, 7, 0, 0);
+  std::size_t offset = 0;
+  for (const auto &form : shift_forms) {
+    for (unsigned type = type_lsl; type <= type_ror; ++type) {
+      for (const bool live : {true, false}) {
+        std::vector<std::uint32_t> words;
+        if (live)
+          words.push_back(compare);
+        words.push_back(form.word(type));
+        // The flags after the shift are read by a conditional move and by the
+        // exit, which publishes them.
+        words.push_back(a32_dp_imm(1, ref::DpOp::mov, false, 8, 0, 1));
+        for (std::size_t i = 0; i < words.size(); ++i)
+          fixture.code32(offset + 4 * i, {words[i]});
+        fixture.code32(offset + 4 * words.size(), {0xef00'0000U});
+        for (unsigned amount = 0; amount < 256; ++amount) {
+          for (const std::uint32_t noise : {0U, 0xabcd'ef00U}) {
+            ref::State initial;
+            for (unsigned i = 0; i < 15; ++i)
+              initial.r[i] = random.value();
+            initial.r[3] = operands[amount % std::size(operands)];
+            initial.r[4] = amount | noise;
+            initial.set_nzcv(static_cast<std::uint32_t>(random.next()));
+            // Equal and unequal compare operands both occur.
+            if (random.below(4) == 0)
+              initial.r[7] = initial.r[6];
+            const auto expected = reference_run(words, initial);
+            auto cpu = Fixture::task(false, offset);
+            load_state(cpu, initial);
+            const auto result = fixture.run(cpu);
+            require(result.reason == ExitReason::system_call);
+            if (!state_matches(cpu, expected)) {
+              std::fprintf(stderr,
+                           "register shift %s type %u amount %u noise %08x live %d\n",
+                           form.name, type, amount, noise, live ? 1 : 0);
+              report_state(cpu, expected, words, words.size(), initial,
+                           "register shift");
+              std::abort();
+            }
+          }
+        }
+        offset += 64;
+      }
+    }
+  }
+}
+
+/* The T32 forms, LSL.W, LSR.W, ASR.W and ROR.W by register, after a compare. */
+void register_shift_amounts_t32() {
+  Fixture fixture{0x1a32'0303, 4};
+  Random random{0x5b1f'7a12};
+  const auto compare = a32_dp_reg(14, ref::DpOp::cmp, true, 0, 6, 7, 0, 0);
+  std::size_t offset = 0;
+  for (unsigned type = type_lsl; type <= type_ror; ++type) {
+    for (const bool live : {true, false}) {
+      std::vector<std::uint16_t> halves;
+      if (live)
+        halves.push_back(0x42be); // cmp r6, r7
+      // lsl.w, lsr.w, asr.w or ror.w r2, r3, r4
+      halves.push_back(static_cast<std::uint16_t>(0xfa03U | type << 5));
+      halves.push_back(0xf204);
+      halves.push_back(0xdf00); // svc #0
+      for (std::size_t i = 0; i < halves.size(); ++i)
+        fixture.code16(offset + 2 * i, {halves[i]});
+      for (unsigned amount = 0; amount < 256; ++amount) {
+        ref::State initial;
+        for (unsigned i = 0; i < 15; ++i)
+          initial.r[i] = random.value();
+        initial.r[3] = random.value();
+        initial.r[4] = amount | (random.below(2) != 0 ? 0x1234'5600U : 0U);
+        initial.set_nzcv(static_cast<std::uint32_t>(random.next()));
+        auto expected = initial;
+        if (live)
+          a32_reference_step(expected, compare);
+        expected.r[2] = ref::shift_c(initial.r[3], static_cast<ref::Shift>(type),
+                                     initial.r[4] & 0xffU, false)
+                            .value;
+        auto cpu = Fixture::task(true, offset);
+        load_state(cpu, initial);
+        const auto result = fixture.run(cpu);
+        require(result.reason == ExitReason::system_call);
+        if (!state_matches(cpu, expected)) {
+          std::fprintf(stderr, "t32 register shift type %u amount %u live %d\n",
+                       type, amount, live ? 1 : 0);
+          report_state(cpu, expected, {}, 0, initial, "t32 register shift");
+          std::abort();
+        }
+      }
+      offset += 64;
+    }
+  }
+}
+
+/* A shift between a compare and the branch on its flags: the compare's flags
+ * stay in the host, the branch is a side exit that publishes them, and the
+ * fall-through reads them again. One instruction at a time gives the same
+ * state. */
+void register_shift_between_compare_and_branch() {
+  Fixture fixture{0x1a32'0304, 4};
+  // cmp r6, r7; lsr r2, r3, r4; beq to the svc; mov r8, #1; movne r9, #2; svc
+  fixture.code32(0, {0xe156'0007U, 0xe1a0'2433U, 0x0a00'0001U, 0xe3a0'8001U,
+                     0x13a0'9002U, 0xef00'0000U});
+  for (const bool equal : {true, false}) {
+    for (const unsigned amount : {0U, 1U, 31U, 32U, 33U, 255U}) {
+      auto start = Fixture::task(false);
+      start.registers[3] = 0x9abc'def1U;
+      start.registers[4] = amount | 0xff00U;
+      start.registers[6] = 5;
+      start.registers[7] = equal ? 5U : 6U;
+      start.registers[8] = 0x77;
+      start.registers[9] = 0x88;
+      const std::uint32_t shifted =
+          amount > 31U ? 0U : static_cast<std::uint32_t>(start.registers[3]) >> amount;
+      auto whole = start;
+      const auto result = fixture.run(whole);
+      require(result.reason == ExitReason::system_call);
+      require(whole.registers[2] == shifted);
+      require(whole.registers[8] == (equal ? 0x77U : 1U));
+      require(whole.registers[9] == (equal ? 0x88U : 2U));
+      // The compare's flags: r6 - r7.
+      require((whole.nzcv & 0xf000'0000U) == (equal ? (flag_z | flag_c) : flag_n));
+      auto stepped = start;
+      for (unsigned step = 0; step < 16; ++step) {
+        const auto one = fixture.run(stepped, 1, true);
+        if (one.reason != ExitReason::single_step) {
+          require(one.reason == ExitReason::system_call);
+          break;
+        }
+        require(step + 1U < 16U);
+      }
+      for (unsigned i = 0; i < 15; ++i)
+        require(stepped.registers[i] == whole.registers[i]);
+      require((stepped.nzcv & 0xf000'0000U) == (whole.nzcv & 0xf000'0000U));
+    }
+  }
+}
+
+/* The lowering keeps the flags the compare left in the host, and uses the
+ * compare and select of the amount only where they are in memory. */
+void register_shift_keeps_host_flags() {
+  Fixture fixture{0x1a32'0305, 2};
+  constexpr std::uint32_t compare_w1_32 = 0x7100'803fU; // cmp w1, #32
+  const auto compile = [&](std::initializer_list<std::uint32_t> words) {
+    std::size_t index = 0;
+    for (const auto word : words)
+      fixture.code32(4 * index++, {word});
+    std::vector<std::byte> bytes(4 * index);
+    fixture.read_code(0, bytes);
+    return ::uml::cpu::arm64::jit::testing::compile_a32_block(
+        key::a32_key(code_base), bytes);
+  };
+  const auto count = [](const auto &compiled, auto predicate) {
+    return std::count_if(compiled.code.words.begin(), compiled.code.words.end(),
+                         predicate);
+  };
+  for (unsigned type = type_lsl; type <= type_ror; ++type) {
+    const auto shift = a32_dp_rsr(14, ref::DpOp::mov, false, 2, 0, 3, type, 4);
+    // With the flags live: no read of the host flags but the exit's flush,
+    // no write, no compare of the amount.
+    const auto live =
+        compile({a32_dp_reg(14, ref::DpOp::cmp, true, 0, 6, 7, 0, 0), shift,
+                 0x13a0'5001U, 0xef00'0000U});
+    require(live.code.guest_instructions == 4);
+    require(count(live, reads_host_flags) == 1);
+    require(count(live, writes_host_flags) == 0);
+    require(count(live, [](std::uint32_t w) { return w == compare_w1_32; }) == 0);
+    // With them in memory the compare and select of LSL and LSR stay.
+    const auto memory = compile({shift, 0xef00'0000U});
+    require(count(memory, [](std::uint32_t w) { return w == compare_w1_32; }) ==
+            (type == type_lsl || type == type_lsr ? 1 : 0));
+  }
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -369,7 +584,18 @@ int main(int argc, char **argv) {
   unsigned programs = 600;
   if (argc > 1)
     programs = static_cast<unsigned>(std::atoi(argv[1]));
+  // A second argument selects the register-shift rows (bits 0 to 3).
+  const unsigned rows =
+      argc > 2 ? static_cast<unsigned>(std::strtoul(argv[2], nullptr, 0)) : 15U;
   a32_random_sequences(0x1a32'0100, 0x1234'5678'9abcULL, programs, 24);
+  if ((rows & 1U) != 0U)
+    register_shift_amounts_a32();
+  if ((rows & 2U) != 0U)
+    register_shift_amounts_t32();
+  if ((rows & 4U) != 0U)
+    register_shift_between_compare_and_branch();
+  if ((rows & 8U) != 0U)
+    register_shift_keeps_host_flags();
   parallel_arithmetic();
   std::puts("arm64-jit-a32-data-processing: ok");
   return 0;

@@ -151,29 +151,48 @@ unsigned A32Compiler::shift_value(unsigned source, SRType type,
   return source;
 }
 
-/* out = rm shifted by the low byte of rs, for the register-controlled forms;
- * clobbers x0, x1 and the host flags. */
+/* out = rm shifted by the low byte of rs, for the register-controlled forms
+ * that set no flags; clobbers x0 and x1. The host's own variable shifts take
+ * the amount modulo 32, so the amounts of 32 and more (bits 5 to 7 of the
+ * byte) need a mask or a clamp, and building it from the amount's bits keeps
+ * the host flags alone: the guest's, where they are live in the host, stay
+ * there instead of taking the round trip through CpuState that a compare
+ * costs. Where they are in memory already the compare and select are one
+ * instruction shorter, so LSL and LSR keep them. */
 void A32Compiler::shift_by_register(unsigned out, unsigned rm, unsigned rs,
                                     SRType type) {
-  clobber_flags();
-  emit(enc::and_i(temp1, rs, *enc::logical_immediate_field(0xffU)));
+  const auto high_bits = *enc::logical_immediate_field(0xe0U);
   switch (type) {
   case SRType::LSL:
   case SRType::LSR:
-    emit(type == SRType::LSL ? enc::lslv(temp0, rm, temp1)
-                             : enc::lsrv(temp0, rm, temp1));
-    emit(enc::cmp_i(temp1, 32));
-    emit(enc::csel(out, temp0, 31, enc::lo));
+    if (snapshot_flags() == GuestFlagsState::memory) {
+      emit(enc::and_i(temp1, rs, *enc::logical_immediate_field(0xffU)));
+      emit(type == SRType::LSL ? enc::lslv(temp0, rm, temp1)
+                               : enc::lsrv(temp0, rm, temp1));
+      emit(enc::cmp_i(temp1, 32));
+      emit(enc::csel(out, temp0, 31, enc::lo));
+      break;
+    }
+    // The result is zero where the amount has a bit set among 5 to 7.
+    emit(type == SRType::LSL ? enc::lslv(temp0, rm, rs)
+                             : enc::lsrv(temp0, rm, rs));
+    emit(enc::and_i(temp1, rs, high_bits));
+    emit(enc::sub(temp1, 31, temp1));
+    emit(enc::asr_i(temp1, temp1, 31));
+    emit(enc::bic(out, temp0, temp1));
     break;
   case SRType::ASR:
-    emit(enc::movz(temp0, 31));
-    emit(enc::cmp_i(temp1, 31));
-    emit(enc::csel(temp1, temp1, temp0, enc::lo));
-    emit(enc::asrv(out, rm, temp1));
+    // An amount of 32 or more shifts by 31: all ones, which the host takes
+    // modulo 32, replaces it.
+    emit(enc::and_i(temp0, rs, high_bits));
+    emit(enc::sub(temp0, 31, temp0));
+    emit(enc::asr_i(temp0, temp0, 31));
+    emit(enc::orr(temp0, temp0, rs));
+    emit(enc::asrv(out, rm, temp0));
     break;
   case SRType::ROR:
   case SRType::RRX:
-    emit(enc::rorv(out, rm, temp1));
+    emit(enc::rorv(out, rm, rs));
     break;
   }
 }
