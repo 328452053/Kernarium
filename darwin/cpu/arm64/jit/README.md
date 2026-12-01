@@ -297,6 +297,14 @@ family's lowering; these contracts span them.
   opens no reservation. The tracked-store variant fuses the same runs in a
   window of scratch hosts (`a32_compiler_exclusive.cpp` says what fuses and
   what it declines).
+- Every dispatch holds the block store publication, so a chain runs on from a
+  block without stores into one with stores. While a vCPU holds a reservation
+  a dispatch that begins at a block with stores runs its tracked-store variant,
+  and one that begins at a block without runs a chain that links to no block
+  with stores. A load-exclusive or store-exclusive the lowering leaves to the
+  semantic library never runs inside the publication, since its helper waits
+  for every other vCPU's: the block ends (`deferred_exclusive_instruction`) and
+  the executor runs the instruction once the publication has ended.
 - What the lowering declines leaves the block through
   `uml_arm64_jit_a32_execute`, a terminal helper that runs the one instruction
   in the AArch32 semantic library over the TLB, with the library's fault

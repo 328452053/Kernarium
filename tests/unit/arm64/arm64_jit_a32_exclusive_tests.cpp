@@ -11,14 +11,17 @@
  * path reaches a store-exclusive without a new load still ends. */
 #include "arm64_jit_a32_test_support.hpp"
 #include "runtime_test_route.hpp"
+#include "watchdog.hpp"
 
 #include "cpu/arm64/aarch32/semantics_exit_counters.hpp"
 #include "cpu/arm64/jit/jit_cache_geometry.hpp"
 #include "cpu/arm64/jit/jit_exclusive_run.hpp"
+#include "cpu/arm64/jit/jit_publication.hpp"
 #include "cpu/arm64/jit/jit_executor.hpp"
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
@@ -800,6 +803,10 @@ void two_threads_through_kuser_cmpxchg(unsigned long generation) {
     }
     ++done;
   };
+  /* A helper that waited for the other vCPU's publication inside its own
+   * would never end; the watchdog turns that into a failure. */
+  uml::testing::Watchdog watchdog{"two vCPUs through the kuser helper",
+                                  std::chrono::seconds{90}};
   BigThread first{worker};
   BigThread second{worker};
   go = true;
@@ -1820,6 +1827,149 @@ void tracked_variant_has_the_blocks_stores(unsigned long generation) {
   }
 }
 
+/* Every dispatch holds the store publication, so a chain that begins at a
+ * block without stores runs on into one with stores: `mov; b` into a loop that
+ * stores. Once both are translated and linked, the whole pass is one dispatch.
+ * Mutant: a dispatch holds the publication only for a block that has stores,
+ * so the entry block's chain cannot link to the loop and ends after two
+ * instructions. */
+void store_free_entry_chains_into_stores(unsigned long generation) {
+  Fixture fixture{generation};
+  constexpr std::size_t loop_offset = 0x100;
+  constexpr int loop_word = loop_offset / 4;
+  fixture.code32(0, {0xe3a0'1005U, // mov r1, #5
+                     arm_branch(14, 1, loop_word)});
+  fixture.code32(loop_offset,
+                 {0xe580'1000U,  // str r1, [r0]
+                  0xe254'4001U,  // subs r4, r4, #1
+                  arm_branch(ne, loop_word + 2, loop_word), arm_svc});
+  Stepper stepper{fixture, Fixture::task(false).pc};
+  const auto pass = [&] {
+    auto cpu = Fixture::task(false);
+    cpu.registers[0] = data_base;
+    cpu.registers[4] = 20;
+    unsigned dispatches = 0;
+    auto event = EngineEvent::continued;
+    while (event == EngineEvent::continued && dispatches < 100U) {
+      event = stepper.block(cpu);
+      ++dispatches;
+    }
+    require(event == EngineEvent::system_call);
+    require(cpu.registers[4] == 0U && fixture.read32(0) == 5U);
+    return dispatches;
+  };
+  require(pass() >= 2U); // both blocks are translated on the way
+  for (unsigned round = 0; round < 3U; ++round) {
+    fixture.data32(0, 0);
+    require(pass() == 1U);
+  }
+}
+
+/* The same chain while another vCPU holds a reservation on the word it
+ * stores to: the dispatch begins at the block without stores, which then runs
+ * a chain that does not link to the block with stores, so the store runs as
+ * its tracked-store variant and ends the holder's reservation. Its
+ * store-exclusive fails and writes nothing.
+ * Mutant: the chain of a block without stores links to the untracked block
+ * while a reservation is held; the store is not recorded and the holder's
+ * store-exclusive succeeds. */
+void store_free_entry_under_a_reservation_tracks_the_store(
+    unsigned long generation) {
+  Fixture fixture{generation};
+  constexpr std::size_t loop_offset = 0x100;
+  constexpr int loop_word = loop_offset / 4;
+  constexpr std::size_t holder_offset = 0x200;
+  fixture.code32(0, {0xe3a0'1005U, // mov r1, #5
+                     arm_branch(14, 1, loop_word)});
+  fixture.code32(loop_offset, {0xe588'1000U, arm_svc}); // str r1, [r8]
+  fixture.code32(holder_offset, {0xe198'4f9fU,          // ldrex r4, [r8]
+                                 0xe598'5000U,          // ldr r5, [r8]
+                                 arm_svc});
+  constexpr std::size_t store_offset = 0x300;
+  fixture.code32(store_offset, {0xe188'3f96U,           // strex r3, r6, [r8]
+                                arm_svc});
+  fixture.data32(64, 9);
+  Stepper writer{fixture, Fixture::task(false).pc};
+  const auto write_once = [&] {
+    auto cpu = Fixture::task(false);
+    cpu.registers[8] = data_base + 64U;
+    for (unsigned dispatch = 0; dispatch < 10U; ++dispatch)
+      if (writer.block(cpu) == EngineEvent::system_call)
+        return;
+    require(false);
+  };
+  // Without a reservation the two blocks are translated and linked.
+  for (unsigned round = 0; round < 3U; ++round)
+    write_once();
+  // The store writes the value the word holds, which ends a reservation all
+  // the same, so only the store's record can tell the holder.
+  require(fixture.read32(64) == 5U);
+
+  auto holder = Fixture::task(false, holder_offset);
+  holder.registers[8] = data_base + 64U;
+  holder.registers[6] = 0x77;
+  Stepper holding{fixture, holder.pc};
+  require(holding.block(holder) == EngineEvent::continued);
+  require(holding.executed == 1U && holder.exclusive_size == 4U);
+  write_once();
+  require(fixture.read32(64) == 5U);
+  holder.pc = key::a32_key(code_base + store_offset);
+  const auto stored = holding.block(holder);
+  require(stored == EngineEvent::continued ||
+          stored == EngineEvent::system_call);
+  require(holder.registers[3] == 1U && fixture.read32(64) == 5U);
+}
+
+/* The helper of a load-exclusive the block hands back waits for every other
+ * vCPU's open store publication, so it must not run inside one of its own: two
+ * vCPUs in that state wait for each other for good. Another vCPU holds a
+ * publication open while a vCPU runs a block with a load-exclusive; once the
+ * helper is at the gate, the vCPU's own publication has ended.
+ * Mutant: a block without stores runs the helper inside the dispatch's
+ * publication, which the other vCPU finds open while the helper waits. */
+void exclusive_helper_waits_outside_the_publication(unsigned long generation) {
+  Fixture fixture{generation};
+  fixture.code32(0, {0xe198'4f9fU,  // ldrex r4, [r8]
+                     0xe598'5000U,  // ldr r5, [r8]
+                     arm_svc});
+  fixture.data32(64, 7);
+  using ::uml::cpu::arm64::JitBlockPublication;
+  using ::uml::cpu::arm64::JitStoreParticipant;
+  JitStoreParticipant other;
+  ::uml::cpu::arm64::register_jit_store_participant(other);
+  std::atomic<bool> go{false};
+  std::atomic<bool> loaded{false};
+  BigThread worker{[&] {
+    auto cpu = Fixture::task(false);
+    cpu.registers[8] = data_base + 64U;
+    Stepper stepper{fixture, cpu.pc};
+    while (!go.load())
+      std::this_thread::yield();
+    require(stepper.block(cpu) == EngineEvent::continued);
+    require(stepper.executed == 1U && cpu.exclusive_size == 4U &&
+            cpu.registers[4] == 7U);
+    loaded = true;
+  }};
+  bool open_at_the_gate = false;
+  {
+    JitBlockPublication publication{other};
+    go = true;
+    // The helper announces itself at the gate, and waits for `other`.
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds{20};
+    while (::uml::cpu::arm64::jit_exclusive_operation_phase.load() == 0U &&
+           !loaded.load() && std::chrono::steady_clock::now() < deadline)
+      std::this_thread::yield();
+    require(!loaded.load());
+    require(::uml::cpu::arm64::jit_exclusive_operation_phase.load() != 0U);
+    open_at_the_gate = ::uml::cpu::arm64::has_published_jit_store(&other);
+  }
+  worker.join();
+  ::uml::cpu::arm64::unregister_jit_store_participant(other);
+  require(loaded.load());
+  require(!open_at_the_gate);
+}
+
 } // namespace
 
 /* A 64-bit counter two threads increment with LDREXD, ADDS, ADC, STREXD, and
@@ -1924,6 +2074,9 @@ int main() {
   tracked_variant_fuses_the_run(0x1a32'0492, false);
   tracked_variant_fuses_the_run(0x1a32'0493, true);
   tracked_variant_has_the_blocks_stores(0x1a32'0494);
+  store_free_entry_chains_into_stores(0x1a32'04a0);
+  store_free_entry_under_a_reservation_tracks_the_store(0x1a32'04a1);
+  exclusive_helper_waits_outside_the_publication(0x1a32'04a2);
   std::puts("arm64-jit-a32-exclusive: ok");
   return 0;
 }

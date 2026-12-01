@@ -325,8 +325,11 @@ JitExecutor::Implementation::translate_a32_single(
   sample_dispatch();
 #endif
   std::uint32_t deferred_exclusive = 0;
-  const auto execute_native = [&](JitFunction function,
-                                  bool tracked_stores) -> Event {
+  /* `published` says that the dispatch holds the store publication, which a
+   * chain that goes on into a block with stores needs (a link to such a block
+   * requires it). */
+  const auto execute_native = [&](JitFunction function, bool tracked_stores,
+                                  bool published) -> Event {
 #if UML_JIT_RUNTIME_DIAGNOSTICS
     count_dispatch();
 #endif
@@ -336,7 +339,7 @@ JitExecutor::Implementation::translate_a32_single(
     if (tracked_stores)
       tracked_store_ranges_.fill({});
     std::uint8_t link_capabilities =
-        block->direct_memory_write_mask != 0
+        published || block->direct_memory_write_mask != 0
             ? link_capability(JitLinkCapability::store_publication)
             : std::uint8_t{0};
     JitChainState chain{
@@ -383,23 +386,34 @@ JitExecutor::Implementation::translate_a32_single(
     return event;
   };
 
-  if (block->direct_memory_write_mask == 0)
-    return execute_native(block->function, false);
+  /* Every dispatch holds the publication, so a block without stores may
+   * link to one with stores and the stores of a chain are always inside it.
+   * No exclusive helper runs inside it: a block hands the atomic it cannot
+   * run natively back (the deferred exclusive), which runs below once the
+   * publication has ended. While a reservation is held the stores of the
+   * blocks a chain reaches would have to be tracked, so a block with stores
+   * runs as its tracked variant, and one without runs after the publication
+   * as a chain that links to no block with stores. */
   Event event{};
   bool tracked_unavailable = false;
+  bool store_free_held = false;
   {
     JitBlockPublication publication{store_participant_,
                                     *cells.store_participant};
     if (!publication.needs_tracking()) {
-      event = execute_native(block->function, false);
+      event = execute_native(block->function, false, true);
+    } else if (block->direct_memory_write_mask == 0) {
+      store_free_held = true;
     } else {
       const auto tracked = tracked_store_function_a32(*block, memory);
       if (tracked == nullptr)
         tracked_unavailable = true;
       else
-        event = execute_native(tracked, true);
+        event = execute_native(tracked, true, true);
     }
   }
+  if (store_free_held)
+    event = execute_native(block->function, false, false);
   if (tracked_unavailable) {
     /* Nothing has executed: make progress with the first instruction as its
      * own translation. */

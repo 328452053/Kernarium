@@ -48,14 +48,12 @@ void A32Compiler::emit_cold_paths() {
       emit_slow_helper(cold);
       break;
     case ColdPath::Kind::exclusive_slow:
-      /* A block that publishes direct stores holds a publication for its
-       * whole invocation, and the serialized exclusive helper waits for
-       * every other vCPU's: two vCPUs could wait on each other. It runs
-       * after the executor ends this block's publication instead. */
-      if (direct_memory_write_mask_ != 0U)
-        emit_deferred_exclusive(cold);
-      else
-        emit_slow_helper(cold);
+      /* A dispatch holds the store publication for its whole invocation (a
+       * chain may reach a block with stores), and the serialized exclusive
+       * helper waits for every other vCPU's: two vCPUs could wait on each
+       * other. The helper runs after the executor ends the publication
+       * instead. */
+      emit_deferred_exclusive(cold);
       break;
     case ColdPath::Kind::exclusive_rollback:
       /* The run is discarded: nothing it computed is published (the label's
