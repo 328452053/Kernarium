@@ -858,6 +858,197 @@ void casp_is_illegal_where_the_guest_has_no_lse()
 	}
 }
 
+/* A retry loop on each backend with the executor's diagnostic limits: the
+ * state at the end is the same, and the count of the words retired is not
+ * (a first attempt may lose its reservation on either backend, and the loop
+ * then runs once more). */
+[[nodiscard]] Both both_retrying(const std::vector<std::uint32_t> &words,
+				 const arm64::CpuState &cpu, Cells memory,
+				 const JitExecutorDiagnosticsOptions &options,
+				 std::size_t blocks = 512)
+{
+	Both pair;
+	for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
+		Machine machine{next_generation++, words};
+		machine.put_data64(slot_offset, memory.low);
+		machine.put_data64(slot_offset + 8U, memory.high);
+		auto executor = make_executor(backend, 0, options);
+		auto state = cpu;
+		(backend == JitBackend::legacy ? pair.legacy : pair.v2) =
+			run(executor, machine, state, blocks);
+	}
+	require_same(pair.legacy, pair.v2, false);
+	return pair;
+}
+
+/* CASP compares both halves: a mismatch in either alone swaps nothing, and
+ * the registers of the compare pair take what the memory held, each half of
+ * it, at both widths. */
+void casp_with_one_half_different_swaps_nothing()
+{
+	for (const bool wide : {false, true}) {
+		for (const bool low_differs : {false, true}) {
+			const std::uint64_t low = wide ? 0x1111'2222'3333'4444ULL : 0x5555'6666ULL;
+			const std::uint64_t high = wide ? 0x5555'6666'7777'8888ULL : 0x7777'8888ULL;
+			const Cells memory = wide ? Cells{low, high} : Cells{(high << 32) | low, 0};
+			auto cpu = start();
+			cpu.registers[2] = low_differs ? low + 1U : low;
+			cpu.registers[3] = low_differs ? high : high + 1U;
+			cpu.registers[4] = 0xaaaa'bbbb'cccc'ddddULL;
+			cpu.registers[5] = 0x1234'5678'9abc'def0ULL;
+			const auto result = run_with(
+				{casp(wide, false, false, 2, 4, 1), system_call}, cpu, memory);
+			const auto &v2 = result.v2;
+			require(v2.event == Event::system_call);
+			require(v2.cpu.registers[2] == low);
+			require(v2.cpu.registers[3] == high);
+			require(v2.cpu.registers[4] == cpu.registers[4]);
+			require(v2.cpu.registers[5] == cpu.registers[5]);
+			require(data_word(v2, slot_offset, wide ? 8U : 4U) == low);
+			require(data_word(v2, slot_offset + (wide ? 8U : 4U), wide ? 8U : 4U) == high);
+			require_all_v2(v2);
+		}
+	}
+}
+
+/* CASP of memory it cannot use: an unmapped address, one not aligned across
+ * a sixteen-byte block, a page the guest may not write (even where the
+ * compare would fail: the access is a write). The fault is at the word, the
+ * word before it retired, and the registers and the memory are the program's;
+ * both backends report the same fault. */
+void casp_of_unusable_memory_faults_at_the_word()
+{
+	const auto add = add_sub_immediate(true, false, false, 8, 8, 1);
+	enum class Kind { unmapped, misaligned, read_only };
+	for (const auto kind : {Kind::unmapped, Kind::misaligned, Kind::read_only}) {
+		for (const bool wide : {false, true}) {
+			for (const bool match : {false, true}) {
+				const std::uint64_t low = wide ? 0x1111'2222'3333'4444ULL : 0x5555'6666ULL;
+				const std::uint64_t high = wide ? 0x5555'6666'7777'8888ULL : 0x7777'8888ULL;
+				const Cells memory = wide ? Cells{low, high} : Cells{(high << 32) | low, 0};
+				auto cpu = start();
+				cpu.registers[1] = kind == Kind::unmapped    ? unmapped
+						   : kind == Kind::misaligned ? slot + 12U
+									      : slot;
+				cpu.registers[2] = match ? low : low + 1U;
+				cpu.registers[3] = high;
+				cpu.registers[4] = 0xaaaa'bbbb'cccc'ddddULL;
+				cpu.registers[5] = 0x1234'5678'9abc'def0ULL;
+				const auto result = run_with(
+					{add, casp(wide, false, false, 2, 4, 1), system_call}, cpu, memory,
+					data_pages, kind != Kind::read_only);
+				const auto &v2 = result.v2;
+				require(v2.event == Event::memory_fault);
+				require(v2.cpu.pc == code_base + 4U);
+				require(v2.executed == 1U);
+				require(v2.cpu.registers[8] == cpu.registers[8] + 1U);
+				for (unsigned index = 2; index < 6; ++index)
+					require(v2.cpu.registers[index] == cpu.registers[index]);
+				require(data_word(v2, slot_offset) == memory.low);
+				require(data_word(v2, slot_offset + 8U) == memory.high);
+				require(v2.fault_alignment == (kind == Kind::misaligned));
+				if (kind != Kind::misaligned)
+					require(v2.fault_access == uml::memory::Access::write);
+				if (kind == Kind::unmapped)
+					require(v2.fault_address == unmapped);
+				require_no_monitor(v2);
+				require_all_v2(v2);
+			}
+		}
+	}
+}
+
+/* The units of a fused run lowered again from a prefix of their words, down
+ * to one word: the run is split, its pair is the unfused pair of the helper
+ * (a terminal exit), and the program completes its pair once per pass, at
+ * every size of the builder, as the legacy backend does. Some size splits it
+ * and some keeps it fused, so the rows see both. */
+void a_relower_that_splits_a_fused_run_completes_its_pair()
+{
+	const std::vector<std::uint32_t> scalar{
+		add_sub_immediate(true, false, false, 8, 8, 1),
+		load_exclusive(3, false, 3, 1),
+		add_sub_immediate(true, false, false, 6, 3, 1),
+		store_exclusive(3, false, 5, 6, 1),
+		compare_branch(false, true, 5, -3),
+		system_call};
+	const std::vector<std::uint32_t> pair{
+		add_sub_immediate(true, false, false, 8, 8, 1),
+		load_pair_exclusive(true, false, 3, 4, 1),
+		add_sub_immediate(true, false, false, 3, 3, 1),
+		add_sub_immediate(true, false, false, 4, 4, 2),
+		store_pair_exclusive(true, false, 5, 3, 4, 1),
+		compare_branch(false, true, 5, -4),
+		system_call};
+	for (const auto *words : {&scalar, &pair}) {
+		bool split_seen = false;
+		bool fused_seen = false;
+		for (const std::size_t limit :
+		     {1U, 2U, 3U, 4U, 5U, 6U, 8U, 10U, 12U, 16U, 20U, 24U, 32U, 48U, 64U, 96U, 128U, 256U}) {
+			auto cpu = start();
+			cpu.registers[8] = 0;
+			const auto result = both_retrying(*words, cpu, {0x30, 0x40},
+							  {.v2_builder_words = limit});
+			const auto &v2 = result.v2;
+			require(v2.event == Event::system_call);
+			require(v2.cpu.registers[5] == 0);
+			require(v2.cpu.registers[8] == 1);
+			require(data_word(v2, slot_offset) == 0x31);
+			if (words == &pair)
+				require(data_word(v2, slot_offset + 8U) == 0x42);
+			require_no_monitor(v2);
+			const bool relowered = v2.v2_counts.prefix_relowers >= 1;
+			split_seen = split_seen || (relowered && v2.v2_counts.terminals >= 1);
+			fused_seen = fused_seen || (!relowered && v2.v2_counts.terminals == 0);
+		}
+		require(split_seen, "no size of the builder split the fused run");
+		require(fused_seen, "no size of the builder kept the run fused");
+	}
+}
+
+/* The cache recycled while units are linked: the links, the targets of the
+ * indirect branches and the records of the stubs are dropped with the
+ * units, and the units placed after it run the exclusives as the program
+ * says, for a fused run and for a pair no run fuses, in a chain of sections
+ * that each reach the next by a branch or by an indirect branch. */
+void a_recycle_with_live_links_keeps_the_exclusives_correct()
+{
+	constexpr std::size_t sections = 24;
+	const auto branch_next = std::uint32_t{0x1400'0001U};
+	const auto address_of_next = std::uint32_t{0x1000'0049U}; /* adr x9, .+8 */
+	const auto branch_x9 = std::uint32_t{0xd61f'0120U};       /* br x9 */
+	for (const bool fused : {true, false}) {
+		for (const bool indirect : {false, true}) {
+			std::vector<std::uint32_t> words;
+			for (std::size_t section = 0; section < sections; ++section) {
+				words.push_back(load_exclusive(3, false, 3, 1));
+				if (!fused)
+					words.push_back(load_x(9, 7));
+				words.push_back(add_sub_immediate(true, false, false, 6, 3, 1));
+				words.push_back(store_exclusive(3, false, 5, 6, 1));
+				words.push_back(compare_branch(false, true, 5, fused ? -3 : -4));
+				if (indirect)
+					words.insert(words.end(), {address_of_next, branch_x9});
+				else
+					words.push_back(branch_next);
+			}
+			words.push_back(system_call);
+			const auto result = both_retrying(words, start(), {0x30, 0},
+							  {.v2_unit_capacity = 5});
+			const auto &v2 = result.v2;
+			require(v2.event == Event::system_call);
+			require(v2.cpu.registers[5] == 0);
+			require(data_word(v2, slot_offset) == 0x30 + sections);
+			require(v2.v2_counts.unit_pool_resets >= 1,
+				"the table of units was never recycled");
+			require(v2.v2_counts.links >= 1 || v2.v2_counts.indirect_trains >= 1,
+				"no unit was linked before the recycle");
+			require(v2.v2_counts.refused == 0);
+			require_no_monitor(v2);
+		}
+	}
+}
+
 /* UDF is the guest's illegal instruction at the word, with nothing retired
  * for it; the words before it retired. */
 void udf_is_an_illegal_instruction_at_the_word()
@@ -969,6 +1160,10 @@ int main(int argc, char **argv)
 	ROW(two_vcpus_contending_for_a_word_lose_no_update);
 	ROW(casp_swaps_both_halves_in_every_register_mapping);
 	ROW(casp_is_illegal_where_the_guest_has_no_lse);
+	ROW(casp_with_one_half_different_swaps_nothing);
+	ROW(casp_of_unusable_memory_faults_at_the_word);
+	ROW(a_relower_that_splits_a_fused_run_completes_its_pair);
+	ROW(a_recycle_with_live_links_keeps_the_exclusives_correct);
 	ROW(udf_is_an_illegal_instruction_at_the_word);
 	ROW(a_load_exclusive_after_other_words_still_fuses_its_run);
 	ROW(single_stepping_a_loop_with_exclusives_completes_it);
