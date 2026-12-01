@@ -11,6 +11,7 @@
  */
 #include "arm64_jit_v2_rows.hpp"
 
+#include "cpu/arm64/detail/floating_integer_conversion.hpp"
 #include "cpu/arm64/jit/v2/v2_compiler.hpp"
 #include "cpu/arm64/jit/v2/v2_cssc.hpp"
 #include "cpu/arm64/jit/v2/v2_unit.hpp"
@@ -876,6 +877,63 @@ void fjcvtzs_gives_the_javascript_conversion_and_its_flags()
 	}
 }
 
+/* FJCVTZS with FPCR.FZ set: a subnormal operand is read as a zero of its own
+ * sign, so the result is 0, Z is the flag of that zero (clear for minus zero),
+ * and FPSR.IDC is set. Every other operand converts as with FZ clear, and
+ * neither the rounding mode nor a sticky flag already in FPSR changes the
+ * conversion, on a host whose word is right and one whose word needs the
+ * correction. */
+void fjcvtzs_under_flush_to_zero_reads_a_subnormal_as_zero()
+{
+	constexpr std::uint32_t flush_to_zero = 0x0100'0000U;
+	constexpr std::uint32_t denormal_flag = 0x80U;
+	/* The flags of an exception that FJCVTZS raises: Invalid Operation,
+	 * Inexact and Input Denormal. */
+	constexpr std::uint32_t raised = 0x91U;
+	for (const bool correct : {false, true}) {
+		auto profile = capability_profiles().front();
+		/* A host whose word sets Z for a flushed subnormal needs the unit's
+		 * correction; a profile that claims its word is right is a claim
+		 * such a machine cannot meet, and there is no program to run. */
+		if (correct && !profile.jscvt_subnormal_flags_correct)
+			continue;
+		profile.jscvt_subnormal_flags_correct = correct;
+		const uml::cpu::HostCapabilitiesScope scope{profile};
+		if (!profile.has(ArmFeature::jscvt))
+			continue;
+		for (const std::uint32_t rounding : {0U, 1U, 2U, 3U}) {
+			for (const std::uint32_t sticky : {0U, 0x9fU}) {
+				for (const auto bits : doubles) {
+					const bool subnormal = ((bits >> 52) & 0x7ffU) == 0U &&
+							       (bits & 0x000f'ffff'ffff'ffffULL) != 0U;
+					const auto fpcr = flush_to_zero | (rounding << 22);
+					/* The software engine's definition. */
+					const auto reference =
+						uml::cpu::arm64::detail::convert_floating_to_javascript_integer(
+							bits, fpcr);
+					auto cpu = fp_state(fpcr, sticky);
+					cpu.registers[5] = 0x1234;
+					std::memcpy(cpu.vectors[3].bytes.data(), &bits, sizeof(bits));
+					const auto result = both({add_x0_one, 0x1e7e'0065U,
+								  mrs_nzcv_x0 | 7U, svc}, cpu);
+					require(result.v2.event == Event::system_call);
+					require_v2_ran(result.v2, 4);
+					require(result.v2.cpu.registers[5] == reference.value);
+					const auto flags = static_cast<std::uint32_t>(result.v2.cpu.registers[7]);
+					require((flags & 0xb000'0000U) == 0);
+					require(((flags >> 30) & 1U) == (reference.sets_z ? 1U : 0U));
+					/* The flushed operand is the one that sets IDC, and the
+					 * flags that were set stay set. */
+					require(((result.v2.cpu.fpsr & denormal_flag) != 0U) ==
+						(subnormal || (sticky & denormal_flag) != 0U));
+					require((result.v2.cpu.fpsr & raised) ==
+						((sticky | reference.exceptions) & raised));
+				}
+			}
+		}
+	}
+}
+
 /* The correction is in the unit exactly where the host needs it. */
 void the_subnormal_correction_is_emitted_only_for_a_host_that_needs_it()
 {
@@ -1094,6 +1152,186 @@ void fcadd_and_fcmla_give_the_complex_arithmetic()
 	}
 }
 
+/* The lanes of the special-value rows of FCADD and FCMLA: the zeros, an
+ * ordinary pair, quiet and signalling NaNs (one with a payload, one
+ * negative), the infinities, a subnormal and the largest normal number, for
+ * the lane width of `size` (1 half, 2 single, 3 double). */
+[[nodiscard]] std::vector<std::uint64_t> special_lanes(unsigned size)
+{
+	switch (size) {
+	case 3:
+		return {0x0000'0000'0000'0000ULL, 0x8000'0000'0000'0000ULL, 0x3ff0'0000'0000'0000ULL,
+			0xbff8'0000'0000'0000ULL, 0x7ff8'0000'0000'0000ULL, 0x7ff8'0000'0000'0abcULL,
+			0x7ff0'0000'0000'0001ULL, 0xfff0'0000'0000'0001ULL, 0x7ff0'0000'0000'0000ULL,
+			0xfff0'0000'0000'0000ULL, 0x0000'0000'0000'0001ULL, 0x7fef'ffff'ffff'ffffULL,
+			0x4008'0000'0000'0000ULL};
+	case 2:
+		return {0x0000'0000U, 0x8000'0000U, 0x3f80'0000U, 0xbfc0'0000U, 0x7fc0'0000U,
+			0x7fc0'0abcU, 0x7f80'0001U, 0xff80'0001U, 0x7f80'0000U, 0xff80'0000U,
+			0x0000'0001U, 0x7f7f'ffffU, 0x4040'0000U};
+	default:
+		return {0x0000U, 0x8000U, 0x3c00U, 0xbe00U, 0x7e00U, 0x7e55U, 0x7c01U,
+			0xfc01U, 0x7c00U, 0xfc00U, 0x0001U, 0x7bffU, 0x4200U};
+	}
+}
+
+[[nodiscard]] unsigned lane_bytes(unsigned size)
+{
+	return size == 3U ? 8U : size == 2U ? 4U : 2U;
+}
+
+[[nodiscard]] Vector16 special_vector(unsigned size, std::size_t start, std::size_t stride)
+{
+	const auto pool = special_lanes(size);
+	const auto bytes = lane_bytes(size);
+	Vector16 vector{};
+	for (std::size_t lane = 0; lane < 16U / bytes; ++lane) {
+		const auto bits = pool[(start + lane * stride) % pool.size()];
+		std::memcpy(vector.data() + lane * bytes, &bits, bytes);
+	}
+	return vector;
+}
+
+[[nodiscard]] Vector16 lanes_of(unsigned size, std::initializer_list<std::uint64_t> bits)
+{
+	const auto bytes = lane_bytes(size);
+	Vector16 vector{};
+	std::size_t lane = 0;
+	for (const auto value : bits) {
+		std::memcpy(vector.data() + lane * bytes, &value, bytes);
+		++lane;
+	}
+	return vector;
+}
+
+[[nodiscard]] std::uint64_t lane_of(const arm64::CpuState &cpu, unsigned reg, unsigned size,
+				    std::size_t lane)
+{
+	std::uint64_t bits = 0;
+	std::memcpy(&bits, cpu.vectors[reg].bytes.data() + lane * lane_bytes(size), lane_bytes(size));
+	return bits;
+}
+
+/* One complex word on the vectors d, n and m (v0, v1 and v2) under an FPCR
+ * and an FPSR, on both backends, which must agree on everything. */
+[[nodiscard]] Both run_complex(const ComplexCase &c, const Vector16 &d, const Vector16 &n,
+			       const Vector16 &m, std::uint32_t fpcr, std::uint32_t fpsr)
+{
+	auto cpu = fp_state(fpcr, fpsr);
+	std::memcpy(cpu.vectors[0].bytes.data(), d.data(), 16);
+	std::memcpy(cpu.vectors[1].bytes.data(), n.data(), 16);
+	std::memcpy(cpu.vectors[2].bytes.data(), m.data(), 16);
+	auto result = both({add_x0_one, complex_word(c, 0, 1, 2), svc}, cpu);
+	require(result.v2.event == Event::system_call);
+	require_v2_ran(result.v2, 3);
+	return result;
+}
+
+/* FCADD and FCMLA on the values the exact-integer row avoids: the unit runs
+ * the host's word under the guest's FPCR, so NaNs (quiet and signalling),
+ * infinities, signed zeros, every rounding mode, flush to zero, the default
+ * NaN and sticky FPSR flags are the legacy backend's, and the few results
+ * the architecture fixes are checked by value. */
+void fcadd_and_fcmla_give_the_special_values_and_flags()
+{
+	if (!host_has(ArmFeature::fcma))
+		return;
+	constexpr std::uint32_t round_up = 1U << 22;
+	constexpr std::uint32_t round_down = 2U << 22;
+	constexpr std::uint32_t round_zero = 3U << 22;
+	constexpr std::uint32_t default_nan = 1U << 25;
+	constexpr std::uint32_t flush = (1U << 24) | (1U << 19);
+	/* Every word on rotating operands, under every environment. */
+	const std::uint32_t fpcrs[] = {0U, round_up, round_down, round_zero,
+				       default_nan | flush, default_nan | round_down};
+	for (const unsigned size : {1U, 2U, 3U}) {
+		if (size == 1U && !host_has(ArmFeature::fp16))
+			continue;
+		std::vector<ComplexCase> cases;
+		for (const bool full : {false, true}) {
+			if (size == 3U && !full)
+				continue;
+			for (const unsigned rotation : {1U, 3U})
+				cases.push_back({ComplexOp::add, rotation, false, 0, full, size});
+			for (const unsigned rotation : {0U, 1U, 2U, 3U}) {
+				cases.push_back({ComplexOp::multiply_accumulate, rotation, false, 0, full, size});
+				/* By element: half precision with the pair of a 64-bit
+				 * vector, or of a 128-bit one; single only on 128 bits. */
+				if (size == 1U)
+					cases.push_back({ComplexOp::multiply_accumulate, rotation, true,
+							 full ? 3U : 1U, full, size});
+				if (size == 2U && full)
+					cases.push_back({ComplexOp::multiply_accumulate, rotation, true, 1U,
+							 true, size});
+			}
+		}
+		for (const auto &c : cases) {
+			for (std::size_t set = 0; set < 3; ++set) {
+				const auto d = special_vector(size, 1 + set, 5);
+				const auto n = special_vector(size, 2 * set + 3, 7);
+				const auto m = special_vector(size, set + 5, 3);
+				for (const auto fpcr : fpcrs)
+					for (const std::uint32_t fpsr : {0U, 0x9fU}) {
+						const auto result = run_complex(c, d, n, m, fpcr, fpsr);
+						/* A flag that was set stays set. */
+						require((result.v2.cpu.fpsr & fpsr) == fpsr);
+					}
+			}
+		}
+	}
+	const auto one = 0x3ff0'0000'0000'0000ULL;
+	const auto snan = 0x7ff0'0000'0000'0001ULL;
+	const auto quiet_snan = 0x7ff8'0000'0000'0001ULL;
+	const auto indefinite = 0x7ff8'0000'0000'0000ULL;
+	const ComplexCase rotate_90{ComplexOp::add, 1, false, 0, true, 3};
+	const ComplexCase rotate_270{ComplexOp::add, 3, false, 0, true, 3};
+	const ComplexCase multiply_0{ComplexOp::multiply_accumulate, 0, false, 0, true, 3};
+	for (const std::uint32_t fpsr : {0U, 0x9fU}) {
+		/* A signalling NaN is quietened and raises Invalid Operation; with
+		 * the default NaN enabled it is the default NaN. */
+		const auto n = lanes_of(3, {snan, one});
+		const auto m = lanes_of(3, {one, one});
+		const auto d = lanes_of(3, {one, one});
+		auto result = run_complex(rotate_90, d, n, m, 0, fpsr);
+		require(lane_of(result.v2.cpu, 0, 3, 0) == quiet_snan);
+		require((result.v2.cpu.fpsr & 1U) != 0U);
+		require(lane_of(result.v2.cpu, 0, 3, 1) == 0x4000'0000'0000'0000ULL);
+		result = run_complex(rotate_90, d, n, m, default_nan, fpsr);
+		require(lane_of(result.v2.cpu, 0, 3, 0) == indefinite);
+		require((result.v2.cpu.fpsr & 1U) != 0U);
+		/* Infinity times zero is the default NaN and Invalid Operation; the
+		 * other lane is infinity, with no flag of its own. */
+		result = run_complex(multiply_0, lanes_of(3, {one, one}),
+				     lanes_of(3, {0x7ff0'0000'0000'0000ULL, one}),
+				     lanes_of(3, {0, one}), 0, fpsr);
+		require(lane_of(result.v2.cpu, 0, 3, 0) == indefinite);
+		require(lane_of(result.v2.cpu, 0, 3, 1) == 0x7ff0'0000'0000'0000ULL);
+		require((result.v2.cpu.fpsr & 1U) != 0U);
+		/* Signed zeros: minus zero plus plus zero is plus zero, and minus
+		 * zero only where rounding is toward minus infinity; minus zero
+		 * minus plus zero is minus zero in every mode. */
+		const auto minus_zero = 0x8000'0000'0000'0000ULL;
+		for (const auto fpcr : {0U, round_up, round_down, round_zero}) {
+			result = run_complex(rotate_270, d, lanes_of(3, {minus_zero, minus_zero}),
+					     lanes_of(3, {0, 0}), fpcr, fpsr);
+			require(lane_of(result.v2.cpu, 0, 3, 0) ==
+				(fpcr == round_down ? minus_zero : 0U));
+			require(lane_of(result.v2.cpu, 0, 3, 1) == minus_zero);
+			require((result.v2.cpu.fpsr & 0x1fU) == (fpsr & 0x1fU));
+		}
+		/* A sum that is not exact rounds as the mode says and sets Inexact:
+		 * one plus a quarter of a unit of the last place. */
+		const auto quarter_ulp = 0xbc90'0000'0000'0000ULL; /* minus 2^-54 */
+		for (const auto fpcr : {0U, round_up, round_down, round_zero}) {
+			result = run_complex(rotate_90, d, lanes_of(3, {one, 0}),
+					     lanes_of(3, {0, quarter_ulp}), fpcr, fpsr);
+			require(lane_of(result.v2.cpu, 0, 3, 0) ==
+				(fpcr == round_up ? one + 1U : one));
+			require((result.v2.cpu.fpsr & 0x10U) != 0U);
+		}
+	}
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -1120,8 +1358,10 @@ int main(int argc, char **argv)
 	ROW(a_host_with_the_extension_runs_its_own_word_and_one_without_runs_none);
 	ROW(the_neighbours_of_the_extension_are_not_lowered);
 	ROW(fjcvtzs_gives_the_javascript_conversion_and_its_flags);
+	ROW(fjcvtzs_under_flush_to_zero_reads_a_subnormal_as_zero);
 	ROW(the_subnormal_correction_is_emitted_only_for_a_host_that_needs_it);
 	ROW(fcadd_and_fcmla_give_the_complex_arithmetic);
+	ROW(fcadd_and_fcmla_give_the_special_values_and_flags);
 	if (rows_run == 0) {
 		std::fprintf(stderr, "no row matches \"%s\"\n", only_row);
 		return 1;
