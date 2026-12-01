@@ -163,6 +163,21 @@ cc_binary {
 }
 
 cc_binary {
+    name: "kernarium_ahb_rgb888",
+    srcs: ["kernarium_ahb_rgb888.cpp"],
+    shared_libs: [
+        "libEGL",
+        "libGLESv3",
+        "libnativewindow",
+    ],
+    cflags: [
+        "-Wall",
+        "-Werror",
+        "-Wextra",
+    ],
+}
+
+cc_binary {
     name: "kernarium_egl_configs",
     srcs: ["kernarium_egl_configs.cpp"],
     shared_libs: [
