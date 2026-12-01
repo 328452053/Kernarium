@@ -3,10 +3,14 @@
 
 #include "cpu/arm64/jit/v2/v2_links.hpp"
 
+#include "cpu/arm64/code_synchronization.hpp"
+#include "cpu/arm64/fp_environment.hpp"
 #include "cpu/arm64/jit/jit_semantic_memory.hpp"
 #include "uml_darwin_guest.h"
 
 #include <algorithm>
+#include <bit>
+#include <limits>
 #include <new>
 
 extern "C" {
@@ -118,31 +122,24 @@ void SiteTable::clear() noexcept
 
 void SiteTable::add(const MemSite &site) noexcept
 {
-	/* An address that does not follow the last site's is a placement after a
-	 * reset of the arena: the records at and above it name bytes that no
-	 * longer hold their stubs. */
-	while (!sites_.empty() && sites_.back().stub >= site.stub)
-		sites_.pop_back();
 	sites_.push_back(site);
 }
 
-const MemSite *SiteTable::find(std::uint64_t stub) const noexcept
+const MemSite *SiteTable::find(std::uint64_t number) const noexcept
 {
-	const auto found = std::ranges::lower_bound(
-		sites_, stub, {}, &MemSite::stub);
-	return found != sites_.end() && found->stub == stub ? &*found : nullptr;
+	return number < sites_.size() ? &sites_[number] : nullptr;
 }
 
 namespace {
 
-/* The site a stub that no record names takes the terminal exit of. */
+/* The site a stub that no record numbers takes the terminal exit of. */
 constexpr MemSite unknown_site{.helper = Helper::fatal};
 
 RefillResult refill(RuntimeContext *context, ::uml::memory::Tlb *tlb,
-		    std::uint64_t stub, std::uint64_t address,
+		    std::uint64_t number, std::uint64_t address,
 		    std::uint64_t guest_sp) noexcept
 {
-	const auto *site = context->sites.find(stub);
+	const auto *site = context->sites.find(number);
 	if (site == nullptr)
 		return {0, reinterpret_cast<std::uint64_t>(&unknown_site)};
 	const auto terminal = RefillResult{0, reinterpret_cast<std::uint64_t>(site)};
@@ -152,7 +149,7 @@ RefillResult refill(RuntimeContext *context, ::uml::memory::Tlb *tlb,
 		return terminal;
 	/* An access the translation serves only aligned: the page being there
 	 * does not admit it. */
-	if ((address & (std::uint64_t{site->align} - 1U)) != 0U)
+	if ((address & (site->align() - 1U)) != 0U)
 		return terminal;
 	/* The page's translation serves the access only when every byte of its
 	 * span is in that page: anything else (a page crossing, a fault) is for
@@ -165,7 +162,8 @@ RefillResult refill(RuntimeContext *context, ::uml::memory::Tlb *tlb,
 						     : ::uml::memory::Access::read);
 	if (host == nullptr)
 		return terminal;
-	return {site->resume, reinterpret_cast<std::uint64_t>(host) - address};
+	return {reinterpret_cast<std::uint64_t>(context->sites.base()) + site->resume,
+		reinterpret_cast<std::uint64_t>(host) - address};
 }
 
 std::uint64_t terminal(::uml::cpu::arm64::CpuState *cpu, ::uml::memory::Tlb *tlb,
@@ -201,6 +199,36 @@ std::uint64_t terminal(::uml::cpu::arm64::CpuState *cpu, ::uml::memory::Tlb *tlb
 		/* The translation that failed recorded the address and the
 		 * access, as the legacy backend's own cold exit leaves them. */
 		return pack_jit_result(Event::memory_fault, 0);
+	case Helper::code_synchronize: {
+		/* IC IVAU as the legacy backend runs it: the address is the
+		 * register's, with the top byte dropped where the guest ignores
+		 * it and zero for the zero register, the PC is the next
+		 * instruction's, and the word counts as retired. An address the
+		 * address space maps nothing at leaves a note that the executor
+		 * turns into a read fault at this instruction, which it takes
+		 * back from the PC and the retired count. The bridge is host
+		 * C++, so it runs under the host's FP environment, which a
+		 * unit that used the guest's has not restored. */
+		::uml::cpu::arm64::restore_native_fp_environment(*cpu);
+		const unsigned source = site->instruction & 31U;
+		std::uint64_t address = 0;
+		if (source != 31U) {
+			address = cpu->registers[source];
+			if (cpu->tbi_enabled)
+				address &= (std::uint64_t{1} << 56) - 1U;
+		}
+		uml_arm64_guest_code_synchronize(address);
+		cpu->pc += sizeof(std::uint32_t);
+		return pack_jit_result(Event::continued, 1);
+	}
+	case Helper::mops:
+		/* The legacy backend's helper, for the stage alone: the prologue
+		 * formats the registers, the epilogue transfers and restarts. */
+		return uml_arm64_jit_execute_mops(cpu, tlb, site->instruction, 1U);
+	case Helper::mops_sequence:
+		/* The prologue, the main stage and the epilogue, which retires
+		 * the first two before it faults. */
+		return uml_arm64_jit_execute_mops(cpu, tlb, site->instruction, 3U);
 	case Helper::fatal:
 		break;
 	}
@@ -215,6 +243,14 @@ RuntimeContext::RuntimeContext(std::size_t site_capacity) noexcept
 }
 
 RuntimeContext::~RuntimeContext() = default;
+
+Installed install(jit::detail::ExecutableArena &arena, UnitBuilder &unit,
+		  std::uint32_t site_base) noexcept
+{
+	if (!unit.number_sites(site_base))
+		return {nullptr, InstallStatus::out_of_reach};
+	return install(arena, unit.words(), unit.fixups());
+}
 
 Installed install(jit::detail::ExecutableArena &arena,
 		  std::span<std::uint32_t> words,
@@ -232,6 +268,43 @@ Installed install(jit::detail::ExecutableArena &arena,
 	if (code != place.code)
 		return {nullptr, InstallStatus::arena_full};
 	return {code, InstallStatus::installed};
+}
+
+bool register_sites(SiteTable &table, const UnitBuilder &unit,
+		    const void *code, std::uint32_t site_base) noexcept
+{
+	if (table.size() != site_base || table.base() == nullptr)
+		return false;
+	const auto arena = reinterpret_cast<std::uint64_t>(table.base());
+	const auto base = reinterpret_cast<std::uint64_t>(code);
+	/* The offsets are 32 bits from the arena's base: the unit starts at or
+	 * above it (below, the difference wraps) and its whole emitted extent,
+	 * not its guest length, ends within them. Nothing is added otherwise. */
+	const auto code_bytes = std::uint64_t{4} * unit.here();
+	if (base < arena ||
+	    base - arena > std::numeric_limits<std::uint32_t>::max() - code_bytes)
+		return false;
+	for (const auto &record : unit.sites()) {
+		MemSite site;
+		site.pc = unit.pc() + 4U * std::uint64_t{record.index};
+		/* The fault and the helper leave without retiring the
+		 * instruction. */
+		site.refund = static_cast<std::uint32_t>(unit.length()) - record.index;
+		site.instruction = record.instruction;
+		site.resume = record.terminal_only
+				      ? 0U
+				      : static_cast<std::uint32_t>(
+						base - arena +
+						4U * std::uint64_t{record.resume_word});
+		site.helper = record.helper;
+		site.write = record.write;
+		site.span = record.span;
+		site.align_log2 = static_cast<std::uint8_t>(std::countr_zero(record.align));
+		site.sp_base = record.sp_base;
+		site.run = record.run;
+		table.add(site);
+	}
+	return true;
 }
 
 std::uint64_t enter(::uml::cpu::arm64::CpuState &cpu, ::uml::memory::Tlb &tlb,

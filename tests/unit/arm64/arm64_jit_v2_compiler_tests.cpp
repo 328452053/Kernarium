@@ -11,6 +11,7 @@
 #include "jit_test_support.hpp"
 #include "cpu/arm64/jit/jit_runtime_contract.hpp"
 #include "cpu/arm64/jit/v2/v2_compiler.hpp"
+#include "cpu/arm64/jit/v2/v2_memory.hpp"
 #include "cpu/arm64/jit/v2/v2_runtime.hpp"
 
 #include <array>
@@ -176,6 +177,21 @@ void these_words_are_lowered()
 		Word{0xd53b'4420U, "mrs x0, fpsr"},
 		Word{0xd51b'4420U, "msr fpsr, x0"},
 		Word{0xd50b'7420U, "dc zva, x0"},
+		Word{0xd400'0001U, "svc #0"},
+		Word{0xd41f'ffe1U, "svc #0xffff"},
+		Word{0xd420'0000U, "brk #0"},
+		Word{0xd43f'ffe0U, "brk #0xffff"},
+		Word{0xd50b'7520U, "ic ivau, x0"},
+		Word{0xd50b'753fU, "ic ivau, xzr"},
+		Word{0xd50b'753eU, "ic ivau, x30"},
+		Word{0xd53b'4200U, "mrs x0, nzcv"},
+		Word{0xd53b'421fU, "mrs xzr, nzcv"},
+		Word{0xd51b'4200U, "msr nzcv, x0"},
+		Word{0xd51b'421fU, "msr nzcv, xzr"},
+		Word{0xd50b'7b20U, "dc cvau, x0"},
+		Word{0xd50b'7a20U, "dc cvac, x0"},
+		Word{0xd50b'7e20U, "dc civac, x0"},
+		Word{0xd50b'7b3fU, "dc cvau, xzr"},
 	};
 	for (const auto &word : words) {
 		if (!v2::lowers(word.word))
@@ -188,11 +204,11 @@ void these_words_are_left_to_the_legacy_backend()
 {
 	const std::array words{
 		/* Words v2 has no lowering for yet. */
-		Word{0xd400'0001U, "svc #0"},
-		Word{0xd420'0000U, "brk #0"},
 		Word{0xd503'305fU, "clrex"},
-		Word{0xd50b'7520U, "ic ivau, x0"},
-		Word{0xd50b'7b20U, "dc cvau, x0"},
+		/* The exception words that are not SVC and BRK. */
+		Word{0xd400'0002U, "hvc #0"},
+		Word{0xd400'0003U, "smc #0"},
+		Word{0xd440'0000U, "hlt #0"},
 		Word{0xd53b'e040U, "mrs x0, cntvct_el0"},
 		Word{0xd503'323fU, "dsb nxs"},
 		Word{0xd503'31ffU, "sb with a nonzero option"},
@@ -214,9 +230,6 @@ void these_words_are_left_to_the_legacy_backend()
 		Word{0xf862'6c20U, "ldraa x0, [x1, #0]!"},
 		Word{0xf9c0'0000U, "load/store size 3, opc 3"},
 		Word{0xb9c0'0000U, "load/store size 2, opc 3"},
-		Word{0xd53b'4200U, "mrs x0, nzcv"},
-		Word{0xd51b'4200U, "msr nzcv, x0"},
-		Word{0x1ac0'4000U, "crc32b w0, w0, w0"},
 		Word{0x1ac0'6000U, "smax w0, w0, w0"},
 		Word{0x11c0'0000U, "smax w0, w0, #0"},
 		Word{0xdac0'2000U, "abs x0, x0"},
@@ -265,6 +278,8 @@ void a_unit_ends_at_a_branch_and_before_a_word_that_is_not_lowered()
 {
 	constexpr std::uint32_t add = 0x9100'0400U;
 	constexpr std::uint32_t svc = 0xd400'0001U;
+	constexpr std::uint32_t brk = 0xd420'0000U;
+	constexpr std::uint32_t clrex = 0xd503'305fU;
 	/* LDXR: exclusive, so the legacy backend's. */
 	constexpr std::uint32_t load = 0xc85f'7c00U;
 	constexpr std::uint32_t branch = 0x1400'0004U;
@@ -273,10 +288,15 @@ void a_unit_ends_at_a_branch_and_before_a_word_that_is_not_lowered()
 		return v2::unit_length(words);
 	};
 	require(length({}) == 0);
-	require(length({svc}) == 0);
+	require(length({clrex}) == 0);
+	/* SVC and BRK end their unit, with the words before them in it. */
+	require(length({svc}) == 1 && length({brk}) == 1);
+	require(v2::ends_unit(svc) && v2::ends_unit(brk));
+	require(length({add, add, svc, add}) == 3);
+	require(length({add, brk, add}) == 2);
+	require(length({add, add, clrex, add}) == 2);
 	require(length({load, add}) == 0);
 	require(length({add}) == 1);
-	require(length({add, add, svc, add}) == 2);
 	require(length({add, load, add}) == 1);
 	require(length({add, branch, add}) == 2);
 	require(length({branch}) == 1);
@@ -320,7 +340,8 @@ void a_unit_goes_on_past_conditional_branches_up_to_the_sixth()
 	require(length({add, cbz, add, tbnz, add, b_eq, add}) == 7);
 	require(length({add, b_al, add}) == 2);
 	require(length({add, b_nv, add}) == 2);
-	require(length({add, cbz, svc, add}) == 2);
+	require(length({add, cbz, svc, add}) == 3);
+	require(length({cbz, add, cbz, svc, add}) == 4);
 	require(length({cbz, msr_fpcr, add}) == 2);
 	/* The sixth conditional ends the unit and the seventh begins another. */
 	require(length({cbz, add, cbz, add, cbz, add, cbz, add, cbz, add, cbz, add,
@@ -363,9 +384,10 @@ void a_unit_pays_for_one_alignment_test_through_sp()
 }
 
 /* The accesses of adjacent instructions through one base in one direction
- * are one probe and one site: three loads through x1 are cheaper than the
- * same three with other instructions between them, and a load into the base,
- * another base, or a store, stands apart. */
+ * are one probe and one site on the hot path: three loads through x1 are
+ * cheaper than the same three with other instructions between them (their
+ * cold path, which probes them again one by one, is a stub each besides), and
+ * a load into the base, another base, or a store, stands apart. */
 void adjacent_accesses_through_one_base_share_a_probe()
 {
 	constexpr std::uint32_t add = 0x9100'0529U;            // add x9, x9, #1
@@ -379,10 +401,54 @@ void adjacent_accesses_through_one_base_share_a_probe()
 	constexpr std::uint32_t load_a = 0xf940'0025U;         // ldr x5, [x1]
 	constexpr std::uint32_t load_b = 0xf940'0426U;         // ldr x6, [x1, #8]
 	constexpr std::uint32_t load_c = 0xf940'0827U;         // ldr x7, [x1, #16]
+	/* The hot path of the three: as one run, and one by one. */
+	const auto hot = [&](bool together) {
+		const std::array<std::uint32_t, 3> three{load_a, load_b, load_c};
+		std::array<v2::RunMember, 3> members;
+		for (std::uint32_t index = 0; index < 3; ++index)
+			members[index] = {three[index], *v2::decode_memory(three[index]),
+					  index};
+		v2::UnitBuilder unit{unit_pc, 3};
+		if (together) {
+			require(v2::run_length(members) == 3);
+			(void)v2::lower_run(unit, members);
+		} else {
+			for (const auto &member : members)
+				v2::lower_memory(unit, member.word, member.form,
+						 member.index);
+		}
+		require(unit.ok());
+		return unit.here();
+	};
+	require(hot(true) + 2 < hot(false));
+	/* The run's stub; a run of 24 bytes crosses a page end too rarely for a
+	 * straddle, which a run of 48 has, one stub for each access. */
 	const auto run = words_of({load_a, load_b, load_c});
 	const auto apart = words_of({load_a, add, load_b, add, load_c});
 	require(run.second == 1 && apart.second == 3);
-	require(run.first + 2 < apart.first);
+	static_assert(24 < v2::run_straddle_minimum_span &&
+		      48 >= v2::run_straddle_minimum_span);
+	constexpr std::uint32_t vector_a = 0x3dc0'0020U;       // ldr q0, [x1]
+	constexpr std::uint32_t vector_b = 0x3dc0'0421U;       // ldr q1, [x1, #16]
+	constexpr std::uint32_t vector_c = 0x3dc0'0822U;       // ldr q2, [x1, #32]
+	require(words_of({vector_a, vector_b, vector_c}).second == 4);
+	/* A unit of twenty-one runs of three vector loads has stubs for the
+	 * straddles that fit beside its own twenty-one: the unit holds at most
+	 * sixty-four. */
+	{
+		std::vector<std::uint32_t> many;
+		for (unsigned run = 0; run < 21; ++run) {
+			const unsigned base = run % 2U == 0U ? 1U : 2U;
+			many.push_back(0x3dc0'0000U | (base << 5U));
+			many.push_back(0x3dc0'0400U | (base << 5U) | 1U);
+			many.push_back(0x3dc0'0800U | (base << 5U) | 2U);
+		}
+		v2::UnitBuilder unit{unit_pc, many.size()};
+		v2::lower_unit(unit, many);
+		require(unit.ok() && unit.sites().size() > 21 &&
+			unit.sites().size() <= v2::maximum_unit_instructions &&
+			unit.sites().size() > v2::maximum_unit_instructions - 3);
+	}
 	/* A load into the base, or another base, is not in the run. */
 	constexpr std::uint32_t load_into_base = 0xf940'0021U; // ldr x1, [x1]
 	constexpr std::uint32_t load_other = 0xf940'0447U;     // ldr x7, [x2, #8]
@@ -396,6 +462,103 @@ void adjacent_accesses_through_one_base_share_a_probe()
 	/* An offset the pair's immediate cannot hold from the lowest address:
 	 * ldp x5, x6, [x1, #8] and ldur x7, [x1, #1] (the lowest is the byte 1). */
 	require(words_of({0xa940'9825U, 0xf840'1027U}).second == 2);
+}
+
+/* The room a cold lowering after a unit's last word leaves for what
+ * finish() emits: its words, its fixups and the stub of every access. */
+void a_unit_reports_the_room_that_finish_needs()
+{
+	constexpr std::size_t exit_words = 6;
+	{
+		v2::UnitBuilder unit{unit_pc, 1};
+		require(unit.room_for_finish());
+		while (unit.here() + exit_words < v2::UnitBuilder::capacity_words)
+			unit.emit(v2::encode::nop);
+		require(unit.ok() && unit.room_for_finish());
+		unit.emit(v2::encode::nop);
+		require(unit.ok() && !unit.room_for_finish());
+	}
+	{
+		/* A stub is three words, and a fixup of its own. */
+		v2::UnitBuilder unit{unit_pc, 1};
+		v2::SiteRecord site;
+		unit.add_site(v2::no_word, v2::no_word, site);
+		while (unit.here() + exit_words + 3 < v2::UnitBuilder::capacity_words)
+			unit.emit(v2::encode::nop);
+		require(unit.room_for_finish());
+		unit.emit(v2::encode::nop);
+		require(!unit.room_for_finish());
+	}
+	{
+		v2::UnitBuilder unit{unit_pc, 1};
+		while (unit.fixups().size() + 3 < v2::fixup_capacity)
+			(void)unit.emit_forward(v2::encode::compare_nonzero(0),
+						v2::FixupKind::condition19);
+		require(unit.ok() && unit.room_for_finish());
+		(void)unit.emit_forward(v2::encode::compare_nonzero(0),
+					v2::FixupKind::condition19);
+		require(unit.ok() && !unit.room_for_finish());
+	}
+	/* A checkpoint gives back the words, the fixups and the stubs after it. */
+	v2::UnitBuilder unit{unit_pc, 1};
+	const auto words = unit.here();
+	const auto fixups = unit.fixups().size();
+	const auto mark = unit.checkpoint();
+	unit.emit(v2::encode::nop);
+	(void)unit.emit_forward(v2::encode::compare_nonzero(0),
+				v2::FixupKind::condition19);
+	v2::SiteRecord site;
+	unit.add_site(v2::no_word, v2::no_word, site);
+	unit.fail();
+	unit.rollback(mark);
+	require(unit.ok() && unit.here() == words &&
+		unit.fixups().size() == fixups);
+	/* The site went with it: the unit, finished, has none. */
+	unit.finish();
+	require(unit.ok() && unit.sites().empty());
+}
+
+/* The units that ask the straddle for the most: runs of a few accesses on two
+ * alternating bases, each run wanting a record for itself and one for each of
+ * its members. Runs of two accesses (a gap puts their span past the minimum)
+ * want 96 records for 64 instructions, where a builder holds 64. The
+ * straddles that fit are lowered, the others are not, and the unit is whole:
+ * every record the builder stores is within its bound (a unit that is ok()
+ * has its words and fixups within theirs). */
+void the_densest_units_fit_every_bound_the_straddle_stores_them_in()
+{
+	struct Shape final {
+		unsigned runs;
+		unsigned members;
+		bool vector;
+	};
+	for (const auto shape : {Shape{32, 2, false}, Shape{21, 3, true},
+				 Shape{8, 8, false}}) {
+		std::vector<std::uint32_t> words;
+		for (unsigned run = 0; run < shape.runs; ++run) {
+			const unsigned base = run % 2U == 0U ? 1U : 2U;
+			for (unsigned member = 0; member < shape.members; ++member) {
+				/* Two loads 40 bytes apart, three of 16 bytes
+				 * each, or eight of 8: all span 33 or more. */
+				const unsigned offset =
+					shape.members == 2U && member == 1U ? 5U : member;
+				words.push_back((shape.vector ? 0x3dc0'0000U : 0xf940'0000U) |
+						(offset << 10U) | (base << 5U) |
+						(shape.vector ? member : 5U + member));
+			}
+		}
+		const auto wanted = shape.runs * (1U + shape.members);
+		require(wanted > v2::UnitBuilder::maximum_sites);
+		v2::UnitBuilder unit{unit_pc, words.size()};
+		v2::lower_unit(unit, words);
+		require(unit.ok());
+		/* The ones that fit: all the unit's own, and as many straddles as
+		 * the records left hold. */
+		require(unit.sites().size() > shape.runs &&
+			unit.sites().size() <= v2::UnitBuilder::maximum_sites &&
+			unit.sites().size() + shape.members >
+				v2::UnitBuilder::maximum_sites);
+	}
 }
 
 /* A load-exclusive that begins a run the judge accepts is a unit of its own,
@@ -513,7 +676,7 @@ public:
 		v2::UnitBuilder unit{unit_pc, length};
 		v2::lower_unit(unit, std::span{words}.first(length));
 		require(unit.ok());
-		const auto installed = v2::install(arena, unit.words(), unit.fixups());
+		const auto installed = v2::install(arena, unit, 0);
 		require(installed.status == v2::InstallStatus::installed);
 		/* The flags a dispatch of the unit sets up: its entry test
 		 * leaves for the budget exit without them. */
@@ -968,8 +1131,9 @@ void an_isb_leaves_at_the_next_instruction_when_the_code_changed()
 
 /* The test of what the dispatch set up that follows a unit's charge: a unit
  * that holds SIMD&FP words keeps the two words after the charge for it, and
- * tests the vectors' flag, or the native FP flag where it computes in
- * floating point. Another unit has no such words. */
+ * tests the vectors' flag, or the native FP flag where a word reads or sets the
+ * guest FPCR or FPSR (floating point, and the saturating integer words that set
+ * the saturation flag). Another unit has no such words. */
 void a_unit_that_holds_simd_or_fp_words_tests_the_dispatch_flags_at_its_entry()
 {
 	struct Case final {
@@ -986,9 +1150,13 @@ void a_unit_that_holds_simd_or_fp_words_tests_the_dispatch_flags_at_its_entry()
 		Case{0xd503'201fU, -1, "nop"},
 		Case{0x1400'0004U, -1, "b .+16"},
 		Case{0x1e61'2800U, 1, "fadd d0, d0, d1"},
-		Case{0x4ea1'1c20U, 1, "mov v0.16b, v1.16b"},
+		Case{0x4ea1'1c20U, 0, "mov v0.16b, v1.16b"},
+		Case{0x4ea2'8420U, 0, "add v0.4s, v1.4s, v2.4s"},
+		Case{0x4ea2'0c20U, 1, "sqadd v0.4s, v1.4s, v2.4s"},
+		Case{0x4ea0'3820U, 1, "suqadd v0.4s, v1.4s"},
+		Case{0x4e22'd420U, 1, "fadd v0.4s, v1.4s, v2.4s"},
 		Case{0x9e62'0000U, 1, "scvtf d0, x0"},
-		Case{0x9e66'0000U, 1, "fmov x0, d0"},
+		Case{0x9e66'0000U, 0, "fmov x0, d0"},
 		Case{0x1e61'2000U, 1, "fcmp d0, d1"},
 		Case{0x3dc0'0000U, 0, "ldr q0, [x0]"},
 		Case{0x3d80'0000U, 0, "str q0, [x0]"},
@@ -1109,18 +1277,66 @@ void a_unit_that_holds_the_vectors_needs_the_words_for_the_test()
 	require(!twice.ok());
 }
 
+/* An exit names an instruction of its unit: the refund is the words after it
+ * (and it too when it does not retire), so an exit past the unit's last word is
+ * one the builder cannot make right. It fails the builder, whichever way the
+ * exit leaves, rather than emit a refund of a negative count. */
+void an_exit_past_the_end_of_its_unit_fails_the_builder()
+{
+	using v2::ExitKind;
+	constexpr std::uint32_t length = 4;
+	constexpr std::uint64_t target = unit_pc + 0x100;
+	/* The exits that retire their word: the last word is the last they can
+	 * name. */
+	for (const auto kind : {ExitKind::conditional, ExitKind::end, ExitKind::system_call,
+				ExitKind::breakpoint, ExitKind::illegal, ExitKind::semantic,
+				ExitKind::code_changed}) {
+		for (const std::uint32_t index : {length - 1U, length, length + 1U, 1000U}) {
+			const bool valid = index < length;
+			v2::UnitBuilder direct{unit_pc, length};
+			direct.exit(kind, index, target);
+			require(direct.ok() == valid);
+			v2::UnitBuilder through_register{unit_pc, length};
+			through_register.exit_register(kind, index);
+			require(through_register.ok() == valid);
+			if (kind == ExitKind::conditional || kind == ExitKind::end) {
+				v2::UnitBuilder linked{unit_pc, length};
+				linked.link_exit(kind, index, target);
+				require(linked.ok() == valid);
+				v2::UnitBuilder indirect{unit_pc, length};
+				indirect.exit_indirect(kind, index, 1);
+				require(indirect.ok() == valid);
+			}
+		}
+	}
+	/* The exits that do not: one past the last word retires and refunds
+	 * nothing, and the next is out of the unit. */
+	for (const auto kind : {ExitKind::fault, ExitKind::deferred_exclusive,
+				ExitKind::back_edge}) {
+		for (const std::uint32_t index : {length - 1U, length, length + 1U, 1000U}) {
+			const bool valid = index <= length;
+			v2::UnitBuilder direct{unit_pc, length};
+			direct.exit(kind, index, target);
+			require(direct.ok() == valid);
+		}
+	}
+}
+
 int main()
 {
 	require(jit_available() == 1);
 	a_unit_that_holds_simd_or_fp_words_tests_the_dispatch_flags_at_its_entry();
 	a_unit_that_holds_the_vectors_needs_the_words_for_the_test();
+	an_exit_past_the_end_of_its_unit_fails_the_builder();
 	every_word_v2_lowers_is_placed_with_the_test_it_needs();
 	these_words_are_lowered();
 	these_words_are_left_to_the_legacy_backend();
 	a_unit_ends_at_a_branch_and_before_a_word_that_is_not_lowered();
 	a_unit_goes_on_past_conditional_branches_up_to_the_sixth();
 	a_unit_pays_for_one_alignment_test_through_sp();
+	the_densest_units_fit_every_bound_the_straddle_stores_them_in();
 	adjacent_accesses_through_one_base_share_a_probe();
+	a_unit_reports_the_room_that_finish_needs();
 	an_exclusive_run_is_a_unit_of_its_own();
 	a_run_with_a_side_exit_rolls_back_through_a_clrex();
 	register_31_is_the_zero_register_or_the_stack_pointer_by_form();

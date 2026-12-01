@@ -132,8 +132,7 @@ struct Step final {
 	return cpu;
 }
 
-/* v2 ran the run whole: nothing of it went to the legacy path but the system
- * call that ends the program. */
+/* The counts of a run, as a failed requirement of require_fused prints them. */
 void dump(const Result &result)
 {
 	const auto &c = result.v2_counts;
@@ -153,15 +152,12 @@ void dump(const Result &result)
 		     static_cast<unsigned long long>(c.refills));
 }
 
-/* v2 ran the run whole: nothing of it went to the legacy path but the system
- * call that ends the program. `first` is the first run on the executor, which
- * compiles every word; a later run reuses units, and the system call it ends
- * with may be one the first run ended on. */
-void require_fused(const Result &result, bool first = true)
+/* v2 ran the run whole: nothing of it went to the legacy path, the system
+ * call that ends the program included. */
+void require_fused(const Result &result)
 {
 	const bool fused = result.v2_counts.refused == 0 &&
-			   (first ? result.v2_counts.zero_length == 1
-				  : result.v2_counts.zero_length <= 1);
+			   result.v2_counts.zero_length == 0;
 	if (!fused)
 		dump(result);
 	require(fused);
@@ -259,7 +255,7 @@ void check_success(const Both &pair, const Case &c, bool warm)
 	if (!warm)
 		require(result.v2_counts.guest_instructions >= c.shape->length);
 	require(result.v2_counts.terminals == 0);
-	require_fused(result, !warm);
+	require_fused(result);
 	if (warm)
 		require(result.v2_counts.units == 0 && result.v2_counts.dispatches >= 1);
 }
@@ -270,7 +266,7 @@ void check_exit(const Both &pair, const Case &c, bool warm)
 	check_exit_state(pair, c);
 	const auto &result = pair.v2;
 	require(result.v2_counts.terminals >= 1);
-	require_fused(result, false);
+	require_fused(result);
 	if (warm)
 		require(result.v2_counts.units == 0 && result.v2_counts.dispatches >= 1);
 }
@@ -356,8 +352,9 @@ void an_interior_store_entry_is_ordinary_code()
 		require(status == 31U || failed.cpu.registers[status] == 1U);
 		require(slot_value(failed, c.shape->size) ==
 			(c.memory_ok & mask_of(c.shape->size)));
-		require(failed.v2_counts.zero_length >= 1);
-		require(failed.v2_counts.guest_instructions == 0);
+		require(failed.v2_counts.zero_length == 1);
+		/* The system call after the store is v2's own unit. */
+		require(failed.v2_counts.guest_instructions == 1);
 
 		/* A reservation taken by a load of its own: it succeeds. */
 		const auto &passed = runs[1].v2;
@@ -430,7 +427,7 @@ void the_incoming_flags_reach_a_side_exit()
 		require(slot_value(result, 2) == 0xabcdU && result.cpu.registers[0] == 0U);
 		require(result.cpu.exclusive_size == 0U);
 		require(result.v2_counts.terminals == 0);
-		require_fused(result, index == 0U);
+		require_fused(result);
 	}
 	/* Z set: the run is discarded and the branch taken from the load. */
 	for (const std::size_t index : {1U, 3U}) {
@@ -441,7 +438,7 @@ void the_incoming_flags_reach_a_side_exit()
 		require(result.cpu.nzcv == 0x4000'0000U);
 		require(result.cpu.exclusive_size == 4U);
 		require(result.v2_counts.terminals >= 1);
-		require_fused(result, false);
+		require_fused(result);
 	}
 	require(runs[2].v2.v2_counts.units == 0 && runs[3].v2.v2_counts.units == 0);
 }
@@ -469,13 +466,13 @@ void a_discarded_run_restores_its_registers_and_flags()
 		require(result.executed == runs[index].legacy.executed);
 		require(result.v2_counts.terminals >= 1);
 		require(result.cpu.exclusive_size == 8U);
-		require_fused(result, index == 0U);
+		require_fused(result);
 	}
 	/* Equal: the store goes through. */
 	require(runs[1].v2.cpu.exclusive_size == 0U);
 	require(runs[1].v2.v2_counts.terminals == 0);
 	require(slot_value(runs[1].v2, 3) == 3U);
-	require_fused(runs[1].v2, false);
+	require_fused(runs[1].v2);
 }
 
 /* The rollback leaves for the terminal exit with the CpuState's own address in
@@ -540,9 +537,10 @@ void a_run_beyond_the_scratch_registers_declines()
 		require(slot_value(result, 2) == 0x1239U);
 		require(result.v2_counts.refused == 0);
 	}
-	/* The run is the legacy path's from its load: v2 compiled none of it. */
-	require(runs[0].v2.v2_counts.units == 0);
-	require(runs[0].v2.v2_counts.guest_instructions == 0);
+	/* The run is the legacy path's from its load: v2 compiled none of it
+	 * but the system call after it. */
+	require(runs[0].v2.v2_counts.units == 1);
+	require(runs[0].v2.v2_counts.guest_instructions == 1);
 	require(runs[0].v2.v2_counts.zero_length >= 1);
 }
 
@@ -643,7 +641,7 @@ void the_registers_the_frame_holds_in_a_run()
 			require(result.cpu.exclusive_size == 0U &&
 				result.cpu.exclusive_key == 0U);
 			require(result.v2_counts.terminals == 0);
-			require_fused(result, &pair == &runs[0]);
+			require_fused(result);
 		}
 		require(runs[1].v2.v2_counts.units == 0);
 	}
@@ -758,11 +756,11 @@ void a_fused_run_ends_the_whole_monitor()
 		require(result.v2_counts.terminals == 0);
 		require(result.v2_counts.refused == 0);
 	}
-	/* The first load-exclusive and the system call are the legacy path's;
-	 * the branch and the run that follows it are v2's, the run in the
+	/* The first load-exclusive is the legacy path's; the branch, the run
+	 * that follows it and the system call are v2's, the run in the
 	 * tracked variant that the load-exclusive's reservation calls for. */
-	require(runs[0].v2.v2_counts.zero_length == 2);
-	require(runs[0].v2.v2_counts.guest_instructions == 6);
+	require(runs[0].v2.v2_counts.zero_length == 1);
+	require(runs[0].v2.v2_counts.guest_instructions == 7);
 	require(runs[0].v2.v2_counts.tracked == 1);
 	require(runs[1].v2.v2_counts.units == 0);
 }
@@ -803,8 +801,9 @@ void a_unit_without_exclusives_leaves_the_monitor_alone()
 	cpu.exclusive_key = sentinel;
 	const auto runs = sequence(words, {{0U, 0, cpu}});
 	const auto &v2 = runs[0].v2;
-	/* v2 entered one unit of the two moves, and ran no other word. */
-	require(v2.v2_counts.units == 1 && v2.v2_counts.guest_instructions == 2 &&
+	/* v2 entered one unit of the two moves and the system call, and ran no
+	 * other word. */
+	require(v2.v2_counts.units == 1 && v2.v2_counts.guest_instructions == 3 &&
 		v2.v2_counts.dispatches >= 1 && v2.v2_counts.refused == 0);
 	require(v2.cpu.registers[1] == cpu.registers[2] &&
 		v2.cpu.registers[3] == cpu.registers[4]);
@@ -833,11 +832,11 @@ void a_clrex_ends_the_reservation()
 			require(result.cpu.registers[1] == 1U && result.cpu.registers[2] == 2U);
 			require(result.v2_counts.refused == 0);
 		}
-		/* The load-exclusive, the CLREX and the system call stay on the
-		 * legacy path; the two adds are one unit. */
+		/* The load-exclusive and the CLREX stay on the legacy path; the
+		 * two adds and the system call are one unit. */
 		if (!tracked) {
-			require(runs[0].v2.v2_counts.zero_length == 3);
-			require(runs[0].v2.v2_counts.guest_instructions == 2);
+			require(runs[0].v2.v2_counts.zero_length == 2);
+			require(runs[0].v2.v2_counts.guest_instructions == 3);
 		}
 		require(runs[1].v2.v2_counts.units == 0);
 	}
@@ -1132,7 +1131,7 @@ void every_size_of_the_access_fuses()
 				require(slot_value(runs[1].v2, size) ==
 					(0x0123'4567'89ab'cdefULL & mask_of(size)));
 				require(runs[1].v2.v2_counts.terminals >= 1);
-				require_fused(runs[1].v2, false);
+				require_fused(runs[1].v2);
 				require(runs[2].v2.v2_counts.units == 0);
 			}
 		}
@@ -1279,10 +1278,12 @@ void a_store_free_chain_stops_at_a_store_while_a_reservation_is_held(bool call)
 	require(event == Event::continued && executed == before_t);
 	require(cpu.pc == code_base + page && cpu.registers[0] == x0_at_t);
 	require(data_at(machine, 0x100) == sentinel);
-	/* T then runs tracked, and stores. */
+	/* T then runs tracked, and stores: its three words, the system call that
+	 * ends the program among them when it is T's own (`call` false). */
 	executed = 0;
 	event = executor.run_block(cpu, memory, machine.generation(), executed);
-	require(event == Event::continued && executed == (call ? 3U : 2U));
+	require(event == (call ? Event::continued : Event::system_call) &&
+		executed == 3U);
 	require(data_at(machine, 0x100) == initial_state().registers[3]);
 	const auto counts = counts_of(executor) - before;
 	require(counts.tracked == 1 && counts.dispatches == 1);

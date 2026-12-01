@@ -8,6 +8,8 @@
  */
 #include "arm64_jit_v2_rows.hpp"
 
+#include "cpu/arm64/jit/v2/v2_memory.hpp"
+
 #include <cstring>
 
 using namespace uml::emulator::tests;
@@ -15,6 +17,7 @@ using namespace uml::emulator::tests;
 namespace {
 
 using namespace v2_rows;
+namespace v2 = uml::cpu::arm64::jit::v2;
 
 /* Every integer load and store form, with every base and every register in
  * the guest map (the pinned ones, SP, x18 and x23-x29 that live in the
@@ -89,7 +92,7 @@ void every_addressing_mode_matches_the_legacy_backend()
 	const auto result = both(words, cpu);
 	require(result.v2.event == Event::system_call);
 	require(result.v2.executed == words.size());
-	require_v2_ran(result.v2, words.size() - 1);
+	require_v2_ran(result.v2, words.size());
 	/* The program did write. */
 	Machine fresh{next_generation++, words};
 	require(result.v2.data != fresh.data());
@@ -115,13 +118,14 @@ void an_access_across_a_page_end_is_the_legacy_backends()
 	require(result.v2.executed == words.size());
 	/* Every access crosses: each leaves its unit through the helper, and the
 	 * run goes on in a unit of its own that begins after it, so that the
-	 * units overlap (6, 5, 4, 3, 2 and 1 instructions). The load of the
+	 * units overlap (7, 6, 5, 4, 3, 2 and 1 instructions, the SVC in each).
+	 * The load of the
 	 * third and the pair after it share one probe, whose span crosses: the
 	 * helper runs the first of them alone, and the pair is the first access
 	 * of the next unit. */
 	require(result.v2.v2_counts.refused == 0 &&
-		result.v2.v2_counts.units == 6 &&
-		result.v2.v2_counts.guest_instructions == 21);
+		result.v2.v2_counts.units == 7 &&
+		result.v2.v2_counts.guest_instructions == 28);
 	/* The pair stored x3 at the page end less 12 and x4 across the page end,
 	 * after the crossing store of x3 there: the bytes are the pair's. */
 	std::uint64_t at_pair = 0;
@@ -167,8 +171,9 @@ void a_store_to_an_unmapped_page_faults_with_the_instruction_not_retired()
 			require(!result.v2.fault_alignment);
 			require(result.v2.fault_address ==
 				(crossing ? unmapped : unmapped + 16));
-			/* A fault does not run the instruction after it. */
-			require(result.v2.v2_counts.guest_instructions == 4);
+			/* A fault does not run the instruction after it, which is
+			 * compiled with it. */
+			require(result.v2.v2_counts.guest_instructions == 5);
 			require(load ? result.v2.cpu.registers[4] == cpu.registers[4]
 				     : result.v2.data == result.legacy.data);
 			/* The last four bytes of the last page are the pattern's. */
@@ -211,8 +216,9 @@ void a_full_arena_drops_its_stubs_and_the_next_units_refill()
 /* The records of a unit's stubs are bounded by the arena's size: units dense
  * in accesses (24 loads each here, on two alternating bases so that none
  * shares a probe with its neighbour, an arena of 16 KiB) fill the table, and
- * the next unit is refused and compiled by the legacy backend. */
-void a_full_site_table_refuses_the_next_unit_and_legacy_compiles_it()
+ * the unit that would take it past its capacity recycles the cache, as a full
+ * arena does, and is placed: none is refused and none runs as a legacy block. */
+void a_full_site_table_recycles_the_cache_as_a_full_arena_does()
 {
 	constexpr std::size_t units = 15;
 	constexpr std::size_t loads = 24;
@@ -230,15 +236,43 @@ void a_full_site_table_refuses_the_next_unit_and_legacy_compiles_it()
 				 16 * 1024, 4 * units);
 	require(result.v2.event == Event::system_call);
 	require(result.v2.executed == words.size());
-	/* The first units were v2's; the one that would take the table past its
-	 * capacity was refused, which a full arena is not (it is reset and the
-	 * unit placed), and ran as a legacy block. */
-	require(result.v2.v2_counts.units >= 10);
-	require(result.v2.v2_counts.refused >= 1);
+	require(result.v2.v2_counts.site_table_resets >= 1 &&
+		result.v2.v2_counts.refused == 0);
+	require(result.v2.v2_counts.units >= units);
 	/* The last load of every unit reads through x7. */
 	std::uint64_t last = 0;
 	std::memcpy(&last, result.v2.data.data() + 0x180, sizeof(last));
 	require(result.v2.cpu.registers[2] == last);
+}
+
+/* A table too small for even one unit when it is empty is no table to recycle:
+ * the unit is refused, the legacy backend runs it, and the cache is not
+ * wiped for each one that comes. The SVC that ends the program has no site and
+ * is a unit of its own, which v2 compiles. */
+void a_unit_that_an_empty_table_could_not_hold_is_refused_without_recycling()
+{
+	constexpr std::size_t units = 6;
+	std::vector<std::uint32_t> words;
+	for (std::size_t unit = 0; unit < units; ++unit) {
+		for (std::size_t load = 0; load < 24; ++load)
+			words.push_back(load % 2 == 0 ? 0xf9400022   // ldr x2, [x1]
+						      : 0xf94000e2); // ldr x2, [x7]
+		words.push_back(0x14000001);                        // b .+4
+	}
+	words.push_back(svc);
+	JitExecutorDiagnosticsOptions options;
+	options.v2_site_capacity = 8;
+	auto executor = JitExecutor{JitExecutorOptions{.jit_backend = JitBackend::v2},
+				    options};
+	Machine machine{next_generation++, words, data_pages};
+	auto cpu = initial_state();
+	cpu.registers[7] = data_base + 0x180;
+	const auto result = run(executor, machine, cpu, 4 * units);
+	require(result.event == Event::system_call);
+	require(result.executed == words.size());
+	require(result.v2_counts.refused >= units && result.v2_counts.units == 1);
+	require(result.v2_counts.site_table_resets == 0 &&
+		result.v2_counts.arena_resets == 0);
 }
 
 /* A load into its own base keeps the loaded value and moves nothing; a store
@@ -292,8 +326,9 @@ void a_load_into_its_own_base_keeps_the_loaded_value()
 		const auto alone = both({overlap.word, svc}, initial_state());
 		require(alone.v2.event == Event::system_call);
 		require(alone.v2.executed == 2);
-		/* The access alone was compiled, and none left for the helper. */
-		require_v2_ran(alone.v2, 1);
+		/* The access and the SVC were compiled, and none left for the
+		 * helper. */
+		require_v2_ran(alone.v2, 2);
 		require(alone.v2.v2_counts.terminals == 0);
 		std::uint64_t expected = overlap.writeback;
 		if (overlap.value_at != 0)
@@ -375,9 +410,9 @@ void an_sp_access_that_leaves_its_block_at_a_page_end_faults()
 		require(result.v2.executed == 3);
 		require(result.v2.fault_address == unmapped);
 		require(result.v2.fault_access == row.access);
-		/* The four words were compiled, and the access that leaves its
+		/* The five words were compiled, and the access that leaves its
 		 * page is the one that went to the helper. */
-		require_v2_ran(result.v2, 4);
+		require_v2_ran(result.v2, 5);
 		require(result.v2.v2_counts.terminals == 1);
 	}
 }
@@ -399,15 +434,16 @@ void a_store_to_a_page_cached_for_reads_only_faults()
 	require(read_only.v2.executed == 1 && read_only.v2.cpu.pc == code_base + 4);
 	require(read_only.v2.fault_access == Access::write);
 	require(read_only.v2.fault_address == cpu.registers[1]);
-	/* The load and the store were compiled; the store went to the helper. */
-	require_v2_ran(read_only.v2, 2);
+	/* The load, the store and the SVC were compiled; the store went to the
+	 * helper. */
+	require_v2_ran(read_only.v2, 3);
 	require(read_only.v2.v2_counts.terminals == 1);
 	Machine fresh{next_generation++, words};
 	require(read_only.v2.data == fresh.data());
 	const auto writable = both(words, cpu);
 	require(writable.v2.event == Event::system_call);
 	require(writable.v2.executed == words.size());
-	require_v2_ran(writable.v2, 2);
+	require_v2_ran(writable.v2, 3);
 	require(writable.v2.v2_counts.terminals == 0);
 	std::uint64_t stored = 0;
 	std::memcpy(&stored, writable.v2.data.data() + 0x100, sizeof(stored));
@@ -434,8 +470,9 @@ void a_simd_structure_load_across_the_page_end_faults_on_the_second_page()
 	require(result.v2.cpu.pc == code_base + 4);
 	require(result.v2.fault_access == Access::read);
 	require(result.v2.fault_address == unmapped);
-	/* Both words are v2's, and the ld1 left through its terminal exit. */
-	require_v2_ran(result.v2, 2);
+	/* The three words are v2's, and the ld1 left through its terminal
+	 * exit. */
+	require_v2_ran(result.v2, 3);
 	require(result.v2.v2_counts.units == 1 &&
 		result.v2.v2_counts.terminals == 1);
 	/* The unit's ldr read the page: x5 is the data there. */
@@ -582,7 +619,7 @@ void the_fp_environment_survives_a_refill()
 	require(product == 0);
 	/* The write of FPCR ends its unit, the branch the next, and the unit with
 	 * the load ran through a refill. */
-	require_v2_ran(result.v2, words.size() - 1);
+	require_v2_ran(result.v2, words.size());
 	require(result.v2.v2_counts.units == 3 && result.v2.v2_counts.dispatches == 3);
 	require(result.v2.v2_counts.refills >= 1);
 }
@@ -745,6 +782,538 @@ void a_unit_after_one_with_stores_is_not_tracked()
 	require(result.v2.v2_counts.dispatches == 1);
 }
 
+/* A miss in the executor's TLB is filled through the execution context the
+ * executor holds, which resolves the page in the generation's own state and
+ * not through the calling thread's address space and active generation. The
+ * TLB takes the context the executor makes at the first begin_execution of a
+ * generation, and takes the one that replaces it, for both backends. */
+void a_tlb_miss_is_filled_through_the_executors_execution_context()
+{
+	const std::vector<std::uint32_t> words{
+		0xf9400025,  // ldr x5, [x1]
+		svc,
+	};
+	for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
+		auto executor = make_executor(backend);
+		/* No run has made a context yet. */
+		require(!executor.tlb_fills_through_execution_context());
+		/* Two address spaces' generations, one after the other: the second
+		 * replaces the context the first made. */
+		for (std::size_t round = 0; round < 3; ++round) {
+			Machine machine{next_generation++, words};
+			auto cpu = initial_state();
+			const auto result = run(executor, machine, cpu);
+			require(result.event == Event::system_call);
+			std::uint64_t pattern = 0;
+			std::memcpy(&pattern, machine.data().data() + 0x100, sizeof(pattern));
+			require(result.cpu.registers[5] == pattern);
+			require(executor.tlb_fills_through_execution_context());
+		}
+	}
+}
+
+/* LDR and STR of x[rt] at [x[rn], #offset] (a multiple of 8), LDR and STR of
+ * q[rt] (a multiple of 16), and the pairs of either at [x[rn], #offset]. */
+constexpr std::uint32_t access_x(bool load, unsigned rt, unsigned rn,
+				 unsigned offset)
+{
+	return (load ? 0xf940'0000U : 0xf900'0000U) | ((offset / 8U) << 10U) |
+	       (rn << 5U) | rt;
+}
+
+constexpr std::uint32_t access_q(bool load, unsigned rt, unsigned rn,
+				 unsigned offset)
+{
+	return (load ? 0x3dc0'0000U : 0x3d80'0000U) | ((offset / 16U) << 10U) |
+	       (rn << 5U) | rt;
+}
+
+constexpr std::uint32_t pair_x(bool load, unsigned rt, unsigned rt2,
+			       unsigned rn, unsigned offset)
+{
+	return (load ? 0xa940'0000U : 0xa900'0000U) |
+	       (((offset / 8U) & 0x7fU) << 15U) | (rt2 << 10U) | (rn << 5U) | rt;
+}
+
+constexpr std::uint32_t pair_q(bool load, unsigned rt, unsigned rt2,
+			       unsigned rn, unsigned offset)
+{
+	return (load ? 0xad40'0000U : 0xad00'0000U) |
+	       (((offset / 16U) & 0x7fU) << 15U) | (rt2 << 10U) | (rn << 5U) | rt;
+}
+
+/* One shape of run: `count` accesses, one `step` bytes after the other. */
+struct RunShape final {
+	const char *name;
+	bool load;
+	bool pair;
+	bool vector;
+	bool virtual_registers;
+	bool sp_base;
+	unsigned step;
+};
+
+[[nodiscard]] std::vector<std::uint32_t> run_words(const RunShape &shape,
+						   unsigned count)
+{
+	/* The registers that live in the frame, and the pinned ones. */
+	constexpr std::array<unsigned, 8> frame{18, 23, 24, 25, 26, 27, 29, 19};
+	const unsigned base = shape.sp_base            ? 31U
+			      : shape.virtual_registers ? 28U
+							: 1U;
+	std::vector<std::uint32_t> words;
+	for (unsigned index = 0; index < count; ++index) {
+		const unsigned offset = index * shape.step;
+		const unsigned first = shape.virtual_registers ? frame[index]
+				       : shape.pair ? 5U + 2U * index
+						    : 5U + index;
+		if (shape.vector && shape.pair)
+			words.push_back(pair_q(shape.load, 2U * index, 2U * index + 1U,
+					       base, offset));
+		else if (shape.vector)
+			words.push_back(access_q(shape.load, index, base, offset));
+		else if (shape.pair)
+			words.push_back(pair_x(shape.load, first, first + 1U, base,
+					       offset));
+		else
+			words.push_back(access_x(shape.load, first, base, offset));
+	}
+	words.push_back(svc);
+	return words;
+}
+
+[[nodiscard]] arm64::CpuState run_state(const RunShape &shape,
+					std::uint64_t address)
+{
+	auto cpu = initial_state();
+	if (shape.sp_base)
+		cpu.sp = address;
+	else
+		cpu.registers[shape.virtual_registers ? 28 : 1] = address;
+	for (unsigned index = 0; index < 32; ++index)
+		for (unsigned byte = 0; byte < 16; ++byte)
+			cpu.vectors[index].bytes[byte] =
+				static_cast<std::byte>(0x10U * index + byte + 1U);
+	return cpu;
+}
+
+const std::array<RunShape, 9> run_shapes{{
+	{"loads", true, false, false, false, false, 8},
+	{"stores", false, false, false, false, false, 8},
+	{"load pairs", true, true, false, false, false, 16},
+	{"store pairs", false, true, false, false, false, 16},
+	{"vector loads", true, false, true, false, false, 16},
+	{"vector store pairs", false, true, true, false, false, 32},
+	{"loads through frame registers", true, false, false, true, false, 8},
+	{"stores through frame registers", false, false, false, true, false, 8},
+	{"store pairs through SP", false, true, false, false, true, 16},
+}};
+
+/* A run of two to eight accesses whose span reaches the next page, wherever
+ * the page end falls among them: the result is the legacy backend's, and a
+ * run long enough for a straddle runs each access behind a probe of its own,
+ * so that no access leaves through the helper. */
+void a_run_across_a_page_end_runs_each_access_behind_its_own_probe()
+{
+	for (const auto &shape : run_shapes) {
+		for (unsigned count = 2; count <= 8; ++count) {
+			const auto words = run_words(shape, count);
+			const bool straddled =
+				shape.sp_base || count * shape.step >= v2::run_straddle_minimum_span;
+			for (unsigned before = 0; before <= count; ++before) {
+				/* `before` accesses end at the page end. SP is 16-aligned. */
+				const auto distance = std::uint64_t{before} * shape.step;
+				if (shape.sp_base && distance % 16U != 0U)
+					continue;
+				const auto address = data_base + page - distance;
+				const auto result = both(words, run_state(shape, address));
+				require(result.v2.event == Event::system_call);
+				require(result.v2.v2_counts.refused == 0);
+				if (!straddled)
+					continue;
+				if (result.v2.v2_counts.units != 1 ||
+				    result.v2.v2_counts.terminals != 0)
+					std::fprintf(stderr,
+						     "%s: %u accesses, %u before the page end: "
+						     "units %llu terminals %llu ran %llu\n",
+						     shape.name, count, before,
+						     (unsigned long long)result.v2.v2_counts.units,
+						     (unsigned long long)result.v2.v2_counts.terminals,
+						     (unsigned long long)
+							     result.v2.v2_counts.guest_instructions);
+				require(result.v2.v2_counts.units == 1 &&
+					result.v2.v2_counts.terminals == 0);
+				/* The accesses and the SVC that ends the program. */
+				require_v2_ran(result.v2, count + 1);
+			}
+		}
+	}
+}
+
+/* The same runs with the page after the page end unmapped: the accesses
+ * before the one that reaches it have run, and the fault is that access's, at
+ * its own address, with exactly the accesses before it retired. */
+void a_run_that_reaches_an_unmapped_page_faults_at_the_access_that_does()
+{
+	for (const auto &shape : run_shapes) {
+		for (unsigned count = 2; count <= 8; ++count) {
+			const auto words = run_words(shape, count);
+			for (unsigned before = 1; before < count; ++before) {
+				const auto distance = std::uint64_t{before} * shape.step;
+				if (shape.sp_base && distance % 16U != 0U)
+					continue;
+				const auto result =
+					both(words, run_state(shape, unmapped - distance));
+				require(result.v2.event == Event::memory_fault);
+				require(result.v2.executed == before);
+				require(result.v2.cpu.pc == code_base + 4U * before);
+				require(result.v2.fault_address == unmapped);
+				require(result.v2.fault_access ==
+					(shape.load ? Access::read : Access::write));
+				/* The access that faulted went to the helper, once, and
+				 * the accesses before it stayed in the unit (a run too
+				 * short for a straddle leaves after each access). */
+				if (shape.sp_base ||
+				    count * shape.step >= v2::run_straddle_minimum_span)
+					require(result.v2.v2_counts.units == 1 &&
+						result.v2.v2_counts.terminals == 1);
+			}
+		}
+	}
+}
+
+/* Three stores of eight bytes that begin sixteen bytes before an unmapped
+ * page: the first two are visible, the third faults at the page with the
+ * program counter at the third, and two instructions retired. */
+void three_stores_before_an_unmapped_page_leave_the_first_two_visible()
+{
+	const std::vector<std::uint32_t> words{
+		access_x(false, 3, 1, 0),
+		access_x(false, 4, 1, 8),
+		access_x(false, 5, 1, 16),
+		svc,
+	};
+	auto cpu = initial_state();
+	cpu.registers[1] = unmapped - 16;
+	const auto result = both(words, cpu);
+	require(result.v2.event == Event::memory_fault);
+	require(result.v2.executed == 2);
+	require(result.v2.cpu.pc == code_base + 8);
+	require(result.v2.fault_address == unmapped);
+	require(result.v2.fault_access == Access::write);
+	std::uint64_t first = 0;
+	std::uint64_t second = 0;
+	std::memcpy(&first, result.v2.data.data() + data_pages * page - 16, 8);
+	std::memcpy(&second, result.v2.data.data() + data_pages * page - 8, 8);
+	require(first == cpu.registers[3] && second == cpu.registers[4]);
+}
+
+/* The same with three stores of sixteen bytes, a run long enough for its
+ * accesses to run in the unit: the two before the page are visible, the fault
+ * is the third's, and the helper ran only that one. */
+void three_vector_stores_before_an_unmapped_page_leave_the_first_two_visible()
+{
+	const std::vector<std::uint32_t> words{
+		access_q(false, 0, 1, 0),
+		access_q(false, 1, 1, 16),
+		access_q(false, 2, 1, 32),
+		svc,
+	};
+	auto cpu = run_state(run_shapes[4], unmapped - 32);
+	const auto result = both(words, cpu);
+	require(result.v2.event == Event::memory_fault);
+	require(result.v2.executed == 2);
+	require(result.v2.cpu.pc == code_base + 8);
+	require(result.v2.fault_address == unmapped);
+	require(result.v2.fault_access == Access::write);
+	for (unsigned register_index = 0; register_index < 2; ++register_index) {
+		const auto at = data_pages * page - 32 + 16 * register_index;
+		require(std::memcmp(result.v2.data.data() + at,
+				    cpu.vectors[register_index].bytes.data(), 16) == 0);
+	}
+	require(result.v2.v2_counts.units == 1 && result.v2.v2_counts.terminals == 1);
+}
+
+/* An access of a run that itself crosses a page end is the helper's whatever
+ * the probe of the run says, in mapped pages and at an unmapped one. */
+void a_member_that_crosses_a_page_end_leaves_through_the_helper()
+{
+	const std::vector<std::uint32_t> words{
+		access_q(true, 0, 1, 0),
+		0x3cc0'8021U,  // ldur q1, [x1, #8]
+		access_q(true, 2, 1, 32),
+		svc,
+	};
+	{
+		auto cpu = initial_state();
+		cpu.registers[1] = data_base + page - 16;
+		const auto result = both(words, cpu);
+		require(result.v2.event == Event::system_call);
+		require(result.v2.executed == words.size());
+		require(result.v2.v2_counts.terminals == 1);
+		/* The middle access took the bytes of both pages. */
+		std::array<std::byte, 16> crossing{};
+		std::memcpy(crossing.data(), result.v2.data.data() + page - 8, 16);
+		require(std::memcmp(crossing.data(),
+				    result.v2.cpu.vectors[1].bytes.data(), 16) == 0);
+	}
+	{
+		auto cpu = initial_state();
+		cpu.registers[1] = unmapped - 16;
+		const auto result = both(words, cpu);
+		require(result.v2.event == Event::memory_fault);
+		require(result.v2.executed == 1 && result.v2.cpu.pc == code_base + 4);
+		require(result.v2.fault_address == unmapped);
+		require(result.v2.fault_access == Access::read);
+		require(result.v2.v2_counts.terminals == 1);
+	}
+}
+
+/* The run's own check of SP stays in front of everything: a misaligned SP
+ * whose run reaches the next page is the alignment fault, with nothing
+ * stored. */
+void a_misaligned_sp_before_a_page_end_is_the_alignment_fault()
+{
+	const std::vector<std::uint32_t> words{
+		pair_x(false, 3, 4, 31, 0),
+		pair_x(false, 5, 6, 31, 16),
+		pair_x(false, 7, 8, 31, 32),
+		svc,
+	};
+	auto cpu = initial_state();
+	cpu.sp = data_base + page - 24;
+	const auto result = both(words, cpu);
+	require(result.v2.event == Event::memory_fault);
+	require(result.v2.fault_alignment);
+	require(result.v2.executed == 0 && result.v2.cpu.pc == code_base);
+	require(result.v2.fault_address == cpu.sp);
+	Machine fresh{next_generation++, words};
+	require(result.v2.data == fresh.data());
+}
+
+/* A unit that has no room for the straddle of every run is placed with the
+ * ones that fit: the runs after them leave through the helper when they
+ * cross, as they did, and the result is the legacy backend's. */
+void a_unit_with_more_runs_than_straddles_still_runs_across_a_page_end()
+{
+	std::vector<std::uint32_t> words;
+	for (unsigned run = 0; run < 21; ++run) {
+		const unsigned base = run % 2U == 0U ? 1U : 2U;
+		for (unsigned member = 0; member < 3; ++member)
+			words.push_back(access_q(true, member, base, 16 * member));
+	}
+	words.push_back(svc);
+	auto cpu = initial_state();
+	cpu.registers[1] = data_base + page - 16;
+	cpu.registers[2] = data_base + page - 16;
+	const auto result = both(words, cpu);
+	require(result.v2.event == Event::system_call);
+	require(result.v2.v2_counts.refused == 0);
+	/* The straddles that fit spare their runs the helper; the others do not. */
+	require(result.v2.v2_counts.terminals > 0 &&
+		result.v2.v2_counts.terminals < 21);
+}
+
+/* Runs of eight single bytes five apart, a span of 36: the page end falls
+ * between any two of them, and a run whose last byte is the first of the next
+ * page crosses while one that ends at the page end does not. */
+void a_run_of_bytes_crosses_exactly_when_its_last_byte_does()
+{
+	std::vector<std::uint32_t> words;
+	for (unsigned index = 0; index < 8; ++index)
+		words.push_back(0x3940'0000U | ((5U * index) << 10U) | (1U << 5U) |
+				(5U + index));  // ldrb w[5+index], [x1, #5*index]
+	words.push_back(svc);
+	for (unsigned before = 30; before <= 40; ++before) {
+		auto cpu = initial_state();
+		cpu.registers[1] = data_base + page - before;
+		const auto result = both(words, cpu);
+		require(result.v2.event == Event::system_call);
+		require(result.v2.v2_counts.units == 1 &&
+			result.v2.v2_counts.terminals == 0);
+		/* The eight loads and the SVC. */
+		require_v2_ran(result.v2, 9);
+	}
+}
+
+/* The selector's last byte is the run's: two byte loads 31 apart (a span of
+ * 32, which has no straddle) and 32 apart (33, which has one). A run that ends
+ * on the last byte of the page is served by its own stub's refill, one unit
+ * and no terminal, whichever the span; a run one byte past it has the helper
+ * run its first load when the span is 32, and each load behind its own probe,
+ * with no refill of the run's stub, when it is 33. */
+void the_selector_pins_the_last_byte_of_spans_32_and_33()
+{
+	for (const unsigned last : {31U, 32U}) {
+		const unsigned span = last + 1U;
+		const std::vector<std::uint32_t> words{
+			0x3940'0000U | (1U << 5U) | 5U,                   // ldrb w5, [x1]
+			0x3940'0000U | (last << 10U) | (1U << 5U) | 6U,   // ldrb w6, [x1, #last]
+			svc,
+		};
+		for (const bool fits : {true, false}) {
+			auto cpu = initial_state();
+			cpu.registers[1] = data_base + page - (fits ? span : span - 1U);
+			const auto result = both(words, cpu);
+			require(result.v2.event == Event::system_call);
+			const auto &counts = result.v2.v2_counts;
+			require(counts.refused == 0);
+			if (fits) {
+				require(counts.units == 1 && counts.terminals == 0 &&
+					counts.refills == 1 && counts.run_refills == 1);
+			} else if (span == 32U) {
+				require(counts.terminals == 1 && counts.run_refills == 1);
+			} else {
+				require(counts.units == 1 && counts.terminals == 0 &&
+					counts.run_refills == 0 && counts.refills >= 1);
+			}
+		}
+	}
+}
+
+/* The stubs of the units placed after the cache is recycled are numbered from
+ * the table the recycling emptied: a full table of units, and a full arena
+ * (whose unit is placed again from an empty table), each in the middle of a run
+ * of units that load, and every load of every unit is the guest's. */
+void recycling_the_cache_numbers_the_next_units_sites_from_zero()
+{
+	/* Fewer instructions than one slice of the guest's run. */
+	constexpr std::size_t units = 200;
+	std::vector<std::uint32_t> words;
+	for (std::size_t index = 0; index < units; ++index) {
+		words.push_back(0x91400421);  // add x1, x1, #1, lsl #12
+		words.push_back(0xf9400022);  // ldr x2, [x1]
+		words.push_back(0x8b020063);  // add x3, x3, x2
+		words.push_back(0x14000001);  // b .+4
+	}
+	words.push_back(svc);
+	for (const bool pool : {true, false}) {
+		JitExecutorDiagnosticsOptions options;
+		if (pool)
+			options.v2_unit_capacity = 48;
+		else
+			options.code_arena_size = 16 * 1024;
+		auto executor = JitExecutor{JitExecutorOptions{.jit_backend = JitBackend::v2},
+					    options};
+		Machine machine{next_generation++, words, units};
+		auto cpu = initial_state();
+		cpu.registers[1] = data_base - page;
+		cpu.registers[3] = 0;
+		const auto result = run(executor, machine, cpu, 4 * units);
+		require(result.event == Event::system_call);
+		require(result.cpu.registers[1] == data_base + (units - 1) * page);
+		/* The first word of each page, which each unit's load read. */
+		std::uint64_t sum = 0;
+		for (std::size_t unit = 0; unit < units; ++unit) {
+			std::uint64_t word = 0;
+			std::memcpy(&word, result.data.data() + unit * page, sizeof(word));
+			sum += word;
+		}
+		require(result.cpu.registers[3] == sum);
+		require(result.v2_counts.refused == 0);
+		require(pool ? result.v2_counts.unit_pool_resets >= 1
+			     : result.v2_counts.arena_resets >= 1);
+	}
+}
+
+/* At the least arena a v2 geometry has (16 KiB) units of 64 loads in runs of
+ * two, each wanting more records than a builder holds, are placed one after
+ * another across the resets of the arena. Each is lowered with the straddles
+ * that fit and none is refused: the runs without one leave through the helper
+ * when they cross a page end, and the result is the legacy backend's. */
+void units_that_want_more_sites_than_fit_are_placed_at_the_least_arena()
+{
+	constexpr std::size_t units = 12;
+	std::vector<std::uint32_t> words;
+	for (std::size_t unit = 0; unit < units; ++unit) {
+		for (unsigned run = 0; run < 32; ++run) {
+			const unsigned base = run % 2U == 0U ? 1U : 2U;
+			words.push_back(0xf940'0000U | (base << 5U) | 5U);  // ldr x5, [xb]
+			words.push_back(0xf940'0000U | (5U << 10U) | (base << 5U) |
+					6U);                                 // ldr x6, [xb, #40]
+		}
+	}
+	words.push_back(svc);
+	auto cpu = initial_state();
+	cpu.registers[1] = data_base + page - 20;
+	cpu.registers[2] = data_base + page - 12;
+	const auto result = both(words, cpu, [](Machine &) {}, data_pages,
+				 16 * 1024, 4 * units + 2000);
+	require(result.v2.event == Event::system_call);
+	require(result.v2.executed == words.size() && result.v2.v2_counts.refused == 0);
+	/* The arena or the table of the stubs' records (256 of them at the least
+	 * arena) held about four units: the cache was recycled, and each unit
+	 * was placed again. */
+	require(result.v2.v2_counts.arena_resets +
+				result.v2.v2_counts.site_table_resets >= 1 &&
+		result.v2.v2_counts.units >= units);
+	/* A run with a straddle crosses the page end behind its own probes; the
+	 * others (half of the 32 of a unit or more) leave through the helper. */
+	require(result.v2.v2_counts.terminals > 0 &&
+		result.v2.v2_counts.terminals < units * 32 / 2);
+}
+
+/* A table that holds a few units' records recycles the cache between them,
+ * every time it fills, and each of the units that load is the guest's. */
+void a_full_site_table_recycles_between_small_units()
+{
+	constexpr std::size_t units = 200;
+	std::vector<std::uint32_t> words;
+	for (std::size_t index = 0; index < units; ++index) {
+		words.push_back(0x91400421);  // add x1, x1, #1, lsl #12
+		words.push_back(0xf9400022);  // ldr x2, [x1]
+		words.push_back(0x8b020063);  // add x3, x3, x2
+		words.push_back(0x14000001);  // b .+4
+	}
+	words.push_back(svc);
+	JitExecutorDiagnosticsOptions options;
+	options.v2_site_capacity = 8;
+	auto executor = JitExecutor{JitExecutorOptions{.jit_backend = JitBackend::v2},
+				    options};
+	Machine machine{next_generation++, words, units};
+	auto cpu = initial_state();
+	cpu.registers[1] = data_base - page;
+	cpu.registers[3] = 0;
+	const auto result = run(executor, machine, cpu, 4 * units);
+	require(result.event == Event::system_call);
+	require(result.cpu.registers[1] == data_base + (units - 1) * page);
+	std::uint64_t sum = 0;
+	for (std::size_t unit = 0; unit < units; ++unit) {
+		std::uint64_t word = 0;
+		std::memcpy(&word, result.data.data() + unit * page, sizeof(word));
+		sum += word;
+	}
+	require(result.cpu.registers[3] == sum);
+	/* Eight records, a unit of one each: a recycle for every eight units. */
+	require(result.v2_counts.refused == 0 &&
+		result.v2_counts.site_table_resets >= units / 8 - 1);
+}
+
+/* A frame on a page end: two stores through SP, 8 bytes each and 16 apart
+ * from the lowest, a run of 16 bytes that is not in one 16-byte block, so its
+ * span reaches the next page. Whether or not the run is long, a run through
+ * SP gets a straddle: each store runs behind its own probe, and no store
+ * leaves through the helper. */
+void a_frame_on_a_page_end_is_crossed_without_the_helper()
+{
+	const std::vector<std::uint32_t> words{
+		0xf90007e1,  // str x1, [sp, #8]
+		0xf9000be2,  // str x2, [sp, #16]
+		svc,
+	};
+	for (const std::uint64_t below : {16U, 32U, 48U}) {
+		auto cpu = initial_state();
+		cpu.sp = data_base + page - below;
+		cpu.registers[1] = 0x1111'1111'1111'1111ULL;
+		cpu.registers[2] = 0x2222'2222'2222'2222ULL;
+		const auto result = both(words, cpu);
+		require(result.v2.event == Event::system_call);
+		require(result.v2.v2_counts.units == 1 &&
+			result.v2.v2_counts.terminals == 0);
+		/* The two stores and the SVC. */
+		require_v2_ran(result.v2, 3);
+	}
+}
 
 } // namespace
 
@@ -773,7 +1342,22 @@ int main(int argc, char **argv)
 	ROW(a_unit_after_one_with_stores_is_not_tracked);
 	ROW(an_sp_access_that_leaves_its_block_at_a_page_end_faults);
 	ROW(a_store_to_a_page_cached_for_reads_only_faults);
-	ROW(a_full_site_table_refuses_the_next_unit_and_legacy_compiles_it);
+	ROW(a_full_site_table_recycles_the_cache_as_a_full_arena_does);
+	ROW(a_unit_that_an_empty_table_could_not_hold_is_refused_without_recycling);
+	ROW(a_tlb_miss_is_filled_through_the_executors_execution_context);
+	ROW(recycling_the_cache_numbers_the_next_units_sites_from_zero);
+	ROW(a_run_across_a_page_end_runs_each_access_behind_its_own_probe);
+	ROW(a_run_of_bytes_crosses_exactly_when_its_last_byte_does);
+	ROW(the_selector_pins_the_last_byte_of_spans_32_and_33);
+	ROW(a_run_that_reaches_an_unmapped_page_faults_at_the_access_that_does);
+	ROW(three_stores_before_an_unmapped_page_leave_the_first_two_visible);
+	ROW(three_vector_stores_before_an_unmapped_page_leave_the_first_two_visible);
+	ROW(a_member_that_crosses_a_page_end_leaves_through_the_helper);
+	ROW(a_misaligned_sp_before_a_page_end_is_the_alignment_fault);
+	ROW(a_unit_with_more_runs_than_straddles_still_runs_across_a_page_end);
+	ROW(units_that_want_more_sites_than_fit_are_placed_at_the_least_arena);
+	ROW(a_full_site_table_recycles_between_small_units);
+	ROW(a_frame_on_a_page_end_is_crossed_without_the_helper);
 	if (rows_run == 0) {
 		std::fprintf(stderr, "no row matches \"%s\"\n", only_row);
 		return 1;

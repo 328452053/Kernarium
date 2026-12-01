@@ -1,0 +1,564 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * The FEAT_MOPS words v2 lowers: a prologue or an epilogue ends its unit in
+ * the terminal exit of the legacy backend's helper, a prologue with the main
+ * stage and epilogue of its operation after it is one call of that helper, and
+ * the main stage is no code. The same guest programs run by an executor with
+ * the v2 backend and by one with the legacy backend must leave the same
+ * registers, flags, memory, event, retired count and fault report; the rows
+ * also state the unit shapes, which words v2 lowers, and that the three words
+ * are never split by the length of a unit. The instruction corpus holds the
+ * architectural results (arm64-base-mops-*).
+ */
+#include "arm64_jit_v2_rows.hpp"
+
+#include "cpu/arm64/detail/memory_copy_set.hpp"
+#include "cpu/arm64/jit/v2/v2_compiler.hpp"
+#include "cpu/arm64/jit/v2/v2_mops.hpp"
+
+#include <array>
+#include <cstdio>
+#include <span>
+#include <vector>
+
+using namespace uml::emulator::tests;
+
+namespace {
+
+using namespace v2_rows;
+namespace v2 = uml::cpu::arm64::jit::v2;
+using Family = arm64::detail::MopsFamily;
+
+/* One stage of an operation on x0 (the destination), x1 (the source, or the
+ * value of a SET) and x2 (the count). */
+[[nodiscard]] constexpr std::uint32_t stage_word(Family family, unsigned stage,
+						 unsigned destination = 0,
+						 unsigned source = 1,
+						 unsigned count = 2) noexcept
+{
+	const std::uint32_t prologue =
+		family == Family::set
+			? 0x19c0'0400U | (source << 16) | (count << 5) | destination
+			: (family == Family::copy_general ? 0x1d00'0400U : 0x1900'0400U) |
+				  (source << 16) | (count << 5) | destination;
+	return arm64::detail::mops_stage_word(prologue, family, stage);
+}
+
+void append_sequence(std::vector<std::uint32_t> &words, Family family,
+		     unsigned destination = 0, unsigned source = 1,
+		     unsigned count = 2)
+{
+	for (unsigned stage = 0; stage < 3; ++stage)
+		words.push_back(stage_word(family, stage, destination, source, count));
+}
+
+constexpr std::array<Family, 3> families{Family::copy_forward, Family::copy_general,
+					 Family::set};
+
+[[nodiscard]] arm64::CpuState operation(Family family, std::uint64_t destination,
+					std::uint64_t source, std::uint64_t count)
+{
+	auto cpu = initial_state();
+	cpu.registers[0] = destination;
+	cpu.registers[1] = family == Family::set ? 0xa5U : source;
+	cpu.registers[2] = count;
+	return cpu;
+}
+
+/* Three words are one call of the helper: the sequence retires the three, in
+ * one unit that ends at the epilogue, and the result is the legacy backend's,
+ * for each family, forward and backward, across the 64-byte blocks, a page
+ * boundary and the sizes around them. */
+void a_sequence_is_one_helper_call_and_matches_the_legacy_backend()
+{
+	constexpr std::size_t pages = 3;
+	for (const auto family : families) {
+		for (const std::uint64_t count :
+		     {0U, 1U, 7U, 63U, 64U, 65U, 200U, 4095U, 4096U, 5000U}) {
+			/* Destination and source apart, the destination above an
+			 * overlapping source (copied backward) and below one. */
+			for (const auto &[destination, source] :
+			     {std::pair{data_base + 0x1100, data_base + 0x100},
+			      std::pair{data_base + 0x108, data_base + 0x100},
+			      std::pair{data_base + 0x100, data_base + 0x108},
+			      std::pair{data_base + 0x100, data_base + 0x100}}) {
+				if (count > 4096U && destination != data_base + 0x1100)
+					continue;
+				std::vector<std::uint32_t> words;
+				append_sequence(words, family);
+				words.push_back(svc);
+				const auto cpu = operation(family, destination, source, count);
+				const auto result = both(words, cpu, [](Machine &) {}, pages);
+				require(result.v2.event == Event::system_call &&
+					result.v2.executed == 4);
+				require_v2_ran(result.v2, 4);
+				/* The sequence and the SVC. */
+				require(result.v2.v2_counts.units == 2 &&
+					result.v2.v2_counts.zero_length == 0);
+			}
+		}
+	}
+}
+
+/* The data pages as an operation of `family` leaves them when `done` bytes of
+ * its transfer have been made: the fill value, or the source's bytes, in the
+ * bytes from the destination on. */
+[[nodiscard]] std::vector<std::byte> after_transfer(Family family, std::size_t pages,
+						     std::uint64_t destination,
+						     std::uint64_t source,
+						     std::uint64_t done)
+{
+	/* The pages the machine starts with; the program is no part of them. */
+	std::vector<std::byte> bytes = Machine{next_generation++, {svc}, pages}.data();
+	const auto from = bytes;
+	for (std::uint64_t offset = 0; offset < done; ++offset)
+		bytes[destination - data_base + offset] =
+			family == Family::set ? std::byte{0xa5}
+					      : from[source - data_base + offset];
+	return bytes;
+}
+
+/* A fault in the epilogue leaves the prologue and the main stage retired, the
+ * PC at the epilogue and the registers where the transfer got, the bytes it
+ * made in memory, and the first byte the page does not hold as the fault's
+ * address. The epilogue then restarts alone from there, as a stage of its own,
+ * once the page is there, and finishes the transfer: the destination as a whole
+ * is what the operation makes. */
+void a_fault_in_the_epilogue_restarts_at_the_epilogue()
+{
+	constexpr std::uint64_t source = data_base + 0x100;
+	constexpr std::uint64_t destination = unmapped - 0x180;
+	constexpr std::uint64_t total = 0x400;
+	constexpr std::uint64_t done = 0x180;
+	for (const auto family : families) {
+		std::vector<std::uint32_t> words;
+		append_sequence(words, family);
+		words.push_back(svc);
+		/* The destination runs off the two mapped pages. */
+		const auto cpu = operation(family, destination, source, total);
+		const auto fault = both(words, cpu);
+		require(fault.v2.event == Event::memory_fault);
+		require(fault.v2.executed == 2);
+		require(fault.v2.cpu.pc == code_base + 8);
+		require(fault.v2.fault_address == unmapped);
+		require(fault.v2.fault_access == Access::write);
+		/* The registers are where the bytes made leave them. */
+		require(fault.v2.cpu.registers[0] == unmapped);
+		require(fault.v2.cpu.registers[2] == total - done);
+		require(family == Family::set ? fault.v2.cpu.registers[1] == 0xa5U
+					      : fault.v2.cpu.registers[1] == source + done);
+		/* The bytes before the page are written. */
+		require(fault.v2.data == after_transfer(family, data_pages, destination,
+							source, done));
+		/* The restart, with a third page the second run can write, and the
+		 * bytes of the first run in the pages it had. */
+		auto again = fault.v2.cpu;
+		const auto kept = fault.v2.data;
+		const auto restart = both(words, again, [&](Machine &machine) {
+			machine.put_data(0, kept);
+		}, 3);
+		require(restart.v2.event == Event::system_call);
+		require(restart.v2.executed == 2);
+		require(restart.v2.cpu.registers[2] == 0);
+		require(restart.v2.cpu.registers[0] == destination + total);
+		require(restart.v2.data == after_transfer(family, 3, destination, source, total));
+	}
+}
+
+/* A stage entered on its own: the main stage is no code, the epilogue is the
+ * helper's with the registers the prologue left, or the architecture's illegal
+ * instruction where they are not. */
+void a_stage_entered_alone_is_the_legacy_backends()
+{
+	for (const auto family : families) {
+		for (const unsigned stage : {1U, 2U}) {
+			const std::vector<std::uint32_t> words{
+				stage_word(family, stage),
+				add_x0_one,
+				svc,
+			};
+			const auto cpu = operation(family, data_base + 0x1100, data_base + 0x100, 0x40);
+			const auto result = both(words, cpu);
+			require(result.v2.event == result.legacy.event);
+			/* The words ran in v2's units, none handed over. The main
+			 * stage is no code and the program runs to its SVC; the
+			 * epilogue, with the flags and count of no prologue, is the
+			 * architecture's illegal instruction. */
+			require(result.v2.v2_counts.units != 0 && result.v2.v2_counts.refused == 0);
+			if (stage == 1U) {
+				require(result.v2.event == Event::system_call);
+				require_v2_ran(result.v2, 3);
+			} else {
+				require(result.v2.event == Event::illegal_instruction &&
+					result.v2.executed == 0);
+			}
+		}
+		/* After a prologue of its own, in another unit. */
+		const std::vector<std::uint32_t> words{
+			stage_word(family, 0), stage_word(family, 1), add_x0_one,
+			stage_word(family, 2), svc,
+		};
+		const auto result = both(words, operation(family, data_base + 0x1100, data_base + 0x100, 0x40));
+		require(result.v2.event == Event::system_call);
+		require_v2_ran(result.v2, result.v2.executed);
+		require(result.v2.v2_counts.units != 0);
+	}
+}
+
+/* A prologue the main stage and epilogue of which do not follow it exactly, or
+ * that is the last word, is the helper's alone: it ends its unit and retires
+ * one, and the words after it are another unit's. */
+void a_prologue_without_its_sequence_is_a_unit_of_its_own()
+{
+	for (const auto family : families) {
+		const auto prologue = stage_word(family, 0);
+		const auto other = stage_word(family, 1, 3, 4, 5);
+		for (const auto &words : {std::vector<std::uint32_t>{prologue},
+					  std::vector<std::uint32_t>{prologue, svc},
+					  std::vector<std::uint32_t>{prologue, stage_word(family, 1), svc},
+					  std::vector<std::uint32_t>{prologue, other, stage_word(family, 2), svc},
+					  std::vector<std::uint32_t>{prologue, stage_word(family, 1),
+								     stage_word(family, 2, 3, 4, 5), svc}}) {
+			require(v2::mops_sequence_length(words) == 1);
+			require(v2::unit_length(words) == 1);
+			const auto result =
+				both(words, operation(family, data_base + 0x1100, data_base + 0x100, 0x40),
+				     [](Machine &) {}, data_pages, 0, 1);
+			require(result.v2.event == Event::continued && result.v2.executed == 1);
+			require(result.v2.cpu.pc == code_base + 4);
+		}
+		std::vector<std::uint32_t> sequence;
+		append_sequence(sequence, family);
+		require(v2::mops_sequence_length(sequence) == 3);
+		require(v2::unit_length(sequence) == 3);
+	}
+}
+
+/* The main stage is no code: it stays in the unit between the words around
+ * it, and the flags the prologue set are intact for it. */
+void the_main_stage_is_no_code_in_its_unit()
+{
+	for (const auto family : families) {
+		const std::vector<std::uint32_t> words{
+			add_x0_one,
+			0xeb03'007fU,  // cmp x3, x3
+			stage_word(family, 1),
+			0x9a9f'17e5U,  // cset x5, eq
+			svc,
+		};
+		require(v2::lowers(stage_word(family, 1)) &&
+			!v2::ends_unit(stage_word(family, 1)));
+		require(v2::unit_length(words) == words.size());
+		const auto result = both(words, initial_state());
+		require(result.v2.executed == words.size());
+		require_v2_ran(result.v2, words.size());
+		require(result.v2.v2_counts.units == 1 && result.v2.cpu.registers[5] == 1U);
+	}
+}
+
+/* Words before the sequence are in its unit, a store among them is the unit's,
+ * and a unit with the epilogue's stores is the legacy backend's tracked variant
+ * while a reservation is held. */
+void a_unit_with_a_store_and_a_sequence_is_tracked_while_a_reservation_is_held()
+{
+	std::vector<std::uint32_t> words{
+		0xf900'00c3U,  // str x3, [x6]
+		add_x0_one,
+	};
+	append_sequence(words, Family::set);
+	auto cpu = operation(Family::set, data_base + 0x1100, 0, 0x100);
+	cpu.registers[6] = data_base + 0x20;
+	arm64::CpuState holder{};
+	require(arm64::begin_jit_reservation(holder));
+	const auto tracked = both(words, cpu, [](Machine &) {}, data_pages, 0, 1);
+	arm64::end_jit_reservation(holder);
+	require(tracked.v2.event == Event::continued && tracked.v2.executed == 5);
+	require(tracked.v2.v2_counts.units == 1 && tracked.v2.v2_counts.tracked == 1);
+	const auto direct = both(words, cpu, [](Machine &) {}, data_pages, 0, 1);
+	require(direct.v2.v2_counts.tracked == 0 && direct.v2.v2_counts.dispatches == 1);
+	require(direct.v2.data == tracked.v2.data);
+}
+
+/* What a prologue of `family` leaves of an operation's state: the registers
+ * and flags an epilogue entered on its own then finds. */
+[[nodiscard]] arm64::CpuState after_prologue(Family family, std::uint64_t destination,
+					      std::uint64_t source, std::uint64_t count)
+{
+	const std::vector<std::uint32_t> words{stage_word(family, 0), svc};
+	const auto result = both(words, operation(family, destination, source, count),
+				 [](Machine &) {}, data_pages, 0, 1);
+	require(result.v2.event == Event::continued && result.v2.executed == 1);
+	auto cpu = result.v2.cpu;
+	cpu.pc = code_base;
+	return cpu;
+}
+
+constexpr std::uint64_t lone_destination = data_base + 0x1100;
+constexpr std::uint64_t lone_source = data_base + 0x100;
+constexpr std::uint64_t lone_count = 0x40;
+
+/* An epilogue the helper runs alone is no direct store of its unit, as in the
+ * legacy backend: the helper invalidates the reservation granules it writes,
+ * so a unit with such an epilogue needs no tracked variant while a reservation
+ * is held. The epilogue has the state a prologue left it, so it does transfer:
+ * it ends in the event the legacy backend's does and the bytes are in memory. */
+void a_lone_epilogue_is_no_direct_store_of_its_unit()
+{
+	for (const auto family : families) {
+		const std::vector<std::uint32_t> words{
+			0x9100'0508U,  // add x8, x8, #1
+			stage_word(family, 2),
+			svc,
+		};
+		/* The epilogue is a sequence of one where it stands. */
+		require(v2::mops_sequence_length(std::span{words}.subspan(1)) == 1);
+		require(v2::unit_length(words) == 2);
+		const auto cpu = after_prologue(family, lone_destination, lone_source, lone_count);
+		arm64::CpuState holder{};
+		require(arm64::begin_jit_reservation(holder));
+		const auto held = both(words, cpu, [](Machine &) {}, data_pages, 0, 1);
+		arm64::end_jit_reservation(holder);
+		require(held.v2.event == Event::continued && held.v2.executed == 2);
+		require_v2_ran(held.v2, 2);
+		require(held.v2.v2_counts.tracked == 0 && held.v2.v2_counts.units == 1);
+		require(held.v2.cpu.registers[2] == 0);
+		require(held.v2.data == after_transfer(family, data_pages, lone_destination,
+						       lone_source, lone_count));
+	}
+}
+
+/* The reason the epilogue needs no tracked variant: a store of the epilogue
+ * ends the reservation another virtual CPU holds when it writes the granule,
+ * and leaves it when it does not. The holder takes the reservation with an
+ * exclusive load before the epilogue runs and stores exclusively after it. */
+void a_lone_epilogue_ends_the_reservation_of_the_granules_it_writes()
+{
+	constexpr auto ldxrb = [](unsigned base, unsigned rt) noexcept {
+		return 0x085f'7c00U | (base << 5U) | rt;
+	};
+	constexpr auto stxrb = [](unsigned status, unsigned base, unsigned rt) noexcept {
+		return 0x0800'7c00U | (status << 16U) | (base << 5U) | rt;
+	};
+	for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
+		for (const auto family : families) {
+			for (const bool inside : {true, false}) {
+				const std::vector<std::uint32_t> words{
+					ldxrb(1, 5),     // the holder, at code_base
+					svc,
+					stxrb(6, 1, 4),  // code_base + 8
+					svc,
+					0x9100'0508U,    // the writer, at code_base + 16
+					stage_word(family, 2),
+					svc,
+				};
+				/* The state the epilogue finds is made before the two
+				 * executors exist: the cache admits two at once. */
+				auto writer =
+					after_prologue(family, lone_destination, lone_source, lone_count);
+				writer.pc = code_base + 16;
+				Machine machine{next_generation++, words};
+				auto holder_executor = make_executor(backend);
+				auto writer_executor = make_executor(backend);
+				StaticGuestMemory memory;
+				const std::uint64_t address =
+					inside ? lone_destination + 0x20 : lone_destination + 0x500;
+				arm64::CpuState holder{};
+				holder.pc = code_base;
+				holder.registers[1] = address;
+				holder.registers[4] = 0xc7;
+				std::size_t executed = 0;
+				require(holder_executor.begin_execution(machine.generation(), holder.pc));
+				require(holder_executor.run_block(holder, memory, machine.generation(),
+								   executed) == Event::continued);
+				/* The reservation is held. */
+				require(holder.exclusive_size == 1);
+				require(writer_executor.begin_execution(machine.generation(), writer.pc));
+				Event event = Event::continued;
+				for (unsigned block = 0; block < 4 && event == Event::continued; ++block)
+					event = writer_executor.run_block(writer, memory,
+									  machine.generation(), executed);
+				writer_executor.end_execution();
+				require(event == Event::system_call);
+				require(writer.registers[2] == 0);
+				holder.pc = code_base + 8;
+				require(holder_executor.run_block(holder, memory, machine.generation(),
+								   executed) == Event::continued);
+				holder_executor.end_execution();
+				/* The store-exclusive fails exactly where the epilogue wrote. */
+				require(holder.registers[6] == (inside ? 1U : 0U));
+				auto expected = after_transfer(family, data_pages, lone_destination,
+							       lone_source, lone_count);
+				if (!inside)
+					expected[address - data_base] = std::byte{0xc7};
+				require(machine.data() == expected);
+			}
+		}
+	}
+}
+
+/* A sequence in the middle of a unit retires the words before it and its own
+ * three, and the next instruction is the one after it: the helper's exit knows
+ * the index of the sequence in its unit. */
+void a_sequence_in_the_middle_of_a_unit_resumes_after_it()
+{
+	for (const auto family : families) {
+		for (const std::size_t before : {1U, 2U, 5U}) {
+			std::vector<std::uint32_t> words(before, 0x9100'0508U);  // add x8, x8, #1
+			append_sequence(words, family);
+			words.push_back(0x9100'0529U);  // add x9, x9, #1: the next unit's
+			words.push_back(svc);
+			Machine machine{next_generation++, words};
+			auto executor = make_executor(JitBackend::v2);
+			auto cpu = operation(family, data_base + 0x1100, data_base + 0x100, 0x40);
+			cpu.registers[8] = 0;
+			cpu.registers[9] = 0;
+			const auto result = run(executor, machine, cpu, 1);
+			require(result.event == Event::continued);
+			require(result.executed == before + 3U);
+			require(result.cpu.pc == code_base + 4U * (before + 3U));
+			require(result.cpu.registers[8] == before && result.cpu.registers[9] == 0);
+			require(result.cpu.registers[2] == 0);
+		}
+	}
+}
+
+/* The sequence is never split by the length of a unit: the unit ends before
+ * its prologue, which begins the next unit with the sequence in view. */
+void the_length_of_a_unit_never_splits_a_sequence()
+{
+	for (const std::size_t before : {60U, 61U, 62U, 63U, 64U}) {
+		std::vector<std::uint32_t> words(before, add_x0_one);
+		append_sequence(words, Family::set);
+		words.push_back(svc);
+		const auto length = v2::unit_length(words);
+		/* 61 words and the three are the 64 of a full unit. */
+		require(length == (before <= 61U ? before + 3U : before));
+		auto cpu = operation(Family::set, data_base + 0x1100, 0, 0x100);
+		const auto result = both(words, cpu, [](Machine &) {}, data_pages, 0, 8);
+		require(result.v2.event == Event::system_call);
+		require(result.v2.executed == before + 4U);
+		require(result.v2.cpu.registers[0] == data_base + 0x1100 + 0x100 + before);
+		/* The sequence ran as one call: its words were in one unit. */
+		require(result.v2.v2_counts.zero_length == 0);
+	}
+}
+
+/* A loop of sequences retires and spends budget as the legacy backend does. */
+void a_loop_of_sequences_retires_what_the_legacy_backend_does()
+{
+	std::vector<std::uint32_t> words{0x9100'0508U};  // add x8, x8, #1
+	append_sequence(words, Family::set);
+	words.push_back(0x9100'4000U | 3U << 5 | 3U);  // add x3, x3, #16
+	words.push_back(0xd100'0484U);                 // sub x4, x4, #1
+	words.push_back(0xb5ff'ff44U);                 // cbnz x4, .-24 (to the add)
+	words.push_back(svc);
+	auto cpu = operation(Family::set, data_base + 0x1000, 0, 0x20);
+	cpu.registers[3] = 0;
+	cpu.registers[4] = 30;
+	const auto result = both(words, cpu, [](Machine &) {}, data_pages, 0, 400);
+	require(result.v2.event == Event::system_call);
+	require(result.v2.executed == 30U * 7U + 1U);
+}
+
+/* Tagged addresses, where the guest ignores the top byte, are the helper's to
+ * resolve. */
+void tagged_addresses_are_the_helpers_as_they_are_the_legacy_backends()
+{
+	for (const bool tbi : {false, true}) {
+		for (const auto family : families) {
+			std::vector<std::uint32_t> words;
+			append_sequence(words, family);
+			words.push_back(svc);
+			auto cpu = operation(family, tag | (data_base + 0x1100),
+					     tag | (data_base + 0x100), 0x80);
+			cpu.tbi_enabled = tbi;
+			const auto result = both(words, cpu);
+			require(result.v2.event == result.legacy.event);
+			/* The sequence ran in v2's unit, whatever it did with the
+			 * address: a fault retires two of its three words. */
+			require(result.v2.v2_counts.units != 0 &&
+				result.v2.v2_counts.refused == 0);
+			require(result.v2.v2_counts.guest_instructions ==
+				(result.v2.event == Event::system_call ? result.v2.executed
+								      : result.v2.executed + 1U));
+		}
+	}
+}
+
+/* The words v2 lowers are the valid ones: every word of the MOPS space, over
+ * the stages, the families and the register fields that make a word reserved
+ * (the destination, count or source naming one another or SP, the SETG forms
+ * and the unallocated sizes), is lowered exactly when the shared decoder calls
+ * it valid, and the legacy backend translates those. */
+void the_mops_lowering_decision_is_the_shared_decoders_and_the_legacy_backends()
+{
+	std::size_t lowered = 0;
+	for (const auto base : {0x1900'0400U, 0x1d00'0400U, 0x19c0'0400U}) {
+		for (unsigned stage = 0; stage < 4; ++stage) {
+			for (const unsigned destination : {0U, 3U, 30U, 31U}) {
+				for (const unsigned count : {0U, 2U, 3U, 31U}) {
+					for (const unsigned source : {0U, 1U, 3U, 30U, 31U}) {
+						for (const unsigned options : {0U, 4U, 8U, 12U}) {
+							const std::uint32_t word =
+								base | (stage << 22) | (options << 12) |
+								(source << 16) | (count << 5) | destination;
+							const auto mops = arm64::detail::decode_mops(word);
+							const bool valid = mops.recognized && mops.valid;
+							if (v2::lowers(word) != valid)
+								std::fprintf(stderr, "decision differs at %08x\n", word);
+							require(v2::lowers(word) == valid);
+							lowered += valid;
+							if (!valid)
+								continue;
+							/* The legacy backend translates the valid word, in a
+							 * block or at its end. */
+							require(legacy_translation(word).translated ||
+								legacy_translates_alone(word));
+						}
+					}
+				}
+			}
+		}
+	}
+	require(lowered != 0);
+	/* The words one bit from a MOPS word that are not MOPS words. */
+	for (const auto word : {0x1900'0400U, 0x1d01'0440U, 0x19c1'0440U}) {
+		for (unsigned bit = 0; bit < 32; ++bit) {
+			const auto changed = word ^ (1U << bit);
+			const auto mops = arm64::detail::decode_mops(changed);
+			if (!(mops.recognized && mops.valid))
+				require(!v2::lowers(changed) ||
+					!arm64::detail::decode_mops(changed).recognized);
+		}
+	}
+}
+
+} // namespace
+
+int main(int argc, char **argv)
+{
+	if (argc > 1)
+		only_row = argv[1];
+	const uml::testing::RuntimeTestRoute runtime_route;
+	require(arm64::set_jit_cache_budget(256U * 1024U * 1024U, 2));
+	require(jit_available() == 1);
+	std::signal(SIGABRT, &report_row);
+	ROW(a_sequence_is_one_helper_call_and_matches_the_legacy_backend);
+	ROW(a_fault_in_the_epilogue_restarts_at_the_epilogue);
+	ROW(a_stage_entered_alone_is_the_legacy_backends);
+	ROW(a_prologue_without_its_sequence_is_a_unit_of_its_own);
+	ROW(the_main_stage_is_no_code_in_its_unit);
+	ROW(a_unit_with_a_store_and_a_sequence_is_tracked_while_a_reservation_is_held);
+	ROW(a_lone_epilogue_is_no_direct_store_of_its_unit);
+	ROW(a_lone_epilogue_ends_the_reservation_of_the_granules_it_writes);
+	ROW(a_sequence_in_the_middle_of_a_unit_resumes_after_it);
+	ROW(the_length_of_a_unit_never_splits_a_sequence);
+	ROW(a_loop_of_sequences_retires_what_the_legacy_backend_does);
+	ROW(tagged_addresses_are_the_helpers_as_they_are_the_legacy_backends);
+	ROW(the_mops_lowering_decision_is_the_shared_decoders_and_the_legacy_backends);
+	if (rows_run == 0) {
+		std::fprintf(stderr, "no row matches \"%s\"\n", only_row);
+		return 1;
+	}
+	return 0;
+}

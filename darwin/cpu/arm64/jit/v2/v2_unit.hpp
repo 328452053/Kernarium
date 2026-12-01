@@ -262,10 +262,23 @@ struct SiteRecord final {
 	std::uint8_t align{1};
 	/* The stub has no label to go on at: whatever reaches it leaves
 	 * through the terminal exit, a refill never resumes it. */
-	bool terminal_only{};
+	bool terminal_only : 1 {};
+	/* The stub is a run's (lower_run): its helper runs the run's first access
+	 * alone and the unit leaves after it. */
+	bool run : 1 {};
 };
 
+/* The unit builder holds two arrays of them, and the executor's context holds
+ * the builder, which the cache budget charges. */
+static_assert(sizeof(SiteRecord) == 16);
+
 inline constexpr std::uint16_t no_word = 0xffff;
+
+/* The number a cold stub carries until it is placed (UnitBuilder::
+ * number_sites): no record has it, so a stub that was never numbered reaches
+ * the site table as an unknown site and takes the fatal exit, and never
+ * another unit's record. */
+inline constexpr std::uint32_t unnumbered_site = 0xffff'ffffU;
 
 /*
  * A unit under construction: the words of one translation of up to 64 guest
@@ -287,6 +300,14 @@ public:
 	 * the probe, the two loads, the access, the writeback and the stub),
 	 * and the charge and exits take the few more. */
 	static constexpr std::size_t capacity_words = 2048;
+
+	/* The records of cold stubs a unit holds, one for each instruction of
+	 * its lowering proper. A run's straddle lowers each member again behind
+	 * a stub of its own, so a unit of runs of two accesses asks for half as
+	 * many again (96 for 64 instructions): the straddles that would pass this
+	 * are not lowered (room_for_finish) and the unit is placed without them.
+	 * The least table of records holds all of a unit's (v2_runtime.hpp). */
+	static constexpr std::size_t maximum_sites = maximum_unit_instructions;
 
 	/* A unit of `length` instructions, 1 to 64, at guest `pc`, for guest
 	 * data addresses that ignore their top byte or not (`tbi`). */
@@ -394,9 +415,12 @@ public:
 	void link_exit(ExitKind kind, std::uint32_t index,
 		       std::uint64_t target) noexcept;
 	/* A leaving indirect branch through the host register `host` (not a
-	 * scratch register, and not one that is written before the branch): the
-	 * probe of the table of targets, the branch to what it names, and, on a
-	 * miss, the exit with the target as the PC and the miss noted. */
+	 * scratch register, and not one that is written before the branch), or
+	 * through scratch0 with the target in it (a register of the frame loaded
+	 * there, or the one BLR is about to write): the probe of the table of
+	 * targets, the branch to what it names, and, on a miss, the exit with the
+	 * target as the PC and the miss noted. A target with any bit above 47 set
+	 * leaves at once with all of it as the PC, whatever the table holds. */
 	void exit_indirect(ExitKind kind, std::uint32_t index,
 			   unsigned host) noexcept;
 
@@ -407,6 +431,36 @@ public:
 	void add_site(std::uint16_t first, std::uint16_t second,
 		      const SiteRecord &site,
 		      std::uint16_t third = no_word) noexcept;
+
+	/* Where a lowering after the unit's last word may go back to: the words,
+	 * the fixups and the stubs it added are dropped, and the unit is as it
+	 * was (a unit that had failed has no checkpoint to return to). */
+	struct Checkpoint final {
+		std::size_t words{};
+		std::size_t fixups{};
+		std::size_t sites{};
+		bool sp_proven{};
+	};
+	[[nodiscard]] Checkpoint checkpoint() const noexcept
+	{
+		return {count_, fixups_.size(), pending_count_, sp_proven_};
+	}
+	void rollback(const Checkpoint &mark) noexcept;
+	/* Whether finish() still has the room for the exits and the stubs
+	 * recorded so far. */
+	[[nodiscard]] bool room_for_finish() const noexcept;
+	/* The index among the stubs of the one add_site recorded last. */
+	[[nodiscard]] std::size_t last_site() const noexcept
+	{
+		return pending_count_ - 1U;
+	}
+	/* Gives stub `site` the branch at word `to` in the place of its branch at
+	 * word `from`, which the caller has aimed at cold code of its own that
+	 * ends in `to`: only what `to` lets through leaves for the stub. */
+	void divert_site_branch(std::size_t site, std::uint16_t from,
+				std::uint16_t to) noexcept;
+	/* A branch to the earlier word `word` of the unit. */
+	void branch_back(std::size_t word) noexcept;
 
 	/* The lowering of guest instruction `index` begins at the next word: the
 	 * word a back-edge to it branches to. Instructions begin in order. */
@@ -448,8 +502,16 @@ public:
 	void forget_sp() noexcept { sp_proven_ = false; }
 
 	/* Ends the unit with the budget exit its charge leaves for, and the
-	 * cold stubs. */
+	 * cold stubs, each of which names its record by a number that
+	 * number_sites() gives it. */
 	void finish() noexcept;
+
+	/* Numbers the stubs finish() emitted `base`, `base` + 1, ... in the order
+	 * of sites(): the index of each stub's record in the table of the
+	 * arena's sites. False when the numbers would reach unnumbered_site;
+	 * no stub is changed then. Numbering is repeatable: a unit placed again
+	 * after a reset of the arena is numbered from the new base. */
+	[[nodiscard]] bool number_sites(std::uint32_t base) noexcept;
 
 private:
 	void branch_to_exit(ExitKind kind, std::uint32_t index) noexcept;
@@ -464,9 +526,9 @@ private:
 	std::array<std::uint32_t, capacity_words> words_{};
 	std::size_t count_{};
 	FixupTable fixups_;
-	std::array<PendingSite, maximum_unit_instructions> pending_{};
+	std::array<PendingSite, maximum_sites> pending_{};
 	std::size_t pending_count_{};
-	std::array<SiteRecord, maximum_unit_instructions> sites_{};
+	std::array<SiteRecord, maximum_sites> sites_{};
 	std::size_t site_count_{};
 	/* The first word of each instruction's lowering. */
 	std::array<std::uint16_t, maximum_unit_instructions> word_of_{};

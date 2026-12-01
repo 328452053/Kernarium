@@ -1587,7 +1587,8 @@ blocker in every one of them.
 - `arm64-instruction-corpus` runs the generated A64 corpus through both
   engines; the special records (native SME, absent features, the SM = 0 family,
   top-byte ignore, indirect-branch targets, mid-block ordered accesses,
-  compare-retry and long-reservation exclusives, native floating-point traps)
+  compare-retry and long-reservation exclusives, native floating-point traps,
+  the FP environment a unit installs)
   have their own `arm64-instruction-corpus-*` and `arm64-absent-*` tests that
   re-derive them from their generators, and records that need SME or
   FEAT_AFP/BF16 run only on a host that has them.
