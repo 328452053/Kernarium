@@ -8,6 +8,7 @@
  */
 #include "arm64_jit_v2_rows.hpp"
 
+#include "cpu/arm64/engine_execution.hpp"
 #include "cpu/arm64/jit/v2/v2_indirect.hpp"
 
 #include <algorithm>
@@ -135,10 +136,27 @@ void the_index_folds_the_bits_above_the_span_of_the_entry()
 		/* The partner that shares the entry: bit 14 and bit 2 both flipped
 		 * leave the xor of the two fields as it was. */
 		require(model_index(target) == model_index(target ^ 0x4004));
-		/* A key's own bits above 47 never move the index of the low
-		 * 48. */
-		require(v2::IndirectTable::index_of(target) ==
-			v2::IndirectTable::index_of(target & 0xffff'ffff'ffffULL));
+		/* Bits 63:48 never move the index: they are not part of any entry's
+		 * target. */
+		require(v2::IndirectTable::index_of(target | (0xffffULL << 48U)) ==
+			v2::IndirectTable::index_of(target));
+	}
+	/* Targets that reach every bit of the fold, up to bit 47 (the rows' own
+	 * run only to bit 23), and each of them with all of bits 63:48 set. */
+	std::uint64_t state = 0x9e37'79b9'7f4a'7c15ULL;
+	for (int step = 0; step < 4096; ++step) {
+		state = state * 6364136223846793005ULL + 1442695040888963407ULL;
+		const auto target = (state >> 16U) & 0x0000'ffff'ffff'fffcULL;
+		require(v2::indirect_index_of(target) == model_index(target));
+		require(v2::indirect_index_of(target | (0xffffULL << 48U)) ==
+			model_index(target));
+	}
+	for (unsigned bit = 2; bit < 48; ++bit) {
+		const auto target = std::uint64_t{1} << bit;
+		require(v2::indirect_index_of(target) == model_index(target));
+		/* The bits of the fold (25:14) and of the entry's own span (13:2)
+		 * move the index; the bits above 25 do not. */
+		require((bit <= 25U) == (v2::indirect_index_of(target) != 0));
 	}
 }
 
@@ -323,10 +341,14 @@ void put_probe_function(Image &image, std::uint64_t target)
 	image.put(target - code_base, {mov_x0_x30, svc});
 }
 
+/* N and C set: a probe, hit or miss, leaves the flags the branch found. */
+constexpr std::uint32_t seeded_flags = 0xa000'0000U;
+
 [[nodiscard]] arm64::CpuState through(unsigned rn, std::uint64_t target)
 {
 	arm64::CpuState cpu{};
 	cpu.pc = code_base;
+	cpu.nzcv = seeded_flags;
 	cpu.registers[rn] = target;
 	cpu.registers[30] = rn == 30 ? target : 0x7777'0000ULL;
 	return cpu;
@@ -337,6 +359,24 @@ void require_same_state(const Step &legacy, const Step &v2_step)
 	require_same_step(legacy, v2_step);
 	require(v2_step.cpu.registers == legacy.cpu.registers);
 	require(v2_step.cpu.sp == legacy.cpu.sp);
+	require(v2_step.cpu.nzcv == legacy.cpu.nzcv);
+}
+
+/* One run of the engine's own loop (`run_translated`), which checks the PC's
+ * alignment where the blocks do not. */
+[[nodiscard]] uml::cpu::ExecutionResult run_engine(JitExecutor &executor,
+						   const Machine &machine,
+						   arm64::CpuState &cpu)
+{
+	StaticGuestMemory memory;
+	uml::cpu::ExecutionRequest request{
+		.cpu = cpu,
+		.memory = memory,
+		.translated_memory = &memory,
+		.generation = machine.generation(),
+		.instruction_budget = 64,
+	};
+	return arm64::detail::run_translated(executor, request);
 }
 
 /* A branch through each register the frame holds, and BLR x30, trains the
@@ -373,6 +413,10 @@ void a_branch_through_a_frame_register_probes_the_table()
 			require(script[1][0].x0 == link && script[1][2].x0 == link);
 			if (kind == Branch::blr)
 				require(script[1][2].cpu.registers[30] == at(4));
+			/* The probe leaves the flags as the branch found them, on the miss
+			 * and on the hits. */
+			for (int run_index = 0; run_index < 3; ++run_index)
+				require(script[1][run_index].cpu.nzcv == seeded_flags);
 			/* The first run missed and trained, the others hit: the chain is one
 			 * dispatch, the table is not asked again. */
 			require(script[1][0].counts.indirect_misses == 1 &&
@@ -438,7 +482,10 @@ void a_target_no_entry_may_name_is_the_dispatchers_through_a_frame_register()
 }
 
 /* A misaligned target never matches the aligned target a unit trained, through
- * each frame register: the PC alignment fault is the legacy backend's. */
+ * each frame register. The branch retires and leaves for the dispatcher with
+ * the whole target as the PC (the first return of the block), and the engine's
+ * own loop, which checks the PC where the blocks do not, ends the run with the
+ * PC alignment fault at that address, as it does for the legacy backend. */
 void a_misaligned_target_through_a_frame_register_is_the_dispatchers()
 {
 	const auto clean = at(function_at);
@@ -447,8 +494,11 @@ void a_misaligned_target_through_a_frame_register_is_the_dispatchers()
 			Image image;
 			image.put(0, {branch_word(Branch::br, rn)});
 			put_probe_function(image, clean);
-			Step result[2];
+			Step first[2];
+			uml::cpu::ExecutionResult engine[2];
+			arm64::CpuState after[2];
 			for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
+				const auto index = backend == JitBackend::v2 ? 1 : 0;
 				Machine machine{next_generation++, image.words, data_pages,
 						true, 4};
 				auto executor = make_with(backend);
@@ -457,11 +507,26 @@ void a_misaligned_target_through_a_frame_register_is_the_dispatchers()
 					(void)step(executor, machine, cpu);
 				}
 				auto cpu = through(rn, clean + offset);
-				result[backend == JitBackend::v2 ? 1 : 0] =
-					step(executor, machine, cpu);
+				first[index] = step(executor, machine, cpu, 1);
+				after[index] = through(rn, clean + offset);
+				engine[index] = run_engine(executor, machine, after[index]);
 			}
-			require_same_state(result[0], result[1]);
-			require(result[1].x0 == 0 && result[1].counts.indirect_trains == 0);
+			require_same_state(first[0], first[1]);
+			require(first[1].event == Event::continued &&
+				first[1].executed == 1 && first[1].pc == clean + offset &&
+				first[1].x0 == 0 && first[1].counts.indirect_trains == 0);
+			for (int index = 0; index < 2; ++index) {
+				require(engine[index].reason ==
+					uml::cpu::ExitReason::pc_alignment);
+				require(engine[index].retired_instructions == 1);
+				require(engine[index].fault.address == clean + offset);
+				require(engine[index].fault.access ==
+					uml::memory::MemoryAccess::execute);
+				require(after[index].pc == clean + offset &&
+					after[index].registers[0] == 0 &&
+					after[index].nzcv == seeded_flags);
+			}
+			require(after[1].registers == after[0].registers);
 		}
 	}
 }

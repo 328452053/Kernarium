@@ -207,6 +207,15 @@ void UnitBuilder::exit_indirect(ExitKind kind, std::uint32_t index,
 		emit(encode::store_w(work, base, UML_V2_CTX_PROBE_HITS));
 	};
 #endif
+	/* The entry's index of the target in `source`, in `dest`: the same function
+	 * as indirect_index_of (v2_abi.hpp), from the same three constants, and the
+	 * only place that emits it. */
+	const auto emit_index = [this](unsigned dest, unsigned source) noexcept {
+		emit(encode::eor_shifted_right(dest, source, source,
+					       indirect_fold_shift));
+		emit(encode::ubfx(dest, dest, indirect_index_shift,
+				  indirect_index_bits));
+	};
 	if (host == scratch0) {
 		/* The target is in T0 and no other register holds it: all of bits
 		 * 63:48 are tested before the tag is merged over them, T2 keeps the
@@ -217,10 +226,7 @@ void UnitBuilder::exit_indirect(ExitKind kind, std::uint32_t index,
 				    FixupKind::condition19);
 		emit(encode::load_pair(scratch1, scratch2, 31, UML_V2_SLOT_ITAB));
 		emit(encode::orr_x(scratch2, scratch2, scratch0));
-		emit(encode::eor_shifted_right(scratch0, scratch0, scratch0,
-					       indirect_fold_shift));
-		emit(encode::ubfx(scratch0, scratch0, indirect_index_shift,
-				  indirect_index_bits));
+		emit_index(scratch0, scratch0);
 		emit(encode::add_shifted(scratch1, scratch1, scratch0, 4));
 		emit(encode::load_pair(scratch0, scratch1, scratch1, 0));
 		emit(encode::eor_shifted_right(scratch0, scratch0, scratch2, 0));
@@ -238,10 +244,7 @@ void UnitBuilder::exit_indirect(ExitKind kind, std::uint32_t index,
 		emit(encode::ubfx(scratch1, host, 48, 16));
 		high = emit_forward(encode::compare_nonzero(scratch1),
 				    FixupKind::condition19);
-		emit(encode::eor_shifted_right(scratch1, host, host,
-					       indirect_fold_shift));
-		emit(encode::ubfx(scratch1, scratch1, indirect_index_shift,
-				  indirect_index_bits));
+		emit_index(scratch1, host);
 		emit(encode::add_shifted(scratch0, scratch0, scratch1, 4));
 		emit(encode::orr_x(scratch2, scratch2, host));
 		emit(encode::load_pair(scratch1, scratch0, scratch0, 0));
