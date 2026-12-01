@@ -209,7 +209,9 @@ uml_add_tooling_test(
     TIMEOUT 60)
 
 # The 24-bit RGB buffer runner's reading of what the image's check prints,
-# rendered from the check's own formats, and the check's installation.
+# against the check's output as guests printed it (fixtures of the accepted
+# release and of an image with the allocator change) and the ways a run can
+# be wrong.
 uml_add_tooling_test(
     NAME android17-rgb888-runner
     COMMAND ${Python3_EXECUTABLE} -B

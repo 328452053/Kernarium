@@ -1,0 +1,55 @@
+PASS supported-240x400
+PASS allocated-240x400
+  described 240x400 layers 1 format 3 usage 0x300 stride 240
+PASS described-240x400
+  internal format 0x8051 by glEGLImageTargetTexture2DOES, 0x8051 by glEGLImageTargetTexStorageEXT
+PASS texture-format-240x400
+PASS framebuffer-texture-240x400
+PASS framebuffer-renderbuffer-240x400
+PASS alpha-clear-240x400
+PASS alpha-sampled-240x400
+PASS upload-240x400
+PASS copy-240x400
+  lock 0x2 -> -38, lock 0x20 -> -38
+PASS lock-refused-240x400
+PASS supported-241x400
+PASS allocated-241x400
+  described 241x400 layers 1 format 3 usage 0x300 stride 244
+PASS described-241x400
+  internal format 0x8051 by glEGLImageTargetTexture2DOES, 0x8051 by glEGLImageTargetTexStorageEXT
+PASS texture-format-241x400
+PASS framebuffer-texture-241x400
+PASS framebuffer-renderbuffer-241x400
+PASS alpha-clear-241x400
+PASS alpha-sampled-241x400
+PASS upload-241x400
+PASS copy-241x400
+  lock 0x2 -> -38, lock 0x20 -> -38
+PASS lock-refused-241x400
+PASS supported-240x320
+PASS allocated-240x320
+  described 240x320 layers 1 format 3 usage 0x300 stride 240
+PASS described-240x320
+  internal format 0x8051 by glEGLImageTargetTexture2DOES, 0x8051 by glEGLImageTargetTexStorageEXT
+PASS texture-format-240x320
+PASS framebuffer-texture-240x320
+PASS framebuffer-renderbuffer-240x320
+PASS alpha-clear-240x320
+PASS alpha-sampled-240x320
+PASS upload-240x320
+PASS copy-240x320
+  lock 0x2 -> -38, lock 0x20 -> -38
+PASS lock-refused-240x320
+  usage 0x333: isSupported=0 allocate=-2147483648
+  usage 0x102: isSupported=0 allocate=-2147483648
+  usage 0x220: isSupported=0 allocate=-2147483648
+  usage 0x903: isSupported=0 allocate=-2147483648
+PASS gpu-cpu-refused
+  usage 0x33: isSupported=0 allocate=-2147483648
+  usage 0x2: isSupported=0 allocate=-2147483648
+  usage 0x20: isSupported=0 allocate=-2147483648
+PASS cpu-only-unsupported
+  overlay: isSupported=1 allocate=0
+PASS overlay-allocates
+PASS: 36 checks, 0 failed
+kernarium-exit=0

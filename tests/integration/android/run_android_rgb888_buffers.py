@@ -18,7 +18,7 @@ The runner reads the tool's lines and fails when:
 
 - the tool exits non-zero or its last line is not PASS, or a line is none of the
   layout the tool documents (the tool's output and this parser change together;
-  tests/tooling/android/test_rgb888_runner.py pins both);
+  tests/tooling/android/test_rgb888_runner.py reads captured output of both);
 - any check line says FAIL, or a check that this runner requires has no line
   (a tool that stops early, or that no longer prints a check, is not a proof);
 - the last line's counts do not match the lines;
