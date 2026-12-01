@@ -54,6 +54,8 @@ namespace uml::cpu::arm64 {
   X(v2_decline_crc32)                                                          \
   X(v2_decline_ic_ivau)                                                        \
   X(v2_decline_mops)                                                           \
+  X(v2_decline_nzcv)                                                           \
+  X(v2_decline_dc_clean)                                                       \
   X(v2_decline_other)                                                          \
   /* v2: the links made at an exit, the exits a link was refused at because    \
    * the target is of another translation mode and for any other reason,       \
@@ -105,6 +107,10 @@ enum class V2DeclineClass : std::uint8_t {
   crc32,
   ic_ivau,
   mops,
+  /* MRS and MSR of NZCV. */
+  nzcv,
+  /* DC CVAU, CVAC and CIVAC. */
+  dc_clean,
   other,
 };
 

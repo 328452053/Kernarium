@@ -92,6 +92,12 @@ V2DeclineClass classify_v2_decline(std::uint32_t word) noexcept {
     return V2DeclineClass::ic_ivau;
   if (arm64::detail::decode_mops(word).recognized)
     return V2DeclineClass::mops;
+  if ((word & 0xffdf'ffe0U) == 0xd51b'4200U)
+    return V2DeclineClass::nzcv;
+  if ((word & 0xffff'ffe0U) == 0xd50b'7a20U ||
+      (word & 0xffff'ffe0U) == 0xd50b'7b20U ||
+      (word & 0xffff'ffe0U) == 0xd50b'7e20U)
+    return V2DeclineClass::dc_clean;
   return V2DeclineClass::other;
 }
 
@@ -111,6 +117,12 @@ void count_v2_decline(JitMeasurement &counters, std::uint32_t word) noexcept {
     return;
   case V2DeclineClass::mops:
     ++counters.v2_decline_mops;
+    return;
+  case V2DeclineClass::nzcv:
+    ++counters.v2_decline_nzcv;
+    return;
+  case V2DeclineClass::dc_clean:
+    ++counters.v2_decline_dc_clean;
     return;
   case V2DeclineClass::other:
     break;

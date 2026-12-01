@@ -96,7 +96,7 @@ void a_handed_over_word_is_counted_by_its_class()
 		std::uint32_t word;
 		Class expected;
 	};
-	constexpr std::array<Row, 14> rows{{
+	constexpr std::array<Row, 20> rows{{
 		{0xd400'0001U, Class::svc},     /* svc #0 */
 		{0xd41f'ffe1U, Class::svc},     /* svc #0xffff */
 		{0xd420'0000U, Class::brk},     /* brk #0 */
@@ -109,6 +109,12 @@ void a_handed_over_word_is_counted_by_its_class()
 		{0x1941'0440U, Class::mops},    /* cpyfm */
 		{0x1981'0440U, Class::mops},    /* cpyfe */
 		{0x19c1'0440U, Class::mops},    /* setp [x0]!, x2!, x1 */
+		{0xd53b'4200U, Class::nzcv},    /* mrs x0, nzcv */
+		{0xd51b'421fU, Class::nzcv},    /* msr nzcv, xzr */
+		{0xd50b'7b20U, Class::dc_clean}, /* dc cvau, x0 */
+		{0xd50b'7a21U, Class::dc_clean}, /* dc cvac, x1 */
+		{0xd50b'7e3fU, Class::dc_clean}, /* dc civac, xzr */
+		{0xd50b'7420U, Class::other},   /* dc zva, x0 */
 		{0xd400'0002U, Class::other},   /* hvc */
 		{0xd503'3f5fU, Class::other},   /* clrex */
 	}};
@@ -121,7 +127,8 @@ void a_handed_over_word_is_counted_by_its_class()
 	require(counters.v2_decline_svc == 2 && counters.v2_decline_brk == 2 &&
 			counters.v2_decline_crc32 == 2 &&
 			counters.v2_decline_ic_ivau == 2 &&
-			counters.v2_decline_mops == 4 && counters.v2_decline_other == 2,
+			counters.v2_decline_mops == 4 && counters.v2_decline_nzcv == 2 &&
+			counters.v2_decline_dc_clean == 3 && counters.v2_decline_other == 3,
 		"each class counts its own words");
 	require(counters.legacy_dispatches == 0,
 		"a decline is not a dispatch");
