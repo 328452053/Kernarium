@@ -647,8 +647,9 @@ void the_v2_geometry_keeps_the_total_and_leaves_the_legacy_geometry_alone()
 		require(v2_total <= legacy.total_bytes(),
 			"the v2 geometry grew the executor's memory");
 		/* The same total: the arena takes all that the tables leave, to
-		 * the step that the granule of a mapping makes it. */
-		require(legacy.total_bytes() - v2_total < 20U * 1024U,
+		 * the steps that the granule of a mapping makes it (one at the
+		 * quarter of the records, one under the bytes that accounted). */
+		require(legacy.total_bytes() - v2_total < 36U * 1024U,
 			"the v2 geometry leaves budget unused");
 		require(v2_geometry.executable_bytes() <= legacy.executable_bytes(),
 			"the v2 geometry grew the executor's executable memory");
@@ -823,10 +824,10 @@ void a_tight_cap_is_pinned_in_bytes()
 	require(legacy.total_bytes() == 33'551'896U &&
 			legacy.arena_bytes == 22'085'632U && legacy.block_links == 55'214U,
 		"the legacy geometry of the tight cap moved");
-	require(v2_geometry.arena_bytes == 14'887'039U &&
-			v2_geometry.block_links == 9'304U && tables.units == 66'459U &&
-			tables.edges == 132'918U &&
-			arm64::jit_v2_total_bytes(v2_geometry) == 33'551'888U,
+	require(v2_geometry.arena_bytes == 14'499'840U &&
+			v2_geometry.block_links == 18'124U && tables.units == 64'731U &&
+			tables.edges == 129'462U &&
+			arm64::jit_v2_total_bytes(v2_geometry) == 33'543'160U,
 		"the v2 geometry of the tight cap moved");
 }
 
@@ -848,25 +849,25 @@ void the_phone_geometry_is_pinned_per_executor_count()
 	};
 	/* One whole budget of 272 MiB. */
 	const std::array<Row, 8> whole{{
-		{1u, 272u, 268'424'344U, 202'964'992U, 122'503'168U},
-		{2u, 272u, 140'312'536U, 106'479'616U, 64'183'423U},
-		{3u, 272u, 92'951'832U, 65'126'400U, 39'665'664U},
-		{4u, 272u, 69'269'656U, 52'133'888U, 31'377'247U},
-		{5u, 272u, 55'047'000U, 39'714'816U, 24'051'712U},
-		{6u, 272u, 45'588'888U, 31'457'280U, 19'120'128U},
-		{7u, 272u, 38'816'408U, 29'392'896U, 17'629'184U},
-		{8u, 272u, 33'739'288U, 24'952'832U, 14'974'976U},
+		{1u, 272u, 268'424'344U, 202'964'992U, 119'341'056U},
+		{2u, 272u, 140'312'536U, 106'479'616U, 62'538'751U},
+		{3u, 272u, 92'951'832U, 65'126'400U, 38'682'624U},
+		{4u, 272u, 69'269'656U, 52'133'888U, 30'572'544U},
+		{5u, 272u, 55'047'000U, 39'714'816U, 23'463'551U},
+		{6u, 272u, 45'588'888U, 31'457'280U, 18'643'967U},
+		{7u, 272u, 38'816'408U, 29'392'896U, 17'183'423U},
+		{8u, 272u, 33'739'288U, 24'952'832U, 14'581'760U},
 	}};
 	/* The budget each executor count has on the phone. */
 	const std::array<Row, 8> per_count{{
-		{1u, 160u, 164'945'624U, 114'425'856U, 68'911'104U},
-		{2u, 192u, 98'355'160U, 69'844'992U, 42'471'967U},
-		{3u, 224u, 76'174'616U, 58'163'200U, 34'979'840U},
-		{4u, 256u, 65'067'480U, 48'463'872U, 29'196'288U},
-		{5u, 272u, 55'047'000U, 39'714'816U, 24'051'712U},
-		{6u, 272u, 45'588'888U, 31'457'280U, 19'120'128U},
-		{7u, 304u, 43'618'840U, 29'736'960U, 18'100'095U},
-		{8u, 304u, 37'941'464U, 28'622'848U, 17'170'432U},
+		{1u, 160u, 164'945'624U, 114'425'856U, 67'163'583U},
+		{2u, 192u, 98'355'160U, 69'844'992U, 41'435'136U},
+		{3u, 224u, 76'174'616U, 58'163'200U, 34'095'104U},
+		{4u, 256u, 65'067'480U, 48'463'872U, 28'430'783U},
+		{5u, 272u, 55'047'000U, 39'714'816U, 23'463'551U},
+		{6u, 272u, 45'588'888U, 31'457'280U, 18'643'967U},
+		{7u, 304u, 43'618'840U, 29'736'960U, 17'645'568U},
+		{8u, 304u, 37'941'464U, 28'622'848U, 16'728'064U},
 	}};
 	for (const auto *table : {&whole, &per_count}) {
 		for (const auto &row : *table) {
@@ -918,6 +919,83 @@ void the_phone_geometry_is_pinned_per_executor_count()
 	}
 }
 
+/* The v2 geometry keeps a direct-link record for each 800 bytes of its arena
+ * (a half of the legacy geometry's count at the same arena): the AArch32
+ * executor's blocks fill the table, and a table that fills first recycles the
+ * whole cache. The records are paid for by the arena, within what the
+ * executor accounted when they were a quarter of the legacy count: at every
+ * budget tier of the phone, for one to eight executors, with the
+ * ahead-of-time tables charged and without, the accounted bytes are at most
+ * the figure below and within a mapping granule of it. A split that took the
+ * legacy ceiling for its own spent the slack of a granule the quarter left. */
+void the_v2_link_table_accounts_no_more_than_the_quarter_did()
+{
+	constexpr std::array<std::size_t, 6> tiers{160U, 192U, 224U, 256U, 272U, 304U};
+	/* [without the tables][tier][executors - 1]: jit_v2_total_bytes of the v2
+	 * geometry when the records were a quarter of the legacy count. */
+	constexpr std::size_t quarter[2][6][8] = {
+		{
+			{164944472U, 81563960U, 53788248U, 39890392U, 31558328U, 26006008U, 22038040U, 19058560U},
+			{198504008U, 98355160U, 64989776U, 48291536U, 38280864U, 31588568U, 26825880U, 23235032U},
+			{232055728U, 115131088U, 76159064U, 56679440U, 44988520U, 37178072U, 31618840U, 27451064U},
+			{265610240U, 131923928U, 87351032U, 65054232U, 51705952U, 42774104U, 36420376U, 31649016U},
+			{268414776U, 140312528U, 92940504U, 69269648U, 55045560U, 45577016U, 38814264U, 33724440U},
+			{268414776U, 157061048U, 104122072U, 77644152U, 61751640U, 51166520U, 43618736U, 37935736U},
+		},
+		{
+			{167747416U, 83880952U, 55893848U, 41925816U, 33551888U, 27958992U, 23960656U, 20948120U},
+			{201318096U, 100651992U, 67093824U, 50317920U, 40261376U, 33551888U, 28746760U, 25159512U},
+			{234872528U, 117439816U, 78280216U, 58696856U, 46976000U, 39132728U, 33551888U, 29340632U},
+			{268414776U, 134214680U, 89478408U, 67093824U, 53667384U, 44725040U, 38335320U, 33551888U},
+			{268414776U, 142593304U, 95062584U, 71296008U, 57030392U, 47520128U, 40728824U, 35648920U},
+			{268414776U, 159364344U, 106255632U, 79687256U, 63752856U, 53113040U, 45516600U, 39829592U},
+		},
+	};
+	/* Whether the build has the tables: the second half of the figures is
+	 * the budget without them, which a build that has none derives too. */
+	const bool component = arm64::jit_cache_funds_aot(4096U * mib, 1);
+	std::size_t walked = 0;
+	for (std::size_t without = 0; without < 2; ++without) {
+		if (without == 0 && !component)
+			continue;
+		for (std::size_t tier = 0; tier < tiers.size(); ++tier) {
+			for (unsigned executors = 1; executors <= 8; ++executors) {
+				const auto total = tiers[tier] * mib;
+				auto legacy = arm64::derive_jit_cache_geometry(total, executors);
+				if (without == 1) {
+					/* The geometry of the budget with the tables left
+					 * out: the one a build without them derives. */
+					const auto charge =
+						arm64::jit_cache_aot_charge(4096U * mib, executors);
+					require(arm64::jit_cache_aot_charge(total + charge,
+							executors) == charge,
+						"the charge changed with the budget");
+					legacy = arm64::derive_jit_cache_geometry(
+						total + charge, executors);
+				}
+				require(legacy.valid(), "a phone budget has no geometry");
+				const auto v2_geometry =
+					arm64::rebalance_jit_cache_geometry_for_v2(legacy);
+				require(v2_geometry.valid(), "a phone budget has no v2 geometry");
+				const auto before = quarter[without][tier][executors - 1U];
+				const auto now = arm64::jit_v2_total_bytes(v2_geometry);
+				require(now <= before,
+					"the v2 link table grew the executor's accounted bytes");
+				require(before - now < 16U * 1024U,
+					"the v2 link table leaves more than a mapping unused");
+				require(v2_geometry.executable_bytes() <= legacy.executable_bytes(),
+					"the v2 link table grew the executable memory");
+				require(v2_geometry.block_links ==
+						std::max<std::size_t>(16U * 1024U / 400U,
+							v2_geometry.arena_bytes / 800U),
+					"the v2 link table does not hold a record for 800 bytes");
+				++walked;
+			}
+		}
+	}
+	require(walked == (component ? 96U : 48U), "a combination was not walked");
+}
+
 } // namespace
 
 int main()
@@ -934,6 +1012,7 @@ int main()
 		a_tight_cap_is_pinned_in_bytes();
 		the_largest_unit_fits_the_least_v2_arena();
 		the_phone_geometry_is_pinned_per_executor_count();
+		the_v2_link_table_accounts_no_more_than_the_quarter_did();
 		the_budget_splits_by_executor_count_alone();
 		the_aot_tables_are_charged_only_where_the_budget_funds_them();
 		publication_is_an_atomic_first_valid_pair();

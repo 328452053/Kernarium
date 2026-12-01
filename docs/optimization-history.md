@@ -702,6 +702,20 @@ workload not named was level.
 | Run VADD, VSUB and VMUL of singles in either environment | Accepted. A result of nonzero operands with exponent field 64 to 191 is normal, so with round to nearest and no NaN both environments agree. The test is integer arithmetic on operand bits before the instruction, since testing the result would leave flags behind. |
 | Give a VLD1 or VST1 copy without an alignment hint its own gadgets | Accepted. The general structure gadget serves hinted and unhinted accesses and all three writebacks, so the 16-byte copy that is 29 percent of Gaussian Blur's samples ran a dozen unneeded tests; trim a kernel's hottest gadget. |
 
+## AArch32 JIT atomics and links
+
+A 32-bit application's atomics left translated code for the helper at every
+attempt, and its blocks filled the v2 geometry's link table.
+
+| Attempt | Disposition and lesson |
+| --- | --- |
+| Fuse the compare-and-swap shape of a load-exclusive run (a conditional exit that goes back, a barrier between the load and the store) | Accepted. The shapes run with no helper call; the barrier stays outside the host's pair, as a store-release and a barrier after it. Count entries by shape: the exit was the cost, not the helper. |
+| Keep a fused exclusive run a link target | Accepted. A rolled-back attempt re-runs the load and needs the registers as they were; a run that overwrites at most two puts them back from scratch registers, and one that overwrites more stays unlinked. |
+| Hold the store publication at every AArch32 entry, and run an exclusive helper only after it ends | Accepted. A block without stores ran unpublished and could not chain into one with stores. The helper waits for other vCPUs' publications, so inside one it deadlocks against the exclusive gate. |
+| Keep a direct-link record for every 800 bytes of v2 arena, not 1,600 | Accepted, at a cost of a few percent of the arena. A table that fills before its arena recycles every mode's code: size it for the busiest mode that shares it, and count the records at each clear. |
+| Keep Q0-Q15 in host registers across linked 32-bit blocks | Dropped before any code. With the flush and reload at every link removed (counts only), the cross-link kernels gained too little: the cost is not in the vectors at a link. |
+| Run Advanced SIMD floating-point at the end of a block in the Standard FPCR instead of guarding each operation | Not adopted. The mode has to be chosen from what runs next: a loop alternating NEON and VFP blocks ran far slower, since every flip of the host FPCR waits for the floating-point operations before it. |
+
 ## JIT semantic-helper exits
 
 A JIT memory word that falls back to its semantic helper switches the FP
