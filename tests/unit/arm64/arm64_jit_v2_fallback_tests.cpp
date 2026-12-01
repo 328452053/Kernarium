@@ -50,21 +50,20 @@ const std::vector<ClassWord> &classes()
 		/* Exceptions and returns (SVC and BRK are v2's own). */
 		{0xd440'0000U, "hlt #0", Guest::undefined},
 		{0xd69f'03e0U, "eret", Guest::undefined},
-		{0x0000'0000U, "udf #0", Guest::undefined},
 		/* Barriers v2 does not lower and cache maintenance (IC IVAU is
 		 * v2's own). */
-		{0xd503'305fU, "clrex", Guest::valid},
 		{0xd503'323fU, "dsb nxs", Guest::by_host},
 		/* System registers it does not name (the counters, DIT and the
 		 * interrupt masks are v2's own). */
 		{0xd53b'2400U, "mrs x0, rndr", Guest::undefined},
 		{0xd53b'd0a0U, "mrs x0, tpidr2_el0", Guest::by_host},
 		{0xd51b'4000U, "msr with an unnamed register", Guest::undefined},
-		/* Exclusive and atomic forms outside a fused run. */
-		{0xc85f'7c00U, "ldxr x0, [x0]", Guest::valid},
-		{0xc802'7c23U, "stxr w2, x3, [x1]", Guest::valid},
-		{0x4820'7c82U, "casp x0, x1, x2, x3, [x4]", Guest::by_host},
+		/* Ordered forms the guest profile lacks, and the reserved forms of the
+		 * exclusives. */
 		{0xc8df'7c20U, "ldlar x0, [x1]", Guest::undefined},
+		{0xc840'7c00U, "ldxr with Rs not 31", Guest::undefined},
+		{0x887f'0000U, "ldxp w0, w0, [x0]", Guest::undefined},
+		{0x4821'7c82U, "casp with an odd Rs", Guest::undefined},
 		{0xf880'0c00U, "prfm pldl1keep, [x0, #0]!", Guest::undefined},
 		{0xf880'0400U, "prfm pldl1keep, [x0], #0", Guest::undefined},
 		{0xf8a2'0800U, "prfm pldl1keep, [x0, w2, uxtb]", Guest::undefined},

@@ -25,7 +25,7 @@ namespace uml::cpu::arm64::jit::v2 {
  * register reads and writes it as bit 24), and MSR DAIFSet and DAIFClr (which
  * the guest may use only while CpuState says EL0 may: otherwise the word is
  * the guest's illegal instruction, reported at the word with nothing retired
- * for it), and nothing else: every other
+ * for it), CLREX and UDF, and nothing else: every other
  * system word ends the unit before it and is the legacy backend's. DC ZVA is
  * a store of its block and is lowered with the memory accesses
  * (v2_memory.hpp).
@@ -38,7 +38,11 @@ namespace uml::cpu::arm64::jit::v2 {
  * the terminal exit of a helper that publishes the code change of its
  * address, leaving the PC after the word and counting it as retired; the
  * executor reports an address nothing is mapped at as a read fault at the
- * word.
+ * word. CLREX ends the software monitor (every field of CpuState an exclusive
+ * load filled, as the legacy backend clears them) and leaves through the
+ * unlinked exit of a semantic operation, so that the dispatcher ends the
+ * vCPU's reservation before the words after it run; UDF is the guest's
+ * illegal instruction at the word, with nothing retired for it.
  */
 struct SystemForm final {
 	enum class Kind : std::uint8_t {
@@ -74,17 +78,22 @@ struct SystemForm final {
 		/* MSR DAIFSet and DAIFClr, #imm (`value` is the immediate). */
 		daif_set,
 		daif_clear,
+		/* CLREX: the unit's last word. */
+		clear_exclusive,
+		/* UDF: the unit's last word. */
+		undefined,
 	};
 	Kind kind{Kind::barrier};
 	/* The transfer register Rt (31 is the zero register). */
 	std::uint8_t rt{};
 	std::uint64_t value{};
-	/* Whether the word ends its unit: a write of the guest's FPCR, SVC, BRK
-	 * and IC IVAU. */
+	/* Whether the word ends its unit: a write of the guest's FPCR, SVC, BRK,
+	 * IC IVAU, CLREX and UDF. */
 	[[nodiscard]] bool ends_unit() const noexcept
 	{
 		return kind == Kind::fpcr_write || kind == Kind::supervisor_call ||
-		       kind == Kind::breakpoint || kind == Kind::code_synchronize;
+		       kind == Kind::breakpoint || kind == Kind::code_synchronize ||
+		       kind == Kind::clear_exclusive || kind == Kind::undefined;
 	}
 };
 

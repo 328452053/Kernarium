@@ -15,7 +15,8 @@ namespace uml::cpu::arm64::jit::v2 {
  * bitfield, extract, shifts, multiply, divide, conditional select and
  * compare, bit counts), ADR and ADRP, the branches B, BL, B.cond, CBZ, CBNZ,
  * TBZ, TBNZ, BR, BLR and RET, loads and stores (v2_memory.hpp, with the
- * ordered and single-copy atomic forms, and exclusive runs, v2_exclusive.hpp),
+ * ordered and single-copy atomic forms, exclusive runs and the exclusives no
+ * run fuses, v2_exclusive.hpp),
  * floating-point and Advanced SIMD data processing (v2_fp.hpp; FJCVTZS, FCADD
  * and FCMLA among them, where the host has FEAT_JSCVT and FEAT_FCMA), and
  * barriers, hints and system-register moves (v2_system.hpp; the counters, DIT
@@ -30,8 +31,9 @@ namespace uml::cpu::arm64::jit::v2 {
  * registers substituted. SVC, BRK, CRC32, IC IVAU, the NZCV moves, the
  * data-cache cleans, the flag-manipulation words of FEAT_FlagM and FlagM2
  * (where the host has them), FEAT_CSSC (the host's own, or v2_cssc.hpp's
- * sequences without it) and FEAT_MOPS (v2_mops.hpp) are lowered too, and
- * SVC, BRK, IC IVAU and a FEAT_MOPS prologue or epilogue end their unit.
+ * sequences without it), FEAT_MOPS (v2_mops.hpp), CLREX and UDF are lowered
+ * too, and SVC, BRK, IC IVAU, a FEAT_MOPS prologue or epilogue, an exclusive
+ * no run fuses, CASP, CLREX and UDF end their unit.
  */
 [[nodiscard]] bool lowers(std::uint32_t word) noexcept;
 
@@ -44,8 +46,9 @@ namespace uml::cpu::arm64::jit::v2 {
 /* How many of the leading `words` one unit covers: up to
  * maximum_unit_instructions, ending after the sixth conditional branch or
  * the first other branch (or MSR FPCR) and before the first word that is not
- * lowered. A load-exclusive that begins an exclusive run is the unit of the
- * run. Zero when the first word is not lowered. */
+ * lowered. A load-exclusive that follows other words begins the unit after
+ * them, where a run of it is found; one that begins a unit is the unit of its
+ * run, or a unit of its own. Zero when the first word is not lowered. */
 [[nodiscard]] std::size_t unit_length(
 	std::span<const std::uint32_t> words) noexcept;
 

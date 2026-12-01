@@ -62,6 +62,33 @@ struct ExclusiveRun final {
 	std::uint32_t restored{};
 };
 
+/*
+ * The exclusives no run fuses, and the compare-and-swap pairs: LDXR, LDAXR,
+ * STXR, STLXR, LDXP, LDAXP, STXP, STLXP and CASP in every size and ordering,
+ * in the encodings the legacy backend lowers (the reserved forms, which it
+ * reports, are not v2's). The word is a unit's last: the unit leaves through
+ * the terminal exit of a helper that sends it to the dispatcher, which runs
+ * it once the unit's publication has ended, because the helper takes the
+ * reservation gate that a publication must not hold (an exclusive operation
+ * waits for the publications of the other vCPUs, and a store of theirs inside
+ * one may wait for this gate). The unit's words before it retire, and a
+ * reservation held across them ages by them as by a dispatch of their own
+ * before the word runs; the word and what follows it are the dispatcher's and
+ * the next unit's. The word's stores are published by the helper, not by the
+ * unit, so the word is no store of its unit.
+ */
+[[nodiscard]] bool is_deferred_exclusive(std::uint32_t word) noexcept;
+
+/* Whether `word` is a load-exclusive that may begin a fused run (LDXR, LDAXR,
+ * LDXP, LDAXP): it is the first word of a unit, where decode_exclusive_run()
+ * finds the run, and never one that follows other words. */
+[[nodiscard]] bool begins_exclusive_run(std::uint32_t word) noexcept;
+
+/* Lowers `word`, a word is_deferred_exclusive() accepted, as instruction
+ * `index` of the unit. */
+void lower_deferred_exclusive(UnitBuilder &unit, std::uint32_t word,
+			      std::uint32_t index) noexcept;
+
 /* The run at the front of `words`, when v2 lowers it: the words of a run the
  * judge accepts and whose registers the scratch registers hold. */
 [[nodiscard]] std::optional<ExclusiveRun> decode_exclusive_run(

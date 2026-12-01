@@ -122,15 +122,17 @@ after a host store that succeeded. A run the decoder or the pool of seven
 scratch registers cannot take is a block of one semantic instruction.
 `jit_compiler_exclusive_run.cpp` states what fuses.
 
-A CLREX ends its block, so the executor ends the vCPU's software reservation
-before the words after it run, and a fused run's end clears the monitor's key
+A CLREX ends its block (and a v2 unit), so the executor ends the vCPU's software
+reservation before the words after it run, and a fused run's end clears the monitor's key
 with its size. Both clear the evidence of a bound's cut as well, since the pair
 that ended there is not the one the cut ended.
 
 A software reservation ends at the first dispatch end that finds it older than
 four dispatches or 64 guest instructions (`jit_reservation_life.hpp`): a
 dispatch is one return to the executor, the one that ran the load-exclusive
-does not count, and a call or a return counts as the instructions it runs. The
+does not count, and a call or a return counts as the instructions it runs; a
+v2 unit's words before the exclusive it ends with count as a dispatch of their
+own, as when the exclusive was a block of its own. The
 bound clears the monitor and ends the registration, and nothing else: a fused
 run's side exit still leaves the reservation open, which the recursive lock's
 second store-exclusive needs. A store-exclusive that runs after the bound
@@ -181,7 +183,12 @@ of v2 hold the integer and the floating-point and Advanced SIMD
 data-processing words (FJCVTZS with the correction of its flags on a host that
 needs one, and FCADD and FCMLA, among them), ADR, ADRP, the loads and stores
 (SIMD&FP, structure, ordered and atomic accesses and DC ZVA among them), the
-exclusive runs above,
+exclusive runs above
+and the exclusives no run fuses (a load-exclusive or store-exclusive, LDXP,
+STXP and CASP in every size and ordering, each its unit's last word: the unit
+leaves for the dispatcher, which runs the word once the unit's publication has
+ended), CLREX (the software monitor's every field cleared, the unit's last
+word) and UDF (illegal at the word, nothing retired for it),
 CRC32 and CRC32C of every size on a host that has them, the barriers and
 the system registers of the thread pointer, the floating-point state and the
 flags (NZCV, one host word each way, since a unit's flags are the host's), DC CVAU, CVAC and CIVAC
@@ -210,8 +217,8 @@ extensions they belong to, as the legacy backend lowers them), the prefetches
 PRFM and PRFUM in the forms it lowers (a NOP too), and the branches. A unit is a superblock of at most 64
 instructions: it goes on past a conditional branch, up to the sixth, and ends
 after B, BL, BR, BLR, RET, a conditional branch that is always taken, a write
-to FPCR (the mode its following words run in), SVC, BRK, IC IVAU and a FEAT_MOPS
-prologue or epilogue, a word it does
+to FPCR (the mode its following words run in), SVC, BRK, IC IVAU, a FEAT_MOPS
+prologue or epilogue, an exclusive no run fuses, CLREX and UDF, a word it does
 not lower and the end of the fetched words. The taken side of a forward conditional is a
 linked exit refunding what the unit did not run; a branch to an earlier
 instruction of the unit is a back-edge that charges the passes it repeats and

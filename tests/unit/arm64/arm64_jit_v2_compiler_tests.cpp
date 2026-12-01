@@ -198,6 +198,22 @@ void these_words_are_lowered()
 		Word{0xd53b'e05fU, "mrs xzr, cntvct_el0"},
 		Word{0xd503'40dfU, "msr daifset, #0"},
 		Word{0xd503'4fffU, "msr daifclr, #15"},
+		/* The exclusives no run fuses, CASP, CLREX and UDF. */
+		Word{0xc85f'7c00U, "ldxr x0, [x0]"},
+		Word{0x885f'fc20U, "ldaxr w0, [x1]"},
+		Word{0x085f'7c20U, "ldxrb w0, [x1]"},
+		Word{0xc802'7c23U, "stxr w2, x3, [x1]"},
+		Word{0x8802'fc23U, "stlxr w2, w3, [x1]"},
+		Word{0xc87f'0440U, "ldxp x0, x1, [x2]"},
+		Word{0x887f'8440U, "ldaxp w0, w1, [x2]"},
+		Word{0xc825'0440U, "stxp w5, x0, x1, [x2]"},
+		Word{0x4820'7c82U, "casp x0, x1, x2, x3, [x4]"},
+		Word{0x4860'fc82U, "caspal x0, x1, x2, x3, [x4]"},
+		Word{0x0820'7c82U, "casp w0, w1, w2, w3, [x4]"},
+		Word{0xd503'305fU, "clrex #0"},
+		Word{0xd503'3f5fU, "clrex"},
+		Word{0x0000'0000U, "udf #0"},
+		Word{0x0000'ffffU, "udf #0xffff"},
 		/* FEAT_CSSC: the host's own word or the emulation. */
 		Word{0x1ac0'6000U, "smax w0, w0, w0"},
 		Word{0x9ac0'6c00U, "umin x0, x0, x0"},
@@ -217,8 +233,15 @@ void these_words_are_lowered()
 void these_words_are_left_to_the_legacy_backend()
 {
 	const std::array words{
-		/* Words v2 has no lowering for yet. */
-		Word{0xd503'305fU, "clrex"},
+		/* The reserved forms of the exclusives, which the legacy backend reports. */
+		Word{0xc840'7c00U, "ldxr with Rs not 31"},
+		Word{0xc85f'0000U, "ldxr with Rt2 not 31"},
+		Word{0xc802'0023U, "stxr with Rt2 not 31"},
+		Word{0x887f'0000U, "ldxp w0, w0, [x0]"},
+		Word{0x887e'8440U, "ldaxp with Rs not 31"},
+		Word{0x4821'7c82U, "casp with an odd Rs"},
+		Word{0x4820'7c83U, "casp with an odd Rt"},
+		Word{0x4820'0c82U, "casp with Rt2 not 31"},
 		/* The exception words that are not SVC and BRK. */
 		Word{0xd400'0002U, "hvc #0"},
 		Word{0xd400'0003U, "smc #0"},
@@ -226,8 +249,6 @@ void these_words_are_left_to_the_legacy_backend()
 		Word{0xd503'323fU, "dsb nxs"},
 		Word{0xd503'31ffU, "sb with a nonzero option"},
 		Word{0xd51b'4000U, "msr with an unnamed register"},
-		Word{0xc85f'7c00U, "ldxr x0, [x0]"},
-		Word{0x4820'7c82U, "casp x0, x1, x2, x3, [x4]"},
 		Word{0xc8df'7c20U, "ldlar x0, [x1]"},
 		/* The prefetches that are no prefetch: indexed, or an invalid extend. */
 		Word{0xf880'0c00U, "prfm pldl1keep, [x0, #0]!"},
@@ -284,24 +305,43 @@ void a_unit_ends_at_a_branch_and_before_a_word_that_is_not_lowered()
 	constexpr std::uint32_t svc = 0xd400'0001U;
 	constexpr std::uint32_t brk = 0xd420'0000U;
 	constexpr std::uint32_t clrex = 0xd503'305fU;
-	/* LDXR: exclusive, so the legacy backend's. */
+	/* HLT: no word of v2's. */
+	constexpr std::uint32_t hlt = 0xd440'0000U;
+	/* LDXR, STXR and CASP: the dispatcher's words, each a unit's last. */
 	constexpr std::uint32_t load = 0xc85f'7c00U;
+	constexpr std::uint32_t store = 0xc802'7c23U;
+	constexpr std::uint32_t casp = 0x4820'7c82U;
+	constexpr std::uint32_t udf = 0x0000'0000U;
 	constexpr std::uint32_t branch = 0x1400'0004U;
 	const auto length = [](std::initializer_list<std::uint32_t> list) {
 		const std::vector<std::uint32_t> words{list};
 		return v2::unit_length(words);
 	};
 	require(length({}) == 0);
-	require(length({clrex}) == 0);
+	require(length({hlt}) == 0 && length({add, add, hlt, add}) == 2);
+	/* CLREX, UDF and the exclusives end their unit. */
+	require(length({clrex}) == 1 && length({add, add, clrex, add}) == 3);
+	require(length({udf}) == 1 && length({add, udf, add}) == 2);
+	require(v2::ends_unit(clrex) && v2::ends_unit(udf) && v2::ends_unit(load) &&
+		v2::ends_unit(store) && v2::ends_unit(casp));
+	require(length({load, add}) == 1 && length({store, add}) == 1 &&
+		length({casp, add}) == 1);
+	require(length({add, store, add}) == 2 && length({add, casp, add}) == 2);
+	/* A load-exclusive after other words begins the next unit, where a run of
+	 * it is found; it is no run's middle. */
+	require(length({add, load, add}) == 1);
+	require(length({add, add, load, store}) == 2);
+	/* A run is one unit: the load through the store. */
+	constexpr std::uint32_t run_load = 0xc85f'7c23U;   // ldxr x3, [x1]
+	constexpr std::uint32_t run_middle = 0x9100'0466U; // add x6, x3, #1
+	constexpr std::uint32_t run_store = 0xc805'7c23U;  // stxr w5, x3, [x1]
+	require(length({run_load, run_middle, run_store, add}) == 3);
 	/* SVC and BRK end their unit, with the words before them in it. */
 	require(length({svc}) == 1 && length({brk}) == 1);
 	require(v2::ends_unit(svc) && v2::ends_unit(brk));
 	require(length({add, add, svc, add}) == 3);
 	require(length({add, brk, add}) == 2);
-	require(length({add, add, clrex, add}) == 2);
-	require(length({load, add}) == 0);
 	require(length({add}) == 1);
-	require(length({add, load, add}) == 1);
 	require(length({add, branch, add}) == 2);
 	require(length({branch}) == 1);
 	require(v2::ends_unit(branch) && v2::ends_unit(0xd65f'03c0U));
@@ -682,34 +722,35 @@ void an_exclusive_run_is_a_unit_of_its_own()
 	require(length({load, compare_branch(false, true, 0, 4), store, add}) == 3);
 	require(length({load, store_exclusive(3, false, 31, 0, 1), add}) == 2);
 	/* The load alone, a load followed by a word no run holds, and a run of
-	 * five middles are the legacy backend's. */
-	require(length({load}) == 0);
-	require(length({load, 0xd400'0001U, store}) == 0);
-	require(length({load, add, add, add, add, add, store}) == 0);
-	require(length({load, add, load, store}) == 0);
+	 * five middles are no run: the load is a unit of its own, the
+	 * dispatcher's word. */
+	require(length({load}) == 1);
+	require(length({load, 0xd400'0001U, store}) == 1);
+	require(length({load, add, add, add, add, add, store}) == 1);
+	require(length({load, add, load, store}) == 1);
 	/* The pair. */
 	const auto pair_load = load_pair_exclusive(true, false, 0, 2, 1);
 	const auto pair_store = store_pair_exclusive(true, false, 5, 0, 2, 1);
 	require(length({pair_load, pair_store, add}) == 2);
 	require(length({pair_load, add, pair_store}) == 3);
-	require(length({pair_load, store}) == 0);
+	require(length({pair_load, store}) == 1);
 	/* The words that make an access of one size and base. */
-	require(length({load, store_exclusive(2, false, 5, 0, 1)}) == 0);
-	require(length({load, store_exclusive(3, false, 5, 0, 2)}) == 0);
+	require(length({load, store_exclusive(2, false, 5, 0, 1)}) == 1);
+	require(length({load, store_exclusive(3, false, 5, 0, 2)}) == 1);
 	/* Rt = Xn, Ws = Rt and Ws = Xn stay with the semantic path. */
-	require(length({load_exclusive(3, false, 1, 1), store}) == 0);
-	require(length({load, store_exclusive(3, false, 0, 0, 1)}) == 0);
-	require(length({load, store_exclusive(3, false, 1, 0, 1)}) == 0);
+	require(length({load_exclusive(3, false, 1, 1), store}) == 1);
+	require(length({load, store_exclusive(3, false, 0, 0, 1)}) == 1);
+	require(length({load, store_exclusive(3, false, 1, 0, 1)}) == 1);
 	/* More registers of the frame than the run has scratch registers. */
 	require(length({load_exclusive(3, false, 24, 1),
 			add_sub_register(true, false, false, 25, 24, 26),
-			store_exclusive(3, false, 5, 25, 1)}) == 0);
+			store_exclusive(3, false, 5, 25, 1)}) == 1);
 	require(length({load_exclusive(3, false, 24, 1),
 			add_sub_register(true, false, false, 25, 24, 24),
 			store_exclusive(3, false, 5, 25, 1)}) == 3);
-	/* The exclusives themselves are not lowered as words. */
-	require(!v2::lowers(load) && !v2::lowers(store) &&
-		!v2::lowers(pair_load) && !v2::lowers(pair_store));
+	/* The exclusives are lowered as words too, each the dispatcher's. */
+	require(v2::lowers(load) && v2::lowers(store) && v2::lowers(pair_load) &&
+		v2::lowers(pair_store));
 }
 
 /* A run with a side exit leaves through a rollback block whose first word is

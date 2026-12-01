@@ -460,12 +460,23 @@ void repeat(Units &units, std::uint32_t word, unsigned count)
 		0xd503'201fU, a64::add_w2, a64::stxr_w3, a64::svc};
 }
 
+[[nodiscard]] JitExecutor make_executor(bool legacy)
+{
+	if (legacy)
+		return JitExecutor{::uml::emulator::tests::legacy_jit_backend()};
+	return JitExecutor{};
+}
+
 /* One guest and the executor that runs it: the engine's dispatches, one run_block at a
  * time, so that a test sees the monitor between two of them. */
 class Session final {
 public:
-	Session(Isa isa, Region &region, std::uint32_t entry = 0)
-		: isa_{isa}, region_{region}
+	/* `legacy` runs the legacy backend: the rows whose subject is a dispatch
+	 * that ends before the store-exclusive of a long pair name it, as the
+	 * default backend's chain of units runs the pair in one dispatch. */
+	Session(Isa isa, Region &region, std::uint32_t entry = 0,
+		bool legacy = false)
+		: isa_{isa}, region_{region}, executor_{make_executor(legacy)}
 	{
 		const auto data = region.base() + data_offset;
 		const auto address = region.base() + entry;
@@ -1439,7 +1450,7 @@ void a_write_in_an_exempt_pair_is_noticed(Isa isa, unsigned long generation,
 		turn.store(number + 1U, std::memory_order_release);
 	};
 	std::thread holder{[&] {
-		Session session{isa, region, holder_entry};
+		Session session{isa, region, holder_entry, learn};
 		/* The cut and the store-exclusive after it mark the site. */
 		if (learn) {
 			require(run_renewing(session, unbounded).reason ==

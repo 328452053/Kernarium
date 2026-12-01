@@ -51,9 +51,6 @@ inline constexpr std::uint64_t unmapped = data_base + data_pages * page;
 inline constexpr std::uint64_t tag = 0xab00'0000'0000'0000ULL;
 
 inline constexpr std::uint32_t svc = 0xd400'0001U;
-/* A word v2 hands to the legacy backend and that changes nothing a row reads
- * (the guest has no exclusive monitor open). */
-inline constexpr std::uint32_t clrex = 0xd503'305fU;
 inline constexpr std::uint32_t add_x0_one = 0x9100'0400U;
 
 /* `arena` is the code arena's size, 0 for the default; `diagnostics` caps

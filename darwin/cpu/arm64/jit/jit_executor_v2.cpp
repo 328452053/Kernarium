@@ -930,11 +930,17 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
      * has ended: the helper takes the reservation gate. */
     if (const auto deferred = v2_context_->deferred_exclusive; deferred != 0U) {
       const auto retired_prefix = executed;
+      /* The words before it are a dispatch of their own as far as the age of
+       * a held reservation goes, as when the word was a block of its own: a
+       * chain of units that ran past the bound before a store-exclusive
+       * cuts the reservation first, and the store-exclusive fails. */
+      if (retired_prefix != 0U)
+        reconcile_reservation(cpu, retired_prefix);
       std::size_t exclusive_executed = 0;
       event = run_deferred_exclusive_instruction(cpu, deferred,
                                                  exclusive_executed);
       executed = retired_prefix + exclusive_executed;
-      reconcile_reservation(cpu, executed);
+      reconcile_reservation(cpu, exclusive_executed);
     }
     return event;
   }

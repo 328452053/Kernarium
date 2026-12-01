@@ -63,6 +63,9 @@ enum class Kind : std::uint8_t {
 	/* A FEAT_MOPS prologue or epilogue: the unit's last word, or the first of
 	 * the three words of a sequence that ends it. */
 	mops_end,
+	/* An exclusive that no run fuses, or a CASP: the unit's last word
+	 * (v2_exclusive.hpp). */
+	exclusive,
 };
 
 struct Decoded final {
@@ -284,6 +287,9 @@ struct Decoded final {
 	if (MopsStage stage; decode_mops_stage(word, stage))
 		return stage == MopsStage::main ? Decoded{Kind::hint, {}}
 						: Decoded{Kind::mops_end, {}};
+	/* LDXR, STXR and the other exclusives that no run fuses, and CASP. */
+	if (is_deferred_exclusive(word))
+		return Decoded{Kind::exclusive, {}};
 	/* Barriers and the system registers v2 lowers. */
 	if (const auto form = decode_system(word))
 		return Decoded{form->ends_unit() ? Kind::system_end : Kind::system,
@@ -527,6 +533,7 @@ void lower_branch(UnitBuilder &unit, std::uint32_t word, const Decoded &decoded,
 	case Kind::hint:
 	case Kind::system_end:
 	case Kind::mops_end:
+	case Kind::exclusive:
 		break;
 	}
 	unit.fail();
@@ -691,6 +698,12 @@ std::size_t unit_length(std::span<const std::uint32_t> words) noexcept
 				break;
 			return length + sequence;
 		}
+		/* A load-exclusive that follows other words begins the next unit,
+		 * where a run of it is found; it is then a unit of its own, the
+		 * dispatcher's, when none is. */
+		if (decoded->kind == Kind::exclusive && length != 0 &&
+		    begins_exclusive_run(words[length]))
+			break;
 		++length;
 		if (!is_branch(decoded->kind))
 			continue;
@@ -803,6 +816,10 @@ void lower_unit(UnitBuilder &unit,
 		}
 		case Kind::hint:
 			lower_hint(unit, words[index]);
+			break;
+		case Kind::exclusive:
+			lower_deferred_exclusive(unit, words[index], index);
+			ended = true;
 			break;
 		case Kind::branch_conditional:
 		case Kind::compare_branch:
