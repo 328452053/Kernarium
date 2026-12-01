@@ -2024,8 +2024,12 @@ four-byte plane and works as a texture and a renderbuffer over one storage (a
 clear through either is read through the other and sampled, each sampling draw
 from a sentinel and with no GL error), reads as opaque, takes an upload and a
 copy and refuses a CPU lock, while one for the GPU and the CPU is refused and
-one for the CPU alone is reported unsupported. Its reading of the tool's
-output, as guests printed it, is the tooling test `android17-rgb888-runner`.
+one for the CPU alone is reported unsupported. The Vulkan driver refuses
+such a buffer as an image (the query and the buffer's properties), an import
+tried anyway fails without a crash, and over the formats of the driver's
+equivalence table its buffer query accepts nothing the plain query refuses.
+Its reading of the tool's output, as guests printed it, is the tooling test
+`android17-rgb888-runner`.
 `android-video-suspend` (integration) registers when
 `UML_ANDROID_VIDEO_SUSPEND_RELEASE` names the release: the gallery's decoder and
 `screenrecord`'s encoder run across a suspend by the host's route (asked again

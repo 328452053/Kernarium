@@ -35,7 +35,7 @@ runner = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = runner
 SPEC.loader.exec_module(runner)
 
-CHECKS = 39
+CHECKS = 44
 SUMMARY = f"PASS: {CHECKS} checks, 0 failed\n"
 
 
@@ -91,14 +91,21 @@ class FixtureTests(unittest.TestCase):
     def test_the_accepted_release_fails_where_it_did(self) -> None:
         """The accepted release as a guest ran it: no GPU-only buffer, and a CPU-only buffer reported supported."""
         report = runner.parse(fixture("accepted-image.txt"))
-        self.assertEqual(report.final, ("FAIL", CHECKS, CHECKS - 1))
+        self.assertEqual(report.final, ("FAIL", CHECKS, CHECKS - 4))
         self.assertEqual(report.exit_status, 1)
         verdicts = {check.name: check.verdict for check in report.checks}
-        # The two baseline outcomes of the global checks, as observed: every combination with the CPU is refused
-        # already, and the CPU-only buffer is reported supported (its allocation then fails).
+        # The baseline outcomes of the global checks, as observed: every combination with the CPU is refused
+        # already, and the CPU-only buffer is reported supported (its allocation then fails). The driver refuses
+        # the buffer where there is none to refuse: its query is refused, and no buffer is described without the
+        # sampled-image feature. A buffer to describe and to import there is not.
         self.assertEqual(verdicts["gpu-cpu-refused"], "PASS")
         self.assertEqual(verdicts["cpu-only-unsupported"], "FAIL")
         self.assertEqual(verdicts["overlay-allocates"], "FAIL")
+        self.assertEqual(verdicts["vulkan-query-refused"], "PASS")
+        self.assertEqual(verdicts["vulkan-query-subset"], "PASS")
+        self.assertEqual(verdicts["vulkan-properties-sampled"], "PASS")
+        self.assertEqual(verdicts["vulkan-properties-refused"], "FAIL")
+        self.assertEqual(verdicts["vulkan-import-fails"], "FAIL")
         for width, height in runner.SIZES:
             for check in runner.SIZE_CHECKS:
                 self.assertEqual(verdicts[f"{check}-{width}x{height}"], "FAIL", (check, width, height))
@@ -107,7 +114,31 @@ class FixtureTests(unittest.TestCase):
         self.assertTrue(any(problem.startswith("cpu-only-unsupported FAIL: usage 0x33: supported 1, allocate -12")
                             for problem in problems), problems)
         self.assertFalse(any(problem.startswith("gpu-cpu-refused") for problem in problems), problems)
-        self.assertIn(f"1 of {CHECKS} checks passed ({CHECKS} required)", runner.summary(report))
+        self.assertIn(f"4 of {CHECKS} checks passed ({CHECKS} required)", runner.summary(report))
+
+    def test_the_image_that_allocates_the_buffer_but_still_calls_it_importable_is_not_a_proof(self) -> None:
+        """The first proof image: gralloc allocates the buffer and the GL checks pass, and the Vulkan driver says
+        the buffer is importable, describes it without the sampled-image feature and fails the import."""
+        report = runner.parse(fixture("widened-image.txt"))
+        self.assertEqual(report.final, ("FAIL", CHECKS, 4))
+        self.assertEqual(report.exit_status, 1)
+        failed = sorted(check.name for check in report.checks if check.verdict != "PASS")
+        self.assertEqual(failed, ["vulkan-properties-refused", "vulkan-properties-sampled", "vulkan-query-refused",
+                                  "vulkan-query-subset"])
+        problems = runner.evaluate(report)
+        self.assertTrue(any(problem.startswith("vulkan-query-refused FAIL: usage 0x4: VK_SUCCESS")
+                            for problem in problems), problems)
+        self.assertTrue(any(problem.startswith("vulkan-query-subset FAIL: R8G8B8: 112 of 240 combinations")
+                            for problem in problems), problems)
+
+    def test_each_vulkan_check_is_a_failure_when_it_fails(self) -> None:
+        for name in ("vulkan-query-refused", "vulkan-properties-refused", "vulkan-import-fails",
+                     "vulkan-query-subset", "vulkan-properties-sampled"):
+            with self.subTest(name=name):
+                text = replacing(replacing(fixture("fixed-image.txt"), f"PASS {name}", f"FAIL {name}: it did"),
+                                 "PASS: ", f"FAIL: {CHECKS} checks, 1 failed")
+                text = replacing(text, runner.EXIT_MARKER, f"{runner.EXIT_MARKER}1")
+                self.assertEqual(runner.evaluate(runner.parse(text)), ["the last line says FAIL", f"{name} FAIL: it did"])
 
     def test_a_failed_check_is_a_problem_with_its_reason(self) -> None:
         text = replacing(fixture("fixed-image.txt"), "PASS alpha-clear-241x400",
@@ -174,7 +205,7 @@ class FixtureTests(unittest.TestCase):
                             for problem in problems), problems)
         text = replacing(fixture("accepted-image.txt"), "FAIL: ", f"FAIL: {CHECKS} checks, 3 failed")
         problems = runner.evaluate(runner.parse(text))
-        self.assertTrue(any(f"counts {CHECKS} checks and 3 failed, the lines hold {CHECKS} and {CHECKS - 1}" in problem
+        self.assertTrue(any(f"counts {CHECKS} checks and 3 failed, the lines hold {CHECKS} and {CHECKS - 4}" in problem
                             for problem in problems), problems)
 
     def test_a_tool_that_did_not_finish_has_no_proof(self) -> None:
