@@ -642,6 +642,9 @@ void lower_unit(UnitBuilder &unit,
 	}
 	const auto targets = back_edge_targets(words);
 	bool ended = false;
+	/* The runs whose span may cross a page end, lowered after the last word. */
+	std::array<RunStraddle, maximum_unit_instructions / 2> straddles;
+	std::size_t straddle_count = 0;
 	for (std::uint32_t index = 0; index < words.size();) {
 		unit.begin_instruction(index);
 		if ((targets & (std::uint64_t{1} << index)) != 0)
@@ -679,7 +682,9 @@ void lower_unit(UnitBuilder &unit,
 			const auto shared =
 				run_length(std::span<const RunMember>{run.data(), available});
 			if (shared >= 2) {
-				lower_run(unit, std::span<const RunMember>{run.data(), shared});
+				if (const auto straddle = lower_run(
+					    unit, std::span<const RunMember>{run.data(), shared}))
+					straddles[straddle_count++] = *straddle;
 				for (std::size_t member = 1; member < shared; ++member)
 					unit.begin_instruction(
 						static_cast<std::uint32_t>(index + member));
@@ -723,6 +728,8 @@ void lower_unit(UnitBuilder &unit,
 		unit.link_exit(ExitKind::end,
 			       static_cast<std::uint32_t>(words.size() - 1),
 			       unit.pc() + 4U * words.size());
+	for (std::size_t straddle = 0; straddle < straddle_count; ++straddle)
+		lower_straddle(unit, straddles[straddle], words);
 	unit.finish();
 }
 

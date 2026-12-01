@@ -8,6 +8,8 @@
  */
 #include "arm64_jit_v2_rows.hpp"
 
+#include "cpu/arm64/jit/v2/v2_memory.hpp"
+
 #include <cstring>
 
 using namespace uml::emulator::tests;
@@ -15,6 +17,7 @@ using namespace uml::emulator::tests;
 namespace {
 
 using namespace v2_rows;
+namespace v2 = uml::cpu::arm64::jit::v2;
 
 /* Every integer load and store form, with every base and every register in
  * the guest map (the pinned ones, SP, x18 and x23-x29 that live in the
@@ -775,6 +778,326 @@ void a_tlb_miss_is_filled_through_the_executors_execution_context()
 	}
 }
 
+/* LDR and STR of x[rt] at [x[rn], #offset] (a multiple of 8), LDR and STR of
+ * q[rt] (a multiple of 16), and the pairs of either at [x[rn], #offset]. */
+constexpr std::uint32_t access_x(bool load, unsigned rt, unsigned rn,
+				 unsigned offset)
+{
+	return (load ? 0xf940'0000U : 0xf900'0000U) | ((offset / 8U) << 10U) |
+	       (rn << 5U) | rt;
+}
+
+constexpr std::uint32_t access_q(bool load, unsigned rt, unsigned rn,
+				 unsigned offset)
+{
+	return (load ? 0x3dc0'0000U : 0x3d80'0000U) | ((offset / 16U) << 10U) |
+	       (rn << 5U) | rt;
+}
+
+constexpr std::uint32_t pair_x(bool load, unsigned rt, unsigned rt2,
+			       unsigned rn, unsigned offset)
+{
+	return (load ? 0xa940'0000U : 0xa900'0000U) |
+	       (((offset / 8U) & 0x7fU) << 15U) | (rt2 << 10U) | (rn << 5U) | rt;
+}
+
+constexpr std::uint32_t pair_q(bool load, unsigned rt, unsigned rt2,
+			       unsigned rn, unsigned offset)
+{
+	return (load ? 0xad40'0000U : 0xad00'0000U) |
+	       (((offset / 16U) & 0x7fU) << 15U) | (rt2 << 10U) | (rn << 5U) | rt;
+}
+
+/* One shape of run: `count` accesses, one `step` bytes after the other. */
+struct RunShape final {
+	const char *name;
+	bool load;
+	bool pair;
+	bool vector;
+	bool virtual_registers;
+	bool sp_base;
+	unsigned step;
+};
+
+[[nodiscard]] std::vector<std::uint32_t> run_words(const RunShape &shape,
+						   unsigned count)
+{
+	/* The registers that live in the frame, and the pinned ones. */
+	constexpr std::array<unsigned, 8> frame{18, 23, 24, 25, 26, 27, 29, 19};
+	const unsigned base = shape.sp_base            ? 31U
+			      : shape.virtual_registers ? 28U
+							: 1U;
+	std::vector<std::uint32_t> words;
+	for (unsigned index = 0; index < count; ++index) {
+		const unsigned offset = index * shape.step;
+		const unsigned first = shape.virtual_registers ? frame[index]
+				       : shape.pair ? 5U + 2U * index
+						    : 5U + index;
+		if (shape.vector && shape.pair)
+			words.push_back(pair_q(shape.load, 2U * index, 2U * index + 1U,
+					       base, offset));
+		else if (shape.vector)
+			words.push_back(access_q(shape.load, index, base, offset));
+		else if (shape.pair)
+			words.push_back(pair_x(shape.load, first, first + 1U, base,
+					       offset));
+		else
+			words.push_back(access_x(shape.load, first, base, offset));
+	}
+	words.push_back(svc);
+	return words;
+}
+
+[[nodiscard]] arm64::CpuState run_state(const RunShape &shape,
+					std::uint64_t address)
+{
+	auto cpu = initial_state();
+	if (shape.sp_base)
+		cpu.sp = address;
+	else
+		cpu.registers[shape.virtual_registers ? 28 : 1] = address;
+	for (unsigned index = 0; index < 32; ++index)
+		for (unsigned byte = 0; byte < 16; ++byte)
+			cpu.vectors[index].bytes[byte] =
+				static_cast<std::byte>(0x10U * index + byte + 1U);
+	return cpu;
+}
+
+const std::array<RunShape, 9> run_shapes{{
+	{"loads", true, false, false, false, false, 8},
+	{"stores", false, false, false, false, false, 8},
+	{"load pairs", true, true, false, false, false, 16},
+	{"store pairs", false, true, false, false, false, 16},
+	{"vector loads", true, false, true, false, false, 16},
+	{"vector store pairs", false, true, true, false, false, 32},
+	{"loads through frame registers", true, false, false, true, false, 8},
+	{"stores through frame registers", false, false, false, true, false, 8},
+	{"store pairs through SP", false, true, false, false, true, 16},
+}};
+
+/* A run of two to eight accesses whose span reaches the next page, wherever
+ * the page end falls among them: the result is the legacy backend's, and a
+ * run long enough for a straddle runs each access behind a probe of its own,
+ * so that no access leaves through the helper. */
+void a_run_across_a_page_end_runs_each_access_behind_its_own_probe()
+{
+	for (const auto &shape : run_shapes) {
+		for (unsigned count = 2; count <= 8; ++count) {
+			const auto words = run_words(shape, count);
+			const bool straddled = count * shape.step >= v2::run_straddle_minimum_span;
+			for (unsigned before = 0; before <= count; ++before) {
+				/* `before` accesses end at the page end. SP is 16-aligned. */
+				const auto distance = std::uint64_t{before} * shape.step;
+				if (shape.sp_base && distance % 16U != 0U)
+					continue;
+				const auto address = data_base + page - distance;
+				const auto result = both(words, run_state(shape, address));
+				require(result.v2.event == Event::system_call);
+				require(result.v2.v2_counts.refused == 0);
+				if (!straddled)
+					continue;
+				if (result.v2.v2_counts.units != 1 ||
+				    result.v2.v2_counts.terminals != 0)
+					std::fprintf(stderr,
+						     "%s: %u accesses, %u before the page end: "
+						     "units %llu terminals %llu ran %llu\n",
+						     shape.name, count, before,
+						     (unsigned long long)result.v2.v2_counts.units,
+						     (unsigned long long)result.v2.v2_counts.terminals,
+						     (unsigned long long)
+							     result.v2.v2_counts.guest_instructions);
+				require(result.v2.v2_counts.units == 1 &&
+					result.v2.v2_counts.terminals == 0);
+				require_v2_ran(result.v2, count);
+			}
+		}
+	}
+}
+
+/* The same runs with the page after the page end unmapped: the accesses
+ * before the one that reaches it have run, and the fault is that access's, at
+ * its own address, with exactly the accesses before it retired. */
+void a_run_that_reaches_an_unmapped_page_faults_at_the_access_that_does()
+{
+	for (const auto &shape : run_shapes) {
+		for (unsigned count = 2; count <= 8; ++count) {
+			const auto words = run_words(shape, count);
+			for (unsigned before = 1; before < count; ++before) {
+				const auto distance = std::uint64_t{before} * shape.step;
+				if (shape.sp_base && distance % 16U != 0U)
+					continue;
+				const auto result =
+					both(words, run_state(shape, unmapped - distance));
+				require(result.v2.event == Event::memory_fault);
+				require(result.v2.executed == before);
+				require(result.v2.cpu.pc == code_base + 4U * before);
+				require(result.v2.fault_address == unmapped);
+				require(result.v2.fault_access ==
+					(shape.load ? Access::read : Access::write));
+				/* The access that faulted went to the helper, once, and
+				 * the accesses before it stayed in the unit (a run too
+				 * short for a straddle leaves after each access). */
+				if (count * shape.step >= v2::run_straddle_minimum_span)
+					require(result.v2.v2_counts.units == 1 &&
+						result.v2.v2_counts.terminals == 1);
+			}
+		}
+	}
+}
+
+/* Three stores of eight bytes that begin sixteen bytes before an unmapped
+ * page: the first two are visible, the third faults at the page with the
+ * program counter at the third, and two instructions retired. */
+void three_stores_before_an_unmapped_page_leave_the_first_two_visible()
+{
+	const std::vector<std::uint32_t> words{
+		access_x(false, 3, 1, 0),
+		access_x(false, 4, 1, 8),
+		access_x(false, 5, 1, 16),
+		svc,
+	};
+	auto cpu = initial_state();
+	cpu.registers[1] = unmapped - 16;
+	const auto result = both(words, cpu);
+	require(result.v2.event == Event::memory_fault);
+	require(result.v2.executed == 2);
+	require(result.v2.cpu.pc == code_base + 8);
+	require(result.v2.fault_address == unmapped);
+	require(result.v2.fault_access == Access::write);
+	std::uint64_t first = 0;
+	std::uint64_t second = 0;
+	std::memcpy(&first, result.v2.data.data() + data_pages * page - 16, 8);
+	std::memcpy(&second, result.v2.data.data() + data_pages * page - 8, 8);
+	require(first == cpu.registers[3] && second == cpu.registers[4]);
+}
+
+/* The same with three stores of sixteen bytes, a run long enough for its
+ * accesses to run in the unit: the two before the page are visible, the fault
+ * is the third's, and the helper ran only that one. */
+void three_vector_stores_before_an_unmapped_page_leave_the_first_two_visible()
+{
+	const std::vector<std::uint32_t> words{
+		access_q(false, 0, 1, 0),
+		access_q(false, 1, 1, 16),
+		access_q(false, 2, 1, 32),
+		svc,
+	};
+	auto cpu = run_state(run_shapes[4], unmapped - 32);
+	const auto result = both(words, cpu);
+	require(result.v2.event == Event::memory_fault);
+	require(result.v2.executed == 2);
+	require(result.v2.cpu.pc == code_base + 8);
+	require(result.v2.fault_address == unmapped);
+	require(result.v2.fault_access == Access::write);
+	for (unsigned register_index = 0; register_index < 2; ++register_index) {
+		const auto at = data_pages * page - 32 + 16 * register_index;
+		require(std::memcmp(result.v2.data.data() + at,
+				    cpu.vectors[register_index].bytes.data(), 16) == 0);
+	}
+	require(result.v2.v2_counts.units == 1 && result.v2.v2_counts.terminals == 1);
+}
+
+/* An access of a run that itself crosses a page end is the helper's whatever
+ * the probe of the run says, in mapped pages and at an unmapped one. */
+void a_member_that_crosses_a_page_end_leaves_through_the_helper()
+{
+	const std::vector<std::uint32_t> words{
+		access_q(true, 0, 1, 0),
+		0x3cc0'8021U,  // ldur q1, [x1, #8]
+		access_q(true, 2, 1, 32),
+		svc,
+	};
+	{
+		auto cpu = initial_state();
+		cpu.registers[1] = data_base + page - 16;
+		const auto result = both(words, cpu);
+		require(result.v2.event == Event::system_call);
+		require(result.v2.executed == words.size());
+		require(result.v2.v2_counts.terminals == 1);
+		/* The middle access took the bytes of both pages. */
+		std::array<std::byte, 16> crossing{};
+		std::memcpy(crossing.data(), result.v2.data.data() + page - 8, 16);
+		require(std::memcmp(crossing.data(),
+				    result.v2.cpu.vectors[1].bytes.data(), 16) == 0);
+	}
+	{
+		auto cpu = initial_state();
+		cpu.registers[1] = unmapped - 16;
+		const auto result = both(words, cpu);
+		require(result.v2.event == Event::memory_fault);
+		require(result.v2.executed == 1 && result.v2.cpu.pc == code_base + 4);
+		require(result.v2.fault_address == unmapped);
+		require(result.v2.fault_access == Access::read);
+		require(result.v2.v2_counts.terminals == 1);
+	}
+}
+
+/* The run's own check of SP stays in front of everything: a misaligned SP
+ * whose run reaches the next page is the alignment fault, with nothing
+ * stored. */
+void a_misaligned_sp_before_a_page_end_is_the_alignment_fault()
+{
+	const std::vector<std::uint32_t> words{
+		pair_x(false, 3, 4, 31, 0),
+		pair_x(false, 5, 6, 31, 16),
+		pair_x(false, 7, 8, 31, 32),
+		svc,
+	};
+	auto cpu = initial_state();
+	cpu.sp = data_base + page - 24;
+	const auto result = both(words, cpu);
+	require(result.v2.event == Event::memory_fault);
+	require(result.v2.fault_alignment);
+	require(result.v2.executed == 0 && result.v2.cpu.pc == code_base);
+	require(result.v2.fault_address == cpu.sp);
+	Machine fresh{next_generation++, words};
+	require(result.v2.data == fresh.data());
+}
+
+/* A unit that has no room for the straddle of every run is placed with the
+ * ones that fit: the runs after them leave through the helper when they
+ * cross, as they did, and the result is the legacy backend's. */
+void a_unit_with_more_runs_than_straddles_still_runs_across_a_page_end()
+{
+	std::vector<std::uint32_t> words;
+	for (unsigned run = 0; run < 21; ++run) {
+		const unsigned base = run % 2U == 0U ? 1U : 2U;
+		for (unsigned member = 0; member < 3; ++member)
+			words.push_back(access_q(true, member, base, 16 * member));
+	}
+	words.push_back(svc);
+	auto cpu = initial_state();
+	cpu.registers[1] = data_base + page - 16;
+	cpu.registers[2] = data_base + page - 16;
+	const auto result = both(words, cpu);
+	require(result.v2.event == Event::system_call);
+	require(result.v2.v2_counts.refused == 0);
+	/* The straddles that fit spare their runs the helper; the others do not. */
+	require(result.v2.v2_counts.terminals > 0 &&
+		result.v2.v2_counts.terminals < 21);
+}
+
+/* Runs of eight single bytes five apart, a span of 36: the page end falls
+ * between any two of them, and a run whose last byte is the first of the next
+ * page crosses while one that ends at the page end does not. */
+void a_run_of_bytes_crosses_exactly_when_its_last_byte_does()
+{
+	std::vector<std::uint32_t> words;
+	for (unsigned index = 0; index < 8; ++index)
+		words.push_back(0x3940'0000U | ((5U * index) << 10U) | (1U << 5U) |
+				(5U + index));  // ldrb w[5+index], [x1, #5*index]
+	words.push_back(svc);
+	for (unsigned before = 30; before <= 40; ++before) {
+		auto cpu = initial_state();
+		cpu.registers[1] = data_base + page - before;
+		const auto result = both(words, cpu);
+		require(result.v2.event == Event::system_call);
+		require(result.v2.v2_counts.units == 1 &&
+			result.v2.v2_counts.terminals == 0);
+		require_v2_ran(result.v2, 8);
+	}
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -804,6 +1127,14 @@ int main(int argc, char **argv)
 	ROW(a_store_to_a_page_cached_for_reads_only_faults);
 	ROW(a_full_site_table_refuses_the_next_unit_and_legacy_compiles_it);
 	ROW(a_tlb_miss_is_filled_through_the_executors_execution_context);
+	ROW(a_run_across_a_page_end_runs_each_access_behind_its_own_probe);
+	ROW(a_run_of_bytes_crosses_exactly_when_its_last_byte_does);
+	ROW(a_run_that_reaches_an_unmapped_page_faults_at_the_access_that_does);
+	ROW(three_stores_before_an_unmapped_page_leave_the_first_two_visible);
+	ROW(three_vector_stores_before_an_unmapped_page_leave_the_first_two_visible);
+	ROW(a_member_that_crosses_a_page_end_leaves_through_the_helper);
+	ROW(a_misaligned_sp_before_a_page_end_is_the_alignment_fault);
+	ROW(a_unit_with_more_runs_than_straddles_still_runs_across_a_page_end);
 	if (rows_run == 0) {
 		std::fprintf(stderr, "no row matches \"%s\"\n", only_row);
 		return 1;

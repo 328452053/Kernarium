@@ -11,6 +11,7 @@
 #include "jit_test_support.hpp"
 #include "cpu/arm64/jit/jit_runtime_contract.hpp"
 #include "cpu/arm64/jit/v2/v2_compiler.hpp"
+#include "cpu/arm64/jit/v2/v2_memory.hpp"
 #include "cpu/arm64/jit/v2/v2_runtime.hpp"
 
 #include <array>
@@ -363,9 +364,10 @@ void a_unit_pays_for_one_alignment_test_through_sp()
 }
 
 /* The accesses of adjacent instructions through one base in one direction
- * are one probe and one site: three loads through x1 are cheaper than the
- * same three with other instructions between them, and a load into the base,
- * another base, or a store, stands apart. */
+ * are one probe and one site on the hot path: three loads through x1 are
+ * cheaper than the same three with other instructions between them (their
+ * cold path, which probes them again one by one, is a stub each besides), and
+ * a load into the base, another base, or a store, stands apart. */
 void adjacent_accesses_through_one_base_share_a_probe()
 {
 	constexpr std::uint32_t add = 0x9100'0529U;            // add x9, x9, #1
@@ -379,10 +381,54 @@ void adjacent_accesses_through_one_base_share_a_probe()
 	constexpr std::uint32_t load_a = 0xf940'0025U;         // ldr x5, [x1]
 	constexpr std::uint32_t load_b = 0xf940'0426U;         // ldr x6, [x1, #8]
 	constexpr std::uint32_t load_c = 0xf940'0827U;         // ldr x7, [x1, #16]
+	/* The hot path of the three: as one run, and one by one. */
+	const auto hot = [&](bool together) {
+		const std::array<std::uint32_t, 3> three{load_a, load_b, load_c};
+		std::array<v2::RunMember, 3> members;
+		for (std::uint32_t index = 0; index < 3; ++index)
+			members[index] = {three[index], *v2::decode_memory(three[index]),
+					  index};
+		v2::UnitBuilder unit{unit_pc, 3};
+		if (together) {
+			require(v2::run_length(members) == 3);
+			(void)v2::lower_run(unit, members);
+		} else {
+			for (const auto &member : members)
+				v2::lower_memory(unit, member.word, member.form,
+						 member.index);
+		}
+		require(unit.ok());
+		return unit.here();
+	};
+	require(hot(true) + 2 < hot(false));
+	/* The run's stub; a run of 24 bytes crosses a page end too rarely for a
+	 * straddle, which a run of 48 has, one stub for each access. */
 	const auto run = words_of({load_a, load_b, load_c});
 	const auto apart = words_of({load_a, add, load_b, add, load_c});
 	require(run.second == 1 && apart.second == 3);
-	require(run.first + 2 < apart.first);
+	static_assert(24 < v2::run_straddle_minimum_span &&
+		      48 >= v2::run_straddle_minimum_span);
+	constexpr std::uint32_t vector_a = 0x3dc0'0020U;       // ldr q0, [x1]
+	constexpr std::uint32_t vector_b = 0x3dc0'0421U;       // ldr q1, [x1, #16]
+	constexpr std::uint32_t vector_c = 0x3dc0'0822U;       // ldr q2, [x1, #32]
+	require(words_of({vector_a, vector_b, vector_c}).second == 4);
+	/* A unit of twenty-one runs of three vector loads has stubs for the
+	 * straddles that fit beside its own twenty-one: the unit holds at most
+	 * sixty-four. */
+	{
+		std::vector<std::uint32_t> many;
+		for (unsigned run = 0; run < 21; ++run) {
+			const unsigned base = run % 2U == 0U ? 1U : 2U;
+			many.push_back(0x3dc0'0000U | (base << 5U));
+			many.push_back(0x3dc0'0400U | (base << 5U) | 1U);
+			many.push_back(0x3dc0'0800U | (base << 5U) | 2U);
+		}
+		v2::UnitBuilder unit{unit_pc, many.size()};
+		v2::lower_unit(unit, many);
+		require(unit.ok() && unit.sites().size() > 21 &&
+			unit.sites().size() <= v2::maximum_unit_instructions &&
+			unit.sites().size() > v2::maximum_unit_instructions - 3);
+	}
 	/* A load into the base, or another base, is not in the run. */
 	constexpr std::uint32_t load_into_base = 0xf940'0021U; // ldr x1, [x1]
 	constexpr std::uint32_t load_other = 0xf940'0447U;     // ldr x7, [x2, #8]
@@ -396,6 +442,57 @@ void adjacent_accesses_through_one_base_share_a_probe()
 	/* An offset the pair's immediate cannot hold from the lowest address:
 	 * ldp x5, x6, [x1, #8] and ldur x7, [x1, #1] (the lowest is the byte 1). */
 	require(words_of({0xa940'9825U, 0xf840'1027U}).second == 2);
+}
+
+/* The room a cold lowering after a unit's last word leaves for what
+ * finish() emits: its words, its fixups and the stub of every access. */
+void a_unit_reports_the_room_that_finish_needs()
+{
+	constexpr std::size_t exit_words = 6;
+	{
+		v2::UnitBuilder unit{unit_pc, 1};
+		require(unit.room_for_finish());
+		while (unit.here() + exit_words < v2::UnitBuilder::capacity_words)
+			unit.emit(v2::encode::nop);
+		require(unit.ok() && unit.room_for_finish());
+		unit.emit(v2::encode::nop);
+		require(unit.ok() && !unit.room_for_finish());
+	}
+	{
+		/* A stub is two words, and a fixup of its own. */
+		v2::UnitBuilder unit{unit_pc, 1};
+		v2::SiteRecord site;
+		unit.add_site(v2::no_word, v2::no_word, site);
+		while (unit.here() + exit_words + 2 < v2::UnitBuilder::capacity_words)
+			unit.emit(v2::encode::nop);
+		require(unit.room_for_finish());
+		unit.emit(v2::encode::nop);
+		require(!unit.room_for_finish());
+	}
+	{
+		v2::UnitBuilder unit{unit_pc, 1};
+		while (unit.fixups().size() + 3 < v2::fixup_capacity)
+			(void)unit.emit_forward(v2::encode::compare_nonzero(0),
+						v2::FixupKind::condition19);
+		require(unit.ok() && unit.room_for_finish());
+		(void)unit.emit_forward(v2::encode::compare_nonzero(0),
+					v2::FixupKind::condition19);
+		require(unit.ok() && !unit.room_for_finish());
+	}
+	/* A checkpoint gives back the words, the fixups and the stubs after it. */
+	v2::UnitBuilder unit{unit_pc, 1};
+	const auto words = unit.here();
+	const auto fixups = unit.fixups().size();
+	const auto mark = unit.checkpoint();
+	unit.emit(v2::encode::nop);
+	(void)unit.emit_forward(v2::encode::compare_nonzero(0),
+				v2::FixupKind::condition19);
+	v2::SiteRecord site;
+	unit.add_site(v2::no_word, v2::no_word, site);
+	unit.fail();
+	unit.rollback(mark);
+	require(unit.ok() && unit.here() == words &&
+		unit.fixups().size() == fixups);
 }
 
 /* A load-exclusive that begins a run the judge accepts is a unit of its own,
@@ -1121,6 +1218,7 @@ int main()
 	a_unit_goes_on_past_conditional_branches_up_to_the_sixth();
 	a_unit_pays_for_one_alignment_test_through_sp();
 	adjacent_accesses_through_one_base_share_a_probe();
+	a_unit_reports_the_room_that_finish_needs();
 	an_exclusive_run_is_a_unit_of_its_own();
 	a_run_with_a_side_exit_rolls_back_through_a_clrex();
 	register_31_is_the_zero_register_or_the_stack_pointer_by_form();

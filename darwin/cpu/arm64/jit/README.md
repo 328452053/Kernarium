@@ -188,9 +188,14 @@ leaves for the dispatcher at its target when the budget cannot pay, so a
 dispatch retires at most 4,096 instructions whatever a unit holds, and the
 ahead-of-time step returns at a back-edge's target. The accesses of adjacent
 instructions through one base register in one direction share one probe (a
-run, split at a back-edge's target; the helper runs its first access alone and
-the unit leaves), and SP's alignment is tested once on each path through a
-unit. The dispatcher
+run of at most 4,096 bytes, split at a back-edge's target), and SP's alignment
+is tested once on each path through a unit. A run of 33 bytes or more whose
+probe misses first asks whether its span leaves its page: if it does, its
+accesses run again
+behind probes of their own, in program order, each with its own stub, and the
+unit goes on after the run; a unit with no room for that cold path, in words,
+fixups or stubs, leaves the run's miss to its stub, which hands the first
+access to the helper. The dispatcher
 links a unit's direct exits to the units they lead to, patching only `nop` to
 `b` words through the arena's writer, to a unit of the same mode; an indirect
 branch probes a table of targets keyed by address space and mode; a unit that
@@ -203,7 +208,8 @@ retires the units it touches and takes back the links to them; a full table
 of units recycles the cache when the next unit is compiled, and a full table
 of links at the next dispatch, each before any unit is entered. A
 load or store probes the TLB inline; a miss refills and resumes in the unit,
-a crossing or a fault takes the legacy terminal helper. Every dispatch that
+an access that itself crosses a page end or faults takes the legacy terminal
+helper. Every dispatch that
 may run a store holds the block store publication, so the store is no link
 requirement. While a reservation is held a unit with stores runs as the legacy
 tracked variant, and one without chains as a legacy block without stores does,

@@ -415,6 +415,36 @@ public:
 		      const SiteRecord &site,
 		      std::uint16_t third = no_word) noexcept;
 
+	/* Where a lowering after the unit's last word may go back to: the words,
+	 * the fixups and the stubs it added are dropped, and the unit is as it
+	 * was (a unit that had failed has no checkpoint to return to). */
+	struct Checkpoint final {
+		std::size_t words{};
+		std::size_t fixups{};
+		std::size_t sites{};
+		bool sp_proven{};
+	};
+	[[nodiscard]] Checkpoint checkpoint() const noexcept
+	{
+		return {count_, fixups_.size(), pending_count_, sp_proven_};
+	}
+	void rollback(const Checkpoint &mark) noexcept;
+	/* Whether finish() still has the room for the exits and the stubs
+	 * recorded so far. */
+	[[nodiscard]] bool room_for_finish() const noexcept;
+	/* The index among the stubs of the one add_site recorded last. */
+	[[nodiscard]] std::size_t last_site() const noexcept
+	{
+		return pending_count_ - 1U;
+	}
+	/* Gives stub `site` the branch at word `to` in the place of its branch at
+	 * word `from`, which the caller has aimed at cold code of its own that
+	 * ends in `to`: only what `to` lets through leaves for the stub. */
+	void divert_site_branch(std::size_t site, std::uint16_t from,
+				std::uint16_t to) noexcept;
+	/* A branch to the earlier word `word` of the unit. */
+	void branch_back(std::size_t word) noexcept;
+
 	/* The lowering of guest instruction `index` begins at the next word: the
 	 * word a back-edge to it branches to. Instructions begin in order. */
 	void begin_instruction(std::uint32_t index) noexcept

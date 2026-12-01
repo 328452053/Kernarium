@@ -110,10 +110,46 @@ inline constexpr std::size_t maximum_run = 8;
  * or zero when the first stands alone. */
 [[nodiscard]] std::size_t run_length(std::span<const RunMember> members) noexcept;
 
+/* The least span of a run that gets a straddle. Runs of up to 32 bytes
+ * cross a page end rarely (the crossings of a workload are those of its long
+ * copies), and their cold path costs words in every unit that holds one. */
+inline constexpr unsigned run_straddle_minimum_span = 33;
+
+/* A run whose span may cross a page end, which one probe cannot serve: the
+ * unit's last word is followed by the run's accesses again, each behind a
+ * probe of its own (lower_straddle). */
+struct RunStraddle final {
+	/* The word of the run's probe that leaves on a miss. */
+	std::uint16_t miss_branch{};
+	/* The index of the run's cold stub among the unit's. */
+	std::uint16_t site{};
+	/* The word after the run's accesses, where the unit goes on. */
+	std::uint16_t done{};
+	std::uint16_t span{};
+	/* The instruction of the first access, and how many instructions the
+	 * run holds. */
+	std::uint32_t first_index{};
+	std::uint8_t count{};
+	bool sp_base{};
+};
+
 /* Lowers `members` (run_length of them, two or more) behind one probe: the
  * address of the lowest, the probe of the span of them all, and each access
  * at its offset from the host address. The cold stub is the first access's:
- * what it runs, it runs alone, and the unit leaves after it. */
-void lower_run(UnitBuilder &unit, std::span<const RunMember> members) noexcept;
+ * what it runs, it runs alone, and the unit leaves after it. Returns the
+ * straddle that a span which may cross a page end calls for, to be lowered
+ * once the unit's words are all emitted. */
+[[nodiscard]] std::optional<RunStraddle> lower_run(
+	UnitBuilder &unit, std::span<const RunMember> members) noexcept;
+
+/* Lowers `straddle` after the last word of the unit: a miss of the run's
+ * probe first asks whether its span leaves its page; one that does not is the
+ * ordinary miss, and one that does runs each access behind a probe of its own
+ * and goes on after the run. So an access that refills resumes in place, the
+ * accesses before one that faults have run, and the fault is the access's.
+ * `words` are the unit's guest instructions. A straddle the unit has no room
+ * for is left out: the run's miss then leaves for its stub as it did. */
+void lower_straddle(UnitBuilder &unit, const RunStraddle &straddle,
+		    std::span<const std::uint32_t> words) noexcept;
 
 } // namespace uml::cpu::arm64::jit::v2
