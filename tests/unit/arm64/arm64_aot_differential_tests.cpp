@@ -189,6 +189,13 @@ constexpr std::size_t max_blocks = 1500;
  * engine step and one block: the AOT run needs far more blocks than the
  * reference for the same work. */
 constexpr std::size_t aot_max_blocks = 500000;
+/* The blocks a reference run (rewritten code off) may take: the JIT runs a
+ * loop a lap to a block, so the reference of a long loop takes as many as the
+ * run with rewritten code does. */
+[[nodiscard]] std::size_t reference_blocks() noexcept
+{
+	return g_jit_executor ? aot_max_blocks : max_blocks;
+}
 
 struct SplitMix final {
 	std::uint64_t state;
@@ -2827,7 +2834,7 @@ void loop_through_another_range(const LibraryImage &image,
 	c.cpu.registers[1] = 0;
 	c.cpu.registers[3] = 50000;
 	aot::set_enabled(false);
-	const auto want = drive(ref.env, ref.arena, c, max_blocks);
+	const auto want = drive(ref.env, ref.arena, c, reference_blocks());
 	require(want.finished);
 	require(want.cpu.registers[0] == 50000);
 	aot::reset_stats();
@@ -3726,7 +3733,7 @@ void more_instances_than_the_binder_holds(const LibraryImage &image)
 	aot::set_enabled(false);
 	for (std::size_t i = 0; i < copies; ++i)
 		want.push_back(drive_on(executor, memory, generation, bias_of(i),
-			arena, cases[i], max_blocks));
+			arena, cases[i], reference_blocks()));
 	aot::reset_stats();
 	aot::set_enabled(true);
 	for (int round = 0; round < 2; ++round)
@@ -5021,7 +5028,7 @@ void a_late_step_stays_within_the_dispatch_bound(const LibraryImage &image)
 	/* The whole run, with and without rewritten code. */
 	aot::set_enabled(false);
 	const auto want = drive_on(ref_env.executor, ref_env.memory,
-		ref_env.generation, bias, ref_arena, c, max_blocks);
+		ref_env.generation, bias, ref_arena, c, reference_blocks());
 	aot::set_enabled(true);
 	const auto whole = drive_on(whole_env.executor, whole_env.memory,
 		whole_env.generation, bias, whole_arena, c, aot_max_blocks);
@@ -5866,7 +5873,7 @@ void an_entry_is_refused_while_a_reservation_is_held(
 	c.cpu.registers[3] = 5000;
 	c.kinds.assign(arena_pages + stack_pages, 2);
 	aot::set_enabled(false);
-	const auto want = drive(ref.env, ref.arena, c, max_blocks);
+	const auto want = drive(ref.env, ref.arena, c, reference_blocks());
 	require(want.done());
 	arm64::CpuState holder{};
 	require(arm64::begin_jit_reservation(holder));
