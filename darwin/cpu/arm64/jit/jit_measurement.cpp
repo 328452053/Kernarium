@@ -6,6 +6,8 @@
 
 #if UML_JIT_MEASUREMENT
 
+#include "cpu/arm64/detail/memory_copy_set.hpp"
+
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -73,6 +75,55 @@ void report(const char *tag) {
 
 std::uint64_t jit_measurement_ticks() noexcept { return mach_absolute_time(); }
 
+V2DeclineClass classify_v2_decline(std::uint32_t word) noexcept {
+  if ((word & 0xffe0'001fU) == 0xd400'0001U)
+    return V2DeclineClass::svc;
+  if ((word & 0xffe0'001fU) == 0xd420'0000U)
+    return V2DeclineClass::brk;
+  if ((word & 0x7fe0'e000U) == 0x1ac0'4000U)
+    return V2DeclineClass::crc32;
+  if ((word & 0xffff'ffe0U) == 0xd50b'7520U)
+    return V2DeclineClass::ic_ivau;
+  if (arm64::detail::decode_mops(word).recognized)
+    return V2DeclineClass::mops;
+  if ((word & 0xffdf'ffe0U) == 0xd51b'4200U)
+    return V2DeclineClass::nzcv;
+  if ((word & 0xffff'ffe0U) == 0xd50b'7a20U ||
+      (word & 0xffff'ffe0U) == 0xd50b'7b20U ||
+      (word & 0xffff'ffe0U) == 0xd50b'7e20U)
+    return V2DeclineClass::dc_clean;
+  return V2DeclineClass::other;
+}
+
+void count_v2_decline(JitMeasurement &counters, std::uint32_t word) noexcept {
+  switch (classify_v2_decline(word)) {
+  case V2DeclineClass::svc:
+    ++counters.v2_decline_svc;
+    return;
+  case V2DeclineClass::brk:
+    ++counters.v2_decline_brk;
+    return;
+  case V2DeclineClass::crc32:
+    ++counters.v2_decline_crc32;
+    return;
+  case V2DeclineClass::ic_ivau:
+    ++counters.v2_decline_ic_ivau;
+    return;
+  case V2DeclineClass::mops:
+    ++counters.v2_decline_mops;
+    return;
+  case V2DeclineClass::nzcv:
+    ++counters.v2_decline_nzcv;
+    return;
+  case V2DeclineClass::dc_clean:
+    ++counters.v2_decline_dc_clean;
+    return;
+  case V2DeclineClass::other:
+    break;
+  }
+  ++counters.v2_decline_other;
+}
+
 void register_jit_measurement(const JitMeasurement *counters, bool v2) {
   auto &state = registry();
   std::lock_guard lock{state.mutex};
@@ -87,6 +138,9 @@ void register_jit_measurement(const JitMeasurement *counters, bool v2) {
    * and the host own every signal, and a run that reads the counters between
    * steps reads the lines of the tick. */
   std::thread{[] {
+    /* The tick every ten seconds. The process installs no signal handler:
+     * the guest kernel's own handlers (SIGUSR1 wakes a vCPU) are the only
+     * ones, so a run measures what the product does. */
     for (;;) {
       std::this_thread::sleep_for(std::chrono::seconds{10});
       report("tick");

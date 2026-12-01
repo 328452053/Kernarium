@@ -86,18 +86,18 @@
     "stripped_cases": 109494,
     "tbi_replacement_cases": 4284
   },
-  "cases": 156781,
+  "cases": 156840,
   "cases_by_event": {
-    "breakpoint": 75,
+    "breakpoint": 81,
     "floating-point-trap": 85,
     "illegal-instruction": 31116,
     "instruction-budget": 129,
-    "memory-fault": 8639,
+    "memory-fault": 8645,
     "pc-alignment": 15,
-    "system-call": 116722
+    "system-call": 116769
   },
   "cases_by_profile": {
-    "4k": 156781
+    "4k": 156840
   },
   "control_target": {
     "alignment_cases": 15,
@@ -206,6 +206,12 @@
       }
     ]
   },
+  "lowered_words": {
+    "cases": 59,
+    "faulting_cases": 6,
+    "script": "tools/arm64-tests/lowered-words-corpus.py",
+    "sha256": "36b021e6a103ec2a2d6e4aacab8224bcb0eb533436c06141c4f2a3b141c3b7ab"
+  },
   "lse2_alignment": {
     "added_cases": 53,
     "removed_cases": 78,
@@ -219,11 +225,11 @@
     "script": "tools/arm64-tests/ordered-inline-corpus.py",
     "sha256": "482e1acd1c35cbe9f519144abb59fc96237883cc6d1095aaef1d6f71e9a73e5d"
   },
-  "pack_bytes": 11824635,
-  "pack_sha256": "4fdd7ebcd972446f3f9b62a17ba5b9dd17d0032b0d05c21be36129c14980b5b0",
+  "pack_bytes": 11829918,
+  "pack_sha256": "b7f4f0450f4f470ec7fc4a7bf5115a52ec027e59cb9c94261acf8b6c48d5b288",
   "producer_commit": "121d0e3191264927d6d480915d86db74cc8f1eed",
-  "programs": 128472,
-  "records": 936,
+  "programs": 128529,
+  "records": 937,
   "retired_16k": {
     "carried_cases": 603,
     "dropped_cases": 27562,
@@ -271,7 +277,7 @@
   },
   "state_minimization": {
     "full": 37322,
-    "narrow": 119459
+    "narrow": 119518
   },
   "tbi_memory": {
     "cases": 1388,

@@ -178,14 +178,29 @@ it use the legacy backend alone, and any word but `v2` does the same. The units
 of v2 hold the integer and the floating-point and Advanced SIMD
 data-processing words, ADR, ADRP, the loads and stores (SIMD&FP, structure,
 ordered and atomic accesses and DC ZVA among them), the exclusive runs above,
-the barriers and the system registers of the thread pointer and the
-floating-point state, every HINT word (a NOP for a guest with none of the
+CRC32 and CRC32C of every size on a host that has them, the barriers and
+the system registers of the thread pointer, the floating-point state and the
+flags (NZCV, one host word each way, since a unit's flags are the host's), DC CVAU, CVAC and CIVAC
+(no code, as in the legacy backend and the gadget engine: the word names an
+address and faults on none), SVC
+and BRK (each ends its unit in the exit of its
+event: the system call resumes after the SVC, the breakpoint at the BRK, both
+retire, and a unit whose entry charge fails runs neither), IC IVAU (it ends its
+unit in the terminal exit of a helper (which runs under the host's FP
+environment) that publishes the code change of its address and leaves the PC
+after it, and an address nothing maps is the note
+the entry loop turns into a fault at the word), FEAT_MOPS (the prologue and the
+epilogue of CPY, CPYF and SET end their unit in the terminal exit of the legacy
+backend's helper, a prologue followed by the main stage and epilogue of its
+operation is one call of it, the main stage is no code, and the sequence is
+never split by the length of a unit), every HINT word (a NOP for a guest with none of the
 extensions they belong to, as the legacy backend lowers them), the prefetches
 PRFM and PRFUM in the forms it lowers (a NOP too), and the branches. A unit is a superblock of at most 64
 instructions: it goes on past a conditional branch, up to the sixth, and ends
 after B, BL, BR, BLR, RET, a conditional branch that is always taken, a write
-to FPCR (the mode its following words run in), a word it does not lower and
-the end of the fetched words. The taken side of a forward conditional is a
+to FPCR (the mode its following words run in), SVC, BRK, IC IVAU and a FEAT_MOPS
+prologue or epilogue, a word it does
+not lower and the end of the fetched words. The taken side of a forward conditional is a
 linked exit refunding what the unit did not run; a branch to an earlier
 instruction of the unit is a back-edge that charges the passes it repeats and
 leaves for the dispatcher at its target when the budget cannot pay, so a
@@ -322,14 +337,18 @@ steps), the cost of compiling on each backend, how often each table
 recycled the cache, and the links v2 made and refused (by whether the
 target is of another mode), the indirect misses and the (estimated) exits at
 a unit's entry test, the dispatches that begin under a held reservation with
-what they retired, by whether the unit has stores, and the entries of v2's
+what they retired, by whether the unit has stores, the entries of v2's
 memory slow path with the reason each one that did not resume left through the
-terminal exit, with a reporter that writes their sum over the process's
-executors to stderr as one `JITMEAS` line every ten seconds and at exit (it
-takes no signal, which the guest kernel and the host own, and has no other
-trigger), followed on macOS by the instructions and cycles the host counted
-for the process (those do not depend on the load of the machine). It is the
-build for a phone measurement and holds no test hook.
+terminal exit, the dispatches a v2 executor hands to the legacy backend and the
+compiles that find a word v2 does not lower at a unit's start (by the class of
+the word: SVC, BRK, CRC32, IC IVAU, FEAT_MOPS, NZCV, DC CVAU, CVAC and CIVAC,
+any other), with a reporter that writes their sum over the process's executors
+to stderr as one `JITMEAS` line every ten seconds and at exit (it takes no
+signal, which the guest kernel and the host own, and has no other trigger),
+followed on macOS by the instructions and cycles the host counted for the
+process and its user and system time (those do not depend on the load of the
+machine; the iOS SDKs do not publish them). It is the build for a phone
+measurement and holds no test hook.
 `scripts/check-no-aot-diagnostics.py` refuses it in every package that does
 not name it (`package-ios-frameworks.sh --jit-measurement`), the Andarium
 archive and the XCFrameworks included.

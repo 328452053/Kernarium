@@ -232,8 +232,8 @@ void a_superblock_runs_past_conditionals_that_are_not_taken()
 	require(result.v2.event == Event::system_call);
 	require(result.v2.cpu.registers[0] == 63);
 	require(result.v2.executed == 12);
-	/* The eleven instructions are one unit, which runs once. */
-	require_v2_ran(result.v2, 11);
+	/* The twelve instructions are one unit, which runs once. */
+	require_v2_ran(result.v2, 12);
 	require(result.v2.v2_counts.units == 1 && result.v2.v2_counts.dispatches == 1);
 }
 
@@ -253,7 +253,7 @@ void a_superblock_ends_after_its_sixth_conditional()
 	require(result.v2.event == Event::system_call);
 	require(result.v2.cpu.registers[0] == 7);
 	require(result.v2.executed == 15);
-	require_v2_ran(result.v2, 14);
+	require_v2_ran(result.v2, 15);
 	require(result.v2.v2_counts.units == 2);
 }
 
@@ -453,15 +453,17 @@ void the_superblock_counts_follow_the_interior_conditionals()
 	auto cpu = looping_state();
 	cpu.registers[9] = 1;
 	{
-		/* The branch is the unit's last instruction: svc is not lowered. */
+		/* The branch is the unit's last instruction: the CLREX after it is
+		 * not lowered, and the SVC is a unit of its own. */
 		const std::vector<std::uint32_t> words{add_imm(0, 0, 1),
-						       add_imm(0, 0, 2), cbz(9, 40), svc};
+						       add_imm(0, 0, 2), cbz(9, 40),
+						       clrex, svc};
 		const auto result = both(words, cpu);
-		require(result.v2.v2_counts.units == 1 &&
+		require(result.v2.v2_counts.units == 2 &&
 			result.v2.v2_counts.superblock_units == 0 &&
 			result.v2.v2_counts.superblock_entries == 0 &&
 			result.v2.v2_counts.superblock_retired == 0);
-		require(result.v2.v2_counts.retired == 3);
+		require(result.v2.v2_counts.retired == 4);
 	}
 	{
 		const std::vector<std::uint32_t> words{add_imm(0, 0, 1), cbz(9, 40),
@@ -471,14 +473,14 @@ void the_superblock_counts_follow_the_interior_conditionals()
 		require(result.v2.v2_counts.units == 1 &&
 			result.v2.v2_counts.superblock_units == 1 &&
 			result.v2.v2_counts.superblock_entries == 1);
-		require(result.v2.v2_counts.superblock_retired == 4 &&
-			result.v2.v2_counts.retired == 4);
+		require(result.v2.v2_counts.superblock_retired == 5 &&
+			result.v2.v2_counts.retired == 5);
 	}
 	{
 		/* A loop inside a unit that holds nothing else is no superblock; a
 		 * loop after a conditional is. */
 		const std::vector<std::uint32_t> loop{
-			sub_imm(3, 3, 1), add_imm(0, 0, 1), cbnz(3, -2), svc};
+			sub_imm(3, 3, 1), add_imm(0, 0, 1), cbnz(3, -2), clrex, svc};
 		auto state = cpu;
 		state.registers[3] = 3;
 		const auto result = both(loop, state);
@@ -512,8 +514,9 @@ void a_full_unit_of_six_conditionals_and_ordered_accesses_compiles()
 	cpu.registers[0] = 0;
 	const auto result = both(words, cpu);
 	require(result.v2.event == Event::system_call);
-	require_v2_ran(result.v2, 64);
-	require(result.v2.v2_counts.units == 1 && result.v2.v2_counts.superblock_units == 1);
+	/* The sixty-four words are one unit, and the SVC after them its own. */
+	require_v2_ran(result.v2, 65);
+	require(result.v2.v2_counts.units == 2 && result.v2.v2_counts.superblock_units == 1);
 }
 
 /* Six back-edges and ordered accesses in the rest of the unit: each
@@ -535,7 +538,7 @@ void a_unit_of_six_back_edges_and_ordered_accesses_compiles()
 	cpu.registers[9] = 1;
 	const auto result = both(words, cpu);
 	require(result.v2.event == Event::system_call);
-	require_v2_ran(result.v2, 64);
+	require_v2_ran(result.v2, 65);
 	require(result.v2.v2_counts.units == 2 &&
 		result.v2.v2_counts.superblock_units == 1);
 }
@@ -927,10 +930,10 @@ void two_stores_at_the_page_end_minus_eight_are_the_legacy_backends()
 		std::memcpy(&first, result.v2.data.data() + page - 8, sizeof(first));
 		std::memcpy(&second, result.v2.data.data() + page, sizeof(second));
 		require(first == cpu.registers[3] && second == cpu.registers[4]);
-		/* The run was one unit of two: its probe missed the span, the
+		/* The run was one unit of three: its probe missed the span, the
 		 * first store went to the helper alone and the unit left, and the
-		 * second was compiled by itself. */
-		require_v2_ran(result.v2, 3);
+		 * second was compiled with the SVC by itself. */
+		require_v2_ran(result.v2, 5);
 		require(result.v2.v2_counts.units == 2 &&
 			result.v2.v2_counts.terminals == 1);
 	}
@@ -1040,8 +1043,8 @@ void sixty_four_alternating_base_loads_compile()
 	const auto result = both(words, cpu);
 	require(result.v2.event == Event::system_call);
 	require(result.v2.executed == words.size());
-	require_v2_ran(result.v2, 64);
-	require(result.v2.v2_counts.units == 1);
+	require_v2_ran(result.v2, 65);
+	require(result.v2.v2_counts.units == 2);
 }
 
 /*
@@ -1094,8 +1097,8 @@ void sixty_four_sp_stlur_compile()
 	const auto result = both(words, cpu);
 	require(result.v2.event == Event::system_call);
 	require(result.v2.executed == words.size());
-	require_v2_ran(result.v2, 64);
-	require(result.v2.v2_counts.units == 1);
+	require_v2_ran(result.v2, 65);
+	require(result.v2.v2_counts.units == 2);
 }
 
 
@@ -1213,7 +1216,7 @@ void a_superblock_ends_at_a_write_to_fpcr()
 	const auto result = both(words, cpu);
 	require(result.v2.event == Event::system_call);
 	require(result.v2.v2_counts.units == 2);
-	require_v2_ran(result.v2, 6);
+	require_v2_ran(result.v2, 7);
 }
 
 /* A reservation held, a unit with stores runs as the legacy backend's block

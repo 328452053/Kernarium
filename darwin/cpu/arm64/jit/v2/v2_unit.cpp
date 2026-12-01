@@ -117,7 +117,8 @@ void UnitBuilder::bind_forward(std::size_t word) noexcept
 void UnitBuilder::branch_to_exit(ExitKind kind, std::uint32_t index) noexcept
 {
 	const auto row = exit_row(kind);
-	if (!thunk_has_exit(row.event)) {
+	/* An exit past the unit's last word has a refund of no count. */
+	if (!thunk_has_exit(row.event) || index + (row.counted ? 1U : 0U) > length_) {
 		failed_ = true;
 		return;
 	}
@@ -149,7 +150,8 @@ void UnitBuilder::link_exit(ExitKind kind, std::uint32_t index,
 			    std::uint64_t target) noexcept
 {
 	const auto row = exit_row(kind);
-	if (!thunk_has_exit(row.event) || row.resume != Resume::target) {
+	if (!thunk_has_exit(row.event) || row.resume != Resume::target ||
+	    index + (row.counted ? 1U : 0U) > length_) {
 		failed_ = true;
 		return;
 	}
@@ -179,7 +181,7 @@ void UnitBuilder::exit_indirect(ExitKind kind, std::uint32_t index,
 {
 	const auto row = exit_row(kind);
 	if (!thunk_has_exit(row.event) || row.resume != Resume::target ||
-	    !guest_in_host(host)) {
+	    !guest_in_host(host) || index + (row.counted ? 1U : 0U) > length_) {
 		failed_ = true;
 		return;
 	}

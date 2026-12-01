@@ -125,10 +125,12 @@ std::uint64_t measured_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
     std::uint64_t pc, std::span<const std::uint32_t> fetched) {
   const auto length = v2::unit_length(fetched);
   if (length == 0) {
+#if UML_JIT_MEASUREMENT
+    if (!fetched.empty())
+      count_v2_decline(measurement_, fetched[0]);
+#endif
 #if UML_JIT_RUNTIME_DIAGNOSTICS
     ++cache_validation_diagnostics_.v2_handoffs_zero_length;
-    if (!fetched.empty() && (fetched[0] & 0xffe0'001fU) == 0xd400'0001U)
-      ++cache_validation_diagnostics_.v2_handoffs_zero_length_svc;
 #endif
     return nullptr;
   }

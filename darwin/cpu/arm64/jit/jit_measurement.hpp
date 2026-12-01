@@ -4,8 +4,10 @@
 // UML_JIT_MEASUREMENT, off): what a run of the JIT executor retires on each
 // path, what compiling costs, and how often the cache is recycled, summed
 // over every executor of the process and written to stderr as one JITMEAS
-// line every ten seconds and at exit, with the instructions and cycles the
-// host counted for the whole process.
+// line every ten seconds and at exit (the difference of two lines is what ran
+// between them; the process takes no signal). The line ends with the
+// instructions and cycles the host counted for the whole process, and its
+// user and system time, where the OS reports them.
 //
 // This is not the test diagnostics (UML_JIT_RUNTIME_DIAGNOSTICS): it holds no
 // hook a test drives and adds a few counter stores per dispatch, so a
@@ -44,6 +46,18 @@ namespace uml::cpu::arm64 {
   X(v2_words)                                                                  \
   X(v2_dispatches)                                                             \
   X(v2_declined)                                                               \
+  /* v2 handing over: the dispatches of a v2 executor that ran the legacy      \
+   * backend, and the compiles that found a word v2 does not lower at the      \
+   * start of a unit, by the class of that word (V2DeclineClass). */           \
+  X(legacy_dispatches)                                                         \
+  X(v2_decline_svc)                                                            \
+  X(v2_decline_brk)                                                            \
+  X(v2_decline_crc32)                                                          \
+  X(v2_decline_ic_ivau)                                                        \
+  X(v2_decline_mops)                                                           \
+  X(v2_decline_nzcv)                                                           \
+  X(v2_decline_dc_clean)                                                       \
+  X(v2_decline_other)                                                          \
   /* v2: the links made at an exit, the exits a link was refused at because    \
    * the target is of another translation mode and for any other reason,       \
    * the indirect branches that missed the table and went to the dispatcher,   \
@@ -103,6 +117,25 @@ struct JitMeasurement final {
   UML_JIT_MEASUREMENT_FIELDS(UML_JIT_MEASUREMENT_DECLARE)
 #undef UML_JIT_MEASUREMENT_DECLARE
 };
+
+/* The word a v2 compile found first and does not lower, by what it is. */
+enum class V2DeclineClass : std::uint8_t {
+  svc,
+  brk,
+  crc32,
+  ic_ivau,
+  mops,
+  /* MRS and MSR of NZCV. */
+  nzcv,
+  /* DC CVAU, CVAC and CIVAC. */
+  dc_clean,
+  other,
+};
+
+[[nodiscard]] V2DeclineClass classify_v2_decline(std::uint32_t word) noexcept;
+
+/* Counts one compile that handed `word` over (a v2_decline_* counter). */
+void count_v2_decline(JitMeasurement &counters, std::uint32_t word) noexcept;
 
 /* An executor's counters count in the process's line from the first call
  * until the second, which folds them into the sum of the retired. The

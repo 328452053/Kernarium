@@ -38,6 +38,13 @@ enum class Helper : std::uint8_t {
 	/* DC ZVA: nothing to run, the memory fault the translation recorded
 	 * is the instruction's. */
 	fault,
+	/* IC IVAU: the word is the unit's last, and the helper publishes the
+	 * code change of the address its register names. */
+	code_synchronize,
+	/* FEAT_MOPS: one stage the helper runs (a prologue or an epilogue), and
+	 * a prologue with the main stage and epilogue after it as one. */
+	mops,
+	mops_sequence,
 	fatal,
 };
 
