@@ -3,6 +3,7 @@
 
 #include "cpu/jit_memory/executable_memory.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstring>
@@ -262,11 +263,27 @@ bool ExecutableArena::patch_word(void *address, std::uint32_t word,
 
 void ExecutableArena::give_back_patched(PatchedPageSet &patched) noexcept
 {
-	for (std::size_t index = 0; index < patched.size(); ++index)
+	/* The pages in order, and the ones that follow each other in one call:
+	 * the call is a protection change of the range, and costs about the
+	 * same for one page as for sixteen. Only pages that are in the set join,
+	 * so a gap of a page ends a range: a page that was not patched has no
+	 * entry to give back, and is not this call's. */
+	std::array<std::uint32_t, PatchedPageSet::batch> pages{};
+	const auto count = patched.size();
+	for (std::size_t index = 0; index < count; ++index)
+		pages[index] = patched.page(index);
+	std::sort(pages.begin(), pages.begin() + static_cast<std::ptrdiff_t>(count));
+	for (std::size_t first = 0; first < count;) {
+		auto last = first;
+		while (last + 1 < count && pages[last + 1] - pages[last] <= 1U)
+			++last;
 		jit_memory::retire_written_pages(
 			static_cast<std::byte *>(mapping_) +
-				std::size_t{patched.page(index)} * jit_memory::host_page_bytes,
-			jit_memory::host_page_bytes);
+				std::size_t{pages[first]} * jit_memory::host_page_bytes,
+			std::size_t{pages[last] - pages[first] + 1U} *
+				jit_memory::host_page_bytes);
+		first = last + 1;
+	}
 	patched.clear();
 }
 
