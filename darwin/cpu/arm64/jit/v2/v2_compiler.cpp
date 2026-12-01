@@ -18,6 +18,14 @@ namespace uml::cpu::arm64::jit::v2 {
 namespace {
 
 namespace detail = ::uml::cpu::arm64::detail;
+using ::uml::cpu::ArmFeature;
+
+/* Whether the host implements `feature`: the words it adds are lowered as the
+ * host's own where it does, and are the legacy backend's where it does not. */
+[[nodiscard]] bool host_has(ArmFeature feature) noexcept
+{
+	return ::uml::cpu::host_capabilities().has(feature);
+}
 
 /* What register 31 means in a field: the zero register, the stack pointer,
  * or the field is not a register at all (an immediate, a condition). */
@@ -196,6 +204,21 @@ struct Decoded final {
 			return std::nullopt;
 		return data_processing({.rd = z, .rn = z, .rm = z});
 	}
+	/* FEAT_FlagM and FlagM2: CFINV, RMIF, SETF8 and SETF16, and AXFLAG and
+	 * XAFLAG. A unit holds the guest's NZCV in the host's, so the host's own
+	 * word is the guest's, with the register of RMIF and SETF substituted; a
+	 * host without the feature hands the word to the legacy backend, which
+	 * reports it (emit_flag_manipulation). */
+	if (word == 0xd500'401fU)
+		return host_has(ArmFeature::flag_m) ? data_processing({})
+						    : std::nullopt;
+	if (word == 0xd500'403fU || word == 0xd500'405fU)
+		return host_has(ArmFeature::flag_m2) ? data_processing({})
+						     : std::nullopt;
+	if ((word & 0xffe0'7c10U) == 0xba00'0400U ||
+	    (word & 0xffff'bc1fU) == 0x3a00'080dU)
+		return host_has(ArmFeature::flag_m) ? data_processing({.rn = z})
+						    : std::nullopt;
 	/* RBIT, REV16, REV32, REV, CLZ, CLS. */
 	if ((word & 0x7fff'8000U) == 0x5ac0'0000U) {
 		const unsigned operation = (word >> 10) & 31U;
