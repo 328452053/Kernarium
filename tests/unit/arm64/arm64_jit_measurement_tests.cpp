@@ -9,9 +9,13 @@
 #include "require.hpp"
 
 #include <array>
+#include <chrono>
+#include <csignal>
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <thread>
+#include <unistd.h>
 
 #if !UML_JIT_MEASUREMENT
 #error "this test is built with the measurement counters on"
@@ -81,6 +85,49 @@ void every_counter_is_named_in_the_line()
 #undef UML_JIT_MEASUREMENT_NAMED
 }
 
+/* The host's count of what the process retired closes the line, for a run
+ * whose time depends on the load of the machine. */
+void the_line_carries_the_instructions_the_host_counted()
+{
+	const auto text = line();
+	require(has(text, " ru_insns=") && has(text, " ru_cycles=") &&
+			has(text, " ru_user_ns=") && has(text, " ru_sys_ns="),
+		"the host's counts are missing from the line");
+}
+
+/* SIGUSR1 asks for a line at once, tagged snap: a run driven in steps reads
+ * the counters between them. The line goes to stderr, which this redirects to a
+ * file for the wait, bounded. */
+void a_signal_writes_a_snapshot_line()
+{
+	arm64::JitMeasurement counters{};
+	counters.v2_terminals = 977;
+	arm64::register_jit_measurement(&counters, true);
+	std::FILE *scratch = std::tmpfile();
+	require(scratch != nullptr, "no scratch file for the snapshot");
+	const int file = ::fileno(scratch);
+	std::fflush(stderr);
+	const int saved = ::dup(2);
+	require(saved >= 0 && ::dup2(file, 2) >= 0, "stderr was not redirected");
+	std::raise(SIGUSR1);
+	std::string written;
+	const auto deadline =
+		std::chrono::steady_clock::now() + std::chrono::seconds{5};
+	while (std::chrono::steady_clock::now() < deadline &&
+	       !has(written, " v2_terminals=977 ")) {
+		std::this_thread::sleep_for(std::chrono::milliseconds{50});
+		std::array<char, 8192> chunk{};
+		const auto size = ::pread(file, chunk.data(), chunk.size() - 1, 0);
+		written.assign(chunk.data(), size > 0 ? static_cast<std::size_t>(size) : 0U);
+	}
+	::dup2(saved, 2);
+	::close(saved);
+	std::fclose(scratch);
+	arm64::unregister_jit_measurement(&counters);
+	require(has(written, "JITMEAS snap ") && has(written, " v2_terminals=977 "),
+		"the signal did not write a snapshot line");
+}
+
 void a_line_that_does_not_fit_is_the_capacity()
 {
 	std::array<char, 32> text{};
@@ -95,6 +142,8 @@ int main()
 {
 	the_line_sums_live_and_retired_executors();
 	every_counter_is_named_in_the_line();
+	the_line_carries_the_instructions_the_host_counted();
+	a_signal_writes_a_snapshot_line();
 	a_line_that_does_not_fit_is_the_capacity();
 	std::puts("jit measurement tests passed");
 	return 0;

@@ -8,12 +8,16 @@
 
 #include <algorithm>
 #include <chrono>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
+#include <libproc.h>
 #include <mach/mach_time.h>
 #include <mutex>
+#include <sys/resource.h>
 #include <thread>
+#include <unistd.h>
 #include <vector>
 
 namespace uml::cpu::arm64 {
@@ -27,6 +31,12 @@ struct Registry final {
   unsigned v2_created{};
   bool started{};
 };
+
+/* SIGUSR1 asks for a line of its own (tag "snap") at once, so that a run that
+ * is driven in steps reads the counters between them. */
+volatile std::sig_atomic_t snapshot_requested = 0;
+
+void request_snapshot(int) noexcept { snapshot_requested = 1; }
 
 /* Never destroyed: the thread and the exit hook outlive static destruction. */
 Registry &registry() {
@@ -48,7 +58,7 @@ void add(JitMeasurement &sum, const JitMeasurement &part) {
 }
 
 void report(const char *tag) {
-  char line[2048];
+  char line[4096];
   const auto used = format_jit_measurement(
       line, sizeof line, tag, static_cast<std::uint64_t>(std::time(nullptr)),
       jit_measurement_ticks());
@@ -70,11 +80,21 @@ void register_jit_measurement(const JitMeasurement *counters, bool v2) {
   if (state.started)
     return;
   state.started = true;
+  std::signal(SIGUSR1, request_snapshot);
   std::atexit([] { report("final"); });
   std::thread{[] {
+    constexpr unsigned ticks_per_line = 100;
+    unsigned ticks = 0;
     for (;;) {
-      std::this_thread::sleep_for(std::chrono::seconds{10});
-      report("tick");
+      std::this_thread::sleep_for(std::chrono::milliseconds{100});
+      if (snapshot_requested != 0) {
+        snapshot_requested = 0;
+        report("snap");
+      }
+      if (++ticks == ticks_per_line) {
+        ticks = 0;
+        report("tick");
+      }
     }
   }}.detach();
 }
@@ -121,6 +141,17 @@ std::size_t format_jit_measurement(char *out, std::size_t capacity,
   append(" compile_ns_v2=%llu compile_ns_legacy=%llu",
          static_cast<unsigned long long>(nanoseconds(sum.compile_ticks_v2)),
          static_cast<unsigned long long>(nanoseconds(sum.compile_ticks_legacy)));
+  /* What the whole process retired on the host, which does not depend on the
+   * load of the machine that ran it: the instructions and cycles its threads
+   * counted, and its user and system time. */
+  rusage_info_v4 usage{};
+  if (proc_pid_rusage(getpid(), RUSAGE_INFO_V4,
+                      reinterpret_cast<rusage_info_t *>(&usage)) == 0)
+    append(" ru_insns=%llu ru_cycles=%llu ru_user_ns=%llu ru_sys_ns=%llu",
+           static_cast<unsigned long long>(usage.ri_instructions),
+           static_cast<unsigned long long>(usage.ri_cycles),
+           static_cast<unsigned long long>(nanoseconds(usage.ri_user_time)),
+           static_cast<unsigned long long>(nanoseconds(usage.ri_system_time)));
   return used;
 }
 

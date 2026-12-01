@@ -52,9 +52,17 @@ void register_sites(v2::SiteTable &table, const v2::UnitBuilder &unit,
     site.span = record.span;
     site.align = record.align;
     site.sp_base = record.sp_base;
+    site.run = record.run;
     table.add(site);
   }
 }
+
+#if UML_JIT_RUNTIME_DIAGNOSTICS || UML_JIT_MEASUREMENT
+const v2::ContextEntries &original_entries() noexcept {
+  static const v2::ContextEntries entries = v2::RuntimeContext{}.entries;
+  return entries;
+}
+#endif
 
 #if UML_JIT_RUNTIME_DIAGNOSTICS
 /* A diagnostics executor counts what its units' accesses do: the context's
@@ -65,11 +73,6 @@ thread_local JitCacheValidationDiagnostics *counting = nullptr;
  * a dispatch runs a unit. */
 thread_local void (*refill_observer)(void *) = nullptr;
 thread_local void *refill_observer_context = nullptr;
-
-const v2::ContextEntries &original_entries() noexcept {
-  static const v2::ContextEntries entries = v2::RuntimeContext{}.entries;
-  return entries;
-}
 
 v2::RefillResult counting_refill(v2::RuntimeContext *context,
                                  ::uml::memory::Tlb *tlb, std::uint64_t stub,
@@ -87,6 +90,50 @@ std::uint64_t counting_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
                                 v2::RuntimeContext *context) noexcept {
   if (counting != nullptr)
     ++counting->v2_terminals;
+  return original_entries().terminal(cpu, tlb, site, context);
+}
+#endif
+
+#if UML_JIT_MEASUREMENT
+/* A measurement executor counts the same, in the counters of the executor that
+ * is running a unit on this thread, through entries that replace the
+ * context's. A refill that did not resume is classified by the order of the
+ * original's own checks (v2_runtime.cpp), from the site it returned. */
+thread_local JitMeasurement *measuring = nullptr;
+
+v2::RefillResult measured_refill(v2::RuntimeContext *context,
+                                 ::uml::memory::Tlb *tlb, std::uint64_t stub,
+                                 std::uint64_t address,
+                                 std::uint64_t guest_sp) noexcept {
+  const auto result =
+      original_entries().refill(context, tlb, stub, address, guest_sp);
+  auto *counters = measuring;
+  if (counters == nullptr)
+    return result;
+  ++counters->v2_refills;
+  counters->v2_refill_site_records += context->sites.size();
+  if (result.resume != 0U) {
+    ++counters->v2_refill_resumed;
+    return result;
+  }
+  const auto *site = reinterpret_cast<const v2::MemSite *>(result.value);
+  if (site->helper == v2::Helper::fatal || site->resume == 0 ||
+      (site->sp_base && (guest_sp & 15U) != 0) ||
+      (address & (std::uint64_t{site->align} - 1U)) != 0U)
+    ++counters->v2_refill_term_other;
+  else if ((address & (page_size - 1U)) + site->span > page_size)
+    ++(site->run ? counters->v2_refill_term_run_cross
+                 : counters->v2_refill_term_cross);
+  else
+    ++counters->v2_refill_term_fault;
+  return result;
+}
+
+std::uint64_t measured_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
+                                const v2::MemSite *site,
+                                v2::RuntimeContext *context) noexcept {
+  if (measuring != nullptr)
+    ++measuring->v2_terminals;
   return original_entries().terminal(cpu, tlb, site, context);
 }
 #endif
@@ -529,12 +576,20 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
   refill_observer = v2_on_refill_;
   refill_observer_context = v2_on_refill_context_;
 #endif
+#if UML_JIT_MEASUREMENT
+  if (v2_context_->entries.refill != &measured_refill)
+    v2_context_->entries = {&measured_refill, &measured_terminal};
+  measuring = &measurement_;
+#endif
   /* The AOT step never chains and runs only what the unit holds. */
   const auto result = v2::enter(cpu, tlb_, *v2_context_, code,
                                 block.instruction_count, one_block, tracked);
 #if UML_JIT_RUNTIME_DIAGNOSTICS
   counting = nullptr;
   refill_observer = nullptr;
+#endif
+#if UML_JIT_MEASUREMENT
+  measuring = nullptr;
 #endif
   debug_check_host_streaming_state(host_capabilities_);
   const auto [event, retired] = unpack_jit_result(result);

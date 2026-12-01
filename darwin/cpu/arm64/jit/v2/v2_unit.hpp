@@ -263,6 +263,9 @@ struct SiteRecord final {
 	/* The stub has no label to go on at: whatever reaches it leaves
 	 * through the terminal exit, a refill never resumes it. */
 	bool terminal_only{};
+	/* The stub is a run's (lower_run): its helper runs the run's first access
+	 * alone and the unit leaves after it. */
+	bool run{};
 };
 
 inline constexpr std::uint16_t no_word = 0xffff;

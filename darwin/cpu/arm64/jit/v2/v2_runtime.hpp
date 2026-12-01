@@ -54,6 +54,8 @@ struct MemSite final {
 	/* The access is through SP, whose alignment the stub is also reached
 	 * for: a misaligned SP is the terminal exit with no refill. */
 	bool sp_base{};
+	/* The site is a run's: the helper runs its first access alone. */
+	bool run{};
 };
 
 static_assert(offsetof(MemSite, pc) == UML_V2_SITE_PC);

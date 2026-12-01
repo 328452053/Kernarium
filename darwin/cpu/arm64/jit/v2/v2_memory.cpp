@@ -981,6 +981,7 @@ void lower_run(UnitBuilder &unit, std::span<const RunMember> members) noexcept
 	site.write = write;
 	site.sp_base = sp_base;
 	site.span = static_cast<std::uint16_t>(span);
+	site.run = true;
 	unit.add_site(miss_branch, sp_branch, site);
 }
 

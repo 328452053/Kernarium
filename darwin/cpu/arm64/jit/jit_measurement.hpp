@@ -4,7 +4,8 @@
 // UML_JIT_MEASUREMENT, off): what a run of the JIT executor retires on each
 // path, what compiling costs, and how often the cache is recycled, summed
 // over every executor of the process and written to stderr as one JITMEAS
-// line every ten seconds and at exit.
+// line every ten seconds, at exit and when the process is sent SIGUSR1, with
+// the instructions and cycles the host counted for the whole process.
 //
 // This is not the test diagnostics (UML_JIT_RUNTIME_DIAGNOSTICS): it holds no
 // hook a test drives and adds a few counter stores per dispatch, so a
@@ -78,7 +79,23 @@ namespace uml::cpu::arm64 {
   X(compile_ticks_v2)                                                          \
   X(compiles_v2)                                                               \
   X(compile_ticks_legacy)                                                      \
-  X(compiles_legacy)
+  X(compiles_legacy)                                                           \
+  /* v2's memory slow path: the entries of the refill (a probe that missed or  \
+   * a check that failed), those that went on in the unit with the TLB          \
+   * filled, those that left through the terminal exit (the helper runs the     \
+   * instruction and the unit ends) by what sent them there (the span of a      \
+   * run that leaves its page, an access that does, a translation that failed,  \
+   * anything else: SP's alignment, an access that needs alignment, a stub with \
+   * no label to resume at), the records of the site table summed over the      \
+   * entries, and the terminal exits themselves. */                            \
+  X(v2_refills)                                                                \
+  X(v2_refill_resumed)                                                         \
+  X(v2_refill_term_run_cross)                                                  \
+  X(v2_refill_term_cross)                                                      \
+  X(v2_refill_term_fault)                                                      \
+  X(v2_refill_term_other)                                                      \
+  X(v2_refill_site_records)                                                    \
+  X(v2_terminals)
 
 struct JitMeasurement final {
 #define UML_JIT_MEASUREMENT_DECLARE(name) std::uint64_t name{};
