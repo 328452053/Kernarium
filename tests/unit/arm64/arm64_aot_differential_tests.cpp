@@ -7970,11 +7970,13 @@ int main(int argc, char **argv)
 			executors * 256U * 1024U * 1024U, executors));
 	}
 	const auto libraries = load_libraries(cfg.libraries);
-	/* The diagnostics report keeps its per-library counters in tables of 64:
-	 * a 65th unit would run uncounted, and a library the guest runs but the
-	 * report shows as never entered is the result this build exists to
-	 * catch. */
-	require(libraries.size() <= 64);
+	/* The diagnostics report keeps its per-library counters in tables of
+	 * library_slots (aot_diagnostics.hpp): a unit past them would run
+	 * uncounted, and a library the guest runs but the report shows as never
+	 * entered is the result this build exists to catch. The build refuses a
+	 * larger set already (aot/CMakeLists.txt); this is the same bound where it
+	 * is used. */
+	require(libraries.size() <= aot::library_slots);
 	/* The component is on by default; the harness turns it on and off row by
 	 * row (set_enabled) and starts each scenario from the engine alone. */
 	require(aot_runtime::enabled());
