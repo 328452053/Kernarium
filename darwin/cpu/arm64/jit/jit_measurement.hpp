@@ -4,7 +4,9 @@
 // UML_JIT_MEASUREMENT, off): what a run of the JIT executor retires on each
 // path, what compiling costs, and how often the cache is recycled, summed
 // over every executor of the process and written to stderr as one JITMEAS
-// line every ten seconds and at exit.
+// line every ten seconds, at exit and on SIGUSR1 (the tag "snap": the
+// difference of two snaps is what ran between them). The line ends with the
+// instructions and cycles the process has retired where the OS reports them.
 //
 // This is not the test diagnostics (UML_JIT_RUNTIME_DIAGNOSTICS): it holds no
 // hook a test drives and adds a few counter stores per dispatch, so a

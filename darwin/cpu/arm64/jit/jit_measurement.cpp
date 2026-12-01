@@ -10,13 +10,25 @@
 
 #include <algorithm>
 #include <chrono>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
 #include <mach/mach_time.h>
 #include <mutex>
 #include <thread>
+#include <unistd.h>
 #include <vector>
+
+/* The process's retired instructions and cycles come from proc_pid_rusage,
+ * which the iOS SDK does not publish (libproc.h is macOS only). */
+#if __has_include(<libproc.h>)
+#include <libproc.h>
+#include <sys/resource.h>
+#define UML_JIT_MEASUREMENT_RUSAGE 1
+#else
+#define UML_JIT_MEASUREMENT_RUSAGE 0
+#endif
 
 namespace uml::cpu::arm64 {
 namespace {
@@ -29,6 +41,12 @@ struct Registry final {
   unsigned v2_created{};
   bool started{};
 };
+
+/* SIGUSR1 asks for a line of its own (tag "snap"), written by the thread
+ * below: the difference of two snaps is the counters of what ran between. */
+volatile std::sig_atomic_t snapshot_requested = 0;
+
+void request_snapshot(int) noexcept { snapshot_requested = 1; }
 
 /* Never destroyed: the thread and the exit hook outlive static destruction. */
 Registry &registry() {
@@ -109,11 +127,21 @@ void register_jit_measurement(const JitMeasurement *counters, bool v2) {
   if (state.started)
     return;
   state.started = true;
+  std::signal(SIGUSR1, request_snapshot);
   std::atexit([] { report("final"); });
   std::thread{[] {
+    /* The tick every ten seconds, and a snap within 50 ms of a request. */
+    unsigned polls = 0;
     for (;;) {
-      std::this_thread::sleep_for(std::chrono::seconds{10});
-      report("tick");
+      std::this_thread::sleep_for(std::chrono::milliseconds{50});
+      if (snapshot_requested != 0) {
+        snapshot_requested = 0;
+        report("snap");
+      }
+      if (++polls == 200) {
+        polls = 0;
+        report("tick");
+      }
     }
   }}.detach();
 }
@@ -160,6 +188,16 @@ std::size_t format_jit_measurement(char *out, std::size_t capacity,
   append(" compile_ns_v2=%llu compile_ns_legacy=%llu",
          static_cast<unsigned long long>(nanoseconds(sum.compile_ticks_v2)),
          static_cast<unsigned long long>(nanoseconds(sum.compile_ticks_legacy)));
+#if UML_JIT_MEASUREMENT_RUSAGE
+  /* What the whole process has retired: host instructions per guest
+   * instruction do not depend on the host's load. */
+  rusage_info_v4 usage{};
+  if (proc_pid_rusage(getpid(), RUSAGE_INFO_V4,
+                      reinterpret_cast<rusage_info_t *>(&usage)) == 0)
+    append(" ru_insns=%llu ru_cycles=%llu",
+           static_cast<unsigned long long>(usage.ri_instructions),
+           static_cast<unsigned long long>(usage.ri_cycles));
+#endif
   return used;
 }
 

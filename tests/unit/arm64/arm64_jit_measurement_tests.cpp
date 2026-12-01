@@ -9,10 +9,15 @@
 #include "require.hpp"
 
 #include <array>
+#include <chrono>
+#include <csignal>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <poll.h>
 #include <string>
+#include <unistd.h>
 
 #if !UML_JIT_MEASUREMENT
 #error "this test is built with the measurement counters on"
@@ -122,6 +127,58 @@ void a_handed_over_word_is_counted_by_its_class()
 		"a decline is not a dispatch");
 }
 
+#if __has_include(<libproc.h>)
+/* The line carries what the whole process has retired, so a run's host
+ * instructions per guest instruction need no profiler. */
+void the_line_carries_the_process_instruction_count()
+{
+	const auto text = line();
+	const auto at = text.find(" ru_insns=");
+	require(at != std::string::npos, "the retired host instructions");
+	require(has(text, " ru_cycles="), "the host cycles");
+	require(std::strtoull(text.c_str() + at + 10, nullptr, 10) > 0,
+		"this process has retired instructions");
+}
+#endif
+
+/* SIGUSR1 asks for a line of its own: its tag is "snap", and it comes within
+ * a poll or two, written by the reporter thread (stderr is a pipe here). */
+void a_signal_asks_for_a_snapshot_line()
+{
+	arm64::JitMeasurement counters{};
+	arm64::register_jit_measurement(&counters, true);
+	std::fflush(stderr);
+	const int saved = dup(STDERR_FILENO);
+	int pipes[2]{-1, -1};
+	require(saved >= 0 && pipe(pipes) == 0, "a pipe for the reporter");
+	require(dup2(pipes[1], STDERR_FILENO) >= 0, "stderr is the pipe");
+	require(std::raise(SIGUSR1) == 0, "the request is raised");
+	std::string seen;
+	const auto deadline =
+		std::chrono::steady_clock::now() + std::chrono::seconds{5};
+	const auto complete = [&seen] {
+		const auto at = seen.find("JITMEAS snap ");
+		return at != std::string::npos &&
+		       seen.find('\n', at) != std::string::npos;
+	};
+	while (!complete() && std::chrono::steady_clock::now() < deadline) {
+		pollfd wait{pipes[0], POLLIN, 0};
+		if (poll(&wait, 1, 100) <= 0)
+			continue;
+		char chunk[1024];
+		const auto got = read(pipes[0], chunk, sizeof chunk);
+		if (got > 0)
+			seen.append(chunk, static_cast<std::size_t>(got));
+	}
+	dup2(saved, STDERR_FILENO);
+	close(saved);
+	close(pipes[0]);
+	close(pipes[1]);
+	arm64::unregister_jit_measurement(&counters);
+	require(has(seen, "JITMEAS snap "), "a signal asks for a snapshot line");
+	require(has(seen, " live=1 "), "the snapshot sums the live executors");
+}
+
 void a_line_that_does_not_fit_is_the_capacity()
 {
 	std::array<char, 32> text{};
@@ -137,6 +194,10 @@ int main()
 	the_line_sums_live_and_retired_executors();
 	every_counter_is_named_in_the_line();
 	a_handed_over_word_is_counted_by_its_class();
+#if __has_include(<libproc.h>)
+	the_line_carries_the_process_instruction_count();
+#endif
+	a_signal_asks_for_a_snapshot_line();
 	a_line_that_does_not_fit_is_the_capacity();
 	std::puts("jit measurement tests passed");
 	return 0;
