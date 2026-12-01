@@ -58,6 +58,10 @@ void Arm64Emitter::branch(Label label) {
     patch(label, BranchKind::unconditional, 0x1400'0000U);
   }
 
+void Arm64Emitter::branch_link(Label label) {
+    patch(label, BranchKind::unconditional, 0x9400'0000U);
+  }
+
 void Arm64Emitter::branch_condition(Label label, unsigned condition) {
     patch(label, BranchKind::conditional, 0x5400'0000U | (condition & 15U));
   }
@@ -295,6 +299,11 @@ void Arm64Emitter::call_preserving_flags(const void *function) {
      */
     load_stable_pointer(16, callable_address(function));
     emit(0xd63f'0200U);
+  }
+
+void Arm64Emitter::jump_preserving_flags(const void *function) {
+    load_stable_pointer(16, callable_address(function));
+    emit(0xd61f'0200U); // br x16
   }
 
 void Arm64Emitter::branch_register(unsigned reg) {

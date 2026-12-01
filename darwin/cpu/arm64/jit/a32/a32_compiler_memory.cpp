@@ -169,11 +169,13 @@ void A32Compiler::emit_translation_cold(const TranslationColdPath &path) {
     emitter_.add_immediate(0, 0, static_cast<unsigned>(path.bytes - 1));
     emitter_.test_zero(path.crossing, 0, page_shift, true);
   }
-  emitter_.move_x(0, 14);
+  /* The call is the translation's shared tail (emit_shared_tails), which
+   * returns here with the host pointer, or zero for a fault. */
+  const unsigned write = path.access == Access::write ? 1U : 0U;
+  if (!refill_tail_[write])
+    refill_tail_[write] = emitter_.make_label();
   emitter_.move_x(1, path.address);
-  emitter_.load_constant(2, path.access == Access::write ? 1U : 0U);
-  emitter_.call_preserving_flags(
-      reinterpret_cast<const void *>(&uml_arm64_jit_tlb_translate_preserving));
+  emitter_.branch_link(*refill_tail_[write]);
   if (path.fold) {
     /* The host pointer is the whole of the address: x9 + (w8 = 0). */
     emitter_.compare_zero(path.fault, 0, true, false);

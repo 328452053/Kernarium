@@ -106,24 +106,37 @@ void A32Compiler::emit_slow_helper(const ColdPath &cold) {
 }
 
 void A32Compiler::emit_shared_tails() {
-  if (!slow_tail_)
-    return;
-  const auto first = emitter_.size();
+  const auto counted = [&](std::size_t kind, std::size_t first) {
+    cold_words_[kind] += static_cast<std::uint32_t>(emitter_.size() - first);
+  };
   /* Nothing flushes in a tail: every path that reaches it has done so. */
   set_exit_gpr_mask(0);
   set_exit_vector_mask(0);
   assume_flags_in_memory();
-  bind(*slow_tail_);
-  /* x3 holds the key without its top bits. */
-  emit(0xf2e0'0003U | ((key_base() >> 48U) << 5U)); // movk x3, #.., lsl #48
-  emitter_.store_x(3, 15, offsetof(CpuState, pc));
-  emitter_.move_x(0, 15);
-  emitter_.move_x(1, 14);
-  emitter_.call(
-      reinterpret_cast<const void *>(&uml_arm64_jit_a32_execute_in_block));
-  emitter_.return_dynamic(0U);
-  cold_words_[3U + static_cast<std::size_t>(ColdPath::Kind::slow)] +=
-      static_cast<std::uint32_t>(emitter_.size() - first);
+  if (slow_tail_) {
+    const auto first = emitter_.size();
+    bind(*slow_tail_);
+    /* x3 holds the key without its top bits. */
+    emit(0xf2e0'0003U | ((key_base() >> 48U) << 5U)); // movk x3, #.., lsl #48
+    emitter_.store_x(3, 15, offsetof(CpuState, pc));
+    emitter_.move_x(0, 15);
+    emitter_.move_x(1, 14);
+    emitter_.call(
+        reinterpret_cast<const void *>(&uml_arm64_jit_a32_execute_in_block));
+    emitter_.return_dynamic(0U);
+    counted(3U + static_cast<std::size_t>(ColdPath::Kind::slow), first);
+  }
+  for (unsigned write = 0; write < 2U; ++write) {
+    if (!refill_tail_[write])
+      continue;
+    const auto first = emitter_.size();
+    bind(*refill_tail_[write]);
+    emitter_.move_x(0, 14);
+    emitter_.load_constant(2, write);
+    emitter_.jump_preserving_flags(
+        reinterpret_cast<const void *>(&uml_arm64_jit_tlb_translate_preserving));
+    counted(0U, first);
+  }
 }
 
 void A32Compiler::emit_deferred_exclusive(const ColdPath &cold) {

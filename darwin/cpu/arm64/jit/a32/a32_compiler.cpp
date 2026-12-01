@@ -135,6 +135,7 @@ Result A32Compiler::compile(const Request &request) {
   fp_mode_ = FpMode::unknown;
   flags_held_by_vmrs_ = ~std::size_t{0};
   slow_tail_.reset();
+  refill_tail_ = {};
   decode_block(request);
   Result result;
   if (block_.empty())
