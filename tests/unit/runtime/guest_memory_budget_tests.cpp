@@ -1162,8 +1162,9 @@ void anAddressSpaceHoldsTheCeilingTheDefaultAndEverySizeOffered()
 {
 	constexpr std::uint64_t gib = 1024 * mib;
 	/* No entitlement on the iPad mini 6 (6 GiB), the phone without the memory
-	 * entitlements (a run between 5 and 6 GiB), Extended Virtual Addressing
-	 * (64 GiB), and a host that could not measure. */
+	 * entitlements (a run between 5 and 6 GiB), runs larger than a device
+	 * gives (a measured run is a limited address space whatever its size),
+	 * and a host that could not measure. */
 	for (const std::uint64_t free :
 	     {4 * gib, 5 * gib, 5 * gib + 512 * mib, 6 * gib, 8 * gib, 10 * gib,
 		     16 * gib, 64 * gib, std::uint64_t{0}}) {
@@ -1217,13 +1218,15 @@ void anAddressSpaceHoldsTheCeilingTheDefaultAndEverySizeOffered()
 	static_assert(budget::default_guest_memory_mib(6144 * mib, 6,
 		budget::launch_memory_set, 9152) == 4096,
 		"the entitled device keeps its default");
-	/* An address space with the entitlement is no bound at all. */
+	/* An address space with the entitlement is not measured and bounds
+	 * nothing; a run that was measured is a limited address space, which is
+	 * offered no more than the cap whatever it holds. */
 	static_assert(budget::process_guest_memory_ceiling_mib(false, 8192 * mib,
-		64 * gib) == 8192);
+		64 * gib) == 1536);
 	static_assert(budget::process_guest_memory_ceiling_mib(false, 0,
-		64 * gib) == 9152);
+		64 * gib) == 1536);
 	static_assert(budget::process_guest_memory_ceiling_mib(false, 8192 * mib,
-		6 * gib) == 1984);
+		6 * gib) == 1536, "the run of 6 GiB holds 1984 MiB");
 	static_assert(budget::process_guest_memory_ceiling_mib(false, 8192 * mib,
 		0) == 8192, "an address space that was not measured bounds nothing");
 	static_assert(budget::process_guest_memory_ceiling_mib(false, 8192 * mib,
@@ -1280,6 +1283,193 @@ void aProcessWithNoRoomForAWindowAdmitsNoSizeAndOffersNone()
 			require(standard.mib == 0 && !standard.holds_gpu_budget,
 				"default: " + what);
 		}
+}
+
+/* A process whose address space is limited (it has a measured run) is offered
+ * at most limited_address_space_guest_memory_maximum_mib, whatever its run
+ * holds a window of: a phone without the memory keys has a run of 6 GiB, which
+ * holds 1984 MiB, and a guest of that size is refused half its starts and
+ * loses its graphics mappings under load. The ceiling, the offered maximum,
+ * the conservative size, the default and what a run admits all stop at the
+ * cap, and where a run or a limit gives less the lesser figure stays. The
+ * budget takes no engine: the interpreter and the JIT are offered the same
+ * sizes. */
+void aLimitedAddressSpaceIsOfferedAtMostTheCap()
+{
+	constexpr std::uint64_t gib = 1024 * mib;
+	constexpr std::uint32_t cap =
+		budget::limited_address_space_guest_memory_maximum_mib;
+	static_assert(cap == 1536);
+	static_assert(cap % budget::guest_memory_step_mib == 0 &&
+		cap >= budget::guest_memory_minimum_mib,
+		"the cap is one of the sizes");
+	const std::uint64_t exact = budget::native_window_bytes(cap * mib) +
+		budget::address_space_reserve_bytes;
+	/* The runs, and what each holds against what it is offered: the figures
+	 * under the cap stay, and every figure above it is the cap. */
+	struct Run {
+		std::uint64_t bytes;
+		std::uint32_t holds;
+		std::uint32_t offered;
+	};
+	const std::array<Run, 14> runs{{
+		{budget::native_window_bytes(512 * mib) +
+			budget::address_space_reserve_bytes - 1, 0, 0},
+		{budget::native_window_bytes(512 * mib) +
+			budget::address_space_reserve_bytes, 512, 512},
+		{4 * gib, 896, 896},
+		{5 * gib, 1472, 1472},
+		{exact - 1, 1472, 1472},
+		{exact, 1536, 1536},
+		{5 * gib + 512 * mib, 1728, 1536},
+		{6 * gib, 1984, 1536},
+		{6 * gib + 128 * mib, 2048, 1536},
+		{8 * gib, 3008, 1536},
+		{16 * gib, 10112, 1536},
+		{64 * gib, 59264, 1536},
+		{406 * gib, 409472, 1536},
+		{1, 0, 0},
+	}};
+	for (const auto &run : runs) {
+		require(budget::address_space_guest_memory_mib(run.bytes) == run.holds,
+			"what the run holds: " + std::to_string(run.bytes));
+		for (const std::uint64_t ram : {0ULL, 3862ULL, 8192ULL, 16384ULL}) {
+			require(budget::process_guest_memory_ceiling_mib(false, ram * mib,
+					run.bytes) == run.offered,
+				std::to_string(run.bytes) + " bytes, " +
+					std::to_string(ram) + " MiB of RAM");
+		}
+	}
+	/* Every limit and vCPU count: nothing above the cap is offered, a lesser
+	 * figure stays, and the default and the conservative size are the ones
+	 * the run's own figure gave wherever that was below 2 GiB under a limit,
+	 * which is every run a device has. */
+	for (const auto &run : runs) {
+		if (run.holds == 0)
+			continue;
+		const auto capped = budget::process_guest_memory_ceiling_mib(false,
+			8192 * mib, run.bytes);
+		const auto uncapped = budget::guest_memory_ceiling_mib(
+			budget::device_window_guest_memory_maximum_mib, 8192 * mib,
+			run.holds);
+		require(capped == std::min(uncapped, cap));
+		for (const std::uint64_t limit_mib : {2867ULL, 3376ULL, 4096ULL,
+			     6144ULL, 8192ULL, 0ULL})
+			for (unsigned vcpus = 1; vcpus <= 8; ++vcpus) {
+				const auto limit = limit_mib * mib;
+				const std::string what = std::to_string(run.bytes) +
+					" bytes, limit " + std::to_string(limit_mib) +
+					" MiB, " + std::to_string(vcpus) + " vCPUs";
+				const auto maximum = budget::maximum_guest_memory_mib(limit,
+					vcpus, budget::maximum_memory_set, capped);
+				const auto before = budget::maximum_guest_memory_mib(limit,
+					vcpus, budget::maximum_memory_set, uncapped);
+				require(maximum <= cap, "the offered maximum: " + what);
+				require(maximum == std::min(before, capped),
+					"the lesser figure stays: " + what);
+				if (before <= cap)
+					require(maximum == before,
+						"a limit that gives less is unchanged: " + what);
+				const auto safe = budget::conservative_guest_memory_mib(limit,
+					vcpus, budget::launch_memory_set, capped);
+				const auto standard = budget::default_guest_memory(limit,
+					vcpus, budget::launch_memory_set, capped);
+				require(safe <= cap && standard.mib <= cap,
+					"conservative size and default: " + what);
+				require(budget::guest_memory_admitted(maximum, capped) &&
+					budget::guest_memory_admitted(safe, capped) &&
+					budget::guest_memory_admitted(standard.mib, capped),
+					what);
+				require(!budget::guest_memory_admitted(
+						std::uint64_t{cap} + budget::guest_memory_step_mib,
+						capped),
+					"a size above the cap is refused: " + what);
+				/* A limit of none is a Mac's, where no process is limited,
+				 * and there the conservative size is the ceiling itself. */
+				if (run.holds < 2048 && limit_mib != 0) {
+					const auto safe_before =
+						budget::conservative_guest_memory_mib(limit, vcpus,
+							budget::launch_memory_set, uncapped);
+					const auto standard_before = budget::default_guest_memory(
+						limit, vcpus, budget::launch_memory_set, uncapped);
+					require(safe == safe_before &&
+						standard.mib == standard_before.mib &&
+						standard.holds_gpu_budget ==
+							standard_before.holds_gpu_budget,
+						"a run under 2 GiB keeps its default: " + what);
+				}
+			}
+	}
+	/* The phone without the memory keys, a limit of 3376 MiB and 6 vCPUs: the
+	 * maximum is the cap, not the run's 1984 MiB, and the default stays. */
+	static_assert(budget::maximum_guest_memory_mib(3376 * mib, 6,
+		budget::maximum_memory_set,
+		budget::process_guest_memory_ceiling_mib(false, 8192 * mib,
+			6 * gib)) == 1536);
+	static_assert(budget::maximum_guest_memory_mib(3376 * mib, 6,
+		budget::maximum_memory_set, 1984) == 1984,
+		"what the run alone offered before the cap");
+	static_assert(budget::default_guest_memory_mib(3376 * mib, 6,
+		budget::launch_memory_set,
+		budget::process_guest_memory_ceiling_mib(false, 8192 * mib,
+			6 * gib)) == 1536);
+	static_assert(!budget::guest_memory_admitted(1984,
+		budget::process_guest_memory_ceiling_mib(false, 8192 * mib, 6 * gib)),
+		"a guest stored at 1984 MiB is refused until it is lowered");
+	static_assert(budget::guest_memory_admitted(1536,
+		budget::process_guest_memory_ceiling_mib(false, 8192 * mib, 6 * gib)));
+	/* Where the limit gives less than the cap, the lesser figure is the
+	 * offer: the iPad mini's limit leaves 960 MiB at 1 vCPU. */
+	static_assert(budget::maximum_guest_memory_mib(1536 * mib, 1,
+		budget::maximum_memory_set,
+		budget::process_guest_memory_ceiling_mib(false, 8192 * mib,
+			6 * gib)) < 1536);
+}
+
+/* Every process that is not limited is answered as it was before the cap: an
+ * application with the entitlements (a run that was not measured) and the
+ * Simulator, and a macOS window, a Mac's or an iOS application's on one, which
+ * the loader never measures and whatever run it is given the answer ignores. */
+void aProcessThatIsNotLimitedIsNotHeldToTheCap()
+{
+	constexpr std::uint64_t gib = 1024 * mib;
+	static_assert(budget::process_guest_memory_ceiling_mib(false, 0, 0) ==
+		9152);
+	static_assert(budget::process_guest_memory_ceiling_mib(false,
+		16384 * mib, 0) == 9152);
+	static_assert(budget::process_guest_memory_ceiling_mib(false,
+		8192 * mib, 0) == 8192);
+	static_assert(budget::process_guest_memory_ceiling_mib(false,
+		3862 * mib, 0) == 4096);
+	static_assert(budget::process_guest_memory_ceiling_mib(true,
+		65536 * mib, 0) == 65536);
+	static_assert(budget::process_guest_memory_ceiling_mib(true, 0, 0) ==
+		budget::guest_memory_range_maximum_mib);
+	for (const std::uint64_t ram : {0ULL, 3862ULL, 6144ULL, 8192ULL, 12288ULL,
+		     16384ULL, 65536ULL, 196608ULL}) {
+		require(budget::process_guest_memory_ceiling_mib(false, ram * mib) ==
+				budget::guest_memory_ceiling_mib(
+					budget::device_window_guest_memory_maximum_mib,
+					ram * mib),
+			"the unmeasured ceiling is the device window's");
+		for (const std::uint64_t run :
+		     {1ULL, 4 * gib, 6 * gib, 64 * gib, 406 * gib})
+			require(budget::process_guest_memory_ceiling_mib(true, ram * mib,
+					run) ==
+					budget::process_guest_memory_ceiling_mib(true,
+						ram * mib, 0),
+				"a macOS window ignores a run");
+	}
+	/* The default and the offered maximum at the unmeasured ceilings are the
+	 * ones the budget gave before: the entitled phone keeps its 4096 MiB, and
+	 * the Mac and the iPad mini their ranges. */
+	static_assert(budget::default_guest_memory_mib(6144 * mib, 6,
+		budget::launch_memory_set,
+		budget::process_guest_memory_ceiling_mib(false, 8192 * mib, 0)) ==
+		4096);
+	static_assert(budget::maximum_guest_memory_mib(6144 * mib, 1,
+		budget::maximum_memory_set,
+		budget::process_guest_memory_ceiling_mib(false, 8192 * mib, 0)) > 1536);
 }
 
 } // namespace
@@ -1352,6 +1542,10 @@ int main()
 			anAddressSpaceHoldsTheCeilingTheDefaultAndEverySizeOffered},
 		{"a-process-with-no-room-for-a-window-admits-no-size-and-offers-none",
 			aProcessWithNoRoomForAWindowAdmitsNoSizeAndOffersNone},
+		{"a-limited-address-space-is-offered-at-most-the-cap",
+			aLimitedAddressSpaceIsOfferedAtMostTheCap},
+		{"a-process-that-is-not-limited-is-not-held-to-the-cap",
+			aProcessThatIsNotLimitedIsNotHeldToTheCap},
 	};
 	return uml::testing::runNamedTests(tests);
 }
