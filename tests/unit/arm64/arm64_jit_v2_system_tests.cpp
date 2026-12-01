@@ -912,6 +912,126 @@ void a_unit_with_a_store_and_an_ic_ivau_is_tracked_while_a_reservation_is_held()
 	require(direct.v2.data == tracked.v2.data);
 }
 
+/* MRS Xt, NZCV and MSR NZCV, Xt. */
+[[nodiscard]] constexpr std::uint32_t mrs_nzcv(unsigned rt) noexcept
+{
+	return 0xd53b'4200U | rt;
+}
+
+[[nodiscard]] constexpr std::uint32_t msr_nzcv(unsigned rt) noexcept
+{
+	return 0xd51b'4200U | rt;
+}
+
+/* A value whose flag nibble is `nibble` and whose other bits are not zero, so
+ * that a write that took more than the four flags shows. */
+[[nodiscard]] constexpr std::uint64_t flags_value(unsigned nibble) noexcept
+{
+	return (0xfedc'ba98'0765'4321ULL & ~0xf000'0000ULL) |
+	       (std::uint64_t{nibble} << 28);
+}
+
+/* The flags are the host's inside a unit, so a read and a write of NZCV are one
+ * host word each, and stay in the unit with the words around them. */
+void mrs_and_msr_nzcv_stay_in_the_unit_and_are_the_guests_flags()
+{
+	const std::vector<std::uint32_t> words{
+		0xeb03'007fU,  // cmp x3, x3        (Z and C)
+		mrs_nzcv(5),
+		0xd2b4'0006U,  // movz x6, #0xa000, lsl #16   (N and C)
+		msr_nzcv(6),
+		0x9a1f'03e8U,  // adc x8, xzr, xzr  (the carry the write set)
+		mrs_nzcv(9),
+		0x9a9f'17eaU,  // cset x10, eq
+		0x9a9f'57ebU,  // cset x11, mi
+		svc,
+	};
+	for (const auto word : words)
+		require(v2::lowers(word));
+	const auto initial = initial_state();
+	const auto result = both(words, initial);
+	require(result.v2.event == Event::system_call && result.v2.executed == words.size());
+	require(result.v2.cpu.registers[5] == 0x6000'0000U);
+	require(result.v2.cpu.registers[8] == 1U && result.v2.cpu.registers[9] == 0xa000'0000U);
+	require(result.v2.cpu.registers[10] == 0U && result.v2.cpu.registers[11] == 1U);
+	require_v2_ran(result.v2, words.size());
+	require(result.v2.v2_counts.units == 1 && result.v2.v2_counts.zero_length == 0);
+	const auto runs = twice(words, initial);
+	require_v2_ran_warm(runs, words.size());
+}
+
+/* Through every kind of register, with every value of the four flags and
+ * garbage in the other bits: a read leaves the flags alone and writes nothing
+ * but them, and a write takes the four and nothing else. */
+void nzcv_is_read_and_written_through_every_kind_of_register()
+{
+	for (const unsigned rt : {0U, 5U, 17U, 18U, 19U, 22U, 23U, 24U, 28U, 29U, 30U, 31U}) {
+		for (unsigned nibble = 0; nibble < 16; ++nibble) {
+			auto cpu = initial_state();
+			cpu.nzcv = nibble << 28;
+			if (rt != 31U)
+				cpu.registers[rt] = flags_value(15U - nibble);
+			/* The read: Rt holds the flags and nothing else, and the
+			 * flags are as they were. */
+			const std::uint64_t flags = cpu.nzcv & 0xf000'0000U;
+			const auto read = both({mrs_nzcv(rt), svc}, cpu);
+			require(read.v2.cpu.nzcv == flags);
+			if (rt != 31U)
+				require(read.v2.cpu.registers[rt] == flags);
+			require_v2_ran(read.v2, 2);
+			/* The write: the flags are Rt's top four bits. */
+			const auto write = both({msr_nzcv(rt), mrs_nzcv(9), svc}, cpu);
+			const auto expected =
+				rt == 31U ? 0U : static_cast<std::uint32_t>(
+							 cpu.registers[rt] & 0xf000'0000U);
+			require(write.v2.cpu.nzcv == expected);
+			require(write.v2.cpu.registers[9] == expected);
+			require_v2_ran(write.v2, 3);
+		}
+	}
+}
+
+/* A flag write then a memory access through the slow path (a page crossing
+ * leaves the unit for the helper) and a flag read after it: the flags are the
+ * ones that were written, as the legacy backend leaves them. */
+void nzcv_survives_a_cold_exit_of_the_unit()
+{
+	const std::vector<std::uint32_t> words{
+		0xd2b4'0006U,  // movz x6, #0xa000, lsl #16
+		msr_nzcv(6),
+		0xf940'0027U,  // ldr x7, [x1]          (crosses a page: the helper)
+		mrs_nzcv(8),
+		0x9a9f'57e9U,  // cset x9, mi
+		svc,
+	};
+	auto cpu = initial_state();
+	cpu.registers[1] = data_base + page - 4U;
+	const auto result = both(words, cpu);
+	require(result.v2.event == Event::system_call);
+	require(result.v2.cpu.registers[8] == 0xa000'0000U && result.v2.cpu.registers[9] == 1U);
+}
+
+/* The flags a conditional branch reads are the ones MSR NZCV wrote. */
+void a_conditional_branch_reads_the_flags_msr_nzcv_wrote()
+{
+	const std::vector<std::uint32_t> words{
+		msr_nzcv(6),
+		0x5400'0060U,  // b.eq .+12   (over the next two words)
+		0x9100'0400U,  // add x0, x0, #1
+		0x9100'0400U,  // add x0, x0, #1
+		svc,
+	};
+	for (unsigned nibble = 0; nibble < 16; ++nibble) {
+		auto cpu = initial_state();
+		cpu.registers[0] = 0;
+		cpu.registers[6] = flags_value(nibble);
+		const auto result = both(words, cpu);
+		const bool zero = (nibble & 4U) != 0U;
+		require(result.v2.cpu.registers[0] == (zero ? 0U : 2U));
+		require(result.v2.v2_counts.zero_length == 0);
+	}
+}
+
 /* The lowering decision of the system class is the legacy backend's: v2
  * lowers a word only when the legacy backend translates it, and lowers
  * every word of the classes it takes that the legacy backend translates,
@@ -931,6 +1051,7 @@ void a_unit_with_a_store_and_an_ic_ivau_is_tracked_while_a_reservation_is_held()
 	       (word & 0xffe0'001fU) == 0xd400'0001U ||  // svc
 	       (word & 0xffe0'001fU) == 0xd420'0000U ||  // brk
 	       system == 0xd50b'7520U ||                 // ic ivau
+	       system == 0xd53b'4200U || system == 0xd51b'4200U ||  // nzcv
 	       uml::cpu::arm64::detail::emulated_id_register(word);
 }
 
@@ -982,28 +1103,20 @@ void the_system_lowering_decision_is_the_legacy_backends()
 				check(changed);
 			}
 		}
-		/* Every word within two bits of IC IVAU, the neighbours that name
-		 * another operation or none: v2 lowers the word of IC IVAU with
-		 * any Rt and no other but DC ZVA, a store, and SVC and BRK (the
-		 * legacy backend's probe of a block's last word cannot tell a word
-		 * it rejects from one it ends the block at). */
-		const auto ic_class = [](std::uint32_t word) {
-			return (word & 0xffff'ffe0U) == 0xd50b'7520U ||
-			       (word & 0xffff'ffe0U) == 0xd50b'7420U ||
-			       (word & 0xffe0'001fU) == 0xd400'0001U ||
-			       (word & 0xffe0'001fU) == 0xd420'0000U;
-		};
+		/* Every word within two bits of IC IVAU and of MRS and MSR of NZCV,
+		 * the neighbours that name another operation or none: v2 lowers
+		 * the words of the classes it names and no other of the system
+		 * space (the legacy backend's probe of a block's last word cannot
+		 * tell a word it rejects from one it ends the block at). */
 		const auto neighbour = [&](std::uint32_t word) {
 			check(word);
-			/* Within the system space; a word of another class is lowered
-			 * as its own. */
 			if ((word >> 24) != 0xd5U && (word >> 24) != 0xd4U)
 				return;
-			if (v2::lowers(word) != ic_class(word))
-				std::fprintf(stderr, "a neighbour of IC IVAU differs at %08x\n", word);
-			require(v2::lowers(word) == ic_class(word));
+			if (v2::lowers(word) != lowered_system_class(word))
+				std::fprintf(stderr, "a neighbour differs at %08x\n", word);
+			require(v2::lowers(word) == lowered_system_class(word));
 		};
-		for (const auto near : {ic_ivau(0), ic_ivau(31)}) {
+		for (const auto near : {ic_ivau(0), ic_ivau(31), mrs_nzcv(0), msr_nzcv(31)}) {
 			neighbour(near);
 			for (unsigned first = 0; first < 32; ++first) {
 				neighbour(near ^ (1U << first));
@@ -1053,6 +1166,10 @@ int main(int argc, char **argv)
 	ROW(ic_ivau_after_a_store_publishes_the_store_as_the_legacy_backend_does);
 	ROW(a_loop_of_ic_ivau_retires_what_the_legacy_backend_does);
 	ROW(a_unit_with_a_store_and_an_ic_ivau_is_tracked_while_a_reservation_is_held);
+	ROW(mrs_and_msr_nzcv_stay_in_the_unit_and_are_the_guests_flags);
+	ROW(nzcv_is_read_and_written_through_every_kind_of_register);
+	ROW(nzcv_survives_a_cold_exit_of_the_unit);
+	ROW(a_conditional_branch_reads_the_flags_msr_nzcv_wrote);
 	ROW(the_system_lowering_decision_is_the_legacy_backends);
 	if (rows_run == 0) {
 		std::fprintf(stderr, "no row matches \"%s\"\n", only_row);

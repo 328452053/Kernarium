@@ -61,8 +61,6 @@ const std::vector<ClassWord> &classes()
 		/* System registers it does not name. */
 		{0xd53b'e05fU, "mrs xzr, cntvct_el0", Guest::valid},
 		{0xd53b'e000U, "mrs x0, cntfrq_el0", Guest::valid},
-		{0xd53b'4200U, "mrs x0, nzcv", Guest::valid},
-		{0xd51b'4200U, "msr nzcv, x0", Guest::valid},
 		{0xd53b'2400U, "mrs x0, rndr", Guest::undefined},
 		{0xd53b'd0a0U, "mrs x0, tpidr2_el0", Guest::by_host},
 		{0xd51b'4000U, "msr with an unnamed register", Guest::undefined},

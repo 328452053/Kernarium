@@ -14,7 +14,9 @@ namespace uml::cpu::arm64::jit::v2 {
  * changes leaves at the next instruction when another vCPU changed code),
  * reads and writes of TPIDR_EL0, FPCR and FPSR, the system registers that
  * are constants (TPIDRRO_EL0, DCZID_EL0, CTR_EL0 and the identification
- * registers Linux emulates), SVC and BRK, and IC IVAU, and nothing else: every other
+ * registers Linux emulates), NZCV (the flags are the host's inside a unit, so
+ * the read and the write are one host word each), SVC and BRK, and IC IVAU,
+ * and nothing else: every other
  * system word ends the unit before it and is the legacy backend's. DC ZVA is
  * a store of its block and is lowered with the memory accesses
  * (v2_memory.hpp).
@@ -48,6 +50,9 @@ struct SystemForm final {
 		breakpoint,
 		/* IC IVAU: the unit's last word. */
 		code_synchronize,
+		/* MRS and MSR of NZCV. */
+		nzcv_read,
+		nzcv_write,
 	};
 	Kind kind{Kind::barrier};
 	/* The transfer register Rt (31 is the zero register). */

@@ -61,6 +61,10 @@ constexpr std::uint32_t msr_fpcr = 0xd51b'4400U;
 constexpr std::uint32_t mrs_fpsr = 0xd53b'4420U;
 constexpr std::uint32_t msr_fpsr = 0xd51b'4420U;
 
+/* MRS Xt, NZCV and MSR NZCV, Xt, with Rt cleared. */
+constexpr std::uint32_t mrs_nzcv = 0xd53b'4200U;
+constexpr std::uint32_t msr_nzcv = 0xd51b'4200U;
+
 /* IC IVAU, Xt, with Rt cleared. */
 constexpr std::uint32_t ic_ivau = 0xd50b'7520U;
 
@@ -167,6 +171,12 @@ std::optional<SystemForm> decode_system(std::uint32_t word) noexcept
 		return form;
 	case msr_fpsr:
 		form.kind = Kind::fpsr_write;
+		return form;
+	case mrs_nzcv:
+		form.kind = Kind::nzcv_read;
+		return form;
+	case msr_nzcv:
+		form.kind = Kind::nzcv_write;
 		return form;
 	case ic_ivau:
 		form.kind = Kind::code_synchronize;
@@ -284,6 +294,23 @@ void lower_system(UnitBuilder &unit, std::uint32_t word, const SystemForm &form,
 		unit.emit(encode::store_w(t1, t0, fpsr_offset));
 		unit.emit(msr_fpsr | t1);
 		unit.note_fp_environment();
+		return;
+	}
+	case Kind::nzcv_read: {
+		/* A unit's flags are the host's, so the host's own read is the
+		 * guest's: the four flags in bits 31:28 and nothing else. */
+		if (rt == 31U)
+			return;
+		unit.emit(mrs_nzcv | destination_register(rt));
+		commit(unit, rt);
+		return;
+	}
+	case Kind::nzcv_write: {
+		/* The host's write takes the four flags of the register and
+		 * ignores the rest, as the guest's does. A source of the frame is
+		 * loaded into scratch1, which changes no flag. */
+		const auto source = source_register(unit, rt);
+		unit.emit(msr_nzcv | source);
 		return;
 	}
 	case Kind::supervisor_call:
