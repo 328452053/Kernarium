@@ -17,6 +17,7 @@
 #include "cpu/engine_factory.hpp"
 
 #include <cstring>
+#include <optional>
 #include <span>
 
 using namespace uml::emulator::tests;
@@ -956,6 +957,133 @@ std::size_t require_words_match_the_gadget_engine(
 	return runs;
 }
 
+/* The words of a batch from a cold boundary of their own. Per word the
+ * program has an integer unit that begins it, the word in a unit of its own
+ * that also stores the destination (v0), the unit that reads the guest's FPSR
+ * into memory and clears it, and a separator. On the JIT the separator is an
+ * SVC and each word runs as a run of its own, which ends by giving the
+ * guest's environment back: the guest's environment that the read of FPSR
+ * installs does not stay installed for the next word, which a word taken for
+ * one that needs nothing of it would otherwise find already there and compute
+ * right. The gadget engine, which has no host environment to hold, runs the
+ * whole program in one go with a NOP for each separator. */
+constexpr std::size_t cold_segment_words = 10;
+constexpr unsigned stack_destination_offset = 0x600;
+constexpr std::uint32_t nop = 0xd503'201fU;
+
+/* str q0, [sp, #0x600 + 16 * slot] */
+[[nodiscard]] constexpr std::uint32_t store_q0_to_stack(unsigned slot)
+{
+	return 0x3d80'0000U | (((stack_destination_offset / 16U) + slot) << 10U) |
+	       (31U << 5U);
+}
+
+[[nodiscard]] std::vector<std::uint32_t>
+cold_status_program(std::span<const std::uint32_t> words, bool jit)
+{
+	std::vector<std::uint32_t> program;
+	for (std::size_t index = 0; index < words.size(); ++index) {
+		const auto slot = static_cast<unsigned>(index);
+		program.insert(program.end(), {add_x0_one, branch_next});
+		/* The JIT's run is given v0 as the fill has it; the gadget
+		 * engine's single run loads it from the stack. */
+		if (!jit)
+			program.push_back(load_q0_from_stack);
+		program.insert(program.end(),
+			       {words[index], store_q0_to_stack(slot), branch_next,
+				mrs_fpsr_x9, store_x9_to_stack(slot), msr_fpsr_xzr,
+				branch_next,
+				jit || index + 1 == words.size() ? svc : nop});
+	}
+	return program;
+}
+
+/* The first word whose destination or status the two runs left differently. */
+[[nodiscard]] std::optional<std::size_t>
+first_word_that_differs(const Result &gadgets, const Result &v2,
+			std::size_t count)
+{
+	for (std::size_t slot = 0; slot < count; ++slot) {
+		const auto status = 0x800U + stack_status_offset + 8U * slot;
+		const auto destination = 0x800U + stack_destination_offset + 16U * slot;
+		if (std::memcmp(gadgets.data.data() + status, v2.data.data() + status, 8) != 0 ||
+		    std::memcmp(gadgets.data.data() + destination,
+				v2.data.data() + destination, 16) != 0)
+			return slot;
+	}
+	return std::nullopt;
+}
+
+/* Runs `candidates` each from a cold boundary of its own under every FPCR and
+ * each fill, on a JIT executor and on the gadget engine, and compares the
+ * destination and the status of each word, then the state, as the gadget
+ * engine has them. Returns the number of runs. */
+std::size_t require_words_match_the_gadget_engine_cold(
+	std::span<const std::uint32_t> candidates, const char *what)
+{
+	/* The words this host lowers: a word that needs a feature it lacks is
+	 * the legacy backend's, and has no unit to test. */
+	std::vector<std::uint32_t> lowered;
+	for (const auto word : candidates)
+		if (v2::decode_fp(word, uml::cpu::host_capabilities()))
+			lowered.push_back(word);
+	const std::span<const std::uint32_t> words{lowered};
+	const auto gadget_program = cold_status_program(words, false);
+	const auto jit_program = cold_status_program(words, true);
+	std::size_t runs = 0;
+	for (const auto fpcr : guest_fpcrs()) {
+		for (unsigned fill = 0; fill < 3U; ++fill) {
+			auto initial = fp_state(fpcr);
+			fill_vectors_for(initial, fill);
+			Machine gadget_machine{next_generation++, gadget_program};
+			Machine v2_machine{next_generation++, jit_program};
+			for (auto *machine : {&gadget_machine, &v2_machine}) {
+				std::uint64_t half = 0;
+				for (unsigned part = 0; part < 2; ++part) {
+					std::memcpy(&half,
+						    initial.vectors[0].bytes.data() + 8U * part, 8);
+					machine->put_data64(
+						0x800U + stack_vector_offset + 8U * part, half);
+				}
+			}
+			auto gadget_cpu = initial;
+			const auto gadgets = run_gadgets(gadget_machine, gadget_cpu);
+			auto executor = make_executor(JitBackend::v2);
+			auto v2_cpu = initial;
+			Result v2;
+			for (std::size_t index = 0; index < words.size(); ++index) {
+				v2_cpu.pc = code_base + 4U * cold_segment_words * index;
+				/* A word finds v0 as the fill has it, whatever the
+				 * words before it wrote (SUQADD adds to it). */
+				v2_cpu.vectors[0] = initial.vectors[0];
+				v2 = run(executor, v2_machine, v2_cpu, 1U << 14);
+				++runs;
+				require(v2.event == Event::system_call);
+				require(v2.v2_counts.guest_instructions >= 1);
+			}
+			if (const auto slot = first_word_that_differs(gadgets, v2, words.size()))
+				std::fprintf(stderr,
+					     "%s: %08x differs in its destination or status "
+					     "under FPCR %08x, fill %u\n",
+					     what, words[*slot], fpcr, fill);
+			/* The retired count is the segments' sum, and the PC the end of
+			 * the JIT's program, which has no reloads: neither is the
+			 * gadget engine's. */
+			require(v2.cpu.pc ==
+				code_base + 4U * cold_segment_words * words.size());
+			Result whole = v2;
+			whole.executed = gadgets.executed;
+			whole.cpu.pc = gadgets.cpu.pc;
+			const auto differs = difference(gadgets, whole);
+			if (differs != nullptr)
+				std::fprintf(stderr, "%s: the runs differ in %s under FPCR %08x, fill %u\n",
+					     what, differs, fpcr, fill);
+			require(differs == nullptr);
+		}
+	}
+	return runs;
+}
+
 /* The words of the classes that v2 lowers and that need the environment: each
  * of them is the only word of its unit, run under each FPCR from a cold
  * dispatch that an integer unit began. SUQADD and USQADD saturate: a
@@ -1066,6 +1194,10 @@ void the_classification_names_the_users_of_the_environment()
 		{0x4ea2'b420, true},   // sqdmulh v0.4s, v1.4s, v2.4s
 		{0x6e82'8420, true},   // sqrdmlah v0.4s, v1.4s, v2.4s
 		{0x0ea2'9020, true},   // sqdmlal v0.2d, v1.2s, v2.2s
+		{0x0ea2'd020, true},   // sqdmull v0.2d, v1.2s, v2.2s
+		{0x4f82'b020, true},   // sqdmull2 v0.2d, v1.4s, v2.s[0]
+		{0x1e65'0484, true},   // fccmp d4, d5, #4, eq
+		{0x1e65'1484, true},   // fccmp d4, d5, #4, ne
 		{0x0f1f'9420, true},   // sqshrn v0.4h, v1.4s, #1
 		{0x4f22'7420, true},   // sqshl v0.4s, v1.4s, #2
 		{0x6f22'6420, true},   // sqshlu v0.4s, v1.4s, #2
@@ -1118,6 +1250,35 @@ void the_classification_names_the_users_of_the_environment()
 		require(unit.ok());
 		require(unit.uses_vectors());
 		require(unit.uses_fp_environment() == row.user);
+	}
+}
+
+/* The 0xce words that the predicate names are the ones the decoder lowers: the
+ * SHA-512 and SHA-3 words. A family the decoder does not take (SM3, SM4) is a
+ * user of the environment by default, so one that it adds later needs its own
+ * proof to be anything else. */
+void the_crypto_exemption_names_the_sha512_and_sha3_words_only()
+{
+	for (const std::uint32_t word : {
+		     0xce00'0000U, /* eor3 v0.16b, v0.16b, v0.16b, v0.16b */
+		     0xce20'0000U, /* bcax v0.16b, v0.16b, v0.16b, v0.16b */
+		     0xce60'8c00U, /* rax1 v0.2d, v0.2d, v0.2d */
+		     0xce80'0000U, /* xar v0.2d, v0.2d, v0.2d, #0 */
+		     0xce60'8000U, /* sha512h q0, q0, v0.2d */
+		     0xce60'8400U, /* sha512h2 q0, q0, v0.2d */
+		     0xce60'8800U, /* sha512su1 v0.2d, v0.2d, v0.2d */
+		     0xcec0'8000U, /* sha512su0 v0.2d, v0.2d */
+		 })
+		require(v2::environment_free(word));
+	for (const std::uint32_t word : {
+		     0xcec0'8420U, /* sm4e v0.4s, v1.4s */
+		     0xcec0'8800U, /* a 0xce word that no family here names */
+		     0xce40'0000U, /* sm3ss1 v0.4s, v0.4s, v0.4s, v0.4s */
+		     0xce60'c000U, /* another: not a SHA-512 or SHA-3 word */
+		 }) {
+		require(!v2::environment_free(word));
+		/* Nor does the decoder lower them today. */
+		require(!v2::decode_fp(word, uml::cpu::host_capabilities()));
 	}
 }
 
@@ -1209,8 +1370,8 @@ void each_environment_free_word_matches_the_gadget_engine()
 	std::size_t runs = 0;
 	for (std::size_t first = 0; first < words.size(); first += 24) {
 		const auto count = std::min<std::size_t>(24, words.size() - first);
-		runs += require_words_match_the_gadget_engine(
-			std::span{words}.subspan(first, count), "free", true);
+		runs += require_words_match_the_gadget_engine_cold(
+			std::span{words}.subspan(first, count), "free");
 	}
 	std::fprintf(stderr, "free: %zu words, %zu runs\n", words.size(), runs);
 }
@@ -1625,6 +1786,7 @@ int main(int argc, char **argv)
 	ROW(the_lowering_decision_is_the_legacy_backends_over_the_class);
 	ROW(the_access_lowering_decision_is_the_legacy_backends_over_the_class);
 	ROW(the_classification_names_the_users_of_the_environment);
+	ROW(the_crypto_exemption_names_the_sha512_and_sha3_words_only);
 	ROW(the_classification_of_the_extension_words_is_the_documented_one);
 	ROW(each_word_that_needs_the_environment_matches_the_gadget_engine);
 	ROW(each_environment_free_word_matches_the_gadget_engine);

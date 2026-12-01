@@ -42,6 +42,11 @@ struct FpForm final {
 [[nodiscard]] std::optional<FpForm> decode_fp(
 	std::uint32_t word, const ::uml::cpu::HostCapabilities &host) noexcept;
 
+/* Whether `word` is one of the classes decode_fp() proves environment-free
+ * (the allow-list that real_fp_env is the complement of). Any other word,
+ * accepted or not, is a user of the environment. */
+[[nodiscard]] bool environment_free(std::uint32_t word) noexcept;
+
 /* Lowers `word`, a word decode_fp() accepted. */
 void lower_fp(UnitBuilder &unit, std::uint32_t word,
 	      const FpForm &form) noexcept;

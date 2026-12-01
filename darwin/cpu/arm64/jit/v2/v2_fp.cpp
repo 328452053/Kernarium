@@ -264,6 +264,28 @@ using Form = std::optional<FpForm>;
 	return to_general ? General::destination : General::source;
 }
 
+/* The SHA-512 words (SHA512H, SHA512H2, SHA512SU0 and SHA512SU1) and the SHA-3
+ * words (EOR3, BCAX, RAX1 and XAR) that decode_form() lowers when the host has
+ * the feature. environment_free() names exactly these among the 0xce words, so
+ * a family the decoder adds later (SM3, SM4) is a user of the environment
+ * until someone proves otherwise. */
+[[nodiscard]] constexpr bool sha512_word(std::uint32_t w) noexcept
+{
+	const auto operation = w & 0xffe0'fc00U;
+	return operation == 0xce60'8000U || operation == 0xce60'8400U ||
+	       operation == 0xce60'8800U || (w & 0xffff'fc00U) == 0xcec0'8000U;
+}
+
+[[nodiscard]] constexpr bool sha3_word(std::uint32_t w) noexcept
+{
+	return (w & 0xffe0'8000U) == 0xce00'0000U ||
+	       (w & 0xffe0'8000U) == 0xce20'0000U ||
+	       (w & 0xffe0'fc00U) == 0xce60'8c00U ||
+	       (w & 0xffe0'0000U) == 0xce80'0000U;
+}
+
+} // namespace
+
 /* Whether `w`, a word the decoder accepted, is one of the classes that
  * neither reads FPCR nor writes FPSR. Each class below computes with integer
  * arithmetic on the vector file, moves or permutes its bits, or is a
@@ -280,7 +302,7 @@ using Form = std::optional<FpForm>;
 	/* Cryptographic transforms: AES, SHA-1, SHA-256, SHA-512, SHA-3. */
 	if ((w & 0xffff'8c00U) == 0x4e28'0800U ||
 	    (w & 0xffe0'8c00U) == 0x5e00'0000U ||
-	    (w & 0xffff'cc00U) == 0x5e28'0800U || (w & 0xff00'0000U) == 0xce00'0000U)
+	    (w & 0xffff'cc00U) == 0x5e28'0800U || sha512_word(w) || sha3_word(w))
 		return true;
 	/* The polynomial multiply long (PMUL is a three-register word below). */
 	if ((w & 0xbf20'fc00U) == 0x0e20'e000U)
@@ -413,8 +435,6 @@ using Form = std::optional<FpForm>;
 	}
 	return false;
 }
-
-} // namespace
 
 /* The legacy decoder's chain (JitCompiler::emit_instruction, from its first
  * floating-point class to its last), in its order, because the classes
@@ -608,17 +628,14 @@ using Form = std::optional<FpForm>;
 		return when((sha1 || sha2) && !(sha1 && !host.sha1) &&
 			       !(sha2 && !host.sha2));
 	}
-	const auto sha512_operation = w & 0xffe0'fc00U;
-	if (sha512_operation == 0xce60'8000U || sha512_operation == 0xce60'8400U ||
-	    sha512_operation == 0xce60'8800U || (w & 0xffff'fc00U) == 0xcec0'8000U)
+	if (sha512_word(w))
 		return when(host.sha512);
 	if ((w & 0xffe0'f000U) == 0xce60'c000U || (w & 0xffe0'8000U) == 0xce40'0000U ||
 	    (w & 0xffe0'c000U) == 0xce40'8000U || (w & 0xffe0'8000U) == 0xce60'0000U ||
 	    (w & 0xffff'fc00U) == 0xcec0'8400U || (w & 0xffff'fc00U) == 0xcec0'8800U ||
 	    (w & 0xffff'fc00U) == 0xcec0'8c00U)
 		return none();
-	if ((w & 0xffe0'8000U) == 0xce00'0000U || (w & 0xffe0'8000U) == 0xce20'0000U ||
-	    sha512_operation == 0xce60'8c00U || (w & 0xffe0'0000U) == 0xce80'0000U)
+	if (sha3_word(w))
 		return when(host.sha3);
 	const auto high_narrow = w & 0x9f20'fc00U;
 	if (high_narrow == 0x0e20'4000U || high_narrow == 0x0e20'6000U)
