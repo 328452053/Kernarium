@@ -159,6 +159,11 @@ uint64_t darwin_uml_static_vm_changes(unsigned long generation);
 /* Copies mapping ranges changed after `sequence` and returns their count.
  * A negative result means the caller must invalidate its complete TLB.  The
  * returned current_sequence is an atomic snapshot taken with the ranges.
+ *
+ * The sequence moves for a page that is replaced, re-protected or removed,
+ * and not for a page that becomes mapped where none was: a cache of the
+ * sequence holds what was present and never an absence, so a caller that
+ * missed on such a page asks again.
  */
 int darwin_uml_static_vm_mapping_changes(
 	unsigned long generation, uint64_t sequence,
