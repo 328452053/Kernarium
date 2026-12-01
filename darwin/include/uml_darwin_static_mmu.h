@@ -160,9 +160,12 @@ uint64_t darwin_uml_static_vm_changes(unsigned long generation);
  * A negative result means the caller must invalidate its complete TLB.  The
  * returned current_sequence is an atomic snapshot taken with the ranges.
  *
- * The sequence moves for a page that is replaced, re-protected or removed,
- * and not for a page that becomes mapped where none was: a cache of the
- * sequence holds what was present and never an absence, so a caller that
+ * The sequence moves, a step for each range changed and with a record, when
+ * a mapping change replaces, re-protects or removes a page that was present
+ * or changes code; a standalone map moves it as well. It does not move for a
+ * batch that changes no present page and no non-empty code span, one that
+ * only maps pages where none was, and that batch leaves no record: a cache of
+ * the sequence holds what was present and never an absence, so a caller that
  * missed on such a page asks again.
  */
 int darwin_uml_static_vm_mapping_changes(
@@ -200,7 +203,8 @@ const uint64_t *darwin_uml_static_vm_execution_context_code_sequence(
  * goes away, or holds other bytes (another backing or another place in it).
  * A protection or writability change that keeps execute and the bytes, and
  * a mapping where none was, publish none; they appear only in the mapping
- * changes, which name the pages whose cached host addresses to retire.  A
+ * changes, which name the pages whose cached host addresses to retire (a
+ * batch that only maps pages where none was appears in neither).  A
  * published page also moves its code-page stamp, which no store can once the
  * page cannot be executed.
  */

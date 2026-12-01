@@ -297,6 +297,9 @@ void test_a_first_touch_keeps_the_cache_and_a_replacement_retires_it()
 	};
 	require(first_byte(base) == 0x11);
 	const auto before = darwin_uml_static_vm_changes(generation);
+	/* The same memory misses on the page before it appears. */
+	std::byte missed{};
+	require(!memory.read(base + page, std::span{&missed, 1}));
 
 	require(darwin_uml_static_vm_batch_begin(generation) == 0);
 	map(generation, base + page, backing, page, PROT_READ | PROT_WRITE, 0);

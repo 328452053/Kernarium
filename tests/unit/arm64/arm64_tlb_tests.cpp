@@ -194,6 +194,9 @@ void first_touch_keeps_a_siblings_entries()
 	tlb->prepare(generation, changes(generation));
 	fill(*tlb, base, 2);
 	const auto before = changes(generation);
+	/* The same TLB misses on the page before it appears, and finds it after
+	 * without having been told of a change. */
+	require(tlb->translate(base + 2 * page, Access::write) == nullptr);
 
 	require(darwin_uml_static_vm_batch_begin(generation) == 0);
 	map(base + 2 * page, 0);
