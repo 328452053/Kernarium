@@ -201,7 +201,9 @@ polls the fences it holds; `gpu-device-held-gate` what the device answers while 
 request gate is closed, that its own timers wait for the gate, and the log of
 what waited (`UML_GPU_HELD_REQUEST_LOG`); `gpu-device-held-spool` the commands
 it keeps and runs at the opening, the ones that wait, and the spool's order,
-bounds and discard, each counting what the renderer was asked meanwhile. A driver path that only a
+bounds and discard, each counting what the renderer was asked meanwhile;
+`gpu-device-held-waiters` the processes whose requests wait behind the closed
+gate, and when that set ends. A driver path that only a
 misbehaving device reaches, such as a device that was reset during a suspend
 (`guest-video-camera-reset`) or is late to stop a stream
 (`guest-video-camera-slow-clear`, `guest-video-camera-slow-stop`), is reached by
@@ -651,7 +653,7 @@ begins and ends against the guest's threads, the RAM, the wake, a hand-back and
 the emulator that began it) and, where
 the sound device produces them, by
 `virtio-sound-protocol` (the events, the silence count and the query read while
-the device runs), `audio-background-hold` (the output's rules and the hub's
+the device runs, over two playback streams), `audio-background-hold` (the output's rules and the hub's
 hold, over fakes) and `audio-background-hold-device` (the host's hold against
 the real device). The output's own handling of the modes, the claim and the
 hold on iOS is in `apple-audio-interruption`, whose binary runs only the cases
@@ -1079,7 +1081,12 @@ vendor SKU, the camera IDs and the lens cover of a live and a blocked session
 on the synthetic camera, with `TEST_RUNNER_KERNARIUM_CAMERA_SOURCE=synthetic`,
 on an image that has the camera HAL) and the hardware keyboard and mouse
 against Android's input devices (`KeyboardMouseGuestTests`, which needs a
-kernel that follows configuration changes and its Android release) and Android's
+kernel that follows configuration changes and its Android release), the guest's audio
+hardening, which the application turns off at each Android boot (`AudioHardeningGuestTests`,
+`TEST_RUNNER_ANDARIUM_AUDIO_HARDENING_TESTS=1`,
+`TEST_RUNNER_ANDARIUM_GUEST_INSTANCE=audio-hardening`: the audio service holds the override
+once the boot has completed and again after a framework restart without a new kernel, which the test provokes
+with the shell's `am hang`, a watchdog kill of about three minutes; no player is needed) and Android's
 media behind the screen (`MediaBackgroundGuestTests`, with
 `TEST_RUNNER_ANDARIUM_MEDIA_BACKGROUND_TESTS=1`: the image's music player plays a
 tone the test writes, and the guest is kept, held or shown nothing at the
@@ -1454,6 +1461,12 @@ blocker in every one of them.
   packaging check refuses it, by its own message) and
   `memory-audit-symbols-are-refused` (it refuses every memory-layer name `nm`
   reports for the audited objects and not for the product's).
+- `arm64-jit-measurement` checks the sums the measurement build's line
+  reports (live and gone executors); `arm64-jit-executor-product-carries-no-
+  measurement` that the executor a product links holds none of that build, and
+  `arm64-jit-measurement-fails-packaging` that the packaging check refuses the
+  object that does (`arm64-jit-measurement-named-by-packaging` that it lets a
+  package through that names a measurement build).
 - `arm64-aot-guest-runner` drives the guest runner of the next test against
   scripted guests: a complete pair of arms passes, and every failed or
   incomplete one (an exit status, a missing or empty workload row, a probe
@@ -1601,6 +1614,24 @@ blocker in every one of them.
   (`vmmap`, macOS) and was not with the component off. Reading the text
   raises residency too, so that proves the framework was touched and not that
   rewritten instructions ran. Speed is printed, not judged.
+- `arm64-instruction-corpus-jit-v2` runs every case on the JIT's default A64
+  backend (v2, with the legacy backend running what it does not lower), the
+  gadget engine and the legacy backend alone, and requires equal outcomes.
+  `arm64-jit-v2_fallback` runs each class of word v2 leaves to the legacy
+  backend first in a program, and a guest in an SME mode, on both, and
+  `arm64-jit-v2_hint` states that all 128 HINT words run inside v2 and change
+  nothing; the JIT
+  tests whose subject is the legacy backend's own block shape select it, and
+  `DARWIN_UML_A64_JIT_BACKEND=legacy` runs a default-configured JIT test or
+  guest on it for diagnosis. The lane's v2 engine is an
+  executor with diagnostics, whose own counts must show a unit entered where
+  the entry word lowers, so a lane that ran the legacy backend fails. For a
+  pinned plain access of each form v2 lowers, and a pinned exclusive run, the
+  runtime's own counts must show a unit with a memory access entered (a run:
+  one the compiler fused) and no terminal exit or tracked handoff, so a lane
+  whose accesses all ran on the legacy helper fails;
+  `arm64-instruction-corpus-jit-v2-forced-legacy` makes the first so and passes
+  only when the lane fails for that reason.
 - `arm64-instruction-corpus` runs the generated A64 corpus through both
   engines; the special records (native SME, absent features, the SM = 0 family,
   top-byte ignore, indirect-branch targets, BC.cond, mid-block ordered

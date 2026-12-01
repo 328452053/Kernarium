@@ -5,6 +5,11 @@
 #include "jit_executor_pool.hpp"
 #include "jit_linking.hpp"
 #include "jit_runtime_contract.hpp"
+#include "v2/v2_fixups.hpp"
+#include "v2/v2_indirect.hpp"
+#include "v2/v2_links.hpp"
+#include "v2/v2_patch_table.hpp"
+#include "v2/v2_runtime.hpp"
 #include "memory/tlb.hpp"
 #if UML_AOT
 #include "cpu/arm64/aot/aot_runtime.hpp"
@@ -59,6 +64,18 @@ constexpr std::size_t maximum_tracked_store_bytes = 32U * 1024U * 1024U;
  * table capacity first recycles the cache as a full arena does.
  */
 constexpr std::size_t direct_link_record_budget_stride = 400U;
+
+/* The v2 backend's tables are sized from the code arena: a unit for each
+ * v2_unit_budget_stride bytes of it (a superblock's words, with its exits and
+ * stubs, are about 200 bytes on average, so the table of units holds the
+ * arena's units when it is nine tenths full), and v2_edges_per_unit_x2 halves
+ * of a link for each unit (a unit has up to seven exits that link, and the
+ * ones a run takes average about one and a quarter). The
+ * legacy records the executor keeps are for the blocks the legacy backend
+ * still compiles, a fraction of what an all-legacy executor needs. */
+constexpr std::size_t v2_unit_budget_stride = 224U;
+constexpr std::size_t v2_edges_per_unit_x2 = 4U;
+constexpr std::size_t v2_legacy_record_divisor = 4U;
 
 /* Darwin supports 4 KiB and 16 KiB host pages. Charging every mapping at the
  * larger granule plus one granule of VM/allocation metadata keeps the policy
@@ -205,6 +222,72 @@ std::size_t JitCacheGeometry::total_bytes() const noexcept
 	checked_add(total,
 		rounded_mapping_bytes(single_instruction_arena_size));
 	return total;
+}
+
+JitV2Tables jit_v2_tables(std::size_t arena_bytes) noexcept
+{
+	JitV2Tables tables;
+	tables.units = std::max<std::size_t>(
+		arena_bytes / v2_unit_budget_stride,
+		::uml::cpu::arm64::jit::v2::maximum_unit_instructions);
+	tables.edges = (tables.units * v2_edges_per_unit_x2 + 1U) / 2U;
+	return tables;
+}
+
+std::size_t jit_v2_total_bytes(const JitCacheGeometry &geometry) noexcept
+{
+	const auto tables = jit_v2_tables(geometry.arena_bytes);
+	auto total = geometry.total_bytes();
+	/* The link state is one allocation, and holds the table of units and the
+	 * table of links (two arrays) and the table of indirect targets (four:
+	 * its entries, owners, dirty list and listed bits). */
+	checked_add(total, sizeof(::uml::cpu::arm64::jit::v2::LinkState));
+	checked_add(total, ::uml::cpu::arm64::jit::v2::PatchTable::
+			allocation_bytes(tables.units, tables.edges));
+	checked_add(total, ::uml::cpu::arm64::jit::v2::IndirectTable::
+			allocation_bytes());
+	/* The context the units reach through the frame is one allocation (the
+	 * builder the compiles lower into among its members), and the table of
+	 * the cold stubs' records another, which holds at most site_capacity of
+	 * them and is grown up to that. */
+	checked_add(total, sizeof(::uml::cpu::arm64::jit::v2::RuntimeContext));
+	checked_add_product(total,
+		::uml::cpu::arm64::jit::v2::site_capacity(geometry.arena_bytes),
+		sizeof(::uml::cpu::arm64::jit::v2::MemSite));
+	checked_add(total, 9U * allocation_allowance);
+	return total;
+}
+
+JitCacheGeometry rebalance_jit_cache_geometry_for_v2(
+	const JitCacheGeometry &legacy) noexcept
+{
+	const auto target = legacy.total_bytes();
+	const auto with_arena = [&](std::size_t arena) noexcept {
+		auto geometry = legacy;
+		geometry.arena_bytes = arena;
+		geometry.block_links = std::max<std::size_t>(
+			minimum_arena_bytes / direct_link_record_budget_stride,
+			arena / (direct_link_record_budget_stride *
+				 v2_legacy_record_divisor));
+		return geometry;
+	};
+	/* The largest arena that fits where the legacy geometry did. A budget
+	 * that does not fund the tables beside the smallest arena has no v2
+	 * geometry. */
+	auto low = minimum_arena_bytes;
+	auto high = legacy.arena_bytes;
+	if (low > high)
+		low = high;
+	if (!legacy.valid() || jit_v2_total_bytes(with_arena(low)) > target)
+		return {};
+	while (low < high) {
+		const auto candidate = low + (high - low + 1U) / 2U;
+		if (jit_v2_total_bytes(with_arena(candidate)) <= target)
+			low = candidate;
+		else
+			high = candidate - 1U;
+	}
+	return with_arena(low);
 }
 
 std::size_t JitCacheGeometry::executable_bytes() const noexcept

@@ -21,6 +21,7 @@ the lowering contracts that are not obvious from the code; the
 | `a32/` | Lowers A32 and T32 beside the A64 compiler and without changing it. |
 | `jit_executor*.cpp`, `jit_linking.*` | The translation cache and the links. |
 | `jit_semantic_*.cpp` | The semantic slow path for what the compiler does not lower. |
+| `v2/`, `jit_executor_v2.cpp` | The default A64 backend (below). |
 
 The target is `uml_arm64_jit`.
 
@@ -165,6 +166,57 @@ while any vCPU holds a reservation, as a tracked block would be), the TLB, and
 stopped (`unlinked_chain_selector`) so the series ends after a step. A32 and
 T32 never reach it, and neither does a guest in an SME mode.
 
+## Backends
+
+An executor compiles A64 into the units of `v2/` where it can, which is the
+default; `DARWIN_UML_A64_JIT_BACKEND=legacy` is a diagnostics switch that makes
+it use the legacy backend alone, and any word but `v2` does the same. The units
+of v2 hold the integer and the floating-point and Advanced SIMD
+data-processing words, ADR, ADRP, the loads and stores (SIMD&FP, structure,
+ordered and atomic accesses and DC ZVA among them), the exclusive runs above,
+the barriers and the system registers of the thread pointer and the
+floating-point state, every HINT word (a NOP for a guest with none of the
+extensions they belong to, as the legacy backend lowers them), the prefetches
+PRFM and PRFUM in the forms it lowers (a NOP too), and the branches. A unit is a superblock of at most 64
+instructions: it goes on past a conditional branch, up to the sixth, and ends
+after B, BL, BR, BLR, RET, a conditional branch that is always taken, a write
+to FPCR (the mode its following words run in), a word it does not lower and
+the end of the fetched words. The taken side of a forward conditional is a
+linked exit refunding what the unit did not run; a branch to an earlier
+instruction of the unit is a back-edge that charges the passes it repeats and
+leaves for the dispatcher at its target when the budget cannot pay, so a
+dispatch retires at most 4,096 instructions whatever a unit holds, and the
+ahead-of-time step returns at a back-edge's target. The accesses of adjacent
+instructions through one base register in one direction share one probe (a
+run, split at a back-edge's target; the helper runs its first access alone and
+the unit leaves), and SP's alignment is tested once on each path through a
+unit. The dispatcher
+links a unit's direct exits to the units they lead to, patching only `nop` to
+`b` words through the arena's writer, to a unit of the same mode; an indirect
+branch probes a table of targets keyed by address space and mode; a unit that
+holds SIMD&FP words tests at its entry that its dispatch set up the guest's
+vectors and, where it computes in floating point, its FP environment, and
+leaves before it ran anything when it did not, so a link or an indirect hit
+may enter it from a unit that set up less and the dispatcher enters it again;
+a change to guest code
+retires the units it touches and takes back the links to them; a full table
+of units recycles the cache when the next unit is compiled, and a full table
+of links at the next dispatch, each before any unit is entered. A
+load or store probes the TLB inline; a miss refills and resumes in the unit,
+a crossing or a fault takes the legacy terminal helper. Every dispatch holds
+the block store publication, so the store is no link requirement; while a
+reservation is held a unit with stores runs as the legacy tracked variant and
+one without runs alone, so the dispatcher decides the next. The
+table of the stubs' records is bounded by the arena's size, and a unit that
+would pass it stays on the backend above. The linking tables, the context the
+units reach through the frame and that table of records, at its capacity, are
+charged to the executor's budget, which is the legacy executor's: the code
+arena takes what they leave, and one whose budget cannot fund them beside the
+smallest code arena runs the legacy backend.
+Every other word, a guest in an SME mode, a single step and trapped floating
+point run on the legacy backend, which compiles a block from the PC that v2
+hands over; so does AArch32.
+
 ## Streaming mode
 
 The JIT follows the streaming-mode rules that the
@@ -228,6 +280,21 @@ family's lowering; these contracts span them.
   so a form of an extension the host lacks is UNDEFINED and never reaches the
   semantic library. It lowers the forms that are the host's own instruction
   (`a32_compiler_armv8.cpp`) and runs the rest in the semantic library.
+
+## Measurement build
+
+`-DUML_JIT_MEASUREMENT=ON` at configure compiles `jit_measurement.{hpp,cpp}`
+into the executor a product links: counters of the guest instructions each
+path retires (v2 units, legacy blocks, the ahead-of-time series and its
+steps), the cost of compiling on each backend, how often each table
+recycled the cache, and the links v2 made and refused (by whether the
+target is of another mode), the indirect misses and the (estimated) exits at
+a unit's entry test, with a reporter that writes their sum over the process's
+executors to stderr as one `JITMEAS` line every ten seconds and at exit. It
+is the build for a phone measurement and holds no test hook.
+`scripts/check-no-aot-diagnostics.py` refuses it in every package that does
+not name it (`package-ios-frameworks.sh --jit-measurement`), the Andarium
+archive and the XCFrameworks included.
 
 ## Build and test
 
