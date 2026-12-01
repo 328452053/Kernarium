@@ -293,9 +293,14 @@ family's lowering; these contracts span them.
   tracked-store variant, a single instruction) loads at first use and writes
   back at every exit.
 - At the start of a block a load-exclusive, up to four register instructions
-  (flag-setting forms and ADC, SBC and RSC included) and the store-exclusive on
-  the same address become one host load-exclusive and store-exclusive, so the
-  guest's monitor is the host's; a doubleword run (LDREXD with STREXD) uses a
+  (flag-setting forms and ADC, SBC and RSC included), conditional branches
+  that leave the run (to code after it or before it, as a compare-and-swap's
+  out-of-line failure path is placed), a DMB, and the store-exclusive on the
+  same address become one host load-exclusive and store-exclusive, so the
+  guest's monitor is the host's. The DMB is no instruction of the host pair (a
+  barrier inside it may end the monitor): the store becomes a store-release,
+  and the barrier follows it, a full one or a store barrier by the guest's
+  option; a doubleword run (LDREXD with STREXD) uses a
   host exclusive pair, and LDREXD followed by CLREX is one atomic host load that
   opens no reservation. The tracked-store variant fuses the same runs in a
   window of scratch hosts (`a32_compiler_exclusive.cpp` says what fuses and

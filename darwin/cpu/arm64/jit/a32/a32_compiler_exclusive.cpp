@@ -13,9 +13,12 @@
 //
 // A STREX under a condition (STREXEQ after a CMP, the compare-and-swap
 // idiom) tests the host flags the run's CMP, or a flag-setting ADDS, SUBS,
-// MOVS or logical operation, left, and a conditional forward
-// branch or CBZ/CBNZ between the two (the other compare-and-swap and
-// try-lock idiom, LDREX, CMP, BNE out, STREX) tests them too. An ADC, SBC or
+// MOVS or logical operation, left, and a conditional branch (to code before or
+// after the run) or CBZ/CBNZ between the two (the other compare-and-swap and
+// try-lock idiom, LDREX, CMP, BNE out, STREX) tests them too. A DMB between
+// the two (an acquire-release compare-and-swap) runs as a store-release and a
+// barrier after the store: a barrier inside the host pair may end its
+// monitor, and the two keep the barrier's order on both sides. An ADC, SBC or
 // RSC reads the carry the run's own flag-setting instruction left, or the
 // guest's, loaded before the monitor. When the branch is taken or the
 // store's condition fails, the run is discarded as if it had not started: the
@@ -84,6 +87,9 @@ std::size_t A32Compiler::try_fuse_exclusive() {
   bool flags_first = false;
   bool reads_old_flags = false;
   bool leaves = false;
+  // A barrier between the load and the store (see the store's emission).
+  bool barrier_full = false;
+  bool barrier_store = false;
   for (std::size_t index = 1; index < block_.size() &&
                               index <= maximum_interval + 1U; ++index) {
     const auto &d = block_[index];
@@ -106,7 +112,13 @@ std::size_t A32Compiler::try_fuse_exclusive() {
     // A register-only operation: no register-controlled shift, no carry
     // input, no PC, and the base is never rewritten.
     const auto &o = inst.operands;
-    if (continues_past(inst)) {
+    if (info.op == Op::dmb) {
+      if (inst.cond < 14U)
+        return 0;
+      ((inst.word & 3U) == 2U ? barrier_store : barrier_full) = true;
+      continue;
+    }
+    if (conditional_branch(inst)) {
       // The taken arm leaves the run: a B reads the flags, so a compare must
       // have set them in the run or they are loaded before it starts.
       leaves = true;
@@ -174,7 +186,9 @@ std::size_t A32Compiler::try_fuse_exclusive() {
     const auto &inst = block_[index].inst;
     const auto info = op_info(inst.form);
     const auto &o = inst.operands;
-    if (continues_past(inst)) {
+    if (info.op == Op::dmb)
+      continue;
+    if (conditional_branch(inst)) {
       if (info.op != Op::b)
         need(static_cast<unsigned>(o.n));
       continue;
@@ -245,7 +259,9 @@ std::size_t A32Compiler::try_fuse_exclusive() {
     const auto &inst = block_[index].inst;
     const auto info = op_info(inst.form);
     const auto &o = inst.operands;
-    if (continues_past(inst)) {
+    if (info.op == Op::dmb)
+      continue;
+    if (conditional_branch(inst)) {
       if (info.op != Op::b)
         preload(static_cast<unsigned>(o.n));
       continue;
@@ -283,7 +299,9 @@ std::size_t A32Compiler::try_fuse_exclusive() {
   link_target_safe_ = !exits && gprs_kept_across_links();
   count_ = 1;
   for (; count_ < store_index; ++count_) {
-    if (continues_past(cur().inst))
+    if (op_info(cur().inst.form).op == Op::dmb)
+      continue;
+    if (conditional_branch(cur().inst))
       emit_run_exit_branch(rollback);
     else
       (void)emit_operation();
@@ -292,14 +310,24 @@ std::size_t A32Compiler::try_fuse_exclusive() {
     emitter_.branch_condition(rollback, block_[store_index].inst.cond ^ 1U);
   mark_direct_memory_write();
   const auto source = read_native_gpr(store.t, false, fallback_m);
+  /* A barrier between the load and the store orders what comes before it
+   * ahead of the store and of everything after. The host pair holds none (a
+   * barrier inside it may end the monitor): the store is a store-release,
+   * which orders what comes before it, and the barrier follows it, which
+   * orders the store and what comes after as the guest's did. */
+  const bool release = store.release || barrier_full || barrier_store;
   if (pair) {
     const auto source_high = read_native_gpr(store.t2, false, fallback_m);
     emit(enc::stxp_w(status.host, source.host, source_high.host, host_address,
-                     store.release));
+                     release));
   } else {
     emit(enc::stxr(size_field(bytes), status.host, source.host, host_address,
-                   store.release));
+                   release));
   }
+  if (barrier_full)
+    emit(enc::dmb_ish());
+  else if (barrier_store)
+    emit(enc::dmb_ishst());
   commit_native_gpr(status, store.d, false);
   if (track_direct_stores_) {
     // The store's range is recorded at the store's own index (count_), and
