@@ -21,7 +21,9 @@ The runner reads the tool's lines and fails when:
   tests/tooling/android/test_rgb888_runner.py pins both);
 - any check line says FAIL, or a check that this runner requires has no line
   (a tool that stops early, or that no longer prints a check, is not a proof);
-- the last line's counts do not match the lines.
+- the last line's counts do not match the lines;
+- the output does not end with exactly one exit marker after the last line (the
+  shell wrapper appends it), or adb itself exits non-zero.
 
 The guest is the release on a fresh data disk, started with the macOS launcher
 (tools/boot_android.py), or any running guest named by --serial. Every wait has
@@ -63,6 +65,7 @@ SIZE_CHECKS = ("supported", "allocated", "described", "texture-format", "framebu
                "framebuffer-renderbuffer", "alpha-clear", "alpha-sampled", "upload", "copy", "lock-refused")
 GLOBAL_CHECKS = ("gpu-cpu-refused", "cpu-only-unsupported", "overlay-allocates")
 
+EXIT_LINE = re.compile(re.escape(EXIT_MARKER) + r"(\d+)")
 CHECK_LINE = re.compile(r"^(PASS|FAIL) ([a-z][a-z0-9-]*)(?:: (.+))?$")
 NOTE_LINE = re.compile(r"^  \S")
 FINAL_LINE = re.compile(r"^(PASS|FAIL): (\d+) checks, (\d+) failed$")
@@ -95,8 +98,14 @@ def parse(output: str) -> Report:
     for number, line in enumerate(output.splitlines(), 1):
         if not line.strip():
             continue
+        if report.exit_status is not None:
+            # The marker is the terminal line: a second marker, or anything after it, is not the wrapper's output.
+            raise Failure(f"line {number} follows the exit marker: {line!r}")
         if line.startswith(EXIT_MARKER):
-            report.exit_status = int(line[len(EXIT_MARKER):])
+            marker = EXIT_LINE.fullmatch(line)
+            if not marker:
+                raise Failure(f"line {number} is a malformed exit marker: {line!r}")
+            report.exit_status = int(marker.group(1))
             continue
         if report.final is not None:
             raise Failure(f"line {number} follows the last line: {line!r}")
@@ -167,6 +176,9 @@ def run_tool(device: guest_proc.Device) -> Report:
     print(result.stdout, end="" if result.stdout.endswith("\n") else "\n")
     if result.stderr.strip():
         print("stderr:\n" + result.stderr.strip(), file=sys.stderr)
+    if result.returncode != 0:
+        # The tool's own status is the marker's; a non-zero adb status is adb's (device gone, transport error).
+        raise Failure(f"adb shell exited {result.returncode}: {result.stderr.strip()[-300:]}")
     return parse(result.stdout)
 
 

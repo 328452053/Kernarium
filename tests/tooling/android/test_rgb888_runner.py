@@ -15,9 +15,12 @@ from __future__ import annotations
 
 __import__("sys").dont_write_bytecode = True
 
+import contextlib
 import importlib.util
+import io
 from pathlib import Path
 import re
+import subprocess
 import sys
 import unittest
 
@@ -205,6 +208,78 @@ class ParseTests(unittest.TestCase):
     def test_notes_without_a_check_are_refused(self) -> None:
         with self.assertRaises(runner.Failure):
             runner.parse("".join(passing_output()) + "  a note\n" + final_line("PASS", 36, 0))
+
+
+class ExitMarkerTests(unittest.TestCase):
+    """The shell wrapper appends one marker after the tool's last line; nothing else may stand where it does."""
+
+    def test_two_markers_are_refused_whatever_their_order(self) -> None:
+        for first, second in ((1, 0), (0, 1), (0, 0)):
+            with self.subTest(first=first, second=second), self.assertRaises(runner.Failure):
+                runner.parse(passing_run(first) + f"{runner.EXIT_MARKER}{second}\n")
+
+    def test_a_marker_before_the_summary_is_refused(self) -> None:
+        lines = passing_output()
+        text = "".join(lines) + f"{runner.EXIT_MARKER}0\n" + final_line("PASS", len(lines), 0)
+        with self.assertRaises(runner.Failure):
+            runner.parse(text)
+
+    def test_a_marker_among_the_checks_is_refused(self) -> None:
+        lines = passing_output()
+        text = "".join(lines[:5]) + f"{runner.EXIT_MARKER}0\n" + "".join(lines[5:]) + final_line("PASS", len(lines), 0)
+        with self.assertRaises(runner.Failure):
+            runner.parse(text)
+
+    def test_nothing_may_follow_the_marker(self) -> None:
+        for extra in ("PASS supported-240x400\n", "  a note\n", "surprise\n"):
+            with self.subTest(extra=extra), self.assertRaises(runner.Failure):
+                runner.parse(passing_run() + extra)
+
+    def test_a_malformed_marker_is_refused(self) -> None:
+        for marker in (f"{runner.EXIT_MARKER}\n", f"{runner.EXIT_MARKER}x\n", f"{runner.EXIT_MARKER}0 0\n",
+                       f"{runner.EXIT_MARKER}-1\n"):
+            with self.subTest(marker=marker), self.assertRaises(runner.Failure):
+                runner.parse("".join(passing_output()) + final_line("PASS", 36, 0) + marker)
+
+    def test_no_marker_is_not_a_proof(self) -> None:
+        text = "".join(passing_output()) + final_line("PASS", 36, 0)
+        self.assertEqual(runner.evaluate(runner.parse(text)), ["the exit status of the tool was not read"])
+
+
+class AdbStatusTests(unittest.TestCase):
+    """run_tool reads the tool through adb; a failing adb is a failure whatever it printed."""
+
+    class Device:
+        serial = "127.0.0.1:1"
+
+        def __init__(self, output: str, returncode: int, stderr: str = "") -> None:
+            self.result = subprocess.CompletedProcess([], returncode, output, stderr)
+
+        def run(self, *arguments: str, timeout: int = 30) -> subprocess.CompletedProcess:
+            self.arguments = arguments
+            return self.result
+
+    def run_tool(self, device: "AdbStatusTests.Device") -> object:
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            return runner.run_tool(device)
+
+    def test_a_complete_run_with_a_zero_status_is_read(self) -> None:
+        device = self.Device(passing_run(), 0)
+        report = self.run_tool(device)
+        self.assertEqual(runner.evaluate(report), [])
+        self.assertEqual(device.arguments[:3], ("-s", "127.0.0.1:1", "shell"))
+        self.assertTrue(device.arguments[3].startswith(runner.TOOL))
+
+    def test_a_non_zero_adb_status_is_a_failure_even_for_a_complete_run(self) -> None:
+        for status in (1, 255):
+            with self.subTest(status=status), self.assertRaises(runner.Failure) as raised:
+                self.run_tool(self.Device(passing_run(), status, "error: device offline"))
+            self.assertIn(f"adb shell exited {status}", str(raised.exception))
+            self.assertIn("device offline", str(raised.exception))
+
+    def test_a_non_zero_adb_status_is_a_failure_with_no_output(self) -> None:
+        with self.assertRaises(runner.Failure):
+            self.run_tool(self.Device("", 1, "adb: no devices/emulators found"))
 
 
 if __name__ == "__main__":
