@@ -220,9 +220,13 @@ struct Decoded final {
 	if (word == 0xd500'401fU)
 		return host_has(ArmFeature::flag_m) ? data_processing({})
 						    : std::nullopt;
+	/* The guest is told of FlagM2 only with FlagM (ID_AA64ISAR0.TS is 2
+	 * only where FlagM is), so AXFLAG and XAFLAG need both bits. */
 	if (word == 0xd500'403fU || word == 0xd500'405fU)
-		return host_has(ArmFeature::flag_m2) ? data_processing({})
-						     : std::nullopt;
+		return host_has(ArmFeature::flag_m) &&
+				       host_has(ArmFeature::flag_m2)
+			       ? data_processing({})
+			       : std::nullopt;
 	if ((word & 0xffe0'7c10U) == 0xba00'0400U ||
 	    (word & 0xffff'bc1fU) == 0x3a00'080dU)
 		return host_has(ArmFeature::flag_m) ? data_processing({.rn = z})

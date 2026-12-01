@@ -399,11 +399,14 @@ void a_word_of_an_extension_is_lowered_where_the_host_has_it_and_illegal_where_n
 		bool vector{};
 		/* The word is of half precision: and so is the host's FP16. */
 		bool half{};
+		/* The word is of FlagM2, which the guest is told of only with
+		 * FlagM (ID_AA64ISAR0.TS is 2 only where FlagM is): both bits. */
+		bool with_flag_m{};
 	};
 	const Gated gated[] = {
 		{cfinv, ArmFeature::flag_m},
-		{xaflag, ArmFeature::flag_m2},
-		{axflag, ArmFeature::flag_m2},
+		{xaflag, ArmFeature::flag_m2, false, false, true},
+		{axflag, ArmFeature::flag_m2, false, false, true},
 		{rmif(3, 1, 5), ArmFeature::flag_m},
 		{setf(false, 3), ArmFeature::flag_m},
 		{setf(true, 24), ArmFeature::flag_m},
@@ -427,6 +430,7 @@ void a_word_of_an_extension_is_lowered_where_the_host_has_it_and_illegal_where_n
 		const bool runnable = (profile.supported & ~real.supported).none();
 		for (const auto &entry : gated) {
 			const bool has = profile.has(entry.feature) &&
+					 (!entry.with_flag_m || profile.has(ArmFeature::flag_m)) &&
 					 (!entry.vector || profile.advanced_simd) &&
 					 (!entry.half || profile.fp16);
 			require(v2::lowers(entry.word) == has);
