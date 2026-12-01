@@ -195,7 +195,7 @@ links a unit's direct exits to the units they lead to, patching only `nop` to
 `b` words through the arena's writer, to a unit of the same mode; an indirect
 branch probes a table of targets keyed by address space and mode; a unit that
 holds SIMD&FP words tests at its entry that its dispatch set up the guest's
-vectors and, where it computes in floating point, its FP environment, and
+vectors and, where a word reads FPCR or writes FPSR, its FP environment, and
 leaves before it ran anything when it did not, so a link or an indirect hit
 may enter it from a unit that set up less and the dispatcher enters it again;
 a change to guest code
@@ -225,6 +225,15 @@ units reach through the frame and that table of records, at its capacity, are
 charged to the executor's budget, which is the legacy executor's: the code
 arena takes what they leave, and one whose budget cannot fund them beside the
 smallest code arena runs the legacy backend.
+A SIMD&FP word needs the environment unless `v2_fp.cpp` lists its class as
+free of it: the moves and permutes of bits, the integer arithmetic, compares,
+reductions and shifts that do not saturate, the dot products and matrix
+multiplies of 8-bit integers, the polynomial and cryptographic transforms and
+the modified immediates, which need the vectors alone. The saturating words set
+FPSR.QC, and FABS, FNEG, BFCVT and every word that rounds, compares or converts
+as floating point read the FPCR (its AH and NEP bits change what even a
+negation leaves), so a class that is not listed, including one that a later
+change to the decoder adds, is a user of the environment.
 Every other word, a guest in an SME mode, a single step and trapped floating
 point run on the legacy backend, which compiles a block from the PC that v2
 hands over; so does AArch32.

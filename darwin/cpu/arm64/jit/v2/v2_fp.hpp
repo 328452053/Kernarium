@@ -23,6 +23,14 @@ struct FpForm final {
 	 * the destination (Rd); register 31 is the zero register in both. */
 	enum class General : std::uint8_t { none, source, destination };
 	General general{General::none};
+	/* Whether the word reads FPCR or writes FPSR (the rounding and flush
+	 * modes, the default NaN, FPCR.AH and NEP, the cumulative exception
+	 * flags and QC), and so needs the guest's FP environment live in the
+	 * host's registers. The word that does not (a bitwise, move, permute or
+	 * integer arithmetic word that does not saturate, and the crypto words)
+	 * needs only the guest's vectors. Only the words decode_fp() proves
+	 * environment-free say false; one it cannot classify is a user. */
+	bool real_fp_env{true};
 };
 
 /* The form of `word` when v2 lowers it. The decision is the legacy backend's

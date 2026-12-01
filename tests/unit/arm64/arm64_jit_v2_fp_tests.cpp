@@ -10,10 +10,13 @@
 #include "arm64_jit_v2_rows.hpp"
 
 #include "cpu/arm64/detail/floating_complex.hpp"
+#include "cpu/arm64/floating_controls.hpp"
 #include "cpu/arm64/jit/v2/v2_compiler.hpp"
 #include "cpu/arm64/jit/v2/v2_fp.hpp"
+#include "cpu/engine_factory.hpp"
 
 #include <cstring>
+#include <span>
 
 using namespace uml::emulator::tests;
 
@@ -693,6 +696,524 @@ void the_access_lowering_decision_is_the_legacy_backends_over_the_class()
 	require(lowered != 0 && ordinary != 0);
 }
 
+
+/* ---- Which words need the guest's FP environment ----
+ *
+ * A unit that holds only words that read neither FPCR nor FPSR is entered
+ * with the guest's vectors and nothing more. A word that computes in
+ * floating point, or saturates, and was taken for one of them would run under
+ * the host's FPCR and leave its flags in the host's FPSR, which nothing
+ * commits: the guest's rounding mode is ignored and its status loses what the
+ * word raised. Silent, so the proof is a differential against the gadget
+ * engine, which models the guest's FPCR and FPSR in CpuState. */
+
+constexpr std::uint32_t branch_next = 0x1400'0001U;         // b .+4
+constexpr std::uint32_t mrs_fpsr_x9 = 0xd53b'4429U;         // mrs x9, fpsr
+constexpr std::uint32_t msr_fpsr_xzr = 0xd51b'443fU;        // msr fpsr, xzr
+
+/* The words of the stack that the programs use: v0 is loaded from its
+ * start, and the status each word left is stored from its 1 KiB mark. */
+constexpr unsigned stack_vector_offset = 0;
+constexpr unsigned stack_status_offset = 0x400;
+
+/* str x9, [sp, #0x400 + 8 * slot] */
+[[nodiscard]] constexpr std::uint32_t store_x9_to_stack(unsigned slot)
+{
+	return 0xf900'0000U | (((stack_status_offset / 8U) + slot) << 10U) |
+	       (31U << 5U) | 9U;
+}
+
+constexpr std::uint32_t load_q0_from_stack = 0x3dc0'03e0U; // ldr q0, [sp]
+
+/* The program that tests `words`: an integer unit that begins it, then for
+ * each word a unit of its own, and after it a unit that reads the guest's
+ * FPSR into memory and clears it. The status that a word raised is therefore
+ * read by a dispatch of its own, and what it left in the host's registers,
+ * or in the guest's, shows in the memory and not only in the final state: a
+ * read of FPSR in the unit of the word itself would make the unit one that
+ * needs the environment and hide the very error. */
+[[nodiscard]] std::vector<std::uint32_t> status_program(
+	std::span<const std::uint32_t> words, bool reload)
+{
+	std::vector<std::uint32_t> program{add_x0_one, branch_next};
+	for (std::size_t index = 0; index < words.size(); ++index) {
+		/* A word of a group finds v0 as the fill has it, whatever the
+		 * words before it wrote (SUQADD adds to it). */
+		if (reload)
+			program.push_back(load_q0_from_stack);
+		program.push_back(words[index]);
+		program.push_back(branch_next);
+		program.push_back(mrs_fpsr_x9);
+		program.push_back(store_x9_to_stack(static_cast<unsigned>(index)));
+		program.push_back(msr_fpsr_xzr);
+		program.push_back(branch_next);
+	}
+	program.push_back(svc);
+	return program;
+}
+
+/* The program on the gadget engine, which has no unit and no host
+ * environment of the guest's: from the same memory and state as the JIT's. */
+[[nodiscard]] Result run_gadgets(const Machine &machine, arm64::CpuState &cpu)
+{
+	/* The engine outlives the rows: one that a static destructor ran at exit
+	 * would find the static runtime's locks gone. */
+	static uml::cpu::CpuEngine *const engine =
+		uml::cpu::make_cpu_engine(uml::cpu::EngineKind::gadgets).release();
+	require(engine != nullptr);
+	StaticGuestMemory memory;
+	uml::cpu::ExecutionRequest request{
+		.cpu = cpu,
+		.memory = memory,
+		.translated_memory = &memory,
+		.generation = machine.generation(),
+		.instruction_budget = std::size_t{1} << 24,
+	};
+	const auto outcome = engine->run(request);
+	Result result;
+	result.event = outcome.reason == uml::cpu::ExitReason::system_call
+			       ? Event::system_call
+			       : Event::illegal_instruction;
+	result.executed = outcome.retired_instructions;
+	result.cpu = cpu;
+	result.data = machine.data();
+	result.code = machine.code();
+	return result;
+}
+
+/* The first thing in which two runs differ, or nothing. */
+[[nodiscard]] const char *difference(const Result &gadgets, const Result &v2)
+{
+	if (v2.event != gadgets.event)
+		return "event";
+	if (v2.executed != gadgets.executed)
+		return "retired";
+	if (v2.cpu.registers != gadgets.cpu.registers)
+		return "registers";
+	if (v2.cpu.nzcv != gadgets.cpu.nzcv)
+		return "nzcv";
+	if (v2.cpu.pc != gadgets.cpu.pc)
+		return "pc";
+	if (v2.cpu.fpcr != gadgets.cpu.fpcr)
+		return "fpcr";
+	if (v2.cpu.fpsr != gadgets.cpu.fpsr)
+		return "fpsr";
+	if (std::memcmp(v2.cpu.vectors.data(), gadgets.cpu.vectors.data(),
+			sizeof(v2.cpu.vectors)) != 0)
+		return "vectors";
+	if (v2.data != gadgets.data)
+		return "the status each word left";
+	return nullptr;
+}
+
+/* The vector files the words run on: the generator's with its corner
+ * values, one of lanes that saturate every integer width (and make the
+ * floating-point reading of them a huge or a NaN), and one of the floating
+ * point cases that raise each cumulative flag and need each rounding mode:
+ * signalling and quiet NaNs, infinities, denormals, the smallest normals,
+ * values that overflow, underflow and are inexact under a multiply. */
+void fill_vectors_for(arm64::CpuState &cpu, unsigned fill)
+{
+	fill_vectors(cpu);
+	if (fill == 0)
+		return;
+	const auto put = [&](unsigned index, std::uint64_t low, std::uint64_t high) {
+		std::memcpy(cpu.vectors[index].bytes.data(), &low, 8);
+		std::memcpy(cpu.vectors[index].bytes.data() + 8, &high, 8);
+	};
+	if (fill == 1) {
+		for (unsigned index = 0; index < 32; ++index) {
+			switch (index % 4U) {
+			case 0:
+				put(index, 0x7fff'ffff'7fff'ffffULL, 0x7fff'7fff'7fff'7fffULL);
+				break;
+			case 1:
+				put(index, 0x8000'0000'8000'0000ULL, 0x8000'8000'8000'8000ULL);
+				break;
+			case 2:
+				put(index, 0x7f7f'7f7f'ffff'ffffULL, 0x8080'8080'0000'0001ULL);
+				break;
+			default:
+				put(index, 0xffff'ffff'ffff'ffffULL, 0x7fff'ffff'ffff'ffffULL);
+				break;
+			}
+		}
+		return;
+	}
+	static constexpr std::uint64_t corners[]{
+		0x7ff0'0000'0000'0001ULL, /* a signalling NaN */
+		0x7ff8'0000'0000'0000ULL, /* the quiet NaN */
+		0x7ff0'0000'0000'0000ULL, /* +infinity */
+		0xfff0'0000'0000'0000ULL, /* -infinity */
+		0x0000'0000'0000'0001ULL, /* the smallest denormal */
+		0x000f'ffff'ffff'ffffULL, /* the largest denormal */
+		0x0010'0000'0000'0000ULL, /* the smallest normal */
+		0x3ff0'0000'0000'0000ULL, /* 1.0 */
+		0x400e'0000'0000'0000ULL, /* 3.75 */
+		0xc00c'0000'0000'0000ULL, /* -3.5 */
+		0x7fe0'0000'0000'0000ULL, /* huge: a square overflows */
+		0x2000'0000'0000'0000ULL, /* tiny: a square underflows */
+		0x3ff0'0000'0000'0001ULL, /* 1.0 + one ulp: a sum is inexact */
+		0x8000'0000'0000'0000ULL, /* -0.0 */
+		0x0000'0000'0000'0000ULL, /* +0.0: a quotient divides by zero */
+		0x4340'0000'3f80'0000ULL, /* 2^53, then 1.0f */
+	};
+	constexpr std::size_t count = sizeof(corners) / sizeof(corners[0]);
+	for (unsigned index = 0; index < 32; ++index)
+		put(index, corners[(index * 5U + 1U) % count],
+		    corners[(index * 3U + 7U) % count]);
+}
+
+/* The guest FPCRs the words run under: each rounding mode, flush to zero of
+ * single and double and of half precision, the default NaN, and the
+ * alternative half precision, and where the virtual CPU implements FEAT_AFP,
+ * FPCR.FIZ, AH and NEP (rows the host without it does not run). */
+[[nodiscard]] std::vector<std::uint32_t> guest_fpcrs()
+{
+	constexpr std::uint32_t flush = 1U << 24;
+	constexpr std::uint32_t default_nan = 1U << 25;
+	std::vector<std::uint32_t> list{
+		0,
+		flush,
+		1U << 22,
+		2U << 22,
+		3U << 22,
+		default_nan,
+		flush | default_nan | (3U << 22),
+		1U << 19,
+		flush | (1U << 19),
+		1U << 26,
+	};
+	if (arm64::implements_afp(uml::cpu::host_capabilities())) {
+		for (const std::uint32_t controls : {1U, 2U, 4U, 6U, 7U, 2U | flush})
+			list.push_back(controls);
+	}
+	return list;
+}
+
+/* Runs `words` under every FPCR and each fill, cold on a fresh JIT executor
+ * and on the gadget engine, and names the words whose status or result
+ * differs. A group that differs is run again a word at a time to name the
+ * culprits. Returns the number of runs. */
+std::size_t require_words_match_the_gadget_engine(
+	std::span<const std::uint32_t> candidates, const char *what, bool group)
+{
+	/* The words this host lowers: a word that needs a feature it lacks is
+	 * the legacy backend's, and has no unit to test. */
+	std::vector<std::uint32_t> lowered;
+	for (const auto word : candidates)
+		if (v2::decode_fp(word, uml::cpu::host_capabilities()))
+			lowered.push_back(word);
+	const std::span<const std::uint32_t> words{lowered};
+	std::size_t runs = 0;
+	for (const auto fpcr : guest_fpcrs()) {
+		for (unsigned fill = 0; fill < 3U; ++fill) {
+			const bool grouped = group;
+			const auto run_one = [&](std::span<const std::uint32_t> members) {
+				const auto program = status_program(members, grouped);
+				auto initial = fp_state(fpcr);
+				fill_vectors_for(initial, fill);
+				Machine gadget_machine{next_generation++, program};
+				Machine v2_machine{next_generation++, program};
+				for (auto *machine : {&gadget_machine, &v2_machine}) {
+					std::uint64_t half = 0;
+					for (unsigned part = 0; part < 2; ++part) {
+						std::memcpy(&half,
+							    initial.vectors[0].bytes.data() + 8U * part, 8);
+						machine->put_data64(0x800U + stack_vector_offset +
+									    8U * part,
+								    half);
+					}
+				}
+				auto gadget_cpu = initial;
+				const auto gadgets = run_gadgets(gadget_machine, gadget_cpu);
+				auto executor = make_executor(JitBackend::v2);
+				auto v2_cpu = initial;
+				const auto v2 = run(executor, v2_machine, v2_cpu, 1U << 14);
+				++runs;
+				return std::pair{difference(gadgets, v2), v2.v2_counts};
+			};
+			const auto [differs, counts] = run_one(words);
+			if (differs == nullptr) {
+				/* The words ran in units of v2's. */
+				require(counts.guest_instructions >= words.size());
+				continue;
+			}
+			std::fprintf(stderr, "%s: the groups differ in %s under FPCR %08x, fill %u\n",
+				     what, differs, fpcr, fill);
+			for (const auto word : words) {
+				const std::array<std::uint32_t, 1> single{word};
+				const auto [word_differs, ignored] = run_one(single);
+				(void)ignored;
+				if (word_differs != nullptr)
+					std::fprintf(stderr, "  %08x differs in %s\n", word,
+						     word_differs);
+			}
+			require(differs == nullptr);
+		}
+	}
+	return runs;
+}
+
+/* The words of the classes that v2 lowers and that need the environment: each
+ * of them is the only word of its unit, run under each FPCR from a cold
+ * dispatch that an integer unit began. SUQADD and USQADD saturate: a
+ * classification that took them for integer words loses QC. */
+const std::vector<std::uint32_t> &environment_user_words()
+{
+	static const std::vector<std::uint32_t> words = [] {
+		auto list = every_class();
+		list.pop_back();
+		for (const std::uint32_t word : {
+			     0x4e20'3820U, /* suqadd v0.16b, v1.16b */
+			     0x6e20'3820U, /* usqadd v0.16b, v1.16b */
+			     0x0e20'3820U, /* suqadd v0.8b, v1.8b */
+			     0x5e20'3820U, /* suqadd b0, b1 */
+			     0x7ee0'3820U, /* usqadd d0, d1 */
+			     0x4e60'3820U, /* suqadd v0.8h, v1.8h */
+			     0x6ea0'3820U, /* usqadd v0.4s, v1.4s */
+			     0x4ee0'7820U, /* sqabs v0.2d, v1.2d */
+			     0x6e20'7820U, /* sqneg v0.16b, v1.16b */
+			     0x4e21'4820U, /* sqxtn2 v0.16b, v1.8h */
+			     0x6e21'4820U, /* uqxtn2 v0.16b, v1.8h */
+			     0x6e21'2820U, /* sqxtun2 v0.16b, v1.8h */
+			     0x4e22'0c20U, /* sqadd v0.16b, v1.16b, v2.16b */
+			     0x6e22'0c20U, /* uqadd v0.16b, v1.16b, v2.16b */
+			     0x4e22'2c20U, /* sqsub v0.16b, v1.16b, v2.16b */
+			     0x4e22'4c20U, /* sqshl v0.16b, v1.16b, v2.16b */
+			     0x6e22'5c20U, /* uqrshl v0.16b, v1.16b, v2.16b */
+			     0x4ea2'b420U, /* sqdmulh v0.4s, v1.4s, v2.4s */
+			     0x6ea2'b420U, /* sqrdmulh v0.4s, v1.4s, v2.4s */
+			     0x6e82'8420U, /* sqrdmlah v0.4s, v1.4s, v2.4s */
+			     0x6e82'8c20U, /* sqrdmlsh v0.4s, v1.4s, v2.4s */
+			     0x6f82'd020U, /* sqrdmlah v0.4s, v1.4s, v2.s[0] */
+			     0x0ea2'9020U, /* sqdmlal v0.2d, v1.2s, v2.2s */
+			     0x0ea2'b020U, /* sqdmlsl v0.2d, v1.2s, v2.2s */
+			     0x0ea2'd020U, /* sqdmull v0.2d, v1.2s, v2.2s */
+			     0x4f82'b020U, /* sqdmull2 v0.2d, v1.4s, v2.s[0] */
+			     0x6f22'6420U, /* sqshlu v0.4s, v1.4s, #2 */
+			     0x4f22'7420U, /* sqshl v0.4s, v1.4s, #2 */
+			     0x2f1f'8420U, /* sqshrun v0.4h, v1.4s, #1 */
+			     0x2f1f'8c20U, /* sqrshrun v0.4h, v1.4s, #1 */
+			     0x0f1f'9420U, /* sqshrn v0.4h, v1.4s, #1 */
+			     0x6f1f'9c20U, /* uqrshrn2 */
+			     0x5f1f'9420U, /* sqshrn h0, s1, #1 */
+			     0x1e60'c020U, /* fabs d0, d1 */
+			     0x1e61'4020U, /* fneg d0, d1 */
+			     0x1e63'4020U, /* bfcvt h0, s1 */
+			     0x0ea1'6820U, /* bfcvtn v0.4h, v1.4s */
+			 })
+			list.push_back(word);
+		return list;
+	}();
+	return words;
+}
+
+/* Every word that needs the environment, in a unit of its own, matches the
+ * gadget engine under each FPCR from a cold, integer-entered dispatch, and
+ * the guest's FPSR as it reads in a dispatch after it. */
+void each_word_that_needs_the_environment_matches_the_gadget_engine()
+{
+	const auto &words = environment_user_words();
+	std::size_t runs = 0;
+	for (const auto &word : words)
+		runs += require_words_match_the_gadget_engine(
+			std::span{&word, 1}, "users", false);
+	std::fprintf(stderr, "users: %zu words, %zu runs\n", words.size(), runs);
+}
+
+/* The decoder's own table of representatives: a word that reads FPCR or
+ * writes FPSR is a user, and the words that are bits, moves, permutes and
+ * integer arithmetic that does not saturate are not. */
+void the_classification_names_the_users_of_the_environment()
+{
+	struct Row final {
+		std::uint32_t word;
+		bool user;
+	};
+	const Row rows[]{
+		/* Users: floating point, in every form that computes. */
+		{0x1e62'2820, true},   // fadd d0, d1, d2
+		{0x4e22'd420, true},   // fadd v0.4s, v1.4s, v2.4s
+		{0x1e60'c2f6, true},   // fabs d22, d23 (FPCR.AH and NEP change it)
+		{0x4ee0'f8a4, true},   // fabs v4.2d, v5.2d
+		{0x1e21'4338, true},   // fneg s24, s25
+		{0x1e63'4020, true},   // bfcvt h0, s1
+		{0x1e68'bce6, true},   // fcsel d6, d7, d8, lt (not proven free)
+		{0x1e20'418b, true},   // fmov s11, s12
+		{0x1e6e'100a, true},   // fmov d10, #1.0
+		{0x1e61'2000, true},   // fcmp d0, d1
+		{0x1e38'0020, true},   // fcvtzs w0, s1
+		{0x1e22'0064, true},   // scvtf s4, w3
+		{0x4ea1'db38, true},   // frecpe v24.4s, v25.4s
+		{0x6e30'fa51, true},   // fmaxv s17, v18.4s
+		/* Users: the words that saturate set FPSR.QC. */
+		{0x4e20'3820, true},   // suqadd v0.16b, v1.16b
+		{0x6e20'3820, true},   // usqadd v0.16b, v1.16b
+		{0x5e20'3820, true},   // suqadd b0, b1
+		{0x4e20'7820, true},   // sqabs v0.16b, v1.16b
+		{0x6e20'7820, true},   // sqneg v0.16b, v1.16b
+		{0x0e21'4820, true},   // sqxtn v0.8b, v1.8h
+		{0x2e21'4820, true},   // uqxtn v0.8b, v1.8h
+		{0x2e21'2820, true},   // sqxtun v0.8b, v1.8h
+		{0x4eac'0d6a, true},   // sqadd v10.4s, v11.4s, v12.4s
+		{0x7e2f'0dcd, true},   // uqadd b13, b14, b15
+		{0x4ea2'2c20, true},   // sqsub v0.4s, v1.4s, v2.4s
+		{0x4ea2'4c20, true},   // sqshl v0.4s, v1.4s, v2.4s
+		{0x4ea2'5c20, true},   // sqrshl v0.4s, v1.4s, v2.4s
+		{0x6eb2'b630, true},   // sqrdmulh v16.4s, v17.4s, v18.4s
+		{0x4ea2'b420, true},   // sqdmulh v0.4s, v1.4s, v2.4s
+		{0x6e82'8420, true},   // sqrdmlah v0.4s, v1.4s, v2.4s
+		{0x0ea2'9020, true},   // sqdmlal v0.2d, v1.2s, v2.2s
+		{0x0f1f'9420, true},   // sqshrn v0.4h, v1.4s, #1
+		{0x4f22'7420, true},   // sqshl v0.4s, v1.4s, #2
+		{0x6f22'6420, true},   // sqshlu v0.4s, v1.4s, #2
+		/* Not users: bits, moves, permutes, integer arithmetic. */
+		{0x4e22'8420, false},  // add v0.16b, v1.16b, v2.16b
+		{0x4ea6'9ca4, false},  // mul v4.4s, v5.4s, v6.4s
+		{0x4e29'1d07, false},  // and v7.16b, v8.16b, v9.16b
+		{0x6e75'1e93, false},  // bsl v19.16b, v20.16b, v21.16b
+		{0x6eb8'8ef6, false},  // cmeq v22.4s, v23.4s, v24.4s
+		{0x4f23'57fe, false},  // shl v30.4s, v31.4s, #3
+		{0x6f79'0420, false},  // ushr v0.2d, v1.2d, #7
+		{0x0f0c'8528, false},  // shrn v8.8b, v9.8h, #4
+		{0x4e31'ba93, false},  // addv b19, v20.16b
+		{0x4ea0'bb17, false},  // abs v23.4s, v24.4s
+		{0x4e20'5b9b, false},  // cnt v27.16b, v28.16b
+		{0x0e21'281f, false},  // xtn v31.8b, v0.8h
+		{0x0ea5'0083, false},  // saddl v3.2d, v4.2s, v5.2s
+		{0x4e8e'39ac, false},  // zip1 v12.4s, v13.4s, v14.4s
+		{0x6e17'2ad5, false},  // ext v21.16b, v22.16b, v23.16b, #5
+		{0x4e1b'2338, false},  // tbl v24.16b, {v25.16b, v26.16b}, v27.16b
+		{0x4e04'0c3c, false},  // dup v28.4s, w1
+		{0x4e0c'1c5f, false},  // ins v31.s[1], w2
+		{0x0e07'3c43, false},  // umov w3, v2.b[3]
+		{0x6f03'f606, false},  // fmov v6.2d, #1.0 (it writes bits)
+		{0x4f07'07e4, false},  // movi v4.4s, #0xff
+		{0x9e66'0105, false},  // fmov x5, d8
+		{0x9e67'00c9, false},  // fmov d9, x6
+		{0x0ef1'e20f, false},  // pmull v15.1q, v16.1d, v17.1d
+		{0x4e28'4a72, false},  // aese v18.16b, v19.16b
+		{0x5e16'42b4, false},  // sha256h q20, q21, v22.4s
+		{0x4ea1'c820, false},  // urecpe v0.4s, v1.4s
+	};
+	const auto host = uml::cpu::host_capabilities();
+	for (const auto &row : rows) {
+		const auto form = v2::decode_fp(row.word, host);
+		if (!form) {
+			std::fprintf(stderr, "%08x is not lowered on this host\n", row.word);
+			continue;
+		}
+		if (form->real_fp_env != row.user)
+			std::fprintf(stderr, "%08x: user %d, expected %d\n", row.word,
+				     form->real_fp_env, row.user);
+		require(form->real_fp_env == row.user);
+		/* The unit that lowers it asks its dispatch for the environment
+		 * exactly when the word is a user, and for the vectors always. */
+		v2::UnitBuilder unit{code_base, 1};
+		unit.reserve_entry_test();
+		unit.begin_instruction(0);
+		v2::lower_fp(unit, row.word, *form);
+		require(unit.ok());
+		require(unit.uses_vectors());
+		require(unit.uses_fp_environment() == row.user);
+	}
+}
+
+/* The words of the extensions that this host may lack (BFloat16, the 8-bit
+ * integer matrix multiplies, the dot products, the half-precision fused
+ * multiplies, the rounding doubling multiply-adds), classified on a host that
+ * has them. The 8-bit integer dots and matrix multiplies need nothing of the
+ * environment, and the BFloat16 words, which round, are users: the by-element
+ * BFDOT shares its opcode with SUDOT and USDOT and differs in the size. */
+void the_classification_of_the_extension_words_is_the_documented_one()
+{
+	using Feature = uml::cpu::ArmFeature;
+	auto host = uml::cpu::host_capabilities();
+	host.floating_point = true;
+	host.advanced_simd = true;
+	host.fp16 = true;
+	for (const auto feature : {Feature::bf16, Feature::i8mm, Feature::dotprod,
+				   Feature::rdm, Feature::fhm})
+		host.supported.set(static_cast<std::size_t>(feature));
+	struct Row final {
+		std::uint32_t word;
+		bool user;
+	};
+	const Row rows[]{
+		{0x4f42'f020, true},   // bfdot v0.4s, v1.8h, v2.2h[0]
+		{0x6e42'fc20, true},   // bfdot v0.4s, v1.8h, v2.8h
+		{0x6e42'ec20, true},   // bfmmla v0.4s, v1.8h, v2.8h
+		{0x2ec2'fc20, true},   // bfmlalb v0.4s, v1.8h, v2.8h
+		{0x4fd2'f020, true},   // bfmlalt v0.4s, v1.8h, v2.h[1]
+		{0x0e22'ec20, true},   // fmlal v0.2s, v1.2h, v2.2h
+		{0x6ea2'cc20, true},   // fmlsl2 v0.4s, v1.4h, v2.4h
+		{0x0f82'0020, true},   // fmlal v0.2s, v1.2h, v2.h[0]
+		{0x6e82'8420, true},   // sqrdmlah v0.4s, v1.4s, v2.4s
+		{0x4fa2'c020, true},   // sqdmulh v0.4s, v1.4s, v2.s[1]
+		{0x4fa2'1020, true},   // fmla v0.4s, v1.4s, v2.s[1]
+		{0x4e82'9420, false},  // sdot v0.4s, v1.16b, v2.16b
+		{0x4f82'e020, false},  // sdot v0.4s, v1.16b, v2.4b[0]
+		{0x4e82'9c20, false},  // usdot v0.4s, v1.16b, v2.16b
+		{0x4f82'f020, false},  // usdot v0.4s, v1.16b, v2.4b[0]
+		{0x4f02'f020, false},  // sudot v0.4s, v1.16b, v2.4b[0]
+		{0x4e82'a420, false},  // smmla v0.4s, v1.16b, v2.16b
+		{0x6e82'a420, false},  // ummla v0.4s, v1.16b, v2.16b
+		{0x4e82'ac20, false},  // usmmla v0.4s, v1.16b, v2.16b
+		{0x6fa2'0020, false},  // mla v0.4s, v1.4s, v2.s[1]
+	};
+	for (const auto &row : rows) {
+		const auto form = v2::decode_fp(row.word, host);
+		require(form.has_value());
+		if (form->real_fp_env != row.user)
+			std::fprintf(stderr, "%08x: user %d, expected %d\n", row.word,
+				     form->real_fp_env, row.user);
+		require(form->real_fp_env == row.user);
+	}
+}
+
+/* The words the decoder lowers, in the classes that need nothing of the
+ * environment, over the whole encoding space of the classes: bits 31 to 10 in
+ * every combination, with the destination v0 and the source v1. The low
+ * three bits of the field that is Rm in most classes (and an immediate's
+ * low bits in the others) take the values 0 and 1: v1 is the register the
+ * fills give the saturating values, so the word that takes it for both its
+ * operands saturates where it can. */
+[[nodiscard]] std::vector<std::uint32_t> environment_free_words()
+{
+	const auto host = uml::cpu::host_capabilities();
+	std::vector<std::uint32_t> words;
+	for (std::uint64_t fields = 0; fields < (std::uint64_t{1} << 22); ++fields) {
+		const auto word = static_cast<std::uint32_t>(fields << 10U) | (1U << 5U);
+		if (((word >> 16) & 7U) > 1U)
+			continue;
+		if ((word & 0x0e00'0000U) != 0x0e00'0000U &&
+		    (word & 0xff00'0000U) != 0xce00'0000U)
+			continue;
+		const auto form = v2::decode_fp(word, host);
+		if (form && !form->real_fp_env)
+			words.push_back(word);
+	}
+	return words;
+}
+
+/* The proof of the table: every word of the environment-free classes, from
+ * the whole encoding space, runs as the only word of its unit under every
+ * FPCR with inputs that saturate and inputs that raise each flag, and the
+ * guest's FPSR and the vectors it leaves are the gadget engine's. */
+void each_environment_free_word_matches_the_gadget_engine()
+{
+	const auto words = environment_free_words();
+	require(words.size() > 500);
+	std::size_t runs = 0;
+	for (std::size_t first = 0; first < words.size(); first += 24) {
+		const auto count = std::min<std::size_t>(24, words.size() - first);
+		runs += require_words_match_the_gadget_engine(
+			std::span{words}.subspan(first, count), "free", true);
+	}
+	std::fprintf(stderr, "free: %zu words, %zu runs\n", words.size(), runs);
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -715,6 +1236,10 @@ int main(int argc, char **argv)
 	ROW(a_unit_with_simd_stores_is_tracked_while_a_reservation_is_held);
 	ROW(the_lowering_decision_is_the_legacy_backends_over_the_class);
 	ROW(the_access_lowering_decision_is_the_legacy_backends_over_the_class);
+	ROW(the_classification_names_the_users_of_the_environment);
+	ROW(the_classification_of_the_extension_words_is_the_documented_one);
+	ROW(each_word_that_needs_the_environment_matches_the_gadget_engine);
+	ROW(each_environment_free_word_matches_the_gadget_engine);
 	if (rows_run == 0) {
 		std::fprintf(stderr, "no row matches \"%s\"\n", only_row);
 		return 1;
