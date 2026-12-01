@@ -1985,7 +1985,8 @@ public:
 				 * mapping miss either finishes before this lock is acquired
 				 * or observes the new entry after the lock is released.
 				 * Avoid stopping every sibling vCPU for ordinary first-touch
-				 * demand paging.
+				 * demand paging; apply_batch_locked() then leaves the
+				 * mapping sequence alone too, so no sibling reconciles.
 				 */
 				apply_batch_locked(*state, batch.operations);
 			} else {
@@ -2509,9 +2510,38 @@ private:
 			return;
 
 		reserve_planned_pages(state, pages);
+		if (publishes_no_present_page(pages, changes)) {
+			/* Pages appear where none was: nothing a translation can hold
+			 * is replaced or removed, and no code changes, so the mapping
+			 * sequence and its history have nothing to retire for any
+			 * reader. Every cache of the sequence holds translations of
+			 * pages that were there (never the absence of one), which this
+			 * leaves right, and a vCPU that faulted on such a page asks
+			 * again. Not moving the sequence spares every sibling vCPU the
+			 * reconcile under the shared lock, and its caches the retire,
+			 * for what is ordinary first-touch demand paging. */
+			commit_planned_pages(state, pages);
+			return;
+		}
 		PendingMappingChanges pending{state, changes};
 		commit_planned_pages(state, pages);
 		pending.commit();
+	}
+
+	/* Whether a batch's plan changes no page that was present before it and
+	 * no code: every page it changes was absent, and so stays or becomes
+	 * mapped as the batch left it. */
+	[[nodiscard]] static bool publishes_no_present_page(
+		std::span<const PlannedMappingPage> pages,
+		std::span<const MappingChangePlan> changes) noexcept
+	{
+		for (const auto &change : changes)
+			if (!change.code.empty())
+				return false;
+		for (const auto &page : pages)
+			if (page.original && !same_mapping(page.original, page.final))
+				return false;
+		return true;
 	}
 
 	void map_locked(GenerationState &state, std::uint64_t address,
