@@ -105,7 +105,10 @@ guest RAM sizes (`G_max(v)`, conservative and default RAM, and host ceilings),
 shared by the runtime, loader and iOS apps. On iOS apps signed without Extended
 Virtual Addressing, the loader measures available contiguous address space at
 launch (`platform/apple/os_address_space.hpp`,
-`platform/apple/os_process_entitlements.hpp`) and bounds the ceiling accordingly.
+`platform/apple/os_process_entitlements.hpp`) and bounds the ceiling accordingly;
+a limited address space offers no more than 1536 MiB
+(`limited_address_space_guest_memory_maximum_mib`), and a saved guest above it is
+taken down to it when it loads.
 The application vCPU default and limit (`application_vcpu_limit`) is physical
 cores capped at 8 (`emulator/src/options.hpp`; explicit `ncpus=` on macOS
 launchers overrides).

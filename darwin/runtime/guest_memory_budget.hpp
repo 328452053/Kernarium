@@ -50,7 +50,9 @@
  * alone, and answers every size, default and bound from the resulting
  * ceiling; every other process is answered as it was before. A process with no
  * room for even the smallest guest's window has a ceiling of zero: it admits
- * no size, offers none and has no default, and a start there is refused.
+ * no size, offers none and has no default, and a start there is refused. One
+ * whose run holds a guest is held to the lesser of that and
+ * limited_address_space_guest_memory_maximum_mib, whatever the run holds.
  *
  * Header-only and standard library only, so the application's loader includes
  * it too and answers the settings without the runtime, which is loaded once
@@ -135,6 +137,17 @@ inline constexpr std::uint64_t native_window_fixed_bytes =
  * host makes once the guest runs. A process that finds neither ends. */
 inline constexpr std::uint64_t address_space_reserve_bytes =
 	::uml::memory::device_heap_region_bytes + (std::uint64_t{64} << 20);
+
+/* The most guest RAM, in MiB, a process whose address space is limited (it has
+ * a measured run, platform::os_limited_free_address_run) offers and admits
+ * whatever its run holds a window of: the offered maximum, the default and
+ * every other size follow the lesser of this and the run's own figure
+ * (address_space_guest_memory_mib). The libraries the process loads after the
+ * run is measured and the mappings the host makes while a guest runs take the
+ * room that a larger window leaves in a run of a few GiB. Every other process
+ * is answered as it was before. */
+inline constexpr std::uint32_t limited_address_space_guest_memory_maximum_mib =
+	1536;
 
 /* The default guest RAM of a new guest: a multiple of 512 MiB within this
  * range (default_guest_memory_mib). Its top is no cap on what is offered: it
@@ -421,13 +434,21 @@ measured_address_space_guest_memory_mib(
 	std::uint64_t address_space_bytes = 0) noexcept
 {
 	/* A macOS window is a reservation at an address of its own in the 128 TiB
-	 * range, not in a run of what the system left free. */
+	 * range, not in a run of what the system left free. A run that was
+	 * measured is a limited address space: the most it is offered is the
+	 * lesser of what it holds and
+	 * limited_address_space_guest_memory_maximum_mib, and none (zero) stays
+	 * none. */
+	const bool measured = !macos_window && address_space_bytes != 0;
+	const std::uint32_t address_space_mib = macos_window ?
+		guest_memory_range_maximum_mib :
+		measured ? std::min(address_space_guest_memory_mib(address_space_bytes),
+				limited_address_space_guest_memory_maximum_mib) :
+			address_space_guest_memory_mib(address_space_bytes);
 	return guest_memory_ceiling_mib(macos_window ?
 			guest_memory_range_maximum_mib :
 			device_window_guest_memory_maximum_mib,
-		physical_memory,
-		macos_window ? guest_memory_range_maximum_mib :
-			address_space_guest_memory_mib(address_space_bytes));
+		physical_memory, address_space_mib);
 }
 
 /* Whether a run starts a guest of `mib` MiB under the ceiling `ceiling_mib`:
