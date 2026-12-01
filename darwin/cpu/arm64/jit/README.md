@@ -337,7 +337,8 @@ family's lowering; these contracts span them.
   `jit_compiler_families.hpp`). A linked translation keeps them there from
   block to block: the registers are loaded before the block's internal entry,
   which only the executor reaches, a link leaves them in their hosts, and every
-  return to the executor, a refused link included, writes all fifteen back.
+  return to the executor, a refused link included, writes all fifteen back
+  (by one subroutine of the translation, entered with `bl`).
   Link sequences therefore use x10 and x11, and no lowering may use a host
   register of a core register as scratch. An unlinked translation (the
   tracked-store variant, a single instruction) loads at first use and writes
@@ -363,12 +364,20 @@ family's lowering; these contracts span them.
   semantic library never runs inside the publication, since its helper waits
   for every other vCPU's: the block ends (`deferred_exclusive_instruction`) and
   the executor runs the instruction once the publication has ended.
-- What the lowering declines leaves the block through
-  `uml_arm64_jit_a32_execute`, a terminal helper that runs the one instruction
-  in the AArch32 semantic library over the TLB, with the library's fault
-  ordering. An entry in the middle of an IT block and a single step run one
-  instruction in the single-instruction arena, with the IT state the exit
-  recorded.
+- What the lowering declines, and an access that cannot translate, leaves the
+  block through `uml_arm64_jit_a32_execute`, a terminal helper that runs the
+  one instruction in the AArch32 semantic library over the TLB, with the
+  library's fault ordering. The translation makes one call of it
+  (`uml_arm64_jit_a32_execute_in_block`) for all its slow paths, each passing
+  its instruction, key, ITSTATE and retired count. An entry in the middle of an
+  IT block and a single step run one instruction in the single-instruction
+  arena, with the IT state the exit recorded.
+- A translation's other out-of-line code is shared the same way. A TLB refill
+  is one tail for reads and one for writes, entered with `bl` with the guest
+  address in x1 and the TLB in x14, which returns the host pointer in x0 (zero
+  for a fault) and changes no flag. Translations are entered and left through
+  `uml_arm64_jit_a32_enter`, `_enter_kept` and `_leave` (`jit_a32_frame.S`),
+  except in an SME host mode, which keeps its inline frame.
 - VFP and Advanced SIMD keep Q0-Q15 in the A64 compiler's vector residency, and
   the switches between the guest's FPCR and the Standard FPSCR value follow the
   [gadget engine's rule](../gadgets/README.md#aarch32). The executor installs

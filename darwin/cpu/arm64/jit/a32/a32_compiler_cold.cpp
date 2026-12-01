@@ -137,6 +137,16 @@ void A32Compiler::emit_shared_tails() {
     emit(0xd65f'03c0U); // ret
     counted(3U + static_cast<std::size_t>(ColdPath::Kind::branch), first);
   }
+  /* The refill tails (one a kind of access) are an interface other code
+   * builds on, so it stays as it is: a path enters one with `bl`, with the
+   * guest address in x1 and the TLB in x14, and the tail returns to it with
+   * the host pointer in x0, or zero for a fault. It changes no flag and no
+   * register that holds a value of the translation: the bridge it jumps to
+   * (jit_tlb_translate.S) names the scratch registers it clobbers, and the
+   * link register is the caller's `bl` (x30 holds no value in a translation's
+   * body). The access kind is the tail's, which a caller picks by which it
+   * calls. A path that probes a group of accesses calls the tail of the
+   * access that missed and no other. */
   for (unsigned write = 0; write < 2U; ++write) {
     if (!refill_tail_[write])
       continue;
