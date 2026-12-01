@@ -1129,11 +1129,57 @@ void a_unit_that_holds_the_vectors_needs_the_words_for_the_test()
 	require(!twice.ok());
 }
 
+/* An exit names an instruction of its unit: the refund is the words after it
+ * (and it too when it does not retire), so an exit past the unit's last word is
+ * one the builder cannot make right. It fails the builder, whichever way the
+ * exit leaves, rather than emit a refund of a negative count. */
+void an_exit_past_the_end_of_its_unit_fails_the_builder()
+{
+	using v2::ExitKind;
+	constexpr std::uint32_t length = 4;
+	constexpr std::uint64_t target = unit_pc + 0x100;
+	/* The exits that retire their word: the last word is the last they can
+	 * name. */
+	for (const auto kind : {ExitKind::conditional, ExitKind::end, ExitKind::system_call,
+				ExitKind::breakpoint, ExitKind::illegal, ExitKind::semantic,
+				ExitKind::code_changed}) {
+		for (const std::uint32_t index : {length - 1U, length, length + 1U, 1000U}) {
+			const bool valid = index < length;
+			v2::UnitBuilder direct{unit_pc, length};
+			direct.exit(kind, index, target);
+			require(direct.ok() == valid);
+			v2::UnitBuilder through_register{unit_pc, length};
+			through_register.exit_register(kind, index);
+			require(through_register.ok() == valid);
+			if (kind == ExitKind::conditional || kind == ExitKind::end) {
+				v2::UnitBuilder linked{unit_pc, length};
+				linked.link_exit(kind, index, target);
+				require(linked.ok() == valid);
+				v2::UnitBuilder indirect{unit_pc, length};
+				indirect.exit_indirect(kind, index, 1);
+				require(indirect.ok() == valid);
+			}
+		}
+	}
+	/* The exits that do not: one past the last word retires and refunds
+	 * nothing, and the next is out of the unit. */
+	for (const auto kind : {ExitKind::fault, ExitKind::deferred_exclusive,
+				ExitKind::back_edge}) {
+		for (const std::uint32_t index : {length - 1U, length, length + 1U, 1000U}) {
+			const bool valid = index <= length;
+			v2::UnitBuilder direct{unit_pc, length};
+			direct.exit(kind, index, target);
+			require(direct.ok() == valid);
+		}
+	}
+}
+
 int main()
 {
 	require(jit_available() == 1);
 	a_unit_that_holds_simd_or_fp_words_tests_the_dispatch_flags_at_its_entry();
 	a_unit_that_holds_the_vectors_needs_the_words_for_the_test();
+	an_exit_past_the_end_of_its_unit_fails_the_builder();
 	every_word_v2_lowers_is_placed_with_the_test_it_needs();
 	these_words_are_lowered();
 	these_words_are_left_to_the_legacy_backend();
