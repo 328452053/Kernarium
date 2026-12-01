@@ -163,6 +163,9 @@ constexpr std::uint32_t body = 0x9100'0400U;     // add x0, x0, #1
 constexpr std::uint32_t attempt = 0x9100'04c6U;  // add x6, x6, #1
 constexpr std::uint32_t add_w2 = 0x1100'0442U;   // add w2, w2, #1
 constexpr std::uint32_t svc = 0xd400'0001U;
+/* msr fpcr, xzr: a word that ends a unit of the default backend without a
+ * link, so that a long body is more than one dispatch. */
+constexpr std::uint32_t msr_fpcr_xzr = 0xd51b'441fU;
 constexpr std::uint32_t ret = 0xd65f'03c0U;
 constexpr std::uint32_t cmp_x6_6 = 0xf100'18dfU; // cmp x6, #6
 [[nodiscard]] constexpr std::uint32_t cbnz_w(unsigned rt, int words)
@@ -274,14 +277,19 @@ void repeat(Units &units, std::uint32_t word, unsigned count)
 }
 
 /* A load-exclusive, `body` instructions, one store-exclusive (status in w5,
- * r3) and the SVC. */
-[[nodiscard]] Units sequence(Isa isa, unsigned body)
+ * r3) and the SVC. A nonzero `boundary` makes the A64 body word of that index
+ * a word that ends the dispatch: the default backend runs a chain of its
+ * units in one dispatch otherwise, and a long pair has no point between its
+ * words at which another vCPU can act. */
+[[nodiscard]] Units sequence(Isa isa, unsigned body, unsigned boundary = 0)
 {
 	Units units;
 	switch (isa) {
 	case Isa::a64:
 		units.push_back(a64::ldxr);
 		repeat(units, a64::body, body);
+		if (boundary != 0)
+			units[1U + boundary] = a64::msr_fpcr_xzr;
 		units.insert(units.end(), {a64::stxr, a64::svc});
 		break;
 	case Isa::a32:
@@ -460,23 +468,12 @@ void repeat(Units &units, std::uint32_t word, unsigned count)
 		0xd503'201fU, a64::add_w2, a64::stxr_w3, a64::svc};
 }
 
-[[nodiscard]] JitExecutor make_executor(bool legacy)
-{
-	if (legacy)
-		return JitExecutor{::uml::emulator::tests::legacy_jit_backend()};
-	return JitExecutor{};
-}
-
 /* One guest and the executor that runs it: the engine's dispatches, one run_block at a
  * time, so that a test sees the monitor between two of them. */
 class Session final {
 public:
-	/* `legacy` runs the legacy backend: the rows whose subject is a dispatch
-	 * that ends before the store-exclusive of a long pair name it, as the
-	 * default backend's chain of units runs the pair in one dispatch. */
-	Session(Isa isa, Region &region, std::uint32_t entry = 0,
-		bool legacy = false)
-		: isa_{isa}, region_{region}, executor_{make_executor(legacy)}
+	Session(Isa isa, Region &region, std::uint32_t entry = 0)
+		: isa_{isa}, region_{region}
 	{
 		const auto data = region.base() + data_offset;
 		const auto address = region.base() + entry;
@@ -1422,7 +1419,8 @@ void a_write_in_an_exempt_pair_is_noticed(Isa isa, unsigned long generation,
 	constexpr std::uint32_t holder_entry = 0x400U;
 	constexpr std::uint32_t writer_entry = 0xe00U;
 	Region region{generation, code_base};
-	write(region, isa, sequence(isa, learn ? 300 : 8), holder_entry);
+	write(region, isa, sequence(isa, learn ? 300 : 8, learn ? 150 : 0),
+	      holder_entry);
 	Units store;
 	switch (isa) {
 	case Isa::a64:
@@ -1450,7 +1448,7 @@ void a_write_in_an_exempt_pair_is_noticed(Isa isa, unsigned long generation,
 		turn.store(number + 1U, std::memory_order_release);
 	};
 	std::thread holder{[&] {
-		Session session{isa, region, holder_entry, learn};
+		Session session{isa, region, holder_entry};
 		/* The cut and the store-exclusive after it mark the site. */
 		if (learn) {
 			require(run_renewing(session, unbounded).reason ==
