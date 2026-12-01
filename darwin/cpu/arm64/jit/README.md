@@ -215,9 +215,14 @@ requirement. While a reservation is held a unit with stores runs as the legacy
 tracked variant, and one without chains as a legacy block without stores does,
 holding no publication: its budget fails the charge of every unit with stores,
 which leaves at its entry before it ran anything, and the dispatcher runs that
-unit tracked. The
-table of the stubs' records is bounded by the arena's size, and a unit that
-would pass it stays on the backend above. The linking tables, the context the
+unit tracked. Each
+stub of a memory access carries the number of its record, which a unit is
+numbered with as it is placed, from the size of the table of records (32 bytes
+each, one for each 48 bytes of arena at the most): the table is emptied with
+the arena, a unit placed again after a reset is numbered again, and a number
+that no record has (a stub that was never numbered carries the last) takes the
+fatal exit. A unit that would pass the table's capacity stays on the backend
+above. The linking tables, the context the
 units reach through the frame and that table of records, at its capacity, are
 charged to the executor's budget, which is the legacy executor's: the code
 arena takes what they leave, and one whose budget cannot fund them beside the

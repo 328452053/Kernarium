@@ -1098,6 +1098,51 @@ void a_run_of_bytes_crosses_exactly_when_its_last_byte_does()
 	}
 }
 
+/* The stubs of the units placed after the cache is recycled are numbered from
+ * the table the recycling emptied: a full table of units, and a full arena
+ * (whose unit is placed again from an empty table), each in the middle of a run
+ * of units that load, and every load of every unit is the guest's. */
+void recycling_the_cache_numbers_the_next_units_sites_from_zero()
+{
+	/* Fewer instructions than one slice of the guest's run. */
+	constexpr std::size_t units = 200;
+	std::vector<std::uint32_t> words;
+	for (std::size_t index = 0; index < units; ++index) {
+		words.push_back(0x91400421);  // add x1, x1, #1, lsl #12
+		words.push_back(0xf9400022);  // ldr x2, [x1]
+		words.push_back(0x8b020063);  // add x3, x3, x2
+		words.push_back(0x14000001);  // b .+4
+	}
+	words.push_back(svc);
+	for (const bool pool : {true, false}) {
+		JitExecutorDiagnosticsOptions options;
+		if (pool)
+			options.v2_unit_capacity = 48;
+		else
+			options.code_arena_size = 16 * 1024;
+		auto executor = JitExecutor{JitExecutorOptions{.jit_backend = JitBackend::v2},
+					    options};
+		Machine machine{next_generation++, words, units};
+		auto cpu = initial_state();
+		cpu.registers[1] = data_base - page;
+		cpu.registers[3] = 0;
+		const auto result = run(executor, machine, cpu, 4 * units);
+		require(result.event == Event::system_call);
+		require(result.cpu.registers[1] == data_base + (units - 1) * page);
+		/* The first word of each page, which each unit's load read. */
+		std::uint64_t sum = 0;
+		for (std::size_t unit = 0; unit < units; ++unit) {
+			std::uint64_t word = 0;
+			std::memcpy(&word, result.data.data() + unit * page, sizeof(word));
+			sum += word;
+		}
+		require(result.cpu.registers[3] == sum);
+		require(result.v2_counts.refused == 0);
+		require(pool ? result.v2_counts.unit_pool_resets >= 1
+			     : result.v2_counts.arena_resets >= 1);
+	}
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -1127,6 +1172,7 @@ int main(int argc, char **argv)
 	ROW(a_store_to_a_page_cached_for_reads_only_faults);
 	ROW(a_full_site_table_refuses_the_next_unit_and_legacy_compiles_it);
 	ROW(a_tlb_miss_is_filled_through_the_executors_execution_context);
+	ROW(recycling_the_cache_numbers_the_next_units_sites_from_zero);
 	ROW(a_run_across_a_page_end_runs_each_access_behind_its_own_probe);
 	ROW(a_run_of_bytes_crosses_exactly_when_its_last_byte_does);
 	ROW(a_run_that_reaches_an_unmapped_page_faults_at_the_access_that_does);

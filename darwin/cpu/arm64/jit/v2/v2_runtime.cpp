@@ -118,31 +118,24 @@ void SiteTable::clear() noexcept
 
 void SiteTable::add(const MemSite &site) noexcept
 {
-	/* An address that does not follow the last site's is a placement after a
-	 * reset of the arena: the records at and above it name bytes that no
-	 * longer hold their stubs. */
-	while (!sites_.empty() && sites_.back().stub >= site.stub)
-		sites_.pop_back();
 	sites_.push_back(site);
 }
 
-const MemSite *SiteTable::find(std::uint64_t stub) const noexcept
+const MemSite *SiteTable::find(std::uint64_t number) const noexcept
 {
-	const auto found = std::ranges::lower_bound(
-		sites_, stub, {}, &MemSite::stub);
-	return found != sites_.end() && found->stub == stub ? &*found : nullptr;
+	return number < sites_.size() ? &sites_[number] : nullptr;
 }
 
 namespace {
 
-/* The site a stub that no record names takes the terminal exit of. */
+/* The site a stub that no record numbers takes the terminal exit of. */
 constexpr MemSite unknown_site{.helper = Helper::fatal};
 
 RefillResult refill(RuntimeContext *context, ::uml::memory::Tlb *tlb,
-		    std::uint64_t stub, std::uint64_t address,
+		    std::uint64_t number, std::uint64_t address,
 		    std::uint64_t guest_sp) noexcept
 {
-	const auto *site = context->sites.find(stub);
+	const auto *site = context->sites.find(number);
 	if (site == nullptr)
 		return {0, reinterpret_cast<std::uint64_t>(&unknown_site)};
 	const auto terminal = RefillResult{0, reinterpret_cast<std::uint64_t>(site)};
@@ -216,6 +209,14 @@ RuntimeContext::RuntimeContext(std::size_t site_capacity) noexcept
 
 RuntimeContext::~RuntimeContext() = default;
 
+Installed install(jit::detail::ExecutableArena &arena, UnitBuilder &unit,
+		  std::uint32_t site_base) noexcept
+{
+	if (!unit.number_sites(site_base))
+		return {nullptr, InstallStatus::out_of_reach};
+	return install(arena, unit.words(), unit.fixups());
+}
+
 Installed install(jit::detail::ExecutableArena &arena,
 		  std::span<std::uint32_t> words,
 		  const FixupTable &fixups) noexcept
@@ -232,6 +233,33 @@ Installed install(jit::detail::ExecutableArena &arena,
 	if (code != place.code)
 		return {nullptr, InstallStatus::arena_full};
 	return {code, InstallStatus::installed};
+}
+
+bool register_sites(SiteTable &table, const UnitBuilder &unit,
+		    const void *code, std::uint32_t site_base) noexcept
+{
+	if (table.size() != site_base)
+		return false;
+	const auto base = reinterpret_cast<std::uint64_t>(code);
+	for (const auto &record : unit.sites()) {
+		MemSite site;
+		site.pc = unit.pc() + 4U * std::uint64_t{record.index};
+		/* The fault and the helper leave without retiring the
+		 * instruction. */
+		site.refund = static_cast<std::uint32_t>(unit.length()) - record.index;
+		site.instruction = record.instruction;
+		site.resume = record.terminal_only
+				      ? 0U
+				      : base + 4U * std::uint64_t{record.resume_word};
+		site.helper = record.helper;
+		site.write = record.write;
+		site.span = record.span;
+		site.align = record.align;
+		site.sp_base = record.sp_base;
+		site.run = record.run;
+		table.add(site);
+	}
+	return true;
 }
 
 std::uint64_t enter(::uml::cpu::arm64::CpuState &cpu, ::uml::memory::Tlb &tlb,

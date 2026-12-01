@@ -130,7 +130,8 @@ public:
 	{
 		unit.finish();
 		require(unit.ok());
-		const auto installed = v2::install(arena, unit.words(), unit.fixups());
+		const auto installed = v2::install(
+			arena, unit, static_cast<std::uint32_t>(context.sites.size()));
 		require(installed.status == v2::InstallStatus::installed);
 		return installed.code;
 	}
@@ -452,7 +453,9 @@ void a_step_enters_past_the_charge_and_retires_its_instructions()
 [[nodiscard]] const void *install_lowered(Fixture &fixture, UnitBuilder &unit)
 {
 	require(unit.ok());
-	const auto installed = v2::install(fixture.arena, unit.words(), unit.fixups());
+	const auto installed = v2::install(
+		fixture.arena, unit,
+		static_cast<std::uint32_t>(fixture.context.sites.size()));
 	require(installed.status == v2::InstallStatus::installed);
 	return installed.code;
 }
@@ -890,8 +893,7 @@ void a_unit_in_a_later_slab_exits_through_its_own_thunk()
 		const auto place = fixture.arena.placement(unit.words().size_bytes());
 		if (!place)
 			break;
-		const auto installed =
-			v2::install(fixture.arena, unit.words(), unit.fixups());
+		const auto installed = v2::install(fixture.arena, unit, 0);
 		require(installed.status == v2::InstallStatus::installed &&
 			installed.code == place.code);
 		thunks.insert(place.thunk);
@@ -942,8 +944,7 @@ void a_unit_that_does_not_reach_is_refused_and_stores_nothing()
 	unit.emit(nop);
 	unit.exit(ExitKind::end, 0, 0);
 	unit.finish();
-	const auto refused =
-		v2::install(bare, unit.words(), unit.fixups());
+	const auto refused = v2::install(bare, unit, 0);
 	require(refused.status == v2::InstallStatus::out_of_reach);
 }
 
@@ -952,25 +953,25 @@ void a_unit_that_does_not_reach_is_refused_and_stores_nothing()
  * by. Units here are hand-built with the entries of the context replaced, so
  * that what the bridge restores is the bridge's. */
 
-/* One site per access, recorded as the executor records it. */
-void record_sites(v2::RuntimeContext &context, const UnitBuilder &unit,
+/* The number a stub of `unit` carries, from its words. */
+[[nodiscard]] std::uint32_t stub_number(UnitBuilder &unit, std::size_t site)
+{
+	const auto word = unit.sites()[site].stub_word;
+	const auto low = (unit.words()[word] >> 5U) & 0xffffU;
+	const auto high = (unit.words()[word + 1U] >> 5U) & 0xffffU;
+	return low | (high << 16U);
+}
+
+/* One site per access, recorded as the executor records it: after the unit
+ * was installed from the size the table has now. */
+void record_sites(v2::RuntimeContext &context, UnitBuilder &unit,
 		  const void *code)
 {
 	require(context.sites.reserve_more(unit.sites().size()));
-	const auto base = reinterpret_cast<std::uint64_t>(code);
-	for (const auto &record : unit.sites()) {
-		v2::MemSite site;
-		site.pc = unit.pc() + 4U * record.index;
-		site.refund = static_cast<std::uint32_t>(unit.length()) - record.index;
-		site.instruction = record.instruction;
-		site.stub = base + 4U * record.stub_word;
-		site.resume = base + 4U * record.resume_word;
-		site.helper = record.helper;
-		site.write = record.write;
-		site.span = record.span;
-		site.sp_base = record.sp_base;
-		context.sites.add(site);
-	}
+	const auto base = static_cast<std::uint32_t>(context.sites.size());
+	for (std::size_t site = 0; site < unit.sites().size(); ++site)
+		require(stub_number(unit, site) == base + site);
+	require(v2::register_sites(context.sites, unit, code, base));
 }
 
 /* Lowers the guest word `access` as instruction `index` of `unit`. */
@@ -1269,6 +1270,81 @@ void the_bridge_keeps_what_the_refill_may_not_change()
 	}
 }
 
+/* A unit is numbered from the base it is installed with: each stub carries the
+ * index of its site in the order of the unit's sites, a stub that was not
+ * numbered carries the number no record has, and placing the unit again
+ * numbers it from the new base. */
+void install_numbers_the_stubs_from_the_base_it_is_given()
+{
+	Fixture fixture;
+	UnitBuilder unit{unit_pc, 3};
+	lower_access(unit, 0xf9400025, 0);  // ldr x5, [x1]
+	lower_access(unit, 0xf9000023, 1);  // str x3, [x1]
+	lower_access(unit, 0xf9400426, 2);  // ldr x6, [x1, #8]
+	unit.exit(ExitKind::end, 2);
+	unit.finish();
+	require(unit.ok() && unit.sites().size() == 3);
+	for (std::size_t site = 0; site < 3; ++site)
+		require(stub_number(unit, site) == v2::unnumbered_site);
+	for (const std::uint32_t base : {7U, 0U, 100000U}) {
+		const auto installed = v2::install(fixture.arena, unit, base);
+		require(installed.status == v2::InstallStatus::installed);
+		for (std::size_t site = 0; site < 3; ++site)
+			require(stub_number(unit, site) == base + site);
+	}
+	/* Numbers that would reach the placeholder are refused with the arena
+	 * as it was. */
+	const auto before = fixture.arena.placement(16);
+	const auto refused = v2::install(fixture.arena, unit, v2::unnumbered_site - 2U);
+	require(refused.status == v2::InstallStatus::out_of_reach);
+	require(fixture.arena.placement(16).code == before.code);
+	require(v2::install(fixture.arena, unit, v2::unnumbered_site - 3U).status ==
+		v2::InstallStatus::installed);
+}
+
+/* A stub whose number no record has takes the fatal exit: it never resumes at
+ * another unit's label, whether the table holds fewer records than the number
+ * (a unit numbered from a table that was not the one it was registered in) or
+ * the stub was never numbered. */
+void a_stub_that_no_record_numbers_takes_the_fatal_exit()
+{
+	Fixture fixture;
+	const auto cold_unit = [&](std::uint32_t word) {
+		UnitBuilder unit{unit_pc, 2};
+		lower_access(unit, word, 0);
+		unit.exit(ExitKind::end, 1);
+		return unit;
+	};
+	/* Two sites that a miss would resume. */
+	auto first = cold_unit(0xf9400025);  // ldr x5, [x1]
+	auto second = cold_unit(0xf9400026); // ldr x6, [x1]
+	const auto *first_code = fixture.install(first);
+	record_sites(fixture.context, first, first_code);
+	const auto *second_code = fixture.install(second);
+	record_sites(fixture.context, second, second_code);
+	require(fixture.context.sites.size() == 2);
+	require(fixture.context.sites.find(0) != nullptr &&
+		fixture.context.sites.find(1) != nullptr);
+	require(fixture.context.sites.find(2) == nullptr &&
+		fixture.context.sites.find(v2::unnumbered_site) == nullptr);
+	/* A unit numbered past the table, and one that was never numbered. */
+	auto past = cold_unit(0xf9400027);   // ldr x7, [x1]
+	const auto *past_code = fixture.install(past);
+	auto unnumbered = cold_unit(0xf9400028);  // ldr x8, [x1]
+	unnumbered.finish();
+	require(unnumbered.ok());
+	const auto raw = v2::install(fixture.arena, unnumbered.words(), unnumbered.fixups());
+	require(raw.status == v2::InstallStatus::installed);
+	require(stub_number(unnumbered, 0) == v2::unnumbered_site);
+	for (const void *code : {past_code, raw.code}) {
+		CpuState cpu = distinct_state();
+		cpu.registers[1] = 0x6000'0000'1000ULL;
+		cpu.pc = unit_pc;
+		const auto outcome = fixture.run(code, cpu);
+		require(outcome.event == Event::fatal);
+	}
+}
+
 /* A site table holds at most its capacity: what would take it beyond is
  * refused with nothing added, and clearing it makes the room again. */
 void a_site_table_refuses_what_would_pass_its_capacity()
@@ -1278,7 +1354,7 @@ void a_site_table_refuses_what_would_pass_its_capacity()
 	require(table.reserve_more(3));
 	for (std::uint64_t index = 0; index < 3; ++index) {
 		v2::MemSite site;
-		site.stub = 0x1000 + 16 * index;
+		site.pc = 0x1000 + 16 * index;
 		table.add(site);
 	}
 	require(table.size() == 3);
@@ -1639,24 +1715,10 @@ void an_exclusive_run_whose_tlb_halves_differ_leaves_by_its_mismatch_exit()
 		v2::lower_unit(unit, words);
 		require(unit.ok());
 		const auto *code = fixture.install(unit);
-		require(fixture.context.sites.reserve_more(unit.sites().size()));
-		const auto base = reinterpret_cast<std::uint64_t>(code);
+		record_sites(fixture.context, unit, code);
 		std::size_t terminal_only_sites = 0;
-		for (const auto &record : unit.sites()) {
-			v2::MemSite site;
-			site.pc = unit.pc() + 4U * record.index;
-			site.refund = static_cast<std::uint32_t>(unit.length()) - record.index;
-			site.instruction = record.instruction;
-			site.stub = base + 4U * record.stub_word;
-			site.resume = record.terminal_only ? 0U : base + 4U * record.resume_word;
-			site.helper = record.helper;
-			site.write = record.write;
-			site.span = record.span;
-			site.align = record.align;
-			site.sp_base = record.sp_base;
+		for (const auto &record : unit.sites())
 			terminal_only_sites += record.terminal_only;
-			fixture.context.sites.add(site);
-		}
 		/* The mismatch exit has a terminal-only record: no refill resumes it. */
 		require(terminal_only_sites >= 1);
 		auto &entry = fixture.tlb->entries[(guest_page >> 12) &
@@ -1751,6 +1813,8 @@ int main(int argc, char **argv)
 	ROW(a_unit_that_does_not_reach_is_refused_and_stores_nothing);
 	ROW(a_unit_holding_the_guest_vectors_returns_the_callers_d8_to_d15);
 	ROW(the_bridge_keeps_what_the_refill_may_not_change);
+	ROW(install_numbers_the_stubs_from_the_base_it_is_given);
+	ROW(a_stub_that_no_record_numbers_takes_the_fatal_exit);
 	ROW(a_site_table_refuses_what_would_pass_its_capacity);
 	ROW(a_hit_skips_the_refill_and_a_miss_calls_it_once);
 	ROW(the_terminal_exit_reports_the_instruction_and_its_count);

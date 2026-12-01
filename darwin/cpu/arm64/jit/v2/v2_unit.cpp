@@ -234,13 +234,26 @@ void UnitBuilder::rollback(const Checkpoint &mark) noexcept
 	failed_ = false;
 }
 
+bool UnitBuilder::number_sites(std::uint32_t base) noexcept
+{
+	if (failed_ || site_count_ > unnumbered_site - base)
+		return false;
+	for (std::size_t index = 0; index < site_count_; ++index) {
+		const auto number = base + static_cast<std::uint32_t>(index);
+		const auto word = sites_[index].stub_word;
+		words_[word] = encode::movz(scratch2, number & 0xffffU, 0);
+		words_[word + 1U] = encode::movk(scratch2, number >> 16U, 1);
+	}
+	return true;
+}
+
 bool UnitBuilder::room_for_finish() const noexcept
 {
 	/* What finish() emits, at most: the budget exit (6 words and 3 fixups
 	 * with the two it makes before it), each conditional's linked exit (8
-	 * words), each back-edge target's exit (6) and each stub (2 and 1). */
+	 * words), each back-edge target's exit (6) and each stub (3 and 1). */
 	const auto words = 6U + 8U * cold_exit_count_ +
-			   6U * back_edge_test_count_ + 2U * pending_count_;
+			   6U * back_edge_test_count_ + 3U * pending_count_;
 	const auto fixups = 3U + cold_exit_count_ + back_edge_test_count_ +
 			    pending_count_;
 	return !failed_ && count_ + words <= words_.size() &&
@@ -377,7 +390,8 @@ void UnitBuilder::finish() noexcept
 				bind_forward(back_edge_tests_[other].word);
 		exit(ExitKind::back_edge, target);
 	}
-	/* The cold stub of each memory access: it names itself in scratch2, so
+	/* The cold stub of each memory access: it names its record's number in
+	 * scratch2 (which number_sites() gives it when the unit is placed), so
 	 * that the thunk finds its record, and leaves for the thunk. */
 	for (std::size_t index = 0; index < pending_count_ && !failed_; ++index) {
 		auto site = pending_[index].site;
@@ -389,7 +403,8 @@ void UnitBuilder::finish() noexcept
 				continue;
 			bind_forward(branch);
 		}
-		emit(encode::address_of_self(scratch2));
+		emit(encode::movz(scratch2, unnumbered_site & 0xffffU, 0));
+		emit(encode::movk(scratch2, unnumbered_site >> 16U, 1));
 		const auto word = count_;
 		emit(encode::branch);
 		if (!fixups_.add({.word = static_cast<std::uint16_t>(word),

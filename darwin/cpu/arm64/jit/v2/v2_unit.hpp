@@ -274,6 +274,12 @@ static_assert(sizeof(SiteRecord) == 16);
 
 inline constexpr std::uint16_t no_word = 0xffff;
 
+/* The number a cold stub carries until it is placed (UnitBuilder::
+ * number_sites): no record has it, so a stub that was never numbered reaches
+ * the site table as an unknown site and takes the fatal exit, and never
+ * another unit's record. */
+inline constexpr std::uint32_t unnumbered_site = 0xffff'ffffU;
+
 /*
  * A unit under construction: the words of one translation of up to 64 guest
  * instructions and the fixups of its branches, with the shapes every unit
@@ -485,8 +491,16 @@ public:
 	void forget_sp() noexcept { sp_proven_ = false; }
 
 	/* Ends the unit with the budget exit its charge leaves for, and the
-	 * cold stubs. */
+	 * cold stubs, each of which names its record by a number that
+	 * number_sites() gives it. */
 	void finish() noexcept;
+
+	/* Numbers the stubs finish() emitted `base`, `base` + 1, ... in the order
+	 * of sites(): the index of each stub's record in the table of the
+	 * arena's sites. False when the numbers would reach unnumbered_site;
+	 * no stub is changed then. Numbering is repeatable: a unit placed again
+	 * after a reset of the arena is numbered from the new base. */
+	[[nodiscard]] bool number_sites(std::uint32_t base) noexcept;
 
 private:
 	void branch_to_exit(ExitKind kind, std::uint32_t index) noexcept;

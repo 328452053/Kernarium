@@ -24,10 +24,10 @@ inline constexpr std::size_t slab_bytes = std::size_t{64} * 1024 * 1024;
 /* The code every slab of a v2 arena begins with: the exits of units. */
 [[nodiscard]] std::span<const std::uint32_t> thunk_words() noexcept;
 
-/* The side record of a cold stub of a memory access (the stub is two words
- * of the unit: it names itself and leaves for the thunk's mem_slow entry,
- * which finds the record by that address). The thunk reads `pc` and
- * `refund`. */
+/* The side record of a cold stub of a memory access (the stub is three words
+ * of the unit: it names its record's number and leaves for the thunk's
+ * mem_slow entry, which finds the record by that number in the arena's
+ * table). The thunk reads `pc` and `refund`. */
 struct MemSite final {
 	/* The guest PC of the instruction. */
 	std::uint64_t pc{};
@@ -36,8 +36,6 @@ struct MemSite final {
 	std::uint32_t refund{};
 	/* The guest word, which the helper runs. */
 	std::uint32_t instruction{};
-	/* The address of the stub: the record's key. */
-	std::uint64_t stub{};
 	/* Where the unit goes on after a refill that proved the access, or zero
 	 * when the stub is no TLB miss (a check that failed) and is never a
 	 * refill. */
@@ -60,6 +58,9 @@ struct MemSite final {
 
 static_assert(offsetof(MemSite, pc) == UML_V2_SITE_PC);
 static_assert(offsetof(MemSite, refund) == UML_V2_SITE_REFUND);
+/* The table holds one for each 48 bytes of arena, and the cache budget
+ * charges it at its capacity. */
+static_assert(sizeof(MemSite) == 32);
 
 /* The sites an arena of `arena_bytes` may have records for: one for each 48
  * bytes (an access takes at least 36: its probe, the access and its stub),
@@ -76,10 +77,12 @@ inline constexpr std::size_t site_bytes_per_record = 48;
 						    : capacity;
 }
 
-/* The sites of one executor's arena, in the order of their stubs' addresses:
- * units are placed at increasing addresses between two resets of the arena,
- * so a site that does not follow the last one means the arena was reset, and
- * the records of the earlier placement go. */
+/* The sites of one executor's arena, in the order their units were placed in
+ * it: a stub carries the index of its site, which a unit is numbered with
+ * when it is placed (install) from the size of the table, and whose records
+ * are added after it in the same order (register_sites). The table is
+ * cleared with the arena, so a unit that is placed again after a reset is
+ * numbered again from the new size. */
 class SiteTable final {
 public:
 	/* A table of at most `capacity` sites. */
@@ -92,7 +95,9 @@ public:
 	[[nodiscard]] bool reserve_more(std::size_t count) noexcept;
 	/* Adds a site; the room was reserved. */
 	void add(const MemSite &site) noexcept;
-	[[nodiscard]] const MemSite *find(std::uint64_t stub) const noexcept;
+	/* The site numbered `number`, or none for a number that no record has
+	 * (a stub that was never numbered carries unnumbered_site). */
+	[[nodiscard]] const MemSite *find(std::uint64_t number) const noexcept;
 	/* Drops every site, and the memory the table holds beyond its
 	 * capacity. */
 	void clear() noexcept;
@@ -116,8 +121,9 @@ struct RefillResult final {
 
 /* The two entries the thunk calls (v2_layout.h: UML_V2_CTX_*). */
 struct ContextEntries final {
-	/* The thunk's refill: `stub` is the address of the cold stub that was
-	 * reached, `address` the untagged address of the access (nothing when
+	/* The thunk's refill: `stub` is the number of the cold stub that was
+	 * reached (its site's index in the table), `address` the untagged
+	 * address of the access (nothing when
 	 * the stub was reached by a failed check of SP's alignment, which
 	 * `guest_sp` says), `guest_sp` the guest's SP. It translates the page for
 	 * the site's access and resumes the unit only when that succeeded and
@@ -195,7 +201,8 @@ enum class InstallStatus : std::uint8_t {
 	/* The arena has no room for the unit. */
 	arena_full,
 	/* A displacement of the unit does not reach: the unit is refused and
-	 * none of it is stored. An arena without slabs has no thunks to reach. */
+	 * none of it is stored. An arena without slabs has no thunks to reach.
+	 * Also a unit whose stubs cannot be numbered from the base it is given. */
 	out_of_reach,
 };
 
@@ -204,12 +211,28 @@ struct Installed final {
 	InstallStatus status{InstallStatus::arena_full};
 };
 
-/* Places the unit `words` in `arena`, resolves its fixups for that place and
- * the thunk copy of its slab, and stores it. `words` hold the resolved unit
- * afterwards. */
+/* Places `unit` in `arena`, numbers its stubs from `site_base` (the size of
+ * the arena's table of sites, into which register_sites adds the unit's
+ * records after the unit is placed), resolves its fixups for that place and
+ * the thunk copy of its slab, and stores it. The unit's words hold the
+ * numbered and resolved unit afterwards; placing it again, after a reset of
+ * the arena, numbers it again. */
+[[nodiscard]] Installed install(jit::detail::ExecutableArena &arena,
+				UnitBuilder &unit,
+				std::uint32_t site_base) noexcept;
+
+/* The same for words that the caller has numbered or that hold no stub: a stub
+ * that was never numbered carries unnumbered_site and takes the fatal exit. */
 [[nodiscard]] Installed install(jit::detail::ExecutableArena &arena,
 				std::span<std::uint32_t> words,
 				const FixupTable &fixups) noexcept;
+
+/* Adds the records of a placed unit's stubs to `table`, which must hold
+ * exactly the `site_base` sites the unit was numbered from. False (nothing
+ * added) when it does not: the unit's stubs would name other units' records. */
+[[nodiscard]] bool register_sites(SiteTable &table, const UnitBuilder &unit,
+				  const void *code,
+				  std::uint32_t site_base) noexcept;
 
 /* Runs the unit of `length` instructions at `code`: a dispatch enters at its
  * charge with the dispatch's budget, and the AOT step (`step`) past it with a

@@ -33,30 +33,6 @@ static_assert(v2::maximum_unit_instructions == maximum_block_instructions);
 
 namespace {
 
-/* The side records of a placed unit's cold stubs (v2_runtime.hpp). */
-void register_sites(v2::SiteTable &table, const v2::UnitBuilder &unit,
-                    const void *code) noexcept {
-  const auto base = reinterpret_cast<std::uint64_t>(code);
-  for (const auto &record : unit.sites()) {
-    v2::MemSite site;
-    site.pc = unit.pc() + 4U * std::uint64_t{record.index};
-    /* The fault and the helper leave without retiring the instruction. */
-    site.refund = static_cast<std::uint32_t>(unit.length()) - record.index;
-    site.instruction = record.instruction;
-    site.stub = base + 4U * std::uint64_t{record.stub_word};
-    site.resume = record.terminal_only
-                      ? 0U
-                      : base + 4U * std::uint64_t{record.resume_word};
-    site.helper = record.helper;
-    site.write = record.write;
-    site.span = record.span;
-    site.align = record.align;
-    site.sp_base = record.sp_base;
-    site.run = record.run;
-    table.add(site);
-  }
-}
-
 #if UML_JIT_RUNTIME_DIAGNOSTICS || UML_JIT_MEASUREMENT
 const v2::ContextEntries &original_entries() noexcept {
   static const v2::ContextEntries entries = v2::RuntimeContext{}.entries;
@@ -170,14 +146,19 @@ std::uint64_t measured_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
     arena_.reset();
   }
   /* The room for the unit's stubs' records is made before the unit is placed,
-   * so that a placed unit always has them. */
-  if (!unit.ok() || !v2_context_->sites.reserve_more(unit.sites().size())) {
+   * so that a placed unit always has them. A stub carries the index of its
+   * record, which the unit is numbered with as it is placed: from the size of
+   * the table, taken here, after the recycling above, and again from the
+   * cleared table when the arena is reset below. */
+  auto &sites = v2_context_->sites;
+  if (!unit.ok() || !sites.reserve_more(unit.sites().size())) {
 #if UML_JIT_RUNTIME_DIAGNOSTICS
     ++cache_validation_diagnostics_.v2_handoffs_refused;
 #endif
     return nullptr;
   }
-  auto installed = v2::install(arena_, unit.words(), unit.fixups());
+  auto site_base = static_cast<std::uint32_t>(sites.size());
+  auto installed = v2::install(arena_, unit, site_base);
   if (installed.status == v2::InstallStatus::arena_full) {
     /* The cache's recycling, as a full arena takes the legacy backend's. */
 #if UML_JIT_RUNTIME_DIAGNOSTICS
@@ -188,7 +169,14 @@ std::uint64_t measured_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
 #endif
     clear_cache();
     arena_.reset();
-    installed = v2::install(arena_, unit.words(), unit.fixups());
+    if (!sites.reserve_more(unit.sites().size())) {
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+      ++cache_validation_diagnostics_.v2_handoffs_refused;
+#endif
+      return nullptr;
+    }
+    site_base = static_cast<std::uint32_t>(sites.size());
+    installed = v2::install(arena_, unit, site_base);
   }
   if (installed.status != v2::InstallStatus::installed) {
 #if UML_JIT_RUNTIME_DIAGNOSTICS
@@ -196,7 +184,16 @@ std::uint64_t measured_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
 #endif
     return nullptr;
   }
-  register_sites(v2_context_->sites, unit, installed.code);
+  if (!v2::register_sites(sites, unit, installed.code, site_base)) {
+    /* The table is not the one the unit was numbered from: its stubs would
+     * name other units' records (it never is). */
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+    ++cache_validation_diagnostics_.v2_handoffs_refused;
+#endif
+    clear_cache();
+    arena_.reset();
+    return nullptr;
+  }
   const auto id = links.patches.add_unit(
       {.key = key,
        .entry = installed.code,

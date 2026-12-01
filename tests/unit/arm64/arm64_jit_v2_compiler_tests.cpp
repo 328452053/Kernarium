@@ -459,11 +459,11 @@ void a_unit_reports_the_room_that_finish_needs()
 		require(unit.ok() && !unit.room_for_finish());
 	}
 	{
-		/* A stub is two words, and a fixup of its own. */
+		/* A stub is three words, and a fixup of its own. */
 		v2::UnitBuilder unit{unit_pc, 1};
 		v2::SiteRecord site;
 		unit.add_site(v2::no_word, v2::no_word, site);
-		while (unit.here() + exit_words + 2 < v2::UnitBuilder::capacity_words)
+		while (unit.here() + exit_words + 3 < v2::UnitBuilder::capacity_words)
 			unit.emit(v2::encode::nop);
 		require(unit.room_for_finish());
 		unit.emit(v2::encode::nop);
@@ -610,7 +610,7 @@ public:
 		v2::UnitBuilder unit{unit_pc, length};
 		v2::lower_unit(unit, std::span{words}.first(length));
 		require(unit.ok());
-		const auto installed = v2::install(arena, unit.words(), unit.fixups());
+		const auto installed = v2::install(arena, unit, 0);
 		require(installed.status == v2::InstallStatus::installed);
 		/* The flags a dispatch of the unit sets up: its entry test
 		 * leaves for the budget exit without them. */
