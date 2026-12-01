@@ -18,8 +18,14 @@ namespace uml::cpu::arm64::jit::v2 {
  * the read and the write are one host word each), DC CVAU, CVAC and CIVAC
  * (nothing: the guest's writes are already in the memory the code is read
  * from, and the instruction names an address and faults on none, as in the
- * legacy backend and the gadget engine), SVC and BRK, and IC IVAU, and
- * nothing else: every other
+ * legacy backend and the gadget engine), SVC and BRK, and IC IVAU, the reads
+ * of the counter registers (CNTFRQ_EL0, CNTVCT_EL0 and, where the host has
+ * FEAT_ECV, CNTVCTSS_EL0: the host's own read), DIT and its immediate form
+ * (where the host has FEAT_DIT; CpuState keeps PSTATE.DIT in a byte, the
+ * register reads and writes it as bit 24), and MSR DAIFSet and DAIFClr (which
+ * the guest may use only while CpuState says EL0 may: otherwise the word is
+ * the guest's illegal instruction, reported at the word with nothing retired
+ * for it), and nothing else: every other
  * system word ends the unit before it and is the legacy backend's. DC ZVA is
  * a store of its block and is lowered with the memory accesses
  * (v2_memory.hpp).
@@ -58,6 +64,16 @@ struct SystemForm final {
 		nzcv_write,
 		/* DC CVAU, CVAC and CIVAC: no code. */
 		cache_clean,
+		/* MRS of CNTFRQ_EL0, CNTVCT_EL0 and CNTVCTSS_EL0: `value` is the
+		 * host's word with Rt cleared. */
+		counter_read,
+		/* MRS and MSR of DIT, and MSR DIT, #imm (`value` is the bit). */
+		dit_read,
+		dit_write,
+		dit_immediate,
+		/* MSR DAIFSet and DAIFClr, #imm (`value` is the immediate). */
+		daif_set,
+		daif_clear,
 	};
 	Kind kind{Kind::barrier};
 	/* The transfer register Rt (31 is the zero register). */

@@ -210,7 +210,6 @@ void these_words_are_left_to_the_legacy_backend()
 		Word{0xd400'0002U, "hvc #0"},
 		Word{0xd400'0003U, "smc #0"},
 		Word{0xd440'0000U, "hlt #0"},
-		Word{0xd53b'e040U, "mrs x0, cntvct_el0"},
 		Word{0xd503'323fU, "dsb nxs"},
 		Word{0xd503'31ffU, "sb with a nonzero option"},
 		Word{0xd51b'4000U, "msr with an unnamed register"},

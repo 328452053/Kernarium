@@ -55,9 +55,8 @@ const std::vector<ClassWord> &classes()
 		 * v2's own). */
 		{0xd503'305fU, "clrex", Guest::valid},
 		{0xd503'323fU, "dsb nxs", Guest::by_host},
-		/* System registers it does not name. */
-		{0xd53b'e05fU, "mrs xzr, cntvct_el0", Guest::valid},
-		{0xd53b'e000U, "mrs x0, cntfrq_el0", Guest::valid},
+		/* System registers it does not name (the counters, DIT and the
+		 * interrupt masks are v2's own). */
 		{0xd53b'2400U, "mrs x0, rndr", Guest::undefined},
 		{0xd53b'd0a0U, "mrs x0, tpidr2_el0", Guest::by_host},
 		{0xd51b'4000U, "msr with an unnamed register", Guest::undefined},

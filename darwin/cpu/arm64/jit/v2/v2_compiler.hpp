@@ -17,7 +17,8 @@ namespace uml::cpu::arm64::jit::v2 {
  * TBZ, TBNZ, BR, BLR and RET, loads and stores (v2_memory.hpp, with the
  * ordered and single-copy atomic forms, and exclusive runs, v2_exclusive.hpp),
  * floating-point and Advanced SIMD data processing (v2_fp.hpp), and
- * barriers, hints and system-register moves (v2_system.hpp). A unit is a
+ * barriers, hints and system-register moves (v2_system.hpp; the counters, DIT
+ * and the interrupt masks among them). A unit is a
  * superblock: it goes on past a conditional branch, up to the sixth, and
  * ends after an unconditional branch, after MSR FPCR, or at
  * maximum_unit_instructions, and it leaves through the dispatcher. Every

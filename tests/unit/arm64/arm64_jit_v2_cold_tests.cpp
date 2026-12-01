@@ -11,6 +11,7 @@
  */
 #include "arm64_jit_v2_rows.hpp"
 
+#include "cpu/arm64/jit/v2/v2_compiler.hpp"
 #include "cpu/host_capabilities.hpp"
 
 #include <vector>
@@ -21,6 +22,7 @@ namespace {
 
 using namespace v2_rows;
 using uml::cpu::ArmFeature;
+namespace v2 = uml::cpu::arm64::jit::v2;
 
 constexpr std::uint32_t mrs_nzcv_x0 = 0xd53b'4200U;
 
@@ -177,6 +179,253 @@ void setf_sets_the_flags_from_the_low_byte_or_halfword()
 	}
 }
 
+constexpr std::uint32_t mov_x0_x24 = 0xaa18'03e0U;
+constexpr std::uint32_t brk = 0xd420'0000U;
+
+/* The guest's own program, with the guest's illegal instruction not among
+ * them: the unit ran every word of it. */
+[[nodiscard]] arm64::CpuState state_with(unsigned reg, std::uint64_t value)
+{
+	auto cpu = initial_state();
+	cpu.registers[reg] = value;
+	return cpu;
+}
+
+[[nodiscard]] std::uint64_t host_counter()
+{
+	std::uint64_t value;
+	asm volatile("isb\n\tmrs %0, cntvct_el0" : "=r"(value));
+	return value;
+}
+
+[[nodiscard]] std::uint64_t host_counter_frequency()
+{
+	std::uint64_t value;
+	asm volatile("mrs %0, cntfrq_el0" : "=r"(value));
+	return value;
+}
+
+/* CNTFRQ_EL0 reads the host's frequency, and CNTVCT_EL0 a count between the
+ * counts the host read before and after the run, into a register that lives
+ * in the host's and into one that lives in the frame; into XZR it reads
+ * nothing and changes nothing. */
+void the_counter_registers_are_the_hosts_inside_the_unit()
+{
+	for (const unsigned rt : {5U, 24U, 31U}) {
+		const std::uint32_t frequency = 0xd53b'e000U | rt;
+		const auto cpu = state_with(rt == 31U ? 5U : rt, 0x77);
+		const std::vector<std::uint32_t> program{
+			add_x0_one, frequency, rt == 24U ? mov_x0_x24 : add_x0_one, svc};
+		const auto result = both(program, cpu);
+		require(result.v2.event == Event::system_call);
+		require_v2_ran(result.v2, 4);
+		if (rt == 31U) {
+			require(result.v2.cpu.registers[5] == 0x77);
+		} else if (rt == 24U) {
+			require(result.v2.cpu.registers[24] == host_counter_frequency());
+			require(result.v2.cpu.registers[0] == host_counter_frequency());
+		} else {
+			require(result.v2.cpu.registers[5] == host_counter_frequency());
+		}
+	}
+	/* The count itself: one run, v2 alone, read between two host reads. */
+	for (const unsigned rt : {5U, 24U, 31U}) {
+		for (const std::uint32_t base : {0xd53b'e040U, 0xd53b'e0c0U}) {
+			if (base == 0xd53b'e0c0U && !host_has(ArmFeature::ecv))
+				continue;
+			const std::vector<std::uint32_t> program{
+				add_x0_one, base | rt, rt == 24U ? mov_x0_x24 : add_x0_one, svc};
+			Machine machine{next_generation++, program};
+			auto executor = make_executor(JitBackend::v2);
+			auto cpu = state_with(rt == 31U ? 5U : rt, 0x77);
+			const auto before = host_counter();
+			const auto result = run(executor, machine, cpu);
+			const auto after = host_counter();
+			require(result.event == Event::system_call);
+			require_v2_ran(result, 4);
+			const auto count = rt == 31U ? 0x77 : result.cpu.registers[rt == 24U ? 24U : 5U];
+			if (rt != 31U)
+				require(count >= before && count <= after);
+			else
+				require(count == 0x77);
+		}
+	}
+	/* The self-synchronized count is a word of FEAT_ECV: a host without it
+	 * leaves the word to the legacy backend. */
+	if (!host_has(ArmFeature::ecv)) {
+		const auto result = both({0xd53b'e0c5U, svc}, initial_state());
+		require(result.v2.v2_counts.zero_length >= 1);
+	}
+}
+
+/* PSTATE.DIT is a byte of CpuState and bit 24 of the register: what a write
+ * sets, a read returns, in every direction and register form. */
+void dit_round_trips_between_the_register_bit_and_the_state_byte()
+{
+	const bool has_dit = host_has(ArmFeature::dit);
+	const std::uint64_t values[] = {0x0, 0x1, 0x100'0000ULL, 0xfeff'ffffULL,
+					0xffff'ffff'ffff'ffffULL, 0x1100'0000ULL};
+	for (const unsigned rt : {5U, 24U, 31U}) {
+		for (const auto value : values) {
+			for (const bool initial : {false, true}) {
+				auto cpu = state_with(rt == 31U ? 5U : rt, value);
+				cpu.pstate_dit = initial;
+				const std::vector<std::uint32_t> program{
+					add_x0_one, 0xd51b'42a0U | rt, 0xd53b'42a0U | 6U,
+					0xd53b'42a0U | 24U, mov_x0_x24, svc};
+				const auto result = both(program, cpu);
+				if (!has_dit) {
+					require(result.v2.event == Event::illegal_instruction);
+					continue;
+				}
+				const bool bit = rt != 31U && ((value >> 24) & 1U) != 0;
+				require(result.v2.event == Event::system_call);
+				require(result.v2.cpu.pstate_dit == bit);
+				require(result.v2.cpu.registers[6] == (bit ? 0x100'0000ULL : 0));
+				require(result.v2.cpu.registers[0] == (bit ? 0x100'0000ULL : 0));
+				require_v2_ran(result.v2, 6);
+			}
+		}
+	}
+	/* The immediate form writes the low bit of the immediate, and a read
+	 * returns the byte the program left. */
+	for (const unsigned immediate : {0U, 1U, 2U, 15U}) {
+		auto cpu = initial_state();
+		cpu.pstate_dit = (immediate & 1U) == 0U;
+		const std::vector<std::uint32_t> program{
+			add_x0_one, 0xd503'405fU | (immediate << 8), 0xd53b'42a0U | 6U, svc};
+		const auto result = both(program, cpu);
+		if (!has_dit) {
+			require(result.v2.event == Event::illegal_instruction);
+			continue;
+		}
+		require(result.v2.cpu.pstate_dit == ((immediate & 1U) != 0U));
+		require(result.v2.cpu.registers[6] == (((immediate & 1U) != 0U) ? 0x100'0000ULL : 0));
+		require_v2_ran(result.v2, 4);
+	}
+}
+
+/* MSR DAIFSet and DAIFClr or and clear the immediate in the byte, where EL0
+ * may; where it may not the word is the guest's illegal instruction, reported
+ * at the word with the instructions before it retired and nothing for it. */
+void daif_moves_the_mask_bits_and_is_illegal_where_el0_may_not_use_it()
+{
+	for (const bool set : {true, false}) {
+		for (unsigned immediate = 0; immediate < 16; ++immediate) {
+			for (const unsigned initial : {0x0U, 0x5U, 0xaU, 0xfU}) {
+				auto cpu = initial_state();
+				cpu.pstate_daif_access = true;
+				cpu.pstate_daif = static_cast<std::uint8_t>(initial);
+				const std::uint32_t word =
+					(set ? 0xd503'40dfU : 0xd503'40ffU) | (immediate << 8);
+				const auto result = both({add_x0_one, word, add_x0_one, svc}, cpu);
+				require(result.v2.event == Event::system_call);
+				require(result.v2.cpu.pstate_daif ==
+					(set ? (initial | immediate) : (initial & ~immediate & 0xfU)));
+				require_v2_ran(result.v2, 4);
+			}
+		}
+	}
+	for (const std::uint32_t word : {0xd503'42dfU, 0xd503'42ffU}) {
+		auto cpu = initial_state();
+		cpu.pstate_daif_access = false;
+		cpu.pstate_daif = 0x3;
+		const std::vector<std::uint32_t> program{add_x0_one, add_x0_one, word, add_x0_one, svc};
+		const auto result = both(program, cpu);
+		require(result.v2.event == Event::illegal_instruction);
+		require(result.v2.cpu.pc == code_base + 8U);
+		require(result.v2.executed == 2U);
+		require(result.v2.cpu.registers[0] == initial_state().registers[0] + 2U);
+		require(result.v2.cpu.pstate_daif == 0x3);
+		require(result.v2.v2_counts.guest_instructions >= 2 && result.v2.v2_counts.refused == 0);
+	}
+}
+
+/* SVC resumes after itself and counts; BRK reports at itself and counts; both
+ * end their unit, so the words after them are another dispatch's. */
+void svc_and_brk_end_the_unit_and_retire_as_the_design_states()
+{
+	{
+		const auto result = both({add_x0_one, svc, add_x0_one}, initial_state());
+		require(result.v2.event == Event::system_call);
+		require(result.v2.executed == 2U && result.v2.cpu.pc == code_base + 8U);
+		require(result.v2.cpu.registers[0] == initial_state().registers[0] + 1U);
+		require(result.v2.v2_counts.units == 1);
+	}
+	{
+		const auto result = both({add_x0_one, brk, add_x0_one}, initial_state());
+		require(result.v2.event == Event::breakpoint);
+		require(result.v2.executed == 2U && result.v2.cpu.pc == code_base + 4U);
+		require(result.v2.v2_counts.units == 1);
+	}
+}
+
+/* The profiles the gated words are checked on: the ones the decision tests
+ * use, and the host's with each feature of the gated words taken away. */
+[[nodiscard]] std::vector<uml::cpu::HostCapabilities> gated_profiles()
+{
+	auto profiles = capability_profiles();
+	const auto probed = profiles.front();
+	for (const auto feature : {ArmFeature::dit, ArmFeature::ecv, ArmFeature::flag_m,
+				   ArmFeature::flag_m2}) {
+		auto host = probed;
+		host.supported.reset(static_cast<std::size_t>(feature));
+		profiles.push_back(host);
+		/* And the host with only that feature. */
+		auto only = probed;
+		only.supported.reset();
+		only.supported.set(static_cast<std::size_t>(feature));
+		profiles.push_back(only);
+	}
+	return profiles;
+}
+
+/* A word of an extension is lowered exactly where the host has the extension,
+ * and where it does not both backends report the word as the guest's illegal
+ * instruction (it is the legacy backend's to report). */
+void a_word_of_an_extension_is_lowered_where_the_host_has_it_and_illegal_where_not()
+{
+	struct Gated final {
+		std::uint32_t word;
+		ArmFeature feature;
+	};
+	const Gated gated[] = {
+		{cfinv, ArmFeature::flag_m},
+		{xaflag, ArmFeature::flag_m2},
+		{axflag, ArmFeature::flag_m2},
+		{rmif(3, 1, 5), ArmFeature::flag_m},
+		{setf(false, 3), ArmFeature::flag_m},
+		{setf(true, 24), ArmFeature::flag_m},
+		{0xd53b'42a0U | 5U, ArmFeature::dit},
+		{0xd51b'42a0U | 3U, ArmFeature::dit},
+		{0xd503'415fU, ArmFeature::dit},
+		{0xd53b'e0c0U | 5U, ArmFeature::ecv},
+	};
+	const auto real = capability_profiles().front();
+	for (const auto &profile : gated_profiles()) {
+		const uml::cpu::HostCapabilitiesScope scope{profile};
+		/* A profile that claims what the machine lacks is a decision to
+		 * check and no program to run: the legacy backend would emit the
+		 * word the machine cannot execute. */
+		const bool runnable = (profile.supported & ~real.supported).none();
+		for (const auto &entry : gated) {
+			const bool has = profile.has(entry.feature);
+			require(v2::lowers(entry.word) == has);
+			if (!runnable)
+				continue;
+			auto cpu = initial_state();
+			const auto result = both({add_x0_one, entry.word, svc}, cpu);
+			if (has) {
+				require_v2_ran(result.v2, 3);
+			} else {
+				require(result.v2.event == Event::illegal_instruction);
+				require(result.v2.executed == 1U && result.v2.cpu.pc == code_base + 4U);
+				require(result.v2.v2_counts.zero_length >= 1);
+			}
+		}
+	}
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -190,6 +439,11 @@ int main(int argc, char **argv)
 	ROW(the_flag_format_words_run_in_the_unit_for_every_flag_state);
 	ROW(rmif_moves_the_rotated_nibble_into_the_masked_flags);
 	ROW(setf_sets_the_flags_from_the_low_byte_or_halfword);
+	ROW(the_counter_registers_are_the_hosts_inside_the_unit);
+	ROW(dit_round_trips_between_the_register_bit_and_the_state_byte);
+	ROW(daif_moves_the_mask_bits_and_is_illegal_where_el0_may_not_use_it);
+	ROW(svc_and_brk_end_the_unit_and_retire_as_the_design_states);
+	ROW(a_word_of_an_extension_is_lowered_where_the_host_has_it_and_illegal_where_not);
 	if (rows_run == 0) {
 		std::fprintf(stderr, "no row matches \"%s\"\n", only_row);
 		return 1;

@@ -195,7 +195,13 @@ the entry loop turns into a fault at the word), FEAT_MOPS (the prologue and the
 epilogue of CPY, CPYF and SET end their unit in the terminal exit of the legacy
 backend's helper, a prologue followed by the main stage and epilogue of its
 operation is one call of it, the main stage is no code, and the sequence is
-never split by the length of a unit), every HINT word (a NOP for a guest with none of the
+never split by the length of a unit), the host's own reads of the counter registers (CNTFRQ_EL0, CNTVCT_EL0 and,
+with FEAT_ECV, CNTVCTSS_EL0), DIT (its register forms and its immediate form
+need FEAT_DIT and keep PSTATE.DIT in a byte of the guest's state, the register
+holding it in bit 24), MSR DAIFSet and DAIFClr (illegal at the word, retiring
+nothing, where the guest's state says EL0 may not use them), the FEAT_FlagM and
+FlagM2 words (the host's own, with the flags the host's), every HINT word (a
+NOP for a guest with none of the
 extensions they belong to, as the legacy backend lowers them), the prefetches
 PRFM and PRFUM in the forms it lowers (a NOP too), and the branches. A unit is a superblock of at most 64
 instructions: it goes on past a conditional branch, up to the sixth, and ends

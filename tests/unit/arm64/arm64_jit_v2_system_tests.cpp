@@ -1169,7 +1169,22 @@ void the_legacy_probe_tells_a_rejected_word_from_a_translated_one()
 [[nodiscard]] bool lowered_system_class(std::uint32_t word)
 {
 	const auto system = word & 0xffff'ffe0U;
-	return (word & 0xffff'f0ffU) == 0xd503'309fU ||  // dsb
+	const auto &host = uml::cpu::host_capabilities();
+	using uml::cpu::ArmFeature;
+	/* The counters, DIT and the interrupt masks: DIT needs the host's
+	 * FEAT_DIT and the self-synchronized count its FEAT_ECV, as the legacy
+	 * backend's translation does. */
+	const bool counters_dit_and_masks =
+		system == 0xd53b'e000U || system == 0xd53b'e040U ||
+		(system == 0xd53b'e0c0U && host.has(ArmFeature::ecv)) ||
+		((system == 0xd53b'42a0U || system == 0xd51b'42a0U ||
+		  (word & 0xffff'f0ffU) == 0xd503'405fU) &&
+		 host.has(ArmFeature::dit)) ||
+		(word & 0xffff'f0ffU) == 0xd503'40dfU ||
+		(word & 0xffff'f0ffU) == 0xd503'40ffU;
+	return counters_dit_and_masks ||
+	       (word & 0xffff'f01fU) == 0xd503'201fU ||  // hint
+	       (word & 0xffff'f0ffU) == 0xd503'309fU ||  // dsb
 	       (word & 0xffff'f0ffU) == 0xd503'30bfU ||  // dmb
 	       (word & 0xffff'f0ffU) == 0xd503'30dfU ||  // isb
 	       word == 0xd503'30ffU ||                   // sb
@@ -1220,6 +1235,9 @@ void the_system_lowering_decision_is_the_legacy_backends()
 	for (const std::uint32_t word :
 	     {0xd503'323fU, 0xd503'31ffU, 0xd503'305fU, 0xd50b'7520U, 0xd50b'7b20U,
 	      0xd53b'4200U, 0xd53b'e040U, 0xd51b'4200U, 0xd503'201fU, 0xd500'401fU,
+	      /* The counters, DIT and the interrupt masks. */
+	      0xd53b'e000U, 0xd53b'e0c0U, 0xd53b'42a0U, 0xd51b'42a0U, 0xd503'415fU,
+	      0xd503'42dfU, 0xd503'42ffU,
 	      /* SVC, BRK and their neighbours in the exception class. */
 	      0xd400'0001U, 0xd420'0000U, 0xd400'0002U, 0xd400'0003U, 0xd440'0000U,
 	      0xd4a0'0001U})
@@ -1250,6 +1268,7 @@ void the_system_lowering_decision_is_the_legacy_backends()
 		/* SVC and BRK and the exceptions the legacy backend rejects (HVC, SMC, HLT)
 		 * among the seeds. */
 		for (const auto near : {ic_ivau(0), ic_ivau(31), mrs_nzcv(0), msr_nzcv(31),
+					0xd53b'e040U, 0xd53b'42a0U, 0xd503'42dfU, 0xd503'415fU,
 					0xd50b'7b20U, 0xd50b'7a3fU, 0xd50b'7e21U, 0xd400'0001U,
 					0xd420'0000U, 0xd400'0002U, 0xd400'0003U, 0xd440'0000U}) {
 			neighbour(near);
