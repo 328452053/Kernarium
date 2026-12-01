@@ -5,6 +5,7 @@
 // declined.
 
 #include "a32_compiler.hpp"
+#include "a32_encoders.hpp"
 #include "a32_helpers.hpp"
 
 namespace uml::cpu::arm64::jit::a32 {
@@ -56,10 +57,13 @@ void A32Compiler::emit_cold_paths() {
       emit_deferred_exclusive(cold);
       break;
     case ColdPath::Kind::exclusive_rollback:
-      /* The run is discarded: nothing it computed is published (the label's
-       * exit masks are empty), and the load-exclusive that opens it runs
-       * again after the executor ends this block's publication. The fused
-       * block marks a direct write, so it always holds one. */
+      /* The run is discarded and the load-exclusive that opens it runs again
+       * after the executor ends this block's publication. A run that is
+       * entered only from the executor has empty exit masks (CpuState holds
+       * the registers). One that a predecessor may have linked to puts back
+       * what it overwrote, and the exit publishes all fifteen. */
+      for (std::size_t index = 0; index < cold.restores; ++index)
+        emit(enc::mov(cold.restore_host[index], cold.restore_from[index]));
       emit(0xd503'3f5fU); // clrex
       emit_deferred_exclusive(cold);
       break;

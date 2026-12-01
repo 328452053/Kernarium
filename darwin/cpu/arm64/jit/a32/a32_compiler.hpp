@@ -116,6 +116,12 @@ private:
     std::uint32_t dirty_vectors{};
     GuestFlagsState flags{GuestFlagsState::memory};
     std::uint64_t target{};
+    /* A rollback that a predecessor's registers survive (a fused run that
+     * may be linked to): the hosts that hold the registers the run
+     * overwrote, and the scratch hosts that hold their old values. */
+    std::uint8_t restores{};
+    std::array<std::uint8_t, 2> restore_host{};
+    std::array<std::uint8_t, 2> restore_from{};
   };
 
   /* A guarded floating-point operation whose operands or result were not

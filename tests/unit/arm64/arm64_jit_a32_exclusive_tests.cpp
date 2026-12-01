@@ -537,8 +537,10 @@ void rollback_leaves_the_state_at_the_load(unsigned long generation,
   std::vector<std::byte> code(units * (thumb ? 2 : 4));
   fixture.read_code(0, code);
   const auto key = thumb ? key::t32_key(code_base) : key::a32_key(code_base);
-  require(!::uml::cpu::arm64::jit::testing::compile_a32_linked_block(key, code)
-               .code.link_target_safe);
+  // The run overwrites two registers (r3 and r4), which a predecessor's chain
+  // can have in their hosts: the exit puts them back, and it is linked to.
+  require(::uml::cpu::arm64::jit::testing::compile_a32_linked_block(key, code)
+              .code.link_target_safe);
   constexpr std::size_t fused = 5; // ldrex, add, cmp, bne, strex
   const auto compiled =
       ::uml::cpu::arm64::jit::testing::compile_a32_block(key, code);
@@ -613,63 +615,6 @@ void rollback_leaves_the_state_at_the_load(unsigned long generation,
   require(cpu.registers == control.registers && cpu.nzcv == control.nzcv);
   require(fixture.read32(0) == 43 && control.memory == 43);
   require(retired + 1 == control.retired);
-}
-
-/* R10f: a fused block is never a link target. Its rollback publishes nothing,
- * so a predecessor linked into it would lose the registers it changed in the
- * host. Each predecessor stores directly (so its chain holds a publication and
- * a fused block would qualify), sets r4 and r9, and reaches the loop by `b` or
- * by `bx lr`; the loop is compiled first and each runs several passes, so the
- * indirect link is trained and then used. */
-void fused_block_is_not_a_link_target(unsigned long generation) {
-  Fixture fixture{generation};
-  constexpr std::size_t loop_offset = 0x40;
-  constexpr std::size_t direct_offset = 0;
-  constexpr std::size_t indirect_offset = 0x80;
-  constexpr int loop_word = loop_offset / 4;
-  fixture.code32(direct_offset,
-                 {0xe588'5000U,                 // str r5, [r8]
-                  0xe3a0'4064U,                 // mov r4, #100
-                  0xe3a0'90c8U,                 // mov r9, #200
-                  arm_branch(14, 3, loop_word)}); // b the loop
-  fixture.code32(indirect_offset,
-                 {0xe588'5000U, 0xe3a0'4064U, 0xe3a0'90c8U,
-                  0xe12f'ff1eU});                // bx lr
-  fixture.code32(loop_offset,
-                 {arm_ldrex_r3, arm_cmp_r3_r1,
-                  arm_branch(ne, loop_word + 2, loop_word + 7),
-                  arm_strex_r12_r2, arm_cmp_r12_0,
-                  arm_branch(ne, loop_word + 5, loop_word), arm_svc,
-                  arm_strex_r6_r7, arm_cmp_r6_0,
-                  arm_branch(ne, loop_word + 9, loop_word), arm_svc});
-  std::vector<std::byte> code(11 * 4);
-  fixture.read_code(loop_offset, code);
-  require(!::uml::cpu::arm64::jit::testing::compile_a32_linked_block(
-               key::a32_key(code_base + loop_offset), code)
-               .code.link_target_safe);
-
-  const auto pass = [&](std::size_t offset) {
-    auto cpu = start_state(false, offset,
-                           {{1, 42}, {2, 42}, {4, 1}, {5, 0x1234}, {6, 9},
-                            {7, 43}, {8, data_base + 64}, {9, 2},
-                            {14, code_base + loop_offset}});
-    fixture.data32(0, 41);
-    const auto result = fixture.run(cpu, 4096);
-    require(result.reason == ExitReason::system_call);
-    require(cpu.registers[4] == 100 && cpu.registers[9] == 200);
-    require(cpu.registers[3] == 41 && cpu.registers[6] == 0);
-    require(fixture.read32(0) == 43 && fixture.read32(64) == 0x1234);
-  };
-  // The loop is translated first, entered on its own and taking its store.
-  {
-    auto cpu = start_state(false, loop_offset, {{1, 41}, {2, 42}, {7, 43}});
-    fixture.data32(0, 41);
-    require(fixture.run(cpu, 4096).reason == ExitReason::system_call);
-  }
-  for (unsigned round = 0; round < 4U; ++round) {
-    pass(direct_offset);
-    pass(indirect_offset);
-  }
 }
 
 void byte_and_halfword_runs(unsigned long generation) {
@@ -2251,6 +2196,113 @@ void tracked_variant_has_the_blocks_stores(unsigned long generation) {
   }
 }
 
+/* R10f: a fused run that can leave is a link target when it overwrites at
+ * most two registers before its store (here r3, the load's, and r4, which `add
+ * r4, r4, #1` reads as well): its rollback puts them back from copies taken
+ * before the load and publishes all fifteen, so a predecessor that left its
+ * registers in their hosts finds them as it left them. One that overwrites a
+ * third is no link target, and its rollback publishes nothing. Each
+ * predecessor stores directly, sets r4 and r9, and reaches the loop by `b` or
+ * by `bx lr`; the loop is compiled first and each runs several passes, so the
+ * indirect link is trained and then used. A pass whose compare holds is one
+ * dispatch (the chain reaches the loop and the SVC); one whose compare fails
+ * takes the exit, which ends in the one `add` the architecture has, after the
+ * load that runs again, and ends in the state of the single-stepped control.
+ * Mutants: the exit does not put the registers back (r4 is raised twice);
+ * only a run that overwrites one register is linked to (the row finds the
+ * run of two unlinked). */
+void linked_run_puts_back_what_it_overwrote(unsigned long generation) {
+  for (const bool three : {false, true}) {
+    Fixture fixture{generation + (three ? 1U : 0U)};
+    constexpr std::size_t loop_offset = 0x40;
+    constexpr std::size_t direct_offset = 0;
+    constexpr std::size_t indirect_offset = 0x80;
+    constexpr int loop_word = loop_offset / 4;
+    fixture.code32(direct_offset,
+                   {0xe588'5000U,                    // str r5, [r8]
+                    0xe3a0'4064U,                    // mov r4, #100
+                    0xe3a0'90c8U,                    // mov r9, #200
+                    arm_branch(14, 3, loop_word)});  // b the loop
+    fixture.code32(indirect_offset,
+                   {0xe588'5000U, 0xe3a0'4064U, 0xe3a0'90c8U,
+                    0xe12f'ff1eU});                  // bx lr
+    // 1: ldrex r3,[r0]; add r4,r4,#1; [add r5,r5,#1;] cmp r3,r1; bne 2f;
+    // strex r12,r2,[r0]; cmp r12,#0; bne 1b; svc;
+    // 2: strex r6,r7,[r0]; cmp r6,#0; bne 1b; svc
+    std::vector<std::uint32_t> loop{arm_ldrex_r3, 0xe284'4001U};
+    if (three)
+      loop.push_back(0xe285'5001U);
+    loop.push_back(arm_cmp_r3_r1);
+    const auto exit_branch = loop.size();
+    loop.push_back(0);
+    const auto word_here = [&] {
+      return loop_word + static_cast<int>(loop.size());
+    };
+    loop.push_back(arm_strex_r12_r2);
+    loop.push_back(arm_cmp_r12_0);
+    loop.push_back(arm_branch(ne, word_here(), loop_word));
+    loop.push_back(arm_svc);
+    const auto second = loop.size();
+    loop.push_back(arm_strex_r6_r7);
+    loop.push_back(arm_cmp_r6_0);
+    loop.push_back(arm_branch(ne, word_here(), loop_word));
+    loop.push_back(arm_svc);
+    loop[exit_branch] =
+        arm_branch(ne, loop_word + static_cast<int>(exit_branch),
+                   loop_word + static_cast<int>(second));
+    for (std::size_t index = 0; index < loop.size(); ++index)
+      fixture.code32(loop_offset + index * 4U, {loop[index]});
+    std::vector<std::byte> code(loop.size() * 4U);
+    fixture.read_code(loop_offset, code);
+    require(::uml::cpu::arm64::jit::testing::compile_a32_linked_block(
+                key::a32_key(code_base + loop_offset), code)
+                .code.link_target_safe == !three);
+
+    Stepper stepper{fixture, Fixture::task(false).pc};
+    const auto start = [&](std::size_t offset, std::uint32_t expected) {
+      return start_state(false, offset,
+                         {{1, expected}, {2, 42}, {4, 1}, {5, 0x1234}, {6, 9},
+                          {7, 43}, {8, data_base + 64}, {9, 2},
+                          {14, code_base + loop_offset}});
+    };
+    const auto pass = [&](std::size_t offset, bool holds) {
+      const std::uint32_t expected = holds ? 41U : 42U;
+      auto cpu = start(offset, expected);
+      fixture.data32(0, 41);
+      unsigned dispatches = 0;
+      auto event = EngineEvent::continued;
+      while (event == EngineEvent::continued && dispatches < 100U) {
+        event = stepper.block(cpu);
+        ++dispatches;
+      }
+      require(event == EngineEvent::system_call);
+      const auto memory = fixture.read32(0);
+      fixture.data32(0, 41);
+      const auto control = run_blocks(fixture, start(offset, expected), true);
+      require(control.finished && cpu.registers == control.registers &&
+              cpu.nzcv == control.nzcv && memory == control.memory);
+      require(cpu.registers[4] == 101U && cpu.registers[9] == 200U);
+      require(cpu.registers[3] == 41U && fixture.read32(64) == 0x1234U);
+      require(memory == (holds ? 42U : 43U));
+      return dispatches;
+    };
+    // The loop is translated first, entered on its own and taking its store.
+    {
+      auto cpu = start_state(false, loop_offset, {{1, 41}, {2, 42}, {7, 43}});
+      fixture.data32(0, 41);
+      require(fixture.run(cpu, 4096).reason == ExitReason::system_call);
+    }
+    for (unsigned round = 0; round < 4U; ++round) {
+      for (const auto offset : {direct_offset, indirect_offset}) {
+        const auto dispatches = pass(offset, true);
+        if (round >= 2U)
+          require(three ? dispatches >= 2U : dispatches == 1U);
+        (void)pass(offset, false);
+      }
+    }
+  }
+}
+
 /* A fused run with no exit that leaves it has nothing to put back, so a
  * predecessor links to it and the registers and flags it left reach it: `mov
  * r4; mov r9; cmp r6, r6; b loop` into an atomic add of the carry. After the
@@ -2545,7 +2597,7 @@ int main(int argc, char **argv) {
   ROW(thumb_it_forms_end(0x1a32'0460));
   ROW(rollback_leaves_the_state_at_the_load(0x1a32'0470, false));
   ROW(rollback_leaves_the_state_at_the_load(0x1a32'0471, true));
-  ROW(fused_block_is_not_a_link_target(0x1a32'0480));
+  ROW(linked_run_puts_back_what_it_overwrote(0x1a32'0480));
   ROW(fused_run_without_an_exit_is_a_link_target(0x1a32'0481));
   ROW(byte_and_halfword_runs(0x1a32'0404));
   ROW(faults_and_alignment(0x1a32'0406));

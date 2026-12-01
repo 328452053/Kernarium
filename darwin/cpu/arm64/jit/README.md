@@ -118,8 +118,10 @@ branch from there, so no exit clears the monitor and continues. The
 tracked-store variant fuses the same runs and records the store's range only
 after a host store that succeeded. A run with no exit that leaves it (no
 conditional branch, no conditional store) may be linked to, and the AArch32
-compiler links the block that precedes it; one that can leave is entered only
-from the executor. A run the decoder or the pool of seven
+compiler links the block that precedes it. One that can leave is linked to when
+its rollback can put back the guest registers it overwrote before its store (at
+most two, held in scratch hosts from before the load, with all fifteen
+published at the exit); otherwise it is entered only from the executor. A run the decoder or the pool of seven
 scratch registers cannot take is a block of one semantic instruction.
 `jit_compiler_exclusive_run.cpp` states what fuses.
 
