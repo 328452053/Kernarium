@@ -262,11 +262,15 @@ struct SiteRecord final {
 	std::uint8_t align{1};
 	/* The stub has no label to go on at: whatever reaches it leaves
 	 * through the terminal exit, a refill never resumes it. */
-	bool terminal_only{};
+	bool terminal_only : 1 {};
 	/* The stub is a run's (lower_run): its helper runs the run's first access
 	 * alone and the unit leaves after it. */
-	bool run{};
+	bool run : 1 {};
 };
+
+/* The unit builder holds two arrays of them, and the executor's context holds
+ * the builder, which the cache budget charges. */
+static_assert(sizeof(SiteRecord) == 16);
 
 inline constexpr std::uint16_t no_word = 0xffff;
 
