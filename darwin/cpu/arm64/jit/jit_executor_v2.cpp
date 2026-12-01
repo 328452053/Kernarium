@@ -288,6 +288,9 @@ void JitExecutor::Implementation::v2_sync_links(unsigned long generation,
         },
         &links.patches);
     (void)cleared;
+#if UML_JIT_MEASUREMENT
+    v2_measure_retirement(cleared);
+#endif
 #if UML_JIT_RUNTIME_DIAGNOSTICS
     cache_validation_diagnostics_.v2_units_retired += units;
     cache_validation_diagnostics_.v2_indirect_clears += cleared;
@@ -340,6 +343,51 @@ void JitExecutor::Implementation::v2_forget_displaced_contexts() noexcept {
   return v2_context_->links->patches.dead(
       static_cast<v2::UnitId>(block.internal_entry));
 }
+
+#if UML_JIT_MEASUREMENT
+void JitExecutor::Implementation::v2_measure_training(
+    std::uint64_t target, std::uint64_t tag_bits, v2::UnitId owner,
+    std::uint64_t key_before) {
+  auto &links = *v2_context_->links;
+  ++measurement_.v2_probe_trains;
+  if (probe_shadow_ == nullptr)
+    probe_shadow_ = std::make_unique<v2::ProbeShadow>();
+  const auto verdict =
+      probe_shadow_->miss(target, tag_bits, owner, key_before);
+  measurement_.v2_shadow_served_2way += verdict.two_way;
+  measurement_.v2_shadow_served_8k += verdict.wide;
+  measurement_.v2_shadow_served_any += verdict.any;
+  measurement_.v2_shadow_desyncs += verdict.desync;
+  /* The entry the training replaced named another target that was still
+   * live, unless its unit has been retired since (a context that was wiped
+   * leaves such entries behind). */
+  if (key_before != 0 && key_before != (target | tag_bits)) {
+    if (links.patches.dead(verdict.prior_owner))
+      ++measurement_.v2_probe_displaced_dead;
+    else if ((key_before >> 48U) == (tag_bits >> 48U))
+      ++measurement_.v2_probe_displaced_same;
+    else
+      ++measurement_.v2_probe_displaced_other;
+  }
+}
+
+void JitExecutor::Implementation::v2_measure_retirement(
+    std::size_t cleared) noexcept {
+  measurement_.v2_probe_retired += cleared;
+  if (probe_shadow_ == nullptr)
+    return;
+  const auto &patches = v2_context_->links->patches;
+  probe_shadow_->retire([&patches](v2::UnitId unit) noexcept {
+    return patches.dead(unit);
+  });
+}
+
+void JitExecutor::Implementation::v2_measure_clear() noexcept {
+  ++measurement_.v2_probe_clears;
+  if (probe_shadow_ != nullptr)
+    probe_shadow_->clear();
+}
+#endif
 
 void JitExecutor::Implementation::v2_prepare_entry(
     CpuState &cpu, unsigned long generation, std::uint64_t code_changes,
@@ -414,18 +462,41 @@ void JitExecutor::Implementation::v2_prepare_entry(
 #endif
       /* Any unit but one that only a dispatch may enter: the unit tests
        * what it needs of the dispatch at its own entry. */
+#if UML_JIT_MEASUREMENT
+      const auto key_before =
+          links.indirect
+              .entries()[v2::IndirectTable::index_of(
+                  translation_key_pc(block_key))]
+              .key;
+#endif
       if (!links.patches.dispatch_only(unit) &&
           links.indirect.train(translation_key_pc(block_key),
                                pending.tag_bits,
                                links.patches.entry_of(unit), unit)) {
+#if UML_JIT_MEASUREMENT
+        v2_measure_training(translation_key_pc(block_key), pending.tag_bits,
+                            unit, key_before);
+#endif
 #if UML_JIT_RUNTIME_DIAGNOSTICS
         ++cache_validation_diagnostics_.v2_indirect_trains;
 #endif
       }
+#if UML_JIT_MEASUREMENT
+      else {
+        ++measurement_.v2_probe_unkeyed;
+      }
+#endif
     }
   }
   links.tag_bits = v2::indirect_tag_bits(links.indirect.tag_for(context),
                                          translation_key_mode(block.key));
+#if UML_JIT_MEASUREMENT
+  /* The tags ran out and the table was cleared whole. */
+  if (context.round != measured_tag_round_) {
+    measured_tag_round_ = context.round;
+    v2_measure_clear();
+  }
+#endif
   v2_context_->itab = links.indirect.entries();
   v2_context_->tag = links.tag_bits;
 }
@@ -540,6 +611,10 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
   const auto [event, retired] = unpack_jit_result(result);
   executed = retired;
 #if UML_JIT_MEASUREMENT
+  measurement_.v2_probe_hits_host += v2_context_->probe_hits_host;
+  measurement_.v2_probe_hits_frame += v2_context_->probe_hits_frame;
+  v2_context_->probe_hits_host = 0;
+  v2_context_->probe_hits_frame = 0;
   /* An exit that is no link site, indirect miss or charge that failed (a
    * run whose budget is spent retired nearly all of it). */
   if (event == Event::continued && v2_context_->site == nullptr &&

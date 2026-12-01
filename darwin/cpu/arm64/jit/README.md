@@ -297,7 +297,13 @@ steps), the cost of compiling on each backend, how often each table
 recycled the cache, and the links v2 made and refused (by whether the
 target is of another mode), the indirect misses and the (estimated) exits at
 a unit's entry test, the dispatches that begin under a held reservation with
-what they retired, by whether the unit has stores, with a reporter that
+what they retired, by whether the unit has stores, the probes of the table
+of indirect targets (the hits, which the units count themselves, through a
+host register and through a frame register; the trainings; the entries a
+training replaced, a retirement cleared and a clearing took; and, from
+`v2/v2_probe_shadow.hpp`, the share of the trained misses that a second way,
+a table of twice the entries and a table with no capacity would have served),
+with a reporter that
 writes their sum over the process's executors to stderr as one `JITMEAS` line
 every ten seconds, at exit and, tagged `snap`, whenever the process receives
 SIGINFO (the edges of a measured phase). It is the build for a phone

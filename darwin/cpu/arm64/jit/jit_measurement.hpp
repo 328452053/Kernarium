@@ -71,6 +71,31 @@ namespace uml::cpu::arm64 {
   X(link_table_resets)                                                         \
   X(v2_unit_pool_resets)                                                       \
   X(v2_edge_pool_resets)                                                       \
+  /* The probes of v2's table of indirect targets. The units count their     \
+   * hits (through a host register; through a frame register or BLR x30);     \
+   * the dispatcher counts the misses (v2_indirect_misses) and, of them, the  \
+   * trainings, the misses nothing could train for, the trainings that put a  \
+   * target in the entry of another that was still named (of the same address \
+   * space, of another that holds a tag, of one whose unit was retired        \
+   * already), the entries a retirement cleared and the whole clearings. The  \
+   * shadow tables see every training and retirement and say how many of the  \
+   * trained misses a second way (4096 sets of two, replaced in turn), a      \
+   * table of 8192 entries and a table that forgets nothing would have        \
+   * served; the desyncs are the misses at which the shadow of the real table \
+   * differed from it (a fault of the shadow, zero when it is right). */      \
+  X(v2_probe_hits_host)                                                        \
+  X(v2_probe_hits_frame)                                                       \
+  X(v2_probe_trains)                                                           \
+  X(v2_probe_unkeyed)                                                          \
+  X(v2_probe_displaced_same)                                                   \
+  X(v2_probe_displaced_other)                                                  \
+  X(v2_probe_displaced_dead)                                                   \
+  X(v2_probe_retired)                                                          \
+  X(v2_probe_clears)                                                           \
+  X(v2_shadow_served_2way)                                                     \
+  X(v2_shadow_served_8k)                                                       \
+  X(v2_shadow_served_any)                                                      \
+  X(v2_shadow_desyncs)                                                         \
   /* Blocks stored without the guest words that validate them. */              \
   X(saved_word_shortfalls)                                                     \
   /* The host ticks and the number of the compiles that missed the cache, of  \

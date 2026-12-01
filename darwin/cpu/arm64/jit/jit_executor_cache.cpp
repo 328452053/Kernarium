@@ -267,6 +267,9 @@ void JitExecutor::Implementation::clear_cache() noexcept {
   if (v2_context_ != nullptr) {
     v2_context_->sites.clear();
     v2_context_->links->reset();
+#if UML_JIT_MEASUREMENT
+    v2_measure_clear();
+#endif
   }
 #if UML_JIT_RUNTIME_DIAGNOSTICS
   v2_unit_kinds_.clear();

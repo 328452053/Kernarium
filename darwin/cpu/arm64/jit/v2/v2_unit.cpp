@@ -194,6 +194,17 @@ void UnitBuilder::exit_indirect(ExitKind kind, std::uint32_t index,
 	 * the tag is not. No instruction here sets the flags. */
 	std::size_t high;
 	std::size_t differs;
+#if UML_JIT_MEASUREMENT
+	/* A hit counts itself in the context (a measurement build): `base` and
+	 * `work` are scratch registers that the hit no longer needs. */
+	const auto count_hit = [this](unsigned base, unsigned work,
+				      unsigned offset) noexcept {
+		emit(encode::load_x(base, 31, UML_V2_SLOT_CTX));
+		emit(encode::load_x(work, base, offset));
+		emit(encode::add_immediate(work, work, 1));
+		emit(encode::store_x(work, base, offset));
+	};
+#endif
 	if (host == scratch0) {
 		/* The target is in T0 and no other register holds it: all of bits
 		 * 63:48 are tested before the tag is merged over them, T2 keeps the
@@ -213,6 +224,9 @@ void UnitBuilder::exit_indirect(ExitKind kind, std::uint32_t index,
 		emit(encode::eor_shifted_right(scratch0, scratch0, scratch2, 0));
 		differs = emit_forward(encode::compare_nonzero(scratch0),
 				       FixupKind::condition19);
+#if UML_JIT_MEASUREMENT
+		count_hit(scratch0, scratch2, UML_V2_CTX_PROBE_FRAME);
+#endif
 		emit(encode::branch_register(scratch1));
 		bind_forward(differs);
 		emit(encode::ubfx(scratch0, scratch2, 0, 48));
@@ -232,6 +246,9 @@ void UnitBuilder::exit_indirect(ExitKind kind, std::uint32_t index,
 		emit(encode::eor_shifted_right(scratch1, scratch1, scratch2, 0));
 		differs = emit_forward(encode::compare_nonzero(scratch1),
 				       FixupKind::condition19);
+#if UML_JIT_MEASUREMENT
+		count_hit(scratch1, scratch2, UML_V2_CTX_PROBE_HOST);
+#endif
 		emit(encode::branch_register(scratch0));
 		bind_forward(high);
 		bind_forward(differs);

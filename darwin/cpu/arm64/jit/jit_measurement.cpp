@@ -57,7 +57,7 @@ void add(JitMeasurement &sum, const JitMeasurement &part) {
 }
 
 void report(const char *tag) {
-  char line[2048];
+  char line[4096];
   const auto used = format_jit_measurement(
       line, sizeof line, tag, static_cast<std::uint64_t>(std::time(nullptr)),
       jit_measurement_ticks());

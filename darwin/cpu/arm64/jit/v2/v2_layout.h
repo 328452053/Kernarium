@@ -46,6 +46,12 @@
 #define UML_V2_CTX_TAG 32
 #define UML_V2_CTX_SITE 40
 #define UML_V2_CTX_INDIRECT 48
+/* Two words that the units of a measurement build count the hits of their
+ * indirect probes in (through a host register; through a frame register or
+ * BLR x30); the executor reads and clears them at each dispatch. Unused by
+ * any other build. */
+#define UML_V2_CTX_PROBE_HOST 64
+#define UML_V2_CTX_PROBE_FRAME 72
 /* The context's flags: the unit holds the guest's vector file in q0-q31, and
  * (only with the vectors) the guest's FP environment is live in the host's
  * FPCR. A unit that holds SIMD&FP words tests them at its entry. */
