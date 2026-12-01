@@ -500,10 +500,9 @@ CONFIG_DEBUG_FS=y
 # --- Kernel build policy ----------------------------------------------------
 # Darwin UML guest pages are 4 KiB. An order-4 kernel stack of 4 KiB pages is
 # the 64 KiB stackful Darwin task contexts run on. The Darwin engine runs on
-# the task's own kernel stack; the deepest stack any guest has used and the
-# margin over it are recorded in kernel/mainline-6.18/README.md ("Kernel
-# stacks"). The signal stacks the host gives each vCPU carrier are separate and
-# stay 128 KiB.
+# the task's own kernel stack, which has ample headroom over the deepest use
+# any guest has measured. The signal stacks the host gives each vCPU carrier
+# are separate and stay 128 KiB.
 CONFIG_PAGE_SIZE_4KB=y
 CONFIG_KERNEL_STACK_ORDER=4
 # Darwin resumes each stackful UML task on one of the fixed vCPU carriers. A

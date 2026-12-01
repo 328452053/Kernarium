@@ -228,7 +228,7 @@ CONFIG_IFB=y
 # to an nl80211 interface. virt_wifi puts a station interface over an Ethernet
 # device, with one fake open access point named VirtWifi, so that the guest
 # has Wi-Fi without a radio. Only this product has such a framework; the Linux
-# product keeps the code out (kernel/mainline-6.18/README.md gives the cost).
+# product keeps the code, and a phy nothing uses, out of its kernel.
 CONFIG_CFG80211=y
 CONFIG_VIRT_WIFI=y
 # A signed regulatory database needs the host's OpenSSL for Kbuild's
