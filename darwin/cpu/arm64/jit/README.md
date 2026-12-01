@@ -60,8 +60,12 @@ companions) for the process's lifetime, so a larger arena is wired memory: at
 four vCPUs and a 256 MiB budget the region is 191.63 MiB, while link records
 and the other tables are resident only as used. A block's saved guest words,
 which validate it exactly after an unrelated code change, are kept at their
-length in one arena per executor, 192 bytes for each cache set; a block that
-finds the arena full runs without them, is retranslated when stale, and runs
+length in one arena per executor, 192 bytes for each cache set (384 in the
+geometry of the v2 backend, whose units are longer than legacy blocks, and
+which trims the links to the indirect branches of its legacy blocks to a
+quarter: the records of a set that the trim frees pay for the words, and the
+legacy geometry and the region a device is prepared from keep their bytes); a
+block that finds the arena full runs without them, is retranslated when stale, and runs
 its stores one instruction at a time while another vCPU reserves. The
 smallest budget one executor accepts is 825,944 bytes
 ([`jit_cache_geometry.hpp`](jit_cache_geometry.hpp)).
