@@ -456,7 +456,7 @@ bool A32Compiler::can_predicate() const {
   case Op::adc: case Op::add: case Op::and_: case Op::bic: case Op::eor:
   case Op::mov: case Op::mvn: case Op::orn: case Op::orr: case Op::rsb:
   case Op::rsc: case Op::sbc: case Op::sub:
-    // A shift by a register stays behind the branch.
+    // A shift by a register compares its amount and clobbers the host flags.
     return !o.setflags && o.d != 15 && info.shape != Shape::reg_shifted;
   case Op::movw:
     return o.d != 15;
