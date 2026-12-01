@@ -203,7 +203,16 @@ retires the units it touches and takes back the links to them; a full table
 of units recycles the cache when the next unit is compiled, and a full table
 of links at the next dispatch, each before any unit is entered. A
 load or store probes the TLB inline; a miss refills and resumes in the unit,
-a crossing or a fault takes the legacy terminal helper. Every dispatch that
+a crossing or a fault takes the legacy terminal helper. The refill is C++ and
+runs under the host's FP environment, so its bridge saves what the unit has
+live and no more: the whole vector file when the dispatch's flags say the unit
+holds it (with them clear the guest's vectors are in CpuState), and the guest's
+FPCR and FPSR only while its environment is live in the host's registers
+(`CpuState::gadget_fp_active`, which an ahead-of-time step, a legacy block or a
+dispatch that needed no environment leaves live whatever the flags say), when
+it installs the host's pair for the call and the guest's after. A terminal exit
+leaves the host's pair installed, commits the guest's FPSR to CpuState and ends
+the environment before its helper runs. Every dispatch that
 may run a store holds the block store publication, so the store is no link
 requirement. While a reservation is held a unit with stores runs as the legacy
 tracked variant, and one without chains as a legacy block without stores does,

@@ -55,8 +55,11 @@
 #define UML_V2_SITE_REFUND 8
 
 /* The register-save area of the refill bridge: x0-x17, then x30 and NZCV,
- * the live FPCR and FPSR, and q0-q31 (the whole 128 bits of each). */
+ * the guest's FPCR and FPSR and whether they were live in the host's
+ * registers (CpuState::gadget_fp_active), and q0-q31 (the whole 128 bits of
+ * each) when the unit holds the vectors. */
 #define UML_V2_BRIDGE_X30 144
 #define UML_V2_BRIDGE_FPCR 160
-#define UML_V2_BRIDGE_Q 176
-#define UML_V2_BRIDGE_BYTES 688
+#define UML_V2_BRIDGE_ACTIVE 176
+#define UML_V2_BRIDGE_Q 192
+#define UML_V2_BRIDGE_BYTES 704

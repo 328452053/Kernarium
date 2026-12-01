@@ -819,6 +819,16 @@ functions 11 against 7.5.
 | Promote a table hit into the site's next cell, as the gadget engine's lookup does | Dropped. A site whose hot target the cold ones displaced from its two cells (one target in six of eight calls, two others once each) ran about 4% faster, and with the hot one in five of eight and three others once each no faster, while a site that cycles more targets than it has cells paid a load and a store pair at every branch for cells that never hit: 7 to 11% slower for returns and 16 to 20% for calls through a table (cycles per guest instruction, alternating runs, medians). A hit that trains nothing is cheaper than one that trains cells the next branch will not use. |
 | A ring of return records, as the gadget engine keeps for returns | Not built. The table alone leaves every polymorphic row ahead of the gadget engine, and a ring would add a push to every call and a pop to every return, which the monomorphic rows (1.2 cycles a guest instruction) would pay for. |
 
+## JIT v2 backend: time outside the units
+
+Counted with the measurement build (`UML_JIT_MEASUREMENT`) on a Mac, in
+dispatches that left a unit and in host instructions per guest instruction; a
+timed result is a separate run on a quiet host and on the phone.
+
+| Attempt | Disposition and lesson |
+| --- | --- |
+| Save the vector file and switch FPCR and FPSR in the memory refill's bridge only for what the unit has live | Accepted. The bridge saved and reloaded all 32 vector registers and read and rewrote the FP pair on every refill, 135 host instructions and about 55 cycles for a refill of a unit that holds no vectors and no environment, which is most of them; it is 104 instructions and 14 cycles now, and 136 and 34 for a unit that holds the vectors with no environment live. A refill that runs with the guest's environment live costs the same as before (the two pair switches dominate it). The switch follows who owns the host's registers (`gadget_fp_active`), not the dispatch's flag: an ahead-of-time step, a legacy block and a decayed warm counter leave the environment live while the flag is clear, and C++ must not run under it. Gating the switch on the flag and skipping the reload on a terminal exit, as a first draft did, loses the guest's FPSR: the materializer samples the hardware register, which then holds the host's. The terminal exit commits the saved FPSR and ends the ownership itself, so no helper, fault exit or atomic left to the dispatcher can sample the wrong pair. Rows need the guest's QC set with the host's FPSR zero, and a refill that clobbers the pair and every caller-saved vector. |
+
 ## AArch32 JIT: floating-point environment
 
 The JIT lowers AArch32 in `cpu/arm64/jit/a32`. The work was ordered by the
