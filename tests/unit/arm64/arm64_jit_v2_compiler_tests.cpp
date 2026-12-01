@@ -1131,8 +1131,9 @@ void an_isb_leaves_at_the_next_instruction_when_the_code_changed()
 
 /* The test of what the dispatch set up that follows a unit's charge: a unit
  * that holds SIMD&FP words keeps the two words after the charge for it, and
- * tests the vectors' flag, or the native FP flag where it computes in
- * floating point. Another unit has no such words. */
+ * tests the vectors' flag, or the native FP flag where a word reads or sets the
+ * guest FPCR or FPSR (floating point, and the saturating integer words that set
+ * the saturation flag). Another unit has no such words. */
 void a_unit_that_holds_simd_or_fp_words_tests_the_dispatch_flags_at_its_entry()
 {
 	struct Case final {
@@ -1149,9 +1150,13 @@ void a_unit_that_holds_simd_or_fp_words_tests_the_dispatch_flags_at_its_entry()
 		Case{0xd503'201fU, -1, "nop"},
 		Case{0x1400'0004U, -1, "b .+16"},
 		Case{0x1e61'2800U, 1, "fadd d0, d0, d1"},
-		Case{0x4ea1'1c20U, 1, "mov v0.16b, v1.16b"},
+		Case{0x4ea1'1c20U, 0, "mov v0.16b, v1.16b"},
+		Case{0x4ea2'8420U, 0, "add v0.4s, v1.4s, v2.4s"},
+		Case{0x4ea2'0c20U, 1, "sqadd v0.4s, v1.4s, v2.4s"},
+		Case{0x4ea0'3820U, 1, "suqadd v0.4s, v1.4s"},
+		Case{0x4e22'd420U, 1, "fadd v0.4s, v1.4s, v2.4s"},
 		Case{0x9e62'0000U, 1, "scvtf d0, x0"},
-		Case{0x9e66'0000U, 1, "fmov x0, d0"},
+		Case{0x9e66'0000U, 0, "fmov x0, d0"},
 		Case{0x1e61'2000U, 1, "fcmp d0, d1"},
 		Case{0x3dc0'0000U, 0, "ldr q0, [x0]"},
 		Case{0x3d80'0000U, 0, "str q0, [x0]"},

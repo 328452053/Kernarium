@@ -280,6 +280,22 @@
       "file": "tests/unit/arm64/corpus/forced-cases.tsv",
       "sha256": "218c08a25f6fa3001f64a275e84eb5583c263a83747aa7f96fdd43ba7b2a78ef"
     },
+    "fp_environment": {
+      "afp": {
+        "cases": 414,
+        "events": {
+          "system-call": 414
+        },
+        "request_sha256": "ec9e8480009877c4cdc4c769d21c05659bee32efb3d66553e4e0bce46cac1b89"
+      },
+      "cases": 838,
+      "events": {
+        "system-call": 838
+      },
+      "request_sha256": "375fbd71b189b3bf62eaff279821c20795057daa37ceb01bad5898dc65459a8a",
+      "script": "tools/arm64-tests/fp-environment-corpus.py",
+      "sha256": "6481ffa0abd10ea5b78f35a3c19a0f42a3204a8a81830f4485fbb425d97205f7"
+    },
     "indirect_polymorphic": {
       "cases": 6,
       "script": "tools/arm64-tests/indirect-polymorphic-corpus.py",
@@ -814,7 +830,8 @@
     "arm64-exclusive-lifetime.jsonl",
     "arm64-ordered-inline.jsonl",
     "arm64-indirect-polymorphic.jsonl",
-    "arm64-lowered-words.jsonl"
+    "arm64-lowered-words.jsonl",
+    "arm64-fp-environment.jsonl"
   ],
   "records": [
     {
@@ -4564,6 +4581,18 @@
     {
       "name": "arm64-lowered-words/4k",
       "file": "arm64-lowered-words.jsonl"
+    },
+    {
+      "name": "arm64-fp-environment/users",
+      "file": "arm64-fp-environment.jsonl"
+    },
+    {
+      "name": "arm64-fp-environment/free",
+      "file": "arm64-fp-environment.jsonl"
+    },
+    {
+      "name": "arm64-fp-environment/afp",
+      "file": "arm64-fp-environment.jsonl"
     }
   ]
 }

@@ -112,6 +112,9 @@ struct JitCacheValidationDiagnostics final {
 	std::uint64_t v2_guest_instructions{};
 	std::uint64_t v2_words{};
 	std::uint64_t v2_dispatches{};
+	/* The flags the last unit entered ran with (UML_V2_FLAG_VECTORS and
+	 * UML_V2_FLAG_NATIVE_FP): what the dispatch set up. */
+	std::uint64_t v2_dispatch_flags{};
 	std::uint64_t v2_handoffs_zero_length{};
 	std::uint64_t v2_handoffs_refused{};
 	std::uint64_t v2_handoffs_sme{};

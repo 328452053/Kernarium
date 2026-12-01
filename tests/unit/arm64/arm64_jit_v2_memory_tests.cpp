@@ -247,7 +247,8 @@ void a_full_site_table_recycles_the_cache_as_a_full_arena_does()
 
 /* A table too small for even one unit when it is empty is no table to recycle:
  * the unit is refused, the legacy backend runs it, and the cache is not
- * wiped for each one that comes. */
+ * wiped for each one that comes. The SVC that ends the program has no site and
+ * is a unit of its own, which v2 compiles. */
 void a_unit_that_an_empty_table_could_not_hold_is_refused_without_recycling()
 {
 	constexpr std::size_t units = 6;
@@ -269,7 +270,7 @@ void a_unit_that_an_empty_table_could_not_hold_is_refused_without_recycling()
 	const auto result = run(executor, machine, cpu, 4 * units);
 	require(result.event == Event::system_call);
 	require(result.executed == words.size());
-	require(result.v2_counts.refused >= units && result.v2_counts.units == 0);
+	require(result.v2_counts.refused >= units && result.v2_counts.units == 1);
 	require(result.v2_counts.site_table_resets == 0 &&
 		result.v2_counts.arena_resets == 0);
 }
@@ -942,7 +943,8 @@ void a_run_across_a_page_end_runs_each_access_behind_its_own_probe()
 							     result.v2.v2_counts.guest_instructions);
 				require(result.v2.v2_counts.units == 1 &&
 					result.v2.v2_counts.terminals == 0);
-				require_v2_ran(result.v2, count);
+				/* The accesses and the SVC that ends the program. */
+				require_v2_ran(result.v2, count + 1);
 			}
 		}
 	}
@@ -1129,7 +1131,8 @@ void a_run_of_bytes_crosses_exactly_when_its_last_byte_does()
 		require(result.v2.event == Event::system_call);
 		require(result.v2.v2_counts.units == 1 &&
 			result.v2.v2_counts.terminals == 0);
-		require_v2_ran(result.v2, 8);
+		/* The eight loads and the SVC. */
+		require_v2_ran(result.v2, 9);
 	}
 }
 
@@ -1307,7 +1310,8 @@ void a_frame_on_a_page_end_is_crossed_without_the_helper()
 		require(result.v2.event == Event::system_call);
 		require(result.v2.v2_counts.units == 1 &&
 			result.v2.v2_counts.terminals == 0);
-		require_v2_ran(result.v2, 2);
+		/* The two stores and the SVC. */
+		require_v2_ran(result.v2, 3);
 	}
 }
 

@@ -27,18 +27,29 @@
  *
  * A memory access that misses the TLB leaves for the thunk's mem_slow entry
  * from its cold stub with x26 = the untagged address (nothing when the stub
- * was reached by a failed check of SP's alignment), x28 = the stub's own
- * address and everything else live. The entry is the one place that calls
+ * was reached by a failed check of SP's alignment), x28 = the stub's number
+ * (the index of its site in the table: v2_runtime.hpp, refill) and everything
+ * else live. The entry is the one place that calls
  * C++ and returns into translated code (v2_runtime.hpp: refill): it saves the
- * guest's x0-x17, x30, NZCV, FPCR, FPSR and the whole of q0-q31, installs the
- * host's FP environment when the guest's is active, calls the context's
- * refill function, restores all of it, and resumes the unit at the label it
- * returns, with x26 still the address and x28 the delta from it to the host
- * address. When refill returns no label, the site's terminal exit runs: it
- * stores the state like any exit, with the PC and the refund of the site,
- * runs the semantic helper of the site's instruction on CpuState (the
- * context's terminal function), and leaves with the event and the retired
- * count the helper returns added to those of the instructions before it.
+ * guest's x0-x17, x30 and NZCV, and what else the unit has live. The whole of
+ * q0-q31 is live when the dispatch's flags say the unit holds the vectors
+ * (and then only: without them the guest's vectors are in CpuState). FPCR
+ * and FPSR are the guest's when its FP environment is live in the host's
+ * registers, which CpuState::gadget_fp_active says whatever the flags do (an
+ * AOT step, a legacy block or a dispatch that needed no environment leaves it
+ * live): the bridge then saves the pair and installs the host's before any
+ * C++ runs, and the call is made on the host's own. The bridge calls the
+ * context's refill function, restores what it saved, and resumes the unit at
+ * the label it returns, with x26 still the address and x28 the delta from it
+ * to the host address. When refill returns no label, the site's terminal exit
+ * runs: the guest's environment is not reinstalled for it, since the helper
+ * is C++ on CpuState: the guest's FPSR (its writable bits) is committed to
+ * CpuState and the environment is no longer live, as the restore at the end
+ * of a run leaves it. The exit stores the state like any exit, with the PC
+ * and the refund of the site, runs the semantic helper of the site's
+ * instruction on CpuState (the context's terminal function), and leaves with
+ * the event and the retired count the helper returns added to those of the
+ * instructions before it.
  */
 
 /* x28 = CpuState *, x26 = the guest PC (already stored): stores the guest's
@@ -256,9 +267,22 @@ Lv2_mem_slow:
 	stp	x16, x17, [sp, #128]
 	mrs	x9, nzcv
 	stp	x30, x9, [sp, #UML_V2_BRIDGE_X30]
+	/* C++ runs under the host's FP environment while the guest's is live. */
+	ldr	x9, [x29, #UML_V2_SLOT_CPU]
+	ldrb	w10, [x9, #UML_ARM64_CPU_FP_ACTIVE]
+	str	x10, [sp, #UML_V2_BRIDGE_ACTIVE]
+	cbz	w10, 1f
 	mrs	x10, fpcr
 	mrs	x11, fpsr
 	stp	x10, x11, [sp, #UML_V2_BRIDGE_FPCR]
+	ldr	x10, [x9, #UML_ARM64_CPU_HOST_FPCR]
+	ldr	x11, [x9, #UML_ARM64_CPU_HOST_FPSR]
+	msr	fpcr, x10
+	msr	fpsr, x11
+1:
+	/* The guest's vectors are in q0-q31 only while the unit holds them. */
+	ldr	x9, [x29, #UML_V2_SLOT_FLAGS]
+	tbz	x9, #0, 2f
 	stp	q0, q1, [sp, #UML_V2_BRIDGE_Q + 0]
 	stp	q2, q3, [sp, #UML_V2_BRIDGE_Q + 32]
 	stp	q4, q5, [sp, #UML_V2_BRIDGE_Q + 64]
@@ -275,15 +299,7 @@ Lv2_mem_slow:
 	stp	q26, q27, [sp, #UML_V2_BRIDGE_Q + 416]
 	stp	q28, q29, [sp, #UML_V2_BRIDGE_Q + 448]
 	stp	q30, q31, [sp, #UML_V2_BRIDGE_Q + 480]
-	/* C++ runs under the host's FP environment while the guest's is live. */
-	ldr	x9, [x29, #UML_V2_SLOT_CPU]
-	ldrb	w10, [x9, #UML_ARM64_CPU_FP_ACTIVE]
-	cbz	w10, 1f
-	ldr	x10, [x9, #UML_ARM64_CPU_HOST_FPCR]
-	ldr	x11, [x9, #UML_ARM64_CPU_HOST_FPSR]
-	msr	fpcr, x10
-	msr	fpsr, x11
-1:
+2:
 	ldr	x0, [x29, #UML_V2_SLOT_CTX]
 	mov	x1, x25
 	mov	x2, x28
@@ -294,6 +310,8 @@ Lv2_mem_slow:
 	/* x0 = the label to resume at, or zero; x1 = the delta, or the site. */
 	mov	x27, x0
 	mov	x28, x1
+	ldr	x9, [x29, #UML_V2_SLOT_FLAGS]
+	tbz	x9, #0, 3f
 	ldp	q30, q31, [sp, #UML_V2_BRIDGE_Q + 480]
 	ldp	q28, q29, [sp, #UML_V2_BRIDGE_Q + 448]
 	ldp	q26, q27, [sp, #UML_V2_BRIDGE_Q + 416]
@@ -310,9 +328,24 @@ Lv2_mem_slow:
 	ldp	q4, q5, [sp, #UML_V2_BRIDGE_Q + 64]
 	ldp	q2, q3, [sp, #UML_V2_BRIDGE_Q + 32]
 	ldp	q0, q1, [sp, #UML_V2_BRIDGE_Q + 0]
+3:
+	ldr	x9, [sp, #UML_V2_BRIDGE_ACTIVE]
+	cbz	x9, 5f
 	ldp	x10, x11, [sp, #UML_V2_BRIDGE_FPCR]
+	cbz	x27, 4f
 	msr	fpcr, x10
 	msr	fpsr, x11
+	b	5f
+4:
+	/* A terminal exit: the host's pair stays installed, and the guest's
+	 * FPSR goes to CpuState before anything can sample the hardware. */
+	ldr	x9, [x29, #UML_V2_SLOT_CPU]
+	mov	w12, #(UML_ARM64_FPSR_WRITABLE & 0xffff)
+	movk	w12, #(UML_ARM64_FPSR_WRITABLE >> 16), lsl #16
+	and	w11, w11, w12
+	str	w11, [x9, #UML_ARM64_CPU_FPSR]
+	strb	wzr, [x9, #UML_ARM64_CPU_FP_ACTIVE]
+5:
 	ldp	x30, x9, [sp, #UML_V2_BRIDGE_X30]
 	msr	nzcv, x9
 	ldp	x16, x17, [sp, #128]
