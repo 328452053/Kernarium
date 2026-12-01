@@ -25,7 +25,9 @@ namespace uml::cpu::arm64::jit::v2 {
  * not lowered: a unit ends before it and the dispatcher gives the PC of that
  * word to the legacy backend. A predicate here is strict, so that a word v2
  * accepts is one the host runs as the guest's own instruction, with its
- * registers substituted.
+ * registers substituted. SVC, BRK, CRC32, IC IVAU, the NZCV moves, the
+ * data-cache cleans and FEAT_MOPS (v2_mops.hpp) are lowered too, and SVC, BRK,
+ * IC IVAU and a FEAT_MOPS prologue or epilogue end their unit.
  */
 [[nodiscard]] bool lowers(std::uint32_t word) noexcept;
 
