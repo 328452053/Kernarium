@@ -1426,20 +1426,22 @@ void report_difference(const char *what, const SingleRunOutcome &a,
 
 /* The program in a new address space, from `rounds` random starts: the JIT
  * whole and stepped, and the gadget engine whole. `expect` is the reason
- * the program ends with. */
-void check_double_run(unsigned long generation,
-                      const std::vector<std::uint32_t> &words, Xorshift &random,
-                      unsigned rounds, unsigned program,
-                      ExitReason expect = ExitReason::system_call,
-                      const std::function<void(arm64::CpuState &)> &prepare =
-                          {}) {
+ * the program ends with. `install` writes the code. */
+void check_double_program(unsigned long generation,
+                           const std::function<void(Fixture &)> &install,
+                           bool thumb,
+                           const std::vector<std::uint32_t> &words,
+                           Xorshift &random, unsigned rounds, unsigned program,
+                           ExitReason expect,
+                           const std::function<void(arm64::CpuState &)> &prepare) {
   Fixture fixture{generation};
   auto oracle = ::uml::cpu::make_cpu_engine(EngineKind::gadgets);
   require(oracle != nullptr);
-  for (std::size_t i = 0; i < words.size(); ++i)
-    fixture.code32(4 * i, {words[i]});
+  install(fixture);
   for (unsigned round = 0; round < rounds; ++round) {
     auto cpu = double_run_task(random);
+    if (thumb)
+      cpu.pc = key::t32_key(code_base);
     if (prepare)
       prepare(cpu);
     const std::uint64_t seed = random.next();
@@ -1460,9 +1462,23 @@ void check_double_run(unsigned long generation,
   }
 }
 
-void double_precision_random_runs() {
-  Xorshift random{0xd5ad'0d64'beefULL};
-  constexpr unsigned programs = 240;
+void check_double_run(unsigned long generation,
+                      const std::vector<std::uint32_t> &words, Xorshift &random,
+                      unsigned rounds, unsigned program,
+                      ExitReason expect = ExitReason::system_call,
+                      const std::function<void(arm64::CpuState &)> &prepare =
+                          {}) {
+  check_double_program(
+      generation,
+      [&](Fixture &fixture) {
+        for (std::size_t i = 0; i < words.size(); ++i)
+          fixture.code32(4 * i, {words[i]});
+      },
+      false, words, random, rounds, program, expect, prepare);
+}
+
+void double_precision_random_runs(unsigned programs, std::uint64_t seed) {
+  Xorshift random{seed};
   for (unsigned p = 0; p < programs; ++p) {
     // The first thirds use D0-D15, which alias the singles and Q0-Q7, then
     // D0-D31 with all sixteen Q registers resident.
@@ -1654,6 +1670,32 @@ void double_precision_exits() {
   // The library takes a load across a page, with the shadows dirty.
   run(with_epilogue(prelude({0xe59b'003eU, vfp_double(0x0e30'0b00U, 13, 3, 3)})),
       ExitReason::system_call, {});
+  // T32: an IT block holds a conditional double between the shadows and
+  // their reads.
+  for (const std::uint32_t equal : {0U, 1U}) {
+    const std::vector<std::uint16_t> half{
+        0xeee1, 0x1a10,  // vmsr fpscr, r1
+        0xee35, 0x3b07,  // vadd.f64 d3, d5, d7
+        0xee29, 0x5b0b,  // vmul.f64 d5, d9, d11
+        0x2a00,          // cmp r2, #0
+        0xbf18,          // it ne
+        0xee33, 0x3b05,  // vaddne.f64 d3, d3, d5
+        0xee37, 0x5b05,  // vadd.f64 d5, d7, d5
+        0xec51, 0x0b13,  // vmov r0, r1, d3
+        0xec55, 0x4b15,  // vmov r4, r5, d5
+        0xdf00};         // svc #0
+    check_double_program(
+        0x1a32'6700U + equal,
+        [&](Fixture &fixture) {
+          std::size_t offset = 0;
+          for (const auto h : half) {
+            fixture.code16(offset, {h});
+            offset += 2;
+          }
+        },
+        true, {}, random, 3, 4000 + equal, ExitReason::system_call,
+        [equal](arm64::CpuState &cpu) { cpu.registers[2] = equal; });
+  }
   // Budgets that end the run in the middle of a block, and of a loop.
   for (const unsigned budget : {1U, 2U, 3U, 5U, 7U}) {
     const auto words = with_epilogue(prelude({0xe59b'003eU}));
@@ -1801,8 +1843,14 @@ int main(int argc, char **argv) {
     vcmp_flags_reach_the_apsr();
     single_precision_runs_whole_and_stepped();
   }
+  // A second and a third argument give the number of random programs and the
+  // seed.
+  const unsigned programs =
+      argc > 2 ? static_cast<unsigned>(std::strtoul(argv[2], nullptr, 0)) : 240U;
+  const std::uint64_t seed =
+      argc > 3 ? std::strtoull(argv[3], nullptr, 0) : 0xd5ad'0d64'beefULL;
   if ((rows & 1U) != 0U)
-    double_precision_random_runs();
+    double_precision_random_runs(programs, seed);
   if ((rows & 2U) != 0U)
     double_precision_aliasing();
   if ((rows & 4U) != 0U)
