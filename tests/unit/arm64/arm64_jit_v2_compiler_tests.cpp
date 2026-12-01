@@ -1386,7 +1386,7 @@ void an_exit_past_the_end_of_its_unit_fails_the_builder()
 	/* The exits that retire their word: the last word is the last they can
 	 * name. */
 	for (const auto kind : {ExitKind::conditional, ExitKind::end, ExitKind::system_call,
-				ExitKind::breakpoint, ExitKind::illegal, ExitKind::semantic,
+				ExitKind::breakpoint, ExitKind::semantic,
 				ExitKind::code_changed}) {
 		for (const std::uint32_t index : {length - 1U, length, length + 1U, 1000U}) {
 			const bool valid = index < length;
@@ -1408,8 +1408,8 @@ void an_exit_past_the_end_of_its_unit_fails_the_builder()
 	}
 	/* The exits that do not: one past the last word retires and refunds
 	 * nothing, and the next is out of the unit. */
-	for (const auto kind : {ExitKind::fault, ExitKind::deferred_exclusive,
-				ExitKind::back_edge}) {
+	for (const auto kind : {ExitKind::fault, ExitKind::illegal,
+				ExitKind::deferred_exclusive, ExitKind::back_edge}) {
 		for (const std::uint32_t index : {length - 1U, length, length + 1U, 1000U}) {
 			const bool valid = index <= length;
 			v2::UnitBuilder direct{unit_pc, length};
