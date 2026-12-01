@@ -5,10 +5,10 @@
 //
 // An address is a W value zero-extended into x8, which the translation
 // replaces in place by the host pointer. A page crossing, a misalignment the
-// architecture faults on and every exclusive take the cold path to
-// uml_arm64_jit_a32_execute, which runs the whole instruction; the hot path
-// therefore changes no architectural state before it knows the access
-// completes. The translation clobbers x0, x1, x2, x9 and, on a miss, every
+// architecture faults on, an access whose page cannot be translated (a fault)
+// and every exclusive take the cold path to uml_arm64_jit_a32_execute, which
+// runs the whole instruction and reports the fault; the hot path therefore
+// changes no architectural state before it knows the access completes. The translation clobbers x0, x1, x2, x9 and, on a miss, every
 // other scratch register, so a register the access needs afterwards is read
 // again from its resident host or CpuState (a writeback recomputes its
 // value for that reason).
@@ -358,7 +358,7 @@ A32Compiler::Flow A32Compiler::emit_single(const Transfer &transfer) {
   if (store)
     mark_direct_memory_write();
   const auto slow = cold_exit(ColdPath::Kind::slow);
-  const auto fault = cold_exit(ColdPath::Kind::memory_fault);
+  const auto fault = slow;
   form_address(transfer);
   /* A load-acquire and a store-release fault unless aligned to the size; the
    * helper reports it. */
@@ -458,7 +458,7 @@ A32Compiler::Flow A32Compiler::emit_pair(const Transfer &transfer) {
   if (store)
     mark_direct_memory_write();
   const auto slow = cold_exit(ColdPath::Kind::slow);
-  const auto fault = cold_exit(ColdPath::Kind::memory_fault);
+  const auto fault = slow;
   form_address(transfer);
   /* MemA: a doubleword transfer faults unless word aligned; the helper
    * reports it. */
@@ -495,7 +495,7 @@ A32Compiler::Flow A32Compiler::emit_multiple(const Transfer &transfer) {
   if (store)
     mark_direct_memory_write();
   const auto slow = cold_exit(ColdPath::Kind::slow);
-  const auto fault = cold_exit(ColdPath::Kind::memory_fault);
+  const auto fault = slow;
   const unsigned n = use(transfer.n, fallback_n);
   switch (transfer.mode) {
   case Transfer::Mode::ia:
@@ -557,7 +557,7 @@ A32Compiler::Flow A32Compiler::emit_multiple(const Transfer &transfer) {
 
 A32Compiler::Flow A32Compiler::emit_table(const Transfer &transfer) {
   const auto slow = cold_exit(ColdPath::Kind::slow);
-  const auto fault = cold_exit(ColdPath::Kind::memory_fault);
+  const auto fault = slow;
   const unsigned n = use(transfer.n, fallback_n);
   const unsigned m = use(transfer.m, fallback_m);
   emit(enc::add(address_register, n, m, enc::lsl, transfer.halfword_table ? 1U : 0U));
