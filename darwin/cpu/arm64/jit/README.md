@@ -66,7 +66,11 @@ length in one arena per executor, 192 bytes for each cache set (384 in the
 geometry of the v2 backend, whose units are longer than legacy blocks, and
 which trims the links to the indirect branches of its legacy blocks to a
 quarter: the records of a set that the trim frees pay for the words, and the
-legacy geometry and the region a device is prepared from keep their bytes); a
+legacy geometry and the region a device is prepared from keep their bytes;
+the same geometry funds a direct-link record for every 800 bytes of arena,
+because the AArch32 executor's blocks fill the table and a full table
+recycles the whole cache, and accounts no more than it did with a quarter of
+the legacy records); a
 block that finds the arena full runs without them, is retranslated when stale, and runs
 its stores one instruction at a time while another vCPU reserves. The
 smallest budget one executor accepts is 825,944 bytes
@@ -118,7 +122,12 @@ reads, never the base. A branch that leaves discards the attempt: the
 load-exclusive re-executes on the software reservation and the guest takes the
 branch from there, so no exit clears the monitor and continues. The
 tracked-store variant fuses the same runs and records the store's range only
-after a host store that succeeded. A run the decoder or the pool of seven
+after a host store that succeeded. A run with no exit that leaves it (no
+conditional branch, no conditional store) may be linked to, and the AArch32
+compiler links the block that precedes it. One that can leave is linked to when
+its rollback can put back the guest registers it overwrote before its store (at
+most two, held in scratch hosts from before the load, with all fifteen
+published at the exit); otherwise it is entered only from the executor. A run the decoder or the pool of seven
 scratch registers cannot take is a block of one semantic instruction.
 `jit_compiler_exclusive_run.cpp` states what fuses.
 
@@ -362,13 +371,26 @@ family's lowering; these contracts span them.
   tracked-store variant, a single instruction) loads at first use and writes
   back at every exit.
 - At the start of a block a load-exclusive, up to four register instructions
-  (flag-setting forms and ADC, SBC and RSC included) and the store-exclusive on
-  the same address become one host load-exclusive and store-exclusive, so the
-  guest's monitor is the host's; a doubleword run (LDREXD with STREXD) uses a
+  (flag-setting forms and ADC, SBC and RSC included), conditional branches
+  that leave the run (to code after it or before it, as a compare-and-swap's
+  out-of-line failure path is placed), a DMB, and the store-exclusive on the
+  same address become one host load-exclusive and store-exclusive, so the
+  guest's monitor is the host's. The DMB is no instruction of the host pair (a
+  barrier inside it may end the monitor): the store becomes a store-release,
+  and the barrier follows it, a full one or a store barrier by the guest's
+  option; a doubleword run (LDREXD with STREXD) uses a
   host exclusive pair, and LDREXD followed by CLREX is one atomic host load that
   opens no reservation. The tracked-store variant fuses the same runs in a
   window of scratch hosts (`a32_compiler_exclusive.cpp` says what fuses and
   what it declines).
+- Every dispatch holds the block store publication, so a chain runs on from a
+  block without stores into one with stores. While a vCPU holds a reservation
+  a dispatch that begins at a block with stores runs its tracked-store variant,
+  and one that begins at a block without runs a chain that links to no block
+  with stores. A load-exclusive or store-exclusive the lowering leaves to the
+  semantic library never runs inside the publication, since its helper waits
+  for every other vCPU's: the block ends (`deferred_exclusive_instruction`) and
+  the executor runs the instruction once the publication has ended.
 - What the lowering declines leaves the block through
   `uml_arm64_jit_a32_execute`, a terminal helper that runs the one instruction
   in the AArch32 semantic library over the TLB, with the library's fault
@@ -391,8 +413,15 @@ family's lowering; these contracts span them.
 into the executor a product links: counters of the guest instructions each
 path retires (v2 units, legacy blocks, the ahead-of-time series and its
 steps), the cost of compiling on each backend, how often each table
-recycled the cache, and the links v2 made and refused (by whether the
-target is of another mode), the indirect misses and the (estimated) exits at
+recycled the cache (and the direct-link records the table held at each clear,
+against its capacity), and the links v2 made and refused (by whether the
+target is of another mode), the AArch32 executor's dispatches (a chain of
+linked blocks is one) with the instructions they retired and what ended each
+(a system call, a fault, another guest event, an indirect miss, the chain
+budget, any other return), the one-instruction translations it ran, the
+atomics it handed back, the calls of the AArch32 helper, the links its chains
+took and the words of code its compiles stored (by kind of cold path), the
+indirect misses and the (estimated) exits at
 a unit's entry test, the dispatches that begin under a held reservation with
 what they retired, by whether the unit has stores, the entries of v2's
 memory slow path with the reason each one that did not resume left through the

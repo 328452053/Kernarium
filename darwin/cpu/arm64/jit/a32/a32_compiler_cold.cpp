@@ -5,23 +5,40 @@
 // declined.
 
 #include "a32_compiler.hpp"
+#include "a32_encoders.hpp"
 #include "a32_helpers.hpp"
 
 namespace uml::cpu::arm64::jit::a32 {
 
 void A32Compiler::emit_cold_paths() {
-  for (const auto &path : translation_cold_)
+  cold_words_ = {};
+  auto mark = emitter_.size();
+  const auto counted = [&](std::size_t kind) {
+    cold_words_[kind] += static_cast<std::uint32_t>(emitter_.size() - mark);
+    mark = emitter_.size();
+  };
+  for (const auto &path : translation_cold_) {
     emit_translation_cold(path);
-  for (const auto &path : crossing_cold_)
+    counted(0);
+  }
+  for (const auto &path : crossing_cold_) {
     emit_crossing_cold(path);
+    counted(1);
+  }
   for (const auto &path : float_cold_) {
     bind(path.label);
     emit_fp_write(true);
     emit_vec3(path.base, path.dest, path.a, path.b);
     emit_fp_write(false);
     emitter_.branch(path.continuation);
+    counted(2);
   }
   for (const auto &cold : cold_) {
+    struct Counter final {
+      decltype(counted) &count;
+      std::size_t kind;
+      ~Counter() { count(kind); }
+    } counter{counted, 3U + static_cast<std::size_t>(cold.kind)};
     set_exit_gpr_mask(cold.dirty_gprs);
     set_exit_vector_mask(cold.dirty_vectors);
     bind(cold.label);
@@ -48,20 +65,21 @@ void A32Compiler::emit_cold_paths() {
       emit_slow_helper(cold);
       break;
     case ColdPath::Kind::exclusive_slow:
-      /* A block that publishes direct stores holds a publication for its
-       * whole invocation, and the serialized exclusive helper waits for
-       * every other vCPU's: two vCPUs could wait on each other. It runs
-       * after the executor ends this block's publication instead. */
-      if (direct_memory_write_mask_ != 0U)
-        emit_deferred_exclusive(cold);
-      else
-        emit_slow_helper(cold);
+      /* A dispatch holds the store publication for its whole invocation (a
+       * chain may reach a block with stores), and the serialized exclusive
+       * helper waits for every other vCPU's: two vCPUs could wait on each
+       * other. The helper runs after the executor ends the publication
+       * instead. */
+      emit_deferred_exclusive(cold);
       break;
     case ColdPath::Kind::exclusive_rollback:
-      /* The run is discarded: nothing it computed is published (the label's
-       * exit masks are empty), and the load-exclusive that opens it runs
-       * again after the executor ends this block's publication. The fused
-       * block marks a direct write, so it always holds one. */
+      /* The run is discarded and the load-exclusive that opens it runs again
+       * after the executor ends this block's publication. A run that is
+       * entered only from the executor has empty exit masks (CpuState holds
+       * the registers). One that a predecessor may have linked to puts back
+       * what it overwrote, and the exit publishes all fifteen. */
+      for (std::size_t index = 0; index < cold.restores; ++index)
+        emit(enc::mov(cold.restore_host[index], cold.restore_from[index]));
       emit(0xd503'3f5fU); // clrex
       emit_deferred_exclusive(cold);
       break;

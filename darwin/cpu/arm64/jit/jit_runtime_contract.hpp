@@ -208,6 +208,10 @@ struct JitChainState final {
    * entry's record holds the epoch it was activated in, which the lookup
    * compares with this field holding the epoch itself. */
   std::uint64_t indirect_target_tag{};
+  /* The links the chain took, direct and indirect: counted by the code of a
+   * translation compiled to count them (the measurement build's executor asks
+   * for it), and zero otherwise. */
+  std::uint64_t link_transitions{};
 };
 
 static_assert(offsetof(JitChainState, remaining_instructions) == 0);
@@ -218,7 +222,8 @@ static_assert(offsetof(JitChainState, deferred_exclusive_instruction) == 28);
 static_assert(offsetof(JitChainState, indirect_source_pc) == 32);
 static_assert(offsetof(JitChainState, indirect_targets) == 40);
 static_assert(offsetof(JitChainState, indirect_target_tag) == 48);
-static_assert(sizeof(JitChainState) == 56);
+static_assert(offsetof(JitChainState, link_transitions) == 56);
+static_assert(sizeof(JitChainState) == 64);
 static_assert(sizeof(JitStoreRange) == 16);
 static_assert(sizeof(JitChainState::link_selector) == 1);
 
