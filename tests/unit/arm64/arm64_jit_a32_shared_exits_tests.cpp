@@ -17,6 +17,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace uml::emulator::tests;
@@ -246,7 +247,17 @@ struct Expected final {
   std::size_t pc_offset{unchecked};
   /* The flags at the start. */
   std::uint32_t nzcv{};
+  /* The flags at the end, when `flags_at_end` says to check them. */
+  bool flags_at_end{};
+  std::uint32_t nzcv_end{};
 };
+
+/* The flags that CMP a, b leaves. */
+[[nodiscard]] std::uint32_t flags_of_compare(std::uint32_t a, std::uint32_t b) {
+  const std::uint32_t d = a - b;
+  return (d >> 31 << 31) | (a == b ? flag_z : 0U) | (a >= b ? flag_c : 0U) |
+         (((a ^ b) & (a ^ d)) >> 31 << 28);
+}
 
 void check(Fixture &fixture, Isa isa, std::size_t offset, const char *row,
            const Regs &start, const Expected &e, std::size_t budget = 4096) {
@@ -280,6 +291,11 @@ void check(Fixture &fixture, Isa isa, std::size_t offset, const char *row,
       bad("fault access");
     if (result.fault.alignment)
       bad("fault alignment");
+  }
+  if (e.flags_at_end && cpu.nzcv != e.nzcv_end) {
+    std::snprintf(text, sizeof text, "flags %08x, expected %08x",
+                  static_cast<unsigned>(cpu.nzcv), e.nzcv_end);
+    fail(isa, offset, row, text);
   }
   if (e.pc_offset != unchecked) {
     const auto at = code_base + static_cast<std::uint32_t>(e.pc_offset);
@@ -402,10 +418,12 @@ void slow_helper_sites(unsigned long generation) {
 }
 
 /* Four accesses to four pages, all of which refill the TLB: two reads and two
- * writes, the immediate forms and, in A32, the pre-indexed ones. */
+ * writes, the immediate forms and, in A32, the pre-indexed ones. Each ISA and
+ * offset has a fixture of its own, so that its first pass finds the TLB cold
+ * and runs every refill; the second finds it warm.
+ * Mutant: the refill's address is off by four. */
 void refill_sites(unsigned long generation) {
-  Fixture fixture{generation, 2, 4};
-  fill_data(fixture, 4);
+  unsigned long id = generation;
   for (const auto isa : both) {
     std::vector<Insn> program = {ldr(4, 1, 4), ldr(5, 2), str(4, 3), str(5, 6, 8)};
     if (isa == Isa::a32) {
@@ -414,6 +432,8 @@ void refill_sites(unsigned long generation) {
     }
     program.push_back(svc());
     for (const std::size_t offset : {std::size_t{0}, std::size_t{0x100}}) {
+      Fixture fixture{id += 0x1000, 2, 4};
+      fill_data(fixture, 4);
       place(fixture, isa, offset, program);
       Regs start = initial();
       start.r[1] = data_base;
@@ -611,29 +631,40 @@ void every_exit_writes_back(unsigned long generation, bool high) {
 
 /* The flags that a guest instruction set stay in the host across the refill of
  * the TLB, the read's and the write's: the conditional moves after the access
- * see them. */
+ * see them and the flags at the end are the compare's, whichever of the four
+ * are set. Each case has a fixture of its own, so that the TLB is cold and
+ * both refills run, in A32 and in T32.
+ * Mutants: a refill tail clears the flags, or sets Z. */
 void refill_keeps_the_flags(unsigned long generation) {
-  Fixture fixture{generation, 2, 4};
-  fill_data(fixture, 4);
   const std::vector<Insn> program = {
       cmp(0, 1), ldr(4, 2), str(6, 3), mov_eq(5, 1), mov_ne(7, 2), svc()};
+  // Equal; below (N); above with a signed overflow (C, V); below with one
+  // (N, V); and above, with nothing but C.
+  const std::pair<std::uint32_t, std::uint32_t> operands[] = {
+      {5U, 5U}, {5U, 6U}, {0x8000'0000U, 1U}, {0x7fff'ffffU, 0xffff'ffffU},
+      {1U, 0U}};
+  unsigned long id = generation;
   for (const auto isa : both) {
     for (const std::size_t offset : {std::size_t{0}, std::size_t{0x100}}) {
-      place(fixture, isa, offset, program);
-      for (const bool equal : {true, false}) {
+      for (const auto &[left, right] : operands) {
+        Fixture fixture{id += 0x1000, 2, 4};
+        fill_data(fixture, 4);
+        place(fixture, isa, offset, program);
         Regs start = initial();
-        start.r[0] = 5;
-        start.r[1] = equal ? 5U : 6U;
+        start.r[0] = left;
+        start.r[1] = right;
         start.r[2] = data_base + static_cast<std::uint32_t>(guest_page) + 8U;
         start.r[3] = data_base + 3U * static_cast<std::uint32_t>(guest_page);
         Expected e;
         e.retired = retired_of(isa, program);
         e.regs = start;
         e.regs.r[4] = data_word(guest_page + 8);
-        if (equal)
+        if (left == right)
           e.regs.r[5] = 1;
         else
           e.regs.r[7] = 2;
+        e.flags_at_end = true;
+        e.nzcv_end = flags_of_compare(left, right);
         check(fixture, isa, offset, "refill_keeps_the_flags", start, e);
       }
     }
