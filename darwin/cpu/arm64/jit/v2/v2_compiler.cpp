@@ -183,6 +183,15 @@ struct Decoded final {
 	default:
 		break;
 	}
+	/* CRC32{B,H,W,X} and CRC32C{B,H,W,X}: the host's own word, where the host
+	 * has the extension. The X forms are the ones with sf set, and the
+	 * others with it are reserved, which the legacy backend reports. */
+	if ((word & 0x7fe0'e000U) == 0x1ac0'4000U) {
+		if (!::uml::cpu::host_capabilities().crc32 ||
+		    wide(word) != (((word >> 10) & 3U) == 3U))
+			return std::nullopt;
+		return data_processing({.rd = z, .rn = z, .rm = z});
+	}
 	/* RBIT, REV16, REV32, REV, CLZ, CLS. */
 	if ((word & 0x7fff'8000U) == 0x5ac0'0000U) {
 		const unsigned operation = (word >> 10) & 31U;

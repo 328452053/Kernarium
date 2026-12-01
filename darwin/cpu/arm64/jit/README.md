@@ -174,8 +174,9 @@ it use the legacy backend alone, and any word but `v2` does the same. The units
 of v2 hold the integer and the floating-point and Advanced SIMD
 data-processing words, ADR, ADRP, the loads and stores (SIMD&FP, structure,
 ordered and atomic accesses and DC ZVA among them), the exclusive runs above,
-the barriers and the system registers of the thread pointer and the
-floating-point state, SVC and BRK (each ends its unit in the exit of its
+CRC32 and CRC32C of every size on a host that has them, the barriers and
+the system registers of the thread pointer and the floating-point state, SVC
+and BRK (each ends its unit in the exit of its
 event: the system call resumes after the SVC, the breakpoint at the BRK, both
 retire, and a unit whose entry charge fails runs neither), every HINT word (a NOP for a guest with none of the
 extensions they belong to, as the legacy backend lowers them), the prefetches

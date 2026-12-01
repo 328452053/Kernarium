@@ -222,7 +222,6 @@ void these_words_are_left_to_the_legacy_backend()
 		Word{0xb9c0'0000U, "load/store size 2, opc 3"},
 		Word{0xd53b'4200U, "mrs x0, nzcv"},
 		Word{0xd51b'4200U, "msr nzcv, x0"},
-		Word{0x1ac0'4000U, "crc32b w0, w0, w0"},
 		Word{0x1ac0'6000U, "smax w0, w0, w0"},
 		Word{0x11c0'0000U, "smax w0, w0, #0"},
 		Word{0xdac0'2000U, "abs x0, x0"},
