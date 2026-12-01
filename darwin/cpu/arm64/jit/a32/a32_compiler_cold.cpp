@@ -11,18 +11,34 @@
 namespace uml::cpu::arm64::jit::a32 {
 
 void A32Compiler::emit_cold_paths() {
-  for (const auto &path : translation_cold_)
+  cold_words_ = {};
+  auto mark = emitter_.size();
+  const auto counted = [&](std::size_t kind) {
+    cold_words_[kind] += static_cast<std::uint32_t>(emitter_.size() - mark);
+    mark = emitter_.size();
+  };
+  for (const auto &path : translation_cold_) {
     emit_translation_cold(path);
-  for (const auto &path : crossing_cold_)
+    counted(0);
+  }
+  for (const auto &path : crossing_cold_) {
     emit_crossing_cold(path);
+    counted(1);
+  }
   for (const auto &path : float_cold_) {
     bind(path.label);
     emit_fp_write(true);
     emit_vec3(path.base, path.dest, path.a, path.b);
     emit_fp_write(false);
     emitter_.branch(path.continuation);
+    counted(2);
   }
   for (const auto &cold : cold_) {
+    struct Counter final {
+      decltype(counted) &count;
+      std::size_t kind;
+      ~Counter() { count(kind); }
+    } counter{counted, 3U + static_cast<std::size_t>(cold.kind)};
     set_exit_gpr_mask(cold.dirty_gprs);
     set_exit_vector_mask(cold.dirty_vectors);
     bind(cold.label);

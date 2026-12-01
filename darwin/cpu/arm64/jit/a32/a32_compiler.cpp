@@ -172,6 +172,7 @@ Result A32Compiler::compile(const Request &request) {
   translation.indirect_link_refusals = indirect_link_refusals();
   translation.guest_instructions = instructions;
   translation.hot_words = hot_words;
+  translation.cold_words = cold_words_;
   translation.internal_entry_word = internal_entry_word;
   translation.memory_write_mask = memory_write_mask_;
   translation.direct_memory_write_mask = direct_memory_write_mask_;

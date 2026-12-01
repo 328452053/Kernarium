@@ -64,6 +64,7 @@ public:
                        CompileArena *arena = nullptr) noexcept;
 
   [[nodiscard]] Result compile(const Request &request);
+  using JitCompilerFamilies::count_link_transitions;
 
 private:
   using Instruction = aarch32::Instruction;
@@ -600,6 +601,7 @@ private:
   enum class FpMode : std::uint8_t { unknown, guest, standard };
   FpMode fp_mode_{FpMode::unknown};
   bool link_target_safe_{true};
+  std::array<std::uint32_t, 10> cold_words_{};
   bool guest_illegal_{};
   std::uint64_t memory_write_mask_{};
   std::uint64_t direct_memory_write_mask_{};

@@ -17,6 +17,7 @@
 #include <array>
 #include <cstring>
 #include <span>
+#include <utility>
 
 namespace uml::cpu::arm64 {
 
@@ -126,6 +127,8 @@ JitExecutor::Implementation::translate_a32_single(
 #if UML_JIT_MEASUREMENT
   ++measurement_.a32_deferred_exclusives;
   measurement_.a32_retired += retired;
+  measurement_.a32_helper_calls +=
+      std::exchange(jit_measurement_a32_helper_calls, std::uint64_t{});
 #endif
   if (event == Event::memory_fault)
     tlb_.discard(tlb_.fault_address);
@@ -256,6 +259,9 @@ JitExecutor::Implementation::translate_a32_single(
     ++measurement_.a32_compiles;
 #endif
     auto compiler = make_compiler();
+#if UML_JIT_MEASUREMENT
+    compiler.count_link_transitions(true);
+#endif
     auto compiled = compiler.compile(request);
     const auto valid_compilation = [&](const jit::a32::Result &candidate) {
       const auto &translation = candidate.translation;
@@ -277,6 +283,26 @@ JitExecutor::Implementation::translate_a32_single(
                              const jit::detail::ExecutableArena::StoredBlock
                                  &stored) {
       const auto &compiled_translation = candidate.translation;
+#if UML_JIT_MEASUREMENT
+      measurement_.a32_compiled_instructions +=
+          compiled_translation.guest_instructions;
+      measurement_.a32_compiled_words += compiled_translation.words.size();
+      measurement_.a32_compiled_hot_words += compiled_translation.hot_words;
+      measurement_.a32_cold_words_tlb += compiled_translation.cold_words[0];
+      measurement_.a32_cold_words_cross += compiled_translation.cold_words[1];
+      measurement_.a32_cold_words_float += compiled_translation.cold_words[2];
+      measurement_.a32_cold_words_fault += compiled_translation.cold_words[3];
+      measurement_.a32_cold_words_slow += compiled_translation.cold_words[4];
+      measurement_.a32_cold_words_excl_slow += compiled_translation.cold_words[5];
+      measurement_.a32_cold_words_excl_rollback += compiled_translation.cold_words[6];
+      measurement_.a32_cold_words_illegal += compiled_translation.cold_words[7];
+      measurement_.a32_cold_words_branch += compiled_translation.cold_words[8];
+      measurement_.a32_cold_words_code_changed += compiled_translation.cold_words[9];
+      if (compiled_translation.accesses_fp_state) {
+        ++measurement_.a32_compiled_fp_blocks;
+        measurement_.a32_compiled_fp_words += compiled_translation.words.size();
+      }
+#endif
       const auto internal_entry =
           reinterpret_cast<std::uintptr_t>(stored.code) +
           compiled_translation.internal_entry_word * sizeof(std::uint32_t);
@@ -308,6 +334,9 @@ JitExecutor::Implementation::translate_a32_single(
       clear_cache();
       arena_.reset();
       auto retry_compiler = make_compiler();
+#if UML_JIT_MEASUREMENT
+      retry_compiler.count_link_transitions(true);
+#endif
       auto retry = retry_compiler.compile(request);
       if (!valid_compilation(retry))
         return run_a32_single(cpu, memory, executed);
@@ -377,6 +406,23 @@ JitExecutor::Implementation::translate_a32_single(
 #if UML_JIT_MEASUREMENT
     measurement_.a32_retired += executed;
     measurement_.a32_held_dispatches += tracked_stores;
+    measurement_.a32_helper_calls +=
+        std::exchange(jit_measurement_a32_helper_calls, std::uint64_t{});
+    measurement_.a32_link_transitions += chain.link_transitions;
+    if (event == Event::system_call)
+      ++measurement_.a32_end_system_call;
+    else if (event == Event::memory_fault)
+      ++measurement_.a32_end_fault;
+    else if (event != Event::continued)
+      ++measurement_.a32_end_other_event;
+    else if (chain.indirect_miss != nullptr)
+      ++measurement_.a32_end_indirect_miss;
+    else if (chain.deferred_exclusive_instruction == 0U) {
+      if (executed + maximum_block_instructions > maximum_chain_instructions)
+        ++measurement_.a32_end_budget;
+      else
+        ++measurement_.a32_end_unlinked;
+    }
 #endif
     if (event == Event::continued && chain.indirect_miss != nullptr)
       record_pending_indirect(chain.indirect_miss, chain.indirect_source_pc,

@@ -109,6 +109,43 @@ namespace uml::cpu::arm64 {
   X(a32_singles)                                                               \
   X(a32_deferred_exclusives)                                                   \
   X(a32_compiles)                                                              \
+  /* AArch32: what ended each dispatch (the retirements of the others are     \
+   * the chain's): an event of the guest (system call, fault, any other),     \
+   * an indirect branch that missed, a chain that used up its 4096            \
+   * instructions (an estimate: the run is within a block of the bound),      \
+   * and any other return to the dispatcher (a link that was not made, a      \
+   * code change, an ITSTATE, a helper that ended the block). Then the calls  \
+   * of the helper, the links (direct and indirect) the chains took, and what \
+   * the compiles stored: guest instructions, words (and the words of the     \
+   * hot code among them), and those of the blocks that touch the             \
+   * floating-point state. */                                                 \
+  X(a32_end_system_call)                                                       \
+  X(a32_end_fault)                                                             \
+  X(a32_end_other_event)                                                       \
+  X(a32_end_indirect_miss)                                                     \
+  X(a32_end_budget)                                                            \
+  X(a32_end_unlinked)                                                          \
+  X(a32_helper_calls)                                                          \
+  X(a32_link_transitions)                                                      \
+  X(a32_compiled_instructions)                                                 \
+  X(a32_compiled_words)                                                        \
+  X(a32_compiled_hot_words)                                                    \
+  X(a32_compiled_fp_blocks)                                                    \
+  X(a32_compiled_fp_words)                                                     \
+  /* The words of the cold paths compiled, by kind: TLB refill, page           \
+   * crossing, floating-point slow path, fault exit, helper, exclusive         \
+   * helper, exclusive rollback, undefined, branch taken out of a block,       \
+   * code-change exit. */                                                      \
+  X(a32_cold_words_tlb)                                                        \
+  X(a32_cold_words_cross)                                                      \
+  X(a32_cold_words_float)                                                      \
+  X(a32_cold_words_fault)                                                      \
+  X(a32_cold_words_slow)                                                       \
+  X(a32_cold_words_excl_slow)                                                  \
+  X(a32_cold_words_excl_rollback)                                              \
+  X(a32_cold_words_illegal)                                                    \
+  X(a32_cold_words_branch)                                                     \
+  X(a32_cold_words_code_changed)                                               \
   /* The direct-link records the table held at each clear of the cache (their \
    * sum), against the table's capacity: how close the table came to recycling \
    * the cache before the arena did. */                                        \
@@ -119,6 +156,10 @@ struct JitMeasurement final {
   UML_JIT_MEASUREMENT_FIELDS(UML_JIT_MEASUREMENT_DECLARE)
 #undef UML_JIT_MEASUREMENT_DECLARE
 };
+
+/* The calls of the AArch32 helper on this thread since the executor last
+ * took them. */
+extern thread_local std::uint64_t jit_measurement_a32_helper_calls;
 
 /* An executor's counters count in the process's line from the first call
  * until the second, which folds them into the sum of the retired. The

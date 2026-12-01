@@ -347,9 +347,12 @@ target is of another mode), the AArch32 executor's dispatches (a chain of
 linked blocks is one), the guest instructions they retired, the
 one-instruction translations it ran and the atomics it handed back to the
 executor, the indirect misses and the (estimated) exits at
-a unit's entry test, the dispatches that begin under a held reservation with
-what they retired, by whether the unit has stores, and the entries of v2's
-memory slow path with the reason each one that did not resume left through the
+a unit's entry test, what ended each AArch32 dispatch (a system call, a
+fault, another guest event, an indirect miss, the chain budget, any other
+return), the calls of the AArch32 helper, the links its chains took, and
+the words of code the compiles stored (by kind of cold path), the
+dispatches that begin under a held reservation with what they retired,
+by whether the unit has stores, and the entries of v2's memory slow path with the reason each one that did not resume left through the
 terminal exit, with a reporter that writes their sum over the process's
 executors to stderr as one `JITMEAS` line every ten seconds and at exit (it
 takes no signal, which the guest kernel and the host own, and has no other

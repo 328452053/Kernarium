@@ -29,6 +29,9 @@
 #endif
 
 namespace uml::cpu::arm64 {
+
+thread_local std::uint64_t jit_measurement_a32_helper_calls{};
+
 namespace {
 
 struct Registry final {
