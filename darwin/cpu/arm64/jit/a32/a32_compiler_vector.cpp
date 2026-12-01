@@ -399,8 +399,12 @@ void A32Compiler::begin_d_shadows() {
   case DShadowEffect::keep:
     break;
   case DShadowEffect::use:
-    /* Without vector residency a Q register is staged in a fallback. */
-    d_shadowing_ = gpr_cache_enabled_ && !track_direct_stores_;
+    /* Without vector residency a Q register is staged in a fallback. The
+     * planning pass of a loop holds no shadow, so that it binds every Q
+     * register the body uses: one that got no slot there is not published at
+     * the back edge, and the pass that emits would reload it from the
+     * vectors on every lap. */
+    d_shadowing_ = gpr_cache_enabled_ && !track_direct_stores_ && !probing_;
     break;
   case DShadowEffect::forget:
     forget_d_shadows();

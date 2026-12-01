@@ -1805,6 +1805,33 @@ void double_precision_back_edge() {
   }
 }
 
+/* An accumulator on Q15 in a loop that also holds a shadow of D1 and reads
+ * Q1 and Q3-Q14: the planning pass must bind Q15 as the emitting pass does,
+ * or the loop reloads it from the vectors on every pass. The loop runs one,
+ * two, three and eight passes. */
+void double_precision_loop_accumulator() {
+  Xorshift random{0x10a7'ac10'0025ULL};
+  unsigned program = 0;
+  for (const unsigned passes : {1U, 2U, 3U, 8U}) {
+    std::vector<std::uint32_t> words{vmsr_r1, 0xe3a0'9000U | passes};
+    const std::size_t body = words.size();
+    words.push_back(0xeeb7'5b00U); // vmov.f64 d5, #1.0
+    words.push_back(0xeeb7'1b00U); // vmov.f64 d1, #1.0
+    for (unsigned q = 1; q < 15; ++q)
+      if (q != 2)
+        words.push_back(vmov_pair(0xec50'0b10U, 2 * q, 0, 1));
+    words.push_back(vfp_double(0x0e30'0b00U, 30, 1, 30)); // vadd.f64 d30, d1, d30
+    words.push_back(0xe259'9001U);                         // subs r9, r9, #1
+    const auto offset = static_cast<std::int32_t>(body) -
+                        static_cast<std::int32_t>(words.size() + 2U);
+    words.push_back(0x1a00'0000U |
+                    (static_cast<std::uint32_t>(offset) & 0x00ff'ffffU));
+    words.push_back(arm_svc);
+    check_double_run(0x1a32'6800U + program, words, random, 3, 5000 + program);
+    ++program;
+  }
+}
+
 /* A run of doubles that read and write odd registers moves each lane of the
  * Q register in and out once, not around every instruction. */
 void double_precision_shape() {
@@ -1841,10 +1868,10 @@ void double_precision_shape() {
 int main(int argc, char **argv) {
   const uml::testing::RuntimeTestRoute runtime_route;
   require(jit_available() == 1);
-  // An argument selects the rows of the D shadows (bits 0 to 4 and 6) and,
+  // An argument selects the rows of the D shadows (bits 0 to 4, 6 and 7) and,
   // with bit 5, the older ones.
   const unsigned rows =
-      argc > 1 ? static_cast<unsigned>(std::strtoul(argv[1], nullptr, 0)) : 0x7fU;
+      argc > 1 ? static_cast<unsigned>(std::strtoul(argv[1], nullptr, 0)) : 0xffU;
   if ((rows & 0x20U) != 0U) {
     floating_point_environment();
     floating_point_modes_across_blocks();
@@ -1877,6 +1904,8 @@ int main(int argc, char **argv) {
     double_precision_shape();
   if ((rows & 64U) != 0U)
     double_precision_back_edge();
+  if ((rows & 128U) != 0U)
+    double_precision_loop_accumulator();
   std::puts("arm64-jit-a32-vector: ok");
   return 0;
 }
