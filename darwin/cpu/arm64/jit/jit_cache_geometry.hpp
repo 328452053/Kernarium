@@ -31,12 +31,19 @@ class JitExecutor;
  * `--jit-cache-budget=` overrides the whole budget and
  * `--jit-executor-cache-budget=` may lower the private per-executor cap.
  */
+/* The saved-word arena's bytes for each cache set. A block is at most 256
+ * bytes of words, and most are a few words. */
+inline constexpr std::size_t saved_guest_word_bytes_per_set = 192U;
+
 struct JitCacheGeometry final {
 	std::size_t cache_sets{};
 	std::size_t block_links{};
 	std::size_t indirect_links{};
 	std::size_t arena_bytes{};
 	std::size_t tracked_store_arena_bytes{};
+	/* The saved-word arena's bytes for each cache set: the constant above,
+	 * and more for a geometry that the v2 backend rebalanced. */
+	std::size_t saved_word_bytes_per_set{saved_guest_word_bytes_per_set};
 
 	[[nodiscard]] bool operator==(const JitCacheGeometry &) const noexcept =
 		default;
@@ -56,10 +63,6 @@ struct JitCacheGeometry final {
 };
 
 inline constexpr unsigned maximum_jit_cache_executors = 64;
-
-/* The saved-word arena's bytes for each cache set. A block is at most 256
- * bytes of words, and most are a few words. */
-inline constexpr std::size_t saved_guest_word_bytes_per_set = 192U;
 
 /* The storage an executor keeps for the containers of its compilations
  * (CompileArena): charged to every executor's geometry, so it comes out of

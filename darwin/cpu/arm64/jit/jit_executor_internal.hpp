@@ -31,6 +31,9 @@
 #if UML_AOT
 #include "cpu/arm64/aot/aot_entry_loop.hpp"
 #endif
+#if UML_JIT_MEASUREMENT
+#include "v2/v2_probe_shadow.hpp"
+#endif
 
 namespace uml::cpu::arm64 {
 
@@ -96,6 +99,7 @@ public:
   cache_validation_diagnostics() const noexcept;
   [[nodiscard]] JitIndirectLinkDiagnostics
   indirect_link_diagnostics() const noexcept;
+  [[nodiscard]] bool tlb_fills_through_execution_context() const noexcept;
 #endif
 
 private:
@@ -363,6 +367,15 @@ private:
                         const CompiledBlock &block);
   void v2_note_exit(CpuState &cpu, unsigned long generation,
                     std::uint64_t code_changes, const CompiledBlock &block);
+#if UML_JIT_MEASUREMENT
+  /* A measurement build's view of the table of indirect targets: a miss that
+   * trained it (`key_before` is what its entry named), the units a
+   * retirement cleared entries of, a clearing of the whole table. */
+  void v2_measure_training(std::uint64_t target, std::uint64_t tag_bits,
+                           jit::v2::UnitId owner, std::uint64_t key_before);
+  void v2_measure_retirement(std::size_t cleared) noexcept;
+  void v2_measure_clear() noexcept;
+#endif
   /* Makes CpuState's vectors current and the FP environment live for a unit
    * that holds SIMD or FP words, and tells the trampoline whether to load
    * them. */
@@ -506,9 +519,9 @@ private:
                   cpu, memory, generation, code_changes, block_key,
                   pending_source, cells, one_block, executed);
 #if UML_JIT_MEASUREMENT
-    (measurement_.v2_dispatches != v2_before ? measurement_.retired_v2
-                                             : measurement_.retired_legacy) +=
-        executed;
+    const bool ran_v2 = measurement_.v2_dispatches != v2_before;
+    (ran_v2 ? measurement_.retired_v2 : measurement_.retired_legacy) += executed;
+    measurement_.legacy_dispatches += v2_ && !ran_v2;
     return event;
 #endif
   }
@@ -579,9 +592,21 @@ private:
    * path and the sites of its cold stubs; made with the executor when it is
    * a v2 one. Last, so that no other member moves. */
   std::unique_ptr<jit::v2::RuntimeContext> v2_context_;
+  /* How many more dispatches of a unit with no SIMD&FP word keep the guest's
+   * vectors loaded after a unit that held them (see prepare_v2_fp_state):
+   * zero for a run that has not held them, and again at the end of a run, on
+   * a change of vCPU and with the cache. */
+  std::uint8_t v2_vectors_warm_{};
+  /* The dispatches after a unit that held the vectors that keep them loaded. */
+  static constexpr std::uint8_t v2_vector_window = 16;
 #if UML_JIT_MEASUREMENT
   /* The counters of a phone measurement build (jit_measurement.hpp). */
   JitMeasurement measurement_{};
+  /* What other tables of indirect targets would have served of the misses
+   * (v2/v2_probe_shadow.hpp; made at the first training, its tables are
+   * large), and the round of the tags it was last fed. */
+  std::unique_ptr<jit::v2::ProbeShadow> probe_shadow_;
+  std::uint32_t measured_tag_round_{1};
   /* Where the last v2 run left with no link site and no indirect miss, and
    * the flags it ran with: the next dispatch at that PC of a unit that needs
    * more than those flags counts as a guard exit. */

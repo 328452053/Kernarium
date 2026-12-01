@@ -47,24 +47,17 @@ struct ClassWord final {
 const std::vector<ClassWord> &classes()
 {
 	static const std::vector<ClassWord> words{
-		/* Exceptions and returns. */
-		{0xd400'0001U, "svc #0", Guest::valid},
-		{0xd420'0000U, "brk #0", Guest::valid},
+		/* Exceptions and returns (SVC and BRK are v2's own). */
 		{0xd440'0000U, "hlt #0", Guest::undefined},
 		{0xd69f'03e0U, "eret", Guest::undefined},
 		{0x0000'0000U, "udf #0", Guest::undefined},
-		/* Barriers v2 does not lower and cache maintenance. */
+		/* Barriers v2 does not lower and cache maintenance (IC IVAU is
+		 * v2's own). */
 		{0xd503'305fU, "clrex", Guest::valid},
 		{0xd503'323fU, "dsb nxs", Guest::by_host},
-		{0xd50b'7520U, "ic ivau, x0", Guest::valid},
-		{0xd50b'7b20U, "dc cvau, x0", Guest::valid},
-		{0xd50b'7e20U, "dc civac, x0", Guest::valid},
-		{0xd50b'7a20U, "dc cvac, x0", Guest::valid},
 		/* System registers it does not name. */
 		{0xd53b'e05fU, "mrs xzr, cntvct_el0", Guest::valid},
 		{0xd53b'e000U, "mrs x0, cntfrq_el0", Guest::valid},
-		{0xd53b'4200U, "mrs x0, nzcv", Guest::valid},
-		{0xd51b'4200U, "msr nzcv, x0", Guest::valid},
 		{0xd53b'2400U, "mrs x0, rndr", Guest::undefined},
 		{0xd53b'd0a0U, "mrs x0, tpidr2_el0", Guest::by_host},
 		{0xd51b'4000U, "msr with an unnamed register", Guest::undefined},
@@ -82,7 +75,6 @@ const std::vector<ClassWord> &classes()
 		{0xf862'6c20U, "ldraa x0, [x1, #0]!", Guest::undefined},
 		{0xf9c0'0000U, "load/store size 3, opc 3", Guest::undefined},
 		/* Integer words of extensions. */
-		{0x1ac0'4000U, "crc32b w0, w0, w0", Guest::by_host},
 		{0x1ac0'6000U, "smax w0, w0, w0", Guest::by_host},
 		{0x11c0'0000U, "smax w0, w0, #0", Guest::by_host},
 		{0xdac0'2000U, "abs x0, x0", Guest::by_host},
@@ -194,10 +186,10 @@ void every_word_v2_does_not_lower_runs_on_the_legacy_backend()
 			continue;
 		/* The word is the first of its program: v2 handed its PC over. The
 		 * legacy block it started may end at the word (a system word
-		 * does), after which v2 takes the next dispatch, so that the one
-		 * instruction after the word is the most v2 compiles. */
+		 * does), after which v2 takes the next dispatch, so that the add
+		 * and the system call after the word are the most v2 compiles. */
 		if (pair.v2.v2_counts.zero_length == 0 ||
-		    pair.v2.v2_counts.guest_instructions > 1)
+		    pair.v2.v2_counts.guest_instructions > 2)
 			std::fprintf(stderr,
 				     "%s: v2 ran %llu in %llu units, %llu dispatches, "
 				     "hand-offs %llu, executed %zu\n",
@@ -212,7 +204,7 @@ void every_word_v2_does_not_lower_runs_on_the_legacy_backend()
 					     pair.v2.v2_counts.zero_length),
 				     pair.v2.executed);
 		require(pair.v2.v2_counts.zero_length >= 1);
-		require(pair.v2.v2_counts.guest_instructions <= 1);
+		require(pair.v2.v2_counts.guest_instructions <= 2);
 	}
 	require(wrong == 0);
 }
@@ -238,7 +230,7 @@ void the_default_executor_leaves_what_the_legacy_backend_leaves()
 		if (v2::lowers(entry.word))
 			continue;
 		require(result.v2_counts.zero_length >= 1);
-		require(result.v2_counts.guest_instructions <= 1);
+		require(result.v2_counts.guest_instructions <= 2);
 	}
 }
 
@@ -248,8 +240,7 @@ void the_default_executor_leaves_what_the_legacy_backend_leaves()
 void a_class_word_in_the_middle_of_a_program_leaves_one_legacy_dispatch()
 {
 	for (const auto &entry : classes()) {
-		if (entry.guest != Guest::valid || entry.word == 0xd400'0001U ||
-		    entry.word == 0xd420'0000U)
+		if (entry.guest != Guest::valid)
 			continue;
 		const std::vector<std::uint32_t> words{add_x0_one, entry.word,
 						       add_x0_one, svc};

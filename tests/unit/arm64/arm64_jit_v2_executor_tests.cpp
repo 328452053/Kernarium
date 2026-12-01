@@ -34,6 +34,8 @@ using Event = uml::cpu::EngineEvent;
 
 constexpr std::uint32_t add_x0_one = 0x9100'0400U;
 constexpr std::uint32_t svc = 0xd400'0001U;
+/* A word v2 does not lower: CLREX, whose legacy block is the word alone. */
+constexpr std::uint32_t unlowered = 0xd503'305fU;
 
 [[nodiscard]] JitExecutor make_executor(JitBackend backend,
 					std::size_t arena = 0)
@@ -87,7 +89,7 @@ private:
 void a_word_v2_does_not_lower_is_handed_to_the_legacy_backend()
 {
 	Program program{7101, 0xa0'0000,
-			{add_x0_one, 0x9100'0800U, svc, add_x0_one}};
+			{add_x0_one, 0x9100'0800U, unlowered, svc}};
 	auto executor = make_executor(JitBackend::v2);
 	StaticGuestMemory memory;
 	arm64::CpuState cpu{};
@@ -103,38 +105,47 @@ void a_word_v2_does_not_lower_is_handed_to_the_legacy_backend()
 	require(diagnostics.v2_guest_instructions == 2);
 	require(diagnostics.dispatches == 1);
 
-	/* The SVC is no word of v2: its PC is the legacy backend's, whose block
-	 * is the SVC alone (the instruction after it ends no unit of its own). */
+	/* The CLREX is no word of v2: its PC is the legacy backend's, whose block
+	 * is the CLREX alone. */
 	run = run_once(executor, memory, program.generation(), cpu);
-	require(run.event == Event::system_call && run.executed == 1);
+	require(run.event == Event::continued && run.executed == 1);
 	require(cpu.pc == program.base() + 12);
 	diagnostics = executor.cache_validation_diagnostics();
 	require(diagnostics.v2_units == 1 && diagnostics.v2_dispatches == 1);
 	require(diagnostics.v2_handoffs_zero_length == 1);
 	require(diagnostics.dispatches == 2);
-	/* One translation for each backend's block. */
-	require(diagnostics.translations == 2);
+	/* The SVC after it is v2's own unit. */
+	run = run_once(executor, memory, program.generation(), cpu);
+	require(run.event == Event::system_call && run.executed == 1);
+	require(cpu.pc == program.base() + 16);
+	diagnostics = executor.cache_validation_diagnostics();
+	require(diagnostics.v2_units == 2 && diagnostics.v2_dispatches == 2);
+	require(diagnostics.v2_handoffs_zero_length == 1);
+	require(diagnostics.dispatches == 3);
+	/* One translation for each unit and for the legacy backend's block. */
+	require(diagnostics.translations == 3);
 
-	/* Both blocks are cached: the program again compiles nothing. */
+	/* All three are cached: the program again compiles nothing. */
 	cpu = {};
 	cpu.pc = program.base();
 	run = run_once(executor, memory, program.generation(), cpu);
 	run = run_once(executor, memory, program.generation(), cpu);
+	run = run_once(executor, memory, program.generation(), cpu);
 	require(run.event == Event::system_call && cpu.registers[0] == 3);
 	diagnostics = executor.cache_validation_diagnostics();
-	require(diagnostics.translations == 2 && diagnostics.v2_units == 1);
-	/* The v2 unit entered again from the cache: a dispatch, no unit. */
-	require(diagnostics.v2_dispatches == 2);
-	/* The SVC's legacy block hit from the cache: counted again, as cached;
+	require(diagnostics.translations == 3 && diagnostics.v2_units == 2);
+	/* The v2 units entered again from the cache: a dispatch, no unit. */
+	require(diagnostics.v2_dispatches == 4);
+	/* The CLREX's legacy block hit from the cache: counted again, as cached;
 	 * the zero-length count is the miss that made the block. */
 	require(diagnostics.v2_handoffs_zero_length == 1 &&
 		diagnostics.v2_handoffs_cached == 1);
-	require(diagnostics.dispatches == 4);
+	require(diagnostics.dispatches == 6);
 }
 
 /* Which backend an executor translates with is what it runs: the legacy
- * block is the three words, whose SVC ends the run, and a v2 unit is the two
- * adds. The default is v2; the variable selects the legacy backend, which
+ * block is the three words, whose SVC ends the run, and the v2 unit is the
+ * same three. The default is v2; the variable selects the legacy backend, which
  * compiles nothing with v2, for an executor made while it is set. */
 [[nodiscard]] JitBackend backend_that_ran(JitExecutor &executor,
 					  unsigned long generation,
@@ -146,7 +157,8 @@ void a_word_v2_does_not_lower_is_handed_to_the_legacy_backend()
 	cpu.pc = program.base();
 	const auto run = run_once(executor, memory, program.generation(), cpu);
 	const auto diagnostics = executor.cache_validation_diagnostics();
-	if (run.event == Event::system_call) {
+	if (diagnostics.v2_units == 0) {
+		require(run.event == Event::system_call);
 		require(run.executed == 3 && cpu.registers[0] == 2);
 		require(diagnostics.v2_units == 0 && diagnostics.v2_dispatches == 0 &&
 			diagnostics.v2_handoffs_zero_length == 0 &&
@@ -154,7 +166,7 @@ void a_word_v2_does_not_lower_is_handed_to_the_legacy_backend()
 		require(diagnostics.translations == 1);
 		return JitBackend::legacy;
 	}
-	require(run.event == Event::continued && run.executed == 2);
+	require(run.event == Event::system_call && run.executed == 3);
 	require(cpu.registers[0] == 2 && diagnostics.v2_units == 1 &&
 		diagnostics.v2_dispatches == 1);
 	return JitBackend::v2;
@@ -238,15 +250,15 @@ void a_unit_of_64_instructions_runs_whole()
 	auto run = run_once(executor, memory, program.generation(), cpu);
 	require(run.event == Event::continued && run.executed == 64);
 	require(cpu.registers[0] == 64 && cpu.pc == program.base() + 256);
+	/* The rest and the SVC that ends the program are the second unit, v2's
+	 * own: nothing is handed over. */
 	run = run_once(executor, memory, program.generation(), cpu);
-	require(run.event == Event::continued && run.executed == 36);
-	require(cpu.registers[0] == 100 && cpu.pc == program.base() + 400);
-	run = run_once(executor, memory, program.generation(), cpu);
-	require(run.event == Event::system_call && run.executed == 1);
+	require(run.event == Event::system_call && run.executed == 37);
+	require(cpu.registers[0] == 100 && cpu.pc == program.base() + 404);
 	const auto diagnostics = executor.cache_validation_diagnostics();
 	require(diagnostics.v2_units == 2 && diagnostics.v2_dispatches == 2);
-	require(diagnostics.v2_handoffs_zero_length == 1);
-	require(diagnostics.v2_guest_instructions == 100);
+	require(diagnostics.v2_handoffs_zero_length == 0);
+	require(diagnostics.v2_guest_instructions == 101);
 	/* The code each guest instruction took, a count and no claim: it stays
 	 * a small multiple of one on a straight run of ALU words. */
 	require(diagnostics.v2_words < 2 * diagnostics.v2_guest_instructions);
@@ -267,7 +279,7 @@ void a_changed_word_compiles_the_unit_again()
 	arm64::CpuState cpu{};
 	cpu.pc = base;
 	auto run = run_once(executor, memory, generation, cpu);
-	require(run.executed == 1 && cpu.registers[0] == 1);
+	require(run.executed == 2 && cpu.registers[0] == 1);
 	void *destination = nullptr;
 	require(darwin_uml_static_vm_translate(
 			generation, base, DARWIN_UML_STATIC_WRITE, &destination) ==
@@ -278,7 +290,7 @@ void a_changed_word_compiles_the_unit_again()
 	cpu = {};
 	cpu.pc = base;
 	run = run_once(executor, memory, generation, cpu);
-	require(run.executed == 1 && cpu.registers[0] == 2);
+	require(run.executed == 2 && cpu.registers[0] == 2);
 	const auto diagnostics = executor.cache_validation_diagnostics();
 	require(diagnostics.v2_units == 2);
 	require(diagnostics.validation_mismatches == 1);
@@ -296,7 +308,7 @@ void a_warm_unit_is_not_entered_under_a_step_or_a_trap()
 	arm64::CpuState cpu{};
 	cpu.pc = program.base();
 	auto run = run_once(executor, memory, program.generation(), cpu);
-	require(run.event == Event::continued && run.executed == 2);
+	require(run.event == Event::system_call && run.executed == 3);
 	auto diagnostics = executor.cache_validation_diagnostics();
 	require(diagnostics.v2_units == 1 && diagnostics.v2_dispatches == 1);
 
@@ -330,8 +342,8 @@ void a_warm_unit_is_not_entered_under_a_step_or_a_trap()
 	cpu = {};
 	cpu.pc = program.base();
 	run = run_once(executor, memory, program.generation(), cpu);
-	require(run.event == Event::continued && run.executed == 2);
-	require(cpu.registers[0] == 2 && cpu.pc == program.base() + 8);
+	require(run.event == Event::system_call && run.executed == 3);
+	require(cpu.registers[0] == 2 && cpu.pc == program.base() + 12);
 	diagnostics = executor.cache_validation_diagnostics();
 	require(diagnostics.v2_units == 1 && diagnostics.v2_dispatches == 2);
 }
@@ -358,16 +370,16 @@ void a_unit_across_two_pages_is_compiled_again_when_its_second_page_changes()
 	arm64::CpuState cpu{};
 	cpu.pc = start;
 	auto run = run_once(executor, memory, generation, cpu);
-	require(run.event == Event::continued && run.executed == 4);
-	require(cpu.registers[0] == 4 && cpu.pc == base + page + 8);
+	require(run.event == Event::system_call && run.executed == 5);
+	require(cpu.registers[0] == 4 && cpu.pc == base + page + 12);
 	auto diagnostics = executor.cache_validation_diagnostics();
-	require(diagnostics.v2_units == 1 && diagnostics.v2_guest_instructions == 4);
+	require(diagnostics.v2_units == 1 && diagnostics.v2_guest_instructions == 5);
 
 	/* Unchanged, the unit is served from the cache. */
 	cpu = {};
 	cpu.pc = start;
 	run = run_once(executor, memory, generation, cpu);
-	require(run.executed == 4 && cpu.registers[0] == 4);
+	require(run.executed == 5 && cpu.registers[0] == 4);
 	diagnostics = executor.cache_validation_diagnostics();
 	require(diagnostics.v2_units == 1 && diagnostics.v2_dispatches == 2);
 
@@ -383,8 +395,8 @@ void a_unit_across_two_pages_is_compiled_again_when_its_second_page_changes()
 	cpu = {};
 	cpu.pc = start;
 	run = run_once(executor, memory, generation, cpu);
-	require(run.event == Event::continued && run.executed == 4);
-	require(cpu.registers[0] == 5 && cpu.pc == base + page + 8);
+	require(run.event == Event::system_call && run.executed == 5);
+	require(cpu.registers[0] == 5 && cpu.pc == base + page + 12);
 	diagnostics = executor.cache_validation_diagnostics();
 	require(diagnostics.v2_units == 2 && diagnostics.v2_dispatches == 3);
 	require(diagnostics.validation_mismatches == 1);
@@ -404,27 +416,27 @@ void a_unit_across_two_pages_is_compiled_again_when_its_second_page_changes()
  * corpus lane runs it on a host that has it. */
 void a_warm_legacy_hit_is_counted_again()
 {
-	Program program{7112, 0xab'0000, {add_x0_one, svc}};
+	Program program{7112, 0xab'0000, {add_x0_one, unlowered, svc}};
 	auto executor = make_executor(JitBackend::v2);
 	StaticGuestMemory memory;
-	const auto at_svc = [&] {
+	const auto at_unlowered = [&] {
 		arm64::CpuState cpu{};
 		cpu.pc = program.base() + 4;
 		const auto run =
 			run_once(executor, memory, program.generation(), cpu);
-		require(run.event == Event::system_call && run.executed == 1);
+		require(run.event == Event::continued && run.executed == 1);
 		return executor.cache_validation_diagnostics();
 	};
-	/* The first dispatch at the SVC is a miss: zero length, once. */
-	auto diagnostics = at_svc();
+	/* The first dispatch at the CLREX is a miss: zero length, once. */
+	auto diagnostics = at_unlowered();
 	require(diagnostics.v2_handoffs_zero_length == 1 &&
 		diagnostics.v2_handoffs_cached == 0);
 	require(diagnostics.translations == 1);
 	/* The next two hit the legacy block, which is no new translation. */
-	diagnostics = at_svc();
+	diagnostics = at_unlowered();
 	require(diagnostics.v2_handoffs_zero_length == 1 &&
 		diagnostics.v2_handoffs_cached == 1);
-	diagnostics = at_svc();
+	diagnostics = at_unlowered();
 	require(diagnostics.v2_handoffs_zero_length == 1 &&
 		diagnostics.v2_handoffs_cached == 2);
 	require(diagnostics.translations == 1 && diagnostics.v2_dispatches == 0);

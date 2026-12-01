@@ -117,7 +117,8 @@ void UnitBuilder::bind_forward(std::size_t word) noexcept
 void UnitBuilder::branch_to_exit(ExitKind kind, std::uint32_t index) noexcept
 {
 	const auto row = exit_row(kind);
-	if (!thunk_has_exit(row.event)) {
+	/* An exit past the unit's last word has a refund of no count. */
+	if (!thunk_has_exit(row.event) || index + (row.counted ? 1U : 0U) > length_) {
 		failed_ = true;
 		return;
 	}
@@ -149,7 +150,8 @@ void UnitBuilder::link_exit(ExitKind kind, std::uint32_t index,
 			    std::uint64_t target) noexcept
 {
 	const auto row = exit_row(kind);
-	if (!thunk_has_exit(row.event) || row.resume != Resume::target) {
+	if (!thunk_has_exit(row.event) || row.resume != Resume::target ||
+	    index + (row.counted ? 1U : 0U) > length_) {
 		failed_ = true;
 		return;
 	}
@@ -171,15 +173,16 @@ void UnitBuilder::link_exit(ExitKind kind, std::uint32_t index,
 		failed_ = true;
 }
 
-static_assert(indirect_entry_count == 4096 && sizeof(IndirectEntry) == 16,
-	      "the probe's index is 12 bits and its entries 16 bytes");
+static_assert(sizeof(IndirectEntry) == 16,
+	      "the probe scales the index by 16, the size of an entry");
 
 void UnitBuilder::exit_indirect(ExitKind kind, std::uint32_t index,
 				unsigned host) noexcept
 {
 	const auto row = exit_row(kind);
 	if (!thunk_has_exit(row.event) || row.resume != Resume::target ||
-	    !guest_in_host(host)) {
+	    (!guest_in_host(host) && host != scratch0) ||
+	    index + (row.counted ? 1U : 0U) > length_) {
 		failed_ = true;
 		return;
 	}
@@ -192,21 +195,73 @@ void UnitBuilder::exit_indirect(ExitKind kind, std::uint32_t index,
 	 * misaligned target differs in its low bits from any key that was
 	 * trained; an entry that was never trained or was cleared is zero, and
 	 * the tag is not. No instruction here sets the flags. */
-	emit(encode::load_pair(scratch0, scratch2, 31, UML_V2_SLOT_ITAB));
-	emit(encode::ubfx(scratch1, host, 48, 16));
-	const auto high = emit_forward(encode::compare_nonzero(scratch1),
+	std::size_t high;
+	std::size_t differs;
+#if UML_JIT_MEASUREMENT
+	/* A hit counts itself in the context (a measurement build): `base` and
+	 * `work` are scratch registers that the hit no longer needs, `frame`
+	 * says which half of the word counts. */
+	const auto count_hit = [this](unsigned base, unsigned work,
+				      bool frame) noexcept {
+		emit(encode::load_x(base, 31, UML_V2_SLOT_CTX));
+		emit(encode::load_w(work, base, UML_V2_CTX_PROBE_HITS));
+		emit(frame ? encode::add_immediate_shifted(work, work, 16)
+			   : encode::add_immediate(work, work, 1));
+		emit(encode::store_w(work, base, UML_V2_CTX_PROBE_HITS));
+	};
+#endif
+	/* The entry's index of the target in `source`, in `dest`: the same function
+	 * as indirect_index_of (v2_abi.hpp), from the same three constants, and the
+	 * only place that emits it. */
+	const auto emit_index = [this](unsigned dest, unsigned source) noexcept {
+		emit(encode::eor_shifted_right(dest, source, source,
+					       indirect_fold_shift));
+		emit(encode::ubfx(dest, dest, indirect_index_shift,
+				  indirect_index_bits));
+	};
+	if (host == scratch0) {
+		/* The target is in T0 and no other register holds it: all of bits
+		 * 63:48 are tested before the tag is merged over them, T2 keeps the
+		 * key so that the target is whole again on a miss, and T0 is not
+		 * written before the probe can no longer leave with it. */
+		emit(encode::ubfx(scratch1, scratch0, 48, 16));
+		high = emit_forward(encode::compare_nonzero(scratch1),
+				    FixupKind::condition19);
+		emit(encode::load_pair(scratch1, scratch2, 31, UML_V2_SLOT_ITAB));
+		emit(encode::orr_x(scratch2, scratch2, scratch0));
+		emit_index(scratch0, scratch0);
+		emit(encode::add_shifted(scratch1, scratch1, scratch0, 4));
+		emit(encode::load_pair(scratch0, scratch1, scratch1, 0));
+		emit(encode::eor_shifted_right(scratch0, scratch0, scratch2, 0));
+		differs = emit_forward(encode::compare_nonzero(scratch0),
 				       FixupKind::condition19);
-	emit(encode::ubfx(scratch1, host, 2, 12));
-	emit(encode::add_shifted(scratch0, scratch0, scratch1, 4));
-	emit(encode::orr_x(scratch2, scratch2, host));
-	emit(encode::load_pair(scratch1, scratch0, scratch0, 0));
-	emit(encode::eor_shifted_right(scratch1, scratch1, scratch2, 0));
-	const auto differs = emit_forward(encode::compare_nonzero(scratch1),
-					  FixupKind::condition19);
-	emit(encode::branch_register(scratch0));
-	bind_forward(high);
-	bind_forward(differs);
-	emit(encode::move_x(scratch0, host));
+#if UML_JIT_MEASUREMENT
+		count_hit(scratch0, scratch2, true);
+#endif
+		emit(encode::branch_register(scratch1));
+		bind_forward(differs);
+		emit(encode::ubfx(scratch0, scratch2, 0, 48));
+		bind_forward(high);
+	} else {
+		emit(encode::load_pair(scratch0, scratch2, 31, UML_V2_SLOT_ITAB));
+		emit(encode::ubfx(scratch1, host, 48, 16));
+		high = emit_forward(encode::compare_nonzero(scratch1),
+				    FixupKind::condition19);
+		emit_index(scratch1, host);
+		emit(encode::add_shifted(scratch0, scratch0, scratch1, 4));
+		emit(encode::orr_x(scratch2, scratch2, host));
+		emit(encode::load_pair(scratch1, scratch0, scratch0, 0));
+		emit(encode::eor_shifted_right(scratch1, scratch1, scratch2, 0));
+		differs = emit_forward(encode::compare_nonzero(scratch1),
+				       FixupKind::condition19);
+#if UML_JIT_MEASUREMENT
+		count_hit(scratch1, scratch2, false);
+#endif
+		emit(encode::branch_register(scratch0));
+		bind_forward(high);
+		bind_forward(differs);
+		emit(encode::move_x(scratch0, host));
+	}
 	const auto word = count_;
 	emit(encode::branch);
 	if (!fixups_.add({.word = static_cast<std::uint16_t>(word),
@@ -223,6 +278,69 @@ void UnitBuilder::add_site(std::uint16_t first, std::uint16_t second,
 		return;
 	}
 	pending_[pending_count_++] = {first, second, third, site};
+}
+
+void UnitBuilder::rollback(const Checkpoint &mark) noexcept
+{
+	count_ = mark.words;
+	fixups_.truncate(mark.fixups);
+	pending_count_ = mark.sites;
+	sp_proven_ = mark.sp_proven;
+	failed_ = false;
+}
+
+bool UnitBuilder::number_sites(std::uint32_t base) noexcept
+{
+	if (failed_ || site_count_ > unnumbered_site - base)
+		return false;
+	for (std::size_t index = 0; index < site_count_; ++index) {
+		const auto number = base + static_cast<std::uint32_t>(index);
+		const auto word = sites_[index].stub_word;
+		words_[word] = encode::movz(scratch2, number & 0xffffU, 0);
+		words_[word + 1U] = encode::movk(scratch2, number >> 16U, 1);
+	}
+	return true;
+}
+
+bool UnitBuilder::room_for_finish() const noexcept
+{
+	/* What finish() emits, at most: the budget exit (6 words and 3 fixups
+	 * with the two it makes before it), each conditional's linked exit (8
+	 * words), each back-edge target's exit (6) and each stub (3 and 1). */
+	const auto words = 6U + 8U * cold_exit_count_ +
+			   6U * back_edge_test_count_ + 3U * pending_count_;
+	const auto fixups = 3U + cold_exit_count_ + back_edge_test_count_ +
+			    pending_count_;
+	return !failed_ && count_ + words <= words_.size() &&
+	       fixups_.size() + fixups <= fixup_capacity;
+}
+
+void UnitBuilder::divert_site_branch(std::size_t site, std::uint16_t from,
+				     std::uint16_t to) noexcept
+{
+	if (site >= pending_count_) {
+		failed_ = true;
+		return;
+	}
+	auto &pending = pending_[site];
+	if (pending.first == from)
+		pending.first = to;
+	else if (pending.second == from)
+		pending.second = to;
+	else if (pending.third == from)
+		pending.third = to;
+	else
+		failed_ = true;
+}
+
+void UnitBuilder::branch_back(std::size_t word) noexcept
+{
+	const auto at = count_;
+	emit(encode::branch);
+	if (!fixups_.add({.word = static_cast<std::uint16_t>(at),
+			  .kind = FixupKind::branch26, .external = false,
+			  .target = static_cast<std::uint32_t>(word)}))
+		failed_ = true;
 }
 
 void UnitBuilder::conditional_exit(std::uint32_t native, FixupKind kind,
@@ -327,7 +445,8 @@ void UnitBuilder::finish() noexcept
 				bind_forward(back_edge_tests_[other].word);
 		exit(ExitKind::back_edge, target);
 	}
-	/* The cold stub of each memory access: it names itself in scratch2, so
+	/* The cold stub of each memory access: it names its record's number in
+	 * scratch2 (which number_sites() gives it when the unit is placed), so
 	 * that the thunk finds its record, and leaves for the thunk. */
 	for (std::size_t index = 0; index < pending_count_ && !failed_; ++index) {
 		auto site = pending_[index].site;
@@ -339,7 +458,8 @@ void UnitBuilder::finish() noexcept
 				continue;
 			bind_forward(branch);
 		}
-		emit(encode::address_of_self(scratch2));
+		emit(encode::movz(scratch2, unnumbered_site & 0xffffU, 0));
+		emit(encode::movk(scratch2, unnumbered_site >> 16U, 1));
 		const auto word = count_;
 		emit(encode::branch);
 		if (!fixups_.add({.word = static_cast<std::uint16_t>(word),

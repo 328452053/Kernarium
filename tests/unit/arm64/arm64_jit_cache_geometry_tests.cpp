@@ -655,11 +655,15 @@ void the_v2_geometry_keeps_the_total_and_leaves_the_legacy_geometry_alone()
 		require(v2_geometry.arena_bytes <= legacy.arena_bytes &&
 				v2_geometry.arena_bytes >= legacy.arena_bytes / 2U,
 			"the v2 arena is not within the legacy arena and half of it");
-		require(v2_geometry.cache_sets == legacy.cache_sets &&
-				v2_geometry.indirect_links == legacy.indirect_links &&
-				v2_geometry.tracked_store_arena_bytes ==
-					legacy.tracked_store_arena_bytes,
-			"the v2 geometry changed the lookup or the tracked store");
+		require(v2_geometry.cache_sets == legacy.cache_sets,
+			"the v2 geometry changed the lookup");
+		/* The tracked-store arena is half the legacy's (the legacy
+		 * compiler's variants for a held reservation), never below the
+		 * minimum. */
+		require(v2_geometry.tracked_store_arena_bytes ==
+				std::max<std::size_t>(16U * 1024U,
+					legacy.tracked_store_arena_bytes / 2U),
+			"the v2 tracked store is not half the legacy one");
 		require(tables.units >= v2::maximum_unit_instructions &&
 				tables.edges >= tables.units,
 			"the v2 tables are too small to hold a unit's links");
@@ -755,14 +759,20 @@ void the_v2_total_charges_the_context_and_the_stub_records()
  * every one is funded. */
 void the_budgets_that_fund_v2_are_pinned_in_bytes()
 {
+	namespace v2 = ::uml::cpu::arm64::jit::v2;
+	/* The budgets below include the executor's context and the record of a
+	 * stub; a change of either moves them, and they are pinned again then. */
+	static_assert(sizeof(v2::RuntimeContext) == 13'512U &&
+			      sizeof(v2::MemSite) == 24U,
+		      "the pinned budgets depend on these sizes");
 	const auto funded = [](std::size_t total) {
 		const auto legacy = arm64::derive_jit_cache_geometry(total, 1, 256U * mib);
 		return legacy.valid() &&
 		       arm64::rebalance_jit_cache_geometry_for_v2(legacy).valid();
 	};
-	constexpr std::size_t smallest = 1'041'880U;
+	constexpr std::size_t smallest = 985'432U;
 	constexpr std::size_t window_begins = 3'643'992U;
-	constexpr std::size_t funded_from = 3'859'928U;
+	constexpr std::size_t funded_from = 3'803'480U;
 	require(arm64::minimum_jit_cache_budget(1) == 825'944U,
 		"the legacy minimum budget moved");
 	require(!funded(smallest - 1U) && funded(smallest),
@@ -778,10 +788,29 @@ void the_budgets_that_fund_v2_are_pinned_in_bytes()
 	 * within the legacy executor's. */
 	const auto legacy = arm64::derive_jit_cache_geometry(smallest, 1, 256U * mib);
 	const auto v2_geometry = arm64::rebalance_jit_cache_geometry_for_v2(legacy);
-	require(legacy.total_bytes() == 1'041'880U && legacy.arena_bytes == 131'072U &&
+	require(legacy.total_bytes() == 985'432U && legacy.arena_bytes == 98'304U &&
 			v2_geometry.arena_bytes == 16'384U &&
 			arm64::jit_v2_total_bytes(v2_geometry) <= legacy.total_bytes(),
 		"the geometry at the smallest funded budget moved");
+}
+
+/* A unit of the most words a builder holds, and the records of the most stubs
+ * it holds, are placed in the least arena a v2 geometry has, beside its slab's
+ * copy of the thunks: a unit no arena could hold would be refused on every
+ * attempt, and would recycle the cache each time. */
+void the_largest_unit_fits_the_least_v2_arena()
+{
+	namespace v2 = ::uml::cpu::arm64::jit::v2;
+	const auto legacy = arm64::derive_jit_cache_geometry(985'432U, 1, 256U * mib);
+	const auto v2_geometry = arm64::rebalance_jit_cache_geometry_for_v2(legacy);
+	require(v2_geometry.valid() && v2_geometry.arena_bytes == 16'384U,
+		"the least v2 arena moved");
+	const auto thunk = (v2::thunk_words().size_bytes() + 15U) & ~std::size_t{15};
+	require(thunk + v2::UnitBuilder::capacity_words * sizeof(std::uint32_t) <=
+			v2_geometry.arena_bytes,
+		"a unit of the most words does not fit the least arena");
+	require(v2::site_capacity(v2_geometry.arena_bytes) >= v2::UnitBuilder::maximum_sites,
+		"the least table does not hold one unit's records");
 }
 
 /* One tight ordinary cap, in bytes: ten executors of 4 GiB under 32 MiB each,
@@ -794,11 +823,99 @@ void a_tight_cap_is_pinned_in_bytes()
 	require(legacy.total_bytes() == 33'551'896U &&
 			legacy.arena_bytes == 22'085'632U && legacy.block_links == 55'214U,
 		"the legacy geometry of the tight cap moved");
-	require(v2_geometry.arena_bytes == 11'282'015U &&
-			v2_geometry.block_links == 7'051U && tables.units == 50'366U &&
-			tables.edges == 100'732U &&
-			arm64::jit_v2_total_bytes(v2_geometry) == 33'551'864U,
+	require(v2_geometry.arena_bytes == 14'887'039U &&
+			v2_geometry.block_links == 9'304U && tables.units == 66'459U &&
+			tables.edges == 132'918U &&
+			arm64::jit_v2_total_bytes(v2_geometry) == 33'551'888U,
 		"the v2 geometry of the tight cap moved");
+}
+
+/* The geometry of a phone's budget for one to eight executors, in bytes: the
+ * legacy geometry and the legacy executable memory (what a device region is
+ * prepared from) are the ones the legacy backend always had, and the v2
+ * geometry gives the arena what its trims leave. The two halves of the v2
+ * rebalance go together: the indirect-link records of a set are three records
+ * of 72 bytes with their indexes, which pay the doubled saved words of the set
+ * and more, and neither half alone fits the bytes the legacy geometry had. */
+void the_phone_geometry_is_pinned_per_executor_count()
+{
+	struct Row final {
+		unsigned executors;
+		std::size_t total_mib;
+		std::size_t legacy_total;
+		std::size_t legacy_executable;
+		std::size_t v2_arena;
+	};
+	/* One whole budget of 272 MiB. */
+	const std::array<Row, 8> whole{{
+		{1u, 272u, 268'424'344U, 202'964'992U, 122'503'168U},
+		{2u, 272u, 140'312'536U, 106'479'616U, 64'183'423U},
+		{3u, 272u, 92'951'832U, 65'126'400U, 39'665'664U},
+		{4u, 272u, 69'269'656U, 52'133'888U, 31'377'247U},
+		{5u, 272u, 55'047'000U, 39'714'816U, 24'051'712U},
+		{6u, 272u, 45'588'888U, 31'457'280U, 19'120'128U},
+		{7u, 272u, 38'816'408U, 29'392'896U, 17'629'184U},
+		{8u, 272u, 33'739'288U, 24'952'832U, 14'974'976U},
+	}};
+	/* The budget each executor count has on the phone. */
+	const std::array<Row, 8> per_count{{
+		{1u, 160u, 164'945'624U, 114'425'856U, 68'911'104U},
+		{2u, 192u, 98'355'160U, 69'844'992U, 42'471'967U},
+		{3u, 224u, 76'174'616U, 58'163'200U, 34'979'840U},
+		{4u, 256u, 65'067'480U, 48'463'872U, 29'196'288U},
+		{5u, 272u, 55'047'000U, 39'714'816U, 24'051'712U},
+		{6u, 272u, 45'588'888U, 31'457'280U, 19'120'128U},
+		{7u, 304u, 43'618'840U, 29'736'960U, 18'100'095U},
+		{8u, 304u, 37'941'464U, 28'622'848U, 17'170'432U},
+	}};
+	for (const auto *table : {&whole, &per_count}) {
+		for (const auto &row : *table) {
+			const auto legacy = arm64::derive_jit_cache_geometry(
+				row.total_mib * mib, row.executors);
+			require(legacy.total_bytes() == row.legacy_total &&
+					legacy.executable_bytes() == row.legacy_executable,
+				"the legacy geometry of a phone budget moved");
+			const auto v2_geometry = arm64::rebalance_jit_cache_geometry_for_v2(legacy);
+			require(v2_geometry.valid() && v2_geometry.arena_bytes == row.v2_arena,
+				"the v2 arena of a phone budget moved");
+			/* Net memory is zero or less, in the accounted bytes and in the
+			 * executable memory. */
+			require(arm64::jit_v2_total_bytes(v2_geometry) <= legacy.total_bytes(),
+				"the v2 geometry grew the executor's memory");
+			require(v2_geometry.executable_bytes() <= legacy.executable_bytes(),
+				"the v2 geometry grew the executor's executable memory");
+			/* Both halves, and only in the v2 geometry. */
+			require(v2_geometry.saved_word_bytes_per_set ==
+					2U * arm64::saved_guest_word_bytes_per_set &&
+					legacy.saved_word_bytes_per_set ==
+						arm64::saved_guest_word_bytes_per_set &&
+					v2_geometry.indirect_links ==
+						std::max<std::size_t>(1U, legacy.indirect_links / 4U),
+				"the v2 geometry's saved words or indirect links moved");
+			/* The tracked store is the legacy's half in the v2 geometry
+			 * (the legacy compiler's variants of the units that run under
+			 * a reservation), and the legacy geometry keeps all of it. */
+			require(v2_geometry.tracked_store_arena_bytes ==
+					std::max<std::size_t>(16U * 1024U,
+						legacy.tracked_store_arena_bytes / 2U) &&
+					legacy.tracked_store_arena_bytes >=
+						2U * v2_geometry.tracked_store_arena_bytes - 1U,
+				"the v2 geometry's tracked store is not half the legacy one");
+			/* What the trim frees pays for the words, in the records. */
+			const auto freed =
+				arm64::JitIndirectLinkTable::allocation_bytes(legacy.indirect_links) -
+				arm64::JitIndirectLinkTable::allocation_bytes(v2_geometry.indirect_links);
+			const auto added =
+				v2_geometry.saved_guest_word_bytes() - legacy.saved_guest_word_bytes();
+			require(freed >= added, "the saved words cost more than the trim frees");
+			/* Neither half alone fits: the words without the trim take the
+			 * arena's bytes at the arena's size. */
+			auto words_only = v2_geometry;
+			words_only.indirect_links = legacy.indirect_links;
+			require(arm64::jit_v2_total_bytes(words_only) > legacy.total_bytes(),
+				"the saved words alone fit the legacy bytes");
+		}
+	}
 }
 
 } // namespace
@@ -815,6 +932,8 @@ int main()
 		the_v2_total_charges_the_context_and_the_stub_records();
 		the_budgets_that_fund_v2_are_pinned_in_bytes();
 		a_tight_cap_is_pinned_in_bytes();
+		the_largest_unit_fits_the_least_v2_arena();
+		the_phone_geometry_is_pinned_per_executor_count();
 		the_budget_splits_by_executor_count_alone();
 		the_aot_tables_are_charged_only_where_the_budget_funds_them();
 		publication_is_an_atomic_first_valid_pair();

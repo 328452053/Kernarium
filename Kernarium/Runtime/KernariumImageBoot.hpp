@@ -19,7 +19,7 @@
 namespace kernarium::imageboot {
 
 /* The three shapes of a boot request (KernariumRuntime.h) and the reading of
- * the third, the image boot (runtime API 58): an EROFS image the guest runs
+ * the third, the image boot (runtime API 59): an EROFS image the guest runs
  * its own init from, a persistent data disk the runtime makes, and an optional
  * seed image. Everything here is the request's own rule; the data disk's
  * tables are uml::block's (image_data_disk.hpp). */
@@ -35,7 +35,7 @@ inline constexpr unsigned linuxRuntimeShapes = linuxShape | imageShape;
 inline constexpr unsigned androidRuntimeShapes = androidShape;
 
 /* What a request states before the image fields were added to it (runtime
- * API 58). */
+ * API 59). */
 inline constexpr std::size_t bootSizeBeforeImage =
     offsetof(kernarium_runtime_boot, image_path);
 
@@ -77,7 +77,7 @@ namespace detail {
 
 } // namespace detail
 
-/* The fields appended in runtime API 58 and session_record_path, each read
+/* The fields appended in runtime API 59 and session_record_path, each read
  * only after the request covers it; a field the request does not cover reads
  * as not stated. Nothing else in this file reads one of them. */
 [[nodiscard]] inline const char* imagePath(const kernarium_runtime_boot* boot)

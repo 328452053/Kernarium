@@ -51,6 +51,9 @@ inline constexpr std::uint64_t unmapped = data_base + data_pages * page;
 inline constexpr std::uint64_t tag = 0xab00'0000'0000'0000ULL;
 
 inline constexpr std::uint32_t svc = 0xd400'0001U;
+/* A word v2 hands to the legacy backend and that changes nothing a row reads
+ * (the guest has no exclusive monitor open). */
+inline constexpr std::uint32_t clrex = 0xd503'305fU;
 inline constexpr std::uint32_t add_x0_one = 0x9100'0400U;
 
 /* `arena` is the code arena's size, 0 for the default. */
@@ -105,6 +108,12 @@ public:
 		return bytes;
 	}
 
+	/* The data pages' bytes from `offset`, as an earlier run left them. */
+	void put_data(std::size_t offset, std::span<const std::byte> bytes)
+	{
+		data_.put(offset, bytes);
+	}
+
 	void put_data64(std::size_t offset, std::uint64_t value)
 	{
 		data_.put(offset, std::as_bytes(std::span{&value, 1}));
@@ -154,6 +163,8 @@ struct V2Counts final {
 	std::uint64_t terminals{};
 	/* The accesses that missed the TLB and refilled it. */
 	std::uint64_t refills{};
+	/* Of those, the ones that a run's own stub took. */
+	std::uint64_t run_refills{};
 	/* The links between units (jit_executor.hpp). */
 	std::uint64_t links{};
 	std::uint64_t link_refusals{};
@@ -162,6 +173,8 @@ struct V2Counts final {
 	std::uint64_t indirect_trains{};
 	std::uint64_t edge_pool_resets{};
 	std::uint64_t unit_pool_resets{};
+	/* The cache recycled because the table of the stubs' records was full. */
+	std::uint64_t site_table_resets{};
 	std::uint64_t ranged_passes{};
 	std::uint64_t units_retired{};
 	std::uint64_t link_wipes{};
@@ -187,6 +200,7 @@ struct V2Counts final {
 		diagnostics.arena_resets,
 		diagnostics.v2_terminals,
 		diagnostics.v2_refills,
+		diagnostics.v2_run_refills,
 		diagnostics.v2_links_made,
 		diagnostics.v2_link_refusals,
 		diagnostics.v2_link_site_exits,
@@ -194,6 +208,7 @@ struct V2Counts final {
 		diagnostics.v2_indirect_trains,
 		diagnostics.v2_edge_pool_resets,
 		diagnostics.v2_unit_pool_resets,
+		diagnostics.v2_site_table_resets,
 		diagnostics.v2_ranged_passes,
 		diagnostics.v2_units_retired,
 		diagnostics.v2_link_wipes,
@@ -218,6 +233,7 @@ struct V2Counts final {
 		after.arena_resets - before.arena_resets,
 		after.terminals - before.terminals,
 		after.refills - before.refills,
+		after.run_refills - before.run_refills,
 		after.links - before.links,
 		after.link_refusals - before.link_refusals,
 		after.link_site_exits - before.link_site_exits,
@@ -225,6 +241,7 @@ struct V2Counts final {
 		after.indirect_trains - before.indirect_trains,
 		after.edge_pool_resets - before.edge_pool_resets,
 		after.unit_pool_resets - before.unit_pool_resets,
+		after.site_table_resets - before.site_table_resets,
 		after.ranged_passes - before.ranged_passes,
 		after.units_retired - before.units_retired,
 		after.link_wipes - before.link_wipes,
@@ -432,6 +449,32 @@ struct LegacyTranslation final {
 	LegacyTranslation result;
 	result.translated = compiled.guest_instructions == 2 && !compiled.guest_illegal;
 	return result;
+}
+
+/* Whether the legacy backend rejects the word as an illegal instruction of its
+ * own (the compiler's `reject`: a word with no encoding at all, a reserved
+ * form, an exception it does not take), which ends the block at the word as a
+ * translation of a block's last word does. The block it emits holds no trace
+ * of the word, so it is the block of the word that has no encoding. */
+[[nodiscard]] inline bool legacy_rejects(std::uint32_t word)
+{
+	const std::array<std::uint32_t, 2> guest{word, svc};
+	const std::array<std::uint32_t, 2> unencoded{0U, svc};
+	const auto compiled = jit_test::compile_block(0x5b00'0000, guest);
+	const auto reference = jit_test::compile_block(0x5b00'0000, unencoded);
+	return compiled.guest_instructions == 1 && !compiled.guest_illegal &&
+	       reference.guest_instructions == 1 && compiled.words == reference.words;
+}
+
+/* What the legacy backend does with a word that ends its block (SVC, BRK, IC
+ * IVAU): it translates the word alone, or it does not. A word it rejects as
+ * illegal also ends its block at the word, and is no translation. */
+[[nodiscard]] inline bool legacy_translates_alone(std::uint32_t word)
+{
+	const std::array<std::uint32_t, 2> guest{word, svc};
+	const auto compiled = jit_test::compile_block(0x5b00'0000, guest);
+	return compiled.guest_instructions == 1 && !compiled.guest_illegal &&
+	       !legacy_rejects(word);
 }
 
 /* The profiles the decision is checked on: the host's own, the baseline of

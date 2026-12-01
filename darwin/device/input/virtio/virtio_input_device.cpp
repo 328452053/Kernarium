@@ -421,6 +421,10 @@ void EventQueue::guestStatus(const protocol::InputEvent& event) noexcept
         std::lock_guard lock(mutex_);
         if (!pluggable_)
             return;
+        /* A configuration read carries no generation, so a notice that
+         * answers one plug can arrive after a later plug and be taken for
+         * its answer; that is harmless, because the driver answers the later
+         * change in turn. */
         if (connected_) {
             if (registered_ != on)
                 forgetGuestLocked();

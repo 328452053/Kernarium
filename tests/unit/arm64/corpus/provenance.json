@@ -91,18 +91,18 @@
     "sha256": "fa7cca111090f7ef6468998bae9c67109592af5d065496e24e90d401dfc862b1",
     "taken_cases": 970
   },
-  "cases": 158606,
+  "cases": 159917,
   "cases_by_event": {
-    "breakpoint": 75,
+    "breakpoint": 81,
     "floating-point-trap": 85,
     "illegal-instruction": 31109,
     "instruction-budget": 145,
-    "memory-fault": 8640,
+    "memory-fault": 8646,
     "pc-alignment": 15,
-    "system-call": 118537
+    "system-call": 119836
   },
   "cases_by_profile": {
-    "4k": 158606
+    "4k": 159917
   },
   "control_target": {
     "alignment_cases": 15,
@@ -181,6 +181,22 @@
     "file": "tests/unit/arm64/corpus/forced-cases.tsv",
     "sha256": "218c08a25f6fa3001f64a275e84eb5583c263a83747aa7f96fdd43ba7b2a78ef"
   },
+  "fp_environment": {
+    "afp": {
+      "cases": 414,
+      "events": {
+        "system-call": 414
+      },
+      "request_sha256": "ec9e8480009877c4cdc4c769d21c05659bee32efb3d66553e4e0bce46cac1b89"
+    },
+    "cases": 838,
+    "events": {
+      "system-call": 838
+    },
+    "request_sha256": "375fbd71b189b3bf62eaff279821c20795057daa37ceb01bad5898dc65459a8a",
+    "script": "tools/arm64-tests/fp-environment-corpus.py",
+    "sha256": "6481ffa0abd10ea5b78f35a3c19a0f42a3204a8a81830f4485fbb425d97205f7"
+  },
   "indirect_polymorphic": {
     "cases": 6,
     "script": "tools/arm64-tests/indirect-polymorphic-corpus.py",
@@ -211,6 +227,12 @@
       }
     ]
   },
+  "lowered_words": {
+    "cases": 59,
+    "faulting_cases": 6,
+    "script": "tools/arm64-tests/lowered-words-corpus.py",
+    "sha256": "36b021e6a103ec2a2d6e4aacab8224bcb0eb533436c06141c4f2a3b141c3b7ab"
+  },
   "lse2_alignment": {
     "added_cases": 53,
     "removed_cases": 78,
@@ -224,11 +246,11 @@
     "script": "tools/arm64-tests/ordered-inline-corpus.py",
     "sha256": "482e1acd1c35cbe9f519144abb59fc96237883cc6d1095aaef1d6f71e9a73e5d"
   },
-  "pack_bytes": 11840596,
-  "pack_sha256": "a8d97fa5eefb4b0a79691c9a917c09827a59abfedb328a4837214a9f03d3dbca",
+  "pack_bytes": 11870954,
+  "pack_sha256": "16377e46af1b5e161fb5e9957fabcfdb6ef4208b035fb7e7c2f7f118ba59c275",
   "producer_commit": "121d0e3191264927d6d480915d86db74cc8f1eed",
-  "programs": 129034,
-  "records": 936,
+  "programs": 129492,
+  "records": 940,
   "retired_16k": {
     "carried_cases": 603,
     "dropped_cases": 27562,
@@ -275,8 +297,8 @@
     }
   },
   "state_minimization": {
-    "full": 39147,
-    "narrow": 119459
+    "full": 40399,
+    "narrow": 119518
   },
   "tbi_memory": {
     "cases": 1388,

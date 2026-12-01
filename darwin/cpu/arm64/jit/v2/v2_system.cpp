@@ -44,6 +44,12 @@ constexpr std::uint32_t dmb_base = 0xd503'30bfU;
 constexpr std::uint32_t dsb_base = 0xd503'309fU;
 constexpr std::uint32_t sb_word = 0xd503'30ffU;
 
+/* SVC #imm16 (LL = 1) and BRK #imm16 (LL = 0), compared under the mask that
+ * leaves the immediate out. */
+constexpr std::uint32_t svc_base = 0xd400'0001U;
+constexpr std::uint32_t brk_base = 0xd420'0000U;
+constexpr std::uint32_t exception_mask = 0xffe0'001fU;
+
 /* The system register words, with Rt cleared. */
 constexpr std::uint32_t mrs_tpidr = 0xd53b'd040U;
 constexpr std::uint32_t msr_tpidr = 0xd51b'd040U;
@@ -54,6 +60,18 @@ constexpr std::uint32_t mrs_fpcr = 0xd53b'4400U;
 constexpr std::uint32_t msr_fpcr = 0xd51b'4400U;
 constexpr std::uint32_t mrs_fpsr = 0xd53b'4420U;
 constexpr std::uint32_t msr_fpsr = 0xd51b'4420U;
+
+/* MRS Xt, NZCV and MSR NZCV, Xt, with Rt cleared. */
+constexpr std::uint32_t mrs_nzcv = 0xd53b'4200U;
+constexpr std::uint32_t msr_nzcv = 0xd51b'4200U;
+
+/* DC CVAU, DC CVAC and DC CIVAC, Xt, with Rt cleared. */
+constexpr std::uint32_t dc_cvac = 0xd50b'7a20U;
+constexpr std::uint32_t dc_cvau = 0xd50b'7b20U;
+constexpr std::uint32_t dc_civac = 0xd50b'7e20U;
+
+/* IC IVAU, Xt, with Rt cleared. */
+constexpr std::uint32_t ic_ivau = 0xd50b'7520U;
 
 /* DCZID_EL0 holds a 64-byte block (the log2 of its words), and CTR_EL0 the
  * cache geometry the guest is told (the legacy backend's constants). */
@@ -120,6 +138,14 @@ std::optional<SystemForm> decode_system(std::uint32_t word) noexcept
 		form.kind = Kind::code_barrier;
 		return form;
 	}
+	if ((word & exception_mask) == svc_base) {
+		form.kind = Kind::supervisor_call;
+		return form;
+	}
+	if ((word & exception_mask) == brk_base) {
+		form.kind = Kind::breakpoint;
+		return form;
+	}
 	switch (word & 0xffff'ffe0U) {
 	case mrs_tpidr:
 		form.kind = Kind::tpidr_read;
@@ -150,6 +176,20 @@ std::optional<SystemForm> decode_system(std::uint32_t word) noexcept
 		return form;
 	case msr_fpsr:
 		form.kind = Kind::fpsr_write;
+		return form;
+	case mrs_nzcv:
+		form.kind = Kind::nzcv_read;
+		return form;
+	case msr_nzcv:
+		form.kind = Kind::nzcv_write;
+		return form;
+	case dc_cvac:
+	case dc_cvau:
+	case dc_civac:
+		form.kind = Kind::cache_clean;
+		return form;
+	case ic_ivau:
+		form.kind = Kind::code_synchronize;
 		return form;
 	default:
 		break;
@@ -264,6 +304,49 @@ void lower_system(UnitBuilder &unit, std::uint32_t word, const SystemForm &form,
 		unit.emit(encode::store_w(t1, t0, fpsr_offset));
 		unit.emit(msr_fpsr | t1);
 		unit.note_fp_environment();
+		return;
+	}
+	case Kind::nzcv_read: {
+		/* A unit's flags are the host's, so the host's own read is the
+		 * guest's: the four flags in bits 31:28 and nothing else. */
+		if (rt == 31U)
+			return;
+		unit.emit(mrs_nzcv | destination_register(rt));
+		commit(unit, rt);
+		return;
+	}
+	case Kind::nzcv_write: {
+		/* The host's write takes the four flags of the register and
+		 * ignores the rest, as the guest's does. A source of the frame is
+		 * loaded into scratch1, which changes no flag. */
+		const auto source = source_register(unit, rt);
+		unit.emit(msr_nzcv | source);
+		return;
+	}
+	case Kind::cache_clean:
+		/* Nothing: guest writes already reach the memory the code is read
+		 * from, and the word reads no register and takes no fault. */
+		return;
+	case Kind::supervisor_call:
+		/* The registers and flags go to CpuState in the exit's thunk, as
+		 * at every other. */
+		unit.exit(ExitKind::system_call, index);
+		return;
+	case Kind::breakpoint:
+		unit.exit(ExitKind::breakpoint, index);
+		return;
+	case Kind::code_synchronize: {
+		/* The unit leaves for the helper that publishes the code change
+		 * (v2_runtime.cpp), as the legacy backend's block ends at the
+		 * word to do. No refill ever resumes the stub. */
+		const auto leave = unit.emit_forward(encode::branch,
+						     FixupKind::branch26);
+		SiteRecord site;
+		site.instruction = word;
+		site.index = static_cast<std::uint8_t>(index);
+		site.helper = Helper::code_synchronize;
+		site.terminal_only = true;
+		unit.add_site(static_cast<std::uint16_t>(leave), no_word, site);
 		return;
 	}
 	}

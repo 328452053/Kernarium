@@ -188,8 +188,8 @@ void a_linked_chain_is_entered_once_and_retires_exactly()
 	}
 	require_same_step(cold[0], cold[1]);
 	require_same_step(warm[0], warm[1]);
-	/* Two adds, two branches and an add, then the SVC the legacy backend
-	 * runs: the chain's own instructions. */
+	/* Two adds, two branches and an add, then the SVC that ends the last
+	 * unit: the chain's own instructions. */
 	require(warm[1].executed == 6 && warm[1].x0 == 7);
 	require(warm[1].event == Event::system_call);
 	/* The first traversal ran a dispatch for each unit and linked the two
@@ -254,12 +254,13 @@ void a_pool_of_one_edge_refuses_the_second_link_and_the_dispatcher_resets()
 	for (int index = 0; index < 3; ++index)
 		require_same_step(script[0][index], script[1][index]);
 	/* Each run linked the first site and was refused at the second, which
-	 * stayed as it was; the unit it led to ran, and the dispatch after it
-	 * (the SVC's) recycled the cache before entering anything. The next run
-	 * compiled the units again. */
-	for (const auto &entry : script[1]) {
+	 * stayed as it was; the unit it led to ran and ended the program at its
+	 * SVC. The dispatch that began the next run recycled the cache before
+	 * entering anything, so that run compiled the units again. */
+	for (int index = 0; index < 3; ++index) {
+		const auto &entry = script[1][index];
 		require(entry.counts.links == 1 && entry.counts.units == 3);
-		require(entry.counts.edge_pool_resets == 1);
+		require(entry.counts.edge_pool_resets == (index == 0 ? 0U : 1U));
 		/* A run is what it was, linked or recycled. */
 		require(entry.executed == 6 && entry.x0 == 7);
 	}
