@@ -280,6 +280,15 @@
       "file": "tests/unit/arm64/corpus/forced-cases.tsv",
       "sha256": "218c08a25f6fa3001f64a275e84eb5583c263a83747aa7f96fdd43ba7b2a78ef"
     },
+    "fp_environment": {
+      "cases": 766,
+      "events": {
+        "system-call": 766
+      },
+      "request_sha256": "74eea986796501d4650f0b130761fbac0c992b802878eaa0a29a8de81a771748",
+      "script": "tools/arm64-tests/fp-environment-corpus.py",
+      "sha256": "98ae1c272c28c6d3572b8c1faa1507c15c860ac0366c2a637b9b8bb54c257070"
+    },
     "indirect_polymorphic": {
       "cases": 6,
       "script": "tools/arm64-tests/indirect-polymorphic-corpus.py",
@@ -807,7 +816,8 @@
     "arm64-exclusive-mismatch.jsonl",
     "arm64-exclusive-lifetime.jsonl",
     "arm64-ordered-inline.jsonl",
-    "arm64-indirect-polymorphic.jsonl"
+    "arm64-indirect-polymorphic.jsonl",
+    "arm64-fp-environment.jsonl"
   ],
   "records": [
     {
@@ -4553,6 +4563,14 @@
     {
       "name": "arm64-indirect-polymorphic/4k",
       "file": "arm64-indirect-polymorphic.jsonl"
+    },
+    {
+      "name": "arm64-fp-environment/users",
+      "file": "arm64-fp-environment.jsonl"
+    },
+    {
+      "name": "arm64-fp-environment/free",
+      "file": "arm64-fp-environment.jsonl"
     }
   ]
 }
