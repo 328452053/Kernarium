@@ -1844,6 +1844,147 @@ void double_precision_loop_accumulator() {
   }
 }
 
+/* A host loop that holds a shadow of D1, binds Q1 and Q3 to Q15 and writes
+ * Q14 and Q15, and then leaves by a side exit, reads Q14 under a condition,
+ * or faults in its second pass: every Q register has the slot the planning
+ * pass gave it, or the back edge and the exits lose what a pass wrote. */
+void double_precision_loop_pressure() {
+  Xorshift random{0x100f'1e55'0026ULL};
+  enum class Leaves { side_exit, conditional_read, late_fault };
+  unsigned program = 0;
+  for (const auto leaves : {Leaves::side_exit, Leaves::conditional_read,
+                            Leaves::late_fault}) {
+    for (const unsigned passes : {2U, 3U}) {
+      std::vector<std::uint32_t> words{vmsr_r1, 0xe3a0'9000U | passes};
+      const std::size_t body = words.size();
+      words.push_back(0xeeb7'5b00U); // vmov.f64 d5, #1.0
+      words.push_back(0xeeb7'1b00U); // vmov.f64 d1, #1.0
+      for (unsigned q = 1; q < 14; ++q)
+        if (q != 2)
+          words.push_back(vmov_pair(0xec50'0b10U, 2 * q, 0, 1));
+      words.push_back(vfp_double(0x0e30'0b00U, 29, 1, 29)); // vadd.f64 d29, d1, d29
+      words.push_back(vfp_double(0x0e30'0b00U, 30, 1, 30)); // vadd.f64 d30, d1, d30
+      words.push_back(0xe359'0002U);                         // cmp r9, #2
+      switch (leaves) {
+      case Leaves::side_exit:
+        // beq past the loop's end, which the translation goes on past.
+        words.push_back(0x0a00'0001U);
+        break;
+      case Leaves::conditional_read:
+        // vmovne r4, r5, d28: Q14 read under a condition.
+        words.push_back((vmov_pair(0xec50'0b10U, 28, 4, 5) & 0x0fff'ffffU) |
+                        0x1000'0000U);
+        break;
+      case Leaves::late_fault:
+        words.push_back(0x0598'0000U); // ldreq r0, [r8]
+        break;
+      }
+      words.push_back(0xe259'9001U); // subs r9, r9, #1
+      const auto offset = static_cast<std::int32_t>(body) -
+                          static_cast<std::int32_t>(words.size() + 2U);
+      words.push_back(0x1a00'0000U |
+                      (static_cast<std::uint32_t>(offset) & 0x00ff'ffffU));
+      words.push_back(arm_svc);
+      const bool faults = leaves == Leaves::late_fault;
+      check_double_run(0x1a32'6a00U + program, words, random, 3,
+                       6000 + program,
+                       faults ? ExitReason::memory_fault
+                              : ExitReason::system_call,
+                       [&](arm64::CpuState &cpu) {
+                         cpu.registers[8] = 0x6000'0000U;
+                       });
+      ++program;
+    }
+  }
+}
+
+/* VMOV between two core registers and two single-precision registers, over
+ * the pair of an even D and an odd one, with the odd D's shadow dirty: the
+ * read takes what the shadow holds and the write ends it. */
+void double_precision_single_pairs() {
+  Xorshift random{0x5171'9a12'0027ULL};
+  const auto to_core = [](unsigned s, unsigned t, unsigned t2) {
+    return 0xec50'0a10U | t2 << 16 | t << 12 | (s & 1U) << 5 | s >> 1;
+  };
+  const auto to_single = [](unsigned s, unsigned t, unsigned t2) {
+    return 0xec40'0a10U | t2 << 16 | t << 12 | (s & 1U) << 5 | s >> 1;
+  };
+  unsigned program = 0;
+  // S6 and S7 are D3, the high half of Q1; the pairs S5/S6 and S7/S8 span D2
+  // and D3, and D3 and D4.
+  for (const unsigned first : {6U, 5U, 7U}) {
+    for (const bool write : {false, true}) {
+      std::vector<std::uint32_t> words{
+          vmsr_r1,
+          vfp_double(0x0e30'0b00U, 3, 5, 7), // vadd.f64 d3, d5, d7
+          vfp_double(0x0e20'0b00U, 5, 3, 9), // vmul.f64 d5, d3, d9
+      };
+      words.push_back(write ? to_single(first, 4, 5) : to_core(first, 4, 5));
+      words.push_back(vmov_pair(0xec50'0b10U, 3, 0, 1)); // vmov r0, r1, d3
+      words.push_back(vmov_pair(0xec50'0b10U, 5, 2, 3)); // vmov r2, r3, d5
+      words.push_back(vfp_double(0x0e30'0b00U, 3, 3, 5)); // vadd.f64 d3, d3, d5
+      words.push_back(vmov_pair(0xec50'0b10U, 3, 6, 7)); // vmov r6, r7, d3
+      words.push_back(vmov_pair(0xec50'0b10U, 2, 10, 11)); // vmov r10, r11, d2
+      words.push_back(arm_svc);
+      check_double_run(0x1a32'6b00U + program, words, random, 4,
+                       7000 + program);
+      ++program;
+    }
+  }
+}
+
+/* Fifteen Q registers bound, so that Q15 has no slot, and a double written
+ * to D31, which is Q15's high half. */
+void double_precision_fifteen_q() {
+  Xorshift random{0x15ee'1f02'0028ULL};
+  unsigned program = 0;
+  for (const unsigned reads : {0U, 1U, 2U}) {
+    std::vector<std::uint32_t> words{vmsr_r1};
+    for (unsigned q = 0; q < 15; ++q)
+      words.push_back(vmov_pair(0xec50'0b10U, 2 * q, 0, 1));
+    words.push_back(vfp_double(0x0e30'0b00U, 31, 0, 0)); // vadd.f64 d31, d0, d0
+    if (reads >= 1U)
+      words.push_back(vfp_double(0x0e30'0b00U, 29, 31, 31)); // vadd.f64 d29, d31, d31
+    if (reads >= 2U)
+      words.push_back(vfp_double(0x0e20'0b00U, 31, 29, 1)); // vmul.f64 d31, d29, d1
+    words.push_back(vmov_pair(0xec50'0b10U, 31, 2, 3)); // vmov r2, r3, d31
+    words.push_back(vmov_pair(0xec50'0b10U, 29, 4, 5)); // vmov r4, r5, d29
+    words.push_back(arm_svc);
+    check_double_run(0x1a32'6c00U + program, words, random, 4, 8000 + program);
+    ++program;
+  }
+}
+
+/* A load and a store of a double across a page, with the shadows of odd
+ * doubles dirty: the crossing load stages its two pages, the store leaves
+ * for the library, and neither may lose or reorder a shadow. */
+void double_precision_page_crossing() {
+  Xorshift random{0xc705'51a9'0029ULL};
+  const auto prepare = [](arm64::CpuState &cpu) {
+    cpu.registers[10] = data_base + static_cast<std::uint32_t>(guest_page) - 4U;
+  };
+  unsigned program = 0;
+  for (const unsigned target : {3U, 2U, 5U}) {
+    for (const bool store : {false, true}) {
+      std::vector<std::uint32_t> words{
+          vmsr_r1,
+          vfp_double(0x0e30'0b00U, 3, 5, 7), // vadd.f64 d3, d5, d7
+          vfp_double(0x0e20'0b00U, 5, 3, 9), // vmul.f64 d5, d3, d9
+          vfp_double(0x0e30'0b00U, 7, 5, 3), // vadd.f64 d7, d5, d3
+          vldr_d(store ? vstr_base : vldr_base, target, 0),
+          vfp_double(0x0e30'0b00U, 9, 3, 5), // vadd.f64 d9, d3, d5
+          vmov_pair(0xec50'0b10U, 3, 0, 1),
+          vmov_pair(0xec50'0b10U, 5, 2, 3),
+          vmov_pair(0xec50'0b10U, 7, 4, 5),
+          vmov_pair(0xec50'0b10U, 9, 6, 7),
+          arm_svc};
+      check_double_run(0x1a32'6d00U + program, words, random, 4, 9000 + program,
+                       ExitReason::system_call, prepare);
+      ++program;
+    }
+  }
+}
+
 /* A run of doubles that read and write odd registers moves each lane of the
  * Q register in and out once, not around every instruction. */
 void double_precision_shape() {
@@ -1880,10 +2021,10 @@ void double_precision_shape() {
 int main(int argc, char **argv) {
   const uml::testing::RuntimeTestRoute runtime_route;
   require(jit_available() == 1);
-  // An argument selects the rows of the D shadows (bits 0 to 4, 6 and 7) and,
+  // An argument selects the rows of the D shadows (bits 0 to 4 and 6 to 11) and,
   // with bit 5, the older ones.
   const unsigned rows =
-      argc > 1 ? static_cast<unsigned>(std::strtoul(argv[1], nullptr, 0)) : 0xffU;
+      argc > 1 ? static_cast<unsigned>(std::strtoul(argv[1], nullptr, 0)) : 0xfffU;
   if ((rows & 0x20U) != 0U) {
     floating_point_environment();
     floating_point_modes_across_blocks();
@@ -1918,6 +2059,14 @@ int main(int argc, char **argv) {
     double_precision_back_edge();
   if ((rows & 128U) != 0U)
     double_precision_loop_accumulator();
+  if ((rows & 256U) != 0U)
+    double_precision_loop_pressure();
+  if ((rows & 512U) != 0U)
+    double_precision_single_pairs();
+  if ((rows & 1024U) != 0U)
+    double_precision_fifteen_q();
+  if ((rows & 2048U) != 0U)
+    double_precision_page_crossing();
   std::puts("arm64-jit-a32-vector: ok");
   return 0;
 }
