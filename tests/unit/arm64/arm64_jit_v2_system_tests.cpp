@@ -556,49 +556,115 @@ void an_svc_after_a_conditional_branch_ends_the_superblock()
 	}
 }
 
-/* An SVC whose unit's entry charge fails executes nothing: a loop that
- * retires the whole 4,096 a dispatch is charged leaves the SVC's unit, linked
- * the second time, with a budget of nothing, and the dispatch ends before it.
- * The next dispatch runs the SVC once. */
-void an_svc_whose_entry_charge_fails_executes_nothing()
+/* An SVC or BRK whose unit's entry charge fails executes nothing: a loop that
+ * retires the whole 4,096 a dispatch is charged leaves the unit of the word,
+ * linked the second time, with a budget of nothing, and the dispatch ends
+ * before it. The next dispatch runs the word once: it retires, and the PC is
+ * after an SVC and at a BRK. */
+void an_svc_or_brk_whose_entry_charge_fails_executes_nothing()
 {
-	const std::vector<std::uint32_t> words{
-		add_x0_one,
-		0xd100'0421U,  // sub x1, x1, #1
-		0xb5ff'ffc1U,  // cbnz x1, .-8  (to the add)
-		0x1400'0001U,  // b .+4
-		svc,
+	struct Form final {
+		std::uint32_t word;
+		Event event;
+		std::uint64_t pc_after;
 	};
-	Machine machine{next_generation++, words};
-	auto executor = make_executor(JitBackend::v2);
-	const auto start = [] {
-		auto cpu = initial_state();
-		cpu.registers[0] = 0;
-		cpu.registers[1] = 1365;  // 3 * 1365 + 1 = 4096
-		return cpu;
-	};
-	for (const bool linked : {false, true}) {
-		StaticGuestMemory memory;
-		auto cpu = start();
-		require(executor.begin_execution(machine.generation(), cpu.pc));
-		std::size_t executed = 0;
-		auto event =
-			executor.run_block(cpu, memory, machine.generation(), executed);
-		/* The loop and its branch retire the whole dispatch, and the dispatch
-		 * ends before the SVC, with the SVC unexecuted. */
-		require(event == Event::continued && executed == 4096);
-		require(cpu.pc == code_base + 16 && cpu.registers[0] == 1365);
-		executed = 0;
-		event = executor.run_block(cpu, memory, machine.generation(), executed);
-		require(event == Event::system_call && executed == 1);
-		require(cpu.pc == code_base + 20);
-		executor.end_execution();
-		/* The first pass left the loop's exit unlinked and the SVC's unit
-		 * entered through the dispatcher, which linked them: the second
-		 * leaves the loop by the link, and the charge of the SVC's unit
-		 * fails there. */
-		require(counts_of(executor).links == 1);
-		(void)linked;
+	for (const auto &form : {Form{svc, Event::system_call, code_base + 20},
+				 Form{0xd420'0000U, Event::breakpoint, code_base + 16}}) {
+		const std::vector<std::uint32_t> words{
+			add_x0_one,
+			0xd100'0421U,  // sub x1, x1, #1
+			0xb5ff'ffc1U,  // cbnz x1, .-8  (to the add)
+			0x1400'0001U,  // b .+4
+			form.word,
+		};
+		Machine machine{next_generation++, words};
+		auto executor = make_executor(JitBackend::v2);
+		for (const bool linked : {false, true}) {
+			StaticGuestMemory memory;
+			auto cpu = initial_state();
+			cpu.registers[0] = 0;
+			cpu.registers[1] = 1365;  // 3 * 1365 + 1 = 4096
+			require(executor.begin_execution(machine.generation(), cpu.pc));
+			std::size_t executed = 0;
+			auto event = executor.run_block(cpu, memory, machine.generation(),
+							executed);
+			/* The loop and its branch retire the whole dispatch, and the
+			 * dispatch ends before the word, with it unexecuted. */
+			require(event == Event::continued && executed == 4096);
+			require(cpu.pc == code_base + 16 && cpu.registers[0] == 1365);
+			executed = 0;
+			event = executor.run_block(cpu, memory, machine.generation(),
+						   executed);
+			require(event == form.event && executed == 1);
+			require(cpu.pc == form.pc_after);
+			executor.end_execution();
+			/* The first pass left the loop's exit unlinked and the word's unit
+			 * entered through the dispatcher, which linked them: the second
+			 * leaves the loop by the link, and the charge of the word's unit
+			 * fails there. */
+			require(counts_of(executor).links == 1);
+			(void)linked;
+		}
+	}
+}
+
+/* Wherever the word is in its unit, the exit retires the instructions up to
+ * and including it, once, and resumes at the PC after an SVC and at a BRK: the
+ * exit takes the word's own index, which adds the 4 for the SVC itself. */
+void svc_and_brk_retire_once_and_resume_exactly_at_every_position()
+{
+	for (const bool is_svc : {true, false}) {
+		const std::uint32_t word = is_svc ? svc : 0xd420'0000U;
+		for (unsigned position = 0; position < 7; ++position) {
+			std::vector<std::uint32_t> words(position, add_x0_one);
+			words.push_back(word);
+			words.push_back(0x9100'4000U);  // add x0, x0, #16: never run
+			require(v2::unit_length(words) == position + 1U);
+			auto cpu = initial_state();
+			cpu.registers[0] = 0;
+			const auto runs = twice(words, cpu);
+			for (const auto *run_result : {&runs.v2_cold, &runs.v2_warm}) {
+				require(run_result->event ==
+					(is_svc ? Event::system_call : Event::breakpoint));
+				require(run_result->executed == position + 1U);
+				require(run_result->cpu.pc ==
+					code_base + 4U * (position + (is_svc ? 1U : 0U)));
+				require(run_result->cpu.registers[0] == position);
+			}
+			require_v2_ran_warm(runs, position + 1U);
+			const auto result = both(words, cpu);
+			require(result.v2.executed == position + 1U);
+		}
+	}
+}
+
+/* The word that is the target of a taken forward branch, and the same word
+ * reached by falling through, are the unit's end alike. */
+void an_svc_or_brk_at_a_forward_branch_target_retires_and_resumes_exactly()
+{
+	for (const bool is_svc : {true, false}) {
+		const std::uint32_t word = is_svc ? svc : 0xd420'0000U;
+		const std::vector<std::uint32_t> words{
+			add_x0_one,
+			0xb400'0049U,  // cbz x9, .+8  (to the word)
+			0x9100'4000U,  // add x0, x0, #16
+			word,
+			0x9104'0000U,  // add x0, x0, #256: never run
+		};
+		for (const std::uint64_t x9 : {std::uint64_t{0}, std::uint64_t{1}}) {
+			auto cpu = initial_state();
+			cpu.registers[0] = 0;
+			cpu.registers[9] = x9;
+			const auto result = both(words, cpu);
+			require(result.v2.event ==
+				(is_svc ? Event::system_call : Event::breakpoint));
+			/* Taken: the add, the cbz and the word; not taken: and the add
+			 * of 16 between. */
+			require(result.v2.executed == (x9 == 0 ? 3U : 4U));
+			require(result.v2.cpu.registers[0] == (x9 == 0 ? 1U : 17U));
+			require(result.v2.cpu.pc == code_base + 12U + (is_svc ? 4U : 0U));
+			require(result.v2.v2_counts.zero_length == 0);
+		}
 	}
 }
 
@@ -975,7 +1041,9 @@ int main(int argc, char **argv)
 	ROW(an_svc_or_brk_alone_is_a_unit_of_one);
 	ROW(svc_and_brk_leave_the_guests_registers_and_flags);
 	ROW(an_svc_after_a_conditional_branch_ends_the_superblock);
-	ROW(an_svc_whose_entry_charge_fails_executes_nothing);
+	ROW(an_svc_or_brk_whose_entry_charge_fails_executes_nothing);
+	ROW(svc_and_brk_retire_once_and_resume_exactly_at_every_position);
+	ROW(an_svc_or_brk_at_a_forward_branch_target_retires_and_resumes_exactly);
 	ROW(a_unit_with_a_store_and_an_svc_is_tracked_while_a_reservation_is_held);
 	ROW(ic_ivau_ends_a_unit_and_leaves_as_the_legacy_backend_does);
 	ROW(an_ic_ivau_alone_is_a_unit_of_one);
