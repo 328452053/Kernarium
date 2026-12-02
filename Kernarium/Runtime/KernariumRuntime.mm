@@ -2867,6 +2867,11 @@ int runtimeRun(
 #endif
         const PublishNetworkCounts publishedCounts {network};
         auto networkCallbacks = network.callbacks();
+#if KERNARIUM_RUNTIME_ANDROID_GUEST
+        constexpr bool releaseOnPowerOff = true;
+#else
+        const bool releaseOnPowerOff = request.image.has_value();
+#endif
         const auto destroy = &uml_emulator_destroy;
         std::unique_ptr<uml_emulator, decltype(destroy)> emulator {nullptr, destroy};
         int result = 0;
@@ -3056,9 +3061,8 @@ int runtimeRun(
                 result = kernarium::restart::run(guest);
             }
         }
-#if KERNARIUM_RUNTIME_ANDROID_GUEST
-        // Only Android's own clean power-off may return a reusable process.
-        if (result == 0) {
+        // Android and image boots can run again after a clean power-off.
+        if (releaseOnPowerOff && result == 0) {
             uml_emulator_run_end end {.struct_size = sizeof(end)};
             if (uml_emulator_get_run_end(emulator.get(), &end) != UML_EMULATOR_OK ||
                 end.kind != UML_EMULATOR_RUN_END_POWER_OFF) {
@@ -3076,7 +3080,6 @@ int runtimeRun(
                         "Kernarium: clean shutdown could not release the guest: %d\n", result);
             }
         }
-#endif
         std::printf("Kernarium: guest exited with status %d\n", result);
         return result;
     } catch (const std::exception& error) {

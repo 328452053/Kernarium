@@ -450,8 +450,8 @@ restarting guest reboots in-process under a boot-loop guard
 (`emulator/src/restart_loop_guard.hpp`,
 `Kernarium/Runtime/KernariumRestartLoop.hpp`), re-reading Android's BCB
 ([`../android/lineage-24/README.md`](../android/lineage-24/README.md)) and
-releasing the guest via `uml_emulator_release_guest` after clean Android
-power-off. Backgrounding holds GPU requests (`set_gpu_hold`,
+releasing the guest via `uml_emulator_release_guest` after clean power-off
+of an Android or image guest. Backgrounding holds GPU requests (`set_gpu_hold`,
 `hold_gpu_when_idle` in `Kernarium/Runtime/KernariumRuntime.h`) before
 quiescing—blocking restarts while held and stopping Android camera video
 streams first (`darwin/device/camera/README.md`) within the edge deadline.

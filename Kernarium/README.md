@@ -128,7 +128,8 @@ guest still holds, fails the start
 own the layout). Growing the filesystem, formatting and seeding it are the
 image's own init's. The application owns where the files are, which capacity to
 ask for and the notice to show when a start fails; the image, the seed and the
-data disk are different files, and none is the session record.
+data disk are different files, and none is the session record. A clean image
+power-off releases the guest so the application can start it again.
 
 ## Automation runs
 
