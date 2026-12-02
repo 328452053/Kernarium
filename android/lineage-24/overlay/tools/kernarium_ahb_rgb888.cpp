@@ -46,14 +46,21 @@
  * The Vulkan driver must not call such a buffer importable. The renderer has no 24-bit image, so for a GPU buffer of
  * this format the driver refuses what a Vulkan application asks about it:
  *
- *  - vulkan-query-refused: the image-format query over a hardware buffer answers VK_ERROR_FORMAT_NOT_SUPPORTED;
+ *  - vulkan-query-refused: the image-format query over a hardware buffer answers VK_ERROR_FORMAT_NOT_SUPPORTED and
+ *    leaves zeros in the limits, in an output that an accepted query of a four-byte format filled first;
  *  - vulkan-properties-refused: the properties of a buffer that was allocated anyway answer
  *    VK_ERROR_INVALID_EXTERNAL_HANDLE, as a format that cannot be sampled has no sampled-image feature to report;
- *  - vulkan-import-fails: an import tried anyway fails in one of its steps and the process lives on;
+ *  - vulkan-import-fails: an import tried anyway, with the allocation size and a memory type that the buffer's
+ *    properties name, creates its image and fails at the allocation with VK_ERROR_INITIALIZATION_FAILED, and the
+ *    process lives on;
+ *  - vulkan-controls-accepted: in the same run, the four-byte buffers of the two formats that back this one are
+ *    accepted: R8G8B8A8 by the query, the properties and the import, R8G8B8X8 by the properties and the import,
+ *    so that the refusals above are not a driver that refuses everything;
  *  - vulkan-query-subset and vulkan-properties-sampled hold for every format of the driver's equivalence table (the
  *    "matrix" notes show each): the query over a hardware buffer accepts no usage and flag combination that the
- *    plain query refuses, and the properties of a 64x64 GPU buffer that allocates are refused or include the
- *    sampled-image feature. Only the 24-bit format differs between a driver that has the refusals and one that has not.
+ *    plain query refuses, and every successful answer about the properties of a 64x64 GPU buffer that allocates
+ *    includes the sampled-image feature. Only the 24-bit format differs between a driver that has the refusals and
+ *    one that has not.
  *
  * Every check prints one line, "PASS name" or "FAIL name: why", and a line that starts with two spaces is a note of
  * the case above it. The last line is "PASS: N checks, M failed" or "FAIL: N checks, M failed". The exit status is 0
@@ -774,6 +781,8 @@ const char* resultName(VkResult result) {
             return "VK_ERROR_DEVICE_LOST";
         case VK_ERROR_UNKNOWN:
             return "VK_ERROR_UNKNOWN";
+        case VK_RESULT_MAX_ENUM:
+            return "not reached";
         default: {
             static char text[32];
             snprintf(text, sizeof text, "VkResult(%d)", static_cast<int>(result));
@@ -876,8 +885,25 @@ void destroyVk(Vk* vk) {
     *vk = Vk();
 }
 
-// The answer to "can an image of this format be created over a hardware buffer, or, with `asBuffer` false, plainly".
-VkResult queryImage(const Vk& vk, VkFormat format, VkImageUsageFlags usage, VkImageCreateFlags flags, bool asBuffer) {
+// The output of an image-format query, kept by the caller: a refused query is run into an output that an accepted one
+// has filled, as an application that reuses its structure does.
+struct ImageQuery {
+    VkExternalImageFormatProperties external;
+    VkImageFormatProperties2 properties;
+    ImageQuery() {
+        external = {};
+        external.sType = VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES;
+        properties = {};
+        properties.sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2;
+    }
+};
+
+// The answer to "can an image of this format be created over a hardware buffer, or, with `asBuffer` false, plainly",
+// written into `output` when there is one.
+VkResult queryImage(const Vk& vk, VkFormat format, VkImageUsageFlags usage, VkImageCreateFlags flags, bool asBuffer,
+                    ImageQuery* output = nullptr) {
+    ImageQuery local;
+    ImageQuery* query = output ? output : &local;
     VkPhysicalDeviceExternalImageFormatInfo external = {};
     external.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO;
     external.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID;
@@ -889,12 +915,27 @@ VkResult queryImage(const Vk& vk, VkFormat format, VkImageUsageFlags usage, VkIm
     info.tiling = VK_IMAGE_TILING_OPTIMAL;
     info.usage = usage;
     info.flags = flags;
-    VkExternalImageFormatProperties externalProperties = {};
-    externalProperties.sType = VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES;
-    VkImageFormatProperties2 properties = {};
-    properties.sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2;
-    properties.pNext = asBuffer ? &externalProperties : nullptr;
-    return vkGetPhysicalDeviceImageFormatProperties2(vk.physical, &info, &properties);
+    query->properties.pNext = asBuffer ? &query->external : nullptr;
+    return vkGetPhysicalDeviceImageFormatProperties2(vk.physical, &info, &query->properties);
+}
+
+// The fields of `limits` that are not zero, as text, empty when the zeros that a refused query leaves are all there.
+void nonZeroFields(const VkImageFormatProperties& limits, char* text, size_t size) {
+    size_t used = 0;
+    text[0] = 0;
+    const struct {
+        const char* name;
+        uint64_t value;
+    } fields[] = {{"maxExtent.width", limits.maxExtent.width},   {"maxExtent.height", limits.maxExtent.height},
+                  {"maxExtent.depth", limits.maxExtent.depth},   {"maxMipLevels", limits.maxMipLevels},
+                  {"maxArrayLayers", limits.maxArrayLayers},     {"sampleCounts", limits.sampleCounts},
+                  {"maxResourceSize", limits.maxResourceSize}};
+    for (const auto& field : fields) {
+        if (field.value != 0 && used < size) {
+            used += snprintf(text + used, size - used, "%s%s %llu", used ? ", " : "", field.name,
+                             static_cast<unsigned long long>(field.value));
+        }
+    }
 }
 
 struct BufferProperties {
@@ -916,7 +957,9 @@ BufferProperties describeBuffer(const Vk& vk, AHardwareBuffer* buffer) {
     return out;
 }
 
-// The query for a GPU buffer of this format is refused, whatever the usage.
+// The query for a GPU buffer of this format is refused, whatever the usage, and leaves the zeros the specification
+// names in the output the caller passed: the output is filled by an accepted query of a four-byte format first, so
+// that a refusal that leaves it alone shows that format's limits. A control that is not accepted fails the check.
 bool queryRefused(const Vk& vk, char* why, size_t whySize) {
     const VkImageUsageFlags usages[] = {
             VK_IMAGE_USAGE_SAMPLED_BIT,
@@ -924,18 +967,31 @@ bool queryRefused(const Vk& vk, char* why, size_t whySize) {
             VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
                     VK_IMAGE_USAGE_TRANSFER_DST_BIT,
     };
-    bool ok = true;
+    bool ok = true, listed = false;
     size_t used = 0;
     why[0] = 0;
     for (VkImageUsageFlags usage : usages) {
-        const VkResult result = queryImage(vk, VK_FORMAT_R8G8B8_UNORM, usage, 0, true);
-        note("query R8G8B8_UNORM over a hardware buffer, usage 0x%x: %s", static_cast<unsigned>(usage),
-             resultName(result));
-        if (result != VK_ERROR_FORMAT_NOT_SUPPORTED) {
+        ImageQuery output;
+        const VkResult control = queryImage(vk, VK_FORMAT_R8G8B8A8_UNORM, usage, 0, true, &output);
+        const uint32_t prefilled = output.properties.imageFormatProperties.maxExtent.width;
+        const VkResult result = queryImage(vk, VK_FORMAT_R8G8B8_UNORM, usage, 0, true, &output);
+        char stale[160];
+        nonZeroFields(output.properties.imageFormatProperties, stale, sizeof stale);
+        note("query R8G8B8_UNORM over a hardware buffer, usage 0x%x, after R8G8B8A8_UNORM %s (max width %u): "
+             "%s, output %s%s",
+             static_cast<unsigned>(usage), resultName(control), prefilled, resultName(result),
+             stale[0] ? "not zero: " : "zero", stale);
+        if (control != VK_SUCCESS || prefilled == 0 || result != VK_ERROR_FORMAT_NOT_SUPPORTED || stale[0]) {
             ok = false;
             if (used < whySize) {
-                used += snprintf(why + used, whySize - used, "%susage 0x%x: %s", used ? "; " : "",
-                                 static_cast<unsigned>(usage), resultName(result));
+                used += snprintf(why + used, whySize - used,
+                                 "%susage 0x%x: the four-byte control gave %s (max width %u), the 24-bit query %s, "
+                                 "output %s%s",
+                                 used ? "; " : "", static_cast<unsigned>(usage), resultName(control), prefilled,
+                                 resultName(result), stale[0] ? "not zero" : "zero",
+                                 stale[0] && !listed ? ": " : "");
+                if (stale[0] && !listed && used < whySize) used += snprintf(why + used, whySize - used, "%s", stale);
+                if (stale[0]) listed = true;
             }
         }
     }
@@ -957,14 +1013,33 @@ bool propertiesRefused(const Vk& vk, AHardwareBuffer* buffer, char* why, size_t 
     return properties.result == VK_ERROR_INVALID_EXTERNAL_HANDLE;
 }
 
-// An import tried anyway fails in one of its steps and does not crash (a crash leaves no verdict line).
-bool importFails(const Vk& vk, AHardwareBuffer* buffer, char* why, size_t whySize) {
-    if (!buffer) {
-        snprintf(why, whySize, "no buffer");
-        return false;
-    }
+// What an import of a buffer does, step by step, the way an application does it: the allocation size and a memory
+// type of the base properties (nothing chained), an image of `format` over the buffer, a dedicated allocation that
+// imports it, and the bind. A step that was not reached holds VK_RESULT_MAX_ENUM and is printed as "not reached".
+struct VkImport {
+    VkResult base = VK_RESULT_MAX_ENUM;
+    VkResult createImage = VK_RESULT_MAX_ENUM;
+    VkResult allocate = VK_RESULT_MAX_ENUM;
+    VkResult bind = VK_RESULT_MAX_ENUM;
+    VkDeviceSize size = 0;
+    uint32_t memoryType = 0;
+};
+
+VkImport importBuffer(const Vk& vk, AHardwareBuffer* buffer, VkFormat format) {
+    VkImport out;
     AHardwareBuffer_Desc desc = {};
     AHardwareBuffer_describe(buffer, &desc);
+    VkAndroidHardwareBufferPropertiesANDROID base = {};
+    base.sType = VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_PROPERTIES_ANDROID;
+    out.base = vk.getProperties(vk.device, buffer, &base);
+    if (out.base != VK_SUCCESS) return out;
+    if (base.memoryTypeBits == 0) {
+        out.base = VK_ERROR_INVALID_EXTERNAL_HANDLE;
+        return out;
+    }
+    out.size = base.allocationSize;
+    while (!(base.memoryTypeBits & (1u << out.memoryType))) out.memoryType++;
+
     VkExternalMemoryImageCreateInfo external = {};
     external.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO;
     external.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID;
@@ -972,7 +1047,7 @@ bool importFails(const Vk& vk, AHardwareBuffer* buffer, char* why, size_t whySiz
     imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
     imageInfo.pNext = &external;
     imageInfo.imageType = VK_IMAGE_TYPE_2D;
-    imageInfo.format = VK_FORMAT_R8G8B8_UNORM;
+    imageInfo.format = format;
     imageInfo.extent = {desc.width, desc.height, 1};
     imageInfo.mipLevels = 1;
     imageInfo.arrayLayers = 1;
@@ -982,11 +1057,8 @@ bool importFails(const Vk& vk, AHardwareBuffer* buffer, char* why, size_t whySiz
     imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     VkImage image = VK_NULL_HANDLE;
-    VkResult result = vkCreateImage(vk.device, &imageInfo, nullptr, &image);
-    if (result != VK_SUCCESS) {
-        note("import: vkCreateImage -> %s", resultName(result));
-        return true;
-    }
+    out.createImage = vkCreateImage(vk.device, &imageInfo, nullptr, &image);
+    if (out.createImage != VK_SUCCESS) return out;
 
     VkImportAndroidHardwareBufferInfoANDROID import = {};
     import.sType = VK_STRUCTURE_TYPE_IMPORT_ANDROID_HARDWARE_BUFFER_INFO_ANDROID;
@@ -998,22 +1070,112 @@ bool importFails(const Vk& vk, AHardwareBuffer* buffer, char* why, size_t whySiz
     VkMemoryAllocateInfo allocation = {};
     allocation.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
     allocation.pNext = &dedicated;
-    allocation.allocationSize = ((static_cast<VkDeviceSize>(desc.stride) * 4 * desc.height) + 4095) & ~VkDeviceSize{4095};
-    allocation.memoryTypeIndex = 0;
+    allocation.allocationSize = out.size;
+    allocation.memoryTypeIndex = out.memoryType;
     VkDeviceMemory memory = VK_NULL_HANDLE;
-    result = vkAllocateMemory(vk.device, &allocation, nullptr, &memory);
-    if (result != VK_SUCCESS) {
-        note("import: vkCreateImage -> VK_SUCCESS, vkAllocateMemory -> %s", resultName(result));
+    out.allocate = vkAllocateMemory(vk.device, &allocation, nullptr, &memory);
+    if (out.allocate != VK_SUCCESS) {
         vkDestroyImage(vk.device, image, nullptr);
-        return true;
+        return out;
     }
-    result = vkBindImageMemory(vk.device, image, memory, 0);
-    note("import: vkCreateImage and vkAllocateMemory -> VK_SUCCESS, vkBindImageMemory -> %s", resultName(result));
+    out.bind = vkBindImageMemory(vk.device, image, memory, 0);
     vkFreeMemory(vk.device, memory, nullptr);
     vkDestroyImage(vk.device, image, nullptr);
-    snprintf(why, whySize, "the import of a buffer the driver refused to describe succeeded up to the bind (%s)",
-             resultName(result));
-    return result != VK_SUCCESS;
+    return out;
+}
+
+void noteImport(const char* name, const VkImport& import) {
+    note("import of %s: base properties %s (size %llu, memory type %u), vkCreateImage %s, vkAllocateMemory %s, "
+         "vkBindImageMemory %s",
+         name, resultName(import.base), static_cast<unsigned long long>(import.size), import.memoryType,
+         resultName(import.createImage), resultName(import.allocate), resultName(import.bind));
+}
+
+// An import tried anyway fails where the driver fails it, and the process lives on (a crash leaves no verdict line):
+// the image is created, and the allocation that imports the buffer answers VK_ERROR_INITIALIZATION_FAILED, with the
+// size and a memory type that the buffer's base properties name. A refused size or type, a lost device or any other
+// error is not that failure.
+bool importFails(const Vk& vk, AHardwareBuffer* buffer, char* why, size_t whySize) {
+    if (!buffer) {
+        snprintf(why, whySize, "no buffer");
+        return false;
+    }
+    const VkImport import = importBuffer(vk, buffer, VK_FORMAT_R8G8B8_UNORM);
+    noteImport("the 24-bit buffer", import);
+    snprintf(why, whySize,
+             "base properties %s, vkCreateImage %s, vkAllocateMemory %s, vkBindImageMemory %s; wanted the base "
+             "properties and vkCreateImage to succeed and vkAllocateMemory to answer %s",
+             resultName(import.base), resultName(import.createImage), resultName(import.allocate),
+             resultName(import.bind), resultName(VK_ERROR_INITIALIZATION_FAILED));
+    return import.base == VK_SUCCESS && import.createImage == VK_SUCCESS &&
+           import.allocate == VK_ERROR_INITIALIZATION_FAILED;
+}
+
+// The four-byte controls are accepted in this same run, so that the refusals above cannot be a driver that refuses
+// everything: a four-byte format with alpha, which has a Vulkan format to ask about, and the one without alpha that
+// backs the 24-bit buffer. Each GPU buffer of 240x400 allocates, is described with its format and the sampled-image
+// feature, and imports; the first also passes the image-format query over a hardware buffer.
+bool controlsAccepted(const Vk& vk, char* why, size_t whySize) {
+    struct Control {
+        uint32_t format;
+        const char* name;
+        bool queried;
+    };
+    const Control controls[] = {{AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM, "R8G8B8A8", true},
+                                {AHARDWAREBUFFER_FORMAT_R8G8B8X8_UNORM, "R8G8B8X8", false}};
+    bool ok = true;
+    size_t used = 0;
+    why[0] = 0;
+    for (const Control& control : controls) {
+        char failure[200] = {};
+        AHardwareBuffer_Desc desc = {};
+        desc.width = 240;
+        desc.height = 400;
+        desc.layers = 1;
+        desc.format = control.format;
+        desc.usage = kGpuUsage;
+        AHardwareBuffer* buffer = nullptr;
+        if (AHardwareBuffer_allocate(&desc, &buffer) != 0 || !buffer) {
+            snprintf(failure, sizeof failure, "the buffer does not allocate");
+            buffer = nullptr;
+        }
+        if (buffer && control.queried) {
+            const VkResult query = queryImage(
+                    vk, VK_FORMAT_R8G8B8A8_UNORM,
+                    VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, 0, true);
+            note("control %s: image-format query over a hardware buffer %s", control.name, resultName(query));
+            if (query != VK_SUCCESS) snprintf(failure, sizeof failure, "the query answers %s", resultName(query));
+        }
+        if (buffer && !failure[0]) {
+            const BufferProperties properties = describeBuffer(vk, buffer);
+            note("control %s: properties %s format %d features 0x%x", control.name, resultName(properties.result),
+                 static_cast<int>(properties.format), static_cast<unsigned>(properties.features));
+            if (properties.result != VK_SUCCESS || properties.format == VK_FORMAT_UNDEFINED ||
+                !(properties.features & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)) {
+                snprintf(failure, sizeof failure, "the properties are %s (format %d, features 0x%x)",
+                         resultName(properties.result), static_cast<int>(properties.format),
+                         static_cast<unsigned>(properties.features));
+            } else {
+                const VkImport import = importBuffer(vk, buffer, properties.format);
+                noteImport(control.name, import);
+                if (import.base != VK_SUCCESS || import.createImage != VK_SUCCESS || import.allocate != VK_SUCCESS ||
+                    import.bind != VK_SUCCESS) {
+                    snprintf(failure, sizeof failure,
+                             "the import: base %s, vkCreateImage %s, vkAllocateMemory %s, bind %s",
+                             resultName(import.base), resultName(import.createImage), resultName(import.allocate),
+                             resultName(import.bind));
+                }
+            }
+        }
+        if (buffer) AHardwareBuffer_release(buffer);
+        if (failure[0]) {
+            ok = false;
+            if (used < whySize) {
+                used += snprintf(why + used, whySize - used, "%s%s: %s", used ? "; " : "", control.name, failure);
+            }
+        }
+    }
+    return ok;
 }
 
 struct MatrixFormat {
@@ -1045,7 +1207,8 @@ constexpr MatrixFormat kMatrixFormats[] = {
 
 // For every format and every usage and flag combination a conformance test draws from, the buffer query agrees with
 // the plain query (whatever it accepts, the renderer accepts), and the properties of a 64x64 GPU buffer that the
-// allocator gives are refused or include the sampled-image feature. A row of notes shows both for each format.
+// allocator gives are refused or include the sampled-image feature, whatever format they name. A row of notes shows
+// both for each format.
 void matrixChecks(const Vk& vk, bool* queryOk, char* queryWhy, size_t queryWhySize, bool* sampledOk, char* sampledWhy,
                   size_t sampledWhySize) {
     *queryOk = true;
@@ -1073,6 +1236,8 @@ void matrixChecks(const Vk& vk, bool* queryOk, char* queryWhy, size_t queryWhySi
                 for (int i = 0; i < 3; i++) {
                     if (combo & (1u << (5 + i))) flags |= flagBits[i];
                 }
+                // No usage is not a query a conformance test makes, and the specification does not define it.
+                if (!usage) continue;
                 const bool drawn = usage & (VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT |
                                             usageBits[4]);
                 if (!drawn && !(flags & VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT)) continue;
@@ -1104,7 +1269,7 @@ void matrixChecks(const Vk& vk, bool* queryOk, char* queryWhy, size_t queryWhySi
         char properties[96] = "not allocated";
         if (AHardwareBuffer_allocate(&desc, &buffer) == 0 && buffer) {
             const BufferProperties described = describeBuffer(vk, buffer);
-            const bool unsampled = described.result == VK_SUCCESS && described.format != VK_FORMAT_UNDEFINED &&
+            const bool unsampled = described.result == VK_SUCCESS &&
                                    !(described.features & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT);
             snprintf(properties, sizeof properties, "%s format %d features 0x%x%s", resultName(described.result),
                      static_cast<int>(described.format), static_cast<unsigned>(described.features),
@@ -1126,11 +1291,12 @@ void matrixChecks(const Vk& vk, bool* queryOk, char* queryWhy, size_t queryWhySi
     }
 }
 
-// The five checks of the driver's side. Without a device each fails with the reason there is none.
+// The six checks of the driver's side. Without a device each fails with the reason there is none.
 void vulkanChecks(const Vk* vk, const char* problem) {
-    static const char* const names[] = {"vulkan-query-refused", "vulkan-properties-refused", "vulkan-import-fails",
-                                        "vulkan-query-subset", "vulkan-properties-sampled"};
-    char why[320];
+    static const char* const names[] = {"vulkan-query-refused",    "vulkan-properties-refused",
+                                        "vulkan-import-fails",     "vulkan-controls-accepted",
+                                        "vulkan-query-subset",     "vulkan-properties-sampled"};
+    char why[640];
     if (!vk) {
         snprintf(why, sizeof why, "no Vulkan device: %s", problem);
         for (const char* name : names) verdict(false, name, why);
@@ -1151,12 +1317,13 @@ void vulkanChecks(const Vk* vk, const char* problem) {
     verdict(propertiesRefused(*vk, buffer, why, sizeof why), names[1], why);
     verdict(importFails(*vk, buffer, why, sizeof why), names[2], why);
     if (buffer) AHardwareBuffer_release(buffer);
+    verdict(controlsAccepted(*vk, why, sizeof why), names[3], why);
 
     bool queryOk = false, sampledOk = false;
     char sampledWhy[320];
     matrixChecks(*vk, &queryOk, why, sizeof why, &sampledOk, sampledWhy, sizeof sampledWhy);
-    verdict(queryOk, names[3], why);
-    verdict(sampledOk, names[4], sampledWhy);
+    verdict(queryOk, names[4], why);
+    verdict(sampledOk, names[5], sampledWhy);
 }
 
 }  // namespace
