@@ -11,12 +11,15 @@
 #include "runtime_test_route.hpp"
 
 #include "cpu/arm64/aarch32/semantics_exit_counters.hpp"
+#include "cpu/arm64/jit/jit_compile_arena.hpp"
+#include "cpu/arm64/jit/jit_emitter.hpp"
 
 #include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace uml::emulator::tests;
@@ -246,7 +249,17 @@ struct Expected final {
   std::size_t pc_offset{unchecked};
   /* The flags at the start. */
   std::uint32_t nzcv{};
+  /* The flags at the end, when `flags_at_end` says to check them. */
+  bool flags_at_end{};
+  std::uint32_t nzcv_end{};
 };
+
+/* The flags that CMP a, b leaves. */
+[[nodiscard]] std::uint32_t flags_of_compare(std::uint32_t a, std::uint32_t b) {
+  const std::uint32_t d = a - b;
+  return (d >> 31 << 31) | (a == b ? flag_z : 0U) | (a >= b ? flag_c : 0U) |
+         (((a ^ b) & (a ^ d)) >> 31 << 28);
+}
 
 void check(Fixture &fixture, Isa isa, std::size_t offset, const char *row,
            const Regs &start, const Expected &e, std::size_t budget = 4096) {
@@ -280,6 +293,11 @@ void check(Fixture &fixture, Isa isa, std::size_t offset, const char *row,
       bad("fault access");
     if (result.fault.alignment)
       bad("fault alignment");
+  }
+  if (e.flags_at_end && cpu.nzcv != e.nzcv_end) {
+    std::snprintf(text, sizeof text, "flags %08x, expected %08x",
+                  static_cast<unsigned>(cpu.nzcv), e.nzcv_end);
+    fail(isa, offset, row, text);
   }
   if (e.pc_offset != unchecked) {
     const auto at = code_base + static_cast<std::uint32_t>(e.pc_offset);
@@ -402,10 +420,12 @@ void slow_helper_sites(unsigned long generation) {
 }
 
 /* Four accesses to four pages, all of which refill the TLB: two reads and two
- * writes, the immediate forms and, in A32, the pre-indexed ones. */
+ * writes, the immediate forms and, in A32, the pre-indexed ones. Each ISA and
+ * offset has a fixture of its own, so that its first pass finds the TLB cold
+ * and runs every refill; the second finds it warm.
+ * Mutant: the refill's address is off by four. */
 void refill_sites(unsigned long generation) {
-  Fixture fixture{generation, 2, 4};
-  fill_data(fixture, 4);
+  unsigned long id = generation;
   for (const auto isa : both) {
     std::vector<Insn> program = {ldr(4, 1, 4), ldr(5, 2), str(4, 3), str(5, 6, 8)};
     if (isa == Isa::a32) {
@@ -414,6 +434,8 @@ void refill_sites(unsigned long generation) {
     }
     program.push_back(svc());
     for (const std::size_t offset : {std::size_t{0}, std::size_t{0x100}}) {
+      Fixture fixture{id += 0x1000, 2, 4};
+      fill_data(fixture, 4);
       place(fixture, isa, offset, program);
       Regs start = initial();
       start.r[1] = data_base;
@@ -611,29 +633,40 @@ void every_exit_writes_back(unsigned long generation, bool high) {
 
 /* The flags that a guest instruction set stay in the host across the refill of
  * the TLB, the read's and the write's: the conditional moves after the access
- * see them. */
+ * see them and the flags at the end are the compare's, whichever of the four
+ * are set. Each case has a fixture of its own, so that the TLB is cold and
+ * both refills run, in A32 and in T32.
+ * Mutants: a refill tail clears the flags, or sets Z. */
 void refill_keeps_the_flags(unsigned long generation) {
-  Fixture fixture{generation, 2, 4};
-  fill_data(fixture, 4);
   const std::vector<Insn> program = {
       cmp(0, 1), ldr(4, 2), str(6, 3), mov_eq(5, 1), mov_ne(7, 2), svc()};
+  // Equal; below (N); above with a signed overflow (C, V); below with one
+  // (N, V); and above, with nothing but C.
+  const std::pair<std::uint32_t, std::uint32_t> operands[] = {
+      {5U, 5U}, {5U, 6U}, {0x8000'0000U, 1U}, {0x7fff'ffffU, 0xffff'ffffU},
+      {1U, 0U}};
+  unsigned long id = generation;
   for (const auto isa : both) {
     for (const std::size_t offset : {std::size_t{0}, std::size_t{0x100}}) {
-      place(fixture, isa, offset, program);
-      for (const bool equal : {true, false}) {
+      for (const auto &[left, right] : operands) {
+        Fixture fixture{id += 0x1000, 2, 4};
+        fill_data(fixture, 4);
+        place(fixture, isa, offset, program);
         Regs start = initial();
-        start.r[0] = 5;
-        start.r[1] = equal ? 5U : 6U;
+        start.r[0] = left;
+        start.r[1] = right;
         start.r[2] = data_base + static_cast<std::uint32_t>(guest_page) + 8U;
         start.r[3] = data_base + 3U * static_cast<std::uint32_t>(guest_page);
         Expected e;
         e.retired = retired_of(isa, program);
         e.regs = start;
         e.regs.r[4] = data_word(guest_page + 8);
-        if (equal)
+        if (left == right)
           e.regs.r[5] = 1;
         else
           e.regs.r[7] = 2;
+        e.flags_at_end = true;
+        e.nzcv_end = flags_of_compare(left, right);
         check(fixture, isa, offset, "refill_keeps_the_flags", start, e);
       }
     }
@@ -692,6 +725,390 @@ void slow_helper_in_an_it_block(unsigned long generation) {
   aarch32::count_a32_library_exits(false);
 }
 
+/* ---- Rows against the single-stepped control ----------------------------- */
+
+/* Everything a run leaves that the guest, or the kernel on its behalf, can
+ * see. */
+struct Observed final {
+  ExitReason reason{};
+  std::size_t retired{};
+  std::uint64_t fault_address{};
+  bool fault_write{};
+  bool fault_alignment{};
+  std::uint32_t syndrome{};
+  arm64::CpuState cpu{};
+  std::vector<std::byte> data;
+};
+
+constexpr std::size_t data_pages = 3;
+
+[[nodiscard]] Observed observe(Fixture &fixture, const arm64::CpuState &start,
+                               bool single_step, std::size_t budget = 4096) {
+  Observed o;
+  o.cpu = start;
+  // A single step retires one instruction and returns: step on to the exit.
+  auto result = fixture.run(o.cpu, budget, single_step);
+  std::size_t retired = result.retired_instructions;
+  for (unsigned step = 0;
+       single_step && result.reason == ExitReason::single_step && step < 256U; ++step) {
+    result = fixture.run(o.cpu, budget, true);
+    retired += result.retired_instructions;
+  }
+  o.reason = result.reason;
+  o.retired = retired;
+  o.syndrome = result.syndrome;
+  if (result.reason == ExitReason::memory_fault) {
+    o.fault_address = result.fault.address;
+    o.fault_write = result.fault.access == ::uml::memory::MemoryAccess::write;
+    o.fault_alignment = result.fault.alignment;
+  }
+  o.data = fixture.read_data(0, data_pages * guest_page);
+  return o;
+}
+
+/* The first thing that differs between two runs, or nothing. */
+[[nodiscard]] std::string difference(const Observed &a, const Observed &b) {
+  char text[96];
+  if (a.reason != b.reason)
+    return "exit reason";
+  if (a.retired != b.retired)
+    return "retired instructions";
+  if (a.fault_address != b.fault_address)
+    return "fault address";
+  if (a.fault_write != b.fault_write)
+    return "fault direction";
+  if (a.fault_alignment != b.fault_alignment || a.syndrome != b.syndrome)
+    return "fault alignment or syndrome";
+  for (unsigned i = 0; i < 31; ++i) {
+    if (a.cpu.registers[i] != b.cpu.registers[i]) {
+      std::snprintf(text, sizeof text, "r%u (%llx, control %llx)", i,
+                    static_cast<unsigned long long>(a.cpu.registers[i]),
+                    static_cast<unsigned long long>(b.cpu.registers[i]));
+      return text;
+    }
+  }
+  if (a.cpu.pc != b.cpu.pc) {
+    std::snprintf(text, sizeof text, "program counter (%llx, control %llx)",
+                  static_cast<unsigned long long>(a.cpu.pc),
+                  static_cast<unsigned long long>(b.cpu.pc));
+    return text;
+  }
+  if (a.cpu.nzcv != b.cpu.nzcv)
+    return "flags";
+  if (a.cpu.a32_itstate != b.cpu.a32_itstate)
+    return "ITSTATE";
+  if (std::memcmp(a.cpu.vectors.data(), b.cpu.vectors.data(),
+                  sizeof a.cpu.vectors) != 0)
+    return "vector registers";
+  if (a.cpu.fpcr != b.cpu.fpcr || a.cpu.fpsr != b.cpu.fpsr)
+    return "FPCR or FPSR";
+  if (a.data != b.data)
+    return "memory";
+  return {};
+}
+
+/* Runs `start` natively and single-stepped from the same memory, aborts at
+ * the first difference, and returns the native run. */
+Observed match_the_control(Fixture &fixture, Isa isa, std::size_t offset,
+                           const char *row, const std::string &what,
+                           const arm64::CpuState &start,
+                           const std::vector<std::byte> &memory,
+                           bool restore_memory = true) {
+  if (restore_memory)
+    fixture.data_bytes(0, memory);
+  const auto native = observe(fixture, start, false);
+  if (restore_memory)
+    fixture.data_bytes(0, memory);
+  const auto control = observe(fixture, start, true);
+  const auto why = difference(native, control);
+  if (!why.empty())
+    fail(isa, offset, row, what + ": " + why + " differs from the control");
+  return native;
+}
+
+[[nodiscard]] std::vector<std::byte> data_image() {
+  std::vector<std::byte> bytes(data_pages * guest_page);
+  for (std::size_t i = 0; i < bytes.size(); ++i)
+    bytes[i] = std::byte{pattern(i)};
+  return bytes;
+}
+
+/* A start state: every register recognizable, and the vector file too. */
+[[nodiscard]] arm64::CpuState start_of(Isa isa, std::uint64_t pc_key) {
+  auto cpu = Fixture::task(isa == Isa::t32);
+  cpu.pc = pc_key;
+  const auto regs = initial();
+  for (unsigned i = 0; i < 15; ++i)
+    cpu.registers[i] = regs.r[i];
+  for (unsigned v = 0; v < 32; ++v)
+    for (unsigned b = 0; b < 16; ++b)
+      cpu.vectors[v].bytes[b] = std::byte{static_cast<std::uint8_t>(v * 16 + b + 1)};
+  return cpu;
+}
+
+[[nodiscard]] std::uint64_t key_at(Isa isa, std::uint32_t address) {
+  return isa == Isa::t32 ? aarch32::t32_key(address) : aarch32::a32_key(address);
+}
+
+/* A load or store of a vector register (or, in T32, a table branch), with the
+ * encoding of each instruction set. */
+struct Transfer final {
+  const char *name;
+  std::uint32_t arm;
+  std::array<std::uint16_t, 2> thumb;
+  bool store;
+};
+
+void place_transfer(Fixture &fixture, Isa isa, std::size_t offset,
+                    const Transfer &t) {
+  if (isa == Isa::a32)
+    fixture.code32(offset, {t.arm, 0xef00'0000U});
+  else
+    fixture.code16(offset, {t.thumb[0], t.thumb[1], 0xdf00});
+}
+
+/* A vector load or store whose access does not cross a page and finds no
+ * translation, or none that it may write through, leaves for the slow helper
+ * and faults there as the library does: the same address, direction,
+ * registers, vectors and memory as single-stepping, and the same state when
+ * the access does not fault. Each instruction runs from two blocks, in A32
+ * and in T32.
+ * Mutants: the fault of a VLDR or VSTR, of a VLDM or VSTM, and of a VLD1 or
+ * VST1 is an undefined-instruction exit. */
+void vector_faults_match_the_control(unsigned long generation) {
+  const Transfer transfers[] = {
+      {"vldr d0", 0xed91'0b00U, {0xed91, 0x0b00}, false},
+      {"vstr d0", 0xed81'0b00U, {0xed81, 0x0b00}, true},
+      {"vldr s0", 0xed91'0a00U, {0xed91, 0x0a00}, false},
+      {"vstr s0", 0xed81'0a00U, {0xed81, 0x0a00}, true},
+      {"vldmia {d0, d1}", 0xec91'0b04U, {0xec91, 0x0b04}, false},
+      {"vstmia {d0, d1}", 0xec81'0b04U, {0xec81, 0x0b04}, true},
+      {"vldmia! {d0, d1}", 0xecb1'0b04U, {0xecb1, 0x0b04}, false},
+      {"vstmia! {d0, d1}", 0xeca1'0b04U, {0xeca1, 0x0b04}, true},
+      {"vld1.32 {d0}", 0xf421'078fU, {0xf921, 0x078f}, false},
+      {"vst1.32 {d0}", 0xf401'078fU, {0xf901, 0x078f}, true},
+      {"vld1.8 {d0, d1}", 0xf421'0a0fU, {0xf921, 0x0a0f}, false},
+      {"vst1.8 {d0, d1}", 0xf401'0a0fU, {0xf901, 0x0a0f}, true},
+  };
+  struct Where final {
+    const char *name;
+    std::uint32_t address;
+    bool faults;
+    bool stores_only;
+  };
+  const Where places[] = {
+      {"mapped", data_base + 64U, false, false},
+      {"unmapped", unmapped, true, false},
+      {"read-only", read_only + 0x40U, true, true},
+  };
+  Fixture fixture{generation, 2, data_pages};
+  fixture.map_code_alias(read_only);
+  const auto memory = data_image();
+  for (const auto isa : both) {
+    for (const std::size_t offset : {std::size_t{0}, std::size_t{0x100}}) {
+      for (const auto &t : transfers) {
+        place_transfer(fixture, isa, offset, t);
+        for (const auto &where : places) {
+          if (where.stores_only && !t.store)
+            continue;
+          auto start = start_of(isa, key_at(isa, code_base + static_cast<std::uint32_t>(offset)));
+          start.registers[1] = where.address;
+          const std::string what = std::string{t.name} + " at " + where.name;
+          const auto run =
+              match_the_control(fixture, isa, offset, "vector_faults", what, start, memory);
+          const auto reason = where.faults ? ExitReason::memory_fault
+                                           : ExitReason::system_call;
+          if (run.reason != reason ||
+              (where.faults && (run.fault_address != where.address ||
+                                run.fault_write != t.store ||
+                                run.retired != 0U)))
+            fail(isa, offset, "vector_faults",
+                 what + ": the run does not fault as the row says");
+        }
+      }
+    }
+  }
+}
+
+/* TBB and TBH read their table through the same path: a table that is not
+ * mapped faults at the table's address, with nothing retired, and one that is
+ * mapped branches to the entry it holds, as single-stepping does.
+ * Mutant: the fault of a table read is an undefined-instruction exit. */
+void table_branch_faults_match_the_control(unsigned long generation) {
+  struct Table final {
+    const char *name;
+    std::array<std::uint16_t, 2> thumb;
+    unsigned scale;
+  };
+  const Table tables[] = {{"tbb [r0, r1]", {0xe8d0, 0xf001}, 1},
+                          {"tbh [r0, r1, lsl #1]", {0xe8d0, 0xf011}, 2}};
+  Fixture fixture{generation, 2, data_pages};
+  auto memory = data_image();
+  // Entry 3 of each table says to branch 8 halfwords on.
+  const std::size_t table_at = 64;
+  memory[table_at + 3] = std::byte{8};
+  memory[table_at + 2 * 3] = std::byte{8};
+  memory[table_at + 2 * 3 + 1] = std::byte{0};
+  for (const std::size_t offset : {std::size_t{0}, std::size_t{0x100}}) {
+    for (const auto &t : tables) {
+      // The branch is at `offset`; the PC reads 4 on, and the target is 16
+      // bytes after that, where an SVC is.
+      fixture.code16(offset, {t.thumb[0], t.thumb[1]});
+      fixture.code16(offset + 4U + 16U, {0xdf00});
+      for (const bool mapped : {true, false}) {
+        auto start = start_of(Isa::t32,
+                              key_at(Isa::t32, code_base + static_cast<std::uint32_t>(offset)));
+        start.registers[0] = mapped ? data_base + table_at : unmapped;
+        start.registers[1] = 3;
+        const std::string what = std::string{t.name} + (mapped ? " mapped" : " unmapped");
+        const auto run = match_the_control(fixture, Isa::t32, offset, "table_branch_faults",
+                                           what, start, memory);
+        const bool faulted = run.reason == ExitReason::memory_fault;
+        const auto expected_address =
+            (mapped ? std::uint64_t{data_base + table_at} : std::uint64_t{unmapped}) +
+            3U * t.scale;
+        if (faulted == mapped || (faulted && run.fault_address != expected_address) ||
+            (!faulted && run.reason != ExitReason::system_call))
+          fail(Isa::t32, offset, "table_branch_faults",
+               what + ": the control does not end as the row says");
+      }
+    }
+  }
+}
+
+/* A load that faults inside an IT block leaves the program counter at that
+ * load with the rest of the IT state, and the run resumed after the page is
+ * there finishes as single-stepping finishes. The faulting load is each of the
+ * three of ITTE EQ in turn, under each of the two conditions.
+ * Mutant: the slow helper's ITSTATE is dropped. */
+void it_block_fault_resumes(unsigned long generation) {
+  Fixture fixture{generation, 2, data_pages};
+  const auto memory = data_image();
+  const std::vector<Insn> program = {itte_eq(), ldr(4, 1), ldr(5, 2), ldr(6, 3),
+                                     add(7, 5, 1), svc()};
+  for (const std::size_t offset : {std::size_t{0}, std::size_t{0x100}}) {
+    place(fixture, Isa::t32, offset, program);
+    for (const std::uint32_t flags : {flag_z, std::uint32_t{0}}) {
+      for (unsigned site = 0; site < 3; ++site) {
+        auto start = start_of(Isa::t32,
+                              key_at(Isa::t32, code_base + static_cast<std::uint32_t>(offset)));
+        start.registers[1] = data_base + 32U;
+        start.registers[2] = data_base + 40U;
+        start.registers[3] = data_base + 48U;
+        start.registers[1 + site] = unmapped;
+        start.nzcv = flags;
+        const bool runs = flags != 0 ? site < 2 : site == 2;
+        const std::string what = std::string{"load "} + std::to_string(site) +
+                                 (flags != 0 ? ", Z set" : ", Z clear");
+        fixture.data_bytes(0, memory);
+        auto native = observe(fixture, start, false);
+        fixture.data_bytes(0, memory);
+        auto control = observe(fixture, start, true);
+        if (auto why = difference(native, control); !why.empty())
+          fail(Isa::t32, offset, "it_block_fault", what + ": " + why + " differs from the control");
+        if ((native.reason == ExitReason::memory_fault) != runs ||
+            (runs && (native.fault_address != unmapped || native.retired != 1U + site)))
+          fail(Isa::t32, offset, "it_block_fault",
+               what + ": the run does not fault as the row says");
+        if (!runs)
+          continue;
+        // ITTE EQ at the first, second and third load: the state that the
+        // instruction would run under (the condition, EQ or NE, and the rest
+        // of the mask).
+        const std::uint8_t it_at[3] = {0x06, 0x0c, 0x18};
+        if (native.cpu.a32_itstate != it_at[site])
+          fail(Isa::t32, offset, "it_block_fault",
+               what + ": the ITSTATE at the fault is not the instruction's");
+        // The page is there now: the fault left the key and the IT state
+        // that finish the block.
+        native.cpu.registers[1 + site] = data_base + 56U;
+        control.cpu.registers[1 + site] = data_base + 56U;
+        const auto native_end = observe(fixture, native.cpu, false);
+        const auto control_end = observe(fixture, control.cpu, true);
+        if (auto why = difference(native_end, control_end); !why.empty())
+          fail(Isa::t32, offset, "it_block_fault",
+               what + ", resumed: " + why + " differs from the control");
+        if (native_end.reason != ExitReason::system_call)
+          fail(Isa::t32, offset, "it_block_fault", what + ", resumed: no SVC");
+      }
+    }
+  }
+}
+
+/* The slow helper's key is rebuilt from its top bits and the rest: a T32
+ * program counter at or above 0x8000'0000 has a key bit above the PC's
+ * word, which the rebuilt key must keep. A program runs from the kernel's
+ * page of helpers at 0xffff'0000, in T32 and in A32, through a load that
+ * crosses a page (the helper retires it and the block goes on) and one that
+ * faults.
+ * Mutant: the key the slow tail is given is cut to 32 bits. */
+void high_pc_through_the_slow_tail(unsigned long generation) {
+  Fixture fixture{generation, 2, data_pages};
+  fixture.map_code_alias(0xffff'0000U);
+  const auto memory = data_image();
+  const std::uint32_t crossing =
+      data_base + static_cast<std::uint32_t>(guest_page) - 2U;
+  std::size_t offset = 0x40;
+  for (const auto isa : both) {
+    for (const bool faults : {false, true}) {
+      const std::vector<Insn> program = {mov(0, 1), ldr(4, 1), ldr(5, 2), add(7, 5, 1), svc()};
+      place(fixture, isa, offset, program);
+      auto start = start_of(isa, key_at(isa, 0xffff'0000U + static_cast<std::uint32_t>(offset)));
+      start.registers[1] = crossing;
+      start.registers[2] = faults ? unmapped : data_base + 16U;
+      const std::string what = faults ? "the crossing load, then a fault"
+                                      : "the crossing load";
+      const auto run = match_the_control(fixture, isa, offset, "high_pc", what, start, memory);
+      const auto at = 0xffff'0000U + static_cast<std::uint32_t>(offset);
+      if (faults) {
+        if (run.reason != ExitReason::memory_fault || run.retired != 2U ||
+            run.cpu.pc != key_at(isa, at + static_cast<std::uint32_t>(2 * unit(isa))))
+          fail(isa, offset, "high_pc", what + ": the fault is not at the third instruction");
+      } else if (run.reason != ExitReason::system_call || run.retired != 5U ||
+                 run.cpu.pc != key_at(isa, at + static_cast<std::uint32_t>(5 * unit(isa)))) {
+        fail(isa, offset, "high_pc", what + ": the program did not run to its SVC");
+      }
+      offset += 0x40;
+    }
+  }
+}
+
+/* The shared frame that loads the kept registers is the emitter's only for an
+ * extended frame and no host SME mode. Asked for with a host SME mode, or
+ * without the extended frame, the emitter is invalid and finish() returns no
+ * translation (the executor then runs the instruction on its own), where it
+ * would have emitted an inline frame for a body that expects the fifteen
+ * registers loaded. The valid combination starts with the word that points
+ * the shared routine at the body, and the frames that load nothing keep their
+ * inline frame in the same cases.
+ * Mutant: the emitter does not check the combination. */
+void kept_frame_needs_what_loads_it() {
+  using ::uml::cpu::arm64::Arm64Emitter;
+  using Frame = Arm64Emitter::SharedFrame;
+  const auto first_word = [](Frame frame, bool extended, std::uint8_t sme_mode) {
+    ::uml::cpu::arm64::jit::CompileArena arena{64U * 1024U};
+    Arm64Emitter emitter{std::size_t{1} << 18U, &arena};
+    emitter.set_extended_frame(extended);
+    emitter.set_sme_host_mode(sme_mode);
+    emitter.set_shared_frame(frame);
+    emitter.prologue();
+    emitter.epilogue();
+    const auto words = emitter.finish();
+    return words.empty() ? std::uint32_t{0} : words.front();
+  };
+  constexpr std::uint32_t adr_x3_body = 0x1000'0063U;
+  if (first_word(Frame::kept, true, 0) != adr_x3_body)
+    fail(Isa::a32, 0, "kept_frame", "the valid combination did not translate");
+  if (first_word(Frame::kept, true, 1) != 0U)
+    fail(Isa::a32, 0, "kept_frame", "a host SME mode was accepted");
+  if (first_word(Frame::kept, false, 0) != 0U)
+    fail(Isa::a32, 0, "kept_frame", "a frame that is not extended was accepted");
+  if (first_word(Frame::plain, true, 1) == 0U ||
+      first_word(Frame::plain, false, 0) == 0U ||
+      first_word(Frame::none, true, 1) == 0U)
+    fail(Isa::a32, 0, "kept_frame", "a frame that needs nothing was refused");
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -712,6 +1129,11 @@ int main(int argc, char **argv) {
   ROW(every_exit_writes_back(0x1a32'0b08, true));
   ROW(refill_keeps_the_flags(0x1a32'0b09));
   ROW(slow_helper_in_an_it_block(0x1a32'0b07));
+  ROW(vector_faults_match_the_control(0x1a32'0b0a));
+  ROW(table_branch_faults_match_the_control(0x1a32'0b0b));
+  ROW(it_block_fault_resumes(0x1a32'0b0c));
+  ROW(high_pc_through_the_slow_tail(0x1a32'0b0d));
+  ROW(kept_frame_needs_what_loads_it());
 #undef ROW
   std::puts("arm64-jit-a32-shared-exits: ok");
   return 0;

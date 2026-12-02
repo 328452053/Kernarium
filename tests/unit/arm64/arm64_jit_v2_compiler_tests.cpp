@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <initializer_list>
 #include <memory>
+#include <span>
 #include <vector>
 
 using namespace uml::emulator::tests;
@@ -192,6 +193,35 @@ void these_words_are_lowered()
 		Word{0xd50b'7a20U, "dc cvac, x0"},
 		Word{0xd50b'7e20U, "dc civac, x0"},
 		Word{0xd50b'7b3fU, "dc cvau, xzr"},
+		/* The counters and the interrupt masks. */
+		Word{0xd53b'e000U, "mrs x0, cntfrq_el0"},
+		Word{0xd53b'e05fU, "mrs xzr, cntvct_el0"},
+		Word{0xd503'40dfU, "msr daifset, #0"},
+		Word{0xd503'4fffU, "msr daifclr, #15"},
+		/* The exclusives no run fuses, CASP, CLREX and UDF. */
+		Word{0xc85f'7c00U, "ldxr x0, [x0]"},
+		Word{0x885f'fc20U, "ldaxr w0, [x1]"},
+		Word{0x085f'7c20U, "ldxrb w0, [x1]"},
+		Word{0xc802'7c23U, "stxr w2, x3, [x1]"},
+		Word{0x8802'fc23U, "stlxr w2, w3, [x1]"},
+		Word{0xc87f'0440U, "ldxp x0, x1, [x2]"},
+		Word{0x887f'8440U, "ldaxp w0, w1, [x2]"},
+		Word{0xc825'0440U, "stxp w5, x0, x1, [x2]"},
+		Word{0x4820'7c82U, "casp x0, x1, x2, x3, [x4]"},
+		Word{0x4860'fc82U, "caspal x0, x1, x2, x3, [x4]"},
+		Word{0x0820'7c82U, "casp w0, w1, w2, w3, [x4]"},
+		Word{0xd503'305fU, "clrex #0"},
+		Word{0xd503'3f5fU, "clrex"},
+		Word{0x0000'0000U, "udf #0"},
+		Word{0x0000'ffffU, "udf #0xffff"},
+		/* FEAT_CSSC: the host's own word or the emulation. */
+		Word{0x1ac0'6000U, "smax w0, w0, w0"},
+		Word{0x9ac0'6c00U, "umin x0, x0, x0"},
+		Word{0x11c0'0000U, "smax w0, w0, #0"},
+		Word{0x91cf'ffffU, "umin xzr, xzr, #255"},
+		Word{0xdac0'2000U, "abs x0, x0"},
+		Word{0x5ac0'1800U, "ctz w0, w0"},
+		Word{0xdac0'1c00U, "cnt x0, x0"},
 	};
 	for (const auto &word : words) {
 		if (!v2::lowers(word.word))
@@ -203,18 +233,22 @@ void these_words_are_lowered()
 void these_words_are_left_to_the_legacy_backend()
 {
 	const std::array words{
-		/* Words v2 has no lowering for yet. */
-		Word{0xd503'305fU, "clrex"},
+		/* The reserved forms of the exclusives, which the legacy backend reports. */
+		Word{0xc840'7c00U, "ldxr with Rs not 31"},
+		Word{0xc85f'0000U, "ldxr with Rt2 not 31"},
+		Word{0xc802'0023U, "stxr with Rt2 not 31"},
+		Word{0x887f'0000U, "ldxp w0, w0, [x0]"},
+		Word{0x887e'8440U, "ldaxp with Rs not 31"},
+		Word{0x4821'7c82U, "casp with an odd Rs"},
+		Word{0x4820'7c83U, "casp with an odd Rt"},
+		Word{0x4820'0c82U, "casp with Rt2 not 31"},
 		/* The exception words that are not SVC and BRK. */
 		Word{0xd400'0002U, "hvc #0"},
 		Word{0xd400'0003U, "smc #0"},
 		Word{0xd440'0000U, "hlt #0"},
-		Word{0xd53b'e040U, "mrs x0, cntvct_el0"},
 		Word{0xd503'323fU, "dsb nxs"},
 		Word{0xd503'31ffU, "sb with a nonzero option"},
 		Word{0xd51b'4000U, "msr with an unnamed register"},
-		Word{0xc85f'7c00U, "ldxr x0, [x0]"},
-		Word{0x4820'7c82U, "casp x0, x1, x2, x3, [x4]"},
 		Word{0xc8df'7c20U, "ldlar x0, [x1]"},
 		/* The prefetches that are no prefetch: indexed, or an invalid extend. */
 		Word{0xf880'0c00U, "prfm pldl1keep, [x0, #0]!"},
@@ -230,20 +264,11 @@ void these_words_are_left_to_the_legacy_backend()
 		Word{0xf862'6c20U, "ldraa x0, [x1, #0]!"},
 		Word{0xf9c0'0000U, "load/store size 3, opc 3"},
 		Word{0xb9c0'0000U, "load/store size 2, opc 3"},
-		Word{0x1ac0'6000U, "smax w0, w0, w0"},
-		Word{0x11c0'0000U, "smax w0, w0, #0"},
-		Word{0xdac0'2000U, "abs x0, x0"},
-		Word{0xdac0'1800U, "ctz x0, x0"},
-		Word{0xdac0'1c00U, "cnt x0, x0"},
 		/* Authenticated branches and the BC.cond of FEAT_HBC. */
 		Word{0xd61f'0800U, "braaz x0"},
 		Word{0xd65f'0bffU, "retaa"},
 		Word{0x5400'0010U, "bc.eq ."},
 		Word{0xd69f'03e0U, "eret"},
-		/* FJCVTZS, FCADD and FCMLA are the legacy backend's. */
-		Word{0x1e7e'0000U, "fjcvtzs w0, d0"},
-		Word{0x6e82'e420U, "fcadd v0.4s, v1.4s, v2.4s, #90"},
-		Word{0x6e82'c420U, "fcmla v0.4s, v1.4s, v2.4s, #0"},
 		/* Reserved floating-point encodings. */
 		Word{0x1ea0'2800U, "fadd with type 2"},
 		Word{0x2e21'7800U, "fp8 conversion"},
@@ -280,24 +305,43 @@ void a_unit_ends_at_a_branch_and_before_a_word_that_is_not_lowered()
 	constexpr std::uint32_t svc = 0xd400'0001U;
 	constexpr std::uint32_t brk = 0xd420'0000U;
 	constexpr std::uint32_t clrex = 0xd503'305fU;
-	/* LDXR: exclusive, so the legacy backend's. */
+	/* HLT: no word of v2's. */
+	constexpr std::uint32_t hlt = 0xd440'0000U;
+	/* LDXR, STXR and CASP: the dispatcher's words, each a unit's last. */
 	constexpr std::uint32_t load = 0xc85f'7c00U;
+	constexpr std::uint32_t store = 0xc802'7c23U;
+	constexpr std::uint32_t casp = 0x4820'7c82U;
+	constexpr std::uint32_t udf = 0x0000'0000U;
 	constexpr std::uint32_t branch = 0x1400'0004U;
 	const auto length = [](std::initializer_list<std::uint32_t> list) {
 		const std::vector<std::uint32_t> words{list};
 		return v2::unit_length(words);
 	};
 	require(length({}) == 0);
-	require(length({clrex}) == 0);
+	require(length({hlt}) == 0 && length({add, add, hlt, add}) == 2);
+	/* CLREX, UDF and the exclusives end their unit. */
+	require(length({clrex}) == 1 && length({add, add, clrex, add}) == 3);
+	require(length({udf}) == 1 && length({add, udf, add}) == 2);
+	require(v2::ends_unit(clrex) && v2::ends_unit(udf) && v2::ends_unit(load) &&
+		v2::ends_unit(store) && v2::ends_unit(casp));
+	require(length({load, add}) == 1 && length({store, add}) == 1 &&
+		length({casp, add}) == 1);
+	require(length({add, store, add}) == 2 && length({add, casp, add}) == 2);
+	/* A load-exclusive after other words begins the next unit, where a run of
+	 * it is found; it is no run's middle. */
+	require(length({add, load, add}) == 1);
+	require(length({add, add, load, store}) == 2);
+	/* A run is one unit: the load through the store. */
+	constexpr std::uint32_t run_load = 0xc85f'7c23U;   // ldxr x3, [x1]
+	constexpr std::uint32_t run_middle = 0x9100'0466U; // add x6, x3, #1
+	constexpr std::uint32_t run_store = 0xc805'7c23U;  // stxr w5, x3, [x1]
+	require(length({run_load, run_middle, run_store, add}) == 3);
 	/* SVC and BRK end their unit, with the words before them in it. */
 	require(length({svc}) == 1 && length({brk}) == 1);
 	require(v2::ends_unit(svc) && v2::ends_unit(brk));
 	require(length({add, add, svc, add}) == 3);
 	require(length({add, brk, add}) == 2);
-	require(length({add, add, clrex, add}) == 2);
-	require(length({load, add}) == 0);
 	require(length({add}) == 1);
-	require(length({add, load, add}) == 1);
 	require(length({add, branch, add}) == 2);
 	require(length({branch}) == 1);
 	require(v2::ends_unit(branch) && v2::ends_unit(0xd65f'03c0U));
@@ -433,8 +477,8 @@ void adjacent_accesses_through_one_base_share_a_probe()
 	constexpr std::uint32_t vector_c = 0x3dc0'0822U;       // ldr q2, [x1, #32]
 	require(words_of({vector_a, vector_b, vector_c}).second == 4);
 	/* A unit of twenty-one runs of three vector loads has stubs for the
-	 * straddles that fit beside its own twenty-one: the unit holds at most
-	 * sixty-four. */
+	 * straddles that fit beside its own twenty-one: a builder cut to sixty-four
+	 * records holds at most that. */
 	{
 		std::vector<std::uint32_t> many;
 		for (unsigned run = 0; run < 21; ++run) {
@@ -443,7 +487,10 @@ void adjacent_accesses_through_one_base_share_a_probe()
 			many.push_back(0x3dc0'0400U | (base << 5U) | 1U);
 			many.push_back(0x3dc0'0800U | (base << 5U) | 2U);
 		}
-		v2::UnitBuilder unit{unit_pc, many.size()};
+		v2::UnitBuilder unit;
+		unit.limit(v2::UnitBuilder::capacity_words,
+			   v2::maximum_unit_instructions);
+		unit.reset(unit_pc, many.size());
 		v2::lower_unit(unit, many);
 		require(unit.ok() && unit.sites().size() > 21 &&
 			unit.sites().size() <= v2::maximum_unit_instructions &&
@@ -466,6 +513,84 @@ void adjacent_accesses_through_one_base_share_a_probe()
 
 /* The room a cold lowering after a unit's last word leaves for what
  * finish() emits: its words, its fixups and the stub of every access. */
+/* A builder that runs out of words, fixups or records of stubs says so, and a
+ * lowering that refuses a form does not: only the first is a unit that a
+ * prefix of its words may fit (the executor lowers it again from one). The
+ * limit a test sets is the bound; a reset or a rollback gives the room back. */
+void a_builder_out_of_room_is_exhausted_and_a_refusal_is_not()
+{
+	{
+		/* Words: exactly the limit fit, the next does not. */
+		v2::UnitBuilder unit;
+		unit.limit(8, v2::UnitBuilder::maximum_sites);
+		unit.reset(unit_pc, 1);
+		const auto start = unit.here();
+		require(start < 8);
+		while (unit.here() < 8)
+			unit.emit(v2::encode::nop);
+		require(unit.ok() && !unit.exhausted() && unit.here() == 8);
+		unit.emit(v2::encode::nop);
+		require(!unit.ok() && unit.exhausted());
+		/* A reset keeps the limit and gives the room back. */
+		unit.reset(unit_pc, 1);
+		require(unit.ok() && !unit.exhausted() && unit.here() == start);
+		for (unsigned index = 0; index < 9; ++index)
+			unit.emit(v2::encode::nop);
+		require(!unit.ok() && unit.exhausted());
+	}
+	{
+		/* Records of stubs: the limit's worth, then not one more. */
+		v2::UnitBuilder unit;
+		unit.limit(v2::UnitBuilder::capacity_words, 3);
+		unit.reset(unit_pc, 1);
+		v2::SiteRecord site;
+		for (unsigned index = 0; index < 3; ++index)
+			unit.add_site(v2::no_word, v2::no_word, site);
+		require(unit.ok() && !unit.exhausted());
+		unit.add_site(v2::no_word, v2::no_word, site);
+		require(!unit.ok() && unit.exhausted());
+	}
+	{
+		/* Fixups: the table's capacity, whatever the words. */
+		v2::UnitBuilder unit{unit_pc, 1};
+		while (unit.ok() && unit.fixups().size() < v2::fixup_capacity + 1U)
+			(void)unit.emit_forward(v2::encode::compare_nonzero(0),
+						v2::FixupKind::condition19);
+		require(!unit.ok() && unit.exhausted());
+	}
+	{
+		/* A refusal is no shortage of room. */
+		v2::UnitBuilder unit{unit_pc, 1};
+		unit.fail();
+		require(!unit.ok() && !unit.exhausted());
+	}
+	{
+		/* A rollback to a checkpoint before the overflow undoes it. */
+		v2::UnitBuilder unit;
+		unit.limit(4, v2::UnitBuilder::maximum_sites);
+		unit.reset(unit_pc, 1);
+		const auto mark = unit.checkpoint();
+		for (unsigned index = 0; index < 5; ++index)
+			unit.emit(v2::encode::nop);
+		require(!unit.ok() && unit.exhausted());
+		unit.rollback(mark);
+		require(unit.ok() && !unit.exhausted());
+	}
+	{
+		/* A lowering of more words than the builder holds is exhausted,
+		 * and one of a prefix of them fits. */
+		const std::vector<std::uint32_t> adds(16, 0x9100'0400U);
+		v2::UnitBuilder unit;
+		unit.limit(20, v2::UnitBuilder::maximum_sites);
+		unit.reset(unit_pc, adds.size());
+		v2::lower_unit(unit, adds);
+		require(!unit.ok() && unit.exhausted());
+		unit.reset(unit_pc, 2);
+		v2::lower_unit(unit, std::span{adds}.first(2));
+		require(unit.ok() && !unit.exhausted());
+	}
+}
+
 void a_unit_reports_the_room_that_finish_needs()
 {
 	constexpr std::size_t exit_words = 6;
@@ -548,16 +673,31 @@ void the_densest_units_fit_every_bound_the_straddle_stores_them_in()
 			}
 		}
 		const auto wanted = shape.runs * (1U + shape.members);
-		require(wanted > v2::UnitBuilder::maximum_sites);
-		v2::UnitBuilder unit{unit_pc, words.size()};
+		/* A builder holds a record for the stub of every instruction and
+		 * for every member of a straddle: more of the straddles are
+		 * lowered than a record for each instruction held (what the
+		 * fixups of the unit leave room for is the bound that is left). */
+		constexpr std::size_t bound = v2::maximum_unit_instructions;
+		{
+			require(wanted <= v2::UnitBuilder::maximum_sites);
+			v2::UnitBuilder unit{unit_pc, words.size()};
+			v2::lower_unit(unit, words);
+			require(unit.ok() && unit.sites().size() > bound &&
+				unit.sites().size() <= wanted);
+		}
+		/* A builder cut to a record for each instruction, as the first
+		 * builder was, holds the straddles that fit. */
+		require(wanted > bound);
+		v2::UnitBuilder unit;
+		unit.limit(v2::UnitBuilder::capacity_words, bound);
+		unit.reset(unit_pc, words.size());
 		v2::lower_unit(unit, words);
 		require(unit.ok());
 		/* The ones that fit: all the unit's own, and as many straddles as
 		 * the records left hold. */
 		require(unit.sites().size() > shape.runs &&
-			unit.sites().size() <= v2::UnitBuilder::maximum_sites &&
-			unit.sites().size() + shape.members >
-				v2::UnitBuilder::maximum_sites);
+			unit.sites().size() <= bound &&
+			unit.sites().size() + shape.members > bound);
 	}
 }
 
@@ -582,34 +722,35 @@ void an_exclusive_run_is_a_unit_of_its_own()
 	require(length({load, compare_branch(false, true, 0, 4), store, add}) == 3);
 	require(length({load, store_exclusive(3, false, 31, 0, 1), add}) == 2);
 	/* The load alone, a load followed by a word no run holds, and a run of
-	 * five middles are the legacy backend's. */
-	require(length({load}) == 0);
-	require(length({load, 0xd400'0001U, store}) == 0);
-	require(length({load, add, add, add, add, add, store}) == 0);
-	require(length({load, add, load, store}) == 0);
+	 * five middles are no run: the load is a unit of its own, the
+	 * dispatcher's word. */
+	require(length({load}) == 1);
+	require(length({load, 0xd400'0001U, store}) == 1);
+	require(length({load, add, add, add, add, add, store}) == 1);
+	require(length({load, add, load, store}) == 1);
 	/* The pair. */
 	const auto pair_load = load_pair_exclusive(true, false, 0, 2, 1);
 	const auto pair_store = store_pair_exclusive(true, false, 5, 0, 2, 1);
 	require(length({pair_load, pair_store, add}) == 2);
 	require(length({pair_load, add, pair_store}) == 3);
-	require(length({pair_load, store}) == 0);
+	require(length({pair_load, store}) == 1);
 	/* The words that make an access of one size and base. */
-	require(length({load, store_exclusive(2, false, 5, 0, 1)}) == 0);
-	require(length({load, store_exclusive(3, false, 5, 0, 2)}) == 0);
+	require(length({load, store_exclusive(2, false, 5, 0, 1)}) == 1);
+	require(length({load, store_exclusive(3, false, 5, 0, 2)}) == 1);
 	/* Rt = Xn, Ws = Rt and Ws = Xn stay with the semantic path. */
-	require(length({load_exclusive(3, false, 1, 1), store}) == 0);
-	require(length({load, store_exclusive(3, false, 0, 0, 1)}) == 0);
-	require(length({load, store_exclusive(3, false, 1, 0, 1)}) == 0);
+	require(length({load_exclusive(3, false, 1, 1), store}) == 1);
+	require(length({load, store_exclusive(3, false, 0, 0, 1)}) == 1);
+	require(length({load, store_exclusive(3, false, 1, 0, 1)}) == 1);
 	/* More registers of the frame than the run has scratch registers. */
 	require(length({load_exclusive(3, false, 24, 1),
 			add_sub_register(true, false, false, 25, 24, 26),
-			store_exclusive(3, false, 5, 25, 1)}) == 0);
+			store_exclusive(3, false, 5, 25, 1)}) == 1);
 	require(length({load_exclusive(3, false, 24, 1),
 			add_sub_register(true, false, false, 25, 24, 24),
 			store_exclusive(3, false, 5, 25, 1)}) == 3);
-	/* The exclusives themselves are not lowered as words. */
-	require(!v2::lowers(load) && !v2::lowers(store) &&
-		!v2::lowers(pair_load) && !v2::lowers(pair_store));
+	/* The exclusives are lowered as words too, each the dispatcher's. */
+	require(v2::lowers(load) && v2::lowers(store) && v2::lowers(pair_load) &&
+		v2::lowers(pair_store));
 }
 
 /* A run with a side exit leaves through a rollback block whose first word is
@@ -1289,7 +1430,7 @@ void an_exit_past_the_end_of_its_unit_fails_the_builder()
 	/* The exits that retire their word: the last word is the last they can
 	 * name. */
 	for (const auto kind : {ExitKind::conditional, ExitKind::end, ExitKind::system_call,
-				ExitKind::breakpoint, ExitKind::illegal, ExitKind::semantic,
+				ExitKind::breakpoint, ExitKind::semantic,
 				ExitKind::code_changed}) {
 		for (const std::uint32_t index : {length - 1U, length, length + 1U, 1000U}) {
 			const bool valid = index < length;
@@ -1311,8 +1452,8 @@ void an_exit_past_the_end_of_its_unit_fails_the_builder()
 	}
 	/* The exits that do not: one past the last word retires and refunds
 	 * nothing, and the next is out of the unit. */
-	for (const auto kind : {ExitKind::fault, ExitKind::deferred_exclusive,
-				ExitKind::back_edge}) {
+	for (const auto kind : {ExitKind::fault, ExitKind::illegal,
+				ExitKind::deferred_exclusive, ExitKind::back_edge}) {
 		for (const std::uint32_t index : {length - 1U, length, length + 1U, 1000U}) {
 			const bool valid = index <= length;
 			v2::UnitBuilder direct{unit_pc, length};
@@ -1337,6 +1478,7 @@ int main()
 	the_densest_units_fit_every_bound_the_straddle_stores_them_in();
 	adjacent_accesses_through_one_base_share_a_probe();
 	a_unit_reports_the_room_that_finish_needs();
+	a_builder_out_of_room_is_exhausted_and_a_refusal_is_not();
 	an_exclusive_run_is_a_unit_of_its_own();
 	a_run_with_a_side_exit_rolls_back_through_a_clrex();
 	register_31_is_the_zero_register_or_the_stack_pointer_by_form();

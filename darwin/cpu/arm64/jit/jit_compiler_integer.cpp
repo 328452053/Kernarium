@@ -612,6 +612,10 @@ JitCompilerFamilies::emit_flag_manipulation(std::uint32_t instruction) {
     required = ArmFeature::flag_m;
   } else if (instruction == 0xd500'405fU ||
              instruction == 0xd500'403fU) {
+    /* The guest is told of FlagM2 only with FlagM (ID_AA64ISAR0.TS is 2
+     * only where FlagM is), so AXFLAG and XAFLAG need both bits. */
+    if (!host_capabilities().has(ArmFeature::flag_m))
+      return false;
     required = ArmFeature::flag_m2;
   } else if ((instruction & 0xffe0'7c10U) == 0xba00'0400U ||
              (instruction & 0xffff'bc1fU) == 0x3a00'080dU) {

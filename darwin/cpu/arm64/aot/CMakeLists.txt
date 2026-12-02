@@ -25,6 +25,20 @@ math(EXPR _uml_aot_kernel_stack_bytes "4096 << ${CMAKE_MATCH_1}")
 set_property(GLOBAL PROPERTY UML_AOT_KERNEL_STACK_BYTES
     ${_uml_aot_kernel_stack_bytes})
 
+# How many units the diagnostics report keeps counters for: the number in the
+# header that sizes the tables, so that the check below cannot differ from them.
+set(_uml_aot_diagnostics_header
+    ${CMAKE_CURRENT_SOURCE_DIR}/aot_diagnostics.hpp)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    ${_uml_aot_diagnostics_header})
+file(STRINGS ${_uml_aot_diagnostics_header} _uml_aot_library_slots_line
+    REGEX "^inline constexpr std::size_t library_slots = [0-9]+")
+if(NOT _uml_aot_library_slots_line MATCHES "= ([0-9]+)")
+    message(FATAL_ERROR
+        "${_uml_aot_diagnostics_header} sets no library_slots")
+endif()
+set(_uml_aot_library_slots ${CMAKE_MATCH_1})
+
 set(_uml_aot_dir ${CMAKE_CURRENT_BINARY_DIR})
 set(_uml_aot_tools ${PROJECT_SOURCE_DIR}/tools/aot)
 set(_uml_aot_image_dir ${_uml_aot_dir}/image)
@@ -221,6 +235,20 @@ if(UML_AOT_SOURCE STREQUAL "image")
             --generated "/aot-test/boot-fixture.oat=${_uml_aot_oat_fixture}")
         list(APPEND _uml_aot_generated_files ${_uml_aot_fixture}
             ${_uml_aot_oat_fixture})
+        # The report's per-library tables hold library_slots units: the
+        # libraries named and the two fixtures are known now (the boot images
+        # a pattern matches only once the rewriter has run), and the units
+        # written are counted after it.
+        list(LENGTH UML_AOT_LIBRARIES _uml_aot_named_libraries)
+        math(EXPR _uml_aot_named_units "${_uml_aot_named_libraries} + 2")
+        if(_uml_aot_named_units GREATER _uml_aot_library_slots)
+            message(FATAL_ERROR
+                "UML_AOT_LIBRARIES names ${_uml_aot_named_libraries} "
+                "libraries and the build adds two fixtures, more than the "
+                "${_uml_aot_library_slots} units the diagnostics report keeps "
+                "counters for: raise library_slots in "
+                "${_uml_aot_diagnostics_header}")
+        endif()
     endif()
 
 
@@ -299,6 +327,28 @@ if(UML_AOT_SOURCE STREQUAL "image")
         ${_uml_aot_dir}/libraries.txt ${_uml_aot_dir}/steps.txt
         ${_uml_aot_dir}/sites.txt
         PROPERTIES GENERATED TRUE HEADER_FILE_ONLY TRUE)
+    if(UML_AOT_DIAGNOSTICS)
+        # Nothing links the framework of a diagnostics build before the units
+        # the rewriter wrote are known to fit the report's tables.
+        set(_uml_aot_slots_stamp ${_uml_aot_dir}/library-slots-checked.stamp)
+        add_custom_command(
+            OUTPUT ${_uml_aot_slots_stamp}
+            COMMAND ${CMAKE_COMMAND}
+                -DLIBRARIES=${_uml_aot_dir}/libraries.txt
+                -DSLOTS=${_uml_aot_library_slots}
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/check_library_slots.cmake
+            COMMAND ${CMAKE_COMMAND} -E touch ${_uml_aot_slots_stamp}
+            DEPENDS ${_uml_aot_dir}/libraries.txt
+                ${CMAKE_CURRENT_SOURCE_DIR}/check_library_slots.cmake
+                ${_uml_aot_diagnostics_header}
+            COMMENT "Checking the AOT units against the diagnostics tables"
+            VERBATIM)
+        add_custom_target(uml_aot_library_slots_checked
+            DEPENDS ${_uml_aot_slots_stamp})
+        uml_declare_architecture_target(uml_aot_library_slots_checked cpu
+            shared)
+        add_dependencies(uml_arm64_aot_framework uml_aot_library_slots_checked)
+    endif()
 else()
     add_dependencies(uml_arm64_aot_framework uml_aot_artifact_verified)
 endif()

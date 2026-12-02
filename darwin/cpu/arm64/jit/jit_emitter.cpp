@@ -322,6 +322,18 @@ void Arm64Emitter::prologue() {
       relocations_.reserve(12);
     }
     /*
+     * The shared enter routine for kept registers loads the fifteen core
+     * registers, and only an extended frame without a host SME mode enters
+     * it. The inline frame would run a body that expects them without
+     * loading any, so the combination is a translation failure like any
+     * other invalid emitter state.
+     */
+    if (shared_frame_ == SharedFrame::kept &&
+        (!extended_frame_ || sme_host_mode_ != 0U)) {
+      valid_ = false;
+      return;
+    }
+    /*
      * Preserve the original argument slots, especially x2 at +32: tracked
      * store lowering consumes that stable stack ABI. x19-x21 remain private
      * to the outer generated invocation and survive every host helper.

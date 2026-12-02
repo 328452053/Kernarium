@@ -5,6 +5,7 @@
 #include "cpu/arm64/detail/floating_exception.hpp"
 #include "cpu/arm64/floating_controls.hpp"
 #include "cpu/arm64/id_registers.hpp"
+#include "cpu/arm64/jit/jit_reservation_life.hpp"
 #include "cpu/arm64/jit/jit_runtime_contract.hpp"
 #include "cpu/arm64/jit/v2/v2_layout.h"
 #include "cpu/host_capabilities.hpp"
@@ -27,6 +28,28 @@ constexpr unsigned t2 = scratch2;
 constexpr unsigned tls_offset = offsetof(CpuState, tls);
 constexpr unsigned fpcr_offset = offsetof(CpuState, fpcr);
 constexpr unsigned fpsr_offset = offsetof(CpuState, fpsr);
+constexpr unsigned dit_offset = offsetof(CpuState, pstate_dit);
+constexpr unsigned daif_offset = offsetof(CpuState, pstate_daif);
+constexpr unsigned daif_access_offset = offsetof(CpuState, pstate_daif_access);
+static_assert(dit_offset < 4096U && daif_offset < 4096U &&
+	      daif_access_offset < 4096U);
+constexpr unsigned exclusive_address_offset = offsetof(CpuState, exclusive_address);
+constexpr unsigned exclusive_key_offset = offsetof(CpuState, exclusive_key);
+constexpr unsigned exclusive_value_offset = offsetof(CpuState, exclusive_value);
+constexpr unsigned exclusive_value2_offset = offsetof(CpuState, exclusive_value2);
+constexpr unsigned exclusive_version_offset = offsetof(CpuState, exclusive_version);
+constexpr unsigned exclusive_size_offset = offsetof(CpuState, exclusive_size);
+constexpr unsigned reservation_cleared = reservation_cleared_offset;
+static_assert(exclusive_address_offset % 8U == 0U &&
+	      exclusive_address_offset < 8U * 4096U &&
+	      exclusive_key_offset % 8U == 0U && exclusive_key_offset < 8U * 4096U &&
+	      exclusive_value_offset % 8U == 0U &&
+	      exclusive_value_offset < 8U * 4096U &&
+	      exclusive_value2_offset % 8U == 0U &&
+	      exclusive_value2_offset < 8U * 4096U &&
+	      exclusive_version_offset % 8U == 0U &&
+	      exclusive_version_offset < 8U * 4096U);
+static_assert(exclusive_size_offset < 4096U && reservation_cleared < 4096U);
 constexpr unsigned code_sequence_offset = offsetof(CpuState, code_sequence);
 constexpr unsigned code_sequence_seen_offset =
 	offsetof(CpuState, code_sequence_seen);
@@ -39,6 +62,9 @@ static_assert(code_sequence_seen_offset % 8U == 0U &&
 	      code_sequence_seen_offset < 8U * 4096U);
 static_assert(UML_V2_SLOT_CPU % 8 == 0);
 
+/* CLREX #imm: the host's CLREX #15 is what a unit runs. */
+constexpr std::uint32_t clrex_base = 0xd503'305fU;
+constexpr std::uint32_t clrex_host = 0xd503'3f5fU;
 constexpr std::uint32_t isb_base = 0xd503'30dfU;
 constexpr std::uint32_t dmb_base = 0xd503'30bfU;
 constexpr std::uint32_t dsb_base = 0xd503'309fU;
@@ -60,6 +86,20 @@ constexpr std::uint32_t mrs_fpcr = 0xd53b'4400U;
 constexpr std::uint32_t msr_fpcr = 0xd51b'4400U;
 constexpr std::uint32_t mrs_fpsr = 0xd53b'4420U;
 constexpr std::uint32_t msr_fpsr = 0xd51b'4420U;
+
+/* MRS Xt of CNTFRQ_EL0, CNTVCT_EL0 and CNTVCTSS_EL0, with Rt cleared. */
+constexpr std::uint32_t mrs_cntfrq = 0xd53b'e000U;
+constexpr std::uint32_t mrs_cntvct = 0xd53b'e040U;
+constexpr std::uint32_t mrs_cntvctss = 0xd53b'e0c0U;
+
+/* MRS Xt, DIT and MSR DIT, Xt, with Rt cleared; MSR DIT, #imm, DAIFSet, #imm
+ * and DAIFClr, #imm with the immediate (bits 11:8) cleared. */
+constexpr std::uint32_t mrs_dit = 0xd53b'42a0U;
+constexpr std::uint32_t msr_dit = 0xd51b'42a0U;
+constexpr std::uint32_t msr_dit_immediate = 0xd503'405fU;
+constexpr std::uint32_t msr_daif_set = 0xd503'40dfU;
+constexpr std::uint32_t msr_daif_clear = 0xd503'40ffU;
+constexpr std::uint32_t immediate_mask = 0xffff'f0ffU;
 
 /* MRS Xt, NZCV and MSR NZCV, Xt, with Rt cleared. */
 constexpr std::uint32_t mrs_nzcv = 0xd53b'4200U;
@@ -87,6 +127,25 @@ constexpr std::uint64_t ctr_value = 0x8444'8004U;
 void load_cpu(UnitBuilder &unit) noexcept
 {
 	unit.emit(encode::load_sp(t0, UML_V2_SLOT_CPU));
+}
+
+/* LDRB w[rt], [x[rn], #offset] and STRB w[rt], [x[rn], #offset]. */
+[[nodiscard]] constexpr std::uint32_t load_byte(unsigned rt, unsigned rn,
+						unsigned offset) noexcept
+{
+	return 0x3940'0000U | (offset << 10U) | (rn << 5U) | rt;
+}
+
+[[nodiscard]] constexpr std::uint32_t store_byte(unsigned rt, unsigned rn,
+						 unsigned offset) noexcept
+{
+	return 0x3900'0000U | (offset << 10U) | (rn << 5U) | rt;
+}
+
+/* x[rd] = x[rn] << 24, as UBFM. */
+[[nodiscard]] constexpr std::uint32_t shift_left_24(unsigned rd, unsigned rn) noexcept
+{
+	return 0xd340'0000U | (40U << 16U) | (39U << 10U) | (rn << 5U) | rd;
 }
 
 /* x[rd] = value & mask, in scratch2's help; for the 32-bit registers. */
@@ -127,6 +186,16 @@ std::optional<SystemForm> decode_system(std::uint32_t word) noexcept
 {
 	SystemForm form;
 	form.rt = static_cast<std::uint8_t>(word & 31U);
+	/* UDF #imm16: the permanently undefined space. */
+	if ((word & 0xffff'0000U) == 0U) {
+		form.kind = Kind::undefined;
+		return form;
+	}
+	/* CLREX, with any immediate. */
+	if ((word & 0xffff'f0ffU) == clrex_base) {
+		form.kind = Kind::clear_exclusive;
+		return form;
+	}
 	/* DSB, DMB and ISB with any option, and SB. The reserved SB options and
 	 * DSB nXS are not lowered, and the legacy backend reports them. */
 	if ((word & 0xffff'f0ffU) == dsb_base || (word & 0xffff'f0ffU) == dmb_base ||
@@ -146,7 +215,42 @@ std::optional<SystemForm> decode_system(std::uint32_t word) noexcept
 		form.kind = Kind::breakpoint;
 		return form;
 	}
+	/* MSR DAIFSet and DAIFClr take any immediate; MSR DIT, #imm needs the
+	 * host's FEAT_DIT, as the register forms do, and is the legacy backend's
+	 * (which reports it) without. */
+	if ((word & immediate_mask) == msr_daif_set ||
+	    (word & immediate_mask) == msr_daif_clear) {
+		form.kind = (word & immediate_mask) == msr_daif_set ? Kind::daif_set
+								    : Kind::daif_clear;
+		form.value = (word >> 8) & 15U;
+		return form;
+	}
+	if ((word & immediate_mask) == msr_dit_immediate) {
+		if (!::uml::cpu::host_capabilities().has(::uml::cpu::ArmFeature::dit))
+			return std::nullopt;
+		form.kind = Kind::dit_immediate;
+		form.value = (word >> 8) & 1U;
+		return form;
+	}
 	switch (word & 0xffff'ffe0U) {
+	case mrs_cntfrq:
+	case mrs_cntvct:
+		form.kind = Kind::counter_read;
+		form.value = word & 0xffff'ffe0U;
+		return form;
+	case mrs_cntvctss:
+		if (!::uml::cpu::host_capabilities().has(::uml::cpu::ArmFeature::ecv))
+			return std::nullopt;
+		form.kind = Kind::counter_read;
+		form.value = word & 0xffff'ffe0U;
+		return form;
+	case mrs_dit:
+	case msr_dit:
+		if (!::uml::cpu::host_capabilities().has(::uml::cpu::ArmFeature::dit))
+			return std::nullopt;
+		form.kind = (word & 0xffff'ffe0U) == mrs_dit ? Kind::dit_read
+							     : Kind::dit_write;
+		return form;
 	case mrs_tpidr:
 		form.kind = Kind::tpidr_read;
 		return form;
@@ -327,6 +431,58 @@ void lower_system(UnitBuilder &unit, std::uint32_t word, const SystemForm &form,
 		/* Nothing: guest writes already reach the memory the code is read
 		 * from, and the word reads no register and takes no fault. */
 		return;
+	case Kind::counter_read: {
+		/* The host's own read: a guest sees the host's counter. */
+		if (rt == 31U)
+			return;
+		unit.emit(static_cast<std::uint32_t>(form.value) |
+			  destination_register(rt));
+		commit(unit, rt);
+		return;
+	}
+	case Kind::dit_read: {
+		if (rt == 31U)
+			return;
+		const auto destination = destination_register(rt);
+		load_cpu(unit);
+		unit.emit(load_byte(destination, t0, dit_offset));
+		unit.emit(shift_left_24(destination, destination));
+		commit(unit, rt);
+		return;
+	}
+	case Kind::dit_write: {
+		/* Bit 24 of the register is PSTATE.DIT, which CpuState keeps as
+		 * a byte. */
+		const auto source = source_register(unit, rt);
+		unit.emit(encode::ubfx(t1, source, 24, 1));
+		load_cpu(unit);
+		unit.emit(store_byte(t1, t0, dit_offset));
+		return;
+	}
+	case Kind::dit_immediate:
+		unit.load_constant(t1, form.value);
+		load_cpu(unit);
+		unit.emit(store_byte(t1, t0, dit_offset));
+		return;
+	case Kind::daif_set:
+	case Kind::daif_clear: {
+		/* EL0 may change DAIF only where CpuState says so; otherwise the
+		 * word is the guest's illegal instruction at the word, which
+		 * retires nothing. */
+		load_cpu(unit);
+		unit.emit(load_byte(t1, t0, daif_access_offset));
+		const auto allowed = unit.emit_forward(encode::compare_nonzero(t1),
+						       FixupKind::condition19);
+		unit.exit(ExitKind::illegal, index);
+		unit.bind_forward(allowed);
+		unit.emit(load_byte(t1, t0, daif_offset));
+		unit.load_constant(t2, form.value);
+		/* ORR w1, w1, w2 for DAIFSet and BIC w1, w1, w2 for DAIFClr. */
+		unit.emit((form.kind == Kind::daif_set ? 0x2a00'0000U : 0x0a20'0000U) |
+			  (t2 << 16U) | (t1 << 5U) | t1);
+		unit.emit(store_byte(t1, t0, daif_offset));
+		return;
+	}
 	case Kind::supervisor_call:
 		/* The registers and flags go to CpuState in the exit's thunk, as
 		 * at every other. */
@@ -334,6 +490,26 @@ void lower_system(UnitBuilder &unit, std::uint32_t word, const SystemForm &form,
 		return;
 	case Kind::breakpoint:
 		unit.exit(ExitKind::breakpoint, index);
+		return;
+	case Kind::undefined:
+		unit.exit(ExitKind::illegal, index);
+		return;
+	case Kind::clear_exclusive:
+		/* The host's monitor, and the software monitor with every field an
+		 * exclusive load fills, as the legacy backend clears them. The
+		 * unit leaves unlinked: the dispatcher ends the vCPU's reservation
+		 * before the code after the CLREX runs. */
+		unit.emit(clrex_host);
+		load_cpu(unit);
+		unit.load_constant(t1, ~std::uint64_t{0});
+		unit.emit(encode::store_x(t1, t0, exclusive_address_offset));
+		for (const unsigned offset :
+		     {exclusive_key_offset, exclusive_value_offset,
+		      exclusive_value2_offset, exclusive_version_offset})
+			unit.emit(encode::store_x(31, t0, offset));
+		unit.emit(store_byte(31, t0, exclusive_size_offset));
+		unit.emit(store_byte(31, t0, reservation_cleared));
+		unit.exit(ExitKind::semantic, index);
 		return;
 	case Kind::code_synchronize: {
 		/* The unit leaves for the helper that publishes the code change
