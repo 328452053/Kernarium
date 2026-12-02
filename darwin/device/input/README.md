@@ -42,7 +42,10 @@ unchanged.
 - `kernarium_runtime_send_stylus` turns each sample into one whole report
   (`virtio/stylus.hpp` states the encoding); it keeps no state, never wakes a
   suspended guest, and does nothing before the guest runs or without the flag.
-  A contact always carries exactly one tool, and a lift ends the tool, the tip
+  A contact always carries exactly one tool. A tip-up ends the tip alone: a lift
+  into a live hover keeps the tool (proximity) and a held squeeze (the button),
+  and only proximity-out, or a forced release (a device reset, a pause, a
+  display change, the application leaving the front), ends the tool, the tip
   and the button together.
 - The queue starts with a neutral report (every key up, pressure and distance
   0), and leads with it again after every reset and every resumed ring
@@ -51,9 +54,14 @@ unchanged.
   releases what the guest holds (`HeldInput`).
 - Android classifies the device as an internal direct touchscreen with a
   stylus, so its own rule applies: finger input in a window is dropped while
-  the stylus hovers or touches there. A Linux guest's libinput sees a tablet
-  tool; it reports no tip at a raw pressure of 40 or less, and takes a hover
-  that stops moving for 50 ms as the tool leaving.
+  the stylus hovers or touches there. The handoff between the Pencil and a
+  finger is ordered only within each device, since Android reads the two
+  devices separately: when Android is running behind, a finger touch that lands
+  just after the Pencil leaves can be ignored, and one that ends just before the
+  Pencil comes near can be cancelled, in that window only.
+- A Linux guest's libinput sees a tablet tool. It reports no tip for a
+  contact at a very low raw pressure, which is a hover at distance 0 to it, and
+  takes a hover that stops moving for a short time as the tool leaving.
 
 ## Connected state
 
