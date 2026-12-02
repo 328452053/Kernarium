@@ -209,7 +209,12 @@ public final class ClipboardStream: @unchecked Sendable {
                 lost(.malformed(failure))
                 return
             }
-            // D-frame: a frame that has begun must finish.
+            // D-frame: a frame that has begun must finish, and each frame has its own time: a read that
+            // finishes frames and starts another gives the new one a fresh deadline.
+            if !output.frames.isEmpty {
+                frameTimer?.cancel()
+                frameTimer = nil
+            }
             if frames.pendingByteCount == 0 {
                 frameTimer?.cancel()
                 frameTimer = nil

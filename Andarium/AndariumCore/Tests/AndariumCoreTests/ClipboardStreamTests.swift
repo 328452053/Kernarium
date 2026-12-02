@@ -216,6 +216,37 @@ struct ClipboardStreamTests {
         #expect(events.frames.isEmpty)
     }
 
+    @Test func theDeadlineIsOneFramesNotARunOfFrames() throws {
+        let guest = Guest()
+        let (stream, events) = make(guest, frame: .milliseconds(450))
+        defer { stream.close() }
+        stream.open()
+        #expect(wait { events.opened == 1 })
+        let peer = try #require(guest.latest)
+        let clips = (1...3).map {
+            ClipboardFrame.clip(epoch: 7, session: 9, seq: UInt64($0), body: .init(plain: "clip \($0)"))
+        }
+        let sent = [helloG()] + clips
+        let encoded = try sent.map { try $0.encoded() }
+        // Each read finishes one frame and starts the next, which is whole 200 ms later: no frame is slow, and
+        // the run of them takes longer than the deadline.
+        func head(_ index: Int) -> [UInt8] { Array(encoded[index].prefix(encoded[index].count / 2)) }
+        func tail(_ index: Int) -> [UInt8] { Array(encoded[index].dropFirst(encoded[index].count / 2)) }
+        var chunks = [encoded[0] + head(1)]
+        for index in 1..<encoded.count - 1 { chunks.append(tail(index) + head(index + 1)) }
+        chunks.append(tail(encoded.count - 1))
+        for (index, chunk) in chunks.enumerated() {
+            if index > 0 { usleep(200_000) }
+            write(chunk, to: peer)
+        }
+        #expect(wait { events.frames == sent })
+        #expect(events.lost == 0, "D-frame ran on from an earlier frame")
+        // A frame that really stalls is still ended by its own deadline.
+        let stalled = try ClipboardFrame.clip(epoch: 7, session: 9, seq: 4, body: .init(plain: "stalled")).encoded()
+        write(Array(stalled.prefix(stalled.count / 2)), to: peer)
+        #expect(wait { events.lost == 1 }, "D-frame")
+    }
+
     @Test func aWholeFrameIsNotAnIncompleteOne() throws {
         let guest = Guest()
         let (stream, events) = make(guest, frame: .milliseconds(60))
