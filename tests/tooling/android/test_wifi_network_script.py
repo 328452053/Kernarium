@@ -34,12 +34,15 @@ from __future__ import annotations
 __import__("sys").dont_write_bytecode = True
 
 import concurrent.futures
+import contextlib
 import dataclasses
 import os
+import signal
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import traceback
 import unittest
 from pathlib import Path
@@ -58,6 +61,63 @@ OTHER_NONE, OTHER_ON, OTHER_OFF = 0, 1, 2                    # another saved net
 # of a header, and a name that ends with a quote.
 OTHER_NAMES = ("Elsewhere", "VirtWifi", 'X SSID: "VirtWifi"', 'VirtWifi"')
 HEADER = "Network Id      SSID                         Security type"
+interrupted = False
+
+
+def interrupt(_signal, _frame) -> None:
+    # CTest interrupts the Python driver. Let the workers unwind their own
+    # groups before the executor and temporary directories are closed.
+    global interrupted
+    interrupted = True
+
+
+def wait_for_empty_group(group: int) -> None:
+    """Check for live processes while the unreaped leader still owns the ID."""
+    deadline = time.monotonic() + 5
+    while True:
+        listing = subprocess.check_output(
+            ["/bin/ps", "-axo", "pid=,pgid=,stat="], text=True, timeout=5)
+        live = [int(pid) for pid, pgid, state in map(str.split, listing.splitlines())
+                if int(pgid) == group and not state.startswith("Z")]
+        if not live:
+            return
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise AssertionError(f"shell group {group} still has live processes: {live}")
+        time.sleep(min(0.01, remaining))
+
+
+def run_shell(argv: list[str], timeout: float, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+    """Run one shell and finish its entire process group before returning."""
+    if interrupted:
+        raise KeyboardInterrupt
+    # A command substitution can inherit both streams and block on a FIFO.
+    # Files let us observe the leader's exit independently of its descendants.
+    with tempfile.TemporaryFile(mode="w+t") as stdout, tempfile.TemporaryFile(mode="w+t") as stderr:
+        process = subprocess.Popen(argv, env=env, stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr,
+                                   start_new_session=True)
+        deadline = time.monotonic() + timeout
+        try:
+            # Keep the PID reserved until the whole group is gone.
+            while not os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT):
+                if interrupted:
+                    raise KeyboardInterrupt
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(argv, timeout)
+                time.sleep(min(0.01, remaining))
+        finally:
+            try:
+                # On macOS a group with only a zombie may give EPERM.
+                # The process listing is the check in every case.
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(process.pid, signal.SIGKILL)
+                wait_for_empty_group(process.pid)
+            finally:
+                process.wait(timeout=5)
+        stdout.seek(0)
+        stderr.seek(0)
+        return subprocess.CompletedProcess(argv, process.returncode, stdout.read(), stderr.read())
 
 
 # ---- The fake framework: what a `cmd wifi` call does.
@@ -550,8 +610,7 @@ class Guest:
         if boot.kill_after_marker:
             (self.state / "kill").touch()
         with self.service:
-            done = subprocess.run(["/bin/sh", str(script)], env={"PATH": f"{self.stubs}:/usr/bin:/bin"},
-                                  capture_output=True, text=True, timeout=120)
+            done = run_shell(["/bin/sh", str(script)], timeout=120, env={"PATH": f"{self.stubs}:/usr/bin:/bin"})
         (self.state / "kill").unlink(missing_ok=True)
         ended = elapsed(str(self.state))
         after = load(str(self.state / "framework"))
@@ -816,6 +875,11 @@ class WifiNetworkScript(unittest.TestCase):
     def test_the_script_does_what_the_cases_say(self) -> None:
         self.assertEqual(problems_of(SCRIPT.read_text()), [])
 
+    def test_shell_cleanup_ends_a_descendant_after_the_leader_exits(self) -> None:
+        # Leave a child running with the shell's output descriptors.
+        done = run_shell(["/bin/sh", "-c", "/bin/sleep 30 & exit 7"], timeout=30)
+        self.assertEqual(done.returncode, 7, done)
+
     def test_a_stub_that_cannot_use_the_service_fails_and_prints_nothing_old(self) -> None:
         """A stub ends non-zero when its request is not written, no acknowledgement comes, or the reply
         cannot be read whole, and it never prints what an earlier call left in `reply`. The transport is
@@ -844,9 +908,7 @@ class WifiNetworkScript(unittest.TestCase):
                         path.mkdir()
                     elif kind != absent:
                         path.write_text("" if kind == file else kind)
-                done = subprocess.run(
-                    [str(guest.stubs / "cmd"), "wifi", "list-networks"], check=False, stdin=subprocess.DEVNULL,
-                    capture_output=True, text=True, timeout=30)
+                done = run_shell([str(guest.stubs / "cmd"), "wifi", "list-networks"], timeout=30)
                 self.assertNotEqual(done.returncode, 0, done)
                 if reply != "0\n3\nstale success\n":    # a reply cut short may print the lines it has
                     self.assertEqual(done.stdout, "", done)
@@ -901,6 +963,8 @@ class WifiNetworkScript(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    for signum in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(signum, interrupt)
     if len(sys.argv) > 2 and sys.argv[1] == "--script":
         found = problems_of(Path(sys.argv[2]).read_text())
         print("\n".join(found) if found else "no case fails")
