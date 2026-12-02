@@ -138,6 +138,7 @@ class PrepareBase(unittest.TestCase):
         self.log = work / "stub.log"
         for path in (self.kit, self.bin, self.inputs):
             path.mkdir()
+        self.index_sums = self.inputs / ".inrelease-test"
         shutil.copy(SCRIPT, self.kit / SCRIPT.name)
         write_executable(self.kit / "run-in-root.sh", RUN_IN_ROOT)
         for name, text in STUBS.items():
@@ -148,11 +149,12 @@ class PrepareBase(unittest.TestCase):
         self.log.write_text("")
 
     def write_inputs(self) -> None:
+        self.index_sums.mkdir()
         (self.inputs / "base.list").write_text("systemd-sysv\nsudo\n")
         (self.inputs / "builder.list").write_text("cmake\nninja-build\n")
         (self.inputs / "backports.list").write_text("gamescope\n")
         (self.inputs / "debian-sources.list").write_text("\n".join(SOURCES) + "\n")
-        (self.inputs / "debian-inrelease.sha256").write_text(
+        (self.index_sums / "debian-inrelease.sha256").write_text(
             f"{hashlib.sha256(INDEX_CONTENT).hexdigest()}  {INDEX_NAME}\n")
 
     def run_script(self, *, resolv: str = "dangling", policy: str = POLICY, fail: str = "",
@@ -163,7 +165,8 @@ class PrepareBase(unittest.TestCase):
             STUB_LOG=str(self.log), STUB_RESOLV=resolv, STUB_FAIL=fail, STUB_OMIT=omit,
             STUB_BAD_INDEX=bad_index, STUB_INDEX_NAME=INDEX_NAME,
             STUB_COMMANDS=" ".join(COMMANDS))
-        return subprocess.run(["bash", str(self.kit / SCRIPT.name), str(self.inputs), policy, str(self.resolver)],
+        return subprocess.run(["bash", str(self.kit / SCRIPT.name), str(self.inputs), policy,
+                               self.index_sums.name, str(self.resolver)],
                               env=environment, capture_output=True, text=True, timeout=60)
 
     def log_lines(self) -> list[str]:

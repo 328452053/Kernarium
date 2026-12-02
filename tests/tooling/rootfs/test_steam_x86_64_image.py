@@ -1662,6 +1662,7 @@ class PrepareFlow(unittest.TestCase):
         self.root = self.directory / "inputs"
         self.after_roots = lambda: None
         self.record_sums = True
+        self.run_subprocess = subprocess.run
         self.enterContext(mock.patch.object(lockfile, "read_lock", lambda: self.lock))
         self.enterContext(mock.patch("builtins.print"))
         self.enterContext(mock.patch.object(inputs.platform, "system", return_value="Linux"))
@@ -1674,11 +1675,13 @@ class PrepareFlow(unittest.TestCase):
 
     def prepare_base(self, command, check=False):
         """What prepare-base.sh leaves behind: the four files and the digests it recorded for them."""
+        self.builder_index_sums = (self.root / command[4] / "debian-inrelease.sha256").read_text()
         for name in inputs.ROOT_FILES:
             (self.root / name).write_text(f"{name} of the lock\n")
         if self.record_sums:
             (self.root / ".roots-sums").write_text("".join(
                 f"{hashlib.sha256((self.root / name).read_bytes()).hexdigest()}  {name}\n" for name in inputs.ROOT_FILES))
+            (self.root / ".roots-policy").write_text(command[3] + "\n")
         self.after_roots()
 
     def prepare(self) -> None:
@@ -1695,8 +1698,7 @@ class PrepareFlow(unittest.TestCase):
 
     def test_the_builder_receives_the_pin_for_each_apt_index(self) -> None:
         self.prepare()
-        rows = dict(line.split("  ")[::-1]
-                    for line in (self.root / "debian-inrelease.sha256").read_text().splitlines())
+        rows = dict(line.split("  ")[::-1] for line in self.builder_index_sums.splitlines())
         self.assertEqual(rows, {
             f"snapshot.debian.org_archive_debian_{self.lock['debian_snapshot']}_dists_trixie_InRelease":
                 self.lock["debian_inrelease_sha256"]["trixie"],
@@ -1707,6 +1709,65 @@ class PrepareFlow(unittest.TestCase):
             f"snapshot.debian.org_archive_debian-security_{self.lock['debian_security_snapshot']}_dists_trixie-security_InRelease":
                 self.lock["debian_inrelease_sha256"]["trixie-security"],
         })
+
+    def test_a_rejected_lock_leaves_the_cached_checksums_and_links_intact(self) -> None:
+        cache = self.root / "debian-inrelease.sha256"
+        receipt = self.root / "inputs.json"
+        original_sha256 = lockfile.sha256_file
+
+        def fixture_sha256(path):
+            if path == inputs.HERE / "sources.json":
+                return hashlib.sha256(json.dumps(self.lock).encode()).hexdigest()
+            return original_sha256(path)
+
+        resolver = self.directory / "no-nameserver"
+        resolver.touch()
+
+        def check_real_policy(command, *, check):
+            # A missing nameserver prevents any sudo call if the policy is accepted.
+            return self.run_subprocess([*command, str(resolver)], check=check, capture_output=True,
+                                       text=True, timeout=10)
+
+        with mock.patch.object(lockfile, "sha256_file", fixture_sha256):
+            self.prepare()
+            old_sums = cache.read_bytes()
+            old_receipt = receipt.read_bytes()
+            hard_link = self.directory / "retained-hard-link"
+            hard_link.hardlink_to(cache)
+            symlink_target = self.directory / "retained-symlink-target"
+            symlink_target.write_bytes(old_sums)
+            self.lock["debian_inrelease_sha256"]["trixie-updates"] = "4" * 64
+
+            with mock.patch.object(inputs.subprocess, "run", check_real_policy):
+                for linked in (False, True):
+                    with self.subTest(cache_is_symlink=linked):
+                        if linked:
+                            cache.unlink()
+                            cache.symlink_to(symlink_target)
+                        with self.assertRaises(subprocess.CalledProcessError) as rejected:
+                            self.prepare()
+                        self.assertIn("the prepared roots belong to another lock", rejected.exception.stderr)
+                        self.assertEqual(receipt.read_bytes(), old_receipt)
+                        for path in (cache, hard_link, symlink_target):
+                            self.assertEqual(path.read_bytes(), old_sums)
+                        self.assertEqual(cache.is_symlink(), linked)
+                        self.assertEqual(list(self.root.glob(".inrelease-*")), [])
+
+            for name in inputs.ROOT_FILES:
+                (self.root / name).unlink()
+
+            def check_before_publish():
+                self.assertTrue(cache.is_symlink())
+                self.assertEqual(cache.read_bytes(), old_sums)
+
+            self.after_roots = check_before_publish
+            self.prepare()
+        self.assertFalse(cache.is_symlink())
+        self.assertEqual(cache.read_text(), self.builder_index_sums)
+        self.assertNotEqual(cache.read_bytes(), old_sums)
+        self.assertEqual(hard_link.read_bytes(), old_sums)
+        self.assertEqual(symlink_target.read_bytes(), old_sums)
+        self.assertEqual(list(self.root.glob(".inrelease-*")), [])
 
     def test_a_root_archive_changed_after_its_digest_was_recorded_is_not_receipted(self) -> None:
         self.after_roots = lambda: (self.root / "base.tar.zst").write_text("replaced")

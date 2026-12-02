@@ -4,12 +4,13 @@
 # The base root is what the image ships; the builder root is that root plus
 # the development packages the splash renderer, the VA-API backend and the
 # guest graphics runtime build against.
-# Usage: prepare-base.sh INPUTS POLICY [RESOLVER]
+# Usage: prepare-base.sh INPUTS POLICY INDEX_SUMS_DIRECTORY [RESOLVER]
 # RESOLVER is the host file the builder root reads names through.
 set -euo pipefail
 inputs=$1
 policy=$2
-resolver=${3:-/etc/resolv.conf}
+sums_directory=$3
+resolver=${4:-/etc/resolv.conf}
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 base=$inputs/base-root
 builder=$inputs/builder-root
@@ -72,7 +73,12 @@ check_base_commands()
 }
 
 # Check the files APT acquired before installing anything into either root.
-verify_indexes='CDPATH= cd -- "$1/var/lib/apt/lists" && sha256sum --check --strict "$1/../debian-inrelease.sha256"'
+# mmdebstrap passes only the root path to its hook. The sums directory is a
+# basename in the same input cache and is interpolated into the hook.
+case "$sums_directory" in
+	''|.|..|*[!a-zA-Z0-9._-]*) fail 'invalid index sums directory' ;;
+esac
+verify_indexes='CDPATH= cd -- "$1/var/lib/apt/lists" && sha256sum --check --strict -- "$1/../'"$sums_directory"'/debian-inrelease.sha256"'
 
 # The base root is kept once built, for this policy, so a failure in the
 # builder does not repeat the base's download and installation.

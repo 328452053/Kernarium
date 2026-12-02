@@ -22,6 +22,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import urllib.request
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -297,19 +298,21 @@ def main() -> None:
     recorded["graphics_sources"] = [
         fetch_graphics_source(row, root / "graphics-sources" / GRAPHICS_DIRECTORIES[row["component"]])
         for row in graphics_rows()]
-    # Check the signed indexes that APT uses before installing packages in each root.
     (root / "debian-sources.list").write_text("\n".join(lockfile.snapshot_source_lines(lock)) + "\n")
-    (root / "debian-inrelease.sha256").write_text(inrelease_sums(lock))
     for name in ("base", "builder", "backports"):
         (root / f"{name}.list").write_text("\n".join(lockfile.package_list(name)) + "\n")
-    subprocess.run(["bash", str(HERE / "prepare-base.sh"), str(root), policy], check=True)
-    # Only roots whose digests prepare-base.sh recorded when it made them are receipted.
-    sums = read_root_sums(root)
-    for name in ROOT_FILES:
-        if name not in sums:
-            raise RuntimeError(f"the prepared roots' digests do not name {name}")
-        recorded["payloads"].append(download("prepared:debian-trixie-amd64", root / name, sums[name]))
-    receipt.write_text(json.dumps(recorded, indent=2) + "\n")
+    # A rejected preparation must leave the previous roots' index record intact.
+    with tempfile.TemporaryDirectory(prefix=".inrelease-", dir=root) as scratch:
+        pending_sums = Path(scratch) / "debian-inrelease.sha256"
+        pending_sums.write_text(inrelease_sums(lock))
+        subprocess.run(["bash", str(HERE / "prepare-base.sh"), str(root), policy, pending_sums.parent.name],
+                       check=True)
+        # Only roots whose digests prepare-base.sh recorded when it made them are receipted.
+        sums = read_root_sums(root)
+        for name in ROOT_FILES:
+            recorded["payloads"].append(download("prepared:debian-trixie-amd64", root / name, sums[name]))
+        receipt.write_text(json.dumps(recorded, indent=2) + "\n")
+        pending_sums.replace(root / pending_sums.name)
     print(f"Prepared Steam x86-64 build inputs: {root}")
 
 
