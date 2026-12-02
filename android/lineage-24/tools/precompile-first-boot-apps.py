@@ -278,17 +278,19 @@ class Tools:
         return self._recorded
 
     def current(self, isa: str, tokens: list[str]) -> bool:
-        """Whether an invocation carries the ISA flags the checked config tells dex2oat for `isa`."""
-        return tokens_isa_flags(tokens) == self.config_flags[isa]
+        """Whether an invocation carries the ISA flags the checked config tells dex2oat for `isa`,
+        each of them once: dex2oat takes the last of a repeated flag, or both of a feature list."""
+        return isa_flag_groups(tokens) == [[flag] for flag in self.config_flags[isa]]
 
     def recorded(self, isa: str, name: str) -> list[list[str]]:
         """The tokens of every invocation Soong recorded as <name> for one ISA and the checked config's flags."""
         return [text for _, text in self._index().get((isa, name), []) if self.current(isa, text)]
 
-    def stale(self, isa: str, name: str) -> list[tuple[str | None, ...]]:
+    def stale(self, isa: str, name: str) -> list[tuple[str, ...]]:
         """The ISA flags of the <name> invocations of one ISA that the checked config does not tell."""
-        return sorted({tuple(tokens_isa_flags(text)) for _, text in self._index().get((isa, name), [])
-                       if not self.current(isa, text)}, key=repr)
+        return sorted({tuple(flag for group in isa_flag_groups(text) for flag in group)
+                       for _, text in self._index().get((isa, name), [])
+                       if not self.current(isa, text)})
 
     def library_pairs(self, isa: str) -> list[tuple[list[str], list[str]]]:
         """The library invocations of the primary ISA and `isa` for each module that has both."""
@@ -344,17 +346,17 @@ class Tools:
         return retarget(primary, flags)
 
 
-def tokens_isa_flags(tokens: list[str]) -> list[str | None]:
-    """The ISA flags of an invocation, in the order ISA_FLAG_PREFIXES lists them (None for one it lacks)."""
-    return [next((t for t in tokens if t.startswith(prefix)), None) for prefix in ISA_FLAG_PREFIXES]
+def isa_flag_groups(tokens: list[str]) -> list[list[str]]:
+    """The tokens of an invocation for each ISA flag, in the order ISA_FLAG_PREFIXES lists them."""
+    return [[t for t in tokens if t.startswith(prefix)] for prefix in ISA_FLAG_PREFIXES]
 
 
 def isa_flags(tokens: list[str]) -> list[str]:
     """The ISA flags of an invocation, in the order ISA_FLAG_PREFIXES lists them."""
-    found = tokens_isa_flags(tokens)
-    if None in found:
-        fail("a recorded dex2oat invocation lacks an ISA flag")
-    return found
+    groups = isa_flag_groups(tokens)
+    if any(len(group) != 1 for group in groups):
+        fail("a recorded dex2oat invocation lacks an ISA flag or repeats one")
+    return [group[0] for group in groups]
 
 
 def config_isa_flags(path: Path) -> dict[str, list[str]]:

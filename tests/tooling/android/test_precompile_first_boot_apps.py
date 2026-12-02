@@ -383,6 +383,29 @@ def check_build_and_verify(tool, scratch: Path) -> None:
     shutil.rmtree(recorded / "AStale")
     shutil.rmtree(recorded / "Other")
 
+    # An invocation counts when each ISA flag stands in it once, with the config's value. A template that
+    # names the features twice (the config's list, then a later one that takes a feature away) is
+    # a leftover too: an earlier-sorting one is passed over, and as the only one it refuses the build.
+    repeated = arm64_text.replace("/App/", "/AStale/").rstrip("\n") + "\n--instruction-set-features=-lse\n"
+    twice = recorded / "AStale/oat/arm64/package.invocation"
+    twice.parent.mkdir(parents=True)
+    twice.write_text(repeated.replace("--no-inline-from=core-oj.jar", "--no-inline-from=stale.jar"))
+    twice_run = scratch / "twice"
+    run_tool(tool, "build", *common, "--product", "andarium", "--output", str(twice_run))
+    for (location, isa), text in invocations(log).items():
+        features = [a for a in text if a.startswith("--instruction-set-features=")]
+        if features != [f"--instruction-set-features={ISA_TARGETS[isa][1]}"] or "--no-inline-from=stale.jar" in text:
+            fail(f"{location} ({isa}) was compiled from a template that repeats a flag: {features}")
+    log.unlink()
+    shutil.rmtree(twice_run)
+    shutil.rmtree(recorded / "AStale")
+    arm64_application.write_text(arm64_text.rstrip("\n") + "\n--instruction-set-features=-lse\n")
+    message = refuse()
+    arm64_application.write_text(arm64_text)
+    if "no recorded arm64 application dex2oat invocation with the checked config's flags" not in message \
+            or "'--instruction-set-features=-lse'" not in message:
+        fail(f"a template that repeats an ISA flag must refuse and show both of its flags: {message}")
+
     # The flags that the config tells and no recorded invocation carries refuse the build, and the message
     # names both.
     for targets, wanted in (
