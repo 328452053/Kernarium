@@ -2444,8 +2444,7 @@ private:
             if (!other.has_value())
               continue;
             ++counts_.v2_lane_comparisons;
-            failure = lane_difference(test_case, reference, *other, *last,
-                                      options_.hold_reservation);
+            failure = lane_difference(test_case, reference, *other, *last);
             if (failure.has_value())
               break;
           }
@@ -2683,14 +2682,6 @@ private:
     compared_initial.access_fp_state();
     compared_expected.access_fp_state();
     compared_actual.access_fp_state();
-    /* With a reservation held, a store of the case tracks into the version
-     * slot of the case's own live monitor when their addresses hash to one,
-     * and the monitor's snapshot moves up with the slot (the monitor stays
-     * as it was otherwise): the version is a counter that only grows. */
-    if (options_.hold_reservation && compared_expected.exclusive_size != 0U &&
-        compared_actual.exclusive_version >=
-            compared_expected.exclusive_version)
-      compared_actual.exclusive_version = compared_expected.exclusive_version;
     const auto state_failure =
         test_case.validator == no_validator
             ? first_architecture_difference(compared_expected, compared_actual)
@@ -2743,8 +2734,7 @@ private:
    * them exactly, and the architectural state. */
   [[nodiscard]] static std::optional<std::string>
   lane_difference(const CorpusCase &test_case, Lane reference,
-                  const Outcome &expected, const Outcome &actual,
-                  bool reservation_held) {
+                  const Outcome &expected, const Outcome &actual) {
     const std::string against = "differs from the " +
                                 std::string{lane_name(reference)} + " lane: ";
     if (actual.event != expected.event)
@@ -2766,11 +2756,6 @@ private:
     auto right = actual.cpu;
     left.access_fp_state();
     right.access_fp_state();
-    /* The version of a live monitor only grows when a held reservation made
-     * the stores of the lane track (see check()). */
-    if (reservation_held && left.exclusive_size != 0U &&
-        right.exclusive_version >= left.exclusive_version)
-      right.exclusive_version = left.exclusive_version;
     if (const auto difference = first_architecture_difference(left, right))
       return against + *difference;
     return std::nullopt;
