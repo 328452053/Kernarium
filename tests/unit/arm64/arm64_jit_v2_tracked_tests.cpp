@@ -9,16 +9,20 @@
 #include "jit_test_support.hpp"
 #include "cpu/arm64/jit/jit_runtime_contract.hpp"
 #include "cpu/arm64/jit/v2/v2_compiler.hpp"
+#include "cpu/arm64/jit/v2/v2_exclusive.hpp"
 #include "cpu/arm64/jit/v2/v2_memory.hpp"
 #include "cpu/arm64/jit/v2/v2_runtime.hpp"
 #include "cpu/arm64/jit/v2/v2_unit.hpp"
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <memory>
 #include <span>
+#include <thread>
 #include <vector>
 
 using namespace uml::emulator::tests;
@@ -87,7 +91,8 @@ public:
 		    v2::UnitMode mode = v2::UnitMode::tracked,
 		    std::int64_t budget = v2::dispatch_budget)
 	{
-		const auto length = v2::unit_length(words);
+		const auto length =
+			v2::unit_length(words, mode == v2::UnitMode::tracked);
 		require(length != 0);
 		v2::UnitBuilder unit{unit_pc, length, false, mode};
 		v2::lower_unit(unit, std::span{words}.first(length));
@@ -354,6 +359,99 @@ void a_tracked_unit_ignores_the_store_bit_of_the_budget()
 	require_no_record(fixture, 0);
 }
 
+/* A fused load- and store-exclusive records the range of its store: a run of
+ * each size and order, and with the status in a frame register. */
+void a_fused_exclusive_run_records_its_store()
+{
+	Fixture fixture;
+	struct Case {
+		const char *what;
+		std::vector<std::uint32_t> words;
+		unsigned status;
+		std::uint64_t bytes;
+	};
+	const std::array cases{
+		Case{"ldxr, add, stxr", {0xc85f'7c25U, 0x9100'04a5U, 0xc806'7c25U}, 6, 8},
+		Case{"ldxr, stxr of a word", {0x885f'7c25U, 0x9100'04a5U, 0x8806'7c25U}, 6, 4},
+		Case{"ldaxr, stlxr", {0xc85f'fc25U, 0x9100'04a5U, 0xc806'fc25U}, 6, 8},
+		Case{"ldxr, stxr, the status in the frame",
+		     {0xc85f'7c25U, 0x9100'04a5U, 0xc812'7c25U}, 18, 8},
+		Case{"ldxp, stxp", {0xc87f'1c25U, 0xc826'1c25U}, 6, 16},
+	};
+	for (const auto &c : cases) {
+		fixture.reset();
+		auto cpu = state();
+		cpu.registers[1] = guest_base + 0x180;
+		cpu.registers[c.status] = 0x77;
+		std::uint64_t before = 0;
+		std::memcpy(&before, fixture.host + 0x180, sizeof(before));
+		require(v2::decode_exclusive_run(c.words, true).has_value());
+		const auto outcome = fixture.run(c.words, cpu);
+		require(outcome.event == Event::continued);
+		require(outcome.retired == c.words.size());
+		/* Alone in a thread, the store succeeds. */
+		require(cpu.registers[c.status] == 0);
+		for (std::size_t index = 0; index + 1 < c.words.size(); ++index)
+			require_no_record(fixture, index);
+		require_record(fixture, c.words.size() - 1, guest_base + 0x180, c.bytes);
+	}
+}
+
+/* A run whose status is the zero register cannot tell a store made from one
+ * that failed, and is the deferred words' in a tracked unit. */
+void a_run_with_no_status_is_not_fused_when_tracked()
+{
+	const std::vector<std::uint32_t> words{0xc85f'7c25U, 0x9100'04a5U,
+					       0xc81f'7c25U};	// stxr wzr, x5, [x1]
+	require(v2::decode_exclusive_run(words).has_value());
+	require(!v2::decode_exclusive_run(words, true).has_value());
+	require(v2::unit_length(words) == 3);
+	require(v2::unit_length(words, true) < 3);
+}
+
+/* A store-exclusive that fails wrote nothing: the range is recorded when the
+ * status is zero and only then, with another thread storing to the word. */
+void a_failed_store_exclusive_records_nothing()
+{
+	Fixture fixture;
+	const std::vector<std::uint32_t> words{0xc85f'7c25U, 0x9100'04a5U,
+					       0xc806'7c25U};
+	std::atomic<bool> stop{false};
+	auto *word = reinterpret_cast<std::atomic<std::uint64_t> *>(fixture.host + 0x180);
+	std::thread other{[&] {
+		std::uint64_t value = 1;
+		while (!stop.load(std::memory_order_relaxed)) {
+			word->store(value++, std::memory_order_relaxed);
+			for (int spin = 0; spin < 20; ++spin)
+				asm volatile("" ::: "memory");
+		}
+	}};
+	std::size_t made = 0;
+	std::size_t failed = 0;
+	const auto deadline =
+		std::chrono::steady_clock::now() + std::chrono::seconds(20);
+	while ((made < 20 || failed < 20) &&
+	       std::chrono::steady_clock::now() < deadline) {
+		fixture.stores.fill({});
+		auto cpu = state();
+		cpu.registers[1] = guest_base + 0x180;
+		cpu.registers[6] = 0x77;
+		const auto outcome = fixture.run(words, cpu);
+		require(outcome.event == Event::continued && outcome.retired == 3);
+		require(cpu.registers[6] == 0 || cpu.registers[6] == 1);
+		if (cpu.registers[6] == 0) {
+			++made;
+			require_record(fixture, 2, guest_base + 0x180, 8);
+		} else {
+			++failed;
+			require_no_record(fixture, 2);
+		}
+	}
+	stop.store(true);
+	other.join();
+	require(made != 0 && failed != 0);
+}
+
 } // namespace
 
 int main()
@@ -366,5 +464,8 @@ int main()
 	a_unit_of_sixty_four_stores_records_each_at_its_index();
 	a_store_that_is_not_made_records_nothing();
 	a_tracked_unit_ignores_the_store_bit_of_the_budget();
+	a_fused_exclusive_run_records_its_store();
+	a_run_with_no_status_is_not_fused_when_tracked();
+	a_failed_store_exclusive_records_nothing();
 	return 0;
 }

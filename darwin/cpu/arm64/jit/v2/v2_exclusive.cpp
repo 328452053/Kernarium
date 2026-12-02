@@ -193,7 +193,7 @@ void lower_deferred_exclusive(UnitBuilder &unit, std::uint32_t word,
 }
 
 std::optional<ExclusiveRun> decode_exclusive_run(
-	std::span<const std::uint32_t> words) noexcept
+	std::span<const std::uint32_t> words, bool tracked) noexcept
 {
 	if (words.size() < 2U)
 		return std::nullopt;
@@ -249,6 +249,11 @@ std::optional<ExclusiveRun> decode_exclusive_run(
 		return std::nullopt;
 	if (run.pair && (run.load_rt2 == run.base || run.load_rt2 == run.load_rt ||
 			 run.status == run.store_rt2))
+		return std::nullopt;
+
+	/* A tracked unit tells a store that was made from one that was not by
+	 * the status, which the zero register does not hold. */
+	if (tracked && run.status == 31U)
 		return std::nullopt;
 
 	/* The registers the interval reads and writes, in program order. */
@@ -441,6 +446,16 @@ void lower_exclusive_run(UnitBuilder &unit, std::span<const std::uint32_t> words
 	for (std::size_t index = 0; index < run.shadow_count; ++index)
 		if (run.shadows[index].written)
 			unit.store_guest(run.shadows[index].host, run.shadows[index].guest);
+	/* A tracked unit records the range written, when the status says it was:
+	 * a store-exclusive that failed wrote nothing. The status is read before
+	 * the record takes the scratch registers it may be held in. */
+	if (unit.tracking()) {
+		const auto failed = unit.emit_forward(
+			encode::compare_nonzero(host_of(run, run.status)),
+			FixupKind::condition19);
+		unit.record_store(store_index, run.bytes);
+		unit.bind_forward(failed);
+	}
 	unit.emit(encode::load_sp(t0, UML_V2_SLOT_CPU));
 	unit.emit(store_byte_zero(t0, exclusive_size_offset));
 	unit.emit(encode::store_x(31, t0, exclusive_key_offset));

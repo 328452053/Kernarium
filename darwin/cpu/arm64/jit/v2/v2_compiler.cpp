@@ -678,10 +678,11 @@ bool is_conditional_branch(std::uint32_t word) noexcept
 	return decoded && is_conditional(decoded->kind);
 }
 
-std::size_t unit_length(std::span<const std::uint32_t> words) noexcept
+std::size_t unit_length(std::span<const std::uint32_t> words,
+			bool tracked) noexcept
 {
 	/* A load-exclusive that begins an exclusive run is the unit of the run. */
-	if (const auto run = decode_exclusive_run(words))
+	if (const auto run = decode_exclusive_run(words, tracked))
 		return run->length;
 	std::size_t length = 0;
 	std::size_t conditionals = 0;
@@ -733,7 +734,7 @@ void lower_unit(UnitBuilder &unit,
 	 * that may need it. */
 	if (std::any_of(words.begin(), words.end(), may_need_fp))
 		unit.reserve_entry_test();
-	if (const auto run = decode_exclusive_run(words);
+	if (const auto run = decode_exclusive_run(words, unit.tracking());
 	    run && run->length == words.size()) {
 		lower_exclusive_run(unit, words, *run);
 		unit.finish();
