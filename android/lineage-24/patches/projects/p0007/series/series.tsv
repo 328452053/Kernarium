@@ -25,3 +25,4 @@ patch	CutoutSpecification-read-an-unparsable-specification-as-no-cutout.patch
 patch	Idmap2Service-sync-the-files-of-a-fabricated-overlay.patch
 patch	SystemConfig-read-Bluetooth-only-when-the-host-has-a-controller.patch
 patch	OverlayManagerService-take-the-display-edges-shape-the-host-states-a.patch
+patch	ActivityManager-start-home-once-a-user-with-no-credential-unlocks.patch

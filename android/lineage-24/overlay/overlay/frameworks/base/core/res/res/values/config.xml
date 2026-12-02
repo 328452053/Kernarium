@@ -10,6 +10,12 @@
          settings database is created. -->
     <bool name="config_disableLockscreenByDefault">false</bool>
 
+    <!-- The launcher is the first home activity of a user with no credential, which starts when
+         the user unlocks, after the screen is enabled; with no app window to put a wallpaper
+         behind, the window manager would wait for a wallpaper window until its 30 s boot timeout.
+         The wallpaper draws when the launcher does. -->
+    <bool name="config_checkWallpaperAtBoot">false</bool>
+
     <!-- The power manager's FaceDownDetector turns the screen off when the device is laid face
          down. While it is enabled it holds an accelerometer connection (every 200 ms, batched)
          for as long as the screen is on, whatever runs in the guest, so the host keeps reading its

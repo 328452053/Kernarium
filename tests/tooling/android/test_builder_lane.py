@@ -8941,6 +8941,55 @@ def verify_secondary_zygote_topic(android_root: Path) -> None:
             fail(f"the secondary zygote preload check accepts {label}")
 
 
+def added_text(patch: Path) -> str:
+    """The added lines of a patch file, one per line, without their plus signs."""
+    return "\n".join(
+        line[1:] for line in patch.read_text().splitlines() if line.startswith("+") and not line.startswith("+++")
+    )
+
+
+def home_after_unlock_problems(added: str) -> list[str]:
+    """What is wrong with the added text of the topic that starts the home activity of a user with no credential
+    once it unlocks: it holds only that user's home back, falls back to the stock start, completes the boot
+    itself, and unlocks nothing earlier than Android does."""
+    required = {
+        "the credential test": "mLockPatternUtils.isSecure(userId)",
+        "the guard against a user that is unlocked already": "FLAG_AND_UNLOCKED",
+        "the stock start for a failure to read the lock settings": "Unable to tell whether user",
+        "the gate of the home launch": "if (userId == mHomeAfterUnlockUserId.get()) return true;",
+        "the boot that completes without an activity": "mHandler.post(this::ensureBootCompleted);",
+        "the timeout that starts home anyway": "HOME_AFTER_UNLOCK_TIMEOUT_MS",
+        "the start at the unlock": "mInjector.startHomeAfterUnlock(userId);",
+        "the headless system user keeping the stock start": "!UserManager.isHeadlessSystemUserMode()",
+    }
+    problems = [f"the topic lacks {what}" for what, text in required.items() if text not in added]
+    for text in ("setAllowUserUnlocking(", "unlockUserKey", "maybeUnlockUser("):
+        if text in added:
+            problems.append(f"the topic touches the unlock itself ({text})")
+    return problems
+
+
+def verify_home_after_unlock_topic(android_root: Path) -> None:
+    """The frameworks/base topic that starts home once a user with no credential unlocks."""
+    patches = sorted(
+        (android_root / "patches/projects/p0007/series").glob("ActivityManager-start-home-once-a-user-*.patch")
+    )
+    if len(patches) != 1:
+        fail(f"p0007 has {len(patches)} start-home-after-unlock patches, not one")
+    added = added_text(patches[0])
+    problems = home_after_unlock_problems(added)
+    if problems:
+        fail("the home after unlock topic: " + "; ".join(problems))
+    for label, edited in (
+        ("a user with a credential held back", added.replace("mLockPatternUtils.isSecure(userId)", "false")),
+        ("a start without the timeout", added.replace("HOME_AFTER_UNLOCK_TIMEOUT_MS", "0")),
+        ("an unlock earlier than Android's", added + "\nsetAllowUserUnlocking(true);"),
+        ("a boot that waits for an activity", added.replace("mHandler.post(this::ensureBootCompleted);", "")),
+    ):
+        if edited == added or not home_after_unlock_problems(edited):
+            fail(f"the home after unlock check accepts {label}")
+
+
 DECODE_DELAYS_HEADER = "components/include/v4l2_codec2/components/DecodeDelays.h"
 DECODE_INTERFACE_SOURCE = "components/DecodeInterface.cpp"
 DECODE_INTERFACE_HEADER = "components/include/v4l2_codec2/components/DecodeInterface.h"
@@ -12442,6 +12491,7 @@ def main() -> None:
     verify_pinner_overlay(android_root)
     verify_wifi_network(android_root)
     verify_secondary_zygote_topic(android_root)
+    verify_home_after_unlock_topic(android_root)
     verify_decoder_output_delay_topic(android_root)
     verify_secure_element_topic(android_root)
     verify_reclaim_boot_apps(android_root)

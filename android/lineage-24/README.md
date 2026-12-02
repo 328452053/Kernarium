@@ -370,6 +370,9 @@ The product uses software KeyMint/gatekeeper, enforcing SELinux, no
 - First boot compiles nothing (`tools/precompile-first-boot-apps.py`).
 - Boot animation is disabled; RCU grace periods stay expedited until
   `sys.boot_completed`.
+- A user with no lockscreen credential gets the launcher as its first home
+  activity, which starts when the user unlocks (`p0007`); a user with a
+  credential keeps Settings' fallback home until the credential is entered.
 - Launchers set `androidboot.hw_timeout_multiplier` from vCPU count (3 at 6+,
   5 below, `darwin/device/block/android_boot.hpp`; vendor init defaults to 5)
   and replace the command line's fallback `androidboot.serialno=umlandroid17`
