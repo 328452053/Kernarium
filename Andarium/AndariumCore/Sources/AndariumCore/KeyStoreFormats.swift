@@ -217,7 +217,7 @@ struct KeyFileHeader: Equatable, Sendable {
 
 /// The recovery file: the master key under a key made from the code, and
 /// the escrow key pair made from the same code.
-enum KeyStoreRecovery {
+enum KeyStoreRecoveryFile {
     static let codeLength = 15
     static let nonceLength = 12
     static let recoveryInfo = Data("kernarium keystore recovery v1".utf8)

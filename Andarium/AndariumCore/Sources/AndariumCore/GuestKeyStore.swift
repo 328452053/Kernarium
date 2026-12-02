@@ -298,8 +298,8 @@ struct GuestKeyStore: Sendable {
             for key in keys { publicKeys.append(try chip.makeKey(tag: key.tag, role: key.role)) }
             // E5: the master key, the code, the escrow key, and the three files, created exclusively.
             master = entropy.bytes(32)
-            code = entropy.bytes(KeyStoreRecovery.codeLength)
-            guard let escrow = KeyStoreRecovery.escrowPublicKey(
+            code = entropy.bytes(KeyStoreRecoveryFile.codeLength)
+            guard let escrow = KeyStoreRecoveryFile.escrowPublicKey(
                 code: code, store: storeBytes, generation: UInt32(generation))
             else { throw KeyStoreError.readBackFailed }
             let sealedBytes = try sealedOrCodeFile(
@@ -308,15 +308,15 @@ struct GuestKeyStore: Sendable {
             let codeBytes = try sealedOrCodeFile(
                 .code, plaintext: code, storeBytes: storeBytes, generation: generation, keyID: keys[2].keyID,
                 publicKey: publicKeys[2])
-            let recoveryBytes = try KeyStoreRecovery.file(
+            let recoveryBytes = try KeyStoreRecoveryFile.file(
                 master: master, code: code, store: storeBytes, generation: UInt32(generation),
-                nonce: entropy.bytes(KeyStoreRecovery.nonceLength))
+                nonce: entropy.bytes(KeyStoreRecoveryFile.nonceLength))
             try create(sealedBytes, sealedName, op: op)
             try create(codeBytes, codeName, op: op)
             try create(recoveryBytes, recoveryName, op: op)
             // E6: read back, before anything depends on the files.
             try verifySealed(sealedName, tag: keys[0].tag, master: master)
-            guard let recovery = try read(recoveryName), KeyStoreRecovery.open(file: recovery, code: code) == master,
+            guard let recovery = try read(recoveryName), KeyStoreRecoveryFile.open(file: recovery, code: code) == master,
                 try read(codeName) == codeBytes
             else { throw KeyStoreError.readBackFailed }
             // E7: the index lists the generation.
@@ -438,7 +438,7 @@ struct GuestKeyStore: Sendable {
 
     private func resealOnce(code: Data, options: KeyStoreResealOptions) throws -> KeyStoreResealOutcome {
         if try readJournal() != nil { throw KeyStoreError.journalPending }
-        guard code.count == KeyStoreRecovery.codeLength else { throw KeyStoreError.wrongCode }
+        guard code.count == KeyStoreRecoveryFile.codeLength else { throw KeyStoreError.wrongCode }
         let index = try readIndex()
         // K1: which recovery file the code opens. Nothing is written.
         var candidates: [String] = []
@@ -458,7 +458,7 @@ struct GuestKeyStore: Sendable {
         for name in candidates {
             guard let file = try read(name) else { continue }
             anyFile = true
-            if let master = KeyStoreRecovery.open(file: file, code: code), let header = KeyFileHeader.parse(file) {
+            if let master = KeyStoreRecoveryFile.open(file: file, code: code), let header = KeyFileHeader.parse(file) {
                 opened = (name, header, master)
                 break
             }
@@ -468,8 +468,8 @@ struct GuestKeyStore: Sendable {
             throw KeyStoreError.damaged(opened.name)
         }
         let generation = Int(opened.header.generation)
-        guard let scalar = KeyStoreRecovery.escrowScalar(code: code, store: opened.header.store, generation: opened.header.generation),
-            let escrow = KeyStoreRecovery.escrowPublicKey(code: code, store: opened.header.store, generation: opened.header.generation)
+        guard let scalar = KeyStoreRecoveryFile.escrowScalar(code: code, store: opened.header.store, generation: opened.header.generation),
+            let escrow = KeyStoreRecoveryFile.escrowPublicKey(code: code, store: opened.header.store, generation: opened.header.generation)
         else { throw KeyStoreError.wrongCode }
         let existing: KeyStoreIndex.Generation?
         if let index {

@@ -71,12 +71,12 @@ struct KeyStoreFormatsTests {
     @Test func aRecoveryHeaderIs30BytesAndTheFileMatchesAnIndependentAESGCM() throws {
         let header = KeyFileHeader(kind: .recovery, store: Vector.storeBytes, generation: Vector.generation)
         #expect(header.encoded() == Vector.recoveryHeader && header.length == 30)
-        let file = try KeyStoreRecovery.file(
+        let file = try KeyStoreRecoveryFile.file(
             master: Vector.master, code: Vector.code, store: Vector.storeBytes, generation: Vector.generation,
             nonce: Vector.nonce)
         #expect(file == Vector.recoveryFile)
         #expect(file.count == 30 + 12 + 32 + 16)
-        #expect(KeyStoreRecovery.open(file: file, code: Vector.code) == Vector.master)
+        #expect(KeyStoreRecoveryFile.open(file: file, code: Vector.code) == Vector.master)
     }
 
     @Test func theIdentityIsReadFromTheFirstBytesAlone() {
@@ -99,33 +99,33 @@ struct KeyStoreFormatsTests {
 
     @Test func aRecoveryFileOpensOnlyWithItsCodeItsHeaderAndItsBytes() throws {
         let file = Vector.recoveryFile
-        #expect(KeyStoreRecovery.open(file: file, code: Vector.code) == Vector.master)
+        #expect(KeyStoreRecoveryFile.open(file: file, code: Vector.code) == Vector.master)
         var wrong = Vector.code
         wrong[14] ^= 1
-        #expect(KeyStoreRecovery.open(file: file, code: wrong) == nil)
+        #expect(KeyStoreRecoveryFile.open(file: file, code: wrong) == nil)
         // The header is authenticated: another generation's header over the same body is refused.
         var moved = file
         moved[26] = 4
-        #expect(KeyStoreRecovery.open(file: moved, code: Vector.code) == nil)
+        #expect(KeyStoreRecoveryFile.open(file: moved, code: Vector.code) == nil)
         // Every other byte of the body counts: nonce, ciphertext and tag.
         for index in stride(from: 30, to: file.count, by: 7) {
             var damaged = file
             damaged[index] ^= 0x80
-            #expect(KeyStoreRecovery.open(file: damaged, code: Vector.code) == nil, "byte \(index)")
+            #expect(KeyStoreRecoveryFile.open(file: damaged, code: Vector.code) == nil, "byte \(index)")
         }
-        #expect(KeyStoreRecovery.open(file: file.dropLast(), code: Vector.code) == nil)
-        #expect(KeyStoreRecovery.open(file: Vector.sealHeader, code: Vector.code) == nil)
+        #expect(KeyStoreRecoveryFile.open(file: file.dropLast(), code: Vector.code) == nil)
+        #expect(KeyStoreRecoveryFile.open(file: Vector.sealHeader, code: Vector.code) == nil)
     }
 
     @Test func theRecoveryKeyAndTheEscrowKeyComeFromTheCodeWithDistinctInfoAndTheStoresSalt() {
-        let key = KeyStoreRecovery.recoveryKey(code: Vector.code, store: Vector.storeBytes, generation: Vector.generation)
+        let key = KeyStoreRecoveryFile.recoveryKey(code: Vector.code, store: Vector.storeBytes, generation: Vector.generation)
         #expect(key.withUnsafeBytes { Data($0) } == Vector.recoveryKey)
-        let other = KeyStoreRecovery.recoveryKey(code: Vector.code, store: Vector.storeBytes, generation: 4)
+        let other = KeyStoreRecoveryFile.recoveryKey(code: Vector.code, store: Vector.storeBytes, generation: 4)
         #expect(other.withUnsafeBytes { Data($0) } != Vector.recoveryKey)
-        let escrow = KeyStoreRecovery.escrowScalar(code: Vector.code, store: Vector.storeBytes, generation: Vector.generation)
+        let escrow = KeyStoreRecoveryFile.escrowScalar(code: Vector.code, store: Vector.storeBytes, generation: Vector.generation)
         #expect(escrow?.counter == 0 && escrow?.scalar == Vector.escrowScalar)
         #expect(
-            KeyStoreRecovery.escrowPublicKey(code: Vector.code, store: Vector.storeBytes, generation: Vector.generation)
+            KeyStoreRecoveryFile.escrowPublicKey(code: Vector.code, store: Vector.storeBytes, generation: Vector.generation)
                 == Vector.escrowPublic)
     }
 
@@ -148,19 +148,19 @@ struct KeyStoreFormatsTests {
             return Data(bytes)
         }
         let valid = Data(repeating: 0x11, count: 32)
-        let order = KeyStoreRecovery.order
+        let order = KeyStoreRecoveryFile.order
         // Zero, the order, above it and all-ones are not scalars; the next one is.
         let candidates = [Data(count: 32), order, plusOne(order), Data(repeating: 0xff, count: 32), valid]
-        let found = KeyStoreRecovery.firstScalar { counter in candidates[Int(counter)] }
+        let found = KeyStoreRecoveryFile.firstScalar { counter in candidates[Int(counter)] }
         #expect(found?.counter == 4 && found?.scalar == valid)
         // The ends are in: 1 and the order minus one.
-        #expect(KeyStoreRecovery.isValidScalar(Data(count: 31) + Data([1])))
-        #expect(KeyStoreRecovery.isValidScalar(minusOne(order)))
-        #expect(!KeyStoreRecovery.isValidScalar(order))
-        #expect(!KeyStoreRecovery.isValidScalar(Data(count: 32)))
-        #expect(!KeyStoreRecovery.isValidScalar(Data(count: 31)))
+        #expect(KeyStoreRecoveryFile.isValidScalar(Data(count: 31) + Data([1])))
+        #expect(KeyStoreRecoveryFile.isValidScalar(minusOne(order)))
+        #expect(!KeyStoreRecoveryFile.isValidScalar(order))
+        #expect(!KeyStoreRecoveryFile.isValidScalar(Data(count: 32)))
+        #expect(!KeyStoreRecoveryFile.isValidScalar(Data(count: 31)))
         // No counter gives one: the derivation fails (never, with a real hash).
-        #expect(KeyStoreRecovery.firstScalar { _ in Data(count: 32) } == nil)
+        #expect(KeyStoreRecoveryFile.firstScalar { _ in Data(count: 32) } == nil)
     }
 
     @Test func theGuestsKeysDifferByLabelGenerationAndStore() {

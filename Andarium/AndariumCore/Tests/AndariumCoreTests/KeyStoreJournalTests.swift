@@ -28,7 +28,7 @@ private func recoveryCode(_ directory: URL, _ chip: SoftChipKeys) throws -> Data
     let header = try #require(KeyFileHeader.parse(file))
     let plain = try chip.decrypt(Data(file.dropFirst(header.length)), tag: try #require(entry.code).tag)
     #expect(plain.prefix(32) == Data(SHA256.hash(data: file.prefix(header.length))))
-    return Data(plain.suffix(KeyStoreRecovery.codeLength))
+    return Data(plain.suffix(KeyStoreRecoveryFile.codeLength))
 }
 
 /// The master key, opened through the `seal` key the way a start does.
@@ -80,10 +80,10 @@ private func expectLocked(
     let master = try masterKey(directory, chip)
     let code = try recoveryCode(directory, chip)
     let recovery = try Data(contentsOf: directory.appendingPathComponent(entry.recoveryFile))
-    #expect(KeyStoreRecovery.open(file: recovery, code: code) == master, sourceLocation: sourceLocation)
+    #expect(KeyStoreRecoveryFile.open(file: recovery, code: code) == master, sourceLocation: sourceLocation)
     let storeBytes = try #require(KeyStoreName.storeBytes(locked.store))
     #expect(
-        KeyStoreRecovery.escrowPublicKey(code: code, store: storeBytes, generation: UInt32(locked.generation))
+        KeyStoreRecoveryFile.escrowPublicKey(code: code, store: storeBytes, generation: UInt32(locked.generation))
             == KeyStoreHex.decode(entry.escrowPublicKey), sourceLocation: sourceLocation)
     let listing = names(directory)
     #expect(!listing.contains(KeyStoreName.journalFile), sourceLocation: sourceLocation)
@@ -359,7 +359,7 @@ private func lockRow(_ done: [KeyStoreKills.Call]) -> String {
         let world = try await KeyStoreWorld.make()
         defer { world.cleanUp() }
         // Another store's file under that very name, with a header that says so.
-        let other = try KeyStoreRecovery.file(
+        let other = try KeyStoreRecoveryFile.file(
             master: Data(count: 32), code: Data(count: 15), store: Data(repeating: 7, count: 16), generation: 1,
             nonce: Data(count: 12))
         try other.write(to: world.directory.appendingPathComponent(taken))
@@ -991,7 +991,7 @@ private func lockRow(_ done: [KeyStoreKills.Call]) -> String {
             op: .lock, id: "0123456789abcdef", store: "11111111-1111-4111-8111-111111111111", generation: 1,
             owned: [.file(own)], snapshot: .init(id: UUID().uuidString.lowercased(), name: "x"))
         try journal.encoded().write(to: world.directory.appendingPathComponent(KeyStoreName.journalFile))
-        let bytes = try KeyStoreRecovery.file(
+        let bytes = try KeyStoreRecoveryFile.file(
             master: Data(count: 32), code: Data(count: 15), store: try #require(KeyStoreName.storeBytes(store)),
             generation: 1, nonce: Data(count: 12))
         try bytes.write(to: world.directory.appendingPathComponent(own))
@@ -1024,7 +1024,7 @@ private func lockRow(_ done: [KeyStoreKills.Call]) -> String {
             owned: [.file(own)])
         try journal.encoded().write(to: world.directory.appendingPathComponent(KeyStoreName.journalFile))
         // Same store, generation 1.
-        try KeyStoreRecovery.file(
+        try KeyStoreRecoveryFile.file(
             master: Data(count: 32), code: Data(count: 15), store: try #require(KeyStoreName.storeBytes("11111111-1111-4111-8111-111111111111")),
             generation: 1, nonce: Data(count: 12)).write(to: world.directory.appendingPathComponent(own))
         let report = try world.plainStore().recover()
