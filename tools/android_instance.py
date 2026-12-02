@@ -505,13 +505,24 @@ def apply(
         with installation_lock(instance):
             _revalidate(instance, decision)
             return _apply(instance, release, decision, now=now)
+    _refuse_locked(instance)
     return _apply(instance, release, decision, now=now)
 
 
+def _refuse_locked(instance: Path) -> None:
+    """Refuse a folder that holds a guest locked with Andarium's key store.
+    A start decided on an unlocked folder; a restore may have put a locked
+    installation there since, and these tools must not touch it."""
+    reason = locked_folder(instance)
+    if reason is not None:
+        raise InstanceError(reason)
+
+
 def _revalidate(instance: Path, decision: Decision) -> None:
-    """Refuse a create or restore whose ground has changed since it was
-    decided, before it deletes anything. A reset is the person's explicit
-    request and deletes whatever is there."""
+    """Refuse a reset, create or restore whose ground has changed since it
+    was decided, before it deletes anything. A reset is the person's explicit
+    request and deletes whatever is there, except a locked installation."""
+    _refuse_locked(instance)
     if decision.action == "create" and (instance / DATA_DISK).is_file():
         raise InstanceError(
             "a data disk appeared while this start waited for the installation "

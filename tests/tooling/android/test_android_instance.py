@@ -527,6 +527,70 @@ class InstanceFiles(unittest.TestCase):
             self.assertFalse(identity.exists(), "the reset left the identity a start made meanwhile")
             self.assertTrue((instance / android_instance.LOCK_FILE).exists(), "the lock file was removed")
 
+    def test_an_apply_refuses_a_folder_that_became_locked_after_it_was_decided(self) -> None:
+        # A restore can put a locked installation at the path between the plan
+        # and the apply, or while the apply waits for the installation lock: the
+        # mutation boundary checks again, so no action deletes or rewrites it.
+        layouts = {
+            "schema 3 record": {
+                "data.img": b"locked guest data",
+                "instance.json": b'{"schema": 3, "key_store": {"store": "x"}}',
+                "keystore.json": b"{}",
+            },
+            "key files beside an ordinary record": {
+                "data.img": b"locked guest data",
+                "keystore.json": b"{}",
+            },
+        }
+        for layout, locked_files in layouts.items():
+            for action in ("reset", "create", "restore", "boot", "update", "retry"):
+                with self.subTest(f"{action}: {layout}"), tempfile.TemporaryDirectory(
+                    prefix="android-instance-"
+                ) as temporary:
+                    instance = Path(temporary) / "instance"
+                    target = release("rel-a", 100, "a" * 64)
+                    self.apply(instance, target)
+                    (instance / "data.img").write_bytes(b"unlocked guest data")
+                    decision = android_instance.Decision(action, "decided on the unlocked folder")
+                    for name, content in locked_files.items():
+                        (instance / name).write_bytes(content)
+                    before = {entry.name: entry.read_bytes() for entry in instance.iterdir()}
+                    with self.assertRaises(android_instance.InstanceError) as raised:
+                        android_instance.apply(instance, target, decision, now=lambda: NOW)
+                    self.assertEqual(str(raised.exception), android_instance.LOCKED_MESSAGE)
+                    self.assertEqual({entry.name: entry.read_bytes() for entry in instance.iterdir()}, before)
+
+    def test_an_apply_waiting_for_the_lock_sees_a_folder_locked_meanwhile(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="android-instance-") as temporary:
+            instance = Path(temporary) / "instance"
+            target = release("rel-a", 100, "a" * 64)
+            self.apply(instance, target)
+            (instance / "data.img").write_bytes(b"unlocked guest data")
+            reset = android_instance.Decision("reset", "decided before the restore")
+            holding = threading.Event()
+
+            def restore_locked_installation() -> None:
+                descriptor = os.open(instance / android_instance.LOCK_FILE, os.O_RDWR | os.O_CREAT, 0o600)
+                try:
+                    fcntl.flock(descriptor, fcntl.LOCK_EX)
+                    holding.set()
+                    time.sleep(0.3)
+                    (instance / "data.img").write_bytes(b"locked guest data")
+                    (instance / "keystore.json").write_bytes(b"{}")
+                finally:
+                    os.close(descriptor)
+
+            restorer = threading.Thread(target=restore_locked_installation)
+            restorer.start()
+            self.assertTrue(holding.wait(10))
+            try:
+                with self.assertRaises(android_instance.InstanceError):
+                    android_instance.apply(instance, target, reset, now=lambda: NOW)
+            finally:
+                restorer.join()
+            self.assertEqual((instance / "data.img").read_bytes(), b"locked guest data")
+            self.assertTrue((instance / "keystore.json").exists())
+
     def test_the_lock_is_waited_for_with_a_limit_and_is_reentrant(self) -> None:
         with tempfile.TemporaryDirectory(prefix="android-instance-") as temporary:
             instance = Path(temporary) / "instance"
