@@ -291,6 +291,14 @@ show the end screen and require reopening the app.
   (`GamepadProtocol`) exposing connected controllers (DualSense, DualShock 4,
   Xbox, generic HID) with rumble/light/player LEDs; button presses wake a
   self-suspended guest.
+- **Key store wire.** The guest's key HALs and bootstrap talk to the host
+  over vsock 700 (KeyMint), 702 (Weaver), 703 (fingerprint) and 704
+  (bootstrap) in KNKS frames (`GuestKeyStoreProtocol`; the time bounds, the one
+  bootstrap connection per boot, the bounded restart and the one answer per
+  re-key record are `GuestKeyStoreRules`). The golden file
+  `tests/unit/andarium/fixtures/keystore-golden.txt` is the whole contract: its
+  layouts, routes, frames and rejects are read by the Swift tests and by
+  `keystore_protocol_tests.cpp`, and the guest's code is built against it.
 - **Bluetooth controller and LE switch.** `AndariumCore` implements a bounded,
   hostile-guest-safe LE controller and ATT bridge over vsock 5561
   (`HciController`, `BluetoothBridge`, `BluetoothWire`, salted static random
