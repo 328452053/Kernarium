@@ -226,6 +226,34 @@ void test_every_guest_writes_its_dirty_pages_back_soon()
 		"an informational invocation was given guest sysctls");
 }
 
+void test_the_argument_count_guard_covers_every_appended_argument()
+{
+	/* The policy appends up to eleven arguments (ten with the write-back
+	 * pair on arm64, one more on the macOS x86-64 slice), so a caller's
+	 * count must leave room for eleven before the final count stops fitting
+	 * the kernel entry's int. */
+	constexpr int most = std::numeric_limits<int>::max();
+	require(uml::emulator::maximum_appended_arguments() == 11,
+		"the appended-argument allowance does not count the write-back pair");
+	require(uml::emulator::argument_count_fits(most - 11),
+		"the largest count that leaves room for every default was refused");
+	require(!uml::emulator::argument_count_fits(most - 10),
+		"a count that overflows once every default is appended was accepted");
+	require(!uml::emulator::argument_count_fits(-1),
+		"a negative argument count was accepted");
+
+	/* What a bare launch really appends stays inside the allowance. */
+	const char *bare[]{"uml-test"};
+	const auto options = uml::emulator::prepare_emulator_options(
+		1, bare, "/tmp/rootfs.erofs");
+	require(options.valid &&
+		static_cast<int>(options.arguments.size()) - 1 <=
+			uml::emulator::maximum_appended_arguments(),
+		"a bare launch appended more arguments than the guard allows for");
+	require(static_cast<int>(options.arguments.size()) - 1 >= 9,
+		"a bare launch appended fewer arguments than the guard assumes");
+}
+
 void test_x86_64_kernel_memory_accounting_policy()
 {
 #if DARWIN_UML_X86_64_USERSPACE_ONLY
@@ -1207,6 +1235,7 @@ int main()
 		test_defaults_and_engine_selection();
 		test_explicit_defaults_are_preserved();
 		test_every_guest_writes_its_dirty_pages_back_soon();
+		test_the_argument_count_guard_covers_every_appended_argument();
 		test_x86_64_kernel_memory_accounting_policy();
 		test_guest_memory_budget_matches_kernel_memparse();
 		test_gadget_cache_budget_option();

@@ -312,22 +312,33 @@ std::size_t configured_guest_memory_bytes(
 	return bytes;
 }
 
+int maximum_appended_arguments() noexcept
+{
+	/* ubd0c, root, rootfstype, two consoles, mem, umid, uml_dir and, on the
+	 * macOS x86-64 slice, cgroup.memory, plus the write-back policy's. */
+	constexpr int fixed = 9;
+	return fixed +
+		static_cast<int>(::uml::block::guest_writeback_arguments.size());
+}
+
+bool argument_count_fits(int argc) noexcept
+{
+	return argc >= 0 &&
+		argc <= std::numeric_limits<int>::max() - maximum_appended_arguments();
+}
+
 EmulatorOptions prepare_emulator_options(
 	int argc, const char *const argv[], std::string_view rootfs)
 {
 	EmulatorOptions prepared;
-	/* Policy can append at most nine kernel arguments. Keep the final argc
-	 * representable by the fixed-width kernel entry ABI before allocating or
-	 * inspecting a caller-supplied vector. */
-	constexpr int maximum_appended_arguments = 9;
-	if (argc < 0 ||
-	    argc > std::numeric_limits<int>::max() - maximum_appended_arguments ||
-	    (argc != 0 && argv == nullptr)) {
+	/* Keep the final argc representable by the fixed-width kernel entry ABI
+	 * before allocating or inspecting a caller-supplied vector. */
+	if (!argument_count_fits(argc) || (argc != 0 && argv == nullptr)) {
 		prepared.valid = false;
 		return prepared;
 	}
 	prepared.arguments.reserve(static_cast<std::size_t>(argc) +
-		static_cast<std::size_t>(maximum_appended_arguments));
+		static_cast<std::size_t>(maximum_appended_arguments()));
 	for (int index = 0; index < argc; ++index) {
 		if (argv[index] == nullptr) {
 			prepared.valid = false;
