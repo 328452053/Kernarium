@@ -16,7 +16,10 @@ namespace uml::cpu::arm64::jit::v2 {
  * through the guest map (the pinned registers, SP's slot and the frame). The
  * guest's NZCV is the host's and its FP environment is live in the host's
  * registers (the dispatcher activates it), so a compare, a conditional
- * select and a status that saturates need nothing of their own.
+ * select and a status that saturates need nothing of their own. FJCVTZS and
+ * FCADD, FCMLA are the host's own words where it has FEAT_JSCVT and FEAT_FCMA;
+ * FJCVTZS is followed by the correction of its flags for a subnormal operand
+ * where the host's word needs one (the host characterization says).
  */
 struct FpForm final {
 	/* Which field of the word names a general register: the source (Rn) or
@@ -31,6 +34,9 @@ struct FpForm final {
 	 * needs only the guest's vectors. Only the words decode_fp() proves
 	 * environment-free say false; one it cannot classify is a user. */
 	bool real_fp_env{true};
+	/* FJCVTZS on a host whose own word sets the flags wrongly for a
+	 * subnormal operand: the unit corrects them after it. */
+	bool correct_subnormal_flags{};
 };
 
 /* The form of `word` when v2 lowers it. The decision is the legacy backend's

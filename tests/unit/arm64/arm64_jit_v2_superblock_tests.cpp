@@ -453,17 +453,17 @@ void the_superblock_counts_follow_the_interior_conditionals()
 	auto cpu = looping_state();
 	cpu.registers[9] = 1;
 	{
-		/* The branch is the unit's last instruction: the CLREX after it is
-		 * not lowered, and the SVC is a unit of its own. */
-		const std::vector<std::uint32_t> words{add_imm(0, 0, 1),
-						       add_imm(0, 0, 2), cbz(9, 40),
-						       clrex, svc};
+		/* The branch is the unit's last instruction, the sixty-fourth, and
+		 * the SVC is a unit of its own. */
+		std::vector<std::uint32_t> words(63, add_imm(0, 0, 1));
+		words.push_back(cbz(9, 40));
+		words.push_back(svc);
 		const auto result = both(words, cpu);
 		require(result.v2.v2_counts.units == 2 &&
 			result.v2.v2_counts.superblock_units == 0 &&
 			result.v2.v2_counts.superblock_entries == 0 &&
 			result.v2.v2_counts.superblock_retired == 0);
-		require(result.v2.v2_counts.retired == 4);
+		require(result.v2.v2_counts.retired == 65);
 	}
 	{
 		const std::vector<std::uint32_t> words{add_imm(0, 0, 1), cbz(9, 40),
@@ -479,8 +479,9 @@ void the_superblock_counts_follow_the_interior_conditionals()
 	{
 		/* A loop inside a unit that holds nothing else is no superblock; a
 		 * loop after a conditional is. */
-		const std::vector<std::uint32_t> loop{
-			sub_imm(3, 3, 1), add_imm(0, 0, 1), cbnz(3, -2), clrex, svc};
+		std::vector<std::uint32_t> loop(61, add_imm(0, 0, 1));
+		loop.insert(loop.end(),
+			    {sub_imm(3, 3, 1), add_imm(0, 0, 1), cbnz(3, -2), svc});
 		auto state = cpu;
 		state.registers[3] = 3;
 		const auto result = both(loop, state);

@@ -352,9 +352,11 @@ void an_interior_store_entry_is_ordinary_code()
 		require(status == 31U || failed.cpu.registers[status] == 1U);
 		require(slot_value(failed, c.shape->size) ==
 			(c.memory_ok & mask_of(c.shape->size)));
-		require(failed.v2_counts.zero_length == 1);
-		/* The system call after the store is v2's own unit. */
-		require(failed.v2_counts.guest_instructions == 1);
+		/* The store-exclusive is a unit of its own, the dispatcher's word,
+		 * and so is the system call after it. */
+		require(failed.v2_counts.zero_length == 0);
+		require(failed.v2_counts.guest_instructions == 2);
+		require(failed.v2_counts.terminals == 1);
 
 		/* A reservation taken by a load of its own: it succeeds. */
 		const auto &passed = runs[1].v2;
@@ -363,7 +365,9 @@ void an_interior_store_entry_is_ordinary_code()
 		const auto expected = store_rt == 31U ? 0U : 0x77U;
 		require(slot_value(passed, c.shape->size) == expected);
 		require(passed.cpu.exclusive_size == 0U);
-		require(passed.v2_counts.zero_length >= 1);
+		require(passed.v2_counts.zero_length == 0);
+		/* The load of its own and the store-exclusive. */
+		require(passed.v2_counts.terminals == 2);
 	}
 }
 
@@ -475,6 +479,53 @@ void a_discarded_run_restores_its_registers_and_flags()
 	require_fused(runs[1].v2);
 }
 
+/* A discarded run is re-executed from its load, so what it wrote is observable
+ * only to a word of the run that reads it before the run writes it again: an
+ * early side exit reads the registers and the flags the run's later words
+ * set. The run branches on a register and on Z before its own words write
+ * them, then writes both, then leaves on the register it wrote: the guest must
+ * take the same branches the second time as the first, which the registers and
+ * the flags restored from CpuState give it. */
+void a_discarded_run_restores_what_its_words_read_again()
+{
+	constexpr unsigned out_register = 8;
+	constexpr unsigned out_flags = 10;
+	constexpr unsigned out_taken = 12;
+	std::vector<std::uint32_t> words(14, system_call);
+	const std::array<std::uint32_t, 8> run{
+		load_exclusive(3, false, 3, 1),
+		compare_branch(true, false, 6, out_register - 1),   // cbz x6, out_register
+		branch_condition(eq, out_flags - 2),                 // b.eq out_flags
+		add_sub_register(true, true, true, 6, 3, 4),         // subs x6, x3, x4
+		compare_branch(true, false, 6, out_taken - 4),       // cbz x6, out_taken
+		store_exclusive(3, false, 5, 7, 1),
+		compare_branch(false, true, 5, -6),
+		system_call};
+	std::copy(run.begin(), run.end(), words.begin());
+	words[out_register] = add_sub_immediate(true, false, false, 0, 0, 1);
+	words[out_flags] = add_sub_immediate(true, false, false, 0, 0, 4);
+	words[out_taken] = add_sub_immediate(true, false, false, 0, 0, 2);
+	/* Only the three add words are followed by their own system call. */
+	words[out_register + 1U] = system_call;
+	words[out_flags + 1U] = system_call;
+	words[out_taken + 1U] = system_call;
+	auto cpu = start({{0, 0x100U}, {1, slot}, {4, 0x77U}, {6, 0x5555U}, {7, 0x99U}});
+	cpu.nzcv = 0;
+	const auto runs = sequence(words, {{0x77U, 0, cpu}, {0x77U, 0, cpu}});
+	for (const auto &pair : runs) {
+		const auto &result = pair.v2;
+		require(result.event == Event::system_call);
+		/* x3 equals x4: the subtraction is zero and sets Z, the second
+		 * branch is taken, and the guest then leaves on it, from the load,
+		 * with the register and the flags the run found. */
+		require(result.cpu.registers[0] == 0x102U);
+		require(result.cpu.registers[6] == 0U);
+		require(result.executed == pair.legacy.executed);
+		require(result.v2_counts.terminals >= 1);
+		require_fused(result);
+	}
+}
+
 /* The rollback leaves for the terminal exit with the CpuState's own address in
  * the scratch register that names a guest address in a refill. That exit's
  * record is terminal-only, so the refill gives it the terminal exit whatever
@@ -537,11 +588,13 @@ void a_run_beyond_the_scratch_registers_declines()
 		require(slot_value(result, 2) == 0x1239U);
 		require(result.v2_counts.refused == 0);
 	}
-	/* The run is the legacy path's from its load: v2 compiled none of it
-	 * but the system call after it. */
-	require(runs[0].v2.v2_counts.units == 1);
-	require(runs[0].v2.v2_counts.guest_instructions == 1);
-	require(runs[0].v2.v2_counts.zero_length >= 1);
+	/* The run is no run: the load and the store-exclusive are each the
+	 * dispatcher's, the word between them is a unit with the store, and
+	 * nothing of it is the legacy backend's. */
+	require(runs[0].v2.v2_counts.units == 3);
+	require(runs[0].v2.v2_counts.guest_instructions == 5);
+	require(runs[0].v2.v2_counts.zero_length == 0);
+	require(runs[0].v2.v2_counts.terminals == 2);
 }
 
 /* The registers of the guest map that the frame holds, in every place a run
@@ -753,14 +806,17 @@ void a_fused_run_ends_the_whole_monitor()
 		require(result.event == Event::system_call);
 		require(result.cpu.exclusive_size == 0U && result.cpu.exclusive_key == 0U);
 		require(slot_value(result, 2) == marker);
-		require(result.v2_counts.terminals == 0);
+		/* The first load-exclusive leaves for the dispatcher, the run does
+		 * not. */
+		require(result.v2_counts.terminals == 1);
 		require(result.v2_counts.refused == 0);
 	}
-	/* The first load-exclusive is the legacy path's; the branch, the run
-	 * that follows it and the system call are v2's, the run in the
-	 * tracked variant that the load-exclusive's reservation calls for. */
-	require(runs[0].v2.v2_counts.zero_length == 1);
-	require(runs[0].v2.v2_counts.guest_instructions == 7);
+	/* The first load-exclusive is a unit of its own, the dispatcher's word;
+	 * the branch, the run that follows it and the system call are v2's too,
+	 * the run in the tracked variant that the load-exclusive's reservation
+	 * calls for. */
+	require(runs[0].v2.v2_counts.zero_length == 0);
+	require(runs[0].v2.v2_counts.guest_instructions == 8);
 	require(runs[0].v2.v2_counts.tracked == 1);
 	require(runs[1].v2.v2_counts.units == 0);
 }
@@ -832,11 +888,13 @@ void a_clrex_ends_the_reservation()
 			require(result.cpu.registers[1] == 1U && result.cpu.registers[2] == 2U);
 			require(result.v2_counts.refused == 0);
 		}
-		/* The load-exclusive and the CLREX stay on the legacy path; the
-		 * two adds and the system call are one unit. */
+		/* The load-exclusive is a unit of its own, the dispatcher's word;
+		 * the CLREX is a unit of its own; the two adds and the system call
+		 * are one unit. */
 		if (!tracked) {
-			require(runs[0].v2.v2_counts.zero_length == 2);
-			require(runs[0].v2.v2_counts.guest_instructions == 3);
+			require(runs[0].v2.v2_counts.zero_length == 0);
+			require(runs[0].v2.v2_counts.guest_instructions == 5);
+			require(runs[0].v2.v2_counts.units == 3);
 		}
 		require(runs[1].v2.v2_counts.units == 0);
 	}
@@ -1897,6 +1955,7 @@ int main(int argc, char **argv)
 	ROW(a_recursive_lock_makes_progress);
 	ROW(the_incoming_flags_reach_a_side_exit);
 	ROW(a_discarded_run_restores_its_registers_and_flags);
+	ROW(a_discarded_run_restores_what_its_words_read_again);
 	ROW(a_rollback_is_the_terminal_exit_with_the_cpu_address_mapped);
 	ROW(a_run_beyond_the_scratch_registers_declines);
 	ROW(the_registers_the_frame_holds_in_a_run);

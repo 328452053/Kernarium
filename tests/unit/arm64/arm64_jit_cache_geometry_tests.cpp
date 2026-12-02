@@ -5,6 +5,7 @@
 #include "cpu/arm64/jit/jit_linking.hpp"
 #include "cpu/arm64/jit/v2/v2_fixups.hpp"
 #include "cpu/arm64/jit/v2/v2_indirect.hpp"
+#include "cpu/arm64/jit/v2/v2_links.hpp"
 #include "cpu/arm64/jit/v2/v2_patch_table.hpp"
 #include "cpu/arm64/jit/v2/v2_runtime.hpp"
 #include "require.hpp"
@@ -754,7 +755,7 @@ void the_v2_geometry_keeps_the_total_and_leaves_the_legacy_geometry_alone()
 					v2::IndirectTable::allocation_bytes() +
 					v2::site_capacity(v2_geometry.arena_bytes) *
 						sizeof(v2::MemSite) +
-					sizeof(v2::RuntimeContext),
+					v2::funded_context_bytes,
 			"the v2 tables are not charged");
 	}
 }
@@ -827,7 +828,7 @@ void the_v2_total_charges_the_context_and_the_stub_records()
 		"the v2 total does not grow with the arena by the records' bytes");
 	/* And the context is in it, whatever the arena. */
 	require(arm64::jit_v2_total_bytes(small) - small.total_bytes() >=
-			sizeof(v2::RuntimeContext) +
+			v2::funded_context_bytes +
 				v2::site_capacity(small.arena_bytes) *
 					sizeof(v2::MemSite),
 		"the context and the table of the stubs' records are not charged");
@@ -840,9 +841,11 @@ void the_v2_total_charges_the_context_and_the_stub_records()
 void the_budgets_that_fund_v2_are_pinned_in_bytes()
 {
 	namespace v2 = ::uml::cpu::arm64::jit::v2;
-	/* The budgets below include the executor's context and the record of a
-	 * stub; a change of either moves them, and they are pinned again then. */
-	static_assert(sizeof(v2::RuntimeContext) == 13'512U &&
+	/* The budgets below include the executor's context as it was funded and
+	 * the record of a stub; a change of either moves them, and they are
+	 * pinned again then. The context has grown since, and the executor's
+	 * compile arena pays for it, so no budget moved. */
+	static_assert(v2::funded_context_bytes == 13'512U &&
 			      sizeof(v2::MemSite) == 24U,
 		      "the pinned budgets depend on these sizes");
 	const auto funded = [](std::size_t total) {
@@ -917,6 +920,59 @@ void a_tight_cap_is_pinned_in_bytes()
  * rebalance go together: the indirect-link records of a set are three records
  * of 72 bytes with their indexes, which pay the doubled saved words of the set
  * and more, and neither half alone fits the bytes the legacy geometry had. */
+/* The context of the v2 backend has grown past the bytes the budgets were
+ * derived with (v2::funded_context_bytes): what the units' builder holds for
+ * a prefix re-lower and the records of a stage's pointers. The v2 executor's
+ * compile arena is smaller by that much and the accounted bytes, the arena,
+ * the tables and the region are what they were at every budget. */
+void the_context_growth_is_paid_by_the_compile_arena()
+{
+	namespace v2 = ::uml::cpu::arm64::jit::v2;
+	constexpr auto growth =
+		sizeof(v2::RuntimeContext) - v2::funded_context_bytes;
+	require(arm64::jit_v2_compile_arena_bytes() ==
+			arm64::compile_arena_bytes - growth,
+		"the v2 compile arena is not the legacy one less the growth");
+	require(arm64::jit_v2_compile_arena_bytes() >=
+			arm64::compile_arena_bytes / 2U,
+		"the context growth takes more than half of the compile arena");
+	constexpr std::size_t allowance = 64U;
+	std::size_t checked = 0;
+	for (unsigned executors = 1; executors <= 8; ++executors) {
+		for (const std::size_t cap : {256U * mib, 32U * mib}) {
+			const auto minimum = arm64::minimum_jit_cache_budget(executors);
+			for (std::size_t total = minimum;
+			     total <= minimum + executors * 48U * mib;
+			     total += executors * 4093U * 16U) {
+				const auto legacy = arm64::derive_jit_cache_geometry(
+					total, executors, cap);
+				if (!legacy.valid())
+					continue;
+				const auto v2_geometry =
+					arm64::rebalance_jit_cache_geometry_for_v2(legacy);
+				if (!v2_geometry.valid())
+					continue;
+				++checked;
+				/* The context counts as it was funded, whole. */
+				const auto tables =
+					arm64::jit_v2_tables(v2_geometry.arena_bytes);
+				require(arm64::jit_v2_total_bytes(v2_geometry) ==
+						v2_geometry.total_bytes() +
+							sizeof(v2::LinkState) +
+							v2::PatchTable::allocation_bytes(
+								tables.units, tables.edges) +
+							v2::IndirectTable::allocation_bytes() +
+							v2::funded_context_bytes +
+							v2::site_capacity(v2_geometry.arena_bytes) *
+								sizeof(v2::MemSite) +
+							9U * allowance,
+					"a v2 executor is accounted for more than its funded bytes");
+			}
+		}
+	}
+	require(checked > 100, "the scan checked too few budgets");
+}
+
 void the_phone_geometry_is_pinned_per_executor_count()
 {
 	struct Row final {
@@ -925,28 +981,31 @@ void the_phone_geometry_is_pinned_per_executor_count()
 		std::size_t legacy_total;
 		std::size_t legacy_executable;
 		std::size_t v2_arena;
+		/* What the v2 executor is accounted at: unchanged by the growth
+		 * of its context, which its compile arena pays. */
+		std::size_t v2_total;
 	};
 	/* One whole budget of 272 MiB. */
 	const std::array<Row, 8> whole{{
-		{1u, 272u, 268'424'344U, 202'964'992U, 119'341'056U},
-		{2u, 272u, 140'312'536U, 106'479'616U, 62'538'751U},
-		{3u, 272u, 92'951'832U, 65'126'400U, 38'682'624U},
-		{4u, 272u, 69'269'656U, 52'133'888U, 30'572'544U},
-		{5u, 272u, 55'047'000U, 39'714'816U, 23'463'551U},
-		{6u, 272u, 45'588'888U, 31'457'280U, 18'643'967U},
-		{7u, 272u, 38'816'408U, 29'392'896U, 17'183'423U},
-		{8u, 272u, 33'739'288U, 24'952'832U, 14'581'760U},
+		{1u, 272u, 268'424'344U, 202'964'992U, 119'341'056U, 268'407'384U},
+		{2u, 272u, 140'312'536U, 106'479'616U, 62'538'751U, 140'312'512U},
+		{3u, 272u, 92'951'832U, 65'126'400U, 38'682'624U, 92'937'688U},
+		{4u, 272u, 69'269'656U, 52'133'888U, 30'572'544U, 69'256'728U},
+		{5u, 272u, 55'047'000U, 39'714'816U, 23'463'551U, 55'045'520U},
+		{6u, 272u, 45'588'888U, 31'457'280U, 18'643'967U, 45'576'928U},
+		{7u, 272u, 38'816'408U, 29'392'896U, 17'183'423U, 38'814'248U},
+		{8u, 272u, 33'739'288U, 24'952'832U, 14'581'760U, 33'713'912U},
 	}};
 	/* The budget each executor count has on the phone. */
 	const std::array<Row, 8> per_count{{
-		{1u, 160u, 164'945'624U, 114'425'856U, 67'163'583U},
-		{2u, 192u, 98'355'160U, 69'844'992U, 41'435'136U},
-		{3u, 224u, 76'174'616U, 58'163'200U, 34'095'104U},
-		{4u, 256u, 65'067'480U, 48'463'872U, 28'430'783U},
-		{5u, 272u, 55'047'000U, 39'714'816U, 23'463'551U},
-		{6u, 272u, 45'588'888U, 31'457'280U, 18'643'967U},
-		{7u, 304u, 43'618'840U, 29'736'960U, 17'645'568U},
-		{8u, 304u, 37'941'464U, 28'622'848U, 16'728'064U},
+		{1u, 160u, 164'945'624U, 114'425'856U, 67'163'583U, 164'944'456U},
+		{2u, 192u, 98'355'160U, 69'844'992U, 41'435'136U, 98'351'576U},
+		{3u, 224u, 76'174'616U, 58'163'200U, 34'095'104U, 76'153'880U},
+		{4u, 256u, 65'067'480U, 48'463'872U, 28'430'783U, 65'054'216U},
+		{5u, 272u, 55'047'000U, 39'714'816U, 23'463'551U, 55'045'520U},
+		{6u, 272u, 45'588'888U, 31'457'280U, 18'643'967U, 45'576'928U},
+		{7u, 304u, 43'618'840U, 29'736'960U, 17'645'568U, 43'613'464U},
+		{8u, 304u, 37'941'464U, 28'622'848U, 16'728'064U, 37'920'408U},
 	}};
 	for (const auto *table : {&whole, &per_count}) {
 		for (const auto &row : *table) {
@@ -958,6 +1017,10 @@ void the_phone_geometry_is_pinned_per_executor_count()
 			const auto v2_geometry = arm64::rebalance_jit_cache_geometry_for_v2(legacy);
 			require(v2_geometry.valid() && v2_geometry.arena_bytes == row.v2_arena,
 				"the v2 arena of a phone budget moved");
+			/* The accounted bytes are what they were before the context
+			 * grew: its compile arena pays for the growth. */
+			require(arm64::jit_v2_total_bytes(v2_geometry) == row.v2_total,
+				"the accounted bytes of a v2 executor moved");
 			/* Net memory is zero or less, in the accounted bytes and in the
 			 * executable memory. */
 			require(arm64::jit_v2_total_bytes(v2_geometry) <= legacy.total_bytes(),
@@ -1080,6 +1143,7 @@ void the_v2_link_table_accounts_no_more_than_the_quarter_did()
 int main()
 {
 	try {
+		the_context_growth_is_paid_by_the_compile_arena();
 		geometry_respects_every_supported_executor_count();
 		representative_geometry_remains_stable_and_bounded();
 		saved_words_are_charged_by_set_and_the_arena_takes_the_rest();

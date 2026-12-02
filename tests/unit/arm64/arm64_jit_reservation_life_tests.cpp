@@ -163,6 +163,9 @@ constexpr std::uint32_t body = 0x9100'0400U;     // add x0, x0, #1
 constexpr std::uint32_t attempt = 0x9100'04c6U;  // add x6, x6, #1
 constexpr std::uint32_t add_w2 = 0x1100'0442U;   // add w2, w2, #1
 constexpr std::uint32_t svc = 0xd400'0001U;
+/* msr fpcr, xzr: a word that ends a unit of the default backend without a
+ * link, so that a long body is more than one dispatch. */
+constexpr std::uint32_t msr_fpcr_xzr = 0xd51b'441fU;
 constexpr std::uint32_t ret = 0xd65f'03c0U;
 constexpr std::uint32_t cmp_x6_6 = 0xf100'18dfU; // cmp x6, #6
 [[nodiscard]] constexpr std::uint32_t cbnz_w(unsigned rt, int words)
@@ -274,14 +277,19 @@ void repeat(Units &units, std::uint32_t word, unsigned count)
 }
 
 /* A load-exclusive, `body` instructions, one store-exclusive (status in w5,
- * r3) and the SVC. */
-[[nodiscard]] Units sequence(Isa isa, unsigned body)
+ * r3) and the SVC. A nonzero `boundary` makes the A64 body word of that index
+ * a word that ends the dispatch: the default backend runs a chain of its
+ * units in one dispatch otherwise, and a long pair has no point between its
+ * words at which another vCPU can act. */
+[[nodiscard]] Units sequence(Isa isa, unsigned body, unsigned boundary = 0)
 {
 	Units units;
 	switch (isa) {
 	case Isa::a64:
 		units.push_back(a64::ldxr);
 		repeat(units, a64::body, body);
+		if (boundary != 0)
+			units[1U + boundary] = a64::msr_fpcr_xzr;
 		units.insert(units.end(), {a64::stxr, a64::svc});
 		break;
 	case Isa::a32:
@@ -1411,7 +1419,8 @@ void a_write_in_an_exempt_pair_is_noticed(Isa isa, unsigned long generation,
 	constexpr std::uint32_t holder_entry = 0x400U;
 	constexpr std::uint32_t writer_entry = 0xe00U;
 	Region region{generation, code_base};
-	write(region, isa, sequence(isa, learn ? 300 : 8), holder_entry);
+	write(region, isa, sequence(isa, learn ? 300 : 8, learn ? 150 : 0),
+	      holder_entry);
 	Units store;
 	switch (isa) {
 	case Isa::a64:
