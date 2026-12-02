@@ -2342,6 +2342,97 @@ class VerdictBoundaryTests(unittest.TestCase):
         launch.assert_not_called()
         self.assert_lock_free()
 
+    def test_a_host_that_follows_one_that_finished_is_adopted_without_a_stall(self) -> None:
+        # Rule (R3): the host the watch followed said it finished, and the
+        # device shows another host's heartbeat from then on, one that beats
+        # (the first host's replacement, started by a `start`). A read of the
+        # other host is a read that said nothing about the first, so its
+        # finished verdict is not given while those reads last: the verdict
+        # that dropped at every read also cleared the other host's candidate,
+        # and the watch never followed it, until it ended blind after
+        # WATCH_UNKNOWN_LIMIT. The watch follows the other host once its beat
+        # has advanced between two reads, and ends only on request.
+        first = dict(self.state, finished=True)
+        began = self.clock.monotonic()
+        limit = began + automation.WATCH_UNKNOWN_LIMIT + 600
+        reads = []
+
+        def device(*args, **kwargs):
+            reads.append(self.clock.monotonic())
+            if len(reads) == 1:
+                return dict(first)
+            return {"nonce": "other-launch", "started": 49_000.0,
+                    "time": 50_000.0 + self.clock.monotonic() - began,
+                    "deadline": 99_999.0, "finished": False}
+        watch = automation.Watch(self.options, clock=self.clock)
+        # (the bound of the probe stops a watch that does not end by itself)
+        self.clock.hooks.append(
+            lambda clock: watch.stop.set() if clock.monotonic() > limit else None)
+        with mock.patch.object(automation, "host_state", device), \
+                mock.patch.object(automation, "end_host") as end, \
+                mock.patch.object(automation, "launch_host") as launch:
+            result = watch.run()
+        self.assertEqual(result, 0)
+        self.assertGreater(self.clock.monotonic(), limit)
+        self.assertTrue(watch.adopted)
+        self.assertEqual(watch.observer.nonce, "other-launch")
+        self.assertEqual(watch.observer.blind_for(), 0)
+        end.assert_not_called()
+        launch.assert_not_called()
+        self.assert_lock_free()
+
+    def replacement_over(self, answers):
+        """The watch (its host's supervisor gone, the way a watch that follows
+        a host sees it) over a device whose reads are answered by
+        `answers(number)`: the state it shows, or None for a read that
+        fails. The reads are counted from 1, those of the launch lock's
+        recheck among them. The start it makes is refused for good, which ends
+        the watch at once: (the exit status, starts made, hosts ended)."""
+        first = dict(self.state, finished=True)
+        limit = self.clock.monotonic() + 2 * automation.WATCH_UNKNOWN_LIMIT
+        reads = [0]
+
+        def device(*args, **kwargs):
+            reads[0] += 1
+            shown = answers(reads[0], first)
+            return None if shown is None else dict(shown)
+        watch = automation.Watch(self.options, clock=self.clock)
+        # (the bound of the probe stops a watch that does not end by itself)
+        self.clock.hooks.append(
+            lambda clock: watch.stop.set() if clock.monotonic() > limit else None)
+        with mock.patch.object(automation, "host_state", device), \
+                mock.patch.object(watch, "end_all",
+                                  return_value=automation.ENDED) as ended, \
+                mock.patch.object(
+                    automation, "launch_host",
+                    side_effect=automation.LaunchRefused("synthetic", permanent=True)
+                ) as started:
+            result = watch.run()
+        self.assert_lock_free()
+        return result, started.call_count, ended.call_count
+
+    def test_a_host_that_finished_is_replaced_whatever_reads_failed_after_it(self) -> None:
+        # Rule (R3): the snapshot that says the host finished is a verdict
+        # while the reads after it fail: the read under the launch lock, which
+        # reaches the host once the failures pass, decides. Here the second
+        # and third reads fail and the fourth shows the host finished, which
+        # the recheck takes under the lock; the replacement follows, as it does
+        # for a host whose reads never fail, and the reads that fail from then
+        # on do not matter.
+        def answers(number, first):
+            return first if number in (1, 4) else None
+        self.assertEqual(self.replacement_over(answers),
+                         (automation.EXIT_WATCH_GAVE_UP, 1, 1))
+
+    def test_a_host_that_finished_is_replaced_when_reads_alternate_after_it(self) -> None:
+        # Rule (R3): the same, with reads that work and fail by turns from the
+        # fourth on: the read that works is the recheck's or the loop's, and
+        # either way the host that finished is retired, once.
+        def answers(number, first):
+            return first if number == 1 or (number >= 4 and number % 2 == 0) else None
+        self.assertEqual(self.replacement_over(answers),
+                         (automation.EXIT_WATCH_GAVE_UP, 1, 1))
+
     def test_an_approval_failure_in_the_last_launch_is_latched_without_a_heartbeat(self) -> None:
         # Rule (R1, the reviewer's final probe): the last launch's own log says
         # the device asked and nobody answered. The watch records that whether
@@ -4791,6 +4882,65 @@ class StopRaceTests(unittest.TestCase):
                 self.assertLessEqual(taken, automation.WATCH_STOP_BOUND)
                 self.assertLess(taken, automation.WATCH_END_WAIT)
 
+    def end_time_in_report(self, report_takes: float, stalled: bool, arrives: str) -> float:
+        """Seconds from a request to end to the exit of a watch whose loop has
+        not turned for WATCH_LOOP_STUCK: the watchdog's verdict is `stuck`, and
+        the request comes while its first report runs, as it begins or as it
+        ends. The report takes `report_takes` and does return unless `stalled`;
+        every other step (the notice, the record) never answers. The watch
+        leaves with status 0: it ended on request."""
+        clock = ManualClock()
+        stamp = automation.LoopStamp(clock)
+        arrived: list[float] = []
+        left: list[float] = []
+        codes: list[int] = []
+
+        class Stalling(automation.Restarter):
+            def bounded(inner, work, wait=None):
+                budget = automation.WATCH_DOG_WRITE_WAIT if wait is None else wait
+                first = inner.steps == 0
+                inner.steps += 1
+                if first and arrives == "begins":
+                    arrived.append(clock.monotonic())
+                    self.stop.set()
+                if first and not stalled:
+                    clock.advance(report_takes)
+                    result = True
+                else:
+                    clock.advance(budget)
+                    result = False
+                if first and arrives == "ends":
+                    arrived.append(clock.monotonic())
+                    self.stop.set()
+                return result
+        restarter = Stalling(
+            self.options, self.watch, clock=clock, stop=self.stop,
+            execute=lambda *what: self.calls.append(("exec", *what)),
+            leave=lambda code: (codes.append(code), left.append(clock.monotonic())))
+        restarter.steps = 0
+        clock.advance(automation.WATCH_LOOP_STUCK + 1)
+        verdict = automation.Watchdog(stamp, self.stop, restarter).verdict()
+        self.assertEqual(verdict[0], "stuck")
+        restarter(*verdict)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(codes, [0])
+        self.assertEqual(len(left), 1)
+        return left[0] - arrived[0]
+
+    def test_a_request_during_the_report_of_a_stuck_loop_ends_the_watch_within_the_bound(self) -> None:
+        # Rule: a request to end that comes while the watchdog makes its first
+        # report of a stuck loop (the log and the record stalled for ever) is
+        # met by the end that replaces the start again: the watch is gone
+        # within WATCH_STOP_BOUND of the request, whether it came as the
+        # report began or as it ended, and nothing was started.
+        for report_takes, stalled in ((0, True), (automation.WATCH_DOG_WRITE_WAIT - 0.01, False)):
+            for arrives in ("begins", "ends"):
+                with self.subTest(stalled=stalled, arrives=arrives):
+                    self.stop.clear()
+                    taken = self.end_time_in_report(report_takes, stalled, arrives)
+                    self.assertLessEqual(taken, automation.WATCH_STOP_BOUND)
+                    self.assertLess(taken, automation.WATCH_END_WAIT)
+
 
 class PromptSignalTests(unittest.TestCase):
     """The pieces of the watch that a stalled start or a signal depends on."""
@@ -4905,8 +5055,64 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(commands[1][1], "-ax")
 
 
+# The report of a stuck loop, made in a process whose log (stderr) is a pipe
+# that nobody reads and that has room for the notice lines and not for the
+# stacks of its many threads. The line printed to stdout is what the process
+# knows when the report is over.
+STACK_REPORTER = """
+import importlib.util, os, sys, threading
+spec = importlib.util.spec_from_file_location("ipad_automation", sys.argv[1])
+a = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(a)
+a.WATCH_DOG_WRITE_WAIT = 0.3
+ready, hold = threading.Barrier(41), threading.Event()
+def deep(depth):
+    if depth:
+        return deep(depth - 1)
+    ready.wait()
+    hold.wait(60)
+for _ in range(40):
+    threading.Thread(target=deep, args=(60,), daemon=True).start()
+ready.wait()
+restarter = a.Restarter(None, None, execute=lambda *what: None,
+                        leave=lambda code: None)
+restarter.report(700, "stuck")
+os.write(1, b"report over, silent=%d\\n" % restarter.silent)
+os._exit(0)
+"""
+
+
 class SafeLogTests(unittest.TestCase):
     """A log on the volume that is stuck does not hold back the watchdog."""
+
+    def test_the_stacks_of_a_stuck_loop_cannot_hold_the_whole_process(self) -> None:
+        # Rule: the stacks are written like any line of the log, which lets
+        # the other threads run while the write waits: a log that takes the
+        # notice and not the stacks leaves the watchdog its bounded step, and
+        # with it the end of the watch. (faulthandler's dump holds the whole
+        # process while its write waits.)
+        reader, writer = os.pipe()
+        self.addCleanup(os.close, reader)
+        os.set_blocking(writer, False)
+        try:
+            while True:
+                os.write(writer, b"x" * 4096)
+        except BlockingIOError:
+            pass
+        os.read(reader, 8192)  # room for the notice lines, not for the stacks
+        os.set_blocking(writer, True)
+        child = subprocess.Popen(
+            [sys.executable, "-c", STACK_REPORTER, str(SCRIPT)],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=writer)
+        os.close(writer)
+        try:
+            output, _ = child.communicate(timeout=20)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.communicate()
+            self.fail("the report of a stuck loop held the whole process while "
+                      "its log did not take the stacks")
+        self.assertEqual(output, b"report over, silent=1\n")
 
     def test_nothing_a_stalled_log_does_holds_back_the_end_or_the_start(self) -> None:
         # Rule: the notice, the stacks and the flush go to the log in a helper

@@ -90,14 +90,15 @@ what it could not establish and ends with a status of its own.
 
 - A host serves when its heartbeat advances between two reads, and a serving
   host is never stopped or restarted. A host is dead when its heartbeat says
-  it finished, or when 3 reads in a row all worked and all showed the same
-  beat, the last one started 20 s after the first one ended (5 s once its
-  supervisor ended or xcodebuild started the runner again), or when one
-  command has run longer than 30 minutes and than the process that sent it
-  waits for. A read's time is when it started, so a late delivery of an old
-  beat is not silence; a read that fails or shows another host's beat is
-  unknown and starts the count again, whether the watch has run for a day or
-  has just started, and a sleep of the Mac does the same. A host's heartbeat
+  it finished (unless the latest read showed another host's beat, which is
+  followed once it advances), or when 3 reads in a row all worked and all
+  showed the same beat, the last one started 20 s after the first one ended
+  (5 s once its supervisor ended or xcodebuild started the runner again), or
+  when one command has run longer than 30 minutes and than the process that
+  sent it waits for. A read's time is when it started, so a late delivery of
+  an old beat is not silence; a read that fails or shows another host's beat
+  is unknown and starts the count again, whether the watch has run for a day
+  or has just started, and a sleep of the Mac does the same. A host's heartbeat
   cannot be read for 15 minutes: the watch ends with status 7 and the state
   cannot-observe, having replaced nothing. A device that never had a host
   (nothing to read) is one it cannot tell: `start` makes the first.
@@ -2449,7 +2450,13 @@ class HostObserver:
         state = self.state
         reason = None
         extra = {}
-        if state.get("finished"):
+        # A snapshot that says the host finished is a verdict, whatever reads
+        # failed since (the recheck under the launch lock reads again), except
+        # while the latest read showed another host's beat that is followed
+        # once it advances: a verdict then is dropped at its recheck, and
+        # drops that host's candidate with it, so it is never followed.
+        contested = self.unknown_since is not None and self.candidate is not None
+        if state.get("finished") and not contested:
             if state.get("time", 0) >= state.get("deadline", 0) - WATCH_GONE_AGE:
                 reason = "the host reached its lifetime"
             else:
@@ -3443,16 +3450,22 @@ def recent_reexecs(now):
 
 
 def dump_stacks():
-    """The stacks of all threads, to stderr: faulthandler's, which writes
-    without the interpreter's help (a thread blocked in a system call shows its
-    Python frames), or the interpreter's own where stderr has no descriptor."""
-    try:
-        faulthandler.dump_traceback(file=sys.stderr, all_threads=True)
-        return
-    except (AttributeError, ValueError, OSError):
-        pass
+    """The stacks of all threads, to the log: each frame by file, line and
+    function (a thread blocked in a system call still has its Python frames,
+    and nothing here reads a file). They are written as any line is, which lets
+    the other threads run while a write waits: faulthandler's dump holds the
+    whole process while it writes, so a log that does not take it (a stalled
+    volume, a full pipe) would hold the watchdog that must end the watch."""
+    names = {thread.ident: thread.name for thread in threading.enumerate()}
     for ident, frame in sys._current_frames().items():
-        log(f"thread {ident}:\n" + "".join(traceback.format_stack(frame)).rstrip())
+        frames = []
+        while frame is not None:
+            code = frame.f_code
+            frames.append(f'  File "{code.co_filename}", line {frame.f_lineno}, '
+                          f"in {code.co_name}")
+            frame = frame.f_back
+        log(f"thread {ident} ({names.get(ident, 'unknown')}), most recent call "
+            "first:\n" + "\n".join(frames))
 
 
 class Watchdog(threading.Thread):
