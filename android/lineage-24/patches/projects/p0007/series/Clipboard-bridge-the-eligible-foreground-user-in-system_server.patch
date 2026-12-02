@@ -8,9 +8,9 @@ Subject: [PATCH] Clipboard: bridge the eligible foreground user in
  .../clipboardoverlay/ClipboardListener.java   |   2 +-
  .../server/clipboard/ClipboardService.java    |  70 +-
  .../KernariumClipboardEligibility.java        |  39 +
- .../clipboard/KernariumClipboardMonitor.java  | 792 ++++++++++++++++++
+ .../clipboard/KernariumClipboardMonitor.java  | 813 ++++++++++++++++++
  .../clipboard/KernariumClipboardWire.java     | 195 +++++
- 5 files changed, 1094 insertions(+), 4 deletions(-)
+ 5 files changed, 1115 insertions(+), 4 deletions(-)
  create mode 100644 services/core/java/com/android/server/clipboard/KernariumClipboardEligibility.java
  create mode 100644 services/core/java/com/android/server/clipboard/KernariumClipboardMonitor.java
  create mode 100644 services/core/java/com/android/server/clipboard/KernariumClipboardWire.java
@@ -220,10 +220,10 @@ index 0000000000000000000000000000000000000000..c2ace1bff74a719c87a4afc179467d97
 +}
 diff --git a/services/core/java/com/android/server/clipboard/KernariumClipboardMonitor.java b/services/core/java/com/android/server/clipboard/KernariumClipboardMonitor.java
 new file mode 100644
-index 0000000000000000000000000000000000000000..e0e8548c7693516c2e9271e4318b23b6e6e1d7ca
+index 0000000000000000000000000000000000000000..a29c33a548dbf3d0e02d4f804007611a35c4ae65
 --- /dev/null
 +++ b/services/core/java/com/android/server/clipboard/KernariumClipboardMonitor.java
-@@ -0,0 +1,792 @@
+@@ -0,0 +1,813 @@
 +// SPDX-License-Identifier: Apache-2.0
 +package com.android.server.clipboard;
 +
@@ -310,6 +310,9 @@ index 0000000000000000000000000000000000000000..e0e8548c7693516c2e9271e4318b23b6
 +    private long mSeq;
 +    private long mEligibilityGeneration = 1;
 +    private long mDeferred = NONE;
++    // A sequence stays deferred for reconciliation after a reset. This flag
++    // tracks whether its release is still due on the current connection.
++    private boolean mReleasePending;
 +    private boolean mBridgeLast;
 +    private int mEligLast = INELIGIBLE;
 +    private Mutation mSlot;
@@ -364,7 +367,7 @@ index 0000000000000000000000000000000000000000..e0e8548c7693516c2e9271e4318b23b6
 +            return;
 +        }
 +        mContext.getSystemService(KeyguardManager.class).addKeyguardLockedStateListener(
-+                mEvents::post, locked -> refreshEligibility());
++                mEvents::post, this::refreshEligibility);
 +        mContext.getContentResolver().registerContentObserver(
 +                Settings.Secure.getUriFor(Settings.Secure.USER_SETUP_COMPLETE), false,
 +                new ContentObserver(mEvents) {
@@ -574,6 +577,7 @@ index 0000000000000000000000000000000000000000..e0e8548c7693516c2e9271e4318b23b6
 +            if (snapshot.eligibility() == ELIGIBLE && fits) {
 +                flags = (flags & ~RELEASE) | DEFERRED;
 +                mDeferred = sequence;
++                mReleasePending = true;
 +            }
 +        } else if (clipState == EMPTY) {
 +            reason = CLEARED;
@@ -683,27 +687,41 @@ index 0000000000000000000000000000000000000000..e0e8548c7693516c2e9271e4318b23b6
 +
 +    // G14. Only this row reopens eligibility and releases a deferred report.
 +    private void refreshEligibility() {
++        refreshEligibility(false);
++    }
++
++    private void refreshEligibility(boolean notifiedLocked) {
 +        int eligibility = eligibilityOf(mUser, mSetupComplete);
-+        Frame state;
++        if (notifiedLocked && eligibility == ELIGIBLE) {
++            // Preserve a delivered lock even if it was followed by an unlock
++            // before this turn. An unlock must still agree with the live guard.
++            eligibility = LOCKED;
++        }
++        Frame state = null;
 +        Snapshot release = null;
 +        synchronized (mLock) {
-+            if (mEligibility == eligibility) {
-+                return;
-+            }
++            boolean changed = mEligibility != eligibility;
 +            mEligibility = eligibility;
-+            ++mEligibilityGeneration;
++            if (changed) {
++                ++mEligibilityGeneration;
++            }
 +            if (mLink != Link.OPEN) {
 +                return;
 +            }
-+            if (eligibility != ELIGIBLE && mConnection.defer(eligibility, mSeq)) {
-+                mDeferred = mSeq;
++            if (changed) {
++                if (eligibility != ELIGIBLE && mConnection.defer(eligibility, mSeq)) {
++                    mDeferred = mSeq;
++                    mReleasePending = true;
++                }
++                state = state(STATE);
 +            }
-+            state = state(STATE);
-+            if (eligibility == ELIGIBLE && mDeferred == mSeq) {
++            if (eligibility == ELIGIBLE && mReleasePending && mDeferred == mSeq) {
 +                release = new Snapshot(mSeq, mStore.clip(mUser), mEligLast, false);
 +            }
 +        }
-+        queue(state);
++        if (state != null) {
++            queue(state);
++        }
 +        if (release != null && mLink == Link.OPEN) {
 +            queue(report(release, RELEASE));
 +        }
@@ -732,6 +750,7 @@ index 0000000000000000000000000000000000000000..e0e8548c7693516c2e9271e4318b23b6
 +            mBridgeLast = false;
 +            mEligLast = SWITCHING;
 +            mDeferred = NONE;
++            mReleasePending = false;
 +            mSlot = null;
 +        }
 +    }
@@ -762,6 +781,8 @@ index 0000000000000000000000000000000000000000..e0e8548c7693516c2e9271e4318b23b6
 +            if (connection != null) {
 +                reset(connection);
 +            }
++        } else if ((frame.flags & RELEASE) != 0 && frame.id == mDeferred) {
++            mReleasePending = false;
 +        }
 +    }
 +
