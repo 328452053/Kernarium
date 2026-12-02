@@ -1066,17 +1066,20 @@ final class LiveRuntime: RuntimeDriver {
     /// (`android_host_features`): a vibrator, on a device with haptics, a
     /// device orientation to follow, where the guest follows it, a magnetic
     /// field, on a device that can give one, a 120 Hz display, where the
-    /// person asked for it and the screen can show it, and Bluetooth, where
-    /// the run asked for it (`BluetoothStart`).
+    /// person asked for it and the screen can show it, Bluetooth, where the
+    /// run asked for it (`BluetoothStart`), and the clipboard, where the run
+    /// copies text (`ClipboardSync`): a run states it once, and every boot of
+    /// the run carries it alike.
     nonisolated static func hostFeatures(
         hapticsAvailable: Bool, followsDeviceOrientation: Bool = false, compassAvailable: Bool = false,
-        highRefresh: Bool = false, bluetooth: Bool = false
+        highRefresh: Bool = false, bluetooth: Bool = false, clipboard: Bool = false
     ) -> UInt32 {
         (hapticsAvailable ? UInt32(KERNARIUM_RUNTIME_ANDROID_HOST_HAPTICS) : 0)
             | (followsDeviceOrientation ? UInt32(KERNARIUM_RUNTIME_ANDROID_HOST_ORIENTATION) : 0)
             | (compassAvailable ? UInt32(KERNARIUM_RUNTIME_ANDROID_HOST_COMPASS) : 0)
             | (highRefresh ? UInt32(KERNARIUM_RUNTIME_ANDROID_HOST_HIGH_REFRESH) : 0)
             | (bluetooth ? UInt32(KERNARIUM_RUNTIME_ANDROID_HOST_BLUETOOTH) : 0)
+            | (clipboard ? UInt32(KERNARIUM_RUNTIME_ANDROID_HOST_CLIPBOARD) : 0)
     }
 
     /// The camera mode the boot request states. iOS may have changed the
