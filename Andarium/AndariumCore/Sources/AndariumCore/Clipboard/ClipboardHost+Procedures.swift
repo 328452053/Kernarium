@@ -284,8 +284,18 @@ extension ClipboardHost {
             || snapshot.readCount != iosMark
     }
 
-    /// K7: Left Control down, V down, V up, Left Control up, delivered directly.
+    /// Whether Android holds a modifier, which is the person's: Control, Shift, Option or Meta.
+    var androidHoldsModifier: Bool { androidDown.contains { (0xE0...0xE7).contains($0) } }
+
+    /// K7: Left Control down, V down, V up, Left Control up, delivered directly. Android's modifiers are the
+    /// person's: Control+V on top of one is another shortcut, and the Control up would release a Control the
+    /// person still holds. The paste is not made then, and the person is told (K8).
     func injectPaste() {
+        guard !androidHoldsModifier else {
+            trace("K7 refused")
+            failed()
+            return
+        }
         trace("K7")
         deliver(KeyEvent(usage: ClipboardKeys.leftControl, pressed: true))
         deliver(KeyEvent(usage: ClipboardKeys.v, pressed: true))
