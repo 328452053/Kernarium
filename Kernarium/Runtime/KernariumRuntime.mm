@@ -15,6 +15,9 @@
 #include "KernariumGuestTimeZone.hpp"
 #include "KernariumHostFeatures.hpp"
 #include "KernariumImageBoot.hpp"
+#if DARWIN_UML_X86_64_USERSPACE_ONLY && DARWIN_UML_X86_64_JIT
+#include "KernariumImageJitReservation.hpp"
+#endif
 #if KERNARIUM_RUNTIME_ANDROID_GUEST
 #include "KernariumIdentity.hpp"
 #endif
@@ -75,6 +78,9 @@
 #include "options.hpp"
 #include "start_refusal.hpp"
 #include "runtime/execution_engine.hpp"
+#if DARWIN_UML_X86_64_USERSPACE_ONLY
+#include "runtime/context.hpp"
+#endif
 #include "runtime/guest_hold_participant.hpp"
 #include "runtime/guest_memory_budget.hpp"
 #include "runtime/memory_pressure_response.hpp"
@@ -2355,6 +2361,9 @@ private:
 };
 
 constexpr std::uint64_t mebibyte = 1024ULL * 1024ULL;
+#if DARWIN_UML_X86_64_USERSPACE_ONLY && DARWIN_UML_X86_64_JIT
+kernarium::imagejit::Reservation imageJitReservation;
+#endif
 
 /* The host GPU's budget for a guest of `guestMemoryMiB` and
  * `guestProcessorCount` vCPUs with the launch parameters `boot` states, which
@@ -2372,11 +2381,20 @@ uml::emulator::GpuBudgetPlan planGpuBudget(
     const kernarium_runtime_boot* boot,
     std::uint32_t guestMemoryMiB,
     std::uint32_t guestProcessorCount,
-    bool usesPreparedJitMemory)
+    bool usesPreparedJitMemory
+#if DARWIN_UML_X86_64_USERSPACE_ONLY && DARWIN_UML_X86_64_JIT
+    , std::size_t reservedJitBytes = 0
+#endif
+    )
 {
     std::uint64_t unusedJitMemory = 0;
     if (!usesPreparedJitMemory)
+#if DARWIN_UML_X86_64_USERSPACE_ONLY && DARWIN_UML_X86_64_JIT
+        unusedJitMemory = kernarium::imagejit::charge(
+            uml::runtime::prepared_jit_region_bytes(), reservedJitBytes);
+#else
         unusedJitMemory = uml::runtime::prepared_jit_region_bytes();
+#endif
     auto plan = uml::emulator::plan_gpu_budget(
         static_cast<std::uint64_t>(guestMemoryMiB) * mebibyte,
         /* The host sets the limit; a launch states neither it nor the
@@ -2495,7 +2513,11 @@ std::size_t readyJitCacheBudget(
     return 0;
 }
 
+#if DARWIN_UML_X86_64_USERSPACE_ONLY
+int runGuest(
+#else
 int runtimeRun(
+#endif
     KernariumMetalView view,
     const kernarium_runtime_boot* boot)
 {
@@ -2867,9 +2889,22 @@ int runtimeRun(
 #endif
         const PublishNetworkCounts publishedCounts {network};
         auto networkCallbacks = network.callbacks();
+#if KERNARIUM_RUNTIME_ANDROID_GUEST
+        constexpr bool releaseOnPowerOff = true;
+#else
+        const bool releaseOnPowerOff = request.image.has_value();
+#endif
         const auto destroy = &uml_emulator_destroy;
         std::unique_ptr<uml_emulator, decltype(destroy)> emulator {nullptr, destroy};
         int result = 0;
+#if DARWIN_UML_X86_64_USERSPACE_ONLY && DARWIN_UML_X86_64_JIT
+        std::size_t reservedJitBytes = 0;
+        std::optional<kernarium::imagejit::Reservation::GadgetRun> imageGadgets;
+        if (request.image && request.jitCacheBudget == 0) {
+            imageGadgets.emplace(imageJitReservation);
+            reservedJitBytes = imageGadgets->bytes();
+        }
+#endif
         {
             /* The host-visible shared-memory region belongs to the GPU backend,
              * and the video decoder fills capture buffers that live in it, so
@@ -2884,7 +2919,11 @@ int runtimeRun(
              * with the floor. */
             const auto gpuBudget = planGpuBudget(
                 boot, guestMemoryMiB, guestProcessorCount,
-                request.jitCacheBudget != 0);
+                request.jitCacheBudget != 0
+#if DARWIN_UML_X86_64_USERSPACE_ONLY && DARWIN_UML_X86_64_JIT
+                , reservedJitBytes
+#endif
+                );
             /* The pool the GPU service gets is the budget less the host-side
              * memory of a live camera session, which the same limit holds. */
             std::uint64_t cameraReserve = 0;
@@ -3056,9 +3095,8 @@ int runtimeRun(
                 result = kernarium::restart::run(guest);
             }
         }
-#if KERNARIUM_RUNTIME_ANDROID_GUEST
-        // Only Android's own clean power-off may return a reusable process.
-        if (result == 0) {
+        // Android and image boots can run again after a clean power-off.
+        if (releaseOnPowerOff && result == 0) {
             uml_emulator_run_end end {.struct_size = sizeof(end)};
             if (uml_emulator_get_run_end(emulator.get(), &end) != UML_EMULATOR_OK ||
                 end.kind != UML_EMULATOR_RUN_END_POWER_OFF) {
@@ -3076,7 +3114,6 @@ int runtimeRun(
                         "Kernarium: clean shutdown could not release the guest: %d\n", result);
             }
         }
-#endif
         std::printf("Kernarium: guest exited with status %d\n", result);
         return result;
     } catch (const std::exception& error) {
@@ -3087,6 +3124,17 @@ int runtimeRun(
         return -UML_EMULATOR_RUNTIME_ERROR;
     }
 }
+
+#if DARWIN_UML_X86_64_USERSPACE_ONLY
+int runtimeRun(KernariumMetalView view, const kernarium_runtime_boot* boot)
+{
+    const int status = runGuest(view, boot);
+    if (boot != nullptr && kernarium::imageboot::imagePath(boot) != nullptr)
+        return kernarium::imageboot::sessionResult(status,
+            uml::runtime::process_guest_spent());
+    return status;
+}
+#endif
 
 void runtimeRequestStop(void)
 {
@@ -3920,10 +3968,29 @@ int runtimePrepareJit(
     }
     if (guestMemoryMiB == 0 || guestProcessorCount == 0)
         return KERNARIUM_RUNTIME_JIT_FAILED;
+#if DARWIN_UML_X86_64_USERSPACE_ONLY && DARWIN_UML_X86_64_JIT
+    const auto memory = static_cast<std::size_t>(guestMemoryMiB) * mebibyte;
+    constexpr auto perExecutor = uml::emulator::default_jit_executor_cache_budget;
+    const auto budget = uml::runtime::jit_cache_budget_for(memory, guestProcessorCount);
+    const auto bytes = uml::runtime::x86_jit_preparation_region_bytes(
+        budget, guestProcessorCount, perExecutor);
+    if (bytes == 0)
+        return KERNARIUM_RUNTIME_JIT_FAILED;
+    if (!imageJitReservation.beginPreparation(bytes))
+        return KERNARIUM_RUNTIME_JIT_OTHER_SETTINGS;
+    const auto answer = uml::runtime::x86_jit_prepare_memory(
+        budget, guestProcessorCount, perExecutor);
+    // A rejected request may still own a mapping the debugger can touch.
+    using JitStatus = uml::runtime::JitMemoryStatus;
+    imageJitReservation.endPreparation(answer != JitStatus::no_debugger &&
+        answer != JitStatus::unsupported && answer != JitStatus::other_settings);
+    switch (answer) {
+#else
     switch (uml::runtime::prepare_jit_memory(
         static_cast<std::size_t>(guestMemoryMiB) * mebibyte,
         guestProcessorCount,
         uml::emulator::default_jit_executor_cache_budget)) {
+#endif
     case uml::runtime::JitMemoryStatus::ready:
         return KERNARIUM_RUNTIME_JIT_READY;
     case uml::runtime::JitMemoryStatus::unsupported:
@@ -4005,6 +4072,7 @@ const kernarium_runtime_api runtimeApi {
     .read_gpu_waiters = runtimeReadGpuWaiters,
     .set_audio_cushion = runtimeSetAudioCushion,
     .audio_cushion_command = runtimeAudioCushionCommand,
+    .set_memory_planning_limit = uml::platform::set_memory_planning_limit_bytes,
 };
 
 } // namespace

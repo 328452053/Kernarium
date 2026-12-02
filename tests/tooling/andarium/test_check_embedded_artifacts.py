@@ -1706,6 +1706,12 @@ X86_METADATA = "kernel/mainline-6.18/slices/x86_64/patches/metadata.env"
 X86_CONFIG = "CONFIG_UML=y\nCONFIG_MODULES=n\nCONFIG_HZ=100\nCONFIG_BINFMT_MISC=y\n"
 
 
+sys.path.insert(0, str(REPOSITORY / "tests/tooling/kernel"))
+from test_kernel_artifact_contract import kernel_elf, manifest as kernel_manifest  # noqa: E402
+sys.path.insert(0, str(REPOSITORY / "kernel/common/artifacts"))
+import kernel_artifact  # noqa: E402
+
+
 class X86KernelFixture:
     """A repository whose accepted x86_64 kernel bundle is current, and an application
     that embeds the runtime framework that packages it."""
@@ -1723,13 +1729,47 @@ class X86KernelFixture:
         write(self.repo, "kernel/common/config/darwin-uml.fragment", "CONFIG_UML=y\nCONFIG_MODULES=n\n")
         write(self.repo, "kernel/mainline-6.18/config/mainline.fragment", "CONFIG_HZ=100\n")
         write(self.repo, "kernel/mainline-6.18/slices/x86_64/config/userspace.fragment", "CONFIG_BINFMT_MISC=y\n")
-        write(
-            self.repo, X86_DESCRIPTOR,
-            f"UML_KERNEL_ARTIFACT_RELEASE_ID='{KERNEL_ID}'\n"
-            f"UML_KERNEL_ARTIFACT_RELEASE='{KERNEL_RELEASE}'\n"
-            f"UML_KERNEL_ARTIFACT_FINAL_TREE='{TREE}'\n")
+        self.install_kernel()
         commit(self.repo, "accept the x86_64 kernel")
         self.app = root / "Deckarium.app"
+
+    @staticmethod
+    def image(release: str = KERNEL_RELEASE) -> bytes:
+        return bytes(kernel_elf(["darwin_uml_fixture"], with_btf=True)) + kernel_image(release, X86_CONFIG)
+
+    def install_kernel(self) -> None:
+        manifest = kernel_manifest(kernel_artifact, "mainline-6.18", "x86_64", 4096)
+        manifest.update(release_id=KERNEL_ID, release=KERNEL_RELEASE,
+                        directory_name=f"mainline-6.18-x86_64-4k-{KERNEL_ID}")
+        manifest["source"]["final_tree"] = TREE
+        common = "kernel/common/abi"
+        write(self.repo, f"{common}/identity.env",
+              "DARWIN_UML_ABI_VERSION=1\nDARWIN_UML_ABI_FINGERPRINT='0x0000000000000001'\n")
+        write(self.repo, f"{common}/darwin_uml_fixture.h", "int darwin_uml_fixture(void);\n")
+        write(self.repo, f"{common}/import-policy.tsv", "symbol\tavailability\trationale\n")
+        self.bundle = self.repo / ".build/kernel/artifacts" / manifest["directory_name"]
+        (self.bundle / "kernel").mkdir(parents=True)
+        config = X86_CONFIG + "\n" + "\n".join(
+            f"CONFIG_{key}={value}" for key, value in {
+                "64BIT": "y", "ARM64": "y", "PAGE_SHIFT": "12", "PAGE_SIZE_4KB": "y",
+                "UML_X86_64_USERSPACE_ONLY": "y", "BPF": "y", "BPF_SYSCALL": "y",
+                "CGROUP_BPF": "y", "DEBUG_INFO_BTF": "y",
+            }.items())
+        payload = {"kernel/vmlinux": self.image(), "kernel/config": config.encode(),
+                   "kernel/kernel.release": KERNEL_RELEASE.encode()}
+        for entry in manifest["inventory"]:
+            data = payload.get(entry["path"], b"fixture\n")
+            (self.bundle / entry["path"]).write_bytes(data)
+            entry["size"] = len(data)
+        (self.bundle / "kernel-artifact.json").write_text(json.dumps(manifest))
+        identity = {
+            "SCHEMA": manifest["schema_version"], "RELEASE_ID": KERNEL_ID,
+            "DIRECTORY_NAME": manifest["directory_name"], "FAMILY": manifest["family"],
+            "SLICE": "x86_64", "RELEASE": KERNEL_RELEASE, "PAGE_SIZE": 4096, "FINAL_TREE": TREE,
+            "ABI_VERSION": 1, "ABI_FINGERPRINT": manifest["abi"]["fingerprint"],
+        }
+        write(self.repo, X86_DESCRIPTOR,
+              "".join(f"UML_KERNEL_ARTIFACT_{key}='{value}'\n" for key, value in identity.items()))
 
     def package(self, framework: str | None = X86_FRAMEWORK, release: str = KERNEL_RELEASE) -> Path:
         """The application, with the framework named FRAMEWORK holding a kernel of RELEASE, or none."""
@@ -1738,7 +1778,7 @@ class X86KernelFixture:
         if framework is not None:
             directory = self.app / "Frameworks" / f"{framework}.framework"
             directory.mkdir(parents=True)
-            (directory / framework).write_bytes(macho({"__uml_elf": kernel_image(release, X86_CONFIG)}))
+            (directory / framework).write_bytes(macho({"__uml_elf": self.image(release)}))
             (directory / "Info.plist").write_bytes(plistlib.dumps({"CFBundleExecutable": framework}))
         return self.app
 
@@ -1762,6 +1802,21 @@ class X86KernelTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("the packaged kernel holds every configuration symbol requested", result.stdout)
 
+    def test_a_kernel_with_matching_identity_but_changed_bytes_fails(self) -> None:
+        app = self.fixture.package()
+        executable = app / "Frameworks" / f"{X86_FRAMEWORK}.framework" / X86_FRAMEWORK
+        executable.write_bytes(macho({"__uml_elf": self.fixture.image() + b"changed"}))
+        result = self.fixture.run("--app", str(app))
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("differs from the verified accepted kernel image", result.stderr)
+
+    def test_a_matching_kernel_requires_a_verified_bundle(self) -> None:
+        app = self.fixture.package()
+        (self.fixture.bundle / "kernel/kernel.release").write_text("invalid-release")
+        result = self.fixture.run("--app", str(app))
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("cannot verify the installed accepted kernel bundle", result.stderr)
+
     def test_an_application_without_the_runtime_framework_fails(self) -> None:
         app = self.fixture.package(framework=None)
         result = self.fixture.run("--app", str(app))
@@ -1779,7 +1834,7 @@ class X86KernelTests(unittest.TestCase):
                 (KERNEL_RELEASE, "6.18.98-g0badc0de0000", True), ("6.18.98-g0badc0de0000", KERNEL_RELEASE, False)):
             app = self.fixture.package(release=namesake_release)
             directory = app / "Frameworks" / f"{X86_FRAMEWORK}.framework"
-            (directory / "Declared").write_bytes(macho({"__uml_elf": kernel_image(declared_release, X86_CONFIG)}))
+            (directory / "Declared").write_bytes(macho({"__uml_elf": self.fixture.image(declared_release)}))
             (directory / "Info.plist").write_bytes(plistlib.dumps({"CFBundleExecutable": "Declared"}))
             result = self.fixture.run("--app", str(app))
             with self.subTest(declared=declared_release):
@@ -1796,10 +1851,9 @@ class X86KernelTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertIn(f"the application embeds no {X86_FRAMEWORK}", result.stderr)
 
-    def test_the_deckarium_archive_phase_checks_the_packaged_kernel_and_only_for_an_archive(self) -> None:
+    def test_the_deckarium_archive_phase_requires_the_packaged_kernel_and_image(self) -> None:
         script = build_phase("Check embedded artifacts", DECKARIUM_PROJECT)["script"]
         script = script if isinstance(script, str) else "\n".join(script)
-        self.assertIn("--kernel x86_64", script)
         command = script.replace(
             '"$SRCROOT/../scripts/check-embedded-artifacts.py"', f'"{SCRIPT}" --repository "{self.fixture.repo}"')
         app = self.fixture.package(framework=None)
@@ -1814,6 +1868,7 @@ class X86KernelTests(unittest.TestCase):
                 if (configuration, action) == ("Release", "install"):
                     self.assertNotEqual(result.returncode, 0, result.stdout)
                     self.assertIn(f"the application embeds no {X86_FRAMEWORK}", result.stderr)
+                    self.assertIn("the Deckarium image descriptor or its input list is unreadable", result.stderr)
                 else:
                     self.assertEqual(result.returncode, 0, result.stderr)
 

@@ -89,7 +89,7 @@ GpuBudgetPlan plan_gpu_budget(std::uint64_t guest_memory,
 	if (memory_limit_option != 0)
 		::uml::runtime::set_process_memory_limit(memory_limit_option);
 	GpuBudgetPlan plan;
-	plan.process_limit = ::uml::platform::process_memory_limit_bytes();
+	plan.process_limit = ::uml::platform::memory_planning_limit_bytes();
 	plan.guest_memory = guest_memory;
 	plan.guest_cpus = guest_cpus;
 	plan.parameters = parameters;

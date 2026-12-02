@@ -602,7 +602,7 @@ std::size_t gadget_cache_budget_for(std::size_t guest_memory_bytes,
 		return bytes;
 	return guest_memory::gadget_cache_budget(guest_memory_bytes,
 		static_cast<std::size_t>(
-			::uml::platform::process_memory_limit_bytes()),
+			::uml::platform::memory_planning_limit_bytes()),
 		executors);
 }
 
@@ -611,7 +611,7 @@ std::size_t jit_cache_budget_for(std::size_t guest_memory_bytes,
 {
 	return guest_memory::jit_cache_budget(guest_memory_bytes,
 		static_cast<std::size_t>(
-			::uml::platform::process_memory_limit_bytes()),
+			::uml::platform::memory_planning_limit_bytes()),
 		executors, x86_64_jit_product);
 }
 
@@ -639,7 +639,7 @@ bool jit_memory_prepared_for(std::size_t guest_memory_bytes,
 	 * diagnostic a malformed variable prints once. */
 	const auto budget = guest_memory::jit_cache_budget(guest_memory_bytes,
 		static_cast<std::size_t>(
-			::uml::platform::quiet_process_memory_limit_bytes()),
+			::uml::platform::memory_planning_limit_bytes(true)),
 		executors, x86_64_jit_product);
 #if DARWIN_UML_X86_64_USERSPACE_ONLY && DARWIN_UML_X86_64_JIT
 	return x86_jit_memory_prepared_for(budget, executors, per_executor_bytes);

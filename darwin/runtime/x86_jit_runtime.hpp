@@ -56,9 +56,6 @@ using X86JitEngine = std::unique_ptr<::uml::cpu::x86_64::jit::FexEngine,
  * process without the region route, and a host that lacks the features the
  * engine needs, answers unsupported and prepares nothing, so a boot that asks
  * for the JIT runs on the gadget engine. */
-[[nodiscard]] ::uml::cpu::JitMemoryStatus x86_jit_prepare_memory(
-	std::size_t total_bytes, unsigned executors,
-	std::size_t per_executor_bytes) noexcept;
 [[nodiscard]] ::uml::cpu::JitMemoryStatus x86_jit_prepare_memory_on(
 	const ::uml::platform::HostCapabilities &host, std::size_t total_bytes,
 	unsigned executors, std::size_t per_executor_bytes) noexcept;

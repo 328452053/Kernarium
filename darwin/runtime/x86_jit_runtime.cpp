@@ -3,6 +3,7 @@
 
 #if DARWIN_UML_X86_64_JIT
 
+#include "runtime/execution_engine.hpp"
 #include "cpu/x86_64/jit/fex_engine.hpp"
 #include "cpu/x86_64/jit/jit_cache_geometry.hpp"
 #include "cpu/x86_64/jit/jit_memory_preparation.hpp"
@@ -49,6 +50,15 @@ bool x86_jit_available_on(
 	return x86_64::jit::fex_engine_host_supported(host) &&
 		x86_64::jit::jit_memory_ready();
 }
+
+#if DARWIN_UML_X86_64_USERSPACE_ONLY
+std::size_t x86_jit_preparation_region_bytes(std::size_t budget,
+	unsigned executors, std::size_t per_executor_bytes) noexcept
+{
+	return x86_64::jit::jit_memory_region_bytes(
+		budget, executors, per_executor_bytes);
+}
+#endif
 
 ::uml::cpu::JitMemoryStatus x86_jit_prepare_memory(std::size_t total_bytes,
 	unsigned executors, std::size_t per_executor_bytes) noexcept

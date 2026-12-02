@@ -82,9 +82,10 @@ updated on resume; transient failures retry with bounded attempts. Every level
 is reported in order to the application (`set_memory_pressure_callback`) with
 rate-limited stderr diagnostics.
 
-**Budgets.** Process memory limit `L` (`platform::process_memory_limit_bytes()`;
-simulated on macOS via `--memory-limit=` and `runtime/virtual_jetsam.hpp`)
-drives the fixed launch-time host GPU budget `B` (`platform/gpu_budget.hpp`):
+**Budgets.** The launch's planning limit `L` drives the fixed host GPU budget
+`B` (`platform/gpu_budget.hpp`). By default `L` is the process memory limit
+(`platform::process_memory_limit_bytes()`), simulated on macOS via
+`--memory-limit=` and `runtime/virtual_jetsam.hpp`.
 
 ```text
 B = max(L - A - G - E - S, 352 MiB)
@@ -450,8 +451,8 @@ restarting guest reboots in-process under a boot-loop guard
 (`emulator/src/restart_loop_guard.hpp`,
 `Kernarium/Runtime/KernariumRestartLoop.hpp`), re-reading Android's BCB
 ([`../android/lineage-24/README.md`](../android/lineage-24/README.md)) and
-releasing the guest via `uml_emulator_release_guest` after clean Android
-power-off. Backgrounding holds GPU requests (`set_gpu_hold`,
+releasing the guest via `uml_emulator_release_guest` after clean power-off
+of an Android or image guest. Backgrounding holds GPU requests (`set_gpu_hold`,
 `hold_gpu_when_idle` in `Kernarium/Runtime/KernariumRuntime.h`) before
 quiescing—blocking restarts while held and stopping Android camera video
 streams first (`darwin/device/camera/README.md`) within the edge deadline.

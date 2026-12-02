@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "KernariumImageBoot.hpp"
+#include "KernariumImageJitReservation.hpp"
 #include "named_tests.hpp"
 #include "require.hpp"
 #include "scratch_directory.hpp"
@@ -25,6 +26,25 @@ namespace {
 
 using namespace kernarium::imageboot;
 using uml::testing::require;
+
+void aGadgetRunChargesPendingPreparationWithoutWaitingForIt()
+{
+    namespace jit = kernarium::imagejit;
+    jit::Reservation reservation;
+    require(reservation.beginPreparation(256));
+    {
+        const jit::Reservation::GadgetRun run(reservation);
+        require(jit::charge(0, run.bytes()) == 256);
+        require(jit::charge(256, run.bytes()) == 256);
+        require(jit::charge(512, run.bytes()) == 512);
+        reservation.endPreparation(true);
+        require(!reservation.beginPreparation(512));
+    }
+    require(reservation.beginPreparation(512));
+    reservation.endPreparation(false);
+    const jit::Reservation::GadgetRun run(reservation);
+    require(run.bytes() == 256);
+}
 
 namespace fs = std::filesystem;
 
@@ -873,6 +893,8 @@ void theKernelArgumentsNameTheThreeDisksInOrder()
 int main()
 {
     static constexpr uml::testing::NamedTest tests[] = {
+        {"a-gadget-run-charges-pending-preparation-without-waiting-for-it",
+         aGadgetRunChargesPendingPreparationWithoutWaitingForIt},
         {"a-request-is-of-the-shape-its-paths-fill-in",
          aRequestIsOfTheShapeItsPathsFillIn},
         {"a-request-that-ends-before-the-image-fields-states-none",
