@@ -1180,6 +1180,14 @@ void an_unlinked_unit_leaves_as_a_linked_one_does_with_nothing_to_patch()
 		fault.link_exit(v2::ExitKind::fault, 3, unit_pc + 0x100);
 		require(!fault.ok());
 	}
+	/* A back-edge is a linked unit's alone: the builder of an unlinked one
+	 * refuses it, whoever asks. */
+	for (const auto mode : {v2::UnitMode::linked, v2::UnitMode::unlinked,
+				v2::UnitMode::tracked}) {
+		v2::UnitBuilder loop{unit_pc, 4, false, mode};
+		loop.back_edge(0x5400'0001U, v2::FixupKind::condition19, 3, 0);
+		require(loop.ok() == (mode == v2::UnitMode::linked));
+	}
 	/* A branch back into the unit is lowered as the same branch forward:
 	 * it begins no run and ends no proof of SP, and it is not a back-edge
 	 * that needs an exit of its own after it (a linked unit's differs). */

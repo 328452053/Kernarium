@@ -400,7 +400,7 @@ void UnitBuilder::back_edge(std::uint32_t inverse, FixupKind kind,
 			    std::uint32_t index,
 			    std::uint32_t target_index) noexcept
 {
-	if (target_index > index || index >= length_) {
+	if (unlinked() || target_index > index || index >= length_) {
 		failed_ = true;
 		return;
 	}

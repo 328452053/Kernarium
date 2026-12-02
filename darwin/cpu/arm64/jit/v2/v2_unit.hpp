@@ -542,7 +542,8 @@ public:
 	 * target that finish() places (ExitKind::back_edge: the unit goes on at
 	 * the target with L - target_index added back), so a unit whose loop
 	 * outlasts the budget returns to the dispatcher. Not taken it goes on at
-	 * the next word, with the flags and registers as they were. */
+	 * the next word, with the flags and registers as they were. An unlinked
+	 * unit has no back-edge: the builder refuses it. */
 	void back_edge(std::uint32_t inverse, FixupKind kind, std::uint32_t index,
 		       std::uint32_t target_index) noexcept;
 
