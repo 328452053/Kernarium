@@ -12,8 +12,9 @@
  * the end of the table; 54 adds set_background_qos at the end of the table;
  * 55 adds set_audio_media_paused at the end of the table; 56 adds
  * read_gpu_waiters at the end of the table; 57 adds set_audio_cushion and
- * audio_cushion_command at the end of the table. */
-#define KERNARIUM_RUNTIME_API_VERSION 57U
+ * audio_cushion_command at the end of the table; 58 adds stylus to the boot
+ * request and send_stylus at the end of the table. */
+#define KERNARIUM_RUNTIME_API_VERSION 58U
 
 #if defined(__OBJC__)
 @class MTKView;
@@ -257,7 +258,14 @@ enum {
  * further than the longest value, and drops one that is not valid with a line
  * on stderr: a screen shape never fails a boot. It is the run's first boot's
  * value; set_android_display_edges gives the boots of a restart theirs. A
- * recovery boot carries none, and a Linux guest ignores the field. */
+ * recovery boot carries none, and a Linux guest ignores the field.
+ *
+ * stylus (runtime API 58) asks for the guest's stylus, a direct tablet device
+ * that send_stylus feeds (darwin/device/input/README.md): a nonzero value adds
+ * the device after every other device of every boot of the run, in either guest
+ * flavour. Zero, and a request whose struct_size does not cover the field, add
+ * nothing, and the guest's devices and kernel command line are exactly what they
+ * were without the field. */
 typedef struct kernarium_runtime_boot {
     uint32_t struct_size;
     uint32_t width;
@@ -288,6 +296,7 @@ typedef struct kernarium_runtime_boot {
     uint32_t android_root;
     uint32_t android_safe_mode;
     const char* android_display_edges;
+    uint32_t stylus;
 } kernarium_runtime_boot;
 
 /* The value of kernarium_runtime_boot.use_jit. */
@@ -1482,6 +1491,62 @@ enum {
  * no cushion. */
 typedef int (*kernarium_runtime_audio_cushion_command_function)(int command);
 
+/* The bits of kernarium_runtime_stylus_sample.flags (runtime API 58). */
+enum {
+    /* The stylus is in the digitiser's range: hovering or touching. The guest
+     * sees a pen, or an eraser with KERNARIUM_RUNTIME_STYLUS_ERASER, come into
+     * range with the first sample that has it and leave with the first that
+     * does not. */
+    KERNARIUM_RUNTIME_STYLUS_IN_RANGE = 1u << 0,
+    /* The tip (or the eraser end) touches the glass. A contact is a touch
+     * whether or not IN_RANGE is also set: the guest never sees a touch
+     * without a tool. */
+    KERNARIUM_RUNTIME_STYLUS_CONTACT = 1u << 1,
+    /* The eraser end is the one in use, in range or in contact. */
+    KERNARIUM_RUNTIME_STYLUS_ERASER = 1u << 2,
+    /* The barrel button is held; it is reported only while a tool is. */
+    KERNARIUM_RUNTIME_STYLUS_BUTTON = 1u << 3,
+    /* The stylus reports no force: a contact is pressed at half of the range
+     * and `force` is not read. */
+    KERNARIUM_RUNTIME_STYLUS_NO_FORCE = 1u << 4,
+};
+
+/* One sample of the host's stylus (runtime API 58). The call keeps no state:
+ * the runtime turns each sample into one full report of the guest's stylus
+ * (darwin/device/input/virtio/stylus.hpp states the encoding). The caller sets
+ * struct_size.
+ *
+ * x and y are positions in the guest's touchscreen range, 0 through
+ * KERNARIUM_RUNTIME_TOUCH_MAXIMUM on both axes, as send_touch's are, with the
+ * fraction kept; a sample whose x or y is not finite is dropped. force is the
+ * contact's force over the largest force the stylus can report (so 0 through
+ * 1), and the encoder keeps every contact above zero. altitude is the angle in
+ * radians of the stylus above the glass (pi/2 upright, 0 flat) and
+ * azimuth_x/azimuth_y the unit vector, in the guest view's own frame (x to the
+ * right, y down), that points from the tip toward where the cap leans; a
+ * value that is not finite counts as an upright stylus. distance is the hover
+ * height over the largest the stylus senses, 0 through 1, and is read only
+ * while the stylus hovers. */
+typedef struct kernarium_runtime_stylus_sample {
+    uint32_t struct_size;
+    uint32_t flags;
+    double x;
+    double y;
+    double force;
+    double altitude;
+    double azimuth_x;
+    double azimuth_y;
+    double distance;
+} kernarium_runtime_stylus_sample;
+
+/* Sends one sample of the stylus to the guest (runtime API 58). It never wakes
+ * a guest that suspended itself, as a touch never does, and does nothing when
+ * no guest runs, when the run did not ask for the stylus (kernarium_runtime_boot
+ * .stylus), for a null sample, and for one whose struct_size does not cover the
+ * structure. */
+typedef void (*kernarium_runtime_send_stylus_function)(
+    const kernarium_runtime_stylus_sample* sample);
+
 /* The value (runtime API 53) that every restart of the run carries as
  * androidboot.kernarium.edges, in the grammar of
  * kernarium_runtime_boot.android_display_edges; null or an empty string says
@@ -1561,6 +1626,7 @@ typedef struct kernarium_runtime_api {
     kernarium_runtime_read_gpu_waiters_function read_gpu_waiters;
     kernarium_runtime_set_audio_cushion_function set_audio_cushion;
     kernarium_runtime_audio_cushion_command_function audio_cushion_command;
+    kernarium_runtime_send_stylus_function send_stylus;
 } kernarium_runtime_api;
 
 #if defined(__GNUC__)

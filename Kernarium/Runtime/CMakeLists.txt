@@ -71,6 +71,7 @@ add_library(KernariumRuntime SHARED
     KernariumKeyWake.hpp
     KernariumMemoryPressure.hpp
     KernariumRestartLoop.hpp
+    KernariumStylus.hpp
     KernariumVcpuQos.hpp
     KernariumRuntime.h
     KernariumRuntime.mm)

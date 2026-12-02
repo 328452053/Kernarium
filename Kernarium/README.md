@@ -143,6 +143,10 @@ Kernarium attaches:
 
 - absolute touchscreen (0–32767 mapped to the guest's visible rectangle) and
   side-key evdev keyboard (Linux key codes 1–127 plus Back/Home);
+- on iPads (not the iPad app on a Mac or a Vision Pro), a stylus fed by the
+  Apple Pencil (`send_stylus`, runtime API 58;
+  [`darwin/device/input`](../darwin/device/input/README.md#stylus)), for
+  Android and Linux guests alike;
 - Virtio-Sound playback and capture (silent unless Microphone is enabled);
 - Android-only Virtio battery reflecting host battery;
 - SLiRP networking from the verified iOS prefix, recording DNS/DHCP/TCP counts

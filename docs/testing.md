@@ -413,9 +413,11 @@ Build-side contracts (`lineage24-*`, `android-partition-boot-selection`,
 Qualify a release candidate on its image across every engine that runs Android
 (Mac gadgets and JIT, iPad gadgets). A `SIGILL` anywhere is a blocker.
 
-- **Boot.** `boot_completed` with 64-bit and 32-bit ABI lists, secondary zygote
-  running without restarts, SELinux enforcing with no 32-bit denials, and no
-  package compiled on first boot.
+- **Boot.** `boot_completed` with 64-bit and 32-bit ABI lists, the secondary
+  zygote started once a 32-bit package exists (none runs at a boot without one;
+  `android-boot-home` installs one after the boot) and then running without
+  restarts, SELinux enforcing with no 32-bit denials, and no package compiled on
+  first boot.
 - **Applications.** 32-bit (`armeabi`-only, `armeabi-v7a`-only, dual-ABI with
   `--abi armeabi-v7a`) and Java-only apps select the expected ABI, draw via
   GLES/Vulkan, and leave no tombstone; a deliberate `SIGSEGV` produces a

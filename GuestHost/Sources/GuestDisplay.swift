@@ -57,6 +57,11 @@ struct GuestDisplayView: UIViewControllerRepresentable {
     /// Whether the display holds the keyboard focus the hardware keys need:
     /// the application says no while a sheet or an alert has the keys.
     var hardwareFocus = false
+    /// The guest's stylus, when it has one: a display with it sends an Apple
+    /// Pencil's touches, hover, double tap and squeeze to it, and every other
+    /// touch to the touchscreen as before. A display without one takes the
+    /// Pencil for a finger.
+    var stylus: GuestStylusState?
     /// Told of each contact sent to the guest's touchscreen: its slot, and
     /// whether it is down. A test uses it to see which touches the guest got.
     var contactDidChange: (@MainActor (_ slot: Int, _ pressed: Bool) -> Void)?
@@ -79,6 +84,7 @@ struct GuestDisplayView: UIViewControllerRepresentable {
         view.autoResizeDrawable = false
         view.isMultipleTouchEnabled = true
         view.hardwareInput = hardwareInput
+        view.stylus = stylus
         view.applyAccessibility(accessibility)
         return GuestDisplayViewController(metalView: view)
     }
@@ -92,6 +98,7 @@ struct GuestDisplayView: UIViewControllerRepresentable {
         view.contactDidChange = contactDidChange
         view.scale = scale
         view.hardwareInput = hardwareInput
+        view.stylus = stylus
         view.applyAccessibility(accessibility)
         if let keyboardVisible {
             view.setKeyboardVisible(keyboardVisible.wrappedValue)
@@ -108,6 +115,9 @@ struct GuestDisplayView: UIViewControllerRepresentable {
         controller.metalView.cancelTrackedTouches()
         controller.metalView.finishHostResize()
         controller.metalView.hardwareInput = nil
+        // The stylus is let go of last: a view that is replaced attached its
+        // replacement first, so this reaches a state that is no longer its own.
+        controller.metalView.stylus = nil
         controller.metalView.resignFirstResponder()
     }
 }
@@ -190,7 +200,7 @@ private extension Notification.Name {
     )
 }
 
-class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteractionDelegate {
+class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteractionDelegate, UIPencilInteractionDelegate {
     var viewDidLayout: (@MainActor (
         GuestMetalView,
         GuestDisplayGeometry
@@ -212,6 +222,16 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
     /// became meanwhile, and a touch that began as a finger stays one.
     private var pointerTouchIDs = Set<ObjectIdentifier>()
     private var windowObserver: NSObjectProtocol?
+    /// Which touches are the stylus's; see `stylus`.
+    private var stylusRouting = GuestStylusRouting<ObjectIdentifier>()
+    private var stylusOwner: GuestStylusState.Owner?
+    /// The mapping the Pencil's samples were last read through (`checkStylusMapping`).
+    private var stylusMapping: GuestPointerMapping?
+    private var stylusHoverRecognizer: UIHoverGestureRecognizer?
+    private var pencilInteraction: UIPencilInteraction?
+    private var stylusObservers: [NSObjectProtocol] = []
+    /// What the mouse's hover recogniser takes while the guest has no stylus.
+    private var mouseHoverTouchTypes: [NSNumber]?
     /// The direct-touch element while the display describes itself that way,
     /// and whether the focus was last allowed to go to it.
     private var directTouchElement: GuestDisplayElement?
@@ -234,6 +254,7 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
                 oldValue.pointerStyleOwner = nil
             }
             pointerTouchIDs.removeAll()
+            releaseStylus()
             if let hardwareInput {
                 hardwareInput.pointerStyleOwner = self
                 hardwareInput.hidesSystemPointerDidChange = { [weak self] in self?.pointerStyleDidChange() }
@@ -241,6 +262,29 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
             } else {
                 removePointerRecognizers()
             }
+        }
+    }
+
+    /// The guest's stylus, when it has one. A view becomes the stylus's owner
+    /// when it takes it and stops being it when it lets it go; the state sends
+    /// nothing a view that is no longer its owner does, so a replaced view
+    /// cannot end its replacement's stroke. With a stylus the view takes the
+    /// Pencil's touches at their beginning (before anything decides whether the
+    /// touch is a finger's or the mouse's), its hover, double tap and squeeze.
+    var stylus: GuestStylusState? {
+        didSet {
+            guard stylus !== oldValue else { return }
+            if let oldValue, let stylusOwner { oldValue.retire(stylusOwner) }
+            stylusOwner = stylus?.attach()
+            if stylus != nil {
+                installStylusRecognizers()
+            } else {
+                removeStylusRecognizers()
+            }
+            restrictMouseHover()
+            #if DEBUG
+            GuestStylusScriptSource.shared.view(self, hasStylus: stylus != nil)
+            #endif
         }
     }
 
@@ -276,6 +320,7 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
         super.layoutSubviews()
         directTouchElement?.accessibilityFrameInContainerSpace = bounds
         reportLayout()
+        checkStylusMapping()
         pointerStyleDidChange()
     }
 
@@ -320,6 +365,7 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
     @objc(umlSetGuestDisplayWidth:height:)
     func setGuestDisplay(width: UInt32, height: UInt32) {
         cancelTrackedTouches()
+        releaseStylus()
         defer { pointerStyleDidChange() }
         guard width > 0, height > 0 else {
             guestContentSize = nil
@@ -329,6 +375,8 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
             width: CGFloat(width),
             height: CGFloat(height)
         )
+        // The release above is the change's: the new mapping is the baseline.
+        stylusMapping = pointerMapping()
     }
 
     func applyAccessibility(_ accessibility: GuestDisplayAccessibility?) {
@@ -390,7 +438,11 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesBegan(touches, with: event)
         reclaimHardwareFocus()
-        let (pointerTouches, fingers) = split(touches, beginning: true)
+        // A Pencil's touch is the stylus's before it can be a finger's or the
+        // mouse's, whatever the application gives the display.
+        let (stylusTouches, others) = splitStylus(touches, beginning: true)
+        for touch in stylusTouches { stylusTouchBegan(touch) }
+        let (pointerTouches, fingers) = split(others, beginning: true)
         for touch in fingers where touch.type == .indirectPointer {
             hardwareInput?.pointerTouchBeganUnrouted()
         }
@@ -407,7 +459,9 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesMoved(touches, with: event)
-        let (pointerTouches, fingers) = split(touches, beginning: false)
+        let (stylusTouches, others) = splitStylus(touches, beginning: false)
+        for touch in stylusTouches { stylusTouchMoved(touch, event) }
+        let (pointerTouches, fingers) = split(others, beginning: false)
         for touch in fingers {
             let coalesced = (event?.coalescedTouches(for: touch) ?? []).map {
                 $0.location(in: self)
@@ -426,7 +480,12 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesEnded(touches, with: event)
-        let (pointerTouches, fingers) = split(touches, beginning: false)
+        let (stylusTouches, others) = splitStylus(touches, beginning: false)
+        for touch in stylusTouches {
+            stylusTouchEnded(touch)
+            stylusRouting.finish(ObjectIdentifier(touch))
+        }
+        let (pointerTouches, fingers) = split(others, beginning: false)
         for touch in fingers {
             sendTouchEvents(touchContacts.end(
                 ObjectIdentifier(touch),
@@ -443,7 +502,12 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
         with event: UIEvent?
     ) {
         super.touchesCancelled(touches, with: event)
-        let (pointerTouches, fingers) = split(touches, beginning: false)
+        let (stylusTouches, others) = splitStylus(touches, beginning: false)
+        for touch in stylusTouches {
+            stylusTouchCancelled(touch)
+            stylusRouting.finish(ObjectIdentifier(touch))
+        }
+        let (pointerTouches, fingers) = split(others, beginning: false)
         for touch in fingers {
             sendTouchEvents(touchContacts.cancel(ObjectIdentifier(touch)))
         }
@@ -524,6 +588,7 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
             )
             contactDidChange?(Int(contact.slot), contact.event.pressed)
         }
+        touchContacts.didSend(events)
     }
 
     func cancelTrackedTouches() {
@@ -549,6 +614,7 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
         if window == nil {
             cancelTrackedTouches()
             hardwareInput?.releaseAll()
+            releaseStylus()
         } else if hardwareFocusWanted {
             claimHardwareFocus()
         }
@@ -654,6 +720,7 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
         hover.delegate = self
         addGestureRecognizer(hover)
         hoverRecognizer = hover
+        restrictMouseHover()
         // A trackpad's two-finger scroll is continuous and a wheel's step is
         // discrete; the two differ in how far a step of the guest's wheel is.
         for mask in [UIScrollTypeMask.continuous, .discrete] {
@@ -676,6 +743,7 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
     private func removePointerRecognizers() {
         if let hoverRecognizer { removeGestureRecognizer(hoverRecognizer) }
         hoverRecognizer = nil
+        mouseHoverTouchTypes = nil
         for recognizer in scrollRecognizers { removeGestureRecognizer(recognizer) }
         scrollRecognizers = []
         if let pointerInteraction { removeInteraction(pointerInteraction) }
@@ -784,4 +852,205 @@ final class TextGuestMetalView: GuestMetalView, UIKeyInput {
     private func sendKey(code: UInt16, pressed: Bool) {
         kernarium_runtime_loader_send_key(code, pressed ? 1 : 0)
     }
+}
+
+// MARK: Apple Pencil
+
+/// The guest's stylus (`GuestMetalView.stylus`): what UIKit says of an Apple
+/// Pencil, as the plain values `GuestStylusState` decides on. The view only
+/// reads UIKit; nothing here decides what the guest is told.
+extension GuestMetalView {
+    /// A Pencil touch is the stylus's from the moment it begins, when the guest
+    /// has a stylus, whatever the application gives the display (the mouse's
+    /// routing, the finger path's early return); every other touch is as it was
+    /// before the stylus existed, a Pencil touch on a guest without one
+    /// included. A touch keeps its destination to its end.
+    fileprivate func splitStylus(
+        _ touches: Set<UITouch>, beginning: Bool
+    ) -> (stylus: [UITouch], others: Set<UITouch>) {
+        var taken: [UITouch] = []
+        var others = touches
+        for touch in touches {
+            let identity = ObjectIdentifier(touch)
+            let destination = beginning
+                ? stylusRouting.begin(identity, isPencil: touch.type == .pencil, hasStylus: stylus != nil)
+                : stylusRouting.follow(identity)
+            if destination == .stylus {
+                taken.append(touch)
+                others.remove(touch)
+            }
+        }
+        return (taken, others)
+    }
+
+    /// Where the Pencil is at `touch`'s sample, in the touchscreen's range;
+    /// nil while the view has no display to map to.
+    private func pencilPose(_ touch: UITouch) -> GuestStylusPose? {
+        guard let position = pointerMapping()?.position(of: touch.preciseLocation(in: self)) else { return nil }
+        let azimuth = touch.azimuthUnitVector(in: self)
+        return GuestStylusPose(
+            x: Double(position.x), y: Double(position.y), inside: position.inside,
+            force: Double(touch.force), maximumForce: Double(touch.maximumPossibleForce),
+            altitude: Double(touch.altitudeAngle), azimuthX: Double(azimuth.dx), azimuthY: Double(azimuth.dy))
+    }
+
+    /// A host-only change of the view (a resize with the guest's display as it
+    /// was, a window that is widened) changes where a point of the view lies on
+    /// the display without a guest-size notice, which a display change is the
+    /// only other cause of. What the Pencil held was drawn through the old
+    /// mapping, so it ends here, and the touch it belonged to is retired through
+    /// its end like any forced release's.
+    fileprivate func checkStylusMapping() {
+        guard stylus != nil else { return }
+        let mapping = pointerMapping()
+        if let before = stylusMapping, before != mapping { releaseStylus() }
+        stylusMapping = mapping
+    }
+
+    fileprivate func stylusTouchBegan(_ touch: UITouch) {
+        checkStylusMapping()
+        guard let stylus, let stylusOwner else { return }
+        // A touch with no position is the state's as well: it ends a hover
+        // the guest still shows, and the touch's later samples are its own.
+        stylus.touchBegan(stylusOwner, touch: ObjectIdentifier(touch), pose: pencilPose(touch))
+    }
+
+    /// One pose for each of UIKit's coalesced samples, and the touch's own when
+    /// it is not the last of them.
+    fileprivate func stylusTouchMoved(_ touch: UITouch, _ event: UIEvent?) {
+        checkStylusMapping()
+        guard let stylus, let stylusOwner else { return }
+        var poses = (event?.coalescedTouches(for: touch) ?? []).compactMap { pencilPose($0) }
+        if let current = pencilPose(touch) {
+            let last = poses.last
+            if last == nil || last?.x != current.x || last?.y != current.y || last?.force != current.force {
+                poses.append(current)
+            }
+        }
+        stylus.touchMoved(stylusOwner, touch: ObjectIdentifier(touch), poses: poses)
+    }
+
+    fileprivate func stylusTouchEnded(_ touch: UITouch) {
+        checkStylusMapping()
+        guard let stylus, let stylusOwner else { return }
+        stylus.touchEnded(stylusOwner, touch: ObjectIdentifier(touch), pose: pencilPose(touch))
+    }
+
+    fileprivate func stylusTouchCancelled(_ touch: UITouch) {
+        guard let stylus, let stylusOwner else { return }
+        stylus.touchCancelled(stylusOwner, touch: ObjectIdentifier(touch))
+    }
+
+    /// The view stops being in a state to hold the Pencil: it leaves its
+    /// window, its display changes, the application leaves the front.
+    fileprivate func releaseStylus() {
+        guard let stylus, let stylusOwner else { return }
+        stylus.release(stylusOwner)
+    }
+
+    fileprivate func installStylusRecognizers() {
+        if stylusHoverRecognizer == nil {
+            let hover = UIHoverGestureRecognizer(target: self, action: #selector(pencilHovered(_:)))
+            hover.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
+            hover.delegate = self
+            addGestureRecognizer(hover)
+            stylusHoverRecognizer = hover
+        }
+        if pencilInteraction == nil {
+            let interaction = UIPencilInteraction(delegate: self)
+            addInteraction(interaction)
+            pencilInteraction = interaction
+        }
+        if stylusObservers.isEmpty {
+            stylusObservers = [
+                UIApplication.willResignActiveNotification, UIApplication.didEnterBackgroundNotification,
+            ].map { name in
+                NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.releaseStylus() }
+                }
+            }
+        }
+    }
+
+    fileprivate func removeStylusRecognizers() {
+        if let stylusHoverRecognizer { removeGestureRecognizer(stylusHoverRecognizer) }
+        stylusHoverRecognizer = nil
+        if let pencilInteraction { removeInteraction(pencilInteraction) }
+        pencilInteraction = nil
+        for observer in stylusObservers { NotificationCenter.default.removeObserver(observer) }
+        stylusObservers = []
+    }
+
+    /// The mouse's hover recogniser takes the system pointer alone while the
+    /// guest has a stylus, so that a hovering Pencil reaches the stylus's
+    /// recogniser only; it takes what it did before, with none.
+    fileprivate func restrictMouseHover() {
+        guard let hover = hoverRecognizer else { return }
+        if stylus != nil {
+            if mouseHoverTouchTypes == nil { mouseHoverTouchTypes = hover.allowedTouchTypes }
+            hover.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)]
+        } else if let saved = mouseHoverTouchTypes {
+            hover.allowedTouchTypes = saved
+            mouseHoverTouchTypes = nil
+        }
+    }
+
+    @objc fileprivate func pencilHovered(_ recognizer: UIHoverGestureRecognizer) {
+        checkStylusMapping()
+        guard let stylus, let stylusOwner else { return }
+        switch recognizer.state {
+        case .began, .changed:
+            guard let position = pointerMapping()?.position(of: recognizer.location(in: self)) else { return }
+            let azimuth = recognizer.azimuthUnitVector(in: self)
+            let height = Double(recognizer.zOffset)
+            stylus.hoverChanged(stylusOwner, pose: GuestStylusPose(
+                x: Double(position.x), y: Double(position.y), inside: position.inside,
+                altitude: Double(recognizer.altitudeAngle), azimuthX: Double(azimuth.dx), azimuthY: Double(azimuth.dy),
+                distance: height.isFinite ? min(max(height, 0), 1) : 0))
+        case .ended, .cancelled, .failed:
+            stylus.hoverEnded(stylusOwner)
+        default:
+            break
+        }
+    }
+
+    /// What the iPad's Pencil setting says an interaction does, in the terms of
+    /// the state: a setting that leaves it to the application, the system's
+    /// shortcut, or off.
+    private static func pencilAction(_ preferred: UIPencilPreferredAction) -> GuestPencilAction {
+        switch preferred {
+        case .ignore: .ignore
+        case .runSystemShortcut: .systemShortcut
+        default: .application
+        }
+    }
+
+    func pencilInteraction(_ interaction: UIPencilInteraction, didReceiveTap tap: UIPencilInteraction.Tap) {
+        guard let stylus, let stylusOwner else { return }
+        stylus.doubleTap(stylusOwner, action: Self.pencilAction(UIPencilInteraction.preferredTapAction))
+    }
+
+    func pencilInteraction(_ interaction: UIPencilInteraction, didReceiveSqueeze squeeze: UIPencilInteraction.Squeeze) {
+        guard let stylus, let stylusOwner else { return }
+        let phase: GuestPencilPhase
+        switch squeeze.phase {
+        case .began: phase = .began
+        case .changed: phase = .changed
+        case .ended: phase = .ended
+        case .cancelled: phase = .cancelled
+        @unknown default: phase = .cancelled
+        }
+        stylus.squeeze(
+            stylusOwner, phase: phase, action: Self.pencilAction(UIPencilInteraction.preferredSqueezeAction))
+    }
+
+    #if DEBUG
+    /// A scripted run drives the state as this view's owner: the view that
+    /// replaced this one retires the token, and the run's calls are refused as
+    /// a dismantled view's late callbacks are.
+    func scriptedStylusRun() -> GuestStylusScriptRun? {
+        guard let stylus, let stylusOwner else { return nil }
+        return GuestStylusScriptRun(state: stylus, owner: stylusOwner)
+    }
+    #endif
 }
