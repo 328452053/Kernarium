@@ -14,6 +14,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <optional>
+#include <set>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -332,6 +333,28 @@ std::filesystem::path validated_data_disk(
 	return candidate;
 }
 
+/* Throws when a folder this launch would write in belongs to a guest locked
+ * with Andarium's key store: the data disk's, and the identity files' (beside
+ * the data disk unless the launch names one). Each is looked at as named and
+ * where its link leads, as the kernel resolves them when they are opened. */
+void refuse_locked_folders(const std::filesystem::path &data_disk,
+			   const std::filesystem::path &identity_file)
+{
+	std::set<std::filesystem::path> files{data_disk};
+	files.insert(identity_file.empty() ?
+			     uml::android::identityFile(data_disk) :
+			     identity_file);
+	for (const auto &file : std::vector(files.begin(), files.end())) {
+		std::error_code error;
+		const auto resolved = std::filesystem::weakly_canonical(file, error);
+		if (!error)
+			files.insert(resolved);
+	}
+	for (const auto &file : files)
+		if (const auto reason = uml::android::keyStoreRefusal(file))
+			throw std::invalid_argument(*reason);
+}
+
 std::filesystem::path validated_release_root(
 	const std::filesystem::path &candidate)
 {
@@ -570,9 +593,7 @@ int main(int argc, char *argv[], char *envp[])
 			const auto data_disk = validated_data_disk(options.data_disk);
 			/* A guest locked with Andarium's key store is Andarium's to
 			 * start: nothing is prepared, read or written for it. */
-			if (const auto reason =
-				    uml::android::keyStoreRefusal(data_disk))
-				throw std::invalid_argument(*reason);
+			refuse_locked_folders(data_disk, options.identity_file);
 			const auto release = validated_release_root(options.release);
 			/* The host's own arguments follow argv[0]; none may attach a
 			 * disk. */

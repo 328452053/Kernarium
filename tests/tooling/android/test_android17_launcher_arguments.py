@@ -163,6 +163,35 @@ class LockedFolderTests(unittest.TestCase):
                 self.assertEqual(len(result.stdout.strip().splitlines()), 1, result.stdout)
                 self.assertEqual({e.name: e.read_bytes() for e in folder.iterdir()}, before)
 
+    def test_the_folder_a_link_leads_to_and_the_identity_files_folder_are_looked_at_too(self) -> None:
+        for name, arguments in (
+            ("a data disk that is a link into a locked folder",
+             lambda root, locked, clean: [f"--android-data-disk={clean}/data.img"]),
+            ("an identity file in a locked folder",
+             lambda root, locked, clean: [f"--android-data-disk={clean}/data.img",
+                                          f"--android-identity={locked}/identity.json"]),
+            ("an identity file that is a link into a locked folder",
+             lambda root, locked, clean: [f"--android-data-disk={clean}/data.img",
+                                          f"--android-identity={clean}/identity.json"]),
+        ):
+            with self.subTest(name), tempfile.TemporaryDirectory(prefix="android-launcher-") as temporary:
+                root = Path(temporary)
+                locked, locked_before = self.folder(root, {"data.img": b"x", "identity.json": b"x",
+                                                    "keystore-tries.json": b"{}"})
+                clean = root / "clean"
+                clean.mkdir()
+                if "data disk" in name:
+                    (clean / "data.img").symlink_to(locked / "data.img")
+                if "link" in name and "identity" in name:
+                    (clean / "identity.json").symlink_to(locked / "identity.json")
+                before = {e.name for e in clean.iterdir()}
+                result = launch(f"--android-release={root}/no-release", *arguments(root, locked, clean))
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn("Andarium's key store", result.stdout)
+                self.assertEqual(len(result.stdout.strip().splitlines()), 1, result.stdout)
+                self.assertEqual({e.name: e.read_bytes() for e in locked.iterdir()}, locked_before)
+                self.assertEqual({e.name for e in clean.iterdir()}, before)
+
     def test_a_folder_that_is_not_locked_is_not_refused_for_it(self) -> None:
         for name, files in (("an empty folder", {}),
                             ("a folder of the tools", {"data.img": b"x", "instance.json": b'{"schema": 2}'}),
