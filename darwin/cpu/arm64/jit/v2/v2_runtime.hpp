@@ -197,6 +197,10 @@ struct RuntimeContext final {
 	std::uint32_t deferred_exclusive{};
 	/* What a measurement build's units counted (UML_V2_CTX_PROBE_HITS). */
 	std::uint32_t probe_hits{};
+	/* Where a unit compiled to record its stores writes them
+	 * (UML_V2_CTX_STORES): the executor's array of one range for each
+	 * instruction of a unit, which it sets once. */
+	JitStoreRange *tracked_stores{};
 	SiteTable sites;
 	UnitBuilder unit;
 	/* The links between units, which the executor makes (null for a context
@@ -218,6 +222,9 @@ static_assert(offsetof(RuntimeContext, deferred_exclusive) +
 		      sizeof(std::uint32_t) ==
 	      UML_V2_CTX_PROBE_HITS);
 static_assert(UML_V2_CTX_PROBE_HITS + sizeof(std::uint32_t) ==
+	      offsetof(RuntimeContext, tracked_stores));
+static_assert(offsetof(RuntimeContext, tracked_stores) == UML_V2_CTX_STORES);
+static_assert(UML_V2_CTX_STORES + sizeof(JitStoreRange *) ==
 	      offsetof(RuntimeContext, sites));
 
 /* The bytes of context that the cache budget has always charged an executor
