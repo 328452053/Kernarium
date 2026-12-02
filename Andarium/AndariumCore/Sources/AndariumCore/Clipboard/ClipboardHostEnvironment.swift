@@ -25,6 +25,11 @@ public struct ClipboardWriteOptions: Equatable, Sendable {
     /// The item expires this many milliseconds after the write.
     public var expiresAfterMilliseconds: Int64?
 
+    public init(localOnly: Bool, expiresAfterMilliseconds: Int64? = nil) {
+        self.localOnly = localOnly
+        self.expiresAfterMilliseconds = expiresAfterMilliseconds
+    }
+
     /// What a sensitive clip gets: this device only, and 120 s of life.
     public static let sensitive = ClipboardWriteOptions(localOnly: true, expiresAfterMilliseconds: 120_000)
     /// Any other clip: no options, so Universal Clipboard carries it.
