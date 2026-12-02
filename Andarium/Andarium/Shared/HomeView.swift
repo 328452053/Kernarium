@@ -105,12 +105,38 @@ struct HomeView: View {
         } message: {
             Text(SnapshotWords.eraseMessage(snapshots: model.snapshots.count).keepingTogether)
         }
+        .alert(
+            incompleteStorageWords?.title ?? "",
+            isPresented: Binding(get: { model.incompleteStorage != nil }, set: { if !$0 { model.incompleteStorage = nil } }),
+            presenting: model.incompleteStorage
+        ) { pending in
+            // UI owed: a plain alert with the draft words (KeyStoreWords) until
+            // the key store's own screens exist.
+            switch pending.refusal {
+            case .incompleteStorage:
+                Button(KeyStoreWords.repairButton) { model.repairIncompleteStorage(pending) }
+                Button(KeyStoreWords.eraseButton, role: .destructive) { model.eraseIncompleteStorage() }
+                Button(KeyStoreWords.notNowButton, role: .cancel) {}
+            case .unreadableFolder:
+                Button(KeyStoreWords.tryAgainButton) { model.retrySetUp(pending) }
+            case .firstReleaseDisk:
+                Button(KeyStoreWords.eraseButton, role: .destructive) { model.eraseIncompleteStorage() }
+                Button(KeyStoreWords.notNowButton, role: .cancel) {}
+            }
+        } message: { pending in
+            Text(KeyStoreWords.words(for: pending.refusal).body)
+        }
         .alert(StartSpaceWords.title, isPresented: $model.startBlocked) {
             Button("OK", role: .cancel) {}
         } message: {
             Text(StartSpaceWords.message(
                 neededBytes: Limits.startReserveBytes, freeBytes: model.host.freeStorageBytes, device: model.host.name).keepingTogether)
         }
+    }
+
+    /// The words of the alert that follows a refused Set Up (draft).
+    private var incompleteStorageWords: (title: String, body: String)? {
+        model.incompleteStorage.map { KeyStoreWords.words(for: $0.refusal) }
     }
 
     // MARK: Layouts

@@ -321,6 +321,10 @@ public struct InstanceDecision: Equatable, Sendable {
 }
 
 public enum InstanceRules {
+    /// What a start refuses with when a data disk is there and no record says
+    /// which system wrote it, and when one appears while a create applies.
+    public static let dataWithoutRecordReason = "The virtual machine's data has no record of which system wrote it."
+
     /// What to do before starting `release` on an instance. Pure: it looks at
     /// nothing else, so every implementation reproduces it from the vectors
     /// (the rule for an unsigned proof, below, is the application's own).
@@ -336,7 +340,7 @@ public enum InstanceRules {
         }
         guard let state else {
             if dataDiskExists {
-                return InstanceDecision(.refuseConflict, "The virtual machine's data has no record of which system wrote it.")
+                return InstanceDecision(.refuseConflict, dataWithoutRecordReason)
             }
             return InstanceDecision(.create, "A new guest.")
         }
@@ -465,9 +469,16 @@ public struct InstanceFiles: Sendable {
     public static let textMessageNotice = TextMessageNotice.fileName
 
     public var directory: URL
+    /// The file calls Set Up's guard and removal make, which a test replaces.
+    var io: SnapshotFileOperations = .live
 
     public init(directory: URL) {
         self.directory = directory
+    }
+
+    init(directory: URL, io: SnapshotFileOperations) {
+        self.directory = directory
+        self.io = io
     }
 
     public var data: URL { directory.appendingPathComponent(Self.dataDisk) }
@@ -541,14 +552,16 @@ public struct InstanceFiles: Sendable {
     }
 
     /// Deletes the data disk, the record, the installation's identity, the
-    /// copies an update left, the user's snapshots and the text message
-    /// notice, trying each of them; the first failure is thrown once the rest
-    /// are done.
+    /// copies an update left, the key store's index and files, the user's
+    /// snapshots and the text message notice, trying each of them; the first
+    /// failure is thrown once the rest are done. This is the erase: the only
+    /// path that removes what Set Up's guard protects.
     public func removeAll() throws {
         let manager = FileManager.default
         var doomed = [data, state]
         for entry in (try? manager.contentsOfDirectory(atPath: directory.path)) ?? []
-        where entry.hasPrefix(Self.snapshotPrefix) || entry.hasPrefix(Self.identityFile) {
+        where entry.hasPrefix(Self.snapshotPrefix) || entry.hasPrefix(Self.identityFile)
+            || Self.isKeyStoreFile(entry) {
             doomed.append(directory.appendingPathComponent(entry))
         }
         doomed.append(snapshots)
@@ -603,15 +616,18 @@ public struct InstanceFiles: Sendable {
         }
         if action == .create {
             try manager.createDirectory(at: directory, withIntermediateDirectories: true)
-            try? manager.removeItem(at: data)
+            // The decision to create said no disk was here; a disk that has
+            // appeared since is never removed (`requireNoDisk`).
+            try requireNoDisk()
+            try removeForNewGuest(data)
             // A disk made at the next start is a new installation, whatever
             // identity an earlier one left beside it.
-            for entry in (try? manager.contentsOfDirectory(atPath: directory.path)) ?? []
+            for entry in (try? io.list(directory)) ?? []
             where entry.hasPrefix(Self.identityFile) {
-                try? manager.removeItem(at: directory.appendingPathComponent(entry))
+                try removeForNewGuest(directory.appendingPathComponent(entry))
             }
             // And no inbox: a notice about a message of the old disk is no longer true.
-            try? manager.removeItem(at: directory.appendingPathComponent(Self.textMessageNotice))
+            try removeForNewGuest(directory.appendingPathComponent(Self.textMessageNotice))
             // A data disk that is made at the next start holds nothing.
             if !manager.fileExists(atPath: data.path) { try PartialSweepLedger.markSettled(in: directory) }
             let created = InstanceState(creating: release, at: when)

@@ -13,6 +13,13 @@ enum StatisticsViewer: Hashable {
     case settings
 }
 
+/// Set Up refused to go on over the guest's folder (`SetUpRefusal`), with the
+/// guest it was asked to create.
+struct IncompleteStorage: Equatable {
+    var refusal: SetUpRefusal
+    var guest: Guest
+}
+
 enum SheetKind: String, Identifiable, Hashable, CaseIterable {
     case create, resize, info, system, resolution, screenArea, whatsNew, snapshots, appUpdate
 
@@ -181,6 +188,11 @@ final class AppModel {
     var startBlocked = false
     /// Erase guest is asking to be confirmed.
     var confirmingErase = false
+    /// Set Up was refused over files that are already there (UI owed: the key
+    /// store's screens T22, T22b and T22c; a plain alert shows this until
+    /// they exist). It keeps the guest Set Up was asked to create, for Repair
+    /// and Try Again.
+    var incompleteStorage: IncompleteStorage?
     /// What a start would be, from the guest's files: Home words Start and
     /// shows the update notices by it.
     var plan: StartPlan = .normal
@@ -1755,11 +1767,44 @@ final class AppModel {
             ),
             failure: String(localized: "The virtual machine could not be created")
         ) { progress in
-            let made = try await driver.create(guest, progress: progress)
-            self.lifecycle.create(made)
+            do {
+                let made = try await driver.create(guest, progress: progress)
+                self.lifecycle.create(made)
+                self.forgetSnapshots()
+                self.refreshPlan()
+            } catch StorageError.setUpRefused(let refusal) {
+                // Nothing was changed: the way on is the person's to choose.
+                self.incompleteStorage = IncompleteStorage(refusal: refusal, guest: guest)
+            }
+        }
+    }
+
+    /// Repair: writes the settings of a virtual machine whose data is here,
+    /// keeps everything else, and shows the virtual machine as set up.
+    func repairIncompleteStorage(_ pending: IncompleteStorage) {
+        incompleteStorage = nil
+        guard let driver, pending.refusal.offersRepair else { return }
+        runBusy(
+            BusyState(title: KeyStoreWords.repairingTitle, detail: KeyStoreWords.repairingDetail, progress: 0),
+            failure: KeyStoreWords.repairFailure
+        ) { _ in
+            let repaired = try await driver.repairSettings(pending.guest)
+            self.lifecycle.create(repaired)
             self.forgetSnapshots()
             self.refreshPlan()
         }
+    }
+
+    /// Try Again: Set Up as it was asked for, now that the folder may read.
+    func retrySetUp(_ pending: IncompleteStorage) {
+        incompleteStorage = nil
+        create(pending.guest)
+    }
+
+    /// Erase from the incomplete-storage alert: the existing confirmation.
+    func eraseIncompleteStorage() {
+        incompleteStorage = nil
+        confirmingErase = true
     }
 
     /// Restore: the data goes back to what the update that did not finish
@@ -1786,7 +1831,9 @@ final class AppModel {
     /// Erase guest: everything the guest stored is deleted, its choices
     /// included, and Andarium returns to the first-launch screen.
     func erase() {
-        guard let driver, guest != nil else {
+        // A virtual machine whose settings are missing has files and no guest:
+        // its erase deletes them like any other.
+        guard let driver else {
             lifecycle.erase()
             edgesGuestErased()
             smsSender.forget()

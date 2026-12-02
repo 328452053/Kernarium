@@ -123,6 +123,8 @@ protocol RuntimeDriver: AnyObject, OldAppsSource, AndroidAppsSource {
     func create(_ guest: Guest, progress: @escaping @Sendable (Double) -> Void) async throws -> Guest
     /// Deletes the guest and everything it stored, its choices included.
     func erase(progress: @escaping @Sendable (Double) -> Void) async throws
+    /// Incomplete storage's Repair: writes the settings file and nothing else.
+    func repairSettings(_ guest: Guest) async throws -> Guest
     func save(_ guest: Guest) throws
     /// What a start would be, from the guest's files; nil when they cannot be
     /// read, which a start then reports.

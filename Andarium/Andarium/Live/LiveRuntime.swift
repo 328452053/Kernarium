@@ -506,6 +506,17 @@ final class LiveRuntime: RuntimeDriver {
         }
     }
 
+    func repairSettings(_ guest: Guest) async throws -> Guest {
+        try await withGuestFiles {
+            storageBusy = true
+            defer {
+                snapshotRevision += 1
+                storageBusy = false
+            }
+            return try storage.repairSettings(guest)
+        }
+    }
+
     /// Changes the guest's files from Home. The change owns them from the
     /// moment it is asked for, before its first wait, so a start asked for
     /// after it does not begin until it has ended; it then waits until nothing

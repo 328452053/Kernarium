@@ -233,6 +233,12 @@ controls are gated on runtime `Capabilities`.
   virtual machine deletes all guest data, snapshots, ADB key, installation
   identity, and SMS state. Guests are excluded from iCloud/computer backups
   unless "Include in backups" is enabled; snapshots are never backed up.
+  Set Up removes nothing that holds guest data: it goes on only when a folder
+  listing that throws shows none of `InstanceFiles.setUpGuardedNames` (data and
+  first-release disks, `instance.json`, the key store's files, snapshots), and
+  otherwise leaves the folder as it was. Home then offers Repair (writes the
+  settings only), Erase, or Try Again for an unreadable folder; only a
+  confirmed Erase removes a first-release disk.
 - **Snapshots.** APFS clones of `data.img` plus `instance.json` under
   `Library/Guest/Snapshots/` (`SnapshotStore`, `SnapshotDriver`,
   `SnapshotWords`), retaining installation identity on restore. Create, Restore

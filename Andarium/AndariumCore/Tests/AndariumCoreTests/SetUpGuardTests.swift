@@ -1,0 +1,502 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import CryptoKit
+import Foundation
+import Testing
+@testable import AndariumCore
+
+/// Set Up's guard (key store design §3.6, rows SU1-SU3 and SU6-SU11): it goes
+/// on only where a listing that throws shows none of the guarded names, it
+/// removes no first-release disk, and every removal it makes goes through one
+/// helper that refuses a guarded name.
+
+private func releaseIdentity(_ id: String = "20261031-los24-r4") -> ReleaseIdentity {
+    ReleaseIdentity(
+        releaseID: id, buildFingerprint: "fp-\(id)", buildNumber: 100, securityPatch: "2026-10-01",
+        systemDiskSHA256: String(repeating: "a", count: 64), dataLayout: 1, minimumGiB: 4, defaultGiB: 8,
+        maximumGiB: 64, isUnsignedProof: false
+    )
+}
+
+private let host = HostDevice(
+    name: "iPad", processorCount: 6, memory: MemoryPolicy(maximumsMiB: [4096]), freeStorageBytes: 40_000_000_000
+)
+
+/// A value a hook can change while the storage, which is `Sendable`, holds it.
+private final class Box<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: Value
+    init(_ value: Value) { stored = value }
+    var value: Value {
+        get { lock.withLock { stored } }
+        set { lock.withLock { stored = newValue } }
+    }
+}
+
+private func makeStorage(io: SnapshotFileOperations = .live) throws -> (TwoDiskStorage, URL) {
+    let root = FileManager.default.temporaryDirectory
+        .appendingPathComponent("andarium-setup-guard-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let storage = TwoDiskStorage(
+        locations: GuestLocations(directory: root.appendingPathComponent("Guest")),
+        release: releaseIdentity(), releaseDirectory: root.appendingPathComponent("andarium-system"), snapshotIO: io
+    )
+    return (storage, root)
+}
+
+private func seed(_ storage: TwoDiskStorage, _ relative: String, _ contents: String? = nil) throws {
+    let url = storage.locations.directory.appendingPathComponent(relative)
+    try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try Data((contents ?? "bytes of \(relative)").utf8).write(to: url)
+}
+
+/// Every entry under `directory`, by relative name, with the size and SHA-256
+/// of a file.
+private func manifest(_ directory: URL) throws -> [String: String] {
+    let base = directory.resolvingSymlinksInPath().path
+    guard let walker = FileManager.default.enumerator(at: directory, includingPropertiesForKeys: [.isDirectoryKey]) else {
+        return [:]
+    }
+    var result: [String: String] = [:]
+    for case let url as URL in walker {
+        let name = String(url.resolvingSymlinksInPath().path.dropFirst(base.count + 1))
+        if try url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true {
+            result[name] = "directory"
+        } else {
+            let data = try Data(contentsOf: url)
+            result[name] = "\(data.count) " + SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        }
+    }
+    return result
+}
+
+struct GuardedCase: Sendable, CustomTestStringConvertible {
+    var name: String
+    var legacy = false
+    var testDescription: String { name }
+}
+
+let guardedCases: [GuardedCase] = [
+    GuardedCase(name: "data.img"),
+    GuardedCase(name: "guest.img", legacy: true),
+    GuardedCase(name: "guest.img.partial", legacy: true),
+    GuardedCase(name: "instance.json"),
+    GuardedCase(name: "keystore.json"),
+    GuardedCase(name: "keystore-journal.json"),
+    GuardedCase(name: "keystore-tries.json"),
+    GuardedCase(name: "keystore-ab12-g3-k1-f1.sealed"),
+    GuardedCase(name: "keystore-ab12-g3-k1-f1.code"),
+    GuardedCase(name: "keystore-ab12-g3.recovery"),
+    GuardedCase(name: "Snapshots/0001/data.img"),
+    GuardedCase(name: "Data.IMG"),
+    GuardedCase(name: "GUEST.IMG", legacy: true),
+    GuardedCase(name: "Guest.Img.Partial", legacy: true),
+    GuardedCase(name: "Instance.JSON"),
+    GuardedCase(name: "KeyStore.json"),
+    GuardedCase(name: "KEYSTORE-ab12-g3.recovery"),
+    GuardedCase(name: "SNAPSHOTS/0001/note"),
+]
+
+struct SetUpGuardTests {
+    // MARK: the list
+
+    @Test func theGuardedNamesAreOneListBesideTheLegacyImages() {
+        #expect(InstanceFiles.setUpGuardedNames == [
+            .file("data.img"), .file("guest.img"), .file("guest.img.partial"), .file("instance.json"),
+            .file("keystore.json"), .prefix("keystore-"), .directoryWithEntries("Snapshots"),
+        ])
+        #expect(InstanceFiles.legacyImageNames == ["guest.img", "guest.img.partial"])
+        // The runtime's own list of the first release's images is the same two names.
+        let locations = GuestLocations(directory: URL(fileURLWithPath: "/Guest"))
+        #expect(locations.legacyImages.map(\.lastPathComponent) == InstanceFiles.legacyImageNames)
+    }
+
+    // MARK: SU1, SU8: each guarded name alone
+
+    /// A signed Set Up in a folder with no settings file and one guarded name
+    /// refuses, and every file's digest and size and the folder's names are
+    /// as they were; T22c for a first-release disk, T22 for the rest.
+    @Test(arguments: guardedCases)
+    func eachGuardedNameAloneRefusesSetUpAndChangesNothing(_ guarded: GuardedCase) async throws {
+        let (storage, root) = try makeStorage()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try seed(storage, guarded.name)
+        let before = try manifest(storage.locations.directory)
+        #expect(try storage.load() == nil)
+
+        let expected = SetUpRefusal.of(legacyImage: guarded.legacy)
+        await #expect(throws: StorageError.setUpRefused(expected)) { try await storage.create(Guest.fresh(on: host)) }
+        #expect(try manifest(storage.locations.directory) == before)
+        #expect(try storage.load() == nil)
+    }
+
+    @Test func aFirstReleaseDiskBesideAnotherGuardedNameIsStillTheFirstReleases() async throws {
+        let (storage, root) = try makeStorage()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try seed(storage, "guest.img")
+        try seed(storage, "data.img")
+        try seed(storage, "instance.json")
+        let before = try manifest(storage.locations.directory)
+        await #expect(throws: StorageError.setUpRefused(.firstReleaseDisk)) { try await storage.create(Guest.fresh(on: host)) }
+        #expect(try manifest(storage.locations.directory) == before)
+    }
+
+    @Test func anEmptySnapshotDirectoryDoesNotStopSetUp() async throws {
+        let (storage, root) = try makeStorage()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(
+            at: storage.locations.directory.appendingPathComponent("Snapshots"), withIntermediateDirectories: true)
+        _ = try await storage.create(Guest.fresh(on: host))
+        #expect(try storage.load() != nil)
+    }
+
+    /// What Set Up may still remove on a folder that passed the guard: the
+    /// identity, the text notice, a stale first-boot marker and the walk's
+    /// record all describe a disk that is not there.
+    @Test func everyNameSetUpMayTouchThatIsNotGuardedGoesOn() async throws {
+        let (storage, root) = try makeStorage()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let unguarded = [
+            "identity.json", "identity.json.bluetooth", "identity.json.tmp-1", "text-message-pending",
+            "first-boot-pending", "partial-sweep.json", "other-file",
+        ]
+        for name in unguarded { try seed(storage, name) }
+        let created = try await storage.create(Guest.fresh(on: host))
+        #expect(try storage.load()?.cores == created.cores)
+        let names = Set(try manifest(storage.locations.directory).keys)
+        #expect(!names.contains("identity.json") && !names.contains("text-message-pending"))
+        #expect(names.contains("instance.json") && names.contains("settings.json") && names.contains("other-file"))
+        #expect(storage.firstBootPending())
+    }
+
+    @Test func aFolderThatIsNotThereIsAbsent() async throws {
+        let (storage, root) = try makeStorage()
+        defer { try? FileManager.default.removeItem(at: root) }
+        #expect(!FileManager.default.fileExists(atPath: storage.locations.directory.path))
+        _ = try await storage.create(Guest.fresh(on: host))
+        #expect(try storage.load() != nil)
+    }
+
+    // MARK: SU2: the listing that throws
+
+    @Test func aListingThatThrowsRefusesAndChangesNothing() async throws {
+        let failing = Box(false)
+        var io = SnapshotFileOperations.live
+        let live = io.list
+        io.list = { url in
+            if failing.value { throw POSIXError(.EIO) }
+            return try live(url)
+        }
+        let (storage, root) = try makeStorage(io: io)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try seed(storage, "other-file")
+        let before = try manifest(storage.locations.directory)
+        failing.value = true
+        await #expect(throws: StorageError.setUpRefused(.unreadableFolder)) { try await storage.create(Guest.fresh(on: host)) }
+        #expect(try manifest(storage.locations.directory) == before)
+        // The way on is the same call once the folder reads again.
+        failing.value = false
+        _ = try await storage.create(Guest.fresh(on: host))
+        #expect(try storage.load() != nil)
+    }
+
+    @Test func aSnapshotDirectoryThatCannotBeListedRefusesToo() async throws {
+        var io = SnapshotFileOperations.live
+        let live = io.list
+        io.list = { url in
+            if url.lastPathComponent == "Snapshots" { throw POSIXError(.EACCES) }
+            return try live(url)
+        }
+        let (storage, root) = try makeStorage(io: io)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try seed(storage, "Snapshots/0001/data.img")
+        let before = try manifest(storage.locations.directory)
+        await #expect(throws: StorageError.setUpRefused(.unreadableFolder)) { try await storage.create(Guest.fresh(on: host)) }
+        #expect(try manifest(storage.locations.directory) == before)
+    }
+
+    // MARK: Repair and SU3
+
+    @Test func repairWritesTheSettingsAndTouchesNothingElse() async throws {
+        let (storage, root) = try makeStorage()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try seed(storage, "data.img")
+        try seed(storage, "instance.json")
+        try seed(storage, "keystore.json")
+        try seed(storage, "keystore-ab12-g3.recovery")
+        try seed(storage, "Snapshots/0001/data.img")
+        let before = try manifest(storage.locations.directory)
+        await #expect(throws: StorageError.setUpRefused(.incompleteStorage)) { try await storage.create(Guest.fresh(on: host)) }
+
+        var guest = Guest.fresh(on: host)
+        guest.usedBytes = 77
+        try storage.repairSettings(guest)
+        var after = try manifest(storage.locations.directory)
+        let written = after.removeValue(forKey: "settings.json")
+        #expect(written != nil)
+        #expect(after == before)
+        let loaded = try #require(try storage.load())
+        #expect(loaded.cores == guest.cores)
+
+        // Repairing what is not broken is refused, and the settings stay.
+        let settings = try Data(contentsOf: storage.locations.settings)
+        #expect(throws: StorageError.settingsExist) { try storage.repairSettings(Guest.fresh(on: host)) }
+        #expect(try Data(contentsOf: storage.locations.settings) == settings)
+    }
+
+    @Test func aWriteThatFailsInRepairLeavesTheOldStateAndRepairAgainWorks() async throws {
+        let failing = Box(true)
+        var io = SnapshotFileOperations.live
+        let live = io.write
+        io.write = { data, url in
+            if failing.value { throw POSIXError(.ENOSPC) }
+            try live(data, url)
+        }
+        let (storage, root) = try makeStorage(io: io)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try seed(storage, "data.img")
+        try seed(storage, "instance.json")
+        let before = try manifest(storage.locations.directory)
+        #expect(throws: POSIXError.self) { try storage.repairSettings(Guest.fresh(on: host)) }
+        #expect(try manifest(storage.locations.directory) == before)
+        await #expect(throws: StorageError.setUpRefused(.incompleteStorage)) { try await storage.create(Guest.fresh(on: host)) }
+        failing.value = false
+        try storage.repairSettings(Guest.fresh(on: host))
+        #expect(try storage.load() != nil)
+    }
+
+    @Test func repairIsNotOfferedForAFirstReleaseDiskOrAnUnreadableFolder() async throws {
+        let (storage, root) = try makeStorage()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try seed(storage, "guest.img")
+        let before = try manifest(storage.locations.directory)
+        #expect(throws: StorageError.setUpRefused(.firstReleaseDisk)) { try storage.repairSettings(Guest.fresh(on: host)) }
+        #expect(try manifest(storage.locations.directory) == before)
+
+        var io = SnapshotFileOperations.live
+        io.list = { _ in throw POSIXError(.EIO) }
+        let (unreadable, otherRoot) = try makeStorage(io: io)
+        defer { try? FileManager.default.removeItem(at: otherRoot) }
+        #expect(throws: StorageError.setUpRefused(.unreadableFolder)) { try unreadable.repairSettings(Guest.fresh(on: host)) }
+        #expect(!FileManager.default.fileExists(atPath: unreadable.locations.settings.path))
+    }
+
+    @Test func theRefusalsOfferRepairOnlyForIncompleteStorage() {
+        #expect(SetUpRefusal.incompleteStorage.offersRepair)
+        #expect(!SetUpRefusal.firstReleaseDisk.offersRepair)
+        #expect(!SetUpRefusal.unreadableFolder.offersRepair)
+    }
+
+    // MARK: SU6, SU7, SU9, SU10: the start path
+
+    @Test func aNewGuestsFirstStartStillGoesOn() async throws {
+        let (storage, root) = try makeStorage()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let guest = try await storage.create(Guest.fresh(on: host))
+        // Set Up wrote instance.json and the settings; no disk is there yet.
+        try await storage.prepareStart(guest)
+        #expect(try InstanceFiles(directory: storage.locations.directory).readState()?.releaseID == "20261031-los24-r4")
+        #expect(storage.firstBootPending())
+        try Data("android data".utf8).write(to: storage.locations.data)
+        try await storage.prepareStart(guest)
+        #expect(try Data(contentsOf: storage.locations.data) == Data("android data".utf8))
+    }
+
+    @Test func aGuestWhoseSettingsWereLostIsRepairedAndStartsOn() async throws {
+        let (storage, root) = try makeStorage()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let guest = try await storage.create(Guest.fresh(on: host))
+        try FileManager.default.removeItem(at: storage.locations.settings)
+        let record = try Data(contentsOf: storage.locations.instance)
+        await #expect(throws: StorageError.setUpRefused(.incompleteStorage)) { try await storage.create(guest) }
+        #expect(try Data(contentsOf: storage.locations.instance) == record)
+        try storage.repairSettings(guest)
+        try await storage.prepareStart(try #require(try storage.load()))
+        #expect(try storage.load() != nil)
+    }
+
+    @Test func dataWithNoRecordIsRepairedAndThenStartedAsAConflict() async throws {
+        let (storage, root) = try makeStorage()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try seed(storage, "data.img", "android data")
+        await #expect(throws: StorageError.setUpRefused(.incompleteStorage)) { try await storage.create(Guest.fresh(on: host)) }
+        try storage.repairSettings(Guest.fresh(on: host))
+        let before = try manifest(storage.locations.directory)
+        await #expect(throws: InstanceError.refused(InstanceRules.dataWithoutRecordReason)) {
+            try await storage.prepareStart(try #require(try storage.load()))
+        }
+        #expect(try manifest(storage.locations.directory) == before)
+    }
+
+    /// A record of a disk that is gone is replaced by a new one, and the key
+    /// files and the snapshots beside it stay as they were.
+    @Test func aStartWhoseDiskIsGoneLeavesTheKeyFilesAndSnapshotsAlone() async throws {
+        let (storage, root) = try makeStorage()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let guest = try await storage.create(Guest.fresh(on: host))
+        let kept = [
+            "keystore.json", "keystore-journal.json", "keystore-ab12-g3-k1-f1.sealed", "keystore-ab12-g3-k1-f1.code",
+            "keystore-ab12-g3.recovery", "Snapshots/0001/data.img", "Snapshots/0001/instance.json",
+        ]
+        for name in kept { try seed(storage, name) }
+        let before = try manifest(storage.locations.directory)
+        try await storage.prepareStart(guest)
+        let after = try manifest(storage.locations.directory)
+        for name in kept { #expect(after[name] == before[name], "\(name)") }
+        #expect(Set(before.keys).subtracting(after.keys).isEmpty)
+    }
+
+    // MARK: the re-list before the start's first removal
+
+    @Test(arguments: ["data.img", "guest.img", "guest.img.partial", "Data.IMG"])
+    func aDiskThatAppearsBetweenTheDecisionAndTheCreateIsNotRemoved(_ name: String) async throws {
+        let armed = Box(false)
+        let fired = Box(false)
+        var io = SnapshotFileOperations.live
+        let live = io.list
+        io.list = { url in
+            if armed.value, url.lastPathComponent == "Guest" {
+                armed.value = false
+                fired.value = true
+                try Data("appeared".utf8).write(to: url.appendingPathComponent(name))
+            }
+            return try live(url)
+        }
+        let (storage, root) = try makeStorage(io: io)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let guest = try await storage.create(Guest.fresh(on: host))
+        let before = try manifest(storage.locations.directory)
+        armed.value = true
+        await #expect(throws: InstanceError.refused(InstanceRules.dataWithoutRecordReason)) {
+            try await storage.prepareStart(guest)
+        }
+        #expect(fired.value)
+        var expected = before
+        expected[name] = "8 " + SHA256.hash(data: Data("appeared".utf8)).map { String(format: "%02x", $0) }.joined()
+        #expect(try manifest(storage.locations.directory) == expected)
+    }
+
+    @Test func aStartWhoseFolderCannotBeListedAgainRemovesNothing() async throws {
+        let armed = Box(false)
+        var io = SnapshotFileOperations.live
+        let live = io.list
+        io.list = { url in
+            if armed.value, url.lastPathComponent == "Guest" { throw POSIXError(.EIO) }
+            return try live(url)
+        }
+        let (storage, root) = try makeStorage(io: io)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let guest = try await storage.create(Guest.fresh(on: host))
+        try seed(storage, "identity.json")
+        let before = try manifest(storage.locations.directory)
+        armed.value = true
+        await #expect(throws: InstanceError.self) { try await storage.prepareStart(guest) }
+        #expect(try manifest(storage.locations.directory) == before)
+    }
+
+    // MARK: SU11: the removal helper
+
+    @Test(arguments: guardedCases)
+    func theRemovalHelperRefusesEachGuardedNameThatExists(_ guarded: GuardedCase) throws {
+        let (storage, root) = try makeStorage()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try seed(storage, guarded.name)
+        let files = InstanceFiles(directory: storage.locations.directory)
+        // The top-level name is what a removal names: "Snapshots/..." is its directory.
+        let top = String(guarded.name.split(separator: "/").first ?? "")
+        let before = try manifest(storage.locations.directory)
+        #expect(throws: InstanceError.refused(KeyStoreWords.removalRefused)) {
+            try files.removeForNewGuest(storage.locations.directory.appendingPathComponent(top))
+        }
+        #expect(try manifest(storage.locations.directory) == before)
+    }
+
+    @Test func theRemovalHelperRemovesWhatIsNotGuardedAndAcceptsAGuardedNameThatIsAbsent() throws {
+        let (storage, root) = try makeStorage()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try seed(storage, "identity.json")
+        try seed(storage, "text-message-pending")
+        let files = InstanceFiles(directory: storage.locations.directory)
+        try files.removeForNewGuest(storage.locations.directory.appendingPathComponent("identity.json"))
+        try files.removeForNewGuest(storage.locations.directory.appendingPathComponent("text-message-pending"))
+        for name in ["data.img", "guest.img", "instance.json", "keystore.json", "keystore-x.sealed", "Snapshots"] {
+            try files.removeForNewGuest(storage.locations.directory.appendingPathComponent(name))
+        }
+        #expect(try manifest(storage.locations.directory).isEmpty)
+    }
+
+    @Test func aDanglingLinkWithAGuardedNameIsThereAndIsRefused() throws {
+        let (storage, root) = try makeStorage()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: storage.locations.directory, withIntermediateDirectories: true)
+        let link = storage.locations.directory.appendingPathComponent("data.img")
+        try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: "/nowhere/at/all")
+        #expect(throws: InstanceError.refused(KeyStoreWords.removalRefused)) {
+            try InstanceFiles(directory: storage.locations.directory).removeForNewGuest(link)
+        }
+        #expect((try? FileManager.default.destinationOfSymbolicLink(atPath: link.path)) == "/nowhere/at/all")
+    }
+
+    // MARK: Erase is the one way out
+
+    @Test func eraseRemovesEveryGuardedNameAndSetUpThenGoesOn() async throws {
+        let (storage, root) = try makeStorage()
+        defer { try? FileManager.default.removeItem(at: root) }
+        _ = try await storage.create(Guest.fresh(on: host))
+        let all = [
+            "data.img", "guest.img", "guest.img.partial", "keystore.json", "keystore-journal.json",
+            "keystore-ab12-g3-k1-f1.sealed", "keystore-ab12-g3.recovery", "Snapshots/0001/data.img",
+        ]
+        for name in all { try seed(storage, name) }
+        try await storage.erase()
+        #expect(try manifest(storage.locations.directory).isEmpty)
+        _ = try await storage.create(Guest.fresh(on: host))
+        #expect(try storage.load() != nil)
+    }
+
+    // MARK: no removal outside the helper
+
+    /// The text between the braces that follow `marker`.
+    private func block(of source: String, after marker: String) throws -> Substring {
+        let start = try #require(source.range(of: marker), "\(marker) is gone from the source")
+        let open = try #require(source[start.lowerBound...].firstIndex(of: "{"))
+        var depth = 0
+        var index = open
+        while index < source.endIndex {
+            if source[index] == "{" { depth += 1 }
+            if source[index] == "}" {
+                depth -= 1
+                if depth == 0 { return source[source.index(after: open)..<index] }
+            }
+            index = source.index(after: index)
+        }
+        throw InstanceError.state("unbalanced braces after \(marker)")
+    }
+
+    @Test func noRemovalInSetUpOrTheStartsCreateBypassesTheHelper() throws {
+        let sources = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/AndariumCore")
+        let storage = try String(contentsOf: sources.appendingPathComponent("Storage.swift"), encoding: .utf8)
+        let instance = try String(contentsOf: sources.appendingPathComponent("Instance.swift"), encoding: .utf8)
+        let setUp = try block(of: storage, after: "public func create(_ guest: Guest, progress")
+        let create = try block(of: instance, after: "if action == .create {")
+        let guardRepair = try block(of: storage, after: "public func repairSettings(_ guest: Guest)")
+        for (name, text) in [("Storage.create", setUp), ("apply(.create)", create), ("repairSettings", guardRepair)] {
+            #expect(!text.contains("removeItem("), "\(name) removes a file outside removeForNewGuest")
+            #expect(!text.contains("io.remove("), "\(name) removes a file outside removeForNewGuest")
+            #expect(!text.contains("snapshotIO.remove("), "\(name) removes a file outside removeForNewGuest")
+        }
+        #expect(create.contains("removeForNewGuest("))
+        #expect(create.contains("requireNoDisk()"))
+        #expect(setUp.contains("requireSetUpAbsence()"))
+        // The guard runs before the first write or removal of Set Up.
+        let guardAt = try #require(setUp.range(of: "requireSetUpAbsence()"))
+        let firstWrite = try #require(setUp.range(of: "createDirectory"))
+        #expect(guardAt.lowerBound < firstWrite.lowerBound)
+    }
+}
+
+private extension SetUpRefusal {
+    static func of(legacyImage: Bool) -> SetUpRefusal { legacyImage ? .firstReleaseDisk : .incompleteStorage }
+}

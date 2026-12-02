@@ -90,12 +90,15 @@ struct UnsignedProofSetUpTests {
         let state = try #require(try InstanceFiles(directory: storage.locations.directory).readState())
         #expect(state.releaseID == Self.proof && state.isUnsignedProof)
 
-        // A record with no data behind it holds nothing to keep: a signed guest's, and a proof's.
+        // A record with no data behind it holds nothing to keep once it is erased: a signed
+        // guest's, and a proof's. Set Up itself leaves a record to Erase (SetUpGuardTests).
         for earlier in [releaseIdentity(), releaseIdentity("unsigned-proof-p0", build: 250, proof: true)] {
             let (first, otherRoot) = try makeStorage(release: earlier)
             defer { try? FileManager.default.removeItem(at: otherRoot) }
             _ = try await first.create(Guest.fresh(on: host))
             let second = TwoDiskStorage(locations: first.locations, release: proof, releaseDirectory: first.releaseDirectory)
+            await #expect(throws: StorageError.setUpRefused(.incompleteStorage)) { try await second.create(Guest.fresh(on: host)) }
+            try await second.erase()
             _ = try await second.create(Guest.fresh(on: host))
             #expect(try InstanceFiles(directory: first.locations.directory).readState()?.releaseID == Self.proof)
         }
