@@ -114,6 +114,23 @@ private nonisolated final class FirstTime: @unchecked Sendable {
     func take() -> Bool { lock.withLock { defer { asked = true }; return !asked } }
 }
 
+/// Cancels the task it holds, from the thread that the fake adbd serves on.
+private nonisolated final class CancelBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: Task<ApkInstallOutcome, Error>?
+    var task: Task<ApkInstallOutcome, Error>? {
+        get { lock.withLock { stored } }
+        set { lock.withLock { stored = newValue } }
+    }
+
+    /// Cancels the task, waiting a moment for it to have been stored.
+    func cancel() {
+        let deadline = ContinuousClock.now + .seconds(2)
+        while task == nil, ContinuousClock.now < deadline { Thread.sleep(forTimeInterval: 0.005) }
+        task?.cancel()
+    }
+}
+
 private func bytes(_ seed: Int, count: Int = 100_003) -> Data {
     var data = Data(count: count)
     for index in 0..<count { data[index] = UInt8(truncatingIfNeeded: index &* (seed &* 2 &+ 31) &+ index >> 8 &+ seed) }
@@ -154,6 +171,8 @@ struct GuestWriteBackTests {
             [ContainerEntry("base.apk", bytes(1)), ContainerEntry("split_config.xxhdpi.apk", bytes(2))], name: "Parts.apks")
     }
 
+    private static let firstObbBytes = 20_011
+
     private func xapk() throws -> URL {
         let obb = "Android/obb/\(Self.package)/\(Self.obbName)"
         return try ContainerFixture.write([
@@ -161,8 +180,24 @@ struct GuestWriteBackTests {
             {"xapk_version":2,"package_name":"\#(Self.package)","split_apks":[{"file":"base.apk","id":"base"}],
             "expansions":[{"file":"\#(obb)","install_location":"EXTERNAL_STORAGE","install_path":"\#(obb)"}]}
             """#.utf8)),
-            ContainerEntry("base.apk", bytes(1)), ContainerEntry(obb, bytes(11, count: 20_011)),
+            ContainerEntry("base.apk", bytes(1)), ContainerEntry(obb, bytes(11, count: Self.firstObbBytes)),
         ], name: "Game.xapk")
+    }
+
+    /// An .xapk with a second expansion file, the first being `firstObbBytes` long.
+    private func xapkWithTwoFiles() throws -> URL {
+        let main = "Android/obb/\(Self.package)/\(Self.obbName)"
+        let patch = "Android/obb/\(Self.package)/patch.12.\(Self.package).obb"
+        return try ContainerFixture.write([
+            ContainerEntry("manifest.json", Data(#"""
+            {"xapk_version":2,"package_name":"\#(Self.package)","split_apks":[{"file":"base.apk","id":"base"}],
+            "expansions":[
+            {"file":"\#(main)","install_location":"EXTERNAL_STORAGE","install_path":"\#(main)"},
+            {"file":"\#(patch)","install_location":"EXTERNAL_STORAGE","install_path":"\#(patch)"}]}
+            """#.utf8)),
+            ContainerEntry("base.apk", bytes(1)), ContainerEntry(main, bytes(11, count: Self.firstObbBytes)),
+            ContainerEntry(patch, bytes(12, count: 20_012)),
+        ], name: "Game2.xapk")
     }
 
     private func ledger() -> (ledger: PartialSweepLedger, directory: URL) {
@@ -267,7 +302,7 @@ struct GuestWriteBackTests {
         #expect(requests.last?.copiedFiles == 1 && requests.last?.movedIntoPlace == true)
     }
 
-    @Test func aDataCopyThatFailsIsStillFollowedByARequestForWhatIsInPlace() async throws {
+    @Test func aDataCopyThatFailsBeforeAnyFileIsInPlaceAsksForNoSecondRequest() async throws {
         let adbd = DiscardingAdbd()
         defer { adbd.shutdown() }
         adbd.syncFailure = "no space left on device"
@@ -279,7 +314,54 @@ struct GuestWriteBackTests {
         let result = try await guest(on: adbd, writeBack: recorder.writeBack)
             .installApk(at: url, partials: held.ledger, update: { _ in })
         #expect(result == .installedWithoutData)
-        #expect(recorder.requests.count == 2)
+        // The install's own request; the data step had nothing in place to ask for.
+        #expect(recorder.requests.count == 1)
+        #expect(recorder.requests.first?.copiedFiles == 0)
+    }
+
+    @Test func aSecondDataFileThatFailsIsStillFollowedByARequestForTheFirst() async throws {
+        let adbd = DiscardingAdbd()
+        defer { adbd.shutdown() }
+        // The disk fills up as the second file arrives.
+        adbd.onSynced = { [adbd] seen in
+            if seen > UInt64(Self.firstObbBytes) { adbd.syncFailure = "no space left on device" }
+        }
+        let recorder = SyncRecorder(adbd: adbd)
+        let url = try xapkWithTwoFiles()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let held = ledger()
+        defer { try? FileManager.default.removeItem(at: held.directory) }
+        let result = try await guest(on: adbd, writeBack: recorder.writeBack)
+            .installApk(at: url, partials: held.ledger, update: { _ in })
+        #expect(result == .installedWithoutData)
+        #expect(adbd.syncedFiles.count == 1)
+        let requests = recorder.requests
+        #expect(requests.count == 2)
+        #expect(requests.first?.copiedFiles == 0)
+        #expect(requests.last?.copiedFiles == 1 && requests.last?.movedIntoPlace == true)
+    }
+
+    @Test func aDataStepThatIsCancelledAsksForNoSecondRequest() async throws {
+        for cancelAt in [0, Self.firstObbBytes] {
+            let adbd = DiscardingAdbd()
+            defer { adbd.shutdown() }
+            let box = CancelBox()
+            // The Cancel comes as the first file's bytes arrive or, with that file in place, the second's.
+            adbd.onSynced = { seen in if seen > UInt64(cancelAt) { box.cancel() } }
+            let recorder = SyncRecorder(adbd: adbd)
+            let url = try xapkWithTwoFiles()
+            defer { try? FileManager.default.removeItem(at: url) }
+            let held = ledger()
+            defer { try? FileManager.default.removeItem(at: held.directory) }
+            let operations = try guest(on: adbd, writeBack: recorder.writeBack)
+            let task = Task { try await operations.installApk(at: url, partials: held.ledger, update: { _ in }) }
+            box.task = task
+            // The app is installed by then: the Cancel ends the copy, not the call.
+            #expect(try await task.value == .installedWithoutData, "cancel at \(cancelAt)")
+            // The install's own request only.
+            #expect(recorder.requests.count == 1, "cancel at \(cancelAt)")
+            #expect(recorder.requests.first?.copiedFiles == 0, "cancel at \(cancelAt)")
+        }
     }
 
     @Test func theMagiskApkIsFollowedByOneRequest() async throws {

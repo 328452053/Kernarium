@@ -252,8 +252,14 @@ nonisolated enum ContainerInstallOperation {
         watchdog.arm(idle: ApkInstallOperation.sendIdleLimit)
         // However the copy ends, the files it did place are asked to be written
         // back; a copy that ended because the connection did leaves the sync
-        // to say that the guest could not be asked.
-        defer { step.writeBack.request(reason: "app data") }
+        // to say that the guest could not be asked. A step that placed no file
+        // has nothing new to ask for (the install asked once), and one that was
+        // stopped, by a Cancel, a stop for space or a time-out, has a partial
+        // file to remove first and leaves the rest to the guest's own write-back.
+        var placedAny = false
+        defer {
+            if placedAny, watchdog.currentCause == .none { step.writeBack.request(reason: "app data") }
+        }
         do {
             if let partials = step.partials {
                 try partials.importBegan(mark: step.run)
@@ -279,6 +285,7 @@ nonisolated enum ContainerInstallOperation {
                         reported = sent
                     })
                 trail.partialFile = nil
+                placedAny = true
             }
         } catch {
             // A stop, a timeout or a lost connection is the caller's to settle.
