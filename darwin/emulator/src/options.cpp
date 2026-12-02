@@ -13,6 +13,7 @@
 #include <utility>
 
 #include "guest_console.hpp"
+#include "guest_writeback.hpp"
 #include "ubd_path.hpp"
 
 namespace uml::emulator {
@@ -508,6 +509,13 @@ EmulatorOptions prepare_emulator_options(
 		if (name == "uml_dir=")
 			prepared.host_console_directory = true;
 		prepared.arguments.push_back(std::move(argument));
+	}
+	// Every guest writes its dirty pages back soon, since an abrupt end of the
+	// application loses what is still in the page cache (guest_writeback.hpp).
+	for (const auto &argument : ::uml::block::guest_writeback_arguments) {
+		if (!has_prefix(prepared.arguments, argument.key))
+			prepared.arguments.push_back(
+				std::string{argument.key} + std::string{argument.value});
 	}
 #if DARWIN_UML_X86_64_USERSPACE_ONLY
 	/* The compatibility slice does not support object-cgroup charging of

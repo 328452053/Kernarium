@@ -127,9 +127,10 @@ void test_explicit_defaults_are_preserved()
 	require(options.engine == uml::runtime::ExecutionEngine::gadgets,
 		"separate engine argument was not parsed");
 	/* The seven explicit values, plus the management-console name and
-	 * directory the guest needs and the caller did not supply. */
-	require(options.arguments.size() == 9,
-		"explicit kernel policy values were duplicated");
+	 * directory and the two write-back sysctls the guest needs and the
+	 * caller did not supply. */
+	require(options.arguments.size() == 11,
+		"explicit kernel policy values were duplicated or a default was lost");
 	require(starts_with_any(options, "umid=") &&
 		starts_with_any(options, "uml_dir="),
 		"the guest was left without a management-console location");
@@ -167,6 +168,62 @@ void test_explicit_defaults_are_preserved()
 		!uml::emulator::prepare_emulator_options(
 			1, plain, "/tmp/a,b.erofs").valid,
 		"a rootfs path the UBD argument cannot carry was accepted");
+}
+
+void test_every_guest_writes_its_dirty_pages_back_soon()
+{
+	/* An abrupt end of the application takes the guest's page cache with
+	 * it, so every guest kind boots with the two-second write-back. */
+	constexpr std::string_view expire{
+		"sysctl.vm.dirty_expire_centisecs=200"};
+	constexpr std::string_view flusher{
+		"sysctl.vm.dirty_writeback_centisecs=200"};
+	const auto both = [&](const uml::emulator::EmulatorOptions &options) {
+		return options.valid && contains(options, expire) &&
+			contains(options, flusher) &&
+			count_prefixed(options, "sysctl.vm.dirty_expire_centisecs=") ==
+				1 &&
+			count_prefixed(options,
+				"sysctl.vm.dirty_writeback_centisecs=") == 1;
+	};
+
+	const char *linux_guest[]{"uml-test"};
+	require(both(uml::emulator::prepare_emulator_options(
+			1, linux_guest, "/tmp/rootfs.erofs")),
+		"a rootfs guest booted with the kernel's slow write-back");
+
+	/* The Android guest composes its own disks and has no rootfs. */
+	const char *android_guest[]{"ubd0=/tmp/system.img", "root=/dev/ubda",
+		"ubd1=/tmp/data.img", "ubd2=/tmp/cache.img", "androidboot.hardware=uml"};
+	require(both(uml::emulator::prepare_emulator_options(
+			5, android_guest, {})),
+		"a disk-composed guest booted with the kernel's slow write-back");
+
+	const char *explicit_values[]{"uml-test",
+		"sysctl.vm.dirty_expire_centisecs=3000",
+		"sysctl.vm.dirty_writeback_centisecs=500"};
+	const auto explicit_options = uml::emulator::prepare_emulator_options(
+		3, explicit_values, "/tmp/rootfs.erofs");
+	require(contains(explicit_options,
+			"sysctl.vm.dirty_expire_centisecs=3000") &&
+		contains(explicit_options,
+			"sysctl.vm.dirty_writeback_centisecs=500") &&
+		count_prefixed(explicit_options, "sysctl.vm.dirty_") == 2,
+		"a caller's own write-back value was replaced or duplicated");
+
+	const char *one_value[]{"uml-test",
+		"sysctl.vm.dirty_expire_centisecs=3000"};
+	const auto one = uml::emulator::prepare_emulator_options(
+		2, one_value, "/tmp/rootfs.erofs");
+	require(contains(one, "sysctl.vm.dirty_expire_centisecs=3000") &&
+		contains(one, flusher) &&
+		count_prefixed(one, "sysctl.vm.dirty_expire_centisecs=") == 1,
+		"naming one write-back value dropped the other's default");
+
+	const char *help[]{"--help"};
+	require(!starts_with_any(uml::emulator::prepare_emulator_options(
+			1, help, {}), "sysctl."),
+		"an informational invocation was given guest sysctls");
 }
 
 void test_x86_64_kernel_memory_accounting_policy()
@@ -1149,6 +1206,7 @@ int main()
 		::unsetenv(uml::platform::memory_limit_variable);
 		test_defaults_and_engine_selection();
 		test_explicit_defaults_are_preserved();
+		test_every_guest_writes_its_dirty_pages_back_soon();
 		test_x86_64_kernel_memory_accounting_policy();
 		test_guest_memory_budget_matches_kernel_memparse();
 		test_gadget_cache_budget_option();

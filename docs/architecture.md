@@ -409,7 +409,11 @@ protocol details live in
 timed-out suspends are aborted, never hibernated, and woken on resume
 (mconsole `stop` halts only one vCPU and is never a fallback). Storage is
 reported confirmed in `uml_emulator_settle` only on an explicit guest reply in
-that call; applications never log "settled" otherwise.
+that call; applications never log "settled" otherwise. A guest's page cache is
+host process memory, so `prepare_emulator_options` gives every guest a
+two-second dirty-page expiry and flusher period
+(`darwin/device/block/guest_writeback.hpp`); an abrupt end of the application
+then loses only the newest writes, not half a minute of them.
 
 Before driver teardown, the kernel reports power-off, halt or restart via
 `darwin_uml_guest_shutdown()`. A kernel panic remaps kernel stack frames into
