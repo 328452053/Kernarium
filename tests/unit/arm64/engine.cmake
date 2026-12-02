@@ -482,6 +482,8 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
         OBJECTS ${UML_ARM64_COUNTING_RUNTIME_TEST_OBJECTS})
     uml_add_arm64_unit_test(jit_a32_exclusive WITHOUT_HARNESS
         OBJECTS ${UML_ARM64_COUNTING_RUNTIME_TEST_OBJECTS})
+    uml_add_arm64_unit_test(jit_a32_shared_exits WITHOUT_HARNESS
+        OBJECTS ${UML_ARM64_COUNTING_RUNTIME_TEST_OBJECTS})
     uml_add_arm64_unit_test(jit_a32_acquire_release WITHOUT_HARNESS
         OBJECTS ${UML_ARM64_COUNTING_RUNTIME_TEST_OBJECTS})
     uml_add_arm64_unit_test(jit_a32_encoder WITHOUT_HARNESS NO_OBJECTS)
@@ -494,6 +496,12 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
     uml_add_arm64_unit_test(jit_executor_paths WITHOUT_HARNESS
         OBJECTS ${UML_ARM64_RUNTIME_DIAGNOSTIC_TEST_OBJECTS})
     target_compile_definitions(uml_arm64_jit_executor_paths_tests PRIVATE
+        UML_JIT_RUNTIME_DIAGNOSTICS=1)
+    # A chain of AArch32 blocks that fills a small code arena, which the
+    # executor clears and translates again.
+    uml_add_arm64_unit_test(jit_a32_cache_reset WITHOUT_HARNESS
+        OBJECTS ${UML_ARM64_RUNTIME_DIAGNOSTIC_TEST_OBJECTS})
+    target_compile_definitions(uml_arm64_jit_a32_cache_reset_tests PRIVATE
         UML_JIT_RUNTIME_DIAGNOSTICS=1)
     uml_add_arm64_unit_test(jit_a32_vector WITHOUT_HARNESS
         OBJECTS ${UML_ARM64_COUNTING_RUNTIME_TEST_OBJECTS})

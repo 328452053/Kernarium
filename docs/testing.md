@@ -2027,6 +2027,25 @@ mapped, written by another process, read by the GPU and imported, also by anothe
 instance started with exec (while the exporter lives, after it freed the memory,
 and with the fd and its mapping outliving both devices). Its reading of
 the tool's lines is the tooling test `android17-vulkan-smoke-runner`.
+`android-rgb888-buffers` (integration) registers when
+`UML_ANDROID_RGB888_BUFFERS_RELEASE` names a release and runs the image's
+`kernarium_ahb_rgb888` in a guest: a 24-bit RGB hardware buffer for the GPU
+alone allocates at 240x400, 241x400 and 240x320 with the stride of its
+four-byte plane and works as a texture and a renderbuffer over one storage (a
+clear through either is read through the other and sampled, each sampling draw
+from a sentinel and with no GL error), reads as opaque, takes an upload and a
+copy and refuses a CPU lock, while one for the GPU and the CPU is refused and
+one for the CPU alone is reported unsupported. The Vulkan driver refuses
+such a buffer as an image: the image-format query answers not supported and
+leaves zero limits in the caller's output, and the buffer's properties are
+refused. An import tried anyway creates its image and fails at the
+allocation without a crash, and in the same run the four-byte buffers that
+back the format are queried, described and imported. Over the formats of the
+driver's equivalence table the buffer query accepts nothing the plain query
+refuses, where that query chains no image-compression control (the driver does
+not forward one), and every successful answer about a buffer's properties
+includes the sampled-image feature. Its reading of the tool's output, as guests
+printed it, is the tooling test `android17-rgb888-runner`.
 `android-video-suspend` (integration) registers when
 `UML_ANDROID_VIDEO_SUSPEND_RELEASE` names the release: the gallery's decoder and
 `screenrecord`'s encoder run across a suspend by the host's route (asked again
