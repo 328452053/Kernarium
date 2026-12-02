@@ -72,6 +72,27 @@ team IDs.
   and on-screen text path. Pointer touches remain mouse or finger for their
   lifetime, the system pointer hides only over the display, and focus/scene
   loss releases all held keys and buttons.
+- **Apple Pencil.** An application that supplies a `GuestStylusState`
+  (`GuestStylusRuntime.swift`; both applications, on an iPad only and not on
+  the iPad app running on a Mac or a Vision Pro: `GuestApplicationHost`) routes
+  the Pencil's touch, hover, double tap and squeeze to the guest's stylus
+  (`send_stylus`,
+  [`darwin/device/input/README.md`](../darwin/device/input/README.md#stylus));
+  fingers stay touches. One view owns the Pencil at a time, and a lost owner,
+  pause, resign, display change or change of how the view maps onto the display
+  ends what it held with the neutral report; the Pencil reaches the guest again
+  only when the application is active, the guest's input is running and
+  nothing covers the display (`GuestStylusAdmission`; Kernarium's serial
+  console does).
+  A lift sends the touch's own last point as a contact sample first only when
+  the previous send returned at least `GuestStylusState.liftSampleSpacing`
+  before: UIKit often ends a touch in the turn of its last move, and the
+  guest, which stamps each report as it arrives, would read the pair as a fling
+  from a pen at rest. In that turn the lift is where the last report was.
+  The state machine is `Core/Sources/GuestHostCore/GuestStylus.swift`. Debug
+  builds can feed it from a timed script (`KERNARIUM_STYLUS_SCRIPT`,
+  `GuestStylusScriptSource.swift`) for Simulator and device checks; Release
+  builds contain none of it.
 - **Boundaries and build settings.** Files here depend only on system
   frameworks and the runtime header, never on application views, settings or
   product text. Both applications must keep matching Swift settings (Swift 5

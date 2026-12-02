@@ -70,7 +70,8 @@ function(uml_stage_macos_gpu_frameworks)
 endfunction()
 
 # uml_add_macos_embedded_kernel_app(<target> <main source> <kernel artifact>
-#     [NETWORK_PROVIDER <target>] [TEST_ONLY] [EDGE_TEST] [GNSS_TEST_SOURCE])
+#     [NETWORK_PROVIDER <target>] [TEST_ONLY] [EDGE_TEST] [GNSS_TEST_SOURCE]
+#     [INPUT_SCRIPT])
 #
 # NETWORK_PROVIDER names the user network the launcher links instead of the
 # product's. TEST_ONLY makes a launcher for the tests that is no product: it is
@@ -80,14 +81,20 @@ endfunction()
 # (edge_test/background_edge_control.hpp); no product launcher compiles it.
 # GNSS_TEST_SOURCE (a TEST_ONLY launcher only) adds the `--location` forms of
 # gnss/test_source.hpp, which no product launcher accepts.
+# INPUT_SCRIPT (a TEST_ONLY launcher only) adds `--input-script=`, the scripted
+# stylus and touchscreen source of input/virtio/script.hpp, which no product
+# launcher accepts.
 function(uml_add_macos_embedded_kernel_app
         TARGET_NAME MAIN_SOURCE ARTIFACT_TARGET)
-    cmake_parse_arguments(_uml_app "TEST_ONLY;EDGE_TEST;GNSS_TEST_SOURCE" "NETWORK_PROVIDER" "" ${ARGN})
+    cmake_parse_arguments(_uml_app "TEST_ONLY;EDGE_TEST;GNSS_TEST_SOURCE;INPUT_SCRIPT" "NETWORK_PROVIDER" "" ${ARGN})
     if(_uml_app_EDGE_TEST AND NOT _uml_app_TEST_ONLY)
         message(FATAL_ERROR "${TARGET_NAME}: EDGE_TEST needs TEST_ONLY")
     endif()
     if(_uml_app_GNSS_TEST_SOURCE AND NOT _uml_app_TEST_ONLY)
         message(FATAL_ERROR "${TARGET_NAME}: GNSS_TEST_SOURCE needs TEST_ONLY")
+    endif()
+    if(_uml_app_INPUT_SCRIPT AND NOT _uml_app_TEST_ONLY)
+        message(FATAL_ERROR "${TARGET_NAME}: INPUT_SCRIPT needs TEST_ONLY")
     endif()
     if(NOT TARGET "${ARTIFACT_TARGET}")
         message(FATAL_ERROR
@@ -175,6 +182,9 @@ function(uml_add_macos_embedded_kernel_app
     if(_uml_app_GNSS_TEST_SOURCE)
         target_link_libraries("${TARGET_NAME}" PRIVATE UML::GnssTestSource)
     endif()
+    if(_uml_app_INPUT_SCRIPT)
+        target_link_libraries("${TARGET_NAME}" PRIVATE UML::VirtioInputScript)
+    endif()
     if(_uml_app_NETWORK_PROVIDER)
         target_link_libraries("${TARGET_NAME}" PRIVATE
             "${_uml_app_NETWORK_PROVIDER}")
@@ -184,7 +194,8 @@ function(uml_add_macos_embedded_kernel_app
     target_compile_definitions("${TARGET_NAME}" PRIVATE
         UML_APP_HAS_SLIRP=$<BOOL:${UML_BUILD_NETWORK_PROVIDER}>
         UML_APP_EDGE_TEST=$<BOOL:${_uml_app_EDGE_TEST}>
-        UML_APP_GNSS_TEST_SOURCE=$<BOOL:${_uml_app_GNSS_TEST_SOURCE}>)
+        UML_APP_GNSS_TEST_SOURCE=$<BOOL:${_uml_app_GNSS_TEST_SOURCE}>
+        UML_APP_INPUT_SCRIPT=$<BOOL:${_uml_app_INPUT_SCRIPT}>)
     # The executable carries its property list in __TEXT,__info_plist, where
     # CoreFoundation reads the identifier of a process that is not an
     # application bundle.
@@ -264,6 +275,11 @@ function(uml_link_linux_boot_files TARGET_NAME)
         "${_uml_boot_base}" "${_uml_boot_init}")
 endfunction()
 
+# Builds the launchers that take `--input-script=` without the integration
+# tests: the scripted stylus runs of the real transport need only them.
+option(UML_STYLUS_TEST_LAUNCHERS
+    "Build the launchers with the scripted stylus and touchscreen source" OFF)
+
 if(UML_BUILD_CLI)
     uml_add_macos_embedded_kernel_app(
         uml-darwin linux_main.cpp "${UML_ACTIVE_KERNEL_ARTIFACT_TARGET}")
@@ -292,6 +308,16 @@ if(UML_BUILD_CLI)
             "${UML_ACTIVE_KERNEL_ARTIFACT_TARGET}"
             TEST_ONLY GNSS_TEST_SOURCE)
         uml_link_linux_boot_files(uml-darwin-gnss-test)
+    endif()
+    # The Linux launcher with `--input-script=` (input/virtio/script.hpp), for
+    # the tests of the guest's stylus on the real transport. The product
+    # launchers refuse it, and nothing installs or packages this one.
+    if(UML_BUILD_INTEGRATION_TESTS OR UML_STYLUS_TEST_LAUNCHERS)
+        uml_add_macos_embedded_kernel_app(
+            uml-darwin-input-test linux_main.cpp
+            "${UML_ACTIVE_KERNEL_ARTIFACT_TARGET}"
+            TEST_ONLY INPUT_SCRIPT)
+        uml_link_linux_boot_files(uml-darwin-input-test)
     endif()
 endif()
 
@@ -323,6 +349,16 @@ if(UML_BUILD_ANDROID17_CLI)
             uml-darwin-android17-gnss-test android17_main.cpp
             "${UML_ACTIVE_KERNEL_ARTIFACT_TARGET}" TEST_ONLY GNSS_TEST_SOURCE)
         target_link_libraries(uml-darwin-android17-gnss-test PRIVATE
+            UML::AndroidBoot)
+    endif()
+    # The Android launcher with `--input-script=` (input/virtio/script.hpp),
+    # for the tests of the guest's stylus on the real transport. The product
+    # launcher refuses it, and nothing installs or packages this one.
+    if(UML_BUILD_INTEGRATION_TESTS OR UML_STYLUS_TEST_LAUNCHERS)
+        uml_add_macos_embedded_kernel_app(
+            uml-darwin-android17-input-test android17_main.cpp
+            "${UML_ACTIVE_KERNEL_ARTIFACT_TARGET}" TEST_ONLY INPUT_SCRIPT)
+        target_link_libraries(uml-darwin-android17-input-test PRIVATE
             UML::AndroidBoot)
     endif()
 endif()
