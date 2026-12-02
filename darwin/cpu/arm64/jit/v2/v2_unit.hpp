@@ -298,16 +298,21 @@ public:
 	/* The words of a unit: a guest instruction takes at most 21 of them (a
 	 * pair through SP with a virtual register: the SP check, the address,
 	 * the probe, the two loads, the access, the writeback and the stub),
-	 * and the charge and exits take the few more. */
-	static constexpr std::size_t capacity_words = 2048;
+	 * and the charge and exits take the few more. The builder holds half as
+	 * many again, which is the room a lowering that takes more words for an
+	 * instruction (the tracking of a store, a spill of a vector register)
+	 * has before a unit is cut short: a unit that does not fit is compiled
+	 * again from a prefix of its words (exhausted()). */
+	static constexpr std::size_t capacity_words = 3072;
 
-	/* The records of cold stubs a unit holds, one for each instruction of
-	 * its lowering proper. A run's straddle lowers each member again behind
-	 * a stub of its own, so a unit of runs of two accesses asks for half as
-	 * many again (96 for 64 instructions): the straddles that would pass this
-	 * are not lowered (room_for_finish) and the unit is placed without them.
-	 * The least table of records holds all of a unit's (v2_runtime.hpp). */
-	static constexpr std::size_t maximum_sites = maximum_unit_instructions;
+	/* The records of cold stubs a unit holds: one for each instruction of
+	 * its lowering proper, and one for the stub of each member of a run's
+	 * straddle (which lowers every member again behind a stub of its own,
+	 * so a unit of runs of two accesses asks for half as many again, 96 for
+	 * 64 instructions). A straddle that would pass the bound is not lowered
+	 * (room_for_finish) and the unit is placed without it. The least table
+	 * of records holds all of a unit's (v2_runtime.hpp). */
+	static constexpr std::size_t maximum_sites = 2 * maximum_unit_instructions;
 
 	/* A unit of `length` instructions, 1 to 64, at guest `pc`, for guest
 	 * data addresses that ignore their top byte or not (`tbi`). */
@@ -332,6 +337,18 @@ public:
 	[[nodiscard]] bool ok() const noexcept { return !failed_; }
 	/* Marks the unit refused: a lowering found a form it cannot give. */
 	void fail() noexcept { failed_ = true; }
+	/* Whether the unit is not ok() because the builder ran out of words,
+	 * fixups or records of stubs, as opposed to a word a lowering refused: a
+	 * unit of fewer instructions (a prefix of its words) may fit. */
+	[[nodiscard]] bool exhausted() const noexcept { return exhausted_; }
+	/* Makes the builder hold at most `words` words and `sites` records of
+	 * stubs (each at most what the builder holds), from the next reset(),
+	 * which keeps them: the way a test makes a unit that does not fit. */
+	void limit(std::size_t words, std::size_t sites) noexcept
+	{
+		word_limit_ = words < capacity_words ? words : capacity_words;
+		site_limit_ = sites < maximum_sites ? sites : maximum_sites;
+	}
 	[[nodiscard]] std::uint64_t pc() const noexcept { return pc_; }
 	[[nodiscard]] std::size_t length() const noexcept { return length_; }
 	[[nodiscard]] bool tbi() const noexcept { return tbi_; }
@@ -515,6 +532,12 @@ public:
 
 private:
 	void branch_to_exit(ExitKind kind, std::uint32_t index) noexcept;
+	/* The unit does not fit the builder. */
+	void exhaust() noexcept
+	{
+		failed_ = true;
+		exhausted_ = true;
+	}
 
 	struct PendingSite final {
 		std::uint16_t first{};
@@ -560,6 +583,9 @@ private:
 	/* The words after the charge are kept for the entry's test. */
 	bool entry_test_{};
 	bool failed_{true};
+	bool exhausted_{};
+	std::size_t word_limit_{capacity_words};
+	std::size_t site_limit_{maximum_sites};
 };
 
 } // namespace uml::cpu::arm64::jit::v2

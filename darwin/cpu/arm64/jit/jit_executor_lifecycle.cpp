@@ -79,7 +79,9 @@ JitExecutor::Implementation::Implementation(
 #endif
       tracked_store_arena_{geometry_.tracked_store_arena_bytes},
       single_instruction_arena_{single_instruction_arena_size},
-      compile_arena_{compile_arena_bytes},
+      compile_arena_{v2_funded(options, cache_lease_.geometry())
+                         ? jit_v2_compile_arena_bytes()
+                         : compile_arena_bytes},
       v2_{v2_funded(options, cache_lease_.geometry())},
 #if UML_JIT_RUNTIME_DIAGNOSTICS
       reuse_validated_stale_blocks_{
@@ -90,6 +92,10 @@ JitExecutor::Implementation::Implementation(
   // allocation and publication-registry bookkeeping in every build flavor.
   static_assert(sizeof(Implementation) <= sizeof(Tlb) + 48U * 1024U);
   tlb_.unaligned_atomics = host_capabilities_.has(ArmFeature::lse2);
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+  cache_validation_diagnostics_.compile_arena_capacity =
+      compile_arena_.capacity();
+#endif
   /* The arena's slabs each begin with the thunks v2's units exit through. */
   if (v2_) {
     ::uml::cpu::arm64::jit::v2::use_slabs(arena_);
@@ -100,6 +106,13 @@ JitExecutor::Implementation::Implementation(
     v2_context_ = std::make_unique<::uml::cpu::arm64::jit::v2::RuntimeContext>(
         v2_sites);
     v2_context_->sites.set_base(arena_.base());
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+    v2_context_->unit.limit(
+        diagnostics.v2_builder_words.value_or(
+            ::uml::cpu::arm64::jit::v2::UnitBuilder::capacity_words),
+        diagnostics.v2_builder_sites.value_or(
+            ::uml::cpu::arm64::jit::v2::UnitBuilder::maximum_sites));
+#endif
     const auto tables = jit_v2_tables(geometry_.arena_bytes);
     auto v2_units = tables.units;
     auto v2_edges = tables.edges;

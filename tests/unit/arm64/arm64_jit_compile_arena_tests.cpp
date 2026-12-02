@@ -173,9 +173,9 @@ void a_container_outgrowing_the_arena_takes_the_heap_for_the_rest()
 	require(!(jit::ArenaAllocator<int>{&arena} == jit::ArenaAllocator<int>{}));
 }
 
-void a_compilation_in_the_arena_emits_the_heap_compilations_words()
+void emits_the_heap_compilations_words_in_an_arena_of(std::size_t capacity)
 {
-	jit::CompileArena arena{arm64::compile_arena_bytes};
+	jit::CompileArena arena{capacity};
 	for (const bool tracked : {false, true}) {
 		for (const auto &block : a64_blocks) {
 			const auto heap = compile_a64(block, tracked, nullptr);
@@ -210,9 +210,20 @@ void a_compilation_in_the_arena_emits_the_heap_compilations_words()
 	}
 }
 
+/* In the legacy executor's arena and in the v2 executor's, which is smaller
+ * by what the v2 context has grown. */
+void a_compilation_in_the_arena_emits_the_heap_compilations_words()
+{
+	emits_the_heap_compilations_words_in_an_arena_of(arm64::compile_arena_bytes);
+	emits_the_heap_compilations_words_in_an_arena_of(
+		arm64::jit_v2_compile_arena_bytes());
+}
+
 void a_compilation_that_fits_the_arena_allocates_nothing()
 {
-	jit::CompileArena arena{arm64::compile_arena_bytes};
+	/* The v2 executor's arena, the smaller of the two: what fits it fits the
+	 * legacy executor's. */
+	jit::CompileArena arena{arm64::jit_v2_compile_arena_bytes()};
 	for (const auto &block : a64_blocks) {
 		arena.reset();
 		arm64::JitCompiler compiler{
@@ -253,6 +264,37 @@ void an_arena_that_is_too_small_still_compiles_the_same_block()
 	}
 }
 
+/* An arena of no capacity takes no heap storage itself and serves nothing:
+ * every container of a compilation is the heap's, as with no arena. */
+void an_arena_of_no_capacity_allocates_nothing_and_serves_nothing()
+{
+	uml::testing::begin_allocation_count();
+	{
+		jit::CompileArena none{0};
+		const auto made = uml::testing::end_allocation_count();
+		require(made == 0, "an arena of no capacity allocated storage");
+		require(none.capacity() == 0 && none.used() == 0);
+		require(none.allocate(1, 1) == nullptr,
+			"an arena of no capacity served a request");
+		require(none.allocate(0, 1) == nullptr);
+		jit::ArenaVector<std::uint32_t> values{
+			jit::ArenaAllocator<std::uint32_t>{&none}};
+		for (std::uint32_t index = 0; index < 10; ++index)
+			values.push_back(index);
+		require(!none.owns(values.data()) && none.used() == 0,
+			"a container took storage from an arena of no capacity");
+		for (std::uint32_t index = 0; index < 10; ++index)
+			require(values[index] == index);
+		none.reset();
+	}
+	/* A compilation in it is the heap's, word for word. */
+	jit::CompileArena none{0};
+	for (const auto &block : a64_blocks)
+		require(compile_a64(block, false, &none) ==
+				compile_a64(block, false, nullptr),
+			"a compilation with an arena of no capacity differs");
+}
+
 void the_compile_arena_is_charged_to_every_executor()
 {
 	/* Whatever the arena costs comes out of the code arena: the geometry's
@@ -262,6 +304,11 @@ void the_compile_arena_is_charged_to_every_executor()
 		const auto geometry = arm64::derive_jit_cache_geometry(budget, 1);
 		require(geometry.valid() && geometry.total_bytes() <= budget);
 		require(geometry.total_bytes() >= arm64::compile_arena_bytes);
+		/* The v2 executor's arena is smaller by what its context has
+		 * grown, and is charged at that size, never more than the legacy
+		 * executor's. */
+		require(arm64::jit_v2_compile_arena_bytes() <=
+			arm64::compile_arena_bytes);
 	}
 }
 
@@ -274,6 +321,7 @@ int main()
 	a_compilation_in_the_arena_emits_the_heap_compilations_words();
 	a_compilation_that_fits_the_arena_allocates_nothing();
 	an_arena_that_is_too_small_still_compiles_the_same_block();
+	an_arena_of_no_capacity_allocates_nothing_and_serves_nothing();
 	the_compile_arena_is_charged_to_every_executor();
 	return 0;
 }
