@@ -422,6 +422,7 @@ final class FileBrowserModel {
             }
             for index in indices {
                 if Task.isCancelled {
+                    await self.writeBackImport(transfer, indices: indices)
                     self.stopped(transfer, rerun: again)
                     return
                 }
@@ -433,6 +434,7 @@ final class FileBrowserModel {
                     transfer.items[index].moved = transfer.items[index].size
                     transfer.items[index].state = .done
                 } catch is CancellationError {
+                    await self.writeBackImport(transfer, indices: indices)
                     self.stopped(transfer, rerun: again)
                     return
                 } catch {
@@ -440,8 +442,18 @@ final class FileBrowserModel {
                     transfer.items[index].state = .failed(error.localizedDescription)
                 }
             }
+            await self.writeBackImport(transfer, indices: indices)
             self.importEnded(transfer, plan: plan, rerun: again)
         }
+    }
+
+    /// The one request that the guest write back what this run of the import
+    /// placed, made when the run ends, however it ends, if a file arrived. A
+    /// run that iOS stopped by taking the guest away asks nothing of it.
+    private func writeBackImport(_ transfer: FileTransfer, indices: [Int]) async {
+        guard transfer.interruption != Self.leftForegroundReason,
+              indices.contains(where: { transfer.items[$0].state == .done }) else { return }
+        await backend.finishImport()
     }
 
     private static func progress(_ transfer: FileTransfer, _ index: Int, _ moved: UInt64, _ total: UInt64) {

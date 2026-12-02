@@ -429,6 +429,29 @@ struct GuestWriteBackTests {
         #expect(recorder.logged == ["guest storage settled on import"])
     }
 
+    @Test @MainActor func aBatchOfImportsThroughTheBackendAsksOnceAtItsEnd() async throws {
+        let adbd = DiscardingAdbd()
+        defer { adbd.shutdown() }
+        let recorder = SyncRecorder(adbd: adbd)
+        let operations = try guest(on: adbd, writeBack: recorder.writeBack)
+        let held = ledger()
+        defer { try? FileManager.default.removeItem(at: held.directory) }
+        let backend = LiveGuestFiles(operations: { operations }, partials: held.ledger, hostFree: { .max })
+        for (index, name) in ["one.bin", "two.bin", "three.bin"].enumerated() {
+            let url = try temporaryFile(bytes(20 + index, count: 50_000), name: name)
+            defer { try? FileManager.default.removeItem(at: url) }
+            try await backend.send(pick(url, name: name), to: Self.folder + "/" + name, replacing: false, progress: { _, _ in })
+        }
+        // Three files are in place and nothing has been asked yet.
+        #expect(adbd.syncedFiles.count == 3)
+        #expect(recorder.requests.isEmpty)
+        await backend.finishImport()
+        let requests = recorder.requests
+        #expect(requests.count == 1)
+        #expect(requests.first?.copiedFiles == 3 && requests.first?.movedIntoPlace == true)
+        #expect(recorder.logged == ["guest storage settled on import"])
+    }
+
     @Test func aFailedImportAsksForNoRequest() async throws {
         let adbd = DiscardingAdbd()
         defer { adbd.shutdown() }
