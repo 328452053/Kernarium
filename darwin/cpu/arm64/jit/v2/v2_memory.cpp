@@ -196,6 +196,20 @@ void emit_register_writeback(UnitBuilder &unit, unsigned rn,
 	}
 }
 
+/* The store of instruction `index` of a tracked unit, made: its host range
+ * is recorded before the writeback, which may use scratch0 (and scratch0 and
+ * scratch2 are the guest address and the delta, until `translated` says that
+ * scratch0 is the host address). */
+void track_store(UnitBuilder &unit, std::uint32_t index, unsigned bytes,
+		 bool translated) noexcept
+{
+	if (!unit.tracking())
+		return;
+	if (!translated)
+		unit.emit(encode::add_shifted(t0, t0, t2, 0));
+	unit.record_store(index, bytes);
+}
+
 /* LDR/STR x[rt], [x[scratch2], x[scratch0]]: the host's own access through
  * the delta, with the size and opcode of the guest's. */
 [[nodiscard]] constexpr std::uint32_t register_access(std::uint32_t bits,
@@ -621,6 +635,8 @@ void lower_ordered(UnitBuilder &unit, std::uint32_t word,
 		unit.fail();
 		return;
 	}
+	if (write)
+		track_store(unit, index, form.bytes, true);
 	SiteRecord site;
 	site.resume_word = resume;
 	site.instruction = word;
@@ -655,6 +671,7 @@ void lower_zero_block(UnitBuilder &unit, std::uint32_t word,
 	unit.emit(encode::add_shifted(t0, t0, t2, 0));
 	for (unsigned offset = 0; offset < block; offset += 16)
 		unit.emit(encode::store_zero_pair(t0, static_cast<int>(offset)));
+	track_store(unit, index, block, true);
 	SiteRecord site;
 	site.resume_word = resume;
 	site.instruction = word;
@@ -770,6 +787,11 @@ void lower_memory(UnitBuilder &unit, std::uint32_t word,
 		unit.emit(register_access(form.access,
 					  data_source(unit, form.rt, t1), false));
 	}
+	/* A store of a tracked unit records its range here: scratch0 is the host
+	 * address after a pair or structure access, the guest's with the delta
+	 * in scratch2 after a single register's. */
+	if (write)
+		track_store(unit, index, span, form.structure || form.pair);
 	/* Writeback runs once, after the access: the label is before it. A load
 	 * into its own base keeps the loaded value. */
 	if (form.mode == Mode::pre_index || form.mode == Mode::post_index) {

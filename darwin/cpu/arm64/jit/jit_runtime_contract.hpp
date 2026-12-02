@@ -34,30 +34,45 @@ inline constexpr std::size_t maximum_chain_instructions = 4096;
 inline constexpr std::uint8_t translation_mode_tbi = 4;
 static_assert((translation_mode_tbi & svcr_mask) == 0);
 
+/* A translation compiled to record the host range of every store it makes
+ * (aarch32::a64_tracked_key_bit), for a vCPU that holds an exclusive
+ * reservation. It is a mode of its own, so no link, indirect site or block
+ * of another mode reaches it. */
+inline constexpr std::uint8_t translation_mode_tracked = 8;
+static_assert((translation_mode_tracked & (svcr_mask | translation_mode_tbi)) ==
+              0);
+
 /* A translation's key: its guest PC with its mode (above). The SVCR mode
  * is in the two low bits, which every PC that reaches a translation leaves
- * clear; the top-byte-ignore bit is aarch32::a64_tbi_key_bit, which no
- * user PC reaches. The block cache, every link record and every indirect
- * site use the key, so code compiled for one mode only ever
- * runs, links or chains in that mode. A mode-0 key is its PC.
+ * clear; the top-byte-ignore bit is aarch32::a64_tbi_key_bit and the tracked
+ * bit is aarch32::a64_tracked_key_bit, neither of which a user PC reaches.
+ * The block cache, every link record and every indirect site use the key,
+ * so code compiled for one mode only ever runs, links or chains in that
+ * mode. A mode-0 key is its PC.
  */
 [[nodiscard]] constexpr std::uint64_t
 translation_key(std::uint64_t pc, std::uint8_t mode) noexcept {
   return pc | (mode & svcr_mask) |
          ((mode & translation_mode_tbi) != 0U ? aarch32::a64_tbi_key_bit
-                                              : std::uint64_t{0});
+                                              : std::uint64_t{0}) |
+         ((mode & translation_mode_tracked) != 0U
+              ? aarch32::a64_tracked_key_bit
+              : std::uint64_t{0});
 }
 
 [[nodiscard]] constexpr std::uint64_t
 translation_key_pc(std::uint64_t key) noexcept {
-  return key & ~(std::uint64_t{svcr_mask} | aarch32::a64_tbi_key_bit);
+  return key & ~(std::uint64_t{svcr_mask} | aarch32::a64_tbi_key_bit |
+                 aarch32::a64_tracked_key_bit);
 }
 
 [[nodiscard]] constexpr std::uint8_t
 translation_key_mode(std::uint64_t key) noexcept {
   return static_cast<std::uint8_t>(
       (key & svcr_mask) |
-      ((key & aarch32::a64_tbi_key_bit) != 0U ? translation_mode_tbi : 0U));
+      ((key & aarch32::a64_tbi_key_bit) != 0U ? translation_mode_tbi : 0U) |
+      ((key & aarch32::a64_tracked_key_bit) != 0U ? translation_mode_tracked
+                                                  : 0U));
 }
 
 static_assert(translation_key(0x4000'1000U, 0) == 0x4000'1000U);
@@ -73,6 +88,21 @@ static_assert(translation_key_mode(translation_key(
               (translation_mode_tbi | 1U));
 static_assert(!aarch32::key_is_aarch32(
     translation_key(0x4000'1000U, translation_mode_tbi)));
+static_assert(translation_key(0x4000'1000U, translation_mode_tracked) ==
+              (aarch32::a64_tracked_key_bit | 0x4000'1000U));
+static_assert(translation_key_pc(translation_key(
+                  0x4000'1000U, translation_mode_tracked |
+                                    translation_mode_tbi | 3U)) ==
+              0x4000'1000U);
+static_assert(translation_key_mode(translation_key(
+                  0x4000'1000U, translation_mode_tracked | 1U)) ==
+              (translation_mode_tracked | 1U));
+static_assert(translation_key_mode(translation_key(
+                  0x4000'1000U, translation_mode_tracked |
+                                    translation_mode_tbi)) ==
+              (translation_mode_tracked | translation_mode_tbi));
+static_assert(!aarch32::key_is_aarch32(
+    translation_key(0x4000'1000U, translation_mode_tracked)));
 
 [[nodiscard]] constexpr bool
 floating_or_vector_primary_class(std::uint32_t instruction) noexcept {

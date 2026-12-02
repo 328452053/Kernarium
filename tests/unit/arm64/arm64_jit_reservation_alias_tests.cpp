@@ -642,7 +642,9 @@ void semantic_store_through_helper(uml::cpu::arm64::CpuState &cpu,
 }
 
 void same_backing_alias_case(bool overlaps, bool semantic_store = false,
-                             AliasStore store = AliasStore::plain) {
+                             AliasStore store = AliasStore::plain,
+                             const uml::cpu::EngineConfiguration &backend =
+                                 legacy_jit_backend()) {
   constexpr auto page = DARWIN_UML_GUEST_PAGE_SIZE;
   const auto generation =
       static_cast<unsigned long>((overlaps ? 10'100U : 10'101U) +
@@ -670,8 +672,8 @@ void same_backing_alias_case(bool overlaps, bool semantic_store = false,
               reinterpret_cast<void *>(alias), backing.descriptor(), page,
               page, PROT_READ | PROT_WRITE, 0, 1) == 0);
 
-  uml::cpu::arm64::JitExecutor first{legacy_jit_backend()};
-  uml::cpu::arm64::JitExecutor second{legacy_jit_backend()};
+  uml::cpu::arm64::JitExecutor first{backend};
+  uml::cpu::arm64::JitExecutor second{backend};
   uml::memory::StaticGuestMemory shared_memory;
   uml::cpu::arm64::CpuState first_cpu{};
   uml::cpu::arm64::CpuState second_cpu{};
@@ -738,7 +740,8 @@ void same_backing_alias_case(bool overlaps, bool semantic_store = false,
   first.end_execution();
 }
 
-void native_store_invalidates_semantic_reservation_case() {
+void native_store_invalidates_semantic_reservation_case(
+    const uml::cpu::EngineConfiguration &backend = legacy_jit_backend()) {
   constexpr auto page = DARWIN_UML_GUEST_PAGE_SIZE;
   constexpr unsigned long generation = 10'102U;
   constexpr std::uint64_t base = 0x118'0000U;
@@ -759,8 +762,8 @@ void native_store_invalidates_semantic_reservation_case() {
   backing.put64(page, initial);
   JitMapping mapping{generation, base, backing, 2};
 
-  uml::cpu::arm64::JitExecutor semantic_executor{legacy_jit_backend()};
-  uml::cpu::arm64::JitExecutor native_executor{legacy_jit_backend()};
+  uml::cpu::arm64::JitExecutor semantic_executor{backend};
+  uml::cpu::arm64::JitExecutor native_executor{backend};
   uml::memory::StaticGuestMemory memory;
   uml::cpu::arm64::CpuState semantic_cpu{};
   uml::cpu::arm64::CpuState native_cpu{};
@@ -827,7 +830,9 @@ void native_store_invalidates_semantic_reservation_case() {
  * reservation on the bytes it writes even when it stores the value already
  * there. Otherwise that vCPU's STXR succeeds over the intervening store.
  */
-void slow_store_invalidates_semantic_reservation_case(bool structure) {
+void slow_store_invalidates_semantic_reservation_case(
+    bool structure,
+    const uml::cpu::EngineConfiguration &backend = legacy_jit_backend()) {
   constexpr auto page = DARWIN_UML_GUEST_PAGE_SIZE;
   const unsigned long generation = structure ? 10'123U : 10'122U;
   const std::uint64_t base = structure ? 0x158'0000U : 0x150'0000U;
@@ -849,8 +854,8 @@ void slow_store_invalidates_semantic_reservation_case(bool structure) {
   backing.put64(2U * page, observed);
   JitMapping mapping{generation, base, backing, 3};
 
-  uml::cpu::arm64::JitExecutor semantic_executor{legacy_jit_backend()};
-  uml::cpu::arm64::JitExecutor store_executor{legacy_jit_backend()};
+  uml::cpu::arm64::JitExecutor semantic_executor{backend};
+  uml::cpu::arm64::JitExecutor store_executor{backend};
   uml::memory::StaticGuestMemory memory;
   auto cpus = std::make_unique<
       std::array<uml::cpu::arm64::CpuState, 2>>();
@@ -1211,7 +1216,9 @@ enum class OwnStore { native, semantic };
 
 void own_store_keeps_reservation_case(OwnStore path, bool same_granule,
                                       bool colliding,
-                                      AliasStore store = AliasStore::plain) {
+                                      AliasStore store = AliasStore::plain,
+                                      const uml::cpu::EngineConfiguration &
+                                          backend = legacy_jit_backend()) {
   constexpr auto page = DARWIN_UML_GUEST_PAGE_SIZE;
   const unsigned long generation = 10'130U +
       (path == OwnStore::semantic ? 4U : 0U) + (same_granule ? 2U : 0U) +
@@ -1256,7 +1263,7 @@ void own_store_keeps_reservation_case(OwnStore path, bool same_granule,
   }
   require(other != 0);
 
-  uml::cpu::arm64::JitExecutor executor{legacy_jit_backend()};
+  uml::cpu::arm64::JitExecutor executor{backend};
   uml::memory::StaticGuestMemory memory;
   uml::cpu::arm64::CpuState cpu{};
   cpu.pc = base;
@@ -1327,7 +1334,9 @@ enum class TrackedStore { same_granule, other_granule, rolled_back, restored };
   return fused;
 }
 
-void tracked_native_store_case(TrackedStore which) {
+void tracked_native_store_case(
+    TrackedStore which,
+    const uml::cpu::EngineConfiguration &backend = legacy_jit_backend()) {
   constexpr auto page = DARWIN_UML_GUEST_PAGE_SIZE;
   const unsigned long generation =
       10'170U + static_cast<unsigned>(which);
@@ -1383,8 +1392,8 @@ void tracked_native_store_case(TrackedStore which) {
     backing.put64(target - base, initial);
   }
 
-  uml::cpu::arm64::JitExecutor holder{legacy_jit_backend()};
-  uml::cpu::arm64::JitExecutor native{legacy_jit_backend()};
+  uml::cpu::arm64::JitExecutor holder{backend};
+  uml::cpu::arm64::JitExecutor native{backend};
   uml::memory::StaticGuestMemory memory;
   uml::cpu::arm64::CpuState holder_cpu{};
   uml::cpu::arm64::CpuState native_cpu{};
@@ -1441,6 +1450,291 @@ void tracked_native_store_case(TrackedStore which) {
   holder.end_execution();
 }
 
+/*
+ * What a vCPU stores while another holds a reservation must fail that
+ * reservation wherever the store's translation came from. The holder loads
+ * and reserves a word; the other vCPU runs a store that is not the holder's
+ * word's own bytes written for the first time:
+ *
+ *  - a pair across a page end to another granule of the reserved page, which
+ *    leaves a write translation for the page behind, and then a store of the
+ *    reserved granule's own value through that translation (the store that
+ *    changes nothing the holder could see by value);
+ *  - a store that writes back its base, whose address is the base before the
+ *    writeback and not the one after it; and
+ *  - a unit of 63 stores and DC ZVA, the 64th record, over the reserved
+ *    granule.
+ *
+ * The holder's store-exclusive then fails (status 1) and writes nothing; it
+ * succeeds when the other vCPU's stores were all to other granules.
+ */
+struct StoreRun final {
+  std::size_t retired;
+  ::uml::cpu::EngineEvent event;
+};
+
+/* Runs `executor`'s vCPU from its PC until it leaves the blocks of one
+ * guest run, and says what it retired and how it ended. */
+[[nodiscard]] StoreRun run_until_event(
+    uml::cpu::arm64::JitExecutor &executor,
+    uml::memory::StaticGuestMemory &memory, uml::cpu::arm64::CpuState &cpu,
+    unsigned long generation) {
+  StoreRun run{0, ::uml::cpu::EngineEvent::continued};
+  for (unsigned blocks = 0;
+       blocks < 8U && run.event == ::uml::cpu::EngineEvent::continued;
+       ++blocks) {
+    std::size_t executed = 0;
+    run.event = executor.run_block(cpu, memory, generation, executed);
+    run.retired += executed;
+  }
+  return run;
+}
+
+/* How the other vCPU's stores relate to the reserved granule. */
+enum class Hit { reserved, elsewhere };
+
+void a_translation_filled_by_a_pair_does_not_hide_a_store_case(
+    Hit hit, const uml::cpu::EngineConfiguration &backend) {
+  constexpr auto page = DARWIN_UML_GUEST_PAGE_SIZE;
+  const unsigned long generation =
+      10'200U + (hit == Hit::reserved ? 0U : 1U) +
+      (backend.jit_backend == ::uml::cpu::JitBackend::v2 ? 2U : 0U);
+  constexpr std::uint64_t base = 0x4d0'0000U;
+  constexpr std::size_t pages = 3;
+  const auto data = base + 2U * page;
+  const auto reserved = data + 0x100U;
+  constexpr std::uint64_t observed = 0x1122'3344'5566'7788ULL;
+  constexpr std::uint64_t replacement = 0x8877'6655'4433'2211ULL;
+  constexpr std::uint32_t crossing_pair = 0xa900'08c2U;  // stp x2, x2, [x6]
+  constexpr std::uint32_t same_value_store = 0xf900'0022U;  // str x2, [x1]
+
+  JitBacking backing{pages};
+  backing.put32(0, load_exclusive);
+  backing.put32(4, system_call);
+  backing.put32(8, crossing_pair);
+  backing.put32(12, same_value_store);
+  backing.put32(16, system_call);
+  backing.put32(24, store_exclusive);
+  backing.put32(28, system_call);
+  backing.put64(2U * page - 8U, observed);
+  for (std::uint64_t offset = 0; offset < 0x400U; offset += 8U)
+    backing.put64(2U * page + offset, observed);
+  JitMapping mapping{generation, base, backing, pages};
+
+  uml::cpu::arm64::JitExecutor holder{backend};
+  uml::cpu::arm64::JitExecutor writer{backend};
+  uml::memory::StaticGuestMemory memory;
+  auto cpus = std::make_unique<std::array<uml::cpu::arm64::CpuState, 2>>();
+  auto &holder_cpu = (*cpus)[0];
+  auto &writer_cpu = (*cpus)[1];
+  holder_cpu.pc = base;
+  holder_cpu.registers[1] = reserved;
+  holder_cpu.registers[4] = replacement;
+  writer_cpu.pc = base + 8U;
+  writer_cpu.registers[1] = hit == Hit::reserved ? reserved : reserved + 0x80U;
+  writer_cpu.registers[2] = observed;
+  /* The second element of the pair is the first granule of the page. */
+  writer_cpu.registers[6] = data - 8U;
+
+  require(holder.begin_execution(generation, holder_cpu.pc));
+  std::size_t executed = 0;
+  require(holder.run_block(holder_cpu, memory, generation, executed) ==
+          ::uml::cpu::EngineEvent::continued);
+  require(executed == 1U && holder_cpu.exclusive_size == 8U);
+
+  require(writer.begin_execution(generation, writer_cpu.pc));
+  const auto run = run_until_event(writer, memory, writer_cpu, generation);
+  require(run.event == ::uml::cpu::EngineEvent::system_call);
+  require(run.retired == 3U);
+  writer.end_execution();
+  /* Nothing changed value: the pair and the store wrote what was there. */
+  require(backing.get64(2U * page - 8U) == observed);
+  require(backing.get64(2U * page) == observed);
+  require(backing.get64(reserved - base) == observed);
+
+  holder_cpu.pc = base + 24U;
+  require(holder.run_block(holder_cpu, memory, generation, executed) ==
+          ::uml::cpu::EngineEvent::continued);
+  require(executed == 1U);
+  const bool beaten = hit == Hit::reserved;
+  require(holder_cpu.registers[5] == (beaten ? 1U : 0U));
+  require(holder_cpu.exclusive_size == 0U);
+  require(backing.get64(reserved - base) == (beaten ? observed : replacement));
+  holder.end_execution();
+}
+
+/* One store that writes back its base, run by the other vCPU. `before` is
+ * the base's offset from the reserved granule before it, the address the
+ * store writes at is `before + at`, and the base after it is
+ * `before + writeback`. */
+struct WritebackStore final {
+  const char *what;
+  std::uint32_t word;
+  std::int64_t at;
+  std::int64_t writeback;
+};
+
+/* The base register of the store: x1 lives in a host register of the unit,
+ * x24 in its frame, and 31 is the stack pointer. */
+[[nodiscard]] constexpr std::uint32_t with_base(std::uint32_t word,
+                                                unsigned base) noexcept {
+  return (word & ~(31U << 5U)) | (base << 5U);
+}
+
+void a_store_that_writes_back_fails_the_reservation_at_its_own_address_case(
+    const WritebackStore &form, unsigned base_register, bool hits,
+    const uml::cpu::EngineConfiguration &backend) {
+  constexpr auto page = DARWIN_UML_GUEST_PAGE_SIZE;
+  const unsigned long generation =
+      10'210U + (hits ? 0U : 1U) +
+      (backend.jit_backend == ::uml::cpu::JitBackend::v2 ? 2U : 0U) +
+      4U * (base_register == 1U ? 0U : base_register == 24U ? 1U : 2U);
+  constexpr std::uint64_t base = 0x4e0'0000U;
+  constexpr std::size_t pages = 2;
+  const auto data = base + page;
+  const auto reserved = data + 0x100U;
+  constexpr std::uint64_t observed = 0x1122'3344'5566'7788ULL;
+  constexpr std::uint64_t replacement = 0x8877'6655'4433'2211ULL;
+
+  JitBacking backing{pages};
+  backing.put32(0, load_exclusive);
+  backing.put32(4, system_call);
+  backing.put32(8, with_base(form.word, base_register));
+  backing.put32(12, system_call);
+  backing.put32(24, store_exclusive);
+  backing.put32(28, system_call);
+  for (std::uint64_t offset = 0; offset < 0x400U; offset += 8U)
+    backing.put64(page + offset, observed);
+  JitMapping mapping{generation, base, backing, pages};
+
+  /* A control starts the store one granule below the one it hits, so that
+   * the base after a post-index writeback is the reserved address while the
+   * store was made elsewhere. */
+  const std::int64_t before =
+      static_cast<std::int64_t>(reserved) - form.at - (hits ? 0 : 16);
+
+  uml::cpu::arm64::JitExecutor holder{backend};
+  uml::cpu::arm64::JitExecutor writer{backend};
+  uml::memory::StaticGuestMemory memory;
+  auto cpus = std::make_unique<std::array<uml::cpu::arm64::CpuState, 2>>();
+  auto &holder_cpu = (*cpus)[0];
+  auto &writer_cpu = (*cpus)[1];
+  holder_cpu.pc = base;
+  holder_cpu.registers[1] = reserved;
+  holder_cpu.registers[4] = replacement;
+  writer_cpu.pc = base + 8U;
+  auto &base_value =
+      base_register == 31U ? writer_cpu.sp : writer_cpu.registers[base_register];
+  base_value = static_cast<std::uint64_t>(before);
+  writer_cpu.registers[2] = observed;
+  std::memcpy(writer_cpu.vectors[0].bytes.data(), &observed, 8U);
+  std::memcpy(writer_cpu.vectors[0].bytes.data() + 8U, &observed, 8U);
+
+  require(holder.begin_execution(generation, holder_cpu.pc));
+  std::size_t executed = 0;
+  require(holder.run_block(holder_cpu, memory, generation, executed) ==
+          ::uml::cpu::EngineEvent::continued);
+  require(executed == 1U && holder_cpu.exclusive_size == 8U);
+
+  require(writer.begin_execution(generation, writer_cpu.pc));
+  const auto run = run_until_event(writer, memory, writer_cpu, generation);
+  require(run.event == ::uml::cpu::EngineEvent::system_call);
+  require(run.retired == 2U);
+  writer.end_execution();
+  require(base_value == static_cast<std::uint64_t>(before + form.writeback));
+
+  holder_cpu.pc = base + 24U;
+  require(holder.run_block(holder_cpu, memory, generation, executed) ==
+          ::uml::cpu::EngineEvent::continued);
+  require(executed == 1U);
+  require(holder_cpu.registers[5] == (hits ? 1U : 0U));
+  require(backing.get64(reserved - base) == (hits ? observed : replacement));
+  holder.end_execution();
+}
+
+/* A unit of 63 stores and DC ZVA as its 64th instruction, run while another
+ * vCPU holds a reservation on a word of the block DC ZVA zeroes: the unit has
+ * a record for every one of its instructions, none of its stores faults, and
+ * the holder's store-exclusive fails. */
+void a_unit_of_sixty_three_stores_and_dc_zva_fails_the_reservation_case(
+    bool zeroes_reserved, const uml::cpu::EngineConfiguration &backend) {
+  constexpr auto page = DARWIN_UML_GUEST_PAGE_SIZE;
+  const unsigned long generation =
+      10'230U + (zeroes_reserved ? 0U : 1U) +
+      (backend.jit_backend == ::uml::cpu::JitBackend::v2 ? 2U : 0U);
+  constexpr std::uint64_t base = 0x4f8'0000U;
+  constexpr std::size_t pages = 3;
+  const auto data = base + page;
+  const auto reserved = data + 0x100U;
+  constexpr std::uint64_t observed = 0x1122'3344'5566'7788ULL;
+  constexpr std::uint64_t replacement = 0x8877'6655'4433'2211ULL;
+  constexpr std::uint32_t zero_block = 0xd50b'7423U;  // dc zva, x3
+  constexpr std::size_t unit = 0x100U;                // where the unit is
+
+  JitBacking backing{pages};
+  backing.put32(0, load_exclusive);
+  backing.put32(4, system_call);
+  for (std::uint32_t index = 0; index < 63U; ++index)
+    backing.put32(unit + 4U * index,
+                  0xf900'00c2U | (index << 10U));  // str x2, [x6, #8 * index]
+  backing.put32(unit + 4U * 63U, zero_block);
+  backing.put32(unit + 4U * 64U, system_call);
+  backing.put32(24, store_exclusive);
+  backing.put32(28, system_call);
+  for (std::uint64_t offset = 0; offset < 2U * page; offset += 8U)
+    backing.put64(page + offset, observed);
+  /* The block is zero already, so that the zeroing changes no value and only
+   * the record of the store can fail the reservation. */
+  const auto zeroed =
+      ((zeroes_reserved ? reserved : reserved + 0x80U) + 8U) & ~std::uint64_t{63};
+  for (std::uint64_t offset = 0; offset < 64U; offset += 8U)
+    backing.put64(zeroed - base + offset, 0);
+  JitMapping mapping{generation, base, backing, pages};
+
+  uml::cpu::arm64::JitExecutor holder{backend};
+  uml::cpu::arm64::JitExecutor writer{backend};
+  uml::memory::StaticGuestMemory memory;
+  auto cpus = std::make_unique<std::array<uml::cpu::arm64::CpuState, 2>>();
+  auto &holder_cpu = (*cpus)[0];
+  auto &writer_cpu = (*cpus)[1];
+  holder_cpu.pc = base;
+  holder_cpu.registers[1] = reserved;
+  holder_cpu.registers[4] = replacement;
+  writer_cpu.pc = base + unit;
+  writer_cpu.registers[2] = observed;
+  /* The stores are to the second page, the block to the reserved word's
+   * (not aligned: it zeroes the 64 bytes that hold the address). */
+  writer_cpu.registers[6] = data + page;
+  writer_cpu.registers[3] = (zeroes_reserved ? reserved : reserved + 0x80U) + 8U;
+
+  require(holder.begin_execution(generation, holder_cpu.pc));
+  std::size_t executed = 0;
+  require(holder.run_block(holder_cpu, memory, generation, executed) ==
+          ::uml::cpu::EngineEvent::continued);
+  require(executed == 1U && holder_cpu.exclusive_size == 8U);
+
+  require(writer.begin_execution(generation, writer_cpu.pc));
+  const auto run = run_until_event(writer, memory, writer_cpu, generation);
+  require(run.event == ::uml::cpu::EngineEvent::system_call);
+  require(run.retired == 65U);
+  writer.end_execution();
+  /* The stores wrote what was there; the block is zero, and only it. */
+  const auto block = (writer_cpu.registers[3] & ~std::uint64_t{63}) - base;
+  for (std::uint64_t offset = block - 16U; offset < block + 64U + 16U;
+       offset += 8U) {
+    const bool inside = offset >= block && offset < block + 64U;
+    require(backing.get64(offset) == (inside ? 0U : observed));
+  }
+
+  holder_cpu.pc = base + 24U;
+  require(holder.run_block(holder_cpu, memory, generation, executed) ==
+          ::uml::cpu::EngineEvent::continued);
+  require(executed == 1U);
+  require(holder_cpu.registers[5] == (zeroes_reserved ? 1U : 0U));
+  require(holder_cpu.exclusive_size == 0U);
+  holder.end_execution();
+}
+
 } // namespace
 
 int main() {
@@ -1480,6 +1774,41 @@ int main() {
     tracked_native_store_case(which);
   slow_store_invalidates_semantic_reservation_case(false);
   slow_store_invalidates_semantic_reservation_case(true);
+  /* The rows about what a store does to another vCPU's reservation run on
+   * the second backend too: it tracks the stores of its units, where the
+   * legacy backend tracks its blocks. */
+  const auto v2 = v2_jit_backend();
+  for (const auto overlaps : {true, false}) {
+    same_backing_alias_case(overlaps, false, AliasStore::plain, v2);
+    same_backing_alias_case(overlaps, true, AliasStore::plain, v2);
+    same_backing_alias_case(overlaps, false, AliasStore::release, v2);
+    for (const auto store : native_stores())
+      same_backing_alias_case(overlaps, false, store, v2);
+  }
+  native_store_invalidates_semantic_reservation_case(v2);
+  for (const auto which : {TrackedStore::same_granule, TrackedStore::other_granule,
+                           TrackedStore::rolled_back, TrackedStore::restored})
+    tracked_native_store_case(which, v2);
+  slow_store_invalidates_semantic_reservation_case(false, v2);
+  slow_store_invalidates_semantic_reservation_case(true, v2);
+  for (const auto &backend : {legacy_jit_backend(), v2}) {
+    for (const auto hit : {Hit::reserved, Hit::elsewhere})
+      a_translation_filled_by_a_pair_does_not_hide_a_store_case(hit, backend);
+    for (const auto zeroes : {true, false})
+      a_unit_of_sixty_three_stores_and_dc_zva_fails_the_reservation_case(
+          zeroes, backend);
+    for (const auto &form : {
+             WritebackStore{"str x2, [x1], #16", 0xf801'0422U, 0, 16},
+             WritebackStore{"stp x2, x2, [x1], #16", 0xa881'0822U, 0, 16},
+             WritebackStore{"str x2, [x1, #16]!", 0xf801'0c22U, 16, 16},
+             WritebackStore{"stp x2, x2, [x1, #16]!", 0xa981'0822U, 16, 16},
+             WritebackStore{"st1 {v0.16b}, [x1], #16", 0x4c9f'7020U, 0, 16},
+         })
+      for (const unsigned base_register : {1U, 24U, 31U})
+        for (const auto hits : {true, false})
+          a_store_that_writes_back_fails_the_reservation_at_its_own_address_case(
+              form, base_register, hits, backend);
+  }
   concurrent_native_cold_paths_leave_publication_before_helper();
   helper_pair_compare_swap_keeps_native_updates();
   helper_misaligned_compare_swap_keeps_native_updates();
@@ -1492,6 +1821,16 @@ int main() {
     own_store_keeps_reservation_case(OwnStore::native, false, false, store);
     own_store_keeps_reservation_case(OwnStore::native, false, true, store);
     own_store_keeps_reservation_case(OwnStore::native, true, false, store);
+  }
+  for (const auto path : {OwnStore::native, OwnStore::semantic}) {
+    own_store_keeps_reservation_case(path, false, false, AliasStore::plain, v2);
+    own_store_keeps_reservation_case(path, false, true, AliasStore::plain, v2);
+    own_store_keeps_reservation_case(path, true, false, AliasStore::plain, v2);
+  }
+  for (const auto store : native_stores()) {
+    own_store_keeps_reservation_case(OwnStore::native, false, false, store, v2);
+    own_store_keeps_reservation_case(OwnStore::native, false, true, store, v2);
+    own_store_keeps_reservation_case(OwnStore::native, true, false, store, v2);
   }
   return 0;
 }

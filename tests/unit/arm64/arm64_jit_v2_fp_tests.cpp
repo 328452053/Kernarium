@@ -15,7 +15,9 @@
 #include "cpu/arm64/jit/v2/v2_fp.hpp"
 #include "cpu/engine_factory.hpp"
 
+#include <bit>
 #include <cstring>
+#include <functional>
 #include <optional>
 #include <span>
 
@@ -233,8 +235,9 @@ void general_registers_of_the_words_follow_the_guest_map()
 }
 
 /* A guest that enables an exception trap runs one instruction per dispatch,
- * on the legacy backend. */
-void enabled_floating_point_traps_leave_the_words_to_the_legacy_backend()
+ * and v2 runs each as a unit of its own, with no cache entry (the system call
+ * included). */
+void an_enabled_floating_point_trap_runs_each_word_as_a_unit_of_its_own()
 {
 	const std::vector<std::uint32_t> words{
 		0x1e62'2820,  // fadd d0, d1, d2
@@ -243,9 +246,226 @@ void enabled_floating_point_traps_leave_the_words_to_the_legacy_backend()
 	};
 	/* Invalid operation trapped (bit 8). */
 	const auto cpu = fp_state(1U << 8);
-	const auto result = both(words, cpu);
-	require(result.v2.v2_counts.units == 0);
-	require(result.v2.v2_counts.guest_instructions == 0);
+	const auto runs = twice(words, cpu);
+	for (const auto *result : {&runs.v2_cold, &runs.v2_warm}) {
+		require(result->event == Event::system_call);
+		require(result->v2_counts.single_units == 3);
+		require(result->v2_counts.single_handoffs == 0);
+		require(result->v2_counts.dispatches == 3);
+		/* Nothing was compiled into the cache or run from it. */
+		require(result->v2_counts.units == 0);
+		require(result->v2_counts.guest_instructions == 0);
+		require(result->v2_counts.refused == 0);
+	}
+	require(runs.legacy_cold.v2_counts.single_units == 0);
+}
+
+[[nodiscard]] std::uint64_t bits_of(double value)
+{
+	return std::bit_cast<std::uint64_t>(value);
+}
+
+void put_low(arm64::CpuState &cpu, unsigned index, std::uint64_t value)
+{
+	std::memset(cpu.vectors[index].bytes.data(), 0,
+		    cpu.vectors[index].bytes.size());
+	std::memcpy(cpu.vectors[index].bytes.data(), &value, sizeof(value));
+}
+
+void put_words(arm64::CpuState &cpu, unsigned index,
+	       const std::array<std::uint32_t, 4> &value)
+{
+	std::memcpy(cpu.vectors[index].bytes.data(), value.data(),
+		    sizeof(value));
+}
+
+/* A floating-point word with an exception enabled either traps or commits
+ * its result and the flags it raised, as the legacy backend does: the event,
+ * the syndrome, the registers, the vectors and the FPSR that results. A trap
+ * commits nothing but the flags. */
+void a_trapped_or_committed_word_leaves_what_the_legacy_backend_leaves()
+{
+	struct Case final {
+		const char *name;
+		std::uint32_t word;
+		std::uint32_t fpcr;
+		bool traps;
+		std::function<void(arm64::CpuState &)> setup;
+	};
+	constexpr std::uint32_t ioe = 1U << 8;
+	constexpr std::uint32_t dze = 1U << 9;
+	constexpr std::uint32_t ofe = 1U << 10;
+	constexpr std::uint32_t ufe = 1U << 11;
+	constexpr std::uint32_t ixe = 1U << 12;
+	constexpr std::uint32_t ide = 1U << 15;
+	constexpr std::uint32_t flush_to_zero = 1U << 24;
+	const std::uint64_t signaling = 0x7ff0'0000'0000'0001ULL;
+	const std::vector<Case> cases{
+		{"fadd of a signaling NaN", 0x1e62'2820, ioe, true,
+		 [&](auto &cpu) {
+			 put_low(cpu, 1, signaling);
+			 put_low(cpu, 2, bits_of(1.0));
+		 }},
+		{"fadd that is exact", 0x1e62'2820, ioe | dze | ofe, false,
+		 [&](auto &cpu) {
+			 put_low(cpu, 1, bits_of(1.5));
+			 put_low(cpu, 2, bits_of(2.5));
+		 }},
+		{"fadd that is inexact, inexact trapped", 0x1e62'2820, ixe, true,
+		 [&](auto &cpu) {
+			 put_low(cpu, 1, bits_of(1.0));
+			 put_low(cpu, 2, bits_of(1e-30));
+		 }},
+		{"fadd that is inexact, invalid trapped", 0x1e62'2820, ioe, false,
+		 [&](auto &cpu) {
+			 put_low(cpu, 1, bits_of(1.0));
+			 put_low(cpu, 2, bits_of(1e-30));
+		 }},
+		{"fdiv by zero, divide trapped", 0x1e62'1820, dze, true,
+		 [&](auto &cpu) {
+			 put_low(cpu, 1, bits_of(1.0));
+			 put_low(cpu, 2, bits_of(0.0));
+		 }},
+		{"fdiv by zero, invalid trapped", 0x1e62'1820, ioe, false,
+		 [&](auto &cpu) {
+			 put_low(cpu, 1, bits_of(1.0));
+			 put_low(cpu, 2, bits_of(0.0));
+		 }},
+		{"fmul that overflows, overflow trapped", 0x1e62'0820, ofe, true,
+		 [&](auto &cpu) {
+			 put_low(cpu, 1, bits_of(1e300));
+			 put_low(cpu, 2, bits_of(1e300));
+		 }},
+		{"fmul that underflows, underflow trapped", 0x1e62'0820, ufe, true,
+		 [&](auto &cpu) {
+			 put_low(cpu, 1, bits_of(1e-200));
+			 put_low(cpu, 2, bits_of(1e-200));
+		 }},
+		{"fmul that underflows, underflow untrapped", 0x1e62'0820,
+		 ioe | dze | ofe, false,
+		 [&](auto &cpu) {
+			 put_low(cpu, 1, bits_of(1e-200));
+			 put_low(cpu, 2, bits_of(1e-200));
+		 }},
+		{"fadd of a denormal input, input denormal trapped", 0x1e62'2820,
+		 ide | flush_to_zero, true,
+		 [&](auto &cpu) {
+			 put_low(cpu, 1, 1ULL);
+			 put_low(cpu, 2, bits_of(1.0));
+		 }},
+		{"fadd of a denormal input, input denormal untrapped", 0x1e62'2820,
+		 ioe | flush_to_zero, false,
+		 [&](auto &cpu) {
+			 put_low(cpu, 1, 1ULL);
+			 put_low(cpu, 2, bits_of(1.0));
+		 }},
+		{"fsqrt of a negative", 0x1e61'c020, ioe, true,
+		 [&](auto &cpu) { put_low(cpu, 1, bits_of(-1.0)); }},
+		{"fcvtzs of a NaN", 0x1e38'0020, ioe, true,
+		 [&](auto &cpu) { put_low(cpu, 1, 0x7fc0'0000ULL); }},
+		{"fadd of four lanes with a signaling NaN", 0x4e22'd420, ioe, true,
+		 [&](auto &cpu) {
+			 put_words(cpu, 1, {0x3f800000U, 0x7f800001U, 0x3f800000U,
+					    0x3f800000U});
+			 put_words(cpu, 2, {0x3f800000U, 0x3f800000U, 0x3f800000U,
+					    0x3f800000U});
+		 }},
+		{"fadd of four lanes that are inexact", 0x4e22'd420, ioe, false,
+		 [&](auto &cpu) {
+			 put_words(cpu, 1, {0x3f800000U, 0x3f800000U, 0x3f800000U,
+					    0x3f800000U});
+			 put_words(cpu, 2, {0x0d800000U, 0x0d800000U, 0x0d800000U,
+					    0x0d800000U});
+		 }},
+	};
+	bool trapped = false;
+	bool committed = false;
+	for (const auto &item : cases) {
+		std::fprintf(stderr, "  %s\n", item.name);
+		auto cpu = fp_state(item.fpcr, 0x0800'0000U);
+		item.setup(cpu);
+		const std::vector<std::uint32_t> words{item.word, svc};
+		const auto runs = twice(words, cpu);
+		for (const auto *result : {&runs.v2_cold, &runs.v2_warm}) {
+			/* The word, and the system call behind it unless it trapped. */
+			require(result->v2_counts.single_units == (item.traps ? 1U : 2U));
+			require(result->v2_counts.units == 0);
+			/* A trap retires nothing, though its unit ran; a commit
+			 * retires the word and the system call behind it. */
+			require(result->v2_counts.retired == (item.traps ? 0U : 2U));
+			if (item.traps) {
+				require(result->event == Event::floating_point_trap);
+				require(result->cpu.pc == code_base);
+				require(result->executed == 0);
+				/* The trap committed no result. */
+				require(std::memcmp(result->cpu.vectors[0].bytes.data(),
+						    cpu.vectors[0].bytes.data(), 16) == 0);
+				require(result->cpu.registers[0] == cpu.registers[0]);
+			} else {
+				require(result->event == Event::system_call);
+			}
+		}
+		trapped = trapped || item.traps;
+		committed = committed || !item.traps;
+	}
+	require(trapped && committed);
+}
+
+/* A word with a memory access runs alone too, with no transaction, as the
+ * legacy backend runs it: the accesses fill the TLB and publish their stores
+ * as a unit's do. */
+void a_word_with_a_memory_access_under_a_trap_runs_as_a_unit_of_its_own()
+{
+	const std::vector<std::uint32_t> words{
+		0xf94000e5,   // ldr x5, [x7]
+		0xfd00'0100,  // str d0, [x8]
+		0x3dc0'00e1,  // ldr q1, [x7]
+		0x1e62'2820,  // fadd d0, d1, d2
+		svc,
+	};
+	auto cpu = fp_state(1U << 8);
+	cpu.registers[7] = data_base + 0x40;
+	cpu.registers[8] = data_base + 0x80;
+	const auto runs = twice(words, cpu);
+	for (const auto *result : {&runs.v2_cold, &runs.v2_warm}) {
+		require(result->event == Event::system_call);
+		require(result->v2_counts.single_units == 5);
+		require(result->v2_counts.single_handoffs == 0);
+		require(result->v2_counts.units == 0);
+	}
+	require(runs.v2_cold.v2_counts.refills >= 1);
+	/* The store of d0 reached the memory. */
+	require(runs.v2_cold.data != Machine{next_generation++, words}.data());
+}
+
+/* A reservation a load-exclusive opened ages by the guest's dispatches: the
+ * unit a trapped word runs as is one of them, and it ages the reservation
+ * once, as the legacy backend's single instruction does. A store-exclusive
+ * that follows more of them than the bound allows fails on both. */
+void a_trapped_word_ages_a_held_reservation_once()
+{
+	bool held = false;
+	bool lost = false;
+	for (unsigned count = 0; count <= 6; ++count) {
+		std::vector<std::uint32_t> words{0xc85f'7c25};  // ldxr x5, [x1]
+		for (unsigned index = 0; index < count; ++index)
+			words.push_back(0x1e62'2820);  // fadd d0, d1, d2
+		words.push_back(0xc806'7c27);  // stxr w6, x7, [x1]
+		words.push_back(svc);
+		auto cpu = fp_state(1U << 8);
+		cpu.registers[6] = 0x55;
+		const auto result = both(words, cpu);
+		require(result.v2.event == Event::system_call);
+		/* Every word of the program ran alone. */
+		require(result.v2.v2_counts.single_units >= count);
+		require(result.v2.v2_counts.single_units +
+				result.v2.v2_counts.single_handoffs ==
+			count + 3U);
+		held = held || result.v2.cpu.registers[6] == 0;
+		lost = lost || result.v2.cpu.registers[6] == 1;
+	}
+	/* The bound lies inside the range: some pairs held, some did not. */
+	require(held && lost);
 }
 
 /* The vectors and the FP environment are the guest's across the helpers a
@@ -580,7 +800,7 @@ void a_simd_access_to_an_unmapped_page_faults_at_its_word()
 	}
 }
 
-/* A unit with SIMD&FP stores runs as the legacy backend's tracked variant
+/* A unit with SIMD&FP stores runs as its tracked unit
  * while a reservation is held, and gives the same memory. */
 void a_unit_with_simd_stores_is_tracked_while_a_reservation_is_held()
 {
@@ -600,11 +820,12 @@ void a_unit_with_simd_stores_is_tracked_while_a_reservation_is_held()
 	const auto tracked = both(words, cpu);
 	arm64::end_jit_reservation(holder);
 	require(tracked.v2.event == Event::system_call);
-	require(tracked.v2.v2_counts.units == 1 && tracked.v2.v2_counts.tracked == 1 &&
+	require(tracked.v2.v2_counts.units == 2 && tracked.v2.v2_counts.tracked_units == 1 &&
+		tracked.v2.v2_counts.tracked == 0 &&
 		tracked.v2.v2_counts.tracked_single == 0 &&
-		tracked.v2.v2_counts.dispatches == 0);
+		tracked.v2.v2_counts.dispatches == 1);
 	const auto direct = both(words, cpu);
-	require(direct.v2.v2_counts.tracked == 0 &&
+	require(direct.v2.v2_counts.tracked_units == 0 &&
 		direct.v2.v2_counts.dispatches == 1);
 	require(direct.v2.data == tracked.v2.data);
 	Machine fresh{next_generation++, words};
@@ -1769,7 +1990,10 @@ int main(int argc, char **argv)
 	std::signal(SIGABRT, &report_row);
 	ROW(every_class_matches_the_legacy_backend_under_each_fp_environment);
 	ROW(general_registers_of_the_words_follow_the_guest_map);
-	ROW(enabled_floating_point_traps_leave_the_words_to_the_legacy_backend);
+	ROW(an_enabled_floating_point_trap_runs_each_word_as_a_unit_of_its_own);
+	ROW(a_trapped_or_committed_word_leaves_what_the_legacy_backend_leaves);
+	ROW(a_word_with_a_memory_access_under_a_trap_runs_as_a_unit_of_its_own);
+	ROW(a_trapped_word_ages_a_held_reservation_once);
 	ROW(vectors_and_the_fp_environment_survive_a_refill_and_a_terminal);
 	ROW(a_unit_ends_before_a_word_it_does_not_lower);
 	ROW(every_simd_and_fp_access_form_matches_the_legacy_backend);

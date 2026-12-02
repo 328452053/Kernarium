@@ -166,7 +166,8 @@ inline constexpr std::uint64_t jit_a64_target_pc_mask =
     ~std::uint64_t{0xffff'0000'0000'0003U};
 
 /* Whether a translation key (translation_key()) can be a table key: a mode
- * with no SVCR bit, and a PC that is a word-aligned address below 2^48. */
+ * with no SVCR bit and not tracked, and a PC that is a word-aligned address
+ * below 2^48. */
 [[nodiscard]] constexpr bool
 jit_a64_target_key_valid(std::uint64_t translation_key) noexcept {
   return (translation_key & ~jit_a64_target_pc_mask &

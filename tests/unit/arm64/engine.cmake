@@ -172,6 +172,14 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
         COMMAND uml_arm64_instruction_corpus_jit_v2_tests
             ${UML_ARM64_INSTRUCTION_CORPUS} --engine jit-v2
             --force-legacy-v2 --max-failures 3)
+    # The lane again with a reservation held on another virtual CPU, so that
+    # a unit with stores runs as the v2 tracked unit: its outcomes must equal
+    # the gadget and legacy lanes, and the runner fails if no tracked unit was
+    # entered.
+    uml_add_unit_test(NAME arm64-instruction-corpus-jit-v2-tracked
+        COMMAND uml_arm64_instruction_corpus_jit_v2_tests
+            ${UML_ARM64_INSTRUCTION_CORPUS} --engine jit-v2
+            --hold-reservation)
 
     # A store-exclusive may fail without cause (a host interrupt ends the
     # monitor the engines use), and a corpus case that discards the status
@@ -391,7 +399,8 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
             v2_cold
             v2_unfused
             v2_integer
-            v2_mops)
+            v2_mops
+            v2_tracked)
         set(_jit_test_objects ${UML_ARM64_RUNTIME_TEST_OBJECTS})
         if(JIT_TEST STREQUAL "cache_validation" OR
            JIT_TEST STREQUAL "a64_indirect_targets" OR

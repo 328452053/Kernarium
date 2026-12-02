@@ -36,6 +36,13 @@ using uml::testing::require;
 	return {.jit_backend = ::uml::cpu::JitBackend::legacy};
 }
 
+/* The configuration of an executor that runs the second backend, whatever
+ * the environment names. */
+[[nodiscard]] inline ::uml::cpu::EngineConfiguration v2_jit_backend()
+{
+	return {.jit_backend = ::uml::cpu::JitBackend::v2};
+}
+
 /* Guest pages of scratch backing for the JIT tests. */
 class JitBacking final : public ::uml::testing::ScratchBacking {
 public:
