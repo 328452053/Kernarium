@@ -5,6 +5,8 @@ aot_guest_debug.cpp (loaded into a stock process with LD_PRELOAD) crashes and
 debugs inside the rewritten libz.so and libc.so. Each mode runs several times
 without the component and once with it. A mode that crashes is judged by the
 tombstone the crash reporter wrote; a mode that debugs prints its record.
+The image is a user build, so `debuggerd -b` and `kill -3` of a system process,
+which need root, are not run.
 
 Everything compared is a field of a record (records.py): a record kind, a
 field name and a value that is a number, a place (a mapping and the offset in
