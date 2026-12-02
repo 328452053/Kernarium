@@ -739,8 +739,8 @@ m -j"$JOBS" target-files-package check_target_files_vintf \
 	sign_target_files_apks otatools
 rm -rf -- "$FIRST_BOOT_OAT.new"
 python3 -B "$FIRST_BOOT_TOOL" build --aosp-source "$AOSP_SOURCE" --out-dir "$OUT_DIR" \
-	--product "$(basename -- "$PRODUCT_OUT")" --output "$AOSP_SOURCE/$FIRST_BOOT_OAT.new" \
-	--previous "$AOSP_SOURCE/$FIRST_BOOT_OAT" --jobs "$JOBS"
+	--product "$(basename -- "$PRODUCT_OUT")" --dexpreopt-config "$DEXPREOPT_CONFIG" \
+	--output "$AOSP_SOURCE/$FIRST_BOOT_OAT.new" --previous "$AOSP_SOURCE/$FIRST_BOOT_OAT" --jobs "$JOBS"
 if [[ -d "$FIRST_BOOT_OAT" ]] && diff -r -q -- "$FIRST_BOOT_OAT" "$FIRST_BOOT_OAT.new" >/dev/null; then
 	rm -rf -- "$FIRST_BOOT_OAT.new"
 else
