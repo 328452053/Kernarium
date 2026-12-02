@@ -5,7 +5,6 @@
 from __future__ import annotations
 
 import argparse
-import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -49,7 +48,7 @@ def run_bounded(command: list[str], work: Path) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--fixture", type=Path, default=Path(os.environ.get("UML_CLIPBOARD_GOLDEN_FIXTURE", FIXTURE)))
+    parser.add_argument("--fixture", type=Path, default=FIXTURE)
     parser.add_argument("--mutant", choices=(*MUTANTS, "relay-length"))
     args = parser.parse_args()
 
@@ -96,10 +95,8 @@ def main() -> int:
         command = [java, "-Xmx128m", "-cp", str(work), "com.android.server.clipboard.ClipboardWireTest"]
         if args.mutant:
             command += ["--guard", args.mutant]
-        elif args.fixture.is_file():
-            command.append(str(args.fixture.resolve()))
         else:
-            print("Golden fixture absent. Pass --fixture to check the published host contract.", flush=True)
+            command.append(str(args.fixture.resolve()))
         return run_bounded(command, work)
 
 
