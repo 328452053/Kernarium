@@ -152,7 +152,7 @@ public final class GuestStylusState {
     /// A force of exactly 0 with a positive maximum is an unknown force until
     /// a non-zero one has been seen in the run.
     private var sawForce = false
-    /// When the last report went out, on the clock below: the guest stamps a
+    /// When the last send returned, on the clock below: the guest stamps a
     /// report as it arrives.
     private var lastReport = -Double.infinity
     private let clock: () -> Double
@@ -218,11 +218,13 @@ public final class GuestStylusState {
 
     // MARK: Touches
 
-    /// A Pencil touch began. A second one, while the first is down, is ignored.
-    public func touchBegan(_ owner: Owner, touch identity: AnyHashable, pose: GuestStylusPose) {
+    /// A Pencil touch began; `pose` is nil when the view has no position for
+    /// it (no display to map to, or a location that is not a number). A second
+    /// touch, while the first is down, is ignored.
+    public func touchBegan(_ owner: Owner, touch identity: AnyHashable, pose: GuestStylusPose?) {
         guard owns(owner), isActive, touch == nil, !staleTouches.contains(identity) else { return }
         touch = identity
-        guard let pose = valid(pose), pose.inside else {
+        guard let pose = pose.flatMap(valid), pose.inside else {
             // The tip came down where the guest has no display: the hover it
             // held ends here, since the hover's own end is dropped while a
             // touch is tracked and this touch never makes contact to lift.
@@ -437,10 +439,13 @@ public final class GuestStylusState {
     }
 
     private func emit(_ sample: GuestStylusSample) {
-        lastReport = clock()
         lastPosition = (sample.x, sample.y)
         current = sample.inRange ? sample : current
         sink(sample)
+        // Stamped when the send has returned: it waits for the runtime's input
+        // lock, and the guest stamps the report as it arrives, so a stall
+        // before it is not spacing between this report and the next.
+        lastReport = clock()
     }
 
     /// The force as the fraction of the Pencil's maximum, or unknown: the

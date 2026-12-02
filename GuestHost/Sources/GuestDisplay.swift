@@ -908,8 +908,10 @@ extension GuestMetalView {
 
     fileprivate func stylusTouchBegan(_ touch: UITouch) {
         checkStylusMapping()
-        guard let stylus, let stylusOwner, let pose = pencilPose(touch) else { return }
-        stylus.touchBegan(stylusOwner, touch: ObjectIdentifier(touch), pose: pose)
+        guard let stylus, let stylusOwner else { return }
+        // A touch with no position is the state's as well: it ends a hover
+        // the guest still shows, and the touch's later samples are its own.
+        stylus.touchBegan(stylusOwner, touch: ObjectIdentifier(touch), pose: pencilPose(touch))
     }
 
     /// One pose for each of UIKit's coalesced samples, and the touch's own when

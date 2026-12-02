@@ -124,6 +124,7 @@ struct ContentView: View {
         }
         .onAppear {
             serialConsole.startObserving()
+            launcher.displayCoveredChanged(guestViewMode != .framebuffer)
             let window = GuestPictureInPicture.shared
             window.wanted = {
                 // A guest paused for space is not shown in a window.
@@ -170,8 +171,9 @@ struct ContentView: View {
         }
         .onChange(of: guestViewMode) { _, mode in
             // The serial console covers the display: nothing the Pencil held
-            // on it goes on, and UIKit may not say that it ended.
-            if mode != .framebuffer { launcher.stylus?.release() }
+            // on it goes on, UIKit may not say that it ended, and a late
+            // hover callback behind the console reaches nothing.
+            launcher.displayCoveredChanged(mode != .framebuffer)
         }
         .onChange(of: launcher.phase) { _, phase in
             GuestPictureInPicture.shared.guestRunningChanged(phase == .running)
@@ -908,7 +910,9 @@ final class EmulatorLauncher: ObservableObject, SpaceRun {
     /// from boot, and nothing else does.
     let stylus: GuestStylusState?
     /// The guest is paused for space, so no Pencil reaches it.
-    private var stylusHeld = false
+    private var stylusPausedForSpace = false
+    /// The serial console is in front of the display, which takes no Pencil.
+    private var displayCovered = false
     /// The application is the active one: from its resigning to its next
     /// activation no Pencil begins, whatever UIKit still says of a hover.
     private var applicationActive: Bool
@@ -1208,14 +1212,15 @@ final class EmulatorLauncher: ObservableObject, SpaceRun {
     }
 
     /// The Pencil reaches the guest while it runs, the application is active
-    /// and the guest is awake, and it is neither between two boots nor paused
-    /// for space; going without lets go of what it held. A guest being
-    /// resumed has its input ring off until the resume has run: a stroke
-    /// begun meanwhile would be discarded with it.
+    /// and the guest is awake, and it is neither between two boots, paused
+    /// for space nor behind the serial console; going without lets go of what
+    /// it held. A guest being resumed has its input ring off until the resume
+    /// has run: a stroke begun meanwhile would be discarded with it.
     private func updateStylus() {
         stylus?.isActive = GuestStylusAdmission(
             runIsLive: phase == .running && !restarting, applicationIsActive: applicationActive,
-            guestIsAwake: !session.isResumingGuest, heldElsewhere: stylusHeld
+            guestIsAwake: !session.isResumingGuest,
+            heldElsewhere: stylusPausedForSpace || displayCovered
         ).isOpen
     }
 
@@ -1225,7 +1230,13 @@ final class EmulatorLauncher: ObservableObject, SpaceRun {
     }
 
     func spacePauseChanged(_ paused: Bool) {
-        stylusHeld = paused
+        stylusPausedForSpace = paused
+        updateStylus()
+    }
+
+    /// The serial console comes in front of the display, or goes away again.
+    func displayCoveredChanged(_ covered: Bool) {
+        displayCovered = covered
         updateStylus()
     }
 

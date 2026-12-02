@@ -26,24 +26,6 @@ extension GuestStylusState {
 }
 
 extension GuestApplicationHost {
-    /// What the system says of this process: whether it is the iPad app on a
-    /// Vision Pro (from iOS 26.1; nil below it, which the hardware's name
-    /// settles, `isiOSAppOnVision(answer:machine:)`).
-    nonisolated static var systemVisionAnswer: Bool? {
-        if #available(iOS 26.1, *) { return ProcessInfo.processInfo.isiOSAppOnVision }
-        return nil
-    }
-
-    /// The hardware's own name: `uname`'s machine, which an iPad app on a
-    /// Vision Pro reads as the Vision Pro's.
-    nonisolated static func hardwareMachine() -> String {
-        var name = utsname()
-        guard uname(&name) == 0 else { return "" }
-        return withUnsafeBytes(of: &name.machine) { raw in
-            String(decoding: raw.prefix { $0 != 0 }, as: UTF8.self)
-        }
-    }
-
     /// Whether this process's guest has a stylus device from boot: an iPad
     /// itself, never the iPad app on a Mac or on a Vision Pro. Both applications
     /// ask this and nothing else (the raw interface idiom is the iPad's on all

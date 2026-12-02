@@ -17,6 +17,9 @@ private final class Run {
     final class Time {
         var now = 0.0
         var step = 1.0 / 120
+        /// Seconds every send takes before it returns: the runtime's input
+        /// lock can make one wait.
+        var stall = 0.0
         func read() -> Double {
             now += step
             return now
@@ -28,7 +31,11 @@ private final class Run {
     init() {
         let box = Box()
         let time = Time()
-        let state = GuestStylusState(sink: { box.samples.append($0) }, clock: { time.read() })
+        let state = GuestStylusState(
+            sink: {
+                box.samples.append($0)
+                time.now += time.stall
+            }, clock: { time.read() })
         self.state = state
         owner = state.attach()
         self.box = box
@@ -302,6 +309,22 @@ struct GuestStylusTransitionTests {
                 }
             }
         }
+    }
+
+    @Test func aTouchThatBeginsWithNoPositionEndsTheHoverAndItsLaterSamplesAreItsOwn() {
+        let run = Run()
+        run.state.hoverChanged(run.owner, pose: pose(100, 100))
+        _ = run.taken()
+        run.state.touchBegan(run.owner, touch: finger, pose: nil)
+        #expect(shapes(run.taken()) == [.out], "the hover went on after the touch began")
+        run.state.hoverEnded(run.owner)
+        #expect(run.taken().isEmpty, "a second proximity out")
+        // The touch is tracked: its first position over the display is a stroke.
+        run.state.touchMoved(run.owner, touch: finger, poses: [pose(100, 100)])
+        #expect(shapes(run.taken()) == [.touch])
+        run.state.touchEnded(run.owner, touch: finger, pose: pose(100, 100))
+        #expect(shapes(run.taken()) == [.out])
+        #expect(run.state.phase == .out)
     }
 
     @Test func aHoverThatContinuesAfterATouchBesideTheDisplayEntersAgainWithTheNextChange() {
@@ -861,6 +884,27 @@ struct GuestStylusLiftSpacingTests {
         run.state.touchEnded(run.owner, touch: finger, pose: pose(120, 200))
         let sent = run.taken()
         #expect(shapes(sent).map(\.contact) == [false], "\(shapes(sent))")
+        #expect(sent.map(\.x) == [110])
+    }
+
+    @Test(arguments: [0.005, 0.012])
+    func aSendThatStalledBeforeItReturnedIsNotSpacingFromTheNextReport(stall: Double) {
+        // The move's send waits `stall` for the runtime's lock before it
+        // returns; the lift comes 0.1 ms after that. The guest saw the move
+        // when the send returned, so the lift is only the lift.
+        let run = Run()
+        run.time.step = 0
+        run.time.now = 1
+        run.state.touchBegan(run.owner, touch: finger, pose: pose(100, 200))
+        _ = run.taken()
+        run.time.stall = stall
+        run.state.touchMoved(run.owner, touch: finger, poses: [pose(110, 200)])
+        run.time.stall = 0
+        _ = run.taken()
+        run.time.now += 0.0001
+        run.state.touchEnded(run.owner, touch: finger, pose: pose(120, 205))
+        let sent = run.taken()
+        #expect(shapes(sent) == [.out], "stall \(stall): \(shapes(sent))")
         #expect(sent.map(\.x) == [110])
     }
 

@@ -117,6 +117,29 @@ struct StylusLauncherTests {
         #expect(stylus.isActive)
     }
 
+    @Test func theSerialConsoleInFrontTakesNoPencilAndAHoverCallbackBehindItReachesNothing() throws {
+        let directory = try makeScratchDirectory("stylus-launcher")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let subject = launcher(session: session(directory))
+        let stylus = try #require(subject.stylus)
+        _ = subject.runBegan()
+        let owner = stylus.attach()
+        stylus.hoverChanged(owner, pose: inside)
+        #expect(stylus.phase == .hover)
+        subject.displayCoveredChanged(true)
+        #expect(!stylus.isActive)
+        #expect(stylus.phase == .out, "what the display held ends at the switch")
+        // The hover recogniser may still say the Pencil moved.
+        stylus.hoverChanged(owner, pose: inside)
+        #expect(stylus.phase == .out, "a late hover change behind the console")
+        stylus.touchBegan(owner, touch: 1, pose: inside)
+        #expect(stylus.phase == .out)
+        subject.displayCoveredChanged(false)
+        #expect(stylus.isActive)
+        stylus.hoverChanged(owner, pose: inside)
+        #expect(stylus.phase == .hover, "the framebuffer takes the Pencil again")
+    }
+
     @Test func aRunThatEndsAndOneHeldForSpaceLeaveNoStylus() throws {
         let directory = try makeScratchDirectory("stylus-launcher")
         defer { try? FileManager.default.removeItem(at: directory) }

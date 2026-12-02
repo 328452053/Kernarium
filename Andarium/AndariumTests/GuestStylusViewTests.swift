@@ -26,6 +26,25 @@ private final class PenTouch: UITouch {
     }
 }
 
+/// A hover of the Pencil as UIKit's recogniser reports it.
+private final class PenHover: UIHoverGestureRecognizer {
+    var phase = UIGestureRecognizer.State.began
+    var point = CGPoint.zero
+    override var state: UIGestureRecognizer.State {
+        get { phase }
+        set {}
+    }
+    override func location(in view: UIView?) -> CGPoint { point }
+    override var zOffset: CGFloat { 0.3 }
+    override var altitudeAngle: CGFloat { .pi / 3 }
+    override func azimuthUnitVector(in view: UIView?) -> CGVector { CGVector(dx: 1, dy: 0) }
+
+    init(at point: CGPoint) {
+        super.init(target: nil, action: nil)
+        self.point = point
+    }
+}
+
 /// An event that has the samples UIKit coalesced into a move and the ones it
 /// predicted after it.
 private final class PenEvent: UIEvent {
@@ -68,6 +87,11 @@ struct GuestStylusViewTests {
         func taken() -> [GuestStylusSample] {
             defer { samples = [] }
             return samples
+        }
+
+        /// The view's own hover action, as the recogniser calls it.
+        func hover(_ recognizer: PenHover) {
+            _ = view.perform(NSSelectorFromString("pencilHovered:"), with: recognizer)
         }
 
         var fingerEvents: [String] { contacts.map { "\($0.slot)\($0.pressed ? "+" : "-")" } }
@@ -214,6 +238,36 @@ struct GuestStylusViewTests {
         #expect(rig.state?.phase == .contact)
         rig.view.touchesEnded([pen], with: nil)
         #expect(rig.taken().last?.inRange == false)
+    }
+
+    // MARK: A touch with no position
+
+    @Test func aPencilTouchWithNoPositionEndsTheHoverTheGuestHeldAndItsLaterSamplesAreItsOwn() {
+        let rig = Rig()
+        let hover = PenHover(at: Self.at(100))
+        rig.hover(hover)
+        let hovering = rig.taken()
+        #expect(hovering.count == 1 && hovering[0].inRange && !hovering[0].contact, "\(hovering)")
+        // The tip comes down at a location that is not a number: the view has
+        // no position for it, and the state still follows the touch.
+        let pen = PenTouch(.pencil, at: CGPoint(x: CGFloat.nan, y: CGFloat.nan))
+        rig.view.touchesBegan([pen], with: nil)
+        let begun = rig.taken()
+        #expect(begun.count == 1 && !begun[0].inRange, "the hover went on after the touch began: \(begun)")
+        #expect(rig.state?.phase == .out)
+        hover.phase = .ended
+        rig.hover(hover)
+        #expect(rig.taken().isEmpty, "UIKit's hover end after the touch's beginning")
+        // The same touch's first position over the display is a stroke.
+        pen.point = Self.at(110)
+        rig.view.touchesMoved([pen], with: nil)
+        let moved = rig.taken()
+        #expect(moved.count == 1 && moved[0].contact && moved[0].x == Self.range(110), "\(moved)")
+        rig.view.touchesEnded([pen], with: nil)
+        let ended = rig.taken()
+        #expect(ended.last?.inRange == false, "\(ended)")
+        #expect(rig.state?.phase == .out)
+        #expect(rig.fingerEvents.isEmpty)
     }
 
     // MARK: The mapping

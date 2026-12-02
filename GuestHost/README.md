@@ -81,10 +81,11 @@ team IDs.
   fingers stay touches. One view owns the Pencil at a time, and a lost owner,
   pause, resign, display change or change of how the view maps onto the display
   ends what it held with the neutral report; the Pencil reaches the guest again
-  only when the application is active and the guest's input is running
-  (`GuestStylusAdmission`).
+  only when the application is active, the guest's input is running and
+  nothing covers the display (`GuestStylusAdmission`; Kernarium's serial
+  console does).
   A lift sends the touch's own last point as a contact sample first only when
-  the previous report went out at least `GuestStylusState.liftSampleSpacing`
+  the previous send returned at least `GuestStylusState.liftSampleSpacing`
   before: UIKit often ends a touch in the turn of its last move, and the
   guest, which stamps each report as it arrives, would read the pair as a fling
   from a pen at rest. In that turn the lift is where the last report was.
