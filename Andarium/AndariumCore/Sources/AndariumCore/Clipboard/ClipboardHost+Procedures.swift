@@ -141,6 +141,12 @@ extension ClipboardHost {
         queue.removeAll()
         // 4.
         metaDown = metaHeld
+        // 5. An armed Cmd-V does not outlive what armed it: the paste callback that UIKit delivers later is a K5x,
+        // and the V stays taken until its release (K5r).
+        if vArmed {
+            vArmed = false
+            failed()
+        }
     }
 
     /// K9, the lift on H16 and an H18 loss: GuestDisplay's release lifts every
