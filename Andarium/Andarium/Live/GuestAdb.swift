@@ -231,6 +231,10 @@ nonisolated struct AdbGuestOperations: Sendable {
     /// that is not the run itself gives the run's mark (`LiveRuntime.runMark`)
     /// or one of its own that no sweep of the run's guest could take for it.
     var run: GuestRunMark
+    /// How an install or an import that has put something into the guest asks
+    /// the guest to write its storage back (`GuestWriteBack`); a hosted test
+    /// names a recording one.
+    var writeBack = GuestWriteBack()
 
     /// Asks Android for a bug report and stages it for the share sheet.
     /// Cancelling the task stops the dump in the guest and removes what it
@@ -339,7 +343,7 @@ nonisolated struct AdbGuestOperations: Sendable {
         let device = device
         let hostFree = hostFree
         let trail = ApkInstallTrail()
-        let step = ApkDataStep(run: run, partials: partials)
+        let step = ApkDataStep(run: run, partials: partials, writeBack: writeBack)
         let outcome: ApkInstallOutcome
         do {
             outcome = try await AdbOperationRunner.run(
@@ -372,11 +376,12 @@ nonisolated struct AdbGuestOperations: Sendable {
         guard let identity else { throw AdbFailure(.keyRejected, activity: .installApp) }
         let device = device
         let hostFree = hostFree
+        let writeBack = writeBack
         do {
             try await AdbOperationRunner.run(identity: identity, clock: clock, connector: connector) { session in
                 try ApkInstallOperation.sendPlain(
                     session: session, reader: open(), name: name, device: device, bypassLowTargetSdkBlock: false,
-                    hostFree: hostFree, update: update)
+                    hostFree: hostFree, writeBack: writeBack, update: update)
             }
         } catch {
             throw AdbOperationRunner.presented(error, activity: .installApp)

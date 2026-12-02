@@ -47,6 +47,9 @@ nonisolated final class ApkInstallTrail: @unchecked Sendable {
 nonisolated struct ApkDataStep: Sendable {
     var run = GuestRunMark.random()
     var partials: PartialSweepLedger?
+    /// How the guest is asked to write its storage back, once the app is
+    /// installed and again once its data has been copied.
+    var writeBack = GuestWriteBack()
 }
 
 /// A zip entry as the source of an upload: read in pieces, never whole, and
@@ -118,7 +121,8 @@ nonisolated enum ContainerInstallOperation {
             try ApkInstallOperation.sendPlain(
                 session: session, reader: FileChunkReader(contentsOf: file, capacity: ApkInstallOperation.chunkBytes),
                 name: name, device: device,
-                bypassLowTargetSdkBlock: bypassLowTargetSdkBlock, hostFree: hostFree, update: update)
+                bypassLowTargetSdkBlock: bypassLowTargetSdkBlock, hostFree: hostFree,
+                writeBack: data.writeBack, update: update)
             return .installed
         case let .parts(plan):
             candidate = plan
@@ -194,6 +198,9 @@ nonisolated enum ContainerInstallOperation {
                 throw AdbFailure(message: message)
             }
             trail.committed = true
+            // The package manager has not forced the parts to disk. The data's
+            // copy may take minutes, so the app is not left waiting for it.
+            data.writeBack.request(reason: "install")
             if plan.data.isEmpty { return plan.unplacedData == 0 ? .installed : .installedDataNotPlaced }
             let outcome = try placeData(
                 plan, archive: archive, on: connection, watchdog: watchdog, trail: trail, step: data,
@@ -238,6 +245,10 @@ nonisolated enum ContainerInstallOperation {
         }
         update(BusyUpdate(detail: String(localized: "Copying app data\u{2026}"), cancellable: true))
         watchdog.arm(idle: ApkInstallOperation.sendIdleLimit)
+        // However the copy ends, the files it did place are asked to be written
+        // back; a copy that ended because the connection did leaves the sync
+        // to say that the guest could not be asked.
+        defer { step.writeBack.request(reason: "app data") }
         do {
             if let partials = step.partials {
                 try partials.importBegan(mark: step.run)

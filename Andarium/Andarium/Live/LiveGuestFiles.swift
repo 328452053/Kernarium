@@ -343,12 +343,17 @@ extension AdbGuestOperations {
         let coordinator = FileCoordinatorBox()
         let throttle = ProgressThrottle(deliver: progress)
         let hostFree = hostFree
+        let writeBack = writeBack
         try partials.importBegan(mark: run)
         do {
             try await perform(onCancel: { coordinator.cancel() }) { session in
                 try FileUploadOperation.run(
                     session: session, coordinator: coordinator, pick: pick, path: path, temporary: temporary,
                     replacing: replacing, hostFree: hostFree, progress: throttle.report)
+                // The file is in place under its own name, but only in the
+                // guest's page cache; the media index it was announced to is
+                // rebuilt by Android's scanner and is left out.
+                writeBack.request(reason: "import")
             }
         } catch {
             removeInBackground(temporary) { partials.importEnded(mark: run, clean: $0) }
