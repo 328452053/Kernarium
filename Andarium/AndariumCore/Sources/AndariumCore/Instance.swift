@@ -131,7 +131,10 @@ public struct ReleaseIdentity: Equatable, Sendable {
 /// `instance.json`: schema 1, or schema 2 for an instance an unsigned proof
 /// created, which also says so (`unsigned_proof`). A reader of schema 1 alone
 /// refuses a schema 2 record, so an app version before the proof rule cannot
-/// update a proof's instance to a signed release.
+/// update a proof's instance to a signed release. A locked disk's record is
+/// schema 3 and carries `key_store` (and `unsigned_proof` when it applies): a
+/// reader before the key store refuses it, so an older app can neither start
+/// the disk nor rewrite its record.
 public struct InstanceState: Equatable, Sendable {
     public struct Completed: Equatable, Sendable, Codable {
         public var releaseID: String
@@ -153,6 +156,9 @@ public struct InstanceState: Equatable, Sendable {
         public var systemDiskSHA256: String
         public var dataLayout: Int
         public var lastBooted: String
+        /// The key store the disk was locked with when the update began, so a
+        /// restore of the update puts the lock back as it was.
+        public var keyStore: KeyStoreRecord?
 
         private enum CodingKeys: String, CodingKey {
             case releaseID = "release_id"
@@ -161,6 +167,78 @@ public struct InstanceState: Equatable, Sendable {
             case systemDiskSHA256 = "system_disk_sha256"
             case dataLayout = "data_layout"
             case lastBooted = "last_booted"
+            case keyStore = "key_store"
+        }
+    }
+
+    /// What a locked disk records about its key store (`level` 1 is the only
+    /// value written; a reader refuses any other). The master key is never
+    /// here: this names which store and generation the disk's blobs use.
+    public struct KeyStoreRecord: Equatable, Sendable, Codable {
+        /// `committed`: locked, no good start yet. `started`: a start with the
+        /// host's keys reached boot completion.
+        public enum Phase: String, Equatable, Sendable, Codable {
+            case committed
+            case started
+        }
+
+        /// The guest's walk for this store and generation, learnt in a run.
+        public struct Swept: Equatable, Sendable, Codable {
+            public var store: String
+            public var generation: Int
+            public var version: Int
+
+            public init(store: String, generation: Int, version: Int) {
+                self.store = store
+                self.generation = generation
+                self.version = version
+            }
+        }
+
+        public struct Milestones: Equatable, Sendable, Codable {
+            public var swept: Swept?
+
+            public init(swept: Swept? = nil) {
+                self.swept = swept
+            }
+        }
+
+        public static let level1 = 1
+
+        public var store: String
+        public var generation: Int
+        public var level: Int
+        public var phase: Phase
+        public var milestones: Milestones
+
+        public init(
+            store: String, generation: Int, level: Int = KeyStoreRecord.level1, phase: Phase = .committed,
+            milestones: Milestones = Milestones()
+        ) {
+            self.store = store
+            self.generation = generation
+            self.level = level
+            self.phase = phase
+            self.milestones = milestones
+        }
+
+        public init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            let store = try values.decode(String.self, forKey: .store)
+            let generation = try values.decode(Int.self, forKey: .generation)
+            let level = try values.decode(Int.self, forKey: .level)
+            guard KeyStoreName.isStoreID(store), generation >= 1, level == Self.level1 else {
+                throw InstanceError.state("This virtual machine's key store is of a kind Andarium does not know.")
+            }
+            self.init(
+                store: store, generation: generation, level: level,
+                phase: try values.decode(Phase.self, forKey: .phase),
+                milestones: try values.decodeIfPresent(Milestones.self, forKey: .milestones) ?? Milestones()
+            )
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case store, generation, level, phase, milestones
         }
     }
 
@@ -189,11 +267,15 @@ public struct InstanceState: Equatable, Sendable {
     /// Whether an unsigned proof created the instance: the record says so
     /// itself, whatever the release ID looks like.
     public var isUnsignedProof: Bool
+    /// The key store the disk's blobs use. Nil: the keys are in Android, and
+    /// the record stays schema 1 or 2.
+    public var keyStore: KeyStoreRecord?
 
     public init(
         dataLayout: Int, releaseID: String, buildFingerprint: String, buildIncremental: String,
         systemDiskSHA256: String, createdWith: String, lastBooted: String,
-        lastCompleted: Completed? = nil, pendingUpdate: Pending? = nil, isUnsignedProof: Bool = false
+        lastCompleted: Completed? = nil, pendingUpdate: Pending? = nil, isUnsignedProof: Bool = false,
+        keyStore: KeyStoreRecord? = nil
     ) {
         self.dataLayout = dataLayout
         self.releaseID = releaseID
@@ -205,6 +287,7 @@ public struct InstanceState: Equatable, Sendable {
         self.lastCompleted = lastCompleted
         self.pendingUpdate = pendingUpdate
         self.isUnsignedProof = isUnsignedProof
+        self.keyStore = keyStore
     }
 
     public var buildNumber: Int { Int(buildIncremental) ?? 0 }
@@ -238,15 +321,20 @@ extension InstanceState: Codable {
         case lastCompleted = "last_completed"
         case pendingUpdate = "pending_update"
         case unsignedProof = "unsigned_proof"
+        case keyStore = "key_store"
     }
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         // Schema 1 is every signed release's record; schema 2 is a proof's, and
-        // says `unsigned_proof` true.
+        // says `unsigned_proof` true; schema 3 is a locked disk's, with its
+        // `key_store`, and a schema without the key store never has one.
         let schema = try values.decode(Int.self, forKey: .schema)
-        let proof = schema == 2 ? try values.decodeIfPresent(Bool.self, forKey: .unsignedProof) : nil
-        guard schema == 1 || proof == true else {
+        let proof = schema >= 2 ? try values.decodeIfPresent(Bool.self, forKey: .unsignedProof) : nil
+        let keyStore = try values.decodeIfPresent(KeyStoreRecord.self, forKey: .keyStore)
+        guard schema == 1 && keyStore == nil || schema == 2 && proof == true && keyStore == nil
+            || schema == 3 && keyStore != nil
+        else {
             throw InstanceError.state("This virtual machine's instance.json is of a schema Andarium does not know.")
         }
         let build = try values.decode(String.self, forKey: .buildIncremental)
@@ -263,14 +351,14 @@ extension InstanceState: Codable {
             lastBooted: try values.decode(String.self, forKey: .lastBooted),
             lastCompleted: try values.decodeIfPresent(Completed.self, forKey: .lastCompleted),
             pendingUpdate: try values.decodeIfPresent(Pending.self, forKey: .pendingUpdate),
-            isUnsignedProof: proof == true
+            isUnsignedProof: proof == true, keyStore: keyStore
         )
     }
 
     /// The two optional fields are written as `null`, as the schema has them.
     public func encode(to encoder: Encoder) throws {
         var values = encoder.container(keyedBy: CodingKeys.self)
-        try values.encode(isUnsignedProof ? 2 : 1, forKey: .schema)
+        try values.encode(keyStore != nil ? 3 : isUnsignedProof ? 2 : 1, forKey: .schema)
         try values.encode(dataLayout, forKey: .dataLayout)
         try values.encode(releaseID, forKey: .releaseID)
         try values.encode(buildFingerprint, forKey: .buildFingerprint)
@@ -281,6 +369,7 @@ extension InstanceState: Codable {
         if let lastCompleted { try values.encode(lastCompleted, forKey: .lastCompleted) } else { try values.encodeNil(forKey: .lastCompleted) }
         if let pendingUpdate { try values.encode(pendingUpdate, forKey: .pendingUpdate) } else { try values.encodeNil(forKey: .pendingUpdate) }
         if isUnsignedProof { try values.encode(true, forKey: .unsignedProof) }
+        if let keyStore { try values.encode(keyStore, forKey: .keyStore) }
     }
 }
 
@@ -507,12 +596,22 @@ public struct InstanceFiles: Sendable {
         }
     }
 
-    /// Replaces `instance.json` atomically.
+    /// Replaces `instance.json` atomically and durably: a temporary
+    /// file, its flush, the rename, and a flush of the directory, so a record
+    /// that names a key store is on the volume before anything depends on it.
     public func write(_ value: InstanceState) throws {
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try io.createDirectory(directory)
+        let data = try Self.encoded(value)
+        try io.write(data, state)
+        try io.flush(state)
+        try? io.flush(directory)
+    }
+
+    /// The bytes of a record, as every writer of one makes them.
+    static func encoded(_ value: InstanceState) throws -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try encoder.encode(value).write(to: state, options: .atomic)
+        return try encoder.encode(value)
     }
 
     /// The decision's inputs as the files have them.
@@ -556,12 +655,15 @@ public struct InstanceFiles: Sendable {
     /// snapshots and the text message notice, trying each of them; the first
     /// failure is thrown once the rest are done. This is the erase: the only
     /// path that removes what Set Up's guard protects.
-    public func removeAll() throws {
+    ///
+    /// A key store's erase keeps its own journal (`keepingKeyStoreJournal`):
+    /// it records what is left to do and is the last thing the erase deletes.
+    public func removeAll(keepingKeyStoreJournal: Bool = false) throws {
         let manager = FileManager.default
         var doomed = [data, state]
-        for entry in (try? manager.contentsOfDirectory(atPath: directory.path)) ?? []
+        for entry in (try? io.list(directory)) ?? []
         where entry.hasPrefix(Self.snapshotPrefix) || entry.hasPrefix(Self.identityFile)
-            || Self.isKeyStoreFile(entry) {
+            || Self.isKeyStoreFile(entry) && !(keepingKeyStoreJournal && Self.isKeyStoreJournal(entry)) {
             doomed.append(directory.appendingPathComponent(entry))
         }
         doomed.append(snapshots)
@@ -574,7 +676,7 @@ public struct InstanceFiles: Sendable {
         // What is there is judged without following a link: a link that points
         // nowhere is there, and goes.
         for url in doomed where (try? manager.attributesOfItem(atPath: url.path)) != nil {
-            do { try manager.removeItem(at: url) } catch { failure = failure ?? error }
+            do { try io.remove(url) } catch { failure = failure ?? error }
         }
         if let failure { throw failure }
     }
@@ -604,7 +706,7 @@ public struct InstanceFiles: Sendable {
                 dataLayout: pending.from.dataLayout, releaseID: pending.from.releaseID,
                 buildFingerprint: pending.from.buildFingerprint, buildIncremental: pending.from.buildIncremental,
                 systemDiskSHA256: pending.from.systemDiskSHA256, createdWith: current.createdWith,
-                lastBooted: pending.from.lastBooted
+                lastBooted: pending.from.lastBooted, keyStore: pending.from.keyStore
             )
             restored.lastCompleted = current.lastCompleted
             try write(restored)
@@ -659,15 +761,17 @@ public struct InstanceFiles: Sendable {
             from: InstanceState.Origin(
                 releaseID: current.releaseID, buildFingerprint: current.buildFingerprint,
                 buildIncremental: current.buildIncremental, systemDiskSHA256: current.systemDiskSHA256,
-                dataLayout: current.dataLayout, lastBooted: current.lastBooted
+                dataLayout: current.dataLayout, lastBooted: current.lastBooted, keyStore: current.keyStore
             )
         )
-        let updated = InstanceState(
-            dataLayout: current.dataLayout, releaseID: release.releaseID, buildFingerprint: release.buildFingerprint,
-            buildIncremental: String(release.buildNumber), systemDiskSHA256: release.systemDiskSHA256,
-            createdWith: current.createdWith, lastBooted: when, lastCompleted: current.lastCompleted,
-            pendingUpdate: pending
-        )
+        // The lock is the disk's, not the release's: it goes on across the update.
+        var updated = current
+        updated.releaseID = release.releaseID
+        updated.buildFingerprint = release.buildFingerprint
+        updated.buildIncremental = String(release.buildNumber)
+        updated.systemDiskSHA256 = release.systemDiskSHA256
+        updated.lastBooted = when
+        updated.pendingUpdate = pending
         try write(updated)
         return updated
     }
@@ -685,18 +789,35 @@ public struct InstanceFiles: Sendable {
         }
         // Android booted: this was the guest's first boot, or it no longer is.
         try? FileManager.default.removeItem(at: firstBoot)
-        guard let snapshot = current.pendingUpdate?.snapshot else { return current }
-        current.pendingUpdate = nil
+        // A start of a locked disk reaches here only with the host's keys: the
+        // lock is no longer a first try.
+        var changed = false
+        if current.keyStore?.phase == .committed {
+            current.keyStore?.phase = .started
+            changed = true
+        }
+        let snapshot = current.pendingUpdate?.snapshot
+        if snapshot != nil {
+            current.pendingUpdate = nil
+            changed = true
+        }
+        guard changed else { return current }
         try write(current)
-        try? FileManager.default.removeItem(at: directory.appendingPathComponent(snapshot))
+        if let snapshot { try? FileManager.default.removeItem(at: directory.appendingPathComponent(snapshot)) }
         return current
     }
 
     /// Records that `release` reached `sys.boot_completed` and the guest shut
     /// down cleanly (`lastCompleted`). A pending update that `booted` did not
     /// end is over: its snapshot is deleted.
+    ///
+    /// `swept` is what the run learnt of the guest's walk for the disk's key
+    /// store; it is kept only when it names this disk's store and
+    /// generation, and a record without a key store keeps none.
     @discardableResult
-    public func complete(release: ReleaseIdentity, now: Date = Date()) throws -> InstanceState {
+    public func complete(
+        release: ReleaseIdentity, now: Date = Date(), swept: InstanceState.KeyStoreRecord.Swept? = nil
+    ) throws -> InstanceState {
         guard var current = try readState(), current.releaseID == release.releaseID else {
             throw InstanceError.state("The virtual machine was not started with this system.")
         }
@@ -706,6 +827,9 @@ public struct InstanceFiles: Sendable {
             releaseID: release.releaseID, buildIncremental: String(release.buildNumber), at: Self.timestamp(now)
         )
         current.pendingUpdate = nil
+        if let swept, let lock = current.keyStore, swept.store == lock.store, swept.generation == lock.generation {
+            current.keyStore?.milestones.swept = swept
+        }
         try write(current)
         if let snapshot { try? FileManager.default.removeItem(at: directory.appendingPathComponent(snapshot)) }
         return current

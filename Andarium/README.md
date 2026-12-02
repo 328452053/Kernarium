@@ -247,6 +247,15 @@ controls are gated on runtime `Capabilities`.
   point with startup recovery (`TwoDiskStorage.recoverSnapshots`). Restoring an
   older Android triggers an update on next start; newer Androids or older
   layouts are refused. Rename works at any time.
+- **Key store records.** `GuestKeyStore` keeps a locked disk's master key
+  sealed to the device's chip keys (the `ChipKeys` seam; the application's
+  Secure Enclave implementation is not wired yet). `keystore.json` indexes the
+  generations; the sealed, code and recovery files name their store and
+  generation in both name and header; `instance.json` schema 3 records the
+  lock. Lock, re-seal and Erase each write `keystore-journal.json` first
+  (objects owned, referenced and retired), and launch recovery rolls an
+  unfinished one forward or back by name and header, never deleting a file
+  that names another store or generation.
 - **Release notes.** Stored in `Shared/WhatsNew.json` and
   `Localization/WhatsNew.xcstrings` (`WhatsNewRules`, `WhatsNewStore`). Home
   shows a launch-limited ribbon for eligible device/feature entries up to the

@@ -114,6 +114,12 @@ extension InstanceFiles {
         return lowered == keyStoreIndexFile || lowered.hasPrefix(keyStoreFilePrefix)
     }
 
+    /// The journal of the one operation under way (`GuestKeyStore`). An erase
+    /// leaves it for last.
+    static func isKeyStoreJournal(_ name: String) -> Bool {
+        name.lowercased() == KeyStoreName.journalFile
+    }
+
     /// The disks whose appearance stops a start's create: the data disk and
     /// the two images of the first release.
     static func isDisk(_ name: String) -> Bool {

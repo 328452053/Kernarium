@@ -35,6 +35,16 @@ public enum KeyStoreWords {
     // Repair on settings that are there already (not in the design's list).
     public static let settingsExistBody = "This virtual machine's settings are already here."
 
+    // What the person reads when a key store operation ends without its effect (DRAFT).
+    /// The name of the snapshot a lock takes first.
+    public static let snapshotBeforeLocking = "Before locking keys"
+    public static let operationUnfinished = "The last change to the virtual machine's keys is not finished."
+    public static let wrongCode = "That recovery code does not open this virtual machine's keys."
+    public static let keysNotChecked = "The new keys could not be checked, so nothing was changed."
+    public static let needsCode = "Enter the recovery code to use this virtual machine's keys on this device."
+    public static let keyFilesWithoutIndex = "Keys of an earlier setup are in the folder, but their index is missing."
+    public static let keyStoreDamaged = "The virtual machine's key files are damaged."
+
     /// The title and body of the refusal the application shows at Set Up.
     public static func words(for refusal: SetUpRefusal) -> (title: String, body: String) {
         switch refusal {

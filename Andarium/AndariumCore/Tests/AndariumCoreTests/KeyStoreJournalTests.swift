@@ -1,0 +1,1103 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import CryptoKit
+import Darwin
+import Foundation
+import Testing
+@testable import AndariumCore
+
+// MARK: What a locked disk consists of, read the way a test reads it
+
+private func readIndex(_ directory: URL) -> KeyStoreIndex? {
+    (try? Data(contentsOf: directory.appendingPathComponent(KeyStoreName.indexFile))).flatMap(KeyStoreIndex.decode)
+}
+
+private func readRecord(_ directory: URL) throws -> InstanceState? {
+    try InstanceFiles(directory: directory).readState()
+}
+
+private func names(_ directory: URL) -> [String] {
+    ((try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []).sorted()
+}
+
+/// The recovery code, opened through the `code` key the way a view would.
+private func recoveryCode(_ directory: URL, _ chip: SoftChipKeys) throws -> Data {
+    let index = try #require(readIndex(directory))
+    let entry = try #require(index.generations.first)
+    let file = try Data(contentsOf: directory.appendingPathComponent(try #require(entry.codeFile)))
+    let header = try #require(KeyFileHeader.parse(file))
+    let plain = try chip.decrypt(Data(file.dropFirst(header.length)), tag: try #require(entry.code).tag)
+    #expect(plain.prefix(32) == Data(SHA256.hash(data: file.prefix(header.length))))
+    return Data(plain.suffix(KeyStoreRecovery.codeLength))
+}
+
+/// The master key, opened through the `seal` key the way a start does.
+private func masterKey(_ directory: URL, _ chip: SoftChipKeys) throws -> Data {
+    let index = try #require(readIndex(directory))
+    let entry = try #require(index.generations.first)
+    let file = try Data(contentsOf: directory.appendingPathComponent(try #require(entry.sealedFile)))
+    let header = try #require(KeyFileHeader.parse(file))
+    let plain = try chip.decrypt(Data(file.dropFirst(header.length)), tag: try #require(entry.seal).tag)
+    #expect(plain.prefix(32) == Data(SHA256.hash(data: file.prefix(header.length))))
+    return Data(plain.suffix(32))
+}
+
+private func snapshotNames(_ directory: URL) -> [String] {
+    let root = directory.appendingPathComponent("Snapshots")
+    return names(root).compactMap { entry in
+        (try? Data(contentsOf: root.appendingPathComponent(entry).appendingPathComponent("snapshot.json")))
+            .flatMap { try? JSONDecoder().decode(SnapshotRecord.self, from: $0) }?.name
+    }
+}
+
+/// Everything that has to hold of a locked disk whose journal is settled: the
+/// record names the store, the index names files and keys that exist and
+/// agree, the master key opens through `seal`, and the recovery file and the
+/// code file hold the same code and key. Returns the master key and the code.
+@discardableResult
+private func expectLocked(
+    _ directory: URL, _ chip: SoftChipKeys, snapshots: Int = 1, sourceLocation: SourceLocation = #_sourceLocation
+) throws -> (master: Data, code: Data) {
+    let raw = try JSONSerialization.jsonObject(
+        with: Data(contentsOf: directory.appendingPathComponent(InstanceFiles.stateFile))) as? [String: Any]
+    #expect(raw?["schema"] as? Int == 3, sourceLocation: sourceLocation)
+    let locked = try #require(try readRecord(directory)?.keyStore, sourceLocation: sourceLocation)
+    #expect(locked.level == 1 && locked.phase == .committed, sourceLocation: sourceLocation)
+    let index = try #require(readIndex(directory), sourceLocation: sourceLocation)
+    #expect(index.store == locked.store, sourceLocation: sourceLocation)
+    let entry = try #require(index.entry(locked.generation), sourceLocation: sourceLocation)
+    for role in ChipRole.allCases {
+        let ref = try #require(entry.role(role), sourceLocation: sourceLocation)
+        let publicKey = try #require(try chip.publicKey(tag: ref.tag), sourceLocation: sourceLocation)
+        #expect(KeyStoreHex.encode(Data(SHA256.hash(data: publicKey))) == ref.publicKeySHA256, sourceLocation: sourceLocation)
+    }
+    for (name, kind) in [(entry.sealedFile, KeyFileKind.sealed), (entry.codeFile, .code), (entry.recoveryFile, .recovery)] {
+        let file = try Data(contentsOf: directory.appendingPathComponent(try #require(name, sourceLocation: sourceLocation)))
+        let identity = try #require(KeyFileHeader.identity(of: file), sourceLocation: sourceLocation)
+        #expect(identity == KeyFileHeader.Identity(kind: kind, store: locked.store, generation: locked.generation), sourceLocation: sourceLocation)
+        #expect(KeyStoreName.identity(ofFileNamed: try #require(name))?.kind == kind, sourceLocation: sourceLocation)
+    }
+    let master = try masterKey(directory, chip)
+    let code = try recoveryCode(directory, chip)
+    let recovery = try Data(contentsOf: directory.appendingPathComponent(entry.recoveryFile))
+    #expect(KeyStoreRecovery.open(file: recovery, code: code) == master, sourceLocation: sourceLocation)
+    let storeBytes = try #require(KeyStoreName.storeBytes(locked.store))
+    #expect(
+        KeyStoreRecovery.escrowPublicKey(code: code, store: storeBytes, generation: UInt32(locked.generation))
+            == KeyStoreHex.decode(entry.escrowPublicKey), sourceLocation: sourceLocation)
+    let listing = names(directory)
+    #expect(!listing.contains(KeyStoreName.journalFile), sourceLocation: sourceLocation)
+    #expect(!listing.contains { KeyStoreName.isTemporary($0) }, sourceLocation: sourceLocation)
+    #expect(snapshotNames(directory).filter { $0 == KeyStoreWords.snapshotBeforeLocking }.count == snapshots, sourceLocation: sourceLocation)
+    return (master, code)
+}
+
+/// A world with a stopped guest, locked once.
+private func lockedWorld(seed: UInt8 = 1) async throws -> (world: KeyStoreWorld, outcome: KeyStoreOutcome) {
+    let world = try await KeyStoreWorld.make(seed: seed)
+    let outcome = try world.store.lock()
+    return (world, outcome)
+}
+
+/// Runs `run` once with every call numbered and captured, then for each state
+/// before a call, and the state after the last, restores a world in that state,
+/// runs launch recovery, and checks the answer: the old state, byte for byte,
+/// when the commit had not happened, or `committed` when it had. Recovery
+/// runs twice: the second is a no-op. Returns each row's outcome.
+@discardableResult
+private func exerciseEveryKill(
+    in world: KeyStoreWorld, old: KeyStoreSnapshotState,
+    isCommit: (KeyStoreKills.Call) -> Bool, row: ([KeyStoreKills.Call]) -> String,
+    committed check: (URL, SoftChipKeys) throws -> Void, run: (GuestKeyStore) throws -> Void,
+    sourceLocation: SourceLocation = #_sourceLocation
+) throws -> [String: Bool] {
+    try run(world.store)
+    world.kills.captureNow()
+    let calls = world.kills.calls
+    let captures = world.kills.captures
+    guard let commit = calls.lastIndex(where: { isCommit($0) }) else {
+        Issue.record("no commit call was made", sourceLocation: sourceLocation)
+        return [:]
+    }
+    var rows: [String: Bool] = [:]
+    for (index, capture) in captures.enumerated() {
+        let restored = try world.crashed(at: capture, name: "\(index)")
+        let report = try restored.store.recover()
+        let label = row(Array(calls.prefix(index)))
+        let done = index > commit
+        if let before = rows[label], before != done {
+            Issue.record("row \(label) is both old and committed", sourceLocation: sourceLocation)
+        }
+        rows[label] = done
+        if done {
+            try check(restored.directory, restored.chip)
+        } else {
+            let state = KeyStoreSnapshotState(directory: restored.directory, chip: restored.chip)
+            #expect(
+                state == old,
+                "\(label) after call \(index): \(GuestDirectory.difference(state.files, old.files)) \(state.chip == old.chip ? "" : "keys differ")",
+                sourceLocation: sourceLocation)
+        }
+        #expect(report.left.isEmpty, sourceLocation: sourceLocation)
+        let again = try restored.store.recover()
+        #expect(again.outcome == .nothing, sourceLocation: sourceLocation)
+        try? FileManager.default.removeItem(at: restored.directory)
+    }
+    return rows
+}
+
+private func isRename(_ call: KeyStoreKills.Call, to name: String) -> Bool {
+    call.name == "rename" && call.path.hasSuffix("/" + name)
+}
+
+/// The row of table L a kill after these calls lands in.
+private func lockRow(_ done: [KeyStoreKills.Call]) -> String {
+    var row = "L0"
+    var keys = 0
+    var files = 0
+    var indexWrites = 0
+    for call in done {
+        if isRename(call, to: KeyStoreName.journalFile) {
+            row = "L1"
+        } else if isRename(call, to: KeyStoreName.indexFile) {
+            indexWrites += 1
+            row = indexWrites == 1 ? "L2" : "L7"
+        } else if call.name == "rename", call.path.contains("/Snapshots/"), !call.path.contains(".new-") {
+            row = "L3"
+        } else if call.name == "makeKey" {
+            keys += 1
+            row = keys == 3 ? "L4" : "L4a"
+        } else if call.name == "renameExclusive" {
+            files += 1
+            row = files == 3 ? "L5" : "L5a"
+        } else if isRename(call, to: InstanceFiles.stateFile) {
+            row = "L8"
+        } else if call.name == "remove", call.path.hasSuffix("/" + KeyStoreName.journalFile) {
+            row = "L9"
+        }
+    }
+    return row
+}
+
+@Suite struct KeyStoreLockTests {
+    @Test func aNewStoreLocksTheDiskAndLeavesNoJournal() async throws {
+        let (world, outcome) = try await lockedWorld()
+        defer { world.cleanUp() }
+        let (master, code) = try expectLocked(world.directory, world.chip)
+        #expect(master.count == 32 && code.count == 15)
+        let record = try #require(try readRecord(world.directory))
+        #expect(record.keyStore?.store == outcome.store && record.keyStore?.generation == 1)
+        #expect(world.chip.tags.count == 3)
+        #expect(world.chip.tags.allSatisfy { $0.hasPrefix("\(KeyStoreWorld.bundleID).keystore.\(outcome.store).g1.") })
+        let index = try #require(readIndex(world.directory))
+        #expect(index.nextGeneration == 2 && index.generations.count == 1)
+        // Every key file's name carries the store tag, and only the files it names exist.
+        let tag = try #require(KeyStoreName.storeTagHex(outcome.store))
+        let keyFiles = names(world.directory).filter { $0.hasPrefix("keystore-") }
+        #expect(keyFiles.count == 3 && keyFiles.allSatisfy { $0.hasPrefix("keystore-\(tag)-g1") })
+        #expect(!outcome.cleanupPending)
+    }
+
+    @Test func theSnapshotBeforeLockingRestoresAsUnlocked() async throws {
+        let (world, outcome) = try await lockedWorld()
+        defer { world.cleanUp() }
+        let id = try #require(outcome.snapshot)
+        let entry = try #require(SnapshotStore(locations: world.locations, release: world.fixture.storage.release).entry(id))
+        #expect(entry.isComplete && entry.record?.name == KeyStoreWords.snapshotBeforeLocking)
+        #expect(entry.state?.keyStore == nil)
+        let raw = try #require(entry.instanceBytes)
+        let schema = (try JSONSerialization.jsonObject(with: raw) as? [String: Any])?["schema"] as? Int
+        #expect(schema == 1)
+    }
+
+    @Test func aSnapshotOfALockedDiskKeepsTheLockInItsCopyOfTheRecord() async throws {
+        let (world, outcome) = try await lockedWorld()
+        defer { world.cleanUp() }
+        let store = SnapshotStore(locations: world.locations, release: world.fixture.storage.release)
+        let id = try store.create(name: "Locked")
+        let entry = try #require(store.entry(id))
+        #expect(entry.state?.keyStore == .init(store: outcome.store, generation: 1))
+        let schema = (try JSONSerialization.jsonObject(with: try #require(entry.instanceBytes)) as? [String: Any])?["schema"] as? Int
+        #expect(schema == 3)
+    }
+
+    /// SU10 with a real lock: the start of a guest whose data disk was lost replaces the
+    /// record and leaves the store's files, its index and the snapshots as they were.
+    @Test func aStartWhoseDiskIsGoneLeavesARealStoresFilesAndSnapshotsAlone() async throws {
+        let (world, _) = try await lockedWorld()
+        defer { world.cleanUp() }
+        func kept() throws -> [String: Data] {
+            var result: [String: Data] = [:]
+            let manager = FileManager.default
+            for name in names(world.directory) where name.hasPrefix("keystore") {
+                result[name] = try Data(contentsOf: world.directory.appendingPathComponent(name))
+            }
+            let root = world.directory.appendingPathComponent("Snapshots")
+            for entry in names(root) {
+                for file in (try? manager.contentsOfDirectory(atPath: root.appendingPathComponent(entry).path)) ?? []
+                where file == "snapshot.json" || file == "instance.json" {
+                    result["Snapshots/\(entry)/\(file)"] = try Data(contentsOf: root.appendingPathComponent("\(entry)/\(file)"))
+                }
+            }
+            return result
+        }
+        let before = try kept()
+        #expect(before.count >= 6)
+        try FileManager.default.removeItem(at: world.fixture.data)
+        try await world.fixture.storage.prepareStart(world.fixture.guest)
+        #expect(try kept() == before)
+        // The record is a new, unlocked one: the lock went with the disk it described.
+        #expect(try readRecord(world.directory)?.keyStore == nil)
+        // The files and the keys are still a store a later lock finds again (K1).
+        #expect(try world.store.lockCase() == .reuse(generation: 1))
+    }
+
+    @Test func everyKillOfANewStoreLockLeavesTheOldDiskOrTheCommittedOne() async throws {
+        let world = try await KeyStoreWorld.make()
+        defer { world.cleanUp() }
+        let old = KeyStoreSnapshotState(directory: world.directory, chip: world.chip)
+        let rows = try exerciseEveryKill(
+            in: world, old: old, isCommit: { isRename($0, to: InstanceFiles.stateFile) }, row: lockRow,
+            committed: { directory, chip in try expectLocked(directory, chip) }, run: { try $0.lock() })
+        // L1-L9 and the two rows between writes (L4a between keys, L5a between files): old before E8.
+        for label in ["L0", "L1", "L2", "L3", "L4a", "L4", "L5a", "L5", "L7"] { #expect(rows[label] == false, "\(label)") }
+        for label in ["L8", "L9"] { #expect(rows[label] == true, "\(label)") }
+    }
+
+    @Test func aKillDuringTheSnapshotsCloneRollsBackThePartialClone() async throws {
+        let world = try await KeyStoreWorld.make()
+        defer { world.cleanUp() }
+        let old = KeyStoreSnapshotState(directory: world.directory, chip: world.chip)
+        try world.store.lock()
+        world.kills.captureNow()
+        let calls = world.kills.calls
+        let clone = try #require(calls.firstIndex { $0.name == "clone" })
+        let restored = try world.crashed(at: world.kills.captures[clone], name: "L3a")
+        // The clone began: a partial data disk sits in the staging directory.
+        let staging = try #require(
+            names(restored.directory.appendingPathComponent("Snapshots")).first { $0.hasPrefix(".new-") })
+        try Data(count: 1 << 20).write(
+            to: restored.directory.appendingPathComponent("Snapshots/\(staging)/data.img"))
+        try restored.store.recover()
+        #expect(KeyStoreSnapshotState(directory: restored.directory, chip: restored.chip) == old)
+        #expect(GuestDirectory.leftovers(restored.directory).isEmpty)
+    }
+
+    @Test func aFailureAtAnyCallEndsOldOrCommittedAndLaunchRecoveryAgrees() async throws {
+        // How many counted calls a lock makes.
+        let count: Int
+        do {
+            let probe = try await KeyStoreWorld.make()
+            defer { probe.cleanUp() }
+            try probe.store.lock()
+            count = probe.kills.calls.count
+        }
+        for call in 1...count {
+            let world = try await KeyStoreWorld.make()
+            defer { world.cleanUp() }
+            let old = KeyStoreSnapshotState(directory: world.directory, chip: world.chip)
+            world.kills.fail(call: call, with: POSIXError(.ENOSPC))
+            let result = Result { try world.store.lock() }
+            // After a commit a failed clean-up is not the lock's failure.
+            try world.plainStore().recover()
+            if case .success = result {
+                try expectLocked(world.directory, world.chip)
+            } else if (try readRecord(world.directory))?.keyStore != nil {
+                try expectLocked(world.directory, world.chip)
+            } else {
+                #expect(
+                    KeyStoreSnapshotState(directory: world.directory, chip: world.chip) == old, "failure at call \(call)")
+            }
+        }
+    }
+
+    @Test func aChipKeyErrorAtReadBackRollsBackAtOnce() async throws {
+        let world = try await KeyStoreWorld.make()
+        defer { world.cleanUp() }
+        let old = KeyStoreSnapshotState(directory: world.directory, chip: world.chip)
+        world.chip.fail("decrypt", with: ChipKeyError.failed(-25293))
+        #expect(throws: KeyStoreError.readBackFailed) { try world.store.lock() }
+        #expect(KeyStoreSnapshotState(directory: world.directory, chip: world.chip) == old)
+        #expect(!names(world.directory).contains(KeyStoreName.journalFile))
+    }
+
+    @Test func aKeyThatOpensTheSealedFileToAnotherMasterKeyIsNotTrusted() async throws {
+        let world = try await KeyStoreWorld.make()
+        defer { world.cleanUp() }
+        let old = KeyStoreSnapshotState(directory: world.directory, chip: world.chip)
+        world.chip.corruptDecrypts()
+        #expect(throws: KeyStoreError.readBackFailed) { try world.store.lock() }
+        world.chip.corruptDecrypts(false)
+        #expect(KeyStoreSnapshotState(directory: world.directory, chip: world.chip) == old)
+    }
+
+    @Test func aFileThatDoesNotReadBackAsMadeRollsBackAtOnce() async throws {
+        let world = try await KeyStoreWorld.make()
+        defer { world.cleanUp() }
+        let old = KeyStoreSnapshotState(directory: world.directory, chip: world.chip)
+        // The volume gives back a different recovery file than the one written.
+        let plain = world.kills.operations
+        var io = plain
+        io.read = { url in
+            let data = try plain.read(url)
+            return url.lastPathComponent.hasSuffix(".recovery") ? Data(data.dropLast()) + Data([data.last! ^ 1]) : data
+        }
+        var store = world.store
+        store.io = io
+        #expect(throws: KeyStoreError.readBackFailed) { try store.lock() }
+        #expect(KeyStoreSnapshotState(directory: world.directory, chip: world.chip) == old)
+    }
+
+    @Test func anExistingFileAtANewNameIsNeverOverwrittenAndTheLockEndsOld() async throws {
+        // A first world shows which names a lock will draw; the second finds one taken.
+        let probe = try await KeyStoreWorld.make()
+        defer { probe.cleanUp() }
+        try probe.store.lock()
+        let taken = try #require(names(probe.directory).first { $0.hasSuffix(".sealed") })
+        let storeID = try #require(readIndex(probe.directory)?.store)
+
+        let world = try await KeyStoreWorld.make()
+        defer { world.cleanUp() }
+        // Another store's file under that very name, with a header that says so.
+        let other = try KeyStoreRecovery.file(
+            master: Data(count: 32), code: Data(count: 15), store: Data(repeating: 7, count: 16), generation: 1,
+            nonce: Data(count: 12))
+        try other.write(to: world.directory.appendingPathComponent(taken))
+        // With a key file of another store present and no index, the lock is refused (T22d).
+        #expect(throws: KeyStoreError.indexLost) { try world.store.lock() }
+        #expect(try Data(contentsOf: world.directory.appendingPathComponent(taken)) == other)
+        _ = storeID
+    }
+
+    @Test func aCollisionInTheExclusiveCreateAbortsAndLeavesTheFileAlone() async throws {
+        let world = try await KeyStoreWorld.make()
+        defer { world.cleanUp() }
+        let old = KeyStoreSnapshotState(directory: world.directory, chip: world.chip)
+        world.kills.fail(when: { $0.name == "renameExclusive" && $0.path.hasSuffix(".code") }, with: POSIXError(.EEXIST))
+        #expect(throws: KeyStoreError.self) { try world.store.lock() }
+        #expect(KeyStoreSnapshotState(directory: world.directory, chip: world.chip) == old)
+    }
+
+    @Test func theLiveExclusiveRenameRefusesAnExistingNameAndKeepsBothFiles() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("excl-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let a = directory.appendingPathComponent("a")
+        let b = directory.appendingPathComponent("b")
+        try Data("new".utf8).write(to: a)
+        try Data("old".utf8).write(to: b)
+        #expect(throws: POSIXError.self) { try SnapshotFileOperations.live.renameExclusive(a, b) }
+        #expect(try Data(contentsOf: a) == Data("new".utf8) && Data(contentsOf: b) == Data("old".utf8))
+        let c = directory.appendingPathComponent("c")
+        try SnapshotFileOperations.live.renameExclusive(a, c)
+        #expect(try Data(contentsOf: c) == Data("new".utf8) && !FileManager.default.fileExists(atPath: a.path))
+    }
+
+    @Test func aLockIsRefusedWhileAJournalIsPendingAndOnALockedDisk() async throws {
+        let (world, _) = try await lockedWorld()
+        defer { world.cleanUp() }
+        #expect(throws: KeyStoreError.alreadyLocked) { try world.store.lock() }
+        try Data("{}".utf8).write(to: world.directory.appendingPathComponent(KeyStoreName.journalFile))
+        #expect(throws: KeyStoreError.journalUnreadable) { try world.store.lock() }
+    }
+
+    @Test func twoStoresFilesCoexistByTheirNames() async throws {
+        let (world, first) = try await lockedWorld(seed: 1)
+        defer { world.cleanUp() }
+        let before = names(world.directory).filter { $0.hasPrefix("keystore-") }
+        // A second store's files, as if its snapshots were restored beside this one.
+        let other = try await lockedWorld(seed: 2)
+        defer { other.world.cleanUp() }
+        #expect(other.outcome.store != first.store)
+        let theirs = names(other.world.directory).filter { $0.hasPrefix("keystore-") }
+        #expect(Set(before).isDisjoint(with: theirs))
+        #expect(Set(before.compactMap { KeyStoreName.identity(ofFileNamed: $0)?.storeTag }).count == 1)
+    }
+}
+
+// MARK: Table RL
+
+@Suite struct KeyStoreRelockTests {
+    /// The disk after "Go Back": unlocked, with the store's files and keys still here.
+    private func goneBack() async throws -> (world: KeyStoreWorld, store: String) {
+        let (world, outcome) = try await lockedWorld()
+        var record = try #require(try readRecord(world.directory))
+        record.keyStore = nil
+        try InstanceFiles(directory: world.directory).write(record)
+        return (world, outcome.store)
+    }
+
+    @Test func aStoreWhoseKeysAreHereIsReusedWithoutANewGenerationOrCode() async throws {
+        let (world, store) = try await goneBack()
+        defer { world.cleanUp() }
+        let master = try masterKey(world.directory, world.chip)
+        let code = try recoveryCode(world.directory, world.chip)
+        let indexBefore = try Data(contentsOf: world.directory.appendingPathComponent(KeyStoreName.indexFile))
+        #expect(try world.store.lockCase() == .reuse(generation: 1))
+        let outcome = try world.store.lock()
+        #expect(outcome.store == store && outcome.generation == 1)
+        let reused = try expectLocked(world.directory, world.chip, snapshots: 2)
+        #expect(reused.master == master && reused.code == code)
+        #expect(try Data(contentsOf: world.directory.appendingPathComponent(KeyStoreName.indexFile)) == indexBefore)
+        #expect(world.chip.tags.count == 3)
+    }
+
+    @Test func everyKillOfAReLockLeavesTheOldDiskWithTheGenerationUntouchedOrTheCommittedOne() async throws {
+        let (world, _) = try await goneBack()
+        defer { world.cleanUp() }
+        world.kills.reset()
+        let old = KeyStoreSnapshotState(directory: world.directory, chip: world.chip)
+        let rows = try exerciseEveryKill(
+            in: world, old: old, isCommit: { isRename($0, to: InstanceFiles.stateFile) },
+            row: { done in
+                var row = "RL0"
+                for call in done {
+                    if isRename(call, to: KeyStoreName.journalFile) { row = "RL1" }
+                    else if call.name == "rename", call.path.contains("/Snapshots/"), !call.path.contains(".new-") { row = "RL2" }
+                    else if isRename(call, to: InstanceFiles.stateFile) { row = "RL4" }
+                    else if call.name == "remove", call.path.hasSuffix("/" + KeyStoreName.journalFile) { row = "RL5" }
+                }
+                return row
+            },
+            committed: { directory, chip in try expectLocked(directory, chip, snapshots: 2) },
+            run: { try $0.lock() })
+        for label in ["RL0", "RL1", "RL2"] { #expect(rows[label] == false, "\(label)") }
+        for label in ["RL4", "RL5"] { #expect(rows[label] == true, "\(label)") }
+    }
+
+    @Test func aRollbackDeletesTheSnapshotByIdAndLeavesAnotherOfTheSameName() async throws {
+        let (world, _) = try await goneBack()
+        defer { world.cleanUp() }
+        world.kills.reset()
+        try world.store.lock()
+        world.kills.captureNow()
+        let calls = world.kills.calls
+        // Just after the snapshot's rename into place, before the commit.
+        let renamed = try #require(calls.firstIndex { $0.name == "rename" && $0.path.contains("/Snapshots/") && !$0.path.contains(".new-") })
+        let restored = try world.crashed(at: world.kills.captures[renamed + 1], name: "byid")
+        let root = restored.directory.appendingPathComponent("Snapshots")
+        let ids = names(root).filter { !$0.hasPrefix(".") }
+        #expect(ids.count == 2)
+        // The person renamed the new one before the next launch; the older keeps the name.
+        let journal = try #require(try restored.store.readJournal())
+        let plan = try #require(journal.snapshot)
+        let mine = try #require(SnapshotID(plan.id))
+        try SnapshotStore(locations: GuestLocations(directory: restored.directory), release: world.fixture.storage.release)
+            .rename(mine, to: "Renamed by the person")
+        try restored.store.recover()
+        let remaining = snapshotNames(restored.directory)
+        #expect(remaining == [KeyStoreWords.snapshotBeforeLocking])
+        #expect(names(root).filter { !$0.hasPrefix(".") }.count == 1)
+    }
+
+    @Test func aKeyThatIsNotHereMakesTheLockAskForTheCodeFirst() async throws {
+        let (world, _) = try await goneBack()
+        defer { world.cleanUp() }
+        let index = try #require(readIndex(world.directory))
+        try world.chip.deleteKey(tag: try #require(index.generations.first?.seal).tag)
+        #expect(try world.store.lockCase() == .needsCode(generation: 1))
+        #expect(throws: KeyStoreError.needsCode) { try world.store.lock() }
+        // A key under the tag that is not the recorded one counts as absent.
+        let (second, _) = try await goneBack()
+        defer { second.cleanUp() }
+        let pin = try #require(readIndex(second.directory)?.generations.first?.pin)
+        try second.chip.deleteKey(tag: pin.tag)
+        _ = try second.chip.makeKey(tag: pin.tag, role: .pin)
+        #expect(try second.store.lockCase() == .needsCode(generation: 1))
+    }
+
+    @Test func aSealedFileWhoseHeaderWasChangedIsNotTrustedEvenIfItsKeyOpensIt() async throws {
+        let (world, _) = try await goneBack()
+        defer { world.cleanUp() }
+        let old = KeyStoreSnapshotState(directory: world.directory, chip: world.chip)
+        let entry = try #require(readIndex(world.directory)?.generations.first)
+        // The header's key id bytes differ; the ECIES body, which the chip key opens, is untouched.
+        let url = world.directory.appendingPathComponent(try #require(entry.sealedFile))
+        var bytes = try Data(contentsOf: url)
+        bytes[40] ^= 1
+        try bytes.write(to: url)
+        let changed = KeyStoreSnapshotState(directory: world.directory, chip: world.chip)
+        #expect(throws: KeyStoreError.readBackFailed) { try world.store.lock() }
+        #expect(KeyStoreSnapshotState(directory: world.directory, chip: world.chip) == changed)
+        _ = old
+    }
+
+    @Test func aReLockThatFindsTheSealedFileUnreadableRollsBackAtOnce() async throws {
+        let (world, _) = try await goneBack()
+        defer { world.cleanUp() }
+        let old = KeyStoreSnapshotState(directory: world.directory, chip: world.chip)
+        world.chip.fail("decrypt", with: ChipKeyError.failed(-1))
+        #expect(throws: KeyStoreError.readBackFailed) { try world.store.lock() }
+        #expect(KeyStoreSnapshotState(directory: world.directory, chip: world.chip) == old)
+    }
+}
+
+// MARK: Table K
+
+@Suite struct KeyStoreResealTests {
+    /// A locked disk moved to a device that has none of its keys.
+    private func movedDisk() async throws -> (world: KeyStoreWorld, code: Data, master: Data, oldIndex: KeyStoreIndex) {
+        let (world, _) = try await lockedWorld()
+        let (master, code) = try expectLocked(world.directory, world.chip)
+        let index = try #require(readIndex(world.directory))
+        for tag in world.chip.tags { try world.chip.deleteKey(tag: tag) }
+        // The unlocked snapshot was restored there: the record is unlocked.
+        var record = try #require(try readRecord(world.directory))
+        record.keyStore = nil
+        try InstanceFiles(directory: world.directory).write(record)
+        return (world, code, master, index)
+    }
+
+    private func resealRow(_ done: [KeyStoreKills.Call]) -> String {
+        var row = "K0"
+        var keys = 0
+        var indexWrites = 0
+        for call in done {
+            if isRename(call, to: KeyStoreName.journalFile) { row = "K2" }
+            else if isRename(call, to: KeyStoreName.indexFile) { indexWrites += 1; row = "K5" }
+            else if call.name == "makeKey" { keys += 1; row = "K3" }
+            else if call.name == "renameExclusive" { row = "K4" }
+            else if call.name == "remove", call.path.hasSuffix("/" + KeyStoreName.journalFile) { row = "K7" }
+            else if call.name == "remove" || call.name == "deleteKey" { row = "K6" }
+        }
+        return row
+    }
+
+    @Test func theCodeReplacesEveryRoleAbsentOnANewDeviceAndTheMasterKeyOpensThere() async throws {
+        let (world, code, master, oldIndex) = try await movedDisk()
+        defer { world.cleanUp() }
+        let outcome = try world.store.reseal(code: code)
+        #expect(outcome.replaced == [.seal, .pin, .code] && !outcome.repairedSealedFile)
+        #expect(outcome.escrowScalar.count == 32)
+        let index = try #require(readIndex(world.directory))
+        let entry = try #require(index.generations.first)
+        let before = try #require(oldIndex.generations.first)
+        #expect(entry.generation == 1 && index.store == oldIndex.store && index.nextGeneration == oldIndex.nextGeneration)
+        #expect(entry.escrowPublicKey == before.escrowPublicKey && entry.recoveryFile == before.recoveryFile)
+        for role in ChipRole.allCases { #expect(entry.role(role)?.tag != before.role(role)?.tag) }
+        #expect(entry.sealedFile != before.sealedFile && entry.codeFile != before.codeFile)
+        // The same master key and code, under the new keys; the retired files are gone.
+        #expect(try masterKey(world.directory, world.chip) == master)
+        #expect(try recoveryCode(world.directory, world.chip) == code)
+        #expect(!names(world.directory).contains(try #require(before.sealedFile)))
+        #expect(!names(world.directory).contains(try #require(before.codeFile)))
+        #expect(!names(world.directory).contains(KeyStoreName.journalFile))
+        #expect(world.chip.tags.count == 3)
+        // RS2: the re-seal is done and the disk is unlocked: locking takes the reuse case without the code.
+        #expect(try world.store.lockCase() == .reuse(generation: 1))
+    }
+
+    @Test func aWrongCodeChangesNothing() async throws {
+        let (world, code, _, _) = try await movedDisk()
+        defer { world.cleanUp() }
+        let old = KeyStoreSnapshotState(directory: world.directory, chip: world.chip)
+        var wrong = code
+        wrong[0] ^= 1
+        #expect(throws: KeyStoreError.wrongCode) { try world.store.reseal(code: wrong) }
+        #expect(throws: KeyStoreError.wrongCode) { try world.store.reseal(code: Data(code.dropLast())) }
+        #expect(KeyStoreSnapshotState(directory: world.directory, chip: world.chip) == old)
+    }
+
+    @Test func everyKillOfTheReSealLeavesTheOldDiskOrTheCommittedOne() async throws {
+        let (world, code, master, _) = try await movedDisk()
+        defer { world.cleanUp() }
+        world.kills.reset()
+        let old = KeyStoreSnapshotState(directory: world.directory, chip: world.chip)
+        let rows = try exerciseEveryKill(
+            in: world, old: old, isCommit: { isRename($0, to: KeyStoreName.indexFile) }, row: resealRow,
+            committed: { directory, chip in
+                let opened = try masterKey(directory, chip)
+                let shown = try recoveryCode(directory, chip)
+                #expect(opened == master)
+                #expect(shown == code)
+                #expect(chip.tags.count == 3)
+                #expect(!names(directory).contains { KeyStoreName.isTemporary($0) })
+            },
+            run: { _ = try $0.reseal(code: code) })
+        for label in ["K0", "K2", "K3", "K4"] { #expect(rows[label] == false, "\(label)") }
+        for label in ["K5", "K6", "K7"] { #expect(rows[label] == true, "\(label)") }
+    }
+
+    /// RS1, RS2: a re-lock on another device is the re-seal, then the lock. A kill anywhere in
+    /// the pair leaves the disk unlocked until the lock's own commit, and finishing the pair
+    /// afterwards reaches the locked disk of the first lock.
+    @Test func aKillAnywhereInTheReSealThenTheLockLeavesTheDiskUnlockedUntilTheLocksCommit() async throws {
+        let (world, code, master, _) = try await movedDisk()
+        defer { world.cleanUp() }
+        world.kills.reset()
+        try world.store.reseal(code: code)
+        try world.store.lock()
+        world.kills.captureNow()
+        let calls = world.kills.calls
+        let captures = world.kills.captures
+        let commit = try #require(calls.lastIndex { isRename($0, to: InstanceFiles.stateFile) })
+        var outcomes: Set<Bool> = []
+        for (index, capture) in captures.enumerated() {
+            let restored = try world.crashed(at: capture, name: "rs\(index)")
+            defer { try? FileManager.default.removeItem(at: restored.directory) }
+            try restored.store.recover()
+            let locked = try readRecord(restored.directory)?.keyStore != nil
+            #expect(locked == (index > commit), "after call \(index)")
+            outcomes.insert(locked)
+            if !locked {
+                #expect(!names(restored.directory).contains(KeyStoreName.journalFile))
+                // The person tries again: the re-seal (nothing to do once it committed), then the lock.
+                try restored.store.reseal(code: code)
+                try restored.store.lock()
+            }
+            let (opened, shown) = try expectLocked(restored.directory, restored.chip, snapshots: 2)
+            #expect(opened == master && shown == code)
+        }
+        #expect(outcomes == [true, false])
+    }
+
+    @Test func aRetiredObjectThatIsGoneAlreadyDoesNotStopTheRollForward() async throws {
+        let (world, code, master, oldIndex) = try await movedDisk()
+        defer { world.cleanUp() }
+        world.kills.reset()
+        _ = try world.store.reseal(code: code)
+        world.kills.captureNow()
+        // After the commit, before any retired file is deleted: the person's disk cleaner took one.
+        let commit = try #require(world.kills.calls.lastIndex { isRename($0, to: KeyStoreName.indexFile) })
+        let restored = try world.crashed(at: world.kills.captures[commit + 1], name: "gone")
+        let sealed = try #require(oldIndex.generations.first?.sealedFile)
+        try? FileManager.default.removeItem(at: restored.directory.appendingPathComponent(sealed))
+        try restored.store.recover()
+        #expect(try masterKey(restored.directory, restored.chip) == master)
+        #expect(!names(restored.directory).contains(KeyStoreName.journalFile))
+    }
+
+    @Test func aDeviceWithoutAPasscodeReSealsSealAndPinAndLeavesTheCodeAbsent() async throws {
+        let (world, code, master, oldIndex) = try await movedDisk()
+        defer { world.cleanUp() }
+        let outcome = try world.store.reseal(code: code, options: KeyStoreResealOptions(passcodeSet: false))
+        #expect(outcome.replaced == [.seal, .pin])
+        let entry = try #require(readIndex(world.directory)?.generations.first)
+        let before = try #require(oldIndex.generations.first)
+        #expect(entry.code == before.code && entry.codeFile == before.codeFile)
+        #expect(try masterKey(world.directory, world.chip) == master)
+        #expect(world.chip.tags.count == 2)
+    }
+
+    @Test func roleThatWorksStaysAndOnlyTheAbsentOneIsReplaced() async throws {
+        let (world, _) = try await lockedWorld()
+        defer { world.cleanUp() }
+        let (master, code) = try expectLocked(world.directory, world.chip)
+        let before = try #require(readIndex(world.directory)?.generations.first)
+        // Only `pin` is gone from this device.
+        try world.chip.deleteKey(tag: try #require(before.pin).tag)
+        let outcome = try world.store.reseal(code: code)
+        #expect(outcome.replaced == [.pin])
+        let entry = try #require(readIndex(world.directory)?.generations.first)
+        #expect(entry.seal == before.seal && entry.code == before.code)
+        #expect(entry.sealedFile == before.sealedFile && entry.codeFile == before.codeFile)
+        #expect(entry.pin?.tag != before.pin?.tag)
+        #expect(try masterKey(world.directory, world.chip) == master)
+    }
+
+    @Test func nothingToReplaceMakesNoJournalAndNoWrites() async throws {
+        let (world, _) = try await lockedWorld()
+        defer { world.cleanUp() }
+        let (_, code) = try expectLocked(world.directory, world.chip)
+        world.kills.reset()
+        let old = KeyStoreSnapshotState(directory: world.directory, chip: world.chip)
+        let outcome = try world.store.reseal(code: code)
+        #expect(outcome.replaced.isEmpty && outcome.escrowScalar.count == 32)
+        #expect(world.kills.calls.isEmpty)
+        #expect(KeyStoreSnapshotState(directory: world.directory, chip: world.chip) == old)
+    }
+
+    @Test func anIndexLostOnALockedDiskIsRebuiltFromItsOwnRecoveryFileWithTheCode() async throws {
+        let (world, _) = try await lockedWorld()
+        defer { world.cleanUp() }
+        let (master, code) = try expectLocked(world.directory, world.chip)
+        try FileManager.default.removeItem(at: world.directory.appendingPathComponent(KeyStoreName.indexFile))
+        world.kills.reset()
+        let old = KeyStoreSnapshotState(directory: world.directory, chip: world.chip)
+        let rows = try exerciseEveryKill(
+            in: world, old: old,
+            isCommit: { isRename($0, to: KeyStoreName.indexFile) },
+            row: { done in
+                done.filter { isRename($0, to: KeyStoreName.indexFile) }.count == 0
+                    ? (done.contains { isRename($0, to: KeyStoreName.journalFile) } ? "K2" : "K0")
+                    : (done.filter { isRename($0, to: KeyStoreName.indexFile) }.count == 1 ? "K2b" : "K5")
+            },
+            committed: { directory, chip in
+                let opened = try masterKey(directory, chip)
+                let shown = try recoveryCode(directory, chip)
+                #expect(opened == master)
+                #expect(shown == code)
+            },
+            run: { _ = try $0.reseal(code: code) })
+        // K2b: the rebuilt index alone is not the commit: it is rolled back (T8 again).
+        #expect(rows["K2b"] == false && rows["K5"] == true)
+    }
+
+    @Test func aLostIndexBesideAnUnlockedRecordTriesEachRecoveryFileAndTheOneThatOpensNamesTheStore() async throws {
+        let (first, firstOutcome) = try await lockedWorld(seed: 1)
+        defer { first.cleanUp() }
+        let (firstMaster, firstCode) = try expectLocked(first.directory, first.chip)
+        let (second, secondOutcome) = try await lockedWorld(seed: 2)
+        defer { second.cleanUp() }
+        let (secondMaster, secondCode) = try expectLocked(second.directory, second.chip)
+        // The second store's recovery file lands in the first's folder; its index is lost and the disk unlocked.
+        let theirs = try #require(readIndex(second.directory)?.generations.first?.recoveryFile)
+        try FileManager.default.copyItem(
+            at: second.directory.appendingPathComponent(theirs), to: first.directory.appendingPathComponent(theirs))
+        try FileManager.default.removeItem(at: first.directory.appendingPathComponent(KeyStoreName.indexFile))
+        var record = try #require(try readRecord(first.directory))
+        record.keyStore = nil
+        try InstanceFiles(directory: first.directory).write(record)
+        // T22d: locking is refused and changes nothing.
+        let old = KeyStoreSnapshotState(directory: first.directory, chip: first.chip)
+        #expect(throws: KeyStoreError.indexLost) { try first.store.lock() }
+        #expect(KeyStoreSnapshotState(directory: first.directory, chip: first.chip) == old)
+        // The second store's code opens its recovery file and names that store; the first's, the first.
+        for key in first.chip.tags { try first.chip.deleteKey(tag: key) }
+        let outcome = try first.store.reseal(code: secondCode)
+        #expect(outcome.store == secondOutcome.store)
+        #expect(outcome.store != firstOutcome.store)
+        // The rebuilt index and the new keys: the lock then takes the reuse case (case 2).
+        #expect(try first.store.lockCase() == .reuse(generation: 1))
+        #expect(readIndex(first.directory)?.store == secondOutcome.store)
+        _ = (firstCode, firstMaster, secondMaster)
+    }
+
+    @Test func aWrongCodeAtALostIndexWithNoRecoveryFileIsRefusedAsHavingNoFile() async throws {
+        let world = try await KeyStoreWorld.make()
+        defer { world.cleanUp() }
+        #expect(throws: KeyStoreError.noRecoveryFile) { try world.store.reseal(code: Data(count: 15)) }
+    }
+}
+
+// MARK: Repair of the sealed file alone
+
+@Suite struct KeyStoreRepairTests {
+    private func damaged() async throws -> (world: KeyStoreWorld, code: Data, master: Data, before: KeyStoreIndex.Generation) {
+        let (world, _) = try await lockedWorld()
+        let (master, code) = try expectLocked(world.directory, world.chip)
+        let before = try #require(readIndex(world.directory)?.generations.first)
+        // The sealed file's bytes are damaged; the `seal` key is fine.
+        let url = world.directory.appendingPathComponent(try #require(before.sealedFile))
+        var bytes = try Data(contentsOf: url)
+        bytes[bytes.count - 1] ^= 0xff
+        try bytes.write(to: url)
+        return (world, code, master, before)
+    }
+
+    @Test func aBadSealedFileIsRepairedUnderANewNameWithTheSameSealKey() async throws {
+        let (world, code, master, before) = try await damaged()
+        defer { world.cleanUp() }
+        let outcome = try world.store.reseal(code: code, options: KeyStoreResealOptions(repairSealedFile: true))
+        #expect(outcome.replaced.isEmpty && outcome.repairedSealedFile)
+        let entry = try #require(readIndex(world.directory)?.generations.first)
+        #expect(entry.seal == before.seal && entry.pin == before.pin && entry.code == before.code)
+        #expect(entry.sealedFile != before.sealedFile)
+        #expect(!names(world.directory).contains(try #require(before.sealedFile)))
+        #expect(try masterKey(world.directory, world.chip) == master)
+        #expect(world.chip.tags.count == 3)
+        // The sealed file's name still carries the seal key's id.
+        let keyID = String(try #require(before.seal).tag.split(separator: ".").last!)
+        #expect(try #require(entry.sealedFile).contains("-\(keyID)-"))
+    }
+
+    @Test func everyKillOfTheRepairLeavesTheOldDiskOrTheRepairedOne() async throws {
+        let (world, code, master, _) = try await damaged()
+        defer { world.cleanUp() }
+        world.kills.reset()
+        let old = KeyStoreSnapshotState(directory: world.directory, chip: world.chip)
+        let rows = try exerciseEveryKill(
+            in: world, old: old, isCommit: { isRename($0, to: KeyStoreName.indexFile) },
+            row: { done in
+                var row = "K0"
+                for call in done {
+                    if isRename(call, to: KeyStoreName.journalFile) { row = "K2" }
+                    else if call.name == "renameExclusive" { row = "K4" }
+                    else if isRename(call, to: KeyStoreName.indexFile) { row = "K5" }
+                    else if call.name == "remove", call.path.hasSuffix("/" + KeyStoreName.journalFile) { row = "K7" }
+                    else if call.name == "remove" { row = "K6" }
+                }
+                return row
+            },
+            committed: { directory, chip in
+                let opened = try masterKey(directory, chip)
+                #expect(opened == master)
+                #expect(chip.tags.count == 3)
+            },
+            run: { _ = try $0.reseal(code: code, options: KeyStoreResealOptions(repairSealedFile: true)) })
+        for label in ["K0", "K2", "K4"] { #expect(rows[label] == false, "\(label)") }
+        for label in ["K5", "K6", "K7"] { #expect(rows[label] == true, "\(label)") }
+    }
+
+    @Test func aRepairThatDoesNotReadBackRollsBackAndRunsAgainWithSealReplaced() async throws {
+        let (world, code, master, before) = try await damaged()
+        defer { world.cleanUp() }
+        // The first open of the new file fails: the repair is rolled back, then `seal` is replaced too.
+        world.chip.fail("decrypt", with: ChipKeyError.failed(-1))
+        let outcome = try world.store.reseal(code: code, options: KeyStoreResealOptions(repairSealedFile: true))
+        #expect(outcome.replaced == [.seal] && !outcome.repairedSealedFile)
+        let entry = try #require(readIndex(world.directory)?.generations.first)
+        #expect(entry.seal?.tag != before.seal?.tag && entry.pin == before.pin)
+        #expect(try masterKey(world.directory, world.chip) == master)
+        #expect(!names(world.directory).contains(KeyStoreName.journalFile))
+        // The first attempt's new file is gone; the damaged old one is gone with the retirement.
+        #expect(names(world.directory).filter { $0.hasSuffix(".sealed") }.count == 1)
+    }
+
+    @Test func threeFailedStartsReplaceSealAlone() async throws {
+        let (world, _) = try await lockedWorld()
+        defer { world.cleanUp() }
+        let (master, code) = try expectLocked(world.directory, world.chip)
+        let before = try #require(readIndex(world.directory)?.generations.first)
+        let outcome = try world.store.reseal(code: code, options: KeyStoreResealOptions(replaceSeal: true))
+        #expect(outcome.replaced == [.seal])
+        let entry = try #require(readIndex(world.directory)?.generations.first)
+        #expect(entry.pin == before.pin && entry.code == before.code && entry.seal?.tag != before.seal?.tag)
+        #expect(try masterKey(world.directory, world.chip) == master)
+        // The retired seal key is deleted from the chip.
+        #expect(try world.chip.publicKey(tag: try #require(before.seal).tag) == nil)
+    }
+}
+
+// MARK: Table X
+
+@Suite struct KeyStoreEraseTests {
+    /// A locked guest with chip keys of its store that a run makes (face bindings, an app key),
+    /// and keys of another store and another app that must stay.
+    private func busyWorld() async throws -> (world: KeyStoreWorld, store: String, mine: [String], others: [String]) {
+        let (world, outcome) = try await lockedWorld()
+        let prefix = "\(KeyStoreWorld.bundleID).keystore.\(outcome.store)."
+        var mine: [String] = []
+        for tag in [prefix + "faceb.aa", prefix + "facea.bb", prefix + "chip.cc"] {
+            _ = try world.chip.makeKey(tag: tag, role: .seal)
+            mine.append(tag)
+        }
+        mine += world.chip.tags.filter { $0.hasPrefix(prefix) && !mine.contains($0) }
+        var others: [String] = []
+        for tag in [
+            "\(KeyStoreWorld.bundleID).keystore.00000000-0000-4000-8000-000000000000.g1.seal.dd",
+            "other.app.keystore.\(outcome.store).g1.seal.ee",
+            "\(KeyStoreWorld.bundleID).adb.key",
+        ] {
+            _ = try world.chip.makeKey(tag: tag, role: .seal)
+            others.append(tag)
+        }
+        return (world, outcome.store, mine, others)
+    }
+
+    @Test func eraseLeavesAnUnlockedEmptyFolderAndNoKeyOfTheStore() async throws {
+        let (world, _, mine, others) = try await busyWorld()
+        defer { world.cleanUp() }
+        try world.store.erase()
+        #expect(names(world.directory).filter { $0.hasPrefix("keystore") || $0 == "instance.json" || $0 == "data.img" || $0 == "Snapshots" }.isEmpty)
+        #expect(!names(world.directory).contains(KeyStoreName.journalFile))
+        #expect(Set(world.chip.tags) == Set(others))
+        #expect(mine.count == 6)
+        // Set Up goes on (positive absence holds), and a start creates an unlocked record.
+        #expect(InstanceFiles(directory: world.directory).setUpAbsence() == .absent)
+    }
+
+    @Test func everyKillOfEraseGoesForward() async throws {
+        let (world, _, _, others) = try await busyWorld()
+        defer { world.cleanUp() }
+        world.kills.reset()
+        let old = KeyStoreSnapshotState(directory: world.directory, chip: world.chip)
+        let rows = try exerciseEveryKill(
+            in: world, old: old, isCommit: { isRename($0, to: KeyStoreName.journalFile) },
+            row: { done in
+                var row = "X0"
+                for call in done {
+                    if isRename(call, to: KeyStoreName.journalFile) { row = "X1" }
+                    else if call.name == "remove", call.path.hasSuffix("/" + KeyStoreName.journalFile) { row = "X4" }
+                    else if call.name == "deleteKey" { row = "X3" }
+                    else if call.name == "remove", row == "X1" || row == "X2" { row = "X2" }
+                }
+                return row
+            },
+            committed: { directory, chip in
+                #expect(names(directory).filter { $0.hasPrefix("keystore") || $0 == "instance.json" || $0 == "data.img" || $0 == "Snapshots" }.isEmpty)
+                #expect(Set(chip.tags) == Set(others))
+            },
+            run: { try $0.erase() })
+        #expect(rows["X0"] == false)
+        for label in ["X1", "X2", "X3", "X4"] { #expect(rows[label] == true, "\(label)") }
+    }
+
+    @Test func aChipListingErrorStopsAtX3WithTheJournalKeptAndTheNextLaunchFinishes() async throws {
+        let (world, _, _, others) = try await busyWorld()
+        defer { world.cleanUp() }
+        world.chip.fail("tags", with: ChipKeyError.failed(-25300))
+        #expect(throws: ChipKeyError.failed(-25300)) { try world.store.erase() }
+        #expect(names(world.directory).contains(KeyStoreName.journalFile))
+        // Locking and Set Up are refused while the journal is pending.
+        #expect(throws: KeyStoreError.journalPending) { try world.store.lock() }
+        try world.plainStore().recover()
+        #expect(!names(world.directory).contains(KeyStoreName.journalFile))
+        #expect(Set(world.chip.tags) == Set(others))
+    }
+
+    @Test func aDeletionErrorKeepsTheJournalAndAnotherEraseFinishes() async throws {
+        let (world, _, _, others) = try await busyWorld()
+        defer { world.cleanUp() }
+        world.chip.fail("deleteKey", with: ChipKeyError.failed(-1))
+        #expect(throws: ChipKeyError.failed(-1)) { try world.store.erase() }
+        #expect(names(world.directory).contains(KeyStoreName.journalFile))
+        try world.store.erase()
+        #expect(Set(world.chip.tags) == Set(others) && !names(world.directory).contains(KeyStoreName.journalFile))
+    }
+
+    @Test func aLostIndexStillErasesTheKeysOfEveryStoreNamedByAFileHeader() async throws {
+        let (world, store, _, others) = try await busyWorld()
+        defer { world.cleanUp() }
+        try FileManager.default.removeItem(at: world.directory.appendingPathComponent(KeyStoreName.indexFile))
+        var record = try #require(try readRecord(world.directory))
+        record.keyStore = nil
+        try InstanceFiles(directory: world.directory).write(record)
+        try world.store.erase()
+        #expect(Set(world.chip.tags) == Set(others))
+        #expect(!world.chip.tags.contains { $0.contains(store) && $0.hasPrefix(KeyStoreWorld.bundleID) })
+    }
+
+    @Test func eraseOfAnUnlockedGuestWithNoKeyStoreTouchesNoKey() async throws {
+        let world = try await KeyStoreWorld.make()
+        defer { world.cleanUp() }
+        _ = try world.chip.makeKey(tag: "\(KeyStoreWorld.bundleID).adb.key", role: .seal)
+        try world.store.erase()
+        #expect(world.chip.tags == ["\(KeyStoreWorld.bundleID).adb.key"])
+        #expect(!names(world.directory).contains("instance.json"))
+    }
+}
+
+// MARK: Recovery details
+
+@Suite struct KeyStoreRecoveryTests {
+    @Test func temporaryFilesOfAnInterruptedWriteAreDeletedFirst() async throws {
+        let world = try await KeyStoreWorld.make()
+        defer { world.cleanUp() }
+        for name in ["keystore.json.tmp-0123456789abcdef", "keystore-journal.json.tmp-0123456789abcdef", "instance.json.tmp-0123456789abcdef"] {
+            try Data("x".utf8).write(to: world.directory.appendingPathComponent(name))
+        }
+        let report = try world.plainStore().recover()
+        #expect(report.outcome == .nothing)
+        #expect(!names(world.directory).contains { KeyStoreName.isTemporary($0) })
+        #expect(names(world.directory).contains("instance.json"))
+    }
+
+    /// A lock journal killed after the snapshot and the keys, with a file at an owned name.
+    private func staged(fileHeader store: String) async throws -> (world: KeyStoreWorld, name: String, bytes: Data) {
+        let world = try await KeyStoreWorld.make()
+        let own = "keystore-\(String(repeating: "a", count: 16))-g1-\(String(repeating: "b", count: 32))-cccccccc.sealed"
+        let journal = KeyStoreJournal(
+            op: .lock, id: "0123456789abcdef", store: "11111111-1111-4111-8111-111111111111", generation: 1,
+            owned: [.file(own)], snapshot: .init(id: UUID().uuidString.lowercased(), name: "x"))
+        try journal.encoded().write(to: world.directory.appendingPathComponent(KeyStoreName.journalFile))
+        let bytes = try KeyStoreRecovery.file(
+            master: Data(count: 32), code: Data(count: 15), store: try #require(KeyStoreName.storeBytes(store)),
+            generation: 1, nonce: Data(count: 12))
+        try bytes.write(to: world.directory.appendingPathComponent(own))
+        return (world, own, bytes)
+    }
+
+    @Test func aRollbackLeavesAFileWhoseHeaderNamesAnotherStoreAndReportsIt() async throws {
+        let (world, name, bytes) = try await staged(fileHeader: "22222222-2222-4222-8222-222222222222")
+        defer { world.cleanUp() }
+        let report = try world.plainStore().recover()
+        #expect(report.outcome == .rolledBack && report.left == [name])
+        #expect(try Data(contentsOf: world.directory.appendingPathComponent(name)) == bytes)
+        #expect(!names(world.directory).contains(KeyStoreName.journalFile))
+    }
+
+    @Test func aRollbackDeletesAFileWhoseHeaderNamesTheJournalsStoreAndGeneration() async throws {
+        let (world, name, _) = try await staged(fileHeader: "11111111-1111-4111-8111-111111111111")
+        defer { world.cleanUp() }
+        let report = try world.plainStore().recover()
+        #expect(report.outcome == .rolledBack && report.left.isEmpty)
+        #expect(!names(world.directory).contains(name))
+    }
+
+    @Test func aRollbackOfAnotherGenerationsFileLeavesIt() async throws {
+        let world = try await KeyStoreWorld.make()
+        defer { world.cleanUp() }
+        let own = "keystore-\(String(repeating: "a", count: 16))-g2.recovery"
+        let journal = KeyStoreJournal(
+            op: .reseal, id: "0123456789abcdef", store: "11111111-1111-4111-8111-111111111111", generation: 2,
+            owned: [.file(own)])
+        try journal.encoded().write(to: world.directory.appendingPathComponent(KeyStoreName.journalFile))
+        // Same store, generation 1.
+        try KeyStoreRecovery.file(
+            master: Data(count: 32), code: Data(count: 15), store: try #require(KeyStoreName.storeBytes("11111111-1111-4111-8111-111111111111")),
+            generation: 1, nonce: Data(count: 12)).write(to: world.directory.appendingPathComponent(own))
+        let report = try world.plainStore().recover()
+        #expect(report.left == [own])
+    }
+
+    @Test func aHeaderThatCannotBeReadKeepsTheJournalAndSaysSo() async throws {
+        let world = try await KeyStoreWorld.make()
+        defer { world.cleanUp() }
+        let own = "keystore-\(String(repeating: "a", count: 16))-g1.recovery"
+        let journal = KeyStoreJournal(op: .reseal, id: "0123456789abcdef", store: "11111111-1111-4111-8111-111111111111", generation: 1, owned: [.file(own)])
+        try journal.encoded().write(to: world.directory.appendingPathComponent(KeyStoreName.journalFile))
+        try Data("not a key file".utf8).write(to: world.directory.appendingPathComponent(own))
+        #expect(throws: KeyStoreError.damaged(own)) { try world.plainStore().recover() }
+        #expect(names(world.directory).contains(KeyStoreName.journalFile) && names(world.directory).contains(own))
+    }
+
+    @Test func aKeychainErrorDuringARollbackKeepsTheJournalAndTheNextLaunchFinishes() async throws {
+        let world = try await KeyStoreWorld.make()
+        defer { world.cleanUp() }
+        let old = KeyStoreSnapshotState(directory: world.directory, chip: world.chip)
+        try world.store.lock()
+        world.kills.captureNow()
+        // Killed after the keys were made, before the files.
+        let calls = world.kills.calls
+        let firstFile = try #require(calls.firstIndex { $0.name == "renameExclusive" })
+        let restored = try world.crashed(at: world.kills.captures[firstFile], name: "keychain")
+        restored.chip.fail("deleteKey", with: ChipKeyError.failed(-25308))
+        #expect(throws: ChipKeyError.failed(-25308)) { try restored.store.recover() }
+        #expect(names(restored.directory).contains(KeyStoreName.journalFile))
+        let report = try restored.store.recover()
+        #expect(report.outcome == .rolledBack)
+        #expect(KeyStoreSnapshotState(directory: restored.directory, chip: restored.chip) == old)
+    }
+
+    @Test func aMissingOwnedObjectCountsAsDeleted() async throws {
+        let world = try await KeyStoreWorld.make()
+        defer { world.cleanUp() }
+        let journal = KeyStoreJournal(
+            op: .lock, id: "0123456789abcdef", store: "11111111-1111-4111-8111-111111111111", generation: 1,
+            owned: [.index, .snapshot(UUID().uuidString.lowercased()), .chipKey("absent.tag"), .file("keystore-\(String(repeating: "a", count: 16))-g1.recovery")])
+        try journal.encoded().write(to: world.directory.appendingPathComponent(KeyStoreName.journalFile))
+        let report = try world.plainStore().recover()
+        #expect(report.outcome == .rolledBack && report.left.isEmpty)
+        #expect(!names(world.directory).contains(KeyStoreName.journalFile))
+    }
+
+    @Test func aJournalOfTheNewStoreDoesNotDeleteAnotherStoresIndex() async throws {
+        let (world, other) = try await lockedWorld()
+        defer { world.cleanUp() }
+        let journal = KeyStoreJournal(
+            op: .lock, id: "0123456789abcdef", store: "11111111-1111-4111-8111-111111111111", generation: 1, owned: [.index])
+        try journal.encoded().write(to: world.directory.appendingPathComponent(KeyStoreName.journalFile))
+        var record = try #require(try readRecord(world.directory))
+        record.keyStore = nil
+        try InstanceFiles(directory: world.directory).write(record)
+        let report = try world.plainStore().recover()
+        #expect(report.left == [KeyStoreName.indexFile])
+        #expect(readIndex(world.directory)?.store == other.store)
+    }
+
+    @Test func aRollForwardOfALockKeepsEverythingTheCommitNames() async throws {
+        let world = try await KeyStoreWorld.make()
+        defer { world.cleanUp() }
+        try world.store.lock()
+        world.kills.captureNow()
+        // After the commit, before the journal's deletion.
+        let calls = world.kills.calls
+        let removal = try #require(calls.lastIndex { $0.name == "remove" && $0.path.hasSuffix("/" + KeyStoreName.journalFile) })
+        let restored = try world.crashed(at: world.kills.captures[removal], name: "forward")
+        #expect(names(restored.directory).contains(KeyStoreName.journalFile))
+        let report = try restored.store.recover()
+        #expect(report.outcome == .rolledForward)
+        try expectLocked(restored.directory, restored.chip)
+    }
+}

@@ -23,6 +23,17 @@ struct SnapshotFileOperations: Sendable {
     /// Whether the volume `url` is on can clone files; nil when it does not say.
     var volumeClones: @Sendable (_ url: URL) -> Bool?
     var measure = SnapshotMeasure.Primitives.live
+    /// A file's contents. The key store reads its index, journal and headers
+    /// through it, so a test can see and fail those reads.
+    var read: @Sendable (_ file: URL) throws -> Data = { try Data(contentsOf: $0) }
+    /// Renames `source` to the absent `destination`; a destination that exists
+    /// is `EEXIST` and stays as it is. The key store's files appear whole under
+    /// their names this way and are never overwritten.
+    var renameExclusive: @Sendable (_ source: URL, _ destination: URL) throws -> Void = { source, destination in
+        guard renamex_np(source.path, destination.path, UInt32(RENAME_EXCL)) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+    }
 
     static let live = SnapshotFileOperations(
         createDirectory: { try FileManager.default.createDirectory(at: $0, withIntermediateDirectories: true) },
