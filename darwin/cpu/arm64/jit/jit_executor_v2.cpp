@@ -777,9 +777,13 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
   }
 #endif
 #if UML_JIT_RUNTIME_DIAGNOSTICS
-  cache_validation_diagnostics_.v2_retired += retired;
-  if (entered_superblock)
-    cache_validation_diagnostics_.v2_superblock_retired += retired;
+  /* A floating-point transaction's unit retires only if the transaction
+   * commits: its caller charges the count then. */
+  if (reconcile) {
+    cache_validation_diagnostics_.v2_retired += retired;
+    if (entered_superblock)
+      cache_validation_diagnostics_.v2_superblock_retired += retired;
+  }
 #endif
   if (event == Event::memory_fault)
     tlb_.discard(tlb_.fault_address);

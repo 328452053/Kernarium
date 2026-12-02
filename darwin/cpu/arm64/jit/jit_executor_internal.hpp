@@ -384,7 +384,10 @@ private:
    * tracked variant of its words (run_v2_block publishes the block's stores
    * as the legacy path does, and a reservation held by any vCPU tracks them).
    * A unit entered `tracked` has no store and enters no unit that has one
-   * (v2::tracked_dispatch_budget). */
+   * (v2::tracked_dispatch_budget). `reconcile` is false for a
+   * floating-point transaction's copy of the state, whose reservation and
+   * retirement are the real state's: its caller reconciles the one and
+   * charges the other when the transaction commits. */
   [[nodiscard]] Event enter_v2_unit(CpuState &cpu, CompiledBlock &block,
                                     unsigned long generation,
                                     std::uint64_t code_changes,

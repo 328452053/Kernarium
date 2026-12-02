@@ -364,6 +364,9 @@ void a_trapped_or_committed_word_leaves_what_the_legacy_backend_leaves()
 			/* The word, and the system call behind it unless it trapped. */
 			require(result->v2_counts.single_units == (item.traps ? 1U : 2U));
 			require(result->v2_counts.units == 0);
+			/* A trap retires nothing, though its unit ran; a commit
+			 * retires the word and the system call behind it. */
+			require(result->v2_counts.retired == (item.traps ? 0U : 2U));
 			if (item.traps) {
 				require(result->event == Event::floating_point_trap);
 				require(result->cpu.pc == code_base);

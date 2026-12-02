@@ -607,10 +607,12 @@ void JitExecutor::Implementation::clear_tracked_store_cache() noexcept {
   isolated.gadget_fp_active = false;
   isolated.gadget_indirect_miss = nullptr;
   Event event{};
+  bool unit_ran = false;
   if (const auto unit = run_v2_single(
           isolated, instruction, guest_translation_mode(cpu), true,
           executed)) {
     event = *unit;
+    unit_ran = true;
   } else {
     handed_off();
     const auto translation =
@@ -645,6 +647,12 @@ void JitExecutor::Implementation::clear_tracked_store_cache() noexcept {
        arm64::detail::fpsr_exception_cumulative_mask);
   cpu = isolated;
   reconcile_reservation(cpu, executed);
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+  if (unit_ran)
+    cache_validation_diagnostics_.v2_retired += executed;
+#else
+  (void)unit_ran;
+#endif
   return event;
 }
 
