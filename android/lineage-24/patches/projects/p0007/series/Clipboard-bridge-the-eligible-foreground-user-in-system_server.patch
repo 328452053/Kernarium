@@ -8,9 +8,9 @@ Subject: [PATCH] Clipboard: bridge the eligible foreground user in
  .../clipboardoverlay/ClipboardListener.java   |   5 +-
  .../server/clipboard/ClipboardService.java    |  70 +-
  .../KernariumClipboardEligibility.java        |  39 +
- .../clipboard/KernariumClipboardMonitor.java  | 813 ++++++++++++++++++
+ .../clipboard/KernariumClipboardMonitor.java  | 816 ++++++++++++++++++
  .../clipboard/KernariumClipboardWire.java     | 195 +++++
- 5 files changed, 1118 insertions(+), 4 deletions(-)
+ 5 files changed, 1121 insertions(+), 4 deletions(-)
  create mode 100644 services/core/java/com/android/server/clipboard/KernariumClipboardEligibility.java
  create mode 100644 services/core/java/com/android/server/clipboard/KernariumClipboardMonitor.java
  create mode 100644 services/core/java/com/android/server/clipboard/KernariumClipboardWire.java
@@ -230,10 +230,10 @@ index 0000000000000000000000000000000000000000..c2ace1bff74a719c87a4afc179467d97
 +}
 diff --git a/services/core/java/com/android/server/clipboard/KernariumClipboardMonitor.java b/services/core/java/com/android/server/clipboard/KernariumClipboardMonitor.java
 new file mode 100644
-index 0000000000000000000000000000000000000000..a29c33a548dbf3d0e02d4f804007611a35c4ae65
+index 0000000000000000000000000000000000000000..f6470c9d443aae53617bfa4f3c0ee0fccb329876
 --- /dev/null
 +++ b/services/core/java/com/android/server/clipboard/KernariumClipboardMonitor.java
-@@ -0,0 +1,813 @@
+@@ -0,0 +1,816 @@
 +// SPDX-License-Identifier: Apache-2.0
 +package com.android.server.clipboard;
 +
@@ -369,7 +369,7 @@ index 0000000000000000000000000000000000000000..a29c33a548dbf3d0e02d4f804007611a
 +
 +                @Override
 +                public void onUserSwitchComplete(int user) {
-+                    mEvents.post(() -> completeSwitch(user, SystemClock.uptimeMillis() + DEADLINE_MS));
++                    mEvents.post(() -> completeSwitch(user, mSession, FIRST_RETRY_MS));
 +                }
 +            }, TAG);
 +        } catch (RemoteException e) {
@@ -396,17 +396,20 @@ index 0000000000000000000000000000000000000000..a29c33a548dbf3d0e02d4f804007611a
 +            mSetupComplete = setupComplete;
 +            mEligibility = eligibility;
 +        }
++        if (users.second != UserHandle.USER_NULL) {
++            completeSwitch(user, mSession, FIRST_RETRY_MS);
++        }
 +        scheduleConnect(FIRST_RETRY_MS);
 +    }
 +
-+    private void completeSwitch(int user, long deadline) {
-+        if (user != mUser) {
++    private void completeSwitch(int user, long session, int delay) {
++        if (user != mUser || session != mSession) {
 +            return;
 +        }
-+        if (mActivity.getCurrentAndTargetUserIds().second != UserHandle.USER_NULL
-+                && SystemClock.uptimeMillis() < deadline) {
++        if (mActivity.getCurrentAndTargetUserIds().second != UserHandle.USER_NULL) {
 +            // UserController calls observers before clearing its target.
-+            mEvents.postDelayed(() -> completeSwitch(user, deadline), 25);
++            mEvents.postDelayed(() -> completeSwitch(user, session,
++                    Math.min(delay * 2, MAX_RETRY_MS)), delay);
 +        } else {
 +            refreshSetup();
 +        }

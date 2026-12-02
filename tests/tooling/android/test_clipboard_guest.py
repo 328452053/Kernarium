@@ -25,7 +25,7 @@ MUTANTS = {
 }
 
 
-MONITOR_SCENARIOS = ('hook', 'reader', 'setup', 'release', 'coalesced', 'off', 'on')
+MONITOR_SCENARIOS = ("reader", "hook", "setup", "release", "coalesced", "off", "on", "switch")
 MONITOR_MUTANTS = {
     "reader-close": ("reader", "monitor", "if (!mReaderStarted)", "if (mReaderStarted)"),
     "hook": ("hook", "bindings", "mKernariumMonitor.changed(clipboard.userId, token);", ""),
@@ -136,7 +136,7 @@ def run_bounded(command: list[str], work: Path) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--fixture", type=Path, default=FIXTURE)
-    parser.add_argument("--mutant", choices=(*MUTANTS, *(mutant for mutant, row in MONITOR_MUTANTS.items() if row[0] in MONITOR_SCENARIOS), *RELAY_MUTANTS))
+    parser.add_argument("--mutant", choices=(*MUTANTS, *MONITOR_MUTANTS, *RELAY_MUTANTS))
     parser.add_argument("--scenario", choices=MONITOR_SCENARIOS)
     parser.add_argument("--topic", type=Path,
                         default=ROUTE / "Clipboard-bridge-the-eligible-foreground-user-in-system_server.patch")
