@@ -11,6 +11,7 @@ from __future__ import annotations
 __import__("sys").dont_write_bytecode = True
 
 import calendar
+from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import ctypes
 import errno
@@ -26,6 +27,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+from threading import Event, local
 import time
 import types
 import unittest
@@ -1614,6 +1616,15 @@ class VerifyInputs(unittest.TestCase):
             self.verify()
         self.assertEqual(sorted(component for component, _ in calls), sorted(inputs.GRAPHICS_COMPONENTS))
         self.assertEqual({fetch for _, fetch in calls}, {False})
+        self.assertFalse((self.root / ".prepare.lock").exists())
+
+    def test_verification_of_a_legacy_cache_refuses_a_new_writer_lock(self) -> None:
+        def start_writer(row, destination, *, fetch=False):
+            (self.root / ".prepare.lock").touch()
+
+        with mock.patch.object(inputs, "fetch_graphics_source", start_writer), \
+                self.assertRaisesRegex(RuntimeError, "input cache changed during verification"):
+            self.verify()
 
     def test_a_changed_root_archive_fails_verification(self) -> None:
         (self.root / "base.tar.zst").write_text("changed")
@@ -1673,11 +1684,11 @@ class PrepareFlow(unittest.TestCase):
         self.enterContext(mock.patch.object(inputs.urllib.request, "urlopen", lambda url, timeout=None: io.BytesIO(self.package)))
         self.enterContext(mock.patch.object(inputs.subprocess, "run", self.prepare_base))
 
-    def prepare_base(self, command, check=False):
+    def prepare_base(self, command, check=False, pass_fds=()):
         """What prepare-base.sh leaves behind: the four files and the digests it recorded for them."""
         self.builder_index_sums = (self.root / command[4] / "debian-inrelease.sha256").read_text()
         for name in inputs.ROOT_FILES:
-            (self.root / name).write_text(f"{name} of the lock\n")
+            (self.root / name).write_text(f"{name} of policy {command[3]}\n")
         if self.record_sums:
             (self.root / ".roots-sums").write_text("".join(
                 f"{hashlib.sha256((self.root / name).read_bytes()).hexdigest()}  {name}\n" for name in inputs.ROOT_FILES))
@@ -1723,10 +1734,10 @@ class PrepareFlow(unittest.TestCase):
         resolver = self.directory / "no-nameserver"
         resolver.touch()
 
-        def check_real_policy(command, *, check):
+        def check_real_policy(command, *, check, pass_fds):
             # A missing nameserver prevents any sudo call if the policy is accepted.
             return self.run_subprocess([*command, str(resolver)], check=check, capture_output=True,
-                                       text=True, timeout=10)
+                                       pass_fds=pass_fds, text=True, timeout=10)
 
         with mock.patch.object(lockfile, "sha256_file", fixture_sha256):
             self.prepare()
@@ -1768,6 +1779,119 @@ class PrepareFlow(unittest.TestCase):
         self.assertEqual(hard_link.read_bytes(), old_sums)
         self.assertEqual(symlink_target.read_bytes(), old_sums)
         self.assertEqual(list(self.root.glob(".inrelease-*")), [])
+
+    def check_concurrent_preparation(self, *, before_checksum_rename: bool) -> None:
+        self.root.mkdir()
+        alias = self.directory / "cache-alias"
+        alias.symlink_to(self.root, target_is_directory=True)
+        first = self.lock
+        second = json.loads(json.dumps(first))
+        second["debian_snapshot"] = "20261126T023159Z"
+        second["debian_inrelease_sha256"]["trixie-updates"] = "4" * 64
+        request = local()
+        original_sha = lockfile.sha256_file
+        original_read_sums = inputs.read_root_sums
+        original_replace = Path.replace
+        first_base_ready = Event()
+        second_checked_cache = Event()
+        first_at_publication = Event()
+        finish_first_roots = Event()
+        finish_second_roots = Event()
+        finish_publication = Event()
+
+        def await_step(event: Event, description: str) -> None:
+            self.assertTrue(event.wait(12), description)
+
+        def fixture_sha(path):
+            if path == inputs.HERE / "sources.json":
+                return hashlib.sha256(json.dumps(request.lock).encode()).hexdigest()
+            return original_sha(path)
+
+        def run(lock, root, *flags):
+            request.lock = lock
+            try:
+                inputs.main(["--root", str(root), *flags])
+            except RuntimeError as error:
+                return str(error)
+            finally:
+                if lock is second and not flags:
+                    second_checked_cache.set()
+
+        def prepare_roots(command, *, check, pass_fds):
+            # Model the builder's policy check, which only rejects a different
+            # policy once both archives exist. Pause A with only its base present.
+            base = self.root / "base.tar.zst"
+            builder = self.root / "builder.tar.zst"
+            if base.exists() and builder.exists():
+                self.assertEqual((self.root / ".roots-policy").read_text().strip(), command[3])
+            if request.lock is first:
+                base.write_text("first base archive\n")
+                first_base_ready.set()
+                await_step(finish_first_roots, "waiting to finish first roots")
+            else:
+                second_checked_cache.set()
+                await_step(finish_second_roots, "waiting to finish second roots")
+            self.prepare_base(command, check=check, pass_fds=pass_fds)
+
+        def pause_first_publication() -> None:
+            first_at_publication.set()
+            await_step(finish_publication, "waiting to publish the first cache")
+
+        def read_sums(root):
+            if not before_checksum_rename and request.lock is first:
+                pause_first_publication()
+            return original_read_sums(root)
+
+        def replace(path, target):
+            if before_checksum_rename and path.name == "debian-inrelease.sha256" and request.lock is first:
+                pause_first_publication()
+            return original_replace(path, target)
+
+        with mock.patch.object(lockfile, "read_lock", lambda: request.lock), \
+                mock.patch.object(lockfile, "sha256_file", fixture_sha), \
+                mock.patch.object(inputs.subprocess, "run", prepare_roots), \
+                mock.patch.object(inputs, "read_root_sums", read_sums), \
+                mock.patch.object(Path, "replace", replace), ThreadPoolExecutor(max_workers=2) as pool:
+            try:
+                first_result = pool.submit(run, first, self.root)
+                await_step(first_base_ready, "waiting for the incomplete first cache")
+                second_result = pool.submit(run, second, alias)
+                await_step(second_checked_cache, "waiting for the second cache check")
+                finish_first_roots.set()
+                await_step(first_at_publication, "waiting for the first publication to pause")
+                if before_checksum_rename:
+                    during_publication = run(first, alias, "--verify")
+                finish_second_roots.set()
+                contender_error = second_result.result(timeout=12)
+                finish_publication.set()
+                self.assertIsNone(first_result.result(timeout=12))
+            finally:
+                finish_first_roots.set()
+                finish_second_roots.set()
+                finish_publication.set()
+
+            request.lock = first
+            policy = inputs.validate_lock(first)
+            receipt = json.loads((self.root / "inputs.json").read_text())
+            sums = self.root / "debian-inrelease.sha256"
+            self.assertEqual(
+                (receipt["policy_sha256"], (self.root / ".roots-policy").read_text().strip(), original_sha(sums)),
+                (policy, policy, hashlib.sha256(inputs.inrelease_sums(first).encode()).hexdigest()),
+                "receipt, roots policy and checksum record must all belong to the first lock")
+            self.assertEqual({key: receipt[key] for key in first}, first, "receipt contains the wrong lock")
+            for name in inputs.ROOT_FILES:
+                self.assertEqual((self.root / name).read_text(), f"{name} of policy {policy}\n")
+            self.assertIsNone(run(first, self.root, "--verify"))
+            self.assertIn("prepared input identities differ", run(second, alias, "--verify"))
+            self.assertIn("input cache is busy", contender_error or "")
+            if before_checksum_rename:
+                self.assertIn("input cache is busy", during_publication or "")
+
+    def test_concurrent_preparation_cannot_mix_roots_before_receipting(self) -> None:
+        self.check_concurrent_preparation(before_checksum_rename=False)
+
+    def test_concurrent_preparation_cannot_mix_checksums_before_rename(self) -> None:
+        self.check_concurrent_preparation(before_checksum_rename=True)
 
     def test_a_root_archive_changed_after_its_digest_was_recorded_is_not_receipted(self) -> None:
         self.after_roots = lambda: (self.root / "base.tar.zst").write_text("replaced")

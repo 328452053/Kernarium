@@ -13,6 +13,8 @@ from __future__ import annotations
 __import__("sys").dont_write_bytecode = True
 
 import argparse
+from contextlib import contextmanager
+import fcntl
 import hashlib
 import json
 import os
@@ -20,6 +22,7 @@ from pathlib import Path
 import platform
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -39,6 +42,37 @@ GRAPHICS_DIRECTORIES = {
     "vulkan-loader": "Vulkan-Loader",
 }
 ROOT_FILES = ("base.tar.zst", "base.packages.tsv", "builder.tar.zst", "builder.packages.tsv")
+
+
+@contextmanager
+def cache_lock(root: Path, *, exclusive: bool):
+    """Serialize preparation and keep verification out of active publication."""
+    lock_path = root / ".prepare.lock"
+    flags = os.O_RDWR | os.O_CREAT if exclusive else os.O_RDONLY
+    try:
+        descriptor = os.open(lock_path, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o644)
+    except FileNotFoundError:
+        if exclusive:
+            raise
+        # A legacy cache has no lock file. Verification must not create one.
+        # Writers create the file before touching the cache and never remove it.
+        yield None
+        if os.path.lexists(lock_path):
+            raise RuntimeError(f"input cache changed during verification; retry: {root}")
+        return
+    except OSError as error:
+        raise RuntimeError(f"cannot open input cache lock: {lock_path}: {error.strerror}") from error
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise RuntimeError(f"input cache lock must be a regular file: {lock_path}")
+        operation = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
+        try:
+            fcntl.flock(descriptor, operation | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuntimeError(f"input cache is busy; retry when it is idle: {root}") from None
+        yield descriptor
+    finally:
+        os.close(descriptor)
 
 
 def sha256(path: Path) -> str:
@@ -239,55 +273,31 @@ def read_root_sums(root: Path) -> dict[str, str]:
     return sums
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--root", required=True, type=Path)
-    parser.add_argument("--verify", action="store_true")
-    parser.add_argument("--no-fetch", action="store_true")
-    parser.add_argument("--validate-lock-only", action="store_true")
-    parser.add_argument("--list-graphics-directories", action="store_true",
-                        help="print the directory of each graphics source the build reads, one per line")
-    args = parser.parse_args()
-    if args.list_graphics_directories:
-        print("\n".join(GRAPHICS_DIRECTORIES[row["component"]] for row in graphics_rows()))
-        return
-    lock = lockfile.read_lock()
-    policy = validate_lock(lock)
-    if args.validate_lock_only:
-        print("Steam x86-64 source lock is valid")
-        return
-    root = args.root.resolve()
-    receipt = root / "inputs.json"
-    if args.verify or args.no_fetch:
-        recorded = json.loads(receipt.read_text())
-        if any(recorded.get(key) != value for key, value in lock.items()):
-            raise RuntimeError("prepared input identities differ from the current lock")
-        if recorded.get("policy_sha256") != policy:
-            raise RuntimeError("prepared input policy differs; run preparation with the current lock")
-        recorded_digests = {entry["file"]: entry["sha256"] for entry in recorded["payloads"]}
-        for _, path, digest, _ in payload_specs(root, lock):
-            if recorded_digests.get(str(path)) != digest:
-                raise RuntimeError(f"prepared payload receipt differs from the lock: {path.name}")
-        for name in ROOT_FILES:
-            if str(root / name) not in recorded_digests:
-                raise RuntimeError(f"prepared payload receipt is missing: {name}")
-        for entry in recorded["payloads"]:
-            path = Path(entry["file"])
-            if not path.is_relative_to(root):
-                raise RuntimeError("prepared payload is outside the input root")
-            download(entry["url"], path, entry["sha256"], fetch=False)
-        verify_installer(root, lock)
-        for row in graphics_rows():
-            fetch_graphics_source(row, root / "graphics-sources" / GRAPHICS_DIRECTORIES[row["component"]],
-                                  fetch=False)
-        print(f"Verified Steam x86-64 build inputs: {root}")
-        return
-    if platform.system() != "Linux" or platform.machine() != "x86_64":
-        raise RuntimeError("Steam x86-64 preparation requires native x86-64 Linux")
-    missing = [tool for tool in HOST_TOOLS if shutil.which(tool) is None]
-    if missing:
-        raise RuntimeError(f"the build host lacks: {', '.join(missing)}")
-    root.mkdir(parents=True, exist_ok=True)
+def verify_inputs(root: Path, lock: dict, policy: str) -> None:
+    recorded = json.loads((root / "inputs.json").read_text())
+    if any(recorded.get(key) != value for key, value in lock.items()):
+        raise RuntimeError("prepared input identities differ from the current lock")
+    if recorded.get("policy_sha256") != policy:
+        raise RuntimeError("prepared input policy differs; run preparation with the current lock")
+    recorded_digests = {entry["file"]: entry["sha256"] for entry in recorded["payloads"]}
+    for _, path, digest, _ in payload_specs(root, lock):
+        if recorded_digests.get(str(path)) != digest:
+            raise RuntimeError(f"prepared payload receipt differs from the lock: {path.name}")
+    for name in ROOT_FILES:
+        if str(root / name) not in recorded_digests:
+            raise RuntimeError(f"prepared payload receipt is missing: {name}")
+    for entry in recorded["payloads"]:
+        path = Path(entry["file"])
+        if not path.is_relative_to(root):
+            raise RuntimeError("prepared payload is outside the input root")
+        download(entry["url"], path, entry["sha256"], fetch=False)
+    verify_installer(root, lock)
+    for row in graphics_rows():
+        fetch_graphics_source(row, root / "graphics-sources" / GRAPHICS_DIRECTORIES[row["component"]],
+                              fetch=False)
+
+
+def prepare_inputs(root: Path, lock: dict, policy: str, descriptor: int) -> None:
     recorded = dict(lock)
     recorded["policy_sha256"] = policy
     recorded["payloads"] = [download(url, path, digest, size=size)
@@ -305,14 +315,48 @@ def main() -> None:
     with tempfile.TemporaryDirectory(prefix=".inrelease-", dir=root) as scratch:
         pending_sums = Path(scratch) / "debian-inrelease.sha256"
         pending_sums.write_text(inrelease_sums(lock))
+        # The root builder keeps the lock if this process exits before it does.
         subprocess.run(["bash", str(HERE / "prepare-base.sh"), str(root), policy, pending_sums.parent.name],
-                       check=True)
+                       check=True, pass_fds=(descriptor,))
         # Only roots whose digests prepare-base.sh recorded when it made them are receipted.
         sums = read_root_sums(root)
         for name in ROOT_FILES:
             recorded["payloads"].append(download("prepared:debian-trixie-amd64", root / name, sums[name]))
-        receipt.write_text(json.dumps(recorded, indent=2) + "\n")
+        (root / "inputs.json").write_text(json.dumps(recorded, indent=2) + "\n")
         pending_sums.replace(root / pending_sums.name)
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", required=True, type=Path)
+    parser.add_argument("--verify", action="store_true")
+    parser.add_argument("--no-fetch", action="store_true")
+    parser.add_argument("--validate-lock-only", action="store_true")
+    parser.add_argument("--list-graphics-directories", action="store_true",
+                        help="print the directory of each graphics source the build reads, one per line")
+    args = parser.parse_args(argv)
+    if args.list_graphics_directories:
+        print("\n".join(GRAPHICS_DIRECTORIES[row["component"]] for row in graphics_rows()))
+        return
+    lock = lockfile.read_lock()
+    policy = validate_lock(lock)
+    if args.validate_lock_only:
+        print("Steam x86-64 source lock is valid")
+        return
+    root = args.root.resolve()
+    if args.verify or args.no_fetch:
+        with cache_lock(root, exclusive=False):
+            verify_inputs(root, lock, policy)
+        print(f"Verified Steam x86-64 build inputs: {root}")
+        return
+    if platform.system() != "Linux" or platform.machine() != "x86_64":
+        raise RuntimeError("Steam x86-64 preparation requires native x86-64 Linux")
+    missing = [tool for tool in HOST_TOOLS if shutil.which(tool) is None]
+    if missing:
+        raise RuntimeError(f"the build host lacks: {', '.join(missing)}")
+    root.mkdir(parents=True, exist_ok=True)
+    with cache_lock(root, exclusive=True) as descriptor:
+        prepare_inputs(root, lock, policy, descriptor)
     print(f"Prepared Steam x86-64 build inputs: {root}")
 
 

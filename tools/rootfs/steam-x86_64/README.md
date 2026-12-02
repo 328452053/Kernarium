@@ -46,6 +46,9 @@ the lock, the package lists, `prepare-base.sh`, `run-in-root.sh` and
 `steam_inputs.py`. `prepare-inputs.py --root PATH --verify` (or `--no-fetch`)
 re-hashes every prepared payload and reads every prepared source without the
 network, and reports what is missing.
+Preparation takes an exclusive lock on the resolved input cache and fails
+immediately when it is busy. Verification uses the existing cache lock in
+shared, read-only mode to avoid reading an in-progress publication.
 
 The lock pins each Debian suite's signed `InRelease` by SHA-256.
 `prepare-inputs.py` requires APT to verify the signatures and checks the
