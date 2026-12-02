@@ -689,7 +689,13 @@ struct StylusGuestTests {
                 try await play("resign active", variant, rig) { _ in
                     let center = NotificationCenter.default
                     center.post(name: UIApplication.willResignActiveNotification, object: UIApplication.shared)
-                    try await Task.sleep(for: .milliseconds(1500))
+                    // UIKit may still report a hover change after the resign: the
+                    // application is not the active one, so it goes nowhere.
+                    rig.run.perform(.hover(Self.pose(21000, distance: 0.3)))
+                    try await Task.sleep(for: .milliseconds(200))
+                    #expect(state.phase == .out, "resign active: a hover change after the resign took the guest: \(state.phase)")
+                    rig.run.perform(.hoverEnd)
+                    try await Task.sleep(for: .milliseconds(1300))
                     center.post(name: UIApplication.didBecomeActiveNotification, object: UIApplication.shared)
                     #expect(await eventually { state.isActive }, "resign active: the stylus stayed inactive")
                 }
@@ -699,7 +705,20 @@ struct StylusGuestTests {
                     Self.leave()
                     try await Task.sleep(for: .seconds(8))
                     Self.returnToForeground()
+                    // The application is back and the guest's resume may not have
+                    // run: its input ring is off until then, and a stroke drawn
+                    // now would be discarded with it. The stylus is open only
+                    // while the guest is awake, and a stroke before that is
+                    // nobody's.
+                    let early = state.isActive
+                    #expect(!early || runtime.pause.guestIsAwake, "return: the stylus is open while the guest is not awake")
+                    if !early {
+                        rig.run.perform(.down(Self.pose(15000, force: 0.5)))
+                        rig.run.perform(.up(nil))
+                        #expect(state.phase == .out, "return: a stroke before the guest was awake took the stylus: \(state.phase)")
+                    }
                     #expect(await eventually(seconds: 60) { state.isActive }, "return: the stylus stayed inactive")
+                    #expect(runtime.pause.guestIsAwake, "return: the stylus is open while the guest is not awake")
                     #expect(await guestAnswers(operations), "return: the guest does not answer")
                 }
             }

@@ -225,6 +225,8 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
     /// Which touches are the stylus's; see `stylus`.
     private var stylusRouting = GuestStylusRouting<ObjectIdentifier>()
     private var stylusOwner: GuestStylusState.Owner?
+    /// The mapping the Pencil's samples were last read through (`checkStylusMapping`).
+    private var stylusMapping: GuestPointerMapping?
     private var stylusHoverRecognizer: UIHoverGestureRecognizer?
     private var pencilInteraction: UIPencilInteraction?
     private var stylusObservers: [NSObjectProtocol] = []
@@ -318,6 +320,7 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
         super.layoutSubviews()
         directTouchElement?.accessibilityFrameInContainerSpace = bounds
         reportLayout()
+        checkStylusMapping()
         pointerStyleDidChange()
     }
 
@@ -372,6 +375,8 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
             width: CGFloat(width),
             height: CGFloat(height)
         )
+        // The release above is the change's: the new mapping is the baseline.
+        stylusMapping = pointerMapping()
     }
 
     func applyAccessibility(_ accessibility: GuestDisplayAccessibility?) {
@@ -888,7 +893,21 @@ extension GuestMetalView {
             altitude: Double(touch.altitudeAngle), azimuthX: Double(azimuth.dx), azimuthY: Double(azimuth.dy))
     }
 
+    /// A host-only change of the view (a resize with the guest's display as it
+    /// was, a window that is widened) changes where a point of the view lies on
+    /// the display without a guest-size notice, which a display change is the
+    /// only other cause of. What the Pencil held was drawn through the old
+    /// mapping, so it ends here, and the touch it belonged to is retired through
+    /// its end like any forced release's.
+    fileprivate func checkStylusMapping() {
+        guard stylus != nil else { return }
+        let mapping = pointerMapping()
+        if let before = stylusMapping, before != mapping { releaseStylus() }
+        stylusMapping = mapping
+    }
+
     fileprivate func stylusTouchBegan(_ touch: UITouch) {
+        checkStylusMapping()
         guard let stylus, let stylusOwner, let pose = pencilPose(touch) else { return }
         stylus.touchBegan(stylusOwner, touch: ObjectIdentifier(touch), pose: pose)
     }
@@ -896,6 +915,7 @@ extension GuestMetalView {
     /// One pose for each of UIKit's coalesced samples, and the touch's own when
     /// it is not the last of them.
     fileprivate func stylusTouchMoved(_ touch: UITouch, _ event: UIEvent?) {
+        checkStylusMapping()
         guard let stylus, let stylusOwner else { return }
         var poses = (event?.coalescedTouches(for: touch) ?? []).compactMap { pencilPose($0) }
         if let current = pencilPose(touch) {
@@ -908,6 +928,7 @@ extension GuestMetalView {
     }
 
     fileprivate func stylusTouchEnded(_ touch: UITouch) {
+        checkStylusMapping()
         guard let stylus, let stylusOwner else { return }
         stylus.touchEnded(stylusOwner, touch: ObjectIdentifier(touch), pose: pencilPose(touch))
     }
@@ -972,6 +993,7 @@ extension GuestMetalView {
     }
 
     @objc fileprivate func pencilHovered(_ recognizer: UIHoverGestureRecognizer) {
+        checkStylusMapping()
         guard let stylus, let stylusOwner else { return }
         switch recognizer.state {
         case .began, .changed:

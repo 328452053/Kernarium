@@ -428,7 +428,11 @@ final class LiveRuntime: RuntimeDriver {
         // A listener that was lost while the guest slept is opened again once
         // the guest is awake, which is later than the application's
         // activation.
-        pause.onGuestAwake = { [weak self] in self?.model?.reopenAdbListenerIfLost() }
+        pause.onGuestAwake = { [weak self] in
+            self?.model?.reopenAdbListenerIfLost()
+            // The guest's input runs again: the Pencil may begin.
+            self?.updateKeyboardMouse()
+        }
         // The boot screen counts a start by the guest's running time, not by
         // the wall clock: neither a span in the background nor a correction of
         // the date moves it.
@@ -1793,9 +1797,14 @@ final class LiveRuntime: RuntimeDriver {
         keyboardMouse.update(
             running: runActive && inputRunReady, foreground: active && !holdsGuestStill,
             overlaid: !(model?.guestHasKeys ?? true))
-        // The Pencil reaches the guest on the same terms; going without them
-        // lets go of what it held.
-        stylus?.isActive = runActive && inputRunReady && active && !holdsGuestStill && (model?.guestHasKeys ?? true)
+        // The Pencil reaches the guest on the same terms, and only once the guest
+        // is awake: a resume that has not run yet leaves its input ring disabled,
+        // which discards a stroke drawn meanwhile. Going without them lets go of
+        // what it held.
+        stylus?.isActive = GuestStylusAdmission(
+            runIsLive: runActive && inputRunReady, applicationIsActive: active, guestIsAwake: pause.guestIsAwake,
+            heldElsewhere: holdsGuestStill || !(model?.guestHasKeys ?? true)
+        ).isOpen
     }
 
     /// A sheet, an alert, Settings or the share sheet over the guest takes the
@@ -2363,6 +2372,8 @@ final class LiveRuntime: RuntimeDriver {
         edges.foreground()
         // A Picture in Picture window that is still up has done its work.
         pause.didBecomeActive()
+        // Whether the guest is awake is the pause's to say, after its edges.
+        updateKeyboardMouse()
         let free = freeSpace()
         model.host.freeStorageBytes = free
         // A guest paused for space waits for the person, who may have made

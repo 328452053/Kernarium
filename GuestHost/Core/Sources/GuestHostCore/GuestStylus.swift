@@ -208,7 +208,13 @@ public final class GuestStylusState {
     public func touchBegan(_ owner: Owner, touch identity: AnyHashable, pose: GuestStylusPose) {
         guard owns(owner), isActive, touch == nil, !staleTouches.contains(identity) else { return }
         touch = identity
-        guard let pose = valid(pose), pose.inside else { return }
+        guard let pose = valid(pose), pose.inside else {
+            // The tip came down where the guest has no display: the hover it
+            // held ends here, since the hover's own end is dropped while a
+            // touch is tracked and this touch never makes contact to lift.
+            endHover()
+            return
+        }
         beginContact(pose)
     }
 
@@ -277,9 +283,10 @@ public final class GuestStylusState {
     public func hoverEnded(_ owner: Owner) {
         guard owns(owner) else { return }
         hoverActive = false
-        guard isActive, touch == nil, phase == .hover else { return }
-        sendOut()
-        phase = .out
+        // Only a guest contact holds the hover's end back (the lift decides
+        // then); a hover the guest still shows ends with UIKit's.
+        guard isActive, phase == .hover else { return }
+        endHover()
     }
 
     // MARK: Interactions
@@ -317,6 +324,13 @@ public final class GuestStylusState {
     }
 
     // MARK: Transitions
+
+    /// A hover the guest holds ends: proximity out at its last position.
+    private func endHover() {
+        guard phase == .hover else { return }
+        sendOut()
+        phase = .out
+    }
 
     private func beginContact(_ pose: GuestStylusPose) {
         latchedEraser = eraserMode
@@ -420,6 +434,36 @@ public final class GuestStylusState {
         if pose.force == 0, !sawForce { return (0, true) }
         if pose.force > 0 { sawForce = true }
         return (min(max(pose.force / pose.maximumForce, 0), 1), false)
+    }
+}
+
+/// When the display is open to a fresh Pencil interaction, as both applications
+/// decide it (`GuestStylusState.isActive`). Every term must hold: a stroke the
+/// guest cannot take is not begun, since the guest's input ring discards what
+/// was queued before it runs again (a resume that has not run yet), and what
+/// the display held when a term fails is released.
+public struct GuestStylusAdmission: Equatable, Sendable {
+    /// A run is in front and its input devices exist: not before the first
+    /// boot is ready, between two boots, or after the run.
+    public var runIsLive: Bool
+    /// The application is the active one: not from its resigning to its next
+    /// activation, whatever UIKit still says of a hover meanwhile.
+    public var applicationIsActive: Bool
+    /// The guest is awake: no resume is under way, so its input runs.
+    public var guestIsAwake: Bool
+    /// Something else holds the guest still or covers its display: a pause
+    /// for want of space, a sheet over it.
+    public var heldElsewhere: Bool
+
+    public init(runIsLive: Bool, applicationIsActive: Bool, guestIsAwake: Bool, heldElsewhere: Bool) {
+        self.runIsLive = runIsLive
+        self.applicationIsActive = applicationIsActive
+        self.guestIsAwake = guestIsAwake
+        self.heldElsewhere = heldElsewhere
+    }
+
+    public var isOpen: Bool {
+        runIsLive && applicationIsActive && guestIsAwake && !heldElsewhere
     }
 }
 

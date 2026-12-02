@@ -248,6 +248,57 @@ struct GuestStylusTransitionTests {
         #expect(shapes(run.taken()) == [.out])
     }
 
+    @Test func aTouchThatBeginsBesideTheDisplayEndsTheHoverTheGuestHeldWhateverOrderUIKitEndsThem() {
+        // The hover is inside, the tip comes down in the letterbox (or at a
+        // position that is not a number) and UIKit ends the hover and the
+        // touch in either order, the touch by an end or by a cancel: the
+        // guest's proximity ends once, with the touch's beginning.
+        for position in [pose(0, 200, inside: false), pose(.nan, 100), pose(100, .infinity)] {
+            for hoverEndsFirst in [true, false] {
+                for cancelled in [false, true] {
+                    let name = "position \(position.x),\(position.y), hover first \(hoverEndsFirst), cancelled \(cancelled)"
+                    let run = Run()
+                    run.state.hoverChanged(run.owner, pose: pose(100, 100))
+                    #expect(shapes(run.taken()) == [.hover], "\(name)")
+                    run.state.touchBegan(run.owner, touch: finger, pose: position)
+                    #expect(shapes(run.taken()) == [.out], "\(name): the hover went on after the touch began")
+                    func endHover() { run.state.hoverEnded(run.owner) }
+                    func endTouch() {
+                        if cancelled {
+                            run.state.touchCancelled(run.owner, touch: finger)
+                        } else {
+                            run.state.touchEnded(run.owner, touch: finger, pose: position)
+                        }
+                    }
+                    if hoverEndsFirst {
+                        endHover()
+                        endTouch()
+                    } else {
+                        endTouch()
+                        endHover()
+                    }
+                    #expect(run.taken().isEmpty, "\(name): a second proximity out")
+                    #expect(run.state.phase == .out, "\(name)")
+                    #expect(!run.state.hoverActive, "\(name)")
+                    // The Pencil is usable again.
+                    run.state.hoverChanged(run.owner, pose: pose(100, 100))
+                    #expect(shapes(run.taken()) == [.hover], "\(name)")
+                }
+            }
+        }
+    }
+
+    @Test func aHoverThatContinuesAfterATouchBesideTheDisplayEntersAgainWithTheNextChange() {
+        let run = Run()
+        run.state.hoverChanged(run.owner, pose: pose(100, 100))
+        run.state.touchBegan(run.owner, touch: finger, pose: pose(0, 200, inside: false))
+        run.state.touchEnded(run.owner, touch: finger, pose: pose(0, 200, inside: false))
+        _ = run.taken()
+        #expect(run.state.hoverActive)
+        run.state.hoverChanged(run.owner, pose: pose(120, 100))
+        #expect(shapes(run.taken()) == [.hover])
+    }
+
     @Test func aLateHoverInContactIsDroppedAndNotedSoTheLiftGoesToHover() {
         let run = Run()
         run.state.touchBegan(run.owner, touch: finger, pose: pose(100, 100))
@@ -627,6 +678,66 @@ struct GuestStylusTransitionTests {
         run.state.isActive = true
         run.state.hoverChanged(run.owner, pose: pose(100, 100))
         #expect(shapes(run.taken()) == [.hover])
+    }
+
+    // MARK: When the display is open
+
+    @Test func theDisplayIsOpenExactlyWhileEveryTermHolds() {
+        for bits in 0..<16 {
+            let terms = GuestStylusAdmission(
+                runIsLive: bits & 1 != 0, applicationIsActive: bits & 2 != 0, guestIsAwake: bits & 4 != 0,
+                heldElsewhere: bits & 8 != 0)
+            #expect(terms.isOpen == (bits == 7), "terms \(bits)")
+        }
+    }
+
+    @Test func aStrokeDrawnWhileTheGuestIsStillResumingIsNotBegunAndTheNextOneIs() {
+        func open(awake: Bool, active: Bool = true) -> Bool {
+            GuestStylusAdmission(
+                runIsLive: true, applicationIsActive: active, guestIsAwake: awake, heldElsewhere: false
+            ).isOpen
+        }
+        let run = Run()
+        run.state.isActive = open(awake: true)
+        run.state.hoverChanged(run.owner, pose: pose(100, 100))
+        _ = run.taken()
+        // The application leaves and returns: the resume has not run yet.
+        run.state.isActive = open(awake: true, active: false)
+        #expect(shapes(run.taken()) == [.out])
+        run.state.isActive = open(awake: false)
+        #expect(!run.state.isActive)
+        // The person draws and lifts at once: nothing reaches the guest, and
+        // UIKit's hover callbacks leave no state behind.
+        run.state.hoverChanged(run.owner, pose: pose(100, 100))
+        run.state.touchBegan(run.owner, touch: finger, pose: pose(100, 100))
+        run.state.touchMoved(run.owner, touch: finger, poses: [pose(110, 100)])
+        run.state.touchEnded(run.owner, touch: finger, pose: pose(110, 100))
+        run.state.hoverEnded(run.owner)
+        #expect(run.taken().isEmpty)
+        #expect(run.state.phase == .out)
+        // The guest is awake: the next stroke goes through.
+        run.state.isActive = open(awake: true)
+        run.state.touchBegan(run.owner, touch: other, pose: pose(100, 100))
+        run.state.touchEnded(run.owner, touch: other, pose: pose(100, 100))
+        #expect(shapes(run.taken()) == [.touch, .out])
+    }
+
+    @Test func aHoverChangeThatArrivesAfterTheApplicationResignedIsDropped() {
+        let run = Run()
+        run.state.hoverChanged(run.owner, pose: pose(100, 100))
+        _ = run.taken()
+        // The application resigns: the release, then UIKit's late callbacks.
+        run.state.isActive = GuestStylusAdmission(
+            runIsLive: true, applicationIsActive: false, guestIsAwake: true, heldElsewhere: false
+        ).isOpen
+        #expect(shapes(run.taken()) == [.out])
+        run.state.hoverChanged(run.owner, pose: pose(110, 100))
+        run.state.hoverChanged(run.owner, pose: pose(120, 100, distance: 0.2))
+        run.state.doubleTap(run.owner, action: .application)
+        run.state.squeeze(run.owner, phase: .began, action: .application)
+        #expect(run.taken().isEmpty)
+        #expect(run.state.phase == .out)
+        #expect(!run.state.button)
     }
 
     @Test func aRunThatBeginsReleasesWhatWasHeld() {

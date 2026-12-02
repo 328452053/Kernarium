@@ -168,6 +168,11 @@ struct ContentView: View {
             framebufferKeyboardVisible = false
             serialConsole.resignFirstResponder()
         }
+        .onChange(of: guestViewMode) { _, mode in
+            // The serial console covers the display: nothing the Pencil held
+            // on it goes on, and UIKit may not say that it ended.
+            if mode != .framebuffer { launcher.stylus?.release() }
+        }
         .onChange(of: launcher.phase) { _, phase in
             GuestPictureInPicture.shared.guestRunningChanged(phase == .running)
             // Nothing is left to type into, and the keyboard would cover
@@ -904,6 +909,11 @@ final class EmulatorLauncher: ObservableObject, SpaceRun {
     let stylus: GuestStylusState?
     /// The guest is paused for space, so no Pencil reaches it.
     private var stylusHeld = false
+    /// The application is the active one: from its resigning to its next
+    /// activation no Pencil begins, whatever UIKit still says of a hover.
+    private var applicationActive: Bool
+    private let session: BackgroundSession
+    private var stylusObservers: [NSObjectProtocol] = []
 
     /// Kernarium's one switch: native, or one guest pixel to a point.
     var displayScale: GuestDisplayScale { configuration.retinaMode ? .native : .points }
@@ -916,10 +926,18 @@ final class EmulatorLauncher: ObservableObject, SpaceRun {
         },
         space: (() -> GuestSpacePause)? = nil,
         deliverStop: (@MainActor (RunStop) -> Void)? = nil,
-        stopRuntime: GuestStopDelivery.Runtime = .loader
+        stopRuntime: GuestStopDelivery.Runtime = .loader,
+        hasStylusDevice: Bool? = nil,
+        applicationActive: Bool? = nil,
+        session: BackgroundSession? = nil
     ) {
         self.configuration = configuration
-        stylus = UIDevice.current.userInterfaceIdiom == .pad ? GuestStylusState.forRuntime() : nil
+        // An iPad's own Apple Pencil, and not the iPad app on a Mac or on a
+        // Vision Pro (`GuestApplicationHost.hasStylusDevice`).
+        stylus = (hasStylusDevice ?? GuestApplicationHost.systemHasStylusDevice)
+            ? GuestStylusState.forRuntime() : nil
+        self.applicationActive = applicationActive ?? (UIApplication.shared.applicationState == .active)
+        self.session = session ?? .shared
         // Nothing reaches the guest's stylus before a run is in front.
         stylus?.isActive = false
         self.freeSpace = freeSpace
@@ -927,6 +945,22 @@ final class EmulatorLauncher: ObservableObject, SpaceRun {
         self.deliverStop = deliverStop ?? {
             GuestPersistence.shared.deliverStop($0, runtime: stopRuntime)
         }
+        observeStylusConditions()
+    }
+
+    /// What the Pencil's terms follow: the application's activation and the
+    /// resume of a quiesced guest.
+    private func observeStylusConditions() {
+        guard stylus != nil else { return }
+        stylusObservers = [
+            (UIApplication.willResignActiveNotification, false),
+            (UIApplication.didBecomeActiveNotification, true),
+        ].map { name, active in
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.applicationActiveChanged(active) }
+            }
+        }
+        session.resumeDidChange = { [weak self] in self?.updateStylus() }
     }
 
     // MARK: SpaceRun
@@ -1173,10 +1207,21 @@ final class EmulatorLauncher: ObservableObject, SpaceRun {
         print("Kernarium: runtime returned \(result)")
     }
 
-    /// The Pencil reaches the guest while it runs and is neither between two
-    /// boots nor paused for space; going without lets go of what it held.
+    /// The Pencil reaches the guest while it runs, the application is active
+    /// and the guest is awake, and it is neither between two boots nor paused
+    /// for space; going without lets go of what it held. A guest being
+    /// resumed has its input ring off until the resume has run: a stroke
+    /// begun meanwhile would be discarded with it.
     private func updateStylus() {
-        stylus?.isActive = phase == .running && !restarting && !stylusHeld
+        stylus?.isActive = GuestStylusAdmission(
+            runIsLive: phase == .running && !restarting, applicationIsActive: applicationActive,
+            guestIsAwake: !session.isResumingGuest, heldElsewhere: stylusHeld
+        ).isOpen
+    }
+
+    func applicationActiveChanged(_ active: Bool) {
+        applicationActive = active
+        updateStylus()
     }
 
     func spacePauseChanged(_ paused: Bool) {
