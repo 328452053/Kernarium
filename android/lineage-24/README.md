@@ -474,7 +474,7 @@ render target or overlay usage) with the four-byte X format, since the host has
 no 24-bit pixel format, and reports every 24-bit buffer that the CPU, a camera
 or a video codec touches as unsupported (`kernarium_ahb_rgb888`). The guest
 Vulkan driver refuses such a buffer, since the renderer has no 24-bit image: its
-image-format query and its hardware-buffer properties say so.
+image-format query and its hardware-buffer format properties say so.
 
 ## Hardware video encoding and decoding
 
