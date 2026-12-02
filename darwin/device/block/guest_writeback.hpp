@@ -29,7 +29,8 @@ struct GuestSysctlArgument final {
  * every guest from the first instruction of its boot and need no image or
  * kernel change; the kernel applies `sysctl.*` arguments before it runs init.
  * The journal's own five-second commit interval is a separate bound and is
- * left as it is. A caller that names one of these keys keeps its own value
+ * left as it is. A caller that names one of these keys, in any word of the
+ * kernel's command line ahead of a `--`, keeps its own value
  * (`uml::emulator::prepare_emulator_options`). */
 inline constexpr std::array<GuestSysctlArgument, 2> guest_writeback_arguments{{
 	{"sysctl.vm.dirty_expire_centisecs=", "200"},
