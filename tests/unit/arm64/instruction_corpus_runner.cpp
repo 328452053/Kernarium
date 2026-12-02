@@ -1184,9 +1184,14 @@ struct V2Counts final {
    * entry state does not explain is not design. */
   [[nodiscard]] bool by_design(const arm64::CpuState &entry) const noexcept {
     const bool sme = (entry.svcr & arm64::svcr_mask) != 0U;
-    return handed_refused == 0U && handed_step == 0U && handed_trap == 0U &&
-           handed_cached == 0U && handed_zero_length == 0U &&
-           handed_sme != 0U && sme;
+    return !unexplained_handoff() && handed_sme != 0U && sme;
+  }
+  /* Whether any word went to the legacy backend for a reason that is no
+   * mode of the guest: of a program whose every word lowers, that is v2
+   * declining one it should run, whatever a later word's unit did. */
+  [[nodiscard]] bool unexplained_handoff() const noexcept {
+    return handed_refused != 0U || handed_step != 0U || handed_trap != 0U ||
+           handed_cached != 0U || handed_zero_length != 0U;
   }
   [[nodiscard]] V2Counts since(const V2Counts &before) const noexcept {
     return {units_compiled - before.units_compiled,
@@ -1267,10 +1272,19 @@ struct V2Counts final {
   then_declined.handed_zero_length = 1;
   V2Counts trap_declined = streaming;
   trap_declined.handed_trap = 1;
+  /* An exact FADD of an enabled trap handed to the legacy backend and the
+   * SVC behind it run as a unit: the unit does not excuse the handoff. */
+  V2Counts mixed;
+  mixed.units_entered = 1;
+  mixed.handed_trap = 1;
+  V2Counts clean;
+  clean.units_entered = 1;
   return streaming.by_design(streaming_entry) &&
          !then_declined.by_design(streaming_entry) &&
          !trap_declined.by_design(streaming_entry) &&
-         !streaming.by_design(arm64::CpuState{});
+         !streaming.by_design(arm64::CpuState{}) &&
+         mixed.unexplained_handoff() && !clean.unexplained_handoff() &&
+         !streaming.unexplained_handoff();
 }
 
 struct Outcome final {
@@ -2451,6 +2465,21 @@ private:
         if (::uml::cpu::arm64::jit::v2::lowers(program.entry_word)) {
           if (seen.units_entered != 0U) {
             ++counts_.v2_entry_entered;
+            /* A later word's unit excuses no handoff of a program that has
+             * no word v2 declines by design. */
+            if (lowered_words == program.words.size() &&
+                seen.unexplained_handoff() && !failure.has_value()) {
+              v2_not_run = true;
+              failure = "v2 handed a word it lowers to the legacy backend "
+                        "(zero-length " +
+                        std::to_string(seen.handed_zero_length) +
+                        ", refused " + std::to_string(seen.handed_refused) +
+                        ", step " + std::to_string(seen.handed_step) +
+                        ", trap " + std::to_string(seen.handed_trap) +
+                        ", cached legacy " +
+                        std::to_string(seen.handed_cached) + ") and ran " +
+                        std::to_string(seen.units_entered) + " units";
+            }
           } else if (seen.by_design(*initial)) {
             ++counts_.v2_entry_by_design;
           } else if (!failure.has_value()) {
@@ -3394,8 +3423,8 @@ int main(int argc, char **argv) {
     if (options->inject)
       return inject_faults(corpus, *options, records) ? 0 : 1;
     if (options->run_jit_v2 && !by_design_excuses_no_zero_length_handoff()) {
-      std::fprintf(stderr, "jit-v2 lane: a zero-length handoff after an SME "
-                           "dispatch is excused\n");
+      std::fprintf(stderr, "jit-v2 lane: a handoff the entry state does not "
+                           "explain is excused\n");
       return 1;
     }
     /* The v2 lane runs beside the legacy JIT's, two live executors. */
