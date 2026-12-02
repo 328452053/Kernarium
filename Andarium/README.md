@@ -255,7 +255,9 @@ controls are gated on runtime `Capabilities`.
   lock. Lock, re-seal and Erase each write `keystore-journal.json` first
   (objects owned, referenced and retired), and launch recovery rolls an
   unfinished one forward or back by name and header, never deleting a file
-  that names another store or generation.
+  that names another store or generation. The macOS Android launcher and
+  `tools/boot_android.py` refuse such a folder
+  ([block devices](../darwin/device/block/README.md#folders-locked-with-andariums-key-store)).
 - **Release notes.** Stored in `Shared/WhatsNew.json` and
   `Localization/WhatsNew.xcstrings` (`WhatsNewRules`, `WhatsNewStore`). Home
   shows a launch-limited ribbon for eligible device/feature entries up to the

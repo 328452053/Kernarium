@@ -327,6 +327,136 @@ bool bluetoothFileMayBeWritten(const std::filesystem::path &file)
 
 namespace {
 
+/* No record of the tools is larger than this; a larger file is not looked at. */
+constexpr std::size_t maximumStateSize = 64U * 1024U;
+
+bool isKeyStoreName(std::string_view name)
+{
+	std::string lowered{name};
+	std::transform(lowered.begin(), lowered.end(), lowered.begin(),
+		       [](char letter) {
+			       return letter >= 'A' && letter <= 'Z' ?
+					      static_cast<char>(letter + ('a' - 'A')) :
+					      letter;
+		       });
+	return lowered == keyStoreIndexFileName ||
+	       lowered.starts_with(keyStoreFilePrefix);
+}
+
+bool isJsonSpace(char letter) noexcept
+{
+	return letter == ' ' || letter == '\t' || letter == '\n' ||
+	       letter == '\r';
+}
+
+/* Whether the JSON object `text` has the number 3 as its top-level member
+ * `schema`. Nothing else about the text is checked; a key is compared as it is
+ * written, and strings and nested values are only walked past. */
+bool declaresSchema3(std::string_view text) noexcept
+{
+	std::size_t at = 0;
+	int depth = 0;
+	for (; at < text.size(); ++at) {
+		const char letter = text[at];
+		if (letter == '{' || letter == '[') {
+			++depth;
+			continue;
+		}
+		if (letter == '}' || letter == ']') {
+			--depth;
+			continue;
+		}
+		if (letter != '"')
+			continue;
+		const std::size_t begin = ++at;
+		while (at < text.size() && text[at] != '"')
+			at += text[at] == '\\' ? 2U : 1U;
+		if (at >= text.size())
+			return false;
+		/* A member name is the only string that a colon follows. */
+		std::size_t after = at + 1U;
+		while (after < text.size() && isJsonSpace(text[after]))
+			++after;
+		if (depth != 1 || after >= text.size() || text[after] != ':' ||
+		    text.substr(begin, at - begin) != "schema")
+			continue;
+		++after;
+		while (after < text.size() && isJsonSpace(text[after]))
+			++after;
+		if (after >= text.size() || text[after] != '3')
+			return false;
+		++after;
+		const char next = after < text.size() ? text[after] : ',';
+		return !((next >= '0' && next <= '9') || next == '.' ||
+			 next == 'e' || next == 'E');
+	}
+	return false;
+}
+
+/* The tools' record beside the disk, or nothing when it is not there, is no
+ * regular file, is too large or cannot be read: those are not a record of
+ * schema 3. */
+std::optional<std::string> readStateText(const std::filesystem::path &file)
+{
+	/* A pipe with no writer does not block (O_NONBLOCK) and is no regular
+	 * file; a link is followed, as the tools follow it. */
+	const int descriptor =
+		open(file.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+	if (descriptor < 0)
+		return std::nullopt;
+	Descriptor guard{descriptor};
+	struct stat details {};
+	if (fstat(descriptor, &details) != 0 || !S_ISREG(details.st_mode))
+		return std::nullopt;
+	std::string text;
+	std::array<char, 512> chunk{};
+	for (;;) {
+		const auto count = read(descriptor, chunk.data(), chunk.size());
+		if (count < 0 && errno == EINTR)
+			continue;
+		if (count < 0)
+			return std::nullopt;
+		if (count == 0)
+			return text;
+		text.append(chunk.data(), static_cast<std::size_t>(count));
+		if (text.size() > maximumStateSize)
+			return std::nullopt;
+	}
+}
+
+} // namespace
+
+std::optional<std::string> keyStoreRefusal(
+	const std::filesystem::path &dataDisk)
+{
+	const auto folder = dataDisk.has_parent_path() ?
+				    dataDisk.parent_path() :
+				    std::filesystem::path{"."};
+	std::error_code error;
+	std::filesystem::directory_iterator entry{folder, error};
+	const std::filesystem::directory_iterator end;
+	if (error == std::errc::no_such_file_or_directory ||
+	    error == std::errc::not_a_directory)
+		return std::nullopt;
+	const std::string reason =
+		"this folder holds a guest locked with Andarium's key store; "
+		"start it from Andarium";
+	/* A listing that fails, at the first entry or later, ends the loop with
+	 * its error. */
+	for (; entry != end; entry.increment(error)) {
+		if (isKeyStoreName(entry->path().filename().string()))
+			return reason;
+	}
+	if (error)
+		failWith(error.value(), "cannot list " + folder.string());
+	const auto record = readStateText(folder / stateFileName);
+	if (record && declaresSchema3(*record))
+		return reason;
+	return std::nullopt;
+}
+
+namespace {
+
 /* Where `name` leads as the kernel resolves it now: its directory through
  * links and `..` (a part of the path that does not exist yet stays as it is),
  * then its own name. Two names of a file that is not there yet are one name

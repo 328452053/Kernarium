@@ -74,6 +74,23 @@ std::filesystem::path bluetoothFile(const std::filesystem::path &identity);
  * put at that name, and the host never replaces them. */
 [[nodiscard]] bool bluetoothFileMayBeWritten(const std::filesystem::path &file);
 
+/* The names of the guest's own record beside its data disk, and of the key
+ * files of a guest locked with the host's keys (Andarium's key store): the
+ * index `keystore.json` and every name that starts with `keystore-`, in any
+ * letter case. */
+inline constexpr std::string_view stateFileName{"instance.json"};
+inline constexpr std::string_view keyStoreIndexFileName{"keystore.json"};
+inline constexpr std::string_view keyStoreFilePrefix{"keystore-"};
+
+/* Why this launcher does not start the guest whose data disk is `dataDisk`, or
+ * nothing: the disk's folder holds a key store file or a record of schema 3,
+ * and the keys of that guest are Andarium's alone. The launcher reads none of
+ * these files' contents but the record's schema, and never writes or deletes
+ * one. A folder that is not there is not refused; one that cannot be listed is
+ * std::system_error, so a folder that cannot be read is not started. */
+[[nodiscard]] std::optional<std::string> keyStoreRefusal(
+	const std::filesystem::path &dataDisk);
+
 /* Throws std::invalid_argument when the identity file `identity`, or its
  * Bluetooth file, is any of `images` (the disks and boot images a start gives
  * the guest) or the installation's lock file, or when the two are one file

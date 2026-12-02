@@ -1818,6 +1818,125 @@ void testTwoStartsOfOneBluetoothFile(const fs::path &directory)
 	}
 }
 
+/* The folders of a guest locked with Andarium's key store are refused by name
+ * and by a record of schema 3, in any letter case, and nothing else is. */
+void testKeyStoreRefusal(const fs::path &directory)
+{
+	const auto folder = [&](const char *name,
+				std::initializer_list<
+					std::pair<std::string_view, std::string_view>> files) {
+		const auto path = directory / name;
+		fs::create_directory(path);
+		for (const auto &[file, content] : files)
+			writeText(path / file, content);
+		return path / "data.img";
+	};
+	const auto listing = [](const fs::path &disk) {
+		std::set<std::string> names;
+		for (const auto &entry : fs::directory_iterator{disk.parent_path()})
+			names.insert(entry.path().filename().string() + ":" +
+				     std::to_string(entry.is_regular_file() ?
+							    fs::file_size(entry.path()) :
+							    0U));
+		return names;
+	};
+
+	const auto refused = [](const fs::path &disk) {
+		return android::keyStoreRefusal(disk).has_value();
+	};
+
+	/* Not there, empty, and a guest of the tools: not refused. */
+	require(!refused(directory / "absent" / "data.img"));
+	require(!refused(folder("empty", {})));
+	require(!refused(folder(
+		"tools",
+		{{"data.img", "x"},
+		 {"identity.json", goodContent},
+		 {"identity.json.bluetooth", goodBluetoothContent},
+		 {"instance.json",
+		  "{\"schema\": 2, \"pending\": {\"schema\": 3}, \"build\": 7}"},
+		 {"my-keystore.json", "{}"},
+		 {"keystore.jsonx", "{}"},
+		 {"keystore", "{}"},
+		 {"snapshot-1.img", "x"}})));
+
+	/* A key store file of any name or letter case. */
+	std::size_t index = 0;
+	for (const auto *name :
+	     {"keystore.json", "KeyStore.JSON", "keystore-tries.json",
+	      "KEYSTORE-journal.json", "keystore-", "keystore-0123456789abcdef-g1.recovery",
+	      "keystore-0123456789abcdef-g1-0123456789abcdef0123456789abcdef-01234567.sealed"}) {
+		const auto disk = folder(
+			("named-" + std::to_string(index++)).c_str(),
+			{{"data.img", "x"}, {name, "{}"}});
+		const auto before = listing(disk);
+		const auto reason = android::keyStoreRefusal(disk);
+		require(reason.has_value());
+		require(reason->find("Andarium's key store") != std::string::npos);
+		require(reason->find(directory.string()) == std::string::npos);
+		require(listing(disk) == before);
+	}
+	/* Only that name, with nothing else beside it. */
+	require(refused(
+		folder("only-tries", {{"keystore-tries.json", "{\"schema\": 1}"}})));
+
+	/* A record of schema 3, wherever its members stand. */
+	for (const auto *record :
+	     {"{\"schema\": 3}", "{\"schema\":3}", "{ \"build\": {\"schema\": 1},\n \"schema\" :\t3 }",
+	      "{\"a\": [\"x\", {\"schema\": 1}], \"schema\": 3, \"key_store\": {\"store\": \"x\"}}",
+	      "{\"note\": \"a \\\" quote\", \"schema\": 3}"}) {
+		const auto disk = folder(
+			("record-" + std::to_string(index++)).c_str(),
+			{{"data.img", "x"}, {"instance.json", record}});
+		require(refused(disk));
+	}
+	/* And not a record of another schema, a nested or quoted 3, or one that
+	 * is no record at all. */
+	for (const auto *record :
+	     {"{\"schema\": 1}", "{\"schema\": 2}", "{\"schema\": 30}", "{\"schema\": 3.5}",
+	      "{\"schema\": \"3\"}", "{\"x\": {\"schema\": 3}, \"schema\": 1}",
+	      "{\"note\": \"\\\"schema\\\": 3\", \"schema\": 1}", "{\"x\": [{\"schema\": 3}]}",
+	      "[\"schema\", 3]", "not json", "", "{\"schema"}) {
+		const auto disk = folder(
+			("other-" + std::to_string(index++)).c_str(),
+			{{"data.img", "x"}, {"instance.json", record}});
+		require(!refused(disk));
+	}
+	/* A record past the bound, a directory and a pipe are no record. */
+	{
+		std::string large = "{\"schema\": 3, \"pad\": \"";
+		large.append(70U * 1024U, 'x');
+		large += "\"}";
+		require(!refused(
+			folder("large", {{"instance.json", large}})));
+		const auto disk = folder("directory", {});
+		fs::create_directory(disk.parent_path() / "instance.json");
+		require(!refused(disk));
+		const auto piped = folder("pipe", {});
+		require(mkfifo((piped.parent_path() / "instance.json").c_str(), 0600) == 0);
+		require(!refused(piped));
+	}
+	/* A record that a link leads to is read as the tools read it. */
+	{
+		const auto disk = folder("link", {{"real.json", "{\"schema\": 3}"}});
+		fs::create_symlink("real.json", disk.parent_path() / "instance.json");
+		require(refused(disk));
+	}
+	/* A folder that cannot be listed is an error, not a start. */
+	{
+		const auto disk = folder("unreadable", {});
+		require(chmod(disk.parent_path().c_str(), 0) == 0);
+		bool threw = false;
+		try {
+			(void)android::keyStoreRefusal(disk);
+		} catch (const std::system_error &) {
+			threw = true;
+		}
+		require(chmod(disk.parent_path().c_str(), 0700) == 0);
+		require(threw);
+	}
+}
+
 } // namespace
 
 int main(int argc, char *argv[])
@@ -1858,5 +1977,6 @@ int main(int argc, char *argv[])
 	testTwoStartsOfOneBluetoothFile(fresh("bluetooth-two-starts"));
 	testPrepareInstallation(fresh("prepare"), fixtureRoot);
 	testTwoStartsOfOneInstallation(fresh("two-starts"), fixtureRoot);
+	testKeyStoreRefusal(fresh("key-store"));
 	return 0;
 }

@@ -65,6 +65,15 @@ ADB keys, echoed time zones, and Bluetooth identity values; guest-generated
 output (such as Android bug reports) carries the serial number and `eth0` MAC
 as on any Android device.
 
+## Folders locked with Andarium's key store
+
+A guest locked with Andarium's key store is Andarium's alone to start.
+`keyStoreRefusal` (`android_identity.hpp`) makes the macOS Android launcher
+refuse a data disk whose folder holds `keystore.json`, a `keystore-` file or an
+`instance.json` of schema 3, in any letter case, before it validates the
+release or prepares, reads or writes anything. `tools/boot_android.py` refuses
+the same folders before it acts, in a dry run too.
+
 ## Exactly two disks
 
 `Storage` validates the release root and data disk and is the sole source of

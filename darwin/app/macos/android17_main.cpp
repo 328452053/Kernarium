@@ -567,8 +567,13 @@ int main(int argc, char *argv[], char *envp[])
 			if (options.release.empty() || options.data_disk.empty())
 				throw std::invalid_argument(
 					"Android launch requires release and data disk paths");
-			const auto release = validated_release_root(options.release);
 			const auto data_disk = validated_data_disk(options.data_disk);
+			/* A guest locked with Andarium's key store is Andarium's to
+			 * start: nothing is prepared, read or written for it. */
+			if (const auto reason =
+				    uml::android::keyStoreRefusal(data_disk))
+				throw std::invalid_argument(*reason);
+			const auto release = validated_release_root(options.release);
 			/* The host's own arguments follow argv[0]; none may attach a
 			 * disk. */
 			uml::android::rejectStorageArguments(
