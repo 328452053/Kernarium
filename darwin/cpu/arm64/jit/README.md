@@ -407,7 +407,9 @@ linked blocks is one) with the instructions they retired and what ended each
 (a system call, a fault, another guest event, an indirect miss, the chain
 budget, any other return), the one-instruction translations it ran, the
 atomics it handed back, the calls of the AArch32 helper, the links its chains
-took and the words of code its compiles stored (by kind of cold path), the
+took, the guest memory instructions its translations executed inline with the
+tag lookups of their hot and cold paths and their TLB refills, and the words of
+code its compiles stored (by kind of cold path), the
 indirect misses and the (estimated) exits at
 a unit's entry test, the dispatches that begin under a held reservation with
 what they retired, by whether the unit has stores, the entries of v2's
