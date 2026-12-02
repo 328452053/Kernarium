@@ -393,6 +393,17 @@ struct SetUpGuardTests {
         #expect(!FileManager.default.fileExists(atPath: unreadable.locations.settings.path))
     }
 
+    /// Each refusal's alert has a way out that changes nothing, and only the
+    /// refusals that can use them offer Repair, Erase or Try Again.
+    @Test func everyRefusalEndsInANotNowAndOffersOnlyWhatItCanUse() {
+        #expect(SetUpRefusal.incompleteStorage.actions == [.repair, .erase, .notNow])
+        #expect(SetUpRefusal.unreadableFolder.actions == [.tryAgain, .notNow])
+        #expect(SetUpRefusal.firstReleaseDisk.actions == [.erase, .notNow])
+        for refusal in [SetUpRefusal.incompleteStorage, .unreadableFolder, .firstReleaseDisk] {
+            #expect(refusal.actions.last == .notNow)
+        }
+    }
+
     @Test func theRefusalsOfferRepairOnlyForIncompleteStorage() {
         #expect(SetUpRefusal.incompleteStorage.offersRepair)
         #expect(!SetUpRefusal.firstReleaseDisk.offersRepair)

@@ -14,8 +14,31 @@ public enum SetUpRefusal: Equatable, Sendable {
     /// cannot start: Erase is the only way on.
     case firstReleaseDisk
 
+    /// What the person is offered over this refusal, in the order the screen
+    /// shows it. Every case ends in a way out that changes nothing: an alert
+    /// that only offered Try Again would loop over a folder that stays unreadable.
+    public var actions: [SetUpAction] {
+        switch self {
+        case .incompleteStorage: [.repair, .erase, .notNow]
+        case .unreadableFolder: [.tryAgain, .notNow]
+        case .firstReleaseDisk: [.erase, .notNow]
+        }
+    }
+
     /// Whether Repair (writing the settings alone) is offered.
-    public var offersRepair: Bool { self == .incompleteStorage }
+    public var offersRepair: Bool { actions.contains(.repair) }
+}
+
+/// One way on from a refused Set Up (`SetUpRefusal.actions`).
+public enum SetUpAction: Hashable, Sendable {
+    /// Writes the settings alone and keeps everything else.
+    case repair
+    /// The existing Erase, with its confirmation.
+    case erase
+    /// Asks Set Up again, now that the folder may read.
+    case tryAgain
+    /// Nothing changes.
+    case notNow
 }
 
 extension InstanceFiles {

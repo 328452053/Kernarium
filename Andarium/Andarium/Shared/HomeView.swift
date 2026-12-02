@@ -112,16 +112,13 @@ struct HomeView: View {
         ) { pending in
             // UI owed: a plain alert with the draft words (KeyStoreWords) until
             // the key store's own screens exist.
-            switch pending.refusal {
-            case .incompleteStorage:
-                Button(KeyStoreWords.repairButton) { model.repairIncompleteStorage(pending) }
-                Button(KeyStoreWords.eraseButton, role: .destructive) { model.eraseIncompleteStorage() }
-                Button(KeyStoreWords.notNowButton, role: .cancel) {}
-            case .unreadableFolder:
-                Button(KeyStoreWords.tryAgainButton) { model.retrySetUp(pending) }
-            case .firstReleaseDisk:
-                Button(KeyStoreWords.eraseButton, role: .destructive) { model.eraseIncompleteStorage() }
-                Button(KeyStoreWords.notNowButton, role: .cancel) {}
+            ForEach(pending.refusal.actions, id: \.self) { action in
+                switch action {
+                case .repair: Button(KeyStoreWords.repairButton) { model.repairIncompleteStorage(pending) }
+                case .erase: Button(KeyStoreWords.eraseButton, role: .destructive) { model.eraseIncompleteStorage() }
+                case .tryAgain: Button(KeyStoreWords.tryAgainButton) { model.retrySetUp(pending) }
+                case .notNow: Button(KeyStoreWords.notNowButton, role: .cancel) {}
+                }
             }
         } message: { pending in
             Text(KeyStoreWords.words(for: pending.refusal).body)
