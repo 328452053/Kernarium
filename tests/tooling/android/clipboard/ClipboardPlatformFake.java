@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 package com.android.server.clipboard;
 
+import android.provider.KernariumClipboardSetup;
+
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.util.ArrayDeque;
@@ -35,6 +37,11 @@ final class ClipboardPlatformFake {
 
         public void registerContentObserver(String uri, boolean descendants, ContentObserver observer, int user) {
             this.observer = observer;
+        }
+
+        void changeSetup(boolean complete) {
+            setup = complete;
+            KernariumClipboardSetup.changed();
         }
 
         void changed() { observer.handler.post(() -> observer.onChange(false)); }

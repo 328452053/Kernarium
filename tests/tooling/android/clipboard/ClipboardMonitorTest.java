@@ -4,6 +4,8 @@ package com.android.server.clipboard;
 import static com.android.server.clipboard.ClipboardPlatformFake.*;
 import static com.android.server.clipboard.KernariumClipboardWire.*;
 
+import android.provider.KernariumClipboardSetup;
+
 import java.io.ByteArrayOutputStream;
 import java.lang.reflect.InvocationTargetException;
 import java.nio.ByteBuffer;
@@ -52,6 +54,7 @@ public final class ClipboardMonitorTest {
             binding = new ClipboardBindings(monitor);
             context.resolver.clipboardLock = lock;
             context.resolver.setup = setup;
+            KernariumClipboardSetup.startTracking();
             if (start) {
                 monitor.start();
                 events.pump();
@@ -284,7 +287,7 @@ public final class ClipboardMonitorTest {
     private static void setup() throws Exception {
         try (Rig rig = new Rig(true, false)) {
             rig.connect();
-            rig.context.resolver.setup = true;
+            rig.context.resolver.changeSetup(true);
             rig.context.resolver.changed();
             check(rig.take(STATE).eligibility == ELIGIBLE, "setup observer did not reopen");
             int reads = rig.context.resolver.reads;
@@ -295,6 +298,33 @@ public final class ClipboardMonitorTest {
             check(rig.context.resolver.reads == reads, "points of use queried the provider");
         }
         System.out.println("PASS monitor setup observer refresh without provider I/O under clipboard lock");
+    }
+
+    private static void setupRevoked() throws Exception {
+        try (Rig rig = new Rig(true, true)) {
+            rig.connect();
+            int reads = rig.context.resolver.reads;
+            rig.context.resolver.changeSetup(false);
+            // The provider already published revocation; its observer has not run.
+            rig.send(SET, 1, rig.session, encodeBody("set", null, 3, 0));
+            Report ack = rig.take(ACK);
+            check((ack.flags & APPLIED) == 0 && ack.reason == 5 && rig.clip(0) == null,
+                    "SET entered after setup revocation and before its callback");
+            rig.copy(0, "copy during revocation");
+            Report notice = rig.take(NOTICE);
+            check(notice.reason == 5 && (notice.flags & DEFERRED) == 0,
+                    "copy stamped eligible after setup revocation and before its callback");
+            check(rig.context.resolver.reads == reads, "points of use queried the provider");
+            rig.context.resolver.changed();
+            check(rig.take(STATE).eligibility == SETUP, "observer did not settle setup revocation");
+            rig.context.resolver.changeSetup(true);
+            rig.send(SET, 2, rig.session, encodeBody("set", null, 3, 0));
+            check(rig.take(ACK).reason == 5, "SET preceded the observed setup grant");
+            rig.context.resolver.changed();
+            check(rig.take(STATE).eligibility == ELIGIBLE, "observer did not settle setup grant");
+            rig.onlyMark();
+        }
+        System.out.println("PASS monitor refuses SET and stamps copies ineligible before setup revocation callback");
     }
 
     private static void release(boolean deliveredLock) throws Exception {
@@ -408,6 +438,7 @@ public final class ClipboardMonitorTest {
                 case "partial-start" -> partialStart();
                 case "hook" -> hook();
                 case "setup" -> setup();
+                case "setup-revoked" -> setupRevoked();
                 case "release" -> release(true);
                 case "coalesced" -> release(false);
                 case "off" -> attribution(false);

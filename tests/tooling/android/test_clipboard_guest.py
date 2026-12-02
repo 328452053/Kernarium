@@ -25,8 +25,8 @@ MUTANTS = {
 }
 
 
-MONITOR_SCENARIOS = ("reader", "disconnect", "partial-start", "hook", "setup", "release", "coalesced",
-                     "off", "on", "switch")
+MONITOR_SCENARIOS = ("reader", "disconnect", "partial-start", "hook", "setup", "setup-revoked",
+                     "release", "coalesced", "off", "on", "switch")
 MONITOR_MUTANTS = {
     "reader-close": ("disconnect", "monitor",
                      "} finally {\n                mEvents.post(() -> reset(this));\n            }\n        }\n\n"
@@ -37,8 +37,11 @@ MONITOR_MUTANTS = {
                       "} catch (RuntimeException | Error failure) {\n                --mIoThreads;",
                       "} catch (RuntimeException | Error failure) {"),
     "hook": ("hook", "bindings", "mKernariumMonitor.changed(clipboard.userId, token);", ""),
-    "setup-read": ("setup", "monitor", "liveEligibility(mUser, mSetupComplete)",
+    "setup-read": ("setup", "monitor", "liveEligibility(mUser, mSetup)",
                    "liveEligibility(mUser, readSetup(mUser))"),
+    "setup-stale": ("setup-revoked", "monitor",
+                    "return complete && generation != 0\n                    && generation == KernariumClipboardSetup.generation();",
+                    "return complete;"),
     "release": ("release", "monitor", "queue(report(release, RELEASE));", ""),
     "ordered-lock": ("release", "monitor", "mEvents::post, this::refreshEligibility",
                      "mEvents::post, ignored -> refreshEligibility()"),
@@ -180,6 +183,7 @@ def main() -> int:
         topic = args.topic.resolve()
         source = Path("services/core/java/com/android/server/clipboard")
         paths = [source / f"KernariumClipboard{name}.java" for name in ("Wire", "Eligibility", "Monitor")]
+        paths.append(Path("core/java/android/provider/KernariumClipboardSetup.java"))
         compile_or_apply(["git", "apply", *(f"--include={path}" for path in paths), str(topic)], work)
         guard = work / paths[1]
         monitor = work / paths[2]
@@ -191,6 +195,7 @@ def main() -> int:
             r"^import (android\..*|com\.android\.server\.wm\.WindowManagerInternal|java\.io\.FileDescriptor);\n",
             "", monitor.read_text(), flags=re.MULTILINE)
         monitor_source = monitor_source.replace("import java.io.IOException;",
+                "import android.provider.KernariumClipboardSetup;\n"
                 "import com.android.server.clipboard.ClipboardPlatformFake.*;\n\nimport java.io.IOException;")
         monitor_source = monitor_source.replace("new Thread(", "new IoThread(")
         if args.mutant in MONITOR_MUTANTS:

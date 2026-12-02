@@ -5,16 +5,88 @@ Subject: [PATCH] Clipboard: bridge the eligible foreground user in
  system_server
 
 ---
+ .../provider/KernariumClipboardSetup.java     |  29 +
+ .../providers/settings/SettingsProvider.java  |   9 +
  .../clipboardoverlay/ClipboardListener.java   |   5 +-
  .../server/clipboard/ClipboardService.java    |  70 +-
  .../KernariumClipboardEligibility.java        |  39 +
- .../clipboard/KernariumClipboardMonitor.java  | 837 ++++++++++++++++++
+ .../clipboard/KernariumClipboardMonitor.java  | 857 ++++++++++++++++++
  .../clipboard/KernariumClipboardWire.java     | 195 ++++
- 5 files changed, 1142 insertions(+), 4 deletions(-)
+ 7 files changed, 1200 insertions(+), 4 deletions(-)
+ create mode 100644 core/java/android/provider/KernariumClipboardSetup.java
  create mode 100644 services/core/java/com/android/server/clipboard/KernariumClipboardEligibility.java
  create mode 100644 services/core/java/com/android/server/clipboard/KernariumClipboardMonitor.java
  create mode 100644 services/core/java/com/android/server/clipboard/KernariumClipboardWire.java
 
+diff --git a/core/java/android/provider/KernariumClipboardSetup.java b/core/java/android/provider/KernariumClipboardSetup.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..1517e5a4571159b459dda150a1463690cb0cccb8
+--- /dev/null
++++ b/core/java/android/provider/KernariumClipboardSetup.java
+@@ -0,0 +1,29 @@
++// SPDX-License-Identifier: Apache-2.0
++package android.provider;
++
++import java.util.concurrent.atomic.AtomicLong;
++
++/**
++ * Setup invalidation shared by ClipboardService and SettingsProvider in system_server.
++ * @hide
++ */
++public final class KernariumClipboardSetup {
++    private static final AtomicLong sGeneration = new AtomicLong();
++
++    private KernariumClipboardSetup() {}
++
++    /** Zero means SettingsProvider has yet to start tracking on this boot. */
++    public static long generation() {
++        return sGeneration.get();
++    }
++
++    public static void startTracking() {
++        sGeneration.compareAndSet(0, 1);
++    }
++
++    public static void changed() {
++        if (sGeneration.get() != 0) {
++            sGeneration.incrementAndGet();
++        }
++    }
++}
+diff --git a/packages/SettingsProvider/src/com/android/providers/settings/SettingsProvider.java b/packages/SettingsProvider/src/com/android/providers/settings/SettingsProvider.java
+index 8ddd1673ea15f14dc5eeca5f0b1ba23da56d226b..93a1c6d4cc5564d26985bf0dd6686a2c3b4efa96 100644
+--- a/packages/SettingsProvider/src/com/android/providers/settings/SettingsProvider.java
++++ b/packages/SettingsProvider/src/com/android/providers/settings/SettingsProvider.java
+@@ -107,6 +107,7 @@ import android.os.SystemProperties;
+ import android.os.UserHandle;
+ import android.os.UserManager;
+ import android.provider.DeviceConfig;
++import android.provider.KernariumClipboardSetup;
+ import android.provider.Settings;
+ import android.provider.Settings.Config.SyncDisabledMode;
+ import android.provider.Settings.Global;
+@@ -449,6 +450,9 @@ public class SettingsProvider extends ContentProvider {
+                         Context.DEVICE_ID_DEFAULT);
+             }
+             mSettingsRegistry.syncSsaidTableOnStartLocked();
++            if ("1".equals(SystemProperties.get("ro.boot.kernarium.clipboard"))) {
++                KernariumClipboardSetup.startTracking();
++            }
+         }
+         handler.post(() -> {
+             registerBroadcastReceivers();
+@@ -4197,6 +4201,11 @@ public class SettingsProvider extends ContentProvider {
+         }
+ 
+         private void notifyForSettingsChange(long key, String name) {
++            if (isSecureSettingsKey(key) && SettingsState.getDeviceIdFromKey(key)
++                    == Context.DEVICE_ID_DEFAULT && Secure.USER_SETUP_COMPLETE.equals(name)) {
++                // Publish while holding the provider lock, before queuing observers.
++                KernariumClipboardSetup.changed();
++            }
+             // Increment the generation first, so observers always see the new value
+             mGenerationRegistry.incrementGeneration(key, name);
+ 
 diff --git a/packages/SystemUI/src/com/android/systemui/clipboardoverlay/ClipboardListener.java b/packages/SystemUI/src/com/android/systemui/clipboardoverlay/ClipboardListener.java
 index a6eea297bb943500a9338b8e30055601c6e45dcc..7afed25705dc3654da57144a75c0387dff20db11 100644
 --- a/packages/SystemUI/src/com/android/systemui/clipboardoverlay/ClipboardListener.java
@@ -230,10 +302,10 @@ index 0000000000000000000000000000000000000000..c2ace1bff74a719c87a4afc179467d97
 +}
 diff --git a/services/core/java/com/android/server/clipboard/KernariumClipboardMonitor.java b/services/core/java/com/android/server/clipboard/KernariumClipboardMonitor.java
 new file mode 100644
-index 0000000000000000000000000000000000000000..1a1c10c964134154349acf58b9eda2aacab0d7c7
+index 0000000000000000000000000000000000000000..5da454a21193e6c6142841fbcd6e0cc8e900cfc6
 --- /dev/null
 +++ b/services/core/java/com/android/server/clipboard/KernariumClipboardMonitor.java
-@@ -0,0 +1,837 @@
+@@ -0,0 +1,857 @@
 +// SPDX-License-Identifier: Apache-2.0
 +package com.android.server.clipboard;
 +
@@ -259,6 +331,7 @@ index 0000000000000000000000000000000000000000..1a1c10c964134154349acf58b9eda2aa
 +import android.os.SystemClock;
 +import android.os.UserHandle;
 +import android.os.UserManager;
++import android.provider.KernariumClipboardSetup;
 +import android.provider.Settings;
 +import android.system.ErrnoException;
 +import android.system.Os;
@@ -303,6 +376,14 @@ index 0000000000000000000000000000000000000000..1a1c10c964134154349acf58b9eda2aa
 +
 +    private record Mutation(long sequence, long session, int eligibility) {}
 +    private record Snapshot(long sequence, ClipData clip, int eligibility, boolean bridge) {}
++    private record Setup(boolean complete, long generation) {
++        boolean allowed() {
++            return complete && generation != 0
++                    && generation == KernariumClipboardSetup.generation();
++        }
++    }
++
++    private static final Setup SETUP_UNKNOWN = new Setup(false, 0);
 +
 +    private final Object mLock;
 +    private final Context mContext;
@@ -315,7 +396,7 @@ index 0000000000000000000000000000000000000000..1a1c10c964134154349acf58b9eda2aa
 +    // The service's mLock protects the clipboard and the mutation stamps together.
 +    private int mUser = UserHandle.USER_NULL;
 +    private int mEligibility = INELIGIBLE;
-+    private boolean mSetupComplete;
++    private Setup mSetup = SETUP_UNKNOWN;
 +    private long mSession;
 +    private long mSeq;
 +    private long mEligibilityGeneration = 1;
@@ -388,12 +469,12 @@ index 0000000000000000000000000000000000000000..1a1c10c964134154349acf58b9eda2aa
 +                }, UserHandle.USER_ALL);
 +        Pair<Integer, Integer> users = mActivity.getCurrentAndTargetUserIds();
 +        int user = users.second == UserHandle.USER_NULL ? users.first : users.second;
-+        boolean setupComplete = readSetup(user);
-+        int eligibility = eligibilityOf(user, setupComplete);
++        Setup setup = readSetup(user);
++        int eligibility = eligibilityOf(user, setup);
 +        synchronized (mLock) {
 +            mUser = user;
 +            mSession = identity();
-+            mSetupComplete = setupComplete;
++            mSetup = setup;
 +            mEligibility = eligibility;
 +        }
 +        if (users.second != UserHandle.USER_NULL) {
@@ -433,8 +514,8 @@ index 0000000000000000000000000000000000000000..1a1c10c964134154349acf58b9eda2aa
 +        return value;
 +    }
 +
-+    private int eligibilityOf(int user, boolean setupComplete) {
-+        int live = liveEligibility(user, setupComplete);
++    private int eligibilityOf(int user, Setup setup) {
++        int live = liveEligibility(user, setup);
 +        if (live != ELIGIBLE) {
 +            return live;
 +        }
@@ -442,30 +523,41 @@ index 0000000000000000000000000000000000000000..1a1c10c964134154349acf58b9eda2aa
 +        return info != null && info.isFull() ? ELIGIBLE : INELIGIBLE;
 +    }
 +
-+    private boolean readSetup(int user) {
-+        // The provider may make a synchronous IPC on a cache miss. This runs on
-+        // the monitor thread outside mLock. The observer refreshes the per-user value.
++    private Setup readSetup(int user) {
++        // Read the provider outside mLock. A change during or after this read
++        // invalidates the snapshot until the observer can refresh it.
 +        long callingIdentity = Binder.clearCallingIdentity();
 +        try {
-+            return Settings.Secure.getIntForUser(mContext.getContentResolver(),
-+                    Settings.Secure.USER_SETUP_COMPLETE, 0, user) == 1;
++            long generation = KernariumClipboardSetup.generation();
++            boolean complete = querySetup(user);
++            if (generation == 0) {
++                // The first query may start the in-process provider.
++                generation = KernariumClipboardSetup.generation();
++                complete = generation != 0 && querySetup(user);
++            }
++            return new Setup(complete, generation);
 +        } finally {
 +            Binder.restoreCallingIdentity(callingIdentity);
 +        }
 +    }
 +
++    private boolean querySetup(int user) {
++        return Settings.Secure.getIntForUser(mContext.getContentResolver(),
++                Settings.Secure.USER_SETUP_COMPLETE, 0, user) == 1;
++    }
++
 +    private void refreshSetup() {
-+        boolean setupComplete = readSetup(mUser);
++        Setup setup = readSetup(mUser);
 +        synchronized (mLock) {
-+            mSetupComplete = setupComplete;
++            mSetup = setup;
 +        }
 +        refreshEligibility();
 +    }
 +
 +    // SP14. mLock can nest the user controller's lock to read the user pair.
 +    // The window policy accessor reads a volatile flag without a WindowManager lock.
-+    // Setup comes from the observer's snapshot, so this path makes no provider call.
-+    private int liveEligibility(int user, boolean setupComplete) {
++    // Checking the setup snapshot's generation is an atomic read in system_server.
++    private int liveEligibility(int user, Setup setup) {
 +        Pair<Integer, Integer> users = mActivity.getCurrentAndTargetUserIds();
 +        if (users.first != user || users.second != UserHandle.USER_NULL) {
 +            return SWITCHING;
@@ -473,11 +565,11 @@ index 0000000000000000000000000000000000000000..1a1c10c964134154349acf58b9eda2aa
 +        if (mWindows.isKeyguardShowing()) {
 +            return LOCKED;
 +        }
-+        return setupComplete ? ELIGIBLE : SETUP;
++        return setup.allowed() ? ELIGIBLE : SETUP;
 +    }
 +
 +    private int liveIfEligibleLocked() {
-+        return mEligibility == ELIGIBLE ? liveEligibility(mUser, mSetupComplete) : mEligibility;
++        return mEligibility == ELIGIBLE ? liveEligibility(mUser, mSetup) : mEligibility;
 +    }
 +
 +    private int eligibilityAtUseLocked() {
@@ -704,7 +796,7 @@ index 0000000000000000000000000000000000000000..1a1c10c964134154349acf58b9eda2aa
 +    }
 +
 +    private void refreshEligibility(boolean notifiedLocked) {
-+        int eligibility = eligibilityOf(mUser, mSetupComplete);
++        int eligibility = eligibilityOf(mUser, mSetup);
 +        if (notifiedLocked && eligibility == ELIGIBLE) {
 +            // Preserve a delivered lock even if it was followed by an unlock
 +            // before this turn. An unlock must still agree with the live guard.
@@ -757,7 +849,7 @@ index 0000000000000000000000000000000000000000..1a1c10c964134154349acf58b9eda2aa
 +            }
 +            mEligibility = SWITCHING;
 +            mUser = user;
-+            mSetupComplete = false;
++            mSetup = SETUP_UNKNOWN;
 +            mSession = identity();
 +            mSeq = 0;
 +            mBridgeLast = false;
