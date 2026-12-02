@@ -391,11 +391,27 @@ JitExecutor::Implementation::translate_a32_single(
         published || block->direct_memory_write_mask != 0
             ? link_capability(JitLinkCapability::store_publication)
             : std::uint8_t{0};
+#if UML_JIT_MEASUREMENT
+    /* The traffic words follow the chain state, where the translations
+     * compiled to count them look for them. */
+    struct MeasuredChain final {
+      JitChainState state;
+      JitChainTraffic traffic;
+    };
+    static_assert(offsetof(MeasuredChain, traffic) == sizeof(JitChainState));
+    MeasuredChain measured_chain{.state = {
+        .stores = tracked_stores ? tracked_store_ranges_.data() : nullptr,
+        .indirect_targets = indirect_targets_.get(),
+        .indirect_target_tag = jit_indirect_target_tag(link_epoch_),
+    }};
+    JitChainState &chain = measured_chain.state;
+#else
     JitChainState chain{
         .stores = tracked_stores ? tracked_store_ranges_.data() : nullptr,
         .indirect_targets = indirect_targets_.get(),
         .indirect_target_tag = jit_indirect_target_tag(link_epoch_),
     };
+#endif
     /* The chain states what is set up, not what its first block needs: the
      * floating-point state is loaded for the whole run (and says so at no
      * cost), and the native environment, once a block has switched it on,
@@ -429,6 +445,10 @@ JitExecutor::Implementation::translate_a32_single(
     measurement_.a32_helper_calls +=
         std::exchange(jit_measurement_a32_helper_calls, std::uint64_t{});
     measurement_.a32_link_transitions += chain.link_transitions;
+    measurement_.a32_memory_accesses += measured_chain.traffic.memory_accesses;
+    measurement_.a32_tlb_probes_hot += measured_chain.traffic.tlb_probes_hot;
+    measurement_.a32_tlb_probes_cold += measured_chain.traffic.tlb_probes_cold;
+    measurement_.a32_tlb_refills += measured_chain.traffic.tlb_refills;
     if (event == Event::system_call)
       ++measurement_.a32_end_system_call;
     else if (event == Event::memory_fault)
