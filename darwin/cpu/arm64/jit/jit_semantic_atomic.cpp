@@ -3,6 +3,7 @@
 #include "jit_semantic_reservation.hpp"
 
 #include "cpu/arm64/detail/instruction_primitives.hpp"
+#include "cpu/host_capabilities.hpp"
 
 #include <algorithm>
 #include <array>
@@ -251,6 +252,10 @@ RunResult load_store_compare_swap_pair(CpuState &cpu,
 	const auto pc = cpu.pc;
 	const unsigned compare_register = (instruction >> 16) & 31U;
 	const unsigned replacement_register = instruction & 31U;
+	/* CASP is FEAT_LSE: a guest that is not told of the extension has the
+	 * illegal instruction, before any access of memory. */
+	if (!::uml::cpu::host_capabilities().has(::uml::cpu::ArmFeature::lse))
+		return illegal(pc, instruction);
 	if (((instruction >> 10) & 31U) != 31U ||
 	    (compare_register & 1U) != 0 || (replacement_register & 1U) != 0)
 		return illegal(pc, instruction);

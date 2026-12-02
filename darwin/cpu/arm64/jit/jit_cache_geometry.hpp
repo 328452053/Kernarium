@@ -70,6 +70,14 @@ inline constexpr unsigned maximum_jit_cache_executors = 64;
  * more takes transient heap storage for the excess. */
 inline constexpr std::size_t compile_arena_bytes = 64U * 1024U;
 
+/* The compile arena of an executor of the v2 backend: the legacy executor's
+ * less what the runtime context of the backend has grown by since the
+ * budgets were derived (v2::funded_context_bytes), so that the executor is
+ * accounted at the bytes it always was (jit_v2_total_bytes). The legacy
+ * backend and AArch32 compile in it; a compilation that outgrows it takes
+ * heap storage for the excess, as for the legacy executor's. */
+[[nodiscard]] std::size_t jit_v2_compile_arena_bytes() noexcept;
+
 /* An executor's complete retained geometry, not merely the block lookup
  * array, is capped at 256 MiB.
  */

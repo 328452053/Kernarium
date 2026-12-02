@@ -46,6 +46,9 @@ template <bool Aot>
     executed = 0;
     return Event::fatal;
   }
+#if UML_JIT_MEASUREMENT
+  ++measurement_.dispatches;
+#endif
   const auto cells = thread_cells();
   const ::uml::cpu::HostCapabilitiesScope capabilities_scope{
       host_capabilities_, *cells.host_capabilities};
@@ -330,15 +333,18 @@ template <bool V2>
         return run_single_instruction(cpu, instructions[0], executed);
       }
       /* Link records are keyed by address-space generation and leave only
-       * with the whole cache, so exited address spaces keep theirs. A site
-       * refused by a table that holds records recycles the cache, as a
-       * full arena or direct-link table does, instead of publishing an
-       * unlinked block. */
+       * with the whole cache, so exited address spaces keep theirs. In an
+       * executor of the second backend, whose geometry sizes the tables for
+       * it, a block whose links they cannot take is stored and runs
+       * unlinked; in the legacy backend alone a site refused by a table
+       * that holds records recycles the cache, as a full arena or
+       * direct-link table does. */
       jit::detail::ExecutableArena::StoredBlock stored{.links_exhausted = true};
-      if (compiled.indirect_link_refusals == 0 || indirect_links_.size() == 0)
+      if (v2_ || compiled.indirect_link_refusals == 0 ||
+          indirect_links_.size() == 0)
         stored = arena_.store_block(
             key, compiled.words,
-            compiled.relocations, {}, links_, empty_link_, generation);
+            compiled.relocations, {}, links_, empty_link_, generation, v2_);
       if (stored) {
         block = install_compilation(compiled, stored);
       } else {
@@ -386,7 +392,7 @@ template <bool V2>
         stored = arena_.store_block(
             key, retry_compiled.words,
             retry_compiled.relocations, {}, links_, empty_link_,
-            generation);
+            generation, v2_);
         if (!stored) {
 #if UML_JIT_MEASUREMENT
           charge_legacy_compile();
@@ -957,8 +963,17 @@ struct JitExecutor::Implementation::AotHost final {
                                     *cells.store_participant};
     if (publication.needs_tracking())
       return std::nullopt;
+#if UML_JIT_MEASUREMENT
+    const auto entered = ::uml::cpu::arm64::aot::enter(
+        cpu, executor.tlb_, hit, budget, cross);
+    ++executor.measurement_.aot_entries;
+    executor.measurement_.aot_budget_exits +=
+        entered.reason == ::uml::cpu::arm64::aot::Reason::budget;
+    return entered;
+#else
     return ::uml::cpu::arm64::aot::enter(cpu, executor.tlb_, hit, budget,
                                          cross);
+#endif
   }
   /* The JIT has no cheap way to run one instruction, so the block at the PC
    * runs, and the series ends after it. */
@@ -976,6 +991,9 @@ struct JitExecutor::Implementation::AotHost final {
     std::size_t &executed) {
   if (!aot_)
     aot_ = std::make_unique<AotState>();
+#if UML_JIT_MEASUREMENT
+  ++measurement_.aot_series;
+#endif
   AotHost host{*this, generation, sequences, cells};
   return ::uml::cpu::arm64::aot::EntryLoop<AotHost>::run(
       host, aot_->entry, cpu, memory, generation, sequences.code_changes,

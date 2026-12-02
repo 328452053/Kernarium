@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "a32_compiler.hpp"
+#include "cpu/arm64/jit/jit_a32_frame.hpp"
 
 #include "a32_encoders.hpp"
 #include "a32_operations.hpp"
@@ -62,8 +63,10 @@ A32Compiler::A32Compiler(void *link_context, LinkResolver link_resolver,
    * block; an unlinked one (the tracked-store variant, the single
    * instruction) is entered from and returns to the executor. */
   kept_gprs_ = link_resolver != nullptr && !track_direct_stores_;
-  if (kept_gprs_)
+  if (kept_gprs_) {
     keep_gprs_across_links();
+    share_gpr_write_back();
+  }
   attach_link_resolver(link_context, link_resolver);
   attach_indirect_link_resolver(link_context, indirect_link_resolver);
   emitter_.attach_exit_flush(this, [](void *context) {
@@ -73,6 +76,10 @@ A32Compiler::A32Compiler(void *link_context, LinkResolver link_resolver,
   emitter_.attach_flag_clobber(this, [](void *context) {
     static_cast<A32Compiler *>(context)->spill_flags_for_internal_clobber();
   });
+  attach_vector_flush_prelude(
+      this, [](void *context, std::uint32_t mask) {
+        static_cast<A32Compiler *>(context)->flush_d_shadows_for_exit(mask);
+      });
 }
 
 std::uint64_t A32Compiler::key_at(std::uint32_t pc) const noexcept {
@@ -134,6 +141,9 @@ Result A32Compiler::compile(const Request &request) {
   guest_fp_mode_ops_ = 0;
   fp_mode_ = FpMode::unknown;
   flags_held_by_vmrs_ = ~std::size_t{0};
+  slow_tail_.reset();
+  refill_tail_ = {};
+  bulk_flush_label_.reset();
   decode_block(request);
   Result result;
   if (block_.empty())
@@ -155,6 +165,8 @@ Result A32Compiler::compile(const Request &request) {
     if (arena_ != nullptr)
       arena_->rewind(arena_mark);
   }
+  emitter_.set_shared_frame(kept_gprs_ ? Arm64Emitter::SharedFrame::kept
+                                       : Arm64Emitter::SharedFrame::plain);
   emitter_.prologue();
   if (kept_gprs_)
     load_kept_gprs();
@@ -172,6 +184,7 @@ Result A32Compiler::compile(const Request &request) {
   translation.indirect_link_refusals = indirect_link_refusals();
   translation.guest_instructions = instructions;
   translation.hot_words = hot_words;
+  translation.cold_words = cold_words_;
   translation.internal_entry_word = internal_entry_word;
   translation.memory_write_mask = memory_write_mask_;
   translation.direct_memory_write_mask = direct_memory_write_mask_;
@@ -183,19 +196,23 @@ Result A32Compiler::compile(const Request &request) {
   return result;
 }
 
-/* The fifteen core registers, two to a load, in the host registers of their
- * bindings. A linked predecessor leaves them there; the executor leaves them
- * in the CpuState. */
+/* The fifteen core registers, in the host registers of their bindings. A
+ * linked predecessor leaves them there; the executor leaves them in the
+ * CpuState, and the enter routine for kept registers (jit_a32_frame.S) loads
+ * them into the hosts that the assertion lists. */
 void A32Compiler::load_kept_gprs() {
   gpr_slots_ = {};
   for (unsigned guest = 0; guest < 15U; ++guest)
     gpr_slots_[guest] = {.guest = guest, .stack_pointer = false,
                          .loaded = true, .dirty = false};
-  for (unsigned guest = 0; guest + 1U < 15U; guest += 2U)
-    emitter_.load_pair_x(resident_gpr_hosts[guest],
-                         resident_gpr_hosts[guest + 1U], 15,
-                         register_offset(guest, false));
-  emitter_.load_x(resident_gpr_hosts[14], 15, register_offset(14U, false));
+  static_assert(resident_gpr_hosts[0] == 3U && resident_gpr_hosts[1] == 4U &&
+                resident_gpr_hosts[2] == 5U && resident_gpr_hosts[3] == 6U &&
+                resident_gpr_hosts[4] == 7U && resident_gpr_hosts[5] == 12U &&
+                resident_gpr_hosts[6] == 13U && resident_gpr_hosts[7] == 17U &&
+                resident_gpr_hosts[8] == 22U && resident_gpr_hosts[9] == 23U &&
+                resident_gpr_hosts[10] == 24U && resident_gpr_hosts[11] == 25U &&
+                resident_gpr_hosts[12] == 26U && resident_gpr_hosts[13] == 27U &&
+                resident_gpr_hosts[14] == 28U);
 }
 
 /* The last instruction is a backward B to the translation's own first
@@ -235,8 +252,11 @@ void A32Compiler::record_loop_plan() {
   for (std::size_t index = 0; index < plan_.gpr.size() && uses_[order[index]] != 0U;
        ++index)
     plan_.gpr[index] = order[index];
+  /* A slot a shadow holds belongs to no Q register. */
   for (std::size_t index = 0; index < vector_slots_.size(); ++index)
-    plan_.vector[index] = vector_slots_[index].guest;
+    plan_.vector[index] = vector_slots_[index].guest == reserved_guest
+                              ? unbound_guest
+                              : vector_slots_[index].guest;
 }
 
 /* The registers the loop holds are loaded and marked dirty before the head,
@@ -272,6 +292,8 @@ void A32Compiler::apply_loop_plan() {
 /* The back edge: while the budget lasts the loop goes round, and the other
  * arm leaves as a branch does. */
 A32Compiler::Flow A32Compiler::emit_loop_branch() {
+  /* The head holds no shadow: the Q registers take theirs. */
+  forget_d_shadows();
   const auto &d = cur();
   const unsigned condition = d.inst.cond;
   const std::size_t iteration = block_.size();
@@ -305,6 +327,12 @@ void A32Compiler::emit_block() {
   count_ = 0;
   terminated_ = false;
   forget_s_shadows();
+  /* The first slots hold S shadows' scratch registers, which no Q register
+   * may take whatever the slots left to the D shadows. */
+  if (gpr_cache_enabled_)
+    for (std::size_t index = 0; index < pinned_vector_slot_count; ++index)
+      if (vector_slots_[index].guest == unbound_guest)
+        vector_slots_[index].guest = reserved_guest;
   if (looping_)
     apply_loop_plan();
   while (count_ < block_.size()) {
@@ -339,6 +367,7 @@ A32Compiler::Flow A32Compiler::emit_instruction() {
   const auto &d = cur();
   const auto &inst = d.inst;
   begin_s_shadows();
+  begin_d_shadows();
   if (count_ + 1U == block_.size()) {
     if (probing_)
       record_loop_plan();
@@ -349,13 +378,13 @@ A32Compiler::Flow A32Compiler::emit_instruction() {
     exit_illegal();
     return Flow::end;
   }
-  /* A reservation-establishing helper waits for every other vCPU's published
-   * store block, so it cannot run inside a publication an earlier
-   * instruction or a linked predecessor began: such an instruction opens its
-   * own block, which no predecessor chains into (as the A64 compiler does). */
+  /* An exclusive opens its own block, which a predecessor links to only when
+   * the run fuses and can be linked to (try_fuse_exclusive): the helper that
+   * runs any other waits for every other vCPU's published store block, and
+   * so it runs after the dispatch's publication, not inside a chain's. */
   if (is_exclusive_op(op_info(inst.form).op)) {
     if (count_ != 0U) {
-      exit_continue_at(key_of(d), d.it, count_);
+      exit_direct(key_of(d), d.it, count_);
       return Flow::split;
     }
     link_target_safe_ = false;
@@ -602,6 +631,7 @@ Arm64Emitter::Label A32Compiler::cold_exit(ColdPath::Kind kind) {
                    .dirty_gprs = dirty_gpr_mask(),
                    .dirty_vectors = dirty_vector_mask(),
                    .flags = snapshot_flags()});
+  snapshot_d_shadows(cold_.back());
   return label;
 }
 

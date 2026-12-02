@@ -449,9 +449,14 @@ using Form = std::optional<FpForm>;
 	if ((w & 0x0e00'0000U) != 0x0e00'0000U ||
 	    detail::unallocated_simd_floating_class(w))
 		return none();
-	/* FJCVTZS leaves the flags to a correction on some hosts. */
-	if ((w & 0xffff'fc00U) == 0x1e7e'0000U)
-		return none();
+	/* FJCVTZS: the host's word, with the correction of the flags on a host
+	 * whose word sets them wrongly for a subnormal operand. */
+	if ((w & 0xffff'fc00U) == 0x1e7e'0000U) {
+		auto form = when(host.has(ArmFeature::jscvt), General::destination);
+		if (form)
+			form->correct_subnormal_flags = !host.jscvt_subnormal_flags_correct;
+		return form;
+	}
 	if (const auto d = detail::decode_floating_to_integer(w); d.recognized)
 		return when(d.valid &&
 				       !((d.destination_gpr && !host.floating_point) ||
@@ -466,9 +471,10 @@ using Form = std::optional<FpForm>;
 	    (w & 0xbf80'f400U) == 0x2f00'8000U || (w & 0xbfa0'fc00U) == 0x0e00'c400U ||
 	    (w & 0xff60'fc00U) == 0x6e00'ec00U)
 		return none();
-	/* FCADD and FCMLA stay on the legacy backend. */
-	if (detail::decode_floating_complex(w).recognized)
-		return none();
+	/* FCADD and FCMLA, in every form: the host's word with FEAT_FCMA. */
+	if (const auto d = detail::decode_floating_complex(w); d.recognized)
+		return when(d.valid && host.advanced_simd && host.has(ArmFeature::fcma) &&
+			    !(d.width == 16U && !host.fp16));
 	const unsigned reduce_opcode = (w >> 12) & 31U;
 	if ((w & 0x9f3e'0c00U) == 0x0e30'0800U &&
 	    (reduce_opcode == 3U || reduce_opcode == 10U || reduce_opcode == 26U ||
@@ -864,6 +870,31 @@ using Form = std::optional<FpForm>;
 	return none();
 }
 
+namespace {
+
+/* After a host FJCVTZS of d`source`, whose Z flag is set for a subnormal
+ * operand (an inexact conversion, which the architecture reports with all
+ * four flags clear): a nonzero exponent or a zero fraction leaves the flags
+ * as the host set them, any other operand is subnormal and clears them. The
+ * three scratch registers are free here; two are used. */
+void correct_javascript_flags(UnitBuilder &unit, unsigned source) noexcept
+{
+	constexpr unsigned bits = scratch1;
+	constexpr unsigned field = scratch2;
+	unit.emit(0x9e66'0000U | (source << 5) | bits);                  // fmov x, d
+	unit.emit(0xd374'f800U | (bits << 5) | field);                   // ubfx #52, #11
+	const auto normal = unit.emit_forward(encode::compare_nonzero(field),
+					      FixupKind::condition19);
+	unit.emit(0xd374'cc00U | (bits << 5) | field);                   // lsl #12
+	const auto zero = unit.emit_forward(encode::compare_zero(field),
+					    FixupKind::condition19);
+	unit.emit(0xd51b'421fU);                                         // msr nzcv, xzr
+	unit.bind_forward(normal);
+	unit.bind_forward(zero);
+}
+
+} // namespace
+
 std::optional<FpForm> decode_fp(std::uint32_t w,
 				const HostCapabilities &host) noexcept
 {
@@ -894,12 +925,12 @@ void lower_fp(UnitBuilder &unit, std::uint32_t word, const FpForm &form) noexcep
 	}
 	if (form.general == General::destination) {
 		const unsigned rd = word & 31U;
-		if (rd == 31U || guest_in_host(rd)) {
-			unit.emit(word);
-			return;
-		}
-		unit.emit((word & ~31U) | scratch0);
-		unit.store_guest(scratch0, rd);
+		const bool in_host = rd == 31U || guest_in_host(rd);
+		unit.emit(in_host ? word : (word & ~31U) | scratch0);
+		if (form.correct_subnormal_flags)
+			correct_javascript_flags(unit, (word >> 5) & 31U);
+		if (!in_host)
+			unit.store_guest(scratch0, rd);
 		return;
 	}
 	unit.emit(word);
