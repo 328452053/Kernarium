@@ -951,6 +951,24 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
   return block.tracked_function;
 }
 
+[[nodiscard]] Event JitExecutor::Implementation::run_v2_deferred_exclusive(
+    CpuState &cpu, std::size_t &executed) {
+  const auto deferred = v2_context_->deferred_exclusive;
+  const auto retired_prefix = executed;
+  /* The words before it are a dispatch of their own as far as the age of a
+   * held reservation goes, as when the word was a block of its own: a chain
+   * of units that ran past the bound before a store-exclusive cuts the
+   * reservation first, and the store-exclusive fails. */
+  if (retired_prefix != 0U)
+    reconcile_reservation(cpu, retired_prefix);
+  std::size_t exclusive_executed = 0;
+  const auto event = run_deferred_exclusive_instruction(
+      cpu, deferred, exclusive_executed);
+  executed = retired_prefix + exclusive_executed;
+  reconcile_reservation(cpu, exclusive_executed);
+  return event;
+}
+
 [[nodiscard]] Event JitExecutor::Implementation::run_v2_block(
     CpuState &cpu, StaticGuestMemory &memory, const ThreadCells &cells,
     CompiledBlock &block, unsigned long generation, std::uint64_t code_changes,
@@ -1017,21 +1035,9 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
 #endif
   if (!tracked_unavailable) {
     /* An atomic whose fast path declined runs here, once the publication
-     * has ended: the helper takes the reservation gate. */
-    if (const auto deferred = v2_context_->deferred_exclusive; deferred != 0U) {
-      const auto retired_prefix = executed;
-      /* The words before it are a dispatch of their own as far as the age of
-       * a held reservation goes, as when the word was a block of its own: a
-       * chain of units that ran past the bound before a store-exclusive
-       * cuts the reservation first, and the store-exclusive fails. */
-      if (retired_prefix != 0U)
-        reconcile_reservation(cpu, retired_prefix);
-      std::size_t exclusive_executed = 0;
-      event = run_deferred_exclusive_instruction(cpu, deferred,
-                                                 exclusive_executed);
-      executed = retired_prefix + exclusive_executed;
-      reconcile_reservation(cpu, exclusive_executed);
-    }
+     * has ended. */
+    if (v2_context_->deferred_exclusive != 0U)
+      event = run_v2_deferred_exclusive(cpu, executed);
     return event;
   }
   /* Nothing has run: the unit's first instruction runs as the legacy

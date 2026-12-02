@@ -390,6 +390,13 @@ private:
                                     std::uint64_t code_changes,
                                     bool one_block, bool tracked,
                                     std::size_t &executed);
+  /* Runs the atomic that the unit just entered left to the dispatcher
+   * (`v2_context_->deferred_exclusive`: a load-exclusive or atomic whose
+   * fast path declined), once the publication has ended: the helper takes
+   * the reservation gate. `executed` is what the unit retired before it and
+   * becomes the total. */
+  [[nodiscard]] Event run_v2_deferred_exclusive(CpuState &cpu,
+                                                std::size_t &executed);
   [[nodiscard]] Event enter_v2_tracked(CpuState &cpu, CompiledBlock &block,
                                        JitFunction tracked,
                                        std::size_t &executed);
