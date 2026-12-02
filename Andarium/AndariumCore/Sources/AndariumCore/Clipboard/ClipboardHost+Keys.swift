@@ -23,6 +23,8 @@ extension ClipboardHost {
         turn {
             invalidate() // P-invalidate, so no queued key is delivered after the lift
             liftKeys() // K9
+            // UIKit cancelled the presses, so no V release will come to pass up.
+            vTaken = false
         }
     }
 
