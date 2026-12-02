@@ -1813,10 +1813,15 @@ final class AppModel {
         create(pending.guest)
     }
 
-    /// Erase from the incomplete-storage alert: the existing confirmation.
+    /// Erase from the incomplete-storage alert: the existing confirmation. With
+    /// no guest Home never listed the snapshots, and Erase deletes them, so the
+    /// confirmation's text waits for the listing.
     func eraseIncompleteStorage() {
         incompleteStorage = nil
-        confirmingErase = true
+        Task { @MainActor in
+            await snapshots.reload()
+            confirmingErase = true
+        }
     }
 
     /// Restore: the data goes back to what the update that did not finish

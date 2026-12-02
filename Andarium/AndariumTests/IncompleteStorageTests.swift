@@ -141,10 +141,29 @@ final class IncompleteStorageTests {
         #expect(await eventually { model.incompleteStorage != nil })
         model.eraseIncompleteStorage()
         #expect(model.incompleteStorage == nil)
-        #expect(model.confirmingErase)
+        #expect(await eventually { model.confirmingErase })
         #expect(driver.erased == 0)
         model.erase()
         #expect(await eventually { driver.erased == 1 && model.busy == nil })
         #expect(model.guest == nil)
+    }
+
+    /// A folder that holds snapshots and no guest: Home never listed them, and
+    /// Erase deletes them, so the confirmation names them.
+    @Test func theEraseConfirmationOfAGuestlessFolderCountsItsSnapshots() async {
+        let (model, driver) = model()
+        let snapshots = ["Before", "After"].map {
+            SnapshotSummary(
+                id: SnapshotID(), name: $0, created: Date(), releaseID: "20261109-los24-r20", buildNumber: 1, diskGiB: 16,
+                restore: .asIs, kept: SnapshotFigure(bytes: 4096), freesWhenDeleted: SnapshotFigure(bytes: 4096))
+        }
+        model.snapshotDriver = FakeSnapshotDriver(items: snapshots)
+        driver.createError = StorageError.setUpRefused(.incompleteStorage)
+        model.create(Guest.fresh(on: host))
+        #expect(await eventually { model.incompleteStorage != nil })
+        #expect(model.snapshots.count == 0)
+        model.eraseIncompleteStorage()
+        #expect(await eventually { model.confirmingErase })
+        #expect(model.snapshots.count == 2)
     }
 }
