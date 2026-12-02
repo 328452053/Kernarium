@@ -5,8 +5,10 @@
 run_android_rgb888_buffers.py runs kernarium_ahb_rgb888 in an Android guest and
 reads its lines. The fixtures in rgb888_output/ are the tool's own output as a
 guest printed it, each with the exit marker the runner's shell wrapper appends:
-the accepted release (which has no GPU-only 24-bit buffer) and an image that
-carries the allocator change. Every way a run can be wrong (a failed check, a
+the accepted release (which has no GPU-only 24-bit buffer), an image whose
+Vulkan driver refuses the buffer but leaves the caller's image-format output
+alone, and an image that carries the allocator change and the refusals in full.
+Every way a run can be wrong (a failed check, a
 check that was never printed, a last line that disagrees with the lines, a
 tool that did not finish, an exit marker that is not the terminal line, a
 failing adb) is a failure of the runner and not a pass.
@@ -35,7 +37,7 @@ runner = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = runner
 SPEC.loader.exec_module(runner)
 
-CHECKS = 44
+CHECKS = 45
 SUMMARY = f"PASS: {CHECKS} checks, 0 failed\n"
 
 
@@ -96,12 +98,14 @@ class FixtureTests(unittest.TestCase):
         verdicts = {check.name: check.verdict for check in report.checks}
         # The baseline outcomes of the global checks, as observed: every combination with the CPU is refused
         # already, and the CPU-only buffer is reported supported (its allocation then fails). The driver refuses
-        # the buffer where there is none to refuse: its query is refused, and no buffer is described without the
-        # sampled-image feature. A buffer to describe and to import there is not.
+        # the image-format query of the format but leaves the output of an accepted query in the caller's
+        # structure, where there is nothing to describe or import; its four-byte buffers are accepted, and no
+        # buffer is described without the sampled-image feature.
         self.assertEqual(verdicts["gpu-cpu-refused"], "PASS")
         self.assertEqual(verdicts["cpu-only-unsupported"], "FAIL")
         self.assertEqual(verdicts["overlay-allocates"], "FAIL")
-        self.assertEqual(verdicts["vulkan-query-refused"], "PASS")
+        self.assertEqual(verdicts["vulkan-query-refused"], "FAIL")
+        self.assertEqual(verdicts["vulkan-controls-accepted"], "PASS")
         self.assertEqual(verdicts["vulkan-query-subset"], "PASS")
         self.assertEqual(verdicts["vulkan-properties-sampled"], "PASS")
         self.assertEqual(verdicts["vulkan-properties-refused"], "FAIL")
@@ -116,24 +120,31 @@ class FixtureTests(unittest.TestCase):
         self.assertFalse(any(problem.startswith("gpu-cpu-refused") for problem in problems), problems)
         self.assertIn(f"4 of {CHECKS} checks passed ({CHECKS} required)", runner.summary(report))
 
-    def test_the_image_that_allocates_the_buffer_but_still_calls_it_importable_is_not_a_proof(self) -> None:
-        """The first proof image: gralloc allocates the buffer and the GL checks pass, and the Vulkan driver says
-        the buffer is importable, describes it without the sampled-image feature and fails the import."""
-        report = runner.parse(fixture("widened-image.txt"))
-        self.assertEqual(report.final, ("FAIL", CHECKS, 4))
+    def test_the_image_that_refuses_the_query_but_leaves_the_output_is_not_a_proof(self) -> None:
+        """The second proof image: the Vulkan driver refuses the 24-bit buffer (the query, the properties and the
+        import) and accepts the four-byte controls, but the refused query leaves the limits of the query that was
+        accepted before it in the caller's output, where the specification says zeros."""
+        report = runner.parse(fixture("uncleared-image.txt"))
+        self.assertEqual(report.final, ("FAIL", CHECKS, 1))
         self.assertEqual(report.exit_status, 1)
         failed = sorted(check.name for check in report.checks if check.verdict != "PASS")
-        self.assertEqual(failed, ["vulkan-properties-refused", "vulkan-properties-sampled", "vulkan-query-refused",
-                                  "vulkan-query-subset"])
+        self.assertEqual(failed, ["vulkan-query-refused"])
         problems = runner.evaluate(report)
-        self.assertTrue(any(problem.startswith("vulkan-query-refused FAIL: usage 0x4: VK_SUCCESS")
-                            for problem in problems), problems)
-        self.assertTrue(any(problem.startswith("vulkan-query-subset FAIL: R8G8B8: 112 of 240 combinations")
-                            for problem in problems), problems)
+        self.assertEqual(len(problems), 2, problems)
+        self.assertEqual(problems[0], "the last line says FAIL")
+        self.assertTrue(problems[1].startswith(
+            "vulkan-query-refused FAIL: usage 0x4: the four-byte control gave VK_SUCCESS (max width 16384), the "
+            "24-bit query VK_ERROR_FORMAT_NOT_SUPPORTED, output not zero: maxExtent.width 16384"), problems)
+        by_name = {check.name: check for check in report.checks}
+        self.assertEqual(len(by_name["vulkan-query-refused"].notes), 3)
+        self.assertTrue(by_name["vulkan-import-fails"].notes[0].startswith(
+            "import of the 24-bit buffer: base properties VK_SUCCESS (size 393216, memory type 0), vkCreateImage "
+            "VK_SUCCESS, vkAllocateMemory VK_ERROR_INITIALIZATION_FAILED"))
+        self.assertEqual(len(by_name["vulkan-controls-accepted"].notes), 5)
 
     def test_each_vulkan_check_is_a_failure_when_it_fails(self) -> None:
         for name in ("vulkan-query-refused", "vulkan-properties-refused", "vulkan-import-fails",
-                     "vulkan-query-subset", "vulkan-properties-sampled"):
+                     "vulkan-controls-accepted", "vulkan-query-subset", "vulkan-properties-sampled"):
             with self.subTest(name=name):
                 text = replacing(replacing(fixture("fixed-image.txt"), f"PASS {name}", f"FAIL {name}: it did"),
                                  "PASS: ", f"FAIL: {CHECKS} checks, 1 failed")

@@ -70,8 +70,8 @@ SIZE_CHECKS = ("supported", "allocated", "described", "texture-format", "framebu
                "framebuffer-renderbuffer", "alpha-clear", "shared-storage", "alpha-sampled", "upload", "copy",
                "lock-refused")
 GLOBAL_CHECKS = ("gpu-cpu-refused", "cpu-only-unsupported", "overlay-allocates", "vulkan-query-refused",
-                 "vulkan-properties-refused", "vulkan-import-fails", "vulkan-query-subset",
-                 "vulkan-properties-sampled")
+                 "vulkan-properties-refused", "vulkan-import-fails", "vulkan-controls-accepted",
+                 "vulkan-query-subset", "vulkan-properties-sampled")
 
 EXIT_LINE = re.compile(re.escape(EXIT_MARKER) + r"(\d+)")
 CHECK_LINE = re.compile(r"^(PASS|FAIL) ([a-z][a-z0-9-]*)(?:: (.+))?$")
