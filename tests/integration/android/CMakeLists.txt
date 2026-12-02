@@ -706,6 +706,28 @@ if(UML_ANDROID_GETDENTS_RELEASE AND TARGET uml-darwin-android17)
         RESOURCE_GROUPS cpus:4)
 endif()
 
+# The boot's first home activity and its 32-bit zygote (routes p0007 and p0037 of android/lineage-24/patches):
+# a fresh data disk lands in the set-up wizard and never starts the fallback home, no 32-bit zygote or
+# 32-bit WebView relro process runs at a boot with no 32-bit package, the first 32-bit application
+# launches without a restart, a boot with one installed starts the zygote, and a user with a PIN keeps
+# the fallback home until the credential is entered. The release must be built from this repository's
+# route table, and it boots Android with the macOS launcher, so the test is opt-in. The probe's native
+# code is built with the host's clang++ and ld.lld (PATH).
+set(UML_ANDROID_BOOT_HOME_RELEASE "" CACHE PATH
+    "Installed Android release directory, built with routes p0007 and p0037, that the android-boot-home test boots")
+if(UML_ANDROID_BOOT_HOME_RELEASE AND TARGET uml-darwin-android17)
+    uml_add_integration_test(
+        NAME android-boot-home
+        COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/run_android_boot_home.py
+            --release ${UML_ANDROID_BOOT_HOME_RELEASE}
+            --emulator $<TARGET_FILE:uml-darwin-android17>
+        LABELS guest;boot;android
+        TIMEOUT 3600
+        PROCESSORS 4
+        RESOURCE_GROUPS cpus:4)
+endif()
+
 # The guest kernel's vDSO (kernel/common/README.md, arm64 task interface) on
 # Android: the probes of guest-vdso-* run as the shell user, and bionic's own
 # clock_gettime, gettimeofday and time are checked to call the vDSO. The probes

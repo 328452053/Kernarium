@@ -2319,6 +2319,15 @@ process ends with SIGSYS and the runner names the platform's crash report and th
 kernel's audit record; the accepted release predates the route and fails.
 `android17-getdents-runner` (tooling) runs the package (manifest, DEX file, armv7
 build), the verdicts, the steps and the route's one-line patch without a guest.
+`android-boot-home` (integration) registers when `UML_ANDROID_BOOT_HOME_RELEASE`
+names a release built with routes `p0007` and `p0037` of the patch routes
+([README](../android/lineage-24/README.md#android-product)) and boots it on a fresh
+data disk: the set-up wizard is the first home activity and the fallback home never
+runs, no 32-bit zygote and no 32-bit WebView relro process runs, the getdents
+probe's 32-bit package installs and launches with `system_server` unchanged, a boot
+with it installed starts the 32-bit zygote, and with a PIN set the fallback home runs
+until the credential is verified. `android17-boot-home-runner` (tooling) runs its
+readings and steps against scripted guests.
 `android-camera` (integration) registers when `UML_ANDROID_CAMERA_RELEASE`
 names the release: the runner boots it with the launcher's synthetic camera
 (`--camera=synthetic|blocked`, `--camera-profile=`) and a layout on the vendor
