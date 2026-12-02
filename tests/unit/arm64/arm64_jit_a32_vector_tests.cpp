@@ -2008,6 +2008,50 @@ void double_precision_page_crossing() {
   }
 }
 
+/* A load of a D register that crosses a guest page whose two pages are not
+ * adjacent in the host runs through the staging area, with other D shadows
+ * dirty in the vector registers the copy must leave alone (the first one
+ * taken is the top vector register). The pages are
+ * mapped in the reverse order, so the sum of the first page's host pointer
+ * and the access's offset is not the second page's, and every translation is
+ * warm (the first rounds of a program fill the TLB, and the stepped run
+ * does too). */
+void double_precision_staged_load() {
+  Xorshift random{0xc705'51a9'0047ULL};
+  constexpr std::uint32_t split_base = data_base + 0x40'0000U;
+  const auto prepare = [](arm64::CpuState &cpu) {
+    cpu.registers[10] = split_base + static_cast<std::uint32_t>(guest_page) - 4U;
+  };
+  unsigned program = 0;
+  for (const unsigned target : {5U, 3U, 4U, 2U}) {
+    std::vector<std::uint32_t> words{
+        vmsr_r1,
+        vfp_double(0x0eb0'0b00U, 1, 7, 0),  // vmov.f64 d1, #1.0
+        vfp_double(0x0eb0'0b00U, 3, 0, 0),  // vmov.f64 d3, #2.0
+        vfp_double(0x0e30'0b00U, 7, 3, 1),  // vadd.f64 d7, d3, d1
+        vldr_d(vldr_base, target, 0),       // across the pages
+        vfp_double(0x0e30'0b00U, 9, 1, 7),  // vadd.f64 d9, d1, d7
+        vmov_pair(0xec50'0b10U, 1, 0, 1),
+        vmov_pair(0xec50'0b10U, 3, 2, 3),
+        vmov_pair(0xec50'0b10U, 5, 4, 5),
+        vmov_pair(0xec50'0b10U, 7, 6, 7),
+        vmov_pair(0xec50'0b10U, 9, 8, 9),
+        arm_svc};
+    check_double_program(
+        0x1a32'6f00U + program,
+        [&](Fixture &fixture) {
+          for (std::size_t i = 0; i < words.size(); ++i)
+            fixture.code32(4 * i, {words[i]});
+          fixture.map_data_alias(split_base, 1);
+          fixture.map_data_alias(split_base + static_cast<std::uint32_t>(guest_page),
+                                 0);
+        },
+        false, words, random, 4, 11000 + program, ExitReason::system_call,
+        prepare);
+    ++program;
+  }
+}
+
 /* Fourteen Q registers bound leave two slots for shadows, and a run of odd
  * doubles that needs more takes the slot of the least recently used shadow,
  * instead of going without: the run moves each lane in and out once per use,
@@ -2085,10 +2129,10 @@ void double_precision_shape() {
 int main(int argc, char **argv) {
   const uml::testing::RuntimeTestRoute runtime_route;
   require(jit_available() == 1);
-  // An argument selects the rows of the D shadows (bits 0 to 4 and 6 to 12) and,
+  // An argument selects the rows of the D shadows (bits 0 to 4 and 6 to 13) and,
   // with bit 5, the older ones.
   const unsigned rows =
-      argc > 1 ? static_cast<unsigned>(std::strtoul(argv[1], nullptr, 0)) : 0x1fffU;
+      argc > 1 ? static_cast<unsigned>(std::strtoul(argv[1], nullptr, 0)) : 0x3fffU;
   if ((rows & 0x20U) != 0U) {
     floating_point_environment();
     floating_point_modes_across_blocks();
@@ -2140,6 +2184,8 @@ int main(int argc, char **argv) {
     double_precision_page_crossing();
   if ((rows & 4096U) != 0U)
     double_precision_eviction();
+  if ((rows & 8192U) != 0U)
+    double_precision_staged_load();
   std::puts("arm64-jit-a32-vector: ok");
   return 0;
 }
