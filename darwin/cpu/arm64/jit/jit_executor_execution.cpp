@@ -34,7 +34,7 @@ namespace {
  * guest address a task can map has set. */
 inline constexpr std::uint64_t key_state_bits =
     aarch32::aarch32_key_bit | aarch32::thumb_key_bit |
-    aarch32::a64_tbi_key_bit;
+    aarch32::a64_tbi_key_bit | aarch32::a64_tracked_key_bit;
 
 } // namespace
 
@@ -814,7 +814,8 @@ void JitExecutor::Implementation::record_pending_indirect(void *pointer, std::ui
   /* An AArch32 key never has the top-byte-ignore bit, so only an A64 PC
    * that would alias a translation of another mode has it. */
   if ((cpu.pc & (alignof(std::uint32_t) - 1U)) != 0U ||
-      (cpu.pc & aarch32::a64_tbi_key_bit) != 0U) {
+      (cpu.pc & (aarch32::a64_tbi_key_bit | aarch32::a64_tracked_key_bit)) !=
+          0U) {
     pending_indirect_ = {};
     return;
   }

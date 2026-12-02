@@ -6021,7 +6021,8 @@ void an_aarch32_key_is_never_entered(const LibraryImage &image)
 	Fixture ref{5641, image}, got{5642, image};
 	for (const auto key : {uml::cpu::arm64::aarch32::aarch32_key_bit,
 	     uml::cpu::arm64::aarch32::thumb_key_bit,
-	     uml::cpu::arm64::aarch32::a64_tbi_key_bit}) {
+	     uml::cpu::arm64::aarch32::a64_tbi_key_bit,
+	     uml::cpu::arm64::aarch32::a64_tracked_key_bit}) {
 		auto c = loop_case(9, bias, 0x1000, arena_base(bias));
 		c.kinds.assign(arena_pages + stack_pages, 2);
 		c.pc_offset |= key;

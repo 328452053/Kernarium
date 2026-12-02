@@ -358,8 +358,8 @@ void keyed_pcs_are_not_addresses() {
     /* Translate and cache the program under both modes. */
     require(machine.run(true, data + 0x100).event == Event::system_call);
     require(machine.run(false, data + 0x100).event == Event::system_call);
-    for (const auto bit : {std::uint64_t{1} << 61, std::uint64_t{1} << 62,
-                           std::uint64_t{1} << 63}) {
+    for (const auto bit : {std::uint64_t{1} << 60, std::uint64_t{1} << 61,
+                           std::uint64_t{1} << 62, std::uint64_t{1} << 63}) {
       const auto outcome =
           machine.run(tbi, data + 0x100, 0, base | bit);
       if (outcome.event != Event::memory_fault || outcome.retired != 0 ||
@@ -386,6 +386,21 @@ void key_carries_the_mode() {
   require(arm64::translation_key_pc(both) == base);
   require(arm64::translation_key_mode(both) ==
           (arm64::translation_mode_tbi | arm64::svcr_sm));
+  /* The tracked-store mode is a bit of its own, independent of both. */
+  const auto tracked =
+      arm64::translation_key(base, arm64::translation_mode_tracked);
+  require(tracked != plain && tracked != tagged);
+  require(arm64::translation_key_pc(tracked) == base);
+  require(arm64::translation_key_mode(tracked) ==
+          arm64::translation_mode_tracked);
+  const auto all = arm64::translation_key(
+      base, arm64::translation_mode_tracked | arm64::translation_mode_tbi |
+                arm64::svcr_sm);
+  require(arm64::translation_key_pc(all) == base);
+  require(arm64::translation_key_mode(all) ==
+          (arm64::translation_mode_tracked | arm64::translation_mode_tbi |
+           arm64::svcr_sm));
+  require(arm64::aarch32::key_fetch_address(all) == base);
 }
 
 }  // namespace
