@@ -8951,21 +8951,26 @@ def added_text(patch: Path) -> str:
 def home_after_unlock_problems(added: str) -> list[str]:
     """What is wrong with the added text of the topic that starts the home activity of a user with no credential
     once it unlocks: it holds only that user's home back, falls back to the stock start, completes the boot
-    itself, and unlocks nothing earlier than Android does."""
+    once from system_server after System UI starts, releases the home through the window manager's own checks,
+    and unlocks nothing earlier than Android does."""
     required = {
-        "the credential test": "mLockPatternUtils.isSecure(userId)",
+        "the credential test that does not take a failed read for no credential": (
+            "lockSettings.getCredentialType(userId)"),
         "the guard against a user that is unlocked already": "FLAG_AND_UNLOCKED",
         "the stock start for a failure to read the lock settings": "Unable to tell whether user",
         "the gate of the home launch": "if (userId == mHomeAfterUnlockUserId.get()) return true;",
-        "the boot that completes without an activity": "mHandler.post(this::ensureBootCompleted);",
-        "the timeout that starts home anyway": "HOME_AFTER_UNLOCK_TIMEOUT_MS",
+        "the boot that completes after System UI starts": "mActivityManagerService.finishBootingAfterSystemUi();",
+        "the completion that runs once": "mFinishBootingClaimed = true;",
+        "the timeout that starts home anyway, scaled": "30000L * Build.HW_TIMEOUT_MULTIPLIER",
+        "the release through the window manager": "mAtmInternal.resumeTopActivities(false /* scheduleIdle */);",
         "the start at the unlock": "mInjector.startHomeAfterUnlock(userId);",
         "the headless system user keeping the stock start": "!UserManager.isHeadlessSystemUserMode()",
     }
     problems = [f"the topic lacks {what}" for what, text in required.items() if text not in added]
-    for text in ("setAllowUserUnlocking(", "unlockUserKey", "maybeUnlockUser("):
+    for text in ("setAllowUserUnlocking(", "unlockUserKey", "maybeUnlockUser(", "ensureBootCompleted",
+                 "startHomeOnAllDisplays(userId, reason)"):
         if text in added:
-            problems.append(f"the topic touches the unlock itself ({text})")
+            problems.append(f"the topic has {text}")
     return problems
 
 
@@ -8981,10 +8986,15 @@ def verify_home_after_unlock_topic(android_root: Path) -> None:
     if problems:
         fail("the home after unlock topic: " + "; ".join(problems))
     for label, edited in (
-        ("a user with a credential held back", added.replace("mLockPatternUtils.isSecure(userId)", "false")),
-        ("a start without the timeout", added.replace("HOME_AFTER_UNLOCK_TIMEOUT_MS", "0")),
+        ("a user with a credential held back", added.replace("lockSettings.getCredentialType(userId)", "true")),
+        ("a timeout that ignores slow hardware", added.replace("30000L * Build.HW_TIMEOUT_MULTIPLIER", "30000L")),
         ("an unlock earlier than Android's", added + "\nsetAllowUserUnlocking(true);"),
-        ("a boot that waits for an activity", added.replace("mHandler.post(this::ensureBootCompleted);", "")),
+        ("a boot that waits for an activity",
+         added.replace("mActivityManagerService.finishBootingAfterSystemUi();", "")),
+        ("a completion that repeats", added.replace("mFinishBootingClaimed = true;", "")),
+        ("a release that starts home over an activity",
+         added.replace("mAtmInternal.resumeTopActivities(false /* scheduleIdle */);",
+                       "mAtmInternal.startHomeOnAllDisplays(userId, reason);")),
     ):
         if edited == added or not home_after_unlock_problems(edited):
             fail(f"the home after unlock check accepts {label}")
@@ -8992,25 +9002,38 @@ def verify_home_after_unlock_topic(android_root: Path) -> None:
 
 def on_demand_zygote_problems(zygote: str, webview: str, init: str, init_patch: str) -> list[str]:
     """What is wrong with the added text of the topics that start the secondary zygote when a package needs
-    it: system_server asks init by property and waits for the socket for as long as it does after a boot, a
-    zygote that starts late is told that boot completed, the 32-bit WebView relro file waits for the zygote,
-    and init keeps starting the secondary zygote of the other configuration."""
+    it: system_server asks init by property on every attempt and waits for the zygote without the zygote lock
+    for a bounded time, a zygote that connects late is given the settings it missed, the 32-bit WebView relro
+    file waits for the zygote, and init keeps starting the secondary zygote of the other configuration."""
     required = {
         "the request to init": (zygote, 'SystemProperties.set(SECONDARY_ZYGOTE_START_PROPERTY, "1")'),
-        "the wait for the socket": (zygote, "SystemClock.elapsedRealtime() + ZYGOTE_CONNECT_TIMEOUT_MS"),
-        "the boot_completed that skips a zygote that has not started": (zygote, "!isSecondaryZygoteStopped()"),
-        "the boot_completed for a zygote that starts late": (zygote, "if (mBootCompleted) {"),
+        "the wait that holds no lock": (zygote, "SystemClock.sleep(SECONDARY_ZYGOTE_POLL_MS)"),
+        "the one thread that brings the zygote up": (zygote, "claimed = !mSecondaryBusy;"),
+        "the bound of the wait": (zygote, "ZYGOTE_CONNECT_TIMEOUT_MS * Build.HW_TIMEOUT_MULTIPLIER"),
+        "the read timeout of the query for the ABIs": (zygote, "zygoteSessionSocket.setSoTimeout(readTimeoutMs)"),
+        "the connection that never waits for init under the lock": (
+            zygote, 'throw new IOException("The secondary zygote is not running");'),
+        "the settings replayed at the first connection": (zygote, "private void initializeSecondaryZygote("),
+        "the USAP pool setting acknowledged at the first connection": (
+            zygote, '"1\\n--usap-pool-enabled=" + mUsapPoolEnabled'),
+        "the boot_completed for a zygote that connects late": (zygote, "if (mBootCompleted) {"),
+        "the boot_completed that skips a zygote that is not connected": (
+            zygote, "!isOnDemandSecondaryZygoteAbsentLocked()"),
         "the system_server that does not wait for a zygote nothing started": (
             zygote, "!ZygoteProcess.isSecondaryZygoteOnDemand()"),
-        "the 32-bit relro file left out while the zygote has not started": (
-            webview, "!Process.ZYGOTE_PROCESS.isSecondaryZygoteStopped()"),
+        "the 32-bit relro file left out of a zygote that is held back": (
+            webview, "!ZygoteProcess.isSecondaryZygoteOnDemand()"),
         "the relro file created when the zygote has started": (webview, "default int onSecondaryZygoteStarted("),
+        "the relro file made only for a zygote that is connected": (
+            webview, "Process.ZYGOTE_PROCESS.isSecondaryZygoteReady()"),
         "the relro accounting of the late file": (webview, "mNumRelroCreationsStarted++;"),
-        "the rerun when relro creation is running": (webview, "mWebViewPackageDirty = true;"),
+        "the relro file made once per provider": (webview, "key.equals(mSecondaryRelroProvider)"),
         "the service told after the preload": (webview, "mWebViewUpdateService.onSecondaryZygoteStarted();"),
         "the disabled service": (init, "disabled"),
         "the start on request": (init, "on property:sys.zygote_secondary.start=1"),
         "the start command on request": (init, "start zygote_secondary"),
+        "the request that is reset when the service stops": (
+            init, "on property:init.svc.zygote_secondary=stopped\n    setprop sys.zygote_secondary.start 0"),
         "the property that tells system_server": (init, "setprop sys.zygote_secondary.on_demand 1"),
         "the start for the configuration that needs it": (init, "on zygote-start && property:ro.zygote=zygote32_64"),
         "the start of the other configuration's secondary zygote under its own condition": (
@@ -9042,9 +9065,18 @@ def verify_on_demand_zygote_topics(android_root: Path) -> None:
          (zygote.replace('SystemProperties.set(SECONDARY_ZYGOTE_START_PROPERTY, "1")', ""), webview, init, init_patch)),
         ("a late zygote that is not told boot completed",
          (zygote.replace("if (mBootCompleted) {", "if (false) {"), webview, init, init_patch)),
-        ("a relro file for a zygote that has not started",
-         (zygote, webview.replace("!Process.ZYGOTE_PROCESS.isSecondaryZygoteStopped()", "true"), init, init_patch)),
+        ("a wait for init under the zygote lock",
+         (zygote.replace('throw new IOException("The secondary zygote is not running");', ""), webview, init,
+          init_patch)),
+        ("a late zygote whose USAP pool setting is not sent",
+         (zygote.replace("--usap-pool-enabled=", "--usap-pool-ignored="), webview, init, init_patch)),
+        ("a relro file for a zygote that is not connected",
+         (zygote, webview.replace("Process.ZYGOTE_PROCESS.isSecondaryZygoteReady()", "true"), init, init_patch)),
+        ("a relro file made twice for one provider",
+         (zygote, webview.replace("key.equals(mSecondaryRelroProvider)", "false"), init, init_patch)),
         ("a zygote that init starts at boot", (zygote, webview, init.replace("disabled", ""), init_patch)),
+        ("a request that init never resets",
+         (zygote, webview, init.replace("setprop sys.zygote_secondary.start 0", ""), init_patch)),
         ("a secondary zygote that init no longer starts for zygote32_64",
          (zygote, webview, init, init_patch.replace("+on zygote-start && property:ro.zygote=zygote32_64", "+on zygote-start"))),
     ):

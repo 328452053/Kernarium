@@ -55,7 +55,9 @@ Cuttlefish hardware excluded in `overlay/lineage_andarium.mk`.
   renderers (`p0007`) stay 64-bit. The kernel runs 4 KiB pages for 4 KiB-aligned
   32-bit libraries, and `p0036` keeps 32-bit `getdents` (ARM 141) in the app
   seccomp allowlist. The 32-bit zygote and the 32-bit WebView relro file start
-  only when a package needs the 32-bit ABI (`p0007`, `p0037`).
+  only when a package needs the 32-bit ABI: `system_server` asks init by
+  property, waits without the zygote lock for a bounded time, and gives the
+  zygote the settings it missed (`p0007`, `p0037`).
 - **Applications.** Stock LineageOS core apps (Settings, Trebuchet, Files,
   Package Installer, WebView, LatinIME, ThemePicker, Messaging, TalkBack,
   eSpeak NG, Aperture, Gallery, Music, Calendar, Calculator, PDF viewer,
@@ -372,7 +374,8 @@ The product uses software KeyMint/gatekeeper, enforcing SELinux, no
 - Boot animation is disabled; RCU grace periods stay expedited until
   `sys.boot_completed`.
 - A user with no lockscreen credential gets the launcher as its first home
-  activity, which starts when the user unlocks (`p0007`); a user with a
+  activity: `system_server` completes the boot once System UI has started and
+  the window manager starts home when the user unlocks (`p0007`). A user with a
   credential keeps Settings' fallback home until the credential is entered.
 - Launchers set `androidboot.hw_timeout_multiplier` from vCPU count (3 at 6+,
   5 below, `darwin/device/block/android_boot.hpp`; vendor init defaults to 5)

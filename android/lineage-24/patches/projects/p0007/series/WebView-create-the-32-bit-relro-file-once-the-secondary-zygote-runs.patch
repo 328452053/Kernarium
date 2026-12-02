@@ -1,31 +1,33 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Wed, 2 Dec 2026 03:02:29 +0000
+Date: Wed, 2 Dec 2026 06:54:00 +0000
 Subject: [PATCH] WebView: create the 32-bit relro file once the secondary
  zygote runs
 
 WebViewLibraryLoader forks a relro process for each ABI of the device at
 boot, and the one for 32 bits forks from the secondary zygote, which
-would have to start and preload for it on every boot, whatever packages
-are installed.
+would have to start for it on every boot, whatever packages are
+installed.
 
-While the secondary zygote has not started, leave the 32-bit relro file
-out. When the preload that starts it ends, WebViewUpdateService creates
-the file for the provider in use, as the provider change does, counted
-in the same relro accounting so that WebView loading waits for it. If a
-relro creation is running or the provider is not prepared yet, the
-creation or the preparation that follows covers the 32-bit file.
+When the secondary zygote is held back until needed, leave the 32-bit
+relro file out of the provider change. WebViewUpdateService creates it
+for the provider in use once the zygote runs, counted in the same relro
+accounting so that WebView loading waits for it, and at most once per
+provider (package, version and update time): a provider change that
+runs when the zygote starts, or a creation that was running meanwhile,
+cannot make it twice or miss it, and it is started only when the
+zygote has a connection, never by the relro process's own start.
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
- core/java/android/webkit/WebViewFactory.java  | 15 ++++++++++++
- .../android/webkit/WebViewLibraryLoader.java  | 20 +++++++++++++++-
- .../com/android/server/webkit/SystemImpl.java |  5 ++++
- .../server/webkit/SystemInterface.java        |  9 ++++++++
- .../server/webkit/WebViewUpdateService.java   |  5 ++++
- .../webkit/WebViewUpdateServiceImpl2.java     | 23 +++++++++++++++++++
- .../java/com/android/server/SystemServer.java | 14 +++++++----
- 7 files changed, 86 insertions(+), 5 deletions(-)
+ core/java/android/webkit/WebViewFactory.java  | 15 ++++++
+ .../android/webkit/WebViewLibraryLoader.java  | 23 ++++++++-
+ .../com/android/server/webkit/SystemImpl.java |  5 ++
+ .../server/webkit/SystemInterface.java        |  9 ++++
+ .../server/webkit/WebViewUpdateService.java   |  5 ++
+ .../webkit/WebViewUpdateServiceImpl2.java     | 50 ++++++++++++++++++-
+ .../java/com/android/server/SystemServer.java | 14 ++++--
+ 7 files changed, 115 insertions(+), 6 deletions(-)
 
 diff --git a/core/java/android/webkit/WebViewFactory.java b/core/java/android/webkit/WebViewFactory.java
 index 2f740ba6c31413f8100e33b6dba946389e349cd4..0321cddfd12a7fdaac5131c21c48774d75396f5c 100644
@@ -54,22 +56,33 @@ index 2f740ba6c31413f8100e33b6dba946389e349cd4..0321cddfd12a7fdaac5131c21c48774d
       * @hide
       */
 diff --git a/core/java/android/webkit/WebViewLibraryLoader.java b/core/java/android/webkit/WebViewLibraryLoader.java
-index 1a8745c4e73910db2299e2b088e0903582205748..776cfa2805f230c65ee229ea4ac321e7c845feb2 100644
+index 1a8745c4e73910db2299e2b088e0903582205748..05da7a29094f0fd99e76b7cededc87db24c5b2be 100644
 --- a/core/java/android/webkit/WebViewLibraryLoader.java
 +++ b/core/java/android/webkit/WebViewLibraryLoader.java
-@@ -160,6 +160,21 @@ public class WebViewLibraryLoader {
+@@ -24,6 +24,7 @@ import android.content.Context;
+ import android.content.pm.PackageInfo;
+ import android.os.Build;
+ import android.os.Process;
++import android.os.ZygoteProcess;
+ import android.util.Log;
+ import android.util.Slog;
+ 
+@@ -160,6 +161,24 @@ public class WebViewLibraryLoader {
          return createRelros(webViewPackageInfo.packageName, libraryFileName);
      }
  
 +    /**
-+     * Creates the 32-bit relro file once the secondary zygote has started and preloaded, which
-+     * {@link #prepareNativeLibraries} leaves to a later call while the zygote is held back.
++     * Creates the 32-bit relro file of a secondary zygote that is held back until a 32-bit package
++     * needs it, which {@link #prepareNativeLibraries} leaves out because forking its process would
++     * start that zygote. Does nothing, and starts no process, until the zygote is running.
 +     * @return the number of relro processes started.
 +     */
 +    static int prepareSecondaryNativeLibraries(@NonNull PackageInfo webViewPackageInfo) {
 +        String libraryFileName = WebViewFactory.getWebViewLibrary(
 +                webViewPackageInfo.applicationInfo);
-+        if (libraryFileName == null || Build.SUPPORTED_32_BIT_ABIS.length == 0) {
++        if (libraryFileName == null || Build.SUPPORTED_32_BIT_ABIS.length == 0
++                || !ZygoteProcess.isSecondaryZygoteOnDemand()
++                || !Process.ZYGOTE_PROCESS.isSecondaryZygoteReady()) {
 +            return 0;
 +        }
 +        createRelroFile(false /* is64Bit */, webViewPackageInfo.packageName, libraryFileName);
@@ -79,15 +92,14 @@ index 1a8745c4e73910db2299e2b088e0903582205748..776cfa2805f230c65ee229ea4ac321e7
      /**
       * @return the number of relro processes started.
       */
-@@ -167,7 +182,10 @@ public class WebViewLibraryLoader {
+@@ -167,7 +186,9 @@ public class WebViewLibraryLoader {
          if (DEBUG) Log.v(LOGTAG, "creating relro files");
          int numRelros = 0;
  
 -        if (Build.SUPPORTED_32_BIT_ABIS.length > 0) {
-+        // A secondary zygote that nothing has started cannot fork the process, which would
-+        // otherwise wait for it to start; prepareSecondaryNativeLibraries runs when it has.
-+        if (Build.SUPPORTED_32_BIT_ABIS.length > 0
-+                && !Process.ZYGOTE_PROCESS.isSecondaryZygoteStopped()) {
++        // A secondary zygote that is held back until needed has its file made by
++        // prepareSecondaryNativeLibraries, once it runs.
++        if (Build.SUPPORTED_32_BIT_ABIS.length > 0 && !ZygoteProcess.isSecondaryZygoteOnDemand()) {
              if (DEBUG) Log.v(LOGTAG, "Create 32 bit relro");
              createRelroFile(false /* is64Bit */, packageName, libraryFileName);
              numRelros++;
@@ -144,41 +156,82 @@ index e1fa8848b0e1300efadd127a47e9988ebc26eec6..a7c29d03c08da1358cf38bcfd4398251
          long currentTimeMs = SystemClock.uptimeMillis();
          mImpl.prepareWebViewInSystemServer();
 diff --git a/services/core/java/com/android/server/webkit/WebViewUpdateServiceImpl2.java b/services/core/java/com/android/server/webkit/WebViewUpdateServiceImpl2.java
-index 2bf88ff100ce094469c1cb682c44ad592cc25e21..2c974ea57366871a4f0e4561d7f197d297f81f06 100644
+index 2bf88ff100ce094469c1cb682c44ad592cc25e21..0b183412dc2fe0dad03069f780cad4fcbe52746c 100644
 --- a/services/core/java/com/android/server/webkit/WebViewUpdateServiceImpl2.java
 +++ b/services/core/java/com/android/server/webkit/WebViewUpdateServiceImpl2.java
-@@ -249,6 +249,29 @@ class WebViewUpdateServiceImpl2 {
+@@ -96,6 +96,12 @@ class WebViewUpdateServiceImpl2 {
+     private int mNumRelroCreationsFinished = 0;
+     // Implies that we need to rerun relro creation because we are using an out-of-date package
+     private boolean mWebViewPackageDirty = false;
++
++    /**
++     * The provider whose 32-bit relro creation has started, which a secondary zygote that is held
++     * back until needed leaves to {@link #startSecondaryRelroLocked}; null if none has.
++     */
++    private String mSecondaryRelroProvider = null;
+     private boolean mAnyWebViewInstalled = false;
+ 
+     // Keeps track of whether we attempted to repair WebView before.
+@@ -249,6 +255,45 @@ class WebViewUpdateServiceImpl2 {
          }
      }
  
 +    /**
-+     * Called once the secondary zygote has started and preloaded. WebView preparation leaves the
-+     * 32-bit relro file out until then, because the relro process is forked from that zygote.
++     * Called once the secondary zygote has started. WebView preparation leaves the 32-bit relro
++     * file out of a zygote that is held back until needed, because the relro process is forked
++     * from it.
 +     */
 +    public void onSecondaryZygoteStarted() {
 +        synchronized (mLock) {
-+            if (!mAnyWebViewInstalled || mCurrentWebViewPackage == null) {
-+                // Not prepared yet: the preparation finds the zygote started.
-+                return;
-+            }
-+            if (mNumRelroCreationsStarted != mNumRelroCreationsFinished) {
-+                // Relro creation is running and may have left the 32-bit file out: run it again.
-+                mWebViewPackageDirty = true;
-+                return;
-+            }
-+            // Count the creation before it starts, as onWebViewProviderChanged does.
-+            mNumRelroCreationsStarted++;
-+            if (mSystemInterface.onSecondaryZygoteStarted(mCurrentWebViewPackage) == 0) {
-+                mNumRelroCreationsStarted--;
-+            }
++            startSecondaryRelroLocked();
++        }
++    }
++
++    /**
++     * Starts the 32-bit relro creation for the current provider if the secondary zygote is
++     * running and none has started for that provider. A creation that is running, or a change of
++     * provider that is due, calls this again when done.
++     */
++    private void startSecondaryRelroLocked() {
++        if (!mAnyWebViewInstalled || mCurrentWebViewPackage == null || mWebViewPackageDirty
++                || mNumRelroCreationsStarted != mNumRelroCreationsFinished) {
++            return;
++        }
++        final PackageInfo provider = mCurrentWebViewPackage;
++        final String key = provider.packageName + "/" + provider.getLongVersionCode() + "/"
++                + provider.lastUpdateTime;
++        if (key.equals(mSecondaryRelroProvider)) {
++            return;
++        }
++        // Count the creation, and note the provider, before it starts, as onWebViewProviderChanged
++        // does: one that fails to start is done before this returns.
++        final String previous = mSecondaryRelroProvider;
++        mSecondaryRelroProvider = key;
++        mNumRelroCreationsStarted++;
++        if (mSystemInterface.onSecondaryZygoteStarted(provider) == 0) {
++            // The zygote is not held back, or does not run yet.
++            mNumRelroCreationsStarted--;
++            mSecondaryRelroProvider = previous;
 +        }
 +    }
 +
      private void startZygoteWhenReady() {
          // Wait on a background thread for RELRO creation to be done. We ignore the return value
          // because even if RELRO creation failed we still want to start the zygote.
+@@ -583,7 +628,10 @@ class WebViewUpdateServiceImpl2 {
+                     // installed.
+                 }
+             } else {
+-                mLock.notifyAll();
++                startSecondaryRelroLocked();
++                if (mNumRelroCreationsStarted == mNumRelroCreationsFinished) {
++                    mLock.notifyAll();
++                }
+             }
+         }
+     }
 diff --git a/services/java/com/android/server/SystemServer.java b/services/java/com/android/server/SystemServer.java
-index 03ca798110efce8698f5276ad5c924735c550368..d16aa79dd646c5fe24da4c8855f87dc7646010d7 100644
+index f7d7b77e1a8bf20f1f9a1c96d3bc58bd7b0084a7..ea7edad774e7c9d5182ae680af7d1d6f0f4bfc1b 100644
 --- a/services/java/com/android/server/SystemServer.java
 +++ b/services/java/com/android/server/SystemServer.java
 @@ -1596,11 +1596,12 @@ public final class SystemServer implements Dumpable {
@@ -220,8 +273,8 @@ index 03ca798110efce8698f5276ad5c924735c550368..d16aa79dd646c5fe24da4c8855f87dc7
          }
  
          /**
-@@ -3979,6 +3982,9 @@ public final class SystemServer implements Dumpable {
-                     Slog.e(TAG, "Unable to preload default resources for secondary");
+@@ -3980,6 +3983,9 @@ public final class SystemServer implements Dumpable {
+                     Slog.w(TAG, "The secondary zygote did not preload for this request");
                  }
                  traceLog.traceEnd();
 +                if (mWebViewUpdateService != null) {
@@ -229,4 +282,4 @@ index 03ca798110efce8698f5276ad5c924735c550368..d16aa79dd646c5fe24da4c8855f87dc7
 +                }
              } catch (Exception ex) {
                  Slog.e(TAG, "Exception preloading default resources", ex);
-             }
+                 // The next package to be added or changed tries again; a launch that needs the
