@@ -494,13 +494,16 @@ void a_recycled_cache_links_again(Isa isa, unsigned long generation)
 	 * block that caused it holds a record of its own and its target's. */
 	auto cpu = filler.task();
 	EngineEvent event{};
-	const Execution execution{executor, filler, cpu};
-	for (std::size_t entry = 0;
-	     executor.cache_validation_diagnostics().arena_resets == 0; ++entry) {
-		require(entry < 8U * filler.count(), "the arena never filled");
-		(void)enter(executor, memory, filler, cpu, event);
-		require(event == EngineEvent::continued,
-			"the filler's blocks ended other than by a branch");
+	{
+		const Execution execution{executor, filler, cpu};
+		for (std::size_t entry = 0;
+		     executor.cache_validation_diagnostics().arena_resets == 0;
+		     ++entry) {
+			require(entry < 8U * filler.count(), "the arena never filled");
+			(void)enter(executor, memory, filler, cpu, event);
+			require(event == EngineEvent::continued,
+				"the filler's blocks ended other than by a branch");
+		}
 	}
 	require(executor.cache_validation_diagnostics().link_table_resets == 0,
 		"a full link table recycled the cache");
@@ -590,6 +593,13 @@ void exclusive_runs_run_beside_unlinked_blocks(unsigned long generation,
 		require(chain.counter() == runs, "an exclusive run did not store");
 		require(pass.entries.size() > chain.count() - capacity,
 			"the blocks past the table's records were chained");
+		/* The first block has a record for the run that follows it: that
+		 * entry goes on into the run, the instructions of which it
+		 * retires beside the block's own. */
+		require(chain.exclusive_run(1) &&
+				pass.entries.front() >=
+					chain.retired(0) + chain.retired(1),
+			"a linked block did not enter the exclusive run after it");
 	}
 	const auto cache = executor.cache_validation_diagnostics();
 	require(cache.translations == cold && cache.link_table_resets == 0 &&
