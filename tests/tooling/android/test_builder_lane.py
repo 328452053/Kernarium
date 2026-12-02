@@ -235,28 +235,39 @@ def synthetic_arm_elf(
     return with_imports(bytes(payload), False, imports) if imports is not None else bytes(payload)
 
 
-def synthetic_oat_elf(elf64: bool, instruction_set: int, bitmap: int) -> bytes:
+def synthetic_oat_elf(
+    elf64: bool, instruction_set: int, bitmap: int, *, version: bytes = b"275\0",
+    segment_ends_after_magic: bool = False, relocation: int = 0,
+) -> bytes:
     """An ART compiled file: an ELF whose oatdata symbol points at an OAT header that records the
-    instruction set (2 is arm64, 3 is Thumb2) and the instruction-set feature bitmap."""
+    instruction set (2 is arm64, 3 is Thumb2) and the instruction-set feature bitmap.
+
+    The one load segment covers the whole file, at the address `relocation` (a file offset when it
+    is 0), or ends just after the header's magic."""
     payload = bytearray(synthetic_aarch64_elf() if elf64 else synthetic_arm_elf())
     payload.extend(b"\0" * (-len(payload) % 8))
     header = len(payload)
-    payload.extend(b"oat\n275\0" + struct.pack("<IIII", 0x12345678, instruction_set, bitmap, 1))
-    data = bytearray(with_imports(bytes(payload), elf64, (), {"oatdata": header}))
-    # The one load segment covers the whole file, so that the symbol's address is a file offset.
+    payload.extend(b"oat\n" + version + struct.pack("<IIII", 0x12345678, instruction_set, bitmap, 1))
+    data = bytearray(with_imports(bytes(payload), elf64, (), {"oatdata": header + relocation}))
+    end = header + 4 if segment_ends_after_magic else len(data)
     if elf64:
-        struct.pack_into("<QQ", data, 96, len(data), len(data))
+        struct.pack_into("<Q", data, 80, relocation)
+        struct.pack_into("<QQ", data, 96, end, end)
     else:
-        struct.pack_into("<II", data, 68, len(data), len(data))
+        struct.pack_into("<I", data, 60, relocation)
+        struct.pack_into("<II", data, 68, end, end)
     return bytes(data)
 
 
 # Instruction words of the atomics: LDADDAL, CASAL and CASP of LSE; LDXR, STXR and STLXP, the
 # load-exclusive and store-exclusive instructions an armv8-a compiler builds its atomics from; LDAR
-# and LDLAR, which are neither.
+# and LDLAR, which are neither, and LDAPR, LDAPRB and LDAPRH of FEAT_LRCPC, which share the atomic
+# memory operations' encoding class and are no LSE atomics either.
 LSE_WORDS = (0xB8E00041, 0x88E0FC41, 0x4860FC82)
+SWAP_WORD = 0xB8E18062  # SWPAL w1, w2, [x3]
 EXCLUSIVE_WORDS = (0xC85F7C20, 0xC8007C41, 0xC8208861)
 ORDERED_WORDS = (0xC8DFFC20, 0xC8DF7C20)
+RCPC_WORDS = (0xF8BFC020, 0x38BFC020, 0x78BFC020)
 
 
 def synthetic_atomics_elf(words: tuple[int, ...]) -> bytes:
@@ -2116,6 +2127,8 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                           arm_features: str = "default",
                           arm64_oat_bitmap: int = 0x17,
                           arm_oat_bitmap: int = 0x7,
+                          arm64_oat_options: dict[str, object] | None = None,
+                          arm_oat_options: dict[str, object] | None = None,
                           native_words: tuple[int, ...] = (*LSE_WORDS, *ORDERED_WORDS),
                           odm_properties: str = "",
                           arm_alignment: int = 4096,
@@ -2338,8 +2351,10 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                 # The code the compiler properties describe: the ART boot image of each ISA
                 # records the features it was compiled for, and the native code of the 64-bit
                 # side shows its target in the atomics it uses (hwui is built from source).
-                archive.writestr("SYSTEM/framework/arm/boot.oat", synthetic_oat_elf(False, 3, arm_oat_bitmap))
-                archive.writestr("SYSTEM/framework/arm64/boot.oat", synthetic_oat_elf(True, 2, arm64_oat_bitmap))
+                archive.writestr("SYSTEM/framework/arm/boot.oat",
+                                 synthetic_oat_elf(False, 3, arm_oat_bitmap, **(arm_oat_options or {})))
+                archive.writestr("SYSTEM/framework/arm64/boot.oat",
+                                 synthetic_oat_elf(True, 2, arm64_oat_bitmap, **(arm64_oat_options or {})))
                 archive.writestr("SYSTEM/lib64/libhwui.so", synthetic_atomics_elf(native_words))
                 archive.writestr(
                     "SYSTEM/etc/init/hw/init.zygote64_32.rc", "service zygote_secondary\n"
@@ -4779,6 +4794,23 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             ("native-code-with-as-many-exclusives-as-atomics",
              {"native_words": (LSE_WORDS[0], EXCLUSIVE_WORDS[0])}),
             ("native-code-without-atomics", {"native_words": ORDERED_WORDS}),
+            # An RCpc load is no LSE atomic: a library built for armv8-a with LDAPR and no exclusives is old code.
+            ("native-code-with-acquire-loads-only", {"native_words": (*ORDERED_WORDS, *RCPC_WORDS)}),
+            # The header is read at the offsets of one OAT version, inside the file-backed part of its segment.
+            ("64-bit-boot-image-of-another-oat-version", {"arm64_oat_options": {"version": b"001\0"}}),
+            ("64-bit-boot-image-with-an-invalid-oat-version",
+             {"arm64_oat_options": {"version": b"\xff\xfe\xfd\xfc"}}),
+            ("32-bit-boot-image-of-another-oat-version", {"arm_oat_options": {"version": b"001\0"}}),
+            ("64-bit-boot-image-segment-ends-after-the-magic",
+             {"arm64_oat_options": {"segment_ends_after_magic": True}}),
+            ("32-bit-boot-image-segment-ends-after-the-magic",
+             {"arm_oat_options": {"segment_ends_after_magic": True}}),
+            ("odm-overrides-64-bit-features-with-blanks",
+             {"odm_properties": "dalvik.vm.isa.arm64.features = default\n"}),
+            ("odm-overrides-then-restates-the-pin",
+             {"odm_properties": "dalvik.vm.isa.arm64.features=default\ndalvik.vm.isa.arm64.features=lse,dotprod\n"}),
+            ("odm-overrides-64-bit-variant-on-an-indented-line",
+             {"odm_properties": "  dalvik.vm.isa.arm64.variant\t=\tcortex-a55  \n"}),
             # The vendor partition alone defines the compiler's variant and features.
             ("odm-overrides-64-bit-features",
              {"odm_properties": "dalvik.vm.isa.arm64.features=default\n"}),
@@ -6609,6 +6641,30 @@ def verify_target_files_fixtures(verifier: Path) -> None:
              "has 1 LSE atomic instructions and 1 load/store-exclusives"),
             ("native-code-without-atomics-cause", {"native_words": ORDERED_WORDS},
              "has 0 LSE atomic instructions and 0 load/store-exclusives"),
+            ("native-code-with-acquire-loads-only-cause", {"native_words": (*ORDERED_WORDS, *RCPC_WORDS)},
+             "has 0 LSE atomic instructions and 0 load/store-exclusives"),
+            ("64-bit-boot-image-of-another-oat-version-cause", {"arm64_oat_options": {"version": b"001\0"}},
+             "SYSTEM/framework/arm64/boot.oat: the OAT version is b'001"),
+            ("64-bit-boot-image-with-an-invalid-oat-version-cause",
+             {"arm64_oat_options": {"version": b"\xff\xfe\xfd\xfc"}},
+             "SYSTEM/framework/arm64/boot.oat: the OAT version is b'.xff"),
+            ("32-bit-boot-image-of-another-oat-version-cause", {"arm_oat_options": {"version": b"001\0"}},
+             "SYSTEM/framework/arm/boot.oat: the OAT version is b'001"),
+            ("64-bit-boot-image-segment-ends-after-the-magic-cause",
+             {"arm64_oat_options": {"segment_ends_after_magic": True}},
+             "SYSTEM/framework/arm64/boot.oat: the OAT header does not lie inside the file-backed part"),
+            ("32-bit-boot-image-segment-ends-after-the-magic-cause",
+             {"arm_oat_options": {"segment_ends_after_magic": True}},
+             "SYSTEM/framework/arm/boot.oat: the OAT header does not lie inside the file-backed part"),
+            ("odm-overrides-64-bit-features-with-blanks-cause",
+             {"odm_properties": "dalvik.vm.isa.arm64.features = default\n"},
+             "ODM/etc/build.prop sets dalvik.vm.isa.arm64.features='default'"),
+            ("odm-overrides-then-restates-the-pin-cause",
+             {"odm_properties": "dalvik.vm.isa.arm64.features=default\ndalvik.vm.isa.arm64.features=lse,dotprod\n"},
+             "ODM/etc/build.prop sets dalvik.vm.isa.arm64.features='default'"),
+            ("odm-overrides-64-bit-variant-on-an-indented-line-cause",
+             {"odm_properties": "  dalvik.vm.isa.arm64.variant\t=\tcortex-a55  \n"},
+             "ODM/etc/build.prop sets dalvik.vm.isa.arm64.variant='cortex-a55'"),
             ("odm-overrides-64-bit-features-cause",
              {"odm_properties": "dalvik.vm.isa.arm64.features=default\n"},
              "ODM/etc/build.prop sets dalvik.vm.isa.arm64.features='default'"),
@@ -8494,6 +8550,14 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             # permission none compares) is no reason to refuse the policy: the checks decode what
             # they compare, when they compare it.
             ("oldapp-unrelated-non-utf8-rule", {}, b"(neverallow zz_unrelated foo (property_service (set \xff)))\n"),
+            # A swap is an LSE atomic by itself, and the boot images' segments may sit at other addresses than
+            # their file offsets, as ART's own do.
+            ("native-code-with-a-swap-only", {"native_words": (SWAP_WORD,)}, b""),
+            ("boot-images-with-relocated-segments", {"arm64_oat_options": {"relocation": 0x4000},
+                                                    "arm_oat_options": {"relocation": 0x2000}}, b""),
+            ("odm-repeats-the-vendor-compiler-properties-with-blanks", {"odm_properties":
+                " dalvik.vm.isa.arm64.variant = cortex-a53 \n\tdalvik.vm.isa.arm64.features\t=\tlse,dotprod\n"
+                "dalvik.vm.isa.arm.features =default\n"}, b""),
             # Another partition may state the vendor's compiler properties with the vendor's own values.
             ("odm-repeats-the-vendor-compiler-properties", {"odm_properties":
                 "dalvik.vm.isa.arm64.variant=cortex-a53\ndalvik.vm.isa.arm64.features=lse,dotprod\n"

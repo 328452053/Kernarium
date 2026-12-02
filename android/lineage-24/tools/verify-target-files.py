@@ -227,6 +227,14 @@ BOOT_OAT_ARM64 = "SYSTEM/framework/arm64/boot.oat"
 BOOT_OAT_ARM = "SYSTEM/framework/arm/boot.oat"
 NATIVE_TARGET_LIBRARY = "SYSTEM/lib64/libhwui.so"
 OAT_MAGIC = b"oat\n"
+# OatHeader::kOatVersion (art/runtime/oat/oat.h) of the art revision that base-manifest.xml pins, which
+# its dex2oat writes after the magic: the r33 and proof boot images carry it. The fields read below
+# are at the offsets of this layout only, so another version is refused; a new art revision changes
+# the version and this constant together.
+OAT_VERSION = b"275\0"
+OAT_VERSION_OFFSET = 4
+# The magic, the version, the checksum, the instruction set and the feature bitmap.
+OAT_HEADER_SIZE = 20
 OAT_INSTRUCTION_SET_ARM64 = 2
 OAT_INSTRUCTION_SET_THUMB2 = 3
 OAT_INSTRUCTION_SET_OFFSET = 12
@@ -7069,19 +7077,38 @@ ADB_SECURE_PROPERTY = "ro.adb.secure"
 INCREMENTAL_PROPERTY = "ro.incremental.enable"
 
 
-def parse_properties(payload: str) -> dict[str, str]:
-    properties: dict[str, str] = {}
+def property_assignments(payload: str) -> list[tuple[str, str]]:
+    """Every assignment of a property file, as init reads one: blanks around a line, a key and a value
+    are dropped, a line that starts with # is a comment, and a line without = is nothing."""
+    assignments: list[tuple[str, str]] = []
     for line in payload.splitlines():
+        line = line.strip()
         key, separator, value = line.partition("=")
-        if separator and not key.startswith("#"):
-            properties[key] = value.strip()
-    return properties
+        if separator and not line.startswith("#"):
+            assignments.append((key.strip(), value.strip()))
+    return assignments
+
+
+def parse_properties(payload: str) -> dict[str, str]:
+    """The properties of a file by name, the last assignment of a name winning."""
+    return dict(property_assignments(payload))
 
 
 def check_property_file(archive: zipfile.ZipFile, info: zipfile.ZipInfo) -> None:
     if info.file_size > 1 << 20:
         fail(f"property file is unexpectedly large: {info.filename}")
     payload = archive.read(info).decode("utf-8", errors="strict")
+    # Every assignment counts, not only the one that wins: a file that ends with the pinned value
+    # still defines the property another way above it, and which definition a loader keeps depends on
+    # the order of the files.
+    for key, value in property_assignments(payload):
+        if key in COMPILER_PROPERTIES and value != VENDOR_MULTILIB_PROPERTIES[key]:
+            fail(
+                f"{info.filename} sets {key}={value!r}, not "
+                f"{VENDOR_MULTILIB_PROPERTIES[key]!r}: the compiler's variant and features are "
+                "the vendor partition's alone, and another property file would override or "
+                "contradict it"
+            )
     for key, value in parse_properties(payload).items():
         if key.startswith("ro.virtual_ab."):
             fail(f"Virtual A/B property is forbidden in {info.filename}: {key}")
@@ -7094,13 +7121,6 @@ def check_property_file(archive: zipfile.ZipFile, info: zipfile.ZipInfo) -> None
                 fail(f"unexpected ABI in {info.filename}: {key}={value!r}, not {expected!r}")
         if key == "ro.zygote" and value != VENDOR_MULTILIB_PROPERTIES["ro.zygote"]:
             fail(f"unexpected zygote in {info.filename}: {value}")
-        if key in COMPILER_PROPERTIES and value != VENDOR_MULTILIB_PROPERTIES[key]:
-            fail(
-                f"{info.filename} sets {key}={value!r}, not "
-                f"{VENDOR_MULTILIB_PROPERTIES[key]!r}: the compiler's variant and features are "
-                "the vendor partition's alone, and another property file would override or "
-                "contradict it"
-            )
         # Only a track that asks for the deep buffer reaches it: the property would also send
         # flagless media to it (including a game's music), and with it the game's latency.
         if key.strip() == AUDIO_DEEP_BUFFER_MEDIA:
@@ -7234,8 +7254,16 @@ def oat_header_features(name: str, payload: bytes) -> tuple[int, int]:
                     and segment.address <= value < segment.address + segment.file_size
                 ):
                     header = segment.offset + value - segment.address
-                    if payload[header : header + 4] != OAT_MAGIC or header + 20 > len(payload):
+                    if header + OAT_HEADER_SIZE > min(segment.offset + segment.file_size, len(payload)):
+                        fail(f"{name}: the OAT header does not lie inside the file-backed part of its segment")
+                    if payload[header : header + 4] != OAT_MAGIC:
                         fail(f"{name}: the oatdata symbol does not point at an OAT header")
+                    version = payload[header + OAT_VERSION_OFFSET : header + OAT_VERSION_OFFSET + 4]
+                    if version != OAT_VERSION:
+                        fail(
+                            f"{name}: the OAT version is {version!r}, not {OAT_VERSION!r}: the "
+                            "layout of the header the verifier reads is that version's"
+                        )
                     return struct.unpack_from("<II", payload, header + OAT_INSTRUCTION_SET_OFFSET)
     fail(f"{name} has no oatdata symbol: it is not an ART compiled file")
 
@@ -7246,9 +7274,11 @@ def atomic_instruction_counts(name: str, payload: bytes) -> tuple[int, int]:
 
     Compiled C++ takes its atomics from the target: with LSE the compiler emits compare-and-swap and
     the atomic read-modify-write instructions, without it a load-exclusive and store-exclusive pair.
-    The masks are the encodings of CAS and CASP, of the LD<op> and SWP family, and of LDXR, LDAXR,
-    STXR, STLXR and the pair forms (CASP is tested first: its top bits are the exclusive pair's);
-    load-acquire and store-release are neither."""
+    The masks are the encodings of CAS and CASP, of LD<op> (o3 = 0) and of SWP (o3 = 1, opc = 0), and
+    of LDXR, LDAXR, STXR, STLXR and the pair forms (CASP is tested first: its top bits are the
+    exclusive pair's). The rest of the atomic memory operation class is not LSE: LDAPR (FEAT_LRCPC)
+    and the 64-byte loads and stores (FEAT_LS64) have o3 = 1 and another opc, and load-acquire and
+    store-release are neither."""
     elf = android_image.elf_format(name, payload, error)
     android_image.check_aarch64_elf_header(name, payload, error)
     program_offset, entry_size, entry_count = android_image.program_table(elf, payload)
@@ -7270,7 +7300,11 @@ def atomic_instruction_counts(name: str, payload: bytes) -> tuple[int, int]:
                 atomics += 1  # CASP, which shares the exclusive pair's top bits
             elif word & 0x3F800000 == 0x08000000:
                 exclusives += 1
-            elif word & 0x3F200C00 == 0x38200000 or word & 0x3FA07C00 == 0x08A07C00:
+            elif (
+                word & 0x3F208C00 == 0x38200000  # LD<op>
+                or word & 0x3F20FC00 == 0x38208000  # SWP
+                or word & 0x3FA07C00 == 0x08A07C00  # CAS
+            ):
                 atomics += 1
     return atomics, exclusives
 
