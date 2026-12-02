@@ -197,3 +197,14 @@ target_include_directories(uml_andarium_oldapp_jni_tests PRIVATE ${UML_OLDAPP_DI
 uml_add_unit_test(NAME andarium-oldapp-jni
     COMMAND uml_andarium_oldapp_jni_tests ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/jni-slots.tsv
     LABELS andarium)
+
+# The clipboard wire (vsock 5562; Andarium/AndariumCore ClipboardProtocol.swift,
+# android/lineage-24's clipboard monitor and relay): the golden file that both
+# ends read, by a reader of its layouts that shares nothing with the codec. The
+# fixture's path is the test's argument, so the file has one copy; the guest's
+# builder reads the same file.
+add_executable(uml_andarium_clipboard_protocol_tests clipboard_protocol_tests.cpp)
+uml_add_unit_test(NAME andarium-clipboard-protocol
+    COMMAND uml_andarium_clipboard_protocol_tests
+        ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/clipboard-golden-frames.txt
+    LABELS andarium)
