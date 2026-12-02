@@ -709,7 +709,7 @@ def sms_policy_fixture(verifier: Path, variant: str | None, build_variant: str =
         "(typeattributeset domain (kernarium_stream_relay))\n"
         "(typeattributeset coredomain (kernarium_stream_relay))\n"
         "(typeattributeset unconstrained_vsock_violators (kernarium_stream_relay))\n"
-        "(typeattributeset property_type (ctl_kernarium_clipboard_prop kernarium_clipboard_boot_prop))\n"
+        "(typeattributeset property_type (ctl_kernarium_clipboard_prop))\n"
         "(allow kernarium_stream_relay self (vsock_socket (create bind listen accept read write shutdown getopt)))\n"
         "(allow system_server kernarium_clipboard_socket (sock_file (write)))\n"
         "(allow system_server kernarium_stream_relay (unix_stream_socket (connectto)))\n"

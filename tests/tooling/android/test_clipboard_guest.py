@@ -25,7 +25,7 @@ MUTANTS = {
 }
 
 
-MONITOR_SCENARIOS = ('hook', 'reader', 'setup', 'release', 'coalesced')
+MONITOR_SCENARIOS = ('hook', 'reader', 'setup', 'release', 'coalesced', 'off', 'on')
 MONITOR_MUTANTS = {
     "reader-close": ("reader", "monitor", "if (!mReaderStarted)", "if (mReaderStarted)"),
     "hook": ("hook", "bindings", "mKernariumMonitor.changed(clipboard.userId, token);", ""),

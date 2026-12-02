@@ -6828,8 +6828,8 @@ def check_clipboard_policy(contexts: list[str], policies: tuple[bytes, ...], set
             or CLIP_RELAY not in sets.members("unconstrained_vsock_violators")
             or CLIP_RELAY in sets.members("appdomain")):
         fail("clipboard relay must be a plain core domain with direct vsock access")
-    if property_label(CLIP_BOOT_PROP, contexts) != "kernarium_clipboard_boot_prop":
-        fail("clipboard boot property lacks its system_server-readable label")
+    if property_label(CLIP_BOOT_PROP, contexts) != "bootloader_prop":
+        fail("clipboard boot property lacks its platform-readable label")
     for key in (f"ctl.{CLIP_SERVICE}", *(f"ctl.{action}${CLIP_SERVICE}" for action in
                   ("start", "stop", "restart", "oneshot_on", "oneshot_off"))):
         label = "ctl_kernarium_clipboard_prop"

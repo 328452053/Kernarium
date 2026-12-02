@@ -18,9 +18,6 @@ neverallow { domain -system_server } kernarium_stream_relay:unix_stream_socket c
 neverallow { shell appdomain system_server } kernarium_stream_relay:vsock_socket *;
 neverallow system_server self:vsock_socket *;
 
-system_internal_prop(kernarium_clipboard_boot_prop)
-get_prop(system_server, kernarium_clipboard_boot_prop)
-
 # Only init starts the disabled service, through its boot-property action.
 system_internal_prop(ctl_kernarium_clipboard_prop)
 neverallow { domain -init } ctl_kernarium_clipboard_prop:property_service set;

@@ -5,31 +5,41 @@ Subject: [PATCH] Clipboard: bridge the eligible foreground user in
  system_server
 
 ---
- .../clipboardoverlay/ClipboardListener.java   |   2 +-
+ .../clipboardoverlay/ClipboardListener.java   |   5 +-
  .../server/clipboard/ClipboardService.java    |  70 +-
  .../KernariumClipboardEligibility.java        |  39 +
  .../clipboard/KernariumClipboardMonitor.java  | 813 ++++++++++++++++++
  .../clipboard/KernariumClipboardWire.java     | 195 +++++
- 5 files changed, 1115 insertions(+), 4 deletions(-)
+ 5 files changed, 1118 insertions(+), 4 deletions(-)
  create mode 100644 services/core/java/com/android/server/clipboard/KernariumClipboardEligibility.java
  create mode 100644 services/core/java/com/android/server/clipboard/KernariumClipboardMonitor.java
  create mode 100644 services/core/java/com/android/server/clipboard/KernariumClipboardWire.java
 
 diff --git a/packages/SystemUI/src/com/android/systemui/clipboardoverlay/ClipboardListener.java b/packages/SystemUI/src/com/android/systemui/clipboardoverlay/ClipboardListener.java
-index a6eea297bb943500a9338b8e30055601c6e45dcc..ba00b75f47cd2ea9cb14049eae11b3751d2caea2 100644
+index a6eea297bb943500a9338b8e30055601c6e45dcc..7afed25705dc3654da57144a75c0387dff20db11 100644
 --- a/packages/SystemUI/src/com/android/systemui/clipboardoverlay/ClipboardListener.java
 +++ b/packages/SystemUI/src/com/android/systemui/clipboardoverlay/ClipboardListener.java
-@@ -65,7 +65,7 @@ public class ClipboardListener implements
+@@ -32,6 +32,7 @@ import android.content.ClipboardManager;
+ import android.content.Context;
+ import android.os.Build;
+ import android.os.PersistableBundle;
++import android.os.SystemProperties;
+ import android.os.UserHandle;
+ import android.provider.Settings;
+ import android.util.Log;
+@@ -65,7 +66,9 @@ public class ClipboardListener implements
      // TODO (b/358473717): move once suppression controller flag is rolled out
      static final String SYSTEMUI_PACKAGE = "com.android.systemui";
      static final Set<String> ALLOWED_PACKAGES =
 -            Set.of(SHELL_PACKAGE, SYSTEMUI_PACKAGE);
-+            Set.of(SHELL_PACKAGE, SYSTEMUI_PACKAGE, "android");
++            "1".equals(SystemProperties.get("ro.boot.kernarium.clipboard"))
++                    ? Set.of(SHELL_PACKAGE, SYSTEMUI_PACKAGE, "android")
++                    : Set.of(SHELL_PACKAGE, SYSTEMUI_PACKAGE);
      public static final String EXTRA_SUPPRESS_OVERLAY =
              "com.android.systemui.SUPPRESS_CLIPBOARD_OVERLAY";
  
 diff --git a/services/core/java/com/android/server/clipboard/ClipboardService.java b/services/core/java/com/android/server/clipboard/ClipboardService.java
-index 19d6c69ceaa189f24408ab0824cd52803a617aa4..d6b2692e9026c000730d683128bae30f2f66108d 100644
+index 19d6c69ceaa189f24408ab0824cd52803a617aa4..e5831d8f976876dd3c325b9b918fc77e63a9cd96 100644
 --- a/services/core/java/com/android/server/clipboard/ClipboardService.java
 +++ b/services/core/java/com/android/server/clipboard/ClipboardService.java
 @@ -86,6 +86,7 @@ import android.os.RemoteCallbackList;
@@ -87,7 +97,7 @@ index 19d6c69ceaa189f24408ab0824cd52803a617aa4..d6b2692e9026c000730d683128bae30f
                  int deviceId,
                  String sourcePackage) {
 +            // SystemUI trusts this attribution to suppress the overlay for bridge sets.
-+            if (KernariumClipboardMonitor.SOURCE.equals(sourcePackage)
++            if (mKernariumMonitor != null && KernariumClipboardMonitor.SOURCE.equals(sourcePackage)
 +                    && Binder.getCallingPid() != Process.myPid()) {
 +                throw new SecurityException("Reserved clipboard source");
 +            }
