@@ -7772,6 +7772,10 @@ def verify_target_files_fixtures(verifier: Path) -> None:
              "clipboard relay holds a forbidden binder grant"),
             ("clipboard-system-server-vsock", {"sms_policy_variant": "clipboard-system-server-vsock"},
              "system_server holds an unexpected vsock right"),
+            ("clipboard-exec-start-in-another-rc",
+             {"entries": {"SYSTEM_EXT/etc/init/clipboard-extra.rc":
+                          b'on boot\n    exec_start "kernarium_clipboard"\n'}},
+             "clipboard-extra.rc starts a second clipboard relay or bypasses its boot trigger"),
             ("clipboard-starts-unconditionally", {"sms_service_variant": "clipboard-starts-unconditionally"},
              "clipboard relay init service or boot trigger differs"),
             ("sms-missing-init-script", {"entries": {"SYSTEM_EXT/etc/init/kernarium_sms_listener.rc": None}},

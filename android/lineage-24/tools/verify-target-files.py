@@ -6910,10 +6910,10 @@ def check_clipboard_service_files(archive: zipfile.ZipFile, infos: dict[str, zip
         if name == CLIP_INIT_RC:
             check_clipboard_init(payload)
             continue
-        for raw in payload.splitlines():
-            fields = raw.split("#", 1)[0].split()
-            if fields and (CLIP_BINARY in fields or fields[0] in {"start", "restart", "enable"} and
-                           fields[1:] == [CLIP_SERVICE]):
+        for fields in init_commands(payload):
+            if CLIP_BINARY in fields or (
+                fields[0] in {"start", "exec_start", "restart", "enable"} and fields[1:] == [CLIP_SERVICE]
+            ):
                 fail(f"{name} starts a second clipboard relay or bypasses its boot trigger")
 
 
