@@ -4115,7 +4115,7 @@
       }
     },
     "Clipboard" : {
-      "comment" : "The row under Capabilities that copies text between the virtual machine's clipboard and this device's.",
+      "comment" : "The row under Capabilities that copies text between the virtual machine's clipboard and this device's, and the header of the Settings section with the Paste button.",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
