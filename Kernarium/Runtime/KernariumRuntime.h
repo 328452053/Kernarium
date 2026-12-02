@@ -13,7 +13,8 @@
  * 55 adds set_audio_media_paused at the end of the table; 56 adds
  * read_gpu_waiters at the end of the table; 57 adds set_audio_cushion and
  * audio_cushion_command at the end of the table; 58 adds stylus to the boot
- * request and send_stylus at the end of the table. */
+ * request and send_stylus at the end of the table; 59 adds
+ * KERNARIUM_RUNTIME_ANDROID_HOST_CLIPBOARD to the Android host options. */
 #define KERNARIUM_RUNTIME_API_VERSION 59U
 
 #if defined(__OBJC__)
