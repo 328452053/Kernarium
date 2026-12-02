@@ -79,7 +79,7 @@ extension InstanceFiles {
         case unreadable
     }
 
-    /// Positive absence (§3.6): Set Up goes on only when a listing that
+    /// Positive absence: Set Up goes on only when a listing that
     /// throws on failure succeeds and shows none of the guarded names. A folder
     /// that does not exist holds none; every other failure is "cannot say".
     func setUpAbsence() -> SetUpAbsence {
@@ -127,7 +127,7 @@ extension InstanceFiles {
         return lowered == dataDisk || isLegacyImage(name)
     }
 
-    /// The start path's own check (§3.6): `decide` chose to create because no
+    /// The start path's own check: `decide` chose to create because no
     /// data disk was there, and a start then removes none. The folder is
     /// listed again just before the first removal, and a disk that has
     /// appeared since, or a listing that fails, refuses with nothing removed.

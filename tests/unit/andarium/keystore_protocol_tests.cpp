@@ -609,7 +609,7 @@ struct Expected {
     std::set<unsigned> ports;
 };
 
-// Who sends each frame, and on which ports (section 5.3).
+// Who sends each frame, and on which ports.
 const std::vector<Expected> kRoutes = {
     {"bootstrap", "host", {704}},          {"bootstrap_ack", "guest", {704}},
     {"nonce", "host", {700, 702, 703}},    {"hello", "guest", {700, 702, 703}},

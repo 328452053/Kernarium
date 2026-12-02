@@ -5,7 +5,7 @@ import Testing
 @testable import AndariumCore
 
 /// The key store stream's rules (`GuestKeyStoreRules.swift`): the bounds of
-/// section 5.3, the two readiness clocks, the one 704 connection per boot,
+/// the stream, the two readiness clocks, the one 704 connection per boot,
 /// the bounded recovery, and the one answer to every re-key record.
 struct GuestKeyStoreRulesTests {
     /// A call that changes the value it is made on: `#expect` cannot hold one itself.

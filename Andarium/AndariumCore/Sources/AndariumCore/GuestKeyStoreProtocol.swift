@@ -214,7 +214,7 @@ public struct KeyStoreBinding: Equatable, Sendable {
 public struct KeyStoreDelivery: Equatable, Sendable {
     public var root: [UInt8]
     public var assertionKey: [UInt8]
-    /// The class C branch (§14): one predicate chosen by the host; clear until the probe passes.
+    /// The class C branch: one predicate chosen by the host; clear until the probe passes.
     public var classCBranch: Bool
     public var bindings: [KeyStoreBinding]
 
@@ -419,7 +419,7 @@ public struct KeyStoreEnrolled: Equatable, Sendable {
     }
 }
 
-/// The host's assertion that a match happened (§17.2), for KeyMint to check.
+/// The host's assertion that a match happened, for KeyMint to check.
 public struct KeyStoreMatch: Equatable, Sendable {
     public var actionID: UInt64
     public var bootID: [UInt8]

@@ -198,7 +198,7 @@ public struct TwoDiskStorage: GuestStorage {
         }
     }
 
-    /// Set Up's positive absence (§3.6): the folder is listed with a call
+    /// Set Up's positive absence: the folder is listed with a call
     /// that throws, before anything is removed or written, and Set Up goes on
     /// only when the listing shows none of the guarded names. A first-release
     /// disk is never removed here; only the confirmed Erase removes it.

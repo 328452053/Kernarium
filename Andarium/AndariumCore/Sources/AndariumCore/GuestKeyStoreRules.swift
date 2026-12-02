@@ -2,7 +2,7 @@
 
 import Foundation
 
-/// The key store stream's time bounds (§5.3). A time is seconds on the
+/// The key store stream's time bounds. A time is seconds on the
 /// caller's monotonic clock; the rules below hold no clock of their own.
 public enum KeyStoreTiming {
     /// KeyMint's ACK and READY, and the Weaver HAL's READY, are due this long
@@ -145,7 +145,7 @@ public struct KeyStoreReadiness: Equatable, Sendable {
     }
 }
 
-/// The bootstrap on 704 (§5.2). The host makes one connection per boot: it
+/// The bootstrap on 704. The host makes one connection per boot: it
 /// retries to connect until one is accepted and never makes another, whatever
 /// happens to that one, so a listener that takes 704 afterwards gets nothing.
 public struct KeyStoreBootstrapRule: Equatable, Sendable {
@@ -179,7 +179,7 @@ public struct KeyStoreBootstrapRule: Equatable, Sendable {
     }
 }
 
-/// What the host does when a key-store boot fails (§5.3): the whole guest
+/// What the host does when a key-store boot fails: the whole guest
 /// restarts once per run, and a second failure stops it with T15.
 public struct KeyStoreRecovery: Equatable, Sendable {
     public enum Trigger: Equatable, Sendable {

@@ -5,7 +5,7 @@ import Foundation
 import Testing
 @testable import AndariumCore
 
-/// Set Up's guard (key store design §3.6, rows SU1-SU3 and SU6-SU11): it goes
+/// Set Up's guard (rows SU1-SU3 and SU6-SU11): it goes
 /// on only where a listing that throws shows none of the guarded names, it
 /// removes no first-release disk, and every removal it makes goes through one
 /// helper that refuses a guarded name.
