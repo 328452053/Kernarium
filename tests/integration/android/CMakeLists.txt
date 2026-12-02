@@ -745,7 +745,7 @@ if(UML_ANDROID_BOOT_HOME_RELEASE AND TARGET uml-darwin-android17)
             --release ${UML_ANDROID_BOOT_HOME_RELEASE}
             --emulator $<TARGET_FILE:uml-darwin-android17>
         LABELS guest;boot;android
-        TIMEOUT 3600
+        TIMEOUT 5400
         PROCESSORS 4
         RESOURCE_GROUPS cpus:4)
 endif()

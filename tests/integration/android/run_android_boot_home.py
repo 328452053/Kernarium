@@ -16,12 +16,19 @@ helper that skips the wizard, and reads what Android's own event log and `ps` sa
 
 - the first boot: the wizard resumes, the fallback home never does, no zygote of the 32-bit ABI runs, init holds
   it (sys.zygote_secondary.on_demand), the log has no WebView relro error and no illegal instruction;
-- the 32-bit probe application of getdents_probe_apk.py installs and reports from a 32-bit process, and
-  system_server is the process it was before;
+- a 32-bit application installed after that boot launches at once, with no restart of Android (the boot id and
+  system_server are the same, the 32-bit zygote was not running before the install and runs after it), its second
+  cold launch works, a 32-bit WebView works in a second 32-bit application, and an install, an uninstall and an
+  install again work; the step fails when the 32-bit zygote already ran before the install;
 - the boot after that, with the 32-bit package installed: the 32-bit zygote runs and the probe still reports,
   and the launcher is the first home activity (the wizard is disabled by the runner);
 - the boot with a PIN set: the user is locked, the fallback home runs and the launcher does not until the
-  credential is verified; and the boot after the PIN is cleared has no fallback home again.
+  credential is verified; and the boot after the PIN is cleared has no fallback home again;
+- each of these starts from a boot with no 32-bit package and no 32-bit zygote: a 32-bit WebView in the first 32-bit
+  application; an install while a 64-bit application cold-starts; two 32-bit applications installed back to back;
+  a dual-ABI application installed with `--abi armeabi-v7a`; and, after a restart of the framework (`stop` and `start`,
+  or the watchdog's restart where the shell may not stop it), a 32-bit launch with a package installed and a late
+  install with none.
 
 Every wait has a deadline. The guest's launcher is stopped through its own process on any exit, and the guest is
 reached through the shared adb server, always named with `-s`. The 32-bit library needs `--clang` and `--lld`
@@ -43,6 +50,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 
 HERE = pathlib.Path(__file__).resolve().parent
 REPOSITORY = HERE.parents[2]
@@ -58,6 +66,8 @@ SPEC.loader.exec_module(getdents)
 orient = getdents.orient
 boot_android = orient.boot_android
 probe = getdents.probe
+import oldapp_probe_apk  # noqa: E402
+import webview_probe_apk as webview  # noqa: E402
 Failure = getdents.Failure
 Report = getdents.Report
 
@@ -66,6 +76,12 @@ SETTLE_SECONDS = 20
 #: The package manager writes a user's package restrictions (the disabled wizard) up to 10 s after the change, and
 #: an `adb reboot` does not flush it.
 PACKAGE_WRITE_SECONDS = 15
+#: The first launch of a 32-bit application at a boot with no 32-bit zygote includes the zygote's start; it must not
+#: hang. The figure is reported, the limit only catches a hang.
+LAUNCH_LIMIT_SECONDS = 30
+#: A 64-bit application's cold start while a 32-bit package is installed and launched.
+COLD_START_LIMIT_SECONDS = 30
+SETTINGS_ACTIVITY = "com.android.settings/.Settings"
 WIZARD_PACKAGE = "org.lineageos.setupwizard"
 FALLBACK_HOME = "com.android.settings/.FallbackHome"
 PIN = "2468"
@@ -100,12 +116,17 @@ class Guest(getdents.Serial):
         return self.shell("logcat -b main,system,crash -d -v monotonic", timeout=90)
 
     def processes(self) -> list[str]:
-        """The zygote processes: 'zygote64' is the 64-bit one, 'zygote' the secondary."""
-        names = [line.split(None, 2) for line in self.shell("ps -A -o PID,NAME,ARGS").splitlines()]
-        return sorted(parts[1] for parts in names if len(parts) >= 2 and parts[1] in ("zygote", "zygote64"))
+        return zygotes_of(self.shell("ps -A -o PID,PPID,NAME"))
 
     def boot_id(self) -> str:
         return self.shell("cat /proc/sys/kernel/random/boot_id").strip()
+
+
+def zygotes_of(ps_text: str) -> list[str]:
+    """The zygote processes in `ps -A -o PID,PPID,NAME` text: 'zygote64' is the 64-bit one, 'zygote' the secondary.
+    Only init's children count; a fork of the 64-bit zygote carries its name until it renames itself."""
+    rows = [line.split() for line in ps_text.splitlines()]
+    return sorted(row[2] for row in rows if len(row) >= 3 and row[1] == "1" and row[2] in ("zygote", "zygote64"))
 
 
 def resumed(events: str) -> list[tuple[float, str]]:
@@ -288,6 +309,220 @@ def pin_cleared(guest: Guest, boot_timeout: int) -> str:
     return "no fallback home; the launcher is the first home activity"
 
 
+# ---- The owner's requirement: a 32-bit application installed after a boot without the 32-bit zygote works at once.
+
+def build_dual_apk(destination: pathlib.Path, library: pathlib.Path, *, clang: str, lld: str) -> pathlib.Path:
+    """The getdents probe with an arm64-v8a library beside its armeabi-v7a one: a dual-ABI package that the system
+    runs as 64-bit, unless it is installed with `--abi armeabi-v7a`. The 64-bit library is an empty stand-in."""
+    scratch = pathlib.Path(tempfile.mkdtemp(prefix="uml-dual-lib-"))
+    try:
+        empty = scratch / "empty.cpp"
+        empty.write_text("")
+        obj = scratch / "empty.o"
+        stand_in = scratch / f"lib{probe.PROBE_LIBRARY}.so"
+        for command in ([clang, "--target=aarch64-linux-android", "-c", str(empty), "-o", str(obj)],
+                        [lld, "-shared", "-soname", stand_in.name, "-o", str(stand_in), str(obj)]):
+            subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                           timeout=120, check=True)
+        files = {
+            "classes.dex": probe.getdents_probe_dex.build_dex(),
+            f"{probe.ABI_DIRECTORY}/lib{probe.PROBE_LIBRARY}.so": library.read_bytes(),
+            f"lib/arm64-v8a/lib{probe.PROBE_LIBRARY}.so": stand_in.read_bytes(),
+        }
+        return probe.binary_xml.build_apk(destination, None, probe.manifest_tree(), files)
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+class Apps:
+    """The test packages: the getdents probe (32-bit), its dual-ABI variant, and the WebView probe (32-bit)."""
+
+    def __init__(self, getdents_apk: pathlib.Path, dual_apk: pathlib.Path, webview_apk: pathlib.Path) -> None:
+        self.getdents_apk, self.dual_apk, self.webview_apk = getdents_apk, dual_apk, webview_apk
+
+    packages = (probe.PACKAGE, webview.PACKAGE)
+
+
+def install_package(guest: Guest, package: str, apk: pathlib.Path, *flags: str) -> float:
+    """Installs a package (an earlier copy goes first: each run signs with a key of its own); the seconds it took."""
+    guest.adb_run("uninstall", package, timeout=60)
+    start = time.monotonic()
+    result = guest.adb_run("install", "-r", *flags, str(apk), timeout=getdents.INSTALL_SECONDS)
+    if result.returncode != 0 or "Success" not in result.stdout:
+        raise Failure(f"installing {package}: {result.stdout.strip()[-400:]}")
+    return time.monotonic() - start
+
+
+def run_webview_probe(guest: Guest) -> str:
+    """The WebView probe's report: a 32-bit process created a WebView and got its user agent."""
+    guest.adb_run("shell", f"am force-stop {webview.PACKAGE}", timeout=30)
+    output = guest.shell(f"am broadcast -n {webview.component()}", timeout=getdents.BROADCAST_SECONDS)
+    result = getdents.parse_result(getdents.broadcast_data(output))
+    if "done" not in result:
+        log = guest.adb_run("logcat", "-d", "-b", "all", "-v", "threadtime", timeout=90).stdout
+        lines = [line.strip()[-200:] for line in log.splitlines()
+                 if webview.PACKAGE in line and any(word in line for word in ("FATAL", "WebView", "chromium", "relro"))]
+        raise Failure(f"the WebView probe did not finish: {sorted(result.items())}; the log: {' | '.join(lines[-5:])}")
+    if result.get("is64") != "false" or not result.get("agent"):
+        raise Failure(f"the WebView probe read {sorted(result.items())}; expected a 32-bit process with a user agent")
+    return f"a WebView in a 32-bit process (is64=false), agent {result['agent'][:60]}..."
+
+
+def android_identity(guest: Guest) -> tuple[str, str]:
+    return guest.boot_id(), guest.shell("pidof system_server").strip()
+
+
+def no_log_problems(guest: Guest) -> str:
+    text = guest.log_text()
+    problems = [line.strip() for line in text.splitlines() if RELRO_ERRORS.search(line) or ILLEGAL.search(line)]
+    if problems:
+        raise Failure(f"relro or illegal-instruction lines: {problems[:3]}")
+    return "no relro error and no illegal instruction in the log"
+
+
+def only_primary(guest: Guest) -> str:
+    zygotes = guest.processes()
+    if zygotes != ["zygote64"]:
+        raise Failure(f"the zygote processes are {zygotes} before the install, not the 64-bit one alone")
+    return "only zygote64 runs"
+
+
+def reset_without_secondary(guest: Guest, boot_timeout: int) -> str:
+    """The state each scenario starts from: no 32-bit package, a boot, and no secondary zygote at it."""
+    for package in Apps.packages:
+        guest.adb_run("uninstall", package, timeout=60)
+    reboot(guest, boot_timeout)
+    return only_primary(guest) + "; " + no_log_problems(guest)
+
+
+def late_launch(guest: Guest, install: Callable[[], float], launch: Callable[[], str]) -> str:
+    """Install a 32-bit package and launch it at once, with no restart of Android: the secondary zygote was not
+    running before and runs after, system_server kept its pid, and the launch took under the limit."""
+    only_primary(guest)
+    before = android_identity(guest)
+    install_seconds = install()
+    start = time.monotonic()
+    note = launch()
+    launch_seconds = time.monotonic() - start
+    if android_identity(guest) != before:
+        raise Failure("Android restarted (boot id or system_server changed) between the install and the launch")
+    if guest.processes() != ["zygote", "zygote64"]:
+        raise Failure(f"the 32-bit zygote is not running after the launch: {guest.processes()}")
+    if launch_seconds > LAUNCH_LIMIT_SECONDS:
+        raise Failure(f"the first launch took {launch_seconds:.1f} s (limit {LAUNCH_LIMIT_SECONDS} s); {note}")
+    return f"{note}; install {install_seconds:.1f} s, first launch {launch_seconds:.1f} s, no restart of Android"
+
+
+def cold_launch(guest: Guest, launch: Callable[[], str]) -> str:
+    start = time.monotonic()
+    note = launch()
+    seconds = time.monotonic() - start
+    if seconds > LAUNCH_LIMIT_SECONDS:
+        raise Failure(f"the launch took {seconds:.1f} s (limit {LAUNCH_LIMIT_SECONDS} s)")
+    return f"{note}; {seconds:.1f} s"
+
+
+def reinstall_cycle(guest: Guest, apps: Apps) -> str:
+    guest.adb_run("uninstall", probe.PACKAGE, timeout=60)
+    install_package(guest, probe.PACKAGE, apps.getdents_apk)
+    return cold_launch(guest, lambda: getdents.run_probe(guest))
+
+
+def install_during_64bit_cold_start(guest: Guest, apps: Apps) -> str:
+    """A 32-bit install and launch while a 64-bit application cold-starts: neither waits for the other beyond a
+    few seconds."""
+    only_primary(guest)
+
+    def cold_start() -> float:
+        guest.adb_run("shell", f"am force-stop {SETTINGS_ACTIVITY.split('/')[0]}", timeout=30)
+        start = time.monotonic()
+        output = guest.adb_run("shell", f"am start -W -n {SETTINGS_ACTIVITY}", timeout=120).stdout
+        if "Complete" not in output and "Status: ok" not in output:
+            raise Failure(f"a 64-bit cold start said: {output.strip()[-200:]}")
+        return time.monotonic() - start
+
+    alone = cold_start()
+    guest.adb_run("shell", f"am force-stop {SETTINGS_ACTIVITY.split('/')[0]}", timeout=30)
+    process = subprocess.Popen(
+        [guest.adb, "-s", guest.serial, "shell", f"am start -W -n {SETTINGS_ACTIVITY}"], stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    started = time.monotonic()
+    time.sleep(0.3)
+    install_seconds = install_package(guest, probe.PACKAGE, apps.getdents_apk)
+    note = getdents.run_probe(guest)
+    try:
+        output, _ = process.communicate(timeout=COLD_START_LIMIT_SECONDS + 60)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        raise Failure("a 64-bit cold start did not finish while a 32-bit package was installed and launched")
+    concurrent = time.monotonic() - started
+    if "Status: ok" not in output and "Complete" not in output:
+        raise Failure(f"the concurrent 64-bit cold start said: {output.strip()[-200:]}")
+    if concurrent > COLD_START_LIMIT_SECONDS:
+        raise Failure(f"the 64-bit cold start took {concurrent:.1f} s beside the install (alone {alone:.1f} s)")
+    return (f"{note}; the 64-bit cold start took {concurrent:.1f} s beside the install and first launch "
+            f"(alone {alone:.1f} s), install {install_seconds:.1f} s")
+
+
+def two_apps_back_to_back(guest: Guest, apps: Apps) -> str:
+    only_primary(guest)
+    before = android_identity(guest)
+    start = time.monotonic()
+    install_package(guest, probe.PACKAGE, apps.getdents_apk)
+    install_package(guest, webview.PACKAGE, apps.webview_apk)
+    first = getdents.run_probe(guest)
+    second = run_webview_probe(guest)
+    seconds = time.monotonic() - start
+    if android_identity(guest) != before or guest.processes() != ["zygote", "zygote64"]:
+        raise Failure("Android restarted, or the 32-bit zygote is not running, after two installs and launches")
+    return f"{first}; {second}; both installed and launched in {seconds:.1f} s"
+
+
+def framework_restart(guest: Guest, boot_timeout: int) -> str:
+    """Restarts the framework: `stop` and `start` where the shell may (a debuggable image), else the watchdog's restart
+    of a hung system_server (`am hang --allow-restart`; `stop` is for root on a user image). system_server is a new
+    process afterwards and Android has finished its boot."""
+    old = guest.shell("pidof system_server").strip()
+    stopped = guest.adb_run("shell", "stop", timeout=60)
+    if stopped.returncode == 0 and "Must be root" not in stopped.stdout:
+        guest.adb_run("shell", "start", timeout=60)
+        route = "`stop` and `start`"
+    else:
+        subprocess.Popen([guest.adb, "-s", guest.serial, "shell", "am hang --allow-restart"], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        route = "the watchdog's restart (`am hang --allow-restart`)"
+    deadline = time.monotonic() + boot_timeout
+    while time.monotonic() < deadline:
+        guest.alive()
+        time.sleep(5)
+        try:
+            new = guest.adb_run("shell", "pidof system_server", timeout=15).stdout.strip()
+            if new and new != old and guest.adb_run("shell", "getprop sys.boot_completed", timeout=15).stdout.strip() == "1":
+                time.sleep(SETTLE_SECONDS)
+                return f"system_server restarted by {route} ({old} -> {new}); zygotes {guest.processes()}"
+        except subprocess.TimeoutExpired:
+            continue
+    raise Failure(f"Android did not come back after {route}")
+
+
+def after_restart_with_package(guest: Guest, boot_timeout: int) -> str:
+    restarted = framework_restart(guest, boot_timeout)
+    return f"{restarted}; {getdents.run_probe(guest)}; {no_log_problems(guest)}"
+
+
+def after_restart_without_package(guest: Guest, apps: Apps, boot_timeout: int) -> str:
+    """Nothing 32-bit is installed when the framework restarts; a package installed afterwards launches at once."""
+    reset_without_secondary(guest, boot_timeout)
+    restarted = framework_restart(guest, boot_timeout)
+    install_package(guest, probe.PACKAGE, apps.getdents_apk)
+    start = time.monotonic()
+    note = getdents.run_probe(guest)
+    seconds = time.monotonic() - start
+    if seconds > LAUNCH_LIMIT_SECONDS:
+        raise Failure(f"the first launch after the restart took {seconds:.1f} s (limit {LAUNCH_LIMIT_SECONDS} s); {note}")
+    return f"{restarted}; {note}; first launch {seconds:.1f} s; {no_log_problems(guest)}"
+
+
 def run(options: argparse.Namespace, adb: str, private: pathlib.Path, report: Report) -> None:
     clang = options.clang or shutil.which("clang++")
     lld = options.lld or shutil.which("ld.lld")
@@ -296,19 +531,43 @@ def run(options: argparse.Namespace, adb: str, private: pathlib.Path, report: Re
     private.mkdir(parents=True, exist_ok=True)
     library = probe.compile_library(private / f"lib{probe.PROBE_LIBRARY}.so", clang=clang, lld=lld)
     apk = probe.build_apk(private / "getdents-probe.apk", library)
+    apps = Apps(apk, build_dual_apk(private / "getdents-probe-dual.apk", library, clang=clang, lld=lld),
+                webview.build_apk(private / "webview-probe.apk", library))
+    timeout = options.boot_timeout
     guest = start_guest(options, adb, private / "guest")
     try:
         time.sleep(SETTLE_SECONDS)
         report.run("a fresh data disk lands in the set-up wizard, not the fallback home", lambda: fresh_first_home(guest))
         report.run("no 32-bit zygote and no 32-bit WebView relro at a boot with no 32-bit package",
                    lambda: no_secondary_zygote(guest))
-        report.run("the first 32-bit application launches without a restart of Android", lambda: probe_launches(guest, apk))
-        report.run("a boot with a 32-bit package installed starts the 32-bit zygote",
-                   lambda: boot_with_package(guest, options.boot_timeout))
+        report.run("a 32-bit application installed after that boot launches at once, with no restart of Android",
+                   lambda: late_launch(guest, lambda: install_package(guest, probe.PACKAGE, apps.getdents_apk),
+                                       lambda: getdents.run_probe(guest)))
+        report.run("its second cold launch works", lambda: cold_launch(guest, lambda: getdents.run_probe(guest)))
+        report.run("a 32-bit WebView works in a second 32-bit application installed after the zygote started",
+                   lambda: (install_package(guest, webview.PACKAGE, apps.webview_apk), run_webview_probe(guest))[1])
+        report.run("install, uninstall and install again works", lambda: reinstall_cycle(guest, apps))
+        report.run("the log of that boot has no relro error and no illegal instruction", lambda: no_log_problems(guest))
+        report.run("a boot with a 32-bit package installed starts the 32-bit zygote", lambda: boot_with_package(guest, timeout))
         report.run("a user with a PIN keeps the fallback home until the credential is entered",
-                   lambda: pin_boot(guest, options.boot_timeout))
-        report.run("a user whose PIN was cleared has no fallback home at the next boot",
-                   lambda: pin_cleared(guest, options.boot_timeout))
+                   lambda: pin_boot(guest, timeout))
+        report.run("a user whose PIN was cleared has no fallback home at the next boot", lambda: pin_cleared(guest, timeout))
+        report.run("without a 32-bit package a boot starts no 32-bit zygote again", lambda: reset_without_secondary(guest, timeout))
+        report.run("a 32-bit WebView in the first 32-bit application launches at once",
+                   lambda: late_launch(guest, lambda: install_package(guest, webview.PACKAGE, apps.webview_apk),
+                                       lambda: run_webview_probe(guest)))
+        report.run("the same after a boot, with the install while a 64-bit application cold-starts",
+                   lambda: (reset_without_secondary(guest, timeout), install_during_64bit_cold_start(guest, apps))[1])
+        report.run("two 32-bit applications installed back to back launch",
+                   lambda: (reset_without_secondary(guest, timeout), two_apps_back_to_back(guest, apps))[1])
+        report.run("a dual-ABI application installed with --abi armeabi-v7a runs as 32-bit at once",
+                   lambda: (reset_without_secondary(guest, timeout),
+                            late_launch(guest, lambda: install_package(guest, probe.PACKAGE, apps.dual_apk, "--abi", "armeabi-v7a"),
+                                        lambda: getdents.run_probe(guest)))[1])
+        report.run("after a restart of the framework with a 32-bit package installed it still launches",
+                   lambda: after_restart_with_package(guest, timeout))
+        report.run("after a restart of the framework with no 32-bit package a late install launches",
+                   lambda: after_restart_without_package(guest, apps, timeout))
         guest.alive()
     finally:
         stop(guest)

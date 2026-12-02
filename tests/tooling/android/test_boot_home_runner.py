@@ -50,6 +50,14 @@ class FakeGuest:
                             **(properties or {})}
         self._zygotes = ["zygote64"] if zygotes is None else zygotes
         self._log = log
+        self.boots = ["boot-1"]
+        self.system_servers = ["604"]
+
+    def boot_id(self) -> str:
+        return self.boots[0]
+
+    def shell(self, command: str, timeout: int = 0) -> str:
+        return self.system_servers[0] + "\n" if command.startswith("pidof system_server") else ""
 
     def prop(self, name: str) -> str:
         return self._properties.get(name, "")
@@ -121,6 +129,53 @@ class NoSecondaryZygoteTests(unittest.TestCase):
         for what, guest in cases.items():
             with self.subTest(what=what), self.assertRaisesRegex(runner.Failure, what):
                 runner.no_secondary_zygote(guest)
+
+
+PS_BOOTED = (
+    "  PID  PPID NAME\n"
+    "  431     1 zygote64\n"
+    " 1618   431 zygote64\n"
+    " 1700   431 webview_zygote\n"
+    "  900     1 system_server_like\n"
+)
+
+
+class LateInstallTests(unittest.TestCase):
+    def good_guest(self) -> FakeGuest:
+        return FakeGuest()
+
+    def run_late(self, guest: FakeGuest, *, spawn_secondary: bool = True, restart: bool = False) -> str:
+        def install() -> float:
+            return 0.7
+
+        def launch() -> str:
+            if spawn_secondary:
+                guest._zygotes = ["zygote", "zygote64"]
+            if restart:
+                guest.system_servers[0] = "2222"
+            return "pointer_bytes=4"
+
+        return runner.late_launch(guest, install, launch)
+
+    def test_the_zygote_listing_counts_init_children_only(self) -> None:
+        self.assertEqual(runner.zygotes_of(PS_BOOTED), ["zygote64"])
+        self.assertEqual(runner.zygotes_of(PS_BOOTED + "  436     1 zygote\n"), ["zygote", "zygote64"])
+        self.assertEqual(runner.zygotes_of(""), [])
+
+    def test_a_late_install_that_starts_the_secondary_without_a_restart_passes(self) -> None:
+        self.assertIn("no restart of Android", self.run_late(self.good_guest()))
+
+    def test_a_secondary_that_ran_before_the_install_fails(self) -> None:
+        with self.assertRaisesRegex(runner.Failure, "not the 64-bit one alone|before the install"):
+            self.run_late(FakeGuest(zygotes=["zygote", "zygote64"]))
+
+    def test_a_launch_that_needs_a_restart_of_android_fails(self) -> None:
+        with self.assertRaisesRegex(runner.Failure, "Android restarted"):
+            self.run_late(self.good_guest(), restart=True)
+
+    def test_a_launch_that_leaves_no_secondary_fails(self) -> None:
+        with self.assertRaisesRegex(runner.Failure, "32-bit zygote is not running"):
+            self.run_late(self.good_guest(), spawn_secondary=False)
 
 
 class RegistrationTests(unittest.TestCase):
