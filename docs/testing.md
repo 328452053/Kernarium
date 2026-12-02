@@ -1269,8 +1269,12 @@ blocker in every one of them.
   `arm64-aot-reporter`: a unit tree configured without them has neither row,
   and its `check-unit` says nothing about the differential of ahead-of-time
   code (a tree with an artifact has the component only where a launch selects
-  it for the release the artifact was made from). `arm64-aot-selection` runs
-  where a build has the component, through the engine factory the runtime
+  it for the release the artifact was made from). No checked-in preset sets
+  those options, so no workflow runs them; a local user preset does. The
+  report keeps its per-library counters for `library_slots` units
+  (`aot_diagnostics.hpp`), and such a build stops when the release's libraries
+  and boot images with the two test fixtures are more. `arm64-aot-selection`
+  runs where a build has the component, through the engine factory the runtime
   uses (`arm64-aot-selection-jit-component` makes the choice in a composition
   of the JIT component alone): on by default, off by `DARWIN_UML_AOT=0`, and a launch's word beats
   the environment, and it binds the launch to the release (the same release is
