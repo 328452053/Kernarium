@@ -72,6 +72,11 @@ hostfs, and kernel IP autoconfiguration are disabled; zswap allocates no pool
 until backing swap is active; Virtio vsock is built in (CID 2 to host, CID 1
 loopback). `guest-kernel-config` verifies these settings.
 
+Both Linux slices provide `/dev/ntsync` and the UHID, hidraw, evdev and
+joystick interfaces for game controllers, with Microsoft and PlayStation HID
+drivers built in.
+The pinned NTSYNC selftest's `wake_all` case expects descriptor 0 and fails, and the other ten pass.
+
 `build/build-kernel.sh --lockdep` applies `config/lockdep.fragment` for
 scratch lock-checking builds selected via
 `UML_MAINLINE_618_KERNEL_ARTIFACT_DIR`; never accept a lockdep build.
@@ -131,6 +136,7 @@ The LineageOS 24 (Android 17) kernel is this line's arm64 tree with
 (including `CONFIG_COMPAT` and `CONFIG_KUSER_HELPERS` for 4 KiB-aligned
 `armeabi-v7a`) and rejects
 [`config/android-forbidden-options.txt`](config/android-forbidden-options.txt).
+The Android product keeps NT synchronization disabled.
 The rootfs product is independently owned by
 [`../../android/lineage-24`](../../android/lineage-24/README.md).
 
