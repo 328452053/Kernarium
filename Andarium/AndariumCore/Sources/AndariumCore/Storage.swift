@@ -267,8 +267,8 @@ public struct TwoDiskStorage: GuestStorage {
         // The choices go last, so a failure before them leaves the guest in
         // view for another try.
         try files.removeAll()
+        try files.removeLegacyImages()
         let manager = FileManager.default
-        for legacy in locations.legacyImages { try? manager.removeItem(at: legacy) }
         if manager.fileExists(atPath: locations.settings.path) {
             try manager.removeItem(at: locations.settings)
         }

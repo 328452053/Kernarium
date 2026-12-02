@@ -654,29 +654,57 @@ public struct InstanceFiles: Sendable {
     /// copies an update left, the key store's index and files, the user's
     /// snapshots and the text message notice, trying each of them; the first
     /// failure is thrown once the rest are done. This is the erase: the only
-    /// path that removes what Set Up's guard protects.
+    /// path that removes what Set Up's guard protects. A name the guard
+    /// refuses in any letter case is removed as the folder lists it, and only
+    /// absence is no failure: a listing that fails is one.
     ///
     /// A key store's erase keeps its own journal (`keepingKeyStoreJournal`):
     /// it records what is left to do and is the last thing the erase deletes.
     public func removeAll(keepingKeyStoreJournal: Bool = false) throws {
-        let manager = FileManager.default
-        var doomed = [data, state]
-        for entry in (try? io.list(directory)) ?? []
-        where entry.hasPrefix(Self.snapshotPrefix) || entry.hasPrefix(Self.identityFile)
-            || Self.isKeyStoreFile(entry) && !(keepingKeyStoreJournal && Self.isKeyStoreJournal(entry)) {
+        var doomed: [URL] = []
+        for entry in try listedEntries()
+        where Self.isEraseTarget(entry) && !(keepingKeyStoreJournal && Self.isKeyStoreJournal(entry)) {
             doomed.append(directory.appendingPathComponent(entry))
         }
-        doomed.append(snapshots)
         // The record of the walk the guest owes (`PartialSweepLedger`) is the
         // disk's: a guest made after this one starts with a record of its own.
         doomed.append(PartialSweepLedger.url(in: directory))
         doomed.append(firstBoot)
         doomed.append(directory.appendingPathComponent(Self.textMessageNotice))
+        try removeAbsentOrFail(doomed)
+    }
+
+    /// The first release's disk and its partial copy, as the folder lists
+    /// them. Only the confirmed Erase removes them (`removeAll` does not).
+    func removeLegacyImages() throws {
+        try removeAbsentOrFail(try listedEntries().filter(Self.isLegacyImage).map { directory.appendingPathComponent($0) })
+    }
+
+    /// The folder's entries; a folder that is not there has none, and any other
+    /// failure is thrown.
+    private func listedEntries() throws -> [String] {
+        do {
+            return try io.list(directory)
+        } catch where Self.isNoSuchFile(error) {
+            return []
+        }
+    }
+
+    /// What the erase deletes of what the folder lists.
+    private static func isEraseTarget(_ entry: String) -> Bool {
+        let lowered = entry.lowercased()
+        return lowered == dataDisk || lowered == stateFile || lowered == SnapshotStore.directoryName.lowercased()
+            || entry.hasPrefix(snapshotPrefix) || entry.hasPrefix(identityFile) || isKeyStoreFile(entry)
+    }
+
+    /// Removes each of `urls`, all of them whatever fails; a name that is not
+    /// there is no failure, and the first other one is thrown at the end. What
+    /// is there is judged without following a link: a link that points nowhere
+    /// is there, and goes.
+    private func removeAbsentOrFail(_ urls: [URL]) throws {
         var failure: Error?
-        // What is there is judged without following a link: a link that points
-        // nowhere is there, and goes.
-        for url in doomed where (try? manager.attributesOfItem(atPath: url.path)) != nil {
-            do { try io.remove(url) } catch { failure = failure ?? error }
+        for url in urls {
+            do { try io.remove(url) } catch where Self.isNoSuchFile(error) {} catch { failure = failure ?? error }
         }
         if let failure { throw failure }
     }

@@ -551,6 +551,62 @@ struct SetUpGuardTests {
         #expect(try storage.load() != nil)
     }
 
+    /// The names the guard refuses in any letter case are erased as the folder
+    /// lists them: a volume that tells the cases apart holds no file under the
+    /// canonical spelling of a name that is listed in another.
+    @Test(arguments: [
+        "Data.IMG", "GUEST.IMG", "Guest.Img.Partial", "Instance.JSON", "KeyStore.json", "KEYSTORE-tries.json",
+        "SNAPSHOTS",
+    ])
+    func eraseRemovesEachGuardedNameAsItIsListed(_ name: String) async throws {
+        let removed = Box<[String]>([])
+        var io = SnapshotFileOperations.live
+        let liveRemove = io.remove
+        io.remove = { url in
+            removed.value.append(url.lastPathComponent)
+            try liveRemove(url)
+        }
+        let (storage, root) = try makeStorage(io: io)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try seed(storage, name == "SNAPSHOTS" ? "SNAPSHOTS/0001/data.img" : name)
+        try await storage.erase()
+        #expect(removed.value.contains(name), "removed \(removed.value)")
+        #expect(!removed.value.contains(name.lowercased()) || name.lowercased() == name)
+        #expect(try manifest(storage.locations.directory).isEmpty)
+    }
+
+    @Test(arguments: ["Data.IMG", "Guest.Img.Partial", "Instance.JSON", "KeyStore.json", "SNAPSHOTS"])
+    func aFailureToRemoveAListedNameIsReportedAndTheOthersGoOn(_ name: String) async throws {
+        let attempted = Box<[String]>([])
+        var io = SnapshotFileOperations.live
+        let liveRemove = io.remove
+        io.remove = { url in
+            attempted.value.append(url.lastPathComponent)
+            if url.lastPathComponent == name { throw POSIXError(.EIO) }
+            try liveRemove(url)
+        }
+        let (storage, root) = try makeStorage(io: io)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try seed(storage, name == "SNAPSHOTS" ? "SNAPSHOTS/0001/data.img" : name)
+        try seed(storage, "keystore-ab12-g3.recovery")
+        await #expect(throws: POSIXError.self) { try await storage.erase() }
+        #expect(!FileManager.default.fileExists(atPath: storage.locations.directory.appendingPathComponent("keystore-ab12-g3.recovery").path))
+    }
+
+    @Test func aNameThatIsGoneByTheTimeItIsRemovedIsNotAFailure() async throws {
+        var io = SnapshotFileOperations.live
+        let liveRemove = io.remove
+        io.remove = { url in
+            try liveRemove(url)
+            if url.lastPathComponent == "data.img" { throw POSIXError(.ENOENT) }
+        }
+        let (storage, root) = try makeStorage(io: io)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try seed(storage, "data.img")
+        try await storage.erase()
+        #expect(try manifest(storage.locations.directory).isEmpty)
+    }
+
     // MARK: no removal outside the helper
 
     /// The text between the braces that follow `marker`.
