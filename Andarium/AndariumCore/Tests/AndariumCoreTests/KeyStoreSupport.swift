@@ -256,7 +256,7 @@ final class KeyStoreKills: @unchecked Sendable {
             write: { [self] in try enter("write", $1.path); try live.write($0, $1) },
             flush: { [self] in try enter("flush", $0.path); try live.flush($0) },
             remove: { [self] in try enter("remove", $0.path); try live.remove($0) },
-            list: { try live.list($0) },
+            list: { [self] in try enter("list", $0.path); return try live.list($0) },
             volumeClones: { live.volumeClones($0) }
         )
         operations.renameExclusive = { [self] in try enter("renameExclusive", $1.path); try live.renameExclusive($0, $1) }

@@ -600,22 +600,48 @@ struct GuestKeyStore: Sendable {
     /// Erase: the journal, the folder's files, the chip's keys of the
     /// store, the journal's deletion. It never rolls back: a kill, or an error,
     /// leaves the journal and the next launch goes on.
+    ///
+    /// Everything that names a store is read before the journal is written, and
+    /// only absence reads as nothing: a read or a listing that fails stops the
+    /// erase while it has changed nothing, since an inventory that is short
+    /// leaves keys behind that nothing names any more. An erase journal that
+    /// is pending is resumed, not replaced: it holds the inventory.
     func erase() throws {
         var stores = Set<String>()
-        if let index = try? readIndex() { stores.insert(index.store) }
-        if let locked = (try? files.readState())?.keyStore { stores.insert(locked.store) }
-        if let journal = try? readJournal() {
+        if let index = try readLeniently(KeyStoreName.indexFile, as: KeyStoreIndex.decode) { stores.insert(index.store) }
+        if let data = try files.readStateData(), let locked = (try? JSONDecoder().decode(InstanceState.self, from: data))?.keyStore {
+            stores.insert(locked.store)
+        }
+        if let journal = try readLeniently(KeyStoreName.journalFile, as: KeyStoreJournal.decode) {
+            if journal.op == .erase { return try finishErase(journal) }
             if let store = journal.store { stores.insert(store) }
             stores.formUnion(journal.stores)
         }
         // A lost index leaves the stores' ids in the headers of their files.
-        for name in (try? io.list(directory)) ?? [] where KeyStoreName.identity(ofFileNamed: name) != nil {
-            if let data = try? read(name), let identity = KeyFileHeader.identity(of: data) { stores.insert(identity.store) }
+        for name in try listedFolder() where KeyStoreName.identity(ofFileNamed: name) != nil {
+            if let data = try read(name), let identity = KeyFileHeader.identity(of: data) { stores.insert(identity.store) }
         }
         let journal = KeyStoreJournal(
             op: .erase, id: randomHex(8), store: nil, generation: 0, stores: stores.sorted())
         try writeJournal(journal)
         try finishErase(journal)
+    }
+
+    /// A file's content as `decode` reads it: nil when the file is not there or
+    /// holds nothing `decode` accepts (it names no store), and an error when it
+    /// cannot be read.
+    private func readLeniently<T>(_ name: String, as decode: (Data) -> T?) throws -> T? {
+        try read(name).flatMap(decode)
+    }
+
+    /// The folder's entries; a folder that is not there has none, and any other
+    /// failure is thrown.
+    private func listedFolder() throws -> [String] {
+        do {
+            return try io.list(directory)
+        } catch where InstanceFiles.isNoSuchFile(error) {
+            return []
+        }
     }
 
     private func finishErase(_ journal: KeyStoreJournal) throws {
@@ -633,10 +659,11 @@ struct GuestKeyStore: Sendable {
     // MARK: Launch recovery
 
     /// Finishes or rolls back the journal a kill left, before any start, Set Up
-    /// or snapshot work. An error leaves the journal for the next launch.
+    /// or snapshot work. An error leaves the journal for the next launch. A
+    /// folder that is not there is a first run, and nothing is pending.
     @discardableResult
     func recover() throws -> KeyStoreRecoveryReport {
-        for name in try io.list(directory) where KeyStoreName.isTemporary(name) { try removeIfPresent(url(name)) }
+        for name in try listedFolder() where KeyStoreName.isTemporary(name) { try removeIfPresent(url(name)) }
         guard let journal = try readJournal() else { return KeyStoreRecoveryReport(outcome: .nothing) }
         return try finish(journal)
     }

@@ -958,6 +958,92 @@ private func lockRow(_ done: [KeyStoreKills.Call]) -> String {
         #expect(!world.chip.tags.contains { $0.contains(store) && $0.hasPrefix(KeyStoreWorld.bundleID) })
     }
 
+    /// Erase reads everything that names a store before it writes its journal,
+    /// and a read or a listing that fails stops it with nothing changed.
+    @Test func aListingThatFailsBeforeTheJournalStopsEraseWithNothingChanged() async throws {
+        let (world, _, _, _) = try await busyWorld()
+        defer { world.cleanUp() }
+        world.kills.reset()
+        let old = KeyStoreSnapshotState(directory: world.directory, chip: world.chip)
+        world.kills.fail(when: { $0.name == "list" }, with: POSIXError(.EIO))
+        do {
+            try world.store.erase()
+            Issue.record("the erase went on without its listing")
+        } catch {
+            #expect((error as? POSIXError)?.code == .EIO)
+        }
+        #expect(KeyStoreSnapshotState(directory: world.directory, chip: world.chip) == old)
+    }
+
+    @Test(arguments: [KeyStoreName.indexFile, InstanceFiles.stateFile, KeyStoreName.journalFile])
+    func aReadThatFailsBeforeTheJournalStopsEraseWithNothingChanged(_ name: String) async throws {
+        let (world, _, _, _) = try await busyWorld()
+        defer { world.cleanUp() }
+        // A journal that is pending is one more thing the erase reads.
+        let pendingJournal = KeyStoreJournal(op: .erase, id: "0123456789abcdef", store: nil, generation: 0, stores: [])
+        try pendingJournal.encoded().write(to: world.directory.appendingPathComponent(KeyStoreName.journalFile))
+        let old = KeyStoreSnapshotState(directory: world.directory, chip: world.chip)
+        var store = world.plainStore()
+        store.io.read = { url in
+            if url.lastPathComponent == name { throw POSIXError(.EIO) }
+            return try Data(contentsOf: url)
+        }
+        do {
+            try store.erase()
+            Issue.record("the erase went on without reading \(name)")
+        } catch {
+            #expect((error as? POSIXError)?.code == .EIO || error is InstanceError)
+        }
+        #expect(KeyStoreSnapshotState(directory: world.directory, chip: world.chip) == old)
+    }
+
+    @Test func aListingThatFailsAtX2KeepsTheJournalAndEveryKeyAndTheNextLaunchFinishes() async throws {
+        let (world, _, _, others) = try await busyWorld()
+        defer { world.cleanUp() }
+        let journal = world.directory.appendingPathComponent(KeyStoreName.journalFile).path
+        let keys = world.chip.tags
+        world.kills.fail(
+            when: { $0.name == "list" && FileManager.default.fileExists(atPath: journal) }, with: POSIXError(.EIO))
+        #expect(throws: (any Error).self) { try world.store.erase() }
+        #expect(names(world.directory).contains(KeyStoreName.journalFile))
+        #expect(names(world.directory).contains(InstanceFiles.stateFile))
+        #expect(world.chip.tags == keys)
+        try world.plainStore().recover()
+        #expect(!names(world.directory).contains(KeyStoreName.journalFile))
+        #expect(Set(world.chip.tags) == Set(others))
+    }
+
+    @Test func aFileThatCannotBeRemovedKeepsTheJournalAndEveryKey() async throws {
+        let (world, _, _, others) = try await busyWorld()
+        defer { world.cleanUp() }
+        let keys = world.chip.tags
+        world.kills.fail(
+            when: { $0.name == "remove" && $0.path.hasSuffix("/" + KeyStoreName.indexFile) }, with: POSIXError(.EIO))
+        #expect(throws: (any Error).self) { try world.store.erase() }
+        #expect(names(world.directory).contains(KeyStoreName.journalFile))
+        #expect(world.chip.tags == keys)
+        try world.store.erase()
+        #expect(!names(world.directory).contains(KeyStoreName.journalFile))
+        #expect(Set(world.chip.tags) == Set(others))
+    }
+
+    /// The pending journal holds the inventory: a second erase goes on from it
+    /// and writes no journal of its own.
+    @Test func aPendingEraseJournalIsResumedNotRewritten() async throws {
+        let (world, _, _, others) = try await busyWorld()
+        defer { world.cleanUp() }
+        world.chip.fail("deleteKey", with: ChipKeyError.failed(-1))
+        #expect(throws: ChipKeyError.failed(-1)) { try world.store.erase() }
+        let pending = try Data(contentsOf: world.directory.appendingPathComponent(KeyStoreName.journalFile))
+        world.kills.reset()
+        try world.store.erase()
+        #expect(!world.kills.calls.contains { $0.name == "write" && $0.path.contains(KeyStoreName.journalFile) })
+        #expect(!world.kills.calls.contains { $0.name == "rename" && $0.path.hasSuffix(KeyStoreName.journalFile) })
+        #expect(!pending.isEmpty)
+        #expect(!names(world.directory).contains(KeyStoreName.journalFile))
+        #expect(Set(world.chip.tags) == Set(others))
+    }
+
     @Test func eraseOfAnUnlockedGuestWithNoKeyStoreTouchesNoKey() async throws {
         let world = try await KeyStoreWorld.make()
         defer { world.cleanUp() }
@@ -981,6 +1067,16 @@ private func lockRow(_ done: [KeyStoreKills.Call]) -> String {
         #expect(report.outcome == .nothing)
         #expect(!names(world.directory).contains { KeyStoreName.isTemporary($0) })
         #expect(names(world.directory).contains("instance.json"))
+    }
+
+    @Test func aFolderThatIsNotThereIsACleanFirstRunAndAnotherListingErrorIsNot() async throws {
+        let world = try await KeyStoreWorld.make()
+        defer { world.cleanUp() }
+        let missing = world.fixture.root.appendingPathComponent("not-created", isDirectory: true)
+        #expect(try world.plainStore(directory: missing).recover().outcome == .nothing)
+        var store = world.plainStore()
+        store.io.list = { _ in throw POSIXError(.EIO) }
+        #expect(throws: (any Error).self) { try store.recover() }
     }
 
     /// A lock journal killed after the snapshot and the keys, with a file at an owned name.

@@ -585,6 +585,16 @@ public struct InstanceFiles: Sendable {
         directory.appendingPathComponent(Self.snapshotPrefix + releaseID)
     }
 
+    /// The record's bytes; nil only when the record is not there. Any other
+    /// failure to read it is thrown.
+    func readStateData() throws -> Data? {
+        do {
+            return try io.read(state)
+        } catch where Self.isNoSuchFile(error) {
+            return nil
+        }
+    }
+
     public func readState() throws -> InstanceState? {
         guard FileManager.default.fileExists(atPath: state.path) else { return nil }
         do {
