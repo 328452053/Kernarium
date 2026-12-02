@@ -55,6 +55,17 @@ LEGACY_BUILD_FIRST = 2026110800
 LEGACY_BUILD_LAST = 2026110899
 
 
+# A folder of a guest locked with the host's keys (Andarium's key store): its
+# files start with this, and its record is of schema 3. These tools never read
+# or write one: a start here would boot a disk whose keys they do not hold.
+KEY_STORE_PREFIX = "keystore"
+KEY_STORE_SCHEMA = 3
+LOCKED_MESSAGE = (
+    "this folder holds a guest locked with Andarium's key store; "
+    "start it from Andarium"
+)
+
+
 class InstanceError(RuntimeError):
     """A refusal or a failure the user must act on."""
 
@@ -200,6 +211,8 @@ _STATE_KEYS = {
 
 
 def parse_state(document: Mapping[str, Any]) -> State:
+    if document.get("schema") == KEY_STORE_SCHEMA or "key_store" in document:
+        raise InstanceError(LOCKED_MESSAGE)
     if set(document) != _STATE_KEYS:
         raise InstanceError("instance.json keys differ from schema 1")
     if document["schema"] != SCHEMA:
@@ -233,6 +246,29 @@ def parse_state(document: Mapping[str, Any]) -> State:
     ):
         raise InstanceError("instance.json pending_update is malformed")
     return State(**{key: document[key] for key in _STATE_KEYS - {"schema"}})
+
+
+def locked_folder(instance: Path) -> str | None:
+    """Why this folder is not for these tools, or None: it holds a key store
+    file (`keystore.json`, or any name that starts with `keystore-`, in any
+    letter case) or an `instance.json` of schema 3."""
+    try:
+        names = [entry.name for entry in instance.iterdir()]
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    lowered = [name.lower() for name in names]
+    if any(
+        name == KEY_STORE_PREFIX + ".json" or name.startswith(KEY_STORE_PREFIX + "-")
+        for name in lowered
+    ):
+        return LOCKED_MESSAGE
+    try:
+        document = json.loads((instance / STATE_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if isinstance(document, dict) and document.get("schema") == KEY_STORE_SCHEMA:
+        return LOCKED_MESSAGE
+    return None
 
 
 def read_state(instance: Path) -> State | None:
