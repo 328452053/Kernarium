@@ -15,6 +15,10 @@
 #include "KernariumGuestTimeZone.hpp"
 #include "KernariumHostFeatures.hpp"
 #include "KernariumImageBoot.hpp"
+#include "KernariumImageJitReservation.hpp"
+#if DARWIN_UML_X86_64_USERSPACE_ONLY && DARWIN_UML_X86_64_JIT
+#include "cpu/x86_64/jit/jit_memory_preparation.hpp"
+#endif
 #if KERNARIUM_RUNTIME_ANDROID_GUEST
 #include "KernariumIdentity.hpp"
 #endif
@@ -2358,6 +2362,9 @@ private:
 };
 
 constexpr std::uint64_t mebibyte = 1024ULL * 1024ULL;
+#if DARWIN_UML_X86_64_USERSPACE_ONLY && DARWIN_UML_X86_64_JIT
+kernarium::imagejit::Reservation imageJitReservation;
+#endif
 
 /* The host GPU's budget for a guest of `guestMemoryMiB` and
  * `guestProcessorCount` vCPUs with the launch parameters `boot` states, which
@@ -2375,11 +2382,13 @@ uml::emulator::GpuBudgetPlan planGpuBudget(
     const kernarium_runtime_boot* boot,
     std::uint32_t guestMemoryMiB,
     std::uint32_t guestProcessorCount,
-    bool usesPreparedJitMemory)
+    bool usesPreparedJitMemory,
+    std::size_t reservedJitBytes = 0)
 {
     std::uint64_t unusedJitMemory = 0;
     if (!usesPreparedJitMemory)
-        unusedJitMemory = uml::runtime::prepared_jit_region_bytes();
+        unusedJitMemory = kernarium::imagejit::charge(
+            uml::runtime::prepared_jit_region_bytes(), reservedJitBytes);
     auto plan = uml::emulator::plan_gpu_budget(
         static_cast<std::uint64_t>(guestMemoryMiB) * mebibyte,
         /* The host sets the limit; a launch states neither it nor the
@@ -2878,6 +2887,14 @@ int runGuest(
         const auto destroy = &uml_emulator_destroy;
         std::unique_ptr<uml_emulator, decltype(destroy)> emulator {nullptr, destroy};
         int result = 0;
+        std::size_t reservedJitBytes = 0;
+#if DARWIN_UML_X86_64_USERSPACE_ONLY && DARWIN_UML_X86_64_JIT
+        std::optional<kernarium::imagejit::Reservation::GadgetRun> imageGadgets;
+        if (request.image && request.jitCacheBudget == 0) {
+            imageGadgets.emplace(imageJitReservation);
+            reservedJitBytes = imageGadgets->bytes();
+        }
+#endif
         {
             /* The host-visible shared-memory region belongs to the GPU backend,
              * and the video decoder fills capture buffers that live in it, so
@@ -2892,7 +2909,7 @@ int runGuest(
              * with the floor. */
             const auto gpuBudget = planGpuBudget(
                 boot, guestMemoryMiB, guestProcessorCount,
-                request.jitCacheBudget != 0);
+                request.jitCacheBudget != 0, reservedJitBytes);
             /* The pool the GPU service gets is the budget less the host-side
              * memory of a live camera session, which the same limit holds. */
             std::uint64_t cameraReserve = 0;
@@ -3937,10 +3954,24 @@ int runtimePrepareJit(
     }
     if (guestMemoryMiB == 0 || guestProcessorCount == 0)
         return KERNARIUM_RUNTIME_JIT_FAILED;
-    switch (uml::runtime::prepare_jit_memory(
-        static_cast<std::size_t>(guestMemoryMiB) * mebibyte,
-        guestProcessorCount,
-        uml::emulator::default_jit_executor_cache_budget)) {
+    const auto memory = static_cast<std::size_t>(guestMemoryMiB) * mebibyte;
+    constexpr auto perExecutor = uml::emulator::default_jit_executor_cache_budget;
+#if DARWIN_UML_X86_64_USERSPACE_ONLY && DARWIN_UML_X86_64_JIT
+    namespace jit = uml::cpu::x86_64::jit;
+    const auto budget = uml::runtime::jit_cache_budget_for(memory, guestProcessorCount);
+    const auto bytes = jit::jit_memory_region_bytes(budget, guestProcessorCount, perExecutor);
+    if (bytes == 0)
+        return KERNARIUM_RUNTIME_JIT_FAILED;
+    if (!imageJitReservation.beginPreparation(bytes))
+        return KERNARIUM_RUNTIME_JIT_OTHER_SETTINGS;
+    const auto answer = jit::prepare_jit_memory(budget, guestProcessorCount, perExecutor);
+    // A rejected request may still own a mapping the debugger can touch.
+    imageJitReservation.endPreparation(answer != jit::JitMemoryStatus::no_debugger &&
+        answer != jit::JitMemoryStatus::unsupported && answer != jit::JitMemoryStatus::other_settings);
+#else
+    const auto answer = uml::runtime::prepare_jit_memory(memory, guestProcessorCount, perExecutor);
+#endif
+    switch (answer) {
     case uml::runtime::JitMemoryStatus::ready:
         return KERNARIUM_RUNTIME_JIT_READY;
     case uml::runtime::JitMemoryStatus::unsupported:
