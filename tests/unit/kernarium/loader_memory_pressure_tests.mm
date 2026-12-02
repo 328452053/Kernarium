@@ -581,6 +581,11 @@ void tableTests()
     check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX),
         "a full-size table without audio_cushion_command was taken");
     api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.set_memory_planning_limit = nullptr;
+    check(api.struct_size == sizeof(api), "the table with no memory planning setter is not of full size");
+    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX),
+        "a full-size table without set_memory_planning_limit was taken");
+    api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
     check(validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "the table with every entry was refused");
 
     jitQueryTests();
