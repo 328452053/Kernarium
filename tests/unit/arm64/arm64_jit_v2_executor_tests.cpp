@@ -21,6 +21,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <optional>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -947,6 +949,215 @@ void a_stepped_store_is_tracked_while_a_reservation_is_held()
 		diagnostics.v2_tracked_dispatches == 0);
 }
 
+/* Another vCPU that holds a reservation on a granule of a world's data and
+ * has its store-exclusive ready: while it holds, every dispatch of the vCPU
+ * under test is tracked. */
+class Holder final {
+public:
+	static constexpr std::uint64_t code = 0x800;
+
+	Holder(World &world, std::uint64_t base, std::uint64_t granule)
+		: base_{base}, executor_{make_executor(JitBackend::legacy)}
+	{
+		auto &backing = world.backing();
+		backing.put32(code, a64::load_exclusive(3, false, 3, 7));
+		backing.put32(code + 4, svc);
+		backing.put32(code + 8, a64::store_exclusive(3, false, 5, 6, 7));
+		backing.put32(code + 12, svc);
+		executor_.set_single_step(true);
+		cpu_.registers[6] = 0x5e5eU;
+		cpu_.registers[7] = granule;
+		generation_ = world.generation();
+		require(executor_.begin_execution(generation_, base + code));
+	}
+	Holder(const Holder &) = delete;
+	Holder &operator=(const Holder &) = delete;
+	~Holder() { executor_.end_execution(); }
+
+	/* Takes the reservation. */
+	void reserve()
+	{
+		cpu_.pc = base_ + code;
+		step();
+		require(cpu_.exclusive_size == 8);
+	}
+	/* Runs the store-exclusive: whether it stored. */
+	[[nodiscard]] bool stores()
+	{
+		cpu_.pc = base_ + code + 8;
+		step();
+		return cpu_.registers[5] == 0;
+	}
+
+private:
+	void step()
+	{
+		std::size_t executed = 0;
+		require(executor_.run_block(cpu_, memory_, generation_, executed) ==
+				Event::continued &&
+			executed == 1);
+	}
+
+	std::uint64_t base_;
+	unsigned long generation_{};
+	JitExecutor executor_;
+	StaticGuestMemory memory_;
+	arm64::CpuState cpu_{};
+};
+
+/* A store-exclusive whose status is the zero register cannot tell a store
+ * made from one that failed, so a dispatch tracked for another vCPU's
+ * reservation does not fuse it with its load: the store still lands, and
+ * it ends that reservation if it is on the granule and not otherwise. With
+ * no reservation held the same three words are one fused run. */
+void a_store_exclusive_with_no_status_is_not_fused_while_a_reservation_is_held()
+{
+	using namespace a64;
+	constexpr std::uint64_t base = 0xba'0000;
+	constexpr std::uint64_t warm_code = 0x100;
+	const std::uint64_t granule = base + World::page + 0x200;
+	/* ldxr x1,[x2]; add x0,x0,#1; stxr wzr,x4,[x2] */
+	const std::vector<std::uint32_t> words{
+		load_exclusive(3, false, 1, 2), add_x0_one,
+		store_exclusive(3, false, 31, 4, 2), svc};
+	const std::uint32_t str_x4_x2 = 0xf900'0044U;
+	enum class Held { same_granule, other_granule, none };
+	unsigned index = 0;
+	for (const auto held : {Held::same_granule, Held::other_granule, Held::none}) {
+		World world{7400U + index++, base, words};
+		world.backing().put32(warm_code, str_x4_x2);
+		world.backing().put32(warm_code + 4, svc);
+		auto executor = make_executor(JitBackend::v2);
+		StaticGuestMemory memory;
+		arm64::CpuState cpu{};
+		cpu.registers[2] = held == Held::other_granule ? granule + 256 : granule;
+		cpu.registers[4] = 0xfeedU;
+		const auto run = [&](std::uint64_t pc) {
+			cpu.pc = pc;
+			require(executor.begin_execution(world.generation(), pc));
+			std::size_t retired = 0;
+			auto event = Event::continued;
+			for (unsigned dispatch = 0;
+			     event == Event::continued && dispatch < 8; ++dispatch) {
+				std::size_t executed = 0;
+				event = executor.run_block(cpu, memory,
+							   world.generation(), executed);
+				retired += executed;
+			}
+			executor.end_execution();
+			require(event == Event::system_call);
+			return retired;
+		};
+		/* A store first, so that the TLB holds the page for writes and the
+		 * run below is not cut by the refill of a first access. */
+		require(run(base + warm_code) == 2);
+		world.reset_data();
+		const auto before = executor.cache_validation_diagnostics();
+		std::optional<Holder> holder;
+		if (held != Held::none) {
+			holder.emplace(world, base, granule);
+			holder->reserve();
+		}
+		require(run(base) == 4);
+		require(world.backing().get64(cpu.registers[2] - base) == 0xfeedU);
+		if (holder)
+			require(holder->stores() == (held == Held::other_granule));
+		const auto diagnostics = executor.cache_validation_diagnostics();
+		require(diagnostics.v2_exclusive_run_entries -
+				before.v2_exclusive_run_entries ==
+			(held == Held::none ? 1U : 0U));
+		require(diagnostics.v2_tracked_dispatches -
+				before.v2_tracked_dispatches ==
+			(held == Held::none ? 0U : 1U));
+	}
+}
+
+/* A store that faults in the middle of a unit leaves the stores before it
+ * made and drained, so that another vCPU's reservation on their granule
+ * ends, and its own record is empty: a record left by an earlier run of the
+ * unit is not its. */
+void a_faulting_store_leaves_the_earlier_stores_drained_and_its_own_unrecorded()
+{
+	constexpr std::uint64_t base = 0xbc'0000;
+	const std::uint64_t granule = base + World::page + 0x200;
+	const std::uint64_t unmapped = base + 3 * World::page;
+	const std::uint32_t str_x0_x1 = 0xf900'0020U;
+	const std::uint32_t str_x0_x2 = 0xf900'0040U;
+	World world{7410, base, {str_x0_x1, str_x0_x2, svc}};
+	Holder holder{world, base, granule};
+	auto executor = make_executor(JitBackend::v2);
+	StaticGuestMemory memory;
+	const auto run = [&](std::uint64_t first, std::uint64_t second) {
+		holder.reserve();
+		arm64::CpuState cpu{};
+		cpu.pc = base;
+		cpu.registers[0] = 0xdeadU;
+		cpu.registers[1] = first;
+		cpu.registers[2] = second;
+		require(executor.begin_execution(world.generation(), cpu.pc));
+		std::size_t executed = 0;
+		const auto event = executor.run_block(cpu, memory,
+						      world.generation(), executed);
+		executor.end_execution();
+		return std::pair{event, executed};
+	};
+	/* The first store is to the granule and the second faults. */
+	auto [event, executed] = run(granule, unmapped);
+	require(event == Event::memory_fault && executed == 1);
+	require(world.backing().get64(granule - base) == 0xdeadU);
+	require(!holder.stores());
+	/* A run that stores to the granule second leaves its record at the
+	 * second index; the run after it, that faults at the second store,
+	 * must not drain it. */
+	std::tie(event, executed) = run(granule + 256, granule);
+	require(event == Event::system_call && executed == 3);
+	require(!holder.stores());
+	std::tie(event, executed) = run(granule + 256, unmapped);
+	require(event == Event::memory_fault && executed == 1);
+	require(holder.stores());
+}
+
+/* A step of a branch to itself, between the exit of a unit at a link site
+ * and the dispatch at its target, leaves nothing for that dispatch to link:
+ * the same two dispatches with no step make the link. */
+void a_step_between_an_exit_and_its_target_makes_no_link()
+{
+	constexpr std::uint64_t base = 0xaf'0000;
+	/* b to the start of the next page, from the second word. */
+	const std::uint32_t branch_next_page =
+		0x1400'0000U | ((World::page - 4) / 4);
+	const std::uint32_t branch_here = 0x1400'0000U;
+	for (const bool step : {false, true}) {
+		World world{step ? 7141UL : 7140UL, base,
+			    {add_x0_one, branch_next_page}};
+		world.backing().put32(World::page, branch_here);
+		auto executor = make_executor(JitBackend::v2);
+		StaticGuestMemory memory;
+		arm64::CpuState cpu{};
+		cpu.pc = base;
+		require(executor.begin_execution(world.generation(), cpu.pc));
+		std::size_t executed = 0;
+		/* The unit leaves at the link site of its branch. */
+		require(executor.run_block(cpu, memory, world.generation(),
+					   executed) == Event::continued);
+		require(executed == 2 && cpu.pc == base + World::page);
+		if (step) {
+			executor.set_single_step(true);
+			require(executor.run_block(cpu, memory, world.generation(),
+						   executed) == Event::continued);
+			require(executed == 1 && cpu.pc == base + World::page);
+			executor.set_single_step(false);
+		}
+		/* The dispatch at the target. */
+		require(executor.run_block(cpu, memory, world.generation(),
+					   executed) == Event::continued);
+		executor.end_execution();
+		const auto diagnostics = executor.cache_validation_diagnostics();
+		require(diagnostics.v2_single_units == (step ? 1U : 0U));
+		require(diagnostics.v2_links_made == (step ? 0U : 1U));
+	}
+}
+
 /* A full arena is recycled for a v2 unit as for a legacy block, and the units
  * after the reset leave through the thunk copy that the reset wrote again. */
 void a_full_arena_resets_and_the_next_units_run()
@@ -1006,6 +1217,9 @@ int main()
 	a_stepped_exclusive_pair_runs_through_the_dispatcher();
 	a_stepped_floating_point_word_has_the_legacy_backends_state();
 	a_stepped_store_is_tracked_while_a_reservation_is_held();
+	a_store_exclusive_with_no_status_is_not_fused_while_a_reservation_is_held();
+	a_faulting_store_leaves_the_earlier_stores_drained_and_its_own_unrecorded();
+	a_step_between_an_exit_and_its_target_makes_no_link();
 	a_full_arena_resets_and_the_next_units_run();
 	return 0;
 }
