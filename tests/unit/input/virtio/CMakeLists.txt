@@ -62,3 +62,11 @@ add_executable(uml_virtio_input_stylus_tests stylus_tests.cpp)
 target_link_libraries(uml_virtio_input_stylus_tests PRIVATE UML::VirtioInput)
 uml_add_unit_test(NAME virtio-input-stylus
     COMMAND uml_virtio_input_stylus_tests LABELS input)
+
+# The scripted stylus and touchscreen source of the test launchers: what a
+# script compiles to, its refusals, the player's timing and the driver.
+add_executable(uml_virtio_input_script_tests script_tests.cpp)
+target_link_libraries(uml_virtio_input_script_tests PRIVATE
+    UML::VirtioInputScript)
+uml_add_unit_test(NAME virtio-input-script
+    COMMAND uml_virtio_input_script_tests LABELS input)

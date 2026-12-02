@@ -19,3 +19,13 @@ target_include_directories(uml_virtio_input
         ${PROJECT_SOURCE_DIR}/kernel/common/input)
 target_link_libraries(uml_virtio_input PUBLIC UML::Descriptor)
 target_link_libraries(uml_virtio_input PRIVATE UML::VhostUserTransport)
+
+# The scripted stylus and touchscreen source of the test launchers
+# (`--input-script=`), for the tests of the real transport. No product and no
+# application links it.
+add_library(uml_virtio_input_script STATIC script.cpp)
+add_library(UML::VirtioInputScript ALIAS uml_virtio_input_script)
+uml_declare_architecture_target(uml_virtio_input_script device)
+target_include_directories(uml_virtio_input_script
+    PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(uml_virtio_input_script PUBLIC UML::VirtioInput)
