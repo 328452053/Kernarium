@@ -9117,6 +9117,217 @@ def verify_secondary_zygote_topic(android_root: Path) -> None:
             fail(f"the secondary zygote preload check accepts {label}")
 
 
+def added_text(patch: Path) -> str:
+    """The added lines of a patch file, one per line, without their plus signs."""
+    return "\n".join(
+        line[1:] for line in patch.read_text().splitlines() if line.startswith("+") and not line.startswith("+++")
+    )
+
+
+#: Separates the added lines of a patch from the lines of the patched file that its hunks show, in one text.
+NEW_SIDE_MARK = "\n// ---- the lines of the patched file that the hunks show ----\n"
+
+
+def new_side_text(patch: Path) -> str:
+    """The patched file as the hunks of a patch show it: its context lines and its added lines, in order, so that
+    a statement of the file that the patch leaves as it was stays in its place among the added ones."""
+    return "\n".join(
+        line[1:] for line in patch.read_text().splitlines() if line[:1] in ("+", " ") and not line.startswith("+++")
+    )
+
+
+def java_method(text: str, signature: str) -> str:
+    """The text of the method that starts with signature, up to the brace that closes it at four spaces."""
+    start = text.find(signature)
+    if start < 0:
+        return ""
+    end = text.find("\n    }\n", start)
+    return text[start:end] if end >= 0 else ""
+
+
+def secondary_zygote_bring_up_problems(zygote: str) -> list[str]:
+    """What is wrong with how the first connection to the secondary zygote is made and published: the connection
+    is preloaded before it is published whoever claimed it and reports the preload as preloadDefault(String) does,
+    a failure of any command of the settings replay ends that session, and one time budget runs from the
+    connection to the publication: the connect, each read of the ABI query (the length and the bytes), the preload
+    and every reply take their timeout from the deadline just before they block."""
+    problems: list[str] = []
+    zygote, _, shown = zygote.partition(NEW_SIDE_MARK)
+    connect = java_method(zygote, "private boolean connectToSecondaryZygote(")
+    replay = java_method(zygote, "private void initializeSecondaryZygote(")
+    send = java_method(zygote, "private static void sendReplayedCommand(")
+    if not connect or not replay or not send or not shown:
+        return ["the topics lack the bring-up of the secondary zygote (connect, replay, send of one command)"]
+    # Preload before publication, for a launch as for the package preloader: the statement is not conditional.
+    preload = re.search(r"^\s*final boolean preloaded = preloadDefault\(state, timeLeftMs\(deadline\)\);", connect,
+                        re.M)
+    publish = connect.find("secondaryZygoteState = state;")
+    if not preload or publish < 0 or preload.start() > publish:
+        problems.append("the first connection is not preloaded, unconditionally, before it is published")
+    if not re.search(r"secondaryZygoteState = state;\s*\}\s*return preloaded;", connect):
+        problems.append("the claimant does not return what the preload reported, as preloadDefault(String) says")
+    if re.search(r"boolean preload\b", zygote):
+        problems.append("the bring-up takes a preload flag, so a launch that claims it skips the preload")
+    # No swallowed failure: the stock helpers catch an I/O failure and return, and a late reply is then read
+    # as the answer to the next command.
+    for helper in ("maybeSetApiDenylistExemptions(", "maybeSetHiddenApiAccessLogSampleRate(",
+                   "maybeSetHiddenApiAccessStatslogSampleRate(", "catch (IOException"):
+        if helper in replay or helper in send:
+            problems.append(f"the settings replay uses {helper}, which does not end the session on a failure")
+    if replay.count("sendReplayedCommand(") < 5 or "readInt()" not in send:
+        problems.append("the settings replay does not send each command and read its reply itself")
+    # One time budget from the connection to the publication. The connect gets the deadline itself, and the
+    # socket takes what is left of it before it connects and before the read of the length and of the bytes.
+    if not re.search(r"ZygoteState\.connect\(mZygoteSecondarySocketAddress,\s*mUsapPoolSecondarySocketAddress,"
+                     r"\s*deadline\);", connect):
+        problems.append("the connection and the ABI query are not given the deadline, but a time of their own")
+    if not re.search(r"getInputStream\(\);\s*zygoteSessionSocket\.setSoTimeout\(timeLeftMs\(deadline\)\);\s*\}"
+                     r"\s*zygoteSessionSocket\.connect\(zygoteSocketAddress\);", shown):
+        problems.append("the connect to the secondary zygote is not bounded by the time left")
+    if not re.search(r"socket\.setSoTimeout\(timeLeftMs\(deadline\)\);\s*\}\s*int numBytes = inputStream\.readInt\(\);",
+                     shown):
+        problems.append("the read of the length of the ABI list does not take its timeout from the deadline")
+    if not re.search(r"new byte\[numBytes\];\s*if \(deadline > 0\) \{\s*socket\.setSoTimeout\(timeLeftMs\(deadline\)\);"
+                     r"\s*\}\s*inputStream\.readFully\(bytes\);", shown):
+        problems.append("the read of the bytes of the ABI list does not take its timeout from the deadline")
+    if "Math.min(timeLeftMs(deadline), secondaryZygoteSettingsTimeoutMs())" not in send:
+        problems.append("a settings read gets a time of its own, not what is left of the one budget")
+    if "setSoTimeout(secondaryZygoteSettingsTimeoutMs())" in zygote:
+        problems.append("a socket timeout is set to a fresh settings timeout")
+    if not re.search(r"if \(SystemClock\.elapsedRealtime\(\) >= deadline\) \{\s*throw new IOException\([^;]*\);\s*\}"
+                     r"\s*secondaryZygoteState = state;", connect):
+        problems.append("the connection is published without looking at the deadline again")
+    return problems
+
+
+def on_demand_zygote_problems(zygote: str, webview: str, init: str, init_patch: str) -> list[str]:
+    """What is wrong with the added text of the topics that start the secondary zygote when a package needs
+    it: system_server asks init by property on every attempt and waits for the zygote without the zygote lock
+    for a bounded time, a zygote that connects late is given the settings it missed, the 32-bit WebView relro
+    file waits for the zygote, and init keeps starting the secondary zygote of the other configuration."""
+    required = {
+        "the request to init": (zygote, 'SystemProperties.set(SECONDARY_ZYGOTE_START_PROPERTY, "1")'),
+        "the wait that holds no lock": (zygote, "SystemClock.sleep(SECONDARY_ZYGOTE_POLL_MS)"),
+        "the one thread that brings the zygote up": (zygote, "claimed = !mSecondaryBusy;"),
+        "the bound of the wait": (zygote, "ZYGOTE_CONNECT_TIMEOUT_MS * Math.max(1, Build.HW_TIMEOUT_MULTIPLIER)"),
+        "the deadline of the connection and the query for the ABIs": (zygote, "LocalSocketAddress usapSocketAddress, long deadline)"),
+        "the connection that never waits for init under the lock": (
+            zygote, 'throw new IOException("The secondary zygote is not running");'),
+        "the settings replayed at the first connection": (zygote, "private void initializeSecondaryZygote("),
+        "the USAP pool setting acknowledged at the first connection": (
+            zygote, '"1\\n--usap-pool-enabled=" + mUsapPoolEnabled'),
+        "the boot_completed for a zygote that connects late": (zygote, "if (mBootCompleted) {"),
+        "the boot_completed that skips a zygote that is not connected": (
+            zygote, "!isOnDemandSecondaryZygoteAbsentLocked()"),
+        "the system_server that does not wait for a zygote nothing started": (
+            zygote, "!ZygoteProcess.isSecondaryZygoteOnDemand()"),
+        "the 32-bit relro file left out of a zygote that is held back": (
+            webview, "!ZygoteProcess.isSecondaryZygoteOnDemand()"),
+        "the relro file created when the zygote has started": (webview, "default int onSecondaryZygoteStarted("),
+        "the relro file made only for a zygote that is connected": (
+            webview, "Process.ZYGOTE_PROCESS.isSecondaryZygoteReady()"),
+        "the relro accounting of the late file": (webview, "mNumRelroCreationsStarted++;"),
+        "the relro file made once per provider": (webview, "key.equals(mSecondaryRelroProvider)"),
+        "the service told after the preload": (webview, "mWebViewUpdateService.onSecondaryZygoteStarted();"),
+        "the disabled service": (init, "disabled"),
+        "the start on request": (init, "on property:sys.zygote_secondary.start=1"),
+        "the start command on request": (init, "start zygote_secondary"),
+        "the request that is reset when the service stops": (
+            init, "on property:init.svc.zygote_secondary=stopped\n    setprop sys.zygote_secondary.start 0"),
+        "the property that tells system_server": (init, "setprop sys.zygote_secondary.on_demand 1"),
+        "the start for the configuration that needs it": (init, "on zygote-start && property:ro.zygote=zygote32_64"),
+        "the start of the other configuration's secondary zygote under its own condition": (
+            init_patch, "+on zygote-start && property:ro.zygote=zygote32_64\n     start zygote_secondary"),
+    }
+    problems = [f"the topics lack {what}" for what, (text, needle) in required.items() if needle not in text]
+    # Build's initializer calls Process.is64Bit() before it assigns HW_TIMEOUT_MULTIPLIER, and Process creates
+    # ZygoteProcess, so a static initializer here reads 0 and every wait ends at once.
+    if re.search(r"static\s+final\s+\w+\s+\w+\s*=[^;{}()]*Build\.HW_TIMEOUT_MULTIPLIER", zygote):
+        problems.append("a static initializer of ZygoteProcess reads Build.HW_TIMEOUT_MULTIPLIER while Build is "
+                        "still initializing, which is 0")
+    for name in ("sys.zygote_secondary.on_demand", "sys.zygote_secondary.start"):
+        if name not in zygote or name not in init:
+            problems.append(f"system_server and init do not both name {name}")
+    problems += secondary_zygote_bring_up_problems(zygote)
+    return problems
+
+
+def verify_on_demand_zygote_topics(android_root: Path) -> None:
+    """The secondary zygote of zygote64_32 starts when a package needs the 32-bit ABI."""
+    series = android_root / "patches/projects/p0007/series"
+    zygote_patches = sorted(series.glob("zygote-start-the-secondary-zygote-*.patch"))
+    webview_patches = sorted(series.glob("WebView-create-the-32-bit-relro-file-*.patch"))
+    init_patches = sorted((android_root / "patches/projects/p0037/series").glob("init-leave-the-secondary-zygote-*.patch"))
+    for name, found in (("zygote", zygote_patches), ("WebView", webview_patches), ("init", init_patches)):
+        if len(found) != 1:
+            fail(f"the on-demand secondary zygote has {len(found)} {name} patches, not one")
+    zygote, webview, init = (added_text(found[0]) for found in (zygote_patches, webview_patches, init_patches))
+    zygote += NEW_SIDE_MARK + new_side_text(zygote_patches[0])
+    init_patch = init_patches[0].read_text()
+    problems = on_demand_zygote_problems(zygote, webview, init, init_patch)
+    if problems:
+        fail("the on-demand secondary zygote: " + "; ".join(problems))
+    for label, edited in (
+        ("a zygote started without the request",
+         (zygote.replace('SystemProperties.set(SECONDARY_ZYGOTE_START_PROPERTY, "1")', ""), webview, init, init_patch)),
+        ("a late zygote that is not told boot completed",
+         (zygote.replace("if (mBootCompleted) {", "if (false) {"), webview, init, init_patch)),
+        ("a wait for init under the zygote lock",
+         (zygote.replace('throw new IOException("The secondary zygote is not running");', ""), webview, init,
+          init_patch)),
+        ("a late zygote whose USAP pool setting is not sent",
+         (zygote.replace("--usap-pool-enabled=", "--usap-pool-ignored="), webview, init, init_patch)),
+        ("a relro file for a zygote that is not connected",
+         (zygote, webview.replace("Process.ZYGOTE_PROCESS.isSecondaryZygoteReady()", "true"), init, init_patch)),
+        ("a relro file made twice for one provider",
+         (zygote, webview.replace("key.equals(mSecondaryRelroProvider)", "false"), init, init_patch)),
+        ("a timeout read in a static initializer",
+         (zygote + "\nprivate static final int WAIT_MS =\n        ZYGOTE_CONNECT_TIMEOUT_MS * Build.HW_TIMEOUT_MULTIPLIER;\n",
+          webview, init, init_patch)),
+        ("a first connection that is published before the preload",
+         (zygote.replace("final boolean preloaded = preloadDefault(state, timeLeftMs(deadline));",
+                         "final boolean preloaded = false;"), webview, init, init_patch)),
+        ("a preload that only the package preloader makes",
+         (zygote.replace("final boolean preloaded = preloadDefault(state, timeLeftMs(deadline));",
+                         "final boolean preloaded = preload && preloadDefault(state, timeLeftMs(deadline));"),
+          webview, init, init_patch)),
+        ("a claimant that says a preload was performed whatever the zygote answered",
+         (zygote.replace("return preloaded;", "return true;"), webview, init, init_patch)),
+        ("a settings replay that swallows a failed reply",
+         (zygote.replace("if (mHiddenApiAccessLogSampleRate != -1) {",
+                         "maybeSetHiddenApiAccessLogSampleRate(state);\n            if (mHiddenApiAccessLogSampleRate != -1) {"),
+          webview, init, init_patch)),
+        ("a settings read with a fresh timeout of its own",
+         (zygote.replace("Math.min(timeLeftMs(deadline), secondaryZygoteSettingsTimeoutMs())",
+                         "secondaryZygoteSettingsTimeoutMs()"), webview, init, init_patch)),
+        ("a preload with a time of its own",
+         (zygote.replace("preloadDefault(state, timeLeftMs(deadline));", "preloadDefault(state, 10000);"),
+          webview, init, init_patch)),
+        ("a connection and ABI query with a relative time of their own",
+         (zygote.replace("mUsapPoolSecondarySocketAddress, deadline);",
+                         "mUsapPoolSecondarySocketAddress, 10000L);"), webview, init, init_patch)),
+        ("a connect that is not bounded by the time left",
+         (re.sub(r"zygoteSessionSocket\.setSoTimeout\(timeLeftMs\(deadline\)\);(\s*\}\s*zygoteSessionSocket\.connect)",
+                 r"\1", zygote), webview, init, init_patch)),
+        ("a read of the length of the ABI list with no timeout from the deadline",
+         (re.sub(r"socket\.setSoTimeout\(timeLeftMs\(deadline\)\);(\s*\}\s*int numBytes)", r"\1", zygote),
+          webview, init, init_patch)),
+        ("a read of the bytes of the ABI list with the timeout of the length read",
+         (re.sub(r"(new byte\[numBytes\];\s*)if \(deadline > 0\) \{\s*socket\.setSoTimeout\(timeLeftMs\(deadline\)\);"
+                 r"\s*\}(\s*inputStream\.readFully)", r"\1\2", zygote), webview, init, init_patch)),
+        ("a connection published past the deadline",
+         (zygote.replace('throw new IOException("The secondary zygote was not ready in time");', ""),
+          webview, init, init_patch)),
+        ("a zygote that init starts at boot", (zygote, webview, init.replace("disabled", ""), init_patch)),
+        ("a request that init never resets",
+         (zygote, webview, init.replace("setprop sys.zygote_secondary.start 0", ""), init_patch)),
+        ("a secondary zygote that init no longer starts for zygote32_64",
+         (zygote, webview, init, init_patch.replace("+on zygote-start && property:ro.zygote=zygote32_64", "+on zygote-start"))),
+    ):
+        if edited == (zygote, webview, init, init_patch) or not on_demand_zygote_problems(*edited):
+            fail(f"the on-demand secondary zygote check accepts {label}")
+
+
 DECODE_DELAYS_HEADER = "components/include/v4l2_codec2/components/DecodeDelays.h"
 DECODE_INTERFACE_SOURCE = "components/DecodeInterface.cpp"
 DECODE_INTERFACE_HEADER = "components/include/v4l2_codec2/components/DecodeInterface.h"
@@ -12801,6 +13012,7 @@ def main() -> None:
     verify_pinner_overlay(android_root)
     verify_wifi_network(android_root)
     verify_secondary_zygote_topic(android_root)
+    verify_on_demand_zygote_topics(android_root)
     verify_decoder_output_delay_topic(android_root)
     verify_secure_element_topic(android_root)
     verify_reclaim_boot_apps(android_root)
