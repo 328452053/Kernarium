@@ -338,6 +338,8 @@ reporting with no `avc` denial.
 ### Deckarium
 
 `deckarium-core` checks the JIT card and gamepad layout in the Swift package.
+`deckarium-localization` checks the String Catalog's Japanese and Chinese text
+and the project's language list.
 `kernarium-image-boot` and `image-data-disk` check the runtime's image boot
 request and its data disk. `rootfs-steam-data-disk-golden` checks the disk
 fixtures against the image producer.
