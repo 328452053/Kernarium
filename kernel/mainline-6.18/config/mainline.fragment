@@ -45,7 +45,6 @@ CONFIG_POSIX_AUX_CLOCKS=y
 
 # Linux userspace uses the NT synchronization device and joystick input.
 CONFIG_NTSYNC=y
-CONFIG_INPUT_FF_MEMLESS=y
 CONFIG_INPUT_JOYDEV=y
 
 # Sxmo, which postmarketOS Linux guests run, suspends the guest on its own

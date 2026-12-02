@@ -440,6 +440,7 @@ CONFIG_LEDS_CLASS=y
 CONFIG_LEDS_CLASS_MULTICOLOR=y
 CONFIG_HID_PLAYSTATION=y
 CONFIG_HID_MICROSOFT=y
+CONFIG_INPUT_FF_MEMLESS=y
 # The host GPU service is exposed through UML's direct vhost-user transport.
 # DRM, Virtio-GPU, and Virtio input must be built in because UML deliberately
 # ships without loadable-module support.
