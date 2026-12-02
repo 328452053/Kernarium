@@ -68,6 +68,11 @@ protected:
   [[nodiscard]] bool gprs_kept_across_links() const noexcept {
     return resident_across_links_;
   }
+  /* The write-back of all fifteen core registers that a translation with
+   * kept registers makes at each of its exits is one shared subroutine of
+   * the translation, called with BL, instead of a copy at every exit. The
+   * owner emits its body where bulk_flush_label_ asks for it. */
+  void share_gpr_write_back() noexcept { bulk_gpr_flush_ = true; }
   /* Every link the translation takes adds one to the chain's count
    * (JitChainState::link_transitions): three words at the link, for the
    * measurement build's executor to ask for. */
@@ -432,6 +437,8 @@ private:
   std::size_t window_saved_limit_{};
   std::uint16_t exit_gpr_mask_{};
   bool resident_across_links_{};
+  bool bulk_gpr_flush_{};
+  std::optional<std::size_t> bulk_flush_label_;
   bool count_link_transitions_{};
   unsigned link_pointer_{12U};
   unsigned link_scratch_{13U};
