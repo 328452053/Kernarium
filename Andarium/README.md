@@ -379,8 +379,11 @@ authorized via `android_adb_public_key`.
   Single APKs stream with host/guest space and 4 GiB checks, prompting once for
   `--bypass-low-target-sdk-block` only on `INSTALL_FAILED_DEPRECATED_SDK_VERSION`.
   An install that the package manager has answered, and an import that has
-  taken its name, ask the guest to write its storage back (`GuestWriteBack`);
-  a request that is not confirmed is logged and never fails the action.
+  taken its name, ask the guest to write its storage back (`GuestWriteBack`).
+  The action waits for the guest's reply and the host's flush together for five
+  seconds at most; a run has one request outstanding, and one made for an
+  earlier run is dropped. A request that is not confirmed is logged and never
+  fails the action.
 - **Split app containers.** Installs `.apks`, `.xapk` and `.apkm` (never `.zip`
   or `.aab`) in place via bounded `ZipArchive` (`ApkContainer`, `BundleTable`):
   matches bundletool `toc.pb` variants and install-time asset packs strictly to

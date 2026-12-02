@@ -49,6 +49,56 @@ private nonisolated final class SyncRecorder: @unchecked Sendable {
     }
 }
 
+/// A sync that stays in the call until the test lets it go: a host flush that
+/// does not return. It lets itself go after `hold` all the same, so that a
+/// broken action ends a test instead of hanging it.
+private nonisolated final class HeldSync: @unchecked Sendable {
+    private let lock = NSLock()
+    private let release = DispatchSemaphore(value: 0)
+    private let hold: Double
+    private var started = 0
+    private var returned = 0
+
+    init(hold: Double = 6) { self.hold = hold }
+
+    /// How many syncs were started, and how many have come back.
+    var calls: Int { lock.withLock { started } }
+    var finished: Int { lock.withLock { returned } }
+
+    static let answer = GuestSettle(unflushed: 0, storage: .confirmed, suspension: .notAsked)
+
+    func settle() -> GuestSettle {
+        lock.withLock { started += 1 }
+        _ = release.wait(timeout: .now() + hold)
+        lock.withLock { returned += 1 }
+        return Self.answer
+    }
+
+    /// Lets every held sync go.
+    func letGo() {
+        for _ in 0..<8 { release.signal() }
+    }
+}
+
+/// A sync that returns at once, counting the requests it was given.
+private nonisolated final class CountingSync: @unchecked Sendable {
+    private let lock = NSLock()
+    private var started = 0
+    var calls: Int { lock.withLock { started } }
+    func settle() -> GuestSettle {
+        lock.withLock { started += 1 }
+        return HeldSync.answer
+    }
+}
+
+/// Collects what a write-back logs, from whichever thread it does.
+private nonisolated final class LogLines: @unchecked Sendable {
+    private let lock = NSLock()
+    private var lines: [String] = []
+    var all: [String] { lock.withLock { lines } }
+    func add(_ line: String) { lock.withLock { lines.append(line) } }
+}
+
 private func bytes(_ seed: Int, count: Int = 100_003) -> Data {
     var data = Data(count: count)
     for index in 0..<count { data[index] = UInt8(truncatingIfNeeded: index &* (seed &* 2 &+ 31) &+ index >> 8 &+ seed) }
@@ -270,6 +320,177 @@ struct GuestWriteBackTests {
             return
         }
         #expect(recorder.requests.isEmpty)
+    }
+
+    // MARK: The wait for the sync is bounded
+
+    /// The seconds `work` took.
+    private func seconds(_ work: () -> Void) -> Double {
+        let start = ContinuousClock.now
+        work()
+        let elapsed = ContinuousClock.now - start
+        return Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
+    }
+
+    /// Waits up to five seconds for `condition`.
+    private func eventually(_ condition: () -> Bool) async -> Bool {
+        for _ in 0..<100 {
+            if condition() { return true }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        return condition()
+    }
+
+    @Test func aSyncThatConfirmsInTimeEndsTheWaitAtOnce() {
+        let sync = CountingSync()
+        let writeBack = GuestWriteBack(settle: sync.settle, log: { _ in }, bound: .seconds(5))
+        var outcome: GuestWriteBack.Outcome?
+        let took = seconds { outcome = writeBack.request(reason: "install") }
+        #expect(outcome == .finished(HeldSync.answer))
+        #expect(took < 2)
+        #expect(sync.calls == 1)
+    }
+
+    @Test func aSyncThatDoesNotReturnEndsTheWaitAtTheBoundAndIsLogged() {
+        let held = HeldSync()
+        defer { held.letGo() }
+        let lines = LogLines()
+        let writeBack = GuestWriteBack(settle: held.settle, log: lines.add, bound: .milliseconds(200))
+        var outcome: GuestWriteBack.Outcome?
+        let took = seconds { outcome = writeBack.request(reason: "import") }
+        #expect(outcome == .timedOut)
+        #expect(took >= 0.15 && took < 3)
+        // The host's flush was still in the call when the action went on.
+        #expect(held.finished == 0)
+        #expect(lines.all.contains { $0.contains("still running") && $0.contains("import") })
+    }
+
+    @Test func aSyncThatIsStuckIsNotJoinedByAnotherOfTheRun() async {
+        let held = HeldSync()
+        defer { held.letGo() }
+        let gate = GuestWriteBackGate()
+        let run = GuestRunMark.random()
+        let stuck = GuestWriteBack(settle: held.settle, log: { _ in }, gate: gate, run: run, bound: .milliseconds(100))
+        #expect(stuck.request(reason: "install") == .timedOut)
+        for _ in 0..<5 { #expect(stuck.request(reason: "import") == .alreadyRunning) }
+        // One worker, however many requests the run's actions made.
+        #expect(held.calls == 1)
+
+        // The place is the run's again once the stuck sync returns.
+        held.letGo()
+        let counting = CountingSync()
+        let next = GuestWriteBack(settle: counting.settle, log: { _ in }, gate: gate, run: run, bound: .seconds(5))
+        var outcome: GuestWriteBack.Outcome = .alreadyRunning
+        let freed = await eventually {
+            outcome = next.request(reason: "import")
+            return outcome != .alreadyRunning
+        }
+        #expect(freed)
+        #expect(outcome == .finished(HeldSync.answer))
+        #expect(counting.calls == 1)
+    }
+
+    @Test func aRequestOfARunThatIsOverIsDroppedAndTheRunAfterItIsServed() {
+        let gate = GuestWriteBackGate()
+        let before = GuestRunMark.random()
+        let after = GuestRunMark.random()
+        gate.begin(run: before)
+        gate.begin(run: after)
+        let sync = CountingSync()
+        let lines = LogLines()
+        #expect(
+            GuestWriteBack(settle: sync.settle, log: lines.add, gate: gate, run: before).request(reason: "install")
+                == .staleRun)
+        #expect(sync.calls == 0)
+        #expect(lines.all.contains { $0.contains("dropped") })
+        #expect(
+            GuestWriteBack(settle: sync.settle, log: { _ in }, gate: gate, run: after).request(reason: "install")
+                == .finished(HeldSync.answer))
+        #expect(sync.calls == 1)
+    }
+
+    @Test func aRunThatBeginsDoesNotWaitForAStuckSyncOfTheOneBefore() {
+        let held = HeldSync()
+        defer { held.letGo() }
+        let gate = GuestWriteBackGate()
+        let before = GuestRunMark.random()
+        let after = GuestRunMark.random()
+        gate.begin(run: before)
+        #expect(
+            GuestWriteBack(settle: held.settle, log: { _ in }, gate: gate, run: before, bound: .milliseconds(100))
+                .request(reason: "install") == .timedOut)
+        gate.begin(run: after)
+        let sync = CountingSync()
+        #expect(
+            GuestWriteBack(settle: sync.settle, log: { _ in }, gate: gate, run: after).request(reason: "install")
+                == .finished(HeldSync.answer))
+    }
+
+    @Test func aRequestThatHasNotStartedWhenTheRunEndsFindsItsRunOver() {
+        let gate = GuestWriteBackGate()
+        let first = GuestRunMark.random()
+        let second = GuestRunMark.random()
+        gate.begin(run: first)
+        guard case let .admitted(generation) = gate.admit(run: first) else {
+            Issue.record("not admitted")
+            return
+        }
+        #expect(gate.isCurrent(generation: generation))
+        gate.begin(run: second)
+        #expect(!gate.isCurrent(generation: generation))
+        // The new run's place is free, and the old request's end leaves it alone.
+        guard case let .admitted(next) = gate.admit(run: second) else {
+            Issue.record("the new run's place was not free")
+            return
+        }
+        gate.finish(generation: generation)
+        #expect(gate.admit(run: second) == .outstanding)
+        gate.finish(generation: next)
+        #expect(gate.admit(run: second) != .outstanding)
+    }
+
+    @Test func anInstallDoesNotWaitOnASyncThatDoesNotReturn() async throws {
+        let held = HeldSync()
+        defer { held.letGo() }
+        let adbd = DiscardingAdbd()
+        defer { adbd.shutdown() }
+        let writeBack = GuestWriteBack(settle: held.settle, log: { _ in }, bound: .milliseconds(200))
+        let url = try temporaryFile(bytes(3, count: 300_001), name: "Gears.apk")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let start = ContinuousClock.now
+        let result = try await guest(on: adbd, writeBack: writeBack).installApk(at: url, update: { _ in })
+        let took = ContinuousClock.now - start
+        #expect(result == .installed)
+        #expect(took < .seconds(3))
+        #expect(held.calls == 1 && held.finished == 0)
+    }
+
+    @Test func anAppWithDataIsInstalledWhileItsFirstSyncIsStuckAndAsksForNoSecondWorker() async throws {
+        let held = HeldSync()
+        defer { held.letGo() }
+        let adbd = DiscardingAdbd()
+        defer { adbd.shutdown() }
+        let writeBack = GuestWriteBack(settle: held.settle, log: { _ in }, bound: .milliseconds(200))
+        let url = try xapk()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let record = ledger()
+        defer { try? FileManager.default.removeItem(at: record.directory) }
+        let start = ContinuousClock.now
+        let result = try await guest(on: adbd, writeBack: writeBack)
+            .installApk(at: url, partials: record.ledger, update: { _ in })
+        #expect(result == .installed)
+        #expect(ContinuousClock.now - start < .seconds(4))
+        // The data step's request found the run's place taken.
+        #expect(held.calls == 1 && held.finished == 0)
+        #expect(adbd.syncedFiles.count == 1)
+    }
+
+    @Test func theDefaultSyncIsTheRuntimesOwn() {
+        // With no guest running the runtime's answer is not a confirmation, so
+        // a default that were anything else (a stand-in, nothing) would differ.
+        let asked = GuestWriteBack().settle()
+        #expect(asked == GuestSettle.sync())
+        #expect(asked != HeldSync.answer)
     }
 
     // MARK: A request that does not succeed
