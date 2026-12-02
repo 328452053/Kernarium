@@ -7,6 +7,7 @@ add_library(uml_virtio_input STATIC
     held_input.cpp
     hid_keyboard.cpp
     in_process_service.cpp
+    stylus.cpp
     touchscreen.cpp
     virtio_input_device.cpp)
 add_library(UML::VirtioInput ALIAS uml_virtio_input)
