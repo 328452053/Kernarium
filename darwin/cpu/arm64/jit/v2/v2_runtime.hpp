@@ -166,6 +166,10 @@ struct ContextEntries final {
 static_assert(offsetof(ContextEntries, refill) == UML_V2_CTX_REFILL);
 static_assert(offsetof(ContextEntries, terminal) == UML_V2_CTX_TERMINAL);
 
+/* The number the stub of a one-instruction unit carries, which no table of
+ * sites reaches (RuntimeContext::single_site). */
+inline constexpr std::uint32_t single_site_number = unnumbered_site - 1U;
+
 /* The capacity of the site table of a context made with no other. */
 inline constexpr std::size_t default_site_capacity = std::size_t{1} << 16;
 
@@ -206,6 +210,12 @@ struct RuntimeContext final {
 	/* The links between units, which the executor makes (null for a context
 	 * that only runs units one at a time). */
 	std::unique_ptr<LinkState> links;
+	/* The record of the one stub that a unit of one instruction, placed in an
+	 * arena of its own, carries (single_site_number): the record is not in
+	 * the table, which only grows with its arena, and the resume offset is
+	 * from the base of that arena, `single_base`. */
+	MemSite single_site;
+	const void *single_base{};
 };
 
 static_assert(offsetof(RuntimeContext, entries) == 0);
@@ -279,6 +289,16 @@ struct Installed final {
 [[nodiscard]] Installed install(jit::detail::ExecutableArena &arena,
 				std::span<std::uint32_t> words,
 				const FixupTable &fixups) noexcept;
+
+/* Records the stub of the one-instruction unit `unit`, placed at `code` in an
+ * arena based at `arena_base` after install() numbered it from
+ * single_site_number, as the context's single site. False (nothing changed)
+ * when the unit has more than one stub or does not lie within 32 bits of the
+ * base. */
+[[nodiscard]] bool register_single_site(RuntimeContext &context,
+					const UnitBuilder &unit,
+					const void *code,
+					const void *arena_base) noexcept;
 
 /* Adds the records of a placed unit's stubs to `table`, which must hold
  * exactly the `site_base` sites the unit was numbered from. False (nothing

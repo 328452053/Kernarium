@@ -2119,6 +2119,115 @@ void a_misaligned_sp_leaves_through_the_check_when_the_page_is_cached()
 	}
 }
 
+/* A step places the one instruction it runs in an arena of its own, numbered
+ * from single_site_number: the context's own refill finds that stub's record in
+ * the context, whatever the table holds, and resumes the unit at its label in
+ * the arena the unit is in; a unit of more stubs than the one is refused. */
+void a_one_instruction_unit_in_another_arena_refills_from_its_own_record()
+{
+	alignas(4096) static std::array<std::uint64_t, 512> host_page{};
+	host_page = {};
+	host_page[2] = 0x1122'3344'5566'7788ULL;
+	constexpr std::uint64_t guest_page = 0x6000'0000'1000ULL;
+	Fixture fixture;
+	auto &entry = fixture.tlb->entries[(guest_page >> 12) &
+					   (uml::memory::tlb_entry_count - 1)];
+	entry.read_page = guest_page >> 12;
+	entry.read_data_minus_address =
+		reinterpret_cast<std::uintptr_t>(host_page.data()) - guest_page;
+	/* A table that holds a site of its own, which the stub must not reach. */
+	{
+		UnitBuilder other{unit_pc, 1};
+		lower_access(other, 0xf940'0020U, 0);  // ldr x0, [x1]
+		other.exit(ExitKind::end, 0, unit_pc + 4);
+		const auto *code = fixture.install(other);
+		record_sites(fixture.context, other, code);
+	}
+	require(fixture.context.sites.size() == 1);
+
+	ExecutableArena single{16 * 1024};
+	require(single.valid());
+	v2::use_slabs(single);
+	UnitBuilder unit{unit_pc + 0x100, 1};
+	lower_access(unit, 0xf940'0820U, 0);  // ldr x0, [x1, #16]
+	unit.exit(ExitKind::end, 0, unit_pc + 0x104);
+	unit.finish();
+	require(unit.ok() && unit.sites().size() == 1);
+	const auto installed = v2::install(single, unit, v2::single_site_number);
+	require(installed.status == v2::InstallStatus::installed);
+	require(stub_number(unit, 0) == v2::single_site_number);
+	/* No table of this context's holds the unit's arena: the record is the
+	 * context's. */
+	require(v2::register_single_site(fixture.context, unit, installed.code,
+					 single.base()));
+	require(fixture.context.sites.size() == 1);
+	const auto &site = fixture.context.single_site;
+	require(site.pc == unit_pc + 0x100 && site.instruction == 0xf940'0820U);
+	require(site.resume != 0 && !site.write && site.span == 8);
+
+	const auto resumed = fixture.context.entries.refill(
+		&fixture.context, fixture.tlb.get(), v2::single_site_number,
+		guest_page + 16, 0);
+	require(resumed.resume ==
+		reinterpret_cast<std::uint64_t>(single.base()) + site.resume);
+	require(resumed.resume >=
+			reinterpret_cast<std::uint64_t>(installed.code) &&
+		resumed.resume < reinterpret_cast<std::uint64_t>(installed.code) +
+					 unit.words().size_bytes());
+	require(resumed.value ==
+		reinterpret_cast<std::uint64_t>(host_page.data()) - guest_page);
+	/* The table's own number reaches the table's site, in its own arena. */
+	const auto table = fixture.context.entries.refill(
+		&fixture.context, fixture.tlb.get(), 0, guest_page, 0);
+	require(table.resume ==
+		reinterpret_cast<std::uint64_t>(fixture.arena.base()) +
+			fixture.context.sites.find(0)->resume);
+	/* An access that crosses the page is the site's terminal exit. */
+	const auto missed = fixture.context.entries.refill(
+		&fixture.context, fixture.tlb.get(), v2::single_site_number,
+		guest_page + 4092, 0);
+	require(missed.resume == 0 &&
+		missed.value ==
+			reinterpret_cast<std::uint64_t>(&fixture.context.single_site));
+
+	/* The unit runs from its own arena, and its stub leaves the way the site
+	 * says. */
+	fixture.context.entries.terminal = &recording_terminal;
+	terminal_seen = {};
+	terminal_event = Event::memory_fault;
+	terminal_retired = 0;
+	CpuState cpu{};
+	cpu.registers[1] = guest_page + 4092 - 16;
+	const auto outcome = unpack(
+		v2::enter(cpu, *fixture.tlb, fixture.context, installed.code, 1, true));
+	require(outcome.event == Event::memory_fault && outcome.retired == 0);
+	require(terminal_seen.calls == 1 &&
+		terminal_seen.instruction == 0xf940'0820U);
+
+	/* More than the one stub is no unit of a step. */
+	UnitBuilder two{unit_pc + 0x200, 2};
+	lower_access(two, 0xf940'0820U, 0);
+	lower_access(two, 0xf940'0c22U, 1);  // ldr x2, [x1, #24]
+	two.exit(ExitKind::end, 1, unit_pc + 0x208);
+	two.finish();
+	require(two.ok() && two.sites().size() == 2);
+	ExecutableArena bare{16 * 1024};
+	v2::use_slabs(bare);
+	require(v2::install(bare, two, v2::single_site_number).status ==
+		v2::InstallStatus::out_of_reach);
+	require(!v2::register_single_site(fixture.context, two, installed.code,
+					  single.base()));
+	/* And a unit below the base the offsets are from is refused. */
+	require(!v2::register_single_site(
+		fixture.context, unit, installed.code,
+		static_cast<const std::byte *>(installed.code) + 64));
+	/* And an arena with no base has no offsets to give, whatever the code
+	 * address (here one the offsets would reach). */
+	require(!v2::register_single_site(
+		fixture.context, unit,
+		reinterpret_cast<const void *>(std::uintptr_t{0x1000}), nullptr));
+}
+
 /* An exclusive run resolves its write and its read translation before it
  * takes the monitor, and the two must be one host address: a page whose
  * halves of the TLB entry name different host pages (a write alias that is not
@@ -2266,6 +2375,7 @@ int main(int argc, char **argv)
 	ROW(a_misaligned_sp_leaves_through_the_check_when_the_page_is_cached);
 	ROW(a_step_through_a_memory_unit_retires_what_it_runs);
 	ROW(an_exclusive_run_whose_tlb_halves_differ_leaves_by_its_mismatch_exit);
+	ROW(a_one_instruction_unit_in_another_arena_refills_from_its_own_record);
 	if (rows_run == 0) {
 		std::fprintf(stderr, "no row matches \"%s\"\n", only_row);
 		return 1;
