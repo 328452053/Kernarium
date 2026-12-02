@@ -585,10 +585,19 @@ def two_apps_back_to_back(guest: Guest, apps: Apps) -> str:
     return f"{first}; {second}; both installed and launched in {seconds:.1f} s"
 
 
+def user_unlocked(guest: Guest) -> bool:
+    """Whether the running system_server has unlocked user 0: `am get-started-user-state` prints RUNNING_UNLOCKED. While
+    it boots the command prints BOOTING or RUNNING_LOCKED, or an error before the activity manager runs."""
+    return "RUNNING_UNLOCKED" in guest.adb_run("shell", "am get-started-user-state 0", timeout=15).stdout
+
+
 def framework_restart(guest: Guest, boot_timeout: int) -> str:
     """Restarts the framework: `stop` and `start` where the shell may (a debuggable image), else the watchdog's restart
     of a hung system_server (`am hang --allow-restart`; `stop` is for root on a user image). system_server is a new
-    process afterwards and Android has finished its boot."""
+    process afterwards and Android has finished its boot: user 0 is unlocked again. sys.boot_completed keeps its value
+    across a restart of the framework, so it cannot tell the new boot from the old one; the activity manager's user
+    state can (BOOTING, RUNNING_LOCKED, RUNNING_UNLOCKED). A broadcast to a stopped application is dropped while the
+    user is locked."""
     old = guest.shell("pidof system_server").strip()
     stopped = guest.adb_run("shell", "stop", timeout=60)
     if stopped.returncode == 0 and "Must be root" not in stopped.stdout:
@@ -605,7 +614,8 @@ def framework_restart(guest: Guest, boot_timeout: int) -> str:
         guest.connect()
         try:
             new = guest.adb_run("shell", "pidof system_server", timeout=15).stdout.strip()
-            if new and new != old and guest.adb_run("shell", "getprop sys.boot_completed", timeout=15).stdout.strip() == "1":
+            if new and new != old and user_unlocked(guest) and \
+                    guest.adb_run("shell", "getprop sys.boot_completed", timeout=15).stdout.strip() == "1":
                 time.sleep(SETTLE_SECONDS)
                 return f"system_server restarted by {route} ({old} -> {new}); zygotes {guest.processes()}"
         except subprocess.TimeoutExpired:

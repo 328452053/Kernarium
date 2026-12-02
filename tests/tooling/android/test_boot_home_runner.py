@@ -336,6 +336,57 @@ class FrameworkRestartTests(unittest.TestCase):
             self.run_after_restart("stopped", zygotes=["zygote64"])
 
 
+class FrameworkRestartWaitTests(unittest.TestCase):
+    """The wait for the new system_server ends when user 0 is unlocked, though sys.boot_completed still reads 1."""
+
+    class Guest:
+        adb = "adb"
+        serial = "127.0.0.1:21100"
+
+        def __init__(self, states: list[str]) -> None:
+            self.states = states
+            self.polls = 0
+
+        def shell(self, command: str, timeout: float = 0) -> str:
+            return "604\n"
+
+        def alive(self) -> None:
+            pass
+
+        def connect(self) -> None:
+            pass
+
+        def processes(self) -> list[str]:
+            return ["zygote", "zygote64"]
+
+        def adb_run(self, *arguments: str, timeout: float = 0) -> subprocess.CompletedProcess:
+            command = arguments[-1]
+            if command == "stop":
+                return done("Must be root\n", 1)
+            if command == "pidof system_server":
+                return done("2486\n")
+            if command == "getprop sys.boot_completed":
+                return done("1\n")
+            self.polls += 1
+            return done(self.states.pop(0) if len(self.states) > 1 else self.states[0])
+
+    def test_the_wait_ends_when_the_user_is_unlocked(self) -> None:
+        guest = self.Guest(["BOOTING\n", "Can't find service: activity\n", "RUNNING_LOCKED\n", "RUNNING_UNLOCKED\n"])
+        with mock.patch.object(runner.time, "sleep"), mock.patch.object(runner.subprocess, "Popen"):
+            note = runner.framework_restart(guest, 600)
+        self.assertEqual(guest.polls, 4)
+        self.assertIn("604 -> 2486", note)
+
+    def test_a_system_server_that_never_unlocks_the_user_fails_at_the_deadline(self) -> None:
+        guest = self.Guest(["BOOTING\n"])
+        clock = iter([0.0, 1.0, 2.0, 3.0, 1000.0, 1001.0])
+        with mock.patch.object(runner.time, "sleep"), mock.patch.object(runner.subprocess, "Popen"), \
+                mock.patch.object(runner.time, "monotonic", lambda: next(clock)), \
+                self.assertRaisesRegex(runner.Failure, "did not come back"):
+            runner.framework_restart(guest, 600)
+        self.assertGreaterEqual(guest.polls, 2)
+
+
 class RebootTransportTests(unittest.TestCase):
     """A real reboot drops the adb transport: the runner connects it again while it waits."""
 
