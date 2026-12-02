@@ -126,6 +126,23 @@ struct ClipboardSyncTests {
         #expect(rig.pasteboard.writes.map(\.body.plain) == ["while away"])
     }
 
+    @Test func noWriteIsMadeInsideTheResignationEvenWhenOneIsDue() {
+        let rig = SyncRig()
+        rig.bringUp()
+        rig.guest.copy("first")
+        rig.pump()
+        // Inside the write spacing of the first, the second is staged.
+        rig.guest.copy("second")
+        rig.pump()
+        rig.clock.now += 501
+        rig.sync.willResignActive()
+        #expect(rig.pasteboard.writes.map(\.body.plain) == ["first"], "the device's pasteboard was written while resigning")
+        rig.sync.didBecomeActive()
+        rig.pump()
+        rig.wait(600)
+        #expect(rig.pasteboard.writes.map(\.body.plain) == ["first", "second"])
+    }
+
     @Test func aBridgeWithoutTheCapabilityNeverConnectsAndHoldsNoKey() {
         let rig = SyncRig(capability: false)
         rig.boot()
