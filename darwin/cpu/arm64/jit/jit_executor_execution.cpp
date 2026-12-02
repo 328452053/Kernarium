@@ -333,15 +333,18 @@ template <bool V2>
         return run_single_instruction(cpu, instructions[0], executed);
       }
       /* Link records are keyed by address-space generation and leave only
-       * with the whole cache, so exited address spaces keep theirs. A site
-       * refused by a table that holds records recycles the cache, as a
-       * full arena or direct-link table does, instead of publishing an
-       * unlinked block. */
+       * with the whole cache, so exited address spaces keep theirs. In an
+       * executor of the second backend, whose geometry sizes the tables for
+       * it, a block whose links they cannot take is stored and runs
+       * unlinked; in the legacy backend alone a site refused by a table
+       * that holds records recycles the cache, as a full arena or
+       * direct-link table does. */
       jit::detail::ExecutableArena::StoredBlock stored{.links_exhausted = true};
-      if (compiled.indirect_link_refusals == 0 || indirect_links_.size() == 0)
+      if (v2_ || compiled.indirect_link_refusals == 0 ||
+          indirect_links_.size() == 0)
         stored = arena_.store_block(
             key, compiled.words,
-            compiled.relocations, {}, links_, empty_link_, generation);
+            compiled.relocations, {}, links_, empty_link_, generation, v2_);
       if (stored) {
         block = install_compilation(compiled, stored);
       } else {
@@ -389,7 +392,7 @@ template <bool V2>
         stored = arena_.store_block(
             key, retry_compiled.words,
             retry_compiled.relocations, {}, links_, empty_link_,
-            generation);
+            generation, v2_);
         if (!stored) {
 #if UML_JIT_MEASUREMENT
           charge_legacy_compile();
