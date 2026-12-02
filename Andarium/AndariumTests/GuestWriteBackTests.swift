@@ -99,6 +99,21 @@ private nonisolated final class LogLines: @unchecked Sendable {
     func add(_ line: String) { lock.withLock { lines.append(line) } }
 }
 
+/// A reading of time that moves only when a test moves it.
+private nonisolated final class ManualTime: @unchecked Sendable {
+    private let lock = NSLock()
+    private var elapsed = Duration.zero
+    var now: Duration { lock.withLock { elapsed } }
+    func advance(_ span: Duration) { lock.withLock { elapsed += span } }
+}
+
+/// Says yes the first time it is asked and no after.
+private nonisolated final class FirstTime: @unchecked Sendable {
+    private let lock = NSLock()
+    private var asked = false
+    func take() -> Bool { lock.withLock { defer { asked = true }; return !asked } }
+}
+
 private func bytes(_ seed: Int, count: Int = 100_003) -> Data {
     var data = Data(count: count)
     for index in 0..<count { data[index] = UInt8(truncatingIfNeeded: index &* (seed &* 2 &+ 31) &+ index >> 8 &+ seed) }
@@ -122,9 +137,11 @@ struct GuestWriteBackTests {
     private static let obbName = "main.12.com.example.game.obb"
     private static let folder = GuestFilePath.root + "/Download"
 
-    private func guest(on adbd: DiscardingAdbd, writeBack: GuestWriteBack) throws -> AdbGuestOperations {
+    private func guest(
+        on adbd: DiscardingAdbd, writeBack: GuestWriteBack, clock: GuestRunClock = GuestRunClock()
+    ) throws -> AdbGuestOperations {
         AdbGuestOperations(
-            identity: try throwawayIdentity(), clock: GuestRunClock(), device: "iPad", connector: adbd,
+            identity: try throwawayIdentity(), clock: clock, device: "iPad", connector: adbd,
             hostFree: { .max }, run: GuestRunMark.random(), writeBack: writeBack)
     }
 
@@ -276,6 +293,35 @@ struct GuestWriteBackTests {
             update: { _ in })
         #expect(recorder.requests.count == 1)
         #expect(recorder.requests.first?.installedBytes == UInt64(bytes(5).count))
+    }
+
+    @Test func theCommitsDeadlineEndsWithItsAcceptedAnswerNotWithTheWaitForTheSync() async throws {
+        let adbd = DiscardingAdbd()
+        defer { adbd.shutdown() }
+        let time = ManualTime()
+        let first = FirstTime()
+        // The package manager answered inside its limit; the sync that follows
+        // takes longer than what was left of it, and the watchdog looks while it runs.
+        let writeBack = GuestWriteBack(
+            settle: {
+                if first.take() {
+                    time.advance(ApkInstallOperation.commitLimit + .seconds(60))
+                    Thread.sleep(forTimeInterval: 0.9)
+                }
+                return HeldSync.answer
+            },
+            log: { _ in })
+        let url = try xapk()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let record = ledger()
+        defer { try? FileManager.default.removeItem(at: record.directory) }
+        let result = await outcome {
+            try await guest(on: adbd, writeBack: writeBack, clock: GuestRunClock(source: { time.now }))
+                .installApk(at: url, partials: record.ledger, update: { _ in })
+        }
+        #expect(try result.get() == .installed)
+        // The data step found its connection open.
+        #expect(adbd.syncedFiles.count == 1)
     }
 
     // MARK: Imports

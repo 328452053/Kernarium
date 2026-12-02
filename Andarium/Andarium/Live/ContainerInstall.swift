@@ -198,6 +198,11 @@ nonisolated enum ContainerInstallOperation {
                 throw AdbFailure(message: message)
             }
             trail.committed = true
+            // The commit is answered, so its limit has done its work. What
+            // follows (the wait for the write-back, then the data step, which
+            // arms its own limit) must not meet the commit's deadline, which
+            // would shut the connection the data step is about to use.
+            watchdog.disarm()
             // The package manager has not forced the parts to disk. The data's
             // copy may take minutes, so the app is not left waiting for it.
             data.writeBack.request(reason: "install")
