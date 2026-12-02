@@ -55,6 +55,13 @@ inline constexpr std::size_t maximumPathLength = PATH_MAX;
 /* The longest init path. */
 inline constexpr std::size_t maximumInitLength = 255;
 
+/* The lifetime claim, which can survive an error or host stop, is the
+ * authority on whether an image app can try again in the same process. */
+[[nodiscard]] constexpr int sessionResult(int status, bool processSpent)
+{
+    return processSpent ? static_cast<int>(KERNARIUM_RUNTIME_RESULT_IMAGE_GUEST_SPENT) : status;
+}
+
 namespace detail {
 
 /* The length of the caller's string, never reading past `limit` bytes of it. */

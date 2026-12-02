@@ -75,6 +75,9 @@
 #include "options.hpp"
 #include "start_refusal.hpp"
 #include "runtime/execution_engine.hpp"
+#if DARWIN_UML_X86_64_USERSPACE_ONLY
+#include "runtime/context.hpp"
+#endif
 #include "runtime/guest_hold_participant.hpp"
 #include "runtime/guest_memory_budget.hpp"
 #include "runtime/memory_pressure_response.hpp"
@@ -2495,7 +2498,7 @@ std::size_t readyJitCacheBudget(
     return 0;
 }
 
-int runtimeRun(
+int runGuest(
     KernariumMetalView view,
     const kernarium_runtime_boot* boot)
 {
@@ -3089,6 +3092,17 @@ int runtimeRun(
         std::fputs("Kernarium: startup failed\n", stderr);
         return -UML_EMULATOR_RUNTIME_ERROR;
     }
+}
+
+int runtimeRun(KernariumMetalView view, const kernarium_runtime_boot* boot)
+{
+    const int status = runGuest(view, boot);
+#if DARWIN_UML_X86_64_USERSPACE_ONLY
+    if (boot != nullptr && kernarium::imageboot::imagePath(boot) != nullptr)
+        return kernarium::imageboot::sessionResult(status,
+            uml::runtime::process_guest_spent());
+#endif
+    return status;
 }
 
 void runtimeRequestStop(void)

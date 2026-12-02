@@ -379,6 +379,9 @@ typedef int (*kernarium_runtime_run_function)(
     const kernarium_runtime_boot* boot);
 
 enum {
+    /* An x86-64 image run left the process's guest claimed. Reopen the app
+     * before starting again. The runtime logs the run's original status. */
+    KERNARIUM_RUNTIME_RESULT_IMAGE_GUEST_SPENT = -102,
     /* The host could not give the guest what its size needs, the address space
      * for its kernel window and heap or the memory limit for its RAM, and
      * nothing was started: the run ended before its kernel began. The size can
