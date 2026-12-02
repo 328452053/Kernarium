@@ -101,11 +101,15 @@ final class ClipboardSync: GuestKeyGate, ClipboardPasting {
         capability: Bool, pasteboard: (any ClipboardPasteboard)? = nil,
         deliver: @escaping (UInt32, Bool) -> Void,
         clock: @escaping () -> Int64 = { Int64(DispatchTime.now().uptimeNanoseconds / 1_000_000) },
+        continuousClock: @escaping () -> Int64 = {
+            Int64(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) / 1_000_000)
+        },
         makeLink: (@escaping @Sendable (ClipboardStream.Event) -> Void) -> any ClipboardLink = {
             ClipboardStream(opener: ClipboardConnector(), events: $0)
         }
     ) {
-        bridge = Bridge(pasteboard: pasteboard ?? SystemPasteboard(), deliver: deliver, clock: clock)
+        bridge = Bridge(
+            pasteboard: pasteboard ?? SystemPasteboard(), deliver: deliver, clock: clock, continuousClock: continuousClock)
         host = ClipboardHost(capability: capability, environment: bridge)
         bridge.sync = self
         bridge.link = makeLink { [weak self] event in
@@ -207,14 +211,20 @@ final class ClipboardSync: GuestKeyGate, ClipboardPasting {
         private let pasteboard: any ClipboardPasteboard
         private let deliver: (UInt32, Bool) -> Void
         private let clock: () -> Int64
+        private let continuousClock: () -> Int64
 
-        init(pasteboard: any ClipboardPasteboard, deliver: @escaping (UInt32, Bool) -> Void, clock: @escaping () -> Int64) {
+        init(
+            pasteboard: any ClipboardPasteboard, deliver: @escaping (UInt32, Bool) -> Void, clock: @escaping () -> Int64,
+            continuousClock: @escaping () -> Int64
+        ) {
             self.pasteboard = pasteboard
             self.deliver = deliver
             self.clock = clock
+            self.continuousClock = continuousClock
         }
 
         var now: Int64 { clock() }
+        var continuousNow: Int64 { continuousClock() }
         func openLink() { link?.open() }
         func closeLink() { link?.close() }
         func send(_ frame: ClipboardFrame) { link?.send(frame) }

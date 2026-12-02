@@ -126,6 +126,23 @@ struct ClipboardSyncTests {
         #expect(rig.pasteboard.writes.map(\.body.plain) == ["while away"])
     }
 
+    @Test func aSensitiveCopyThatTheDeviceSleptPastItsTwoMinutesIsNotWrittenOnReturn() {
+        let rig = SyncRig()
+        rig.bringUp()
+        rig.guest.copy("first")
+        rig.pump()
+        // Inside the write spacing of the first, the second is staged.
+        rig.guest.copy("secret", sensitive: true)
+        rig.pump()
+        rig.sync.willResignActive()
+        // The device sleeps: the clock the timers run on stands still, the continuous one goes on.
+        rig.clock.slept += 180_000
+        rig.sync.didBecomeActive()
+        rig.pump()
+        rig.wait(600)
+        #expect(rig.pasteboard.writes.map(\.body.plain) == ["first"], "an expired copy was written with a new life")
+    }
+
     @Test func noWriteIsMadeInsideTheResignationEvenWhenOneIsDue() {
         let rig = SyncRig()
         rig.bringUp()

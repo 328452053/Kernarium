@@ -46,6 +46,9 @@ public struct ClipboardWriteOptions: Equatable, Sendable {
 public protocol ClipboardHostEnvironment: AnyObject {
     /// Milliseconds on a monotonic clock.
     var now: Int64 { get }
+    /// Milliseconds on a monotonic clock that keeps counting while the device sleeps, which `now` need not do: the
+    /// age of a sensitive clip is measured on it, so that a copy that outlived its two minutes asleep is not written.
+    var continuousNow: Int64 { get }
 
     // The link (vsock 5562). The host opens it: the result comes back as
     // `linkOpened` or `linkAttemptFailed`.

@@ -18,10 +18,10 @@ extension ClipboardHost {
             // 2.
             if live {
                 let c = count()
-                pendingWrite = Staged(report: report, count: c, time: env.now)
+                pendingWrite = Staged(report: report, count: c, time: env.continuousNow)
                 iosMark = c
             } else {
-                pending = Pending(report: report, time: env.now)
+                pending = Pending(report: report, time: env.continuousNow)
                 changedAway = true
                 pendingWrite = nil
             }
@@ -47,10 +47,10 @@ extension ClipboardHost {
         deferred = nil
         if live {
             // 2: written only if the pasteboard has not changed since the evidence iosMark records.
-            if let mark = iosMark { pendingWrite = Staged(report: report, count: mark, time: env.now) }
+            if let mark = iosMark { pendingWrite = Staged(report: report, count: mark, time: env.continuousNow) }
         } else if changedAway || (iosMark != nil && iosMark == baseCount.count) {
             // 3: the echo decides as for any report (H14).
-            pending = Pending(report: report, time: env.now)
+            pending = Pending(report: report, time: env.continuousNow)
             changedAway = true
             pendingWrite = nil
         }
@@ -84,10 +84,12 @@ extension ClipboardHost {
         guard now >= (lastWriteTime ?? Int64.min / 2) + Limits.writeSpacing else { return false }
         pendingWrite = nil
         // H11a: the staged report is still the newest, the host is Live and connected, S is On, and the
-        // pasteboard has not changed since it was staged (or holds no items).
+        // pasteboard has not changed since it was staged (or holds no items). A sensitive clip is never
+        // written after its two minutes, however the time passed.
         let cPre = count()
         guard staged.report.seq == androidSeq, phase == .live, link == .open, capability,
-            cPre == staged.count || !env.pasteboardHasItems, let body = staged.report.body
+            cPre == staged.count || !env.pasteboardHasItems, let body = staged.report.body,
+            !(staged.report.sensitive && env.continuousNow - staged.time >= Limits.sensitive)
         else {
             // H11b: iosMark is unchanged.
             trace("H11b")

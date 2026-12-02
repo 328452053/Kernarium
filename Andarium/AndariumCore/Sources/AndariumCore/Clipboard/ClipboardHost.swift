@@ -105,14 +105,14 @@ public final class ClipboardHost {
         var origin: Origin
     }
 
-    /// pendingWrite: a report, the count when it was staged and its arrival time.
+    /// pendingWrite: a report, the count when it was staged and its arrival time (`continuousNow`).
     struct Staged: Equatable {
         var report: Report
         var count: Int
         var time: Int64
     }
 
-    /// pending: a report and its arrival time.
+    /// pending: a report and its arrival time (`continuousNow`).
     struct Pending: Equatable {
         var report: Report
         var time: Int64
@@ -287,7 +287,9 @@ public final class ClipboardHost {
             if let gesture = set.gesture { times.append(gesture.deadline) }
         }
         for case .gesture(_, let pressTime, _) in queue { times.append(pressTime + Limits.gesture) }
-        if let pending, pending.report.sensitive { times.append(pending.time + Limits.sensitive) }
+        if let pending, pending.report.sensitive {
+            times.append(env.now + max(0, pending.time + Limits.sensitive - env.continuousNow))
+        }
         if pendingWrite != nil { times.append((lastWriteTime ?? Int64.min / 2) + Limits.writeSpacing) }
         return times.min()
     }
@@ -374,7 +376,7 @@ public final class ClipboardHost {
             return true
         }
         // H15s: D-sens passes. changedAway stays true.
-        if let pending, pending.report.sensitive, now - pending.time >= Limits.sensitive {
+        if let pending, pending.report.sensitive, env.continuousNow - pending.time >= Limits.sensitive {
             trace("H15s")
             self.pending = nil
             return true
@@ -773,7 +775,7 @@ public final class ClipboardHost {
         let c = count()
         if let base = baseCount.count, c == base || !env.pasteboardHasItems {
             if let staged = pending, staged.report.seq == androidSeq,
-                !(staged.report.sensitive && env.now - staged.time >= Limits.sensitive)
+                !(staged.report.sensitive && env.continuousNow - staged.time >= Limits.sensitive)
             {
                 pendingWrite = Staged(report: staged.report, count: c, time: staged.time)
                 iosMark = c

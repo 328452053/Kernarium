@@ -34,6 +34,9 @@ public final class FakeClipboardEnvironment: ClipboardHostEnvironment {
     }
 
     public var now: Int64 = 1_000_000
+    /// Time the device slept: `now` does not count it, `continuousNow` does.
+    public private(set) var slept: Int64 = 0
+    public var continuousNow: Int64 { now + slept }
 
     // The link.
     public private(set) var openLinkCalls = 0
@@ -43,7 +46,7 @@ public final class FakeClipboardEnvironment: ClipboardHostEnvironment {
     // The pasteboard.
     public private(set) var changeCount = 100
     public private(set) var item = Item.none
-    /// When the item expires, in `now` time.
+    /// When the item expires, in `continuousNow` time (the pasteboard's expiry runs while the device sleeps).
     public private(set) var expiry: Int64?
     /// Content reads: `readPasteboardText` calls.
     public private(set) var contentReads = 0
@@ -97,6 +100,9 @@ public final class FakeClipboardEnvironment: ClipboardHostEnvironment {
 
     public func tick(_ milliseconds: Int64) { now += milliseconds }
 
+    /// The device sleeps: the continuous clock moves on and `now` stays.
+    public func sleep(_ milliseconds: Int64) { slept += milliseconds }
+
     public func drainSent() -> [ClipboardFrame] {
         defer { sent.removeAll() }
         return sent
@@ -116,7 +122,7 @@ public final class FakeClipboardEnvironment: ClipboardHostEnvironment {
     }
 
     private func expireIfDue() {
-        if let expiry, now >= expiry {
+        if let expiry, continuousNow >= expiry {
             item = .none
             self.expiry = nil
             changeCount += 1
@@ -161,7 +167,7 @@ public final class FakeClipboardEnvironment: ClipboardHostEnvironment {
         onWrite?(body, options)
         writes.append(Write(body: body, options: options))
         item = .text(body)
-        expiry = options.expiresAfterMilliseconds.map { now + $0 }
+        expiry = options.expiresAfterMilliseconds.map { continuousNow + $0 }
         changeCount += 1
     }
 

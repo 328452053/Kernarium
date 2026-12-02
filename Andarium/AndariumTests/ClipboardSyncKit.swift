@@ -100,6 +100,8 @@ final class SyncEventPort: @unchecked Sendable {
 @MainActor
 final class SyncClock {
     var now: Int64 = 1_000_000
+    /// Time the device slept: `now` does not count it, the continuous clock does.
+    var slept: Int64 = 0
 }
 
 /// A `ClipboardSync` over a fake pasteboard and a fake connection, with the package's fake guest on the other end
@@ -133,6 +135,7 @@ final class SyncRig {
                 forward?(usage, pressed)
             },
             clock: { MainActor.assumeIsolated { clock.now } },
+            continuousClock: { MainActor.assumeIsolated { clock.now + clock.slept } },
             makeLink: { handler in
                 port.set(handler)
                 return link
