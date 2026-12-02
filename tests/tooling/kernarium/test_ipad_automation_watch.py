@@ -4830,6 +4830,62 @@ class StopRaceTests(unittest.TestCase):
                 self.assertLessEqual(taken, automation.WATCH_STOP_BOUND)
                 self.assertLess(taken, automation.WATCH_END_WAIT)
 
+    def end_time_in_report(self, report_takes: float, stalled: bool, arrives: str) -> float:
+        """Seconds from a request to end to the exit of a watch whose loop has
+        not turned for WATCH_LOOP_STUCK: the watchdog's verdict is `stuck`, and
+        the request comes while its first report runs, as it begins or as it
+        ends. The report takes `report_takes` and does return unless `stalled`;
+        every other step (the notice, the record) never answers."""
+        clock = ManualClock()
+        stamp = automation.LoopStamp(clock)
+        arrived: list[float] = []
+        left: list[float] = []
+
+        class Stalling(automation.Restarter):
+            def bounded(inner, work, wait=None):
+                budget = automation.WATCH_DOG_WRITE_WAIT if wait is None else wait
+                first = inner.steps == 0
+                inner.steps += 1
+                if first and arrives == "begins":
+                    arrived.append(clock.monotonic())
+                    self.stop.set()
+                if first and not stalled:
+                    clock.advance(report_takes)
+                    result = True
+                else:
+                    clock.advance(budget)
+                    result = False
+                if first and arrives == "ends":
+                    arrived.append(clock.monotonic())
+                    self.stop.set()
+                return result
+        restarter = Stalling(
+            self.options, self.watch, clock=clock, stop=self.stop,
+            execute=lambda *what: self.calls.append(("exec", *what)),
+            leave=lambda code: left.append(clock.monotonic()))
+        restarter.steps = 0
+        clock.advance(automation.WATCH_LOOP_STUCK + 1)
+        verdict = automation.Watchdog(stamp, self.stop, restarter).verdict()
+        self.assertEqual(verdict[0], "stuck")
+        restarter(*verdict)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(len(left), 1)
+        return left[0] - arrived[0]
+
+    def test_a_request_during_the_report_of_a_stuck_loop_ends_the_watch_within_the_bound(self) -> None:
+        # Rule: a request to end that comes while the watchdog makes its first
+        # report of a stuck loop (the log and the record stalled for ever) is
+        # met by the end that replaces the start again: the watch is gone
+        # within WATCH_STOP_BOUND of the request, whether it came as the
+        # report began or as it ended, and nothing was started.
+        for report_takes, stalled in ((0, True), (automation.WATCH_DOG_WRITE_WAIT - 0.01, False)):
+            for arrives in ("begins", "ends"):
+                with self.subTest(stalled=stalled, arrives=arrives):
+                    self.stop.clear()
+                    taken = self.end_time_in_report(report_takes, stalled, arrives)
+                    self.assertLessEqual(taken, automation.WATCH_STOP_BOUND)
+                    self.assertLess(taken, automation.WATCH_END_WAIT)
+
 
 class PromptSignalTests(unittest.TestCase):
     """The pieces of the watch that a stalled start or a signal depends on."""
