@@ -18,7 +18,9 @@ import Foundation
 ///
 /// Every public event first runs the deadlines that are due, then its row,
 /// then the deadlines and the pasteboard coalescer again, so a timer that
-/// would have fired before the event does.
+/// would have fired before the event does. The three events that end what due
+/// work uses (the app resigning, the guest stopping, the link lost) run their
+/// row first: the pasteboard is not written on what they ended.
 @MainActor
 public final class ClipboardHost {
     // MARK: Types
@@ -303,6 +305,15 @@ public final class ClipboardHost {
         return body()
     }
 
+    /// Wraps a public event that takes away what due work would use: the app resigns, the guest stops, the link is
+    /// lost. The event runs first, so no deadline and no pasteboard write runs on what it ended; what it made due
+    /// runs after it.
+    @discardableResult
+    func settling<T>(_ body: () -> T) -> T {
+        defer { runDue() }
+        return body()
+    }
+
     func runDue() {
         // A row may make the next deadline due (a K8, a flush), so go on until nothing is.
         var passes = 0
@@ -417,7 +428,7 @@ public final class ClipboardHost {
 
     /// H5: the guest stops, at the run's end or at a restart inside the run.
     public func guestDidStop() {
-        turn {
+        settling {
             trace("H5")
             if link != .off || connecting { env.closeLink() }
             invalidate() // P-invalidate; K9 has nothing more here
@@ -481,7 +492,7 @@ public final class ClipboardHost {
 
     /// H6: an EOF, a read or write error, or D-frame or D-write passing.
     public func linkLost() {
-        turn {
+        settling {
             guard link == .awaitHelloG || link == .open else { return }
             trace("H6 lost")
             reset()
@@ -490,7 +501,7 @@ public final class ClipboardHost {
 
     /// H6: the codec refused a frame (3.3).
     public func protocolError() {
-        turn {
+        settling {
             guard link == .awaitHelloG || link == .open else { return }
             trace("H6 protocol")
             reset()
@@ -776,7 +787,7 @@ public final class ClipboardHost {
 
     /// H16: the app is about to resign active.
     public func willResignActive() {
-        turn {
+        settling {
             guard phase != .away else { return }
             trace("H16")
             if baseCount == .none { baseCount = .count(count()) }
