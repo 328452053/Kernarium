@@ -394,6 +394,27 @@ struct SetUpGuardTests {
         #expect(try manifest(storage.locations.directory) == before)
     }
 
+    // MARK: the refusal can be asked for without a creation
+
+    @Test func theRefusalIsAskedForWithoutChangingAnything() throws {
+        let (storage, root) = try makeStorage()
+        defer { try? FileManager.default.removeItem(at: root) }
+        #expect(storage.setUpRefusal() == nil)
+        try seed(storage, "data.img")
+        #expect(storage.setUpRefusal() == .incompleteStorage)
+        try seed(storage, "guest.img")
+        #expect(storage.setUpRefusal() == .firstReleaseDisk)
+        let before = try manifest(storage.locations.directory)
+        _ = storage.setUpRefusal()
+        #expect(try manifest(storage.locations.directory) == before)
+        var io = SnapshotFileOperations.live
+        io.list = { _ in throw POSIXError(.EIO) }
+        let (broken, brokenRoot) = try makeStorage(io: io)
+        defer { try? FileManager.default.removeItem(at: brokenRoot) }
+        try seed(broken, "data.img")
+        #expect(broken.setUpRefusal() == .unreadableFolder)
+    }
+
     // MARK: no removal of a guarded name, whatever the lookups say
 
     @Test(arguments: ["data.img", "Data.IMG"])

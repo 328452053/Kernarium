@@ -125,6 +125,9 @@ protocol RuntimeDriver: AnyObject, OldAppsSource, AndroidAppsSource {
     func erase(progress: @escaping @Sendable (Double) -> Void) async throws
     /// Incomplete storage's Repair: writes the settings file and nothing else.
     func repairSettings(_ guest: Guest) async throws -> Guest
+    /// What Set Up would be refused over, without changing anything; nil when
+    /// it would go on.
+    func setUpRefusal() -> SetUpRefusal?
     func save(_ guest: Guest) throws
     /// What a start would be, from the guest's files; nil when they cannot be
     /// read, which a start then reports.

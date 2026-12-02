@@ -42,6 +42,9 @@ public protocol GuestStorage: Sendable {
     /// are here. It returns the guest it wrote.
     @discardableResult
     func repairSettings(_ guest: Guest) throws -> Guest
+    /// What Set Up would be refused over, from a listing of the guest folder
+    /// that changes nothing; nil when it would go on.
+    func setUpRefusal() -> SetUpRefusal?
 }
 
 extension GuestStorage {
@@ -203,11 +206,14 @@ public struct TwoDiskStorage: GuestStorage {
     /// only when the listing shows none of the guarded names. A first-release
     /// disk is never removed here; only the confirmed Erase removes it.
     private func requireSetUpAbsence() throws {
+        if let refusal = setUpRefusal() { throw StorageError.setUpRefused(refusal) }
+    }
+
+    public func setUpRefusal() -> SetUpRefusal? {
         switch files.setUpAbsence() {
-        case .absent: return
-        case .unreadable: throw StorageError.setUpRefused(.unreadableFolder)
-        case .present(let legacyImage):
-            throw StorageError.setUpRefused(legacyImage ? .firstReleaseDisk : .incompleteStorage)
+        case .absent: return nil
+        case .unreadable: return .unreadableFolder
+        case .present(let legacyImage): return legacyImage ? .firstReleaseDisk : .incompleteStorage
         }
     }
 
@@ -240,8 +246,11 @@ public struct TwoDiskStorage: GuestStorage {
 
     public func create(_ guest: Guest, progress: @escaping @Sendable (Double) -> Void) async throws -> Guest {
         try requireUsablePaths()
-        try requireCreationPermitted()
+        // What is already there is looked at first: a refusal over it is the
+        // one with a way on (Repair, Erase), whatever the proof rules say of a
+        // creation that has not been allowed to begin.
         try requireSetUpAbsence()
+        try requireCreationPermitted()
         try FileManager.default.createDirectory(at: locations.directory, withIntermediateDirectories: true)
         try files.apply(InstanceDecision(.create, "A new guest."), release: release)
         var created = guest.erased

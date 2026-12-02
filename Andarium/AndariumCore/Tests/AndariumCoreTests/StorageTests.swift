@@ -65,7 +65,9 @@ struct UnsignedProofSetUpTests {
             locations: signed.locations, release: releaseIdentity(Self.proof, build: 300, proof: true),
             releaseDirectory: signed.releaseDirectory
         )
-        await #expect(throws: InstanceError.refused(StartBlock.mismatch.explanation)) {
+        // What is there is looked at first, so the refusal is the one that offers Repair and
+        // Erase, not the proof's mismatch that offers neither.
+        await #expect(throws: StorageError.setUpRefused(.incompleteStorage)) {
             try await proof.create(Guest.fresh(on: host))
         }
         try untouched(proof, data: data, record: record)
@@ -75,10 +77,10 @@ struct UnsignedProofSetUpTests {
         let (made, root, data, record) = try await guestWithoutSettings(releaseIdentity(Self.proof, build: 300, proof: true))
         defer { try? FileManager.default.removeItem(at: root) }
         let signed = TwoDiskStorage(locations: made.locations, release: releaseIdentity(build: 400), releaseDirectory: made.releaseDirectory)
-        await #expect(throws: InstanceError.self) { try await signed.create(Guest.fresh(on: host)) }
+        await #expect(throws: StorageError.setUpRefused(.incompleteStorage)) { try await signed.create(Guest.fresh(on: host)) }
         try untouched(signed, data: data, record: record)
         // Nor does the same proof set itself up again over its own data.
-        await #expect(throws: InstanceError.self) { try await made.create(Guest.fresh(on: host)) }
+        await #expect(throws: StorageError.setUpRefused(.incompleteStorage)) { try await made.create(Guest.fresh(on: host)) }
         try untouched(made, data: data, record: record)
     }
 
@@ -134,7 +136,7 @@ struct UnsignedProofSetUpTests {
         #expect(proof.startPlan() == .blocked(.mismatch))
         await #expect(throws: InstanceError.refused(StartBlock.mismatch.explanation)) { try await proof.prepareStart(guest) }
         #expect(throws: InstanceError.refused(StartBlock.mismatch.explanation)) { try proof.restoreUpdate() }
-        await #expect(throws: InstanceError.refused(StartBlock.mismatch.explanation)) {
+        await #expect(throws: StorageError.setUpRefused(.incompleteStorage)) {
             try await proof.create(Guest.fresh(on: host))
         }
         #expect(try Data(contentsOf: files.state) == record)

@@ -53,6 +53,32 @@ final class IncompleteStorageTests {
         #expect(model.alert == nil)
     }
 
+    /// Files that are already there are the one thing Create must reach when
+    /// the device is short of space: its refusal offers Repair and Erase, which
+    /// the space notice would otherwise hide behind a disabled button.
+    @Test func filesThatAreThereKeepCreateAvailableWithoutRoomForANewGuest() {
+        let full = HostDevice(
+            name: "iPad", processorCount: 6, memory: MemoryPolicy(maximumsMiB: [4096]), freeStorageBytes: 1_000
+        )
+        let model = AppModel(
+            guest: nil, host: full,
+            system: SystemInfo(version: "17", release: "r2", kernel: "Linux 6.18", architecture: "arm64, 4 KiB pages", appVersion: "1"),
+            capabilities: .preview, createRequirementBytes: 10_000_000_000
+        )
+        let driver = StubDriver(plan: .normal)
+        model.driver = driver
+        model.refreshExistingStorage()
+        #expect(!model.canCreate)
+        for refusal in [SetUpRefusal.incompleteStorage, .firstReleaseDisk, .unreadableFolder] {
+            driver.existingStorage = refusal
+            model.refreshExistingStorage()
+            #expect(model.canCreate)
+        }
+        driver.existingStorage = nil
+        model.refreshExistingStorage()
+        #expect(!model.canCreate)
+    }
+
     @Test func anotherFailureOfSetUpStaysTheGenericAlert() async {
         let (model, driver) = model()
         driver.createError = StorageError.missingRelease

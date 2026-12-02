@@ -516,6 +516,8 @@ final class LiveRuntime: RuntimeDriver {
         }
     }
 
+    func setUpRefusal() -> SetUpRefusal? { storage.setUpRefusal() }
+
     func repairSettings(_ guest: Guest) async throws -> Guest {
         try await withGuestFiles {
             storageBusy = true

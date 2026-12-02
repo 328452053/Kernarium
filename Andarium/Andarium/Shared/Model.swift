@@ -193,6 +193,11 @@ final class AppModel {
     /// they exist). It keeps the guest Set Up was asked to create, for Repair
     /// and Try Again.
     var incompleteStorage: IncompleteStorage?
+    /// What Set Up would be refused over, from the folder as it was last
+    /// looked at (`refreshExistingStorage`). Files that are there make Create
+    /// available whatever the free space says, so that its refusal, and the
+    /// way on it offers, can be reached.
+    private(set) var existingStorage: SetUpRefusal?
     /// What a start would be, from the guest's files: Home words Start and
     /// shows the update notices by it.
     var plan: StartPlan = .normal
@@ -1680,7 +1685,13 @@ final class AppModel {
         }
     }
 
-    var canCreate: Bool { host.hasRoom(for: createRequirementBytes) }
+    var canCreate: Bool { existingStorage != nil || host.hasRoom(for: createRequirementBytes) }
+
+    /// Looks at the guest folder for what Set Up would be refused over; a
+    /// screen that offers Set Up asks before it shows the space it needs.
+    func refreshExistingStorage() {
+        existingStorage = driver?.setUpRefusal()
+    }
     /// Less free space than Android's first start wants: Home says so before
     /// a start would fail.
     var lowSpace: Bool { !host.hasRoom(for: Limits.firstStartReserveBytes) }
@@ -1775,6 +1786,7 @@ final class AppModel {
             } catch StorageError.setUpRefused(let refusal) {
                 // Nothing was changed: the way on is the person's to choose.
                 self.incompleteStorage = IncompleteStorage(refusal: refusal, guest: guest)
+                self.existingStorage = refusal
             }
         }
     }
@@ -1860,6 +1872,7 @@ final class AppModel {
             self.resizePreset = nil
             self.sheet = nil
             self.refreshPlan()
+            self.refreshExistingStorage()
         }
     }
 
