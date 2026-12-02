@@ -18,6 +18,11 @@ public struct ReleaseBootOptions: Equatable, Sendable {
     /// the Bluetooth switch only then.
     public var bluetooth: Bool
 
+    /// The release carries the guest's clipboard monitor and relay
+    /// (`androidboot.kernarium.clipboard=1` starts them): the application
+    /// offers the Clipboard switch only then.
+    public var clipboard: Bool
+
     /// The release's framework takes the shape of the screen's edges at boot
     /// (`androidboot.kernarium.edges`, runtime API 53), so that the guest lays
     /// itself out in its final area from the first frame: the application
@@ -25,17 +30,19 @@ public struct ReleaseBootOptions: Equatable, Sendable {
     /// shape after boot, as before.
     public var edges: Bool
 
-    /// The manifest's names for `safeMode`, `bluetooth` and `edges`.
+    /// The manifest's names for `safeMode`, `bluetooth`, `clipboard` and `edges`.
     public static let safeModeName = "safe_mode"
     public static let bluetoothName = "bluetooth"
+    public static let clipboardName = "clipboard"
     public static let edgesName = "edges"
 
     /// The most names a list holds.
     static let limit = 8
 
-    public init(safeMode: Bool = false, bluetooth: Bool = false, edges: Bool = false) {
+    public init(safeMode: Bool = false, bluetooth: Bool = false, edges: Bool = false, clipboard: Bool = false) {
         self.safeMode = safeMode
         self.bluetooth = bluetooth
+        self.clipboard = clipboard
         self.edges = edges
     }
 
@@ -61,6 +68,6 @@ public struct ReleaseBootOptions: Equatable, Sendable {
         }
         self.init(
             safeMode: seen.contains(Self.safeModeName), bluetooth: seen.contains(Self.bluetoothName),
-            edges: seen.contains(Self.edgesName))
+            edges: seen.contains(Self.edgesName), clipboard: seen.contains(Self.clipboardName))
     }
 }

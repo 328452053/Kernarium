@@ -171,6 +171,8 @@ final class LiveRuntime: RuntimeDriver {
     private lazy var haptics = HapticsSession(opener: HapticsConnector(), player: hapticPlayer)
     /// Whether the Android release this copy carries offers Bluetooth (`ReleaseBootOptions.bluetooth`), set at launch.
     var bluetoothOffered = false
+    /// Whether the Android release this copy carries offers the clipboard (`ReleaseBootOptions.clipboard`), set at launch.
+    var clipboardOffered = false
     #if ANDARIUM_BLUETOOTH
     /// The run's Bluetooth: what the run asked for, the controller's identity, the session that owns the radio and the
     /// stream to the guest's HAL.
@@ -905,9 +907,12 @@ final class LiveRuntime: RuntimeDriver {
         #else
         let bluetoothRequested = false
         #endif
+        // The run's clipboard capability is fixed here, from the stored switch and the release, and every boot of the run carries it.
+        let clipboardRequested = ClipboardStart.capability(switchOn: run.guest.clipboard, releaseOffers: clipboardOffered)
         let hostFeatures = Self.hostFeatures(
             hapticsAvailable: hapticsAvailable, followsDeviceOrientation: model?.followsDeviceOrientation == true,
-            compassAvailable: motion.compassAvailable, highRefresh: asksForHighRefresh, bluetooth: bluetoothRequested)
+            compassAvailable: motion.compassAvailable, highRefresh: asksForHighRefresh, bluetooth: bluetoothRequested,
+            clipboard: clipboardRequested)
         let stylusRequested = stylus != nil
         let cameraMode = cameraBootMode()
         let cameraPath = cameraDirectory.map { Self.prepareCalibrationDirectory($0) }?.path
@@ -1068,7 +1073,7 @@ final class LiveRuntime: RuntimeDriver {
     /// field, on a device that can give one, a 120 Hz display, where the
     /// person asked for it and the screen can show it, Bluetooth, where the
     /// run asked for it (`BluetoothStart`), and the clipboard, where the run
-    /// copies text (`ClipboardSync`): a run states it once, and every boot of
+    /// copies text (`ClipboardStart`): a run states it once, and every boot of
     /// the run carries it alike.
     nonisolated static func hostFeatures(
         hapticsAvailable: Bool, followsDeviceOrientation: Bool = false, compassAvailable: Bool = false,

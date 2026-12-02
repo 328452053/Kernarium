@@ -37,6 +37,11 @@ public struct Guest: Equatable, Codable, Sendable {
     /// never during a run. Off for a new guest and for one stored before the
     /// switch existed.
     public var bluetooth: Bool
+    /// The person's choice to copy text between the guest's clipboard and this
+    /// device's, read when the guest starts and never during a run
+    /// (`ClipboardStart`). Off for a new guest and for one stored before the
+    /// switch existed.
+    public var clipboard: Bool
     /// The person's choice to let the guest play its haptics (Android's
     /// vibrator and haptic feedback) on this device's Taptic Engine. On for
     /// a new guest and for one stored before the switch existed. A game
@@ -60,14 +65,15 @@ public struct Guest: Equatable, Codable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case cores, memoryMiB, capacityGiB, pendingCapacityGiB, microphone
-        case includeInBackups, location, haptics, camera, root, background, bluetooth
+        case includeInBackups, location, haptics, camera, root, background, bluetooth, clipboard
     }
 
     public init(
         cores: Int, memoryMiB: Int, capacityGiB: Int, pendingCapacityGiB: Int? = nil,
         microphone: Bool = false, includeInBackups: Bool = false,
         location: Bool = false, haptics: Bool = true, camera: Bool = false, root: RootState = RootState(),
-        background: BackgroundMode = .default, bluetooth: Bool = false, usedBytes: UInt64 = 0
+        background: BackgroundMode = .default, bluetooth: Bool = false, clipboard: Bool = false,
+        usedBytes: UInt64 = 0
     ) {
         self.cores = cores
         self.memoryMiB = memoryMiB
@@ -76,6 +82,7 @@ public struct Guest: Equatable, Codable, Sendable {
         self.microphone = microphone
         self.location = location
         self.bluetooth = bluetooth
+        self.clipboard = clipboard
         self.haptics = haptics
         self.camera = camera
         self.root = root
@@ -93,6 +100,7 @@ public struct Guest: Equatable, Codable, Sendable {
         microphone = try values.decode(Bool.self, forKey: .microphone)
         location = try values.decodeIfPresent(Bool.self, forKey: .location) ?? false
         bluetooth = try values.decodeIfPresent(Bool.self, forKey: .bluetooth) ?? false
+        clipboard = try values.decodeIfPresent(Bool.self, forKey: .clipboard) ?? false
         includeInBackups = try values.decode(Bool.self, forKey: .includeInBackups)
         haptics = try values.decodeIfPresent(Bool.self, forKey: .haptics) ?? true
         camera = try values.decodeIfPresent(Bool.self, forKey: .camera) ?? false

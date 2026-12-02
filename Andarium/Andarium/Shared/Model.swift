@@ -1154,6 +1154,11 @@ final class AppModel {
     /// the build and release have it. Home shows the Bluetooth row, and the
     /// feedback says where it stands, only then.
     var bluetoothOffered: Bool { bluetoothLE.isOn && bluetoothReleaseOffers }
+    /// The release this copy carries names the clipboard
+    /// (`ReleaseBootOptions.clipboard`): Home offers the Clipboard row only
+    /// then. The device application reads it from the staged release; a
+    /// preview screen sets it.
+    var clipboardOffered = false
     /// The alert that asks before a safe start is up (`Model+Root.swift`).
     var rootSafeStartAlertShowing = false
     /// The boot of `bootRun` that the person started in safe mode: Android's
@@ -2852,6 +2857,22 @@ final class AppModel {
     var interfaceFeedbackPlays: Bool {
         if hapticsSilencedByLaunch { return false }
         return true
+    }
+
+    /// The Clipboard switch as the screens show it: the guest's choice, which
+    /// is off until the person turns it on, and only where the release offers
+    /// it.
+    var clipboardShownOn: Bool { clipboardOffered && guest?.clipboard == true }
+
+    /// The Clipboard switch. It exists on Home, so it can only change between
+    /// runs, and the start reads it (`ClipboardStart`). It asks iOS for nothing:
+    /// the pasteboard is read only where the person pastes.
+    func setClipboard(_ on: Bool) {
+        // With no release that offers it nothing draws the row, and what the
+        // guest stored stays as it is for the release that offers it.
+        guard clipboardOffered, guest != nil else { return }
+        guest?.clipboard = on
+        persistNow()
     }
 
     /// The Haptics switch. It asks for nothing and applies at once, in a run
