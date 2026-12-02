@@ -322,6 +322,15 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
     uml_add_arm64_unit_test(jit_debugger_request NAME arm64-jit-debugger-request
         WITHOUT_HARNESS
         OBJECTS $<TARGET_OBJECTS:uml_cpu_executable_memory_region_test>)
+    # A preparation whose check faults leaves every thread's signal mask as it
+    # was, and a fault on another thread during the check is not the check's.
+    # Each runs in its own process: a failed preparation spends the region.
+    uml_add_arm64_unit_test(jit_debugger_fault_mask
+        NAME arm64-jit-debugger-fault-mask WITHOUT_HARNESS
+        OBJECTS $<TARGET_OBJECTS:uml_cpu_executable_memory_region_test>)
+    uml_add_arm64_unit_test(jit_debugger_fault_thread
+        NAME arm64-jit-debugger-fault-thread WITHOUT_HARNESS
+        OBJECTS $<TARGET_OBJECTS:uml_cpu_executable_memory_region_test>)
     # The size of that region from the JIT cache's geometry, and the
     # preparation seam on a host without the route.
     uml_add_arm64_unit_test(jit_memory_preparation

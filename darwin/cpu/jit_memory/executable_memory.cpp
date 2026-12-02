@@ -43,6 +43,7 @@
 #if UML_JIT_MEMORY_REGION_ROUTE
 #include <mach/mach.h>
 #include <mach/vm_map.h>
+#include <pthread.h>
 #include <setjmp.h>
 #include <signal.h>
 #include <sys/proc.h>
@@ -301,6 +302,7 @@ constexpr std::uint32_t request_word = 0xd43e01a0U;
 std::atomic<bool> test_sends_requests{false};
 std::atomic<bool (*)() noexcept> test_traced_probe{nullptr};
 std::atomic<void (*)(void *, std::size_t) noexcept> test_blessing{nullptr};
+std::atomic<void (*)() noexcept> test_check_probe{nullptr};
 std::atomic<bool> test_refuses_retirement{false};
 std::atomic<bool> test_unwires_on_retirement{false};
 std::atomic<unsigned> test_retirement_attempts{0};
@@ -494,35 +496,86 @@ struct Answer final {
 #endif
 }
 
+/* The check below (`runs`) and what it shares with the fault handler. The
+ * preparation lock serializes the check, so one set of these is enough. */
 sigjmp_buf fault_jump;
+/* The thread that runs the stub: the only one whose fault the check answers. */
+std::atomic<pthread_t> checking_thread{};
+/* The dispositions the check displaced, which a fault on any other thread goes
+ * on to. */
+struct sigaction displaced_bus {};
+struct sigaction displaced_segv {};
+struct sigaction displaced_ill {};
 
-void on_fault(int, siginfo_t *, void *)
+/* A fault on the checking thread leaves the stub. A fault on any other thread
+ * is not the check's to answer, and a jump from it would land on the checker's
+ * stack: it goes to the disposition that was there before the check. */
+void on_fault(int signal_number, siginfo_t *information, void *context)
 {
-	siglongjmp(fault_jump, 1);
+	if (pthread_equal(pthread_self(),
+		    checking_thread.load(std::memory_order_relaxed)) != 0)
+		siglongjmp(fault_jump, 1);
+	const auto &displaced = signal_number == SIGBUS ? displaced_bus :
+		signal_number == SIGILL                 ? displaced_ill :
+							  displaced_segv;
+	if ((displaced.sa_flags & SA_SIGINFO) != 0 &&
+	    displaced.sa_sigaction != nullptr) {
+		displaced.sa_sigaction(signal_number, information, context);
+	} else if ((displaced.sa_flags & SA_SIGINFO) == 0 &&
+		   displaced.sa_handler != SIG_DFL &&
+		   displaced.sa_handler != SIG_IGN) {
+		displaced.sa_handler(signal_number);
+	} else {
+		/* The instruction runs again under the disposition it had. */
+		(void)sigaction(signal_number, &displaced, nullptr);
+	}
 }
 
 /* Runs `stub` (a function of no arguments that returns a 32-bit value) and
  * reports whether it returned `expected`, answering a fault in it with false.
  * Callers hold the preparation lock, which is what makes the one jump buffer
- * safe. */
+ * safe.
+ *
+ * The jump saves no signal mask. Darwin's siglongjmp restores a saved one with
+ * sigprocmask(), which sets the mask of every thread in the process to the
+ * checker's: a thread of the work queue blocks TERM, INT, USR1 and more, and
+ * after one failed check the whole process ignores SIGTERM. The handler's
+ * SA_NODEFER and empty sa_mask leave the checker's own mask as it was, and the
+ * fault path sets it again for this thread alone, so that stays true if the
+ * handler's flags change. */
 [[nodiscard]] bool runs(void *stub, std::uint32_t expected) noexcept
 {
+	sigset_t mask;
+	sigemptyset(&mask);
+	const bool have_mask =
+		pthread_sigmask(SIG_SETMASK, nullptr, &mask) == 0;
 	struct sigaction action {};
 	action.sa_sigaction = on_fault;
 	action.sa_flags = SA_SIGINFO | SA_NODEFER;
 	sigemptyset(&action.sa_mask);
-	struct sigaction previous_bus {};
-	struct sigaction previous_segv {};
-	struct sigaction previous_ill {};
-	(void)sigaction(SIGBUS, &action, &previous_bus);
-	(void)sigaction(SIGSEGV, &action, &previous_segv);
-	(void)sigaction(SIGILL, &action, &previous_ill);
+	/* Read before they are replaced, so that a fault on another thread never
+	 * finds them half filled. */
+	(void)sigaction(SIGBUS, nullptr, &displaced_bus);
+	(void)sigaction(SIGSEGV, nullptr, &displaced_segv);
+	(void)sigaction(SIGILL, nullptr, &displaced_ill);
+	checking_thread.store(pthread_self(), std::memory_order_relaxed);
+	(void)sigaction(SIGBUS, &action, nullptr);
+	(void)sigaction(SIGSEGV, &action, nullptr);
+	(void)sigaction(SIGILL, &action, nullptr);
 	volatile bool ok = false;
-	if (sigsetjmp(fault_jump, 1) == 0)
+	if (sigsetjmp(fault_jump, 0) == 0) {
+#if UML_JIT_MEMORY_REGION_TEST
+		if (const auto probe = test_check_probe.load())
+			probe();
+#endif
 		ok = reinterpret_cast<std::uint32_t (*)()>(stub)() == expected;
-	(void)sigaction(SIGBUS, &previous_bus, nullptr);
-	(void)sigaction(SIGSEGV, &previous_segv, nullptr);
-	(void)sigaction(SIGILL, &previous_ill, nullptr);
+	} else if (have_mask) {
+		(void)pthread_sigmask(SIG_SETMASK, &mask, nullptr);
+	}
+	(void)sigaction(SIGBUS, &displaced_bus, nullptr);
+	(void)sigaction(SIGSEGV, &displaced_segv, nullptr);
+	(void)sigaction(SIGILL, &displaced_ill, nullptr);
+	checking_thread.store(pthread_t{}, std::memory_order_relaxed);
 	return ok;
 }
 
@@ -951,6 +1004,11 @@ void set_traced_probe(bool (*probe)() noexcept) noexcept
 void set_blessing(void (*bless)(void *, std::size_t) noexcept) noexcept
 {
 	test_blessing.store(bless);
+}
+
+void set_check_probe(void (*probe)() noexcept) noexcept
+{
+	test_check_probe.store(probe);
 }
 
 void refuse_retirement(bool refuse) noexcept
