@@ -1595,6 +1595,9 @@ blocker in every one of them.
   whose accesses all ran on the legacy helper fails;
   `arm64-instruction-corpus-jit-v2-forced-legacy` makes the first so and passes
   only when the lane fails for that reason.
+  `arm64-instruction-corpus-jit-v2-tracked` runs the lane with a reservation
+  held on another virtual CPU, so that the units with stores run as v2 tracked
+  units, and fails if none was entered.
 - `arm64-instruction-corpus` runs the generated A64 corpus through both
   engines; the special records (native SME, absent features, the SM = 0 family,
   top-byte ignore, indirect-branch targets, mid-block ordered accesses,

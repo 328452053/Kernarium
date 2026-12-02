@@ -40,6 +40,9 @@ terminal exit or tracked handoff for it. It also prints how many of the units
 entered are superblocks and how many instructions they retired.
 `--force-legacy-v2` makes the executor with the legacy backend, and then
 passes only if the lane fails for that reason alone.
+`--hold-reservation` holds a reservation on another virtual CPU for the whole
+run, so a unit with stores runs as the v2 tracked unit, and the run fails if
+none was entered (`arm64-instruction-corpus-jit-v2-tracked`).
 [`docs/testing.md`](../../../../docs/testing.md#cpu-instruction-tests) lists
 the CTests that gate the special records below.
 

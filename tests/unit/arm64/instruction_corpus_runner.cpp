@@ -22,6 +22,7 @@
 #include "cpu/arm64/jit/jit_sme_support.hpp"
 #include "cpu/arm64/jit/jit_cache_geometry.hpp"
 #include "cpu/arm64/jit/jit_executor.hpp"
+#include "cpu/arm64/jit/jit_publication.hpp"
 #include "cpu/arm64/jit/jit_test_api.hpp"
 #include "cpu/arm64/jit/jit_exclusive_run.hpp"
 #include "cpu/arm64/jit/v2/v2_compiler.hpp"
@@ -1166,6 +1167,9 @@ struct V2Counts final {
   std::uint64_t superblock_entries{};
   std::uint64_t retired{};
   std::uint64_t superblock_retired{};
+  /* The entries into a tracked unit: the v2 unit of its own that a unit with
+   * stores becomes while a reservation is held. */
+  std::uint64_t tracked_units{};
 
   /* Whether the handoffs these counts hold are the executor's design for a
    * case entered in the state `entry`: an SME mode, which the executor
@@ -1212,7 +1216,8 @@ struct V2Counts final {
             superblock_units - before.superblock_units,
             superblock_entries - before.superblock_entries,
             retired - before.retired,
-            superblock_retired - before.superblock_retired};
+            superblock_retired - before.superblock_retired,
+            tracked_units - before.tracked_units};
   }
   V2Counts &operator+=(const V2Counts &other) noexcept {
     units_compiled += other.units_compiled;
@@ -1242,6 +1247,7 @@ struct V2Counts final {
     superblock_entries += other.superblock_entries;
     retired += other.retired;
     superblock_retired += other.superblock_retired;
+    tracked_units += other.tracked_units;
     return *this;
   }
 };
@@ -1357,7 +1363,8 @@ public:
               seen.v2_superblock_units,
               seen.v2_superblock_entries,
               seen.v2_retired,
-              seen.v2_superblock_retired};
+              seen.v2_superblock_retired,
+              seen.v2_tracked_dispatches};
     }
 #endif
     return {};
@@ -1767,6 +1774,10 @@ struct Options final {
    * legacy backend, and the run passes only if the lane then fails for the
    * reason it must, that no unit was entered where the entry word lowers. */
   bool force_legacy_v2{};
+  /* With jit-v2 (--hold-reservation): a reservation is held on another
+   * virtual CPU for the whole run, so a unit with stores runs as the v2
+   * tracked unit, and the lane stands on one having been entered. */
+  bool hold_reservation{};
   std::size_t max_failures{25};
   bool list{};
   bool emitted_registers{};
@@ -2414,7 +2425,8 @@ private:
             if (!other.has_value())
               continue;
             ++counts_.v2_lane_comparisons;
-            failure = lane_difference(test_case, reference, *other, *last);
+            failure = lane_difference(test_case, reference, *other, *last,
+                                      options_.hold_reservation);
             if (failure.has_value())
               break;
           }
@@ -2556,6 +2568,16 @@ private:
       const bool entered = pin.kind == Kind::exclusive_run
                                ? seen.exclusive_run_entries != 0U
                                : seen.memory_units != 0U;
+      /* With a reservation held, a pinned access that writes is served by
+       * the tracked unit of its words. */
+      const bool writes = !pin.load || pin.kind == Kind::atomic ||
+                          pin.kind == Kind::compare_swap ||
+                          pin.kind == Kind::zero_block ||
+                          pin.kind == Kind::exclusive_run;
+      if (options_.hold_reservation && writes && seen.tracked_units == 0U)
+        return "v2 did not run the pinned access \"" +
+               std::string{pin.name} +
+               "\" as a tracked unit with a reservation held";
       if (entered && seen.terminals == 0U && seen.handed_tracked == 0U &&
           seen.handed_tracked_single == 0U) {
         counts_.v2_pinned_served[index] = true;
@@ -2627,6 +2649,14 @@ private:
     compared_initial.access_fp_state();
     compared_expected.access_fp_state();
     compared_actual.access_fp_state();
+    /* With a reservation held, a store of the case tracks into the version
+     * slot of the case's own live monitor when their addresses hash to one,
+     * and the monitor's snapshot moves up with the slot (the monitor stays
+     * as it was otherwise): the version is a counter that only grows. */
+    if (options_.hold_reservation && compared_expected.exclusive_size != 0U &&
+        compared_actual.exclusive_version >=
+            compared_expected.exclusive_version)
+      compared_actual.exclusive_version = compared_expected.exclusive_version;
     const auto state_failure =
         test_case.validator == no_validator
             ? first_architecture_difference(compared_expected, compared_actual)
@@ -2679,7 +2709,8 @@ private:
    * them exactly, and the architectural state. */
   [[nodiscard]] static std::optional<std::string>
   lane_difference(const CorpusCase &test_case, Lane reference,
-                  const Outcome &expected, const Outcome &actual) {
+                  const Outcome &expected, const Outcome &actual,
+                  bool reservation_held) {
     const std::string against = "differs from the " +
                                 std::string{lane_name(reference)} + " lane: ";
     if (actual.event != expected.event)
@@ -2701,6 +2732,11 @@ private:
     auto right = actual.cpu;
     left.access_fp_state();
     right.access_fp_state();
+    /* The version of a live monitor only grows when a held reservation made
+     * the stores of the lane track (see check()). */
+    if (reservation_held && left.exclusive_size != 0U &&
+        right.exclusive_version >= left.exclusive_version)
+      right.exclusive_version = left.exclusive_version;
     if (const auto difference = first_architecture_difference(left, right))
       return against + *difference;
     return std::nullopt;
@@ -2992,6 +3028,9 @@ void usage() {
       "  --force-legacy-v2  with jit-v2: make the lane's executor with the\n"
       "                     legacy backend; passes only if the lane then fails\n"
       "                     with nothing but that failure (the control)\n"
+      "  --hold-reservation with jit-v2: hold a reservation on another\n"
+      "                     virtual CPU throughout, so a unit with stores\n"
+      "                     runs as a tracked unit; fails if none was entered\n"
       "  --assume-host-feature TOKEN\n"
       "                     translate as if the host had feature TOKEN\n"
       "                     (repeatable); cases needing it natively still\n"
@@ -3080,6 +3119,8 @@ void usage() {
       options.max_failures = 1;
     } else if (argument == "--force-legacy-v2") {
       options.force_legacy_v2 = true;
+    } else if (argument == "--hold-reservation") {
+      options.hold_reservation = true;
     } else if (argument == "--emitted-registers") {
       options.emitted_registers = true;
     } else if (argument == "--interrupt") {
@@ -3097,6 +3138,9 @@ void usage() {
   if (options.pack == nullptr)
     return std::nullopt;
   if (options.force_legacy_v2 && !options.run_jit_v2)
+    return std::nullopt;
+  if (options.hold_reservation &&
+      (!options.run_jit_v2 || options.force_legacy_v2))
     return std::nullopt;
   return options;
 }
@@ -3278,6 +3322,23 @@ private:
   return true;
 }
 
+/* A reservation another virtual CPU holds, as the publication counts them: a
+ * unit with stores that runs while one is held is entered as its tracked
+ * variant. */
+class ReservationHolder final {
+public:
+  ReservationHolder() {
+    if (!arm64::begin_jit_reservation(cpu_))
+      throw std::runtime_error{"the reservation could not be held"};
+  }
+  ReservationHolder(const ReservationHolder &) = delete;
+  ReservationHolder &operator=(const ReservationHolder &) = delete;
+  ~ReservationHolder() { arm64::end_jit_reservation(cpu_); }
+
+private:
+  arm64::CpuState cpu_;
+};
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -3292,6 +3353,9 @@ int main(int argc, char **argv) {
      * emulator: its callbacks answer through a route of the test's own. */
     const ::uml::testing::RuntimeTestRoute runtime_route;
 #endif
+    const std::unique_ptr<ReservationHolder> holder =
+        options->hold_reservation ? std::make_unique<ReservationHolder>()
+                                  : nullptr;
     const auto started = std::chrono::steady_clock::now();
     const auto corpus = load_corpus(options->pack);
     std::vector<const Record *> records;
@@ -3434,10 +3498,11 @@ int main(int argc, char **argv) {
                   "links-made=%" PRIu64 " link-site-exits=%" PRIu64
                   " links-refused=%" PRIu64
                   " indirect-misses=%" PRIu64 " indirect-trains=%" PRIu64
-                  " units-retired=%" PRIu64 "\n",
+                  " units-retired=%" PRIu64
+                  " tracked-units-entered=%" PRIu64 "\n",
                   seen.links_made, seen.link_site_exits, seen.link_refusals,
                   seen.indirect_misses, seen.indirect_trains,
-                  seen.units_retired);
+                  seen.units_retired, seen.tracked_units);
       std::printf("jit-v2 lane, superblocks counted by its executor: "
                   "superblock-units-compiled=%" PRIu64
                   " superblock-units-entered=%" PRIu64
@@ -3490,6 +3555,14 @@ int main(int argc, char **argv) {
                              "entered %" PRIu64 "), so nothing was proved\n",
                      counts.jit_unavailable, counts.jit_v2,
                      counts.v2_observed.units_entered);
+        return 1;
+      }
+      /* A held reservation that no unit's stores ran under proved nothing. */
+      if (options->hold_reservation &&
+          counts.v2_observed.tracked_units == 0U) {
+        std::fprintf(stderr, "jit-v2 lane: a reservation was held and no "
+                             "tracked unit was entered, so nothing was "
+                             "proved\n");
         return 1;
       }
       /* The whole pack's lane stands on v2's memory code having run: a unit
