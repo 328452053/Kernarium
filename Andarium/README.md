@@ -336,10 +336,13 @@ show the end screen and require reopening the app.
   require `ANDARIUM_JIT_DEBUGGER=1` and Release builds honor `=0` for Xcode),
   falling back to gadgets when unprepared; JIT cold code runs slower on
   startup/app launches than gadgets
-  ([cold code](../darwin/cpu/arm64/jit/README.md#cold-code)). AOT
+  ([cold code](../darwin/cpu/arm64/jit/README.md#cold-code)). A process whose
+  executable is outside its main bundle runs inside a host application
+  (`HostedRun`): the "Turn on JIT" call is offered without the `canOpenURL`
+  check and names the host's bundle identifier. AOT
   (`UmlArm64Aot.framework`) is always active when embedded (`ANDARIUM_AOT=0`
-  disables for harnesses), with per-start choices recorded in `start.txt` for
-  bug reports.
+  disables for harnesses), with per-start choices and whether the process is
+  hosted recorded in `start.txt` for bug reports.
 - **Motion.** Foreground on-demand accelerometer and gyroscope (plus
   magnetometer with the `compass` host feature; none on Mac/Simulator) over
   vsock 5556 using one process-lifetime `CMMotionManager` (never released
