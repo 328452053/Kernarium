@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Wed, 2 Dec 2026 12:06:38 +0000
+Date: Wed, 2 Dec 2026 12:52:00 +0000
 Subject: [PATCH] zygote: start the secondary zygote when a package needs it
 
 init started the secondary zygote at every boot, although a device with
@@ -17,10 +17,11 @@ SystemServer starts for the first 32-bit package, wait for it without
 holding the zygote lock, which starts for the primary zygote need: one
 thread asks init and connects, the others look again every 20 ms, up
 to the zygote connect timeout (scaled by the hardware timeout
-multiplier). The wait ends in a failed start, never a hang: the query
-for the zygote's ABIs has a read timeout, a zygote that does not
-answer is asked for again, and init is asked again every second,
-which also recovers a start that init failed to make. The timeouts are
+multiplier). The wait ends in a failed start, never a hang: the
+connection and each read of the query for the zygote's ABIs end with
+the time left, a zygote that does not answer is asked for again, and
+init is asked again every second, which also recovers a start that
+init failed to make. The timeouts are
 worked out when they are used, not in a static initializer: Build's
 initializer calls Process.is64Bit() before it assigns
 HW_TIMEOUT_MULTIPLIER, and the first use of Process creates this class,
@@ -34,22 +35,25 @@ settings, and boot_completed, so each zygote gets it once. The reply
 to each command is read, and any failure ends that session before it
 is published: the stock helpers that send the hidden API rates log an
 I/O failure and return, and a late reply would then be read as the
-answer to the next command. The connection, the query for the ABIs,
-the preload and every reply draw from the one time left of the wait,
-and the connection is published only while it lasts. One that is not
+answer to the next command. The connection, the length and the bytes
+of the reply to the query for the ABIs, the preload and every reply
+draw from the one time left of the wait, and the connection is
+published only while it lasts. Preloading reports as
+preloadDefault(String) says: true only when this call preloaded the
+zygote. One that is not
 connected is left out when the zygotes are given a setting, and boot
 completion does not depend on it. A preload that fails is tried again
 by the next 32-bit package.
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
- core/java/android/os/ZygoteProcess.java       | 412 +++++++++++++++++-
+ core/java/android/os/ZygoteProcess.java       | 435 +++++++++++++++++-
  .../com/android/internal/os/ZygoteInit.java   |   2 +-
- .../java/com/android/server/SystemServer.java |  26 +-
- 3 files changed, 411 insertions(+), 29 deletions(-)
+ .../java/com/android/server/SystemServer.java |  27 +-
+ 3 files changed, 432 insertions(+), 32 deletions(-)
 
 diff --git a/core/java/android/os/ZygoteProcess.java b/core/java/android/os/ZygoteProcess.java
-index 7d4f78b7fb1256c622455163d9612be19127928e..399a6d2135d481e4b8f0f98c09ba5cc433e12b80 100644
+index 7d4f78b7fb1256c622455163d9612be19127928e..0a458b3cb11c47957861c418bc5c5352df0ebca4 100644
 --- a/core/java/android/os/ZygoteProcess.java
 +++ b/core/java/android/os/ZygoteProcess.java
 @@ -84,6 +84,42 @@ public class ZygoteProcess implements IZygoteProcess {
@@ -95,20 +99,22 @@ index 7d4f78b7fb1256c622455163d9612be19127928e..399a6d2135d481e4b8f0f98c09ba5cc4
      /**
       * The name of the socket used to communicate with the primary zygote.
       */
-@@ -185,9 +221,21 @@ public class ZygoteProcess implements IZygoteProcess {
+@@ -185,9 +221,23 @@ public class ZygoteProcess implements IZygoteProcess {
          static ZygoteState connect(@NonNull LocalSocketAddress zygoteSocketAddress,
                  @Nullable LocalSocketAddress usapSocketAddress)
                  throws IOException {
-+            return connect(zygoteSocketAddress, usapSocketAddress, 0 /* readTimeoutMs */);
++            return connect(zygoteSocketAddress, usapSocketAddress, 0 /* deadline */);
 +        }
 +
 +        /**
-+         * As above, and a zygote that accepts the connection but does not answer the query for
-+         * its ABIs within {@code readTimeoutMs} (if above 0) fails it. The session has no read
-+         * timeout afterwards.
++         * As above, with a {@code deadline} (as {@link SystemClock#elapsedRealtime}, if above 0)
++         * that the connection and every read of the query for the zygote's ABIs keep. The socket
++         * is given what is left of it before it connects and before each read, so a zygote that
++         * accepts the connection late or does not answer fails the connection in time. The
++         * session has no timeout afterwards.
 +         */
 +        static ZygoteState connect(@NonNull LocalSocketAddress zygoteSocketAddress,
-+                @Nullable LocalSocketAddress usapSocketAddress, int readTimeoutMs)
++                @Nullable LocalSocketAddress usapSocketAddress, long deadline)
 +                throws IOException {
  
              DataInputStream zygoteInputStream;
@@ -117,26 +123,32 @@ index 7d4f78b7fb1256c622455163d9612be19127928e..399a6d2135d481e4b8f0f98c09ba5cc4
              final LocalSocket zygoteSessionSocket = new LocalSocket();
  
              if (zygoteSocketAddress == null) {
-@@ -196,11 +244,18 @@ public class ZygoteProcess implements IZygoteProcess {
+@@ -195,12 +245,24 @@ public class ZygoteProcess implements IZygoteProcess {
+             }
  
              try {
-                 zygoteSessionSocket.connect(zygoteSocketAddress);
-+                if (readTimeoutMs > 0) {
-+                    zygoteSessionSocket.setSoTimeout(readTimeoutMs);
++                if (deadline > 0) {
++                    // Getting a stream creates the socket, which takes its timeout before it
++                    // connects: a connect that waits for a zygote that does not accept ends with
++                    // it. The stream is the one that is used below.
++                    zygoteSessionSocket.getInputStream();
++                    zygoteSessionSocket.setSoTimeout(timeLeftMs(deadline));
 +                }
+                 zygoteSessionSocket.connect(zygoteSocketAddress);
                  zygoteInputStream = new DataInputStream(zygoteSessionSocket.getInputStream());
                  zygoteOutputWriter =
                          new BufferedWriter(
                                  new OutputStreamWriter(zygoteSessionSocket.getOutputStream()),
                                  Zygote.SOCKET_BUFFER_SIZE);
-+                abiList = getAbiList(zygoteOutputWriter, zygoteInputStream);
-+                if (readTimeoutMs > 0) {
++                abiList = getAbiList(zygoteOutputWriter, zygoteInputStream, zygoteSessionSocket,
++                        deadline);
++                if (deadline > 0) {
 +                    zygoteSessionSocket.setSoTimeout(0);
 +                }
              } catch (IOException ex) {
                  try {
                      zygoteSessionSocket.close();
-@@ -211,7 +266,7 @@ public class ZygoteProcess implements IZygoteProcess {
+@@ -211,7 +273,7 @@ public class ZygoteProcess implements IZygoteProcess {
  
              return new ZygoteState(zygoteSocketAddress, usapSocketAddress,
                                     zygoteSessionSocket, zygoteInputStream, zygoteOutputWriter,
@@ -145,7 +157,7 @@ index 7d4f78b7fb1256c622455163d9612be19127928e..399a6d2135d481e4b8f0f98c09ba5cc4
          }
  
          LocalSocket getUsapSessionSocket() throws IOException {
-@@ -272,7 +327,22 @@ public class ZygoteProcess implements IZygoteProcess {
+@@ -272,7 +334,22 @@ public class ZygoteProcess implements IZygoteProcess {
      /**
       * The state of the connection to the secondary zygote.
       */
@@ -169,7 +181,39 @@ index 7d4f78b7fb1256c622455163d9612be19127928e..399a6d2135d481e4b8f0f98c09ba5cc4
  
      /**
       * If this Zygote supports the creation and maintenance of a USAP pool.
-@@ -780,12 +850,27 @@ public class ZygoteProcess implements IZygoteProcess {
+@@ -352,11 +429,13 @@ public class ZygoteProcess implements IZygoteProcess {
+     static final int ZYGOTE_RETRY_MILLIS = 500;
+ 
+     /**
+-     * Queries the zygote for the list of ABIS it supports.
++     * Queries the zygote for the list of ABIS it supports. With a {@code deadline} (above 0) the
++     * socket takes what is left of it as its timeout immediately before the read of the length
++     * and again before the read of the bytes, which the zygote sends in a write of their own.
+      */
+     @GuardedBy("mLock")
+-    private static List<String> getAbiList(BufferedWriter writer, DataInputStream inputStream)
+-            throws IOException {
++    private static List<String> getAbiList(BufferedWriter writer, DataInputStream inputStream,
++            LocalSocket socket, long deadline) throws IOException {
+         // Each query starts with the argument count (1 in this case)
+         writer.write("1");
+         // ... followed by a new-line.
+@@ -367,8 +446,14 @@ public class ZygoteProcess implements IZygoteProcess {
+         writer.flush();
+ 
+         // The response is a length prefixed stream of ASCII bytes.
++        if (deadline > 0) {
++            socket.setSoTimeout(timeLeftMs(deadline));
++        }
+         int numBytes = inputStream.readInt();
+         byte[] bytes = new byte[numBytes];
++        if (deadline > 0) {
++            socket.setSoTimeout(timeLeftMs(deadline));
++        }
+         inputStream.readFully(bytes);
+ 
+         final String rawList = new String(bytes, StandardCharsets.US_ASCII);
+@@ -780,12 +865,27 @@ public class ZygoteProcess implements IZygoteProcess {
          deliQueueSb.append(useDeliQueue);
          argsForZygote.add(deliQueueSb.toString());
  
@@ -203,7 +247,7 @@ index 7d4f78b7fb1256c622455163d9612be19127928e..399a6d2135d481e4b8f0f98c09ba5cc4
          }
      }
  
-@@ -841,6 +926,7 @@ public class ZygoteProcess implements IZygoteProcess {
+@@ -841,6 +941,7 @@ public class ZygoteProcess implements IZygoteProcess {
       */
      public void establishZygoteConnectionForAbi(String abi) {
          try {
@@ -211,7 +255,7 @@ index 7d4f78b7fb1256c622455163d9612be19127928e..399a6d2135d481e4b8f0f98c09ba5cc4
              synchronized(mLock) {
                  openZygoteSocketIfNeeded(abi);
              }
-@@ -854,6 +940,7 @@ public class ZygoteProcess implements IZygoteProcess {
+@@ -854,6 +955,7 @@ public class ZygoteProcess implements IZygoteProcess {
       */
      public int getZygotePid(String abi) {
          try {
@@ -219,7 +263,7 @@ index 7d4f78b7fb1256c622455163d9612be19127928e..399a6d2135d481e4b8f0f98c09ba5cc4
              synchronized (mLock) {
                  ZygoteState state = openZygoteSocketIfNeeded(abi);
  
-@@ -882,12 +969,25 @@ public class ZygoteProcess implements IZygoteProcess {
+@@ -882,12 +984,25 @@ public class ZygoteProcess implements IZygoteProcess {
       * Notify the Zygote processes that boot completed.
       */
      public void bootCompleted() {
@@ -251,7 +295,7 @@ index 7d4f78b7fb1256c622455163d9612be19127928e..399a6d2135d481e4b8f0f98c09ba5cc4
          }
      }
  
-@@ -895,15 +995,256 @@ public class ZygoteProcess implements IZygoteProcess {
+@@ -895,15 +1010,258 @@ public class ZygoteProcess implements IZygoteProcess {
          try {
              synchronized (mLock) {
                  ZygoteState state = openZygoteSocketIfNeeded(abi);
@@ -357,7 +401,9 @@ index 7d4f78b7fb1256c622455163d9612be19127928e..399a6d2135d481e4b8f0f98c09ba5cc4
 +     * Connects to the on-demand secondary zygote, asking init for it, unless a connection is open.
 +     * One thread at a time does so, whichever of a start and the package preloader it is, and
 +     * preloads the zygote before it publishes the connection; the others wait for it without a
-+     * lock. Returns whether this call connected and preloaded the zygote.
++     * lock. Returns whether a preload was performed as a result of this call, as
++     * {@link #preloadDefault(String)} does: false if a connection was open, or the zygote that
++     * this call connected to had preloaded before.
 +     *
 +     * @throws ZygoteStartFailedEx if there is no connection by {@code deadline}
 +     */
@@ -417,10 +463,10 @@ index 7d4f78b7fb1256c622455163d9612be19127928e..399a6d2135d481e4b8f0f98c09ba5cc4
 +                    nextRequest = now + SECONDARY_ZYGOTE_REQUEST_INTERVAL_MS;
 +                }
 +                state = ZygoteState.connect(mZygoteSecondarySocketAddress,
-+                        mUsapPoolSecondarySocketAddress, timeLeftMs(deadline));
++                        mUsapPoolSecondarySocketAddress, deadline);
 +                // Preloading keeps the zygote from answering, and happens before anything else
-+                // uses the connection.
-+                preloadDefault(state, timeLeftMs(deadline));
++                // uses the connection. False means that the zygote had preloaded before.
++                final boolean preloaded = preloadDefault(state, timeLeftMs(deadline));
 +                synchronized (mLock) {
 +                    initializeSecondaryZygote(state, deadline);
 +                    if (SystemClock.elapsedRealtime() >= deadline) {
@@ -428,7 +474,7 @@ index 7d4f78b7fb1256c622455163d9612be19127928e..399a6d2135d481e4b8f0f98c09ba5cc4
 +                    }
 +                    secondaryZygoteState = state;
 +                }
-+                return true;
++                return preloaded;
 +            } catch (IOException ioe) {
 +                failure = ioe;
 +                if (state != null) {
@@ -511,7 +557,7 @@ index 7d4f78b7fb1256c622455163d9612be19127928e..399a6d2135d481e4b8f0f98c09ba5cc4
      /**
       * Push hidden API deny-listing exemptions into the zygote process(es).
       *
-@@ -917,7 +1258,7 @@ public class ZygoteProcess implements IZygoteProcess {
+@@ -917,7 +1275,7 @@ public class ZygoteProcess implements IZygoteProcess {
          synchronized (mLock) {
              mApiDenylistExemptions = exemptions;
              boolean ok = maybeSetApiDenylistExemptions(primaryZygoteState, true);
@@ -520,7 +566,7 @@ index 7d4f78b7fb1256c622455163d9612be19127928e..399a6d2135d481e4b8f0f98c09ba5cc4
                  ok = maybeSetApiDenylistExemptions(secondaryZygoteState, true);
              }
              return ok;
-@@ -1052,10 +1393,15 @@ public class ZygoteProcess implements IZygoteProcess {
+@@ -1052,10 +1410,15 @@ public class ZygoteProcess implements IZygoteProcess {
  
      /**
       * Creates a ZygoteState for the secondary zygote if it doesn't exist or has been disconnected.
@@ -536,7 +582,7 @@ index 7d4f78b7fb1256c622455163d9612be19127928e..399a6d2135d481e4b8f0f98c09ba5cc4
              secondaryZygoteState =
                      ZygoteState.connect(mZygoteSecondarySocketAddress,
                              mUsapPoolSecondarySocketAddress);
-@@ -1109,6 +1455,7 @@ public class ZygoteProcess implements IZygoteProcess {
+@@ -1109,6 +1472,7 @@ public class ZygoteProcess implements IZygoteProcess {
      @Override
      public boolean preloadApp(ApplicationInfo appInfo, String abi)
              throws ZygoteStartFailedEx, IOException {
@@ -544,7 +590,7 @@ index 7d4f78b7fb1256c622455163d9612be19127928e..399a6d2135d481e4b8f0f98c09ba5cc4
          synchronized (mLock) {
              int ret;
              ZygoteState state = openZygoteSocketIfNeeded(abi);
-@@ -1149,8 +1496,27 @@ public class ZygoteProcess implements IZygoteProcess {
+@@ -1149,8 +1513,27 @@ public class ZygoteProcess implements IZygoteProcess {
       * or due to a previous call to {@code preloadDefault}. Note that this call is synchronous.
       */
      public boolean preloadDefault(String abi) throws ZygoteStartFailedEx, IOException {
@@ -573,7 +619,7 @@ index 7d4f78b7fb1256c622455163d9612be19127928e..399a6d2135d481e4b8f0f98c09ba5cc4
              // Each query starts with the argument count (1 in this case)
              state.mZygoteOutputWriter.write("1");
              state.mZygoteOutputWriter.newLine();
-@@ -1159,6 +1525,10 @@ public class ZygoteProcess implements IZygoteProcess {
+@@ -1159,6 +1542,10 @@ public class ZygoteProcess implements IZygoteProcess {
              state.mZygoteOutputWriter.flush();
  
              return (state.mZygoteInputStream.readInt() == 0);
@@ -584,7 +630,7 @@ index 7d4f78b7fb1256c622455163d9612be19127928e..399a6d2135d481e4b8f0f98c09ba5cc4
          }
      }
  
-@@ -1235,7 +1605,9 @@ public class ZygoteProcess implements IZygoteProcess {
+@@ -1235,7 +1622,9 @@ public class ZygoteProcess implements IZygoteProcess {
                  return;
              }
  
@@ -609,7 +655,7 @@ index ccd664d12bc0e872d83bb818285898bf7cd6412b..233e5c0eade669f40068858e983d46cb
              }
  
 diff --git a/services/java/com/android/server/SystemServer.java b/services/java/com/android/server/SystemServer.java
-index 4d6f1c05ed07a43fe854fbe6b0c7e63aa2ad34e4..ba354451c4c658a361499a8b4195cc49f8388ea0 100644
+index 4d6f1c05ed07a43fe854fbe6b0c7e63aa2ad34e4..1414a7132122e8eda3cacfcb6fcf0967f4495953 100644
 --- a/services/java/com/android/server/SystemServer.java
 +++ b/services/java/com/android/server/SystemServer.java
 @@ -1595,8 +1595,8 @@ public final class SystemServer implements Dumpable {
@@ -640,15 +686,16 @@ index 4d6f1c05ed07a43fe854fbe6b0c7e63aa2ad34e4..ba354451c4c658a361499a8b4195cc49
       */
      private static final class SecondaryZygotePreloader
              implements PackageManagerInternal.PackageListObserver {
-@@ -3974,12 +3974,22 @@ public final class SystemServer implements Dumpable {
+@@ -3974,12 +3974,23 @@ public final class SystemServer implements Dumpable {
                  Slog.i(TAG, NAME);
                  TimingsTraceAndSlog traceLog = TimingsTraceAndSlog.newAsyncLog();
                  traceLog.traceBegin(NAME);
 +                // The connection starts the secondary zygote if init holds it back, and preloads
 +                // it before it is published, whether a launch or this request got there first.
++                // False means that a launch, or an earlier request, preloaded it.
                  if (!Process.ZYGOTE_PROCESS.preloadDefault(mAbi)) {
 -                    Slog.e(TAG, "Unable to preload default resources for secondary");
-+                    Slog.i(TAG, "A launch started and preloaded the secondary zygote first");
++                    Slog.i(TAG, "The secondary zygote was preloaded before this request");
                  }
                  traceLog.traceEnd();
              } catch (Exception ex) {

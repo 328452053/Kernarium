@@ -9124,6 +9124,18 @@ def added_text(patch: Path) -> str:
     )
 
 
+#: Separates the added lines of a patch from the lines of the patched file that its hunks show, in one text.
+NEW_SIDE_MARK = "\n// ---- the lines of the patched file that the hunks show ----\n"
+
+
+def new_side_text(patch: Path) -> str:
+    """The patched file as the hunks of a patch show it: its context lines and its added lines, in order, so that
+    a statement of the file that the patch leaves as it was stays in its place among the added ones."""
+    return "\n".join(
+        line[1:] for line in patch.read_text().splitlines() if line[:1] in ("+", " ") and not line.startswith("+++")
+    )
+
+
 def java_method(text: str, signature: str) -> str:
     """The text of the method that starts with signature, up to the brace that closes it at four spaces."""
     start = text.find(signature)
@@ -9135,19 +9147,25 @@ def java_method(text: str, signature: str) -> str:
 
 def secondary_zygote_bring_up_problems(zygote: str) -> list[str]:
     """What is wrong with how the first connection to the secondary zygote is made and published: the connection
-    is preloaded before it is published whoever claimed it, a failure of any command of the settings replay ends
-    that session, and one time budget runs from the connection to the publication."""
+    is preloaded before it is published whoever claimed it and reports the preload as preloadDefault(String) does,
+    a failure of any command of the settings replay ends that session, and one time budget runs from the
+    connection to the publication: the connect, each read of the ABI query (the length and the bytes), the preload
+    and every reply take their timeout from the deadline just before they block."""
     problems: list[str] = []
+    zygote, _, shown = zygote.partition(NEW_SIDE_MARK)
     connect = java_method(zygote, "private boolean connectToSecondaryZygote(")
     replay = java_method(zygote, "private void initializeSecondaryZygote(")
     send = java_method(zygote, "private static void sendReplayedCommand(")
-    if not connect or not replay or not send:
+    if not connect or not replay or not send or not shown:
         return ["the topics lack the bring-up of the secondary zygote (connect, replay, send of one command)"]
     # Preload before publication, for a launch as for the package preloader: the statement is not conditional.
-    preload = re.search(r"^\s*preloadDefault\(state, timeLeftMs\(deadline\)\);", connect, re.M)
+    preload = re.search(r"^\s*final boolean preloaded = preloadDefault\(state, timeLeftMs\(deadline\)\);", connect,
+                        re.M)
     publish = connect.find("secondaryZygoteState = state;")
     if not preload or publish < 0 or preload.start() > publish:
         problems.append("the first connection is not preloaded, unconditionally, before it is published")
+    if not re.search(r"secondaryZygoteState = state;\s*\}\s*return preloaded;", connect):
+        problems.append("the claimant does not return what the preload reported, as preloadDefault(String) says")
     if re.search(r"boolean preload\b", zygote):
         problems.append("the bring-up takes a preload flag, so a launch that claims it skips the preload")
     # No swallowed failure: the stock helpers catch an I/O failure and return, and a late reply is then read
@@ -9158,9 +9176,20 @@ def secondary_zygote_bring_up_problems(zygote: str) -> list[str]:
             problems.append(f"the settings replay uses {helper}, which does not end the session on a failure")
     if replay.count("sendReplayedCommand(") < 5 or "readInt()" not in send:
         problems.append("the settings replay does not send each command and read its reply itself")
-    # One time budget from the connection to the publication.
-    if connect.count("timeLeftMs(deadline)") < 2:
-        problems.append("the ABI query and the preload do not draw from the time left until the deadline")
+    # One time budget from the connection to the publication. The connect gets the deadline itself, and the
+    # socket takes what is left of it before it connects and before the read of the length and of the bytes.
+    if not re.search(r"ZygoteState\.connect\(mZygoteSecondarySocketAddress,\s*mUsapPoolSecondarySocketAddress,"
+                     r"\s*deadline\);", connect):
+        problems.append("the connection and the ABI query are not given the deadline, but a time of their own")
+    if not re.search(r"getInputStream\(\);\s*zygoteSessionSocket\.setSoTimeout\(timeLeftMs\(deadline\)\);\s*\}"
+                     r"\s*zygoteSessionSocket\.connect\(zygoteSocketAddress\);", shown):
+        problems.append("the connect to the secondary zygote is not bounded by the time left")
+    if not re.search(r"socket\.setSoTimeout\(timeLeftMs\(deadline\)\);\s*\}\s*int numBytes = inputStream\.readInt\(\);",
+                     shown):
+        problems.append("the read of the length of the ABI list does not take its timeout from the deadline")
+    if not re.search(r"new byte\[numBytes\];\s*if \(deadline > 0\) \{\s*socket\.setSoTimeout\(timeLeftMs\(deadline\)\);"
+                     r"\s*\}\s*inputStream\.readFully\(bytes\);", shown):
+        problems.append("the read of the bytes of the ABI list does not take its timeout from the deadline")
     if "Math.min(timeLeftMs(deadline), secondaryZygoteSettingsTimeoutMs())" not in send:
         problems.append("a settings read gets a time of its own, not what is left of the one budget")
     if "setSoTimeout(secondaryZygoteSettingsTimeoutMs())" in zygote:
@@ -9181,7 +9210,7 @@ def on_demand_zygote_problems(zygote: str, webview: str, init: str, init_patch: 
         "the wait that holds no lock": (zygote, "SystemClock.sleep(SECONDARY_ZYGOTE_POLL_MS)"),
         "the one thread that brings the zygote up": (zygote, "claimed = !mSecondaryBusy;"),
         "the bound of the wait": (zygote, "ZYGOTE_CONNECT_TIMEOUT_MS * Math.max(1, Build.HW_TIMEOUT_MULTIPLIER)"),
-        "the read timeout of the query for the ABIs": (zygote, "zygoteSessionSocket.setSoTimeout(readTimeoutMs)"),
+        "the deadline of the connection and the query for the ABIs": (zygote, "LocalSocketAddress usapSocketAddress, long deadline)"),
         "the connection that never waits for init under the lock": (
             zygote, 'throw new IOException("The secondary zygote is not running");'),
         "the settings replayed at the first connection": (zygote, "private void initializeSecondaryZygote("),
@@ -9233,6 +9262,7 @@ def verify_on_demand_zygote_topics(android_root: Path) -> None:
         if len(found) != 1:
             fail(f"the on-demand secondary zygote has {len(found)} {name} patches, not one")
     zygote, webview, init = (added_text(found[0]) for found in (zygote_patches, webview_patches, init_patches))
+    zygote += NEW_SIDE_MARK + new_side_text(zygote_patches[0])
     init_patch = init_patches[0].read_text()
     problems = on_demand_zygote_problems(zygote, webview, init, init_patch)
     if problems:
@@ -9255,11 +9285,14 @@ def verify_on_demand_zygote_topics(android_root: Path) -> None:
          (zygote + "\nprivate static final int WAIT_MS =\n        ZYGOTE_CONNECT_TIMEOUT_MS * Build.HW_TIMEOUT_MULTIPLIER;\n",
           webview, init, init_patch)),
         ("a first connection that is published before the preload",
-         (zygote.replace("preloadDefault(state, timeLeftMs(deadline));", ""), webview, init, init_patch)),
+         (zygote.replace("final boolean preloaded = preloadDefault(state, timeLeftMs(deadline));",
+                         "final boolean preloaded = false;"), webview, init, init_patch)),
         ("a preload that only the package preloader makes",
-         (zygote.replace("preloadDefault(state, timeLeftMs(deadline));",
+         (zygote.replace("final boolean preloaded = preloadDefault(state, timeLeftMs(deadline));",
                          "final boolean preloaded = preload && preloadDefault(state, timeLeftMs(deadline));"),
           webview, init, init_patch)),
+        ("a claimant that says a preload was performed whatever the zygote answered",
+         (zygote.replace("return preloaded;", "return true;"), webview, init, init_patch)),
         ("a settings replay that swallows a failed reply",
          (zygote.replace("if (mHiddenApiAccessLogSampleRate != -1) {",
                          "maybeSetHiddenApiAccessLogSampleRate(state);\n            if (mHiddenApiAccessLogSampleRate != -1) {"),
@@ -9270,6 +9303,18 @@ def verify_on_demand_zygote_topics(android_root: Path) -> None:
         ("a preload with a time of its own",
          (zygote.replace("preloadDefault(state, timeLeftMs(deadline));", "preloadDefault(state, 10000);"),
           webview, init, init_patch)),
+        ("a connection and ABI query with a relative time of their own",
+         (zygote.replace("mUsapPoolSecondarySocketAddress, deadline);",
+                         "mUsapPoolSecondarySocketAddress, 10000L);"), webview, init, init_patch)),
+        ("a connect that is not bounded by the time left",
+         (re.sub(r"zygoteSessionSocket\.setSoTimeout\(timeLeftMs\(deadline\)\);(\s*\}\s*zygoteSessionSocket\.connect)",
+                 r"\1", zygote), webview, init, init_patch)),
+        ("a read of the length of the ABI list with no timeout from the deadline",
+         (re.sub(r"socket\.setSoTimeout\(timeLeftMs\(deadline\)\);(\s*\}\s*int numBytes)", r"\1", zygote),
+          webview, init, init_patch)),
+        ("a read of the bytes of the ABI list with the timeout of the length read",
+         (re.sub(r"(new byte\[numBytes\];\s*)if \(deadline > 0\) \{\s*socket\.setSoTimeout\(timeLeftMs\(deadline\)\);"
+                 r"\s*\}(\s*inputStream\.readFully)", r"\1\2", zygote), webview, init, init_patch)),
         ("a connection published past the deadline",
          (zygote.replace('throw new IOException("The secondary zygote was not ready in time");', ""),
           webview, init, init_patch)),
