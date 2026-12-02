@@ -90,14 +90,15 @@ what it could not establish and ends with a status of its own.
 
 - A host serves when its heartbeat advances between two reads, and a serving
   host is never stopped or restarted. A host is dead when its heartbeat says
-  it finished, or when 3 reads in a row all worked and all showed the same
-  beat, the last one started 20 s after the first one ended (5 s once its
-  supervisor ended or xcodebuild started the runner again), or when one
-  command has run longer than 30 minutes and than the process that sent it
-  waits for. A read's time is when it started, so a late delivery of an old
-  beat is not silence; a read that fails or shows another host's beat is
-  unknown and starts the count again, whether the watch has run for a day or
-  has just started, and a sleep of the Mac does the same. A host's heartbeat
+  it finished (and no read since failed or showed another host's beat: the
+  next read that works decides), or when 3 reads in a row all worked and all
+  showed the same beat, the last one started 20 s after the first one ended
+  (5 s once its supervisor ended or xcodebuild started the runner again), or
+  when one command has run longer than 30 minutes and than the process that
+  sent it waits for. A read's time is when it started, so a late delivery of
+  an old beat is not silence; a read that fails or shows another host's beat
+  is unknown and starts the count again, whether the watch has run for a day
+  or has just started, and a sleep of the Mac does the same. A host's heartbeat
   cannot be read for 15 minutes: the watch ends with status 7 and the state
   cannot-observe, having replaced nothing. A device that never had a host
   (nothing to read) is one it cannot tell: `start` makes the first.
@@ -2449,7 +2450,11 @@ class HostObserver:
         state = self.state
         reason = None
         extra = {}
-        if state.get("finished"):
+        # A snapshot that says the host finished is a verdict only while the
+        # reads after it worked: a read that said nothing (another host's
+        # beat among them) leaves it to the next one that does, and does not
+        # drop the other host's candidate with a verdict that cannot stand.
+        if state.get("finished") and self.unknown_since is None:
             if state.get("time", 0) >= state.get("deadline", 0) - WATCH_GONE_AGE:
                 reason = "the host reached its lifetime"
             else:

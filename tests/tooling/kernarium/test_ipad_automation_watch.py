@@ -2342,6 +2342,45 @@ class VerdictBoundaryTests(unittest.TestCase):
         launch.assert_not_called()
         self.assert_lock_free()
 
+    def test_a_host_that_follows_one_that_finished_is_adopted_without_a_stall(self) -> None:
+        # Rule (R3): the host the watch followed said it finished, and the
+        # device shows another host's heartbeat from then on, one that beats
+        # (the first host's replacement, started by a `start`). A read of the
+        # other host is a read that said nothing about the first, so its
+        # finished verdict is not given while those reads last: the verdict
+        # that dropped at every read also cleared the other host's candidate,
+        # and the watch never followed it, until it ended blind after
+        # WATCH_UNKNOWN_LIMIT. The watch follows the other host once its beat
+        # has advanced between two reads, and ends only on request.
+        first = dict(self.state, finished=True)
+        began = self.clock.monotonic()
+        limit = began + automation.WATCH_UNKNOWN_LIMIT + 600
+        reads = []
+
+        def device(*args, **kwargs):
+            reads.append(self.clock.monotonic())
+            if len(reads) == 1:
+                return dict(first)
+            return {"nonce": "other-launch", "started": 49_000.0,
+                    "time": 50_000.0 + self.clock.monotonic() - began,
+                    "deadline": 99_999.0, "finished": False}
+        watch = automation.Watch(self.options, clock=self.clock)
+        # (the bound of the probe stops a watch that does not end by itself)
+        self.clock.hooks.append(
+            lambda clock: watch.stop.set() if clock.monotonic() > limit else None)
+        with mock.patch.object(automation, "host_state", device), \
+                mock.patch.object(automation, "end_host") as end, \
+                mock.patch.object(automation, "launch_host") as launch:
+            result = watch.run()
+        self.assertEqual(result, 0)
+        self.assertGreater(self.clock.monotonic(), limit)
+        self.assertTrue(watch.adopted)
+        self.assertEqual(watch.observer.nonce, "other-launch")
+        self.assertEqual(watch.observer.blind_for(), 0)
+        end.assert_not_called()
+        launch.assert_not_called()
+        self.assert_lock_free()
+
     def test_an_approval_failure_in_the_last_launch_is_latched_without_a_heartbeat(self) -> None:
         # Rule (R1, the reviewer's final probe): the last launch's own log says
         # the device asked and nobody answered. The watch records that whether
