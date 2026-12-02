@@ -73,9 +73,11 @@ nonisolated enum ApkInstallOperation {
     /// file `reader` has open (its size is that file's). Once the package
     /// manager has answered `Success`, the guest is asked to write its storage
     /// back (`writeBack`): the package manager does not force the APK to disk.
+    /// A caller that has a limit of its own passes nil and asks for itself
+    /// (`AdbGuestOperations.installReleaseApk`).
     static func sendPlain(
         session: AdbSession, reader: FileChunkReader, name: String, device: String, bypassLowTargetSdkBlock: Bool,
-        hostFree: @Sendable () -> UInt64, writeBack: GuestWriteBack = GuestWriteBack(),
+        hostFree: @Sendable () -> UInt64, writeBack: GuestWriteBack? = GuestWriteBack(),
         update: @escaping @Sendable (BusyUpdate) -> Void
     ) throws {
         let bytes = reader.size
@@ -131,6 +133,6 @@ nonisolated enum ApkInstallOperation {
                 throw AdbFailure(message: message)
             }
         }
-        writeBack.request(reason: "install")
+        writeBack?.request(reason: "install")
     }
 }

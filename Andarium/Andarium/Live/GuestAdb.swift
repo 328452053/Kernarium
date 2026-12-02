@@ -368,7 +368,10 @@ nonisolated struct AdbGuestOperations: Sendable {
     /// Installs one APK from the file `open` opens, on the thread of the
     /// operation, so that the file that is checked is the file that is sent.
     /// For the release's own Magisk app (`RootRelease.openApk`); cancellable
-    /// while it is sent, and nothing of it needs undoing in the guest.
+    /// while it is sent, and nothing of it needs undoing in the guest. The boot
+    /// screen's step counts this call against its 45 second limit
+    /// (`RootAppStep`), so the guest is asked to write back without waiting
+    /// for it: the package manager's `Success` is the result.
     func installReleaseApk(
         name: String, open: @escaping @Sendable () throws -> FileChunkReader,
         update: @escaping @Sendable (BusyUpdate) -> Void
@@ -381,11 +384,12 @@ nonisolated struct AdbGuestOperations: Sendable {
             try await AdbOperationRunner.run(identity: identity, clock: clock, connector: connector) { session in
                 try ApkInstallOperation.sendPlain(
                     session: session, reader: open(), name: name, device: device, bypassLowTargetSdkBlock: false,
-                    hostFree: hostFree, writeBack: writeBack, update: update)
+                    hostFree: hostFree, writeBack: nil, update: update)
             }
         } catch {
             throw AdbOperationRunner.presented(error, activity: .installApp)
         }
+        writeBack.requestWithoutWaiting(reason: "install")
     }
 
     /// Undoes what an install left in the guest, on connections of their own

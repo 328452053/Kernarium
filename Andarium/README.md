@@ -386,7 +386,9 @@ authorized via `android_adb_public_key`.
   earlier run is dropped. A request that is not confirmed is logged and never
   fails the action. A batch asks through the operations it began with, so one
   that a restart or the run's end cut short asks nothing of the guest that
-  follows (the person's own cancel still asks once).
+  follows (the person's own cancel still asks once). The boot's Magisk app
+  install asks without waiting, so that the 45 second limit of its step counts
+  the install alone.
 - **Split app containers.** Installs `.apks`, `.xapk` and `.apkm` (never `.zip`
   or `.aab`) in place via bounded `ZipArchive` (`ApkContainer`, `BundleTable`):
   matches bundletool `toc.pb` variants and install-time asset packs strictly to

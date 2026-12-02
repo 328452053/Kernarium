@@ -373,7 +373,8 @@ struct GuestWriteBackTests {
         try await guest(on: adbd, writeBack: recorder.writeBack).installReleaseApk(
             name: "Magisk.apk", open: { try FileChunkReader(contentsOf: url, capacity: ApkInstallOperation.chunkBytes) },
             update: { _ in })
-        #expect(recorder.requests.count == 1)
+        // Asked on a worker, which the step that called does not wait for.
+        #expect(await eventually { recorder.requests.count == 1 })
         #expect(recorder.requests.first?.installedBytes == UInt64(bytes(5).count))
     }
 
@@ -669,6 +670,45 @@ struct GuestWriteBackTests {
         #expect(gate.admit(run: second) == .outstanding)
         gate.finish(generation: next)
         #expect(gate.admit(run: second) != .outstanding)
+    }
+
+    /// A guest that has no Magisk app and cannot open anything: the step installs.
+    private struct GuestWithoutTheApp: GuestShell {
+        func run(_ command: String, limit: Duration) async throws -> GuestShellOutput {
+            GuestShellOutput(text: "", exitCode: 0)
+        }
+    }
+
+    @Test func aRootAppThePackageManagerAnsweredIsNotFailedByTheWaitForTheSync() async throws {
+        let held = HeldSync()
+        defer { held.letGo() }
+        let adbd = DiscardingAdbd()
+        defer { adbd.shutdown() }
+        // The sync outlasts the step's whole limit, as one that began late in it would.
+        let writeBack = GuestWriteBack(settle: held.settle, log: { _ in }, bound: .seconds(4))
+        let operations = try guest(on: adbd, writeBack: writeBack)
+        let apk = try temporaryFile(bytes(4, count: 120_001), name: "Magisk.apk")
+        defer { try? FileManager.default.removeItem(at: apk) }
+        let release = RootRelease(versionName: "v31.1", versionCode: 31_100, apkPath: "root/Magisk-v31.1.apk")
+        var state = RootState()
+        state.on = true
+        let outcome = await RootAppStep.run(
+            shell: GuestWithoutTheApp(), release: release, state: state, installing: {},
+            install: {
+                try await operations.installReleaseApk(
+                    name: "Magisk-v31.1.apk",
+                    open: { try FileChunkReader(contentsOf: apk, capacity: ApkInstallOperation.chunkBytes) },
+                    update: { _ in })
+            },
+            limit: .seconds(2), sleep: { _ in })
+        guard case let .installed(learned) = outcome else {
+            Issue.record("the installed app was reported as \(outcome)")
+            return
+        }
+        #expect(learned.appInstall?.installed == true)
+        // The guest was asked all the same, on a worker, and the step did not wait.
+        #expect(await eventually { held.calls == 1 })
+        #expect(held.finished == 0)
     }
 
     @Test func anInstallDoesNotWaitOnASyncThatDoesNotReturn() async throws {

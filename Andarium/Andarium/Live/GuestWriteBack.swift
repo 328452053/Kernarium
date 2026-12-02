@@ -161,6 +161,17 @@ nonisolated struct GuestWriteBack: Sendable {
         return report.value.map(Outcome.finished) ?? .staleRun
     }
 
+    /// Requests the sync on a worker and returns at once, for an action that
+    /// has a limit of its own and has already succeeded (the boot's Magisk app,
+    /// which `RootAppStep` bounds as a whole): the wait that `request` makes
+    /// would be counted against that limit, and an install the package manager
+    /// answered would be reported as a failure. The request is the run's own
+    /// all the same, and the run's one place for a sync still holds.
+    func requestWithoutWaiting(reason: String) {
+        let request = self
+        DispatchQueue.global(qos: .utility).async { request.request(reason: reason) }
+    }
+
     /// What the worker hands the action that waits for it.
     private nonisolated final class Report: @unchecked Sendable {
         private let lock = NSLock()
