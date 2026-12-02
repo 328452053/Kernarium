@@ -30,7 +30,8 @@ using kernarium::relay::Frame;
 using kernarium::relay::kDeadline;
 using kernarium::relay::kMaxFrame;
 using kernarium::relay::Profile;
-using namespace std::chrono_literals;
+using kernarium::relay::forwardPair;
+using kernarium::relay::pollTimeout;
 
 constexpr uint32_t kSystemUid = 1000;
 
@@ -86,14 +87,6 @@ bool failed(short events) {
     return (events & (POLLERR | POLLHUP | POLLNVAL | POLLRDHUP)) != 0;
 }
 
-int pollTimeout(Clock::time_point deadline) {
-    if (deadline == Clock::time_point::max()) {
-        return -1;
-    }
-    return static_cast<int>(std::max(0ms, std::chrono::ceil<std::chrono::milliseconds>(
-                                                deadline - Clock::now())).count());
-}
-
 void run(const Profile& profile, int unixListener, int hostListener) {
     unique_fd monitor;
     unique_fd host;
@@ -127,7 +120,9 @@ void run(const Profile& profile, int unixListener, int hostListener) {
         if (failed(polls[0].revents) || failed(polls[1].revents)) {
             return;
         }
-        if (Clock::now() >= deadline || failed(polls[2].revents) || failed(polls[3].revents)) {
+        if (Clock::now() >= deadline
+                || (paired && !forwardPair(polls[2], polls[3], toMonitor, toHost, POLLHUP | POLLRDHUP))
+                || (!paired && (failed(polls[2].revents) || failed(polls[3].revents)))) {
             reset();
             continue;
         }
@@ -150,12 +145,6 @@ void run(const Profile& profile, int unixListener, int hostListener) {
                 host = std::move(next);
                 continue;
             }
-        }
-        if (paired && (((polls[2].revents & POLLIN) && !toHost.read(monitor.get()))
-                || ((polls[3].revents & POLLIN) && !toMonitor.read(host.get()))
-                || ((polls[2].revents & POLLOUT) && !toMonitor.write(monitor.get()))
-                || ((polls[3].revents & POLLOUT) && !toHost.write(host.get())))) {
-            reset();
         }
     }
 }

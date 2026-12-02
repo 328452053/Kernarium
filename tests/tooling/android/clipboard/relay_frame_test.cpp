@@ -18,6 +18,43 @@ void require(bool condition, const char* message) {
     }
 }
 
+void hangup(bool complete, bool fromMonitor) {
+    using namespace kernarium::relay;
+    const Profile profile{5562, "", 1, 44, kMaxFrame};
+    Frame toHost(profile);
+    Frame toMonitor(profile);
+    int source[2]{}, destination[2]{};
+    require(socketpair(AF_UNIX, SOCK_STREAM, 0, source) == 0, "open final frame source");
+    require(socketpair(AF_UNIX, SOCK_STREAM, 0, destination) == 0, "open final frame destination");
+    const std::array<unsigned char, 48> frame{44, 0, 0, 0, 1, 18};
+    // Exercise a partly read header and body as well as POLLIN with POLLHUP.
+    require(send(source[0], frame.data(), 5, 0) == 5, "send part of final header");
+    const pollfd intake{source[1], POLLIN, POLLIN};
+    const pollfd peer{destination[1], 0, 0};
+    const auto pump = [&](const pollfd& in) {
+        return fromMonitor ? forwardPair(in, peer, toMonitor, toHost, POLLHUP)
+                : forwardPair(peer, in, toMonitor, toHost, POLLHUP);
+    };
+    require(pump(intake), "keep the partial header pending");
+    const ssize_t rest = complete ? 43 : 42;
+    require(send(source[0], frame.data() + 5, rest, 0) == rest, "send final data");
+    require(shutdown(source[0], SHUT_WR) == 0, "close the source's write leg");
+    const pollfd closed{source[1], POLLIN, POLLIN | POLLHUP};
+    require(!pump(closed), "close the pair after drain");
+    std::array<unsigned char, 48> received{};
+    const ssize_t got = recv(destination[0], received.data(), received.size(), MSG_DONTWAIT);
+    if (complete) {
+        require(got == 48 && received == frame, "complete final frame lost at hang-up");
+    } else {
+        require(got == -1 && (errno == EAGAIN || errno == EWOULDBLOCK),
+                "truncated final frame was forwarded");
+    }
+    close(source[0]);
+    close(source[1]);
+    close(destination[0]);
+    close(destination[1]);
+}
+
 }  // namespace
 
 int main() {
@@ -54,5 +91,8 @@ int main() {
 
     close(ends[1]);
     close(ends[0]);
-    std::puts("PASS clipboard relay framing");
+    hangup(true, true);
+    hangup(true, false);
+    hangup(false, true);
+    std::puts("PASS clipboard relay framing and final-frame drain");
 }

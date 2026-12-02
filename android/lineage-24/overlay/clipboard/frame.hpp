@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <poll.h>
 #include <sys/socket.h>
 
 #include <algorithm>
@@ -89,5 +90,61 @@ private:
     size_t size_ = profile_.header;
     Clock::time_point deadline_ = Clock::time_point::max();
 };
+
+inline int pollTimeout(Clock::time_point deadline) {
+    if (deadline == Clock::time_point::max()) {
+        return -1;
+    }
+    return static_cast<int>(std::max(std::chrono::milliseconds::zero(),
+            std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now())).count());
+}
+
+// G15/G17. A closed writer can still have a complete final STATE in the socket.
+// Drain only that leg, within the first pending frame's deadline and a single
+// close window. The caller resets the pair and wipes any incomplete frame.
+inline void drainClosedLeg(int source, int destination, Frame& frame) {
+    const auto deadline = std::min(frame.deadline(), Clock::now() + kDeadline);
+    while (Clock::now() < deadline) {
+        if (!frame.ready()) {
+            if (!frame.read(source)) {
+                return;
+            }
+            continue;
+        }
+        pollfd writable{destination, POLLOUT, 0};
+        const int result = poll(&writable, 1, pollTimeout(deadline));
+        if (result < 0 && errno == EINTR) {
+            continue;
+        }
+        if (result <= 0 || Clock::now() >= deadline
+                || (writable.revents & (POLLERR | POLLHUP | POLLNVAL))
+                || !frame.write(destination)) {
+            return;
+        }
+    }
+}
+
+inline bool forwardPair(const pollfd& monitor, const pollfd& host,
+                        Frame& toMonitor, Frame& toHost, short hangup) {
+    if ((monitor.revents | host.revents) & (POLLERR | POLLNVAL)) {
+        return false;
+    }
+    const bool monitorClosed = (monitor.revents & hangup) != 0;
+    const bool hostClosed = (host.revents & hangup) != 0;
+    if (monitorClosed || hostClosed) {
+        if (monitorClosed != hostClosed) {
+            if (monitorClosed) {
+                drainClosedLeg(monitor.fd, host.fd, toHost);
+            } else {
+                drainClosedLeg(host.fd, monitor.fd, toMonitor);
+            }
+        }
+        return false;
+    }
+    return (!(monitor.revents & POLLIN) || toHost.read(monitor.fd))
+            && (!(host.revents & POLLIN) || toMonitor.read(host.fd))
+            && (!(monitor.revents & POLLOUT) || toMonitor.write(monitor.fd))
+            && (!(host.revents & POLLOUT) || toHost.write(host.fd));
+}
 
 }  // namespace kernarium::relay
