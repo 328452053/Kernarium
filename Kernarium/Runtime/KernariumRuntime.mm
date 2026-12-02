@@ -18,6 +18,7 @@
 #include "KernariumImageJitReservation.hpp"
 #if DARWIN_UML_X86_64_USERSPACE_ONLY && DARWIN_UML_X86_64_JIT
 #include "cpu/x86_64/jit/jit_memory_preparation.hpp"
+#include "runtime/x86_jit_runtime.hpp"
 #endif
 #if KERNARIUM_RUNTIME_ANDROID_GUEST
 #include "KernariumIdentity.hpp"
@@ -3964,7 +3965,8 @@ int runtimePrepareJit(
         return KERNARIUM_RUNTIME_JIT_FAILED;
     if (!imageJitReservation.beginPreparation(bytes))
         return KERNARIUM_RUNTIME_JIT_OTHER_SETTINGS;
-    const auto answer = jit::prepare_jit_memory(budget, guestProcessorCount, perExecutor);
+    const auto answer = uml::runtime::x86_jit_prepare_memory(
+        budget, guestProcessorCount, perExecutor);
     // A rejected request may still own a mapping the debugger can touch.
     imageJitReservation.endPreparation(answer != jit::JitMemoryStatus::no_debugger &&
         answer != jit::JitMemoryStatus::unsupported && answer != jit::JitMemoryStatus::other_settings);
