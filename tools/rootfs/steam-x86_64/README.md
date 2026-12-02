@@ -90,6 +90,10 @@ tools/rootfs/steam-x86_64/accept-release.py --source PUBLISHED_DIRECTORY --insta
 tools/rootfs/steam-x86_64/stage-system-image.py
 ```
 
+When the image and its kernel are candidates together, pass the kernel
+candidate's descriptor with `--kernel-descriptor` to the publisher,
+verifier and `--print-acceptance`.
+
 [`image_release.py`](image_release.py) owns the manifest and the verifier;
 [`metadata/release-manifest.schema.json`](metadata/release-manifest.schema.json)
 describes the manifest, which records a candidate and the digest of every

@@ -491,6 +491,44 @@ class Publish(ReleaseCase):
         self.assertEqual(verified.returncode, 0, verified.stderr)
         self.assertIn("zstd3-1m", verified.stdout)
 
+    def test_the_command_line_qualifies_an_image_with_a_kernel_candidate(self) -> None:
+        kernel = self.root / "proposed-kernel.env"
+        kernel.write_text(fx.KERNEL_DESCRIPTOR.replace("order3-fix-x1", "kernel-candidate") +
+                          "UML_KERNEL_ARTIFACT_FAMILY='mainline-6.18'\n"
+                          "UML_KERNEL_ARTIFACT_SLICE='x86_64'\n"
+                          "UML_KERNEL_ARTIFACT_PAGE_SIZE=4096\n")
+
+        def run(tool: str, *arguments: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                [sys.executable, "-B", str(PRODUCER / tool), "--repository", str(self.repo), *arguments],
+                check=False, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30)
+
+        proposal = ("--kernel-descriptor", str(kernel))
+        published = run("publish-release.py", "--candidate", str(self.fixture.candidate),
+                        "--variant", "zstd15-64k", "--release-id", "cli-candidate",
+                        "--release-root", str(self.fixture.release_root), *proposal)
+        self.assertEqual(published.returncode, 0, published.stderr)
+        release = self.fixture.release_root / "deckarium-debian13-x86_64-4k-cli-candidate"
+        self.assertEqual(self.manifest_of(release)["kernel"]["release_id"], "kernel-candidate")
+
+        rejected = run("verify-release.py", "--release", str(release))
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertIn("kernel identity differs", rejected.stderr)
+        verified = run("verify-release.py", "--release", str(release), *proposal)
+        self.assertEqual(verified.returncode, 0, verified.stderr)
+        printed = run("accept-release.py", "--source", str(release), "--print-acceptance", *proposal)
+        self.assertEqual(printed.returncode, 0, printed.stderr)
+        acceptance = self.root / "proposed-release.env"
+        acceptance.write_text(printed.stdout)
+        verified = run("verify-release.py", "--release", str(release), "--acceptance", str(acceptance))
+        self.assertEqual(verified.returncode, 0, verified.stderr)
+
+        kernel.write_text(kernel.read_text().replace("SLICE='x86_64'", "SLICE='arm64'"))
+        rejected = run("verify-release.py", "--release", str(release), *proposal)
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertIn("mainline x86_64 4 KiB slice", rejected.stderr)
+        self.assertEqual((self.repo / image_release.KERNEL_DESCRIPTOR).read_text(), fx.KERNEL_DESCRIPTOR)
+
 
 class Verify(ReleaseCase):
     def setUp(self) -> None:

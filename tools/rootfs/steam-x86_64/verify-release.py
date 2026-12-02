@@ -23,12 +23,15 @@ import image_release as release  # noqa: E402
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--release", required=True, type=Path, help="the release directory")
-    parser.add_argument("--acceptance", type=Path,
-                        help="an accepted-release.env to check against instead of the tracked tree")
+    descriptors = parser.add_mutually_exclusive_group()
+    descriptors.add_argument("--acceptance", type=Path,
+                             help="an accepted-release.env to check against instead of the tracked tree")
+    descriptors.add_argument("--kernel-descriptor", type=Path, help="descriptor of the x86-64 kernel candidate")
     parser.add_argument("--repository", type=Path, default=release.REPOSITORY)
     arguments = parser.parse_args(argv)
     manifest = release.verify_release(
-        arguments.release.resolve(), arguments.repository.resolve(), descriptor=arguments.acceptance)
+        arguments.release.resolve(), arguments.repository.resolve(), descriptor=arguments.acceptance,
+        kernel_descriptor=arguments.kernel_descriptor)
     print(f"verified Deckarium image release {manifest['release_id']} "
           f"({manifest['image']['compression']['variant']}, installer {manifest['installer']['member_sha256'][:12]})")
     return 0
