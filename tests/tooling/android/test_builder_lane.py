@@ -9124,6 +9124,53 @@ def added_text(patch: Path) -> str:
     )
 
 
+def java_method(text: str, signature: str) -> str:
+    """The text of the method that starts with signature, up to the brace that closes it at four spaces."""
+    start = text.find(signature)
+    if start < 0:
+        return ""
+    end = text.find("\n    }\n", start)
+    return text[start:end] if end >= 0 else ""
+
+
+def secondary_zygote_bring_up_problems(zygote: str) -> list[str]:
+    """What is wrong with how the first connection to the secondary zygote is made and published: the connection
+    is preloaded before it is published whoever claimed it, a failure of any command of the settings replay ends
+    that session, and one time budget runs from the connection to the publication."""
+    problems: list[str] = []
+    connect = java_method(zygote, "private boolean connectToSecondaryZygote(")
+    replay = java_method(zygote, "private void initializeSecondaryZygote(")
+    send = java_method(zygote, "private static void sendReplayedCommand(")
+    if not connect or not replay or not send:
+        return ["the topics lack the bring-up of the secondary zygote (connect, replay, send of one command)"]
+    # Preload before publication, for a launch as for the package preloader: the statement is not conditional.
+    preload = re.search(r"^\s*preloadDefault\(state, timeLeftMs\(deadline\)\);", connect, re.M)
+    publish = connect.find("secondaryZygoteState = state;")
+    if not preload or publish < 0 or preload.start() > publish:
+        problems.append("the first connection is not preloaded, unconditionally, before it is published")
+    if re.search(r"boolean preload\b", zygote):
+        problems.append("the bring-up takes a preload flag, so a launch that claims it skips the preload")
+    # No swallowed failure: the stock helpers catch an I/O failure and return, and a late reply is then read
+    # as the answer to the next command.
+    for helper in ("maybeSetApiDenylistExemptions(", "maybeSetHiddenApiAccessLogSampleRate(",
+                   "maybeSetHiddenApiAccessStatslogSampleRate(", "catch (IOException"):
+        if helper in replay or helper in send:
+            problems.append(f"the settings replay uses {helper}, which does not end the session on a failure")
+    if replay.count("sendReplayedCommand(") < 5 or "readInt()" not in send:
+        problems.append("the settings replay does not send each command and read its reply itself")
+    # One time budget from the connection to the publication.
+    if connect.count("timeLeftMs(deadline)") < 2:
+        problems.append("the ABI query and the preload do not draw from the time left until the deadline")
+    if "Math.min(timeLeftMs(deadline), secondaryZygoteSettingsTimeoutMs())" not in send:
+        problems.append("a settings read gets a time of its own, not what is left of the one budget")
+    if "setSoTimeout(secondaryZygoteSettingsTimeoutMs())" in zygote:
+        problems.append("a socket timeout is set to a fresh settings timeout")
+    if not re.search(r"if \(SystemClock\.elapsedRealtime\(\) >= deadline\) \{\s*throw new IOException\([^;]*\);\s*\}"
+                     r"\s*secondaryZygoteState = state;", connect):
+        problems.append("the connection is published without looking at the deadline again")
+    return problems
+
+
 def on_demand_zygote_problems(zygote: str, webview: str, init: str, init_patch: str) -> list[str]:
     """What is wrong with the added text of the topics that start the secondary zygote when a package needs
     it: system_server asks init by property on every attempt and waits for the zygote without the zygote lock
@@ -9172,6 +9219,7 @@ def on_demand_zygote_problems(zygote: str, webview: str, init: str, init_patch: 
     for name in ("sys.zygote_secondary.on_demand", "sys.zygote_secondary.start"):
         if name not in zygote or name not in init:
             problems.append(f"system_server and init do not both name {name}")
+    problems += secondary_zygote_bring_up_problems(zygote)
     return problems
 
 
@@ -9205,6 +9253,25 @@ def verify_on_demand_zygote_topics(android_root: Path) -> None:
          (zygote, webview.replace("key.equals(mSecondaryRelroProvider)", "false"), init, init_patch)),
         ("a timeout read in a static initializer",
          (zygote + "\nprivate static final int WAIT_MS =\n        ZYGOTE_CONNECT_TIMEOUT_MS * Build.HW_TIMEOUT_MULTIPLIER;\n",
+          webview, init, init_patch)),
+        ("a first connection that is published before the preload",
+         (zygote.replace("preloadDefault(state, timeLeftMs(deadline));", ""), webview, init, init_patch)),
+        ("a preload that only the package preloader makes",
+         (zygote.replace("preloadDefault(state, timeLeftMs(deadline));",
+                         "final boolean preloaded = preload && preloadDefault(state, timeLeftMs(deadline));"),
+          webview, init, init_patch)),
+        ("a settings replay that swallows a failed reply",
+         (zygote.replace("if (mHiddenApiAccessLogSampleRate != -1) {",
+                         "maybeSetHiddenApiAccessLogSampleRate(state);\n            if (mHiddenApiAccessLogSampleRate != -1) {"),
+          webview, init, init_patch)),
+        ("a settings read with a fresh timeout of its own",
+         (zygote.replace("Math.min(timeLeftMs(deadline), secondaryZygoteSettingsTimeoutMs())",
+                         "secondaryZygoteSettingsTimeoutMs()"), webview, init, init_patch)),
+        ("a preload with a time of its own",
+         (zygote.replace("preloadDefault(state, timeLeftMs(deadline));", "preloadDefault(state, 10000);"),
+          webview, init, init_patch)),
+        ("a connection published past the deadline",
+         (zygote.replace('throw new IOException("The secondary zygote was not ready in time");', ""),
           webview, init, init_patch)),
         ("a zygote that init starts at boot", (zygote, webview, init.replace("disabled", ""), init_patch)),
         ("a request that init never resets",
