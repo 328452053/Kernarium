@@ -78,7 +78,32 @@ check_base_commands()
 case "$sums_directory" in
 	''|.|..|*[!a-zA-Z0-9._-]*) fail 'invalid index sums directory' ;;
 esac
-verify_indexes='CDPATH= cd -- "$1/var/lib/apt/lists" && sha256sum --check --strict -- "$1/../'"$sums_directory"'/debian-inrelease.sha256"'
+verify_indexes='{
+	index_error()
+	{
+		printf "%s\n" "prepare-base.sh: $*" >&2
+		exit 1
+	}
+	sums="$1/../'"$sums_directory"'/debian-inrelease.sha256"
+	[ -f "$sums" ] && [ ! -L "$sums" ] || index_error "unsafe APT checksum file: $sums"
+	CDPATH= cd -- "$1/var/lib/apt/lists" || index_error "cannot open APT lists"
+	listed=$(sed "s/^[0-9a-f]\{64\}  //" "$sums" | LC_ALL=C sort)
+	newline="
+"
+	present=
+	for name in *Release* .*Release*; do
+		[ -e "$name" ] || [ -L "$name" ] || continue
+		[ -f "$name" ] && [ ! -L "$name" ] || index_error "unsafe APT Release file: $name"
+		case "$name" in
+			*"$newline"*) index_error "APT Release filename contains a newline" ;;
+		esac
+		present="$present$name$newline"
+	done
+	present=$(printf "%s" "$present" | LC_ALL=C sort)
+	[ -n "$listed" ] && [ "$listed" = "$present" ] ||
+		index_error "APT Release files differ from their checksum list (expected: $listed, found: $present)"
+	sha256sum --check --strict -- "$sums"
+}'
 
 # The base root is kept once built, for this policy, so a failure in the
 # builder does not repeat the base's download and installation.

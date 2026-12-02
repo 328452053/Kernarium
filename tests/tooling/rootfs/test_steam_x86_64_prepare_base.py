@@ -33,6 +33,8 @@ SOURCES = ["deb [check-valid-until=no] http://snapshot.test/debian/ trixie main"
            "deb [check-valid-until=no] http://snapshot.test/debian/ trixie-backports main"]
 INDEX_NAME = "snapshot.test_debian_dists_trixie_InRelease"
 INDEX_CONTENT = b"pinned index\n"
+EXTRA_INRELEASE = "extra.test_debian_dists_trixie_InRelease"
+EXTRA_RELEASE = "extra.test_debian_dists_trixie_Release"
 # What the base root must provide, as the script's own check lists it.
 COMMANDS = ("agetty blkid e2fsck getent ldconfig ldd locale-gen mkfs.ext4 mount mountpoint passwd pgrep "
             "python3 runuser sudo systemctl timeout udevadm useradd usermod").split()
@@ -91,6 +93,12 @@ case "$STUB_BAD_INDEX" in
   *) printf '%s\\n' 'pinned index' ;;
 esac > "var/lib/apt/lists/$STUB_INDEX_NAME.partial"
 mv "var/lib/apt/lists/$STUB_INDEX_NAME.partial" "var/lib/apt/lists/$STUB_INDEX_NAME"
+case "$STUB_BAD_INDEX" in
+  "extra-$STUB_PHASE") : > "var/lib/apt/lists/$STUB_EXTRA_INDEX" ;;
+  "linked-$STUB_PHASE")
+    rm "var/lib/apt/lists/$STUB_INDEX_NAME"
+    ln -s "$STUB_INDEX_TARGET" "var/lib/apt/lists/$STUB_INDEX_NAME" ;;
+esac
 """,
     "chroot": """#!/bin/sh
 shift
@@ -136,6 +144,8 @@ class PrepareBase(unittest.TestCase):
         self.bin = work / "bin"
         self.inputs = work / "inputs"
         self.log = work / "stub.log"
+        self.index_target = work / "matching-index"
+        self.index_target.write_bytes(INDEX_CONTENT)
         for path in (self.kit, self.bin, self.inputs):
             path.mkdir()
         self.index_sums = self.inputs / ".inrelease-test"
@@ -158,12 +168,13 @@ class PrepareBase(unittest.TestCase):
             f"{hashlib.sha256(INDEX_CONTENT).hexdigest()}  {INDEX_NAME}\n")
 
     def run_script(self, *, resolv: str = "dangling", policy: str = POLICY, fail: str = "",
-                   omit: str = "", bad_index: str = "") -> subprocess.CompletedProcess:
+                   omit: str = "", bad_index: str = "", extra_index: str = EXTRA_RELEASE) -> subprocess.CompletedProcess:
         environment = dict(os.environ)
         environment.update(
             PATH=f"{self.bin}{os.pathsep}{environment['PATH']}", REAL_TAR=shutil.which("tar") or "tar",
             STUB_LOG=str(self.log), STUB_RESOLV=resolv, STUB_FAIL=fail, STUB_OMIT=omit,
             STUB_BAD_INDEX=bad_index, STUB_INDEX_NAME=INDEX_NAME,
+            STUB_EXTRA_INDEX=extra_index, STUB_INDEX_TARGET=str(self.index_target),
             STUB_COMMANDS=" ".join(COMMANDS))
         return subprocess.run(["bash", str(self.kit / SCRIPT.name), str(self.inputs), policy,
                                self.index_sums.name, str(self.resolver)],
@@ -250,6 +261,49 @@ class PrepareBase(unittest.TestCase):
                 self.assertFalse(any(line.startswith("run ") and "apt-get install" in line
                                      for line in self.log_lines()))
                 self.assertFalse((self.inputs / "builder.tar.zst").exists())
+
+    def test_an_extra_release_file_refuses_packages(self) -> None:
+        for phase, extra in (("base", EXTRA_INRELEASE), ("builder", EXTRA_RELEASE)):
+            with self.subTest(phase=phase):
+                self.fresh_inputs()
+                result = self.run_script(bad_index=f"extra-{phase}", extra_index=extra)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("APT Release files differ from their checksum list", result.stderr)
+                self.assertIn(extra, result.stderr)
+                self.assertFalse(any(line.startswith("run ") and "apt-get install" in line
+                                     for line in self.log_lines()))
+                if phase == "base":
+                    self.assertNotIn("install base", self.log_lines())
+
+    def test_a_linked_pinned_index_refuses_packages_even_with_matching_bytes(self) -> None:
+        for phase in ("base", "builder"):
+            with self.subTest(phase=phase):
+                self.fresh_inputs()
+                result = self.run_script(bad_index=f"linked-{phase}")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"unsafe APT Release file: {INDEX_NAME}", result.stderr)
+                self.assertFalse(any(line.startswith("run ") and "apt-get install" in line
+                                     for line in self.log_lines()))
+                if phase == "base":
+                    self.assertNotIn("install base", self.log_lines())
+
+    def test_a_linked_index_checksum_file_is_refused(self) -> None:
+        sums = self.index_sums / "debian-inrelease.sha256"
+        target = sums.rename(self.index_target.with_name("retained-index-sums"))
+        sums.symlink_to(target)
+        result = self.run_script()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unsafe APT checksum file", result.stderr)
+        self.assertNotIn("install base", self.log_lines())
+
+    def test_a_bare_release_filename_cannot_vouch_for_an_index(self) -> None:
+        sums = self.index_sums / "debian-inrelease.sha256"
+        with sums.open("a") as output:
+            output.write(f"{EXTRA_RELEASE}\n")
+        result = self.run_script(bad_index="extra-base")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("improperly formatted", result.stderr)
+        self.assertNotIn("install base", self.log_lines())
 
     def test_a_failed_builder_keeps_the_base_for_the_next_run(self) -> None:
         result = self.run_script(fail="apt-get install")

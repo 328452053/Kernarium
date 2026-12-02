@@ -50,6 +50,8 @@ network, and reports what is missing.
 The lock pins each Debian suite's signed `InRelease` by SHA-256.
 `prepare-inputs.py` requires APT to verify the signatures and checks the
 indexes APT acquired against those digests before either root installs packages.
+The checksum record and its listed Release files must be regular files, and
+the APT list directory must contain exactly those Release files.
 Successful preparation atomically replaces the cached index checksum record.
 
 ## Build
