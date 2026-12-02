@@ -11696,7 +11696,11 @@ def verify_safe_mode(android_root: Path) -> None:
             fail(f"{path.relative_to(android_root)} sets ro.sys.safemode, which only kernarium_safe_mode.rc may")
     # The manifest names the option the image takes through this file.
     common = load_tool(android_root / "tools/release_common.py")
-    if common.BOOT_OPTION_ENTRIES != {"safe_mode": verifier.SAFE_MODE_RC, "bluetooth": verifier.BLUETOOTH_BINARY}:
+    if common.BOOT_OPTION_ENTRIES != {
+            "safe_mode": verifier.SAFE_MODE_RC,
+            "bluetooth": verifier.BLUETOOTH_BINARY,
+            "clipboard": verifier.CLIP_INIT_RC,
+    }:
         fail("release_common names a boot option for another file than the verifier requires")
 
 
