@@ -347,8 +347,9 @@ publication; device providers are independent (only GPU depends on
 `UML_BUILD_GPU`). Disabled rings drop request buffers and reset devices with
 deferred requests unless the device opts to keep them
 (`keepsDeferredRequestsWhileDisabled()`: GPU, video, camera), delivering
-completions in order on re-enable; `GET_FEATURES` after teardown resets such
-devices and retires disabled rings. Synchronous backend-request waits use a
+completions in order on re-enable; a device whose ring resumes is told
+(`ringEnabledAgain()`: the stylus leads with its neutral report);
+`GET_FEATURES` after teardown resets such devices and retires disabled rings. Synchronous backend-request waits use a
 bounded poll budget (`backendAcknowledgementBound` in
 `device/vhost_user/vhost_user_server.hpp`); GPU queue-call notifications stay
 non-blocking so renderer timers keep running.

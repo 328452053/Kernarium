@@ -18,6 +18,7 @@ keyboard layouts and settings to them (`virtio_input_device.cpp`):
 | hardware keyboard | 0003 | Kernarium Hardware Keyboard | `kernarium-hardware-keyboard-0` |
 | mouse | 0004 | Kernarium Mouse | `kernarium-mouse-0` |
 | pointer | 0005 | Kernarium Pointer | `kernarium-pointer-0` |
+| stylus | 0006 | Kernarium Stylus | `kernarium-stylus-0` |
 
 - The pointer is the mouse's absolute half (`BTN_TOOL_MOUSE` with absolute
   positions scaled uniformly onto the display); the hardware keyboard maps HID
@@ -27,6 +28,32 @@ keyboard layouts and settings to them (`virtio_input_device.cpp`):
   (`EventQueue::setSwitch`), reporting it first and after every reset as
   Android's hardware camera privacy switch
   ([`darwin/device/camera`](../camera/README.md)).
+
+## Stylus
+
+The stylus is a direct pen tablet (`INPUT_PROP_DIRECT`): `BTN_TOOL_PEN` and
+`BTN_TOOL_RUBBER`, `BTN_TOUCH`, `BTN_STYLUS`, a position over the touchscreen's
+range, pressure, tilt and hover distance. A run has it only when its boot
+request asks (`kernarium_runtime_boot.stylus`, runtime API 58), and it is the
+last device a run appends, so no other device's index moves. A run without it
+keeps its device list, kernel command line and device configurations
+unchanged.
+
+- `kernarium_runtime_send_stylus` turns each sample into one whole report
+  (`virtio/stylus.hpp` states the encoding); it keeps no state, never wakes a
+  suspended guest, and does nothing before the guest runs or without the flag.
+  A contact always carries exactly one tool, and a lift ends the tool, the tip
+  and the button together.
+- The queue starts with a neutral report (every key up, pressure and distance
+  0), and leads with it again after every reset and every resumed ring
+  (`VhostUserDevice::ringEnabledAgain`), so a contact the guest held when its
+  state was lost does not stay down. Overflow drops a report whole and
+  releases what the guest holds (`HeldInput`).
+- Android classifies the device as an internal direct touchscreen with a
+  stylus, so its own rule applies: finger input in a window is dropped while
+  the stylus hovers or touches there. A Linux guest's libinput sees a tablet
+  tool; it reports no tip at a raw pressure of 40 or less, and takes a hover
+  that stops moving for 50 ms as the tool leaving.
 
 ## Connected state
 
@@ -58,7 +85,15 @@ pointer are plugged together as one mouse to Android.
 Andarium input device set, auto-plugging keyboard/mouse on first input and
 logging state changes to stderr (`hardware_input_bridge.hpp`).
 
+`--input-script=PATH` exists only in the `-input-test` launchers (CMake
+`UML_STYLUS_TEST_LAUNCHERS`); it drives the stylus and the touchscreen from a
+timed script that restarts when `PATH.start` is written (`virtio/script.hpp`
+states the grammar). The product launchers refuse it.
+
 ## Testing
 
-`ctest -R '^virtio-input-'` (unit), `run_launcher_refusals.py` (launcher option
-checks), and `guest-hardware-input` (integration).
+`ctest -R '^virtio-input-'` and `kernarium-stylus` (unit),
+`run_launcher_refusals.py` (launcher option checks), and `guest-hardware-input`
+(integration). The host's handling of an Apple Pencil in a real guest is the
+opt-in hosted suite `AndariumTests/StylusGuestTests`
+(`ANDARIUM_STYLUS_TESTS=1`, Debug builds).

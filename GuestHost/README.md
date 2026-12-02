@@ -72,6 +72,17 @@ team IDs.
   and on-screen text path. Pointer touches remain mouse or finger for their
   lifetime, the system pointer hides only over the display, and focus/scene
   loss releases all held keys and buttons.
+- **Apple Pencil.** An application that supplies a `GuestStylusState`
+  (`GuestStylusRuntime.swift`; Kernarium on iPads, Andarium when the host has a
+  stylus device) routes the Pencil's touch, hover, double tap and squeeze to
+  the guest's stylus (`send_stylus`,
+  [`darwin/device/input/README.md`](../darwin/device/input/README.md#stylus));
+  fingers stay touches. One view owns the Pencil at a time, and a lost owner,
+  pause, resign or display change ends what it held with the neutral report.
+  The state machine is `Core/Sources/GuestHostCore/GuestStylus.swift`. Debug
+  builds can feed it from a timed script (`KERNARIUM_STYLUS_SCRIPT`,
+  `GuestStylusScriptSource.swift`) for Simulator and device checks; Release
+  builds contain none of it.
 - **Boundaries and build settings.** Files here depend only on system
   frameworks and the runtime header, never on application views, settings or
   product text. Both applications must keep matching Swift settings (Swift 5
