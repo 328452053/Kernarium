@@ -74,7 +74,7 @@ extension ClipboardHost {
         // A baseCount of none here counts as unknown.
         if baseCount == .none { baseCount = .unknown }
         phase = .syncing(markN)
-        trace("P-mark", Int64(markN))
+        trace("P-mark", id: markN)
     }
 
     /// The coalescer of H11: H11a and H11w, or H11b. Returns whether it did anything.
@@ -103,7 +103,7 @@ extension ClipboardHost {
         iosMark = ownWriteCount
         lastWriteSensitive = sensitive
         lastWriteTime = env.now
-        trace("H11w", Int64(staged.report.seq))
+        trace("H11w", id: staged.report.seq)
         return true
     }
 
@@ -235,7 +235,7 @@ extension ClipboardHost {
             .set(
                 epoch: epoch, session: session ?? 0, id: lastIssued, body: body,
                 basedOn: origin == .key ? androidSeq : nil))
-        trace("P-sendSet", Int64(lastIssued))
+        trace("P-sendSet", id: lastIssued)
     }
 
     /// P-startTap.

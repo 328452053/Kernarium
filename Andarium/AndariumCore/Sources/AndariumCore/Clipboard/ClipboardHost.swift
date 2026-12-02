@@ -271,6 +271,11 @@ public final class ClipboardHost {
         env.trace(line)
     }
 
+    /// A wire identifier, which is any 64-bit pattern the guest sends: formatted as the unsigned number it is.
+    func trace(_ row: String, id: UInt64) {
+        env.trace("\(row) \(id)")
+    }
+
     // MARK: Time
 
     /// The earliest moment a deadline or the coalescer is due, for the
@@ -669,22 +674,22 @@ public final class ClipboardHost {
     func receive(_ report: Report) {
         // H9r: the one release of a deferred NOTICE.
         if report.kind == .clip, report.release, report.seq == androidSeq, deferred == report.seq {
-            trace("H9r", Int64(report.seq))
+            trace("H9r", id: report.seq)
             release(report, live: isLive)
             return
         }
         // H9a: not newer than what the host holds.
         guard report.seq > androidSeq else {
-            trace("H9a", Int64(report.seq))
+            trace("H9a", id: report.seq)
             return
         }
         if set != nil {
             // H9b: held until the SET is answered.
-            trace("H9b", Int64(report.seq))
+            trace("H9b", id: report.seq)
             if held == nil || report.seq > held!.seq || releases(held, with: report) { held = report }
         } else {
             // H9c.
-            trace("H9c", Int64(report.seq))
+            trace("H9c", id: report.seq)
             apply(report, live: isLive)
         }
     }
@@ -713,7 +718,7 @@ public final class ClipboardHost {
         let origin = current.origin
         if frame.flags.contains(.applied) {
             // H12a.
-            trace("H12a", Int64(frame.ref))
+            trace("H12a", id: frame.ref)
             if frame.id > androidSeq {
                 androidSeq = frame.id
                 androidState = .text
@@ -734,14 +739,14 @@ public final class ClipboardHost {
             }
         } else if frame.reason == .newer, gesture != nil {
             // H13n: Android holds something newer; its report is held (H9b) or follows.
-            trace("H13n", Int64(frame.ref))
+            trace("H13n", id: frame.ref)
             applyHeld()
             set = nil
             injecting = gesture
             inject() // H12b
         } else {
             // H13.
-            trace("H13", Int64(frame.ref))
+            trace("H13", id: frame.ref)
             if gesture != nil { failed() }
             if origin.isControl { failed() } // C3 (refused)
             applyHeld()
@@ -771,7 +776,7 @@ public final class ClipboardHost {
             return
         }
         // H14.
-        trace("H14", Int64(frame.ref))
+        trace("H14", id: frame.ref)
         let c = count()
         if let base = baseCount.count, c == base || !env.pasteboardHasItems {
             if let staged = pending, staged.report.seq == androidSeq,

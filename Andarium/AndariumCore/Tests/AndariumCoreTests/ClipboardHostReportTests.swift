@@ -10,6 +10,37 @@ import Testing
 /// return (H16, H17, H18).
 @MainActor
 struct ClipboardHostReportTests {
+    // MARK: Wire identifiers in the trace
+
+    /// A sequence is any 64-bit number the guest sends, and the trace shows it as the unsigned number it is: a
+    /// signed conversion of one with its top bit set would trap the host.
+    @Test func aSequenceWithTheTopBitSetIsTracedUnsignedAtEveryRowThatNamesIt() {
+        let kit = ClipboardKit()
+        let epoch = kit.guest.epoch
+        let session = kit.guest.session
+        let seq: UInt64 = 1 << 63
+        // H9c, then H11w when the write comes due.
+        kit.host.received(.clip(epoch: epoch, session: session, seq: seq, body: .init(plain: "far ahead"), flags: []))
+        kit.settle()
+        #expect(kit.env.text == "far ahead")
+        #expect(kit.host.androidSeq == seq)
+        // H9a: the same sequence again is not newer.
+        kit.host.received(.clip(epoch: epoch, session: session, seq: seq, body: .init(plain: "again"), flags: []))
+        // H9b: the next one arrives while a SET is open.
+        kit.env.copyElsewhere("typed on the phone")
+        _ = kit.keyDown(ClipboardKit.command)
+        _ = kit.keyDown(ClipboardKit.v)
+        kit.host.paste()
+        #expect(kit.host.set != nil)
+        kit.host.received(
+            .clip(epoch: epoch, session: session, seq: UInt64.max, body: .init(plain: "last"), flags: []))
+        let expected = ["H9c \(seq)", "H11w \(seq)", "H9a \(seq)", "H9b \(UInt64.max)"]
+        for line in expected {
+            #expect(kit.env.traces.contains(line), "\(line) is in the trace")
+        }
+        #expect(!kit.env.traces.contains { $0.contains(" -") }, "no row shows a negative number")
+    }
+
     // MARK: H9c, H11a and H11w
 
     @Test func anAndroidCopyIsWrittenToThePasteboardAsOneItem() {
