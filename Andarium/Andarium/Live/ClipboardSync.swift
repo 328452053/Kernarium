@@ -99,8 +99,8 @@ final class ClipboardSync: GuestKeyGate, ClipboardPasting {
     private static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "Andarium", category: "clipboard")
 
     /// Called for a paste that could not be made (K8) and for a tap that was confirmed (C3).
-    var pasteFailed: (() -> Void)?
-    var pasteConfirmed: (() -> Void)?
+    var pasteFailed: (@MainActor () -> Void)?
+    var pasteConfirmed: (@MainActor () -> Void)?
 
     private(set) var host: ClipboardHost!
     private let bridge: Bridge

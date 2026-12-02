@@ -4225,6 +4225,29 @@
         }
       }
     },
+    "Copied to Android." : {
+      "comment" : "Short notice over Android after the Paste button in Settings sent this device’s text to Android’s clipboard. A one-line sentence.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidにコピーしました。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已拷贝到Android。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已拷貝到Android。"
+          }
+        }
+      }
+    },
     "Copy and paste text between Android and this device." : {
       "localizations" : {
         "ja" : {
@@ -4441,6 +4464,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "無法打開此檔案夾"
+          }
+        }
+      }
+    },
+    "Couldn’t paste into Android." : {
+      "comment" : "Short notice over Android when a paste from this device could not be made. A one-line sentence.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidにペーストできませんでした。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法粘贴到Android。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法貼上到Android。"
           }
         }
       }

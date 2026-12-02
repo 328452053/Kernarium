@@ -1931,6 +1931,9 @@ final class LiveRuntime: RuntimeDriver {
         clipboard = sync
         keyboardMouse.input.gate = sync
         model?.clipboardPaste = sync
+        // A paste that fails, and a tap of the control that went through, are said over the session.
+        sync.pasteFailed = { [weak model] in model?.clipboardPasteFailed() }
+        sync.pasteConfirmed = { [weak model] in model?.clipboardPasteSent() }
         // H0a, before Android boots.
         sync.guestWillStart()
         sync.setGuestPaused(!pause.guestCanBeAsked)
@@ -1943,6 +1946,10 @@ final class LiveRuntime: RuntimeDriver {
     /// Paste control are gone.
     private func endClipboard() {
         guard let sync = clipboard else { return }
+        // The end of a run says nothing of a paste it took away.
+        sync.pasteFailed = nil
+        sync.pasteConfirmed = nil
+        model?.endClipboardNotice()
         // H5, and the keys the bridge held are let go before the gate leaves.
         sync.guestDidStop()
         keyboardMouse.input.gate = nil

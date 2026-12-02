@@ -150,6 +150,40 @@ final class ClipboardRunTests {
         await finish(rig, run)
     }
 
+    // MARK: What the person is told
+
+    /// A paste that cannot be made and a tap that went through each reach the model as one notice; the run's end
+    /// takes it away without one of its own.
+    @Test func aRefusedPasteAndAConfirmedTapEachShowOneNoticeAndTheEndOfTheRunShowsNone() async throws {
+        let rig = try rig()
+        let run = Run()
+        let pace = ClipboardNoticePace()
+        pace.attach(to: rig.model)
+        try await begin(rig, run)
+        let paste = try #require(rig.model.clipboardPaste)
+        // Before Android has booted the bridge is not live: a tap has no load and fails (K8).
+        #expect(paste.pasteControlActivated() == nil)
+        #expect(rig.model.clipboardNotice == .failed)
+        #expect(pace.told == [ClipboardWords.pasteFailed])
+        completeBoot(rig)
+        rig.sync.sync.didBecomeActive()
+        rig.sync.sync.gateResponderChanged(true)
+        rig.sync.connect()
+        let tap = try #require(paste.pasteControlActivated())
+        paste.pasteControlLoaded(tapNo: tap, body: ClipboardFrame.Body(plain: "tapped"))
+        rig.sync.pump()
+        #expect(rig.sync.guest.appliedSets == [ClipboardFrame.Body(plain: "tapped")])
+        #expect(rig.model.clipboardNotice == .sent)
+        #expect(pace.told == [ClipboardWords.pasteFailed, ClipboardWords.pasteSent], "one notice for each outcome")
+        // A tap whose text is still loading when the run ends fails with the run (H5), and says nothing.
+        let loading = try #require(paste.pasteControlActivated())
+        paste.pasteControlLoading { }
+        #expect(loading != tap)
+        await finish(rig, run)
+        #expect(rig.model.clipboardNotice == nil, "the run is over and takes the notice with it")
+        #expect(pace.told.count == 2, "the end of the run says nothing about a paste it took away")
+    }
+
     // MARK: The guest's life
 
     @Test func theSessionStartsWithTheGuestConnectsAfterBootAndStartsAgainAtARestart() async throws {

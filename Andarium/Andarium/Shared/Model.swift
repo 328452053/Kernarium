@@ -1314,6 +1314,13 @@ final class AppModel {
     /// The moment the notice judges time by; a test sets its own.
     @ObservationIgnored var locationNoticeClock: @MainActor () -> ContinuousClock.Instant = { .now }
     @ObservationIgnored var locationNoticeWake: Task<Void, Never>?
+    /// The notice over the session about a paste (`ClipboardNotice.swift`), or nil.
+    var clipboardNotice: ClipboardNotice?
+    /// Waits out the time the clipboard notice stays; a test paces it by hand.
+    @ObservationIgnored var clipboardNoticeSleep: @MainActor (Duration) async -> Void = { duration in
+        try? await Task.sleep(for: duration)
+    }
+    @ObservationIgnored var clipboardNoticeExpiry: Task<Void, Never>?
     /// The question about a permission the person is being asked, if any.
     var permissionPrompt: PermissionPrompt?
     /// The person went to Settings to allow the microphone: when Andarium is
@@ -2717,6 +2724,7 @@ final class AppModel {
         cameraNoticeExpiry = nil
         cameraNotice.runEnded()
         endLocationRun()
+        endClipboardNotice()
         // The boot that was told Android's shape is over: nothing it told stands. It counts as not completed for the
         // next start (`edgesBootMarker`), unless the host would not give the guest its memory: the guest never ran
         // it. A start that failed before the guest ran armed nothing, and leaves what an earlier boot owes alone.
