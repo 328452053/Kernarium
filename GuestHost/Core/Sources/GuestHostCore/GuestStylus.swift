@@ -152,9 +152,23 @@ public final class GuestStylusState {
     /// A force of exactly 0 with a positive maximum is an unknown force until
     /// a non-zero one has been seen in the run.
     private var sawForce = false
+    /// When the last report went out, on the clock below: the guest stamps a
+    /// report as it arrives.
+    private var lastReport = -Double.infinity
+    private let clock: () -> Double
 
-    public init(sink: @escaping Sink) {
+    /// Seconds. A lift takes its own point as a last contact sample before the
+    /// release only when the last report went out this long before: UIKit often
+    /// delivers touchesEnded in the turn of the last touchesMoved, and the
+    /// guest would stamp that sample and the release microseconds apart and
+    /// read a fling from a pen at rest. Half a 120 Hz frame sorts the lifts
+    /// of that turn from the ones a frame or more later.
+    public static let liftSampleSpacing: Double = 0.004
+
+    /// `clock` reads seconds on a monotonic clock, not `systemUptime`.
+    public init(sink: @escaping Sink, clock: @escaping () -> Double = { MonotonicClock.continuousSeconds() }) {
         self.sink = sink
+        self.clock = clock
     }
 
     // MARK: Owners
@@ -245,9 +259,12 @@ public final class GuestStylusState {
         guard touch == identity else { return }
         touch = nil
         guard isActive, phase == .contact else { return }
-        if let pose = pose.flatMap(valid), let current, pose.x != current.x || pose.y != current.y {
+        if let pose = pose.flatMap(valid), let current, pose.x != current.x || pose.y != current.y,
+            clock() - lastReport >= Self.liftSampleSpacing
+        {
             // The final point goes with the force the stroke had: the force
-            // UIKit reports as the tip leaves is not a stroke's.
+            // UIKit reports as the tip leaves is not a stroke's. In the turn
+            // of the last report the lift is where that report was.
             emit(GuestStylusSample(
                 x: pose.x, y: pose.y, force: current.force, noForce: current.noForce, altitude: pose.altitude,
                 azimuthX: pose.azimuthX, azimuthY: pose.azimuthY, distance: 0, inRange: true, contact: true,
@@ -420,6 +437,7 @@ public final class GuestStylusState {
     }
 
     private func emit(_ sample: GuestStylusSample) {
+        lastReport = clock()
         lastPosition = (sample.x, sample.y)
         current = sample.inRange ? sample : current
         sink(sample)

@@ -11,12 +11,28 @@ private final class Run {
     let state: GuestStylusState
     let owner: GuestStylusState.Owner
 
+    /// The state's clock. Every read is one 120 Hz frame after the last, so a
+    /// lift is a frame after the report before it unless a row stops the clock
+    /// (`step` 0) and sets the time itself.
+    final class Time {
+        var now = 0.0
+        var step = 1.0 / 120
+        func read() -> Double {
+            now += step
+            return now
+        }
+    }
+
+    let time: Time
+
     init() {
         let box = Box()
-        let state = GuestStylusState { box.samples.append($0) }
+        let time = Time()
+        let state = GuestStylusState(sink: { box.samples.append($0) }, clock: { time.read() })
         self.state = state
         owner = state.attach()
         self.box = box
+        self.time = time
     }
 
     private let box: Box
@@ -781,6 +797,81 @@ struct GuestStylusTransitionTests {
             if !sample.inRange { #expect(!sample.button && !sample.eraser) }
         }
         #expect(all.last.map { Shape($0) } == .out)
+    }
+}
+
+// MARK: The lift's own point
+
+/// A lift takes its point as a last contact sample only when the last report
+/// went out `liftSampleSpacing` or more before; in the turn of the last report
+/// the release is where that report was.
+@MainActor
+struct GuestStylusLiftSpacingTests {
+    /// A stroke whose last report, at 110, went out at time 1 with the clock
+    /// stopped, and the time of the lift `gap` seconds after it.
+    private func stroke(gap: Double, hovering: Bool = false) -> Run {
+        let run = Run()
+        run.time.step = 0
+        run.time.now = 1
+        if hovering { run.state.hoverChanged(run.owner, pose: pose(100, 200, distance: 0.5)) }
+        run.state.touchBegan(run.owner, touch: finger, pose: pose(100, 200))
+        run.state.touchMoved(run.owner, touch: finger, poses: [pose(110, 200)])
+        _ = run.taken()
+        run.time.now += gap
+        return run
+    }
+
+    @Test(arguments: [false, true])
+    func aLiftInTheTurnOfTheLastReportIsOnlyTheLiftWhereThatReportWas(hovering: Bool) {
+        let run = stroke(gap: 0.0001, hovering: hovering)
+        run.state.touchEnded(run.owner, touch: finger, pose: pose(120, 205))
+        let sent = run.taken()
+        #expect(shapes(sent) == [hovering ? .hover : .out], "\(shapes(sent))")
+        #expect(sent.map(\.x) == [110] && sent.map(\.y) == [200], "\(sent.map(\.x))")
+        #expect(run.state.phase == (hovering ? .hover : .out))
+    }
+
+    @Test(arguments: [false, true])
+    func aLiftAFrameAfterTheLastReportIsTheSampleAndThenTheLift(hovering: Bool) {
+        let run = stroke(gap: 1.0 / 60, hovering: hovering)
+        run.state.touchEnded(run.owner, touch: finger, pose: pose(120, 205))
+        let sent = run.taken()
+        #expect(shapes(sent) == [.touch, hovering ? .hover : .out], "\(shapes(sent))")
+        #expect(sent.map(\.x) == [120, 120] && sent.map(\.y) == [205, 205], "\(sent.map(\.x))")
+    }
+
+    @Test(arguments: [
+        (gap: 0.0039, sample: false),
+        (gap: 0.0041, sample: true),
+    ])
+    func theSpacingIsFourMilliseconds(row: (gap: Double, sample: Bool)) {
+        #expect(GuestStylusState.liftSampleSpacing == 0.004)
+        let run = stroke(gap: row.gap)
+        run.state.touchEnded(run.owner, touch: finger, pose: pose(120, 200))
+        #expect(shapes(run.taken()) == (row.sample ? [.touch, .out] : [.out]), "gap \(row.gap)")
+    }
+
+    @Test func aReportOfAnyKindCountsAsTheLastReport() {
+        // The stroke's last move is a frame old, but a squeeze a moment ago
+        // sent the current sample again with the button.
+        let run = stroke(gap: 1.0 / 60)
+        run.state.squeeze(run.owner, phase: .began, action: .application)
+        _ = run.taken()
+        run.time.now += 0.0001
+        run.state.touchEnded(run.owner, touch: finger, pose: pose(120, 200))
+        let sent = run.taken()
+        #expect(shapes(sent).map(\.contact) == [false], "\(shapes(sent))")
+        #expect(sent.map(\.x) == [110])
+    }
+
+    @Test func aCancelAddsNoPointWhateverTheSpacing() {
+        for gap in [0.0001, 1.0 / 60] {
+            let run = stroke(gap: gap)
+            run.state.touchCancelled(run.owner, touch: finger)
+            let sent = run.taken()
+            #expect(shapes(sent) == [.out], "gap \(gap): \(shapes(sent))")
+            #expect(sent.map(\.x) == [110])
+        }
     }
 }
 

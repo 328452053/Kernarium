@@ -33,7 +33,9 @@ import Foundation
 /// cap in degrees, 0 toward +x and 90 toward +y (down the view), `dist` a
 /// hover's height, 0 through 1. With `count` the samples run from X,Y to `to`
 /// in equal steps; `hz` spaces them 1/HZ seconds apart, and without it they
-/// all fall at time T.
+/// all fall at time T. An `up` with a position sends that point first only
+/// when it falls `GuestStylusState.liftSampleSpacing` or more after the
+/// previous report.
 public struct GuestStylusScript: Equatable, Sendable {
     public enum Command: Equatable, Sendable {
         case hover(GuestStylusPose)
