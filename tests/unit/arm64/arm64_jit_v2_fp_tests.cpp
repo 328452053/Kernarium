@@ -295,7 +295,10 @@ void a_trapped_or_committed_word_leaves_what_the_legacy_backend_leaves()
 	constexpr std::uint32_t ioe = 1U << 8;
 	constexpr std::uint32_t dze = 1U << 9;
 	constexpr std::uint32_t ofe = 1U << 10;
+	constexpr std::uint32_t ufe = 1U << 11;
 	constexpr std::uint32_t ixe = 1U << 12;
+	constexpr std::uint32_t ide = 1U << 15;
+	constexpr std::uint32_t flush_to_zero = 1U << 24;
 	const std::uint64_t signaling = 0x7ff0'0000'0000'0001ULL;
 	const std::vector<Case> cases{
 		{"fadd of a signaling NaN", 0x1e62'2820, ioe, true,
@@ -332,6 +335,29 @@ void a_trapped_or_committed_word_leaves_what_the_legacy_backend_leaves()
 		 [&](auto &cpu) {
 			 put_low(cpu, 1, bits_of(1e300));
 			 put_low(cpu, 2, bits_of(1e300));
+		 }},
+		{"fmul that underflows, underflow trapped", 0x1e62'0820, ufe, true,
+		 [&](auto &cpu) {
+			 put_low(cpu, 1, bits_of(1e-200));
+			 put_low(cpu, 2, bits_of(1e-200));
+		 }},
+		{"fmul that underflows, underflow untrapped", 0x1e62'0820,
+		 ioe | dze | ofe, false,
+		 [&](auto &cpu) {
+			 put_low(cpu, 1, bits_of(1e-200));
+			 put_low(cpu, 2, bits_of(1e-200));
+		 }},
+		{"fadd of a denormal input, input denormal trapped", 0x1e62'2820,
+		 ide | flush_to_zero, true,
+		 [&](auto &cpu) {
+			 put_low(cpu, 1, 1ULL);
+			 put_low(cpu, 2, bits_of(1.0));
+		 }},
+		{"fadd of a denormal input, input denormal untrapped", 0x1e62'2820,
+		 ioe | flush_to_zero, false,
+		 [&](auto &cpu) {
+			 put_low(cpu, 1, 1ULL);
+			 put_low(cpu, 2, bits_of(1.0));
 		 }},
 		{"fsqrt of a negative", 0x1e61'c020, ioe, true,
 		 [&](auto &cpu) { put_low(cpu, 1, bits_of(-1.0)); }},
