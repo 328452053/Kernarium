@@ -50,6 +50,21 @@ private func seed(_ storage: TwoDiskStorage, _ relative: String, _ contents: Str
     try Data((contents ?? "bytes of \(relative)").utf8).write(to: url)
 }
 
+/// Whether the backup flag of `url` reads `excluded` within five seconds: macOS
+/// applies a cleared flag through the backup service, so it reads back a
+/// moment after the call returns. A URL caches what it read, so each read
+/// starts from the path.
+private func settledBackupFlag(of url: URL, to excluded: Bool) -> Bool {
+    let deadline = Date().addingTimeInterval(5)
+    repeat {
+        let flag = try? URL(fileURLWithPath: url.path).resourceValues(forKeys: [.isExcludedFromBackupKey])
+            .isExcludedFromBackup
+        if flag == excluded { return true }
+        Thread.sleep(forTimeInterval: 0.02)
+    } while Date() < deadline
+    return false
+}
+
 /// Every entry under `directory`, by relative name, with the size and SHA-256
 /// of a file.
 private func manifest(_ directory: URL) throws -> [String: String] {
@@ -332,13 +347,13 @@ struct SetUpGuardTests {
         var flag = URLResourceValues()
         flag.isExcludedFromBackup = !included
         try folder.setResourceValues(flag)
+        #expect(settledBackupFlag(of: folder, to: !included))
         var draft = Guest.fresh(on: host)
         draft.includeInBackups = !included
         let repaired = try storage.repairSettings(draft)
         #expect(repaired.includeInBackups == included)
         #expect(try storage.load()?.includeInBackups == included)
-        let settings = try storage.locations.settings.resourceValues(forKeys: [.isExcludedFromBackupKey])
-        #expect(settings.isExcludedFromBackup == !included)
+        #expect(settledBackupFlag(of: storage.locations.settings, to: !included))
     }
 
     @Test func aWriteThatFailsInRepairLeavesTheOldStateAndRepairAgainWorks() async throws {

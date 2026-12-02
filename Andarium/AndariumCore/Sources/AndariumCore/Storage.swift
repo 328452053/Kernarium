@@ -265,8 +265,9 @@ public struct TwoDiskStorage: GuestStorage {
     /// Whether the folder is in backups as it stands: the flag sits on the
     /// guest's directory (`applyBackupPolicy`); nil when it cannot be read.
     private func existingBackupChoice() -> Bool? {
-        guard let excluded = try? locations.directory.resourceValues(forKeys: [.isExcludedFromBackupKey])
-            .isExcludedFromBackup else { return nil }
+        // A new URL: a value read earlier through another one may be cached.
+        guard let excluded = try? URL(fileURLWithPath: locations.directory.path, isDirectory: true)
+            .resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup else { return nil }
         return !excluded
     }
 
