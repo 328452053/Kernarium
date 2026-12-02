@@ -244,6 +244,41 @@ struct SetUpGuardTests {
         #expect(try Data(contentsOf: storage.locations.settings) == settings)
     }
 
+    /// Settings that do not decode leave the launch without a guest and Set Up
+    /// with T22; Repair is the way that keeps the data, so it replaces them.
+    @Test(arguments: ["", "{", "not json", "{\"cores\": \"many\"}", "[]"])
+    func repairReplacesSettingsThatDoNotDecode(_ damaged: String) async throws {
+        let (storage, root) = try makeStorage()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try seed(storage, "data.img", "android data")
+        try seed(storage, "settings.json", damaged)
+        #expect(throws: (any Error).self) { try storage.load() }
+        await #expect(throws: StorageError.setUpRefused(.incompleteStorage)) { try await storage.create(Guest.fresh(on: host)) }
+        #expect(storage.setUpRefusal() == .incompleteStorage)
+        let before = try manifest(storage.locations.directory)
+        try storage.repairSettings(Guest.fresh(on: host))
+        #expect(try storage.load() != nil)
+        let after = try manifest(storage.locations.directory)
+        #expect(after["data.img"] == before["data.img"])
+        #expect(after["settings.json"] != before["settings.json"])
+        #expect(Set(after.keys) == Set(before.keys))
+    }
+
+    /// A file that cannot be read says nothing about what replacing it loses.
+    @Test func repairLeavesSettingsItCannotReadAlone() throws {
+        let (storage, root) = try makeStorage()
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: storage.locations.settings.path)
+            try? FileManager.default.removeItem(at: root)
+        }
+        try seed(storage, "data.img", "android data")
+        try seed(storage, "settings.json", "{")
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: storage.locations.settings.path)
+        #expect(throws: (any Error).self) { try storage.repairSettings(Guest.fresh(on: host)) }
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: storage.locations.settings.path)
+        #expect(try Data(contentsOf: storage.locations.settings) == Data("{".utf8))
+    }
+
     /// A disk of `bytes` that takes no room: its size is its logical one.
     private func seedDisk(_ storage: TwoDiskStorage, bytes: UInt64) throws {
         try seed(storage, "data.img", "")

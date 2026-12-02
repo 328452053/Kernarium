@@ -39,7 +39,8 @@ public protocol GuestStorage: Sendable {
     func save(_ guest: Guest) throws
     /// Incomplete storage's Repair: writes the settings file, with the values
     /// Set Up writes, and touches nothing else. It refuses when the settings
-    /// are here. It returns the guest it wrote.
+    /// are here and decode; settings that do not are replaced. It returns the
+    /// guest it wrote.
     @discardableResult
     func repairSettings(_ guest: Guest) throws -> Guest
     /// What Set Up would be refused over, from a listing of the guest folder
@@ -227,9 +228,7 @@ public struct TwoDiskStorage: GuestStorage {
         case .present(legacyImage: true): throw StorageError.setUpRefused(.firstReleaseDisk)
         case .present, .absent: break
         }
-        guard !FileManager.default.fileExists(atPath: locations.settings.path) else {
-            throw StorageError.settingsExist
-        }
+        try requireNoDecodableSettings()
         var repaired = guest.erased
         repaired.usedBytes = 0
         // The settings say what the files are, not what Set Up was asked for: the
@@ -239,6 +238,19 @@ public struct TwoDiskStorage: GuestStorage {
         try writeSettings(repaired)
         applyBackupPolicy(repaired, to: [locations.settings], snapshots: false)
         return repaired
+    }
+
+    /// Repair has nothing to write when the settings decode. A file that does
+    /// not is what the launch found no guest in, so Repair replaces it; one
+    /// that cannot be read at all is left as it is.
+    private func requireNoDecodableSettings() throws {
+        let data: Data
+        do {
+            data = try Data(contentsOf: locations.settings)
+        } catch where InstanceFiles.isNoSuchFile(error) {
+            return
+        }
+        if (try? JSONDecoder().decode(Guest.self, from: data)) != nil { throw StorageError.settingsExist }
     }
 
     /// The data disk's logical size in whole GiB, rounded up; nil when there is
