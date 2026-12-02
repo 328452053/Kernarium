@@ -778,8 +778,13 @@ void lower_unit(UnitBuilder &unit,
 						  static_cast<std::uint32_t>(index + available)};
 				++available;
 			}
+			/* A tracked unit records each store at its own instruction's
+			 * index, which a run of stores behind one probe does not. */
 			const auto shared =
-				run_length(std::span<const RunMember>{run.data(), available});
+				unit.tracking() && !run[0].form.load
+					? std::size_t{1}
+					: run_length(std::span<const RunMember>{run.data(),
+										available});
 			if (shared >= 2) {
 				if (const auto straddle = lower_run(
 					    unit, std::span<const RunMember>{run.data(), shared}))

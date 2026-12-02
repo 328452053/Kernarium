@@ -440,6 +440,12 @@ public:
 	 * lives in the frame. */
 	void load_guest(unsigned host, unsigned guest) noexcept;
 	void store_guest(unsigned host, unsigned guest) noexcept;
+	/* In a tracked unit, records the host range of the store of instruction
+	 * `index` that has been made: the host address in scratch0 and `bytes`
+	 * its size, written to the context's array of ranges at the
+	 * instruction's index (UML_V2_CTX_STORES). Scratch1 and scratch2 are
+	 * written; in any other unit it emits nothing. */
+	void record_store(std::uint32_t index, unsigned bytes) noexcept;
 	/* Emits `word`, a branch whose displacement is left to a fixup of
 	 * `kind`, to a word of the unit that bind_forward() names later. */
 	[[nodiscard]] std::size_t emit_forward(std::uint32_t word,

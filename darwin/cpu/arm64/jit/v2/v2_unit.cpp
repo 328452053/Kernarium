@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "cpu/arm64/jit/v2/v2_unit.hpp"
 
+#include "cpu/arm64/jit/jit_runtime_contract.hpp"
+
+#include <cstddef>
+
 namespace uml::cpu::arm64::jit::v2 {
 
 UnitBuilder::UnitBuilder(std::uint64_t pc, std::size_t length, bool tbi,
@@ -87,6 +91,25 @@ void UnitBuilder::load_guest(unsigned host, unsigned guest) noexcept
 void UnitBuilder::store_guest(unsigned host, unsigned guest) noexcept
 {
 	emit(encode::store_sp(host, guest_slot(guest)));
+}
+
+void UnitBuilder::record_store(std::uint32_t index, unsigned bytes) noexcept
+{
+	if (!tracking())
+		return;
+	constexpr unsigned entry = 16;
+	static_assert(sizeof(JitStoreRange) == entry &&
+		      offsetof(JitStoreRange, address) == 0 &&
+		      offsetof(JitStoreRange, size) == 8);
+	if (index >= maximum_unit_instructions || bytes == 0 || bytes > 0xffffU) {
+		failed_ = true;
+		return;
+	}
+	emit(encode::load_x(scratch2, 31, UML_V2_SLOT_CTX));
+	emit(encode::load_x(scratch2, scratch2, UML_V2_CTX_STORES));
+	emit(encode::store_x(scratch0, scratch2, index * entry));
+	emit(encode::movz(scratch1, static_cast<std::uint16_t>(bytes), 0));
+	emit(encode::store_x(scratch1, scratch2, index * entry + 8U));
 }
 
 std::size_t UnitBuilder::emit_forward(std::uint32_t word,
