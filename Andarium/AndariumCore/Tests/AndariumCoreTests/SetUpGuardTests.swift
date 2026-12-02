@@ -244,6 +244,68 @@ struct SetUpGuardTests {
         #expect(try Data(contentsOf: storage.locations.settings) == settings)
     }
 
+    /// A disk of `bytes` that takes no room: its size is its logical one.
+    private func seedDisk(_ storage: TwoDiskStorage, bytes: UInt64) throws {
+        try seed(storage, "data.img", "")
+        let handle = try FileHandle(forWritingTo: storage.locations.data)
+        defer { try? handle.close() }
+        try handle.truncate(atOffset: bytes)
+    }
+
+    private struct DiskCase: Sendable {
+        let bytes: UInt64
+        let expected: Int
+    }
+
+    private static let diskCases: [DiskCase] = {
+        let gib: UInt64 = 1 << 30
+        return [DiskCase(bytes: 64 * gib, expected: 64), DiskCase(bytes: 5 * gib + 1, expected: 6),
+                DiskCase(bytes: 1, expected: 4)]
+    }()
+
+    @Test(arguments: diskCases)
+    private func repairWritesTheCapacityOfTheDiskNotTheDrafts(_ diskCase: DiskCase) throws {
+        let bytes = diskCase.bytes
+        let expected = diskCase.expected
+        let (storage, root) = try makeStorage()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try seedDisk(storage, bytes: bytes)
+        var draft = Guest.fresh(on: host)
+        draft.capacityGiB = 8
+        draft.pendingCapacityGiB = 16
+        let repaired = try storage.repairSettings(draft)
+        #expect(repaired.capacityGiB == expected)
+        #expect(repaired.pendingCapacityGiB == nil)
+        #expect(try storage.load()?.capacityGiB == expected)
+    }
+
+    @Test func repairKeepsTheDraftsCapacityWhereThereIsNoDisk() throws {
+        let (storage, root) = try makeStorage()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try seed(storage, "instance.json")
+        var draft = Guest.fresh(on: host)
+        draft.capacityGiB = 12
+        #expect(try storage.repairSettings(draft).capacityGiB == 12)
+    }
+
+    @Test(arguments: [true, false])
+    func repairWritesTheBackupChoiceTheFolderCarries(_ included: Bool) throws {
+        let (storage, root) = try makeStorage()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try seed(storage, "data.img")
+        var folder = storage.locations.directory
+        var flag = URLResourceValues()
+        flag.isExcludedFromBackup = !included
+        try folder.setResourceValues(flag)
+        var draft = Guest.fresh(on: host)
+        draft.includeInBackups = !included
+        let repaired = try storage.repairSettings(draft)
+        #expect(repaired.includeInBackups == included)
+        #expect(try storage.load()?.includeInBackups == included)
+        let settings = try storage.locations.settings.resourceValues(forKeys: [.isExcludedFromBackupKey])
+        #expect(settings.isExcludedFromBackup == !included)
+    }
+
     @Test func aWriteThatFailsInRepairLeavesTheOldStateAndRepairAgainWorks() async throws {
         let failing = Box(true)
         var io = SnapshotFileOperations.live

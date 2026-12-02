@@ -232,9 +232,30 @@ public struct TwoDiskStorage: GuestStorage {
         }
         var repaired = guest.erased
         repaired.usedBytes = 0
+        // The settings say what the files are, not what Set Up was asked for: the
+        // disk's size (it only grows) and the backup choice the folder carries.
+        if let size = existingDiskGiB() { repaired.capacityGiB = max(size, release.minimumGiB) }
+        if let included = existingBackupChoice() { repaired.includeInBackups = included }
         try writeSettings(repaired)
         applyBackupPolicy(repaired, to: [locations.settings], snapshots: false)
         return repaired
+    }
+
+    /// The data disk's logical size in whole GiB, rounded up; nil when there is
+    /// no disk or it holds nothing.
+    private func existingDiskGiB() -> Int? {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: locations.data.path),
+              let bytes = (attributes[.size] as? NSNumber)?.uint64Value, bytes > 0 else { return nil }
+        let (whole, remainder) = bytes.quotientAndRemainder(dividingBy: Limits.bytesPerGiB)
+        return Int(clamping: whole + (remainder == 0 ? 0 : 1))
+    }
+
+    /// Whether the folder is in backups as it stands: the flag sits on the
+    /// guest's directory (`applyBackupPolicy`); nil when it cannot be read.
+    private func existingBackupChoice() -> Bool? {
+        guard let excluded = try? locations.directory.resourceValues(forKeys: [.isExcludedFromBackupKey])
+            .isExcludedFromBackup else { return nil }
+        return !excluded
     }
 
     private func writeSettings(_ guest: Guest) throws {
