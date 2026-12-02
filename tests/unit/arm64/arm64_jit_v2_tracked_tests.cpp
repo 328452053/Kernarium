@@ -432,6 +432,9 @@ void a_failed_store_exclusive_records_nothing()
 		std::chrono::steady_clock::now() + std::chrono::seconds(20);
 	while ((made < 20 || failed < 20) &&
 	       std::chrono::steady_clock::now() < deadline) {
+		/* Each pass places the unit again: the arena holds a few thousand of
+		 * them, and a loss can take longer than that to be seen. */
+		fixture.arena.reset();
 		fixture.stores.fill({});
 		auto cpu = state();
 		cpu.registers[1] = guest_base + 0x180;
