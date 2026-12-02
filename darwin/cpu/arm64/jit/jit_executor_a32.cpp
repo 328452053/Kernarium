@@ -263,6 +263,12 @@ JitExecutor::Implementation::translate_a32_single(
     compiler.count_link_transitions(true);
 #endif
     auto compiled = compiler.compile(request);
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+    cache_validation_diagnostics_.direct_link_refusals +=
+        compiled.translation.direct_link_refusals;
+    cache_validation_diagnostics_.indirect_link_refusals +=
+        compiled.translation.indirect_link_refusals;
+#endif
     const auto valid_compilation = [&](const jit::a32::Result &candidate) {
       const auto &translation = candidate.translation;
       return !translation.words.empty() &&
@@ -318,15 +324,23 @@ JitExecutor::Implementation::translate_a32_single(
           compiled_translation.link_target_safe, compiled_translation.native_fp,
           compiled_translation.guest_illegal);
     };
+    /* A block whose links the tables cannot take runs unlinked in an
+     * executor of the second A64 backend, whose geometry sizes them for
+     * that; the legacy backend alone recycles the cache instead. */
     jit::detail::ExecutableArena::StoredBlock stored{.links_exhausted = true};
-    if (compiled.translation.indirect_link_refusals == 0 ||
+    if (v2_ || compiled.translation.indirect_link_refusals == 0 ||
         indirect_links_.size() == 0)
       stored = arena_.store_block(key, compiled.translation.words,
                                   compiled.translation.relocations, {},
-                                  links_, empty_link_, generation);
+                                  links_, empty_link_, generation, v2_);
     if (stored) {
       block = install(compiled, stored);
     } else {
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+      ++(stored.links_exhausted
+             ? cache_validation_diagnostics_.link_table_resets
+             : cache_validation_diagnostics_.arena_resets);
+#endif
 #if UML_JIT_MEASUREMENT
       ++(stored.links_exhausted ? measurement_.link_table_resets
                                 : measurement_.arena_resets);
@@ -338,11 +352,17 @@ JitExecutor::Implementation::translate_a32_single(
       retry_compiler.count_link_transitions(true);
 #endif
       auto retry = retry_compiler.compile(request);
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+      cache_validation_diagnostics_.direct_link_refusals +=
+          retry.translation.direct_link_refusals;
+      cache_validation_diagnostics_.indirect_link_refusals +=
+          retry.translation.indirect_link_refusals;
+#endif
       if (!valid_compilation(retry))
         return run_a32_single(cpu, memory, executed);
       stored = arena_.store_block(key, retry.translation.words,
                                   retry.translation.relocations, {}, links_,
-                                  empty_link_, generation);
+                                  empty_link_, generation, v2_);
       if (!stored)
         return run_a32_single(cpu, memory, executed);
       block = install(retry, stored);
