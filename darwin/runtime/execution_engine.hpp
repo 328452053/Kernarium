@@ -132,6 +132,18 @@ using JitMemoryStatus = ::uml::cpu::JitMemoryStatus;
 	std::size_t guest_memory_bytes, unsigned executors,
 	std::size_t per_executor_bytes) noexcept;
 
+#if DARWIN_UML_X86_64_USERSPACE_ONLY && DARWIN_UML_X86_64_JIT
+/* A gadget run can budget a debugger request before it finishes. Use the
+ * same explicit cache budget to size and prepare the x86 region, even when
+ * the host's current planning limit changes in between. */
+[[nodiscard]] std::size_t x86_jit_preparation_region_bytes(
+	std::size_t budget, unsigned executors,
+	std::size_t per_executor_bytes) noexcept;
+[[nodiscard]] JitMemoryStatus x86_jit_prepare_memory(
+	std::size_t budget, unsigned executors,
+	std::size_t per_executor_bytes) noexcept;
+#endif
+
 /* Whether prepare_jit_memory with the same arguments would answer ready
  * without asking a debugger: the executable memory the process prepared holds
  * what that budget needs, and the budget is the one published or none is. It
