@@ -673,6 +673,9 @@ Andarium stages the accepted release via
 
 ## Validation boundary
 
+The [overlay sepolicy checker](tools/check-overlay-sepolicy.py) enforces
+Android's vendor and ODM property namespaces before the policy build.
+
 Producer checks cover source/patch identity, target files, VINTF, SELinux,
 alignment, module exclusions, partition layout, ramdisks, and release
 inventory; runtime gates are owned by Apple products. Historical boot, ART,
