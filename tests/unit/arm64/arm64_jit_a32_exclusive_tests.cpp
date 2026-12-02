@@ -1063,6 +1063,31 @@ struct Interference final {
   return outcome;
 }
 
+/* A host store-exclusive may fail where the architecture lets any fail (a
+ * thread preempted between the load and the store loses its monitor), and the
+ * guest's loop then goes round once more. A native pass that did is the
+ * control's state with the loop's counter register higher by the rounds it
+ * made more, and, in a run that counts them, that many passes more retired.
+ * `more_rounds` is that number, or zero when the pass differs from the control
+ * in any other way, so only a difference of exactly that shape is run again
+ * and any other is the row's failure. The row runs such a pass again, up to
+ * `most_rounds` times in all, and a bug that makes it go round every time is
+ * not run away from. */
+constexpr unsigned most_rounds = 8;
+
+[[nodiscard]] unsigned
+more_rounds(const std::array<std::uint64_t, 31> &native,
+            const std::array<std::uint64_t, 31> &control, unsigned counter) {
+  if (counter >= 15U)
+    return 0U;
+  const auto more = native[counter] - control[counter];
+  if (more == 0U || more > most_rounds)
+    return 0U;
+  auto expected = control;
+  expected[counter] += more;
+  return expected == native ? static_cast<unsigned>(more) : 0U;
+}
+
 /* A program of one ISA and the shape of its loop: the load-exclusive, the
  * middle words, the store-exclusive, a compare of the status and the branch
  * back, then the system call. The run is the block's first five words. */
@@ -2810,6 +2835,8 @@ struct LinkedPass final {
  * register, or puts one in the wrong host (sp and lr are the last two of the
  * fifteen), shows in the state. The load's own registers are written again
  * when the load runs once more, so the adds are what the row sees put back.
+ * A pass whose host store failed and went round once more is run again (see
+ * more_rounds).
  * Mutant: the second of the two registers is restored into the host of r9. */
 void linked_run_rolls_back_two_registers(unsigned long generation) {
   struct Form final {
@@ -2818,6 +2845,10 @@ void linked_run_rolls_back_two_registers(unsigned long generation) {
     bool pair;
     std::vector<std::uint32_t> arm;
     std::vector<std::uint16_t> halves;
+    /* The register the form's add counts the passes in; 15 for the
+     * doubleword forms, which add nothing, so a pass that went round once
+     * more leaves no trace in the state. */
+    unsigned counter;
   };
   constexpr std::uint32_t strexd_r4 = 0xe1a0'4f96U;   // strexd r4, r6, r7, [r0]
   constexpr std::uint32_t cmp_r4_0 = 0xe354'0000U;
@@ -2827,38 +2858,41 @@ void linked_run_rolls_back_two_registers(unsigned long generation) {
   forms.push_back({"A32 ldrexd r2, r3", false, true,
                    arm_linked_loop(0xe1b0'2f9fU, 0U, 0xe152'0001U, strexd_r4,
                                    cmp_r4_0, strexd_r4, cmp_r4_0),
-                   {}});
+                   {}, 15U});
   forms.push_back({"A32 ldrexd r12, sp", false, true,
                    arm_linked_loop(0xe1b0'cf9fU, 0U, 0xe15c'0001U, strexd_r4,
                                    cmp_r4_0, strexd_r4, cmp_r4_0),
-                   {}});
+                   {}, 15U});
   forms.push_back({"A32 ldrex lr, add r4", false, false,
                    arm_linked_loop(0xe190'ef9fU, 0xe284'4001U, 0xe15e'0001U, strex_r12,
                                    arm_cmp_r12_0, strex_r6, arm_cmp_r6_0),
-                   {}});
+                   {}, 4U});
   forms.push_back({"A32 ldrex r3, add lr", false, false,
                    arm_linked_loop(arm_ldrex_r3, 0xe28e'e001U, arm_cmp_r3_r1,
                                    strex_r12, arm_cmp_r12_0, strex_r6,
                                    arm_cmp_r6_0),
-                   {}});
+                   {}, 14U});
   forms.push_back({"A32 ldrex r3, add sp", false, false,
                    arm_linked_loop(arm_ldrex_r3, 0xe28d'd001U, arm_cmp_r3_r1,
                                    strex_r12, arm_cmp_r12_0, strex_r6,
                                    arm_cmp_r6_0),
-                   {}});
+                   {}, 13U});
   forms.push_back({"T32 ldrexd r2, lr", true, true, {},
                    thumb_linked_loop({0xe8d0, 0x2e7f}, {}, {0x428a},
                                      {0xe8c0, 0x6774}, {0x2c00},
-                                     {0xe8c0, 0x6774}, {0x2c00})});
+                                     {0xe8c0, 0x6774}, {0x2c00}),
+                   15U});
   forms.push_back({"T32 ldrex lr, adds r4", true, false, {},
                    thumb_linked_loop({0xe850, 0xef00}, {0x3401}, {0x458e},
                                      {0xe840, 0x2c00}, {0xf1bc, 0x0f00},
-                                     {0xe840, 0x7600}, {0x2e00})});
+                                     {0xe840, 0x7600}, {0x2e00}),
+                   4U});
   forms.push_back({"T32 ldrex r3, add.w lr", true, false, {},
                    thumb_linked_loop({0xe850, 0x3f00}, {0xf10e, 0x0e01},
                                      {0x428b}, {0xe840, 0x2c00},
                                      {0xf1bc, 0x0f00}, {0xe840, 0x7600},
-                                     {0x2e00})});
+                                     {0x2e00}),
+                   14U});
   unsigned long id = generation;
   for (const auto &form : forms) {
     Fixture fixture{id++};
@@ -2909,17 +2943,29 @@ void linked_run_rolls_back_two_registers(unsigned long generation) {
     for (unsigned round = 0; round < 4U; ++round) {
       for (const auto offset : {direct_offset, indirect_offset}) {
         for (const bool holds : {true, false}) {
-          const auto native = linked_pass(fixture, stepper,
-                                          start(offset, holds ? 41U : 42U), 41, 7);
-          if (native.event != EngineEvent::system_call) {
-            std::fprintf(stderr, "%s: the pass did not reach the SVC (%d)\n",
-                         form.name, static_cast<int>(native.event));
-            std::abort();
-          }
           Stepper control{fixture, Fixture::task(form.thumb).pc};
           control.executor.set_single_step(true);
           const auto semantic = linked_pass(fixture, control,
                                             start(offset, holds ? 41U : 42U), 41, 7);
+          // A pass whose host store failed went round once more, which the
+          // control has not, and the counter of the form shows it (see
+          // more_rounds): such a pass is run again.
+          LinkedPass native;
+          for (unsigned attempt = 0; attempt < most_rounds; ++attempt) {
+            native = linked_pass(fixture, stepper,
+                                 start(offset, holds ? 41U : 42U), 41, 7);
+            if (native.event != EngineEvent::system_call) {
+              std::fprintf(stderr, "%s: the pass did not reach the SVC (%d)\n",
+                           form.name, static_cast<int>(native.event));
+              std::abort();
+            }
+            const auto more = more_rounds(native.cpu.registers,
+                                          semantic.cpu.registers, form.counter);
+            if (more == 0U || native.cpu.nzcv != semantic.cpu.nzcv ||
+                native.low != semantic.low || native.high != semantic.high ||
+                native.side != semantic.side)
+              break;
+          }
           if (native.cpu.registers != semantic.cpu.registers ||
               native.cpu.nzcv != semantic.cpu.nzcv ||
               native.low != semantic.low || native.high != semantic.high ||
@@ -3037,9 +3083,10 @@ void linked_cas_on_a_read_only_page(unsigned long generation) {
  * write-back, and the block of each ISA is reached from two predecessors that
  * keep r4 and r9 in their hosts. Every pass ends in the state of the
  * single-stepped control: registers, flags, the word, the instructions
- * retired and the fault. Each native pass is followed by a CLREX when a store
- * that faulted left the reservation open, or the next dispatches would track
- * the stores and not chain.
+ * retired and the fault, but for a pass whose host store failed and went round
+ * once more (see more_rounds), which is run again. Each native pass is
+ * followed by a CLREX when a store that faulted left the reservation open, or
+ * the next dispatches would track the stores and not chain.
  * Mutants: the exit to the exclusive helper of a T32 run publishes no
  * register; the direct fault exit of a T32 run publishes none. */
 void linked_run_leaves_by_every_exit(unsigned long generation) {
@@ -3066,6 +3113,10 @@ void linked_run_leaves_by_every_exit(unsigned long generation) {
   constexpr std::size_t direct_offset = 0;
   constexpr std::size_t indirect_offset = 0x80;
   constexpr std::size_t clrex_offset = 0x1c0;
+  // The instructions of one pass of the loop, whichever store it ends in: the
+  // load, the add, the compare, the branch, the store, the compare of its
+  // status and the branch back.
+  constexpr std::size_t loop_pass = 7;
   unsigned long id = generation;
   for (const bool thumb : {false, true}) {
     Fixture fixture{id++};
@@ -3114,15 +3165,34 @@ void linked_run_leaves_by_every_exit(unsigned long generation) {
     for (unsigned round = 0; round < 3U; ++round) {
       for (const auto &access : accesses) {
         for (const auto offset : {direct_offset, indirect_offset}) {
-          fixture.data32(64, 0);
-          const auto fused = run_outcome(fixture, native, start(offset, access),
-                                         41, 0, nullptr, clrex_offset);
-          const auto side = fixture.read32(64);
+          std::uint32_t side = 0;
+          const auto native_pass = [&] {
+            fixture.data32(64, 0);
+            auto pass = run_outcome(fixture, native, start(offset, access), 41,
+                                    0, nullptr, clrex_offset);
+            side = fixture.read32(64);
+            return pass;
+          };
+          auto fused = native_pass();
           fixture.data32(64, 0);
           Stepper control{fixture, Fixture::task(thumb).pc};
           control.executor.set_single_step(true);
           const auto semantic =
               run_outcome(fixture, control, start(offset, access), 41);
+          // A pass whose host store failed once went round once more, which
+          // the control has not (see more_rounds); one that faults has no
+          // store to fail. Its count of passes is the loop's r4.
+          for (unsigned attempt = 1; attempt < most_rounds && !access.faults;
+               ++attempt) {
+            const auto more =
+                more_rounds(fused.registers, semantic.registers, 4U);
+            auto expected = semantic;
+            expected.registers[4] += more;
+            expected.retired += more * loop_pass;
+            if (more == 0U || !fused.same_state(expected))
+              break;
+            fused = native_pass();
+          }
           // The reservation after a store that faulted is not the
           // architecture's to say, so it is not compared.
           const bool same =
