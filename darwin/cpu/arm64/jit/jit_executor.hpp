@@ -38,6 +38,11 @@ struct JitExecutorDiagnosticsOptions final {
 	std::optional<std::size_t> v2_unit_capacity;
 	/* The records the table of cold stubs holds, at most. */
 	std::optional<std::size_t> v2_site_capacity;
+	/* The words and the records of stubs the builder that the compiles lower
+	 * a unit into holds, at most: a unit that does not fit is lowered again
+	 * from a prefix of its words. */
+	std::optional<std::size_t> v2_builder_words;
+	std::optional<std::size_t> v2_builder_sites;
 	std::optional<std::size_t> v2_edge_capacity;
 	/* False runs the v2 backend's units unlinked: the dispatcher makes no
 	 * link and trains no entry of the table of indirect targets, so every
@@ -168,6 +173,13 @@ struct JitCacheValidationDiagnostics final {
 	std::uint64_t v2_unit_pool_resets{};
 	/* The cache recycled because the table of the stubs' records was full. */
 	std::uint64_t v2_site_table_resets{};
+	/* The units the builder could not hold, which were lowered again from a
+	 * prefix of their words (each halving counts), and the units that were
+	 * placed after the one recycle of the cache that a compile makes when a
+	 * table or the arena is full. A unit that is still not placed after the
+	 * recycle is a refusal. */
+	std::uint64_t v2_prefix_relowers{};
+	std::uint64_t v2_placed_after_recycle{};
 	std::uint64_t v2_ranged_passes{};
 	std::uint64_t v2_units_retired{};
 	std::uint64_t v2_link_wipes{};
@@ -177,6 +189,9 @@ struct JitCacheValidationDiagnostics final {
 	std::uint64_t v2_unit_high_water{};
 	std::uint64_t v2_edge_capacity{};
 	std::uint64_t v2_unit_capacity{};
+	/* The bytes of the executor's compile arena: its backend's charge
+	 * (jit_cache_geometry.hpp). */
+	std::uint64_t compile_arena_capacity{};
 };
 
 struct JitIndirectLinkDiagnostics final {

@@ -2,6 +2,7 @@
 #include "cpu/arm64/jit/v2/v2_compiler.hpp"
 
 #include "cpu/arm64/detail/instruction_primitives.hpp"
+#include "cpu/arm64/jit/v2/v2_cssc.hpp"
 #include "cpu/arm64/jit/v2/v2_exclusive.hpp"
 #include "cpu/arm64/jit/v2/v2_fp.hpp"
 #include "cpu/arm64/jit/v2/v2_memory.hpp"
@@ -18,6 +19,14 @@ namespace uml::cpu::arm64::jit::v2 {
 namespace {
 
 namespace detail = ::uml::cpu::arm64::detail;
+using ::uml::cpu::ArmFeature;
+
+/* Whether the host implements `feature`: the words it adds are lowered as the
+ * host's own where it does, and are the legacy backend's where it does not. */
+[[nodiscard]] bool host_has(ArmFeature feature) noexcept
+{
+	return ::uml::cpu::host_capabilities().has(feature);
+}
 
 /* What register 31 means in a field: the zero register, the stack pointer,
  * or the field is not a register at all (an immediate, a condition). */
@@ -44,6 +53,8 @@ enum class Kind : std::uint8_t {
 	branch_register_link,
 	memory,
 	fp_data,
+	/* A FEAT_CSSC word on a host without the extension (v2_cssc.hpp). */
+	cssc,
 	/* A system word, and one that ends its unit (MSR FPCR, SVC, BRK). */
 	system,
 	system_end,
@@ -52,6 +63,9 @@ enum class Kind : std::uint8_t {
 	/* A FEAT_MOPS prologue or epilogue: the unit's last word, or the first of
 	 * the three words of a sequence that ends it. */
 	mops_end,
+	/* An exclusive that no run fuses, or a CASP: the unit's last word
+	 * (v2_exclusive.hpp). */
+	exclusive,
 };
 
 struct Decoded final {
@@ -63,6 +77,8 @@ struct Decoded final {
 	FpForm fp{};
 	/* The word, for Kind::system and Kind::system_end. */
 	SystemForm system{};
+	/* The word, for Kind::cssc. */
+	CsscForm cssc{};
 };
 
 [[nodiscard]] constexpr bool wide(std::uint32_t word) noexcept
@@ -196,6 +212,36 @@ struct Decoded final {
 			return std::nullopt;
 		return data_processing({.rd = z, .rn = z, .rm = z});
 	}
+	/* FEAT_FlagM and FlagM2: CFINV, RMIF, SETF8 and SETF16, and AXFLAG and
+	 * XAFLAG. A unit holds the guest's NZCV in the host's, so the host's own
+	 * word is the guest's, with the register of RMIF and SETF substituted; a
+	 * host without the feature hands the word to the legacy backend, which
+	 * reports it (emit_flag_manipulation). */
+	if (word == 0xd500'401fU)
+		return host_has(ArmFeature::flag_m) ? data_processing({})
+						    : std::nullopt;
+	/* The guest is told of FlagM2 only with FlagM (ID_AA64ISAR0.TS is 2
+	 * only where FlagM is), so AXFLAG and XAFLAG need both bits. */
+	if (word == 0xd500'403fU || word == 0xd500'405fU)
+		return host_has(ArmFeature::flag_m) &&
+				       host_has(ArmFeature::flag_m2)
+			       ? data_processing({})
+			       : std::nullopt;
+	if ((word & 0xffe0'7c10U) == 0xba00'0400U ||
+	    (word & 0xffff'bc1fU) == 0x3a00'080dU)
+		return host_has(ArmFeature::flag_m) ? data_processing({.rn = z})
+						    : std::nullopt;
+	/* FEAT_CSSC: CTZ, CNT and ABS, and SMAX, UMAX, SMIN and UMIN (register and
+	 * immediate forms). The host's own word where the host has the extension,
+	 * with the registers substituted; otherwise the lowering of v2_cssc.hpp. */
+	if (const auto form = decode_cssc(word)) {
+		const bool two_sources = !form->immediate &&
+					 (word & 0x7fe0'f000U) == 0x1ac0'6000U;
+		const Shape shape{.rd = z, .rn = z, .rm = two_sources ? z : Role::none};
+		if (::uml::cpu::host_capabilities().cssc)
+			return data_processing(shape);
+		return Decoded{Kind::cssc, shape, {}, {}, {}, *form};
+	}
 	/* RBIT, REV16, REV32, REV, CLZ, CLS. */
 	if ((word & 0x7fff'8000U) == 0x5ac0'0000U) {
 		const unsigned operation = (word >> 10) & 31U;
@@ -245,6 +291,9 @@ struct Decoded final {
 	if (MopsStage stage; decode_mops_stage(word, stage))
 		return stage == MopsStage::main ? Decoded{Kind::hint, {}}
 						: Decoded{Kind::mops_end, {}};
+	/* LDXR, STXR and the other exclusives that no run fuses, and CASP. */
+	if (is_deferred_exclusive(word))
+		return Decoded{Kind::exclusive, {}};
 	/* Barriers and the system registers v2 lowers. */
 	if (const auto form = decode_system(word))
 		return Decoded{form->ends_unit() ? Kind::system_end : Kind::system,
@@ -262,7 +311,7 @@ struct Decoded final {
 {
 	return kind != Kind::data_processing && kind != Kind::pc_relative &&
 	       kind != Kind::memory && kind != Kind::fp_data &&
-	       kind != Kind::system && kind != Kind::hint;
+	       kind != Kind::cssc && kind != Kind::system && kind != Kind::hint;
 }
 
 /* B.cond, CBZ, CBNZ, TBZ and TBNZ: a unit goes on past them. */
@@ -483,10 +532,12 @@ void lower_branch(UnitBuilder &unit, std::uint32_t word, const Decoded &decoded,
 	case Kind::pc_relative:
 	case Kind::memory:
 	case Kind::fp_data:
+	case Kind::cssc:
 	case Kind::system:
 	case Kind::hint:
 	case Kind::system_end:
 	case Kind::mops_end:
+	case Kind::exclusive:
 		break;
 	}
 	unit.fail();
@@ -651,6 +702,12 @@ std::size_t unit_length(std::span<const std::uint32_t> words) noexcept
 				break;
 			return length + sequence;
 		}
+		/* A load-exclusive that follows other words begins the next unit,
+		 * where a run of it is found; it is then a unit of its own, the
+		 * dispatcher's, when none is. */
+		if (decoded->kind == Kind::exclusive && length != 0 &&
+		    begins_exclusive_run(words[length]))
+			break;
 		++length;
 		if (!is_branch(decoded->kind))
 			continue;
@@ -736,6 +793,9 @@ void lower_unit(UnitBuilder &unit,
 		case Kind::fp_data:
 			lower_fp(unit, words[index], decoded->fp);
 			break;
+		case Kind::cssc:
+			lower_cssc_emulated(unit, words[index], decoded->cssc);
+			break;
 		case Kind::system:
 			lower_system(unit, words[index], decoded->system, index);
 			break;
@@ -760,6 +820,10 @@ void lower_unit(UnitBuilder &unit,
 		}
 		case Kind::hint:
 			lower_hint(unit, words[index]);
+			break;
+		case Kind::exclusive:
+			lower_deferred_exclusive(unit, words[index], index);
+			ended = true;
 			break;
 		case Kind::branch_conditional:
 		case Kind::compare_branch:

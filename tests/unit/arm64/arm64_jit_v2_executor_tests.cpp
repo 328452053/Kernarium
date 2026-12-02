@@ -34,8 +34,9 @@ using Event = uml::cpu::EngineEvent;
 
 constexpr std::uint32_t add_x0_one = 0x9100'0400U;
 constexpr std::uint32_t svc = 0xd400'0001U;
-/* A word v2 does not lower: CLREX, whose legacy block is the word alone. */
-constexpr std::uint32_t unlowered = 0xd503'305fU;
+/* A word v2 does not lower: HLT, which the guest takes as an illegal
+ * instruction at the word, and whose legacy block is the word alone. */
+constexpr std::uint32_t unlowered = 0xd440'0000U;
 
 [[nodiscard]] JitExecutor make_executor(JitBackend backend,
 					std::size_t arena = 0)
@@ -105,11 +106,12 @@ void a_word_v2_does_not_lower_is_handed_to_the_legacy_backend()
 	require(diagnostics.v2_guest_instructions == 2);
 	require(diagnostics.dispatches == 1);
 
-	/* The CLREX is no word of v2: its PC is the legacy backend's, whose block
-	 * is the CLREX alone. */
+	/* The HLT is no word of v2: its PC is the legacy backend's, whose block
+	 * is the HLT alone; the guest resumes after it as a handler returns. */
 	run = run_once(executor, memory, program.generation(), cpu);
-	require(run.event == Event::continued && run.executed == 1);
-	require(cpu.pc == program.base() + 12);
+	require(run.event == Event::illegal_instruction && run.executed == 0);
+	require(cpu.pc == program.base() + 8);
+	cpu.pc = program.base() + 12;
 	diagnostics = executor.cache_validation_diagnostics();
 	require(diagnostics.v2_units == 1 && diagnostics.v2_dispatches == 1);
 	require(diagnostics.v2_handoffs_zero_length == 1);
@@ -130,13 +132,15 @@ void a_word_v2_does_not_lower_is_handed_to_the_legacy_backend()
 	cpu.pc = program.base();
 	run = run_once(executor, memory, program.generation(), cpu);
 	run = run_once(executor, memory, program.generation(), cpu);
+	require(run.event == Event::illegal_instruction);
+	cpu.pc = program.base() + 12;
 	run = run_once(executor, memory, program.generation(), cpu);
 	require(run.event == Event::system_call && cpu.registers[0] == 3);
 	diagnostics = executor.cache_validation_diagnostics();
 	require(diagnostics.translations == 3 && diagnostics.v2_units == 2);
 	/* The v2 units entered again from the cache: a dispatch, no unit. */
 	require(diagnostics.v2_dispatches == 4);
-	/* The CLREX's legacy block hit from the cache: counted again, as cached;
+	/* The HLT's legacy block hit from the cache: counted again, as cached;
 	 * the zero-length count is the miss that made the block. */
 	require(diagnostics.v2_handoffs_zero_length == 1 &&
 		diagnostics.v2_handoffs_cached == 1);
@@ -424,10 +428,10 @@ void a_warm_legacy_hit_is_counted_again()
 		cpu.pc = program.base() + 4;
 		const auto run =
 			run_once(executor, memory, program.generation(), cpu);
-		require(run.event == Event::continued && run.executed == 1);
+		require(run.event == Event::illegal_instruction && run.executed == 0);
 		return executor.cache_validation_diagnostics();
 	};
-	/* The first dispatch at the CLREX is a miss: zero length, once. */
+	/* The first dispatch at the HLT is a miss: zero length, once. */
 	auto diagnostics = at_unlowered();
 	require(diagnostics.v2_handoffs_zero_length == 1 &&
 		diagnostics.v2_handoffs_cached == 0);

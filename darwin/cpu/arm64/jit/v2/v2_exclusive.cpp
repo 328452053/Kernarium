@@ -7,6 +7,7 @@
 #include "cpu/arm64/jit/jit_reservation_life.hpp"
 #include "cpu/arm64/jit/v2/v2_layout.h"
 #include "cpu/arm64/jit/v2/v2_probe.hpp"
+#include "cpu/host_capabilities.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -142,6 +143,54 @@ struct Operands final {
 }
 
 } // namespace
+
+bool is_deferred_exclusive(std::uint32_t word) noexcept
+{
+	/* The legacy backend's own conditions (emit_exclusive_memory). */
+	const bool load = (word & 0x0040'0000U) != 0U;
+	const unsigned status = (word >> 16U) & 31U;
+	const unsigned second = (word >> 10U) & 31U;
+	const unsigned size = word >> 30U;
+	if ((word & 0xbfa0'0000U) == 0x0820'0000U) {
+		/* CASP: Rt2 is 31, and Rs and Rt name an even register. It is
+		 * FEAT_LSE: a guest that is not told of the extension has the
+		 * illegal instruction, which the legacy backend reports. */
+		const unsigned replacement = word & 31U;
+		return ::uml::cpu::host_capabilities().has(
+			       ::uml::cpu::ArmFeature::lse) &&
+		       second == 31U && (status & 1U) == 0U &&
+		       (replacement & 1U) == 0U && size <= 1U;
+	}
+	if ((word & 0xbfa0'0000U) == 0x8820'0000U) {
+		/* LDXP, STXP: a pair of 4 or 8 bytes; a load reads no status and
+		 * names two registers. */
+		const unsigned first = word & 31U;
+		return size >= 2U && (!load || (status == 31U && first != second));
+	}
+	if ((word & 0x3fa0'0000U) == 0x0800'0000U)
+		return second == 31U && (!load || status == 31U);
+	return false;
+}
+
+bool begins_exclusive_run(std::uint32_t word) noexcept
+{
+	const auto kind = exclusive_run_word_kind(word);
+	return kind == ExclusiveRunWord::load_exclusive ||
+	       kind == ExclusiveRunWord::load_pair;
+}
+
+void lower_deferred_exclusive(UnitBuilder &unit, std::uint32_t word,
+			      std::uint32_t index) noexcept
+{
+	/* The unit leaves for the helper, whose own exit is the unit's last. */
+	const auto leave = unit.emit_forward(encode::branch, FixupKind::branch26);
+	SiteRecord site;
+	site.instruction = word;
+	site.index = static_cast<std::uint8_t>(index);
+	site.helper = Helper::exclusive;
+	site.terminal_only = true;
+	unit.add_site(static_cast<std::uint16_t>(leave), no_word, site);
+}
 
 std::optional<ExclusiveRun> decode_exclusive_run(
 	std::span<const std::uint32_t> words) noexcept

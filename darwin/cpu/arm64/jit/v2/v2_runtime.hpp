@@ -220,6 +220,22 @@ static_assert(offsetof(RuntimeContext, deferred_exclusive) +
 static_assert(UML_V2_CTX_PROBE_HITS + sizeof(std::uint32_t) ==
 	      offsetof(RuntimeContext, sites));
 
+/* The bytes of context that the cache budget has always charged an executor
+ * of the v2 backend: what the context held when the budgets were derived.
+ * What it holds beyond them (the builder's headroom, the pointers and the
+ * record of a later stage) is paid by the executor's compile arena, which is
+ * that much smaller (jit_v2_compile_arena_bytes), so the bytes an executor
+ * of the backend is accounted at, and the arena, the tables and the region
+ * a device is prepared from, are what they were at every budget. */
+inline constexpr std::size_t funded_context_bytes = 13'512;
+static_assert(sizeof(RuntimeContext) >= funded_context_bytes);
+/* The most the context may hold: the least per-executor budget that funds the
+ * backend charges it, and the compile arena pays the growth over
+ * funded_context_bytes (jit_v2_compile_arena_bytes). */
+inline constexpr std::size_t maximum_context_bytes = 26'272;
+static_assert(sizeof(RuntimeContext) <= maximum_context_bytes,
+	      "the runtime context outgrew what the least budget holds");
+
 /* Makes `arena` a v2 arena: slabs of slab_bytes, each with the thunks. */
 inline void use_slabs(jit::detail::ExecutableArena &arena) noexcept
 {

@@ -183,6 +183,10 @@ void JitCompiler::clear_local_exclusive_monitor() {
 
     bool valid = false;
     if (pair_compare_swap) {
+      /* CASP is FEAT_LSE: a guest that is not told of the extension has
+       * the illegal instruction, before any access of memory. */
+      if (!host_capabilities().has(ArmFeature::lse))
+        return Action::unsupported;
       const unsigned replacement = instruction & 31U;
       valid = second == 31U && (status & 1U) == 0U &&
               (replacement & 1U) == 0U && size <= 1U;
