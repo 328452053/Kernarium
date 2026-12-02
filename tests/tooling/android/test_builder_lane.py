@@ -2071,6 +2071,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                           vendor_abilist32: str = "armeabi-v7a,armeabi",
                           zygote: str = "zygote64_32",
                           dex2oat64: bool = True,
+                          arm64_features: str = "lse,dotprod",
                           arm_alignment: int = 4096,
                           arm_flags: int = 0x05000200,
                           arm_edit: tuple[str, int, int] | None = None,
@@ -4208,7 +4209,9 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                     "# Removed by post_process_props.py because overridden by "
                     "ro.zygote=zygote64_32\n#ro.zygote?=zygote32\n"
                     + ("dalvik.vm.dex2oat64.enabled=true\n" if dex2oat64 else "")
-                    + "ro.bionic.2nd_arch=arm\n"
+                    + "dalvik.vm.isa.arm64.variant=cortex-a53\n"
+                    f"dalvik.vm.isa.arm64.features={arm64_features}\n"
+                    "ro.bionic.2nd_arch=arm\n"
                     "ro.bionic.2nd_cpu_variant=cortex-a53\n"
                     "dalvik.vm.isa.arm.variant=cortex-a53\n"
                     # post_process_props.py comments out a denylisted vendor property; the
@@ -4709,6 +4712,8 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             ("no-32-bit-vendor-abi", {"vendor_abilist32": ""}),
             ("single-zygote", {"zygote": "zygote64"}),
             ("no-64-bit-compiler", {"dex2oat64": False}),
+            ("default-64-bit-features", {"arm64_features": "default"}),
+            ("half-precision-64-bit-features", {"arm64_features": "lse,fp16,dotprod"}),
             ("missing-32-bit-runtime",
              {"entries": {"SYSTEM/bin/app_process32": None}}),
             ("missing-sgdisk",
@@ -6510,6 +6515,10 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             ("speaker-sources-spaced-cause", {"audio_output_variant": "speaker-sources-spaced"},
              "do not connect the primary and deep-buffer mixers"),
             ("no-64-bit-compiler-cause", {"dex2oat64": False}, "dalvik.vm.dex2oat64.enabled"),
+            ("default-64-bit-features-cause", {"arm64_features": "default"},
+             "dalvik.vm.isa.arm64.features"),
+            ("half-precision-64-bit-features-cause", {"arm64_features": "lse,fp16,dotprod"},
+             "dalvik.vm.isa.arm64.features"),
             ("missing-32-bit-runtime-cause",
              {"entries": {"SYSTEM/bin/app_process32": None}}, "required entries are missing"),
             ("missing-sgdisk-cause",
@@ -10387,6 +10396,67 @@ def verify_camerax_denylist_assertion(android_root: Path) -> None:
                  f"{denylist!r}, not {'0' if accepted else '1'}: {result.stdout}{result.stderr}")
 
 
+def verify_compiler_target(android_root: Path) -> None:
+    """The 64-bit code targets LSE atomics and the dot product, and nothing that steps out of the engines.
+
+    The board names the architecture variant and pins the CPU variant (every ART variant with LSE also
+    has half-precision arithmetic). The ART compiler's features are a make variable that the build
+    assigns after it reads the board, so build-aosp.sh gives them on the command line of every build
+    and checks the generated dexpreopt config. The check is run on its own against fixture configs."""
+    board = (android_root / "overlay/BoardConfig.mk").read_text()
+    for line in ("TARGET_ARCH_VARIANT := armv8-2a-dotprod\n", "TARGET_CPU_VARIANT := cortex-a53\n"):
+        if board.count(line) != 1:
+            fail(f"BoardConfig.mk does not contain {line.strip()!r} exactly once")
+    if re.search(r"^\s*(TARGET_ARCH_VARIANT|TARGET_CPU_VARIANT|DEX2OAT_TARGET_\w+)\s*(\+|\?|:)?=", board
+                 .replace("TARGET_ARCH_VARIANT := armv8-2a-dotprod\n", "")
+                 .replace("TARGET_CPU_VARIANT := cortex-a53\n", ""), re.MULTILINE):
+        fail("BoardConfig.mk assigns a variant or a compiler variable in another way")
+    script = (android_root / "build/build-aosp.sh").read_text()
+    for needle in ("get_build_var TARGET_ARCH_VARIANT", "get_build_var TARGET_CPU_VARIANT",
+                   "ART_FEATURES=lse,dotprod\n",
+                   'ART_MAKE_VARIABLES=(DEX2OAT_TARGET_INSTRUCTION_SET_FEATURES="$ART_FEATURES")\n'):
+        if needle not in script:
+            fail(f"build-aosp.sh does not contain {needle.strip()!r}")
+    # Every build of the script has the variable: one without it regenerates the build as a whole.
+    builds = re.findall(r'^\s*m -j"\$JOBS"(.*)$', script, re.MULTILINE)
+    if len(builds) != 3 or any(not build.startswith(' "${ART_MAKE_VARIABLES[@]}" ') for build in builds):
+        fail(f"a build of build-aosp.sh lacks the ART make variables: {builds}")
+    if not builds[0].endswith(" nothing"):
+        fail("build-aosp.sh does not analyse (m nothing) before it builds")
+    function = re.search(r"^verify_dexpreopt_config\(\)\n\{\n.*?\nPY\n\}\n", script, re.MULTILINE | re.DOTALL)
+    if function is None:
+        fail("build-aosp.sh has no verify_dexpreopt_config")
+    good = {
+        "DisablePreopt": False, "DisablePreoptBootImages": False,
+        "OnlyPreoptArtBootImage": False, "HasSystemOther": False,
+        "CpuVariant": {"arm64": "cortex-a53", "arm": "cortex-a53"},
+        "InstructionSetFeatures": {"arm64": "lse,dotprod", "arm": "default"},
+    }
+    cases = [("good", good, True)]
+    for label, key, value in (
+        ("default-features", "InstructionSetFeatures", {"arm64": "default", "arm": "default"}),
+        ("half-precision", "InstructionSetFeatures", {"arm64": "lse,dotprod,fp16", "arm": "default"}),
+        ("lse-only", "InstructionSetFeatures", {"arm64": "lse", "arm": "default"}),
+        ("arm-features-moved", "InstructionSetFeatures", {"arm64": "lse,dotprod", "arm": "lse"}),
+        ("no-features", "InstructionSetFeatures", None),
+        ("a55-variant", "CpuVariant", {"arm64": "cortex-a55", "arm": "cortex-a53"}),
+        ("arm-variant-moved", "CpuVariant", {"arm64": "cortex-a53", "arm": "cortex-a55"}),
+        ("preopt-off", "DisablePreopt", True),
+    ):
+        cases.append((label, {**good, key: value}, False))
+    with tempfile.TemporaryDirectory() as scratch:
+        for label, config, accepted in cases:
+            path = Path(scratch) / f"{label}.config"
+            path.write_text(json.dumps(config))
+            result = subprocess.run(
+                ["bash", "-c", 'fail() { echo "failed: $*"; exit 1; }\nART_FEATURES=lse,dotprod\n'
+                 + function.group(0) + f'verify_dexpreopt_config "{path}"\n'],
+                capture_output=True, text=True, check=False)
+            if (result.returncode == 0) != accepted:
+                fail(f"build-aosp.sh's dexpreopt check answers {result.returncode} for {label}, not "
+                     f"{'0' if accepted else 'non-zero'}: {result.stdout}{result.stderr}")
+
+
 def snapshot_tree(root: Path) -> dict[str, tuple[str, object]]:
     """Every entry under root: a file's bytes, a symlink's target, a FIFO or a directory.
 
@@ -10792,11 +10862,11 @@ def verify_stale_build_properties(android_root: Path) -> None:
         script.find("export BUILD_NUMBER=$BUILD_NUMBER_VALUE"),
         script.find(guard + 'remove_stale_build_properties "$OUT_DIR_ABSOLUTE" "$PRODUCT_OUT_ABSOLUTE" '
                     '"$BUILD_NUMBER_VALUE"\nfi\n'),
-        script.find('m -j"$JOBS" target-files-package check_target_files_vintf'),
-        script.rfind('m -j"$JOBS" target-files-package\n'),
+        script.find('m -j"$JOBS" "${ART_MAKE_VARIABLES[@]}" target-files-package \\\n\tcheck_target_files_vintf'),
+        script.rfind('m -j"$JOBS" "${ART_MAKE_VARIABLES[@]}" target-files-package\n'),
         script.find(guard + 'verify_build_number_properties "$OUT_DIR_ABSOLUTE" "$PRODUCT_OUT_ABSOLUTE" '
                     '"$BUILD_NUMBER_VALUE"\nfi\n'),
-        script.find('DEXPREOPT_CONFIG="'),
+        script.rfind('verify_dexpreopt_config "$DEXPREOPT_CONFIG"\n'),
     ]
     if -1 in positions or any(earlier >= later for earlier, later in zip(positions, positions[1:])):
         fail(f"build-aosp.sh does not remove the stale property files before its build and scan after it: {positions}")
@@ -12438,6 +12508,7 @@ def main() -> None:
     verify_zram_fstab(android_root)
     verify_product_identity(android_root)
     verify_hardware_identity(android_root)
+    verify_compiler_target(android_root)
     verify_host_cpu_name(root, android_root)
     verify_pinner_overlay(android_root)
     verify_wifi_network(android_root)

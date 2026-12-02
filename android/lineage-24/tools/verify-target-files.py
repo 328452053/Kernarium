@@ -198,11 +198,16 @@ ABI_LIST_PROPERTY_FILES = {
     "ODM/etc/build.prop": "odm",
 }
 # What only the vendor properties describe: the second zygote that starts the
-# 32-bit applications, the 64-bit compiler ART Service runs for both ISAs, and
-# the second architecture's variant for dex2oat and bionic.
+# 32-bit applications, the 64-bit compiler ART Service runs for both ISAs, the
+# 64-bit compiler's variant and features (the runtime's JIT reads them too: LSE
+# atomics and the dot product, no half-precision arithmetic; build-aosp.sh
+# hands the features to the build), and the second architecture's variant for
+# dex2oat and bionic.
 VENDOR_MULTILIB_PROPERTIES = {
     "ro.zygote": "zygote64_32",
     "dalvik.vm.dex2oat64.enabled": "true",
+    "dalvik.vm.isa.arm64.variant": "cortex-a53",
+    "dalvik.vm.isa.arm64.features": "lse,dotprod",
     "ro.bionic.2nd_arch": "arm",
     "ro.bionic.2nd_cpu_variant": "cortex-a53",
     "dalvik.vm.isa.arm.variant": "cortex-a53",

@@ -32,6 +32,20 @@ TARGET_BOOTLOADER_BOARD_NAME := andarium
 # Cuttlefish values from the vendor partition's.
 TARGET_ODM_PROP += device/kernarium/andarium/config/odm.prop
 
+# The 64-bit native code targets ARMv8.2-A with the dot product: the inherited
+# armv8-a makes the compiler lock and swap with load-exclusive and
+# store-exclusive pairs, where the virtual CPU executes the LSE atomics
+# natively. Nothing else is added. The CPU variant stays the inherited
+# cortex-a53, named here so that a change of the parent board does not move it:
+# every variant that has LSE for ART also has half-precision arithmetic, which
+# the engines do not run natively, and the native compiler flags follow it
+# (cortex-a55 would add -mcpu=cortex-a55 and the half-precision, RCPC and RAS
+# features of that core). The features dex2oat and the runtime's JIT compile
+# for cannot be named here either: the build assigns them after it reads this
+# file, so build-aosp.sh hands them to the build (see ART_FEATURES there).
+TARGET_ARCH_VARIANT := armv8-2a-dotprod
+TARGET_CPU_VARIANT := cortex-a53
+
 # 32-bit applications run beside the 64-bit ones. The second architecture is
 # ARMv8-A AArch32 built as the softfp armeabi-v7a ABI, with armeabi as the
 # fallback for older native applications. The parent board is 64-bit only; the
