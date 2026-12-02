@@ -55,6 +55,20 @@ Cuttlefish hardware excluded in `overlay/lineage_andarium.mk`.
   renderers (`p0007`) stay 64-bit. The kernel runs 4 KiB pages for 4 KiB-aligned
   32-bit libraries, and `p0036` keeps 32-bit `getdents` (ARM 141) in the app
   seccomp allowlist.
+- **Compiler target.** The 64-bit native code and ART's compiler (boot image,
+  preopted code, the on-device compiler and the JIT) target ARMv8.2-A with LSE
+  atomics and the dot product, which the virtual CPU runs natively, and ask
+  for no pointer authentication, branch targets, memory tagging, SVE or
+  half-precision arithmetic (the engines run half precision natively only on
+  hosts that have it, and the AOT rewriter steps out on it). The ARMv8.2-A
+  target also admits LOR and DPB encodings, which the guest neither implements
+  nor advertises; compilers do not emit them on their own. The board names the
+  architecture variant, keeps CPU variant `cortex-a53` and names ART's feature
+  list (`overlay/BoardConfig.mk`; a `build/make` topic of route `p0002` reads
+  it); `build/build-aosp.sh` checks the list in the generated dexpreopt config
+  before anything compiles, and the target-files verifier checks the vendor
+  properties against the boot images' recorded features and the native code's
+  atomics. The 32-bit side is unchanged.
 - **Applications.** Stock LineageOS core apps (Settings, Trebuchet, Files,
   Package Installer, WebView, LatinIME, ThemePicker, Messaging, TalkBack,
   eSpeak NG, Aperture, Gallery, Music, Calendar, Calculator, PDF viewer,

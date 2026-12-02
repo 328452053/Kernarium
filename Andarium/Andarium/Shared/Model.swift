@@ -726,9 +726,10 @@ final class AppModel {
     /// holds the guest.
     var previewJitFits = true
     // The call to StikDebug (Home's "Turn on JIT"): the application opens it
-    // with the process's own bundle identifier and identifier, and waits a
-    // bounded time for a debugger to attach, on Home only. The existing check
-    // then prepares the memory as for a debugger the person attached.
+    // with the bundle identifier of the application the process is (the host's,
+    // where another application hosts it) and the process identifier, and
+    // waits a bounded time for a debugger to attach, on Home only. The existing
+    // check then prepares the memory as for a debugger the person attached.
     /// How the call reaches StikDebug; nil where nothing can (the preview, the
     /// Simulator, a build without the JIT).
     @ObservationIgnored var stikDebug: StikDebugLink?

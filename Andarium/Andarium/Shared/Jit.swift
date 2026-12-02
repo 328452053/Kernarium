@@ -138,8 +138,9 @@ nonisolated enum StikDebugRequest {
 
     /// The call for the process `processIdentifier` of the application
     /// `bundleIdentifier`, which is read at run time: a sideloading tool signs
-    /// a copy under another identifier. StikDebug brings the application back
-    /// to the front by itself once it has the identifier.
+    /// a copy under another identifier, and an application that hosts this one
+    /// has its own. StikDebug brings the application back to the front by
+    /// itself once it has the identifier.
     static func url(bundleIdentifier: String, processIdentifier: Int32) -> URL? {
         let unreserved = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
         guard let identifier = bundleIdentifier.addingPercentEncoding(withAllowedCharacters: unreserved),

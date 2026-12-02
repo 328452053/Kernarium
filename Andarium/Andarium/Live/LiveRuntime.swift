@@ -917,12 +917,13 @@ final class LiveRuntime: RuntimeDriver {
         bootTimeZone = timeZone
         let sessionRecordPath = sessionRecord?.path
         // What this start chose, and the engine it runs on (the JIT only when a
-        // debugger prepared its memory, which `extras.jit` says), beside the
-        // runtime's record of the session, for a bug report to say.
+        // debugger prepared its memory, which `extras.jit` says), and whether
+        // another application hosts the process, beside the runtime's record of
+        // the session, for a bug report to say.
         if let sessionRecord {
             StartRecord(
                 translatedLibraries: extras.translatedLibraries.word, engine: extras.engine.record,
-                processID: Int(getpid()), at: Date())
+                processID: Int(getpid()), at: Date(), hosted: HostedRun.current)
                 .write(to: sessionRecord.deletingLastPathComponent().appendingPathComponent(BugReportAttachments.startRecord))
         }
         print("Andarium: AOT \(extras.translatedLibraries.word.rawValue)")
