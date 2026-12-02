@@ -27,4 +27,3 @@ patch	SystemConfig-read-Bluetooth-only-when-the-host-has-a-controller.patch
 patch	OverlayManagerService-take-the-display-edges-shape-the-host-states-a.patch
 patch	zygote-start-the-secondary-zygote-when-a-package-needs-it.patch
 patch	WebView-create-the-32-bit-relro-file-once-the-secondary-zygote-runs.patch
-patch	ActivityManager-start-home-once-a-user-with-no-credential-unlocks.patch

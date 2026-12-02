@@ -1,33 +1,25 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Qualify the boot of an Android guest: its first home activity and its 32-bit zygote.
+"""Qualify the 32-bit zygote of an Android guest: it starts when a package needs the 32-bit ABI.
 
-Two behaviours of the release (route p0007 of android/lineage-24/patches, and p0037 for init):
-
-- A user with no lockscreen credential gets the launcher as its first home activity: the fallback home that
-  stands in while the user is locked never starts, and a fresh data disk still lands in the set-up wizard. A
-  user with a credential keeps the fallback home until the credential is entered.
-- The secondary zygote of zygote64_32 starts when a package needs the 32-bit ABI: no 32-bit zygote runs, and no
-  32-bit WebView relro process is forked, at a boot with no such package; the first 32-bit application that is
-  installed afterwards launches without a restart of Android, and a boot with one installed starts the zygote.
+The release's routes p0007 and p0037 of android/lineage-24/patches start the secondary zygote of zygote64_32 when a
+package needs the 32-bit ABI: no 32-bit zygote runs, and no 32-bit WebView relro process is forked, at a boot with no
+such package; the first 32-bit application that is installed afterwards launches without a restart of Android, and a
+boot with one installed starts the zygote.
 
 The runner boots the release on a fresh data disk with the macOS launcher (tools/boot_android.py), without the
 helper that skips the wizard, and reads what Android's own event log and `ps` say:
 
-- the first boot: the wizard is the first home activity (no other home ran before it), the fallback home never
-  resumes, no zygote of the 32-bit ABI runs and init neither runs nor restarts it (sys.zygote_secondary.on_demand),
-  the log has no WebView relro error and no illegal instruction, and the boot completes once: one phase 1000 and one
-  user unlocking, in order;
+- the first boot: the boot completes once (one phase 1000, one user unlocking, in order), no zygote of the 32-bit ABI
+  runs and init neither runs nor restarts it (sys.zygote_secondary.on_demand), and the log has no WebView relro error
+  and no illegal instruction;
 - a 32-bit application installed after that boot launches at once, with no restart of Android (the boot id and
   system_server are the same, the 32-bit zygote was not running before the install and runs after it), its second
   cold launch works, a 32-bit WebView works in a second 32-bit application, and an install, an uninstall and an
   install again work; the step fails when the 32-bit zygote already ran before the install; a launch five seconds
   after the install takes under two seconds, and a 64-bit application's cold start beside the late start takes
   within half a second of its time alone;
-- the boot after that, with the 32-bit package installed: the 32-bit zygote runs and the probe still reports,
-  and the launcher is the first home activity (the wizard is disabled by the runner);
-- the boot with a PIN set: the user is locked, the fallback home runs and the launcher does not until the
-  credential is verified; and the boot after the PIN is cleared has no fallback home again;
+- the boot after that, with the 32-bit package installed: the 32-bit zygote runs and the probe still reports;
 - each of these starts from a boot with no 32-bit package and no 32-bit zygote: a 32-bit WebView in the first 32-bit
   application (its 32-bit relro process ran, with no relro error); an install while a 64-bit application cold-starts;
   two 32-bit applications installed back to back; a dual-ABI application installed with `--abi armeabi-v7a`; a
@@ -98,17 +90,12 @@ USAP_PROPERTY = "persist.device_config.runtime_native.usap_pool_enabled"
 USAP_REREAD_SECONDS = 65
 FOREGROUND_ACTIVITY = "android.app.ListActivity"
 SETTINGS_ACTIVITY = "com.android.settings/.Settings"
-WIZARD_PACKAGE = "org.lineageos.setupwizard"
-FALLBACK_HOME = "com.android.settings/.FallbackHome"
-PIN = "2468"
 #: A WebView relro error: the loader's own error lines of a relro process that could not make its file, or that
 #: could not be started or heard from, and the update service's timeout.
 RELRO_ERRORS = re.compile(
     r"WebViewLibraryLoader.*(can't create relro|failed to create relro|error starting relro|Cannot reach"
     r" WebViewUpdateService)|Timed out waiting for relro creation")
 ILLEGAL = re.compile(r"SIGILL|illegal instruction", re.IGNORECASE)
-#: The home activities that can come first: the set-up wizard, the fallback home and a launcher.
-HOME_ACTIVITY = re.compile(r"^org\.lineageos\.setupwizard/|/\.FallbackHome$|Launcher")
 PHASE_BOOT_COMPLETED = re.compile(r"SystemServiceManager.*Starting phase 1000")
 PHASE_ERROR = re.compile(r"Next phase must be larger than previous|IllegalArgumentException.*[Pp]hase")
 
@@ -155,25 +142,6 @@ def zygotes_of(ps_text: str) -> list[str]:
     Only init's children count; a fork of the 64-bit zygote carries its name until it renames itself."""
     rows = [line.split() for line in ps_text.splitlines()]
     return sorted(row[2] for row in rows if len(row) >= 3 and row[1] == "1" and row[2] in ("zygote", "zygote64"))
-
-
-def resumed(events: str) -> list[tuple[float, str]]:
-    """The activities that were resumed, in order, with their time in seconds since the guest's boot."""
-    result = []
-    for line in events.splitlines():
-        match = re.match(r"\s*(\d+\.\d+)\s+\d+\s+\d+\s+I\s+wm_set_resumed_activity:\s*\[\d+,([^,\]]+)", line)
-        if match:
-            result.append((float(match.group(1)), match.group(2)))
-    return result
-
-
-def first_home(activities: list[tuple[float, str]]) -> tuple[float, str] | None:
-    """The first home activity that resumed: the wizard, the fallback home or a launcher, whichever came first."""
-    return next(((t, component) for t, component in activities if HOME_ACTIVITY.search(component)), None)
-
-
-def launcher_resumed(events: str) -> bool:
-    return any("Launcher" in component for _, component in resumed(events))
 
 
 def start_guest(options: argparse.Namespace, adb: str, private: pathlib.Path) -> Guest:
@@ -241,21 +209,6 @@ def reboot(guest: Guest, boot_timeout: int) -> None:
 
 
 # ---- The checks.
-
-def fresh_first_home(guest: Guest) -> str:
-    """The fallback home never ran on a fresh data disk: the set-up wizard is the first home activity."""
-    events = guest.events()
-    activities = resumed(events)
-    if any(component == FALLBACK_HOME for _, component in activities):
-        raise Failure(f"the fallback home ran: {activities[:6]}")
-    wizard = [t for t, component in activities if component.startswith(WIZARD_PACKAGE)]
-    if not wizard:
-        raise Failure(f"the set-up wizard never resumed on a fresh data disk: {activities[:6]}")
-    home = first_home(activities)
-    if home is None or not home[1].startswith(WIZARD_PACKAGE):
-        raise Failure(f"another home activity ran before the set-up wizard: {home}; {activities[:6]}")
-    return f"the wizard is the first home activity (resumed at {wizard[0]:.1f} s), no fallback home"
-
 
 def boot_completes_once(guest: Guest) -> str:
     """The boot completes once: one boot phase 1000, no phase error, and the user unlocks once after it starts; the log
@@ -329,54 +282,7 @@ def boot_with_package(guest: Guest, boot_timeout: int) -> str:
     zygotes = guest.processes()
     if zygotes != ["zygote", "zygote64"]:
         raise Failure(f"the zygote processes are {zygotes} at a boot with a 32-bit package installed")
-    activities = resumed(guest.events())
-    if any(component == FALLBACK_HOME for _, component in activities):
-        raise Failure(f"the fallback home ran at a boot with no credential: {activities[:6]}")
-    home = first_home(activities)
-    if home is None or "Launcher" not in home[1]:
-        raise Failure(f"the first home activity is {home}, not the launcher: {activities[:6]}")
-    return (boot_completes_once(guest) + "; " + getdents.run_probe(guest)
-            + "; the launcher is the first home activity")
-
-
-def pin_boot(guest: Guest, boot_timeout: int) -> str:
-    """With a PIN set the user stays locked, the fallback home runs, and the launcher waits for the credential."""
-    out = guest.shell(f"locksettings set-pin {PIN}", timeout=60)
-    if "set to" not in out.lower() and "pin" not in out.lower():
-        raise Failure(f"locksettings set-pin said: {out.strip()[-200:]}")
-    reboot(guest, boot_timeout)
-    events = guest.events()
-    activities = resumed(events)
-    state = guest.shell("am get-started-user-state 0").strip()
-    if "LOCKED" not in state or "UNLOCKED" in state:
-        raise Failure(f"user 0 is {state!r} after a boot with a PIN set")
-    home = first_home(activities)
-    if home is None or home[1] != FALLBACK_HOME:
-        raise Failure(f"the first home activity for a user with a PIN is {home}, not the fallback home: {activities[:6]}")
-    if launcher_resumed(events):
-        raise Failure(f"the launcher resumed before the credential was entered: {activities[:6]}")
-    guest.shell(f"locksettings verify --old {PIN}", timeout=60)
-    guest.shell("input keyevent KEYCODE_WAKEUP", timeout=30)
-    guest.adb_run("shell", "wm dismiss-keyguard", timeout=30)
-    deadline = time.monotonic() + 120
-    while time.monotonic() < deadline:
-        if launcher_resumed(guest.events()):
-            return f"locked with a PIN: fallback home first, the launcher after the credential ({state})"
-        time.sleep(2)
-    raise Failure("the launcher did not resume after the credential was verified")
-
-
-def pin_cleared(guest: Guest, boot_timeout: int) -> str:
-    """After the PIN is cleared, the next boot has no fallback home again."""
-    guest.shell(f"locksettings clear --old {PIN}", timeout=60)
-    reboot(guest, boot_timeout)
-    activities = resumed(guest.events())
-    if any(component == FALLBACK_HOME for _, component in activities):
-        raise Failure(f"the fallback home ran after the PIN was cleared: {activities[:6]}")
-    home = first_home(activities)
-    if home is None or "Launcher" not in home[1]:
-        raise Failure(f"the first home activity is {home}, not the launcher: {activities[:6]}")
-    return "no fallback home; the launcher is the first home activity"
+    return boot_completes_once(guest) + "; " + getdents.run_probe(guest)
 
 
 # ---- The owner's requirement: a 32-bit application installed after a boot without the 32-bit zygote works at once.
@@ -724,7 +630,6 @@ def run(options: argparse.Namespace, adb: str, private: pathlib.Path, report: Re
     guest = start_guest(options, adb, private / "guest")
     try:
         time.sleep(SETTLE_SECONDS)
-        report.run("a fresh data disk lands in the set-up wizard, not the fallback home", lambda: fresh_first_home(guest))
         report.run("the boot completes once: one boot phase 1000, one unlock, one screen enable",
                    lambda: boot_completes_once(guest))
         report.run("no 32-bit zygote and no 32-bit WebView relro at a boot with no 32-bit package",
@@ -738,9 +643,6 @@ def run(options: argparse.Namespace, adb: str, private: pathlib.Path, report: Re
         report.run("install, uninstall and install again works", lambda: reinstall_cycle(guest, apps))
         report.run("the log of that boot has no relro error and no illegal instruction", lambda: no_log_problems(guest))
         report.run("a boot with a 32-bit package installed starts the 32-bit zygote", lambda: boot_with_package(guest, timeout))
-        report.run("a user with a PIN keeps the fallback home until the credential is entered",
-                   lambda: pin_boot(guest, timeout))
-        report.run("a user whose PIN was cleared has no fallback home at the next boot", lambda: pin_cleared(guest, timeout))
         report.run("without a 32-bit package a boot starts no 32-bit zygote again", lambda: reset_without_secondary(guest, timeout))
         report.run("a 32-bit WebView in the first 32-bit application launches at once",
                    lambda: late_launch(guest, lambda: install_package(guest, webview.PACKAGE, apps.webview_apk),

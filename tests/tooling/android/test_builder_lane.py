@@ -8948,58 +8948,6 @@ def added_text(patch: Path) -> str:
     )
 
 
-def home_after_unlock_problems(added: str) -> list[str]:
-    """What is wrong with the added text of the topic that starts the home activity of a user with no credential
-    once it unlocks: it holds only that user's home back, falls back to the stock start, completes the boot
-    once from system_server after System UI starts, releases the home through the window manager's own checks,
-    and unlocks nothing earlier than Android does."""
-    required = {
-        "the credential test that does not take a failed read for no credential": (
-            "lockSettings.getCredentialType(userId)"),
-        "the guard against a user that is unlocked already": "FLAG_AND_UNLOCKED",
-        "the stock start for a failure to read the lock settings": "Unable to tell whether user",
-        "the gate of the home launch": "if (userId == mHomeAfterUnlockUserId.get()) return true;",
-        "the boot that completes after System UI starts": "mActivityManagerService.finishBootingAfterSystemUi();",
-        "the completion that runs once": "mFinishBootingClaimed = true;",
-        "the timeout that starts home anyway, scaled": "30000L * Build.HW_TIMEOUT_MULTIPLIER",
-        "the release through the window manager": "mAtmInternal.resumeTopActivities(false /* scheduleIdle */);",
-        "the start at the unlock": "mInjector.startHomeAfterUnlock(userId);",
-        "the headless system user keeping the stock start": "!UserManager.isHeadlessSystemUserMode()",
-    }
-    problems = [f"the topic lacks {what}" for what, text in required.items() if text not in added]
-    for text in ("setAllowUserUnlocking(", "unlockUserKey", "maybeUnlockUser(", "ensureBootCompleted",
-                 "startHomeOnAllDisplays(userId, reason)"):
-        if text in added:
-            problems.append(f"the topic has {text}")
-    return problems
-
-
-def verify_home_after_unlock_topic(android_root: Path) -> None:
-    """The frameworks/base topic that starts home once a user with no credential unlocks."""
-    patches = sorted(
-        (android_root / "patches/projects/p0007/series").glob("ActivityManager-start-home-once-a-user-*.patch")
-    )
-    if len(patches) != 1:
-        fail(f"p0007 has {len(patches)} start-home-after-unlock patches, not one")
-    added = added_text(patches[0])
-    problems = home_after_unlock_problems(added)
-    if problems:
-        fail("the home after unlock topic: " + "; ".join(problems))
-    for label, edited in (
-        ("a user with a credential held back", added.replace("lockSettings.getCredentialType(userId)", "true")),
-        ("a timeout that ignores slow hardware", added.replace("30000L * Build.HW_TIMEOUT_MULTIPLIER", "30000L")),
-        ("an unlock earlier than Android's", added + "\nsetAllowUserUnlocking(true);"),
-        ("a boot that waits for an activity",
-         added.replace("mActivityManagerService.finishBootingAfterSystemUi();", "")),
-        ("a completion that repeats", added.replace("mFinishBootingClaimed = true;", "")),
-        ("a release that starts home over an activity",
-         added.replace("mAtmInternal.resumeTopActivities(false /* scheduleIdle */);",
-                       "mAtmInternal.startHomeOnAllDisplays(userId, reason);")),
-    ):
-        if edited == added or not home_after_unlock_problems(edited):
-            fail(f"the home after unlock check accepts {label}")
-
-
 def on_demand_zygote_problems(zygote: str, webview: str, init: str, init_patch: str) -> list[str]:
     """What is wrong with the added text of the topics that start the secondary zygote when a package needs
     it: system_server asks init by property on every attempt and waits for the zygote without the zygote lock
@@ -12593,7 +12541,6 @@ def main() -> None:
     verify_pinner_overlay(android_root)
     verify_wifi_network(android_root)
     verify_secondary_zygote_topic(android_root)
-    verify_home_after_unlock_topic(android_root)
     verify_on_demand_zygote_topics(android_root)
     verify_decoder_output_delay_topic(android_root)
     verify_secure_element_topic(android_root)

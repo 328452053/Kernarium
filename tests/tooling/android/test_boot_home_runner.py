@@ -3,7 +3,7 @@
 """The boot-home runner without a guest: its readings of the event log and of `ps`, and the judgement of its steps.
 
 run_android_boot_home.py boots a release on a fresh data disk and reads what the guest's event log, `ps`, properties
-and log say about the first home activity and the 32-bit zygote. Here the readings run on text of the shapes the
+and log say about the 32-bit zygote. Here the readings run on text of the shapes the
 guest prints, and the two steps that judge a boot run against a scripted guest that differs from the good one a
 single way at a time.
 """
@@ -28,15 +28,6 @@ runner = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = runner
 SPEC.loader.exec_module(runner)
 
-WIZARD = (
-    "   12.500   630   630 I ssm_user_starting: 0\n"
-    "   15.851   769  1336 I wm_set_resumed_activity: [0,org.lineageos.setupwizard/.SetupWizardActivity,realStartActivityLocked]\n"
-    "   16.026   769  1336 I wm_set_resumed_activity: [0,org.lineageos.setupwizard/.WelcomeActivity,realStartActivityLocked]\n"
-)
-FALLBACK_THEN_LAUNCHER = (
-    "    9.278   769  1336 I wm_set_resumed_activity: [0,com.android.settings/.FallbackHome,realStartActivityLocked]\n"
-    "   11.997   769  1924 I wm_set_resumed_activity: [0,com.android.launcher3/.uioverrides.QuickstepLauncher,realStart]\n"
-)
 RELRO_ERROR = "     9.005   866   866 E WebViewLibraryLoader: can't create relro file; address space not reserved\n"
 RELRO_FAILED = "     9.054   866   866 E WebViewLibraryLoader: failed to create relro file\n"
 RELRO_VERBOSE = "     8.745   867   867 V WebViewLibraryLoader: RelroFileCreator (64bit = true), package: com.android.webview\n"
@@ -45,7 +36,7 @@ RELRO_VERBOSE = "     8.745   867   867 V WebViewLibraryLoader: RelroFileCreator
 class FakeGuest:
     """The part of the runner's Guest that the two steps use, scripted."""
 
-    def __init__(self, *, events: str = WIZARD, properties: dict[str, str] | None = None, zygotes: list[str] | None = None,
+    def __init__(self, *, events: str = "", properties: dict[str, str] | None = None, zygotes: list[str] | None = None,
                  log: str = "", ps_text: str = "") -> None:
         self.ps_text = ps_text
         self.connects = 0
@@ -82,18 +73,6 @@ class FakeGuest:
 
 
 class ReadingTests(unittest.TestCase):
-    def test_the_resumed_activities_come_in_order_with_their_time(self) -> None:
-        self.assertEqual(runner.resumed(FALLBACK_THEN_LAUNCHER),
-                         [(9.278, "com.android.settings/.FallbackHome"),
-                          (11.997, "com.android.launcher3/.uioverrides.QuickstepLauncher")])
-        self.assertEqual(runner.resumed(WIZARD)[0][1], "org.lineageos.setupwizard/.SetupWizardActivity")
-        self.assertEqual(runner.resumed(""), [])
-
-    def test_the_launcher_is_the_resumed_activity_whose_name_says_so(self) -> None:
-        self.assertTrue(runner.launcher_resumed(FALLBACK_THEN_LAUNCHER))
-        self.assertFalse(runner.launcher_resumed(WIZARD))
-        self.assertFalse(runner.launcher_resumed(FALLBACK_THEN_LAUNCHER.split("\n")[0] + "\n"))
-
     def test_the_relro_errors_are_the_loaders_error_lines_and_not_its_verbose_ones(self) -> None:
         self.assertTrue(runner.RELRO_ERRORS.search(RELRO_ERROR))
         self.assertTrue(runner.RELRO_ERRORS.search(RELRO_FAILED))
@@ -105,20 +84,6 @@ class ReadingTests(unittest.TestCase):
         self.assertTrue(runner.ILLEGAL.search("F libc: Fatal signal 4 (SIGILL), code 1 (ILL_ILLOPC)"))
         self.assertTrue(runner.ILLEGAL.search("kernel: Illegal instruction"))
         self.assertFalse(runner.ILLEGAL.search("I ActivityManager: Start proc 866:WebViewLoader-arm64-v8a"))
-
-
-class FreshFirstHomeTests(unittest.TestCase):
-    def test_the_wizard_alone_passes(self) -> None:
-        self.assertIn("no fallback home", runner.fresh_first_home(FakeGuest()))
-
-    def test_the_fallback_home_fails_even_with_the_wizard_after_it(self) -> None:
-        events = FALLBACK_THEN_LAUNCHER.split("\n")[0] + "\n" + WIZARD
-        with self.assertRaisesRegex(runner.Failure, "fallback home ran"):
-            runner.fresh_first_home(FakeGuest(events=events))
-
-    def test_a_fresh_disk_that_never_reaches_the_wizard_fails(self) -> None:
-        with self.assertRaisesRegex(runner.Failure, "never resumed"):
-            runner.fresh_first_home(FakeGuest(events=FALLBACK_THEN_LAUNCHER.split("\n")[1] + "\n"))
 
 
 class NoSecondaryZygoteTests(unittest.TestCase):
@@ -187,7 +152,6 @@ class LateInstallTests(unittest.TestCase):
             self.run_late(self.good_guest(), spawn_secondary=False)
 
 
-LAUNCHER_FIRST = FALLBACK_THEN_LAUNCHER.split("\n")[1] + "\n"
 BOOT_LOG = "   16.100   604   604 I SystemServiceManager: Starting phase 1000\n"
 BOOT_EVENTS = (
     "   15.900   604   604 I ssm_user_unlocking: 0\n"
@@ -198,19 +162,6 @@ BOOT_EVENTS = (
 
 def done(output: str = "", returncode: int = 0) -> subprocess.CompletedProcess:
     return subprocess.CompletedProcess([], returncode, stdout=output)
-
-
-class FirstHomeTests(unittest.TestCase):
-    def test_the_first_home_is_the_first_wizard_fallback_or_launcher_whatever_else_resumed(self) -> None:
-        activities = [(8.0, "com.android.settings/.Settings"), (9.2, "com.android.settings/.FallbackHome"),
-                      (12.0, "com.android.launcher3/.uioverrides.QuickstepLauncher")]
-        self.assertEqual(runner.first_home(activities), (9.2, "com.android.settings/.FallbackHome"))
-        self.assertEqual(runner.first_home([(1.0, "com.android.settings/.Settings")]), None)
-        self.assertEqual(runner.first_home(runner.resumed(WIZARD))[1], "org.lineageos.setupwizard/.SetupWizardActivity")
-
-    def test_another_home_before_the_wizard_fails_even_without_the_fallback_home(self) -> None:
-        with self.assertRaisesRegex(runner.Failure, "another home activity ran before"):
-            runner.fresh_first_home(FakeGuest(events=LAUNCHER_FIRST + WIZARD))
 
 
 class BootCompletesOnceTests(unittest.TestCase):
