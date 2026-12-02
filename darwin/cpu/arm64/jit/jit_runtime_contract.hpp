@@ -212,12 +212,17 @@ struct JitChainState final {
    * translation compiled to count them (the measurement build's executor asks
    * for it), and zero otherwise. */
   std::uint64_t link_transitions{};
-  /* What an AArch32 translation compiled to count them (the measurement
-   * build's executor asks for it) counts, and zero otherwise: the guest
-   * memory instructions it executes inline (a skipped condition is none),
-   * the tag lookups of the TLB its hot paths make and those its cold paths
-   * make (a crossing access, a retry after a straddle, a follower that found
-   * no host pointer), and the refills of the TLB. */
+};
+
+/* What an AArch32 translation compiled to count them counts (the measurement
+ * build's executor asks for it, with the links): the guest memory
+ * instructions it executes inline (a skipped condition is none), the tag
+ * lookups of the TLB its hot paths make and those its cold paths make (a
+ * crossing access, a retry after a straddle), and the refills of the TLB. They
+ * live only in the measurement build executor's storage, sizeof
+ * (JitChainState) bytes past the chain state its translations reach through
+ * x19; a product's chain state does not hold them. */
+struct JitChainTraffic final {
   std::uint64_t memory_accesses{};
   std::uint64_t tlb_probes_hot{};
   std::uint64_t tlb_probes_cold{};
@@ -233,11 +238,8 @@ static_assert(offsetof(JitChainState, indirect_source_pc) == 32);
 static_assert(offsetof(JitChainState, indirect_targets) == 40);
 static_assert(offsetof(JitChainState, indirect_target_tag) == 48);
 static_assert(offsetof(JitChainState, link_transitions) == 56);
-static_assert(offsetof(JitChainState, memory_accesses) == 64);
-static_assert(offsetof(JitChainState, tlb_probes_hot) == 72);
-static_assert(offsetof(JitChainState, tlb_probes_cold) == 80);
-static_assert(offsetof(JitChainState, tlb_refills) == 88);
-static_assert(sizeof(JitChainState) == 96);
+static_assert(sizeof(JitChainState) == 64);
+static_assert(sizeof(JitChainTraffic) == 32);
 static_assert(sizeof(JitStoreRange) == 16);
 static_assert(sizeof(JitChainState::link_selector) == 1);
 

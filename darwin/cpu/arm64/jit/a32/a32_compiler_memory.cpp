@@ -54,8 +54,10 @@ void A32Compiler::emit_translate(unsigned address, Access access,
                                  std::size_t bytes,
                                  std::optional<Arm64Emitter::Label> crossing,
                                  unsigned aligned, bool fold) {
-  count_traffic(offsetof(JitChainState, memory_accesses));
-  count_traffic(offsetof(JitChainState, tlb_probes_hot));
+#if UML_JIT_MEASUREMENT
+  count_traffic(offsetof(JitChainTraffic, memory_accesses));
+  count_traffic(offsetof(JitChainTraffic, tlb_probes_hot));
+#endif
   const auto crossing_target = crossing.value_or(fallback);
   /* The register whose page the entry's tag is compared with. */
   [[maybe_unused]] unsigned tag_address = address;
@@ -121,7 +123,9 @@ void A32Compiler::emit_crossing_cold(const CrossingColdPath &path) {
   constexpr unsigned first_delta = 16;
   constexpr unsigned last_address = 10;
   emitter_.bind(path.label);
-  count_traffic(offsetof(JitChainState, tlb_probes_cold), 2U);
+#if UML_JIT_MEASUREMENT
+  count_traffic(offsetof(JitChainTraffic, tlb_probes_cold), 2U);
+#endif
   const auto probe = [&](unsigned address) {
     emit_tlb_index(address);
     emitter_.load_pair_x(2, 9, 0, 0);
@@ -174,7 +178,9 @@ void A32Compiler::emit_translation_cold(const TranslationColdPath &path) {
   }
   /* The call is the translation's shared tail (emit_shared_tails), which
    * returns here with the host pointer, or zero for a fault. */
-  count_traffic(offsetof(JitChainState, tlb_refills));
+#if UML_JIT_MEASUREMENT
+  count_traffic(offsetof(JitChainTraffic, tlb_refills));
+#endif
   const unsigned write = path.access == Access::write ? 1U : 0U;
   if (!refill_tail_[write])
     refill_tail_[write] = emitter_.make_label();
@@ -192,13 +198,16 @@ void A32Compiler::emit_translation_cold(const TranslationColdPath &path) {
   emitter_.branch(path.continuation);
 }
 
+#if UML_JIT_MEASUREMENT
 void A32Compiler::count_traffic(std::size_t field, unsigned amount) {
-  if (!count_memory_traffic_ || probing_)
+  if (!count_link_transitions_ || probing_)
     return;
+  field += sizeof(JitChainState);
   emitter_.load_x(10, 19, field);
   emitter_.add_immediate(10, 10, amount);
   emitter_.store_x(10, 19, field);
 }
+#endif
 
 void A32Compiler::emit_alignment_check(unsigned address, unsigned alignment,
                                        Arm64Emitter::Label slow) {

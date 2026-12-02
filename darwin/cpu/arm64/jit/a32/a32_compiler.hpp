@@ -65,9 +65,6 @@ public:
 
   [[nodiscard]] Result compile(const Request &request);
   using JitCompilerFamilies::count_link_transitions;
-  void count_memory_traffic(bool count) noexcept {
-    count_memory_traffic_ = count;
-  }
 
 private:
   using Instruction = aarch32::Instruction;
@@ -350,10 +347,11 @@ private:
   void emit_tlb_index(unsigned address);
   void emit_translation_cold(const TranslationColdPath &path);
   void emit_crossing_cold(const CrossingColdPath &path);
-  /* Where the translation counts what it executes (JitChainState): add
-   * `amount` to the word at `field`. Nothing is emitted unless the
-   * measurement build's executor asked for the counts. */
+#if UML_JIT_MEASUREMENT
+  /* Where a translation compiled to count links counts what it executes
+   * too: add `amount` to the word of JitChainTraffic at `field`. */
   void count_traffic(std::size_t field, unsigned amount = 1U);
+#endif
   void emit_alignment_check(unsigned address, unsigned alignment,
                             Arm64Emitter::Label slow);
   /* The address of a single or paired transfer in x8 (the base for a
@@ -666,7 +664,6 @@ private:
   std::array<std::uint8_t, 2 * d_shadow_limit> exit_pending_{};
   std::size_t exit_pending_count_{};
   bool exit_pending_set_{};
-  bool count_memory_traffic_{};
   bool looping_{};
   LoopPlan plan_{};
   Arm64Emitter::Label loop_head_{};
