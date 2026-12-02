@@ -935,6 +935,24 @@ memory-heavy single-core workloads, so a shorter probe is a general saving.
 | Keep the core registers in the host across links | Accepted. A linked translation loads the fifteen registers once before the internal entry only the executor reaches; a return to the executor writes them back. A kept register set turns every hard-coded scratch register into one, so tests write r0 to r2 first. |
 | Go on past a conditional branch back | Accepted. A loop body testing its bounds with several branches back to the increment was a chain of tiny blocks that fall through nearly always, each paying a link; a branch back to the block's own first instruction still ends it, for the host loop. |
 
+## AArch32 JIT: code size
+
+A translation carried a copy of its cold paths for every access: the call of
+the semantic helper, the fault exit, the refill of the TLB and the write-back
+of the core registers. Cold code was most of what a translation held, so an
+Android guest, which compiles all the time, filled the arena sooner and spent
+its compile time on words that almost never run. The rows share that code by
+translation.
+
+| Attempt | Disposition and lesson |
+| --- | --- |
+| Send an access that cannot translate through the slow helper, and drop the fault exit of each access | Accepted. A fault is the helper's case already: it runs the instruction in the semantic library with the library's fault ordering, so a second exit that reports the fault only repeated the first. The fused exclusive runs keep their own exits. |
+| Give a translation one call of the slow helper, entered by a branch from every slow path | Accepted. A path loads its instruction, its key without the bits every key of the translation shares and, packed, its ITSTATE and the instructions retired before it; the shared call restores the top bits. The helper has to unpack, so it is a wrapper of the terminal one. |
+| Give a translation one refill of the TLB for reads and one for writes, entered with `bl` | Accepted. A path moves the address into x1 and calls; the tail passes the access kind to the preserving bridge and returns the host pointer with the flags kept, so an access in the middle of a flag-setting sequence needs no flag save. The interface is small on purpose: a probe that groups several accesses calls the same tails. |
+| Write the fifteen kept registers back by one subroutine called with `bl` | Accepted. Every exit that returns to the executor wrote them with its own eight stores. A link never reaches the subroutine, so the hot path pays nothing. An earlier shared in-block tail was dropped for the host instructions it added to every exit; a subroutine costs a call on exits that already leave the chain. |
+| Enter and leave a translation through shared frame routines | Accepted. A translation begins with a three-word jump to one of two enter routines (the second also loads the kept registers) and its exits jump to one leave routine, so the frame's words are no longer in each block. A translation compiled for an SME host mode keeps its inline frame. |
+| Share what is left of the branch tail | Not built. Its shared part, the flush and the epilogue, was already shared by the two rows above. |
+
 ## AArch32 JIT: candidates not built
 
 | Attempt | Disposition and lesson |

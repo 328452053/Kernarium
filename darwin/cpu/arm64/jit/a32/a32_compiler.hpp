@@ -236,6 +236,10 @@ private:
   [[nodiscard]] Flow emit_operation();
   void emit_cold_paths();
   void emit_slow_helper(const ColdPath &cold);
+  /* The words that the cold paths of one translation share: the call of the
+   * slow helper, the write-back of the kept registers and the refill of the
+   * TLB. */
+  void emit_shared_tails();
   void emit_deferred_exclusive(const ColdPath &cold);
   [[nodiscard]] ResidencyMark mark_residency() const;
   void restore_residency(const ResidencyMark &mark);
@@ -245,6 +249,11 @@ private:
   [[nodiscard]] std::uint64_t key_at(std::uint32_t pc) const noexcept;
   [[nodiscard]] std::uint64_t key_of(const Decoded &d) const noexcept {
     return key_at(d.pc);
+  }
+  /* The top bits that every key of this translation's ISA has. */
+  [[nodiscard]] std::uint64_t key_base() const noexcept {
+    return thumb_ ? aarch32::aarch32_key_bit | aarch32::thumb_key_bit
+                  : aarch32::aarch32_key_bit;
   }
   [[nodiscard]] std::uint64_t next_key() const noexcept {
     return key_at(cur().pc + cur().inst.length);
@@ -602,6 +611,13 @@ private:
   FpMode fp_mode_{FpMode::unknown};
   bool link_target_safe_{true};
   std::array<std::uint32_t, 10> cold_words_{};
+  /* The one call of the slow helper that every slow path of the translation
+   * branches to. */
+  std::optional<Arm64Emitter::Label> slow_tail_;
+  /* The refill of the TLB, one for reads and one for writes. A path calls it
+   * with the guest address in x1 and the TLB in x14; it returns the host
+   * pointer in x0, or zero for a fault, and changes no flag. */
+  std::array<std::optional<Arm64Emitter::Label>, 2> refill_tail_;
   bool guest_illegal_{};
   std::uint64_t memory_write_mask_{};
   std::uint64_t direct_memory_write_mask_{};
