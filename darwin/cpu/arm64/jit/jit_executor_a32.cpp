@@ -17,6 +17,7 @@
 #include <array>
 #include <cstring>
 #include <span>
+#include <utility>
 
 namespace uml::cpu::arm64 {
 
@@ -123,6 +124,12 @@ JitExecutor::Implementation::translate_a32_single(
       uml_arm64_jit_a32_execute(&cpu, &tlb_, word, cpu.pc, cpu.a32_itstate);
   const auto [event, retired] = unpack_jit_result(result);
   executed = prefix + retired;
+#if UML_JIT_MEASUREMENT
+  ++measurement_.a32_deferred_exclusives;
+  measurement_.a32_retired += retired;
+  measurement_.a32_helper_calls +=
+      std::exchange(jit_measurement_a32_helper_calls, std::uint64_t{});
+#endif
   if (event == Event::memory_fault)
     tlb_.discard(tlb_.fault_address);
   return event;
@@ -135,6 +142,9 @@ JitExecutor::Implementation::translate_a32_single(
   executed = 0;
 #if UML_JIT_RUNTIME_DIAGNOSTICS
   sample_dispatch();
+#endif
+#if UML_JIT_MEASUREMENT
+  ++measurement_.a32_singles;
 #endif
   alignas(8) std::array<std::byte, 4> bytes{};
   const auto key = cpu.pc;
@@ -158,6 +168,9 @@ JitExecutor::Implementation::translate_a32_single(
   if (!published)
     return Event::fatal;
   auto event = *published;
+#if UML_JIT_MEASUREMENT
+  measurement_.a32_retired += executed;
+#endif
   if (deferred_exclusive != 0U)
     event = run_deferred_a32_exclusive(cpu, deferred_exclusive, executed);
   reconcile_reservation(cpu, executed);
@@ -242,8 +255,20 @@ JitExecutor::Implementation::translate_a32_single(
     const jit::a32::Request request{
         .key = key, .bytes = std::span<const std::byte>{bytes}.first(length)};
     compile_arena_.reset();
+#if UML_JIT_MEASUREMENT
+    ++measurement_.a32_compiles;
+#endif
     auto compiler = make_compiler();
+#if UML_JIT_MEASUREMENT
+    compiler.count_link_transitions(true);
+#endif
     auto compiled = compiler.compile(request);
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+    cache_validation_diagnostics_.direct_link_refusals +=
+        compiled.translation.direct_link_refusals;
+    cache_validation_diagnostics_.indirect_link_refusals +=
+        compiled.translation.indirect_link_refusals;
+#endif
     const auto valid_compilation = [&](const jit::a32::Result &candidate) {
       const auto &translation = candidate.translation;
       return !translation.words.empty() &&
@@ -264,6 +289,26 @@ JitExecutor::Implementation::translate_a32_single(
                              const jit::detail::ExecutableArena::StoredBlock
                                  &stored) {
       const auto &compiled_translation = candidate.translation;
+#if UML_JIT_MEASUREMENT
+      measurement_.a32_compiled_instructions +=
+          compiled_translation.guest_instructions;
+      measurement_.a32_compiled_words += compiled_translation.words.size();
+      measurement_.a32_compiled_hot_words += compiled_translation.hot_words;
+      measurement_.a32_cold_words_tlb += compiled_translation.cold_words[0];
+      measurement_.a32_cold_words_cross += compiled_translation.cold_words[1];
+      measurement_.a32_cold_words_float += compiled_translation.cold_words[2];
+      measurement_.a32_cold_words_fault += compiled_translation.cold_words[3];
+      measurement_.a32_cold_words_slow += compiled_translation.cold_words[4];
+      measurement_.a32_cold_words_excl_slow += compiled_translation.cold_words[5];
+      measurement_.a32_cold_words_excl_rollback += compiled_translation.cold_words[6];
+      measurement_.a32_cold_words_illegal += compiled_translation.cold_words[7];
+      measurement_.a32_cold_words_branch += compiled_translation.cold_words[8];
+      measurement_.a32_cold_words_code_changed += compiled_translation.cold_words[9];
+      if (compiled_translation.accesses_fp_state) {
+        ++measurement_.a32_compiled_fp_blocks;
+        measurement_.a32_compiled_fp_words += compiled_translation.words.size();
+      }
+#endif
       const auto internal_entry =
           reinterpret_cast<std::uintptr_t>(stored.code) +
           compiled_translation.internal_entry_word * sizeof(std::uint32_t);
@@ -279,24 +324,45 @@ JitExecutor::Implementation::translate_a32_single(
           compiled_translation.link_target_safe, compiled_translation.native_fp,
           compiled_translation.guest_illegal);
     };
+    /* A block whose links the tables cannot take runs unlinked in an
+     * executor of the second A64 backend, whose geometry sizes them for
+     * that; the legacy backend alone recycles the cache instead. */
     jit::detail::ExecutableArena::StoredBlock stored{.links_exhausted = true};
-    if (compiled.translation.indirect_link_refusals == 0 ||
+    if (v2_ || compiled.translation.indirect_link_refusals == 0 ||
         indirect_links_.size() == 0)
       stored = arena_.store_block(key, compiled.translation.words,
                                   compiled.translation.relocations, {},
-                                  links_, empty_link_, generation);
+                                  links_, empty_link_, generation, v2_);
     if (stored) {
       block = install(compiled, stored);
     } else {
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+      ++(stored.links_exhausted
+             ? cache_validation_diagnostics_.link_table_resets
+             : cache_validation_diagnostics_.arena_resets);
+#endif
+#if UML_JIT_MEASUREMENT
+      ++(stored.links_exhausted ? measurement_.link_table_resets
+                                : measurement_.arena_resets);
+#endif
       clear_cache();
       arena_.reset();
       auto retry_compiler = make_compiler();
+#if UML_JIT_MEASUREMENT
+      retry_compiler.count_link_transitions(true);
+#endif
       auto retry = retry_compiler.compile(request);
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+      cache_validation_diagnostics_.direct_link_refusals +=
+          retry.translation.direct_link_refusals;
+      cache_validation_diagnostics_.indirect_link_refusals +=
+          retry.translation.indirect_link_refusals;
+#endif
       if (!valid_compilation(retry))
         return run_a32_single(cpu, memory, executed);
       stored = arena_.store_block(key, retry.translation.words,
                                   retry.translation.relocations, {}, links_,
-                                  empty_link_, generation);
+                                  empty_link_, generation, v2_);
       if (!stored)
         return run_a32_single(cpu, memory, executed);
       block = install(retry, stored);
@@ -308,22 +374,44 @@ JitExecutor::Implementation::translate_a32_single(
   sample_dispatch();
 #endif
   std::uint32_t deferred_exclusive = 0;
-  const auto execute_native = [&](JitFunction function,
-                                  bool tracked_stores) -> Event {
+  /* `published` says that the dispatch holds the store publication, which a
+   * chain that goes on into a block with stores needs (a link to such a block
+   * requires it). */
+  const auto execute_native = [&](JitFunction function, bool tracked_stores,
+                                  bool published) -> Event {
 #if UML_JIT_RUNTIME_DIAGNOSTICS
     count_dispatch();
+#endif
+#if UML_JIT_MEASUREMENT
+    ++measurement_.a32_dispatches;
 #endif
     if (tracked_stores)
       tracked_store_ranges_.fill({});
     std::uint8_t link_capabilities =
-        block->direct_memory_write_mask != 0
+        published || block->direct_memory_write_mask != 0
             ? link_capability(JitLinkCapability::store_publication)
             : std::uint8_t{0};
+#if UML_JIT_MEASUREMENT
+    /* The traffic words follow the chain state, where the translations
+     * compiled to count them look for them. */
+    struct MeasuredChain final {
+      JitChainState state;
+      JitChainTraffic traffic;
+    };
+    static_assert(offsetof(MeasuredChain, traffic) == sizeof(JitChainState));
+    MeasuredChain measured_chain{.state = {
+        .stores = tracked_stores ? tracked_store_ranges_.data() : nullptr,
+        .indirect_targets = indirect_targets_.get(),
+        .indirect_target_tag = jit_indirect_target_tag(link_epoch_),
+    }};
+    JitChainState &chain = measured_chain.state;
+#else
     JitChainState chain{
         .stores = tracked_stores ? tracked_store_ranges_.data() : nullptr,
         .indirect_targets = indirect_targets_.get(),
         .indirect_target_tag = jit_indirect_target_tag(link_epoch_),
     };
+#endif
     /* The chain states what is set up, not what its first block needs: the
      * floating-point state is loaded for the whole run (and says so at no
      * cost), and the native environment, once a block has switched it on,
@@ -351,6 +439,31 @@ JitExecutor::Implementation::translate_a32_single(
                current_executed;
     if (event == Event::memory_fault)
       tlb_.discard(tlb_.fault_address);
+#if UML_JIT_MEASUREMENT
+    measurement_.a32_retired += executed;
+    measurement_.a32_held_dispatches += tracked_stores;
+    measurement_.a32_helper_calls +=
+        std::exchange(jit_measurement_a32_helper_calls, std::uint64_t{});
+    measurement_.a32_link_transitions += chain.link_transitions;
+    measurement_.a32_memory_accesses += measured_chain.traffic.memory_accesses;
+    measurement_.a32_tlb_probes_hot += measured_chain.traffic.tlb_probes_hot;
+    measurement_.a32_tlb_probes_cold += measured_chain.traffic.tlb_probes_cold;
+    measurement_.a32_tlb_refills += measured_chain.traffic.tlb_refills;
+    if (event == Event::system_call)
+      ++measurement_.a32_end_system_call;
+    else if (event == Event::memory_fault)
+      ++measurement_.a32_end_fault;
+    else if (event != Event::continued)
+      ++measurement_.a32_end_other_event;
+    else if (chain.indirect_miss != nullptr)
+      ++measurement_.a32_end_indirect_miss;
+    else if (chain.deferred_exclusive_instruction == 0U) {
+      if (executed + maximum_block_instructions > maximum_chain_instructions)
+        ++measurement_.a32_end_budget;
+      else
+        ++measurement_.a32_end_unlinked;
+    }
+#endif
     if (event == Event::continued && chain.indirect_miss != nullptr)
       record_pending_indirect(chain.indirect_miss, chain.indirect_source_pc,
                               cpu, generation, sequences.code_changes);
@@ -359,23 +472,34 @@ JitExecutor::Implementation::translate_a32_single(
     return event;
   };
 
-  if (block->direct_memory_write_mask == 0)
-    return execute_native(block->function, false);
+  /* Every dispatch holds the publication, so a block without stores may
+   * link to one with stores and the stores of a chain are always inside it.
+   * No exclusive helper runs inside it: a block hands the atomic it cannot
+   * run natively back (the deferred exclusive), which runs below once the
+   * publication has ended. While a reservation is held the stores of the
+   * blocks a chain reaches would have to be tracked, so a block with stores
+   * runs as its tracked variant, and one without runs after the publication
+   * as a chain that links to no block with stores. */
   Event event{};
   bool tracked_unavailable = false;
+  bool store_free_held = false;
   {
     JitBlockPublication publication{store_participant_,
                                     *cells.store_participant};
     if (!publication.needs_tracking()) {
-      event = execute_native(block->function, false);
+      event = execute_native(block->function, false, true);
+    } else if (block->direct_memory_write_mask == 0) {
+      store_free_held = true;
     } else {
       const auto tracked = tracked_store_function_a32(*block, memory);
       if (tracked == nullptr)
         tracked_unavailable = true;
       else
-        event = execute_native(tracked, true);
+        event = execute_native(tracked, true, true);
     }
   }
+  if (store_free_held)
+    event = execute_native(block->function, false, false);
   if (tracked_unavailable) {
     /* Nothing has executed: make progress with the first instruction as its
      * own translation. */

@@ -50,22 +50,20 @@ const std::vector<ClassWord> &classes()
 		/* Exceptions and returns (SVC and BRK are v2's own). */
 		{0xd440'0000U, "hlt #0", Guest::undefined},
 		{0xd69f'03e0U, "eret", Guest::undefined},
-		{0x0000'0000U, "udf #0", Guest::undefined},
 		/* Barriers v2 does not lower and cache maintenance (IC IVAU is
 		 * v2's own). */
-		{0xd503'305fU, "clrex", Guest::valid},
 		{0xd503'323fU, "dsb nxs", Guest::by_host},
-		/* System registers it does not name. */
-		{0xd53b'e05fU, "mrs xzr, cntvct_el0", Guest::valid},
-		{0xd53b'e000U, "mrs x0, cntfrq_el0", Guest::valid},
+		/* System registers it does not name (the counters, DIT and the
+		 * interrupt masks are v2's own). */
 		{0xd53b'2400U, "mrs x0, rndr", Guest::undefined},
 		{0xd53b'd0a0U, "mrs x0, tpidr2_el0", Guest::by_host},
 		{0xd51b'4000U, "msr with an unnamed register", Guest::undefined},
-		/* Exclusive and atomic forms outside a fused run. */
-		{0xc85f'7c00U, "ldxr x0, [x0]", Guest::valid},
-		{0xc802'7c23U, "stxr w2, x3, [x1]", Guest::valid},
-		{0x4820'7c82U, "casp x0, x1, x2, x3, [x4]", Guest::by_host},
+		/* Ordered forms the guest profile lacks, and the reserved forms of the
+		 * exclusives. */
 		{0xc8df'7c20U, "ldlar x0, [x1]", Guest::undefined},
+		{0xc840'7c00U, "ldxr with Rs not 31", Guest::undefined},
+		{0x887f'0000U, "ldxp w0, w0, [x0]", Guest::undefined},
+		{0x4821'7c82U, "casp with an odd Rs", Guest::undefined},
 		{0xf880'0c00U, "prfm pldl1keep, [x0, #0]!", Guest::undefined},
 		{0xf880'0400U, "prfm pldl1keep, [x0], #0", Guest::undefined},
 		{0xf8a2'0800U, "prfm pldl1keep, [x0, w2, uxtb]", Guest::undefined},
@@ -75,11 +73,6 @@ const std::vector<ClassWord> &classes()
 		{0xf862'6c20U, "ldraa x0, [x1, #0]!", Guest::undefined},
 		{0xf9c0'0000U, "load/store size 3, opc 3", Guest::undefined},
 		/* Integer words of extensions. */
-		{0x1ac0'6000U, "smax w0, w0, w0", Guest::by_host},
-		{0x11c0'0000U, "smax w0, w0, #0", Guest::by_host},
-		{0xdac0'2000U, "abs x0, x0", Guest::by_host},
-		{0xdac0'1800U, "ctz x0, x0", Guest::by_host},
-		{0xdac0'1c00U, "cnt x0, x0", Guest::by_host},
 		{0xdac1'0020U, "pacia x0, x1", Guest::undefined},
 		{0xdac1'43e0U, "xpaci x0", Guest::undefined},
 		{0xd500'401fU, "cfinv", Guest::by_host},
@@ -90,9 +83,6 @@ const std::vector<ClassWord> &classes()
 		{0xd65f'0bffU, "retaa", Guest::undefined},
 		{0x5400'0010U, "bc.eq .", Guest::valid},
 		/* Floating point and Advanced SIMD v2 does not lower. */
-		{0x1e7e'0000U, "fjcvtzs w0, d0", Guest::by_host},
-		{0x6e82'e420U, "fcadd v0.4s, v1.4s, v2.4s, #90", Guest::by_host},
-		{0x6e82'c420U, "fcmla v0.4s, v1.4s, v2.4s, #0", Guest::by_host},
 		{0x1ea0'2800U, "fadd with type 2", Guest::undefined},
 		{0x2e21'7800U, "fp8 conversion", Guest::by_host},
 		/* Cryptography. */

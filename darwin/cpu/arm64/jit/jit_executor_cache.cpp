@@ -241,6 +241,7 @@ CompiledBlock &JitExecutor::Implementation::store_native(unsigned long generatio
 void JitExecutor::Implementation::clear_cache() noexcept {
 #if UML_JIT_MEASUREMENT
   ++measurement_.cache_clears;
+  measurement_.link_records_at_clear += links_.size();
 #endif
   v2_vectors_warm_ = 0;
   for (auto &set : *block_cache_)

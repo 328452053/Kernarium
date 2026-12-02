@@ -68,6 +68,17 @@ protected:
   [[nodiscard]] bool gprs_kept_across_links() const noexcept {
     return resident_across_links_;
   }
+  /* The write-back of all fifteen core registers that a translation with
+   * kept registers makes at each of its exits is one shared subroutine of
+   * the translation, called with BL, instead of a copy at every exit. The
+   * owner emits its body where bulk_flush_label_ asks for it. */
+  void share_gpr_write_back() noexcept { bulk_gpr_flush_ = true; }
+  /* Every link the translation takes adds one to the chain's count
+   * (JitChainState::link_transitions): three words at the link, for the
+   * measurement build's executor to ask for. */
+  void count_link_transitions(bool count) noexcept {
+    count_link_transitions_ = count;
+  }
   void begin_link_observation() noexcept;
   [[nodiscard]] std::size_t direct_link_refusals() const noexcept;
   [[nodiscard]] std::size_t indirect_link_refusals() const noexcept;
@@ -417,6 +428,15 @@ private:
   allocate_vector_slot(unsigned guest);
   void flush_gprs(std::uint16_t mask);
   void flush_vectors(std::uint32_t mask);
+  /* Called with the mask before the stores of flush_vectors, for a
+   * translation whose vector registers hold a value that has not reached
+   * the register that is stored (the A32 translation's D shadows). */
+  using VectorFlushPrelude = void (*)(void *, std::uint32_t);
+  void attach_vector_flush_prelude(void *context,
+                                   VectorFlushPrelude prelude) noexcept {
+    vector_flush_context_ = context;
+    vector_flush_prelude_ = prelude;
+  }
 
   const ::uml::cpu::HostCapabilities &host_{::uml::cpu::host_capabilities()};
   std::array<GprSlot, resident_gpr_hosts.size()> gpr_slots_{};
@@ -426,6 +446,9 @@ private:
   std::size_t window_saved_limit_{};
   std::uint16_t exit_gpr_mask_{};
   bool resident_across_links_{};
+  bool bulk_gpr_flush_{};
+  std::optional<std::size_t> bulk_flush_label_;
+  bool count_link_transitions_{};
   unsigned link_pointer_{12U};
   unsigned link_scratch_{13U};
   std::uint32_t exit_vector_mask_{};
@@ -433,6 +456,8 @@ private:
   bool exit_gpr_mask_set_{};
   bool exit_vector_mask_set_{};
   bool gpr_cache_enabled_{};
+  void *vector_flush_context_{};
+  VectorFlushPrelude vector_flush_prelude_{};
   void *family_emitter_{};
   bool *family_native_fp_{};
   void *link_context_{};

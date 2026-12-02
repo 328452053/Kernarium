@@ -1093,7 +1093,9 @@ void a_misaligned_sp_before_a_page_end_is_the_alignment_fault()
 
 /* A unit that has no room for the straddle of every run is placed with the
  * ones that fit: the runs after them leave through the helper when they
- * cross, as they did, and the result is the legacy backend's. */
+ * cross, as they did, and the result is the legacy backend's. The builder
+ * holds a record for every straddle of a unit of 64 instructions, so the row
+ * cuts its records to the number of instructions. */
 void a_unit_with_more_runs_than_straddles_still_runs_across_a_page_end()
 {
 	std::vector<std::uint32_t> words;
@@ -1106,7 +1108,11 @@ void a_unit_with_more_runs_than_straddles_still_runs_across_a_page_end()
 	auto cpu = initial_state();
 	cpu.registers[1] = data_base + page - 16;
 	cpu.registers[2] = data_base + page - 16;
-	const auto result = both(words, cpu);
+	const auto result =
+		both(words, cpu, [](Machine &) {}, data_pages, 0, 64, true,
+		     JitExecutorDiagnosticsOptions{
+			     .v2_builder_sites =
+				     v2::maximum_unit_instructions});
 	require(result.v2.event == Event::system_call);
 	require(result.v2.v2_counts.refused == 0);
 	/* The straddles that fit spare their runs the helper; the others do not. */

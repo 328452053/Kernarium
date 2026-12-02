@@ -5,6 +5,7 @@
 #include "cpu/arm64/jit/jit_linking.hpp"
 #include "cpu/arm64/jit/v2/v2_fixups.hpp"
 #include "cpu/arm64/jit/v2/v2_indirect.hpp"
+#include "cpu/arm64/jit/v2/v2_links.hpp"
 #include "cpu/arm64/jit/v2/v2_patch_table.hpp"
 #include "cpu/arm64/jit/v2/v2_runtime.hpp"
 #include "require.hpp"
@@ -592,6 +593,85 @@ void direct_link_records_are_writable_outside_the_code_arena()
 		"a repeated target allocated duplicate mutable activation state");
 }
 
+/* A table that holds records but has no room for a block's fails the store,
+ * and a caller that allows unlinked blocks has it stored with the records
+ * that fit, the block's own first: an exit that has no record points at the
+ * empty one, which no chain can enter. */
+void a_full_table_fails_the_store_unless_unlinked_blocks_are_allowed()
+{
+	constexpr std::uint64_t held = 0x9000;
+	constexpr std::array<std::uint32_t, 4> words{};
+	const auto relocations = [](std::uint64_t first, std::uint64_t second) {
+		return std::array{
+			arm64::JitRelocation{
+				.word = 0,
+				.key = first,
+				.kind = arm64::JitRelocationKind::direct_link,
+			},
+			arm64::JitRelocation{
+				.word = 2,
+				.key = second,
+				.kind = arm64::JitRelocationKind::direct_link,
+			},
+		};
+	};
+	const auto literal = [](const arm64::jit::detail::ExecutableArena::StoredBlock
+					&stored, std::size_t index) {
+		std::uint64_t value{};
+		std::memcpy(&value,
+			    static_cast<const std::byte *>(stored.code) + 8U * index,
+			    sizeof(value));
+		return value;
+	};
+	arm64::JitBlockLinkTable links{3};
+	arm64::JitBlockLink empty{.guest_pc = 1};
+	arm64::jit::detail::ExecutableArena arena{16U * 1024U};
+	require(arena.valid(), "the JIT arena could not be allocated");
+	auto *record = links.find_or_create(held);
+	require(record != nullptr);
+	/* A block of two exits needs three records, and two are free: refused. */
+	const auto exits = relocations(0x2000, 0x3000);
+	const auto refused = arena.store_block(0x1000, words, exits, {}, links, empty);
+	require(!refused && refused.links_exhausted && links.size() == 1,
+		"a table without room for a block's records stored it");
+	/* Allowed, it is stored: its own record first, then the first target's;
+	 * the second target has none and the exit leaves through the empty one. */
+	const auto unlinked = arena.store_block(
+		0x1000, words, exits, {}, links, empty, 0, true);
+	require(static_cast<bool>(unlinked) && !unlinked.links_exhausted &&
+			links.size() == 3,
+		"an unlinked block was not stored");
+	require(unlinked.target_link == links.find(0x1000) &&
+			unlinked.target_link != nullptr,
+		"the block's own record was not the first one made");
+	require(literal(unlinked, 0) ==
+			reinterpret_cast<std::uintptr_t>(links.find(0x2000)) &&
+			links.find(0x2000) != nullptr,
+		"an exit that had room did not take its record");
+	require(literal(unlinked, 1) == reinterpret_cast<std::uintptr_t>(&empty) &&
+			links.find(0x3000) == nullptr &&
+			unlinked.direct_link_refusals == 1,
+		"an exit without room did not leave through the empty record");
+	/* The table is full: a block takes no record, keeps the ones that
+	 * exist, and the rest leave through the empty record. */
+	const auto exits_again = relocations(held, 0x4000);
+	const auto bare = arena.store_block(
+		0x5000, words, exits_again, {}, links, empty, 0, true);
+	require(static_cast<bool>(bare) && bare.target_link == nullptr &&
+			bare.direct_link_refusals == 1 && links.size() == 3,
+		"a block that found the table full was not stored without a record");
+	require(literal(bare, 0) == reinterpret_cast<std::uintptr_t>(record) &&
+			literal(bare, 1) == reinterpret_cast<std::uintptr_t>(&empty),
+		"an exit to a record that exists was not linked to it");
+	/* Recycling the table is what makes room again. */
+	links.clear();
+	const auto again = arena.store_block(
+		0x5000, words, exits_again, {}, links, empty, 0, true);
+	require(static_cast<bool>(again) && again.target_link != nullptr &&
+			again.direct_link_refusals == 0 && links.size() == 3,
+		"a recycled table did not take the block's records");
+}
+
 /* An executor of the v2 backend has the legacy geometry of its budget less
  * what its own tables and runtime context cost (the table of the stubs'
  * records at its capacity), taken out of the code arena and the legacy link
@@ -647,8 +727,9 @@ void the_v2_geometry_keeps_the_total_and_leaves_the_legacy_geometry_alone()
 		require(v2_total <= legacy.total_bytes(),
 			"the v2 geometry grew the executor's memory");
 		/* The same total: the arena takes all that the tables leave, to
-		 * the step that the granule of a mapping makes it. */
-		require(legacy.total_bytes() - v2_total < 20U * 1024U,
+		 * the steps that the granule of a mapping makes it (one at the
+		 * quarter of the records, one under the bytes that accounted). */
+		require(legacy.total_bytes() - v2_total < 36U * 1024U,
 			"the v2 geometry leaves budget unused");
 		require(v2_geometry.executable_bytes() <= legacy.executable_bytes(),
 			"the v2 geometry grew the executor's executable memory");
@@ -674,7 +755,7 @@ void the_v2_geometry_keeps_the_total_and_leaves_the_legacy_geometry_alone()
 					v2::IndirectTable::allocation_bytes() +
 					v2::site_capacity(v2_geometry.arena_bytes) *
 						sizeof(v2::MemSite) +
-					sizeof(v2::RuntimeContext),
+					v2::funded_context_bytes,
 			"the v2 tables are not charged");
 	}
 }
@@ -747,7 +828,7 @@ void the_v2_total_charges_the_context_and_the_stub_records()
 		"the v2 total does not grow with the arena by the records' bytes");
 	/* And the context is in it, whatever the arena. */
 	require(arm64::jit_v2_total_bytes(small) - small.total_bytes() >=
-			sizeof(v2::RuntimeContext) +
+			v2::funded_context_bytes +
 				v2::site_capacity(small.arena_bytes) *
 					sizeof(v2::MemSite),
 		"the context and the table of the stubs' records are not charged");
@@ -760,9 +841,11 @@ void the_v2_total_charges_the_context_and_the_stub_records()
 void the_budgets_that_fund_v2_are_pinned_in_bytes()
 {
 	namespace v2 = ::uml::cpu::arm64::jit::v2;
-	/* The budgets below include the executor's context and the record of a
-	 * stub; a change of either moves them, and they are pinned again then. */
-	static_assert(sizeof(v2::RuntimeContext) == 13'512U &&
+	/* The budgets below include the executor's context as it was funded and
+	 * the record of a stub; a change of either moves them, and they are
+	 * pinned again then. The context has grown since, and the executor's
+	 * compile arena pays for it, so no budget moved. */
+	static_assert(v2::funded_context_bytes == 13'512U &&
 			      sizeof(v2::MemSite) == 24U,
 		      "the pinned budgets depend on these sizes");
 	const auto funded = [](std::size_t total) {
@@ -823,10 +906,10 @@ void a_tight_cap_is_pinned_in_bytes()
 	require(legacy.total_bytes() == 33'551'896U &&
 			legacy.arena_bytes == 22'085'632U && legacy.block_links == 55'214U,
 		"the legacy geometry of the tight cap moved");
-	require(v2_geometry.arena_bytes == 14'887'039U &&
-			v2_geometry.block_links == 9'304U && tables.units == 66'459U &&
-			tables.edges == 132'918U &&
-			arm64::jit_v2_total_bytes(v2_geometry) == 33'551'888U,
+	require(v2_geometry.arena_bytes == 14'499'840U &&
+			v2_geometry.block_links == 18'124U && tables.units == 64'731U &&
+			tables.edges == 129'462U &&
+			arm64::jit_v2_total_bytes(v2_geometry) == 33'543'160U,
 		"the v2 geometry of the tight cap moved");
 }
 
@@ -837,6 +920,59 @@ void a_tight_cap_is_pinned_in_bytes()
  * rebalance go together: the indirect-link records of a set are three records
  * of 72 bytes with their indexes, which pay the doubled saved words of the set
  * and more, and neither half alone fits the bytes the legacy geometry had. */
+/* The context of the v2 backend has grown past the bytes the budgets were
+ * derived with (v2::funded_context_bytes): what the units' builder holds for
+ * a prefix re-lower and the records of a stage's pointers. The v2 executor's
+ * compile arena is smaller by that much and the accounted bytes, the arena,
+ * the tables and the region are what they were at every budget. */
+void the_context_growth_is_paid_by_the_compile_arena()
+{
+	namespace v2 = ::uml::cpu::arm64::jit::v2;
+	constexpr auto growth =
+		sizeof(v2::RuntimeContext) - v2::funded_context_bytes;
+	require(arm64::jit_v2_compile_arena_bytes() ==
+			arm64::compile_arena_bytes - growth,
+		"the v2 compile arena is not the legacy one less the growth");
+	require(arm64::jit_v2_compile_arena_bytes() >=
+			arm64::compile_arena_bytes / 2U,
+		"the context growth takes more than half of the compile arena");
+	constexpr std::size_t allowance = 64U;
+	std::size_t checked = 0;
+	for (unsigned executors = 1; executors <= 8; ++executors) {
+		for (const std::size_t cap : {256U * mib, 32U * mib}) {
+			const auto minimum = arm64::minimum_jit_cache_budget(executors);
+			for (std::size_t total = minimum;
+			     total <= minimum + executors * 48U * mib;
+			     total += executors * 4093U * 16U) {
+				const auto legacy = arm64::derive_jit_cache_geometry(
+					total, executors, cap);
+				if (!legacy.valid())
+					continue;
+				const auto v2_geometry =
+					arm64::rebalance_jit_cache_geometry_for_v2(legacy);
+				if (!v2_geometry.valid())
+					continue;
+				++checked;
+				/* The context counts as it was funded, whole. */
+				const auto tables =
+					arm64::jit_v2_tables(v2_geometry.arena_bytes);
+				require(arm64::jit_v2_total_bytes(v2_geometry) ==
+						v2_geometry.total_bytes() +
+							sizeof(v2::LinkState) +
+							v2::PatchTable::allocation_bytes(
+								tables.units, tables.edges) +
+							v2::IndirectTable::allocation_bytes() +
+							v2::funded_context_bytes +
+							v2::site_capacity(v2_geometry.arena_bytes) *
+								sizeof(v2::MemSite) +
+							9U * allowance,
+					"a v2 executor is accounted for more than its funded bytes");
+			}
+		}
+	}
+	require(checked > 100, "the scan checked too few budgets");
+}
+
 void the_phone_geometry_is_pinned_per_executor_count()
 {
 	struct Row final {
@@ -845,28 +981,31 @@ void the_phone_geometry_is_pinned_per_executor_count()
 		std::size_t legacy_total;
 		std::size_t legacy_executable;
 		std::size_t v2_arena;
+		/* What the v2 executor is accounted at: unchanged by the growth
+		 * of its context, which its compile arena pays. */
+		std::size_t v2_total;
 	};
 	/* One whole budget of 272 MiB. */
 	const std::array<Row, 8> whole{{
-		{1u, 272u, 268'424'344U, 202'964'992U, 122'503'168U},
-		{2u, 272u, 140'312'536U, 106'479'616U, 64'183'423U},
-		{3u, 272u, 92'951'832U, 65'126'400U, 39'665'664U},
-		{4u, 272u, 69'269'656U, 52'133'888U, 31'377'247U},
-		{5u, 272u, 55'047'000U, 39'714'816U, 24'051'712U},
-		{6u, 272u, 45'588'888U, 31'457'280U, 19'120'128U},
-		{7u, 272u, 38'816'408U, 29'392'896U, 17'629'184U},
-		{8u, 272u, 33'739'288U, 24'952'832U, 14'974'976U},
+		{1u, 272u, 268'424'344U, 202'964'992U, 119'341'056U, 268'407'384U},
+		{2u, 272u, 140'312'536U, 106'479'616U, 62'538'751U, 140'312'512U},
+		{3u, 272u, 92'951'832U, 65'126'400U, 38'682'624U, 92'937'688U},
+		{4u, 272u, 69'269'656U, 52'133'888U, 30'572'544U, 69'256'728U},
+		{5u, 272u, 55'047'000U, 39'714'816U, 23'463'551U, 55'045'520U},
+		{6u, 272u, 45'588'888U, 31'457'280U, 18'643'967U, 45'576'928U},
+		{7u, 272u, 38'816'408U, 29'392'896U, 17'183'423U, 38'814'248U},
+		{8u, 272u, 33'739'288U, 24'952'832U, 14'581'760U, 33'713'912U},
 	}};
 	/* The budget each executor count has on the phone. */
 	const std::array<Row, 8> per_count{{
-		{1u, 160u, 164'945'624U, 114'425'856U, 68'911'104U},
-		{2u, 192u, 98'355'160U, 69'844'992U, 42'471'967U},
-		{3u, 224u, 76'174'616U, 58'163'200U, 34'979'840U},
-		{4u, 256u, 65'067'480U, 48'463'872U, 29'196'288U},
-		{5u, 272u, 55'047'000U, 39'714'816U, 24'051'712U},
-		{6u, 272u, 45'588'888U, 31'457'280U, 19'120'128U},
-		{7u, 304u, 43'618'840U, 29'736'960U, 18'100'095U},
-		{8u, 304u, 37'941'464U, 28'622'848U, 17'170'432U},
+		{1u, 160u, 164'945'624U, 114'425'856U, 67'163'583U, 164'944'456U},
+		{2u, 192u, 98'355'160U, 69'844'992U, 41'435'136U, 98'351'576U},
+		{3u, 224u, 76'174'616U, 58'163'200U, 34'095'104U, 76'153'880U},
+		{4u, 256u, 65'067'480U, 48'463'872U, 28'430'783U, 65'054'216U},
+		{5u, 272u, 55'047'000U, 39'714'816U, 23'463'551U, 55'045'520U},
+		{6u, 272u, 45'588'888U, 31'457'280U, 18'643'967U, 45'576'928U},
+		{7u, 304u, 43'618'840U, 29'736'960U, 17'645'568U, 43'613'464U},
+		{8u, 304u, 37'941'464U, 28'622'848U, 16'728'064U, 37'920'408U},
 	}};
 	for (const auto *table : {&whole, &per_count}) {
 		for (const auto &row : *table) {
@@ -878,6 +1017,10 @@ void the_phone_geometry_is_pinned_per_executor_count()
 			const auto v2_geometry = arm64::rebalance_jit_cache_geometry_for_v2(legacy);
 			require(v2_geometry.valid() && v2_geometry.arena_bytes == row.v2_arena,
 				"the v2 arena of a phone budget moved");
+			/* The accounted bytes are what they were before the context
+			 * grew: its compile arena pays for the growth. */
+			require(arm64::jit_v2_total_bytes(v2_geometry) == row.v2_total,
+				"the accounted bytes of a v2 executor moved");
 			/* Net memory is zero or less, in the accounted bytes and in the
 			 * executable memory. */
 			require(arm64::jit_v2_total_bytes(v2_geometry) <= legacy.total_bytes(),
@@ -918,11 +1061,89 @@ void the_phone_geometry_is_pinned_per_executor_count()
 	}
 }
 
+/* The v2 geometry keeps a direct-link record for each 800 bytes of its arena
+ * (a half of the legacy geometry's count at the same arena): the AArch32
+ * executor's blocks fill the table, and a table that fills first recycles the
+ * whole cache. The records are paid for by the arena, within what the
+ * executor accounted when they were a quarter of the legacy count: at every
+ * budget tier of the phone, for one to eight executors, with the
+ * ahead-of-time tables charged and without, the accounted bytes are at most
+ * the figure below and within a mapping granule of it. A split that took the
+ * legacy ceiling for its own spent the slack of a granule the quarter left. */
+void the_v2_link_table_accounts_no_more_than_the_quarter_did()
+{
+	constexpr std::array<std::size_t, 6> tiers{160U, 192U, 224U, 256U, 272U, 304U};
+	/* [without the tables][tier][executors - 1]: jit_v2_total_bytes of the v2
+	 * geometry when the records were a quarter of the legacy count. */
+	constexpr std::size_t quarter[2][6][8] = {
+		{
+			{164944472U, 81563960U, 53788248U, 39890392U, 31558328U, 26006008U, 22038040U, 19058560U},
+			{198504008U, 98355160U, 64989776U, 48291536U, 38280864U, 31588568U, 26825880U, 23235032U},
+			{232055728U, 115131088U, 76159064U, 56679440U, 44988520U, 37178072U, 31618840U, 27451064U},
+			{265610240U, 131923928U, 87351032U, 65054232U, 51705952U, 42774104U, 36420376U, 31649016U},
+			{268414776U, 140312528U, 92940504U, 69269648U, 55045560U, 45577016U, 38814264U, 33724440U},
+			{268414776U, 157061048U, 104122072U, 77644152U, 61751640U, 51166520U, 43618736U, 37935736U},
+		},
+		{
+			{167747416U, 83880952U, 55893848U, 41925816U, 33551888U, 27958992U, 23960656U, 20948120U},
+			{201318096U, 100651992U, 67093824U, 50317920U, 40261376U, 33551888U, 28746760U, 25159512U},
+			{234872528U, 117439816U, 78280216U, 58696856U, 46976000U, 39132728U, 33551888U, 29340632U},
+			{268414776U, 134214680U, 89478408U, 67093824U, 53667384U, 44725040U, 38335320U, 33551888U},
+			{268414776U, 142593304U, 95062584U, 71296008U, 57030392U, 47520128U, 40728824U, 35648920U},
+			{268414776U, 159364344U, 106255632U, 79687256U, 63752856U, 53113040U, 45516600U, 39829592U},
+		},
+	};
+	/* Whether the build has the tables: the second half of the figures is
+	 * the budget without them, which a build that has none derives too. */
+	const bool component = arm64::jit_cache_funds_aot(4096U * mib, 1);
+	std::size_t walked = 0;
+	for (std::size_t without = 0; without < 2; ++without) {
+		if (without == 0 && !component)
+			continue;
+		for (std::size_t tier = 0; tier < tiers.size(); ++tier) {
+			for (unsigned executors = 1; executors <= 8; ++executors) {
+				const auto total = tiers[tier] * mib;
+				auto legacy = arm64::derive_jit_cache_geometry(total, executors);
+				if (without == 1) {
+					/* The geometry of the budget with the tables left
+					 * out: the one a build without them derives. */
+					const auto charge =
+						arm64::jit_cache_aot_charge(4096U * mib, executors);
+					require(arm64::jit_cache_aot_charge(total + charge,
+							executors) == charge,
+						"the charge changed with the budget");
+					legacy = arm64::derive_jit_cache_geometry(
+						total + charge, executors);
+				}
+				require(legacy.valid(), "a phone budget has no geometry");
+				const auto v2_geometry =
+					arm64::rebalance_jit_cache_geometry_for_v2(legacy);
+				require(v2_geometry.valid(), "a phone budget has no v2 geometry");
+				const auto before = quarter[without][tier][executors - 1U];
+				const auto now = arm64::jit_v2_total_bytes(v2_geometry);
+				require(now <= before,
+					"the v2 link table grew the executor's accounted bytes");
+				require(before - now < 16U * 1024U,
+					"the v2 link table leaves more than a mapping unused");
+				require(v2_geometry.executable_bytes() <= legacy.executable_bytes(),
+					"the v2 link table grew the executable memory");
+				require(v2_geometry.block_links ==
+						std::max<std::size_t>(16U * 1024U / 400U,
+							v2_geometry.arena_bytes / 800U),
+					"the v2 link table does not hold a record for 800 bytes");
+				++walked;
+			}
+		}
+	}
+	require(walked == (component ? 96U : 48U), "a combination was not walked");
+}
+
 } // namespace
 
 int main()
 {
 	try {
+		the_context_growth_is_paid_by_the_compile_arena();
 		geometry_respects_every_supported_executor_count();
 		representative_geometry_remains_stable_and_bounded();
 		saved_words_are_charged_by_set_and_the_arena_takes_the_rest();
@@ -934,6 +1155,7 @@ int main()
 		a_tight_cap_is_pinned_in_bytes();
 		the_largest_unit_fits_the_least_v2_arena();
 		the_phone_geometry_is_pinned_per_executor_count();
+		the_v2_link_table_accounts_no_more_than_the_quarter_did();
 		the_budget_splits_by_executor_count_alone();
 		the_aot_tables_are_charged_only_where_the_budget_funds_them();
 		publication_is_an_atomic_first_valid_pair();
@@ -941,6 +1163,7 @@ int main()
 		a_standalone_executor_lease_is_excluded_by_a_managed_session();
 		fixed_link_tables_are_stable_bounded_and_reusable();
 		direct_link_records_are_writable_outside_the_code_arena();
+		a_full_table_fails_the_store_unless_unlinked_blocks_are_allowed();
 		return EXIT_SUCCESS;
 	} catch (const std::exception &error) {
 		return std::fprintf(stderr, "JIT cache geometry test failed: %s\n",

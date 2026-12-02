@@ -5,10 +5,10 @@
 //
 // An address is a W value zero-extended into x8, which the translation
 // replaces in place by the host pointer. A page crossing, a misalignment the
-// architecture faults on and every exclusive take the cold path to
-// uml_arm64_jit_a32_execute, which runs the whole instruction; the hot path
-// therefore changes no architectural state before it knows the access
-// completes. The translation clobbers x0, x1, x2, x9 and, on a miss, every
+// architecture faults on, an access whose page cannot be translated (a fault)
+// and every exclusive take the cold path to uml_arm64_jit_a32_execute, which
+// runs the whole instruction and reports the fault; the hot path therefore
+// changes no architectural state before it knows the access completes. The translation clobbers x0, x1, x2, x9 and, on a miss, every
 // other scratch register, so a register the access needs afterwards is read
 // again from its resident host or CpuState (a writeback recomputes its
 // value for that reason).
@@ -54,6 +54,10 @@ void A32Compiler::emit_translate(unsigned address, Access access,
                                  std::size_t bytes,
                                  std::optional<Arm64Emitter::Label> crossing,
                                  unsigned aligned, bool fold) {
+#if UML_JIT_MEASUREMENT
+  count_traffic(offsetof(JitChainTraffic, memory_accesses));
+  count_traffic(offsetof(JitChainTraffic, tlb_probes_hot));
+#endif
   const auto crossing_target = crossing.value_or(fallback);
   /* The register whose page the entry's tag is compared with. */
   [[maybe_unused]] unsigned tag_address = address;
@@ -119,6 +123,9 @@ void A32Compiler::emit_crossing_cold(const CrossingColdPath &path) {
   constexpr unsigned first_delta = 16;
   constexpr unsigned last_address = 10;
   emitter_.bind(path.label);
+#if UML_JIT_MEASUREMENT
+  count_traffic(offsetof(JitChainTraffic, tlb_probes_cold), 2U);
+#endif
   const auto probe = [&](unsigned address) {
     emit_tlb_index(address);
     emitter_.load_pair_x(2, 9, 0, 0);
@@ -169,11 +176,16 @@ void A32Compiler::emit_translation_cold(const TranslationColdPath &path) {
     emitter_.add_immediate(0, 0, static_cast<unsigned>(path.bytes - 1));
     emitter_.test_zero(path.crossing, 0, page_shift, true);
   }
-  emitter_.move_x(0, 14);
+  /* The call is the translation's shared tail (emit_shared_tails), which
+   * returns here with the host pointer, or zero for a fault. */
+#if UML_JIT_MEASUREMENT
+  count_traffic(offsetof(JitChainTraffic, tlb_refills));
+#endif
+  const unsigned write = path.access == Access::write ? 1U : 0U;
+  if (!refill_tail_[write])
+    refill_tail_[write] = emitter_.make_label();
   emitter_.move_x(1, path.address);
-  emitter_.load_constant(2, path.access == Access::write ? 1U : 0U);
-  emitter_.call_preserving_flags(
-      reinterpret_cast<const void *>(&uml_arm64_jit_tlb_translate_preserving));
+  emitter_.branch_link(*refill_tail_[write]);
   if (path.fold) {
     /* The host pointer is the whole of the address: x9 + (w8 = 0). */
     emitter_.compare_zero(path.fault, 0, true, false);
@@ -185,6 +197,17 @@ void A32Compiler::emit_translation_cold(const TranslationColdPath &path) {
   }
   emitter_.branch(path.continuation);
 }
+
+#if UML_JIT_MEASUREMENT
+void A32Compiler::count_traffic(std::size_t field, unsigned amount) {
+  if (!count_link_transitions_ || probing_)
+    return;
+  field += sizeof(JitChainState);
+  emitter_.load_x(10, 19, field);
+  emitter_.add_immediate(10, 10, amount);
+  emitter_.store_x(10, 19, field);
+}
+#endif
 
 void A32Compiler::emit_alignment_check(unsigned address, unsigned alignment,
                                        Arm64Emitter::Label slow) {
@@ -358,7 +381,7 @@ A32Compiler::Flow A32Compiler::emit_single(const Transfer &transfer) {
   if (store)
     mark_direct_memory_write();
   const auto slow = cold_exit(ColdPath::Kind::slow);
-  const auto fault = cold_exit(ColdPath::Kind::memory_fault);
+  const auto fault = slow;
   form_address(transfer);
   /* A load-acquire and a store-release fault unless aligned to the size; the
    * helper reports it. */
@@ -458,7 +481,7 @@ A32Compiler::Flow A32Compiler::emit_pair(const Transfer &transfer) {
   if (store)
     mark_direct_memory_write();
   const auto slow = cold_exit(ColdPath::Kind::slow);
-  const auto fault = cold_exit(ColdPath::Kind::memory_fault);
+  const auto fault = slow;
   form_address(transfer);
   /* MemA: a doubleword transfer faults unless word aligned; the helper
    * reports it. */
@@ -495,7 +518,7 @@ A32Compiler::Flow A32Compiler::emit_multiple(const Transfer &transfer) {
   if (store)
     mark_direct_memory_write();
   const auto slow = cold_exit(ColdPath::Kind::slow);
-  const auto fault = cold_exit(ColdPath::Kind::memory_fault);
+  const auto fault = slow;
   const unsigned n = use(transfer.n, fallback_n);
   switch (transfer.mode) {
   case Transfer::Mode::ia:
@@ -557,7 +580,7 @@ A32Compiler::Flow A32Compiler::emit_multiple(const Transfer &transfer) {
 
 A32Compiler::Flow A32Compiler::emit_table(const Transfer &transfer) {
   const auto slow = cold_exit(ColdPath::Kind::slow);
-  const auto fault = cold_exit(ColdPath::Kind::memory_fault);
+  const auto fault = slow;
   const unsigned n = use(transfer.n, fallback_n);
   const unsigned m = use(transfer.m, fallback_m);
   emit(enc::add(address_register, n, m, enc::lsl, transfer.halfword_table ? 1U : 0U));

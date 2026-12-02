@@ -192,8 +192,9 @@ void the_exit_table_gives_each_exit_its_resume_and_refund()
 			pc);
 		require(v2::exit_row(ExitKind::illegal).event ==
 			Event::illegal_instruction);
+		/* Nothing retires at an illegal instruction. */
 		require(v2::exit_refund(ExitKind::illegal, length, index) ==
-			length - 1 - index);
+			length - index);
 		require(v2::exit_resume_pc(ExitKind::illegal, unit_pc, index, 0) == pc);
 		require(v2::exit_row(ExitKind::semantic).event == Event::continued);
 		require(v2::exit_row(ExitKind::code_changed).event ==
@@ -318,7 +319,7 @@ void each_exit_reports_what_its_row_says()
 		    Resumes::the_next_word, true},
 		Row{ExitKind::breakpoint, Event::breakpoint, Resumes::the_word, true},
 		Row{ExitKind::illegal, Event::illegal_instruction,
-		    Resumes::the_word, true},
+		    Resumes::the_word, false},
 		Row{ExitKind::fault, Event::memory_fault, Resumes::the_word, false},
 		/* A semantic operation that completed, and an ISB that found the
 		 * code changed: the next word, the dispatcher decides. */
@@ -1528,7 +1529,7 @@ void a_site_table_refuses_what_would_pass_its_capacity()
 	/* An arena's capacity is one record to 64 bytes, and a unit's worth at
 	 * the least. */
 	require(v2::site_capacity(16 * 1024) == 256);
-	require(v2::site_capacity(1024) == v2::maximum_unit_instructions);
+	require(v2::site_capacity(1024) == v2::UnitBuilder::maximum_sites);
 }
 
 /* A hit never calls the refill; a miss calls it once and the unit goes on at

@@ -65,6 +65,11 @@ public:
     std::size_t indirect_link_refusals{};
     std::size_t guest_instructions{};
     std::size_t hot_words{};
+    /* The words of the cold paths of an AArch32 translation by kind (A32
+     * compiler only; zero elsewhere): TLB refills, page crossings, floating
+     * point slow paths, then the exits a ColdPath names (fault, helper,
+     * exclusive helper, exclusive rollback, undefined, branch, code change). */
+    std::array<std::uint32_t, 10> cold_words{};
     std::size_t internal_entry_word{};
     std::uint64_t memory_write_mask{};
     std::uint64_t direct_memory_write_mask{};

@@ -30,6 +30,10 @@ void fail_next_allocation() noexcept;
 /* Permit this many matching-thread allocations to succeed, then fail the
  * following allocation. Zero is equivalent to fail_next_allocation(). */
 void fail_after_allocations(std::size_t successful_allocations) noexcept;
+/* As fail_after_allocations, and every later allocation of the thread fails
+ * too, until the failure is cancelled: a path that retries or falls back
+ * after one failure meets the next. */
+void fail_every_allocation_after(std::size_t successful_allocations) noexcept;
 [[nodiscard]] bool cancel_pending_allocation_failure() noexcept;
 [[nodiscard]] AllocationFailure last_allocation_failure() noexcept;
 

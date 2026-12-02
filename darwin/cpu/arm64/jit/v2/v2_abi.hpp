@@ -250,7 +250,9 @@ struct ExitRow final {
 	case ExitKind::breakpoint:
 		return {Event::breakpoint, Resume::instruction, true};
 	case ExitKind::illegal:
-		return {Event::illegal_instruction, Resume::instruction, true};
+		/* The instruction is not one: it is reported at its PC, and it
+		 * retires nothing, as the legacy backend leaves it. */
+		return {Event::illegal_instruction, Resume::instruction, false};
 	case ExitKind::fault:
 		return {Event::memory_fault, Resume::instruction, false};
 	case ExitKind::semantic:

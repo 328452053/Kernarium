@@ -1,0 +1,267 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * What a compile does when a unit does not fit. The builder the compiles
+ * lower into holds a bounded number of words, fixups and records of stubs: a
+ * unit that overflows it is lowered again from the first half of its words,
+ * and from the first half of those, down to one word, at most six times, and
+ * what a builder holds not even one word of is the legacy backend's. A table
+ * of units, the table of stubs' records or the arena without room for a placed
+ * unit recycles the cache once and places the unit again; a unit still not
+ * placed is the legacy backend's, and the program is the same program either
+ * way. The limits are the diagnostics executor's: the production builder is
+ * the one whose bounds these rows cut.
+ */
+#include "arm64_jit_v2_rows.hpp"
+
+#include "cpu/arm64/jit/v2/v2_runtime.hpp"
+#include "cpu/arm64/jit/v2/v2_unit.hpp"
+
+#include <vector>
+
+using namespace uml::emulator::tests;
+
+namespace {
+
+using namespace v2_rows;
+namespace v2 = uml::cpu::arm64::jit::v2;
+
+/* `count` adds to x0 and the system call that ends the program. */
+[[nodiscard]] std::vector<std::uint32_t> adds(std::size_t count)
+{
+	std::vector<std::uint32_t> words(count, add_x0_one);
+	words.push_back(svc);
+	return words;
+}
+
+/* The words the units v2 placed for a program hold in all, at no limit. */
+[[nodiscard]] std::uint64_t words_of_a_whole_unit(
+	const std::vector<std::uint32_t> &program)
+{
+	Machine machine{next_generation++, program};
+	auto executor = make_executor(JitBackend::v2);
+	auto cpu = initial_state();
+	const auto result = run(executor, machine, cpu);
+	require(result.event == Event::system_call);
+	require(result.v2_counts.units == 1 && result.v2_counts.prefix_relowers == 0);
+	return executor.cache_validation_diagnostics().v2_words;
+}
+
+/* A unit one word more than the builder holds is lowered again from half of
+ * its words, and a unit of exactly the words it holds is not. */
+void a_unit_the_builder_cannot_hold_is_lowered_again_from_a_prefix()
+{
+	const auto program = adds(40);
+	const auto whole = words_of_a_whole_unit(program);
+	require(whole > 40);
+	const auto cpu = initial_state();
+	/* Exactly the words of the unit: it fits. */
+	{
+		const auto result = both(program, cpu, [](Machine &) {}, data_pages, 0, 64,
+					 true, {.v2_builder_words = whole});
+		require(result.v2.event == Event::system_call);
+		require(result.v2.v2_counts.prefix_relowers == 0 &&
+			result.v2.v2_counts.units == 1);
+		require_v2_ran(result.v2, program.size());
+	}
+	/* One word fewer: the unit of 41 is cut to 20, and the rest is lowered
+	 * as the units after it. */
+	{
+		const auto result = both(program, cpu, [](Machine &) {}, data_pages, 0, 64,
+					 true, {.v2_builder_words = whole - 1U});
+		require(result.v2.event == Event::system_call);
+		require(result.v2.cpu.registers[0] == cpu.registers[0] + 40U);
+		/* One halving: 20 of its words fit, and the 21 after them (20
+		 * adds and the system call) are the unit after it. */
+		require(result.v2.v2_counts.prefix_relowers == 1 &&
+			result.v2.v2_counts.units == 2);
+		require_v2_ran(result.v2, program.size());
+	}
+}
+
+/* A builder that cannot hold a unit of one word refuses every unit: a unit of
+ * 64 instructions is lowered six times more (to 32, 16, 8, 4, 2, 1) and is then
+ * the legacy backend's, whose blocks are the program's. */
+void a_builder_that_holds_less_than_one_instruction_refuses_after_six_halvings()
+{
+	const std::vector<std::uint32_t> program(64, add_x0_one);
+	auto cpu = initial_state();
+	JitExecutorDiagnosticsOptions options;
+	options.v2_builder_words = 1;
+	{
+		Machine machine{next_generation++, program};
+		auto executor = make_executor(JitBackend::v2, 0, options);
+		const auto first = run(executor, machine, cpu, 1);
+		require(first.event == Event::continued || first.event == Event::system_call);
+		require(first.v2_counts.prefix_relowers == 6,
+			"a 64-word unit is not lowered again six times");
+		require(first.v2_counts.refused == 1 && first.v2_counts.units == 0);
+	}
+	/* The whole program, with its system call: the legacy backend runs it as
+	 * it runs without v2, and v2 refused whatever it was asked for. */
+	const auto result = both(adds(64), initial_state(), [](Machine &) {}, data_pages,
+				 0, 64, true, options);
+	require(result.v2.event == Event::system_call);
+	require(result.v2.cpu.registers[0] == initial_state().registers[0] + 64U);
+	require(result.v2.v2_counts.units == 0 && result.v2.v2_counts.refused >= 1);
+	require(result.v2.v2_counts.prefix_relowers >= 6);
+}
+
+/* Loads on two alternating bases each want a record of a stub of their own
+ * (no two share a probe): a builder that holds a few records holds a few loads
+ * of a unit, and the unit goes on as the units after it. */
+void a_unit_with_more_stub_records_than_the_builder_holds_is_lowered_again()
+{
+	constexpr std::size_t loads = 12;
+	std::vector<std::uint32_t> program;
+	for (std::size_t load = 0; load < loads; ++load)
+		program.push_back(load % 2 == 0 ? 0xf9400022U   // ldr x2, [x1]
+						: 0xf94000e2U); // ldr x2, [x7]
+	program.push_back(svc);
+	auto cpu = initial_state();
+	cpu.registers[7] = data_base + 0x180;
+	{
+		const auto whole = both(program, cpu, [](Machine &) {});
+		require(whole.v2.v2_counts.prefix_relowers == 0 &&
+			whole.v2.v2_counts.units == 1);
+	}
+	for (const std::size_t sites : {std::size_t{1}, std::size_t{2}, std::size_t{5}}) {
+		const auto result = both(program, cpu, [](Machine &) {}, data_pages, 0, 64, true,
+					 {.v2_builder_sites = sites});
+		require(result.v2.event == Event::system_call);
+		require(result.v2.v2_counts.prefix_relowers >= 1);
+		require(result.v2.v2_counts.units >= loads / sites,
+			"the units hold more loads than the builder has records");
+		require_v2_ran(result.v2, program.size());
+	}
+}
+
+/* A table of units, the table of records and the arena each recycle the cache
+ * once, and the unit that found it full is placed: none is refused, and the
+ * program is the legacy backend's. */
+void a_full_table_or_arena_recycles_once_and_the_unit_is_placed()
+{
+	constexpr std::size_t units = 200;
+	std::vector<std::uint32_t> program;
+	for (std::size_t index = 0; index < units; ++index) {
+		program.push_back(0x91400421);  // add x1, x1, #1, lsl #12
+		program.push_back(0xf9400022);  // ldr x2, [x1]
+		program.push_back(0x8b020063);  // add x3, x3, x2
+		program.push_back(0x14000001);  // b .+4
+	}
+	program.push_back(svc);
+	enum class Cut { units, records, arena };
+	for (const auto cut : {Cut::units, Cut::records, Cut::arena}) {
+		JitExecutorDiagnosticsOptions options;
+		if (cut == Cut::units)
+			options.v2_unit_capacity = 48;
+		else if (cut == Cut::records)
+			options.v2_site_capacity = 8;
+		else
+			options.code_arena_size = 16 * 1024;
+		auto executor = make_executor(JitBackend::v2, 0, options);
+		Machine machine{next_generation++, program, units};
+		auto cpu = initial_state();
+		cpu.registers[1] = data_base - page;
+		cpu.registers[3] = 0;
+		const auto result = run(executor, machine, cpu, 4 * units);
+		require(result.event == Event::system_call);
+		require(result.cpu.registers[1] == data_base + (units - 1) * page);
+		std::uint64_t sum = 0;
+		for (std::size_t unit = 0; unit < units; ++unit) {
+			std::uint64_t word = 0;
+			std::memcpy(&word, result.data.data() + unit * page, sizeof(word));
+			sum += word;
+		}
+		require(result.cpu.registers[3] == sum);
+		const auto &counts = result.v2_counts;
+		require(counts.refused == 0 && counts.units >= units);
+		/* Every recycle of this kind placed the unit that asked for it. */
+		const auto recycles = cut == Cut::units    ? counts.unit_pool_resets
+				      : cut == Cut::records ? counts.site_table_resets
+							     : counts.arena_resets;
+		require(recycles >= 1 && counts.placed_after_recycle == recycles,
+			"a unit that recycled the cache was not placed after it");
+	}
+}
+
+/* A table of units or an arena that cannot hold a unit when it is empty is
+ * recycled once for the unit, which is then the legacy backend's: the compile
+ * does not recycle the cache again, and the program runs to its end. */
+void a_unit_still_not_placed_after_one_recycle_is_refused()
+{
+	/* 63 adds and the system call: one unit of 64 instructions. */
+	const auto program = adds(63);
+	auto cpu = initial_state();
+	{
+		/* A table of no unit at all. */
+		JitExecutorDiagnosticsOptions options;
+		options.v2_unit_capacity = 0;
+		Machine machine{next_generation++, program};
+		auto executor = make_executor(JitBackend::v2, 0, options);
+		const auto first = run(executor, machine, cpu, 1);
+		require(first.v2_counts.refused == 1 && first.v2_counts.units == 0);
+		require(first.v2_counts.unit_pool_resets == 1,
+			"the cache was not recycled exactly once for the unit");
+		require(first.v2_counts.placed_after_recycle == 0);
+		const auto whole = both(program, initial_state(), [](Machine &) {},
+					data_pages, 0, 64, true, options);
+		require(whole.v2.event == Event::system_call);
+		require(whole.v2.cpu.registers[0] == initial_state().registers[0] + 63U);
+		require(whole.v2.v2_counts.units == 0 && whole.v2.v2_counts.refused >= 1);
+	}
+	{
+		/* An arena short of the unit's words by a few: it holds the thunks
+		 * and not the unit. The legacy block that follows is smaller. */
+		const auto unit_bytes = 4U * words_of_a_whole_unit(program);
+		JitExecutorDiagnosticsOptions options;
+		options.code_arena_size =
+			unit_bytes + 4U * v2::thunk_words().size() - 256U;
+		Machine machine{next_generation++, program};
+		auto executor = make_executor(JitBackend::v2, 0, options);
+		auto fresh = initial_state();
+		const auto first = run(executor, machine, fresh, 1);
+		require(first.v2_counts.refused == 1 && first.v2_counts.units == 0);
+		require(first.v2_counts.arena_resets >= 1);
+		require(first.v2_counts.placed_after_recycle == 0);
+		const auto whole = both(program, initial_state(), [](Machine &) {},
+					data_pages, 0, 64, true, options);
+		require(whole.v2.event == Event::system_call);
+		require(whole.v2.cpu.registers[0] == initial_state().registers[0] + 63U);
+	}
+}
+
+/* The compile arena of an executor is the one its backend is charged for: the
+ * v2 executor's is smaller than the legacy executor's by what the v2 context
+ * has grown beyond the bytes its budgets were derived with. */
+void an_executor_compiles_in_the_arena_its_backend_is_charged_for()
+{
+	const auto v2_executor = make_executor(JitBackend::v2);
+	const auto legacy_executor = make_executor(JitBackend::legacy);
+	require(v2_executor.cache_validation_diagnostics().compile_arena_capacity ==
+		arm64::jit_v2_compile_arena_bytes());
+	require(legacy_executor.cache_validation_diagnostics().compile_arena_capacity ==
+		arm64::compile_arena_bytes);
+}
+
+} // namespace
+
+int main(int argc, char **argv)
+{
+	if (argc > 1)
+		only_row = argv[1];
+	const uml::testing::RuntimeTestRoute runtime_route;
+	require(arm64::set_jit_cache_budget(256U * 1024U * 1024U, 2));
+	require(jit_available() == 1);
+	std::signal(SIGABRT, &report_row);
+	ROW(a_unit_the_builder_cannot_hold_is_lowered_again_from_a_prefix);
+	ROW(a_builder_that_holds_less_than_one_instruction_refuses_after_six_halvings);
+	ROW(a_unit_with_more_stub_records_than_the_builder_holds_is_lowered_again);
+	ROW(a_full_table_or_arena_recycles_once_and_the_unit_is_placed);
+	ROW(a_unit_still_not_placed_after_one_recycle_is_refused);
+	ROW(an_executor_compiles_in_the_arena_its_backend_is_charged_for);
+	if (rows_run == 0) {
+		std::fprintf(stderr, "no row matches \"%s\"\n", only_row);
+		return 1;
+	}
+	return 0;
+}
