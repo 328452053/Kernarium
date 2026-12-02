@@ -21,6 +21,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <initializer_list>
 #include <optional>
 #include <set>
@@ -1818,10 +1819,74 @@ void testTwoStartsOfOneBluetoothFile(const fs::path &directory)
 	}
 }
 
-/* The folders of a guest locked with Andarium's key store are refused by name
- * and by a record of schema 3, in any letter case, and nothing else is. */
-void testKeyStoreRefusal(const fs::path &directory)
+/* One line of the cases that the tools' reader of a guest folder is tested
+ * against too (tests/support/android/key_store_refusal_cases.txt). */
+struct FolderCases {
+	std::vector<std::pair<std::string, bool>> names;
+	struct Record {
+		std::string name;
+		std::string bytes;
+		bool recognised;
+	};
+	std::vector<Record> records;
+};
+
+std::string bytesOf(std::string_view text)
 {
+	if (!text.starts_with("hex:"))
+		return std::string{text};
+	text.remove_prefix(4);
+	std::string bytes;
+	for (std::size_t index = 0; index + 1U < text.size(); index += 2U)
+		bytes.push_back(static_cast<char>(
+			std::stoi(std::string{text.substr(index, 2U)}, nullptr, 16)));
+	return bytes;
+}
+
+FolderCases readFolderCases(const fs::path &file)
+{
+	std::ifstream input(file, std::ios::binary);
+	require(input.good());
+	FolderCases cases;
+	std::string line;
+	while (std::getline(input, line)) {
+		if (line.empty() || line.front() == '#')
+			continue;
+		const auto word = [&](std::size_t &at) {
+			const auto end = line.find(' ', at);
+			const auto text = line.substr(
+				at, end == std::string::npos ? end : end - at);
+			at = end == std::string::npos ? line.size() : end + 1U;
+			return text;
+		};
+		std::size_t at = 0;
+		const auto kind = word(at);
+		if (kind == "name") {
+			const auto name = word(at);
+			const auto locked = word(at);
+			require(locked == "yes" || locked == "no");
+			cases.names.emplace_back(name, locked == "yes");
+		} else if (kind == "record") {
+			const auto name = word(at);
+			(void)word(at);
+			const auto launcher = word(at);
+			require(launcher == "tools" || launcher == "unrecognised");
+			cases.records.push_back({name, bytesOf(line.substr(at)),
+						 launcher == "tools"});
+		} else {
+			require(false);
+		}
+	}
+	require(cases.names.size() > 5 && cases.records.size() > 20);
+	return cases;
+}
+
+/* What a data disk's folder holds is told as facts: key store files by name
+ * in any letter case, and the record as absent, of the tools' schemas, or
+ * anything else. Nothing is written. */
+void testGuestFolder(const fs::path &directory, const fs::path &casesFile)
+{
+	using Record = android::GuestFolder::Record;
 	const auto folder = [&](const char *name,
 				std::initializer_list<
 					std::pair<std::string_view, std::string_view>> files) {
@@ -1840,87 +1905,103 @@ void testKeyStoreRefusal(const fs::path &directory)
 							    0U));
 		return names;
 	};
+	const auto cases = readFolderCases(casesFile);
 
-	const auto refused = [](const fs::path &disk) {
-		return android::keyStoreRefusal(disk).has_value();
-	};
+	/* Not there, empty, and a guest of the tools: nothing is held. */
+	{
+		const auto absent = android::inspectGuestFolder(directory / "absent" / "data.img");
+		require(!absent.keyStoreFile && absent.record == Record::absent);
+		const auto empty = android::inspectGuestFolder(folder("empty", {}));
+		require(!empty.keyStoreFile && empty.record == Record::absent);
+		const auto tools = android::inspectGuestFolder(folder(
+			"tools",
+			{{"data.img", "x"},
+			 {"identity.json", goodContent},
+			 {"identity.json.bluetooth", goodBluetoothContent},
+			 {"instance.json", "{\"schema\": 2, \"build\": 7}"},
+			 {"snapshot-1.img", "x"}}));
+		require(!tools.keyStoreFile && tools.record == Record::tools);
+	}
 
-	/* Not there, empty, and a guest of the tools: not refused. */
-	require(!refused(directory / "absent" / "data.img"));
-	require(!refused(folder("empty", {})));
-	require(!refused(folder(
-		"tools",
-		{{"data.img", "x"},
-		 {"identity.json", goodContent},
-		 {"identity.json.bluetooth", goodBluetoothContent},
-		 {"instance.json",
-		  "{\"schema\": 2, \"pending\": {\"schema\": 3}, \"build\": 7}"},
-		 {"my-keystore.json", "{}"},
-		 {"keystore.jsonx", "{}"},
-		 {"keystore", "{}"},
-		 {"snapshot-1.img", "x"}})));
-
-	/* A key store file of any name or letter case. */
+	/* A file name is a key store file by the cases' own account, and nothing
+	 * is written for the asking. */
 	std::size_t index = 0;
-	for (const auto *name :
-	     {"keystore.json", "KeyStore.JSON", "keystore-tries.json",
-	      "KEYSTORE-journal.json", "keystore-", "keystore-0123456789abcdef-g1.recovery",
-	      "keystore-0123456789abcdef-g1-0123456789abcdef0123456789abcdef-01234567.sealed"}) {
+	for (const auto &[name, locked] : cases.names) {
 		const auto disk = folder(
 			("named-" + std::to_string(index++)).c_str(),
 			{{"data.img", "x"}, {name, "{}"}});
 		const auto before = listing(disk);
-		const auto reason = android::keyStoreRefusal(disk);
-		require(reason.has_value());
-		require(reason->find("Andarium's key store") != std::string::npos);
-		require(reason->find(directory.string()) == std::string::npos);
+		const auto held = android::inspectGuestFolder(disk);
+		require(held.keyStoreFile == locked);
+		require(held.record == Record::absent);
 		require(listing(disk) == before);
 	}
 	/* Only that name, with nothing else beside it. */
-	require(refused(
-		folder("only-tries", {{"keystore-tries.json", "{\"schema\": 1}"}})));
+	require(android::inspectGuestFolder(folder(
+					    "only-tries", {{"keystore-tries.json", "{\"schema\": 1}"}}))
+			.keyStoreFile);
 
-	/* A record of schema 3, wherever its members stand. */
-	for (const auto *record :
-	     {"{\"schema\": 3}", "{\"schema\":3}", "{ \"build\": {\"schema\": 1},\n \"schema\" :\t3 }",
-	      "{\"a\": [\"x\", {\"schema\": 1}], \"schema\": 3, \"key_store\": {\"store\": \"x\"}}",
-	      "{\"note\": \"a \\\" quote\", \"schema\": 3}"}) {
+	/* The record, by the cases' own account. */
+	for (const auto &record : cases.records) {
 		const auto disk = folder(
 			("record-" + std::to_string(index++)).c_str(),
-			{{"data.img", "x"}, {"instance.json", record}});
-		require(refused(disk));
+			{{"data.img", "x"}, {"instance.json", record.bytes}});
+		const auto held = android::inspectGuestFolder(disk);
+		require(!held.keyStoreFile);
+		require(held.record ==
+			(record.recognised ? Record::tools : Record::unrecognised));
 	}
-	/* And not a record of another schema, a nested or quoted 3, or one that
-	 * is no record at all. */
-	for (const auto *record :
-	     {"{\"schema\": 1}", "{\"schema\": 2}", "{\"schema\": 30}", "{\"schema\": 3.5}",
-	      "{\"schema\": \"3\"}", "{\"x\": {\"schema\": 3}, \"schema\": 1}",
-	      "{\"note\": \"\\\"schema\\\": 3\", \"schema\": 1}", "{\"x\": [{\"schema\": 3}]}",
-	      "[\"schema\", 3]", "not json", "", "{\"schema"}) {
-		const auto disk = folder(
-			("other-" + std::to_string(index++)).c_str(),
-			{{"data.img", "x"}, {"instance.json", record}});
-		require(!refused(disk));
-	}
-	/* A record past the bound, a directory and a pipe are no record. */
+
+	/* A record past the bound, a directory and a pipe are no record of the
+	 * tools, and nothing is made of what lies in them. */
 	{
-		std::string large = "{\"schema\": 3, \"pad\": \"";
+		std::string large = "{\"schema\": 1, \"pad\": \"";
 		large.append(70U * 1024U, 'x');
 		large += "\"}";
-		require(!refused(
-			folder("large", {{"instance.json", large}})));
+		require(android::inspectGuestFolder(
+				folder("large", {{"instance.json", large}}))
+				.record == Record::unrecognised);
+		std::string bounded = "{\"schema\": 1, \"pad\": \"";
+		bounded.append(60U * 1024U, 'x');
+		bounded += "\"}";
+		require(android::inspectGuestFolder(
+				folder("bounded", {{"instance.json", bounded}}))
+				.record == Record::tools);
 		const auto disk = folder("directory", {});
 		fs::create_directory(disk.parent_path() / "instance.json");
-		require(!refused(disk));
+		require(android::inspectGuestFolder(disk).record == Record::unrecognised);
 		const auto piped = folder("pipe", {});
 		require(mkfifo((piped.parent_path() / "instance.json").c_str(), 0600) == 0);
-		require(!refused(piped));
+		require(android::inspectGuestFolder(piped).record == Record::unrecognised);
+		/* Even one that has a record in it for the reader. */
+		const int writer = open((piped.parent_path() / "instance.json").c_str(),
+					O_RDWR | O_NONBLOCK);
+		require(writer >= 0);
+		constexpr std::string_view record{"{\"schema\": 1}"};
+		require(write(writer, record.data(), record.size()) ==
+			static_cast<ssize_t>(record.size()));
+		const auto held = android::inspectGuestFolder(piped).record;
+		close(writer);
+		require(held == Record::unrecognised);
 	}
-	/* A record that a link leads to is read as the tools read it. */
+	/* A record that a link leads to is read as the tools read it; a link to
+	 * nothing is no record. */
 	{
-		const auto disk = folder("link", {{"real.json", "{\"schema\": 3}"}});
+		const auto disk = folder("link", {{"real.json", "{\"schema\": 2}"}});
 		fs::create_symlink("real.json", disk.parent_path() / "instance.json");
-		require(refused(disk));
+		require(android::inspectGuestFolder(disk).record == Record::tools);
+		const auto dangling = folder("dangling", {});
+		fs::create_symlink("nowhere.json", dangling.parent_path() / "instance.json");
+		require(android::inspectGuestFolder(dangling).record == Record::absent);
+	}
+	/* A record that cannot be read is not one of the tools'. */
+	{
+		const auto disk = folder("unreadable-record", {{"instance.json", "{\"schema\": 1}"}});
+		require(chmod((disk.parent_path() / "instance.json").c_str(), 0) == 0);
+		const auto held = android::inspectGuestFolder(disk);
+		require(chmod((disk.parent_path() / "instance.json").c_str(), 0600) == 0);
+		if (geteuid() != 0)
+			require(held.record == Record::unrecognised);
 	}
 	/* A folder that cannot be listed is an error, not a start. */
 	{
@@ -1928,7 +2009,7 @@ void testKeyStoreRefusal(const fs::path &directory)
 		require(chmod(disk.parent_path().c_str(), 0) == 0);
 		bool threw = false;
 		try {
-			(void)android::keyStoreRefusal(disk);
+			(void)android::inspectGuestFolder(disk);
 		} catch (const std::system_error &) {
 			threw = true;
 		}
@@ -1941,8 +2022,9 @@ void testKeyStoreRefusal(const fs::path &directory)
 
 int main(int argc, char *argv[])
 {
-	if (argc != 2) {
-		std::fprintf(stderr, "usage: %s FIXTURE_DIRECTORY\n", argv[0]);
+	if (argc != 3) {
+		std::fprintf(stderr, "usage: %s FIXTURE_DIRECTORY FOLDER_CASES\n",
+			     argv[0]);
 		return 2;
 	}
 	const fs::path fixtureRoot{argv[1]};
@@ -1977,6 +2059,6 @@ int main(int argc, char *argv[])
 	testTwoStartsOfOneBluetoothFile(fresh("bluetooth-two-starts"));
 	testPrepareInstallation(fresh("prepare"), fixtureRoot);
 	testTwoStartsOfOneInstallation(fresh("two-starts"), fixtureRoot);
-	testKeyStoreRefusal(fresh("key-store"));
+	testGuestFolder(fresh("guest-folder"), fs::path{argv[2]});
 	return 0;
 }

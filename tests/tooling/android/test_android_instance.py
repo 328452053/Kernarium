@@ -31,6 +31,8 @@ assert SPEC is not None and SPEC.loader is not None
 android_instance = importlib.util.module_from_spec(SPEC)
 sys.modules["android_instance"] = android_instance
 SPEC.loader.exec_module(android_instance)
+sys.path.insert(0, str(ROOT / "tests/tooling/android"))
+import key_store_cases  # noqa: E402
 VECTORS = ROOT / "android/lineage-24/support/instance/update-decisions.json"
 NOW = datetime.datetime(2026, 11, 1, 12, 0, 0, tzinfo=datetime.timezone.utc)
 
@@ -715,6 +717,36 @@ class InstanceFiles(unittest.TestCase):
             (root / "release-manifest.json").write_text("{}")
             with self.assertRaises(android_instance.InstanceError):
                 android_instance.read_release(root)
+
+
+class LockedFolderCases(unittest.TestCase):
+    """The cases the macOS launcher's reader of a guest folder is tested against too: this
+    reader refuses a key store file and a record of schema 3, and leaves any other record to the
+    record's own parser."""
+
+    def folder(self, root: Path, files: dict[str, bytes]) -> Path:
+        folder = root / "guest"
+        folder.mkdir()
+        for name, content in files.items():
+            (folder / name).write_bytes(content)
+        return folder
+
+    def test_each_file_name_is_a_key_store_file_or_not_as_the_cases_say(self) -> None:
+        names, _ = key_store_cases.read()
+        for case in names:
+            with self.subTest(case.name), tempfile.TemporaryDirectory(prefix="android-cases-") as temporary:
+                folder = self.folder(Path(temporary), {"data.img": b"x", case.name: b"{}"})
+                self.assertEqual(android_instance.locked_folder(folder) is not None, case.locked)
+
+    def test_each_record_is_locked_or_free_as_the_cases_say(self) -> None:
+        _, records = key_store_cases.read()
+        for case in records:
+            with self.subTest(case.name), tempfile.TemporaryDirectory(prefix="android-cases-") as temporary:
+                folder = self.folder(Path(temporary), {"data.img": b"x", "instance.json": case.content})
+                reason = android_instance.locked_folder(folder)
+                self.assertEqual(reason is not None, case.tools_locked, reason)
+                if reason is not None:
+                    self.assertEqual(reason, android_instance.LOCKED_MESSAGE)
 
 
 if __name__ == "__main__":

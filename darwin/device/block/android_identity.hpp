@@ -82,13 +82,32 @@ inline constexpr std::string_view stateFileName{"instance.json"};
 inline constexpr std::string_view keyStoreIndexFileName{"keystore.json"};
 inline constexpr std::string_view keyStoreFilePrefix{"keystore-"};
 
-/* Why this launcher does not start the guest whose data disk is `dataDisk`, or
- * nothing: the disk's folder holds a key store file or a record of schema 3,
- * and the keys of that guest are Andarium's alone. The launcher reads none of
- * these files' contents but the record's schema, and never writes or deletes
- * one. A folder that is not there is not refused; one that cannot be listed is
- * std::system_error, so a folder that cannot be read is not started. */
-[[nodiscard]] std::optional<std::string> keyStoreRefusal(
+/* What the folder of a data disk holds, as far as a launcher that is not
+ * Andarium's must know to leave a guest that is Andarium's alone. Facts only:
+ * which of them stops a start is the launcher's. Nothing is written, and no
+ * file's content is read but the record's, up to 64 KiB. A folder that is not
+ * there holds nothing; one that cannot be listed is std::system_error. */
+struct GuestFolder {
+	/* An entry named `keystore.json` or starting with `keystore-`, in any
+	 * letter case. */
+	bool keyStoreFile = false;
+
+	enum class Record {
+		/* There is no `instance.json`. */
+		absent,
+		/* A regular file whose top-level object has exactly one member
+		 * `schema`, written as the integer 1 or 2: a record of the tools'
+		 * own earlier schemas. */
+		tools,
+		/* Anything else: another schema or none, a number written another
+		 * way (3.0, 3e0), a member name written with an escape, a text that
+		 * is no object, a file past the bound, or one that is no regular
+		 * file or cannot be read. */
+		unrecognised,
+	} record = Record::absent;
+};
+
+[[nodiscard]] GuestFolder inspectGuestFolder(
 	const std::filesystem::path &dataDisk);
 
 /* Throws std::invalid_argument when the identity file `identity`, or its

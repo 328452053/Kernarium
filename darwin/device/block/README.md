@@ -68,11 +68,16 @@ as on any Android device.
 ## Folders locked with Andarium's key store
 
 A guest locked with Andarium's key store is Andarium's alone to start.
-`keyStoreRefusal` (`android_identity.hpp`) makes the macOS Android launcher
-refuse a data disk whose folder holds `keystore.json`, a `keystore-` file or an
-`instance.json` of schema 3, in any letter case, before it validates the
-release or prepares, reads or writes anything. `tools/boot_android.py` refuses
-the same folders before it acts, in a dry run too.
+`inspectGuestFolder` (`android_identity.hpp`) reports what a data disk's folder
+holds: a `keystore.json` or `keystore-` file in any letter case, and whether
+`instance.json` is absent, a record of the tools' own schemas (1 or 2), or
+anything else. The policy is the launcher's: the macOS Android launcher refuses
+the folders of the data disk and of the identity files, as named and where
+their links lead, unless they hold no key store file and no record or a
+record of the tools, before it validates the release or prepares, reads or
+writes anything. `tools/boot_android.py` refuses the same folders before it
+acts, in a dry run too. `tests/support/android/key_store_refusal_cases.txt`
+holds the cases both readers are tested against.
 
 ## Exactly two disks
 

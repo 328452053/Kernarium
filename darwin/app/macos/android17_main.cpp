@@ -333,10 +333,13 @@ std::filesystem::path validated_data_disk(
 	return candidate;
 }
 
-/* Throws when a folder this launch would write in belongs to a guest locked
- * with Andarium's key store: the data disk's, and the identity files' (beside
- * the data disk unless the launch names one). Each is looked at as named and
- * where its link leads, as the kernel resolves them when they are opened. */
+/* Throws when a folder this launch would write in is not one of a guest this
+ * launcher may start: the data disk's, and the identity files' (beside the
+ * data disk unless the launch names one). Each is looked at as named and where
+ * its link leads, as the kernel resolves them when they are opened. A folder
+ * with a key store file belongs to Andarium, which locked the guest with the
+ * host's keys, and so does one whose record is anything but a record of the
+ * tools' own schemas (or none): a later schema is Andarium's. */
 void refuse_locked_folders(const std::filesystem::path &data_disk,
 			   const std::filesystem::path &identity_file)
 {
@@ -350,9 +353,15 @@ void refuse_locked_folders(const std::filesystem::path &data_disk,
 		if (!error)
 			files.insert(resolved);
 	}
-	for (const auto &file : files)
-		if (const auto reason = uml::android::keyStoreRefusal(file))
-			throw std::invalid_argument(*reason);
+	for (const auto &file : files) {
+		const auto folder = uml::android::inspectGuestFolder(file);
+		if (folder.keyStoreFile ||
+		    folder.record ==
+			    uml::android::GuestFolder::Record::unrecognised)
+			throw std::invalid_argument(
+				"this folder holds a guest locked with Andarium's key "
+				"store; start it from Andarium");
+	}
 }
 
 std::filesystem::path validated_release_root(
