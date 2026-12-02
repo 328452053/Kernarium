@@ -524,6 +524,7 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
             )
             contactDidChange?(Int(contact.slot), contact.event.pressed)
         }
+        touchContacts.didSend(events)
     }
 
     func cancelTrackedTouches() {

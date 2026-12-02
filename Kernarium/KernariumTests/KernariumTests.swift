@@ -505,8 +505,7 @@ struct KernariumTests {
     @MainActor
     func cancellingContactsCancelsEveryOneInItsSlot() throws {
         let geometry = try cancelGeometry()
-        var now = 10.0
-        var contacts = GuestTouchContacts<Int>(clock: { now })
+        var contacts = GuestTouchContacts<Int>()
         let first = try #require(contacts.begin(
             1, at: CGPoint(x: 200, y: 125), geometry: geometry
         ).first)
@@ -550,8 +549,6 @@ struct KernariumTests {
             4, at: CGPoint(x: 200, y: 125), geometry: geometry
         ).first)
         #expect(third.slot == first.slot)
-        // A frame later, so that the lift's own point goes out before it.
-        now += 1.0 / 60
         #expect(contacts.end(
             4, at: CGPoint(x: 200, y: 125), geometry: geometry
         ).map(\.event) == [

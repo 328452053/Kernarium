@@ -160,8 +160,9 @@ struct GuestTouchContacts<Identifier: Hashable> {
 
     private var contacts: [Identifier: Contact] = [:]
     private let clock: () -> Double
-    /// When the touchscreen's last report went out, for any contact: the
-    /// guest stamps a report as it arrives and samples every pointer at each.
+    /// When the touchscreen's last report was handed to the guest, for any
+    /// contact: the guest stamps a report as it arrives and samples every
+    /// pointer at each.
     private var lastReport = -Double.infinity
 
     init(clock: @escaping () -> Double = { MonotonicClock.continuousSeconds() }) {
@@ -182,7 +183,6 @@ struct GuestTouchContacts<Identifier: Hashable> {
         var contact = Contact(slot: slot)
         let events = contact.path.begin(at: point, geometry: geometry)
         contacts[id] = contact
-        noteReports(events)
         return events.map { GuestTouchContactEvent(slot: slot, event: $0) }
     }
 
@@ -194,15 +194,15 @@ struct GuestTouchContacts<Identifier: Hashable> {
         guard var contact = contacts[id] else { return [] }
         let events = contact.path.move(through: points, geometry: geometry)
         contacts[id] = contact
-        noteReports(events)
         return events.map { GuestTouchContactEvent(slot: contact.slot, event: $0) }
     }
 
     /// The lift's own point goes out as a move before the release only when
-    /// the last report went out `GuestTouchPath.liftMoveSpacing` or more
-    /// before. UIKit often delivers touchesEnded in the turn of the last
-    /// touchesMoved: the guest would stamp the two reports microseconds
-    /// apart and read a fling from a finger at rest.
+    /// the last report was handed to the guest (`didSend`)
+    /// `GuestTouchPath.liftMoveSpacing` or more before. UIKit often delivers
+    /// touchesEnded in the turn of the last touchesMoved: the guest would
+    /// stamp the two reports microseconds apart and read a fling from a
+    /// finger at rest.
     mutating func end(
         _ id: Identifier,
         at point: CGPoint,
@@ -212,14 +212,12 @@ struct GuestTouchContacts<Identifier: Hashable> {
         let events = clock() - lastReport < GuestTouchPath.liftMoveSpacing
             ? contact.path.release()
             : contact.path.end(at: point, geometry: geometry)
-        noteReports(events)
         return events.map { GuestTouchContactEvent(slot: contact.slot, event: $0) }
     }
 
     mutating func cancel(_ id: Identifier) -> [GuestTouchContactEvent] {
         guard var contact = contacts.removeValue(forKey: id) else { return [] }
         let events = contact.path.cancel()
-        noteReports(events)
         return events.map { GuestTouchContactEvent(slot: contact.slot, event: $0) }
     }
 
@@ -230,7 +228,12 @@ struct GuestTouchContacts<Identifier: Hashable> {
         return ids.flatMap { cancel($0) }
     }
 
-    private mutating func noteReports(_ events: [GuestTouchEvent]) {
+    /// Records that `events`, a batch this value returned, has been handed to
+    /// the guest. The caller calls it after the last report of every batch
+    /// has gone out, and not before: the hand-over can stall on the runtime's
+    /// lock, and the guest stamps the report when it arrives, so a stamp taken
+    /// as the batch was built would count the stall as spacing.
+    mutating func didSend(_ events: [GuestTouchContactEvent]) {
         if !events.isEmpty { lastReport = clock() }
     }
 }

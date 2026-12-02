@@ -98,13 +98,13 @@ struct MultitouchTests {
         let geometry = try geometry()
         var now = 10.0
         var contacts = GuestTouchContacts<Int>(clock: { now })
-        let down = try #require(contacts.begin(
+        let down = try #require(contacts.sent(contacts.begin(
             1, at: CGPoint(x: 100, y: 50), geometry: geometry
-        ).first)
+        )).first)
         now += 1.0 / 60
-        #expect(contacts.move(
+        #expect(contacts.sent(contacts.move(
             1, through: [CGPoint(x: 100, y: 40)], geometry: geometry
-        ).map(\.event) == [GuestTouchEvent(x: 500, y: 400, pressed: true)])
+        )).map(\.event) == [GuestTouchEvent(x: 500, y: 400, pressed: true)])
         now += 0.0001
         // The thumb's roll at the lift is not sent a tenth of a millisecond
         // after the move.
@@ -121,9 +121,11 @@ struct MultitouchTests {
         let geometry = try geometry()
         var now = 10.0
         var contacts = GuestTouchContacts<Int>(clock: { now })
-        _ = contacts.begin(1, at: CGPoint(x: 100, y: 50), geometry: geometry)
+        _ = contacts.sent(contacts.begin(
+            1, at: CGPoint(x: 100, y: 50), geometry: geometry))
         now += 1.0 / 60
-        _ = contacts.move(1, through: [CGPoint(x: 100, y: 40)], geometry: geometry)
+        _ = contacts.sent(contacts.move(
+            1, through: [CGPoint(x: 100, y: 40)], geometry: geometry))
         now += 1.0 / 60
         #expect(contacts.end(
             1, at: CGPoint(x: 100, y: 38), geometry: geometry
@@ -134,14 +136,42 @@ struct MultitouchTests {
     }
 
     @Test
+    func aLiftRightAfterASlowHandOverReleasesWhereTheContactWasLastReported() throws {
+        let geometry = try geometry()
+        var now = 10.0
+        var contacts = GuestTouchContacts<Int>(clock: { now })
+        let down = try #require(contacts.sent(contacts.begin(
+            1, at: CGPoint(x: 100, y: 50), geometry: geometry
+        )).first)
+        now += 1.0 / 60
+        let batch = contacts.move(
+            1, through: [CGPoint(x: 100, y: 40)], geometry: geometry)
+        #expect(batch.map(\.event) == [GuestTouchEvent(x: 500, y: 400, pressed: true)])
+        // The runtime's call stalls on its lock before the report goes out;
+        // the guest stamps the report as it arrives, not as it was built.
+        now += 0.006
+        contacts.didSend(batch)
+        now += 0.0001
+        #expect(contacts.end(
+            1, at: CGPoint(x: 100, y: 38), geometry: geometry
+        ) == [GuestTouchContactEvent(
+            slot: down.slot,
+            event: GuestTouchEvent(x: 500, y: 400, pressed: false)
+        )])
+    }
+
+    @Test
     func anotherContactsReportCountsForTheLiftSpacing() throws {
         let geometry = try geometry()
         var now = 10.0
         var contacts = GuestTouchContacts<Int>(clock: { now })
-        _ = contacts.begin(1, at: CGPoint(x: 80, y: 50), geometry: geometry)
-        _ = contacts.begin(2, at: CGPoint(x: 120, y: 50), geometry: geometry)
+        _ = contacts.sent(contacts.begin(
+            1, at: CGPoint(x: 80, y: 50), geometry: geometry))
+        _ = contacts.sent(contacts.begin(
+            2, at: CGPoint(x: 120, y: 50), geometry: geometry))
         now += 1.0
-        _ = contacts.move(2, through: [CGPoint(x: 130, y: 50)], geometry: geometry)
+        _ = contacts.sent(contacts.move(
+            2, through: [CGPoint(x: 130, y: 50)], geometry: geometry))
         now += 0.0001
         // The guest samples the resting finger at the other's report too.
         #expect(contacts.end(
@@ -150,17 +180,20 @@ struct MultitouchTests {
     }
 
     @Test
-    func theLiftMovesToItsPointFirstOnlyWhenTheLastReportIsTheSpacingOld() throws {
+    func theLiftMovesToItsPointFirstOnlyWhenTheLastReportIsFourMillisecondsOld() throws {
         let geometry = try geometry()
-        let spacing = GuestTouchPath.liftMoveSpacing
-        // The clock starts at zero so that the interval is exact.
+        // The clock starts at zero so that the interval is exact. The
+        // spacing is written out here, not read from the implementation.
+        let spacing = 0.004
         for (interval, moves) in [
             (spacing.nextDown, false), (spacing, true), (spacing.nextUp, true),
         ] {
             var now = 0.0
             var contacts = GuestTouchContacts<Int>(clock: { now })
-            _ = contacts.begin(1, at: CGPoint(x: 100, y: 50), geometry: geometry)
-            _ = contacts.move(1, through: [CGPoint(x: 100, y: 40)], geometry: geometry)
+            _ = contacts.sent(contacts.begin(
+                1, at: CGPoint(x: 100, y: 50), geometry: geometry))
+            _ = contacts.sent(contacts.move(
+                1, through: [CGPoint(x: 100, y: 40)], geometry: geometry))
             now = interval
             let lift = contacts.end(
                 1, at: CGPoint(x: 100, y: 38), geometry: geometry
@@ -180,11 +213,12 @@ struct MultitouchTests {
         let geometry = try geometry()
         var now = 10.0
         var contacts = GuestTouchContacts<Int>(clock: { now })
-        let down = try #require(contacts.begin(
+        let down = try #require(contacts.sent(contacts.begin(
             1, at: CGPoint(x: 100, y: 50), geometry: geometry
-        ).first)
+        )).first)
         now += 1.0 / 60
-        _ = contacts.move(1, through: [CGPoint(x: 100, y: 40)], geometry: geometry)
+        _ = contacts.sent(contacts.move(
+            1, through: [CGPoint(x: 100, y: 40)], geometry: geometry))
         now += 1.0 / 60
         // A frame after the last report the lift's point would go out, but
         // with no display to map it to there is only the release.
@@ -208,17 +242,18 @@ struct MultitouchTests {
         let geometry = try geometry()
         var now = 10.0
         var contacts = GuestTouchContacts<Int>(clock: { now })
-        _ = contacts.begin(1, at: CGPoint(x: 100, y: 50), geometry: geometry)
+        _ = contacts.sent(contacts.begin(
+            1, at: CGPoint(x: 100, y: 50), geometry: geometry))
         // A finger beside the display, which is not the guest's, begins and
         // ends.
         now += 0.003
-        #expect(contacts.begin(
+        #expect(contacts.sent(contacts.begin(
             2, at: CGPoint(x: 10, y: 50), geometry: geometry
-        ).isEmpty)
+        )).isEmpty)
         now += 0.0005
-        #expect(contacts.end(
+        #expect(contacts.sent(contacts.end(
             2, at: CGPoint(x: 10, y: 50), geometry: geometry
-        ).isEmpty)
+        )).isEmpty)
         // Five milliseconds after the guest's last report.
         now += 0.0015
         #expect(contacts.end(
@@ -234,9 +269,11 @@ struct MultitouchTests {
         let geometry = try geometry()
         var now = 10.0
         var contacts = GuestTouchContacts<Int>(clock: { now })
-        _ = contacts.begin(1, at: CGPoint(x: 80, y: 50), geometry: geometry)
+        _ = contacts.sent(contacts.begin(
+            1, at: CGPoint(x: 80, y: 50), geometry: geometry))
         now += 1.0
-        _ = contacts.begin(2, at: CGPoint(x: 120, y: 50), geometry: geometry)
+        _ = contacts.sent(contacts.begin(
+            2, at: CGPoint(x: 120, y: 50), geometry: geometry))
         now += 0.0001
         #expect(contacts.end(
             1, at: CGPoint(x: 82, y: 50), geometry: geometry
@@ -248,14 +285,50 @@ struct MultitouchTests {
         let geometry = try geometry()
         var now = 10.0
         var contacts = GuestTouchContacts<Int>(clock: { now })
-        _ = contacts.begin(1, at: CGPoint(x: 80, y: 50), geometry: geometry)
-        _ = contacts.begin(2, at: CGPoint(x: 120, y: 50), geometry: geometry)
+        _ = contacts.sent(contacts.begin(
+            1, at: CGPoint(x: 80, y: 50), geometry: geometry))
+        _ = contacts.sent(contacts.begin(
+            2, at: CGPoint(x: 120, y: 50), geometry: geometry))
         now += 1.0
-        #expect(contacts.cancel(2).count == 1)
+        #expect(contacts.sent(contacts.cancel(2)).count == 1)
         now += 0.0001
         #expect(contacts.end(
             1, at: CGPoint(x: 82, y: 50), geometry: geometry
         ).map(\.event) == [GuestTouchEvent(x: 300, y: 500, pressed: false)])
+    }
+
+    /// What UIKit would hand the display: a contact at a point of the view.
+    private final class Finger: UITouch {
+        var point = CGPoint.zero
+        override func location(in view: UIView?) -> CGPoint { point }
+    }
+
+    @Test
+    func theViewTellsTheContactsWhenItHasSentAReport() {
+        // A view of 200 x 100 points that draws a square display, 100 points
+        // wide, in the middle.
+        let view = GuestMetalView(
+            frame: CGRect(x: 0, y: 0, width: 200, height: 100), device: nil)
+        view.autoResizeDrawable = false
+        view.drawableSize = CGSize(width: 200, height: 100)
+        view.setGuestDisplay(width: 100, height: 100)
+        var sent: [Bool] = []
+        view.contactDidChange = { _, pressed in sent.append(pressed) }
+        let finger = Finger()
+        // The lift follows the move by microseconds; a host that stalls the
+        // test for 4 ms between two calls sends the lift's point, so a few
+        // tries. A view that never told the contacts would send it every time.
+        var releasedWhereItWas = false
+        for _ in 0..<20 where !releasedWhereItWas {
+            sent.removeAll()
+            finger.point = CGPoint(x: 100, y: 50)
+            view.touchesBegan([finger], with: nil)
+            finger.point = CGPoint(x: 100, y: 40)
+            view.touchesMoved([finger], with: nil)
+            view.touchesEnded([finger], with: nil)
+            releasedWhereItWas = sent == [true, true, false]
+        }
+        #expect(releasedWhereItWas, "the last attempt sent \(sent)")
     }
 
     @Test
@@ -284,5 +357,15 @@ struct MultitouchTests {
         #expect(cancels.count == 10)
         #expect(Set(cancels.map(\.slot)).count == 10)
         #expect(cancels.allSatisfy { !$0.event.pressed && $0.event.cancelled })
+    }
+}
+
+extension GuestTouchContacts {
+    /// A batch as the view handles it: it goes out, and the contacts are told.
+    fileprivate mutating func sent(
+        _ events: [GuestTouchContactEvent]
+    ) -> [GuestTouchContactEvent] {
+        didSend(events)
+        return events
     }
 }
