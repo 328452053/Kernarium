@@ -227,6 +227,28 @@ if(UML_ANDROID_VULKAN_SMOKE_RELEASE AND TARGET uml-darwin-android17)
         RESOURCE_GROUPS cpus:4)
 endif()
 
+# The image's 24-bit RGB hardware buffers (kernarium_ahb_rgb888): the host has
+# no 24-bit pixel format, so a buffer that only the GPU touches is backed with
+# the four-byte X format and is allocated, bound to textures and renderbuffers,
+# read as opaque, uploaded to and copied; a buffer the CPU, a camera or a codec
+# could index at three bytes a pixel is refused or reported unsupported. It
+# boots Android with the macOS launcher, so it is opt-in: name the release under
+# test.
+set(UML_ANDROID_RGB888_BUFFERS_RELEASE "" CACHE PATH
+    "Installed Android release directory that the android-rgb888-buffers test boots")
+if(UML_ANDROID_RGB888_BUFFERS_RELEASE AND TARGET uml-darwin-android17)
+    uml_add_integration_test(
+        NAME android-rgb888-buffers
+        COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/run_android_rgb888_buffers.py
+            --release ${UML_ANDROID_RGB888_BUFFERS_RELEASE}
+            --emulator $<TARGET_FILE:uml-darwin-android17>
+        LABELS guest;boot;android
+        TIMEOUT 3600
+        PROCESSORS 4
+        RESOURCE_GROUPS cpus:4)
+endif()
+
 # The host's hardware keyboard and mouse (the image's device configuration,
 # the on-screen keyboard default and the pointer capture LED of the input
 # topic): the runner plays the display's user over the launcher's VNC display

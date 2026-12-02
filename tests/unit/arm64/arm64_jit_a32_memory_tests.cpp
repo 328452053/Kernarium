@@ -435,7 +435,11 @@ std::optional<std::string> run_case(Fixture &fixture, std::size_t offset,
   for (unsigned i = 0; i < 15; ++i)
     cpu.registers[i] = c.initial.r[i];
   cpu.nzcv = c.initial.nzcv();
+  const auto exits_before = aarch32::a32_library_exit_total();
   const auto result = fixture.run(cpu);
+  /* Only a faulting instruction goes through the library (the slow helper
+   * reports the fault); a case that completes makes no library exit. */
+  const auto exits = aarch32::a32_library_exit_total() - exits_before;
   char text[256];
   const auto bad = [&](const char *what) {
     std::snprintf(text, sizeof text, "%s (retired %zu, expected %zu)", what,
@@ -469,7 +473,11 @@ std::optional<std::string> run_case(Fixture &fixture, std::size_t offset,
       return bad("fault alignment");
     if (cpu.pc != key::a32_key(code_base + static_cast<std::uint32_t>(offset + 4 * e.retired)))
       return bad("fault pc");
+    if (exits > 1U)
+      return bad("more than one library exit before the fault");
   } else {
+    if (exits != 0U)
+      return bad("a library exit without a fault");
     if (result.reason != ExitReason::system_call)
       return bad("expected the svc");
     if (result.retired_instructions != c.program.size() + 1)
@@ -622,7 +630,6 @@ void loads_over_the_offset() {
       }
     }
   }
-  require(aarch32::a32_library_exit_total() == 0U);
   aarch32::count_a32_library_exits(false);
 }
 

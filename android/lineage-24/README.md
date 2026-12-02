@@ -473,6 +473,13 @@ classic 3D resource; `VK_KHR_external_memory_fd` and
 `VK_EXT_external_memory_dma_buf` map and share blobs normally (checked by
 `kernarium_vk_*` / `kernarium_ahb_*` tools in `overlay/tools/`).
 
+`gralloc.minigbm` backs a GPU-only `R8G8B8_UNORM` hardware buffer (texture,
+render target or overlay usage) with the four-byte X format, since the host has
+no 24-bit pixel format, and reports every 24-bit buffer that the CPU, a camera
+or a video codec touches as unsupported (`kernarium_ahb_rgb888`). The guest
+Vulkan driver refuses such a buffer, since the renderer has no 24-bit image: its
+image-format query and its hardware-buffer format properties say so.
+
 ## Hardware video encoding and decoding
 
 Host VideoToolbox codecs attach via Virtio video
