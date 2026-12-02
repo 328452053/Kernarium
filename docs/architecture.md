@@ -486,5 +486,8 @@ Test suites and workflows live in [`testing.md`](testing.md).
 implementation includes, source ownership (Xcode owns `Andarium/` and
 `GuestHost/`), test registration, and absence of `x18` outside comments
 (`arm64-emitted-registers` and `x86-64-jit-emitted-registers` check emitted
-code). Host/kernel ABI contracts live in
+code). No C/C++ implementation file is included except by the gadget
+composer, whose `.ipp` decode families stay in one compiler-visible translation
+unit, and the host project has no C implementation except the external package
+consumer `tests/consumer/apple/main.c`. Host/kernel ABI contracts live in
 [`../kernel/common/abi`](../kernel/common/abi/) and fail closed on drift.
