@@ -263,6 +263,12 @@ JitExecutor::Implementation::translate_a32_single(
     compiler.count_link_transitions(true);
 #endif
     auto compiled = compiler.compile(request);
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+    cache_validation_diagnostics_.direct_link_refusals +=
+        compiled.translation.direct_link_refusals;
+    cache_validation_diagnostics_.indirect_link_refusals +=
+        compiled.translation.indirect_link_refusals;
+#endif
     const auto valid_compilation = [&](const jit::a32::Result &candidate) {
       const auto &translation = candidate.translation;
       return !translation.words.empty() &&
@@ -318,15 +324,23 @@ JitExecutor::Implementation::translate_a32_single(
           compiled_translation.link_target_safe, compiled_translation.native_fp,
           compiled_translation.guest_illegal);
     };
+    /* A block whose links the tables cannot take runs unlinked in an
+     * executor of the second A64 backend, whose geometry sizes them for
+     * that; the legacy backend alone recycles the cache instead. */
     jit::detail::ExecutableArena::StoredBlock stored{.links_exhausted = true};
-    if (compiled.translation.indirect_link_refusals == 0 ||
+    if (v2_ || compiled.translation.indirect_link_refusals == 0 ||
         indirect_links_.size() == 0)
       stored = arena_.store_block(key, compiled.translation.words,
                                   compiled.translation.relocations, {},
-                                  links_, empty_link_, generation);
+                                  links_, empty_link_, generation, v2_);
     if (stored) {
       block = install(compiled, stored);
     } else {
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+      ++(stored.links_exhausted
+             ? cache_validation_diagnostics_.link_table_resets
+             : cache_validation_diagnostics_.arena_resets);
+#endif
 #if UML_JIT_MEASUREMENT
       ++(stored.links_exhausted ? measurement_.link_table_resets
                                 : measurement_.arena_resets);
@@ -338,11 +352,17 @@ JitExecutor::Implementation::translate_a32_single(
       retry_compiler.count_link_transitions(true);
 #endif
       auto retry = retry_compiler.compile(request);
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+      cache_validation_diagnostics_.direct_link_refusals +=
+          retry.translation.direct_link_refusals;
+      cache_validation_diagnostics_.indirect_link_refusals +=
+          retry.translation.indirect_link_refusals;
+#endif
       if (!valid_compilation(retry))
         return run_a32_single(cpu, memory, executed);
       stored = arena_.store_block(key, retry.translation.words,
                                   retry.translation.relocations, {}, links_,
-                                  empty_link_, generation);
+                                  empty_link_, generation, v2_);
       if (!stored)
         return run_a32_single(cpu, memory, executed);
       block = install(retry, stored);
@@ -371,11 +391,27 @@ JitExecutor::Implementation::translate_a32_single(
         published || block->direct_memory_write_mask != 0
             ? link_capability(JitLinkCapability::store_publication)
             : std::uint8_t{0};
+#if UML_JIT_MEASUREMENT
+    /* The traffic words follow the chain state, where the translations
+     * compiled to count them look for them. */
+    struct MeasuredChain final {
+      JitChainState state;
+      JitChainTraffic traffic;
+    };
+    static_assert(offsetof(MeasuredChain, traffic) == sizeof(JitChainState));
+    MeasuredChain measured_chain{.state = {
+        .stores = tracked_stores ? tracked_store_ranges_.data() : nullptr,
+        .indirect_targets = indirect_targets_.get(),
+        .indirect_target_tag = jit_indirect_target_tag(link_epoch_),
+    }};
+    JitChainState &chain = measured_chain.state;
+#else
     JitChainState chain{
         .stores = tracked_stores ? tracked_store_ranges_.data() : nullptr,
         .indirect_targets = indirect_targets_.get(),
         .indirect_target_tag = jit_indirect_target_tag(link_epoch_),
     };
+#endif
     /* The chain states what is set up, not what its first block needs: the
      * floating-point state is loaded for the whole run (and says so at no
      * cost), and the native environment, once a block has switched it on,
@@ -409,6 +445,10 @@ JitExecutor::Implementation::translate_a32_single(
     measurement_.a32_helper_calls +=
         std::exchange(jit_measurement_a32_helper_calls, std::uint64_t{});
     measurement_.a32_link_transitions += chain.link_transitions;
+    measurement_.a32_memory_accesses += measured_chain.traffic.memory_accesses;
+    measurement_.a32_tlb_probes_hot += measured_chain.traffic.tlb_probes_hot;
+    measurement_.a32_tlb_probes_cold += measured_chain.traffic.tlb_probes_cold;
+    measurement_.a32_tlb_refills += measured_chain.traffic.tlb_refills;
     if (event == Event::system_call)
       ++measurement_.a32_end_system_call;
     else if (event == Event::memory_fault)

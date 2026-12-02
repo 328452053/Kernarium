@@ -598,6 +598,15 @@ class ExportProfile:
     forced: int
 
 
+# The producer's export (export-unit-corpus.py, in the producer commit)
+# classifies every case by check site, terminal event, invalid-encoding flag,
+# harness options, retirement and fault expectation, validator relation, native
+# requirements, entry offset, and each program word's decode partition,
+# allocation predicates and register-31 fields. A class keeps its first and last
+# case, a fixed-seed uniform sample of at most the sample limit, and every case
+# that gives an operand field a boundary value no earlier case of the class gave
+# it (0, 30 and 31 for a register field; 0 and 1 for a bit; 0 and all ones for a
+# wider field). The checks below fail an export that misses any of them.
 def read_export_directory(directory: pathlib.Path, page_size: int,
                           blobs: dict[str, bytes]) -> ExportProfile:
     streams = sorted(directory.glob("*.cases.gz"))

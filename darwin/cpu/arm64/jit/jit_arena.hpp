@@ -113,8 +113,13 @@ public:
 	 * in the same JIT write window as code publication. Records of exited
 	 * address spaces stay in the table until the caller recycles it, so a
 	 * table that holds records but has no room for this block's fails the
-	 * store; only an empty table too small for the block publishes unlinked
-	 * exits.
+	 * store (`links_exhausted`); only an empty table too small for the block
+	 * publishes unlinked exits. With `allow_unlinked` the table's full state
+	 * never fails a store: the block takes the records that fit, its own
+	 * first, and an exit whose target has none points at `empty_link` and
+	 * leaves for the executor. The missing records are never made later: a
+	 * record leaves only with the whole table, together with the code that
+	 * holds its address.
 	 */
 	[[nodiscard]] StoredBlock store_block(
 		std::uint64_t key,
@@ -123,7 +128,8 @@ public:
 		std::span<const std::uintptr_t> values,
 		JitBlockLinkTable &links,
 		JitBlockLink &empty_link,
-		unsigned long generation = 0) noexcept;
+		unsigned long generation = 0,
+		bool allow_unlinked = false) noexcept;
 	void activate_link(JitBlockLink &link,
 		const JitBlockLinkActivation &activation) noexcept;
 	void deactivate_links(
