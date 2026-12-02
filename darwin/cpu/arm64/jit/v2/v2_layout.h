@@ -52,6 +52,10 @@
  * of a dispatch is 4096 instructions, so a half cannot overflow); the
  * executor reads and clears it at each dispatch. Unused by any other build. */
 #define UML_V2_CTX_PROBE_HITS 60
+/* The array of JitStoreRange (jit_runtime_contract.hpp) that a unit compiled
+ * to record its stores writes the host range of each one to, at its
+ * instruction's index; the executor zeroes it before such a unit runs. */
+#define UML_V2_CTX_STORES 64
 /* The context's flags: the unit holds the guest's vector file in q0-q31, and
  * (only with the vectors) the guest's FP environment is live in the host's
  * FPCR. A unit that holds SIMD&FP words tests them at its entry. */

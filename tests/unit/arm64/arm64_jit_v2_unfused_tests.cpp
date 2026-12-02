@@ -573,7 +573,7 @@ void a_signal_between_the_pair_loses_no_update()
 
 /* The words between a load-exclusive and its store-exclusive may include a
  * store to another word: the unit that holds the store and ends in the
- * store-exclusive runs as its tracked variant up to the store-exclusive while
+ * store-exclusive runs as its tracked unit up to the store-exclusive while
  * the reservation is held, and the pair completes at its first attempt, as
  * the legacy backend completes it, with no site learned as long and no word
  * run singly, cold and warm. */
@@ -602,7 +602,7 @@ void a_store_before_the_store_exclusive_keeps_the_first_attempt()
 		const auto &counts = pair.v2.v2_counts;
 		require(counts.tracked_single == 0,
 			"a word of the unit ran singly under the reservation");
-		require(counts.tracked >= 1, "the unit ran as no tracked variant");
+		require(counts.tracked_units >= 1, "the unit ran as no tracked unit");
 		require(counts.zero_length == 0 && counts.refused == 0);
 	}
 	/* The store-exclusive of the warm passes is the word of a unit of its
@@ -611,7 +611,7 @@ void a_store_before_the_store_exclusive_keeps_the_first_attempt()
 }
 
 /* The same under a reservation another word holds: the unit that holds a
- * store to a third word and ends in CASP runs as its tracked variant, and
+ * store to a third word and ends in CASP runs as its tracked unit, and
  * the CASP completes. */
 void a_store_before_a_casp_under_a_reservation_runs_tracked()
 {
@@ -640,7 +640,7 @@ void a_store_before_a_casp_under_a_reservation_runs_tracked()
 		const auto &counts = pair.v2.v2_counts;
 		require(counts.tracked_single == 0,
 			"a word of the unit ran singly under the reservation");
-		require(counts.tracked >= 1, "the unit ran as no tracked variant");
+		require(counts.tracked_units >= 1, "the unit ran as no tracked unit");
 		require(counts.zero_length == 0 && counts.refused == 0);
 	}
 }

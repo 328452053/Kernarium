@@ -126,6 +126,18 @@ public:
 		code_.put32(offset, word);
 	}
 
+	/* A word of the program rewritten and the change published, as the
+	 * guest does when it cleans and invalidates the line. */
+	void change_code32(std::size_t offset, std::uint32_t word)
+	{
+		void *destination = nullptr;
+		require(darwin_uml_static_vm_translate(
+				generation_, code_base + offset, DARWIN_UML_STATIC_WRITE,
+				&destination) == DARWIN_UML_STATIC_TRANSLATED);
+		std::memcpy(destination, &word, sizeof(word));
+		darwin_uml_static_vm_invalidate_code(code_base + offset);
+	}
+
 	/* The whole address space flushed and the code mapped again: the change
 	 * that no range can name (`put_code32` first changes what is mapped). */
 	void flush_and_remap_code()
@@ -156,6 +168,9 @@ struct V2Counts final {
 	std::uint64_t refused{};
 	std::uint64_t tracked{};
 	std::uint64_t tracked_single{};
+	/* The entries into a unit recorded for a held reservation: they are
+	 * dispatches too. */
+	std::uint64_t tracked_units{};
 	std::uint64_t mismatches{};
 	std::uint64_t arena_resets{};
 	/* The accesses that left through the terminal exit to the legacy
@@ -189,6 +204,11 @@ struct V2Counts final {
 	 * recycle of the cache that a compile makes. */
 	std::uint64_t prefix_relowers{};
 	std::uint64_t placed_after_recycle{};
+	/* The words the cold path ran alone (a single step, an enabled
+	 * floating-point trap) as a unit of their own, and the ones it ran as
+	 * the legacy backend's translation. */
+	std::uint64_t single_units{};
+	std::uint64_t single_handoffs{};
 };
 
 [[nodiscard]] inline V2Counts counts_of(const JitExecutor &executor)
@@ -201,6 +221,7 @@ struct V2Counts final {
 		diagnostics.v2_handoffs_refused,
 		diagnostics.v2_handoffs_tracked,
 		diagnostics.v2_handoffs_tracked_single,
+		diagnostics.v2_tracked_dispatches,
 		diagnostics.validation_mismatches,
 		diagnostics.arena_resets,
 		diagnostics.v2_terminals,
@@ -224,7 +245,9 @@ struct V2Counts final {
 		diagnostics.v2_retired,
 		diagnostics.v2_superblock_retired,
 		diagnostics.v2_prefix_relowers,
-		diagnostics.v2_placed_after_recycle};
+		diagnostics.v2_placed_after_recycle,
+		diagnostics.v2_single_units,
+		diagnostics.v2_handoffs_step + diagnostics.v2_handoffs_trap};
 }
 
 [[nodiscard]] inline V2Counts operator-(const V2Counts &after, const V2Counts &before)
@@ -236,6 +259,7 @@ struct V2Counts final {
 		after.refused - before.refused,
 		after.tracked - before.tracked,
 		after.tracked_single - before.tracked_single,
+		after.tracked_units - before.tracked_units,
 		after.mismatches - before.mismatches,
 		after.arena_resets - before.arena_resets,
 		after.terminals - before.terminals,
@@ -259,7 +283,9 @@ struct V2Counts final {
 		after.retired - before.retired,
 		after.superblock_retired - before.superblock_retired,
 		after.prefix_relowers - before.prefix_relowers,
-		after.placed_after_recycle - before.placed_after_recycle};
+		after.placed_after_recycle - before.placed_after_recycle,
+		after.single_units - before.single_units,
+		after.single_handoffs - before.single_handoffs};
 }
 
 struct Result final {
@@ -269,6 +295,8 @@ struct Result final {
 	Access fault_access{};
 	bool fault_alignment{};
 	arm64::CpuState cpu{};
+	/* The syndrome of a floating-point trap. */
+	std::uint32_t syndrome{};
 	std::vector<std::byte> data;
 	std::vector<std::byte> code;
 	/* The v2 counters this run added (an executor may be a pooled one that
@@ -298,6 +326,8 @@ struct Result final {
 		result.fault_access = executor.fault_access();
 		result.fault_alignment = executor.fault_alignment();
 	}
+	if (result.event == Event::floating_point_trap)
+		result.syndrome = executor.floating_point_syndrome();
 	executor.end_execution();
 	result.cpu = cpu;
 	result.data = machine.data();
@@ -339,6 +369,7 @@ inline void require_same(const Result &legacy, const Result &v2,
 			    sizeof(v2.cpu.vectors)) == 0);
 	require(v2.data == legacy.data);
 	require(v2.code == legacy.code);
+	require(v2.syndrome == legacy.syndrome);
 	if (v2.event == Event::memory_fault) {
 		require(v2.fault_address == legacy.fault_address);
 		require(v2.fault_access == legacy.fault_access);

@@ -61,18 +61,24 @@ def run_tool(
     )
 
 
-def with_imports(payload: bytes, elf64: bool, imports: tuple[str, ...]) -> bytes:
+def with_imports(
+    payload: bytes, elf64: bool, imports: tuple[str, ...], defined: dict[str, int] | None = None
+) -> bytes:
     """Append a dynamic symbol table that imports the given functions, and the
-    section headers that name it, to a synthetic ELF."""
+    section headers that name it, to a synthetic ELF. A name in `defined` is a
+    symbol the ELF defines instead, at that address."""
     data = bytearray(payload)
     strings = bytearray(b"\0")
     symbols = bytearray(24 if elf64 else 16)
-    for name in imports:
+    defined = defined or {}
+    for name in (*imports, *defined):
         offset = len(strings)
         strings.extend(name.encode() + b"\0")
+        value = defined.get(name, 0)
+        section = 1 if name in defined else 0
         symbols.extend(
-            struct.pack("<IBBHQQ", offset, 0x12, 0, 0, 0, 0)
-            if elf64 else struct.pack("<IIIBBH", offset, 0, 0, 0x12, 0, 0)
+            struct.pack("<IBBHQQ", offset, 0x11 if section else 0x12, 0, section, value, 0)
+            if elf64 else struct.pack("<IIIBBH", offset, value, 0, 0x11 if section else 0x12, 0, section)
         )
     data.extend(b"\0" * (-len(data) % 8))
     string_offset = len(data)
@@ -227,6 +233,51 @@ def synthetic_arm_elf(
     if edit is not None:
         struct.pack_into(edit[0], payload, edit[1], edit[2])
     return with_imports(bytes(payload), False, imports) if imports is not None else bytes(payload)
+
+
+def synthetic_oat_elf(
+    elf64: bool, instruction_set: int, bitmap: int, *, version: bytes = b"275\0",
+    segment_ends_after_magic: bool = False, relocation: int = 0,
+) -> bytes:
+    """An ART compiled file: an ELF whose oatdata symbol points at an OAT header that records the
+    instruction set (2 is arm64, 3 is Thumb2) and the instruction-set feature bitmap.
+
+    The one load segment covers the whole file, at the address `relocation` (a file offset when it
+    is 0), or ends just after the header's magic."""
+    payload = bytearray(synthetic_aarch64_elf() if elf64 else synthetic_arm_elf())
+    payload.extend(b"\0" * (-len(payload) % 8))
+    header = len(payload)
+    payload.extend(b"oat\n" + version + struct.pack("<IIII", 0x12345678, instruction_set, bitmap, 1))
+    data = bytearray(with_imports(bytes(payload), elf64, (), {"oatdata": header + relocation}))
+    end = header + 4 if segment_ends_after_magic else len(data)
+    if elf64:
+        struct.pack_into("<Q", data, 80, relocation)
+        struct.pack_into("<QQ", data, 96, end, end)
+    else:
+        struct.pack_into("<I", data, 60, relocation)
+        struct.pack_into("<II", data, 68, end, end)
+    return bytes(data)
+
+
+# Instruction words of the atomics: LDADDAL, CASAL and CASP of LSE; LDXR, STXR and STLXP, the
+# load-exclusive and store-exclusive instructions an armv8-a compiler builds its atomics from; LDAR
+# and LDLAR, which are neither, and LDAPR, LDAPRB and LDAPRH of FEAT_LRCPC, which share the atomic
+# memory operations' encoding class and are no LSE atomics either.
+LSE_WORDS = (0xB8E00041, 0x88E0FC41, 0x4860FC82)
+SWAP_WORD = 0xB8E18062  # SWPAL w1, w2, [x3]
+EXCLUSIVE_WORDS = (0xC85F7C20, 0xC8007C41, 0xC8208861)
+ORDERED_WORDS = (0xC8DFFC20, 0xC8DF7C20)
+RCPC_WORDS = (0xF8BFC020, 0x38BFC020, 0x78BFC020)
+
+
+def synthetic_atomics_elf(words: tuple[int, ...]) -> bytes:
+    """An AArch64 ELF whose executable segment holds the given instruction words after its header."""
+    payload = bytearray(synthetic_aarch64_elf())
+    payload.extend(b"\0" * (-len(payload) % 8))
+    for word in words:
+        payload.extend(struct.pack("<I", word))
+    struct.pack_into("<QQ", payload, 96, len(payload), len(payload))
+    return bytes(payload)
 
 
 # The permission the braille keyboard used to request for a receiver guard nobody declared: it is
@@ -2071,6 +2122,15 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                           vendor_abilist32: str = "armeabi-v7a,armeabi",
                           zygote: str = "zygote64_32",
                           dex2oat64: bool = True,
+                          arm64_features: str = "lse,dotprod",
+                          arm64_variant: str = "cortex-a53",
+                          arm_features: str = "default",
+                          arm64_oat_bitmap: int = 0x17,
+                          arm_oat_bitmap: int = 0x7,
+                          arm64_oat_options: dict[str, object] | None = None,
+                          arm_oat_options: dict[str, object] | None = None,
+                          native_words: tuple[int, ...] = (*LSE_WORDS, *ORDERED_WORDS),
+                          odm_properties: str = "",
                           arm_alignment: int = 4096,
                           arm_flags: int = 0x05000200,
                           arm_edit: tuple[str, int, int] | None = None,
@@ -2285,10 +2345,17 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                 for entry in (
                     "SYSTEM/bin/bootstrap/linker",
                     "SYSTEM/bin/boringssl_self_test32",
-                    "SYSTEM/framework/arm/boot.oat",
                     "SYSTEM/framework/arm/boot-framework.oat",
                 ):
                     archive.writestr(entry, synthetic_arm_elf())
+                # The code the compiler properties describe: the ART boot image of each ISA
+                # records the features it was compiled for, and the native code of the 64-bit
+                # side shows its target in the atomics it uses (hwui is built from source).
+                archive.writestr("SYSTEM/framework/arm/boot.oat",
+                                 synthetic_oat_elf(False, 3, arm_oat_bitmap, **(arm_oat_options or {})))
+                archive.writestr("SYSTEM/framework/arm64/boot.oat",
+                                 synthetic_oat_elf(True, 2, arm64_oat_bitmap, **(arm64_oat_options or {})))
+                archive.writestr("SYSTEM/lib64/libhwui.so", synthetic_atomics_elf(native_words))
                 archive.writestr(
                     "SYSTEM/etc/init/hw/init.zygote64_32.rc", "service zygote_secondary\n"
                 )
@@ -4208,9 +4275,12 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                     "# Removed by post_process_props.py because overridden by "
                     "ro.zygote=zygote64_32\n#ro.zygote?=zygote32\n"
                     + ("dalvik.vm.dex2oat64.enabled=true\n" if dex2oat64 else "")
-                    + "ro.bionic.2nd_arch=arm\n"
+                    + f"dalvik.vm.isa.arm64.variant={arm64_variant}\n"
+                    f"dalvik.vm.isa.arm64.features={arm64_features}\n"
+                    "ro.bionic.2nd_arch=arm\n"
                     "ro.bionic.2nd_cpu_variant=cortex-a53\n"
                     "dalvik.vm.isa.arm.variant=cortex-a53\n"
+                    f"dalvik.vm.isa.arm.features={arm_features}\n"
                     # post_process_props.py comments out a denylisted vendor property; the
                     # product denylists the unreliable present fence of the inherited config.
                     "#ro.vendor.hwc.drm.present_fence_not_reliable=true\n"
@@ -4289,6 +4359,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                 archive.writestr(
                     "ODM/etc/build.prop",
                     abi_properties("odm", "armeabi-v7a,armeabi")
+                    + odm_properties
                     + "".join(
                         f"{name}={value}\n"
                         for name, value in soc_properties.items()
@@ -4709,6 +4780,44 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             ("no-32-bit-vendor-abi", {"vendor_abilist32": ""}),
             ("single-zygote", {"zygote": "zygote64"}),
             ("no-64-bit-compiler", {"dex2oat64": False}),
+            ("default-64-bit-features", {"arm64_features": "default"}),
+            ("half-precision-64-bit-features", {"arm64_features": "lse,fp16,dotprod"}),
+            ("wrong-64-bit-variant", {"arm64_variant": "cortex-a55"}),
+            ("non-default-32-bit-features", {"arm_features": "lse"}),
+            # Old code under the new vendor properties: the properties alone do not make the packaged code the
+            # compiler's output, so the boot images' recorded features and the native code's atomics must agree.
+            ("old-64-bit-boot-image-under-new-properties", {"arm64_oat_bitmap": 0x3}),
+            ("64-bit-boot-image-with-another-feature", {"arm64_oat_bitmap": 0x1f}),
+            ("32-bit-boot-image-with-another-features", {"arm_oat_bitmap": 0x3}),
+            ("old-native-code-under-new-properties",
+             {"native_words": (*EXCLUSIVE_WORDS, LSE_WORDS[0])}),
+            ("native-code-with-as-many-exclusives-as-atomics",
+             {"native_words": (LSE_WORDS[0], EXCLUSIVE_WORDS[0])}),
+            ("native-code-without-atomics", {"native_words": ORDERED_WORDS}),
+            # An RCpc load is no LSE atomic: a library built for armv8-a with LDAPR and no exclusives is old code.
+            ("native-code-with-acquire-loads-only", {"native_words": (*ORDERED_WORDS, *RCPC_WORDS)}),
+            # The header is read at the offsets of one OAT version, inside the file-backed part of its segment.
+            ("64-bit-boot-image-of-another-oat-version", {"arm64_oat_options": {"version": b"001\0"}}),
+            ("64-bit-boot-image-with-an-invalid-oat-version",
+             {"arm64_oat_options": {"version": b"\xff\xfe\xfd\xfc"}}),
+            ("32-bit-boot-image-of-another-oat-version", {"arm_oat_options": {"version": b"001\0"}}),
+            ("64-bit-boot-image-segment-ends-after-the-magic",
+             {"arm64_oat_options": {"segment_ends_after_magic": True}}),
+            ("32-bit-boot-image-segment-ends-after-the-magic",
+             {"arm_oat_options": {"segment_ends_after_magic": True}}),
+            ("odm-overrides-64-bit-features-with-blanks",
+             {"odm_properties": "dalvik.vm.isa.arm64.features = default\n"}),
+            ("odm-overrides-then-restates-the-pin",
+             {"odm_properties": "dalvik.vm.isa.arm64.features=default\ndalvik.vm.isa.arm64.features=lse,dotprod\n"}),
+            ("odm-overrides-64-bit-variant-on-an-indented-line",
+             {"odm_properties": "  dalvik.vm.isa.arm64.variant\t=\tcortex-a55  \n"}),
+            # The vendor partition alone defines the compiler's variant and features.
+            ("odm-overrides-64-bit-features",
+             {"odm_properties": "dalvik.vm.isa.arm64.features=default\n"}),
+            ("odm-overrides-64-bit-variant",
+             {"odm_properties": "dalvik.vm.isa.arm64.variant=cortex-a55\n"}),
+            ("odm-overrides-32-bit-features",
+             {"odm_properties": "dalvik.vm.isa.arm.features=div\n"}),
             ("missing-32-bit-runtime",
              {"entries": {"SYSTEM/bin/app_process32": None}}),
             ("missing-sgdisk",
@@ -6510,6 +6619,61 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             ("speaker-sources-spaced-cause", {"audio_output_variant": "speaker-sources-spaced"},
              "do not connect the primary and deep-buffer mixers"),
             ("no-64-bit-compiler-cause", {"dex2oat64": False}, "dalvik.vm.dex2oat64.enabled"),
+            ("default-64-bit-features-cause", {"arm64_features": "default"},
+             "dalvik.vm.isa.arm64.features"),
+            ("half-precision-64-bit-features-cause", {"arm64_features": "lse,fp16,dotprod"},
+             "dalvik.vm.isa.arm64.features"),
+            ("wrong-64-bit-variant-cause", {"arm64_variant": "cortex-a55"},
+             "dalvik.vm.isa.arm64.variant"),
+            ("non-default-32-bit-features-cause", {"arm_features": "lse"},
+             "dalvik.vm.isa.arm.features"),
+            ("old-64-bit-boot-image-under-new-properties-cause", {"arm64_oat_bitmap": 0x3},
+             "boot.oat was compiled for instruction set 2 with the feature bitmap 0x3, not 2 with 0x17"),
+            ("64-bit-boot-image-with-another-feature-cause", {"arm64_oat_bitmap": 0x1f},
+             "boot.oat was compiled for instruction set 2 with the feature bitmap 0x1f"),
+            ("32-bit-boot-image-with-another-features-cause", {"arm_oat_bitmap": 0x3},
+             "arm/boot.oat was compiled for instruction set 3 with the feature bitmap 0x3, not 3 with 0x7"),
+            ("old-native-code-under-new-properties-cause",
+             {"native_words": (*EXCLUSIVE_WORDS, LSE_WORDS[0])},
+             "has 1 LSE atomic instructions and 3 load/store-exclusives"),
+            ("native-code-with-as-many-exclusives-as-atomics-cause",
+             {"native_words": (LSE_WORDS[0], EXCLUSIVE_WORDS[0])},
+             "has 1 LSE atomic instructions and 1 load/store-exclusives"),
+            ("native-code-without-atomics-cause", {"native_words": ORDERED_WORDS},
+             "has 0 LSE atomic instructions and 0 load/store-exclusives"),
+            ("native-code-with-acquire-loads-only-cause", {"native_words": (*ORDERED_WORDS, *RCPC_WORDS)},
+             "has 0 LSE atomic instructions and 0 load/store-exclusives"),
+            ("64-bit-boot-image-of-another-oat-version-cause", {"arm64_oat_options": {"version": b"001\0"}},
+             "SYSTEM/framework/arm64/boot.oat: the OAT version is b'001"),
+            ("64-bit-boot-image-with-an-invalid-oat-version-cause",
+             {"arm64_oat_options": {"version": b"\xff\xfe\xfd\xfc"}},
+             "SYSTEM/framework/arm64/boot.oat: the OAT version is b'.xff"),
+            ("32-bit-boot-image-of-another-oat-version-cause", {"arm_oat_options": {"version": b"001\0"}},
+             "SYSTEM/framework/arm/boot.oat: the OAT version is b'001"),
+            ("64-bit-boot-image-segment-ends-after-the-magic-cause",
+             {"arm64_oat_options": {"segment_ends_after_magic": True}},
+             "SYSTEM/framework/arm64/boot.oat: the OAT header does not lie inside the file-backed part"),
+            ("32-bit-boot-image-segment-ends-after-the-magic-cause",
+             {"arm_oat_options": {"segment_ends_after_magic": True}},
+             "SYSTEM/framework/arm/boot.oat: the OAT header does not lie inside the file-backed part"),
+            ("odm-overrides-64-bit-features-with-blanks-cause",
+             {"odm_properties": "dalvik.vm.isa.arm64.features = default\n"},
+             "ODM/etc/build.prop sets dalvik.vm.isa.arm64.features='default'"),
+            ("odm-overrides-then-restates-the-pin-cause",
+             {"odm_properties": "dalvik.vm.isa.arm64.features=default\ndalvik.vm.isa.arm64.features=lse,dotprod\n"},
+             "ODM/etc/build.prop sets dalvik.vm.isa.arm64.features='default'"),
+            ("odm-overrides-64-bit-variant-on-an-indented-line-cause",
+             {"odm_properties": "  dalvik.vm.isa.arm64.variant\t=\tcortex-a55  \n"},
+             "ODM/etc/build.prop sets dalvik.vm.isa.arm64.variant='cortex-a55'"),
+            ("odm-overrides-64-bit-features-cause",
+             {"odm_properties": "dalvik.vm.isa.arm64.features=default\n"},
+             "ODM/etc/build.prop sets dalvik.vm.isa.arm64.features='default'"),
+            ("odm-overrides-64-bit-variant-cause",
+             {"odm_properties": "dalvik.vm.isa.arm64.variant=cortex-a55\n"},
+             "ODM/etc/build.prop sets dalvik.vm.isa.arm64.variant='cortex-a55'"),
+            ("odm-overrides-32-bit-features-cause",
+             {"odm_properties": "dalvik.vm.isa.arm.features=div\n"},
+             "ODM/etc/build.prop sets dalvik.vm.isa.arm.features='div'"),
             ("missing-32-bit-runtime-cause",
              {"entries": {"SYSTEM/bin/app_process32": None}}, "required entries are missing"),
             ("missing-sgdisk-cause",
@@ -8386,6 +8550,18 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             # permission none compares) is no reason to refuse the policy: the checks decode what
             # they compare, when they compare it.
             ("oldapp-unrelated-non-utf8-rule", {}, b"(neverallow zz_unrelated foo (property_service (set \xff)))\n"),
+            # A swap is an LSE atomic by itself, and the boot images' segments may sit at other addresses than
+            # their file offsets, as ART's own do.
+            ("native-code-with-a-swap-only", {"native_words": (SWAP_WORD,)}, b""),
+            ("boot-images-with-relocated-segments", {"arm64_oat_options": {"relocation": 0x4000},
+                                                    "arm_oat_options": {"relocation": 0x2000}}, b""),
+            ("odm-repeats-the-vendor-compiler-properties-with-blanks", {"odm_properties":
+                " dalvik.vm.isa.arm64.variant = cortex-a53 \n\tdalvik.vm.isa.arm64.features\t=\tlse,dotprod\n"
+                "dalvik.vm.isa.arm.features =default\n"}, b""),
+            # Another partition may state the vendor's compiler properties with the vendor's own values.
+            ("odm-repeats-the-vendor-compiler-properties", {"odm_properties":
+                "dalvik.vm.isa.arm64.variant=cortex-a53\ndalvik.vm.isa.arm64.features=lse,dotprod\n"
+                "dalvik.vm.isa.arm.features=default\n"}, b""),
         ):
             fixture = root / f"good-{label}.zip"
             write_fixture(fixture, **options)
@@ -10387,6 +10563,188 @@ def verify_camerax_denylist_assertion(android_root: Path) -> None:
                  f"{denylist!r}, not {'0' if accepted else '1'}: {result.stdout}{result.stderr}")
 
 
+def dex2oat_features_topic_problems(patch: str) -> list[str]:
+    """The build/make topic must let the board name the dex2oat features of each architecture.
+
+    The config.mk hunk is run as make, after the board's variables, with the helper it relies on."""
+    hunk = []
+    in_hunk = False
+    for line in patch.splitlines():
+        if line.startswith("@@"):
+            in_hunk = True
+        elif in_hunk and line[:1] in (" ", "+"):
+            hunk.append(line[1:])
+        elif in_hunk and line == "":
+            hunk.append("")
+    if not hunk:
+        return ["it has no hunk"]
+    make = shutil.which("make")
+    if make is None:
+        fail("make is not available to run the config.mk topic")
+    problems = []
+    for label, board, expected in (
+        ("a board that names nothing", [], ("default", "default")),
+        ("a board that names the 64-bit features", ["BOARD_DEX2OAT_TARGET_INSTRUCTION_SET_FEATURES := lse,dotprod"],
+         ("lse,dotprod", "default")),
+        ("a board that names the 32-bit features", ["BOARD_2ND_DEX2OAT_TARGET_INSTRUCTION_SET_FEATURES := a,b"],
+         ("default", "a,b")),
+        ("a board that names both", ["BOARD_DEX2OAT_TARGET_INSTRUCTION_SET_FEATURES := c",
+                                     "BOARD_2ND_DEX2OAT_TARGET_INSTRUCTION_SET_FEATURES := d,e"], ("c", "d,e")),
+    ):
+        text = "\n".join([
+            "first_non_empty_of_three = $(if $(1),$(1),$(if $(2),$(2),$(3)))",
+            "TARGET_ARCH := arm64", "TARGET_CPU_VARIANT := cortex-a53",
+            "TARGET_2ND_ARCH := arm", "TARGET_2ND_ARCH_VAR_PREFIX := 2ND_",
+            *board, *hunk,
+            "$(info 64=$(DEX2OAT_TARGET_INSTRUCTION_SET_FEATURES))",
+            "$(info 32=$(2ND_DEX2OAT_TARGET_INSTRUCTION_SET_FEATURES))",
+            "all:", ""])
+        with tempfile.TemporaryDirectory() as scratch:
+            makefile = Path(scratch) / "config.mk"
+            makefile.write_text(text)
+            result = subprocess.run([make, "-s", "-f", str(makefile)], capture_output=True, text=True, check=False,
+                                    cwd=scratch, env={"PATH": os.environ.get("PATH", "/usr/bin:/bin")})
+        values = tuple(line.partition("=")[2] for line in result.stdout.splitlines() if line[:3] in ("64=", "32="))
+        if result.returncode != 0 or values != expected:
+            problems.append(f"for {label} it gives {values or result.stderr.strip()!r}, not {expected!r}")
+    return problems
+
+
+def verify_compiler_target(android_root: Path) -> None:
+    """The 64-bit code targets LSE atomics and the dot product, and nothing that steps out of the engines.
+
+    The board names the architecture variant, pins the CPU variant (every ART variant with LSE also has
+    half-precision arithmetic) and names ART's features, which a build/make topic reads: a variable given
+    to m is an environment variable that config.mk overrides. build-aosp.sh checks the generated dexpreopt
+    config before anything compiles; the check is run on its own against fixture configs."""
+    board = (android_root / "overlay/BoardConfig.mk").read_text()
+    script = (android_root / "build/build-aosp.sh").read_text()
+    named = ("TARGET_ARCH_VARIANT := armv8-2a-dotprod\n", "TARGET_CPU_VARIANT := cortex-a53\n",
+             "BOARD_DEX2OAT_TARGET_INSTRUCTION_SET_FEATURES := lse,dotprod\n")
+    rest = board
+    for line in named:
+        if board.count(line) != 1:
+            fail(f"BoardConfig.mk does not contain {line.strip()!r} exactly once")
+        rest = rest.replace(line, "")
+    if re.search(r"^\s*(TARGET_ARCH_VARIANT|TARGET_CPU_VARIANT|(BOARD_(2ND_)?)?DEX2OAT_TARGET_\w+)\s*(\+|\?|:)?=",
+                 rest, re.MULTILINE):
+        fail("BoardConfig.mk assigns a variant or a compiler feature list in another way")
+    for needle in ("get_build_var TARGET_ARCH_VARIANT", "get_build_var TARGET_CPU_VARIANT",
+                   "ART_FEATURES=lse,dotprod\n"):
+        if needle not in script:
+            fail(f"build-aosp.sh does not contain {needle.strip()!r}")
+    # A variable on the command line of m is an environment variable: the build files override it.
+    builds = re.findall(r'^\s*m -j"\$JOBS"(.*)$', script, re.MULTILINE)
+    if not builds or any("=" in build for build in builds) or "ART_MAKE_VARIABLES" in script:
+        fail(f"build-aosp.sh hands a variable to the build: {builds}")
+    function = re.search(r"^verify_dexpreopt_config\(\)\n\{\n.*?\nPY\n\}\n", script, re.MULTILINE | re.DOTALL)
+    if function is None:
+        fail("build-aosp.sh has no verify_dexpreopt_config")
+    good = {
+        "DisablePreopt": False, "DisablePreoptBootImages": False,
+        "OnlyPreoptArtBootImage": False, "HasSystemOther": False,
+        "CpuVariant": {"arm64": "cortex-a53", "arm": "cortex-a53"},
+        "InstructionSetFeatures": {"arm64": "lse,dotprod", "arm": "default"},
+    }
+    cases = [("good", good, True)]
+    for label, key, value in (
+        ("default-features", "InstructionSetFeatures", {"arm64": "default", "arm": "default"}),
+        ("half-precision", "InstructionSetFeatures", {"arm64": "lse,dotprod,fp16", "arm": "default"}),
+        ("lse-only", "InstructionSetFeatures", {"arm64": "lse", "arm": "default"}),
+        ("arm-features-moved", "InstructionSetFeatures", {"arm64": "lse,dotprod", "arm": "lse"}),
+        ("no-features", "InstructionSetFeatures", None),
+        ("a55-variant", "CpuVariant", {"arm64": "cortex-a55", "arm": "cortex-a53"}),
+        ("arm-variant-moved", "CpuVariant", {"arm64": "cortex-a53", "arm": "cortex-a55"}),
+        ("preopt-off", "DisablePreopt", True),
+    ):
+        cases.append((label, {**good, key: value}, False))
+    with tempfile.TemporaryDirectory() as scratch:
+        for label, config, accepted in cases:
+            path = Path(scratch) / f"{label}.config"
+            path.write_text(json.dumps(config))
+            result = subprocess.run(
+                ["bash", "-c", 'fail() { echo "failed: $*"; exit 1; }\nART_FEATURES=lse,dotprod\n'
+                 + function.group(0) + f'verify_dexpreopt_config "{path}"\n'],
+                capture_output=True, text=True, check=False)
+            if (result.returncode == 0) != accepted:
+                fail(f"build-aosp.sh's dexpreopt check answers {result.returncode} for {label}, not "
+                     f"{'0' if accepted else 'non-zero'}: {result.stdout}{result.stderr}")
+    # The check stands before the package build: the script runs the analysis, checks the generated config
+    # and stops there when the config is wrong. The sequence runs here with a stand-in for m that only
+    # records its arguments; a copy of it without the check, with a check that cannot stop it and with the
+    # check after the package build must fail the same test.
+    sequence = re.search(r'^DEXPREOPT_CONFIG=.*?^\tsign_target_files_apks otatools\n', script,
+                         re.MULTILINE | re.DOTALL)
+    if sequence is None or script.count("set -euo pipefail\n") != 1:
+        fail("build-aosp.sh has no analysis followed by the package build, or does not stop on a failure")
+
+    def pre_build_problems(text: str) -> list[str]:
+        problems = []
+        for label, config, stops in (("a good config", good, False),
+                                     ("default features", {**good, "InstructionSetFeatures": {
+                                         "arm64": "default", "arm": "default"}}, True),
+                                     ("no config at all", None, True)):
+            with tempfile.TemporaryDirectory() as scratch:
+                out = Path(scratch)
+                (out / "soong").mkdir()
+                if config is not None:
+                    (out / "soong/dexpreopt-andarium.config").write_text(json.dumps(config))
+                result = subprocess.run(
+                    ["bash", "-c", 'set -euo pipefail\nfail() { echo "failed: $*"; exit 1; }\n'
+                     'm() { echo "$*" >>"$M_LOG"; }\nART_FEATURES=lse,dotprod\n' + function.group(0)
+                     + f'OUT_DIR_ABSOLUTE="$M_OUT"\nLINEAGE24_PRODUCT=andarium\nJOBS=3\n{text}'],
+                    capture_output=True, text=True, check=False,
+                    env={**os.environ, "M_LOG": str(out / "m.log"), "M_OUT": str(out)})
+                calls = (out / "m.log").read_text().splitlines() if (out / "m.log").exists() else []
+            packaged = any("target-files-package" in call for call in calls)
+            if not calls or calls[0] != "-j3 nothing":
+                problems.append(f"{label}: the first build is not the analysis: {calls}")
+            if stops and (result.returncode == 0 or packaged):
+                problems.append(f"{label}: the script went on to the package build or did not fail "
+                                f"({result.returncode}, {calls})")
+            if not stops and (result.returncode != 0 or not packaged):
+                problems.append(f"{label}: the script did not build ({result.returncode}, {calls}, "
+                                f"{result.stdout}{result.stderr})")
+        return problems
+
+    check = 'verify_dexpreopt_config "$DEXPREOPT_CONFIG"\n'
+    if pre_build_problems(sequence.group(0)) or check not in sequence.group(0):
+        fail("build-aosp.sh does not stop a default-features config before the package build: "
+             f"{pre_build_problems(sequence.group(0))}")
+    for label, edited in (
+        ("a script without the check", sequence.group(0).replace(check, "", 1)),
+        ("a check that cannot stop the script", sequence.group(0).replace(
+            check, 'verify_dexpreopt_config "$DEXPREOPT_CONFIG" || true\n', 1)),
+        ("a check after the package build", sequence.group(0).replace(check, "", 1) + check),
+    ):
+        if not pre_build_problems(edited):
+            fail(f"the pre-build check test accepts {label}")
+    # The topic that lets the board name the features: the last topic of the build/make route.
+    series = android_root / "patches/projects/p0002/series"
+    topics = [line.split("\t")[1] for line in (series / "series.tsv").read_text().splitlines()
+              if line.startswith("patch\t")]
+    name = "build-let-a-board-name-the-dex2oat-instruction-set-features.patch"
+    if topics.count(name) != 1:
+        fail(f"p0002 has {topics.count(name)} topics that let the board name the dex2oat features, not one")
+    patch = (series / name).read_text()
+    problems = dex2oat_features_topic_problems(patch)
+    if problems:
+        fail(f"{name}: " + "; ".join(problems))
+    for label, edited in (
+        ("a topic that ignores the board's 64-bit features",
+         patch.replace("+DEX2OAT_TARGET_INSTRUCTION_SET_FEATURES := $(BOARD_DEX2OAT_TARGET_INSTRUCTION_SET_FEATURES)",
+                       "+DEX2OAT_TARGET_INSTRUCTION_SET_FEATURES := default")),
+        ("a topic that gives the 32-bit side the 64-bit list",
+         patch.replace("BOARD_2ND_DEX2OAT_TARGET_INSTRUCTION_SET_FEATURES", "BOARD_DEX2OAT_TARGET_INSTRUCTION_SET_FEATURES")),
+        ("a topic that ignores the 32-bit features",
+         patch.replace("  $(BOARD_2ND_DEX2OAT_TARGET_INSTRUCTION_SET_FEATURES)", "  default")),
+        ("a topic that takes the list whatever it is",
+         patch.replace("+ifdef BOARD_DEX2OAT_TARGET_INSTRUCTION_SET_FEATURES\n", "+ifndef BOARD_DEX2OAT_TARGET_INSTRUCTION_SET_FEATURES\n")),
+    ):
+        if edited == patch or not dex2oat_features_topic_problems(edited):
+            fail(f"the dex2oat features topic check accepts {label}")
+
+
 def snapshot_tree(root: Path) -> dict[str, tuple[str, object]]:
     """Every entry under root: a file's bytes, a symlink's target, a FIFO or a directory.
 
@@ -10796,7 +11154,7 @@ def verify_stale_build_properties(android_root: Path) -> None:
         script.rfind('m -j"$JOBS" target-files-package\n'),
         script.find(guard + 'verify_build_number_properties "$OUT_DIR_ABSOLUTE" "$PRODUCT_OUT_ABSOLUTE" '
                     '"$BUILD_NUMBER_VALUE"\nfi\n'),
-        script.find('DEXPREOPT_CONFIG="'),
+        script.rfind('verify_dexpreopt_config "$DEXPREOPT_CONFIG"\n'),
     ]
     if -1 in positions or any(earlier >= later for earlier, later in zip(positions, positions[1:])):
         fail(f"build-aosp.sh does not remove the stale property files before its build and scan after it: {positions}")
@@ -12438,6 +12796,7 @@ def main() -> None:
     verify_zram_fstab(android_root)
     verify_product_identity(android_root)
     verify_hardware_identity(android_root)
+    verify_compiler_target(android_root)
     verify_host_cpu_name(root, android_root)
     verify_pinner_overlay(android_root)
     verify_wifi_network(android_root)

@@ -5,6 +5,7 @@
  * and in the arena. The executor with the legacy backend, a diagnostics
  * switch, is the same program run beside it: it compiles nothing with v2.
  */
+#include "jit_exclusive_run_support.hpp"
 #include "jit_test_support.hpp"
 #include "runtime_test_route.hpp"
 #include "cpu/arm64/jit/jit_cache.hpp"
@@ -15,9 +16,14 @@
 #include "cpu/engine.hpp"
 #include "memory/static_guest_memory.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
+#include <optional>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 using namespace uml::emulator::tests;
@@ -300,10 +306,10 @@ void a_changed_word_compiles_the_unit_again()
 	require(diagnostics.validation_mismatches == 1);
 }
 
-/* A unit that is warm in the cache is not entered by a dispatch the legacy
- * backend owns: under a single step, or with a floating-point trap enabled,
- * the one instruction runs on the legacy path and the unit stays as it was;
- * once the state allows, the same unit is entered from the cache. */
+/* A unit that is warm in the cache is not entered by a dispatch that runs
+ * one instruction: under a single step, or with a floating-point trap
+ * enabled, the instruction is a unit of its own and the cached unit stays as
+ * it was; once the state allows, the same unit is entered from the cache. */
 void a_warm_unit_is_not_entered_under_a_step_or_a_trap()
 {
 	Program program{7110, 0xa9'0000, {add_x0_one, add_x0_one, svc}};
@@ -325,8 +331,9 @@ void a_warm_unit_is_not_entered_under_a_step_or_a_trap()
 	require(cpu.registers[0] == 1 && cpu.pc == program.base() + 4);
 	executor.set_single_step(false);
 	diagnostics = executor.cache_validation_diagnostics();
-	require(diagnostics.v2_units == 1 && diagnostics.v2_dispatches == 1);
-	require(diagnostics.v2_handoffs_step == 1 &&
+	require(diagnostics.v2_units == 1 && diagnostics.v2_dispatches == 2);
+	require(diagnostics.v2_single_units == 1);
+	require(diagnostics.v2_handoffs_step == 0 &&
 		diagnostics.v2_handoffs_trap == 0);
 
 	/* So does an enabled invalid-operation trap (FPCR.IOE). */
@@ -338,9 +345,10 @@ void a_warm_unit_is_not_entered_under_a_step_or_a_trap()
 	require(run.event == Event::continued && run.executed == 1);
 	require(cpu.registers[0] == 1 && cpu.pc == program.base() + 4);
 	diagnostics = executor.cache_validation_diagnostics();
-	require(diagnostics.v2_units == 1 && diagnostics.v2_dispatches == 1);
-	require(diagnostics.v2_handoffs_step == 1 &&
-		diagnostics.v2_handoffs_trap == 1);
+	require(diagnostics.v2_units == 1 && diagnostics.v2_dispatches == 3);
+	require(diagnostics.v2_single_units == 2);
+	require(diagnostics.v2_handoffs_step == 0 &&
+		diagnostics.v2_handoffs_trap == 0);
 
 	/* With neither, the warm unit is entered again from the cache. */
 	cpu = {};
@@ -349,7 +357,8 @@ void a_warm_unit_is_not_entered_under_a_step_or_a_trap()
 	require(run.event == Event::system_call && run.executed == 3);
 	require(cpu.registers[0] == 2 && cpu.pc == program.base() + 12);
 	diagnostics = executor.cache_validation_diagnostics();
-	require(diagnostics.v2_units == 1 && diagnostics.v2_dispatches == 2);
+	require(diagnostics.v2_units == 1 && diagnostics.v2_dispatches == 4);
+	require(diagnostics.v2_single_units == 2);
 }
 
 /* A unit that spans two guest pages is held to the words of both: a word on
@@ -414,8 +423,8 @@ void a_unit_across_two_pages_is_compiled_again_when_its_second_page_changes()
  * kind of legacy block, counted the same way (the miss under its own reason,
  * each hit as cached, as the block does not record which made it). A single
  * step and an enabled floating-point trap never look the PC up, so each
- * dispatch counts under its own reason, which is checked twice below. A
- * guest in an SME mode is counted before the lookup too, so a cached
+ * dispatch of one that v2 does not lower counts under its own reason,
+ * which is checked twice below. A guest in an SME mode is counted before the lookup too, so a cached
  * translation of it counts as a miss does; that needs SME hardware, and the
  * corpus lane runs it on a host that has it. */
 void a_warm_legacy_hit_is_counted_again()
@@ -445,8 +454,38 @@ void a_warm_legacy_hit_is_counted_again()
 		diagnostics.v2_handoffs_cached == 2);
 	require(diagnostics.translations == 1 && diagnostics.v2_dispatches == 0);
 
-	/* A single step and an enabled trap count at each dispatch. */
+	/* A single step and an enabled trap of a word v2 does not lower count at
+	 * each dispatch, as the legacy backend's own; the word never reaches
+	 * the cache. */
 	const auto alone = [&](bool step) {
+		arm64::CpuState cpu{};
+		cpu.pc = program.base() + 4;
+		if (!step) {
+			cpu.fp_loaded = true;
+			cpu.fpcr = 0x100U;
+		}
+		executor.set_single_step(step);
+		const auto run =
+			run_once(executor, memory, program.generation(), cpu);
+		executor.set_single_step(false);
+		require(run.event == Event::illegal_instruction &&
+			run.executed == 0);
+	};
+	alone(true);
+	alone(true);
+	alone(false);
+	alone(false);
+	diagnostics = executor.cache_validation_diagnostics();
+	require(diagnostics.v2_handoffs_step == 2 &&
+		diagnostics.v2_handoffs_trap == 2);
+	require(diagnostics.v2_handoffs_zero_length == 1 &&
+		diagnostics.v2_handoffs_cached == 2);
+	require(diagnostics.v2_dispatches == 0 && diagnostics.v2_units == 0);
+	require(diagnostics.v2_single_units == 0);
+
+	/* The same dispatches of a word v2 lowers are units of their own, and no
+	 * handoff. */
+	const auto lowered = [&](bool step) {
 		arm64::CpuState cpu{};
 		cpu.pc = program.base();
 		if (!step) {
@@ -459,16 +498,664 @@ void a_warm_legacy_hit_is_counted_again()
 		executor.set_single_step(false);
 		require(run.event == Event::continued && run.executed == 1);
 	};
-	alone(true);
-	alone(true);
-	alone(false);
-	alone(false);
+	lowered(true);
+	lowered(false);
 	diagnostics = executor.cache_validation_diagnostics();
 	require(diagnostics.v2_handoffs_step == 2 &&
 		diagnostics.v2_handoffs_trap == 2);
-	require(diagnostics.v2_handoffs_zero_length == 1 &&
-		diagnostics.v2_handoffs_cached == 2);
-	require(diagnostics.v2_dispatches == 0 && diagnostics.v2_units == 0);
+	require(diagnostics.v2_dispatches == 2 && diagnostics.v2_units == 0);
+	require(diagnostics.v2_single_units == 2);
+}
+
+/* A word of an enabled floating-point trap that v2 does not lower is the
+ * legacy backend's, counted as the trap's handoff: a reserved encoding of
+ * FADD, and an unimplemented one of the 0b111 group that the transaction
+ * covers too. Each is an illegal instruction that retires nothing and
+ * enters no unit. */
+void a_declined_word_of_a_floating_point_trap_is_the_legacy_backends()
+{
+	unsigned long generation = 7113;
+	for (const auto word : {0x1ea0'2800U, 0x2e21'7800U}) {
+		Program program{generation, 0xac'0000 + (generation - 7113) * 0x1'0000,
+				{word, svc}};
+		++generation;
+		auto executor = make_executor(JitBackend::v2);
+		StaticGuestMemory memory;
+		arm64::CpuState cpu{};
+		cpu.pc = program.base();
+		cpu.fp_loaded = true;
+		cpu.fpcr = 0x100U;
+		const auto run =
+			run_once(executor, memory, program.generation(), cpu);
+		require(run.event == Event::illegal_instruction &&
+			run.executed == 0);
+		const auto diagnostics = executor.cache_validation_diagnostics();
+		require(diagnostics.v2_handoffs_trap == 1);
+		require(diagnostics.v2_handoffs_step == 0 &&
+			diagnostics.v2_single_units == 0);
+		require(diagnostics.v2_dispatches == 0 && diagnostics.v2_retired == 0);
+	}
+}
+
+/* Code at the start of the first of three guest pages, and data on the two
+ * after it: every 8 bytes of the data hold a value of their own. */
+class World final {
+public:
+	static constexpr std::uint64_t page = DARWIN_UML_GUEST_PAGE_SIZE;
+	static constexpr std::size_t data_bytes = 2 * page;
+
+	World(unsigned long generation, std::uint64_t base,
+	      const std::vector<std::uint32_t> &words)
+		: generation_{generation}, base_{base}, backing_{3},
+		  mapping_{generation, base, backing_, 3}
+	{
+		for (std::size_t index = 0; index < words.size(); ++index)
+			backing_.put32(index * 4, words[index]);
+		reset_data();
+	}
+
+	void reset_data()
+	{
+		for (std::size_t offset = page; offset < page + data_bytes;
+		     offset += 8)
+			backing_.put64(offset,
+				       0x1111'0000'0000'0000ULL + offset);
+	}
+	[[nodiscard]] std::vector<std::uint64_t> data() const
+	{
+		std::vector<std::uint64_t> values;
+		for (std::size_t offset = page; offset < page + data_bytes;
+		     offset += 8)
+			values.push_back(backing_.get64(offset));
+		return values;
+	}
+	[[nodiscard]] unsigned long generation() const noexcept
+	{
+		return generation_;
+	}
+	[[nodiscard]] std::uint64_t base() const noexcept { return base_; }
+	[[nodiscard]] JitBacking &backing() noexcept { return backing_; }
+
+private:
+	unsigned long generation_;
+	std::uint64_t base_;
+	JitBacking backing_;
+	JitMapping mapping_;
+};
+
+constexpr std::uint64_t page_bytes = World::page;
+/* The first 8 bytes of the data a word at `offset` holds. */
+constexpr std::uint64_t data_value(std::uint64_t offset)
+{
+	return 0x1111'0000'0000'0000ULL + page_bytes + offset;
+}
+
+/* The state a program starts in, from the base it is mapped at. */
+using Initial = std::function<arm64::CpuState(std::uint64_t)>;
+using Pairs = std::vector<std::pair<unsigned, std::uint64_t>>;
+
+/* Registers that hold a value, and registers that hold the base and an
+ * offset (an address of the code or the data), and the flags. */
+[[nodiscard]] Initial start(Pairs values = {}, Pairs addresses = {},
+			    std::uint32_t nzcv = 0)
+{
+	return [=](std::uint64_t base) {
+		arm64::CpuState cpu{};
+		for (const auto &[index, value] : values)
+			cpu.registers[index] = value;
+		for (const auto &[index, offset] : addresses)
+			cpu.registers[index] = base + offset;
+		cpu.nzcv = nzcv;
+		return cpu;
+	};
+}
+
+/* What stepping a program left: each step's event, its retired count and the
+ * state after it, then the guest's data and the executor's counts. */
+struct Trace final {
+	std::uint64_t base{};
+	std::vector<Run> runs;
+	std::vector<arm64::CpuState> states;
+	std::vector<std::uint64_t> data;
+	arm64::JitCacheValidationDiagnostics counts{};
+};
+
+[[nodiscard]] Trace step_program(JitBackend backend, World &world,
+				 arm64::CpuState cpu, std::size_t steps)
+{
+	auto executor = make_executor(backend);
+	StaticGuestMemory memory;
+	executor.set_single_step(true);
+	cpu.pc = world.base();
+	Trace trace;
+	trace.base = world.base();
+	require(executor.begin_execution(world.generation(), cpu.pc));
+	for (std::size_t index = 0; index < steps; ++index) {
+		std::size_t executed = 0;
+		const auto event = executor.run_block(
+			cpu, memory, world.generation(), executed);
+		trace.runs.push_back({event, executed});
+		auto state = cpu;
+		state.access_fp_state();
+		trace.states.push_back(state);
+	}
+	executor.end_execution();
+	trace.data = world.data();
+	trace.counts = executor.cache_validation_diagnostics();
+	return trace;
+}
+
+/* What a program that is stepped leaves is the same whichever backend runs
+ * it: each step's event, count and registers, the flags, the exclusive monitor
+ * and the vectors, and the guest's data at the end. The v2 trace is returned
+ * for its counts. */
+[[nodiscard]] Trace stepped_like_the_legacy_backend(
+	const std::vector<std::uint32_t> &words, const Initial &initial,
+	std::size_t steps)
+{
+	static unsigned long next = 0;
+	World world{7200 + next, 0xb0'0000U + next * 0x10'0000U, words};
+	++next;
+	const auto start_state = initial(world.base());
+	const auto native =
+		step_program(JitBackend::v2, world, start_state, steps);
+	world.reset_data();
+	const auto reference =
+		step_program(JitBackend::legacy, world, start_state, steps);
+	require(native.runs.size() == steps && reference.runs.size() == steps);
+	for (std::size_t index = 0; index < steps; ++index) {
+		const auto &a = native.states[index];
+		const auto &b = reference.states[index];
+		require(native.runs[index].event == reference.runs[index].event);
+		require(native.runs[index].executed ==
+			reference.runs[index].executed);
+		require(a.pc == b.pc && a.sp == b.sp && a.nzcv == b.nzcv);
+		require(std::memcmp(a.registers.data(), b.registers.data(),
+				    sizeof(a.registers)) == 0);
+		require(a.exclusive_size == b.exclusive_size &&
+			a.exclusive_address == b.exclusive_address);
+		require(std::memcmp(&a.vectors, &b.vectors, sizeof(a.vectors)) ==
+			0);
+	}
+	const auto &a = native.states.back();
+	const auto &b = reference.states.back();
+	require(a.fpcr == b.fpcr && a.fpsr == b.fpsr);
+	require(native.data == reference.data);
+	/* The legacy executor ran no unit of v2's. */
+	require(reference.counts.v2_dispatches == 0 &&
+		reference.counts.v2_single_units == 0);
+	return native;
+}
+
+/* A step of any word v2 lowers is a unit of its own, with the state and the
+ * events of the legacy backend's single instruction. A branch to itself
+ * stays at its PC, and a branch with link, an indirect branch, a return and
+ * every test and compare branch go where the legacy backend's go, the
+ * unlinked unit leaving by the dispatcher each time. */
+void a_stepped_branch_goes_where_the_legacy_backend_goes()
+{
+	using namespace a64;
+	/* The PC after `steps` steps, as an offset from the base. */
+	const auto expect = [](const std::vector<std::uint32_t> &words,
+			       const Initial &initial, std::size_t steps,
+			       std::uint64_t offset) {
+		const auto trace =
+			stepped_like_the_legacy_backend(words, initial, steps);
+		require(trace.states.back().pc == trace.base + offset);
+		require(trace.counts.v2_single_units == steps &&
+			trace.counts.v2_dispatches == steps);
+		require(trace.counts.v2_handoffs_step == 0 &&
+			trace.counts.v2_units == 0);
+	};
+	/* A branch to itself, and a branch with link to itself, stay put. */
+	expect({branch(0)}, start(), 3, 0);
+	expect({add_x0_one, branch(0)}, start(), 4, 4);
+	expect({0x9400'0000U}, start(), 2, 0);
+	/* The compare and test branches, to themselves: taken or not. */
+	expect({compare_branch(true, false, 0, 0)}, start(), 3, 0);
+	expect({compare_branch(true, false, 0, 0)}, start({{0, 7}}), 1, 4);
+	expect({compare_branch(false, true, 0, 0)}, start({{0, 7}}), 3, 0);
+	expect({compare_branch(false, true, 0, 0)}, start(), 1, 4);
+	expect({test_branch(false, 0, 0, 0)}, start(), 3, 0);
+	expect({test_branch(false, 0, 0, 0)}, start({{0, 1}}), 1, 4);
+	expect({test_branch(true, 0, 3, 0)}, start({{0, 8}}), 2, 0);
+	expect({branch_condition(eq, 0)}, start({}, {}, 0x4000'0000U), 3, 0);
+	expect({branch_condition(eq, 0)}, start(), 1, 4);
+	expect({branch_condition(ne, 0)}, start({}, {}, 0x4000'0000U), 1, 4);
+	/* An indirect branch with link, a branch and a return. */
+	expect({0xd63f'03c0U}, start({}, {{30, 16}}), 1, 16);
+	expect({0xd63f'03c0U, 0xd63f'03c0U}, start({}, {{30, 4}}), 2, 4);
+	expect({0xd61f'0020U}, start({}, {{1, 8}}), 1, 8);
+	expect({ret}, start({}, {{30, 12}}), 1, 12);
+	/* A branch with link forward. */
+	expect({0x9400'0002U}, start(), 1, 8);
+}
+
+/* A stepped indirect branch is one unlinked unit that leaves for the
+ * dispatcher: the dispatch at its target counts no miss and trains nothing.
+ * The same branch run in a chain, which the control shows, misses once. */
+void a_stepped_indirect_branch_leaves_no_miss_and_trains_nothing()
+{
+	const std::vector<std::uint32_t> words{0xd61f'0020U, add_x0_one,
+					       add_x0_one,   add_x0_one,
+					       add_x0_one,   svc};
+	const auto run = [&](bool step) {
+		World world{step ? 7130UL : 7131UL, 0xae'0000, words};
+		auto executor = make_executor(JitBackend::v2);
+		StaticGuestMemory memory;
+		arm64::CpuState cpu{};
+		cpu.pc = world.base();
+		cpu.registers[1] = world.base() + 16;
+		require(executor.begin_execution(world.generation(), cpu.pc));
+		std::size_t executed = 0;
+		if (step) {
+			executor.set_single_step(true);
+			require(executor.run_block(cpu, memory, world.generation(),
+						   executed) == Event::continued);
+			require(executed == 1 && cpu.pc == world.base() + 16);
+			executor.set_single_step(false);
+			executed = 0;
+		}
+		/* The dispatches that follow, at the target of the branch. */
+		std::size_t retired = 0;
+		auto event = Event::continued;
+		for (unsigned dispatch = 0;
+		     event == Event::continued && dispatch < 4; ++dispatch) {
+			event = executor.run_block(cpu, memory, world.generation(),
+						   executed);
+			retired += executed;
+		}
+		require(event == Event::system_call);
+		require(retired == (step ? 2U : 3U));
+		executor.end_execution();
+		return executor.cache_validation_diagnostics();
+	};
+	const auto stepped = run(true);
+	require(stepped.v2_single_units == 1 && stepped.v2_units == 1);
+	require(stepped.v2_indirect_misses == 0 &&
+		stepped.v2_indirect_trains == 0);
+	const auto chained = run(false);
+	require(chained.v2_single_units == 0 && chained.v2_units == 2);
+	require(chained.v2_indirect_misses == 1);
+}
+
+/* The rows below run the memory words the same way: a first access to a page
+ * takes the refill that the unit's one site names, a page crossing and a
+ * fault leave through the terminal as a unit's do, and the data is the
+ * legacy backend's after each. */
+void a_stepped_access_has_the_legacy_backends_data_and_faults()
+{
+	using namespace a64;
+	const std::uint32_t str_x0_x1_8 = 0xf900'0420U;
+	const std::uint32_t ldp_x2_x3_x1 = 0xa940'0c22U;
+	const std::uint32_t stp_x2_x3_x1_16 = 0xa901'0c22U;
+	/* A load that misses the TLB resumes at the stub. */
+	auto trace = stepped_like_the_legacy_backend(
+		{load_x(0, 1), load_x(4, 1)}, start({}, {{1, page_bytes + 64}}), 2);
+	require(trace.states[0].registers[0] == data_value(64));
+	require(trace.counts.v2_single_units == 2);
+	require(trace.counts.v2_refills >= 1 && trace.counts.v2_terminals == 0);
+	/* Stores and pairs. */
+	trace = stepped_like_the_legacy_backend(
+		{str_x0_x1_8, ldp_x2_x3_x1, stp_x2_x3_x1_16},
+		start({{0, 0xfeed'beefU}}, {{1, page_bytes + 128}}), 3);
+	require(trace.counts.v2_single_units == 3);
+	/* A page crossing leaves through the terminal, and the helper finishes
+	 * the access. */
+	trace = stepped_like_the_legacy_backend(
+		{load_x(0, 1)}, start({}, {{1, 2 * page_bytes - 4}}), 1);
+	require(trace.counts.v2_terminals == 1 &&
+		trace.states[0].registers[0] != 0);
+	/* A fault is the guest's: the same event, nothing retired, the PC at the
+	 * word. */
+	trace = stepped_like_the_legacy_backend(
+		{load_x(0, 1)}, start({}, {{1, 64 * page_bytes}}), 1);
+	require(trace.runs[0].event == Event::memory_fault &&
+		trace.runs[0].executed == 0);
+	require(trace.states[0].pc == trace.base &&
+		trace.counts.v2_single_units == 1);
+}
+
+/* An atomic that the unit leaves to the dispatcher runs through the helper
+ * after the unit, as the legacy backend runs it, and the pair is the same as
+ * the legacy backend's whether the store is the vCPU's own or not. */
+void a_stepped_exclusive_pair_runs_through_the_dispatcher()
+{
+	using namespace a64;
+	const std::uint32_t str_x5_x2 = 0xf900'0045U;
+	/* ldxr x1,[x2]; stxr w3,x4,[x2]; ldaxr x6,[x2]; stlxr w7,x4,[x2] */
+	auto trace = stepped_like_the_legacy_backend(
+		{load_exclusive(3, false, 1, 2), store_exclusive(3, false, 3, 4, 2),
+		 load_exclusive(3, true, 6, 2), store_exclusive(3, true, 7, 4, 2)},
+		start({{4, 0xabcdU}}, {{2, page_bytes + 64}}), 4);
+	require(trace.states[1].registers[3] == 0 &&
+		trace.states[3].registers[7] == 0);
+	require(trace.states[0].registers[1] == data_value(64));
+	require(trace.counts.v2_single_units == 4);
+	/* The vCPU's own plain store between the two. */
+	trace = stepped_like_the_legacy_backend(
+		{load_exclusive(3, false, 1, 2), str_x5_x2,
+		 store_exclusive(3, false, 3, 4, 2)},
+		start({{4, 0xabcdU}, {5, 0x77U}}, {{2, page_bytes + 64}}), 3);
+	require(trace.counts.v2_single_units == 3);
+	/* A store-exclusive with no load-exclusive fails. */
+	trace = stepped_like_the_legacy_backend(
+		{store_exclusive(3, false, 3, 4, 2)},
+		start({{4, 0xabcdU}}, {{2, page_bytes + 64}}), 1);
+	require(trace.states[0].registers[3] == 1);
+}
+
+/* FJCVTZS and the floating-point words run as units with the guest's
+ * environment live, and leave the vectors and flags of the legacy backend's
+ * single instruction. */
+void a_stepped_floating_point_word_has_the_legacy_backends_state()
+{
+	const std::uint32_t fjcvtzs_w0_d1 = 0x1e7e'0020U;
+	const std::uint32_t fadd_d0_d0_d1 = 0x1e61'2800U;
+	const std::uint32_t fmov_d2_d1 = 0x1e60'4022U;
+	const auto trace = stepped_like_the_legacy_backend(
+		{fjcvtzs_w0_d1, fadd_d0_d0_d1, fmov_d2_d1},
+		[](std::uint64_t) {
+			arm64::CpuState cpu{};
+			cpu.fp_loaded = true;
+			const double values[2] = {1.5, 2147483648.75};
+			std::memcpy(cpu.vectors[0].bytes.data(), &values[0], 8);
+			std::memcpy(cpu.vectors[1].bytes.data(), &values[1], 8);
+			return cpu;
+		},
+		3);
+	require(trace.counts.v2_single_units == 3);
+}
+
+/* A step of a store, while another vCPU holds a reservation, is a unit
+ * tracked as the unit of a dispatch is: the store to the reserved granule
+ * ends the reservation, and a store to another does not. */
+void a_stepped_store_is_tracked_while_a_reservation_is_held()
+{
+	using namespace a64;
+	constexpr std::uint64_t base = 0xb8'0000;
+	constexpr std::uint64_t holder_code = 0x800;
+	const std::uint64_t data = base + World::page;
+	const std::uint32_t str_x0_x1 = 0xf900'0020U;
+	const std::uint64_t granule = data + 0x200;
+	for (const bool same_granule : {true, false}) {
+		World world{7390U + (same_granule ? 0U : 1U), base,
+			    {str_x0_x1}};
+		/* The holder: another vCPU's reservation on the granule, and its
+		 * store-exclusive for later. */
+		auto &backing = world.backing();
+		backing.put32(holder_code, load_exclusive(3, false, 3, 7));
+		backing.put32(holder_code + 4, svc);
+		backing.put32(holder_code + 8, store_exclusive(3, false, 5, 6, 7));
+		backing.put32(holder_code + 12, svc);
+		auto holder = make_executor(JitBackend::legacy);
+		holder.set_single_step(true);
+		StaticGuestMemory holder_memory;
+		arm64::CpuState holder_cpu{};
+		holder_cpu.pc = base + holder_code;
+		holder_cpu.registers[6] = 0x5e5eU;
+		holder_cpu.registers[7] = granule;
+		require(holder.begin_execution(world.generation(), holder_cpu.pc));
+		std::size_t executed = 0;
+		require(holder.run_block(holder_cpu, holder_memory,
+					 world.generation(),
+					 executed) == Event::continued);
+		require(executed == 1 && holder_cpu.exclusive_size == 8);
+
+		/* The step of the store, from another vCPU. */
+		auto executor = make_executor(JitBackend::v2);
+		executor.set_single_step(true);
+		StaticGuestMemory memory;
+		arm64::CpuState cpu{};
+		cpu.pc = base;
+		cpu.registers[0] = 0xdeadU;
+		cpu.registers[1] = same_granule ? granule : granule + 256;
+		require(executor.begin_execution(world.generation(), cpu.pc));
+		require(executor.run_block(cpu, memory, world.generation(),
+					   executed) == Event::continued);
+		require(executed == 1 && cpu.pc == base + 4);
+		executor.end_execution();
+		const auto diagnostics = executor.cache_validation_diagnostics();
+		require(diagnostics.v2_single_units == 1);
+		require(diagnostics.v2_tracked_dispatches == 1);
+		require(world.backing().get64(cpu.registers[1] - base) == 0xdeadU);
+
+		/* The holder's store-exclusive fails after a store to its
+		 * granule, and succeeds after a store elsewhere. */
+		holder_cpu.pc = base + holder_code + 8;
+		require(holder.run_block(holder_cpu, holder_memory,
+					 world.generation(),
+					 executed) == Event::continued);
+		require(holder_cpu.registers[5] == (same_granule ? 1U : 0U));
+		require(world.backing().get64(granule - base) ==
+			(same_granule ? 0xdeadU : 0x5e5eU));
+		holder.end_execution();
+	}
+	/* With no reservation held the store is no tracked unit. */
+	World world{7392, base, {str_x0_x1}};
+	auto executor = make_executor(JitBackend::v2);
+	executor.set_single_step(true);
+	StaticGuestMemory memory;
+	arm64::CpuState cpu{};
+	cpu.pc = base;
+	cpu.registers[1] = data + 64;
+	require(executor.begin_execution(world.generation(), cpu.pc));
+	std::size_t executed = 0;
+	require(executor.run_block(cpu, memory, world.generation(), executed) ==
+		Event::continued);
+	executor.end_execution();
+	const auto diagnostics = executor.cache_validation_diagnostics();
+	require(diagnostics.v2_single_units == 1 &&
+		diagnostics.v2_tracked_dispatches == 0);
+}
+
+/* Another vCPU that holds a reservation on a granule of a world's data and
+ * has its store-exclusive ready: while it holds, every dispatch of the vCPU
+ * under test is tracked. */
+class Holder final {
+public:
+	static constexpr std::uint64_t code = 0x800;
+
+	Holder(World &world, std::uint64_t base, std::uint64_t granule)
+		: base_{base}, executor_{make_executor(JitBackend::legacy)}
+	{
+		auto &backing = world.backing();
+		backing.put32(code, a64::load_exclusive(3, false, 3, 7));
+		backing.put32(code + 4, svc);
+		backing.put32(code + 8, a64::store_exclusive(3, false, 5, 6, 7));
+		backing.put32(code + 12, svc);
+		executor_.set_single_step(true);
+		cpu_.registers[6] = 0x5e5eU;
+		cpu_.registers[7] = granule;
+		generation_ = world.generation();
+		require(executor_.begin_execution(generation_, base + code));
+	}
+	Holder(const Holder &) = delete;
+	Holder &operator=(const Holder &) = delete;
+	~Holder() { executor_.end_execution(); }
+
+	/* Takes the reservation. */
+	void reserve()
+	{
+		cpu_.pc = base_ + code;
+		step();
+		require(cpu_.exclusive_size == 8);
+	}
+	/* Runs the store-exclusive: whether it stored. */
+	[[nodiscard]] bool stores()
+	{
+		cpu_.pc = base_ + code + 8;
+		step();
+		return cpu_.registers[5] == 0;
+	}
+
+private:
+	void step()
+	{
+		std::size_t executed = 0;
+		require(executor_.run_block(cpu_, memory_, generation_, executed) ==
+				Event::continued &&
+			executed == 1);
+	}
+
+	std::uint64_t base_;
+	unsigned long generation_{};
+	JitExecutor executor_;
+	StaticGuestMemory memory_;
+	arm64::CpuState cpu_{};
+};
+
+/* A store-exclusive whose status is the zero register cannot tell a store
+ * made from one that failed, so a dispatch tracked for another vCPU's
+ * reservation does not fuse it with its load: the store still lands, and
+ * it ends that reservation if it is on the granule and not otherwise. With
+ * no reservation held the same three words are one fused run. */
+void a_store_exclusive_with_no_status_is_not_fused_while_a_reservation_is_held()
+{
+	using namespace a64;
+	constexpr std::uint64_t base = 0xba'0000;
+	constexpr std::uint64_t warm_code = 0x100;
+	const std::uint64_t granule = base + World::page + 0x200;
+	/* ldxr x1,[x2]; add x0,x0,#1; stxr wzr,x4,[x2] */
+	const std::vector<std::uint32_t> words{
+		load_exclusive(3, false, 1, 2), add_x0_one,
+		store_exclusive(3, false, 31, 4, 2), svc};
+	const std::uint32_t str_x4_x2 = 0xf900'0044U;
+	enum class Held { same_granule, other_granule, none };
+	unsigned index = 0;
+	for (const auto held : {Held::same_granule, Held::other_granule, Held::none}) {
+		World world{7400U + index++, base, words};
+		world.backing().put32(warm_code, str_x4_x2);
+		world.backing().put32(warm_code + 4, svc);
+		auto executor = make_executor(JitBackend::v2);
+		StaticGuestMemory memory;
+		arm64::CpuState cpu{};
+		cpu.registers[2] = held == Held::other_granule ? granule + 256 : granule;
+		cpu.registers[4] = 0xfeedU;
+		const auto run = [&](std::uint64_t pc) {
+			cpu.pc = pc;
+			require(executor.begin_execution(world.generation(), pc));
+			std::size_t retired = 0;
+			auto event = Event::continued;
+			for (unsigned dispatch = 0;
+			     event == Event::continued && dispatch < 8; ++dispatch) {
+				std::size_t executed = 0;
+				event = executor.run_block(cpu, memory,
+							   world.generation(), executed);
+				retired += executed;
+			}
+			executor.end_execution();
+			require(event == Event::system_call);
+			return retired;
+		};
+		/* A store first, so that the TLB holds the page for writes and the
+		 * run below is not cut by the refill of a first access. */
+		require(run(base + warm_code) == 2);
+		world.reset_data();
+		const auto before = executor.cache_validation_diagnostics();
+		std::optional<Holder> holder;
+		if (held != Held::none) {
+			holder.emplace(world, base, granule);
+			holder->reserve();
+		}
+		require(run(base) == 4);
+		require(world.backing().get64(cpu.registers[2] - base) == 0xfeedU);
+		if (holder)
+			require(holder->stores() == (held == Held::other_granule));
+		const auto diagnostics = executor.cache_validation_diagnostics();
+		require(diagnostics.v2_exclusive_run_entries -
+				before.v2_exclusive_run_entries ==
+			(held == Held::none ? 1U : 0U));
+		require(diagnostics.v2_tracked_dispatches -
+				before.v2_tracked_dispatches ==
+			(held == Held::none ? 0U : 1U));
+	}
+}
+
+/* A store that faults in the middle of a unit leaves the stores before it
+ * made and drained, so that another vCPU's reservation on their granule
+ * ends, and its own record is empty: a record left by an earlier run of the
+ * unit is not its. */
+void a_faulting_store_leaves_the_earlier_stores_drained_and_its_own_unrecorded()
+{
+	constexpr std::uint64_t base = 0xbc'0000;
+	const std::uint64_t granule = base + World::page + 0x200;
+	const std::uint64_t unmapped = base + 3 * World::page;
+	const std::uint32_t str_x0_x1 = 0xf900'0020U;
+	const std::uint32_t str_x0_x2 = 0xf900'0040U;
+	World world{7410, base, {str_x0_x1, str_x0_x2, svc}};
+	Holder holder{world, base, granule};
+	auto executor = make_executor(JitBackend::v2);
+	StaticGuestMemory memory;
+	const auto run = [&](std::uint64_t first, std::uint64_t second) {
+		holder.reserve();
+		arm64::CpuState cpu{};
+		cpu.pc = base;
+		cpu.registers[0] = 0xdeadU;
+		cpu.registers[1] = first;
+		cpu.registers[2] = second;
+		require(executor.begin_execution(world.generation(), cpu.pc));
+		std::size_t executed = 0;
+		const auto event = executor.run_block(cpu, memory,
+						      world.generation(), executed);
+		executor.end_execution();
+		return std::pair{event, executed};
+	};
+	/* The first store is to the granule and the second faults. */
+	auto [event, executed] = run(granule, unmapped);
+	require(event == Event::memory_fault && executed == 1);
+	require(world.backing().get64(granule - base) == 0xdeadU);
+	require(!holder.stores());
+	/* A run that stores to the granule second leaves its record at the
+	 * second index; the run after it, that faults at the second store,
+	 * must not drain it. */
+	std::tie(event, executed) = run(granule + 256, granule);
+	require(event == Event::system_call && executed == 3);
+	require(!holder.stores());
+	std::tie(event, executed) = run(granule + 256, unmapped);
+	require(event == Event::memory_fault && executed == 1);
+	require(holder.stores());
+}
+
+/* A step of a branch to itself, between the exit of a unit at a link site
+ * and the dispatch at its target, leaves nothing for that dispatch to link:
+ * the same two dispatches with no step make the link. */
+void a_step_between_an_exit_and_its_target_makes_no_link()
+{
+	constexpr std::uint64_t base = 0xaf'0000;
+	/* b to the start of the next page, from the second word. */
+	const std::uint32_t branch_next_page =
+		0x1400'0000U | ((World::page - 4) / 4);
+	const std::uint32_t branch_here = 0x1400'0000U;
+	for (const bool step : {false, true}) {
+		World world{step ? 7141UL : 7140UL, base,
+			    {add_x0_one, branch_next_page}};
+		world.backing().put32(World::page, branch_here);
+		auto executor = make_executor(JitBackend::v2);
+		StaticGuestMemory memory;
+		arm64::CpuState cpu{};
+		cpu.pc = base;
+		require(executor.begin_execution(world.generation(), cpu.pc));
+		std::size_t executed = 0;
+		/* The unit leaves at the link site of its branch. */
+		require(executor.run_block(cpu, memory, world.generation(),
+					   executed) == Event::continued);
+		require(executed == 2 && cpu.pc == base + World::page);
+		if (step) {
+			executor.set_single_step(true);
+			require(executor.run_block(cpu, memory, world.generation(),
+						   executed) == Event::continued);
+			require(executed == 1 && cpu.pc == base + World::page);
+			executor.set_single_step(false);
+		}
+		/* The dispatch at the target. */
+		require(executor.run_block(cpu, memory, world.generation(),
+					   executed) == Event::continued);
+		executor.end_execution();
+		const auto diagnostics = executor.cache_validation_diagnostics();
+		require(diagnostics.v2_single_units == (step ? 1U : 0U));
+		require(diagnostics.v2_links_made == (step ? 0U : 1U));
+	}
 }
 
 /* A full arena is recycled for a v2 unit as for a legacy block, and the units
@@ -523,6 +1210,16 @@ int main()
 	a_warm_unit_is_not_entered_under_a_step_or_a_trap();
 	a_unit_across_two_pages_is_compiled_again_when_its_second_page_changes();
 	a_warm_legacy_hit_is_counted_again();
+	a_declined_word_of_a_floating_point_trap_is_the_legacy_backends();
+	a_stepped_branch_goes_where_the_legacy_backend_goes();
+	a_stepped_indirect_branch_leaves_no_miss_and_trains_nothing();
+	a_stepped_access_has_the_legacy_backends_data_and_faults();
+	a_stepped_exclusive_pair_runs_through_the_dispatcher();
+	a_stepped_floating_point_word_has_the_legacy_backends_state();
+	a_stepped_store_is_tracked_while_a_reservation_is_held();
+	a_store_exclusive_with_no_status_is_not_fused_while_a_reservation_is_held();
+	a_faulting_store_leaves_the_earlier_stores_drained_and_its_own_unrecorded();
+	a_step_between_an_exit_and_its_target_makes_no_link();
 	a_full_arena_resets_and_the_next_units_run();
 	return 0;
 }
