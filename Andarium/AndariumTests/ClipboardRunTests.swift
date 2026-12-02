@@ -170,6 +170,39 @@ final class ClipboardRunTests {
         await finish(rig, run)
     }
 
+    /// Android's clip from before the first connection reaches the device when the device has not copied since the
+    /// guest started: the count the bridge took at the guest's start (H0a) is what the echo compares with.
+    @Test func anAndroidClipFromBeforeTheFirstConnectionIsWrittenWhenTheDeviceHasNotCopiedSinceTheStart() async throws {
+        let rig = try rig()
+        let run = Run()
+        try await begin(rig, run)
+        rig.sync.guest.copy("copied on android before the link")
+        completeBoot(rig)
+        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        rig.sync.connect()
+        rig.sync.wait(600)
+        #expect(rig.sync.pasteboard.writes.map(\.body.plain) == ["copied on android before the link"])
+        await finish(rig, run)
+    }
+
+    @Test func anAndroidClipFromBeforeTheFirstConnectionOfARestartedGuestIsWrittenToo() async throws {
+        let rig = try rig()
+        let run = Run()
+        try await begin(rig, run)
+        completeBoot(rig)
+        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        rig.sync.connect()
+        rig.runtime.guestRestarted(.began(restart: 1))
+        rig.runtime.guestRestarted(.booted(restart: 1))
+        rig.sync.guest.restartMonitor()
+        rig.sync.guest.copy("copied on the restarted android")
+        completeBoot(rig)
+        rig.sync.connect()
+        rig.sync.wait(600)
+        #expect(rig.sync.pasteboard.writes.map(\.body.plain) == ["copied on the restarted android"])
+        await finish(rig, run)
+    }
+
     /// A copy made on the device after the guest started and before the first echo is newer than any Android clip the
     /// session reports then: the count the bridge took at the guest's start (H0a) says so.
     @Test func aCopyOnTheDeviceAfterTheStartOfTheGuestSurvivesAnOlderAndroidClip() async throws {
