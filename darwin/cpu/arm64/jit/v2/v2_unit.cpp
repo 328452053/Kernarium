@@ -25,6 +25,7 @@ void UnitBuilder::reset(std::uint64_t pc, std::size_t length,
 	fp_environment_ = false;
 	restores_entry_state_ = false;
 	entry_test_ = false;
+	exhausted_ = false;
 	pc_ = pc;
 	length_ = length;
 	tbi_ = tbi;
@@ -55,8 +56,8 @@ void UnitBuilder::reserve_entry_test() noexcept
 
 void UnitBuilder::emit(std::uint32_t word) noexcept
 {
-	if (count_ == words_.size()) {
-		failed_ = true;
+	if (count_ >= word_limit_) {
+		exhaust();
 		return;
 	}
 	words_[count_++] = word;
@@ -95,7 +96,7 @@ std::size_t UnitBuilder::emit_forward(std::uint32_t word,
 	/* The target is set when the label is bound. */
 	if (!fixups_.add({.word = static_cast<std::uint16_t>(index), .kind = kind,
 			  .external = false, .target = 0}))
-		failed_ = true;
+		exhaust();
 	return index;
 }
 
@@ -131,7 +132,7 @@ void UnitBuilder::branch_to_exit(ExitKind kind, std::uint32_t index) noexcept
 	if (!fixups_.add({.word = static_cast<std::uint16_t>(word),
 			  .kind = FixupKind::branch26, .external = true,
 			  .target = thunk_exit_offset(row.event)}))
-		failed_ = true;
+		exhaust();
 }
 
 void UnitBuilder::exit(ExitKind kind, std::uint32_t index,
@@ -170,7 +171,7 @@ void UnitBuilder::link_exit(ExitKind kind, std::uint32_t index,
 	if (!fixups_.add({.word = static_cast<std::uint16_t>(word),
 			  .kind = FixupKind::branch26, .external = true,
 			  .target = thunk_link_offset()}))
-		failed_ = true;
+		exhaust();
 }
 
 static_assert(sizeof(IndirectEntry) == 16,
@@ -267,14 +268,14 @@ void UnitBuilder::exit_indirect(ExitKind kind, std::uint32_t index,
 	if (!fixups_.add({.word = static_cast<std::uint16_t>(word),
 			  .kind = FixupKind::branch26, .external = true,
 			  .target = thunk_indirect_offset()}))
-		failed_ = true;
+		exhaust();
 }
 
 void UnitBuilder::add_site(std::uint16_t first, std::uint16_t second,
 			   const SiteRecord &site, std::uint16_t third) noexcept
 {
-	if (pending_count_ == pending_.size()) {
-		failed_ = true;
+	if (pending_count_ >= site_limit_) {
+		exhaust();
 		return;
 	}
 	pending_[pending_count_++] = {first, second, third, site};
@@ -287,6 +288,7 @@ void UnitBuilder::rollback(const Checkpoint &mark) noexcept
 	pending_count_ = mark.sites;
 	sp_proven_ = mark.sp_proven;
 	failed_ = false;
+	exhausted_ = false;
 }
 
 bool UnitBuilder::number_sites(std::uint32_t base) noexcept
@@ -311,7 +313,7 @@ bool UnitBuilder::room_for_finish() const noexcept
 			   6U * back_edge_test_count_ + 3U * pending_count_;
 	const auto fixups = 3U + cold_exit_count_ + back_edge_test_count_ +
 			    pending_count_;
-	return !failed_ && count_ + words <= words_.size() &&
+	return !failed_ && count_ + words <= word_limit_ &&
 	       fixups_.size() + fixups <= fixup_capacity;
 }
 
@@ -340,14 +342,14 @@ void UnitBuilder::branch_back(std::size_t word) noexcept
 	if (!fixups_.add({.word = static_cast<std::uint16_t>(at),
 			  .kind = FixupKind::branch26, .external = false,
 			  .target = static_cast<std::uint32_t>(word)}))
-		failed_ = true;
+		exhaust();
 }
 
 void UnitBuilder::conditional_exit(std::uint32_t native, FixupKind kind,
 				   std::uint32_t index, std::uint64_t target) noexcept
 {
 	if (cold_exit_count_ == cold_exits_.size()) {
-		failed_ = true;
+		exhaust();
 		return;
 	}
 	const auto word = emit_forward(native, kind);
@@ -359,9 +361,12 @@ void UnitBuilder::back_edge(std::uint32_t inverse, FixupKind kind,
 			    std::uint32_t index,
 			    std::uint32_t target_index) noexcept
 {
-	if (target_index > index || index >= length_ ||
-	    back_edge_test_count_ == back_edge_tests_.size()) {
+	if (target_index > index || index >= length_) {
 		failed_ = true;
+		return;
+	}
+	if (back_edge_test_count_ == back_edge_tests_.size()) {
+		exhaust();
 		return;
 	}
 	const auto skip = emit_forward(inverse, kind);
@@ -379,7 +384,7 @@ void UnitBuilder::back_edge(std::uint32_t inverse, FixupKind kind,
 	if (!fixups_.add({.word = static_cast<std::uint16_t>(word),
 			  .kind = FixupKind::branch26, .external = false,
 			  .target = word_of_[target_index]}))
-		failed_ = true;
+		exhaust();
 	bind_forward(skip);
 }
 
@@ -402,7 +407,7 @@ void UnitBuilder::finish() noexcept
 	const auto stub = count_;
 	if (!fixups_.add({.word = 1, .kind = FixupKind::test14, .external = false,
 			  .target = static_cast<std::uint32_t>(stub)})) {
-		failed_ = true;
+		exhaust();
 		return;
 	}
 	/* The entry test: a unit that computes in floating point needs the
@@ -420,7 +425,7 @@ void UnitBuilder::finish() noexcept
 		if (!fixups_.add({.word = charge_words + 1,
 				  .kind = FixupKind::test14, .external = false,
 				  .target = static_cast<std::uint32_t>(stub)})) {
-			failed_ = true;
+			exhaust();
 			return;
 		}
 	}
@@ -465,7 +470,7 @@ void UnitBuilder::finish() noexcept
 		if (!fixups_.add({.word = static_cast<std::uint16_t>(word),
 				  .kind = FixupKind::branch26, .external = true,
 				  .target = thunk_memory_slow_offset()}))
-			failed_ = true;
+			exhaust();
 		sites_[site_count_++] = site;
 	}
 }

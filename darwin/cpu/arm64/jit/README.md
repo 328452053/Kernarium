@@ -51,7 +51,9 @@ min(cap, budget / executors), where the cap is 256 MiB unless a lower one is
 configured; a budget beyond the executors' caps is not allocated, and no
 translation is shared between executors
 ([history](../../../../docs/optimization-history.md#jit-cold-code-per-process)).
-The compile arena (64 KiB)
+The compile arena (64 KiB; a v2 executor's is smaller by what its runtime
+context has grown past the bytes the budgets were derived with, so the context
+is paid from it and no budget moves)
 and the link tables are charged to each executor's share, and a link record is
 funded for every 400 bytes of code arena, so the accounted budget does not
 change and the code arena takes what the link tables leave. Device preparation
@@ -129,15 +131,17 @@ published at the exit); otherwise it is entered only from the executor. A run th
 scratch registers cannot take is a block of one semantic instruction.
 `jit_compiler_exclusive_run.cpp` states what fuses.
 
-A CLREX ends its block, so the executor ends the vCPU's software reservation
-before the words after it run, and a fused run's end clears the monitor's key
+A CLREX ends its block (and a v2 unit), so the executor ends the vCPU's software
+reservation before the words after it run, and a fused run's end clears the monitor's key
 with its size. Both clear the evidence of a bound's cut as well, since the pair
 that ended there is not the one the cut ended.
 
 A software reservation ends at the first dispatch end that finds it older than
 four dispatches or 64 guest instructions (`jit_reservation_life.hpp`): a
 dispatch is one return to the executor, the one that ran the load-exclusive
-does not count, and a call or a return counts as the instructions it runs. The
+does not count, and a call or a return counts as the instructions it runs; a
+v2 unit's words before the exclusive it ends with count as a dispatch of their
+own, as when the exclusive was a block of its own. The
 bound clears the monitor and ends the registration, and nothing else: a fused
 run's side exit still leaves the reservation open, which the recursive lock's
 second store-exclusive needs. A store-exclusive that runs after the bound
@@ -185,8 +189,16 @@ An executor compiles A64 into the units of `v2/` where it can, which is the
 default; `DARWIN_UML_A64_JIT_BACKEND=legacy` is a diagnostics switch that makes
 it use the legacy backend alone, and any word but `v2` does the same. The units
 of v2 hold the integer and the floating-point and Advanced SIMD
-data-processing words, ADR, ADRP, the loads and stores (SIMD&FP, structure,
-ordered and atomic accesses and DC ZVA among them), the exclusive runs above,
+data-processing words (FJCVTZS with the correction of its flags on a host that
+needs one, and FCADD and FCMLA, among them), ADR, ADRP, the loads and stores
+(SIMD&FP, structure, ordered and atomic accesses and DC ZVA among them), the
+exclusive runs above
+and the exclusives no run fuses (a load-exclusive or store-exclusive, LDXP,
+STXP and, for a guest told of FEAT_LSE, CASP in every size and ordering, each
+its unit's last word: the unit leaves for the dispatcher, which runs the word
+once the unit's publication has ended; without LSE CASP is illegal at the
+word), CLREX (the software monitor's every field cleared, the unit's last
+word) and UDF (illegal at the word, nothing retired for it),
 CRC32 and CRC32C of every size on a host that has them, the barriers and
 the system registers of the thread pointer, the floating-point state and the
 flags (NZCV, one host word each way, since a unit's flags are the host's), DC CVAU, CVAC and CIVAC
@@ -202,13 +214,23 @@ the entry loop turns into a fault at the word), FEAT_MOPS (the prologue and the
 epilogue of CPY, CPYF and SET end their unit in the terminal exit of the legacy
 backend's helper, a prologue followed by the main stage and epilogue of its
 operation is one call of it, the main stage is no code, and the sequence is
-never split by the length of a unit), every HINT word (a NOP for a guest with none of the
+never split by the length of a unit), the host's own reads of the counter registers (CNTFRQ_EL0, CNTVCT_EL0 and,
+with FEAT_ECV, CNTVCTSS_EL0), DIT (its register forms and its immediate form
+need FEAT_DIT and keep PSTATE.DIT in a byte of the guest's state, the register
+holding it in bit 24), MSR DAIFSet and DAIFClr (illegal at the word, retiring
+nothing, where the guest's state says EL0 may not use them), the FEAT_FlagM and
+FlagM2 words (the host's own, with the flags the host's; AXFLAG and XAFLAG
+need both features, as the guest is told of FlagM2 only with FlagM), the
+FEAT_CSSC words
+(the host's own with the extension; without it, integer sequences that touch
+no vector register and leave the flags as they were), every HINT word (a
+NOP for a guest with none of the
 extensions they belong to, as the legacy backend lowers them), the prefetches
 PRFM and PRFUM in the forms it lowers (a NOP too), and the branches. A unit is a superblock of at most 64
 instructions: it goes on past a conditional branch, up to the sixth, and ends
 after B, BL, BR, BLR, RET, a conditional branch that is always taken, a write
-to FPCR (the mode its following words run in), SVC, BRK, IC IVAU and a FEAT_MOPS
-prologue or epilogue, a word it does
+to FPCR (the mode its following words run in), SVC, BRK, IC IVAU, a FEAT_MOPS
+prologue or epilogue, an exclusive no run fuses, CLREX and UDF, a word it does
 not lower and the end of the fetched words. The taken side of a forward conditional is a
 linked exit refunding what the unit did not run; a branch to an earlier
 instruction of the unit is a back-edge that charges the passes it repeats and
@@ -223,7 +245,7 @@ probe misses first asks whether its span leaves its page: if it does, its
 accesses run again
 behind probes of their own, in program order, each with its own stub, and the
 unit goes on after the run; a unit with no room for that cold path, in words,
-fixups or stubs (a unit holds records for 64 stubs, which the table of every
+fixups or stubs (a unit holds records for 128 stubs, which the table of every
 executor holds at least once), leaves the run's miss to its stub, which hands
 the first access to the helper, and is placed all the same. The dispatcher
 links a unit's direct exits to the units they lead to, patching only `nop` to
@@ -244,10 +266,16 @@ with them when the guest's pair is installed and the AArch32 engine's Standard
 mode (`CpuState::a32_fp_standard`) is not, so a dispatch that begins at a unit
 with no SIMD&FP word does not leave the next unit that needs them; a unit
 that needs the environment starts the guest's over the Standard mode.
-A change to guest code
+A unit that overflows the builder it is lowered into (its words, fixups or
+records of stubs; a word a lowering refuses is no overflow) is lowered again
+from the first half of its words, and from the first half of those, down to one
+word, at most six times; the words after the prefix are the next units, and a
+builder that holds not even one word hands the word to the legacy backend. A change to guest code
 retires the units it touches and takes back the links to them; a full table
-of units, or of the records of its stubs, recycles the cache when the next
-unit is compiled, and a full table of links at the next dispatch, each before any unit is entered. A
+of units, or of the records of its stubs, or a full arena, recycles the cache
+once when the next unit is compiled and the unit is placed again (one still not
+placed is the legacy backend's), and a full table of links at the next
+dispatch, each before any unit is entered. A
 load or store probes the TLB inline; a miss refills and resumes in the unit,
 an access that itself crosses a page end or faults takes the legacy terminal
 helper. The refill is C++ and

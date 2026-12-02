@@ -9,7 +9,6 @@
  */
 #include "arm64_jit_v2_rows.hpp"
 
-#include "cpu/arm64/detail/floating_complex.hpp"
 #include "cpu/arm64/floating_controls.hpp"
 #include "cpu/arm64/jit/jit_semantic_memory.hpp"
 #include "cpu/arm64/jit/v2/v2_compiler.hpp"
@@ -283,39 +282,32 @@ void vectors_and_the_fp_environment_survive_a_refill_and_a_terminal()
 	require(runs.v2_warm.v2_counts.terminals == 1);
 }
 
-/* A word the legacy backend runs ends the unit before it, and the legacy
- * block that begins there runs to its end: the registers and the environment
- * pass between the two. */
-void a_unit_ends_before_a_floating_point_word_it_does_not_lower()
+/* A word v2 does not lower ends the unit before it, and the dispatcher hands
+ * the word to the legacy backend, which reports it: the unit's floating-point
+ * results and flags are the guest's when it does. */
+void a_unit_ends_before_a_word_it_does_not_lower()
 {
 	const std::vector<std::uint32_t> words{
 		0x1e62'2820,  // fadd d0, d1, d2
-		0x1e7e'0001,  // fjcvtzs w1, d0         (the legacy backend's)
+		0xd440'0000,  // hlt #0                 (the legacy backend's)
 		0x1e62'0820,  // fmul d0, d1, d2
 		svc,
 	};
 	const auto cpu = fp_state(1U << 24);
 	const auto runs = twice(words, cpu);
 	const auto &result = runs.v2_cold;
-	require(result.event == Event::system_call);
+	require(result.event == Event::illegal_instruction);
+	require(result.cpu.pc == code_base + 4U);
+	require(result.executed == 1U);
 	require(result.v2_counts.guest_instructions == 1);
 	require(result.v2_counts.units == 1);
 	require(result.v2_counts.refused == 0);
 }
 
-/* FJCVTZS, FCADD and FCMLA: the legacy backend translates them with more
- * than their registers renamed, which v2 does not do yet. */
-[[nodiscard]] bool left_to_the_legacy_backend_by_design(std::uint32_t word)
-{
-	return (word & 0xffff'fc00U) == 0x1e7e'0000U ||
-	       uml::cpu::arm64::detail::decode_floating_complex(word).recognized;
-}
-
 /* The decision of v2 is the legacy backend's: over words made by changing a
  * few bits of the words of every class, and over words of the class at
  * random, on each profile, v2 lowers a word only when the legacy backend
- * translates it, and the legacy backend translates no word that v2 refuses
- * but for those it leaves to it by design. */
+ * translates it, and the legacy backend translates no word that v2 refuses. */
 void the_lowering_decision_is_the_legacy_backends_over_the_class()
 {
 	std::uint64_t seed = 0x2545'f491'4f6c'dd1dULL;
@@ -327,7 +319,6 @@ void the_lowering_decision_is_the_legacy_backends_over_the_class()
 	};
 	std::size_t lowered = 0;
 	std::size_t refused = 0;
-	std::size_t by_design = 0;
 	const auto check = [&](std::uint32_t word) {
 		const auto form = v2::decode_fp(word, uml::cpu::host_capabilities());
 		require(v2::lowers(word) == form.has_value());
@@ -338,11 +329,9 @@ void the_lowering_decision_is_the_legacy_backends_over_the_class()
 			require(legacy.translated);
 			++lowered;
 		} else {
-			const bool design = left_to_the_legacy_backend_by_design(word);
-			if (legacy.translated && !design)
+			if (legacy.translated)
 				std::fprintf(stderr, "legacy lowers %08x, v2 does not\n", word);
-			require(!legacy.translated || design);
-			by_design += legacy.translated;
+			require(!legacy.translated);
 			++refused;
 		}
 	};
@@ -377,7 +366,7 @@ void the_lowering_decision_is_the_legacy_backends_over_the_class()
 				require(legacy_translation(word).translated);
 			}
 	}
-	require(lowered != 0 && refused != 0 && by_design != 0);
+	require(lowered != 0 && refused != 0);
 }
 
 
@@ -1782,7 +1771,7 @@ int main(int argc, char **argv)
 	ROW(general_registers_of_the_words_follow_the_guest_map);
 	ROW(enabled_floating_point_traps_leave_the_words_to_the_legacy_backend);
 	ROW(vectors_and_the_fp_environment_survive_a_refill_and_a_terminal);
-	ROW(a_unit_ends_before_a_floating_point_word_it_does_not_lower);
+	ROW(a_unit_ends_before_a_word_it_does_not_lower);
 	ROW(every_simd_and_fp_access_form_matches_the_legacy_backend);
 	ROW(simd_accesses_across_a_page_end_are_the_legacy_backends);
 	ROW(a_misaligned_sp_is_the_alignment_fault_for_every_simd_form);
