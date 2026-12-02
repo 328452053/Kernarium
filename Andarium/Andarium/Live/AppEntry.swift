@@ -503,7 +503,9 @@ struct AppEntry {
             idiom: idiom, hasHaptics: DeviceHaptics.isAvailable,
             hasCompass: MotionSensors().compassAvailable, hasCamera: (camera ?? .system).hasCamera,
             memoryEntitlements: entitlements,
-            supportsPictureInPicture: GuestPictureInPicture.isSupported
+            supportsPictureInPicture: GuestPictureInPicture.isSupported,
+            // The iPad app on a Vision Pro has the iPad's idiom and no Pencil.
+            isiOSAppOnVision: IPadAppHost.system.isiOSAppOnVision
         )
     }
 

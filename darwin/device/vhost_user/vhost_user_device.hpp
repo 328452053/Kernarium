@@ -244,6 +244,13 @@ public:
     }
     virtual void reset() noexcept = 0;
     virtual void prepareReset() noexcept {}
+    /* The guest enables a ring it had disabled, before any buffer on it is
+     * served: the resume of a suspend, or a driver that probes again, neither
+     * of which resets the device. What the device queued for a ring the guest
+     * was not reading is stale by then, and a guest that slept keeps the state
+     * it held. A device that must lead with a known state, as the stylus
+     * leads with its neutral report, restores it here. */
+    virtual void ringEnabledAgain(std::uint32_t /* queueIndex */) noexcept {}
     /* Whether a request buffer on a disabled ring stays there until the ring
      * is enabled again, rather than being completed empty at once. A guest
      * suspends by disabling its rings and sends nothing after, so a device

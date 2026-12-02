@@ -444,6 +444,15 @@ uml_add_tooling_test(
     LABELS android
     TIMEOUT 120)
 
+# The boot-home runner without a guest: the reading of the event log and of `ps`, the judgements of
+# the steps against scripted guests that differ one way at a time, and the topics it qualifies.
+uml_add_tooling_test(
+    NAME android17-boot-home-runner
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_boot_home_runner.py
+    LABELS android
+    TIMEOUT 120)
+
 # The compass runner without a guest: the wire against the golden frames (the
 # magnetic field records and the 20-byte "ANC3" frame), the oracle of the four
 # mounts and the compass points, the parsers of what the guest prints, its host
