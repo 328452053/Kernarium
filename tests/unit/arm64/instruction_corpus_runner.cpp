@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
  * Runs the generated A64 instruction corpus through the production gadget
- * and JIT engines in one process. tests/unit/arm64/corpus/README.md owns the
- * pack format and the named validator relations; tools/arm64-tests/
- * build-unit-corpus.py defines the state fields, option bits and fills.
+ * and JIT engines in one process. tools/arm64-tests/build-unit-corpus.py
+ * (encode_pack) owns the pack format, the state fields, option bits and fills;
+ * relation_for below owns the named validator relations;
+ * tests/unit/arm64/corpus/README.md is the entry point.
  *
  * The jit-v2 lane exists only in the diagnostics build of this runner
  * (UML_JIT_RUNTIME_DIAGNOSTICS): its v2 engine is an executor the lane owns
