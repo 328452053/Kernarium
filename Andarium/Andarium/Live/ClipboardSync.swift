@@ -31,11 +31,22 @@ final class SystemPasteboard: ClipboardPasteboard {
     var numberOfItems: Int { pasteboard.numberOfItems }
     var hasStrings: Bool { pasteboard.hasStrings }
 
+    /// Item zero only: the first item is the copy, and another item's text was never meant for Android.
     func readText() -> ClipboardFrame.Body? {
-        guard let plain = pasteboard.string else { return nil }
-        let html = pasteboard.data(forPasteboardType: UTType.html.identifier, inItemSet: IndexSet(integer: 0))?
+        let zero = IndexSet(integer: 0)
+        guard let types = pasteboard.types(forItemSet: zero)?.first,
+            let textType = types.first(where: { UTType($0)?.conforms(to: .plainText) == true }),
+            let plain = pasteboard.values(forPasteboardType: textType, inItemSet: zero)?.first.flatMap(Self.text)
+        else { return nil }
+        let html = pasteboard.data(forPasteboardType: UTType.html.identifier, inItemSet: zero)?
             .first.flatMap { String(data: $0, encoding: .utf8) }
         return ClipboardFrame.Body(plain: plain, html: html)
+    }
+
+    private static func text(_ value: Any) -> String? {
+        if let text = value as? String { return text }
+        if let data = value as? Data { return String(data: data, encoding: .utf8) ?? String(data: data, encoding: .utf16) }
+        return nil
     }
 
     /// One item, the plain text and the HTML if there is one, replacing what was there.

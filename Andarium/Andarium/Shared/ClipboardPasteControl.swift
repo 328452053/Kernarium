@@ -18,7 +18,8 @@ protocol ClipboardPasting: AnyObject {
 }
 
 /// The load of one tap of the Paste control: the plain text of the first
-/// provider that has some, and its HTML where it has that too. This is the one
+/// provider (item zero), and its HTML where it has that too; a copy whose first
+/// item has no text has nothing to paste, whatever its other items hold. This is the one
 /// place the device's pasteboard content is read for the control, and iOS
 /// shows no prompt for it because the person tapped the system's control.
 /// `done` is called once, on the main actor, unless the load was cancelled,
@@ -31,7 +32,7 @@ final class ClipboardPasteLoad {
     private var finished = false
 
     func start(providers: [NSItemProvider], done: @escaping @MainActor (ClipboardFrame.Body?) -> Void) {
-        guard let provider = providers.first(where: { $0.canLoadObject(ofClass: NSString.self) }) else {
+        guard let provider = providers.first, provider.canLoadObject(ofClass: NSString.self) else {
             finish(nil, done)
             return
         }

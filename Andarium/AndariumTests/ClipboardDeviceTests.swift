@@ -73,6 +73,19 @@ struct ClipboardDeviceTests {
         #expect(gone, "the item outlived its expiry")
     }
 
+    @Test func onlyItemZeroIsRead() throws {
+        let pasteboard = try privatePasteboard()
+        defer { UIPasteboard.remove(withName: pasteboard.name) }
+        let device = SystemPasteboard(pasteboard)
+        let text = UTType.utf8PlainText.identifier
+        let image = UTType.png.identifier
+        pasteboard.setItems([[image: Data([1, 2, 3])], [text: "the second item"]], options: [:])
+        #expect(device.hasStrings, "the pasteboard does hold text, in its second item")
+        #expect(device.readText() == nil, "the text of another item was read")
+        pasteboard.setItems([[text: "the first item"], [text: "the second item"]], options: [:])
+        #expect(device.readText() == ClipboardFrame.Body(plain: "the first item"))
+    }
+
     // MARK: The Paste control's load
 
     private func provider(text: String? = nil, html: String? = nil) -> NSItemProvider {
@@ -105,9 +118,10 @@ struct ClipboardDeviceTests {
         #expect(body == .some(ClipboardFrame.Body(plain: "plain text", html: "<p>plain text</p>")))
     }
 
-    @Test func theFirstProviderThatHasTextIsTheOneRead() async {
-        let body = await load([provider(), provider(text: "second"), provider(text: "third")])
-        #expect(body == .some(ClipboardFrame.Body(plain: "second")))
+    @Test func onlyTheFirstProviderIsRead() async {
+        #expect(await load([provider(text: "first"), provider(text: "second")]) == .some(ClipboardFrame.Body(plain: "first")))
+        // Another item's text was never meant for Android.
+        #expect(await load([provider(), provider(text: "second"), provider(text: "third")]) == .some(nil))
     }
 
     @Test func providersWithNoTextGiveNothingToPaste() async {
