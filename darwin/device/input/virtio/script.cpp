@@ -217,6 +217,16 @@ bool Compiler::pen(
         error = "the script holds more than the limit of steps";
         return false;
     }
+    /* The last sample's time, before it is rounded or added to the line's: a
+     * rate this slow puts it past what a 64-bit count of microseconds holds. */
+    if (pen.hertz > 0.0) {
+        const double endMilliseconds = static_cast<double>(at) / 1000.0 +
+            static_cast<double>(pen.count - 1) * 1000.0 / pen.hertz;
+        if (!(endMilliseconds <= maximumMilliseconds)) {
+            error = "the samples run past the limit of the script's time";
+            return false;
+        }
+    }
     const double toX = pen.hasTarget ? pen.toX : pen.x;
     const double toY = pen.hasTarget ? pen.toY : pen.y;
     for (std::size_t index = 0; index < pen.count; ++index) {

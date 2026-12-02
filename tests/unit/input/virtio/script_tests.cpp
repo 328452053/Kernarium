@@ -202,7 +202,7 @@ void aMarkIsAStepWithTextAndNoEvents()
 
 void theCompilerNamesTheLineAndTheReasonOfWhatItRefuses()
 {
-    const std::array<std::pair<const char*, const char*>, 24> cases {{
+    const std::array<std::pair<const char*, const char*>, 28> cases {{
         {"x pen hover 1 1", "line 1: a line begins with its time"},
         {"-1 pen hover 1 1", "line 1: a line begins with its time"},
         {"0", "line 1: a line begins with its time"},
@@ -227,6 +227,16 @@ void theCompilerNamesTheLineAndTheReasonOfWhatItRefuses()
         {"0 finger 0 down 1 1\n1 finger 0 down 2 2", "line 2: the slot is down already"},
         {"5 pen hover 1 1\n4 pen hover 1 1", "line 2: the time goes backwards"},
         {"0 finger 0 down 1 99999", "line 1: a finger position"},
+        // A rate so slow that the samples leave the script's hour, or the
+        // count of microseconds, however few they are.
+        {"0 pen hover 1 1 to=2,2 count=2 hz=0.000001",
+         "line 1: the samples run past the limit"},
+        {"0 pen hover 1 1 to=2,2 count=2 hz=1e-300",
+         "line 1: the samples run past the limit"},
+        {"3599999 pen hover 1 1 to=2,2 count=3 hz=1",
+         "line 1: the samples run past the limit"},
+        {"3599000 pen hover 1 1 to=2,2 count=3 hz=1e-5",
+         "line 1: the samples run past the limit"},
     }};
     for (const auto& [text, expected] : cases) {
         const std::string error = refused(text);

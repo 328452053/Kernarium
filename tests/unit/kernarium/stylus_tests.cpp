@@ -137,15 +137,52 @@ void aSamplesFlagsAreTheEncodersBooleans()
 
 void theValuesCrossUnchanged()
 {
-    const auto given = sample(KERNARIUM_RUNTIME_STYLUS_IN_RANGE);
-    const auto converted = sampleOf(&given);
-    require(converted.has_value());
-    require(converted->x == given.x && converted->y == given.y);
-    require(converted->force == given.force);
-    require(converted->altitude == given.altitude);
-    require(converted->azimuthX == given.azimuth_x &&
-            converted->azimuthY == given.azimuth_y);
-    require(converted->distance == given.distance);
+    const auto hover = sample(KERNARIUM_RUNTIME_STYLUS_IN_RANGE);
+    const auto hovering = sampleOf(&hover);
+    require(hovering.has_value());
+    require(hovering->x == hover.x && hovering->y == hover.y);
+    require(hovering->altitude == hover.altitude);
+    require(hovering->azimuthX == hover.azimuth_x &&
+            hovering->azimuthY == hover.azimuth_y);
+    require(hovering->distance == hover.distance);
+    const auto touch = sample(
+        KERNARIUM_RUNTIME_STYLUS_IN_RANGE | KERNARIUM_RUNTIME_STYLUS_CONTACT);
+    const auto touching = sampleOf(&touch);
+    require(touching.has_value());
+    require(touching->force == touch.force);
+}
+
+/* The contract leaves `force` unset for a sample that reports none or does not
+ * touch, and `distance` unset for one that does not hover: the adapter must
+ * not read them, so whatever they hold, the sample says zero. */
+void aFieldTheContractLeavesUnsetIsNotRead()
+{
+    const std::array<std::uint32_t, 4> withoutForce {
+        KERNARIUM_RUNTIME_STYLUS_IN_RANGE | KERNARIUM_RUNTIME_STYLUS_CONTACT |
+            KERNARIUM_RUNTIME_STYLUS_NO_FORCE,
+        KERNARIUM_RUNTIME_STYLUS_CONTACT | KERNARIUM_RUNTIME_STYLUS_NO_FORCE,
+        KERNARIUM_RUNTIME_STYLUS_IN_RANGE,
+        0U};
+    for (const auto flags : withoutForce) {
+        auto given = sample(flags);
+        given.force = 0.75;
+        const auto got = sampleOf(&given);
+        require(got.has_value() && got->force == 0.0);
+    }
+    const std::array<std::uint32_t, 3> notHovering {
+        KERNARIUM_RUNTIME_STYLUS_IN_RANGE | KERNARIUM_RUNTIME_STYLUS_CONTACT,
+        KERNARIUM_RUNTIME_STYLUS_CONTACT, 0U};
+    for (const auto flags : notHovering) {
+        auto given = sample(flags);
+        given.distance = 0.75;
+        const auto got = sampleOf(&given);
+        require(got.has_value() && got->distance == 0.0);
+    }
+    /* A contact that reports force keeps it, and a hover its distance. */
+    const auto contact = sample(KERNARIUM_RUNTIME_STYLUS_CONTACT);
+    require(sampleOf(&contact)->force == contact.force);
+    const auto hover = sample(KERNARIUM_RUNTIME_STYLUS_IN_RANGE);
+    require(sampleOf(&hover)->distance == hover.distance);
 }
 
 void aNullSampleAndASmallOneAreIgnored()
@@ -195,7 +232,7 @@ void aSampleBecomesTheGuestsReport()
 
 int main()
 {
-    static const std::array<uml::testing::NamedTest, 8> tests {{
+    static const std::array<uml::testing::NamedTest, 9> tests {{
         {"a-request-that-states-nothing-gets-no-stylus",
          aRequestThatStatesNothingGetsNoStylus},
         {"any-nonzero-word-asks-for-the-stylus", anyNonzeroWordAsksForTheStylus},
@@ -206,6 +243,8 @@ int main()
         {"a-samples-flags-are-the-encoders-booleans",
          aSamplesFlagsAreTheEncodersBooleans},
         {"the-values-cross-unchanged", theValuesCrossUnchanged},
+        {"a-field-the-contract-leaves-unset-is-not-read",
+         aFieldTheContractLeavesUnsetIsNotRead},
         {"a-null-sample-and-a-small-one-are-ignored",
          aNullSampleAndASmallOneAreIgnored},
         {"a-sample-becomes-the-guests-report", aSampleBecomesTheGuestsReport},

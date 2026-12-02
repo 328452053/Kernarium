@@ -305,6 +305,38 @@ void aHoverReportIsElevenEventsInOrder()
         encodeStylus(far), {1, 0, 0, 1, 5, 6, 0, rawTilt45, 0, 1000});
 }
 
+// The codes on the wire are the guest kernel's (input-event-codes.h), written
+// out here as numbers so that a change to a protocol constant is seen.
+void theCodesOnTheWireAreTheLinuxCodes()
+{
+    const auto report = encodeStylus(contactAt(100, 200, 1.0));
+    require(report.has_value());
+    struct Wire final {
+        std::uint16_t type;
+        std::uint16_t code;
+    };
+    // EV_KEY 1, EV_ABS 3, EV_SYN 0.
+    constexpr std::array<Wire, 11> expected {{
+        {1, 0x140}, // BTN_TOOL_PEN
+        {1, 0x141}, // BTN_TOOL_RUBBER
+        {1, 0x14a}, // BTN_TOUCH
+        {1, 0x14b}, // BTN_STYLUS
+        {3, 0x00},  // ABS_X
+        {3, 0x01},  // ABS_Y
+        {3, 0x18},  // ABS_PRESSURE
+        {3, 0x1a},  // ABS_TILT_X
+        {3, 0x1b},  // ABS_TILT_Y
+        {3, 0x19},  // ABS_DISTANCE
+        {0, 0x00},  // SYN_REPORT
+    }};
+    const auto events = report->span();
+    require(events.size() == expected.size());
+    for (std::size_t index = 0; index < expected.size(); ++index) {
+        require(events[index].type == expected[index].type);
+        require(events[index].code == expected[index].code);
+    }
+}
+
 void aContactReportCarriesThePressureAndNoDistance()
 {
     auto touching = contactAt(32767, 0, 1.0);
@@ -1087,13 +1119,15 @@ void anEveryStreamOfRandomSamplesKeepsTheInvariantThroughOverflows()
 
 int main(int argc, char** argv)
 {
-    static const std::array<uml::testing::NamedTest, 30> tests {{
+    static const std::array<uml::testing::NamedTest, 31> tests {{
         {"the-stylus-is-a-direct-tablet-with-signed-tilt-and-hover-ranges",
          theStylusIsADirectTabletWithSignedTiltAndHoverRanges},
         {"the-other-devices-have-no-stylus-and-only-the-touchscreen-is-direct",
          theOtherDevicesHaveNoStylusAndOnlyTheTouchscreenIsDirect},
         {"a-hover-report-is-eleven-events-in-order",
          aHoverReportIsElevenEventsInOrder},
+        {"the-codes-on-the-wire-are-the-linux-codes",
+         theCodesOnTheWireAreTheLinuxCodes},
         {"a-contact-report-carries-the-pressure-and-no-distance",
          aContactReportCarriesThePressureAndNoDistance},
         {"an-out-of-range-sample-reports-no-tool-touch-pressure-or-distance",

@@ -675,6 +675,12 @@ PreparedArguments prepare_host_arguments(
 				throw std::invalid_argument(
 					"--input-script requires a path");
 			prepared.input_script = std::string(value);
+#else
+		} else if (
+			   argument == "--input-script" || valued("--input-script=")) {
+			throw std::invalid_argument(
+				"--input-script belongs to the test launchers; this "
+				"launcher has no scripted input");
 #endif
 		} else if (valued("--camera=")) {
 			if (value == "none")
