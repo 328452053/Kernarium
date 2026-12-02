@@ -21,12 +21,14 @@ helper that skips the wizard, and reads what Android's own event log and `ps` sa
   within half a second of its time alone;
 - the boot after that, with the 32-bit package installed: the 32-bit zygote runs and the probe still reports;
 - each of these starts from a boot with no 32-bit package and no 32-bit zygote: a 32-bit WebView in the first 32-bit
-  application (its 32-bit relro process ran, with no relro error); an install while a 64-bit application cold-starts;
+  application (the 32-bit relro file exists and is not empty, with no relro error, also when the launch raced the
+  package preloader); an install while a 64-bit application cold-starts;
   two 32-bit applications installed back to back; a dual-ABI application installed with `--abi armeabi-v7a`; a
   foreground activity of the first 32-bit application with the USAP pool enabled; and, after a restart of the framework
   (`stop` and `start`, or the watchdog's restart where the shell may not stop it), a 32-bit launch with a package
-  installed and a late install with none. The primary zygote's restart restarts the secondary too (`onrestart`), so
-  after a restart the 32-bit zygote may already run; the step then reports it and does not call the late start proven.
+  installed and a late install with none. The secondary zygote's restart restarts the primary (`onrestart restart
+  zygote` on `zygote_secondary`), not the reverse, but init may start the secondary again with its class after a
+  restart, so the 32-bit zygote may already run; the step then reports it and does not call the late start proven.
 
 Every wait has a deadline. The guest's launcher is stopped through its own process on any exit, and the guest is
 reached through the shared adb server, always named with `-s`. The 32-bit library needs `--clang` and `--lld`
@@ -90,6 +92,9 @@ USAP_PROPERTY = "persist.device_config.runtime_native.usap_pool_enabled"
 USAP_REREAD_SECONDS = 65
 FOREGROUND_ACTIVITY = "android.app.ListActivity"
 SETTINGS_ACTIVITY = "com.android.settings/.Settings"
+RELRO_FILE_32 = "/data/misc/shared_relro/libwebviewchromium32.relro"
+#: How long the 32-bit relro file may take to appear after the late start of the 32-bit zygote.
+RELRO_FILE_SECONDS = 30
 #: A WebView relro error: the loader's own error lines of a relro process that could not make its file, or that
 #: could not be started or heard from, and the update service's timeout.
 RELRO_ERRORS = re.compile(
@@ -199,7 +204,9 @@ def reboot(guest: Guest, boot_timeout: int) -> None:
         time.sleep(3)
         guest.connect()
         try:
-            if guest.adb_run("shell", "cat /proc/sys/kernel/random/boot_id", timeout=15).stdout.strip() not in ("", old) \
+            # An adb error text is not a boot id: the command's own exit status must be 0.
+            reply = guest.adb_run("shell", "cat /proc/sys/kernel/random/boot_id", timeout=15)
+            if reply.returncode == 0 and reply.stdout.strip() not in ("", old) \
                     and guest.adb_run("shell", "getprop sys.boot_completed", timeout=15).stdout.strip() == "1":
                 time.sleep(SETTLE_SECONDS)
                 return
@@ -534,15 +541,34 @@ def usap_foreground_launch(guest: Guest, apps: Apps) -> str:
         guest.adb_run("shell", f"am force-stop {probe.PACKAGE}", timeout=30)
 
 
+def relro_file_size(guest: Guest) -> int | None:
+    """The size of the 32-bit WebView relro file, or None while it does not exist. The shell user cannot list the
+    directory, so the file is stat'ed by name; any other failure (a permission error, no adb) is a Failure, not "absent"."""
+    reply = guest.adb_run("shell", f"stat -c %s {RELRO_FILE_32}", timeout=30)
+    text = reply.stdout.strip()
+    if reply.returncode == 0 and text.isdigit():
+        return int(text)
+    if "No such file" in text:
+        return None
+    raise Failure(f"could not stat {RELRO_FILE_32}: exit {reply.returncode}: {text[:200]}")
+
+
 def late_relro_ran(guest: Guest) -> str:
-    """The late start made the 32-bit WebView relro file: its process started and no relro error came with it."""
-    text = guest.log_text()
-    if "WebViewLoader-armeabi" not in text:
-        raise Failure("no 32-bit WebView relro process ran after the late start of the 32-bit zygote")
-    errors = [line.strip() for line in text.splitlines() if RELRO_ERRORS.search(line)]
+    """The late start made the 32-bit WebView relro file, also when the launch that started the zygote got there before
+    the package preloader: the file exists and is not empty (polled, as its process runs after the start), and the log
+    has no relro error."""
+    deadline = time.monotonic() + RELRO_FILE_SECONDS
+    size = relro_file_size(guest)
+    while not size and time.monotonic() < deadline:
+        time.sleep(3)
+        size = relro_file_size(guest)
+    if not size:
+        raise Failure(f"no 32-bit WebView relro file ({RELRO_FILE_32}) {RELRO_FILE_SECONDS} s after the late start of the "
+                      "32-bit zygote")
+    errors = [line.strip() for line in guest.log_text().splitlines() if RELRO_ERRORS.search(line)]
     if errors:
         raise Failure(f"WebView relro errors after the late start: {errors[:3]}")
-    return "the late start ran the 32-bit WebView relro process with no relro error"
+    return f"the late start made the 32-bit WebView relro file ({size} bytes), with no relro error"
 
 
 def two_apps_back_to_back(guest: Guest, apps: Apps) -> str:
@@ -594,15 +620,16 @@ def after_restart_with_package(guest: Guest, boot_timeout: int) -> str:
 
 def after_restart_without_package(guest: Guest, apps: Apps, boot_timeout: int) -> str:
     """Nothing 32-bit is installed when the framework restarts; a package installed afterwards launches within the
-    limit. The primary zygote's restart restarts the secondary (`onrestart restart zygote_secondary`), so the 32-bit
-    zygote may run after the restart; leaving it running is right, and the late start is proven by the steps from a boot.
+    limit. The secondary zygote's restart restarts the primary (`onrestart restart zygote` on `zygote_secondary`), not
+    the reverse, but init may start the secondary with its class after a restart, so the 32-bit zygote may run after
+    the restart; leaving it running is right, and the late start is proven by the steps from a boot.
     The step fails when init reports the secondary as restarting, and it names what ran."""
     reset_without_secondary(guest, boot_timeout)
     restarted = framework_restart(guest, boot_timeout)
     state = guest.prop("init.svc.zygote_secondary")
     if state not in ("stopped", "running"):
         raise Failure(f"init.svc.zygote_secondary is {state} after the restart of the framework")
-    ran = "the 32-bit zygote runs after the restart (init restarts it with the primary)" if state == "running" else \
+    ran = "the 32-bit zygote runs after the restart (init started it again)" if state == "running" else \
         "the 32-bit zygote does not run after the restart"
     install_package(guest, probe.PACKAGE, apps.getdents_apk)
     start = time.monotonic()
@@ -637,6 +664,8 @@ def run(options: argparse.Namespace, adb: str, private: pathlib.Path, report: Re
         report.run("a 32-bit application installed after that boot launches at once, with no restart of Android",
                    lambda: late_launch(guest, lambda: install_package(guest, probe.PACKAGE, apps.getdents_apk),
                                        lambda: getdents.run_probe(guest)))
+        report.run("the late start made the 32-bit WebView relro file, though the launch got there first",
+                   lambda: late_relro_ran(guest))
         report.run("its second cold launch works", lambda: cold_launch(guest, lambda: getdents.run_probe(guest)))
         report.run("a 32-bit WebView works in a second 32-bit application installed after the zygote started",
                    lambda: (install_package(guest, webview.PACKAGE, apps.webview_apk), run_webview_probe(guest))[1])
@@ -647,7 +676,8 @@ def run(options: argparse.Namespace, adb: str, private: pathlib.Path, report: Re
         report.run("a 32-bit WebView in the first 32-bit application launches at once",
                    lambda: late_launch(guest, lambda: install_package(guest, webview.PACKAGE, apps.webview_apk),
                                        lambda: run_webview_probe(guest)))
-        report.run("the late start made the 32-bit WebView relro file", lambda: late_relro_ran(guest))
+        report.run("the 32-bit WebView launch that raced the preloader ends with the relro file present",
+                   lambda: late_relro_ran(guest))
         report.run("a launch five seconds after the install takes under two seconds",
                    lambda: (reset_without_secondary(guest, timeout),
                             late_launch(guest, lambda: install_package(guest, probe.PACKAGE, apps.getdents_apk),

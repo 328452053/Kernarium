@@ -47,6 +47,9 @@ class FakeGuest:
         self._log = log
         self.boots = ["boot-1"]
         self.system_servers = ["604"]
+        self.sent: list[tuple[str, ...]] = []
+        #: The replies of `stat` on the 32-bit relro file, one per call; the last one repeats.
+        self.stat_replies = [done("2961408\n")]
 
     def boot_id(self) -> str:
         return self.boots[0]
@@ -70,6 +73,10 @@ class FakeGuest:
 
     def processes(self) -> list[str]:
         return self._zygotes
+
+    def adb_run(self, *arguments: str, timeout: float = 0) -> subprocess.CompletedProcess:
+        self.sent.append(arguments)
+        return self.stat_replies.pop(0) if len(self.stat_replies) > 1 else self.stat_replies[0]
 
 
 class ReadingTests(unittest.TestCase):
@@ -262,15 +269,46 @@ class ProcessParentTests(unittest.TestCase):
 
 
 class LateRelroTests(unittest.TestCase):
-    def test_the_relro_process_and_no_error_passes(self) -> None:
-        log = "I ActivityManager: Start proc 866:WebViewLoader-armeabi-v7a/1037 for service"
-        self.assertIn("32-bit WebView relro process", runner.late_relro_ran(FakeGuest(log=log)))
+    ABSENT = "stat: '/data/misc/shared_relro/libwebviewchromium32.relro': No such file or directory\n"
 
-    def test_no_relro_process_or_an_error_fails(self) -> None:
-        with self.assertRaisesRegex(runner.Failure, "no 32-bit WebView relro process"):
-            runner.late_relro_ran(FakeGuest(log=RELRO_VERBOSE))
+    def run_relro(self, replies: list[subprocess.CompletedProcess], log: str = "") -> str:
+        guest = FakeGuest(log=log)
+        guest.stat_replies = replies
+        with mock.patch.object(runner.time, "sleep"):
+            return runner.late_relro_ran(guest)
+
+    def test_a_relro_file_with_no_error_passes(self) -> None:
+        self.assertIn("2961408 bytes", self.run_relro([done("2961408\n")]))
+
+    def test_the_file_is_stat_ed_by_name_and_not_counted_from_the_log(self) -> None:
+        guest = FakeGuest(log="I ActivityManager: Start proc 866:WebViewLoader-armeabi-v7a/1037 for service")
+        guest.stat_replies = [done(self.ABSENT, 1)]
+        with mock.patch.object(runner.time, "sleep"), \
+                mock.patch.object(runner.time, "monotonic", side_effect=[0.0, 1.0, 100.0]), \
+                self.assertRaisesRegex(runner.Failure, "no 32-bit WebView relro file"):
+            runner.late_relro_ran(guest)
+        self.assertEqual(guest.sent[0], ("shell", f"stat -c %s {runner.RELRO_FILE_32}"))
+
+    def test_a_file_that_appears_while_polling_passes(self) -> None:
+        self.assertIn("1024 bytes", self.run_relro([done(self.ABSENT, 1), done(self.ABSENT, 1), done("1024\n")]))
+
+    def test_an_empty_file_does_not_count(self) -> None:
+        guest = FakeGuest()
+        guest.stat_replies = [done("0\n")]
+        with mock.patch.object(runner.time, "sleep"), \
+                mock.patch.object(runner.time, "monotonic", side_effect=[0.0, 1.0, 100.0]), \
+                self.assertRaisesRegex(runner.Failure, "no 32-bit WebView relro file"):
+            runner.late_relro_ran(guest)
+
+    def test_a_stat_that_failed_for_another_reason_is_not_an_absent_file(self) -> None:
+        with self.assertRaisesRegex(runner.Failure, "could not stat"):
+            self.run_relro([done("stat: '/data/misc/shared_relro/libwebviewchromium32.relro': Permission denied\n", 1)])
+        with self.assertRaisesRegex(runner.Failure, "could not stat"):
+            self.run_relro([done("error: no devices/emulators found\n", 1)])
+
+    def test_a_relro_error_fails_even_with_the_file(self) -> None:
         with self.assertRaisesRegex(runner.Failure, "relro errors after the late start"):
-            runner.late_relro_ran(FakeGuest(log="Start proc WebViewLoader-armeabi-v7a\n" + RELRO_FAILED))
+            self.run_relro([done("2961408\n")], log="Start proc WebViewLoader-armeabi-v7a\n" + RELRO_FAILED)
 
 
 class FrameworkRestartTests(unittest.TestCase):
@@ -328,6 +366,14 @@ class RebootTransportTests(unittest.TestCase):
         with mock.patch.object(runner.time, "sleep"):
             runner.reboot(guest, 600)
         self.assertGreaterEqual(guest.connects, 2)
+
+    def test_an_adb_error_with_a_failed_exit_is_not_a_new_boot_id(self) -> None:
+        guest = self.Guest()
+        guest.replies = [done("error: closed\n", 1), done("error: closed\n", 1), done("boot-2\n"), done("1\n")]
+        with mock.patch.object(runner.time, "sleep"):
+            runner.reboot(guest, 600)
+        shells = [a for a in guest.sent if a[0] == "shell"]
+        self.assertEqual(len(shells), 4)
 
     def test_a_guest_that_never_boots_again_fails_at_the_deadline(self) -> None:
         guest = self.Guest()
