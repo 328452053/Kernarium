@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Wed, 2 Dec 2026 20:02:38 +0000
+Date: Wed, 2 Dec 2026 20:10:22 +0000
 Subject: [PATCH] Clipboard: bridge the eligible foreground user in
  system_server
 
@@ -8,9 +8,9 @@ Subject: [PATCH] Clipboard: bridge the eligible foreground user in
  .../clipboardoverlay/ClipboardListener.java   |   2 +-
  .../server/clipboard/ClipboardService.java    |  70 +-
  .../KernariumClipboardEligibility.java        |  39 +
- .../clipboard/KernariumClipboardMonitor.java  | 760 ++++++++++++++++++
- .../clipboard/KernariumClipboardWire.java     | 193 +++++
- 5 files changed, 1060 insertions(+), 4 deletions(-)
+ .../clipboard/KernariumClipboardMonitor.java  | 763 ++++++++++++++++++
+ .../clipboard/KernariumClipboardWire.java     | 195 +++++
+ 5 files changed, 1065 insertions(+), 4 deletions(-)
  create mode 100644 services/core/java/com/android/server/clipboard/KernariumClipboardEligibility.java
  create mode 100644 services/core/java/com/android/server/clipboard/KernariumClipboardMonitor.java
  create mode 100644 services/core/java/com/android/server/clipboard/KernariumClipboardWire.java
@@ -220,10 +220,10 @@ index 0000000000000000000000000000000000000000..c2ace1bff74a719c87a4afc179467d97
 +}
 diff --git a/services/core/java/com/android/server/clipboard/KernariumClipboardMonitor.java b/services/core/java/com/android/server/clipboard/KernariumClipboardMonitor.java
 new file mode 100644
-index 0000000000000000000000000000000000000000..4bdf5f075116ec3410f696155dc5a13f08819f6c
+index 0000000000000000000000000000000000000000..e3c5b9a58ba2af4deeaa68bd48f539f17713d565
 --- /dev/null
 +++ b/services/core/java/com/android/server/clipboard/KernariumClipboardMonitor.java
-@@ -0,0 +1,760 @@
+@@ -0,0 +1,763 @@
 +// SPDX-License-Identifier: Apache-2.0
 +package com.android.server.clipboard;
 +
@@ -432,16 +432,16 @@ index 0000000000000000000000000000000000000000..4bdf5f075116ec3410f696155dc5a13f
 +        if (users.first != user || users.second != UserHandle.USER_NULL) {
 +            return SWITCHING;
 +        }
-+        if (mWindows.isKeyguardShowing()) {
-+            return LOCKED;
-+        }
++        boolean setupComplete;
 +        long callingIdentity = Binder.clearCallingIdentity();
 +        try {
-+            return Settings.Secure.getIntForUser(mContext.getContentResolver(),
-+                    Settings.Secure.USER_SETUP_COMPLETE, 0, user) == 1 ? ELIGIBLE : SETUP;
++            setupComplete = Settings.Secure.getIntForUser(mContext.getContentResolver(),
++                    Settings.Secure.USER_SETUP_COMPLETE, 0, user) == 1;
 +        } finally {
 +            Binder.restoreCallingIdentity(callingIdentity);
 +        }
++        // Read the volatile policy flag after the settings query.
++        return mWindows.isKeyguardShowing() ? LOCKED : setupComplete ? ELIGIBLE : SETUP;
 +    }
 +
 +    private int liveIfEligibleLocked() {
@@ -528,22 +528,25 @@ index 0000000000000000000000000000000000000000..4bdf5f075116ec3410f696155dc5a13f
 +    // R1, R3, R5, R9, R10. Only an eligible report constructs a body.
 +    private Frame report(Snapshot snapshot, int flags) {
 +        ClipData clip = snapshot.clip();
-+        int atBuild;
-+        synchronized (mLock) {
-+            atBuild = eligibilityAtUseLocked();
-+        }
 +        long sequence = snapshot.sequence();
 +        CharSequence plain = literalText(clip);
 +        String html = plain == null ? null : clip.getItemAt(0).getHtmlText();
 +        int plainBytes = -1;
 +        int htmlBytes = 0;
++        boolean unencodable = html != null && plain.length() == 0;
 +        if (snapshot.eligibility() == ELIGIBLE && plain != null
-+                && (html == null || plain.length() != 0) && withinUnits(plain, html)) {
++                && !unencodable && withinUnits(plain, html)) {
 +            plainBytes = utf8Bytes(plain);
 +            htmlBytes = html == null ? 0 : utf8Bytes(html);
++            // No literal UTF-8 representation exists for an unpaired UTF-16 surrogate.
++            unencodable = plainBytes < 0 || htmlBytes < 0;
 +        }
-+        boolean fits = plainBytes >= 0 && 4 + plainBytes + htmlBytes <= MAX_BODY;
-+        int clipState = html != null && plain.length() == 0 ? OTHER : clipState(clip);
++        boolean fits = plainBytes >= 0 && !unencodable && 4 + plainBytes + htmlBytes <= MAX_BODY;
++        int clipState = unencodable ? OTHER : clipState(clip);
++        int atBuild;
++        synchronized (mLock) {
++            atBuild = eligibilityAtUseLocked();
++        }
 +        int reason = 0;
 +        if (atBuild != ELIGIBLE || snapshot.eligibility() != ELIGIBLE) {
 +            reason = reason(atBuild != ELIGIBLE ? atBuild : snapshot.eligibility());
@@ -986,10 +989,10 @@ index 0000000000000000000000000000000000000000..4bdf5f075116ec3410f696155dc5a13f
 +}
 diff --git a/services/core/java/com/android/server/clipboard/KernariumClipboardWire.java b/services/core/java/com/android/server/clipboard/KernariumClipboardWire.java
 new file mode 100644
-index 0000000000000000000000000000000000000000..0fd2ecef7eaed28cb5e610e5bd94727e2f7bd806
+index 0000000000000000000000000000000000000000..54cc0bd8154e76467fee4ae1c3bc671c43b2a172
 --- /dev/null
 +++ b/services/core/java/com/android/server/clipboard/KernariumClipboardWire.java
-@@ -0,0 +1,193 @@
+@@ -0,0 +1,195 @@
 +// SPDX-License-Identifier: Apache-2.0
 +package com.android.server.clipboard;
 +
@@ -1123,7 +1126,7 @@ index 0000000000000000000000000000000000000000..0fd2ecef7eaed28cb5e610e5bd94727e
 +        return plain.length() <= MAX_UNITS && (html == null || html.length() <= MAX_UNITS - plain.length());
 +    }
 +
-+    /** Size without copying or encoding the clipboard text. Unpaired surrogates use U+FFFD. */
++    /** Size without copying or encoding the clipboard text, or -1 for invalid UTF-16. */
 +    static int utf8Bytes(CharSequence text) {
 +        int bytes = 0;
 +        for (int index = 0; index < text.length(); ++index) {
@@ -1136,6 +1139,8 @@ index 0000000000000000000000000000000000000000..0fd2ecef7eaed28cb5e610e5bd94727e
 +                    && Character.isLowSurrogate(text.charAt(index + 1))) {
 +                bytes += 4;
 +                ++index;
++            } else if (Character.isSurrogate(unit)) {
++                return -1;
 +            } else {
 +                bytes += 3;
 +            }
@@ -1160,7 +1165,7 @@ index 0000000000000000000000000000000000000000..0fd2ecef7eaed28cb5e610e5bd94727e
 +                    && Character.isLowSurrogate(text.charAt(index + 1))) {
 +                value = Character.toCodePoint((char) value, text.charAt(++index));
 +            } else if (Character.isSurrogate((char) value)) {
-+                value = 0xfffd;
++                throw new IllegalArgumentException("invalid UTF-16");
 +            }
 +            if (value <= 0x7f) {
 +                bytes.put((byte) value);

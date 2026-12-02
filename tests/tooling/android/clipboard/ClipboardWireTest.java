@@ -167,6 +167,8 @@ public final class ClipboardWireTest {
         Frame oversized = new Frame(SET, 0, EPOCH, SESSION, 1, 0, 0, 0, 0,
                 body("a".repeat(MAX_UNITS + 1), null));
         check(decodeSet(decode(bytes(oversized))).tooLarge(), "oversized SET must reach G9");
+        check(utf8Bytes("\ud800") == -1 && utf8Bytes("\udc00") == -1,
+                "unpaired UTF-16 must never be substituted into an outbound CLIP");
         System.out.println("PASS clipboard SET wire and UTF-16 caps");
     }
 
