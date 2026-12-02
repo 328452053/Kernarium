@@ -1,9 +1,15 @@
 {
-  "schema": 3,
+  "schema": 4,
   "debian_suite": "trixie",
   "debian_architecture": "amd64",
   "debian_snapshot": "20261125T023159Z",
   "debian_security_snapshot": "20261125T034457Z",
+  "debian_inrelease_sha256": {
+    "trixie": "bfacad4ca61899ce20d4a0d439f29339f66541561b67506364efb88e27dee870",
+    "trixie-updates": "03daeb15000adfa97cf4000e576b66ed1c0f663773a0f231daf634af3da872c7",
+    "trixie-backports": "245d39c0b6ef3afbda5e8c453551fe342293c0ee5ee8c7bb7661fba1113ae3f8",
+    "trixie-security": "0962c343fef66695f9f3ccf365389be26012f98095d578cb0cd7b4481c5ac0b2"
+  },
   "steam_installer_manifest": "steam_client_steamrt64",
   "steam_installer_manifest_version": "1794536281",
   "steam_installer_package": "steam_steamrt_steamrt64.zip.77d2f4ba16eb3e03e900484d817ad0754f628193",

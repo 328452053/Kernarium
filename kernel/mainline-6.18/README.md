@@ -72,6 +72,12 @@ hostfs, and kernel IP autoconfiguration are disabled; zswap allocates no pool
 until backing swap is active; Virtio vsock is built in (CID 2 to host, CID 1
 loopback). `guest-kernel-config` verifies these settings.
 
+The shared fragment enables `UHID`, `HIDRAW`, `INPUT_EVDEV`, `INPUT_UINPUT`,
+`HID_MICROSOFT`, `HID_PLAYSTATION`, `NEW_LEDS`, `LEDS_CLASS`,
+`LEDS_CLASS_MULTICOLOR`, and `INPUT_FF_MEMLESS`. The Linux overlay adds
+`NTSYNC` (providing `/dev/ntsync`) and `INPUT_JOYDEV` for both Linux slices.
+The pinned NTSYNC selftest's `wake_all` case expects descriptor 0 and fails, and the other ten pass.
+
 `build/build-kernel.sh --lockdep` applies `config/lockdep.fragment` for
 scratch lock-checking builds selected via
 `UML_MAINLINE_618_KERNEL_ARTIFACT_DIR`; never accept a lockdep build.
@@ -131,11 +137,12 @@ The LineageOS 24 (Android 17) kernel is this line's arm64 tree with
 (including `CONFIG_COMPAT` and `CONFIG_KUSER_HELPERS` for 4 KiB-aligned
 `armeabi-v7a`) and rejects
 [`config/android-forbidden-options.txt`](config/android-forbidden-options.txt).
+The Android product keeps NT synchronization disabled.
 The rootfs product is independently owned by
 [`../../android/lineage-24`](../../android/lineage-24/README.md).
 
 The overlay carries Android's 6.12 base options supported by `arch/um`, plus
-`HID_PLAYSTATION` and `HID_MICROSOFT` for the host game-controller UHID relay,
+`PLAYSTATION_FF` for the host game-controller UHID relay,
 and omits other ACK out-of-tree features (ashmem, dm-default-key, per-UID I/O
 stats, Binder RT-PI, wakeup reasons): `/dev/ashmem` is absent (`sys.use_memfd`
 must be set, including in recovery). Boot keeps RCU expedited until boot

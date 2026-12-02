@@ -263,7 +263,7 @@ def compose(system: dict, variant: str, release_id: str, repository: Path, outer
 
 
 def publish(candidate: Path, variant: str, release_id: str, release_root: Path,
-            repository: Path) -> Path:
+            repository: Path, *, kernel_descriptor: Path | None = None) -> Path:
     if variant not in release.VARIANTS:
         fail(f"unknown compression variant {variant!r}; the variants are {sorted(release.VARIANTS)}")
     if release.RELEASE_ID_RE.fullmatch(release_id) is None:
@@ -275,7 +275,7 @@ def publish(candidate: Path, variant: str, release_id: str, release_root: Path,
         fail("candidate must be a real directory")
     require_clean_inputs(repository)
     outer_revision = release_inputs.git(repository, "rev-parse", "HEAD").decode().strip()
-    tracked = release.tracked_identity(repository)
+    tracked = release.tracked_identity(repository, kernel_descriptor=kernel_descriptor)
 
     image_name = f"variants/{variant}/system.erofs"
     sums = check_candidate_sums(candidate, image_name)
@@ -312,7 +312,7 @@ def publish(candidate: Path, variant: str, release_id: str, release_root: Path,
                 image_sha256 if relative == "guest/system.erofs" else None))
         (staging / release.MANIFEST).write_text(
             json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-        release.verify_release(staging, repository)
+        release.verify_release(staging, repository, kernel_descriptor=kernel_descriptor)
         os.replace(staging, destination)
         temporary_parent.rmdir()
     except BaseException:
@@ -332,11 +332,12 @@ def main(argv: list[str] | None = None) -> int:
                              "(default: <repository>/.build/deckarium/candidates)")
     parser.add_argument("--repository", type=Path, default=release.REPOSITORY,
                         help="the Git work tree the image was built from (default: this one)")
+    parser.add_argument("--kernel-descriptor", type=Path, help="descriptor of the x86-64 kernel candidate")
     arguments = parser.parse_args(argv)
     repository = arguments.repository.resolve()
     release_root = arguments.release_root or repository / ".build/deckarium/candidates"
     destination = publish(arguments.candidate.resolve(), arguments.variant, arguments.release_id,
-                          release_root, repository)
+                          release_root, repository, kernel_descriptor=arguments.kernel_descriptor)
     print(f"published Deckarium image release: {destination}")
     return 0
 

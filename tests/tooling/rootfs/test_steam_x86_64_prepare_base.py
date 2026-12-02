@@ -31,6 +31,10 @@ HOST_NAMESERVER = "nameserver 192.0.2.53"
 SOURCES = ["deb [check-valid-until=no] http://snapshot.test/debian/ trixie main",
            "deb [check-valid-until=no] http://snapshot.test/debian-security/ trixie-security main",
            "deb [check-valid-until=no] http://snapshot.test/debian/ trixie-backports main"]
+INDEX_NAME = "snapshot.test_debian_dists_trixie_InRelease"
+INDEX_CONTENT = b"pinned index\n"
+EXTRA_INRELEASE = "extra.test_debian_dists_trixie_InRelease"
+EXTRA_RELEASE = "extra.test_debian_dists_trixie_Release"
 # What the base root must provide, as the script's own check lists it.
 COMMANDS = ("agetty blkid e2fsck getent ldconfig ldd locale-gen mkfs.ext4 mount mountpoint passwd pgrep "
             "python3 runuser sudo systemctl timeout udevadm useradd usermod").split()
@@ -49,9 +53,21 @@ done
 exec "$REAL_TAR" "$@"
 """,
     "mmdebstrap": """#!/bin/sh
-for argument; do printf 'arg:%s\\n' "$argument"; done >> "$STUB_LOG"
+for argument; do
+  printf 'arg:%s\\n' "$argument"
+  case "$argument" in
+    --setup-hook=*) setup_hook=${argument#*=} ;;
+    --skip=update) skip_update=1 ;;
+  esac
+done >> "$STUB_LOG"
 while [ "$1" != trixie ]; do shift; done
 target=$2
+[ "$skip_update" = 1 ] || exit 98
+mkdir -p "$target"
+if [ -n "$setup_hook" ]; then
+  MMDEBSTRAP_APT_CONFIG=/dev/null STUB_PHASE=base sh -ec "$setup_hook" sh "$target" || exit "$?"
+fi
+echo 'install base' >> "$STUB_LOG"
 mkdir -p "$target/etc" "$target/usr/bin" "$target/usr/sbin" "$target/proc" "$target/dev"
 for name in $STUB_COMMANDS; do
   [ "$name" = "$STUB_OMIT" ] && continue
@@ -61,6 +77,27 @@ done
 case "$STUB_RESOLV" in
 dangling) ln -s ../run/systemd/resolve/stub-resolv.conf "$target/etc/resolv.conf" ;;
 file) echo 'nameserver 192.0.2.7' > "$target/etc/resolv.conf" ;;
+esac
+""",
+    "apt-get": """#!/bin/sh
+[ "$*" = "update --error-on=any" ] || exit 96
+if [ "$STUB_PHASE" = base ] && [ "$APT_CONFIG" != /dev/null ]; then exit 97; fi
+mkdir -p var/lib/apt/lists
+case "$STUB_BAD_INDEX" in
+  "$STUB_PHASE") printf '%s\\n' 'changed index' ;;
+  "missing-$STUB_PHASE")
+    if [ -e "var/lib/apt/lists/$STUB_INDEX_NAME" ]; then
+      rm "var/lib/apt/lists/$STUB_INDEX_NAME"
+    fi
+    exit 0 ;;
+  *) printf '%s\\n' 'pinned index' ;;
+esac > "var/lib/apt/lists/$STUB_INDEX_NAME.partial"
+mv "var/lib/apt/lists/$STUB_INDEX_NAME.partial" "var/lib/apt/lists/$STUB_INDEX_NAME"
+case "$STUB_BAD_INDEX" in
+  "extra-$STUB_PHASE") : > "var/lib/apt/lists/$STUB_EXTRA_INDEX" ;;
+  "linked-$STUB_PHASE")
+    rm "var/lib/apt/lists/$STUB_INDEX_NAME"
+    ln -s "$STUB_INDEX_TARGET" "var/lib/apt/lists/$STUB_INDEX_NAME" ;;
 esac
 """,
     "chroot": """#!/bin/sh
@@ -87,6 +124,9 @@ echo "run $kind: $*" >> "$STUB_LOG"
 if [ -n "$STUB_FAIL" ]; then
   case "$*" in *"$STUB_FAIL"*) exit 100 ;; esac
 fi
+case "$*" in
+  *"apt-get update"*) shift 2; (cd -- "$root" && STUB_PHASE=builder "$@") ;;
+esac
 """
 
 
@@ -104,28 +144,40 @@ class PrepareBase(unittest.TestCase):
         self.bin = work / "bin"
         self.inputs = work / "inputs"
         self.log = work / "stub.log"
+        self.index_target = work / "matching-index"
+        self.index_target.write_bytes(INDEX_CONTENT)
         for path in (self.kit, self.bin, self.inputs):
             path.mkdir()
+        self.index_sums = self.inputs / ".inrelease-test"
         shutil.copy(SCRIPT, self.kit / SCRIPT.name)
         write_executable(self.kit / "run-in-root.sh", RUN_IN_ROOT)
         for name, text in STUBS.items():
             write_executable(self.bin / name, text)
-        (self.inputs / "base.list").write_text("systemd-sysv\nsudo\n")
-        (self.inputs / "builder.list").write_text("cmake\nninja-build\n")
-        (self.inputs / "backports.list").write_text("gamescope\n")
-        (self.inputs / "debian-sources.list").write_text("\n".join(SOURCES) + "\n")
+        self.write_inputs()
         self.resolver = work / "host-resolv.conf"
         self.resolver.write_text(f"{HOST_NAMESERVER}\n")
         self.log.write_text("")
 
+    def write_inputs(self) -> None:
+        self.index_sums.mkdir()
+        (self.inputs / "base.list").write_text("systemd-sysv\nsudo\n")
+        (self.inputs / "builder.list").write_text("cmake\nninja-build\n")
+        (self.inputs / "backports.list").write_text("gamescope\n")
+        (self.inputs / "debian-sources.list").write_text("\n".join(SOURCES) + "\n")
+        (self.index_sums / "debian-inrelease.sha256").write_text(
+            f"{hashlib.sha256(INDEX_CONTENT).hexdigest()}  {INDEX_NAME}\n")
+
     def run_script(self, *, resolv: str = "dangling", policy: str = POLICY, fail: str = "",
-                   omit: str = "") -> subprocess.CompletedProcess:
+                   omit: str = "", bad_index: str = "", extra_index: str = EXTRA_RELEASE) -> subprocess.CompletedProcess:
         environment = dict(os.environ)
         environment.update(
             PATH=f"{self.bin}{os.pathsep}{environment['PATH']}", REAL_TAR=shutil.which("tar") or "tar",
             STUB_LOG=str(self.log), STUB_RESOLV=resolv, STUB_FAIL=fail, STUB_OMIT=omit,
+            STUB_BAD_INDEX=bad_index, STUB_INDEX_NAME=INDEX_NAME,
+            STUB_EXTRA_INDEX=extra_index, STUB_INDEX_TARGET=str(self.index_target),
             STUB_COMMANDS=" ".join(COMMANDS))
-        return subprocess.run(["bash", str(self.kit / SCRIPT.name), str(self.inputs), policy, str(self.resolver)],
+        return subprocess.run(["bash", str(self.kit / SCRIPT.name), str(self.inputs), policy,
+                               self.index_sums.name, str(self.resolver)],
                               env=environment, capture_output=True, text=True, timeout=60)
 
     def log_lines(self) -> list[str]:
@@ -191,6 +243,67 @@ class PrepareBase(unittest.TestCase):
         arguments = [line[len("arg:"):] for line in self.log_lines() if line.startswith("arg:")]
         self.assertEqual(arguments[-3:], SOURCES)
         self.assertIn("--include=systemd-sysv,sudo", arguments)
+
+    def test_wrong_index_refuses_base_packages(self) -> None:
+        result = self.run_script(bad_index="base")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"{INDEX_NAME}: FAILED", result.stdout)
+        self.assertNotIn("install base", self.log_lines())
+        self.assertFalse((self.inputs / "base.tar.zst").exists())
+
+    def test_wrong_or_missing_index_refuses_builder_packages(self) -> None:
+        for index in ("builder", "missing-builder"):
+            with self.subTest(index=index):
+                self.log.write_text("")
+                result = self.run_script(bad_index=index)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(INDEX_NAME, result.stdout + result.stderr)
+                self.assertFalse(any(line.startswith("run ") and "apt-get install" in line
+                                     for line in self.log_lines()))
+                self.assertFalse((self.inputs / "builder.tar.zst").exists())
+
+    def test_an_extra_release_file_refuses_packages(self) -> None:
+        for phase, extra in (("base", EXTRA_INRELEASE), ("builder", EXTRA_RELEASE)):
+            with self.subTest(phase=phase):
+                self.fresh_inputs()
+                result = self.run_script(bad_index=f"extra-{phase}", extra_index=extra)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("APT Release files differ from their checksum list", result.stderr)
+                self.assertIn(extra, result.stderr)
+                self.assertFalse(any(line.startswith("run ") and "apt-get install" in line
+                                     for line in self.log_lines()))
+                if phase == "base":
+                    self.assertNotIn("install base", self.log_lines())
+
+    def test_a_linked_pinned_index_refuses_packages_even_with_matching_bytes(self) -> None:
+        for phase in ("base", "builder"):
+            with self.subTest(phase=phase):
+                self.fresh_inputs()
+                result = self.run_script(bad_index=f"linked-{phase}")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"unsafe APT Release file: {INDEX_NAME}", result.stderr)
+                self.assertFalse(any(line.startswith("run ") and "apt-get install" in line
+                                     for line in self.log_lines()))
+                if phase == "base":
+                    self.assertNotIn("install base", self.log_lines())
+
+    def test_a_linked_index_checksum_file_is_refused(self) -> None:
+        sums = self.index_sums / "debian-inrelease.sha256"
+        target = sums.rename(self.index_target.with_name("retained-index-sums"))
+        sums.symlink_to(target)
+        result = self.run_script()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unsafe APT checksum file", result.stderr)
+        self.assertNotIn("install base", self.log_lines())
+
+    def test_a_bare_release_filename_cannot_vouch_for_an_index(self) -> None:
+        sums = self.index_sums / "debian-inrelease.sha256"
+        with sums.open("a") as output:
+            output.write(f"{EXTRA_RELEASE}\n")
+        result = self.run_script(bad_index="extra-base")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("improperly formatted", result.stderr)
+        self.assertNotIn("install base", self.log_lines())
 
     def test_a_failed_builder_keeps_the_base_for_the_next_run(self) -> None:
         result = self.run_script(fail="apt-get install")
@@ -292,12 +405,7 @@ class PrepareBase(unittest.TestCase):
 
     def prepared_afresh(self) -> list[str]:
         """Prepare the roots from nothing and return the rows of the sums the script recorded for them."""
-        shutil.rmtree(self.inputs)
-        self.inputs.mkdir()
-        (self.inputs / "base.list").write_text("systemd-sysv\nsudo\n")
-        (self.inputs / "builder.list").write_text("cmake\nninja-build\n")
-        (self.inputs / "backports.list").write_text("gamescope\n")
-        (self.inputs / "debian-sources.list").write_text("\n".join(SOURCES) + "\n")
+        self.fresh_inputs()
         self.assertEqual(self.run_script().returncode, 0)
         return (self.inputs / ".roots-sums").read_text().splitlines(keepends=True)
 
@@ -400,10 +508,7 @@ class PrepareBase(unittest.TestCase):
     def fresh_inputs(self) -> None:
         shutil.rmtree(self.inputs)
         self.inputs.mkdir()
-        (self.inputs / "base.list").write_text("systemd-sysv\nsudo\n")
-        (self.inputs / "builder.list").write_text("cmake\nninja-build\n")
-        (self.inputs / "backports.list").write_text("gamescope\n")
-        (self.inputs / "debian-sources.list").write_text("\n".join(SOURCES) + "\n")
+        self.write_inputs()
         self.log.write_text("")
 
     def damaged_base_is_built_again(self, snapshot: Path, damage) -> None:

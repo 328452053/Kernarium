@@ -38,7 +38,7 @@ COMPONENTS = "main contrib non-free non-free-firmware"
 TIMESTAMP = re.compile(r"^[0-9]{8}T[0-9]{6}Z$")
 SHA256 = re.compile(r"^[0-9a-f]{64}$")
 CLIENT_CDN = "https://client-update.steamstatic.com"
-LOCK_SCHEMA = 3
+LOCK_SCHEMA = 4
 # Valve's native client binary is the whole of the package its manifest keys
 # `steam_steamrt_<platform>`. Its own updater installs the rest of the client,
 # so the image carries this file and nothing else of Valve's.
@@ -47,7 +47,7 @@ INSTALLER_MEMBER = "steamrt64/steam"
 INSTALLER_PLATFORM = "steamrt64"
 LOCK_KEYS = (
     "schema", "debian_suite", "debian_architecture", "debian_snapshot",
-    "debian_security_snapshot", "steam_installer_manifest",
+    "debian_security_snapshot", "debian_inrelease_sha256", "steam_installer_manifest",
     "steam_installer_manifest_version", "steam_installer_package",
     "steam_installer_package_size", "steam_installer_package_sha256",
     "steam_installer_member", "steam_installer_member_size",
@@ -159,6 +159,17 @@ def timestamp_datetime(value: str) -> datetime.datetime:
     return datetime.datetime.strptime(value, "%Y%m%dT%H%M%SZ").replace(tzinfo=datetime.timezone.utc)
 
 
+def snapshot_suites(lock: dict) -> list[tuple[str, str]]:
+    return [
+        (f"{SNAPSHOT}/{archive}/{lock[timestamp]}", suite)
+        for archive, timestamp, suites in (
+            ("debian", "debian_snapshot", DEBIAN_SUITES),
+            ("debian-security", "debian_security_snapshot", SECURITY_SUITES),
+        )
+        for suite in suites
+    ]
+
+
 def snapshot_source_lines(lock: dict, *, signed_by: str | None = None) -> list[str]:
     """The apt source lines of the lock's snapshot, one per suite.
 
@@ -168,12 +179,8 @@ def snapshot_source_lines(lock: dict, *, signed_by: str | None = None) -> list[s
     options = ["check-valid-until=no"]
     if signed_by:
         options.append(f"signed-by={signed_by}")
-    prefix = f"deb [{' '.join(options)}] {SNAPSHOT}"
-    lines = [f"{prefix}/debian/{lock['debian_snapshot']}/ {suite} {COMPONENTS}"
-             for suite in DEBIAN_SUITES]
-    lines += [f"{prefix}/debian-security/{lock['debian_security_snapshot']}/ {suite} {COMPONENTS}"
-              for suite in SECURITY_SUITES]
-    return lines
+    prefix = f"deb [{' '.join(options)}]"
+    return [f"{prefix} {uri}/ {suite} {COMPONENTS}" for uri, suite in snapshot_suites(lock)]
 
 
 class ClientManifest:

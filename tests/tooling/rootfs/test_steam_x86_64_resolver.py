@@ -235,11 +235,21 @@ class Resolution(unittest.TestCase):
         steam = {"name": "steam_client_steamrt64", "platform": "steamrt64", "version": "1790000001",
                  "installer": {"package": "steam_steamrt_steamrt64.zip." + "3" * 40, "size": 5, "sha256": DIGEST,
                                "member": "steamrt64/steam", "member_size": 7, "member_sha256": "cd" * 32}}
-        pins = {"debian": {"timestamp": "20261125T034512Z"}, "debian_security": {"timestamp": "20261125T040000Z"},
-                "steam": steam}
+        index_digests = {
+            "trixie": DIGEST, "trixie-updates": "ef" * 32, "trixie-backports": "12" * 32,
+            "trixie-security": "cd" * 32,
+        }
+        pins = {
+            "debian": {"timestamp": "20261125T034512Z",
+                       "releases": {suite: {"sha256": index_digests[suite]} for suite in inputs.DEBIAN_SUITES}},
+            "debian_security": {"timestamp": "20261125T040000Z",
+                                "releases": {"trixie-security": {"sha256": index_digests["trixie-security"]}}},
+            "steam": steam,
+        }
         lock = resolver.proposed_lock(pins, inputs.GRAPHICS_SOURCES)
         self.assertEqual(tuple(lock), inputs.LOCK_KEYS)
         self.assertEqual(lock["steam_installer_package_sha256"], DIGEST)
+        self.assertEqual(lock["debian_inrelease_sha256"], index_digests)
         self.assertEqual(lock["guest_graphics_sources_sha256"], inputs.sha256_file(inputs.GRAPHICS_SOURCES))
         json.dumps(lock)
         for broken in ({**steam, "installer": {"package": "x"}}, {**steam, "platform": "linuxarm64"}):

@@ -280,6 +280,11 @@ def proposed_lock(pins: dict, sources: Path) -> dict | None:
         "debian_architecture": "amd64",
         "debian_snapshot": pins["debian"]["timestamp"],
         "debian_security_snapshot": pins["debian_security"]["timestamp"],
+        "debian_inrelease_sha256": {
+            suite: release["sha256"]
+            for archive in ("debian", "debian_security")
+            for suite, release in pins[archive]["releases"].items()
+        },
         "steam_installer_manifest": steam["name"],
         "steam_installer_manifest_version": steam["version"],
         "steam_installer_package": installer["package"],

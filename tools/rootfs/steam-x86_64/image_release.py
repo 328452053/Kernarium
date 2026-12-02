@@ -260,7 +260,7 @@ def validate_input_trees(trees: object) -> None:
 # ------------------------------------------------------------ tracked tree --
 
 
-def tracked_identity(repository: Path) -> dict[str, dict]:
+def tracked_identity(repository: Path, *, kernel_descriptor: Path | None = None) -> dict[str, dict]:
     """The manifest fields the tracked tree determines (the publisher adds the rest)."""
     try:
         trees = release_inputs.object_ids(
@@ -268,23 +268,35 @@ def tracked_identity(repository: Path) -> dict[str, dict]:
     except release_inputs.InputError as failure:
         fail(f"cannot record the release input trees: {failure}")
     policy = json.loads((repository / DISK_POLICY).read_text(encoding="utf-8"))
-    kernel = parse_assignments(repository / KERNEL_DESCRIPTOR, error)
+    kernel = parse_assignments(kernel_descriptor or repository / KERNEL_DESCRIPTOR, error)
+
+    def kernel_field(name: str) -> str:
+        key = f"UML_KERNEL_ARTIFACT_{name}"
+        if key not in kernel:
+            fail(f"the kernel descriptor is missing {key}")
+        return kernel[key]
+
+    if kernel_descriptor is not None:
+        if (kernel_field("FAMILY"), kernel_field("SLICE"), kernel_field("PAGE_SIZE")) != (
+                "mainline-6.18", "x86_64", "4096"):
+            fail("the kernel candidate descriptor must describe the mainline x86_64 4 KiB slice")
     return {
         "image": {"data_layout": policy["data_layout"]},
         "source": {"lock_sha256": sha256_file(repository / LOCK)},
         "kernel": {
-            "release_id": kernel["UML_KERNEL_ARTIFACT_RELEASE_ID"],
-            "release": kernel["UML_KERNEL_ARTIFACT_RELEASE"],
-            "final_tree": kernel["UML_KERNEL_ARTIFACT_FINAL_TREE"],
-            "abi_version": int(kernel["UML_KERNEL_ARTIFACT_ABI_VERSION"]),
-            "abi_fingerprint": kernel["UML_KERNEL_ARTIFACT_ABI_FINGERPRINT"],
+            "release_id": kernel_field("RELEASE_ID"),
+            "release": kernel_field("RELEASE"),
+            "final_tree": kernel_field("FINAL_TREE"),
+            "abi_version": int(kernel_field("ABI_VERSION")),
+            "abi_fingerprint": kernel_field("ABI_FINGERPRINT"),
         },
         "outer": {"input_trees": trees},
     }
 
 
-def verify_tracked_identity(manifest: dict, repository: Path, release_root: Path | None = None) -> None:
-    for section, expected in tracked_identity(repository).items():
+def verify_tracked_identity(manifest: dict, repository: Path, release_root: Path | None = None, *,
+                            kernel_descriptor: Path | None = None) -> None:
+    for section, expected in tracked_identity(repository, kernel_descriptor=kernel_descriptor).items():
         for key, value in expected.items():
             if manifest[section][key] != value:
                 fail(f"release {section} identity differs from tracked {key}")
@@ -486,10 +498,13 @@ def verify_semantics(release_root: Path, manifest: dict, digests: dict[str, str]
 
 
 def verify_release(release_root: Path, repository: Path, *, descriptor: Path | None = None,
+                   kernel_descriptor: Path | None = None,
                    semantic: bool = True) -> Manifest:
     """Check a release against the tracked tree, or against an accepted descriptor.
 
     The manifest returned carries the digest of the bytes that were checked."""
+    if descriptor is not None and kernel_descriptor is not None:
+        fail("a release acceptance already records the kernel identity")
     if not release_root.is_absolute():
         fail("release source must be an absolute local path")
     if not release_root.is_dir() or release_root.is_symlink():
@@ -499,7 +514,7 @@ def verify_release(release_root: Path, repository: Path, *, descriptor: Path | N
         fail("release directory basename differs from its manifest")
     digests = verify_inventory(release_root, manifest)
     if descriptor is None:
-        verify_tracked_identity(manifest, repository, release_root)
+        verify_tracked_identity(manifest, repository, release_root, kernel_descriptor=kernel_descriptor)
     else:
         values = read_acceptance(descriptor)
         if values is None:
