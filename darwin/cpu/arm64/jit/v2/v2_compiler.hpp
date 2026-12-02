@@ -48,9 +48,11 @@ namespace uml::cpu::arm64::jit::v2 {
  * the first other branch (or MSR FPCR) and before the first word that is not
  * lowered. A load-exclusive that follows other words begins the unit after
  * them, where a run of it is found; one that begins a unit is the unit of its
- * run, or a unit of its own. Zero when the first word is not lowered. */
-[[nodiscard]] std::size_t unit_length(
-	std::span<const std::uint32_t> words) noexcept;
+ * run, or a unit of its own. Zero when the first word is not lowered. A
+ * tracked unit (`tracked`) fuses the runs that decode_exclusive_run() accepts
+ * for one. */
+[[nodiscard]] std::size_t unit_length(std::span<const std::uint32_t> words,
+				      bool tracked = false) noexcept;
 
 /* Lowers `words`, whose length is the unit's, into `unit`, and finishes it:
  * the unit's last word is a branch, or the unit falls through to the word

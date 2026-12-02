@@ -441,11 +441,12 @@ void a_unit_with_dc_zva_is_tracked_while_a_reservation_is_held()
 	const auto tracked = both(words, cpu);
 	arm64::end_jit_reservation(holder);
 	require(tracked.v2.event == Event::system_call);
-	require(tracked.v2.v2_counts.units == 1 && tracked.v2.v2_counts.tracked == 1 &&
+	require(tracked.v2.v2_counts.units == 2 && tracked.v2.v2_counts.tracked_units == 1 &&
+		tracked.v2.v2_counts.tracked == 0 &&
 		tracked.v2.v2_counts.tracked_single == 0 &&
-		tracked.v2.v2_counts.dispatches == 0);
+		tracked.v2.v2_counts.dispatches == 1);
 	const auto direct = both(words, cpu);
-	require(direct.v2.v2_counts.tracked == 0 && direct.v2.v2_counts.dispatches == 1);
+	require(direct.v2.v2_counts.tracked_units == 0 && direct.v2.v2_counts.dispatches == 1);
 	require(direct.v2.data == tracked.v2.data);
 	Machine fresh{next_generation++, words};
 	require(direct.v2.data != fresh.data());
@@ -668,7 +669,7 @@ void an_svc_or_brk_at_a_forward_branch_target_retires_and_resumes_exactly()
 	}
 }
 
-/* A unit with a store and an SVC is the legacy backend's tracked variant
+/* A unit with a store and an SVC is its tracked unit
  * while a reservation is held, system call included. */
 void a_unit_with_a_store_and_an_svc_is_tracked_while_a_reservation_is_held()
 {
@@ -683,11 +684,12 @@ void a_unit_with_a_store_and_an_svc_is_tracked_while_a_reservation_is_held()
 	const auto tracked = both(words, cpu);
 	arm64::end_jit_reservation(holder);
 	require(tracked.v2.event == Event::system_call && tracked.v2.executed == 3);
-	require(tracked.v2.v2_counts.units == 1 && tracked.v2.v2_counts.tracked == 1 &&
+	require(tracked.v2.v2_counts.units == 2 && tracked.v2.v2_counts.tracked_units == 1 &&
+		tracked.v2.v2_counts.tracked == 0 &&
 		tracked.v2.v2_counts.tracked_single == 0 &&
-		tracked.v2.v2_counts.dispatches == 0);
+		tracked.v2.v2_counts.dispatches == 1);
 	const auto direct = both(words, cpu);
-	require(direct.v2.v2_counts.tracked == 0 && direct.v2.v2_counts.dispatches == 1);
+	require(direct.v2.v2_counts.tracked_units == 0 && direct.v2.v2_counts.dispatches == 1);
 	require(direct.v2.data == tracked.v2.data);
 }
 
@@ -888,7 +890,7 @@ void a_loop_of_ic_ivau_retires_what_the_legacy_backend_does()
 	require(result.v2.v2_counts.zero_length == 0);
 }
 
-/* A unit with a store and an IC IVAU is the legacy backend's tracked variant
+/* A unit with a store and an IC IVAU is its tracked unit
  * while a reservation is held, and runs the word as the legacy backend does. */
 void a_unit_with_a_store_and_an_ic_ivau_is_tracked_while_a_reservation_is_held()
 {
@@ -904,11 +906,12 @@ void a_unit_with_a_store_and_an_ic_ivau_is_tracked_while_a_reservation_is_held()
 	arm64::end_jit_reservation(holder);
 	require(tracked.v2.event == Event::continued && tracked.v2.executed == 3);
 	require(tracked.v2.cpu.pc == code_base + 12);
-	require(tracked.v2.v2_counts.units == 1 && tracked.v2.v2_counts.tracked == 1 &&
+	require(tracked.v2.v2_counts.units == 2 && tracked.v2.v2_counts.tracked_units == 1 &&
+		tracked.v2.v2_counts.tracked == 0 &&
 		tracked.v2.v2_counts.tracked_single == 0 &&
-		tracked.v2.v2_counts.dispatches == 0);
+		tracked.v2.v2_counts.dispatches == 1);
 	const auto direct = both(words, cpu, [](Machine &) {}, data_pages, 0, 1);
-	require(direct.v2.v2_counts.tracked == 0 && direct.v2.v2_counts.dispatches == 1);
+	require(direct.v2.v2_counts.tracked_units == 0 && direct.v2.v2_counts.dispatches == 1);
 	require(direct.v2.data == tracked.v2.data);
 }
 
