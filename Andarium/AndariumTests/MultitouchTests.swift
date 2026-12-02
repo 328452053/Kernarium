@@ -4,9 +4,10 @@ import UIKit
 @testable import Andarium
 
 /// Independent finger paths and slots, cancellation, viewport crossings, the
-/// ten-contact limit and releasing all contacts. The host `virtio-input-protocol`
-/// unit test covers the advertised multitouch axes, tracking-ID lifetimes and
-/// wraparound, and legacy primary-finger coordinates.
+/// ten-contact limit, releasing all contacts and the spacing a lift keeps from
+/// the touchscreen's last report. The host `virtio-input-protocol` unit test
+/// covers the advertised multitouch axes, tracking-ID lifetimes and wraparound,
+/// and legacy primary-finger coordinates.
 @MainActor
 struct MultitouchTests {
     private func geometry() throws -> GuestTouchGeometry {
@@ -90,6 +91,171 @@ struct MultitouchTests {
             GuestTouchEvent(x: 700, y: 500, pressed: false)
         ])
         #expect(contacts.cancelAll().isEmpty)
+    }
+
+    @Test
+    func aLiftInTheTurnOfTheLastReportReleasesWhereTheContactWasLastReported() throws {
+        let geometry = try geometry()
+        var now = 10.0
+        var contacts = GuestTouchContacts<Int>(clock: { now })
+        let down = try #require(contacts.begin(
+            1, at: CGPoint(x: 100, y: 50), geometry: geometry
+        ).first)
+        now += 1.0 / 60
+        #expect(contacts.move(
+            1, through: [CGPoint(x: 100, y: 40)], geometry: geometry
+        ).map(\.event) == [GuestTouchEvent(x: 500, y: 400, pressed: true)])
+        now += 0.0001
+        // The thumb's roll at the lift is not sent a tenth of a millisecond
+        // after the move.
+        #expect(contacts.end(
+            1, at: CGPoint(x: 100, y: 38), geometry: geometry
+        ) == [GuestTouchContactEvent(
+            slot: down.slot,
+            event: GuestTouchEvent(x: 500, y: 400, pressed: false)
+        )])
+    }
+
+    @Test
+    func aLiftAFrameAfterTheLastReportMovesToItsPointFirst() throws {
+        let geometry = try geometry()
+        var now = 10.0
+        var contacts = GuestTouchContacts<Int>(clock: { now })
+        _ = contacts.begin(1, at: CGPoint(x: 100, y: 50), geometry: geometry)
+        now += 1.0 / 60
+        _ = contacts.move(1, through: [CGPoint(x: 100, y: 40)], geometry: geometry)
+        now += 1.0 / 60
+        #expect(contacts.end(
+            1, at: CGPoint(x: 100, y: 38), geometry: geometry
+        ).map(\.event) == [
+            GuestTouchEvent(x: 500, y: 380, pressed: true),
+            GuestTouchEvent(x: 500, y: 380, pressed: false),
+        ])
+    }
+
+    @Test
+    func anotherContactsReportCountsForTheLiftSpacing() throws {
+        let geometry = try geometry()
+        var now = 10.0
+        var contacts = GuestTouchContacts<Int>(clock: { now })
+        _ = contacts.begin(1, at: CGPoint(x: 80, y: 50), geometry: geometry)
+        _ = contacts.begin(2, at: CGPoint(x: 120, y: 50), geometry: geometry)
+        now += 1.0
+        _ = contacts.move(2, through: [CGPoint(x: 130, y: 50)], geometry: geometry)
+        now += 0.0001
+        // The guest samples the resting finger at the other's report too.
+        #expect(contacts.end(
+            1, at: CGPoint(x: 82, y: 50), geometry: geometry
+        ).map(\.event) == [GuestTouchEvent(x: 300, y: 500, pressed: false)])
+    }
+
+    @Test
+    func theLiftMovesToItsPointFirstOnlyWhenTheLastReportIsTheSpacingOld() throws {
+        let geometry = try geometry()
+        let spacing = GuestTouchPath.liftMoveSpacing
+        // The clock starts at zero so that the interval is exact.
+        for (interval, moves) in [
+            (spacing.nextDown, false), (spacing, true), (spacing.nextUp, true),
+        ] {
+            var now = 0.0
+            var contacts = GuestTouchContacts<Int>(clock: { now })
+            _ = contacts.begin(1, at: CGPoint(x: 100, y: 50), geometry: geometry)
+            _ = contacts.move(1, through: [CGPoint(x: 100, y: 40)], geometry: geometry)
+            now = interval
+            let lift = contacts.end(
+                1, at: CGPoint(x: 100, y: 38), geometry: geometry
+            ).map(\.event)
+            #expect(lift == (moves
+                ? [
+                    GuestTouchEvent(x: 500, y: 380, pressed: true),
+                    GuestTouchEvent(x: 500, y: 380, pressed: false),
+                ]
+                : [GuestTouchEvent(x: 500, y: 400, pressed: false)]),
+                "a lift \(interval) s after the last report")
+        }
+    }
+
+    @Test
+    func aLiftWithoutGeometryReleasesWhereTheContactWasLastReported() throws {
+        let geometry = try geometry()
+        var now = 10.0
+        var contacts = GuestTouchContacts<Int>(clock: { now })
+        let down = try #require(contacts.begin(
+            1, at: CGPoint(x: 100, y: 50), geometry: geometry
+        ).first)
+        now += 1.0 / 60
+        _ = contacts.move(1, through: [CGPoint(x: 100, y: 40)], geometry: geometry)
+        now += 1.0 / 60
+        // A frame after the last report the lift's point would go out, but
+        // with no display to map it to there is only the release.
+        #expect(contacts.end(
+            1, at: CGPoint(x: 100, y: 38), geometry: nil
+        ) == [GuestTouchContactEvent(
+            slot: down.slot,
+            event: GuestTouchEvent(x: 500, y: 400, pressed: false)
+        )])
+        // The guest has nothing to release for a contact that never reached it.
+        #expect(contacts.begin(
+            2, at: CGPoint(x: 100, y: 50), geometry: nil
+        ).isEmpty)
+        #expect(contacts.end(
+            2, at: CGPoint(x: 100, y: 50), geometry: nil
+        ).isEmpty)
+    }
+
+    @Test
+    func aContactThatSendsNothingLeavesTheLiftSpacingAsItWas() throws {
+        let geometry = try geometry()
+        var now = 10.0
+        var contacts = GuestTouchContacts<Int>(clock: { now })
+        _ = contacts.begin(1, at: CGPoint(x: 100, y: 50), geometry: geometry)
+        // A finger beside the display, which is not the guest's, begins and
+        // ends.
+        now += 0.003
+        #expect(contacts.begin(
+            2, at: CGPoint(x: 10, y: 50), geometry: geometry
+        ).isEmpty)
+        now += 0.0005
+        #expect(contacts.end(
+            2, at: CGPoint(x: 10, y: 50), geometry: geometry
+        ).isEmpty)
+        // Five milliseconds after the guest's last report.
+        now += 0.0015
+        #expect(contacts.end(
+            1, at: CGPoint(x: 100, y: 48), geometry: geometry
+        ).map(\.event) == [
+            GuestTouchEvent(x: 500, y: 480, pressed: true),
+            GuestTouchEvent(x: 500, y: 480, pressed: false),
+        ])
+    }
+
+    @Test
+    func aBeginningCountsForTheLiftSpacing() throws {
+        let geometry = try geometry()
+        var now = 10.0
+        var contacts = GuestTouchContacts<Int>(clock: { now })
+        _ = contacts.begin(1, at: CGPoint(x: 80, y: 50), geometry: geometry)
+        now += 1.0
+        _ = contacts.begin(2, at: CGPoint(x: 120, y: 50), geometry: geometry)
+        now += 0.0001
+        #expect(contacts.end(
+            1, at: CGPoint(x: 82, y: 50), geometry: geometry
+        ).map(\.event) == [GuestTouchEvent(x: 300, y: 500, pressed: false)])
+    }
+
+    @Test
+    func aCancellationCountsForTheLiftSpacing() throws {
+        let geometry = try geometry()
+        var now = 10.0
+        var contacts = GuestTouchContacts<Int>(clock: { now })
+        _ = contacts.begin(1, at: CGPoint(x: 80, y: 50), geometry: geometry)
+        _ = contacts.begin(2, at: CGPoint(x: 120, y: 50), geometry: geometry)
+        now += 1.0
+        #expect(contacts.cancel(2).count == 1)
+        now += 0.0001
+        #expect(contacts.end(
+            1, at: CGPoint(x: 82, y: 50), geometry: geometry
+        ).map(\.event) == [GuestTouchEvent(x: 300, y: 500, pressed: false)])
     }
 
     @Test

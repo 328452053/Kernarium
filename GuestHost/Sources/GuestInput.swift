@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 import Foundation
+import GuestHostCore
 import UIKit
 
 /// The coordinates the guest's touchscreen takes, in a space of `size`
@@ -158,6 +159,14 @@ struct GuestTouchContacts<Identifier: Hashable> {
     }
 
     private var contacts: [Identifier: Contact] = [:]
+    private let clock: () -> Double
+    /// When the touchscreen's last report went out, for any contact: the
+    /// guest stamps a report as it arrives and samples every pointer at each.
+    private var lastReport = -Double.infinity
+
+    init(clock: @escaping () -> Double = { MonotonicClock.continuousSeconds() }) {
+        self.clock = clock
+    }
 
     mutating func begin(
         _ id: Identifier,
@@ -173,6 +182,7 @@ struct GuestTouchContacts<Identifier: Hashable> {
         var contact = Contact(slot: slot)
         let events = contact.path.begin(at: point, geometry: geometry)
         contacts[id] = contact
+        noteReports(events)
         return events.map { GuestTouchContactEvent(slot: slot, event: $0) }
     }
 
@@ -184,25 +194,33 @@ struct GuestTouchContacts<Identifier: Hashable> {
         guard var contact = contacts[id] else { return [] }
         let events = contact.path.move(through: points, geometry: geometry)
         contacts[id] = contact
+        noteReports(events)
         return events.map { GuestTouchContactEvent(slot: contact.slot, event: $0) }
     }
 
+    /// The lift's own point goes out as a move before the release only when
+    /// the last report went out `GuestTouchPath.liftMoveSpacing` or more
+    /// before. UIKit often delivers touchesEnded in the turn of the last
+    /// touchesMoved: the guest would stamp the two reports microseconds
+    /// apart and read a fling from a finger at rest.
     mutating func end(
         _ id: Identifier,
         at point: CGPoint,
         geometry: GuestTouchGeometry?
     ) -> [GuestTouchContactEvent] {
         guard var contact = contacts.removeValue(forKey: id) else { return [] }
-        return contact.path.end(at: point, geometry: geometry).map {
-            GuestTouchContactEvent(slot: contact.slot, event: $0)
-        }
+        let events = clock() - lastReport < GuestTouchPath.liftMoveSpacing
+            ? contact.path.release()
+            : contact.path.end(at: point, geometry: geometry)
+        noteReports(events)
+        return events.map { GuestTouchContactEvent(slot: contact.slot, event: $0) }
     }
 
     mutating func cancel(_ id: Identifier) -> [GuestTouchContactEvent] {
         guard var contact = contacts.removeValue(forKey: id) else { return [] }
-        return contact.path.cancel().map {
-            GuestTouchContactEvent(slot: contact.slot, event: $0)
-        }
+        let events = contact.path.cancel()
+        noteReports(events)
+        return events.map { GuestTouchContactEvent(slot: contact.slot, event: $0) }
     }
 
     mutating func cancelAll() -> [GuestTouchContactEvent] {
@@ -210,6 +228,10 @@ struct GuestTouchContacts<Identifier: Hashable> {
             contacts[$0]!.slot < contacts[$1]!.slot
         }
         return ids.flatMap { cancel($0) }
+    }
+
+    private mutating func noteReports(_ events: [GuestTouchEvent]) {
+        if !events.isEmpty { lastReport = clock() }
     }
 }
 
@@ -355,6 +377,10 @@ struct GuestTouchGeometry {
 }
 
 struct GuestTouchPath {
+    /// Seconds: touchesEnded comes under half a millisecond after the last
+    /// touchesMoved in the same turn, or a frame or more later.
+    static let liftMoveSpacing: Double = 0.004
+
     private var previousPoint: CGPoint?
     private var guestContactActive = false
     private var lastGuestEvent: GuestTouchEvent?
@@ -459,6 +485,15 @@ struct GuestTouchPath {
         geometry: GuestTouchGeometry?
     ) -> [GuestTouchEvent] {
         var events = move(to: point, geometry: geometry)
+        appendLastRelease(to: &events)
+        previousPoint = nil
+        return events
+    }
+
+    /// Lifts the guest's contact where it was last reported, with no
+    /// movement.
+    mutating func release() -> [GuestTouchEvent] {
+        var events: [GuestTouchEvent] = []
         appendLastRelease(to: &events)
         previousPoint = nil
         return events
