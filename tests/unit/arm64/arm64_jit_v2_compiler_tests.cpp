@@ -12,10 +12,11 @@
 #include "cpu/arm64/jit/jit_runtime_contract.hpp"
 #include "cpu/arm64/jit/v2/v2_compiler.hpp"
 #include "cpu/arm64/jit/v2/v2_memory.hpp"
+#include "cpu/arm64/jit/v2/v2_patch_table.hpp"
 #include "cpu/arm64/jit/v2/v2_runtime.hpp"
 
+#include <algorithm>
 #include <array>
-#include <cstdio>
 #include <cstring>
 #include <cstdint>
 #include <initializer_list>
@@ -799,6 +800,10 @@ void a_run_with_a_side_exit_rolls_back_through_a_clrex()
 struct Outcome final {
 	Event event{};
 	std::size_t retired{};
+	/* What the unit's words held: the words a link patches (a nop), and
+	 * whether it left through an indirect branch's miss. */
+	std::size_t patchable{};
+	bool indirect_miss{};
 };
 
 class Runner final {
@@ -809,25 +814,29 @@ public:
 		v2::use_slabs(arena);
 	}
 
-	Outcome run(std::initializer_list<std::uint32_t> list, CpuState &cpu)
+	Outcome run(const std::vector<std::uint32_t> &words, CpuState &cpu,
+		    v2::UnitMode mode = v2::UnitMode::linked)
 	{
-		const std::vector<std::uint32_t> words{list};
 		const auto length = v2::unit_length(words);
 		require(length != 0);
-		v2::UnitBuilder unit{unit_pc, length};
+		v2::UnitBuilder unit{unit_pc, length, false, mode};
 		v2::lower_unit(unit, std::span{words}.first(length));
 		require(unit.ok());
+		const auto patchable = static_cast<std::size_t>(
+			std::count(unit.words().begin(), unit.words().end(),
+				   v2::site_nop));
 		const auto installed = v2::install(arena, unit, 0);
 		require(installed.status == v2::InstallStatus::installed);
 		/* The flags a dispatch of the unit sets up: its entry test
 		 * leaves for the budget exit without them. */
 		context.flags = (unit.uses_vectors() ? UML_V2_FLAG_VECTORS : 0) |
 				(unit.uses_fp_environment() ? UML_V2_FLAG_NATIVE_FP : 0);
+		context.indirect_miss = 0;
 		const auto result = uml_arm64_jit_v2_enter(
 			&cpu, tlb.get(), installed.code, v2::dispatch_budget,
 			v2::dispatch_budget, &context);
 		const auto [event, retired] = arm64::unpack_jit_result(result);
-		return {event, retired};
+		return {event, retired, patchable, context.indirect_miss != 0};
 	}
 
 	ExecutableArena arena;
@@ -1044,6 +1053,161 @@ void conditional_branches_leave_by_the_exit_their_condition_picks()
 		require(outcome.retired == 2);
 		require(cpu.pc == (c.taken ? unit_pc + 4 + 0x20 : unit_pc + 8));
 	}
+}
+
+/* An unlinked unit has no word a link patches, no probe of the indirect
+ * table and no back-edge: every exit of it is the continued exit with the PC
+ * in place, so what it leaves is what a linked unit leaves, and a branch
+ * back into the unit leaves for its target once instead of looping. */
+void an_unlinked_unit_leaves_as_a_linked_one_does_with_nothing_to_patch()
+{
+	Runner runner;
+	constexpr std::uint32_t add = 0x9100'0400U;
+	struct Case {
+		const char *what;
+		std::vector<std::uint32_t> words;
+		unsigned reg;
+		std::uint64_t value;
+		std::uint32_t nzcv;
+		std::size_t retired;
+		std::uint64_t pc;
+		/* A linked unit loops on a taken branch to itself. */
+		bool unlinked_only;
+	};
+	const std::array cases{
+		Case{"fall through", {add, add}, 0, 0, 0, 2, unit_pc + 8, false},
+		Case{"b", {0x1400'0010U}, 0, 0, 0, 1, unit_pc + 0x40, false},
+		Case{"bl", {0x9400'0010U}, 0, 0, 0, 1, unit_pc + 0x40, false},
+		Case{"b.eq taken", {add, 0x5400'0100U}, 0, 0, 0x4000'0000U, 2,
+		     unit_pc + 4 + 0x20, false},
+		Case{"b.eq not taken", {add, 0x5400'0100U}, 0, 0, 0, 2, unit_pc + 8,
+		     false},
+		Case{"cbz taken", {add, 0xb400'0100U | 25U}, 25, 0, 0, 2,
+		     unit_pc + 4 + 0x20, false},
+		Case{"cbz not taken", {add, 0xb400'0100U | 25U}, 25, 3, 0, 2,
+		     unit_pc + 8, false},
+		/* The first conditional leaves from the middle of the unit by its
+		 * own exit; the other runs on to the unit's end. */
+		Case{"superblock taken", {0x5400'0100U, add, 0x1400'0004U}, 0, 0,
+		     0x4000'0000U, 1, unit_pc + 0x20, false},
+		Case{"superblock not taken", {0x5400'0100U, add, 0x1400'0004U}, 0,
+		     0, 0, 3, unit_pc + 8 + 16, false},
+		/* A branch to the unit's own first word: taken it leaves for the
+		 * unit's PC, as a branch to any other word does. */
+		Case{"cbz to itself, taken", {0xb400'0000U}, 0, 0, 0, 1, unit_pc,
+		     true},
+		Case{"cbz to itself, not taken", {0xb400'0000U}, 0, 7, 0, 1,
+		     unit_pc + 4, false},
+		Case{"b.ne to itself, taken", {0x5400'0001U}, 0, 0, 0, 1, unit_pc,
+		     true},
+		Case{"b.ne to itself, not taken", {0x5400'0001U}, 0, 0, 0x4000'0000U,
+		     1, unit_pc + 4, false},
+	};
+	for (const auto &c : cases) {
+		for (const auto mode : {v2::UnitMode::linked, v2::UnitMode::unlinked}) {
+			auto cpu = state();
+			cpu.nzcv = c.nzcv;
+			cpu.registers[c.reg] = c.value;
+			if (c.unlinked_only && mode == v2::UnitMode::linked)
+				continue;
+			const auto outcome = runner.run(c.words, cpu, mode);
+			require(outcome.event == Event::continued);
+			require(outcome.retired == c.retired && cpu.pc == c.pc);
+			require((outcome.patchable == 0) ==
+				(mode == v2::UnitMode::unlinked));
+			require(!outcome.indirect_miss);
+		}
+	}
+	/* Branches through a register leave with the register's value as the PC
+	 * and no miss of the table, in place of the probe: a pinned register, a
+	 * frame register, the link register BLR is about to write, the zero
+	 * register and RET. */
+	struct Register {
+		std::vector<std::uint32_t> words;
+		unsigned reg;
+		std::uint64_t pc;
+		bool links;
+	};
+	const std::array registers{
+		Register{{0xd61f'0020U}, 1, 0x5000'1000, false},	// br x1
+		Register{{0xd63f'0020U}, 1, 0x5000'1000, true},	// blr x1
+		Register{{0xd63f'03c0U}, 30, 0x5000'1000, true},	// blr x30
+		Register{{0xd63f'0300U}, 24, 0x5000'2000, true},	// blr x24
+		Register{{0xd65f'03c0U}, 30, 0x5000'3000, false},	// ret
+		Register{{0xd61f'0340U}, 26, 0x5000'4000, false},	// br x26
+	};
+	for (const auto &r : registers) {
+		for (const auto mode : {v2::UnitMode::linked, v2::UnitMode::unlinked}) {
+			auto cpu = state();
+			cpu.registers[r.reg] = r.pc;
+			const auto outcome = runner.run(r.words, cpu, mode);
+			require(outcome.event == Event::continued && outcome.retired == 1);
+			require(cpu.pc == r.pc);
+			require(!r.links || cpu.registers[30] == unit_pc + 4);
+			/* No word of either is a site a link patches. */
+			require(outcome.patchable == 0);
+			/* A linked unit's probe misses an empty table. */
+			require(outcome.indirect_miss == (mode == v2::UnitMode::linked));
+		}
+	}
+	/* br xzr leaves for 0 in either. */
+	for (const auto mode : {v2::UnitMode::linked, v2::UnitMode::unlinked}) {
+		auto cpu = state();
+		runner.run({0xd61f'03e0U}, cpu, mode);
+		require(cpu.pc == 0);
+	}
+	/* A loop whose branch goes back to the unit's first word: a linked unit
+	 * runs it to the end, an unlinked one leaves at the first taken branch. */
+	for (const auto mode : {v2::UnitMode::linked, v2::UnitMode::unlinked}) {
+		auto cpu = state();
+		cpu.registers[0] = 5;
+		const auto outcome = runner.run({0xd100'0400U, 0xb5ff'ffe0U}, cpu, mode);
+		const bool linked = mode == v2::UnitMode::linked;
+		require(outcome.event == Event::continued);
+		require(outcome.retired == (linked ? 10U : 2U));
+		require(cpu.registers[0] == (linked ? 0U : 4U));
+		require(cpu.pc == (linked ? unit_pc + 8 : unit_pc));
+	}
+	/* The checks of an exit hold in an unlinked unit as in a linked one. */
+	for (const auto mode : {v2::UnitMode::linked, v2::UnitMode::unlinked}) {
+		v2::UnitBuilder past{unit_pc, 4, false, mode};
+		past.link_exit(v2::ExitKind::end, 4, unit_pc + 0x100);
+		require(!past.ok());
+		v2::UnitBuilder scratch{unit_pc, 4, false, mode};
+		scratch.exit_indirect(v2::ExitKind::end, 3, v2::scratch1);
+		require(!scratch.ok());
+		v2::UnitBuilder fault{unit_pc, 4, false, mode};
+		fault.link_exit(v2::ExitKind::fault, 3, unit_pc + 0x100);
+		require(!fault.ok());
+	}
+	/* A branch back into the unit is lowered as the same branch forward:
+	 * it begins no run and ends no proof of SP, and it is not a back-edge
+	 * that needs an exit of its own after it (a linked unit's differs). */
+	const auto words_of = [](std::vector<std::uint32_t> words,
+				 v2::UnitMode mode) {
+		v2::UnitBuilder unit{unit_pc, words.size(), false, mode};
+		v2::lower_unit(unit, words);
+		require(unit.ok());
+		return unit.words().size();
+	};
+	const std::vector<std::uint32_t> sp_back{0xf940'03e1U, 0xf940'03e2U,
+						 0xb4ff'ffe3U};
+	const std::vector<std::uint32_t> sp_forward{0xf940'03e1U, 0xf940'03e2U,
+						    0xb400'0043U};
+	require(words_of(sp_back, v2::UnitMode::unlinked) ==
+		words_of(sp_forward, v2::UnitMode::unlinked));
+	require(words_of(sp_back, v2::UnitMode::linked) !=
+		words_of(sp_forward, v2::UnitMode::linked));
+	/* (A constant of the PC takes a word less for a zero low half, so the
+	 * target is never the unit's first word.) */
+	const std::vector<std::uint32_t> loop_back{0x9100'0400U, 0x9100'0400U,
+						   0xb4ff'ffe0U};
+	const std::vector<std::uint32_t> loop_forward{0x9100'0400U, 0x9100'0400U,
+						      0xb400'0040U};
+	require(words_of(loop_back, v2::UnitMode::unlinked) ==
+		words_of(loop_forward, v2::UnitMode::unlinked));
+	require(words_of(loop_back, v2::UnitMode::linked) !=
+		words_of(loop_forward, v2::UnitMode::linked));
 }
 
 /* ADR and ADRP are constants of the unit's own address, and a backward branch
@@ -1486,6 +1650,7 @@ int main()
 	a_conditional_compare_immediate_is_no_register();
 	the_link_register_is_written_after_the_target_is_read();
 	conditional_branches_leave_by_the_exit_their_condition_picks();
+	an_unlinked_unit_leaves_as_a_linked_one_does_with_nothing_to_patch();
 	pc_relative_words_and_branch_targets_are_computed_at_the_unit();
 	a_far_direct_target_adds_no_displacement_of_its_own();
 	the_callers_callee_saved_vector_registers_survive_a_unit_with_vectors();

@@ -293,6 +293,21 @@ inline constexpr std::uint32_t unnumbered_site = 0xffff'ffffU;
  * branches to the exit of its slab's thunk copy. Nothing in the unit knows
  * where it will be placed: displacements are fixups, resolved at install().
  */
+/* How a unit leaves and what it records. An ordinary unit leaves through
+ * links and indirect probes that the executor patches and trains, and loops
+ * on a back-edge. An unlinked unit has none of them: every exit is the
+ * thunk's `continued` exit with the next PC in scratch0 (the executor's
+ * dispatcher is the only way on), no branch goes back, so each instruction
+ * runs at most once in a dispatch, and nothing in it may be patched or
+ * trained. A tracked unit is an unlinked one that also records the host
+ * range of each store it makes (UML_V2_CTX_STORES) and is entered by any
+ * dispatch whose budget has the sign bit clear, stores or not. */
+enum class UnitMode : std::uint8_t {
+	linked,
+	unlinked,
+	tracked,
+};
+
 class UnitBuilder final {
 public:
 	/* The words of a unit: a guest instruction takes at most 21 of them (a
@@ -315,15 +330,16 @@ public:
 	static constexpr std::size_t maximum_sites = 2 * maximum_unit_instructions;
 
 	/* A unit of `length` instructions, 1 to 64, at guest `pc`, for guest
-	 * data addresses that ignore their top byte or not (`tbi`). */
-	UnitBuilder(std::uint64_t pc, std::size_t length,
-		    bool tbi = false) noexcept;
+	 * data addresses that ignore their top byte or not (`tbi`), leaving
+	 * and recording as `mode` says. */
+	UnitBuilder(std::uint64_t pc, std::size_t length, bool tbi = false,
+		    UnitMode mode = UnitMode::linked) noexcept;
 	/* A builder that holds no unit, and is not ok() until reset(): the one
 	 * an executor keeps, so that its 12 KiB are off the stack of a compile. */
 	UnitBuilder() noexcept = default;
 	/* Begins a new unit as the constructor does, dropping the last one. */
-	void reset(std::uint64_t pc, std::size_t length,
-		   bool tbi = false) noexcept;
+	void reset(std::uint64_t pc, std::size_t length, bool tbi = false,
+		   UnitMode mode = UnitMode::linked) noexcept;
 
 	/* Keeps the words after the charge for the unit's entry test of the
 	 * dispatch's flags (entry_test_words, v2_abi.hpp): a lowering that may
@@ -352,6 +368,17 @@ public:
 	[[nodiscard]] std::uint64_t pc() const noexcept { return pc_; }
 	[[nodiscard]] std::size_t length() const noexcept { return length_; }
 	[[nodiscard]] bool tbi() const noexcept { return tbi_; }
+	[[nodiscard]] UnitMode mode() const noexcept { return mode_; }
+	/* Whether the unit has no link, no indirect probe and no back-edge. */
+	[[nodiscard]] bool unlinked() const noexcept
+	{
+		return mode_ != UnitMode::linked;
+	}
+	/* Whether every store of the unit records its host range. */
+	[[nodiscard]] bool tracking() const noexcept
+	{
+		return mode_ == UnitMode::tracked;
+	}
 	/* The next word's index: what a label bound here names. */
 	[[nodiscard]] std::size_t here() const noexcept { return count_; }
 	/* The instructions of the unit that store to memory, bit by index. */
@@ -428,7 +455,8 @@ public:
 	/* A leaving exit that a link can patch (ExitKind::end and conditional, to
 	 * a target that is a constant): its refund, then a `nop` that becomes a
 	 * branch to the target's unit, then the exit of exit() that names the
-	 * site in x27 and goes to the thunk's link exit. */
+	 * site in x27 and goes to the thunk's link exit. In an unlinked unit it
+	 * is exit(): no word is patchable. */
 	void link_exit(ExitKind kind, std::uint32_t index,
 		       std::uint64_t target) noexcept;
 	/* A leaving indirect branch through the host register `host` (not a
@@ -437,7 +465,9 @@ public:
 	 * there, or the one BLR is about to write): the probe of the table of
 	 * targets, the branch to what it names, and, on a miss, the exit with the
 	 * target as the PC and the miss noted. A target with any bit above 47 set
-	 * leaves at once with all of it as the PC, whatever the table holds. */
+	 * leaves at once with all of it as the PC, whatever the table holds. In
+	 * an unlinked unit it is the exit with the target as the PC and no probe,
+	 * so the table is neither read nor trained. */
 	void exit_indirect(ExitKind kind, std::uint32_t index,
 			   unsigned host) noexcept;
 
@@ -576,6 +606,7 @@ private:
 	std::uint64_t store_mask_{};
 	std::size_t length_{};
 	bool tbi_{};
+	UnitMode mode_{};
 	bool vectors_{};
 	bool superblock_{};
 	bool fp_environment_{};

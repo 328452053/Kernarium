@@ -594,7 +594,10 @@ void lower_conditional(UnitBuilder &unit, std::uint32_t word,
 			kind = FixupKind::test14;
 		}
 	}
-	if (const auto back = back_target(word, index)) {
+	/* An unlinked unit has no back-edge: a branch to an instruction of the
+	 * unit leaves for it, as any other taken branch. */
+	if (const auto back = unit.unlinked() ? std::nullopt
+					       : back_target(word, index)) {
 		/* The branch that takes the other side: B.cond with the opposite
 		 * condition, CBZ and CBNZ, TBZ and TBNZ differ in one bit. */
 		const auto inverse = decoded.kind == Kind::branch_conditional
@@ -736,7 +739,7 @@ void lower_unit(UnitBuilder &unit,
 		unit.finish();
 		return;
 	}
-	const auto targets = back_edge_targets(words);
+	const auto targets = unit.unlinked() ? 0 : back_edge_targets(words);
 	bool ended = false;
 	/* The runs whose span may cross a page end, lowered after the last word. */
 	std::array<RunStraddle, maximum_unit_instructions / 2> straddles;
@@ -831,7 +834,8 @@ void lower_unit(UnitBuilder &unit,
 			lower_conditional(unit, words[index], *decoded, index, last);
 			/* The last conditional of a unit that is no back-edge has
 			 * left on both sides already. */
-			ended = last && !back_target(words[index], index);
+			ended = last && (unit.unlinked() ||
+					 !back_target(words[index], index));
 			break;
 		default:
 			lower_branch(unit, words[index], *decoded, index);
