@@ -247,6 +247,49 @@ struct ClipboardStreamTests {
         #expect(wait { events.lost == 1 }, "D-frame")
     }
 
+    @Test func aPausedGuestDoesNotRunTheFrameDeadline() throws {
+        let guest = Guest()
+        let (stream, events) = make(guest, frame: .milliseconds(150))
+        defer { stream.close() }
+        stream.open()
+        #expect(wait { events.opened == 1 })
+        let peer = try #require(guest.latest)
+        let bytes = try helloG().encoded()
+        write(Array(bytes.prefix(bytes.count / 2)), to: peer)
+        stream.setPaused(true)
+        usleep(500_000)
+        #expect(events.lost == 0, "D-frame ran while the guest was paused")
+        write(Array(bytes.dropFirst(bytes.count / 2)), to: peer)
+        #expect(wait { events.frames == [helloG()] })
+        stream.setPaused(false)
+        usleep(400_000)
+        #expect(events.lost == 0)
+        // A frame that is still partial when the guest runs again has its whole time from then on.
+        let stalled = try ClipboardFrame.clip(epoch: 7, session: 9, seq: 4, body: .init(plain: "stalled")).encoded()
+        stream.setPaused(true)
+        write(Array(stalled.prefix(stalled.count / 2)), to: peer)
+        usleep(300_000)
+        #expect(events.lost == 0)
+        stream.setPaused(false)
+        #expect(wait { events.lost == 1 }, "D-frame")
+    }
+
+    @Test func aPausedGuestDoesNotRunTheWriteDeadline() throws {
+        let guest = Guest()
+        let (stream, events) = make(guest, write: .milliseconds(150))
+        defer { stream.close() }
+        stream.open()
+        #expect(wait { events.opened == 1 })
+        _ = try #require(guest.latest)
+        stream.setPaused(true)
+        let big = ClipboardFrame.set(epoch: 7, session: 9, id: 1, body: .init(plain: String(repeating: "x", count: 100_000)))
+        for _ in 0..<3 { stream.send(big) }
+        usleep(500_000)
+        #expect(events.lost == 0, "D-write ran while the guest was paused")
+        stream.setPaused(false)
+        #expect(wait { events.lost == 1 }, "D-write")
+    }
+
     @Test func aWholeFrameIsNotAnIncompleteOne() throws {
         let guest = Guest()
         let (stream, events) = make(guest, frame: .milliseconds(60))

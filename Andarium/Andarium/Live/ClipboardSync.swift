@@ -58,6 +58,8 @@ protocol ClipboardLink: AnyObject {
     func open()
     func close()
     func send(_ frame: ClipboardFrame)
+    /// The guest is paused or running again.
+    func setPaused(_ paused: Bool)
 }
 
 extension ClipboardStream: ClipboardLink {}
@@ -125,7 +127,10 @@ final class ClipboardSync: GuestKeyGate, ClipboardPasting {
     func guestDidBoot() { run { host.guestDidBoot() } }
     /// H5: the run ends, or the guest restarts. Nothing arrives after it.
     func guestDidStop() { run { host.guestDidStop() } }
-    func setGuestPaused(_ paused: Bool) { run { host.setGuestPaused(paused) } }
+    func setGuestPaused(_ paused: Bool) {
+        bridge.link?.setPaused(paused)
+        run { host.setGuestPaused(paused) }
+    }
     func willResignActive() { run { host.willResignActive() } }
     func didBecomeActive() { run { host.didBecomeActive() } }
 

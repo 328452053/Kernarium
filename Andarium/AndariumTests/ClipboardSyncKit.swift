@@ -71,10 +71,12 @@ final class FakeClipboardLink: ClipboardLink {
     private(set) var opens = 0
     private(set) var closes = 0
     private(set) var sent: [ClipboardFrame] = []
+    private(set) var pauses: [Bool] = []
 
     func open() { opens += 1 }
     func close() { closes += 1 }
     func send(_ frame: ClipboardFrame) { sent.append(frame) }
+    func setPaused(_ paused: Bool) { pauses.append(paused) }
 
     func take() -> [ClipboardFrame] {
         defer { sent.removeAll() }

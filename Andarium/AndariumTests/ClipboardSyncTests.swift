@@ -160,6 +160,14 @@ struct ClipboardSyncTests {
         #expect(rig.pasteboard.writes.map(\.body.plain) == ["first", "second"])
     }
 
+    @Test func aPausedGuestReachesTheConnection() {
+        let rig = SyncRig()
+        rig.bringUp()
+        rig.sync.setGuestPaused(true)
+        rig.sync.setGuestPaused(false)
+        #expect(rig.link.pauses == [true, false])
+    }
+
     @Test func aBridgeWithoutTheCapabilityNeverConnectsAndHoldsNoKey() {
         let rig = SyncRig(capability: false)
         rig.boot()
