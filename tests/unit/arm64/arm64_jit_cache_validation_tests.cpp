@@ -767,9 +767,11 @@ void process_switches_retain_only_their_own_validated_links()
 }
 
 /* Link records are keyed by address space, so each short-lived process
- * leaves its records behind. Many more processes than the tables hold must
- * still get linked blocks: a full table recycles the cache instead of
- * publishing unlinked exits.
+ * leaves its records behind. In an executor of the legacy backend, whose
+ * tables are funded for its blocks, many more processes than the tables hold
+ * must still get linked blocks: a full table recycles the cache instead of
+ * publishing unlinked exits (an executor of the second backend stores the
+ * block unlinked: arm64-jit-unlinked-when-full).
  */
 void link_many_short_lived_address_spaces(
 	JitExecutorDiagnosticsOptions diagnostics, unsigned long first_generation)

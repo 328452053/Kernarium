@@ -21,6 +21,18 @@ namespace {
 constexpr std::size_t retire_chunk = 256U * 1024U;
 static_assert(retire_chunk % jit_memory::host_page_bytes == 0);
 
+/* The records a block can need that the table does not hold yet: its own,
+ * the target of the exit that each of its instructions can make (a block of
+ * conditional branches takes the maximum), and the fall-through after the
+ * last one, whose address no instruction names. */
+constexpr std::size_t own_record = 1;
+constexpr std::size_t fall_through_record = 1;
+constexpr std::size_t maximum_missing_keys =
+	own_record + maximum_block_instructions + fall_through_record;
+static_assert(maximum_missing_keys == maximum_block_instructions + 2U,
+	"a block of the most instructions, each leaving by a branch to a target "
+	"of its own, and its fall-through must fit");
+
 } // namespace
 
 ExecutableArena::ExecutableArena(std::size_t size) noexcept : size_{size}
@@ -124,14 +136,14 @@ ExecutableArena::StoredBlock ExecutableArena::store_block(
 	std::span<const std::uintptr_t> values,
 	JitBlockLinkTable &links,
 	JitBlockLink &empty_link,
-	unsigned long generation) noexcept
+	unsigned long generation,
+	bool allow_unlinked) noexcept
 {
 	if (!values.empty() && relocations.size() != values.size())
 		return {};
 	const auto bytes = words.size_bytes();
 	const auto aligned = place(bytes);
-	std::array<std::uint64_t, maximum_block_instructions + 1U>
-		missing_keys{};
+	std::array<std::uint64_t, maximum_missing_keys> missing_keys{};
 	std::size_t missing_count = 0;
 	const auto add_missing = [&](std::uint64_t wanted) noexcept {
 		if (links.find(wanted, generation) != nullptr)
@@ -163,7 +175,7 @@ ExecutableArena::StoredBlock ExecutableArena::store_block(
 	if (mapping_ == nullptr || bytes == 0 || aligned > size_ ||
 	    bytes > size_ - aligned)
 		return {};
-	if (links.size() != 0 &&
+	if (!allow_unlinked && links.size() != 0 &&
 	    missing_count > links.capacity() - links.size())
 		return {.links_exhausted = true};
 	const auto code_end = aligned + bytes;

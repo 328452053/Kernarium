@@ -68,8 +68,8 @@ which trims the links to the indirect branches of its legacy blocks to a
 quarter: the records of a set that the trim frees pay for the words, and the
 legacy geometry and the region a device is prepared from keep their bytes;
 the same geometry funds a direct-link record for every 800 bytes of arena,
-because the AArch32 executor's blocks fill the table and a full table
-recycles the whole cache, and accounts no more than it did with a quarter of
+because the AArch32 executor's blocks fill the table and each record chains
+the blocks that find one, and accounts no more than it did with a quarter of
 the legacy records); a
 block that finds the arena full runs without them, is retranslated when stale, and runs
 its stores one instruction at a time while another vCPU reserves. The
@@ -84,6 +84,18 @@ When the history cannot name it (a flush of the whole address space, more
 changes than one query takes, a ring that has moved on) every link of the
 address space goes, and each block is looked up and validated again before
 it chains.
+
+A table of link records, of direct links or of indirect sites, that has no
+room for a block's does not recycle the cache of an executor of the v2
+backend: a legacy block (AArch32, or an A64 block v2 declines) is stored with
+the records that fit, its own first, and runs unlinked where it has none. An
+exit whose target has no record leaves for the dispatcher, a block without a
+record of its own is entered only by the dispatcher, and an indirect branch
+without a site never trains. The missing records are never made later: a
+record is an address that generated code holds, and it leaves only with the
+whole cache, which a full arena recycles. The legacy backend alone, whose
+tables are funded for its blocks, recycles the cache at a full table, and
+counts the reset in `link_table_resets`.
 
 In every JIT run of a build that carries the ahead-of-time component, whether
 the run selects it or not, the budget also pays for its tables where it funds
