@@ -8,7 +8,8 @@
  *   dispatcher where they do not, in the legacy A64 entry, the A32 and the
  *   T32 entries alike. No record is made later: records go only with the
  *   cache, which a full arena recycles. The table's full state never
- *   recycles the cache, the direct table's and the indirect one's;
+ *   recycles the cache, the direct table's and the indirect one's, nor does
+ *   the block that asks for the most records a block can;
  * - an executor of the legacy backend alone recycles the whole cache and
  *   counts the reset as the table's, whichever entry ran into it;
  * - a full arena recycles the cache, whatever the tables hold.
@@ -25,6 +26,7 @@
 #include "cpu/arm64/cpu_state.hpp"
 #include "cpu/arm64/jit/jit_cache_geometry.hpp"
 #include "cpu/arm64/jit/jit_executor.hpp"
+#include "cpu/arm64/jit/jit_runtime_contract.hpp"
 #include "cpu/host_capabilities.hpp"
 #include "memory/static_guest_memory.hpp"
 
@@ -280,11 +282,16 @@ struct Pass final {
  * site at the next entry. */
 class Execution final {
 public:
-	Execution(JitExecutor &executor, const Chain &chain,
+	Execution(JitExecutor &executor, unsigned long generation,
 		  const arm64::CpuState &cpu)
 		: executor_{executor}
 	{
-		require(executor_.begin_execution(chain.generation(), cpu.pc));
+		require(executor_.begin_execution(generation, cpu.pc));
+	}
+	Execution(JitExecutor &executor, const Chain &chain,
+		  const arm64::CpuState &cpu)
+		: Execution{executor, chain.generation(), cpu}
+	{
 	}
 	~Execution() { executor_.end_execution(); }
 	Execution(const Execution &) = delete;
@@ -591,6 +598,77 @@ void exclusive_runs_run_beside_unlinked_blocks(unsigned long generation,
 	std::printf("exclusive runs beside a table of %zu records\n", capacity);
 }
 
+/* The most a block asks of the table: the most instructions, each a
+ * conditional branch to a target of its own, and the fall-through after the
+ * last, with the block's own record, which is one more record than it has
+ * instructions and a branch's worth beyond that. The branches are not taken,
+ * so the block runs through to the system call that follows it. Such a block
+ * is stored whatever the table holds: on a table that takes every record, and
+ * on a full one, where the records that do not fit are left unmade. */
+void a_block_of_taken_exits_is_stored_whatever_the_table_holds(
+	std::optional<std::size_t> capacity, unsigned long generation)
+{
+	constexpr std::size_t branches = arm64::maximum_block_instructions;
+	constexpr std::uint32_t beq_far = 0x0a00'0062U; // beq, 98 words ahead
+	constexpr std::uint32_t svc = 0xef00'0000U;
+	JitBacking backing{1};
+	JitMapping mapping{generation, code_base, backing, 1};
+	for (std::size_t index = 0; index < branches; ++index)
+		backing.put32(4U * index, beq_far);
+	backing.put32(4U * branches, svc);
+	require(darwin_uml_static_vm_invalidate_code_generation(
+			generation, code_base, DARWIN_UML_GUEST_PAGE_SIZE) == 0);
+	auto executor = make_executor(JitBackend::v2, capacity);
+	StaticGuestMemory memory;
+	const auto pass = [&] {
+		std::vector<std::size_t> entries;
+		arm64::CpuState cpu{};
+		cpu.a32 = 1;
+		cpu.pc = key::a32_key(code_base);
+		const Execution execution{executor, generation, cpu};
+		for (std::size_t entry = 0; entry < 4; ++entry) {
+			std::size_t executed = 0;
+			const auto event =
+				executor.run_a32_block(cpu, memory, generation, executed);
+			entries.push_back(executed);
+			if (event == EngineEvent::system_call)
+				return entries;
+			require(event == EngineEvent::continued);
+		}
+		require(false, "the block did not reach its system call");
+		return entries;
+	};
+	const std::vector<std::size_t> cold{branches, 1};
+	require(pass() == cold, "the block's first run retired other instructions");
+	const auto stored = executor.cache_validation_diagnostics();
+	require(stored.translations == 2, "the block was not stored once");
+	require(stored.link_table_resets == 0 && stored.arena_resets == 0,
+		"a block of the most exits recycled the cache");
+	std::vector<std::size_t> warm;
+	for (unsigned round = 0; round < 3; ++round)
+		warm = pass();
+	const auto cache = executor.cache_validation_diagnostics();
+	require(cache.translations == 2 && cache.link_table_resets == 0 &&
+			cache.arena_resets == 0,
+		"the block was translated again or the cache recycled");
+	const auto retired =
+		std::accumulate(warm.begin(), warm.end(), std::size_t{0});
+	require(retired == branches + 1, "the warm run retired other instructions");
+	if (capacity) {
+		/* The table makes `capacity` records, the block's own and the
+		 * rest for its exits; the exits that find none stay unlinked. */
+		require(cache.direct_link_refusals == branches + 2 - *capacity,
+			"the exits without a record were not left unlinked");
+	} else {
+		require(cache.direct_link_refusals == 0,
+			"a table of the production size refused a record");
+		require(warm == std::vector<std::size_t>{branches + 1},
+			"the block's fall-through was not linked");
+	}
+	std::printf("a block of %zu taken exits is stored with %s records\n",
+		branches, capacity ? "a full table's" : "a fresh table's");
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -635,5 +713,10 @@ int main(int argc, char **argv)
 	if (selected("exclusive"))
 		for (const std::size_t capacity : {4U, 5U, 9U})
 			exclusive_runs_run_beside_unlinked_blocks(next(), capacity);
+	if (selected("exits"))
+		for (const std::optional<std::size_t> capacity :
+		     {std::optional<std::size_t>{}, std::optional<std::size_t>{8}})
+			a_block_of_taken_exits_is_stored_whatever_the_table_holds(
+				capacity, next());
 	return 0;
 }
