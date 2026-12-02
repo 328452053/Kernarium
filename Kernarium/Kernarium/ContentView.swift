@@ -31,7 +31,8 @@ struct ContentView: View {
 
                 GuestDisplayView(
                     keyboardVisible: $framebufferKeyboardVisible,
-                    scale: EmulatorLauncher.shared.displayScale
+                    scale: EmulatorLauncher.shared.displayScale,
+                    stylus: EmulatorLauncher.shared.stylus
                 ) { view, geometry in
                     EmulatorLauncher.shared.start(view: view, geometry: geometry)
                 }
@@ -161,6 +162,7 @@ struct ContentView: View {
         .onChange(of: spacePause.pause != nil) { _, paused in
             // The screen over the guest says why it is paused, and a sheet
             // or a keyboard would cover it.
+            launcher.spacePauseChanged(paused)
             guard paused else { return }
             settingsPresented = false
             framebufferKeyboardVisible = false
@@ -809,7 +811,8 @@ private func runGuest(
     guestMemoryMiB: UInt32,
     vCPUCount: UInt32,
     autoResizeGuest: Bool,
-    gpuBudget: GPUBudgetParameters
+    gpuBudget: GPUBudgetParameters,
+    stylus: Bool
 ) -> Int32 {
     boot.withCPaths { paths in
         var request = kernarium_runtime_boot()
@@ -821,6 +824,8 @@ private func runGuest(
         request.guest_processor_count = vCPUCount
         request.android_boot_mode = boot.androidBootMode.rawValue
         request.auto_resize_guest = autoResizeGuest ? 1 : 0
+        // The guest's stylus, on an iPad, which can have an Apple Pencil.
+        request.stylus = stylus ? 1 : 0
         request.gpu_budget_application_mib = gpuBudget.applicationMiB
         request.gpu_budget_engine_mib = gpuBudget.engineMiB
         request.gpu_budget_headroom_mib = gpuBudget.headroomMiB
@@ -894,6 +899,11 @@ final class EmulatorLauncher: ObservableObject, SpaceRun {
     /// What pauses the guest when the device runs short of space while it
     /// runs; the unit tests' launchers have none.
     private let space: (() -> GuestSpacePause)?
+    /// The guest's stylus, on an iPad: the display's Apple Pencil reaches it
+    /// from boot, and nothing else does.
+    let stylus: GuestStylusState?
+    /// The guest is paused for space, so no Pencil reaches it.
+    private var stylusHeld = false
 
     /// Kernarium's one switch: native, or one guest pixel to a point.
     var displayScale: GuestDisplayScale { configuration.retinaMode ? .native : .points }
@@ -909,6 +919,9 @@ final class EmulatorLauncher: ObservableObject, SpaceRun {
         stopRuntime: GuestStopDelivery.Runtime = .loader
     ) {
         self.configuration = configuration
+        stylus = UIDevice.current.userInterfaceIdiom == .pad ? GuestStylusState.forRuntime() : nil
+        // Nothing reaches the guest's stylus before a run is in front.
+        stylus?.isActive = false
         self.freeSpace = freeSpace
         self.space = space
         self.deliverStop = deliverStop ?? {
@@ -1035,6 +1048,7 @@ final class EmulatorLauncher: ObservableObject, SpaceRun {
         let vCPUCount = UInt32(configuration.vCPUCount)
         let dotsPerInch = geometry.dotsPerInch
         let autoResizeGuest = configuration.autoResizeGuest
+        let stylusRequested = stylus != nil
         // The run occupies its thread for the guest's whole life and the GPU
         // service reaches the main queue while it starts, so it must not be the
         // main thread. Own the thread outright rather than depending on where a
@@ -1052,7 +1066,8 @@ final class EmulatorLauncher: ObservableObject, SpaceRun {
                     guestMemoryMiB: guestMemoryMiB,
                     vCPUCount: vCPUCount,
                     autoResizeGuest: autoResizeGuest,
-                    gpuBudget: gpuBudget
+                    gpuBudget: gpuBudget,
+                    stylus: stylusRequested
                 )
             }
             Task { @MainActor in
@@ -1068,6 +1083,8 @@ final class EmulatorLauncher: ObservableObject, SpaceRun {
     /// stop that the thread keeps (`runThread`).
     func runBegan() -> RunStop {
         phase = .running
+        stylus?.runBegan()
+        updateStylus()
         let stop = RunStop()
         runStop = stop
         space?().runStarted()
@@ -1136,6 +1153,7 @@ final class EmulatorLauncher: ObservableObject, SpaceRun {
         guard phase == .running else { return }
         restartIndicator.apply(event)
         restarting = restartIndicator.restarting
+        updateStylus()
         print("Kernarium: \(event)")
         if case .booted = event {
             // What the policy applied to the old kernel belongs to a kernel.
@@ -1150,8 +1168,20 @@ final class EmulatorLauncher: ObservableObject, SpaceRun {
         restartIndicator.runEnded()
         restarting = false
         phase = .ended(result: result)
+        updateStylus()
         UIApplication.shared.isIdleTimerDisabled = false
         print("Kernarium: runtime returned \(result)")
+    }
+
+    /// The Pencil reaches the guest while it runs and is neither between two
+    /// boots nor paused for space; going without lets go of what it held.
+    private func updateStylus() {
+        stylus?.isActive = phase == .running && !restarting && !stylusHeld
+    }
+
+    func spacePauseChanged(_ paused: Bool) {
+        stylusHeld = paused
+        updateStylus()
     }
 
     /// The application ends the run, as the screen closing does and Shut down

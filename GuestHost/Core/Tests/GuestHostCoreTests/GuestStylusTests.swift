@@ -1,0 +1,720 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import Foundation
+import Testing
+
+@testable import GuestHostCore
+
+/// The samples the state sends, and the state that sends them.
+@MainActor
+private final class Run {
+    let state: GuestStylusState
+    let owner: GuestStylusState.Owner
+
+    init() {
+        let box = Box()
+        let state = GuestStylusState { box.samples.append($0) }
+        self.state = state
+        owner = state.attach()
+        self.box = box
+    }
+
+    private let box: Box
+
+    /// What was sent since the last call.
+    func taken() -> [GuestStylusSample] {
+        defer { box.samples = [] }
+        return box.samples
+    }
+
+    final class Box {
+        var samples: [GuestStylusSample] = []
+    }
+}
+
+private func pose(
+    _ x: Double, _ y: Double, inside: Bool = true, force: Double = 0.5, distance: Double = 0
+) -> GuestStylusPose {
+    GuestStylusPose(
+        x: x, y: y, inside: inside, force: force, maximumForce: 1, altitude: 1, azimuthX: 1, azimuthY: 0,
+        distance: distance)
+}
+
+/// A report's shape: in range, in contact, with the pen (false) or the eraser.
+private struct Shape: Equatable, CustomStringConvertible {
+    var inRange: Bool
+    var contact: Bool
+    var eraser: Bool
+    var button = false
+    var description: String { "range \(inRange) contact \(contact) eraser \(eraser) button \(button)" }
+
+    init(_ sample: GuestStylusSample) {
+        inRange = sample.inRange
+        contact = sample.contact
+        eraser = sample.eraser
+        button = sample.button
+    }
+
+    init(inRange: Bool, contact: Bool, eraser: Bool = false, button: Bool = false) {
+        self.inRange = inRange
+        self.contact = contact
+        self.eraser = eraser
+        self.button = button
+    }
+
+    static let out = Shape(inRange: false, contact: false)
+    static let hover = Shape(inRange: true, contact: false)
+    static let touch = Shape(inRange: true, contact: true)
+}
+
+private func shapes(_ samples: [GuestStylusSample]) -> [Shape] {
+    samples.map { Shape($0) }
+}
+
+private var finger: AnyHashable { 1 }
+private var other: AnyHashable { 2 }
+
+// MARK: U5, the table of transitions
+
+@MainActor
+struct GuestStylusTransitionTests {
+    @Test func aTouchThatBeginsInsideIsAContactAndEndsInALiftToNothing() {
+        let run = Run()
+        run.state.touchBegan(run.owner, touch: finger, pose: pose(100, 200))
+        #expect(shapes(run.taken()) == [.touch])
+        #expect(run.state.phase == .contact)
+        run.state.touchEnded(run.owner, touch: finger, pose: pose(100, 200))
+        #expect(shapes(run.taken()) == [.out])
+        #expect(run.state.phase == .out)
+    }
+
+    @Test func eachCoalescedSampleIsOneReportAndAStationaryChangeIsOne() {
+        let run = Run()
+        run.state.touchBegan(run.owner, touch: finger, pose: pose(100, 200))
+        _ = run.taken()
+        run.state.touchMoved(
+            run.owner, touch: finger,
+            poses: [pose(110, 200), pose(110, 200, force: 0.7), pose(120, 205)])
+        let sent = run.taken()
+        #expect(sent.count == 3)
+        #expect(sent.map(\.x) == [110, 110, 120])
+        #expect(sent.map(\.force) == [0.5, 0.7, 0.5])
+        #expect(sent.allSatisfy { $0.contact && $0.inRange })
+    }
+
+    @Test func theFinalPointGoesFirstWhenItChangedAndKeepsTheStrokesForce() {
+        let run = Run()
+        run.state.touchBegan(run.owner, touch: finger, pose: pose(100, 200, force: 0.8))
+        _ = run.taken()
+        // UIKit reports a force of 0 as the tip leaves.
+        run.state.touchEnded(run.owner, touch: finger, pose: pose(104, 200, force: 0))
+        let sent = run.taken()
+        #expect(shapes(sent) == [.touch, .out])
+        #expect(sent[0].x == 104)
+        #expect(sent[0].force == 0.8)
+        #expect(sent[1].x == 104 && sent[1].y == 200)
+    }
+
+    @Test func aTouchThatEndsWhereItWasHasNoExtraPoint() {
+        let run = Run()
+        run.state.touchBegan(run.owner, touch: finger, pose: pose(100, 200))
+        _ = run.taken()
+        run.state.touchEnded(run.owner, touch: finger, pose: pose(100, 200))
+        #expect(shapes(run.taken()) == [.out])
+    }
+
+    @Test func aCancelIsALiftWithoutTheFinalPoint() {
+        let run = Run()
+        run.state.touchBegan(run.owner, touch: finger, pose: pose(100, 200))
+        run.state.touchMoved(run.owner, touch: finger, poses: [pose(150, 200)])
+        _ = run.taken()
+        run.state.touchCancelled(run.owner, touch: finger)
+        let sent = run.taken()
+        #expect(shapes(sent) == [.out])
+        #expect(sent[0].x == 150)
+        #expect(run.state.phase == .out)
+    }
+
+    @Test func aSecondPencilTouchIsIgnoredWhileTheFirstIsDown() {
+        let run = Run()
+        run.state.touchBegan(run.owner, touch: finger, pose: pose(100, 200))
+        _ = run.taken()
+        run.state.touchBegan(run.owner, touch: other, pose: pose(500, 500))
+        run.state.touchMoved(run.owner, touch: other, poses: [pose(510, 500)])
+        run.state.touchEnded(run.owner, touch: other, pose: pose(510, 500))
+        #expect(run.taken().isEmpty)
+        #expect(run.state.phase == .contact)
+    }
+
+    @Test func movingOffTheDisplayLiftsAtTheEdgeAndComingBackIsANewStroke() {
+        let run = Run()
+        run.state.touchBegan(run.owner, touch: finger, pose: pose(32000, 200))
+        _ = run.taken()
+        run.state.touchMoved(run.owner, touch: finger, poses: [pose(32767, 200, inside: false)])
+        let leaving = run.taken()
+        #expect(shapes(leaving) == [.touch, .out])
+        #expect(leaving[0].x == 32767)
+        #expect(run.state.phase == .out)
+        // Outside: nothing.
+        run.state.touchMoved(run.owner, touch: finger, poses: [pose(32767, 300, inside: false)])
+        #expect(run.taken().isEmpty)
+        // Back inside: a new stroke.
+        run.state.touchMoved(run.owner, touch: finger, poses: [pose(32700, 300)])
+        #expect(shapes(run.taken()) == [.touch])
+        run.state.touchEnded(run.owner, touch: finger, pose: pose(32700, 300))
+        #expect(shapes(run.taken()) == [.out])
+    }
+
+    @Test func aTouchThatBeginsBesideTheDisplayWaitsForItAndEndingItOutsideSendsNothing() {
+        let run = Run()
+        run.state.touchBegan(run.owner, touch: finger, pose: pose(0, 200, inside: false))
+        #expect(run.taken().isEmpty)
+        run.state.touchMoved(run.owner, touch: finger, poses: [pose(0, 210, inside: false)])
+        #expect(run.taken().isEmpty)
+        run.state.touchMoved(run.owner, touch: finger, poses: [pose(5, 210)])
+        #expect(shapes(run.taken()) == [.touch])
+        run.state.touchEnded(run.owner, touch: finger, pose: pose(5, 210))
+        run.state.touchBegan(run.owner, touch: other, pose: pose(0, 0, inside: false))
+        run.state.touchEnded(run.owner, touch: other, pose: pose(0, 0, inside: false))
+        #expect(shapes(run.taken()) == [.out])
+    }
+
+    @Test func aHoverInsideIsProximityInAndOutsideIsProximityOut() {
+        let run = Run()
+        run.state.hoverChanged(run.owner, pose: pose(100, 100, distance: 0.4))
+        let entered = run.taken()
+        #expect(shapes(entered) == [.hover])
+        #expect(entered[0].distance == 0.4)
+        run.state.hoverChanged(run.owner, pose: pose(110, 100, distance: 0.2))
+        #expect(shapes(run.taken()) == [.hover])
+        run.state.hoverChanged(run.owner, pose: pose(32767, 100, inside: false))
+        #expect(shapes(run.taken()) == [.out])
+        #expect(run.state.phase == .out)
+        // Outside again: nothing, and back inside: in again.
+        run.state.hoverChanged(run.owner, pose: pose(32767, 120, inside: false))
+        #expect(run.taken().isEmpty)
+        run.state.hoverChanged(run.owner, pose: pose(32000, 120))
+        #expect(shapes(run.taken()) == [.hover])
+    }
+
+    @Test func aHoverAtTheGlassStaysAHover() {
+        let run = Run()
+        run.state.hoverChanged(run.owner, pose: pose(100, 100, distance: 0))
+        let sent = run.taken()
+        #expect(shapes(sent) == [.hover])
+        #expect(sent[0].distance == 0)
+    }
+
+    @Test func aHoverEndsInProximityOut() {
+        let run = Run()
+        run.state.hoverChanged(run.owner, pose: pose(100, 100))
+        _ = run.taken()
+        run.state.hoverEnded(run.owner)
+        #expect(shapes(run.taken()) == [.out])
+        #expect(!run.state.hoverActive)
+    }
+
+    @Test func aTouchFromHoverIsAContactAndTheLiftGoesBackToHoverWhileTheHoverLasts() {
+        let run = Run()
+        run.state.hoverChanged(run.owner, pose: pose(100, 100))
+        run.state.touchBegan(run.owner, touch: finger, pose: pose(100, 100))
+        #expect(shapes(run.taken()) == [.hover, .touch])
+        run.state.touchEnded(run.owner, touch: finger, pose: pose(100, 100))
+        #expect(shapes(run.taken()) == [.hover])
+        #expect(run.state.phase == .hover)
+        run.state.hoverEnded(run.owner)
+        #expect(shapes(run.taken()) == [.out])
+    }
+
+    @Test func aHoverThatEndedBeforeTheTouchBeganLeavesNoHoverAfterTheLift() {
+        let run = Run()
+        run.state.hoverChanged(run.owner, pose: pose(100, 100))
+        run.state.hoverEnded(run.owner)
+        run.state.touchBegan(run.owner, touch: finger, pose: pose(100, 100))
+        _ = run.taken()
+        run.state.touchEnded(run.owner, touch: finger, pose: pose(100, 100))
+        #expect(shapes(run.taken()) == [.out])
+        #expect(run.state.phase == .out)
+    }
+
+    @Test func aHoverThatEndsAfterTheTouchBeganSendsNothingAndTheLiftGoesOut() {
+        let run = Run()
+        run.state.hoverChanged(run.owner, pose: pose(100, 100))
+        run.state.touchBegan(run.owner, touch: finger, pose: pose(100, 100))
+        _ = run.taken()
+        run.state.hoverEnded(run.owner)
+        #expect(run.taken().isEmpty)
+        run.state.touchEnded(run.owner, touch: finger, pose: pose(100, 100))
+        #expect(shapes(run.taken()) == [.out])
+    }
+
+    @Test func aLateHoverInContactIsDroppedAndNotedSoTheLiftGoesToHover() {
+        let run = Run()
+        run.state.touchBegan(run.owner, touch: finger, pose: pose(100, 100))
+        _ = run.taken()
+        run.state.hoverChanged(run.owner, pose: pose(100, 100, distance: 0.1))
+        run.state.hoverChanged(run.owner, pose: pose(103, 100, distance: 0.1))
+        #expect(run.taken().isEmpty)
+        #expect(run.state.hoverActive)
+        run.state.touchEnded(run.owner, touch: finger, pose: pose(100, 100))
+        #expect(shapes(run.taken()) == [.hover])
+    }
+
+    @Test func aHoverEndIsProcessedWhateverTheStateAndNeedsNoPose() {
+        let run = Run()
+        // In nothing at all.
+        run.state.hoverEnded(run.owner)
+        #expect(run.taken().isEmpty)
+        #expect(!run.state.hoverActive)
+        // After a hover outside the display: the note clears with no report.
+        run.state.hoverChanged(run.owner, pose: pose(32767, 0, inside: false))
+        #expect(run.state.hoverActive)
+        run.state.hoverEnded(run.owner)
+        #expect(!run.state.hoverActive)
+        #expect(run.taken().isEmpty)
+    }
+
+    @Test func aPositionThatIsNotFiniteDropsTheSample() {
+        let run = Run()
+        run.state.hoverChanged(run.owner, pose: pose(.nan, 100))
+        run.state.hoverEnded(run.owner)
+        run.state.touchBegan(run.owner, touch: finger, pose: pose(100, .infinity))
+        #expect(run.taken().isEmpty)
+        run.state.touchMoved(run.owner, touch: finger, poses: [pose(100, 100)])
+        // The touch began without a sample, so its first valid one is a new stroke.
+        #expect(shapes(run.taken()) == [.touch])
+        // A terminal event with a bad point uses the last valid one.
+        run.state.touchEnded(run.owner, touch: finger, pose: pose(.nan, .nan))
+        let end = run.taken()
+        #expect(shapes(end) == [.out])
+        #expect(end[0].x == 100 && end[0].y == 100)
+    }
+
+    // MARK: The tool
+
+    @Test func aDoubleTapWithTheSettingOnSwitchesTheToolForTheNextEntry() {
+        let run = Run()
+        run.state.doubleTap(run.owner, action: .application)
+        #expect(run.state.eraserMode)
+        #expect(run.taken().isEmpty)
+        run.state.hoverChanged(run.owner, pose: pose(100, 100))
+        #expect(run.taken().map(\.eraser) == [true])
+        run.state.touchBegan(run.owner, touch: finger, pose: pose(100, 100))
+        #expect(run.taken().map(\.eraser) == [true])
+        run.state.touchEnded(run.owner, touch: finger, pose: pose(100, 100))
+        #expect(run.taken().map(\.eraser) == [true])
+    }
+
+    @Test func aDoubleTapInHoverIsProximityOutThenInWithTheNewTool() {
+        let run = Run()
+        run.state.hoverChanged(run.owner, pose: pose(100, 100, distance: 0.3))
+        _ = run.taken()
+        run.state.doubleTap(run.owner, action: .application)
+        let sent = run.taken()
+        #expect(shapes(sent) == [.out, Shape(inRange: true, contact: false, eraser: true)])
+        #expect(sent[1].x == 100 && sent[1].y == 100)
+        #expect(sent[1].distance == 0.3)
+        #expect(run.state.phase == .hover)
+        // And back.
+        run.state.doubleTap(run.owner, action: .application)
+        #expect(shapes(run.taken()) == [.out, .hover])
+    }
+
+    @Test func aToolToggledInContactChangesAtTheLiftNotBefore() {
+        let run = Run()
+        run.state.hoverChanged(run.owner, pose: pose(100, 100))
+        run.state.touchBegan(run.owner, touch: finger, pose: pose(100, 100))
+        _ = run.taken()
+        run.state.doubleTap(run.owner, action: .application)
+        #expect(run.taken().isEmpty)
+        run.state.touchMoved(run.owner, touch: finger, poses: [pose(110, 100)])
+        #expect(run.taken().map(\.eraser) == [false])
+        // The lift ends the stroke with the old tool, then enters with the new.
+        run.state.touchEnded(run.owner, touch: finger, pose: pose(110, 100))
+        #expect(shapes(run.taken()) == [.out, Shape(inRange: true, contact: false, eraser: true)])
+        #expect(run.state.phase == .hover)
+    }
+
+    @Test func aToolToggledInContactWithNoHoverLiftsToNothing() {
+        let run = Run()
+        run.state.touchBegan(run.owner, touch: finger, pose: pose(100, 100))
+        _ = run.taken()
+        run.state.doubleTap(run.owner, action: .application)
+        run.state.touchEnded(run.owner, touch: finger, pose: pose(100, 100))
+        #expect(shapes(run.taken()) == [.out])
+        run.state.touchBegan(run.owner, touch: other, pose: pose(100, 100))
+        #expect(run.taken().map(\.eraser) == [true])
+    }
+
+    @Test func twoDoubleTapsInOneStrokeChangeNothing() {
+        let run = Run()
+        run.state.hoverChanged(run.owner, pose: pose(100, 100))
+        run.state.touchBegan(run.owner, touch: finger, pose: pose(100, 100))
+        _ = run.taken()
+        run.state.doubleTap(run.owner, action: .application)
+        run.state.doubleTap(run.owner, action: .application)
+        run.state.touchEnded(run.owner, touch: finger, pose: pose(100, 100))
+        #expect(shapes(run.taken()) == [.hover])
+    }
+
+    @Test func aDoubleTapWithTheSettingOffChangesNothing() {
+        let run = Run()
+        run.state.hoverChanged(run.owner, pose: pose(100, 100))
+        _ = run.taken()
+        run.state.doubleTap(run.owner, action: .ignore)
+        run.state.doubleTap(run.owner, action: .systemShortcut)
+        #expect(!run.state.eraserMode)
+        #expect(run.taken().isEmpty)
+    }
+
+    // MARK: The button
+
+    @Test func aSqueezeHoldsTheButtonInHoverAndInContact() {
+        let run = Run()
+        run.state.hoverChanged(run.owner, pose: pose(100, 100))
+        _ = run.taken()
+        run.state.squeeze(run.owner, phase: .began, action: .application)
+        #expect(run.taken().map(\.button) == [true])
+        run.state.touchBegan(run.owner, touch: finger, pose: pose(100, 100))
+        #expect(run.taken().map(\.button) == [true])
+        run.state.squeeze(run.owner, phase: .ended, action: .application)
+        let released = run.taken()
+        #expect(released.map(\.button) == [false])
+        #expect(released[0].contact)
+        run.state.touchEnded(run.owner, touch: finger, pose: pose(100, 100))
+        #expect(run.taken().map(\.button) == [false])
+    }
+
+    @Test func aSqueezeBeforeEntryIsKeptAndSentOnEntry() {
+        let run = Run()
+        run.state.squeeze(run.owner, phase: .began, action: .application)
+        #expect(run.taken().isEmpty)
+        run.state.hoverChanged(run.owner, pose: pose(100, 100))
+        #expect(run.taken().map(\.button) == [true])
+    }
+
+    @Test func aCancelledSqueezeIsARelease() {
+        let run = Run()
+        run.state.hoverChanged(run.owner, pose: pose(100, 100))
+        run.state.squeeze(run.owner, phase: .began, action: .application)
+        _ = run.taken()
+        run.state.squeeze(run.owner, phase: .changed, action: .application)
+        #expect(run.taken().isEmpty)
+        run.state.squeeze(run.owner, phase: .cancelled, action: .application)
+        #expect(run.taken().map(\.button) == [false])
+        #expect(!run.state.button)
+    }
+
+    @Test func aSqueezeWithTheSettingOffDoesNothingIncludingARunSystemShortcut() {
+        let run = Run()
+        run.state.hoverChanged(run.owner, pose: pose(100, 100))
+        _ = run.taken()
+        run.state.squeeze(run.owner, phase: .began, action: .ignore)
+        run.state.squeeze(run.owner, phase: .began, action: .systemShortcut)
+        #expect(run.taken().isEmpty)
+        #expect(!run.state.button)
+    }
+
+    @Test func aSqueezeThatEndsAfterTheSettingTurnedOffStillReleases() {
+        let run = Run()
+        run.state.hoverChanged(run.owner, pose: pose(100, 100))
+        run.state.squeeze(run.owner, phase: .began, action: .application)
+        _ = run.taken()
+        run.state.squeeze(run.owner, phase: .ended, action: .ignore)
+        #expect(run.taken().map(\.button) == [false])
+    }
+
+    @Test func aSqueezeHeldAcrossAForcedReleaseStaysReleasedUntilTheNextBegins() {
+        let run = Run()
+        run.state.hoverChanged(run.owner, pose: pose(100, 100))
+        run.state.squeeze(run.owner, phase: .began, action: .application)
+        _ = run.taken()
+        run.state.release()
+        #expect(!run.state.button)
+        _ = run.taken()
+        // UIKit still holds the squeeze: its end is nothing, and so is a late hover's button.
+        run.state.squeeze(run.owner, phase: .ended, action: .application)
+        #expect(run.taken().isEmpty)
+        run.state.hoverChanged(run.owner, pose: pose(100, 100))
+        #expect(run.taken().map(\.button) == [false])
+        run.state.squeeze(run.owner, phase: .began, action: .application)
+        #expect(run.taken().map(\.button) == [true])
+    }
+
+    // MARK: The force
+
+    @Test func theForceIsTheFractionOfTheMaximum() {
+        let run = Run()
+        run.state.touchBegan(
+            run.owner, touch: finger,
+            pose: GuestStylusPose(x: 1, y: 1, force: 2, maximumForce: 4))
+        let sent = run.taken()
+        #expect(sent[0].force == 0.5)
+        #expect(!sent[0].noForce)
+    }
+
+    @Test func aMaximumThatIsNotPositiveOrNotFiniteIsAnUnknownForce() {
+        for maximum in [0.0, -1.0, .nan, .infinity] {
+            let run = Run()
+            run.state.touchBegan(
+                run.owner, touch: finger, pose: GuestStylusPose(x: 1, y: 1, force: 1, maximumForce: maximum))
+            #expect(run.taken().map(\.noForce) == [true])
+        }
+        let run = Run()
+        run.state.touchBegan(
+            run.owner, touch: finger, pose: GuestStylusPose(x: 1, y: 1, force: .nan, maximumForce: 1))
+        #expect(run.taken().map(\.noForce) == [true])
+    }
+
+    @Test func aForceOfExactlyZeroIsUnknownUntilANonZeroOneHasBeenSeenInTheRun() {
+        let run = Run()
+        run.state.touchBegan(
+            run.owner, touch: finger, pose: GuestStylusPose(x: 1, y: 1, force: 0, maximumForce: 1))
+        run.state.touchMoved(
+            run.owner, touch: finger, poses: [GuestStylusPose(x: 2, y: 1, force: 0, maximumForce: 1)])
+        #expect(run.taken().map(\.noForce) == [true, true])
+        // A sensor that reports: from the first non-zero force on, 0 is a light touch.
+        run.state.touchMoved(
+            run.owner, touch: finger, poses: [GuestStylusPose(x: 3, y: 1, force: 0.1, maximumForce: 1)])
+        run.state.touchMoved(
+            run.owner, touch: finger, poses: [GuestStylusPose(x: 4, y: 1, force: 0, maximumForce: 1)])
+        let later = run.taken()
+        #expect(later.map(\.noForce) == [false, false])
+        #expect(later.map(\.force) == [0.1, 0])
+        // A new run is as unknowing as the first.
+        run.state.runBegan()
+        _ = run.taken()
+        run.state.touchBegan(
+            run.owner, touch: other, pose: GuestStylusPose(x: 1, y: 1, force: 0, maximumForce: 1))
+        #expect(run.taken().map(\.noForce) == [true])
+    }
+
+    @Test func aForceAboveTheMaximumIsTheMaximum() {
+        let run = Run()
+        run.state.touchBegan(
+            run.owner, touch: finger, pose: GuestStylusPose(x: 1, y: 1, force: 9, maximumForce: 4))
+        #expect(run.taken().map(\.force) == [1])
+    }
+
+    // MARK: U6, ownership and forced releases
+
+    @Test func aForcedReleaseInContactSendsTheNeutralReportAndDropsTheTouchesLaterSamples() {
+        let run = Run()
+        run.state.touchBegan(run.owner, touch: finger, pose: pose(100, 200))
+        _ = run.taken()
+        let before = run.state.generation
+        run.state.release()
+        #expect(shapes(run.taken()) == [.out])
+        #expect(run.state.phase == .out)
+        #expect(run.state.generation == before + 1)
+        run.state.touchMoved(run.owner, touch: finger, poses: [pose(110, 200)])
+        run.state.touchEnded(run.owner, touch: finger, pose: pose(110, 200))
+        #expect(run.taken().isEmpty)
+        // The next touch is a fresh stroke.
+        run.state.touchBegan(run.owner, touch: other, pose: pose(300, 300))
+        #expect(shapes(run.taken()) == [.touch])
+    }
+
+    @Test func aForcedReleaseInHoverSendsTheNeutralReportAndLateHoverCallbacksStartAFreshEntry() {
+        let run = Run()
+        run.state.hoverChanged(run.owner, pose: pose(100, 100))
+        _ = run.taken()
+        run.state.release()
+        #expect(shapes(run.taken()) == [.out])
+        #expect(!run.state.hoverActive)
+        run.state.hoverChanged(run.owner, pose: pose(101, 100))
+        #expect(shapes(run.taken()) == [.hover])
+    }
+
+    @Test func aForcedReleaseFromNothingSendsNothing() {
+        let run = Run()
+        run.state.release()
+        #expect(run.taken().isEmpty)
+    }
+
+    @Test func aForcedReleaseClearsTheButtonTheHoverNoteAndKeepsTheToolMode() {
+        let run = Run()
+        run.state.doubleTap(run.owner, action: .application)
+        run.state.touchBegan(run.owner, touch: finger, pose: pose(100, 100))
+        run.state.hoverChanged(run.owner, pose: pose(100, 100))
+        run.state.squeeze(run.owner, phase: .began, action: .application)
+        _ = run.taken()
+        run.state.release()
+        let sent = run.taken()
+        #expect(shapes(sent) == [.out])
+        #expect(!run.state.button && !run.state.hoverActive)
+        #expect(run.state.eraserMode)
+        // The latch is gone: the next touch takes the mode, and no hover remains after its lift.
+        run.state.touchBegan(run.owner, touch: other, pose: pose(100, 100))
+        run.state.touchEnded(run.owner, touch: other, pose: pose(100, 100))
+        #expect(shapes(run.taken()) == [Shape(inRange: true, contact: true, eraser: true), .out])
+    }
+
+    @Test func aViewThatLeavesItsWindowReleasesWithTheOwnersToken() {
+        let run = Run()
+        run.state.touchBegan(run.owner, touch: finger, pose: pose(100, 200))
+        _ = run.taken()
+        run.state.release(run.owner)
+        #expect(shapes(run.taken()) == [.out])
+    }
+
+    @Test func attachingTransfersOwnershipOnceAndReleasesTheOldOwnersState() {
+        let run = Run()
+        run.state.touchBegan(run.owner, touch: finger, pose: pose(100, 200))
+        _ = run.taken()
+        let next = run.state.attach()
+        #expect(shapes(run.taken()) == [.out])
+        // Every call from the retired owner is rejected.
+        run.state.touchMoved(run.owner, touch: finger, poses: [pose(110, 200)])
+        run.state.touchEnded(run.owner, touch: finger, pose: pose(110, 200))
+        run.state.hoverChanged(run.owner, pose: pose(110, 200))
+        run.state.hoverEnded(run.owner)
+        run.state.doubleTap(run.owner, action: .application)
+        run.state.squeeze(run.owner, phase: .began, action: .application)
+        run.state.touchBegan(run.owner, touch: other, pose: pose(1, 1))
+        run.state.release(run.owner)
+        run.state.retire(run.owner)
+        #expect(run.taken().isEmpty)
+        #expect(!run.state.eraserMode && !run.state.button)
+        // The new owner is whole.
+        run.state.touchBegan(next, touch: other, pose: pose(300, 300))
+        #expect(shapes(run.taken()) == [.touch])
+    }
+
+    @Test func aRetiringViewCannotLiftTheNewViewsStroke() {
+        // The new view attaches before the old one is taken apart: the lifetimes overlap.
+        let run = Run()
+        let newOwner = run.state.attach()
+        run.state.touchBegan(newOwner, touch: other, pose: pose(300, 300))
+        _ = run.taken()
+        run.state.retire(run.owner)
+        run.state.release(run.owner)
+        #expect(run.taken().isEmpty)
+        #expect(run.state.phase == .contact)
+        // And the new owner's retiring ends its stroke, once.
+        run.state.retire(newOwner)
+        #expect(shapes(run.taken()) == [.out])
+        run.state.retire(newOwner)
+        #expect(run.taken().isEmpty)
+    }
+
+    @Test func aRetiredOwnerLeavesTheStateWithoutOne() {
+        let run = Run()
+        run.state.retire(run.owner)
+        run.state.hoverChanged(run.owner, pose: pose(100, 100))
+        #expect(run.taken().isEmpty)
+    }
+
+    @Test func aTouchThatWasLiveWhenTheOwnerChangedIsNotTheNewOwnersEvenIfItsIdentityComesBack() {
+        let run = Run()
+        run.state.touchBegan(run.owner, touch: finger, pose: pose(100, 200))
+        let newOwner = run.state.attach()
+        _ = run.taken()
+        // The new view never saw the touch begin: its moves are nobody's.
+        run.state.touchMoved(newOwner, touch: finger, poses: [pose(120, 200)])
+        #expect(run.taken().isEmpty)
+    }
+
+    @Test func goingInactiveIsAForcedReleaseAndNothingIsSentWhileInactive() {
+        let run = Run()
+        run.state.hoverChanged(run.owner, pose: pose(100, 100))
+        _ = run.taken()
+        run.state.isActive = false
+        #expect(shapes(run.taken()) == [.out])
+        run.state.hoverChanged(run.owner, pose: pose(100, 100))
+        run.state.touchBegan(run.owner, touch: finger, pose: pose(100, 100))
+        #expect(run.taken().isEmpty)
+        run.state.isActive = true
+        run.state.hoverChanged(run.owner, pose: pose(100, 100))
+        #expect(shapes(run.taken()) == [.hover])
+    }
+
+    @Test func aRunThatBeginsReleasesWhatWasHeld() {
+        let run = Run()
+        run.state.touchBegan(run.owner, touch: finger, pose: pose(100, 100))
+        _ = run.taken()
+        run.state.runBegan()
+        #expect(shapes(run.taken()) == [.out])
+    }
+
+    // MARK: Invariants
+
+    @Test func everySampleInContactIsInRangeWithOneToolAndNoSampleOutOfRangeHoldsAButton() {
+        // A long mixed run: whatever order the events come in, the samples keep the invariants
+        // the encoder relies on.
+        let run = Run()
+        var events: [() -> Void] = []
+        let state = run.state
+        let owner = run.owner
+        events.append { state.hoverChanged(owner, pose: pose(100, 100, distance: 0.5)) }
+        events.append { state.touchBegan(owner, touch: finger, pose: pose(100, 100)) }
+        events.append { state.doubleTap(owner, action: .application) }
+        events.append { state.squeeze(owner, phase: .began, action: .application) }
+        events.append { state.touchMoved(owner, touch: finger, poses: [pose(32767, 100, inside: false)]) }
+        events.append { state.hoverChanged(owner, pose: pose(50, 50)) }
+        events.append { state.touchMoved(owner, touch: finger, poses: [pose(40, 50)]) }
+        events.append { state.release() }
+        events.append { state.touchEnded(owner, touch: finger, pose: pose(40, 50)) }
+        events.append { state.squeeze(owner, phase: .ended, action: .application) }
+        events.append { state.hoverEnded(owner) }
+        events.append { state.touchBegan(owner, touch: other, pose: pose(7, 7)) }
+        events.append { state.touchCancelled(owner, touch: other) }
+        for round in 0..<3 {
+            for step in events.indices { events[(step + round) % events.count]() }
+        }
+        state.release()
+        let all = run.taken()
+        #expect(!all.isEmpty)
+        for sample in all {
+            if sample.contact { #expect(sample.inRange) }
+            if !sample.inRange { #expect(!sample.button && !sample.eraser) }
+        }
+        #expect(all.last.map { Shape($0) } == .out)
+    }
+}
+
+// MARK: U7, routing
+
+struct GuestStylusRoutingTests {
+    @Test func aPencilTouchGoesToTheStylusWhenTheGuestHasOneAndStaysThereToItsEnd() {
+        var routing = GuestStylusRouting<Int>()
+        #expect(routing.begin(1, isPencil: true, hasStylus: true) == .stylus)
+        #expect(routing.follow(1) == .stylus)
+        // The guest lost its stylus meanwhile (the view was replaced): the touch stays the stylus's.
+        #expect(routing.follow(1) == .stylus)
+        routing.finish(1)
+        #expect(routing.follow(1) == .other)
+    }
+
+    @Test func aPencilTouchOnAGuestWithoutAStylusIsAFinger() {
+        var routing = GuestStylusRouting<Int>()
+        #expect(routing.begin(1, isPencil: true, hasStylus: false) == .other)
+        #expect(routing.follow(1) == .other)
+    }
+
+    @Test func everyOtherTouchIsUnchanged() {
+        var routing = GuestStylusRouting<Int>()
+        #expect(routing.begin(1, isPencil: false, hasStylus: true) == .other)
+        #expect(routing.begin(2, isPencil: false, hasStylus: false) == .other)
+        #expect(routing.follow(1) == .other && routing.follow(2) == .other)
+    }
+
+    @Test func aTouchKeepsItsDestinationWhateverTheGuestHasLater() {
+        var routing = GuestStylusRouting<Int>()
+        #expect(routing.begin(1, isPencil: true, hasStylus: false) == .other)
+        // A stylus appears while the touch is down: it began as a finger and stays one.
+        #expect(routing.follow(1) == .other)
+        #expect(routing.begin(2, isPencil: true, hasStylus: true) == .stylus)
+        #expect(routing.follow(1) == .other)
+        #expect(routing.follow(2) == .stylus)
+    }
+
+    @Test func aPencilAndFingersTogetherEachGoWhereTheyBegan() {
+        var routing = GuestStylusRouting<Int>()
+        #expect(routing.begin(10, isPencil: false, hasStylus: true) == .other)
+        #expect(routing.begin(11, isPencil: true, hasStylus: true) == .stylus)
+        #expect(routing.begin(12, isPencil: false, hasStylus: true) == .other)
+        routing.finish(11)
+        #expect(routing.follow(10) == .other && routing.follow(11) == .other && routing.follow(12) == .other)
+    }
+}

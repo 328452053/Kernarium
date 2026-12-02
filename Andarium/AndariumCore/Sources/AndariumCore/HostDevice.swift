@@ -67,6 +67,10 @@ public struct HostDevice: Equatable, Sendable {
     }
 
     public func hasRoom(for bytes: UInt64) -> Bool { freeStorageBytes >= bytes }
+
+    /// Whether the guest has a stylus from boot: an iPad can have an Apple
+    /// Pencil, an iPhone cannot, and a Mac running the iPad app has none.
+    public var hasStylusDevice: Bool { idiom == .pad }
 }
 
 /// What Home says on a device that cannot draw the guest. The requirement is
