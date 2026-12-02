@@ -27,6 +27,20 @@ void set_traced_probe(bool (*probe)() noexcept) noexcept;
 void set_blessing(void (*bless)(void *executable, std::size_t bytes) noexcept)
 	noexcept;
 
+/* Where, in each run of the check's stub, a check probe is called. */
+enum class CheckPoint {
+	/* The check's fault handlers are installed and nothing is armed: a fault
+	 * on the checking thread here is not the check's. */
+	guard_down,
+	/* The check answers a fault on the checking thread, and the stub runs
+	 * next. */
+	guard_up,
+};
+
+/* A function the check of a prepared region calls, on the checking thread, at
+ * each CheckPoint of each run of its stub. None (nullptr) calls nothing. */
+void set_check_probe(void (*probe)(CheckPoint point) noexcept) noexcept;
+
 /* Whether the owner's call that gives the writable mapping's page-table
  * entries back fails as a kernel that refuses it would (true), or goes to the
  * kernel (false). */
