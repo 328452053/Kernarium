@@ -549,6 +549,39 @@ list(APPEND ACCEPTED
     "commented_gadget\\.py: names x18"
     "guest_loop\\.S: names x18")
 
+# No host source calls sigprocmask or has sigsetjmp save a mask, which on
+# Darwin set the mask of every thread; pthread_sigmask and a savemask of 0 are
+# fine, as is guest code outside the host trees.
+uml_write_audit_fixture(darwin/platform/fixture/mask_process.hpp
+    "inline void hold(const sigset_t *set) { sigprocmask(SIG_SETMASK, set, nullptr); }")
+uml_write_audit_fixture(Kernarium/fixture/mask_kernarium.mm
+    "    sigprocmask (SIG_BLOCK, &set, NULL);")
+uml_write_audit_fixture(Andarium/fixture/mask_andarium.mm
+    "if (sigsetjmp(jump, 1) == 0) {}")
+uml_write_audit_fixture(GuestHost/fixture/mask_guesthost.cpp
+    "if (sigsetjmp(jump, savemask) == 0) {}")
+uml_write_audit_fixture(darwin/cpu/fixture/mask_saved.hpp
+    "inline int hold() { return sigsetjmp(jump,\t1); }")
+list(APPEND REJECTED
+    "mask_process\\.hpp: calls sigprocmask"
+    "mask_kernarium\\.mm: calls sigprocmask"
+    "mask_andarium\\.mm: saves a signal mask in sigsetjmp"
+    "mask_guesthost\\.cpp: saves a signal mask in sigsetjmp"
+    "mask_saved\\.hpp: saves a signal mask in sigsetjmp")
+uml_write_audit_fixture(darwin/cpu/fixture/mask_per_thread.hpp
+    "inline void hold(const sigset_t *set) { pthread_sigmask(SIG_SETMASK, set, nullptr); }\ninline int jump() { return sigsetjmp(buffer, 0); }")
+uml_write_audit_fixture(darwin/cpu/fixture/mask_commented.hpp
+    "/* sigprocmask(SIG_SETMASK, set, 0) sets every thread's mask.\n * sigsetjmp(jump, 1) saves one.\n */\n// sigprocmask(x)")
+uml_write_audit_fixture(darwin/cpu/fixture/mask_similar.hpp
+    "inline void a() { my_sigprocmask(1); sigsetjmp_count(1); }")
+uml_write_audit_fixture(tests/fixture/guest_probe.cpp
+    "if (sigsetjmp(jump, 1) == 0) {}")
+list(APPEND ACCEPTED
+    "mask_per_thread\\.hpp: (calls|saves)"
+    "mask_commented\\.hpp: (calls|saves)"
+    "mask_similar\\.hpp: (calls|saves)"
+    "guest_probe\\.cpp: (calls|saves)")
+
 # Xcode compiles the apps' sources and the shared host source, so no CMake file
 # owns them as it owns a darwin/ source.
 uml_write_audit_fixture(Andarium/fixture/andarium_unowned.mm "int fixture;")
