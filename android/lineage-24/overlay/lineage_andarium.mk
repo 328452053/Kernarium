@@ -570,6 +570,7 @@ PRODUCT_PACKAGES += KernariumPinnerOverlay
 # TelephonyProvider requests MANAGE_APP_OPS_MODES itself (route p0034), which
 # TeleService otherwise brings to their shared uid.
 PRODUCT_PACKAGES += KernariumSms kernarium_sms_listener kernarium_sms_wake_script messaging TelephonyProvider
+PRODUCT_PACKAGES += kernarium_stream_relay
 
 # The host tells Android the shape of its screen (the cutouts and the rounded
 # corners) so that the system bars and the applications keep clear of them:
