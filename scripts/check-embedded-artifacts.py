@@ -138,6 +138,7 @@ for _tools in ("kernel/common/artifacts", "android/lineage-24/tools", "tools/aot
 import acknowledgements as acknowledgements_generator  # noqa: E402
 import contract_checks  # noqa: E402
 import ios_runtime_framework as runtime  # noqa: E402
+import kernel_artifact  # noqa: E402
 import magisk_image  # noqa: E402
 import release_artifact  # noqa: E402
 import release_inputs  # noqa: E402
@@ -1331,6 +1332,26 @@ def check_kernel(repo, report, name, app):
             "CONFIG_IKCONFIG embeds it",
         )
         return
+    if name == "x86_64":
+        common = repo / "kernel/common"
+        try:
+            directory = descriptor["UML_KERNEL_ARTIFACT_DIRECTORY_NAME"]
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", directory):
+                raise ValueError("unsafe accepted artifact directory name")
+            bundle = repo / ".build/kernel/artifacts" / directory
+            kernel_artifact.verify_compatible_artifact(
+                bundle, common, common / "abi/identity.env", "mainline-6.18",
+                "x86_64", "6.18", repo / kernel["descriptor"])
+            accepted_image = (bundle / "kernel/vmlinux").read_bytes()
+        except (KeyError, OSError, ValueError, SystemExit) as error:
+            report.error(f"cannot verify the installed accepted kernel bundle for {label}", str(error))
+            return
+        if image != accepted_image:
+            report.error(f"the kernel in {kernel['framework']} differs from the verified accepted kernel image",
+                         "package the frameworks from the accepted bundle in the same run")
+            return
+        report.note(f"{label}: the packaged kernel matches the verified accepted image byte for byte")
+
     problems = config_mismatches(repo, kernel, config)
     if problems:
         paths = list(kernel["fragments"]) + [kernel[key] for key in ("required", "forbidden") if key in kernel]
