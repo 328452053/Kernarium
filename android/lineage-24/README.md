@@ -54,7 +54,8 @@ Cuttlefish hardware excluded in `overlay/lineage_andarium.mk`.
   `armeabi` via `zygote64_32`); daemons, HALs, recovery, ramdisks, and WebView
   renderers (`p0007`) stay 64-bit. The kernel runs 4 KiB pages for 4 KiB-aligned
   32-bit libraries, and `p0036` keeps 32-bit `getdents` (ARM 141) in the app
-  seccomp allowlist.
+  seccomp allowlist. The 32-bit zygote and the 32-bit WebView relro file start
+  only when a package needs the 32-bit ABI (`p0007`, `p0037`).
 - **Applications.** Stock LineageOS core apps (Settings, Trebuchet, Files,
   Package Installer, WebView, LatinIME, ThemePicker, Messaging, TalkBack,
   eSpeak NG, Aperture, Gallery, Music, Calendar, Calculator, PDF viewer,

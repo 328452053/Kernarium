@@ -8990,6 +8990,68 @@ def verify_home_after_unlock_topic(android_root: Path) -> None:
             fail(f"the home after unlock check accepts {label}")
 
 
+def on_demand_zygote_problems(zygote: str, webview: str, init: str, init_patch: str) -> list[str]:
+    """What is wrong with the added text of the topics that start the secondary zygote when a package needs
+    it: system_server asks init by property and waits for the socket for as long as it does after a boot, a
+    zygote that starts late is told that boot completed, the 32-bit WebView relro file waits for the zygote,
+    and init keeps starting the secondary zygote of the other configuration."""
+    required = {
+        "the request to init": (zygote, 'SystemProperties.set(SECONDARY_ZYGOTE_START_PROPERTY, "1")'),
+        "the wait for the socket": (zygote, "SystemClock.elapsedRealtime() + ZYGOTE_CONNECT_TIMEOUT_MS"),
+        "the boot_completed that skips a zygote that has not started": (zygote, "!isSecondaryZygoteStopped()"),
+        "the boot_completed for a zygote that starts late": (zygote, "if (mBootCompleted) {"),
+        "the system_server that does not wait for a zygote nothing started": (
+            zygote, "!ZygoteProcess.isSecondaryZygoteOnDemand()"),
+        "the 32-bit relro file left out while the zygote has not started": (
+            webview, "!Process.ZYGOTE_PROCESS.isSecondaryZygoteStopped()"),
+        "the relro file created when the zygote has started": (webview, "default int onSecondaryZygoteStarted("),
+        "the relro accounting of the late file": (webview, "mNumRelroCreationsStarted++;"),
+        "the rerun when relro creation is running": (webview, "mWebViewPackageDirty = true;"),
+        "the service told after the preload": (webview, "mWebViewUpdateService.onSecondaryZygoteStarted();"),
+        "the disabled service": (init, "disabled"),
+        "the start on request": (init, "on property:sys.zygote_secondary.start=1"),
+        "the start command on request": (init, "start zygote_secondary"),
+        "the property that tells system_server": (init, "setprop sys.zygote_secondary.on_demand 1"),
+        "the start for the configuration that needs it": (init, "on zygote-start && property:ro.zygote=zygote32_64"),
+        "the start of the other configuration's secondary zygote under its own condition": (
+            init_patch, "+on zygote-start && property:ro.zygote=zygote32_64\n     start zygote_secondary"),
+    }
+    problems = [f"the topics lack {what}" for what, (text, needle) in required.items() if needle not in text]
+    for name in ("sys.zygote_secondary.on_demand", "sys.zygote_secondary.start"):
+        if name not in zygote or name not in init:
+            problems.append(f"system_server and init do not both name {name}")
+    return problems
+
+
+def verify_on_demand_zygote_topics(android_root: Path) -> None:
+    """The secondary zygote of zygote64_32 starts when a package needs the 32-bit ABI."""
+    series = android_root / "patches/projects/p0007/series"
+    zygote_patches = sorted(series.glob("zygote-start-the-secondary-zygote-*.patch"))
+    webview_patches = sorted(series.glob("WebView-create-the-32-bit-relro-file-*.patch"))
+    init_patches = sorted((android_root / "patches/projects/p0037/series").glob("init-leave-the-secondary-zygote-*.patch"))
+    for name, found in (("zygote", zygote_patches), ("WebView", webview_patches), ("init", init_patches)):
+        if len(found) != 1:
+            fail(f"the on-demand secondary zygote has {len(found)} {name} patches, not one")
+    zygote, webview, init = (added_text(found[0]) for found in (zygote_patches, webview_patches, init_patches))
+    init_patch = init_patches[0].read_text()
+    problems = on_demand_zygote_problems(zygote, webview, init, init_patch)
+    if problems:
+        fail("the on-demand secondary zygote: " + "; ".join(problems))
+    for label, edited in (
+        ("a zygote started without the request",
+         (zygote.replace('SystemProperties.set(SECONDARY_ZYGOTE_START_PROPERTY, "1")', ""), webview, init, init_patch)),
+        ("a late zygote that is not told boot completed",
+         (zygote.replace("if (mBootCompleted) {", "if (false) {"), webview, init, init_patch)),
+        ("a relro file for a zygote that has not started",
+         (zygote, webview.replace("!Process.ZYGOTE_PROCESS.isSecondaryZygoteStopped()", "true"), init, init_patch)),
+        ("a zygote that init starts at boot", (zygote, webview, init.replace("disabled", ""), init_patch)),
+        ("a secondary zygote that init no longer starts for zygote32_64",
+         (zygote, webview, init, init_patch.replace("+on zygote-start && property:ro.zygote=zygote32_64", "+on zygote-start"))),
+    ):
+        if edited == (zygote, webview, init, init_patch) or not on_demand_zygote_problems(*edited):
+            fail(f"the on-demand secondary zygote check accepts {label}")
+
+
 DECODE_DELAYS_HEADER = "components/include/v4l2_codec2/components/DecodeDelays.h"
 DECODE_INTERFACE_SOURCE = "components/DecodeInterface.cpp"
 DECODE_INTERFACE_HEADER = "components/include/v4l2_codec2/components/DecodeInterface.h"
@@ -12492,6 +12554,7 @@ def main() -> None:
     verify_wifi_network(android_root)
     verify_secondary_zygote_topic(android_root)
     verify_home_after_unlock_topic(android_root)
+    verify_on_demand_zygote_topics(android_root)
     verify_decoder_output_delay_topic(android_root)
     verify_secure_element_topic(android_root)
     verify_reclaim_boot_apps(android_root)

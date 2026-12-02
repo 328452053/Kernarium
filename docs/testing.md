@@ -1728,8 +1728,9 @@ runs Android (the Mac gadgets and JIT engines, the iPad gadgets). A `SIGILL`
 anywhere is a blocker. The candidate must show:
 
 - **Boot.** `boot_completed` with the 64-bit and 32-bit ABI lists, the
-  secondary zygote running without restarts, SELinux enforcing with no denial
-  from the 32-bit processes, and no package compiled on first boot.
+  secondary zygote started once a 32-bit package exists (none runs at a boot
+  without one) and then running without restarts, SELinux enforcing with no
+  denial from the 32-bit processes, and no package compiled on first boot.
 - **Applications.** Real 32-bit applications (`armeabi`-only, `armeabi-v7a`-only,
   dual-ABI installed with `--abi armeabi-v7a`, Java-only) select the expected
   primary ABI, descend from the secondary zygote, draw through GLES (and
