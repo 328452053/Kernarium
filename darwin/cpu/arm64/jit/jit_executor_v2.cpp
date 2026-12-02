@@ -969,6 +969,88 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
   return event;
 }
 
+[[nodiscard]] bool JitExecutor::Implementation::place_v2_single(
+    const CpuState &cpu, std::uint32_t instruction, std::uint8_t mode,
+    bool tracked, CompiledBlock &block) {
+  const std::array<std::uint32_t, 1> words{instruction};
+  if (v2::unit_length(words, tracked) != 1U)
+    return false;
+  auto &unit = v2_context_->unit;
+  unit.reset(cpu.pc, 1U, (mode & translation_mode_tbi) != 0U,
+             tracked ? v2::UnitMode::tracked : v2::UnitMode::unlinked);
+  v2::lower_unit(unit, words);
+  if (!unit.ok())
+    return false;
+  /* The arena holds only the unit about to run, as it holds the legacy
+   * single translation, so a reset cannot discard code that is still
+   * executing. Its slabs begin with the thunk copy that a unit branches to;
+   * they are on only while the unit is placed, as the AArch32 engine stores
+   * its own single instruction in this arena. */
+  single_instruction_arena_.reset();
+  v2::use_slabs(single_instruction_arena_);
+  const auto installed = v2::install(single_instruction_arena_, unit,
+                                     v2::single_site_number);
+  single_instruction_arena_.enable_slabs({}, 0);
+  if (installed.status != v2::InstallStatus::installed ||
+      !v2::register_single_site(*v2_context_, unit, installed.code,
+                                single_instruction_arena_.base()))
+    return false;
+  block = {};
+  block.key = translation_key(
+      cpu.pc, static_cast<std::uint8_t>(
+                  mode | (tracked ? translation_mode_tracked : 0U)));
+  block.function = sign_jit_function<JitFunction>(
+      const_cast<void *>(installed.code));
+  block.internal_entry = v2::no_unit;
+  block.instruction_count = 1;
+  block.memory_write_mask = unit.store_mask();
+  block.direct_memory_write_mask = unit.store_mask();
+  block.accesses_fp_state = unit.uses_vectors();
+  block.native_fp = unit.uses_fp_environment();
+  block.v2 = true;
+  return true;
+}
+
+[[nodiscard]] std::optional<Event> JitExecutor::Implementation::run_v2_single(
+    CpuState &cpu, std::uint32_t instruction, std::uint8_t mode,
+    std::size_t &executed) {
+  /* A guest in an SME mode is the legacy backend's alone. */
+  if (!v2_ || (mode & svcr_mask) != 0U)
+    return std::nullopt;
+  CompiledBlock block;
+  if (!place_v2_single(cpu, instruction, mode, false, block))
+    return std::nullopt;
+  /* Nothing that an earlier unit's exit left to link names this run. */
+  v2_context_->links->pending = {};
+  Event event{};
+  if (block.direct_memory_write_mask == 0U) {
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+    ++cache_validation_diagnostics_.v2_single_units;
+#endif
+    event = enter_v2_unit(cpu, block, 0, 0, true, false, executed);
+  } else {
+    /* The unit's stores are published as a block's are, and recorded as the
+     * unit's tracked lowering records them while a reservation is held. */
+    JitBlockPublication publication{store_participant_,
+                                    *thread_cells().store_participant};
+    if (publication.needs_tracking()) {
+      const auto stores = block.direct_memory_write_mask;
+      if (!place_v2_single(cpu, instruction, mode, true, block) ||
+          block.direct_memory_write_mask != stores)
+        return std::nullopt;
+    }
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+    ++cache_validation_diagnostics_.v2_single_units;
+#endif
+    event = enter_v2_unit(cpu, block, 0, 0, true, false, executed);
+  }
+  /* An atomic whose fast path declined runs once the publication has
+   * ended. */
+  if (v2_context_->deferred_exclusive != 0U)
+    event = run_v2_deferred_exclusive(cpu, executed);
+  return event;
+}
+
 [[nodiscard]] Event JitExecutor::Implementation::run_v2_block(
     CpuState &cpu, StaticGuestMemory &memory, const ThreadCells &cells,
     CompiledBlock &block, unsigned long generation, std::uint64_t code_changes,

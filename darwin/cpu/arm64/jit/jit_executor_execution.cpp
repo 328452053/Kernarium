@@ -145,14 +145,15 @@ template <bool Aot>
 #if UML_JIT_RUNTIME_DIAGNOSTICS
     indirect_link_diagnostics_.unsafe_target_refusals +=
         pending_source.has_value();
-    if (v2_ && guest_sme_mode(cpu) == 0U)
-      ++(single_step_ ? cache_validation_diagnostics_.v2_handoffs_step
-                      : cache_validation_diagnostics_.v2_handoffs_trap);
 #endif
 #if UML_JIT_MEASUREMENT
-    /* The one instruction this path runs is the legacy backend's. */
+    /* The one instruction this path runs is v2's when it ran as a unit of
+     * its own, and the legacy backend's otherwise. */
+    const auto v2_before = measurement_.v2_dispatches;
     const auto stepped = run_floating_exception_mode(cpu, memory, executed);
-    measurement_.retired_legacy += executed;
+    (measurement_.v2_dispatches != v2_before ? measurement_.retired_v2
+                                             : measurement_.retired_legacy) +=
+        executed;
     return stepped;
 #else
     return run_floating_exception_mode(cpu, memory, executed);
@@ -570,13 +571,28 @@ void JitExecutor::Implementation::clear_tracked_store_cache() noexcept {
   if (!fetch_instruction(memory, cpu.pc, instruction))
     return Event::memory_fault;
 
+  /* An instruction that v2 does not run as a unit of its own is counted as
+   * the legacy backend's, by the reason the cold path ran it. */
+  const auto handed_off = [&] {
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+    if (v2_ && guest_sme_mode(cpu) == 0U)
+      ++(single_step_ ? cache_validation_diagnostics_.v2_handoffs_step
+                      : cache_validation_diagnostics_.v2_handoffs_trap);
+#endif
+  };
   /* The transaction below runs on a copy of CpuState, which would alias
    * the SME register file; streaming mode needs none, as it never traps. */
   const auto guest_fpcr = cpu.effective_fpcr();
   if ((cpu.svcr & svcr_sm) != 0U ||
       !arm64::detail::needs_floating_exception_transaction(guest_fpcr,
-                                                           instruction))
+                                                           instruction)) {
+    if (const auto event = run_v2_single(
+            cpu, instruction, guest_translation_mode(cpu), executed))
+      return *event;
+    handed_off();
     return run_single_instruction(cpu, instruction, executed);
+  }
+  handed_off();
 
   /*
    * A previous native block may have retained the guest environment in

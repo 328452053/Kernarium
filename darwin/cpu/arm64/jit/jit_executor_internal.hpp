@@ -397,6 +397,25 @@ private:
    * becomes the total. */
   [[nodiscard]] Event run_v2_deferred_exclusive(CpuState &cpu,
                                                 std::size_t &executed);
+  /* The instruction at the PC as a unit of its own, placed in the
+   * single-instruction arena and described by `block` (a transient block no
+   * cache holds): unlinked, or tracked when `tracked` (its stores recorded).
+   * False when v2 has no such unit: the word is not one it lowers, the unit
+   * holds more than one memory site, or it does not fit. */
+  [[nodiscard]] bool place_v2_single(const CpuState &cpu,
+                                     std::uint32_t instruction,
+                                     std::uint8_t mode, bool tracked,
+                                     CompiledBlock &block);
+  /* Runs the instruction at the PC, which the cold path runs alone (a single
+   * step, an enabled floating-point trap), as that unit, entered past its
+   * charge and under the store-publication protocol. Empty when v2 declines
+   * it, with nothing run: the guest is in an SME mode, or place_v2_single
+   * has no unit, or the unit's stores cannot be tracked as the reservation
+   * held needs; the legacy translation runs it then. */
+  [[nodiscard]] std::optional<Event> run_v2_single(CpuState &cpu,
+                                                   std::uint32_t instruction,
+                                                   std::uint8_t mode,
+                                                   std::size_t &executed);
   [[nodiscard]] Event enter_v2_tracked(CpuState &cpu, CompiledBlock &block,
                                        JitFunction tracked,
                                        std::size_t &executed);

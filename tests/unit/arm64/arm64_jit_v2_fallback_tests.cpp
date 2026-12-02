@@ -20,6 +20,7 @@
 
 #include <array>
 #include <cstdio>
+#include <utility>
 
 using namespace uml::emulator::tests;
 
@@ -248,14 +249,19 @@ constexpr std::uint32_t add_x5_one = 0x9100'04a5U;
 
 /* A guest in an SME mode runs on the legacy backend from the default
  * configuration: v2 compiles and enters no unit, whatever the program, and
- * counts each dispatch it handed over. The mode needs no SME hardware here:
- * ZA alone never puts the host in streaming mode. */
+ * counts each dispatch it handed over; stepped, it runs no word of its own as
+ * a unit either, while a guest outside the modes steps through units of one
+ * word. The mode needs no SME hardware here: ZA alone never puts the host in
+ * streaming mode. */
 void a_guest_in_an_sme_mode_is_run_by_the_legacy_backend()
 {
 	constexpr std::uint64_t base = 0xd8'0000;
 	const auto host = sme::injected_sme_host();
 	const uml::cpu::HostCapabilitiesScope scope{host};
-	for (const std::uint8_t mode : {std::uint8_t{0}, arm64::svcr_za}) {
+	using Case = std::pair<std::uint8_t, bool>;
+	for (const auto &[mode, stepped] :
+	     {Case{0, false}, Case{arm64::svcr_za, false}, Case{0, true},
+	      Case{arm64::svcr_za, true}}) {
 		const unsigned long generation = next_generation++;
 		JitBacking backing{1};
 		backing.put32(0, add_x5_one);
@@ -268,6 +274,7 @@ void a_guest_in_an_sme_mode_is_run_by_the_legacy_backend()
 		require(::unsetenv(variable) == 0);
 		JitExecutor executor{JitExecutorOptions{.host_capabilities = host},
 				     JitExecutorDiagnosticsOptions{}};
+		executor.set_single_step(stepped);
 		StaticGuestMemory memory;
 		require(executor.begin_execution(generation, base));
 		cpu.defer_sme_load(nullptr, mode, 0);
@@ -276,7 +283,7 @@ void a_guest_in_an_sme_mode_is_run_by_the_legacy_backend()
 		 * runs all three words as one, v2 the two adds and then the call. */
 		std::size_t executed = 0;
 		auto event = Event::continued;
-		for (unsigned block = 0; block < 4 && event == Event::continued;
+		for (unsigned block = 0; block < 8 && event == Event::continued;
 		     ++block) {
 			std::size_t retired = 0;
 			event = executor.run_block(cpu, memory, generation, retired);
@@ -286,16 +293,23 @@ void a_guest_in_an_sme_mode_is_run_by_the_legacy_backend()
 		require(event == Event::system_call);
 		require(cpu.registers[5] == 2 && executed == 3);
 		const auto diagnostics = executor.cache_validation_diagnostics();
-		if (mode == 0) {
+		if (mode == 0 && stepped) {
+			/* Each word is a unit of its own, none of them cached. */
+			require(diagnostics.v2_units == 0 &&
+				diagnostics.v2_single_units >= 2);
+			require(diagnostics.v2_handoffs_sme == 0);
+		} else if (mode == 0) {
 			/* SM=0, ZA=0: v2's own unit of the two adds. */
 			require(diagnostics.v2_units == 1 &&
 				diagnostics.v2_dispatches >= 1);
 			require(diagnostics.v2_handoffs_sme == 0);
 		} else {
 			require(diagnostics.v2_units == 0 &&
-				diagnostics.v2_dispatches == 0);
+				diagnostics.v2_dispatches == 0 &&
+				diagnostics.v2_single_units == 0);
 			require(diagnostics.v2_handoffs_sme >= 1);
-			require(diagnostics.translations >= 1);
+			/* A step is translated one word at a time, uncounted. */
+			require(stepped || diagnostics.translations >= 1);
 		}
 	}
 }
