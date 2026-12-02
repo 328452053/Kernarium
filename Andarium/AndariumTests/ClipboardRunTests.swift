@@ -170,6 +170,39 @@ final class ClipboardRunTests {
         await finish(rig, run)
     }
 
+    /// A copy made on the device after the guest started and before the first echo is newer than any Android clip the
+    /// session reports then: the count the bridge took at the guest's start (H0a) says so.
+    @Test func aCopyOnTheDeviceAfterTheStartOfTheGuestSurvivesAnOlderAndroidClip() async throws {
+        let rig = try rig()
+        let run = Run()
+        try await begin(rig, run)
+        rig.sync.pasteboard.copyOnDevice("typed on the device")
+        rig.sync.guest.copy("older, on android")
+        completeBoot(rig)
+        rig.sync.connect()
+        rig.sync.wait(600)
+        #expect(rig.sync.pasteboard.writes.isEmpty, "Android's older copy replaced the device's newer one")
+        await finish(rig, run)
+    }
+
+    @Test func aCopyOnTheDeviceAfterARestartOfTheGuestSurvivesAnOlderAndroidClip() async throws {
+        let rig = try rig()
+        let run = Run()
+        try await begin(rig, run)
+        completeBoot(rig)
+        rig.sync.connect()
+        rig.runtime.guestRestarted(.began(restart: 1))
+        rig.runtime.guestRestarted(.booted(restart: 1))
+        rig.sync.pasteboard.copyOnDevice("typed after the restart")
+        rig.sync.guest.restartMonitor()
+        rig.sync.guest.copy("older, on android")
+        completeBoot(rig)
+        rig.sync.connect()
+        rig.sync.wait(600)
+        #expect(rig.sync.pasteboard.writes.isEmpty, "the new session's older clip replaced the device's newer copy")
+        await finish(rig, run)
+    }
+
     @Test func theApplicationsEdgesReachTheBridge() async throws {
         let rig = try rig()
         let run = Run()
