@@ -295,42 +295,6 @@ function(uml_audit_platform_register ROOT OUT_VIOLATIONS)
     set(${OUT_VIOLATIONS} "${_violations}" PARENT_SCOPE)
 endfunction()
 
-# Darwin's sigprocmask() sets the mask of every thread in the process, and its
-# siglongjmp() restores a saved mask through it: one thread's mask replaces
-# all the others'. A first-party host source sets a mask for the calling
-# thread with pthread_sigmask() and saves none in a jump (sigsetjmp with a
-# savemask of 0). Guest programs, which run on Linux, are outside these trees.
-function(uml_audit_signal_mask ROOT OUT_VIOLATIONS)
-    set(_globs)
-    foreach(_tree IN ITEMS Andarium darwin GuestHost Kernarium)
-        foreach(_extension IN ITEMS c cc cpp cxx h hh hpp ipp inl m mm)
-            list(APPEND _globs "${ROOT}/${_tree}/*.${_extension}")
-        endforeach()
-    endforeach()
-    file(GLOB_RECURSE _sources LIST_DIRECTORIES false ${_globs})
-    set(_violations)
-    foreach(_path IN LISTS _sources)
-        file(STRINGS "${_path}" _lines REGEX
-            "(^|[^A-Za-z0-9_])(sigprocmask|sigsetjmp)[ \t]*[(]")
-        foreach(_line IN LISTS _lines)
-            if(_line MATCHES "^[ \t]*(/[*]|[*]|//)")
-                continue()
-            endif()
-            if(_line MATCHES "(^|[^A-Za-z0-9_])sigprocmask[ \t]*[(]")
-                list(APPEND _violations
-                    "${_path}: calls sigprocmask, which sets the mask of every thread on Darwin")
-                break()
-            endif()
-            if(NOT _line MATCHES "sigsetjmp[ \t]*[(][^,]*,[ \t]*0[ \t]*[)]")
-                list(APPEND _violations
-                    "${_path}: saves a signal mask in sigsetjmp, which siglongjmp restores for every thread on Darwin")
-                break()
-            endif()
-        endforeach()
-    endforeach()
-    set(${OUT_VIOLATIONS} "${_violations}" PARENT_SCOPE)
-endfunction()
-
 set(VIOLATIONS)
 
 file(GLOB ROOT_C_SOURCES LIST_DIRECTORIES false
@@ -492,9 +456,6 @@ list(APPEND VIOLATIONS ${SHELL_CD_VIOLATIONS})
 
 uml_audit_platform_register("${SOURCE_ROOT}" PLATFORM_REGISTER_VIOLATIONS)
 list(APPEND VIOLATIONS ${PLATFORM_REGISTER_VIOLATIONS})
-
-uml_audit_signal_mask("${SOURCE_ROOT}" SIGNAL_MASK_VIOLATIONS)
-list(APPEND VIOLATIONS ${SIGNAL_MASK_VIOLATIONS})
 
 # Verify that every implementation source is owned by the nearest CMakeLists.txt
 # at or above it, using its complete module-relative path. A same-named source

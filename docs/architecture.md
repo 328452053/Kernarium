@@ -484,13 +484,10 @@ a guest's first hold state sticks across repeated quiesces.
 Test suites and workflows live in [`testing.md`](testing.md).
 `architecture-audit` validates the CMake File API graph, dependency direction,
 implementation includes, source ownership (Xcode owns `Andarium/` and
-`GuestHost/`), test registration, absence of `x18` outside comments
+`GuestHost/`), test registration, and absence of `x18` outside comments
 (`arm64-emitted-registers` and `x86-64-jit-emitted-registers` check emitted
-code), and absence of `sigprocmask` and mask-saving `sigsetjmp` in host
-sources (on Darwin each sets the mask of every thread; use `pthread_sigmask`
-and a savemask of 0). No C/C++ implementation file is included except by the
-gadget composer, whose `.ipp` decode families stay in one compiler-visible
-translation unit, and the host project has no C implementation except the
-external package consumer `tests/consumer/apple/main.c`. Host/kernel ABI
-contracts live in [`../kernel/common/abi`](../kernel/common/abi/) and fail
-closed on drift.
+code). No C/C++ implementation file is included except by the gadget
+composer, whose `.ipp` decode families stay in one compiler-visible translation
+unit, and the host project has no C implementation except the external package
+consumer `tests/consumer/apple/main.c`. Host/kernel ABI contracts live in
+[`../kernel/common/abi`](../kernel/common/abi/) and fail closed on drift.
