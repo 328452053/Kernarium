@@ -47,8 +47,9 @@ the lock, the package lists, `prepare-base.sh`, `run-in-root.sh` and
 re-hashes every prepared payload and reads every prepared source without the
 network, and reports what is missing.
 
-The lock does not yet pin the digest of each Debian suite's `InRelease` file, so
-an image trusts the snapshot service for it, the accepted release included.
+The lock pins each Debian suite's signed `InRelease` by SHA-256.
+`prepare-inputs.py` requires APT to verify the signatures and checks the
+indexes APT acquired against those digests before either root installs packages.
 
 ## Build
 

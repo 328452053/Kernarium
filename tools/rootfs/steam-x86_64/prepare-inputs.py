@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Prepare and verify the Deckarium image's inputs. The producer's network stage.
 
-Everything fetched is named by the lock (`sources.json`): the Debian root and
-builder root from a pinned snapshot, Valve's installer package by SHA-256, and
+Everything fetched is named by the lock (`sources.json`): the signed Debian
+indexes and their snapshots, Valve's installer package by SHA-256, and
 the guest graphics sources by commit. `--verify` reads nothing from the
 network and re-hashes every recorded payload.
 """
@@ -121,6 +121,12 @@ def validate_lock(lock: dict) -> str:
         raise RuntimeError("sources.json describes another product")
     for key in ("debian_snapshot", "debian_security_snapshot"):
         lockfile.timestamp_datetime(lock[key])
+    indexes = lock["debian_inrelease_sha256"]
+    if not isinstance(indexes, dict) or indexes.keys() != set(lockfile.DEBIAN_SUITES + lockfile.SECURITY_SUITES):
+        raise RuntimeError("debian_inrelease_sha256 must name exactly the pinned Debian suites")
+    for suite, digest in indexes.items():
+        if not isinstance(digest, str) or lockfile.SHA256.fullmatch(digest) is None:
+            raise RuntimeError(f"{suite} InRelease digest is not a SHA-256")
     for key in ("steam_installer_package_sha256", "steam_installer_member_sha256",
                 "guest_graphics_sources_sha256"):
         if lockfile.SHA256.fullmatch(lock[key]) is None:
@@ -145,6 +151,15 @@ def validate_lock(lock: dict) -> str:
         policy.update(name.encode())
         policy.update(bytes.fromhex(lockfile.sha256_file(HERE / name)))
     return policy.hexdigest()
+
+
+def inrelease_sums(lock: dict) -> str:
+    # APT names each cached InRelease by its source URI with the path separators replaced.
+    rows = []
+    for uri, suite in lockfile.snapshot_suites(lock):
+        name = f"{uri.removeprefix('https://')}/dists/{suite}/InRelease".replace("/", "_")
+        rows.append(f"{lock['debian_inrelease_sha256'][suite]}  {name}\n")
+    return "".join(rows)
 
 
 def verify_installer(root: Path, lock: dict) -> None:
@@ -282,8 +297,9 @@ def main() -> None:
     recorded["graphics_sources"] = [
         fetch_graphics_source(row, root / "graphics-sources" / GRAPHICS_DIRECTORIES[row["component"]])
         for row in graphics_rows()]
-    # The snapshot's source lines and the package lists are the base script's inputs.
+    # Check the signed indexes that APT uses before installing packages in each root.
     (root / "debian-sources.list").write_text("\n".join(lockfile.snapshot_source_lines(lock)) + "\n")
+    (root / "debian-inrelease.sha256").write_text(inrelease_sums(lock))
     for name in ("base", "builder", "backports"):
         (root / f"{name}.list").write_text("\n".join(lockfile.package_list(name)) + "\n")
     subprocess.run(["bash", str(HERE / "prepare-base.sh"), str(root), policy], check=True)

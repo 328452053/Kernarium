@@ -1392,9 +1392,16 @@ class Lock(unittest.TestCase):
 
     def test_a_lock_that_does_not_describe_its_pins_is_refused(self) -> None:
         cases = {
-            "another schema": {"schema": 2},
+            "another schema": {"schema": 3},
             "another product": {"debian_architecture": "arm64"},
             "a malformed snapshot": {"debian_snapshot": "latest"},
+            "a missing suite": {"debian_inrelease_sha256": {"trixie": "a" * 64}},
+            "an extra suite": {"debian_inrelease_sha256": {
+                **self.lock["debian_inrelease_sha256"], "unstable": "a" * 64}},
+            "a malformed suite digest": {"debian_inrelease_sha256": {
+                **self.lock["debian_inrelease_sha256"], "trixie-security": "a" * 63}},
+            "a non-string suite digest": {"debian_inrelease_sha256": {
+                **self.lock["debian_inrelease_sha256"], "trixie-backports": None}},
             "an installer of another member": {"steam_installer_member": "steamrt32/steam"},
             "another manifest": {"steam_installer_manifest": "steam_client_linuxarm64"},
             "a manifest version that is not a number": {"steam_installer_manifest_version": "latest"},
@@ -1685,6 +1692,21 @@ class PrepareFlow(unittest.TestCase):
         for name in inputs.ROOT_FILES:
             self.assertEqual(recorded[name], hashlib.sha256((self.root / name).read_bytes()).hexdigest())
         self.assertEqual(receipt["policy_sha256"], inputs.validate_lock(self.lock))
+
+    def test_the_builder_receives_the_pin_for_each_apt_index(self) -> None:
+        self.prepare()
+        rows = dict(line.split("  ")[::-1]
+                    for line in (self.root / "debian-inrelease.sha256").read_text().splitlines())
+        self.assertEqual(rows, {
+            f"snapshot.debian.org_archive_debian_{self.lock['debian_snapshot']}_dists_trixie_InRelease":
+                self.lock["debian_inrelease_sha256"]["trixie"],
+            f"snapshot.debian.org_archive_debian_{self.lock['debian_snapshot']}_dists_trixie-updates_InRelease":
+                self.lock["debian_inrelease_sha256"]["trixie-updates"],
+            f"snapshot.debian.org_archive_debian_{self.lock['debian_snapshot']}_dists_trixie-backports_InRelease":
+                self.lock["debian_inrelease_sha256"]["trixie-backports"],
+            f"snapshot.debian.org_archive_debian-security_{self.lock['debian_security_snapshot']}_dists_trixie-security_InRelease":
+                self.lock["debian_inrelease_sha256"]["trixie-security"],
+        })
 
     def test_a_root_archive_changed_after_its_digest_was_recorded_is_not_receipted(self) -> None:
         self.after_roots = lambda: (self.root / "base.tar.zst").write_text("replaced")

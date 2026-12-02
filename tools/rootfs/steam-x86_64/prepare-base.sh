@@ -71,6 +71,9 @@ check_base_commands()
 	[ -z "$missing" ] || fail "the base root lacks:$missing"
 }
 
+# Check the files APT acquired before installing anything into either root.
+verify_indexes='CDPATH= cd -- "$1/var/lib/apt/lists" && sha256sum --check --strict "$1/../debian-inrelease.sha256"'
+
 # The base root is kept once built, for this policy, so a failure in the
 # builder does not repeat the base's download and installation.
 if [ "$(cat "$inputs/.base-policy" 2>/dev/null)" = "$policy" ] && intact .base-sums base.tar.zst base.packages.tsv; then
@@ -88,7 +91,11 @@ else
 	while IFS= read -r line; do sources+=("$line"); done < "$inputs/debian-sources.list"
 	# mmdebstrap installs the base set and Essential in one apt run; the backports
 	# come after it, from source lines that carry the suite as not automatic.
+	# Use mmdebstrap's APT configuration for the checked update in the setup hook.
+	# Skipping its own update keeps package selection on those verified indexes.
+	update_hook='CDPATH= cd -- "$1" && APT_CONFIG="${MMDEBSTRAP_APT_CONFIG:?}" apt-get update --error-on=any && '
 	sudo -n mmdebstrap --mode=root --variant=minbase --architectures=amd64 \
+		--skip=update --setup-hook="$update_hook$verify_indexes" \
 		--include="$include" ${hooks[@]+"${hooks[@]}"} \
 		trixie "$base" "${sources[@]}"
 	test -z "$(sudo -n chroot "$base" dpkg --audit)"
@@ -121,7 +128,8 @@ sudo -n tee "$builder/usr/sbin/policy-rc.d" >/dev/null <<'POLICY'
 exit 101
 POLICY
 sudo -n chmod +x "$builder/usr/sbin/policy-rc.d"
-"$here/run-in-root.sh" "$builder" env DEBIAN_FRONTEND=noninteractive apt-get update
+"$here/run-in-root.sh" "$builder" env DEBIAN_FRONTEND=noninteractive apt-get update --error-on=any
+sudo -n sh -ec "$verify_indexes" sh "$builder"
 "$here/run-in-root.sh" "$builder" env DEBIAN_FRONTEND=noninteractive \
 	apt-get install -y --no-install-recommends $(cat "$inputs/builder.list")
 sudo -n rm -f -- "$builder/etc/resolv.conf"
