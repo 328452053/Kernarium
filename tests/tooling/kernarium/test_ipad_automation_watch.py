@@ -2381,6 +2381,58 @@ class VerdictBoundaryTests(unittest.TestCase):
         launch.assert_not_called()
         self.assert_lock_free()
 
+    def replacement_over(self, answers):
+        """The watch (its host's supervisor gone, the way a watch that follows
+        a host sees it) over a device whose reads are answered by
+        `answers(number)`: the state it shows, or None for a read that
+        fails. The reads are counted from 1, those of the launch lock's
+        recheck among them. The start it makes is refused for good, which ends
+        the watch at once: (the exit status, starts made, hosts ended)."""
+        first = dict(self.state, finished=True)
+        limit = self.clock.monotonic() + 2 * automation.WATCH_UNKNOWN_LIMIT
+        reads = [0]
+
+        def device(*args, **kwargs):
+            reads[0] += 1
+            shown = answers(reads[0], first)
+            return None if shown is None else dict(shown)
+        watch = automation.Watch(self.options, clock=self.clock)
+        # (the bound of the probe stops a watch that does not end by itself)
+        self.clock.hooks.append(
+            lambda clock: watch.stop.set() if clock.monotonic() > limit else None)
+        with mock.patch.object(automation, "host_state", device), \
+                mock.patch.object(watch, "end_all",
+                                  return_value=automation.ENDED) as ended, \
+                mock.patch.object(
+                    automation, "launch_host",
+                    side_effect=automation.LaunchRefused("synthetic", permanent=True)
+                ) as started:
+            result = watch.run()
+        self.assert_lock_free()
+        return result, started.call_count, ended.call_count
+
+    def test_a_host_that_finished_is_replaced_whatever_reads_failed_after_it(self) -> None:
+        # Rule (R3): the snapshot that says the host finished is a verdict
+        # while the reads after it fail: the read under the launch lock, which
+        # reaches the host once the failures pass, decides. Here the second
+        # and third reads fail and the fourth shows the host finished, which
+        # the recheck takes under the lock; the replacement follows, as it does
+        # for a host whose reads never fail, and the reads that fail from then
+        # on do not matter.
+        def answers(number, first):
+            return first if number in (1, 4) else None
+        self.assertEqual(self.replacement_over(answers),
+                         (automation.EXIT_WATCH_GAVE_UP, 1, 1))
+
+    def test_a_host_that_finished_is_replaced_when_reads_alternate_after_it(self) -> None:
+        # Rule (R3): the same, with reads that work and fail by turns from the
+        # fourth on: the read that works is the recheck's or the loop's, and
+        # either way the host that finished is retired, once.
+        def answers(number, first):
+            return first if number == 1 or (number >= 4 and number % 2 == 0) else None
+        self.assertEqual(self.replacement_over(answers),
+                         (automation.EXIT_WATCH_GAVE_UP, 1, 1))
+
     def test_an_approval_failure_in_the_last_launch_is_latched_without_a_heartbeat(self) -> None:
         # Rule (R1, the reviewer's final probe): the last launch's own log says
         # the device asked and nobody answered. The watch records that whether
@@ -4835,11 +4887,13 @@ class StopRaceTests(unittest.TestCase):
         not turned for WATCH_LOOP_STUCK: the watchdog's verdict is `stuck`, and
         the request comes while its first report runs, as it begins or as it
         ends. The report takes `report_takes` and does return unless `stalled`;
-        every other step (the notice, the record) never answers."""
+        every other step (the notice, the record) never answers. The watch
+        leaves with status 0: it ended on request."""
         clock = ManualClock()
         stamp = automation.LoopStamp(clock)
         arrived: list[float] = []
         left: list[float] = []
+        codes: list[int] = []
 
         class Stalling(automation.Restarter):
             def bounded(inner, work, wait=None):
@@ -4862,13 +4916,14 @@ class StopRaceTests(unittest.TestCase):
         restarter = Stalling(
             self.options, self.watch, clock=clock, stop=self.stop,
             execute=lambda *what: self.calls.append(("exec", *what)),
-            leave=lambda code: left.append(clock.monotonic()))
+            leave=lambda code: (codes.append(code), left.append(clock.monotonic())))
         restarter.steps = 0
         clock.advance(automation.WATCH_LOOP_STUCK + 1)
         verdict = automation.Watchdog(stamp, self.stop, restarter).verdict()
         self.assertEqual(verdict[0], "stuck")
         restarter(*verdict)
         self.assertEqual(self.calls, [])
+        self.assertEqual(codes, [0])
         self.assertEqual(len(left), 1)
         return left[0] - arrived[0]
 

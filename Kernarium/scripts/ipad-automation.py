@@ -90,8 +90,8 @@ what it could not establish and ends with a status of its own.
 
 - A host serves when its heartbeat advances between two reads, and a serving
   host is never stopped or restarted. A host is dead when its heartbeat says
-  it finished (and no read since failed or showed another host's beat: the
-  next read that works decides), or when 3 reads in a row all worked and all
+  it finished (unless the latest read showed another host's beat, which is
+  followed once it advances), or when 3 reads in a row all worked and all
   showed the same beat, the last one started 20 s after the first one ended
   (5 s once its supervisor ended or xcodebuild started the runner again), or
   when one command has run longer than 30 minutes and than the process that
@@ -2450,11 +2450,13 @@ class HostObserver:
         state = self.state
         reason = None
         extra = {}
-        # A snapshot that says the host finished is a verdict only while the
-        # reads after it worked: a read that said nothing (another host's
-        # beat among them) leaves it to the next one that does, and does not
-        # drop the other host's candidate with a verdict that cannot stand.
-        if state.get("finished") and self.unknown_since is None:
+        # A snapshot that says the host finished is a verdict, whatever reads
+        # failed since (the recheck under the launch lock reads again), except
+        # while the latest read showed another host's beat that is followed
+        # once it advances: a verdict then is dropped at its recheck, and
+        # drops that host's candidate with it, so it is never followed.
+        contested = self.unknown_since is not None and self.candidate is not None
+        if state.get("finished") and not contested:
             if state.get("time", 0) >= state.get("deadline", 0) - WATCH_GONE_AGE:
                 reason = "the host reached its lifetime"
             else:
