@@ -286,4 +286,12 @@ extern "C" std::uint64_t uml_arm64_jit_a32_execute(
   return run();
 }
 
+extern "C" std::uint64_t uml_arm64_jit_a32_execute_in_block(
+    CpuState *cpu, Tlb *tlb, std::uint32_t word, std::uint64_t key,
+    std::uint32_t packed) noexcept {
+  const auto result =
+      uml_arm64_jit_a32_execute(cpu, tlb, word, key, packed & 0xffU);
+  return result + (static_cast<std::uint64_t>(packed >> 8U) << 32U);
+}
+
 } // namespace uml::cpu::arm64

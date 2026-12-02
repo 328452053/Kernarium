@@ -206,7 +206,7 @@ A32Compiler::Flow A32Compiler::emit_vector_register_transfer(bool store) {
   if (store)
     mark_direct_memory_write();
   const auto slow = cold_exit(ColdPath::Kind::slow);
-  const auto fault = cold_exit(ColdPath::Kind::memory_fault);
+  const auto fault = slow;
   const auto offset = static_cast<std::uint32_t>(o.imm32);
   if (n == 15U) {
     const std::uint32_t base = pc_align_read();
@@ -261,7 +261,7 @@ A32Compiler::Flow A32Compiler::emit_vector_block_transfer(bool store) {
   if (store)
     mark_direct_memory_write();
   const auto slow = cold_exit(ColdPath::Kind::slow);
-  const auto fault = cold_exit(ColdPath::Kind::memory_fault);
+  const auto fault = slow;
   const auto offset = static_cast<std::uint32_t>(o.imm32);
   const unsigned bytes = (single ? 4U : 8U) * regs;
   const unsigned base = use(n, fallback_n);
@@ -352,7 +352,7 @@ A32Compiler::Flow A32Compiler::emit_vector_structure(const VInfo &v) {
   if (store)
     mark_direct_memory_write();
   const auto slow = cold_exit(ColdPath::Kind::slow);
-  const auto fault = cold_exit(ColdPath::Kind::memory_fault);
+  const auto fault = slow;
   const unsigned base = use(n, fallback_n);
   if (base != address_register)
     emit(enc::mov(address_register, base));

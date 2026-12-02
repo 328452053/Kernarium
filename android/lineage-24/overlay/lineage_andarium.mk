@@ -674,6 +674,15 @@ PRODUCT_ARTIFACT_PATH_REQUIREMENT_ALLOWED_LIST += system/bin/kernarium_ahb_yuv_r
 PRODUCT_PACKAGES += kernarium_ahb_rgba_lock
 PRODUCT_ARTIFACT_PATH_REQUIREMENT_ALLOWED_LIST += system/bin/kernarium_ahb_rgba_lock
 
+# A 24-bit RGB hardware-buffer check: buffers of several sizes that only the GPU
+# touches are allocated, imported as textures and renderbuffers, written, sampled,
+# uploaded and copied, and read back with the alpha the format lacks reading as
+# opaque, and a buffer that the CPU could index at three bytes a pixel is refused
+# or reported unsupported, so an allocator that refuses the buffers an application
+# draws into, or lists one that it cannot allocate, fails the run.
+PRODUCT_PACKAGES += kernarium_ahb_rgb888
+PRODUCT_ARTIFACT_PATH_REQUIREMENT_ALLOWED_LIST += system/bin/kernarium_ahb_rgb888
+
 # An EGL config check: it lists the configs, picks the one the hardware renderer
 # asks eglChooseConfig for (RGBA8888, no depth, eight bits of stencil) and
 # stencils in a pbuffer of it, so a guest that stores a window's stencil beside

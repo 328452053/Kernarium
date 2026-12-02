@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "a32_compiler.hpp"
+#include "cpu/arm64/jit/jit_a32_frame.hpp"
 
 #include "a32_encoders.hpp"
 #include "a32_operations.hpp"
@@ -62,8 +63,10 @@ A32Compiler::A32Compiler(void *link_context, LinkResolver link_resolver,
    * block; an unlinked one (the tracked-store variant, the single
    * instruction) is entered from and returns to the executor. */
   kept_gprs_ = link_resolver != nullptr && !track_direct_stores_;
-  if (kept_gprs_)
+  if (kept_gprs_) {
     keep_gprs_across_links();
+    share_gpr_write_back();
+  }
   attach_link_resolver(link_context, link_resolver);
   attach_indirect_link_resolver(link_context, indirect_link_resolver);
   emitter_.attach_exit_flush(this, [](void *context) {
@@ -134,6 +137,9 @@ Result A32Compiler::compile(const Request &request) {
   guest_fp_mode_ops_ = 0;
   fp_mode_ = FpMode::unknown;
   flags_held_by_vmrs_ = ~std::size_t{0};
+  slow_tail_.reset();
+  refill_tail_ = {};
+  bulk_flush_label_.reset();
   decode_block(request);
   Result result;
   if (block_.empty())
@@ -155,6 +161,8 @@ Result A32Compiler::compile(const Request &request) {
     if (arena_ != nullptr)
       arena_->rewind(arena_mark);
   }
+  emitter_.set_shared_frame(kept_gprs_ ? Arm64Emitter::SharedFrame::kept
+                                       : Arm64Emitter::SharedFrame::plain);
   emitter_.prologue();
   if (kept_gprs_)
     load_kept_gprs();
@@ -184,19 +192,23 @@ Result A32Compiler::compile(const Request &request) {
   return result;
 }
 
-/* The fifteen core registers, two to a load, in the host registers of their
- * bindings. A linked predecessor leaves them there; the executor leaves them
- * in the CpuState. */
+/* The fifteen core registers, in the host registers of their bindings. A
+ * linked predecessor leaves them there; the executor leaves them in the
+ * CpuState, and the enter routine for kept registers (jit_a32_frame.S) loads
+ * them into the hosts that the assertion lists. */
 void A32Compiler::load_kept_gprs() {
   gpr_slots_ = {};
   for (unsigned guest = 0; guest < 15U; ++guest)
     gpr_slots_[guest] = {.guest = guest, .stack_pointer = false,
                          .loaded = true, .dirty = false};
-  for (unsigned guest = 0; guest + 1U < 15U; guest += 2U)
-    emitter_.load_pair_x(resident_gpr_hosts[guest],
-                         resident_gpr_hosts[guest + 1U], 15,
-                         register_offset(guest, false));
-  emitter_.load_x(resident_gpr_hosts[14], 15, register_offset(14U, false));
+  static_assert(resident_gpr_hosts[0] == 3U && resident_gpr_hosts[1] == 4U &&
+                resident_gpr_hosts[2] == 5U && resident_gpr_hosts[3] == 6U &&
+                resident_gpr_hosts[4] == 7U && resident_gpr_hosts[5] == 12U &&
+                resident_gpr_hosts[6] == 13U && resident_gpr_hosts[7] == 17U &&
+                resident_gpr_hosts[8] == 22U && resident_gpr_hosts[9] == 23U &&
+                resident_gpr_hosts[10] == 24U && resident_gpr_hosts[11] == 25U &&
+                resident_gpr_hosts[12] == 26U && resident_gpr_hosts[13] == 27U &&
+                resident_gpr_hosts[14] == 28U);
 }
 
 /* The last instruction is a backward B to the translation's own first
