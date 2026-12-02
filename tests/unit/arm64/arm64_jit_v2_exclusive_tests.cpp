@@ -813,11 +813,14 @@ void a_fused_run_ends_the_whole_monitor()
 	}
 	/* The first load-exclusive is a unit of its own, the dispatcher's word;
 	 * the branch, the run that follows it and the system call are v2's too,
-	 * the run in the tracked variant that the load-exclusive's reservation
+	 * the run as the tracked unit that the load-exclusive's reservation
 	 * calls for. */
 	require(runs[0].v2.v2_counts.zero_length == 0);
-	require(runs[0].v2.v2_counts.guest_instructions == 8);
-	require(runs[0].v2.v2_counts.tracked == 1);
+	/* The load-exclusive, the branch, the run's four words, the retry branch
+	 * and the system call, and the run again as its tracked unit. */
+	require(runs[0].v2.v2_counts.guest_instructions == 12);
+	require(runs[0].v2.v2_counts.tracked_units == 1);
+	require(runs[0].v2.v2_counts.tracked == 0);
 	require(runs[1].v2.v2_counts.units == 0);
 }
 
@@ -1231,7 +1234,7 @@ void a_run_under_a_held_reservation_is_tracked()
 			else
 				check_exit_state(runs[index], c);
 			require(result.v2_counts.refused == 0);
-			require(result.v2_counts.tracked + result.v2_counts.tracked_single >= 1);
+			require(result.v2_counts.tracked_units >= 1);
 			require(result.v2_counts.dispatches >= 1);
 		}
 	}
@@ -1300,7 +1303,7 @@ constexpr std::uint32_t add_x0_four = 0x9100'1000U;
  * the unit with a store that a link (`call` false) or an indirect hit (`call`
  * true) enters leaves at its entry before it ran anything: the dispatch
  * returns at T with what came before it, T's store not done, and the next
- * dispatch runs T as the legacy backend's tracked variant. */
+ * dispatch runs T as its tracked unit. */
 void a_store_free_chain_stops_at_a_store_while_a_reservation_is_held(bool call)
 {
 	const auto words = call ? store_free_calls_store() : store_free_then_store();
@@ -1344,7 +1347,10 @@ void a_store_free_chain_stops_at_a_store_while_a_reservation_is_held(bool call)
 		executed == 3U);
 	require(data_at(machine, 0x100) == initial_state().registers[3]);
 	const auto counts = counts_of(executor) - before;
-	require(counts.tracked == 1 && counts.dispatches == 1);
+	/* The dispatch of the chain before T and the dispatch of T's tracked
+	 * unit. */
+	require(counts.tracked_units == 1 && counts.tracked == 0 &&
+		counts.dispatches == 2);
 	for (std::size_t block = 0; block < 4 && event == Event::continued;
 	     ++block) {
 		executed = 0;
@@ -1561,7 +1567,7 @@ void a_store_unit_inside_the_window_takes_the_attempts_legacy_takes()
  * every size and form, the pair, the ordered, the SIMD and the structure
  * store, DC ZVA, the atomics, and a store that crosses a page and so takes
  * the semantic helper rather than a direct write. After the stop the word
- * runs as the legacy backend's tracked variant, and the whole run leaves the
+ * runs as its tracked unit, and the whole run leaves the
  * registers and the memory the legacy backend leaves. */
 void every_word_that_may_write_stops_a_tracked_chain_at_its_entry()
 {
@@ -1912,20 +1918,21 @@ void a_loop_inside_one_unit_ends_at_the_budget_under_a_held_reservation()
 	require(held == free);
 }
 
-/* While a reservation is held, a unit whose legacy tracked variant ends
- * before it at a word that is not a conditional branch has no tracked
- * variant: the variant is the load-exclusive alone here (the legacy block
- * runs out of shadow registers after it), its mask has no store, and the
- * helper that runs the load would run inside the publication that the unit's
- * own store opens. The dispatch takes the single instruction instead, which
- * publishes nothing, and the run goes on from there as legacy's does. */
-void a_tracked_variant_that_stops_at_the_load_is_one_instruction()
+/* While a reservation is held, a unit whose run the legacy backend's tracked
+ * variant cannot hold (the legacy block runs out of shadow registers after
+ * the load) is v2's own tracked unit: the pair is fused, so the load's
+ * helper does not run inside the publication that the unit's own store
+ * opens, and nothing goes to the legacy backend. */
+void a_tracked_unit_fuses_a_run_the_legacy_variant_could_not_hold()
 {
+	/* The retry is the guest's: a host store-exclusive may fail now and
+	 * then, and the run is entered again from the load. */
 	const std::vector<std::uint32_t> words{
 		load_exclusive(3, false, 0, 1),
 		add_sub_register(true, false, false, 2, 3, 4),
 		add_sub_register(true, false, false, 5, 6, 7),
 		store_exclusive(3, false, 8, 0, 1),
+		compare_branch(false, true, 8, -4),
 		system_call};
 	const auto cpu = start({{1, slot}, {3, 3}, {4, 4}, {6, 6}, {7, 7}});
 	const auto runs = sequence(words, {{0x1234U, 0, cpu}}, {}, true);
@@ -1933,9 +1940,14 @@ void a_tracked_variant_that_stops_at_the_load_is_one_instruction()
 	require(result.event == Event::system_call);
 	require(result.cpu.registers[0] == 0x1234U);
 	require(result.cpu.registers[2] == 7U && result.cpu.registers[5] == 13U);
+	require(result.cpu.registers[8] == 0U);
 	require(slot_value(result, 3) == 0x1234U);
 	require(result.v2_counts.tracked == 0);
-	require(result.v2_counts.tracked_single == 1);
+	require(result.v2_counts.tracked_single == 0);
+	require(result.v2_counts.tracked_units >= 1);
+	/* The run itself is entered as a fused run, not through the helper of
+	 * its load. */
+	require(result.v2_counts.terminals == 0);
 }
 
 } // namespace
@@ -1978,7 +1990,7 @@ int main(int argc, char **argv)
 	ROW(a_loop_inside_one_unit_ends_at_the_budget_under_a_held_reservation);
 	ROW(a_store_unit_inside_the_window_takes_the_attempts_legacy_takes);
 	ROW(every_word_that_may_write_stops_a_tracked_chain_at_its_entry);
-	ROW(a_tracked_variant_that_stops_at_the_load_is_one_instruction);
+	ROW(a_tracked_unit_fuses_a_run_the_legacy_variant_could_not_hold);
 	if (rows_run == 0) {
 		std::fprintf(stderr, "no row matches \"%s\"\n", only_row);
 		return 1;

@@ -133,14 +133,16 @@ holds nothing but the run's own words; a run may write a register it also
 reads, never the base. A branch that leaves discards the attempt: the
 load-exclusive re-executes on the software reservation and the guest takes the
 branch from there, so no exit clears the monitor and continues. The
-tracked-store variant fuses the same runs and records the store's range only
-after a host store that succeeded. A run with no exit that leaves it (no
-conditional branch, no conditional store) may be linked to, and the AArch32
-compiler links the block that precedes it. One that can leave is linked to when
-its rollback can put back the guest registers it overwrote before its store (at
-most two, held in scratch hosts from before the load, with all fifteen
-published at the exit); otherwise it is entered only from the executor. A run the decoder or the pool of seven
-scratch registers cannot take is a block of one semantic instruction.
+tracked-store variant, and v2's tracked unit, fuse the same runs and record
+the store's range only after a host store that succeeded; v2's leaves a run
+that discards the store-exclusive's status to its words. A run with no exit
+that leaves it (no conditional branch, no conditional store) may be linked to,
+and the AArch32 compiler links the block that precedes it. One that can leave
+is linked to when its rollback can put back the guest registers it overwrote
+before its store (at most two, held in scratch hosts from before the load, with
+all fifteen published at the exit); otherwise it is entered only from the
+executor. A run the decoder or the pool of seven scratch registers cannot take
+is a block of one semantic instruction.
 `jit_compiler_exclusive_run.cpp` states what fuses.
 
 A CLREX ends its block (and a v2 unit), so the executor ends the vCPU's software
@@ -301,11 +303,23 @@ it installs the host's pair for the call and the guest's after. A terminal exit
 leaves the host's pair installed, commits the guest's FPSR to CpuState and ends
 the environment before its helper runs. Every dispatch that
 may run a store holds the block store publication, so the store is no link
-requirement. While a reservation is held a unit with stores runs as the legacy
-tracked variant, and one without chains as a legacy block without stores does,
-holding no publication: its budget fails the charge of every unit with stores,
-which leaves at its entry before it ran anything, and the dispatcher runs that
-unit tracked. Each
+requirement. While a reservation is held a unit with stores runs as its tracked
+unit, and one without chains as a legacy block without stores does, holding no
+publication: its budget fails the charge of every unit with stores, which
+leaves at its entry before it ran anything, and the dispatcher runs that unit
+tracked. A tracked unit is the same superblock lowered again from the code in
+memory, cached with the unit under the key with bit 60 set
+(`translation_mode_tracked`) and retired with it by a change to the code. It
+has no link and no back-edge, so every exit, a register exit included, leaves
+to the dispatcher, and it does not coalesce its stores: each store writes the
+host range it wrote into the context's array of 64 records
+(`UML_V2_CTX_STORES`) at its instruction's index, after the access and before
+a writeback. The executor zeroes the records before the entry and publishes
+them (`invalidate_store_ranges`) when the unit returns, before the reservation
+is looked at and before an atomic left to the dispatcher runs. A fused
+exclusive run records its store only if the store-exclusive succeeded. When
+the compile of the tracked unit is refused, the dispatch runs the legacy
+backend's tracked variant of the words. Each
 stub of a memory access carries the number of its record, which a unit is
 numbered with as it is placed, from the size of the table of records (24 bytes
 each, one for each 64 bytes of arena at the most; where a unit resumes after a

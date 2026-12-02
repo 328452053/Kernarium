@@ -580,7 +580,7 @@ void a_simd_access_to_an_unmapped_page_faults_at_its_word()
 	}
 }
 
-/* A unit with SIMD&FP stores runs as the legacy backend's tracked variant
+/* A unit with SIMD&FP stores runs as its tracked unit
  * while a reservation is held, and gives the same memory. */
 void a_unit_with_simd_stores_is_tracked_while_a_reservation_is_held()
 {
@@ -600,11 +600,12 @@ void a_unit_with_simd_stores_is_tracked_while_a_reservation_is_held()
 	const auto tracked = both(words, cpu);
 	arm64::end_jit_reservation(holder);
 	require(tracked.v2.event == Event::system_call);
-	require(tracked.v2.v2_counts.units == 1 && tracked.v2.v2_counts.tracked == 1 &&
+	require(tracked.v2.v2_counts.units == 2 && tracked.v2.v2_counts.tracked_units == 1 &&
+		tracked.v2.v2_counts.tracked == 0 &&
 		tracked.v2.v2_counts.tracked_single == 0 &&
-		tracked.v2.v2_counts.dispatches == 0);
+		tracked.v2.v2_counts.dispatches == 1);
 	const auto direct = both(words, cpu);
-	require(direct.v2.v2_counts.tracked == 0 &&
+	require(direct.v2.v2_counts.tracked_units == 0 &&
 		direct.v2.v2_counts.dispatches == 1);
 	require(direct.v2.data == tracked.v2.data);
 	Machine fresh{next_generation++, words};

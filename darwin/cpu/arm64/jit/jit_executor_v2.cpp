@@ -6,6 +6,7 @@
 // saved words, replaced and cleared with the cache) but has no link record:
 // the units are linked to each other by v2's own table (v2/v2_links.hpp).
 
+#include "jit_exclusive_run.hpp"
 #include "jit_executor_internal.hpp"
 #include "jit_semantic_memory.hpp"
 #include "jit_semantic_reservation.hpp"
@@ -123,7 +124,12 @@ std::uint64_t measured_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
 [[nodiscard]] CompiledBlock *JitExecutor::Implementation::compile_v2_block(
     unsigned long generation, std::uint64_t changes, std::uint64_t key,
     std::uint64_t pc, std::span<const std::uint32_t> fetched) {
-  auto length = v2::unit_length(fetched);
+  /* A key with the tracked bit names the unit a dispatch runs while a
+   * reservation is held: lowered unlinked, with its stores recorded. */
+  const bool tracked =
+      (translation_key_mode(key) & translation_mode_tracked) != 0U;
+  const auto mode = tracked ? v2::UnitMode::tracked : v2::UnitMode::linked;
+  auto length = v2::unit_length(fetched, tracked);
   if (length == 0) {
 #if UML_JIT_MEASUREMENT
     if (!fetched.empty())
@@ -137,7 +143,7 @@ std::uint64_t measured_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
   const bool tbi = (translation_key_mode(key) & translation_mode_tbi) != 0U;
   /* The executor's own builder: its bytes are not on this frame. */
   auto &unit = v2_context_->unit;
-  unit.reset(pc, length, tbi);
+  unit.reset(pc, length, tbi, mode);
   v2::lower_unit(unit, fetched.first(length));
   /* A unit the builder could not hold (its words, its fixups or the records
    * of its stubs ran out; a word that a lowering refuses is no such unit) is
@@ -150,10 +156,10 @@ std::uint64_t measured_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
 #if UML_JIT_RUNTIME_DIAGNOSTICS
     ++cache_validation_diagnostics_.v2_prefix_relowers;
 #endif
-    length = v2::unit_length(fetched.first(length / 2U));
+    length = v2::unit_length(fetched.first(length / 2U), tracked);
     if (length == 0U)
       break;
-    unit.reset(pc, length, tbi);
+    unit.reset(pc, length, tbi, mode);
     v2::lower_unit(unit, fetched.first(length));
   }
   if (length == 0U || !unit.ok()) {
@@ -220,7 +226,8 @@ std::uint64_t measured_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
              .code_bytes =
                  static_cast<std::uint32_t>(unit.words().size_bytes()),
              .span_bytes = static_cast<std::uint16_t>(4U * length),
-             .dispatch_only = unit.restores_entry_state()});
+             .dispatch_only =
+                 unit.restores_entry_state() || unit.tracking()});
         /* A table that has no room for the unit it had room for (it never
          * is): the code that was placed goes with the recycle. */
         if (id == v2::no_unit)
@@ -264,7 +271,7 @@ std::uint64_t measured_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
   if (!unit.sites().empty())
     v2_unit_kinds_[id] |= v2_unit_memory;
   ++cache_validation_diagnostics_.v2_units;
-  if (v2::decode_exclusive_run(fetched.first(length))) {
+  if (v2::decode_exclusive_run(fetched.first(length), unit.tracking())) {
     ++cache_validation_diagnostics_.v2_exclusive_runs;
     v2_unit_kinds_[id] |= v2_unit_exclusive_run;
   }
@@ -701,6 +708,18 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
   v2_context_->deferred_exclusive = 0;
   v2_context_->site = nullptr;
   v2_context_->indirect_miss = 0;
+  /* A unit of the tracked key writes the range of each store it makes at the
+   * store's index (the legacy tracked variant's array), and the dispatch
+   * drains them before anything that reads the reservation. */
+  const bool track_stores =
+      (translation_key_mode(block.key) & translation_mode_tracked) != 0U;
+  if (track_stores) {
+    std::fill_n(tracked_store_ranges_.begin(), block.instruction_count,
+                JitStoreRange{});
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+    ++cache_validation_diagnostics_.v2_tracked_dispatches;
+#endif
+  }
 #if UML_JIT_RUNTIME_DIAGNOSTICS
   bool entered_superblock = false;
   if (v2_context_->entries.refill != &counting_refill)
@@ -764,6 +783,13 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
 #endif
   if (event == Event::memory_fault)
     tlb_.discard(tlb_.fault_address);
+  /* The stores the unit made, before the reservation is looked at and before
+   * the deferred atomic runs: a store to the reserved granule fails the
+   * store-exclusive that follows it. */
+  if (track_stores)
+    jit::semantic::invalidate_store_ranges(
+        cpu, std::span<const JitStoreRange>{tracked_store_ranges_}.first(
+                 block.instruction_count));
   /* An atomic left to the dispatcher has not run: its own run reconciles. */
   if (v2_context_->deferred_exclusive == 0U)
     reconcile_reservation(cpu, executed);
@@ -812,6 +838,53 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
   if (v2_context_->deferred_exclusive == 0U)
     reconcile_reservation(cpu, executed);
   return event;
+}
+
+[[nodiscard]] CompiledBlock *JitExecutor::Implementation::v2_tracked_unit(
+    CpuState &cpu, StaticGuestMemory &memory, unsigned long generation,
+    std::uint64_t code_changes, std::uint64_t block_key) {
+  const auto key = translation_key(
+      translation_key_pc(block_key),
+      translation_key_mode(block_key) | translation_mode_tracked);
+  auto *unit = find(generation, code_changes, key, memory);
+  if (unit != nullptr && v2_unit_dead(*unit)) {
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+    ++cache_validation_diagnostics_.v2_retired_lookups;
+#endif
+    *unit = {};
+    unit = nullptr;
+  }
+  if (unit == nullptr) {
+    /* The words the plain unit was compiled from, read again: the unit is
+     * the tracked lowering of the superblock at this PC. */
+    std::array<std::uint32_t, maximum_block_instructions> instructions{};
+    const auto count = fetch_block_words<true>(
+        cpu.pc, instructions,
+        [&](std::uint64_t address, std::uint32_t &word) {
+          std::array<std::byte, sizeof(std::uint32_t)> encoded{};
+          if (!memory.fetch(address, encoded))
+            return false;
+          std::memcpy(&word, encoded.data(), encoded.size());
+          return true;
+        });
+    if (count == 0)
+      return nullptr;
+    unit = compile_v2_block(generation, code_changes, key, cpu.pc,
+                            std::span{instructions}.first(count));
+    if (unit == nullptr)
+      return nullptr;
+  }
+  /* The compile may have recycled the cache, and a unit is retired by a
+   * change to guest code only while it is on its context's list. */
+  v2_sync_links(generation, code_changes);
+  if (link_context_ != nullptr) {
+    auto &links = *v2_context_->links;
+    const auto index =
+        static_cast<unsigned>(link_context_ - link_contexts_.data());
+    (void)links.patches.activate(static_cast<v2::UnitId>(unit->internal_entry),
+                                 index, links.patches.context(index).epoch);
+  }
+  return unit;
 }
 
 [[nodiscard]] JitFunction JitExecutor::Implementation::tracked_store_function_v2(
@@ -909,11 +982,20 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
 #if UML_JIT_MEASUREMENT
       held_store = true;
 #endif
-      const auto tracked = tracked_store_function_v2(block, memory);
-      if (tracked == nullptr)
-        tracked_unavailable = true;
-      else
+      /* The unit's tracked lowering, with its stores recorded and no link:
+       * the dispatch's next unit is the dispatcher's. */
+      if (auto *unit = v2_tracked_unit(cpu, memory, generation, code_changes,
+                                       block_key)) {
+        event = enter_v2_unit(cpu, *unit, generation, code_changes, one_block,
+                              false, executed);
+      } else if (const auto tracked = tracked_store_function_v2(block, memory);
+                 tracked != nullptr) {
+        /* The legacy backend's variant of the words, when v2 has no such
+         * unit (the compile was refused). */
         event = enter_v2_tracked(cpu, block, tracked, executed);
+      } else {
+        tracked_unavailable = true;
+      }
     }
   }
   /* The unit has no store, and the tracked budget fails the charge of every

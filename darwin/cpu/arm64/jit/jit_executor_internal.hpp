@@ -393,6 +393,16 @@ private:
   [[nodiscard]] Event enter_v2_tracked(CpuState &cpu, CompiledBlock &block,
                                        JitFunction tracked,
                                        std::size_t &executed);
+  /* The unit that a dispatch runs, in place of the unit at `block_key`, while
+   * a reservation is held and the unit has a store: the same words lowered
+   * with its stores recorded and with no link, cached under the key with the
+   * tracked bit. Null when v2 has no such unit. A compile may recycle the
+   * cache, so a block reference taken before it names nothing after. */
+  [[nodiscard]] CompiledBlock *v2_tracked_unit(CpuState &cpu,
+                                               StaticGuestMemory &memory,
+                                               unsigned long generation,
+                                               std::uint64_t code_changes,
+                                               std::uint64_t block_key);
 
   // The AArch32 entry (jit_executor_a32.cpp), which stores, installs and
   // publishes through the A64 functions above; a T32 block counts its saved

@@ -126,6 +126,18 @@ public:
 		code_.put32(offset, word);
 	}
 
+	/* A word of the program rewritten and the change published, as the
+	 * guest does when it cleans and invalidates the line. */
+	void change_code32(std::size_t offset, std::uint32_t word)
+	{
+		void *destination = nullptr;
+		require(darwin_uml_static_vm_translate(
+				generation_, code_base + offset, DARWIN_UML_STATIC_WRITE,
+				&destination) == DARWIN_UML_STATIC_TRANSLATED);
+		std::memcpy(destination, &word, sizeof(word));
+		darwin_uml_static_vm_invalidate_code(code_base + offset);
+	}
+
 	/* The whole address space flushed and the code mapped again: the change
 	 * that no range can name (`put_code32` first changes what is mapped). */
 	void flush_and_remap_code()
@@ -156,6 +168,9 @@ struct V2Counts final {
 	std::uint64_t refused{};
 	std::uint64_t tracked{};
 	std::uint64_t tracked_single{};
+	/* The entries into a unit recorded for a held reservation: they are
+	 * dispatches too. */
+	std::uint64_t tracked_units{};
 	std::uint64_t mismatches{};
 	std::uint64_t arena_resets{};
 	/* The accesses that left through the terminal exit to the legacy
@@ -201,6 +216,7 @@ struct V2Counts final {
 		diagnostics.v2_handoffs_refused,
 		diagnostics.v2_handoffs_tracked,
 		diagnostics.v2_handoffs_tracked_single,
+		diagnostics.v2_tracked_dispatches,
 		diagnostics.validation_mismatches,
 		diagnostics.arena_resets,
 		diagnostics.v2_terminals,
@@ -236,6 +252,7 @@ struct V2Counts final {
 		after.refused - before.refused,
 		after.tracked - before.tracked,
 		after.tracked_single - before.tracked_single,
+		after.tracked_units - before.tracked_units,
 		after.mismatches - before.mismatches,
 		after.arena_resets - before.arena_resets,
 		after.terminals - before.terminals,

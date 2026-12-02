@@ -300,6 +300,35 @@ void a_unit_of_sixty_four_stores_records_each_at_its_index()
 	require(seen == cpu.registers[3]);
 }
 
+/* The biggest unit with DC ZVA as its last instruction: the block it zeroes
+ * is recorded at the last index, aligned down from the address it names, and
+ * the 63 stores before it keep theirs. */
+void a_zero_block_as_the_sixty_fourth_instruction_records_its_aligned_block()
+{
+	Fixture fixture;
+	std::vector<std::uint32_t> words;
+	for (std::uint32_t index = 0; index < 63; ++index)
+		words.push_back(0xf900'0023U | (index << 10U));	// str x3, [x1, #8 * index]
+	words.push_back(0xd50b'7422U);				// dc zva, x2
+	auto cpu = state();
+	cpu.registers[1] = guest_base + 0x40;
+	/* In the middle of a block of 64 bytes. */
+	cpu.registers[2] = guest_base + page + 0x2a8;
+	require(v2::unit_length(words, true) == 64);
+	const auto outcome = fixture.run(words, cpu);
+	require(outcome.event == Event::continued && outcome.retired == 64);
+	for (std::size_t index = 0; index < 63; ++index)
+		require_record(fixture, index, guest_base + 0x40 + 8 * index, 8);
+	require_record(fixture, 63, guest_base + page + 0x280, 64);
+	for (std::size_t offset = 0; offset < 64; ++offset)
+		require(fixture.host[page + 0x280 + offset] == 0);
+	/* Its neighbours are as they were. */
+	require(fixture.host[page + 0x27f] ==
+		static_cast<std::uint8_t>((page + 0x27fU) * 7U + 3U));
+	require(fixture.host[page + 0x2c0] ==
+		static_cast<std::uint8_t>((page + 0x2c0U) * 7U + 3U));
+}
+
 /* A store after the exit the unit left by is not made, and records nothing:
  * the unit leaves at a taken branch with the records of what it ran. */
 void a_store_that_is_not_made_records_nothing()
@@ -465,6 +494,7 @@ int main()
 	adjacent_stores_record_one_range_each();
 	a_store_that_writes_back_records_the_address_it_stored_at();
 	a_unit_of_sixty_four_stores_records_each_at_its_index();
+	a_zero_block_as_the_sixty_fourth_instruction_records_its_aligned_block();
 	a_store_that_is_not_made_records_nothing();
 	a_tracked_unit_ignores_the_store_bit_of_the_budget();
 	a_fused_exclusive_run_records_its_store();
