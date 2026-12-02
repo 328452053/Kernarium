@@ -389,7 +389,8 @@ private:
                                     unsigned long generation,
                                     std::uint64_t code_changes,
                                     bool one_block, bool tracked,
-                                    std::size_t &executed);
+                                    std::size_t &executed,
+                                    bool reconcile = true);
   /* Runs the atomic that the unit just entered left to the dispatcher
    * (`v2_context_->deferred_exclusive`: a load-exclusive or atomic whose
    * fast path declined), once the publication has ended: the helper takes
@@ -408,13 +409,18 @@ private:
                                      CompiledBlock &block);
   /* Runs the instruction at the PC, which the cold path runs alone (a single
    * step, an enabled floating-point trap), as that unit, entered past its
-   * charge and under the store-publication protocol. Empty when v2 declines
-   * it, with nothing run: the guest is in an SME mode, or place_v2_single
-   * has no unit, or the unit's stores cannot be tracked as the reservation
-   * held needs; the legacy translation runs it then. */
+   * charge and under the store-publication protocol. With `transaction`,
+   * `cpu` is the isolated copy of a floating-point transaction: the unit has
+   * no memory access, the guest's FP environment is restored to the host
+   * after it whatever it ended with, and the reservation is the caller's.
+   * Empty when v2 declines it, with nothing run: the guest is in an SME
+   * mode, or place_v2_single has no unit, or the unit's stores cannot be
+   * tracked as the reservation held needs; the legacy translation runs it
+   * then. */
   [[nodiscard]] std::optional<Event> run_v2_single(CpuState &cpu,
                                                    std::uint32_t instruction,
                                                    std::uint8_t mode,
+                                                   bool transaction,
                                                    std::size_t &executed);
   [[nodiscard]] Event enter_v2_tracked(CpuState &cpu, CompiledBlock &block,
                                        JitFunction tracked,

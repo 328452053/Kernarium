@@ -155,10 +155,10 @@ never reach it, and neither does a guest in an SME mode.
 An executor compiles A64 into the units of `v2/` where it can, which is the
 default; `DARWIN_UML_A64_JIT_BACKEND=legacy` is a diagnostics switch that makes
 it use the legacy backend alone, and any word but `v2` does the same. Every word
-v2 does not lower, a guest in an SME mode and the transaction of a trapped
-floating-point word run on the legacy backend, which compiles a block from the
-PC that v2 hands over; so does AArch32. An executor whose budget cannot fund v2's tables
-beside the smallest code arena runs the legacy backend alone.
+v2 does not lower and a guest in an SME mode run on the legacy backend, which
+compiles a block from the PC that v2 hands over; so does AArch32. An executor
+whose budget cannot fund v2's tables beside the smallest code arena runs the
+legacy backend alone.
 
 **Units.** A unit is a superblock of at most 64 instructions
 (`v2/v2_compiler.hpp` lists what v2 lowers and what ends a unit). It goes on past
@@ -235,16 +235,20 @@ Load-exclusive and store-exclusive words that no run fuses, and CASP, end their
 unit, and the dispatcher runs the word once the unit's publication has ended.
 
 **Single instructions.** A single step, and an instruction that an enabled
-floating-point trap runs alone without a transaction, run as a unit of one word,
-lowered unlinked into the single-instruction arena (which holds nothing else
-while it runs) and entered past its charge: nothing is cached or linked, and
-every exit leaves to the dispatcher. Its one memory access has its record in the
-runtime context under `single_site_number`. It runs under the store publication
-as any unit's stores do, as its tracked unit while a reservation is held, and a
-load-exclusive or atomic it leaves to the dispatcher runs once the publication
-has ended. The legacy backend's single-instruction translation runs the word
-when v2 has no such unit: a guest in an SME mode, a word v2 does not lower, a
-unit with more than one memory access, or a tracked unit that cannot be had.
+floating-point trap runs alone, run as a unit of one word, lowered unlinked into
+the single-instruction arena (which holds nothing else while it runs) and
+entered past its charge: nothing is cached or linked, and every exit leaves to
+the dispatcher. Its one memory access has its record in the runtime context
+under `single_site_number`. It runs under the store publication as any unit's
+stores do, as its tracked unit while a reservation is held, and a load-exclusive
+or atomic it leaves to the dispatcher runs once the publication has ended. A
+word of a trap transaction (register-only floating point) runs on the isolated
+copy of the state that the executor commits or discards by the trap decision;
+the host's floating-point environment is restored after the unit, whatever it
+ended with, and the reservation is the real state's, reconciled at the commit.
+The legacy backend's single-instruction translation runs the word when v2 has no
+such unit: a guest in an SME mode, a word v2 does not lower, a unit with more
+than one memory access, or a tracked unit that cannot be had.
 
 ## Software TLB
 

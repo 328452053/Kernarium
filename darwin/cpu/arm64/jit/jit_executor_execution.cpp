@@ -587,12 +587,11 @@ void JitExecutor::Implementation::clear_tracked_store_cache() noexcept {
       !arm64::detail::needs_floating_exception_transaction(guest_fpcr,
                                                            instruction)) {
     if (const auto event = run_v2_single(
-            cpu, instruction, guest_translation_mode(cpu), executed))
+            cpu, instruction, guest_translation_mode(cpu), false, executed))
       return *event;
     handed_off();
     return run_single_instruction(cpu, instruction, executed);
   }
-  handed_off();
 
   /*
    * A previous native block may have retained the guest environment in
@@ -600,16 +599,6 @@ void JitExecutor::Implementation::clear_tracked_store_cache() noexcept {
    */
   arm64::restore_native_fp_environment(cpu);
   cpu.access_fp_state();
-  const auto translation =
-      translate_single_instruction(cpu.pc, instruction, false,
-                                   guest_translation_mode(cpu));
-  /*
-   * The transactional class is register-only FP/SIMD data processing. A
-   * translation that could not be built, or that would write memory the
-   * snapshot cannot roll back, is an internal failure.
-   */
-  if (!translation || translation->memory_write_mask != 0)
-    return Event::fatal;
   const auto original_fpsr = cpu.fpsr;
   auto isolated = cpu;
   isolated.fpsr &= ~arm64::detail::fpsr_exception_cumulative_mask;
@@ -617,9 +606,27 @@ void JitExecutor::Implementation::clear_tracked_store_cache() noexcept {
   isolated.gadget_host_fpsr = 0;
   isolated.gadget_fp_active = false;
   isolated.gadget_indirect_miss = nullptr;
-  std::uint32_t deferred_exclusive = 0;
-  const auto event = invoke_single_instruction(
-      *translation, isolated, false, true, executed, deferred_exclusive);
+  Event event{};
+  if (const auto unit = run_v2_single(
+          isolated, instruction, guest_translation_mode(cpu), true,
+          executed)) {
+    event = *unit;
+  } else {
+    handed_off();
+    const auto translation =
+        translate_single_instruction(cpu.pc, instruction, false,
+                                     guest_translation_mode(cpu));
+    /*
+     * The transactional class is register-only FP/SIMD data processing. A
+     * translation that could not be built, or that would write memory the
+     * snapshot cannot roll back, is an internal failure.
+     */
+    if (!translation || translation->memory_write_mask != 0)
+      return Event::fatal;
+    std::uint32_t deferred_exclusive = 0;
+    event = invoke_single_instruction(*translation, isolated, false, true,
+                                      executed, deferred_exclusive);
+  }
   if (event != Event::continued)
     return event;
   const auto decision = arm64::detail::decide_a64_floating_exception(

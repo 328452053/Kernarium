@@ -1171,24 +1171,22 @@ struct V2Counts final {
   /* The entries into a tracked unit: the v2 unit of its own that a unit with
    * stores becomes while a reservation is held. */
   std::uint64_t tracked_units{};
+  /* The words the executor ran alone, as a unit of their own (an enabled
+   * floating-point trap here; a single step is no state of a case). */
+  std::uint64_t single_units{};
 
   /* Whether the handoffs these counts hold are the executor's design for a
    * case entered in the state `entry`: an SME mode, which the executor
-   * counts on every dispatch, a cached one too, or an enabled
-   * floating-point trap outside streaming mode (a single step is no state
-   * of a case). Anything else, a refused unit, a zero-length handoff and a
-   * hit on the legacy translation that left behind, is v2 declining a word
-   * it should lower; a handoff the entry state does not explain is not
-   * design. */
+   * counts on every dispatch, a cached one too. Anything else, a refused
+   * unit, a zero-length handoff, a word of an enabled floating-point trap
+   * that ran as the legacy backend's, and a hit on the legacy translation
+   * that left behind, is v2 declining a word it should lower; a handoff the
+   * entry state does not explain is not design. */
   [[nodiscard]] bool by_design(const arm64::CpuState &entry) const noexcept {
     const bool sme = (entry.svcr & arm64::svcr_mask) != 0U;
-    const bool trap =
-        arm64::detail::enabled_exception_flags(entry.effective_fpcr()) != 0U &&
-        (entry.svcr & arm64::svcr_sm) == 0U;
-    return handed_refused == 0U && handed_step == 0U && handed_cached == 0U &&
-           handed_zero_length == 0U &&
-           handed_sme + handed_trap != 0U &&
-           (handed_sme == 0U || sme) && (handed_trap == 0U || trap);
+    return handed_refused == 0U && handed_step == 0U && handed_trap == 0U &&
+           handed_cached == 0U && handed_zero_length == 0U &&
+           handed_sme != 0U && sme;
   }
   [[nodiscard]] V2Counts since(const V2Counts &before) const noexcept {
     return {units_compiled - before.units_compiled,
@@ -1218,7 +1216,8 @@ struct V2Counts final {
             superblock_entries - before.superblock_entries,
             retired - before.retired,
             superblock_retired - before.superblock_retired,
-            tracked_units - before.tracked_units};
+            tracked_units - before.tracked_units,
+            single_units - before.single_units};
   }
   V2Counts &operator+=(const V2Counts &other) noexcept {
     units_compiled += other.units_compiled;
@@ -1249,25 +1248,29 @@ struct V2Counts final {
     retired += other.retired;
     superblock_retired += other.superblock_retired;
     tracked_units += other.tracked_units;
+    single_units += other.single_units;
     return *this;
   }
 };
 
-/* The rules `by_design` applies, on the counts of a program that starts with
- * a floating-point trap enabled and clears it with its entry word: the
- * handoff the trap causes is design, and a zero-length handoff after it is
- * not, at whatever word (a register move v2 lowers, or the SVC it ends on,
- * which v2 lowers too). */
+/* The rules `by_design` applies, on the counts of a program that starts in
+ * an SME mode: the handoff the mode causes is design, a zero-length handoff
+ * after it is not, at whatever word (a register move v2 lowers, or the SVC
+ * it ends on, which v2 lowers too), and neither is a word of an enabled
+ * floating-point trap that ran as the legacy backend's. */
 [[nodiscard]] bool by_design_excuses_no_zero_length_handoff() {
-  arm64::CpuState trapped_entry{};
-  trapped_entry.fpcr = 0x0000'0100U;
-  V2Counts trapped{};
-  trapped.handed_trap = 1;
-  V2Counts then_declined = trapped;
+  arm64::CpuState streaming_entry{};
+  streaming_entry.svcr = arm64::svcr_sm;
+  V2Counts streaming{};
+  streaming.handed_sme = 1;
+  V2Counts then_declined = streaming;
   then_declined.handed_zero_length = 1;
-  return trapped.by_design(trapped_entry) &&
-         !then_declined.by_design(trapped_entry) &&
-         !trapped.by_design(arm64::CpuState{});
+  V2Counts trap_declined = streaming;
+  trap_declined.handed_trap = 1;
+  return streaming.by_design(streaming_entry) &&
+         !then_declined.by_design(streaming_entry) &&
+         !trap_declined.by_design(streaming_entry) &&
+         !streaming.by_design(arm64::CpuState{});
 }
 
 struct Outcome final {
@@ -1365,7 +1368,8 @@ public:
               seen.v2_superblock_entries,
               seen.v2_retired,
               seen.v2_superblock_retired,
-              seen.v2_tracked_dispatches};
+              seen.v2_tracked_dispatches,
+              seen.v2_single_units};
     }
 #endif
     return {};
@@ -3390,8 +3394,8 @@ int main(int argc, char **argv) {
     if (options->inject)
       return inject_faults(corpus, *options, records) ? 0 : 1;
     if (options->run_jit_v2 && !by_design_excuses_no_zero_length_handoff()) {
-      std::fprintf(stderr, "jit-v2 lane: a zero-length handoff after a trap "
-                           "is excused\n");
+      std::fprintf(stderr, "jit-v2 lane: a zero-length handoff after an SME "
+                           "dispatch is excused\n");
       return 1;
     }
     /* The v2 lane runs beside the legacy JIT's, two live executors. */
@@ -3500,10 +3504,11 @@ int main(int argc, char **argv) {
                   " links-refused=%" PRIu64
                   " indirect-misses=%" PRIu64 " indirect-trains=%" PRIu64
                   " units-retired=%" PRIu64
-                  " tracked-units-entered=%" PRIu64 "\n",
+                  " tracked-units-entered=%" PRIu64
+                  " single-units-entered=%" PRIu64 "\n",
                   seen.links_made, seen.link_site_exits, seen.link_refusals,
                   seen.indirect_misses, seen.indirect_trains,
-                  seen.units_retired, seen.tracked_units);
+                  seen.units_retired, seen.tracked_units, seen.single_units);
       std::printf("jit-v2 lane, superblocks counted by its executor: "
                   "superblock-units-compiled=%" PRIu64
                   " superblock-units-entered=%" PRIu64

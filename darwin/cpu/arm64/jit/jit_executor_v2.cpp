@@ -678,7 +678,7 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
 [[nodiscard]] Event JitExecutor::Implementation::enter_v2_unit(
     CpuState &cpu, CompiledBlock &block, unsigned long generation,
     std::uint64_t code_changes, bool one_block, bool tracked,
-    std::size_t &executed) {
+    std::size_t &executed, bool reconcile) {
 #if UML_JIT_RUNTIME_DIAGNOSTICS
   count_dispatch();
   ++cache_validation_diagnostics_.v2_dispatches;
@@ -790,8 +790,10 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
     jit::semantic::invalidate_store_ranges(
         cpu, std::span<const JitStoreRange>{tracked_store_ranges_}.first(
                  block.instruction_count));
-  /* An atomic left to the dispatcher has not run: its own run reconciles. */
-  if (v2_context_->deferred_exclusive == 0U)
+  /* An atomic left to the dispatcher has not run: its own run reconciles. A
+   * floating-point transaction's copy of the state is no vCPU's: its caller
+   * reconciles the real one when the copy is committed. */
+  if (reconcile && v2_context_->deferred_exclusive == 0U)
     reconcile_reservation(cpu, executed);
   /* A unit that left through a link site or an indirect miss tells the next
    * dispatch which. */
@@ -1013,15 +1015,32 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
 
 [[nodiscard]] std::optional<Event> JitExecutor::Implementation::run_v2_single(
     CpuState &cpu, std::uint32_t instruction, std::uint8_t mode,
-    std::size_t &executed) {
+    bool transaction, std::size_t &executed) {
   /* A guest in an SME mode is the legacy backend's alone. */
   if (!v2_ || (mode & svcr_mask) != 0U)
     return std::nullopt;
   CompiledBlock block;
   if (!place_v2_single(cpu, instruction, mode, false, block))
     return std::nullopt;
+  /* The transactional class is register-only FP and SIMD data processing: a
+   * unit with a memory access is one the snapshot cannot roll back, which
+   * the legacy path reports as an internal failure. */
+  if (transaction && (block.direct_memory_write_mask != 0U ||
+                      !v2_context_->unit.sites().empty()))
+    return std::nullopt;
   /* Nothing that an earlier unit's exit left to link names this run. */
   v2_context_->links->pending = {};
+  if (transaction) {
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+    ++cache_validation_diagnostics_.v2_single_units;
+#endif
+    const auto event =
+        enter_v2_unit(cpu, block, 0, 0, true, false, executed, false);
+    /* The host takes its own environment back whatever the unit ended with;
+     * the copy keeps the flags the unit raised. */
+    arm64::restore_native_fp_environment(cpu);
+    return event;
+  }
   Event event{};
   if (block.direct_memory_write_mask == 0U) {
 #if UML_JIT_RUNTIME_DIAGNOSTICS
