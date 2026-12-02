@@ -6,6 +6,7 @@ from __future__ import annotations
 __import__("sys").dont_write_bytecode = True
 
 import argparse
+import array
 import collections
 import functools
 import hashlib
@@ -201,7 +202,8 @@ ABI_LIST_PROPERTY_FILES = {
 # 32-bit applications, the 64-bit compiler ART Service runs for both ISAs, the
 # 64-bit compiler's variant and features (the runtime's JIT reads them too: LSE
 # atomics and the dot product, no half-precision arithmetic; the board names
-# them), and the second architecture's variant for dex2oat and bionic.
+# them), and the second architecture's variant and features for dex2oat and
+# bionic.
 VENDOR_MULTILIB_PROPERTIES = {
     "ro.zygote": "zygote64_32",
     "dalvik.vm.dex2oat64.enabled": "true",
@@ -210,7 +212,33 @@ VENDOR_MULTILIB_PROPERTIES = {
     "ro.bionic.2nd_arch": "arm",
     "ro.bionic.2nd_cpu_variant": "cortex-a53",
     "dalvik.vm.isa.arm.variant": "cortex-a53",
+    "dalvik.vm.isa.arm.features": "default",
 }
+# The properties the runtime's compiler and ART Service read. No other property
+# file may give one a different value: the vendor partition's is the contract.
+COMPILER_PROPERTIES = frozenset(
+    key for key in VENDOR_MULTILIB_PROPERTIES if key.startswith("dalvik.vm.isa.")
+)
+# What the packaged code records about the compiler it came from, which the
+# vendor properties must agree with: the boot image's OAT header names the
+# instruction set and the feature set dex2oat compiled for, and one native
+# library built from source shows the target of the native compiler.
+BOOT_OAT_ARM64 = "SYSTEM/framework/arm64/boot.oat"
+BOOT_OAT_ARM = "SYSTEM/framework/arm/boot.oat"
+NATIVE_TARGET_LIBRARY = "SYSTEM/lib64/libhwui.so"
+OAT_MAGIC = b"oat\n"
+OAT_INSTRUCTION_SET_ARM64 = 2
+OAT_INSTRUCTION_SET_THUMB2 = 3
+OAT_INSTRUCTION_SET_OFFSET = 12
+# ART's feature bitmaps. The arm64 one is the Cortex-A53 variant's (bit 0, the
+# erratum workaround, and bit 1, CRC32) plus the features the vendor property
+# lists; the arm one is the 32-bit compiler's "default" for its variant.
+OAT_ARM64_VARIANT_FEATURES = 0x3
+OAT_ARM64_FEATURE_BITS = {"lse": 0x4, "fp16": 0x8, "dotprod": 0x10, "sve": 0x20}
+OAT_ARM_DEFAULT_FEATURES = 0x7
+BOOT_OAT_LIMIT = 64 << 20
+NATIVE_LIBRARY_LIMIT = 64 << 20
+PF_EXECUTE = 1
 
 
 # "Start in safe mode": the host passes androidboot.kernarium.safe_mode=1 on the first boot of a run
@@ -381,6 +409,10 @@ REQUIRED_ENTRIES = {
     "SYSTEM/framework/arm/boot.oat",
     "SYSTEM/framework/arm/boot-framework.oat",
     "SYSTEM/etc/init/hw/init.zygote64_32.rc",
+    # The 64-bit code whose compiler the vendor properties describe: the boot
+    # image and one library built from source.
+    "SYSTEM/framework/arm64/boot.oat",
+    "SYSTEM/lib64/libhwui.so",
 }
 REQUIRED_PREOPT_APKS = {
     "PRODUCT/app/LatinIME/LatinIME.apk",
@@ -7062,6 +7094,13 @@ def check_property_file(archive: zipfile.ZipFile, info: zipfile.ZipInfo) -> None
                 fail(f"unexpected ABI in {info.filename}: {key}={value!r}, not {expected!r}")
         if key == "ro.zygote" and value != VENDOR_MULTILIB_PROPERTIES["ro.zygote"]:
             fail(f"unexpected zygote in {info.filename}: {value}")
+        if key in COMPILER_PROPERTIES and value != VENDOR_MULTILIB_PROPERTIES[key]:
+            fail(
+                f"{info.filename} sets {key}={value!r}, not "
+                f"{VENDOR_MULTILIB_PROPERTIES[key]!r}: the compiler's variant and features are "
+                "the vendor partition's alone, and another property file would override or "
+                "contradict it"
+            )
         # Only a track that asks for the deep buffer reaches it: the property would also send
         # flagless media to it (including a game's music), and with it the game's latency.
         if key.strip() == AUDIO_DEEP_BUFFER_MEDIA:
@@ -7149,6 +7188,126 @@ def check_multilib_properties(
     )
     if system.get("ro.product.cpu.abi") != EXPECTED_ABIS["abi"]:
         fail(f"SYSTEM/build.prop lacks ro.product.cpu.abi=arm64-v8a: {system.get('ro.product.cpu.abi')!r}")
+
+
+def oat_header_features(name: str, payload: bytes) -> tuple[int, int]:
+    """The instruction set and the feature bitmap that the OAT header of an ART file records.
+
+    dex2oat writes the features it compiled for into the header (the key-value store of these
+    images keeps an empty command line). The header is where the ELF's oatdata symbol points."""
+    elf = android_image.elf_format(name, payload, error)
+    table = struct.unpack_from(elf.program_offset_format, payload, elf.section_offset_at)[0]
+    entry_size, count = struct.unpack_from("<HH", payload, elf.section_entry_at)
+    if (
+        not table
+        or not count
+        or entry_size < struct.calcsize(elf.section_header_format)
+        or table + entry_size * count > len(payload)
+    ):
+        fail(f"{name} has no readable section headers, so its OAT header cannot be found")
+    sections = [
+        struct.unpack_from(elf.section_header_format, payload, table + index * entry_size)
+        for index in range(count)
+    ]
+    symbol_size = struct.calcsize(elf.symbol_format)
+    for _, kind, _, _, offset, size, link, _, _, entry in sections:
+        if kind != android_image.SHT_DYNSYM:
+            continue
+        if link >= count or entry != symbol_size or size % symbol_size or offset + size > len(payload):
+            fail(f"{name} has a malformed dynamic symbol table")
+        _, _, _, _, string_offset, string_size, _, _, _, _ = sections[link]
+        if string_offset + string_size > len(payload):
+            fail(f"{name} has a dynamic string table outside the file")
+        strings = payload[string_offset : string_offset + string_size]
+        for position in range(offset, offset + size, symbol_size):
+            fields = struct.unpack_from(elf.symbol_format, payload, position)
+            if elf.elf_class == android_image.ELFCLASS32:
+                symbol, value, _, _, _, section = fields
+            else:
+                symbol, _, _, section, value, _ = fields
+            end = strings.find(b"\0", symbol)
+            if section == android_image.SHN_UNDEF or end < 0 or strings[symbol:end] != b"oatdata":
+                continue
+            for segment in android_image.program_headers(payload):
+                if (
+                    segment.kind == android_image.PT_LOAD
+                    and segment.address <= value < segment.address + segment.file_size
+                ):
+                    header = segment.offset + value - segment.address
+                    if payload[header : header + 4] != OAT_MAGIC or header + 20 > len(payload):
+                        fail(f"{name}: the oatdata symbol does not point at an OAT header")
+                    return struct.unpack_from("<II", payload, header + OAT_INSTRUCTION_SET_OFFSET)
+    fail(f"{name} has no oatdata symbol: it is not an ART compiled file")
+
+
+def atomic_instruction_counts(name: str, payload: bytes) -> tuple[int, int]:
+    """The LSE atomic instructions and the load/store-exclusives among the instruction words of the
+    executable segments of an AArch64 ELF.
+
+    Compiled C++ takes its atomics from the target: with LSE the compiler emits compare-and-swap and
+    the atomic read-modify-write instructions, without it a load-exclusive and store-exclusive pair.
+    The masks are the encodings of CAS and CASP, of the LD<op> and SWP family, and of LDXR, LDAXR,
+    STXR, STLXR and the pair forms (CASP is tested first: its top bits are the exclusive pair's);
+    load-acquire and store-release are neither."""
+    elf = android_image.elf_format(name, payload, error)
+    android_image.check_aarch64_elf_header(name, payload, error)
+    program_offset, entry_size, entry_count = android_image.program_table(elf, payload)
+    atomics = exclusives = 0
+    for index in range(entry_count):
+        kind, flags, offset, _, _, file_size, _, _ = struct.unpack_from(
+            elf.program_header_format, payload, program_offset + index * entry_size
+        )
+        if kind != android_image.PT_LOAD or not flags & PF_EXECUTE:
+            continue
+        if offset + file_size > len(payload):
+            fail(f"{name} has an executable segment outside the file")
+        words = array.array("I")
+        words.frombytes(payload[offset : offset + file_size - file_size % 4])
+        if sys.byteorder != "little":
+            words.byteswap()
+        for word in words:
+            if word & 0xBFA07C00 == 0x08207C00:
+                atomics += 1  # CASP, which shares the exclusive pair's top bits
+            elif word & 0x3F800000 == 0x08000000:
+                exclusives += 1
+            elif word & 0x3F200C00 == 0x38200000 or word & 0x3FA07C00 == 0x08A07C00:
+                atomics += 1
+    return atomics, exclusives
+
+
+def check_compiler_targets(
+    archive: zipfile.ZipFile, infos: dict[str, zipfile.ZipInfo]
+) -> None:
+    """The vendor properties describe the compiler of the code the image packages.
+
+    The vendor partition and the system partition come from one build only when the code says so: a
+    current vendor partition beside an older boot image or native libraries would carry properties
+    that no code agrees with."""
+    features = VENDOR_MULTILIB_PROPERTIES["dalvik.vm.isa.arm64.features"].split(",")
+    arm64_bitmap = OAT_ARM64_VARIANT_FEATURES
+    for feature in features:
+        arm64_bitmap |= OAT_ARM64_FEATURE_BITS[feature]
+    for entry, instruction_set, bitmap, property_name in (
+        (BOOT_OAT_ARM64, OAT_INSTRUCTION_SET_ARM64, arm64_bitmap, "dalvik.vm.isa.arm64.features"),
+        (BOOT_OAT_ARM, OAT_INSTRUCTION_SET_THUMB2, OAT_ARM_DEFAULT_FEATURES, "dalvik.vm.isa.arm.features"),
+    ):
+        recorded = oat_header_features(entry, read_small(archive, infos[entry], BOOT_OAT_LIMIT))
+        if recorded != (instruction_set, bitmap):
+            fail(
+                f"{entry} was compiled for instruction set {recorded[0]} with the feature bitmap "
+                f"{recorded[1]:#x}, not {instruction_set} with {bitmap:#x}: the vendor property "
+                f"{property_name}={VENDOR_MULTILIB_PROPERTIES[property_name]} describes another "
+                "build's compiler"
+            )
+    atomics, exclusives = atomic_instruction_counts(
+        NATIVE_TARGET_LIBRARY, read_small(archive, infos[NATIVE_TARGET_LIBRARY], NATIVE_LIBRARY_LIMIT)
+    )
+    if atomics <= exclusives:
+        fail(
+            f"{NATIVE_TARGET_LIBRARY} has {atomics} LSE atomic instructions and {exclusives} "
+            "load/store-exclusives: the native code was not compiled for ARMv8.2-A, which the "
+            "image's compiler properties describe"
+        )
 
 
 def check_erofs_policy(
@@ -7869,6 +8028,7 @@ def main() -> None:
         check_wifi_tracker_users(archive, infos)
         check_audio_policy(archive, infos)
         check_multilib_properties(archive, infos)
+        check_compiler_targets(archive, infos)
         check_video_encoders(archive, infos)
         check_mesa_gles_stack(archive, infos)
         check_boot_policy(archive, infos, build_variant)
