@@ -106,16 +106,24 @@ struct ClipboardPasteControl: UIViewRepresentable {
 /// The control and the object it pastes to: a view that takes plain text and
 /// starts one load for each tap.
 final class ClipboardPasteTarget: UIView {
+    /// What the row gets when the system reports no size for the control, as the Simulator does: enough to touch.
+    static let fallbackSize = CGSize(width: 160, height: 44)
+
     var paste: any ClipboardPasting
     private let control: UIPasteControl
+    private let controlSize: () -> CGSize
+    private var measured = CGSize.zero
     private var load: ClipboardPasteLoad?
 
-    init(paste: any ClipboardPasting) {
+    /// `controlSize` is how the control's own size is read: the control's, unless a test gives another.
+    init(paste: any ClipboardPasting, controlSize: (() -> CGSize)? = nil) {
         self.paste = paste
         let configuration = UIPasteControl.Configuration()
         configuration.displayMode = .iconAndLabel
         configuration.cornerStyle = .capsule
-        control = UIPasteControl(configuration: configuration)
+        let system = UIPasteControl(configuration: configuration)
+        control = system
+        self.controlSize = controlSize ?? { system.intrinsicContentSize }
         super.init(frame: .zero)
         pasteConfiguration = UIPasteConfiguration(acceptableTypeIdentifiers: [UTType.plainText.identifier])
         control.target = self
@@ -132,7 +140,26 @@ final class ClipboardPasteTarget: UIView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    override var intrinsicContentSize: CGSize { control.intrinsicContentSize }
+    /// The control's own size, or the fallback while the system reports none.
+    override var intrinsicContentSize: CGSize {
+        let size = controlSize()
+        return size.width > 0 && size.height > 0 ? size : Self.fallbackSize
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        remeasure()
+    }
+
+    /// Asks the layout for the size again when the control's has changed; true when it asked.
+    @discardableResult
+    func remeasure() -> Bool {
+        let size = intrinsicContentSize
+        guard size != measured else { return false }
+        measured = size
+        invalidateIntrinsicContentSize()
+        return true
+    }
 
     override func paste(itemProviders: [NSItemProvider]) { tapped(itemProviders) }
 

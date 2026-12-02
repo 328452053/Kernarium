@@ -159,6 +159,24 @@ struct ClipboardDeviceTests {
         #expect(finished.heldText == nil, "a finished load kept the text")
     }
 
+    @Test func aControlThatReportsNoSizeStillGetsOneToTouch() {
+        let target = ClipboardPasteTarget(paste: SizeProbePaste(), controlSize: { .zero })
+        #expect(target.intrinsicContentSize == ClipboardPasteTarget.fallbackSize)
+        let half = ClipboardPasteTarget(paste: SizeProbePaste(), controlSize: { CGSize(width: 120, height: 0) })
+        #expect(half.intrinsicContentSize == ClipboardPasteTarget.fallbackSize)
+    }
+
+    @Test func aChangedControlSizeAsksTheLayoutAgain() {
+        var size = CGSize.zero
+        let target = ClipboardPasteTarget(paste: SizeProbePaste(), controlSize: { size })
+        #expect(target.remeasure(), "the first size is new")
+        #expect(!target.remeasure(), "the same size asks nothing")
+        size = CGSize(width: 130, height: 48)
+        #expect(target.remeasure())
+        #expect(target.intrinsicContentSize == size)
+        #expect(!target.remeasure())
+    }
+
     @Test func providersWithNoTextGiveNothingToPaste() async {
         #expect(await load([]) == .some(nil))
         #expect(await load([provider()]) == .some(nil))
@@ -204,4 +222,12 @@ struct ClipboardDeviceTests {
         #expect(target.pasteConfiguration?.acceptableTypeIdentifiers == [UTType.plainText.identifier])
         #expect(target.subviews.contains { $0 is UIPasteControl })
     }
+}
+
+/// A bridge that is never asked: the target here is only measured.
+@MainActor
+private final class SizeProbePaste: ClipboardPasting {
+    func pasteControlActivated() -> Int? { nil }
+    func pasteControlLoading(cancel: @escaping () -> Void) {}
+    func pasteControlLoaded(tapNo: Int, body: ClipboardFrame.Body?) {}
 }
