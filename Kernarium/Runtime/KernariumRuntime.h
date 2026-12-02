@@ -14,7 +14,7 @@
  * read_gpu_waiters at the end of the table; 57 adds set_audio_cushion and
  * audio_cushion_command at the end of the table; 58 adds the x86-64 guest
  * flavour; 59 adds the image boot request's fields to the boot request. */
-#define KERNARIUM_RUNTIME_API_VERSION 59U
+#define KERNARIUM_RUNTIME_API_VERSION 60U
 
 #if defined(__OBJC__)
 @class MTKView;
@@ -1604,6 +1604,10 @@ typedef struct kernarium_runtime_api {
     kernarium_runtime_read_gpu_waiters_function read_gpu_waiters;
     kernarium_runtime_set_audio_cushion_function set_audio_cushion;
     kernarium_runtime_audio_cushion_command_function audio_cushion_command;
+    /* Runtime API 60. Call before JIT preparation and a run. The limit in
+     * bytes is used by the runtime's cache and GPU plans. Zero selects the
+     * host's ordinary limit. A caller keeps its choice until the run ends. */
+    void (*set_memory_planning_limit)(uint64_t bytes);
 } kernarium_runtime_api;
 
 #if defined(__GNUC__)

@@ -499,7 +499,8 @@ __attribute__((constructor)) void isolateGuestTimerFromApplicationThreads()
         api->set_audio_media_paused == nullptr ||
         api->read_gpu_waiters == nullptr ||
         api->set_audio_cushion == nullptr ||
-        api->audio_cushion_command == nullptr) {
+        api->audio_cushion_command == nullptr ||
+        api->set_memory_planning_limit == nullptr) {
         std::fputs("Kernarium: runtime API validation failed\n", stderr);
         return false;
     }
@@ -1360,6 +1361,17 @@ extern "C" int kernarium_runtime_loader_prepare_jit(
     return runtime == nullptr
         ? KERNARIUM_RUNTIME_JIT_UNSUPPORTED
         : runtime->prepare_jit(enable, guestMemoryMiB, guestProcessorCount);
+}
+
+extern "C" void kernarium_runtime_loader_set_memory_planning_limit(uint64_t bytes)
+{
+    if (const auto* runtime = api())
+        runtime->set_memory_planning_limit(bytes);
+}
+
+extern "C" uint64_t kernarium_runtime_loader_live_memory_limit(void)
+{
+    return uml::platform::os_memory_limit_bytes();
 }
 
 extern "C" int kernarium_runtime_loader_jit_matches_prepared(

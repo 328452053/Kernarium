@@ -82,9 +82,10 @@ updated on resume; transient failures retry with bounded attempts. Every level
 is reported in order to the application (`set_memory_pressure_callback`) with
 rate-limited stderr diagnostics.
 
-**Budgets.** Process memory limit `L` (`platform::process_memory_limit_bytes()`;
-simulated on macOS via `--memory-limit=` and `runtime/virtual_jetsam.hpp`)
-drives the fixed launch-time host GPU budget `B` (`platform/gpu_budget.hpp`):
+**Budgets.** The launch's planning limit `L` drives the fixed host GPU budget
+`B` (`platform/gpu_budget.hpp`). By default `L` is the process memory limit
+(`platform::process_memory_limit_bytes()`), simulated on macOS via
+`--memory-limit=` and `runtime/virtual_jetsam.hpp`.
 
 ```text
 B = max(L - A - G - E - S, 352 MiB)

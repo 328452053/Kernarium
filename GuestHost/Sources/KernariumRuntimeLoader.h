@@ -53,6 +53,11 @@ int kernarium_runtime_loader_run(
     MTKView* view,
     const kernarium_runtime_boot* boot);
 
+/* Pass the same limit to the launch, GPU, and execution-engine budget plans.
+ * Zero selects ordinary planning. Before a run and its JIT preparation only. */
+void kernarium_runtime_loader_set_memory_planning_limit(uint64_t bytes);
+uint64_t kernarium_runtime_loader_live_memory_limit(void);
+
 void kernarium_runtime_loader_request_stop(void);
 /* The calls that write the guest's storage back. Each returns the number of
  * host files that could not be flushed, or what the runtime returns: -EINVAL for

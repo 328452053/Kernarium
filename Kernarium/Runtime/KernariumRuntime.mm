@@ -4008,6 +4008,7 @@ const kernarium_runtime_api runtimeApi {
     .read_gpu_waiters = runtimeReadGpuWaiters,
     .set_audio_cushion = runtimeSetAudioCushion,
     .audio_cushion_command = runtimeAudioCushionCommand,
+    .set_memory_planning_limit = uml::platform::set_memory_planning_limit_bytes,
 };
 
 } // namespace

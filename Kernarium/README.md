@@ -131,6 +131,10 @@ ask for and the notice to show when a start fails; the image, the seed and the
 data disk are different files, and none is the session record. A clean image
 power-off releases the guest so the application can start it again.
 
+An application can set a memory planning limit before JIT preparation and
+boot. The runtime uses it for the execution-engine caches and GPU budget.
+Memory diagnostics still report the system's limit.
+
 ## Automation runs
 
 Release runtimes accept no host payload and carry no test harness;
