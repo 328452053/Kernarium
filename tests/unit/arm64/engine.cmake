@@ -432,6 +432,10 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
     # window of budgets that does not.
     uml_add_unit_test(NAME arm64-jit-v2_budget-floor
         COMMAND uml_arm64_jit_v2_budget_tests floor)
+    foreach(BUDGET_TEST IN ITEMS jit_cache_geometry jit_v2_budget)
+        target_compile_definitions(uml_arm64_${BUDGET_TEST}_tests PRIVATE
+            UML_JIT_BUDGET_TEST_HAS_AOT=$<TARGET_EXISTS:uml_arm64_aot_framework>)
+    endforeach()
     set_property(TEST arm64-jit-publication_gate APPEND PROPERTY LABELS tsan)
 
     # The C entry points the guest kernel calls live in the guest selector.
