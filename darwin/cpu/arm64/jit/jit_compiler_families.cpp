@@ -669,6 +669,8 @@ void JitCompilerFamilies::flush_gprs(std::uint16_t mask) {
 
 void JitCompilerFamilies::flush_vectors(std::uint32_t mask) {
   auto &emitter = *static_cast<Arm64Emitter *>(family_emitter_);
+  if (vector_flush_prelude_ != nullptr)
+    vector_flush_prelude_(vector_flush_context_, mask);
   for (std::size_t index = 0; index < vector_slots_.size(); ++index) {
     const auto &slot = vector_slots_[index];
     if ((mask & (1U << index)) == 0U || slot.guest == unbound_guest)

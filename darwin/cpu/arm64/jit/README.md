@@ -421,7 +421,13 @@ family's lowering; these contracts span them.
 - VFP and Advanced SIMD keep Q0-Q15 in the A64 compiler's vector residency, and
   the switches between the guest's FPCR and the Standard FPSCR value follow the
   [gadget engine's rule](../gadgets/README.md#aarch32). The executor installs
-  the guest's FPCR and FPSR for a block that holds a VFP instruction.
+  the guest's FPCR and FPSR for a block that holds a VFP instruction. An odd D
+  register that an unconditional double-precision instruction reads or writes
+  lives in a host vector register of the resident bank no Q register holds (a
+  D shadow), and its Q register lags behind it until something reads that Q
+  register or the translation is left: every path that stores the vector
+  registers goes through `flush_vectors`, whose prelude writes the shadows
+  into their Q registers, so an exit that bypassed it would lose them.
 - The JIT presents the Armv8 extensions where the host has their A64 feature,
   decoding against the same profile as the gadget engine (`a32_decode_profile`),
   so a form of an extension the host lacks is UNDEFINED and never reaches the
@@ -442,7 +448,9 @@ chain of linked blocks is one) with the instructions they retired and what
 ended each (a system call, a fault, another guest event, an indirect miss, the
 chain budget, any other return), the one-instruction translations it ran, the
 atomics it handed back, the calls of the AArch32 helper, the links its chains
-took and the words of code its compiles stored (by kind of cold path), the
+took, the guest memory instructions its translations executed inline with the
+tag lookups of their hot and cold paths and their TLB refills, and the words of
+code its compiles stored (by kind of cold path), the
 indirect misses and the (estimated) exits at
 a unit's entry test, the dispatches that begin under a held reservation with
 what they retired, by whether the unit has stores, the entries of v2's
