@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import AndariumCore
+import AndariumCoreTestSupport
+import Foundation
+import Testing
+import UIKit
+import UniformTypeIdentifiers
+@testable import Andarium
+
+/// The two places the application meets the device's pasteboard: the adapter the bridge reads and writes through,
+/// and the load of one tap of the system's Paste control. The adapter works on a pasteboard of this test's own, so
+/// that nothing here touches what the person copied.
+@MainActor
+@Suite(.serialized)
+struct ClipboardDeviceTests {
+    private func privatePasteboard() throws -> UIPasteboard {
+        let name = UIPasteboard.Name("clipboard-device-tests-\(UUID().uuidString)")
+        let pasteboard = try #require(UIPasteboard(name: name, create: true))
+        pasteboard.items = []
+        return pasteboard
+    }
+
+    // MARK: The adapter
+
+    @Test func aWriteIsOneItemWithTheTextAndItsHtmlAndOneChange() throws {
+        let pasteboard = try privatePasteboard()
+        defer { UIPasteboard.remove(withName: pasteboard.name) }
+        let device = SystemPasteboard(pasteboard)
+        let before = device.changeCount
+        device.write(ClipboardFrame.Body(plain: "hello", html: "<b>hello</b>"), options: .none)
+        #expect(device.changeCount == before + 1, "the machine tells its own write by exactly one change")
+        #expect(device.numberOfItems == 1)
+        #expect(device.hasStrings)
+        #expect(device.readText() == ClipboardFrame.Body(plain: "hello", html: "<b>hello</b>"))
+    }
+
+    @Test func aWriteWithoutHtmlReadsBackWithoutHtmlAndReplacesWhatWasThere() throws {
+        let pasteboard = try privatePasteboard()
+        defer { UIPasteboard.remove(withName: pasteboard.name) }
+        let device = SystemPasteboard(pasteboard)
+        device.write(ClipboardFrame.Body(plain: "first", html: "<i>first</i>"), options: .none)
+        device.write(ClipboardFrame.Body(plain: "second"), options: .none)
+        #expect(device.numberOfItems == 1)
+        #expect(device.readText() == ClipboardFrame.Body(plain: "second"))
+    }
+
+    @Test func clearingEmptiesThePasteboardInOneChange() throws {
+        let pasteboard = try privatePasteboard()
+        defer { UIPasteboard.remove(withName: pasteboard.name) }
+        let device = SystemPasteboard(pasteboard)
+        device.write(ClipboardFrame.Body(plain: "gone"), options: .none)
+        let before = device.changeCount
+        device.clear()
+        #expect(device.numberOfItems == 0)
+        #expect(!device.hasStrings)
+        #expect(device.readText() == nil)
+        #expect(device.changeCount == before + 1)
+    }
+
+    @Test func aSensitiveWriteIsReadableNowAndGoneAfterItsExpiry() async throws {
+        let pasteboard = try privatePasteboard()
+        defer { UIPasteboard.remove(withName: pasteboard.name) }
+        let device = SystemPasteboard(pasteboard)
+        device.write(
+            ClipboardFrame.Body(plain: "secret"), options: ClipboardWriteOptions(localOnly: true, expiresAfterMilliseconds: 400))
+        #expect(device.readText()?.plain == "secret")
+        var gone = false
+        for _ in 0..<100 where !gone {
+            try await Task.sleep(for: .milliseconds(50))
+            gone = device.numberOfItems == 0
+        }
+        #expect(gone, "the item outlived its expiry")
+    }
+
+    // MARK: The Paste control's load
+
+    private func provider(text: String? = nil, html: String? = nil) -> NSItemProvider {
+        let provider = NSItemProvider()
+        if let text { provider.registerObject(text as NSString, visibility: .all) }
+        if let html {
+            provider.registerDataRepresentation(forTypeIdentifier: UTType.html.identifier, visibility: .all) { done in
+                done(Data(html.utf8), nil)
+                return nil
+            }
+        }
+        return provider
+    }
+
+    private func load(_ providers: [NSItemProvider]) async -> ClipboardFrame.Body?? {
+        let load = ClipboardPasteLoad()
+        var result: ClipboardFrame.Body??
+        load.start(providers: providers) { result = .some($0) }
+        for _ in 0..<200 where result == nil { try? await Task.sleep(for: .milliseconds(10)) }
+        return result
+    }
+
+    @Test func aProviderWithTextGivesTheText() async {
+        let body = await load([provider(text: "plain text")])
+        #expect(body == .some(ClipboardFrame.Body(plain: "plain text")))
+    }
+
+    @Test func aProviderWithTextAndHtmlGivesBoth() async {
+        let body = await load([provider(text: "plain text", html: "<p>plain text</p>")])
+        #expect(body == .some(ClipboardFrame.Body(plain: "plain text", html: "<p>plain text</p>")))
+    }
+
+    @Test func theFirstProviderThatHasTextIsTheOneRead() async {
+        let body = await load([provider(), provider(text: "second"), provider(text: "third")])
+        #expect(body == .some(ClipboardFrame.Body(plain: "second")))
+    }
+
+    @Test func providersWithNoTextGiveNothingToPaste() async {
+        #expect(await load([]) == .some(nil))
+        #expect(await load([provider()]) == .some(nil))
+        #expect(await load([provider(html: "<p>only markup</p>")]) == .some(nil))
+    }
+
+    @Test func aCancelledLoadNeverAnswers() async {
+        let load = ClipboardPasteLoad()
+        var answers = 0
+        load.start(providers: [provider(text: "late")]) { _ in answers += 1 }
+        load.cancel()
+        try? await Task.sleep(for: .milliseconds(300))
+        #expect(answers == 0)
+    }
+
+    @Test func aTapGoesToTheBridgeWithItsTapNumberAndItsText() async throws {
+        let rig = SyncRig()
+        rig.bringUp()
+        let target = ClipboardPasteTarget(paste: rig.sync)
+        target.tapped([provider(text: "from the control")])
+        for _ in 0..<200 where rig.guest.appliedSets.isEmpty {
+            try await Task.sleep(for: .milliseconds(10))
+            rig.pump()
+        }
+        #expect(rig.guest.appliedSets == [ClipboardFrame.Body(plain: "from the control")])
+        #expect(rig.confirmations == 1)
+        #expect(rig.pasteboard.contentReads == 0)
+    }
+
+    @Test func aTapThatTheBridgeRefusesLoadsNothing() async throws {
+        let rig = SyncRig()
+        rig.boot()
+        let target = ClipboardPasteTarget(paste: rig.sync)
+        target.tapped([provider(text: "refused")])
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(rig.failures == 1)
+        #expect(rig.guest.appliedSets.isEmpty)
+    }
+
+    @Test func theControlAcceptsPlainTextAndIsOneOfTheViewsSubviews() {
+        let rig = SyncRig()
+        let target = ClipboardPasteTarget(paste: rig.sync)
+        #expect(target.pasteConfiguration?.acceptableTypeIdentifiers == [UTType.plainText.identifier])
+        #expect(target.subviews.contains { $0 is UIPasteControl })
+    }
+}

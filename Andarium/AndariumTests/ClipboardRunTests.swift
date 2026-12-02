@@ -1,0 +1,188 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import AndariumCore
+import AndariumCoreTestSupport
+import Foundation
+import Testing
+import UIKit
+@testable import Andarium
+
+/// What the real runtime does with the clipboard bridge over a run: it makes the bridge only for a run that has the
+/// capability, puts it in front of the keyboard and gives Settings its Paste control, starts the guest's session at
+/// the start and at each restart, connects once Android has booted, follows the application's edges, and takes
+/// everything away when the run ends. The guest the run starts is a stand-in that returns when the test lets it.
+@MainActor
+@Suite(.serialized)
+final class ClipboardRunTests {
+    // The model of a test adopts the process's App Intent hub, which the suites of Add to Home Screen replace: these
+    // take turns with them (`AndroidAppsHubLock`).
+    init() async { await AndroidAppsHubLock.shared.acquire() }
+    deinit { Task { await AndroidAppsHubLock.shared.release() } }
+
+    private nonisolated final class Run: @unchecked Sendable {
+        private let lock = NSLock()
+        private var began = false
+        private let gate = DispatchSemaphore(value: 0)
+        func body() -> Int32 {
+            lock.withLock { began = true }
+            gate.wait()
+            return 0
+        }
+        var hasBegun: Bool { lock.withLock { began } }
+        func end() { gate.signal() }
+    }
+
+    private struct Rig {
+        let model: AppModel
+        let runtime: LiveRuntime
+        let directory: URL
+        let sync: SyncRig
+    }
+
+    /// A model on a real runtime whose guest has the switch `stored`, in a release that offers the clipboard if
+    /// `offered`. The sync of a run that has one is the rig's: a fake pasteboard and connection on a virtual clock.
+    private func rig(stored: Bool = true, offered: Bool = true) throws -> Rig {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let systemDirectory = try #require(Bundle.main.resourceURL).appendingPathComponent(SystemFolder.name)
+        let release = try SystemFolder.release(in: systemDirectory)
+        let storage = TwoDiskStorage(
+            locations: GuestLocations(directory: directory), release: release.identity, releaseDirectory: systemDirectory)
+        let host = HostDevice(
+            name: "iPhone", processorCount: 6, memory: MemoryPolicy(maximumsMiB: [4096]), freeStorageBytes: 41_000_000_000)
+        var guest = Guest.fresh(on: host)
+        guest.clipboard = stored
+        let model = AppModel(
+            guest: guest, host: host,
+            system: SystemInfo(version: "17", release: "r33", kernel: "Linux", architecture: "arm64", appVersion: "1"),
+            capabilities: .device, createRequirementBytes: 1)
+        model.launchApplied = true
+        model.clipboardOffered = offered
+        let runtime = LiveRuntime(
+            model: model, storage: storage, marker: PauseMarker(url: directory.appendingPathComponent("pause.json")))
+        runtime.clipboardOffered = offered
+        model.driver = runtime
+        model.snapshotDriver = runtime
+        runtime.prepareFilesOverride = { _ in }
+        let sync = SyncRig()
+        runtime.makeClipboard = { deliver in sync.adopt(forward: deliver) }
+        return Rig(model: model, runtime: runtime, directory: directory, sync: sync)
+    }
+
+    private func layOut(_ runtime: LiveRuntime) {
+        let view = GuestMetalView(frame: .zero, device: nil)
+        runtime.viewDidLayout(view, GuestDisplayGeometry(pixelSize: CGSize(width: 100, height: 100), dotsPerInch: 160))
+    }
+
+    private func until(_ seconds: Double = 30, _ condition: () -> Bool) async -> Bool {
+        let deadline = ContinuousClock.now + .seconds(seconds)
+        while !condition(), ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(5)) }
+        return condition()
+    }
+
+    private func begin(_ rig: Rig, _ run: Run, mode: StartMode = .normal) async throws {
+        rig.runtime.guestRunOverride = { run.body() }
+        rig.model.start(mode)
+        layOut(rig.runtime)
+        try #require(await until { run.hasBegun }, "the run never began")
+    }
+
+    private func finish(_ rig: Rig, _ run: Run) async {
+        run.end()
+        _ = await until { rig.model.phase == .home || rig.model.phase == .failed }
+        try? FileManager.default.removeItem(at: rig.directory)
+    }
+
+    private func completeBoot(_ rig: Rig) {
+        rig.runtime.reached([], bootCompleted: true, recoveryStarted: false)
+    }
+
+    // MARK: The capability
+
+    @Test func aRunWithTheCapabilityHasABridgeInFrontOfTheKeysAndAPasteControl() async throws {
+        let rig = try rig()
+        let run = Run()
+        try await begin(rig, run)
+        let sync = try #require(rig.runtime.clipboard)
+        #expect(sync === rig.sync.sync)
+        #expect(rig.runtime.keyboardMouse.input.gate === sync)
+        #expect(rig.model.clipboardPaste === sync)
+        await finish(rig, run)
+        #expect(rig.runtime.clipboard == nil)
+        #expect(rig.runtime.keyboardMouse.input.gate == nil)
+        #expect(rig.model.clipboardPaste == nil)
+        #expect(rig.sync.link.closes >= 1, "the connection ended with the run")
+    }
+
+    @Test func aRunWithoutTheSwitchHasNoBridgeNoGateAndNoPasteControl() async throws {
+        let rig = try rig(stored: false)
+        let run = Run()
+        try await begin(rig, run)
+        completeBoot(rig)
+        #expect(rig.runtime.clipboard == nil)
+        #expect(rig.runtime.keyboardMouse.input.gate == nil)
+        #expect(rig.model.clipboardPaste == nil)
+        #expect(rig.sync.link.opens == 0)
+        await finish(rig, run)
+    }
+
+    @Test func aReleaseThatDoesNotOfferTheClipboardGivesTheRunNoneEvenWithTheSwitchStored() async throws {
+        let rig = try rig(stored: true, offered: false)
+        let run = Run()
+        try await begin(rig, run)
+        #expect(rig.runtime.clipboard == nil)
+        #expect(rig.runtime.keyboardMouse.input.gate == nil)
+        #expect(rig.model.clipboardPaste == nil)
+        await finish(rig, run)
+    }
+
+    @Test func theBridgesKeysReachAndroidThroughTheKeyboardAndNotThroughTheGateAgain() async throws {
+        let rig = try rig()
+        let run = Run()
+        try await begin(rig, run)
+        let input = rig.runtime.keyboardMouse.input
+        input.isActive = true
+        // The bridge is not claiming: the keys are typed as they were, once each.
+        input.keyDown(usage: SyncRig.a, alphaShift: false)
+        input.keyUp(usage: SyncRig.a)
+        #expect(rig.sync.delivered == [
+            DeliveredKey(usage: SyncRig.a, pressed: true), DeliveredKey(usage: SyncRig.a, pressed: false),
+        ])
+        await finish(rig, run)
+    }
+
+    // MARK: The guest's life
+
+    @Test func theSessionStartsWithTheGuestConnectsAfterBootAndStartsAgainAtARestart() async throws {
+        let rig = try rig()
+        let run = Run()
+        try await begin(rig, run)
+        let host = try #require(rig.runtime.clipboard).host!
+        #expect(host.nextWake == nil, "H0a opens a window and connects nothing: Android has not booted")
+        completeBoot(rig)
+        #expect(host.nextWake != nil, "H1: the first attempt is due")
+        let closes = rig.sync.link.closes
+        rig.runtime.guestRestarted(.began(restart: 1))
+        #expect(rig.sync.link.closes > closes, "H5: the old guest's connection ends")
+        #expect(host.nextWake == nil, "the new guest has not booted")
+        rig.runtime.guestRestarted(.booted(restart: 1))
+        completeBoot(rig)
+        #expect(host.nextWake != nil, "H1 again, for the new boot")
+        await finish(rig, run)
+    }
+
+    @Test func theApplicationsEdgesReachTheBridge() async throws {
+        let rig = try rig()
+        let run = Run()
+        try await begin(rig, run)
+        let host = try #require(rig.runtime.clipboard).host!
+        // The run starts in the state the application is in: nothing says it again.
+        #expect(host.currentPhase == (UIApplication.shared.applicationState == .active ? .live : .away))
+        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        #expect(host.currentPhase == .live)
+        NotificationCenter.default.post(name: UIApplication.willResignActiveNotification, object: nil)
+        #expect(host.currentPhase == .away, "H16")
+        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        #expect(host.currentPhase == .live, "H17'")
+        await finish(rig, run)
+    }
+}
