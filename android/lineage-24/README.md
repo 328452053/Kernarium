@@ -60,10 +60,11 @@ Cuttlefish hardware excluded in `overlay/lineage_andarium.mk`.
   atomics and the dot product, which the virtual CPU runs natively, and nothing
   that steps out of the engines (half-precision arithmetic, pointer
   authentication, branch targets, memory tagging, SVE). The board names the
-  architecture variant (`overlay/BoardConfig.mk`) and keeps CPU variant
-  `cortex-a53`; the build takes ART's feature list from `build/build-aosp.sh`,
-  which also checks it in the generated dexpreopt config. The 32-bit side is
-  unchanged.
+  architecture variant, keeps CPU variant `cortex-a53` and names ART's feature
+  list (`overlay/BoardConfig.mk`; a `build/make` topic of route `p0002` reads
+  it); `build/build-aosp.sh` checks the list in the generated dexpreopt config
+  before anything compiles, and the target-files verifier checks it in the
+  vendor properties. The 32-bit side is unchanged.
 - **Applications.** Stock LineageOS core apps (Settings, Trebuchet, Files,
   Package Installer, WebView, LatinIME, ThemePicker, Messaging, TalkBack,
   eSpeak NG, Aperture, Gallery, Music, Calendar, Calculator, PDF viewer,

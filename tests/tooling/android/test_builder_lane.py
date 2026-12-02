@@ -10396,31 +10396,80 @@ def verify_camerax_denylist_assertion(android_root: Path) -> None:
                  f"{denylist!r}, not {'0' if accepted else '1'}: {result.stdout}{result.stderr}")
 
 
+def dex2oat_features_topic_problems(patch: str) -> list[str]:
+    """The build/make topic must let the board name the dex2oat features of each architecture.
+
+    The config.mk hunk is run as make, after the board's variables, with the helper it relies on."""
+    hunk = []
+    in_hunk = False
+    for line in patch.splitlines():
+        if line.startswith("@@"):
+            in_hunk = True
+        elif in_hunk and line[:1] in (" ", "+"):
+            hunk.append(line[1:])
+        elif in_hunk and line == "":
+            hunk.append("")
+    if not hunk:
+        return ["it has no hunk"]
+    make = shutil.which("make")
+    if make is None:
+        fail("make is not available to run the config.mk topic")
+    problems = []
+    for label, board, expected in (
+        ("a board that names nothing", [], ("default", "default")),
+        ("a board that names the 64-bit features", ["BOARD_DEX2OAT_TARGET_INSTRUCTION_SET_FEATURES := lse,dotprod"],
+         ("lse,dotprod", "default")),
+        ("a board that names the 32-bit features", ["BOARD_2ND_DEX2OAT_TARGET_INSTRUCTION_SET_FEATURES := a,b"],
+         ("default", "a,b")),
+        ("a board that names both", ["BOARD_DEX2OAT_TARGET_INSTRUCTION_SET_FEATURES := c",
+                                     "BOARD_2ND_DEX2OAT_TARGET_INSTRUCTION_SET_FEATURES := d,e"], ("c", "d,e")),
+    ):
+        text = "\n".join([
+            "first_non_empty_of_three = $(if $(1),$(1),$(if $(2),$(2),$(3)))",
+            "TARGET_ARCH := arm64", "TARGET_CPU_VARIANT := cortex-a53",
+            "TARGET_2ND_ARCH := arm", "TARGET_2ND_ARCH_VAR_PREFIX := 2ND_",
+            *board, *hunk,
+            "$(info 64=$(DEX2OAT_TARGET_INSTRUCTION_SET_FEATURES))",
+            "$(info 32=$(2ND_DEX2OAT_TARGET_INSTRUCTION_SET_FEATURES))",
+            "all:", ""])
+        with tempfile.TemporaryDirectory() as scratch:
+            makefile = Path(scratch) / "config.mk"
+            makefile.write_text(text)
+            result = subprocess.run([make, "-s", "-f", str(makefile)], capture_output=True, text=True, check=False,
+                                    cwd=scratch, env={"PATH": os.environ.get("PATH", "/usr/bin:/bin")})
+        values = tuple(line.partition("=")[2] for line in result.stdout.splitlines() if line[:3] in ("64=", "32="))
+        if result.returncode != 0 or values != expected:
+            problems.append(f"for {label} it gives {values or result.stderr.strip()!r}, not {expected!r}")
+    return problems
+
+
 def verify_compiler_target(android_root: Path) -> None:
     """The 64-bit code targets LSE atomics and the dot product, and nothing that steps out of the engines.
 
-    The board names the architecture variant and pins the CPU variant (every ART variant with LSE also
-    has half-precision arithmetic). The ART compiler's features are a make variable that the build
-    assigns after it reads the board, so build-aosp.sh gives them on the command line of every build
-    and checks the generated dexpreopt config. The check is run on its own against fixture configs."""
+    The board names the architecture variant, pins the CPU variant (every ART variant with LSE also has
+    half-precision arithmetic) and names ART's features, which a build/make topic reads: a variable given
+    to m is an environment variable that config.mk overrides. build-aosp.sh checks the generated dexpreopt
+    config before anything compiles; the check is run on its own against fixture configs."""
     board = (android_root / "overlay/BoardConfig.mk").read_text()
-    for line in ("TARGET_ARCH_VARIANT := armv8-2a-dotprod\n", "TARGET_CPU_VARIANT := cortex-a53\n"):
+    script = (android_root / "build/build-aosp.sh").read_text()
+    named = ("TARGET_ARCH_VARIANT := armv8-2a-dotprod\n", "TARGET_CPU_VARIANT := cortex-a53\n",
+             "BOARD_DEX2OAT_TARGET_INSTRUCTION_SET_FEATURES := lse,dotprod\n")
+    rest = board
+    for line in named:
         if board.count(line) != 1:
             fail(f"BoardConfig.mk does not contain {line.strip()!r} exactly once")
-    if re.search(r"^\s*(TARGET_ARCH_VARIANT|TARGET_CPU_VARIANT|DEX2OAT_TARGET_\w+)\s*(\+|\?|:)?=", board
-                 .replace("TARGET_ARCH_VARIANT := armv8-2a-dotprod\n", "")
-                 .replace("TARGET_CPU_VARIANT := cortex-a53\n", ""), re.MULTILINE):
-        fail("BoardConfig.mk assigns a variant or a compiler variable in another way")
-    script = (android_root / "build/build-aosp.sh").read_text()
+        rest = rest.replace(line, "")
+    if re.search(r"^\s*(TARGET_ARCH_VARIANT|TARGET_CPU_VARIANT|(BOARD_(2ND_)?)?DEX2OAT_TARGET_\w+)\s*(\+|\?|:)?=",
+                 rest, re.MULTILINE):
+        fail("BoardConfig.mk assigns a variant or a compiler feature list in another way")
     for needle in ("get_build_var TARGET_ARCH_VARIANT", "get_build_var TARGET_CPU_VARIANT",
-                   "ART_FEATURES=lse,dotprod\n",
-                   'ART_MAKE_VARIABLES=(DEX2OAT_TARGET_INSTRUCTION_SET_FEATURES="$ART_FEATURES")\n'):
+                   "ART_FEATURES=lse,dotprod\n"):
         if needle not in script:
             fail(f"build-aosp.sh does not contain {needle.strip()!r}")
-    # Every build of the script has the variable: one without it regenerates the build as a whole.
+    # A variable on the command line of m is an environment variable: the build files override it.
     builds = re.findall(r'^\s*m -j"\$JOBS"(.*)$', script, re.MULTILINE)
-    if len(builds) != 3 or any(not build.startswith(' "${ART_MAKE_VARIABLES[@]}" ') for build in builds):
-        fail(f"a build of build-aosp.sh lacks the ART make variables: {builds}")
+    if len(builds) != 3 or any("=" in build for build in builds) or "ART_MAKE_VARIABLES" in script:
+        fail(f"build-aosp.sh hands a variable to the build or has an unexpected number of builds: {builds}")
     if not builds[0].endswith(" nothing"):
         fail("build-aosp.sh does not analyse (m nothing) before it builds")
     function = re.search(r"^verify_dexpreopt_config\(\)\n\{\n.*?\nPY\n\}\n", script, re.MULTILINE | re.DOTALL)
@@ -10455,6 +10504,30 @@ def verify_compiler_target(android_root: Path) -> None:
             if (result.returncode == 0) != accepted:
                 fail(f"build-aosp.sh's dexpreopt check answers {result.returncode} for {label}, not "
                      f"{'0' if accepted else 'non-zero'}: {result.stdout}{result.stderr}")
+    # The topic that lets the board name the features: the last topic of the build/make route.
+    series = android_root / "patches/projects/p0002/series"
+    topics = [line.split("\t")[1] for line in (series / "series.tsv").read_text().splitlines()
+              if line.startswith("patch\t")]
+    name = "build-let-a-board-name-the-dex2oat-instruction-set-features.patch"
+    if topics.count(name) != 1:
+        fail(f"p0002 has {topics.count(name)} topics that let the board name the dex2oat features, not one")
+    patch = (series / name).read_text()
+    problems = dex2oat_features_topic_problems(patch)
+    if problems:
+        fail(f"{name}: " + "; ".join(problems))
+    for label, edited in (
+        ("a topic that ignores the board's 64-bit features",
+         patch.replace("+DEX2OAT_TARGET_INSTRUCTION_SET_FEATURES := $(BOARD_DEX2OAT_TARGET_INSTRUCTION_SET_FEATURES)",
+                       "+DEX2OAT_TARGET_INSTRUCTION_SET_FEATURES := default")),
+        ("a topic that gives the 32-bit side the 64-bit list",
+         patch.replace("BOARD_2ND_DEX2OAT_TARGET_INSTRUCTION_SET_FEATURES", "BOARD_DEX2OAT_TARGET_INSTRUCTION_SET_FEATURES")),
+        ("a topic that ignores the 32-bit features",
+         patch.replace("  $(BOARD_2ND_DEX2OAT_TARGET_INSTRUCTION_SET_FEATURES)", "  default")),
+        ("a topic that takes the list whatever it is",
+         patch.replace("+ifdef BOARD_DEX2OAT_TARGET_INSTRUCTION_SET_FEATURES\n", "+ifndef BOARD_DEX2OAT_TARGET_INSTRUCTION_SET_FEATURES\n")),
+    ):
+        if edited == patch or not dex2oat_features_topic_problems(edited):
+            fail(f"the dex2oat features topic check accepts {label}")
 
 
 def snapshot_tree(root: Path) -> dict[str, tuple[str, object]]:
@@ -10862,8 +10935,8 @@ def verify_stale_build_properties(android_root: Path) -> None:
         script.find("export BUILD_NUMBER=$BUILD_NUMBER_VALUE"),
         script.find(guard + 'remove_stale_build_properties "$OUT_DIR_ABSOLUTE" "$PRODUCT_OUT_ABSOLUTE" '
                     '"$BUILD_NUMBER_VALUE"\nfi\n'),
-        script.find('m -j"$JOBS" "${ART_MAKE_VARIABLES[@]}" target-files-package \\\n\tcheck_target_files_vintf'),
-        script.rfind('m -j"$JOBS" "${ART_MAKE_VARIABLES[@]}" target-files-package\n'),
+        script.find('m -j"$JOBS" target-files-package check_target_files_vintf'),
+        script.rfind('m -j"$JOBS" target-files-package\n'),
         script.find(guard + 'verify_build_number_properties "$OUT_DIR_ABSOLUTE" "$PRODUCT_OUT_ABSOLUTE" '
                     '"$BUILD_NUMBER_VALUE"\nfi\n'),
         script.rfind('verify_dexpreopt_config "$DEXPREOPT_CONFIG"\n'),

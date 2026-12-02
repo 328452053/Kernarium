@@ -200,9 +200,8 @@ ABI_LIST_PROPERTY_FILES = {
 # What only the vendor properties describe: the second zygote that starts the
 # 32-bit applications, the 64-bit compiler ART Service runs for both ISAs, the
 # 64-bit compiler's variant and features (the runtime's JIT reads them too: LSE
-# atomics and the dot product, no half-precision arithmetic; build-aosp.sh
-# hands the features to the build), and the second architecture's variant for
-# dex2oat and bionic.
+# atomics and the dot product, no half-precision arithmetic; the board names
+# them), and the second architecture's variant for dex2oat and bionic.
 VENDOR_MULTILIB_PROPERTIES = {
     "ro.zygote": "zygote64_32",
     "dalvik.vm.dex2oat64.enabled": "true",

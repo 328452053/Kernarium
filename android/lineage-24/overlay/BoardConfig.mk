@@ -40,11 +40,14 @@ TARGET_ODM_PROP += device/kernarium/andarium/config/odm.prop
 # every variant that has LSE for ART also has half-precision arithmetic, which
 # the engines do not run natively, and the native compiler flags follow it
 # (cortex-a55 would add -mcpu=cortex-a55 and the half-precision, RCPC and RAS
-# features of that core). The features dex2oat and the runtime's JIT compile
-# for cannot be named here either: the build assigns them after it reads this
-# file, so build-aosp.sh hands them to the build (see ART_FEATURES there).
+# features of that core). ART's compiler (dex2oat for the boot image and the
+# preopted code, the on-device compiler and the runtime's JIT) is told the same
+# through an explicit feature list, which the build/make topic of route p0002
+# reads from this variable; it reaches the dexpreopt config and the vendor
+# property dalvik.vm.isa.arm64.features. The 32-bit side keeps "default".
 TARGET_ARCH_VARIANT := armv8-2a-dotprod
 TARGET_CPU_VARIANT := cortex-a53
+BOARD_DEX2OAT_TARGET_INSTRUCTION_SET_FEATURES := lse,dotprod
 
 # 32-bit applications run beside the 64-bit ones. The second architecture is
 # ARMv8-A AArch32 built as the softfp armeabi-v7a ABI, with armeabi as the

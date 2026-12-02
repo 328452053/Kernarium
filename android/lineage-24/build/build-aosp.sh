@@ -61,13 +61,13 @@ EOF
 # code, the on-device compiler and the runtime's JIT. The virtual CPU runs LSE
 # atomics and the dot product natively. Every CPU variant of ART that has LSE
 # also has half-precision arithmetic, which the engines run only in software,
-# so the list is explicit and the variant stays cortex-a53. The build assigns
-# the make variable after it reads the board, so it is a command-line variable
-# of every build here; it reaches the generated dexpreopt config and the
-# vendor property dalvik.vm.isa.arm64.features, which the compiler and the JIT
-# read at run time. A build with other variables would regenerate the lot.
+# so the board names the list (BOARD_DEX2OAT_TARGET_INSTRUCTION_SET_FEATURES,
+# which the build/make topic of route p0002 reads) and keeps variant
+# cortex-a53. It reaches the generated dexpreopt config and the vendor property
+# dalvik.vm.isa.arm64.features, which the compiler and the JIT read at run
+# time. A variable given to m would be an environment variable, which the make
+# files override, so the build is checked, not told.
 ART_FEATURES=lse,dotprod
-ART_MAKE_VARIABLES=(DEX2OAT_TARGET_INSTRUCTION_SET_FEATURES="$ART_FEATURES")
 
 verify_dexpreopt_config()
 {
@@ -237,7 +237,7 @@ lunch "${LINEAGE24_PRODUCT}-${LINEAGE24_RELEASE_CONFIG}-${LINEAGE24_BUILD_VARIAN
 # The 64-bit native code targets ARMv8.2-A with the dot product (LSE atomics)
 # and keeps the Cortex-A53 CPU variant: a variant that has LSE for ART also
 # has the half-precision arithmetic, and the native flags follow the variant.
-# ART's own features are ART_FEATURES.
+# ART's own features are ART_FEATURES, checked in the dexpreopt config below.
 [[ "$(get_build_var TARGET_ARCH_VARIANT)" == armv8-2a-dotprod ]] ||
 	fail "architecture variant is not armv8-2a-dotprod"
 [[ "$(get_build_var TARGET_CPU_VARIANT)" == cortex-a53 ]] ||
@@ -731,12 +731,12 @@ if [[ -f "$FIRST_BOOT_OAT/first-boot-oat.mk" ]]; then
 	export LINEAGE24_FIRST_BOOT_OAT_MK=$FIRST_BOOT_OAT/first-boot-oat.mk
 fi
 # An analysis alone shows, before anything compiles, that the build took the
-# ART features: the generated dexpreopt config names them.
+# ART features from the board: the generated dexpreopt config names them.
 DEXPREOPT_CONFIG="$OUT_DIR_ABSOLUTE/soong/dexpreopt-${LINEAGE24_PRODUCT}.config"
-m -j"$JOBS" "${ART_MAKE_VARIABLES[@]}" nothing
+m -j"$JOBS" nothing
 verify_dexpreopt_config "$DEXPREOPT_CONFIG"
-m -j"$JOBS" "${ART_MAKE_VARIABLES[@]}" target-files-package \
-	check_target_files_vintf sign_target_files_apks otatools
+m -j"$JOBS" target-files-package check_target_files_vintf \
+	sign_target_files_apks otatools
 rm -rf -- "$FIRST_BOOT_OAT.new"
 python3 -B "$FIRST_BOOT_TOOL" build --aosp-source "$AOSP_SOURCE" --out-dir "$OUT_DIR" \
 	--product "$(basename -- "$PRODUCT_OUT")" --output "$AOSP_SOURCE/$FIRST_BOOT_OAT.new" \
@@ -747,7 +747,7 @@ else
 	rm -rf -- "$FIRST_BOOT_OAT"
 	mv -- "$FIRST_BOOT_OAT.new" "$FIRST_BOOT_OAT"
 	export LINEAGE24_FIRST_BOOT_OAT_MK=$FIRST_BOOT_OAT/first-boot-oat.mk
-	m -j"$JOBS" "${ART_MAKE_VARIABLES[@]}" target-files-package
+	m -j"$JOBS" target-files-package
 fi
 if [[ -n "$BUILD_NUMBER_VALUE" ]]; then
 	verify_build_number_properties "$OUT_DIR_ABSOLUTE" "$PRODUCT_OUT_ABSOLUTE" "$BUILD_NUMBER_VALUE"
