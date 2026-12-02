@@ -505,6 +505,36 @@ void a_warm_legacy_hit_is_counted_again()
 	require(diagnostics.v2_single_units == 2);
 }
 
+/* A word of an enabled floating-point trap that v2 does not lower is the
+ * legacy backend's, counted as the trap's handoff: a reserved encoding of
+ * FADD, and an unimplemented one of the 0b111 group that the transaction
+ * covers too. Each is an illegal instruction that retires nothing and
+ * enters no unit. */
+void a_declined_word_of_a_floating_point_trap_is_the_legacy_backends()
+{
+	unsigned long generation = 7113;
+	for (const auto word : {0x1ea0'2800U, 0x2e21'7800U}) {
+		Program program{generation, 0xac'0000 + (generation - 7113) * 0x1'0000,
+				{word, svc}};
+		++generation;
+		auto executor = make_executor(JitBackend::v2);
+		StaticGuestMemory memory;
+		arm64::CpuState cpu{};
+		cpu.pc = program.base();
+		cpu.fp_loaded = true;
+		cpu.fpcr = 0x100U;
+		const auto run =
+			run_once(executor, memory, program.generation(), cpu);
+		require(run.event == Event::illegal_instruction &&
+			run.executed == 0);
+		const auto diagnostics = executor.cache_validation_diagnostics();
+		require(diagnostics.v2_handoffs_trap == 1);
+		require(diagnostics.v2_handoffs_step == 0 &&
+			diagnostics.v2_single_units == 0);
+		require(diagnostics.v2_dispatches == 0 && diagnostics.v2_retired == 0);
+	}
+}
+
 /* Code at the start of the first of three guest pages, and data on the two
  * after it: every 8 bytes of the data hold a value of their own. */
 class World final {
@@ -697,6 +727,54 @@ void a_stepped_branch_goes_where_the_legacy_backend_goes()
 	expect({ret}, start({}, {{30, 12}}), 1, 12);
 	/* A branch with link forward. */
 	expect({0x9400'0002U}, start(), 1, 8);
+}
+
+/* A stepped indirect branch is one unlinked unit that leaves for the
+ * dispatcher: the dispatch at its target counts no miss and trains nothing.
+ * The same branch run in a chain, which the control shows, misses once. */
+void a_stepped_indirect_branch_leaves_no_miss_and_trains_nothing()
+{
+	const std::vector<std::uint32_t> words{0xd61f'0020U, add_x0_one,
+					       add_x0_one,   add_x0_one,
+					       add_x0_one,   svc};
+	const auto run = [&](bool step) {
+		World world{step ? 7130UL : 7131UL, 0xae'0000, words};
+		auto executor = make_executor(JitBackend::v2);
+		StaticGuestMemory memory;
+		arm64::CpuState cpu{};
+		cpu.pc = world.base();
+		cpu.registers[1] = world.base() + 16;
+		require(executor.begin_execution(world.generation(), cpu.pc));
+		std::size_t executed = 0;
+		if (step) {
+			executor.set_single_step(true);
+			require(executor.run_block(cpu, memory, world.generation(),
+						   executed) == Event::continued);
+			require(executed == 1 && cpu.pc == world.base() + 16);
+			executor.set_single_step(false);
+			executed = 0;
+		}
+		/* The dispatches that follow, at the target of the branch. */
+		std::size_t retired = 0;
+		auto event = Event::continued;
+		for (unsigned dispatch = 0;
+		     event == Event::continued && dispatch < 4; ++dispatch) {
+			event = executor.run_block(cpu, memory, world.generation(),
+						   executed);
+			retired += executed;
+		}
+		require(event == Event::system_call);
+		require(retired == (step ? 2U : 3U));
+		executor.end_execution();
+		return executor.cache_validation_diagnostics();
+	};
+	const auto stepped = run(true);
+	require(stepped.v2_single_units == 1 && stepped.v2_units == 1);
+	require(stepped.v2_indirect_misses == 0 &&
+		stepped.v2_indirect_trains == 0);
+	const auto chained = run(false);
+	require(chained.v2_single_units == 0 && chained.v2_units == 2);
+	require(chained.v2_indirect_misses == 1);
 }
 
 /* The rows below run the memory words the same way: a first access to a page
@@ -921,7 +999,9 @@ int main()
 	a_warm_unit_is_not_entered_under_a_step_or_a_trap();
 	a_unit_across_two_pages_is_compiled_again_when_its_second_page_changes();
 	a_warm_legacy_hit_is_counted_again();
+	a_declined_word_of_a_floating_point_trap_is_the_legacy_backends();
 	a_stepped_branch_goes_where_the_legacy_backend_goes();
+	a_stepped_indirect_branch_leaves_no_miss_and_trains_nothing();
 	a_stepped_access_has_the_legacy_backends_data_and_faults();
 	a_stepped_exclusive_pair_runs_through_the_dispatcher();
 	a_stepped_floating_point_word_has_the_legacy_backends_state();
