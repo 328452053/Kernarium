@@ -493,10 +493,11 @@ class Publish(ReleaseCase):
 
     def test_the_command_line_qualifies_an_image_with_a_kernel_candidate(self) -> None:
         kernel = self.root / "proposed-kernel.env"
-        kernel.write_text(fx.KERNEL_DESCRIPTOR.replace("order3-fix-x1", "kernel-candidate") +
-                          "UML_KERNEL_ARTIFACT_FAMILY='mainline-6.18'\n"
-                          "UML_KERNEL_ARTIFACT_SLICE='x86_64'\n"
-                          "UML_KERNEL_ARTIFACT_PAGE_SIZE=4096\n")
+        kernel_text = (fx.KERNEL_DESCRIPTOR.replace("order3-fix-x1", "kernel-candidate") +
+                       "UML_KERNEL_ARTIFACT_FAMILY='mainline-6.18'\n"
+                       "UML_KERNEL_ARTIFACT_SLICE='x86_64'\n"
+                       "UML_KERNEL_ARTIFACT_PAGE_SIZE=4096\n")
+        kernel.write_text(kernel_text)
 
         def run(tool: str, *arguments: str) -> subprocess.CompletedProcess[str]:
             return subprocess.run(
@@ -537,10 +538,21 @@ class Publish(ReleaseCase):
         with failure(self, "a release acceptance already records the kernel identity"):
             image_release.verify_release(release, self.repo, descriptor=acceptance, kernel_descriptor=kernel)
 
-        kernel.write_text(kernel.read_text().replace("SLICE='x86_64'", "SLICE='arm64'"))
+        for current, wrong in (("SLICE='x86_64'", "SLICE='arm64'"),
+                               ("FAMILY='mainline-6.18'", "FAMILY='android-6.18'"),
+                               ("PAGE_SIZE=4096", "PAGE_SIZE=16384")):
+            with self.subTest(field=current.partition("=")[0]):
+                kernel.write_text(kernel_text.replace(current, wrong))
+                rejected = run("verify-release.py", "--release", str(release), *proposal)
+                self.assertNotEqual(rejected.returncode, 0)
+                self.assertIn("mainline x86_64 4 KiB slice", rejected.stderr)
+
+        missing_field = "UML_KERNEL_ARTIFACT_RELEASE_ID"
+        kernel.write_text(kernel_text.replace(f"{missing_field}='kernel-candidate'\n", ""))
         rejected = run("verify-release.py", "--release", str(release), *proposal)
-        self.assertNotEqual(rejected.returncode, 0)
-        self.assertIn("mainline x86_64 4 KiB slice", rejected.stderr)
+        self.assertEqual(rejected.returncode, 1, rejected.stderr)
+        expected = f"Deckarium image release: the kernel descriptor is missing {missing_field}"
+        self.assertEqual(rejected.stderr.strip(), expected)
         self.assertEqual((self.repo / image_release.KERNEL_DESCRIPTOR).read_text(), fx.KERNEL_DESCRIPTOR)
 
 
