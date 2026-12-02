@@ -2807,8 +2807,14 @@ void VhostUserServer::handleMessage(
             reportDisableReset(state.index);
             resetDeviceState();
         }
-        queues_[state.index].enabled = state.value != 0;
-        if (queues_[state.index].enabled)
+        auto& ring = queues_[state.index];
+        const bool resumes = state.value != 0 && ring.suspended;
+        ring.suspended =
+            state.value == 0 ? ring.suspended || ring.enabled : false;
+        ring.enabled = state.value != 0;
+        if (resumes)
+            device_->ringEnabledAgain(state.index);
+        if (ring.enabled)
             enableAcceptedQueue(state.index);
         break;
     }

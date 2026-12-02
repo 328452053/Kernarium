@@ -158,6 +158,17 @@ uml_add_unit_test(NAME kernarium-android-root
     COMMAND uml_kernarium_android_root_tests
     LABELS kernarium)
 
+# The guest's stylus (runtime API 58): whether a boot request asks for the
+# device, and how a caller's sample becomes the encoder's and the guest's report.
+add_executable(uml_kernarium_stylus_tests stylus_tests.cpp)
+target_include_directories(uml_kernarium_stylus_tests PRIVATE
+    ${PROJECT_SOURCE_DIR}/Kernarium/Runtime
+    ${PROJECT_SOURCE_DIR}/darwin/device)
+target_link_libraries(uml_kernarium_stylus_tests PRIVATE UML::VirtioInput)
+uml_add_unit_test(NAME kernarium-stylus
+    COMMAND uml_kernarium_stylus_tests
+    LABELS kernarium)
+
 # The shape of the screen's edges an Android guest is told at boot: the boot
 # form's grammar, size and length against the golden vectors that the host's and
 # the guest helper's own tests read too (the fixture's path is the test's

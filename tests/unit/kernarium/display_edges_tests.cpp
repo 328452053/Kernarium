@@ -332,12 +332,17 @@ void aRequestThatEndsBeforeTheFieldNeverStatesIt()
     require(requestedValue(boot, log.file()).empty() && log.text().empty(), "not read");
 }
 
-void theFieldIsTheLastMemberAndTheApiIsTheOneThatAddedIt()
+void theFieldIsFollowedOnlyByTheStylusWordAndTheApiIsTheOneThatAddedIt()
 {
-    /* Nothing may follow the field unnoticed: a request that ends before a later
-     * field would state it too. */
-    require(bootSizeBeforeDisplayEdges + sizeof(void*) == sizeof(kernarium_runtime_boot),
-        "the field is the last member");
+    /* Nothing but the stylus word (runtime API 58, in its own test) may follow
+     * the field unnoticed: a request that ends before a later field would
+     * state it too. */
+    require(offsetof(kernarium_runtime_boot, stylus) == bootSizeBeforeDisplayEdges + sizeof(void*),
+        "the stylus word follows the field");
+    require(offsetof(kernarium_runtime_boot, stylus) + sizeof(std::uint32_t) +
+                    alignof(kernarium_runtime_boot) >
+                sizeof(kernarium_runtime_boot),
+        "nothing follows the stylus word");
     require(KERNARIUM_RUNTIME_API_VERSION >= 53U, "the API that added it");
 }
 
@@ -477,8 +482,8 @@ int main(int argc, char* argv[])
          aStringWithNoEndIsReadNoFurtherThanOneByteOverTheLimit},
         {"a-request-that-ends-before-the-field-never-states-it",
          aRequestThatEndsBeforeTheFieldNeverStatesIt},
-        {"the-field-is-the-last-member-and-the-api-is-the-one-that-added-it",
-         theFieldIsTheLastMemberAndTheApiIsTheOneThatAddedIt},
+        {"the-field-is-followed-only-by-the-stylus-word-and-the-api-is-the-one-that-added-it",
+         theFieldIsFollowedOnlyByTheStylusWordAndTheApiIsTheOneThatAddedIt},
         {"a-run-begins-with-its-requests-value", aRunBeginsWithItsRequestsValue},
         {"a-call-during-setup-leaves-the-first-boot-with-the-requests-value",
          aCallDuringSetupLeavesTheFirstBootWithTheRequestsValue},
