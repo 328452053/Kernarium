@@ -460,6 +460,40 @@ void a_full_indirect_table_stores_blocks_unlinked(
 		name(isa));
 }
 
+/* A chain of indirect branches asks the direct table only for each block's
+ * own record. The blocks past the table's records have none: they run through
+ * the dispatcher, and no site leads into them. */
+void an_indirect_chain_runs_with_a_full_direct_link_table(
+	Isa isa, unsigned long generation)
+{
+	constexpr std::size_t capacity = 8;
+	Chain chain{generation, isa, Flavor::indirect};
+	auto executor = make_executor(JitBackend::v2, capacity);
+	StaticGuestMemory memory;
+	require_cold(run_pass(executor, memory, chain), chain);
+	const auto cold = executor.cache_validation_diagnostics();
+	require(cold.translations == blocks && cold.link_table_resets == 0 &&
+			cold.arena_resets == 0,
+		"a full direct link table recycled the cache");
+	/* The first eight blocks have a record each, so their sites chain; the
+	 * blocks after them have none, and the site of the eighth block leaves
+	 * for the dispatcher, as do all the later ones. */
+	require(cold.target_link_refusals == blocks - capacity &&
+			cold.direct_link_refusals == 0 &&
+			cold.indirect_link_refusals == 0,
+		"the blocks without a record of their own were not counted");
+	for (unsigned round = 0; round < 3; ++round)
+		require(run_pass(executor, memory, chain).entries ==
+				entries_with(chain, capacity),
+			"the indirect chain did not end where the records ran out");
+	const auto warm = executor.cache_validation_diagnostics();
+	require(warm.translations == blocks && warm.link_table_resets == 0 &&
+			warm.arena_resets == 0,
+		"a warm pass translated again or recycled the cache");
+	std::printf("an indirect %s chain runs with a full direct link table\n",
+		name(isa));
+}
+
 /* A full arena recycles the cache whatever the tables hold, and the
  * recycled executor goes on. */
 void a_full_arena_still_recycles_the_cache(Isa isa, unsigned long generation)
@@ -544,6 +578,56 @@ void changed_code_runs_whether_or_not_its_blocks_are_linked(
 			cache.arena_resets == 0,
 		"the rewrite translated other blocks than the two it changed");
 	std::printf("rewritten %s code runs with a full link table\n", name(isa));
+}
+
+/* Guest code unmapped under a block that has no record is not run: the block
+ * was stored unlinked, so only the dispatcher reaches it, and the fetch of
+ * the unmapped page faults there. The blocks of the page that stays run on,
+ * linked or not. */
+void unmapped_code_is_not_run_whether_or_not_its_block_is_linked(
+	Isa isa, unsigned long generation)
+{
+	constexpr std::size_t capacity = 8;
+	constexpr std::size_t page_blocks = DARWIN_UML_GUEST_PAGE_SIZE / stride;
+	Chain chain{generation, isa, Flavor::direct, page_blocks + 12};
+	auto executor = make_executor(JitBackend::v2, capacity);
+	StaticGuestMemory memory;
+	require_cold(run_pass(executor, memory, chain), chain);
+	for (unsigned round = 0; round < 2; ++round)
+		require(run_pass(executor, memory, chain).entries ==
+				entries_with(chain, capacity),
+			"the chain did not end where the records ran out");
+	const auto stored = executor.cache_validation_diagnostics();
+	require(darwin_uml_static_vm_unmap_generation(generation,
+		reinterpret_cast<void *>(code_base + DARWIN_UML_GUEST_PAGE_SIZE),
+		DARWIN_UML_GUEST_PAGE_SIZE) == 0);
+	auto cpu = chain.task();
+	EngineEvent event{};
+	std::vector<std::size_t> entries;
+	{
+		const Execution execution{executor, chain, cpu};
+		do {
+			require(entries.size() < 8U * chain.count());
+			entries.push_back(enter(executor, memory, chain, cpu, event));
+		} while (event == EngineEvent::continued);
+	}
+	/* The linked blocks run as one entry, the unlinked ones of the page that
+	 * stays one by one, and the fetch of the unmapped page ends the run
+	 * before it retires anything. */
+	std::size_t instructions = 0;
+	for (std::size_t index = 0; index < page_blocks; ++index)
+		instructions += chain.retired(index);
+	require(event == EngineEvent::memory_fault && entries.back() == 0 &&
+			entries.size() == page_blocks - capacity + 2U &&
+			std::accumulate(entries.begin(), entries.end(),
+					std::size_t{0}) == instructions,
+		"the unmapped block ran or the stored blocks ran otherwise");
+	const auto cache = executor.cache_validation_diagnostics();
+	require(cache.translations == stored.translations &&
+			cache.link_table_resets == 0 && cache.arena_resets == 0,
+		"the unmap translated a block or recycled the cache");
+	std::printf("unmapped %s code is not run beside a full link table\n",
+		name(isa));
 }
 
 /* A single step runs one instruction at a time, linked block or not. */
@@ -709,14 +793,20 @@ int main(int argc, char **argv)
 			a_full_link_table_stores_blocks_unlinked(isa, next());
 		if (selected("indirect"))
 			a_full_indirect_table_stores_blocks_unlinked(isa, next());
-		if (selected("arena"))
+		if (selected("indirect-direct"))
+				an_indirect_chain_runs_with_a_full_direct_link_table(
+					isa, next());
+			if (selected("arena"))
 			a_full_arena_still_recycles_the_cache(isa, next());
 		if (selected("recycled"))
 			a_recycled_cache_links_again(isa, next());
 		if (selected("rewrite"))
 			changed_code_runs_whether_or_not_its_blocks_are_linked(
 				isa, next());
-		if (selected("step"))
+		if (selected("unmap"))
+				unmapped_code_is_not_run_whether_or_not_its_block_is_linked(
+					isa, next());
+			if (selected("step"))
 			single_steps_run_with_a_full_link_table(isa, next());
 	}
 	chain_host = nullptr;
