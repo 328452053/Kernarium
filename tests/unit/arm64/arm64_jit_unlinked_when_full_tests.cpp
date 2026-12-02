@@ -17,6 +17,7 @@
  * indirect) branch to the next, so every block asks the table for a record
  * of its own and one for its target. The tables are capped through the
  * diagnostics options, which is how a test fills them. */
+#include "arm64_jit_sme_test_support.hpp"
 #include "jit_test_support.hpp"
 #include "runtime_test_route.hpp"
 
@@ -24,6 +25,7 @@
 #include "cpu/arm64/cpu_state.hpp"
 #include "cpu/arm64/jit/jit_cache_geometry.hpp"
 #include "cpu/arm64/jit/jit_executor.hpp"
+#include "cpu/host_capabilities.hpp"
 #include "memory/static_guest_memory.hpp"
 
 #include <algorithm>
@@ -35,6 +37,7 @@
 #include <numeric>
 #include <optional>
 #include <span>
+#include <utility>
 #include <vector>
 
 using namespace uml::emulator::tests;
@@ -56,6 +59,11 @@ constexpr std::uint32_t data_base = 0x00f8'0000U;
  * apart and a branch to the next one is a fixed distance. */
 constexpr std::uint32_t stride = 32;
 constexpr std::size_t blocks = 20;
+/* The A64 chains run with the guest's ZA mode set: an executor of the second
+ * backend hands every dispatch of such a guest to the legacy backend, so the
+ * A64 blocks are legacy blocks in either executor. The mode needs no SME
+ * hardware: ZA alone never puts the host in streaming mode. */
+constexpr unsigned sme_svl = 64;
 
 enum class Isa { a64, a32, t32 };
 /* How a block leaves: a direct branch to the next block, or an indirect one
@@ -88,6 +96,8 @@ public:
 			   (count * stride + DARWIN_UML_GUEST_PAGE_SIZE - 1) /
 				   DARWIN_UML_GUEST_PAGE_SIZE}
 	{
+		if (isa_ == Isa::a64)
+			sme_registers_.emplace(sme_svl);
 		if (flavor_ == Flavor::exclusive) {
 			data_backing_.emplace(1);
 			data_mapping_.emplace(generation, data_base, *data_backing_, 1,
@@ -134,6 +144,8 @@ public:
 		arm64::CpuState cpu{};
 		cpu.registers[6] = data_base;
 		if (isa_ == Isa::a64) {
+			cpu.bind_sme_registers(*sme_registers_);
+			cpu.defer_sme_load(nullptr, arm64::svcr_za, 0);
 			cpu.pc = code_base;
 			cpu.registers[5] = code_base;
 			return cpu;
@@ -175,10 +187,7 @@ private:
 		std::vector<std::uint32_t> words;
 		switch (isa_) {
 		case Isa::a64:
-			/* A word v2 hands to the legacy backend, which lowers it in
-			 * line, so that the block is a legacy block in an executor
-			 * of the second backend as well. */
-			words.push_back(0xd53b'e05fU); // mrs xzr, cntvct_el0
+			words.push_back(0xd503'201fU); // nop
 			words.push_back(0x9100'0000U | (step << 10)); // add x0, x0, #step
 			if (last) {
 				words.push_back(0xd400'0001U); // svc #0
@@ -235,15 +244,24 @@ private:
 	JitMapping mapping_;
 	std::optional<JitBacking> data_backing_;
 	std::optional<GenerationMapping> data_mapping_;
+	std::optional<arm64::SmeRegisterFile> sme_registers_;
 };
+
+/* The profile an executor of an A64 chain is made under (null for the
+ * AArch32 ones): the host with SME injected, which main holds for the run of
+ * the A64 rows. */
+const uml::cpu::HostCapabilities *chain_host = nullptr;
 
 [[nodiscard]] JitExecutor make_executor(JitBackend backend,
 	std::optional<std::size_t> direct_links,
 	std::optional<std::size_t> indirect_links = std::nullopt,
 	std::size_t arena = 0)
 {
+	JitExecutorOptions options{.jit_backend = backend};
+	if (chain_host != nullptr)
+		options.host_capabilities = *chain_host;
 	return JitExecutor{
-		JitExecutorOptions{.jit_backend = backend},
+		std::move(options),
 		JitExecutorDiagnosticsOptions{
 			.code_arena_size = arena,
 			.direct_link_capacity = direct_links,
@@ -393,7 +411,7 @@ void a_full_link_table_stores_blocks_unlinked(Isa isa, unsigned long generation)
 		"the exits without a record were not counted");
 	require(cold.direct_link_table_high_water == capacity);
 	if (isa == Isa::a64)
-		require(cold.v2_units == 0 && cold.v2_handoffs_zero_length >= blocks,
+		require(cold.v2_units == 0 && cold.v2_handoffs_sme >= 1,
 			"the A64 blocks were not the legacy backend's");
 	for (unsigned round = 0; round < 3; ++round)
 		require(run_pass(executor, memory, chain).entries ==
@@ -586,7 +604,15 @@ int main(int argc, char **argv)
 	require(jit_available() == 1);
 	unsigned long generation = 0x30b3'4000UL;
 	const auto next = [&] { return generation += 4; };
+	const auto host = jit_sme::injected_sme_host();
 	for (const auto isa : {Isa::a64, Isa::a32, Isa::t32}) {
+		std::optional<uml::cpu::HostCapabilitiesScope> scope;
+		if (isa == Isa::a64) {
+			scope.emplace(host);
+			chain_host = &host;
+		} else {
+			chain_host = nullptr;
+		}
 		if (selected("legacy"))
 			for (const auto flavor : {Flavor::direct, Flavor::indirect})
 				a_legacy_executor_counts_the_resets_its_tables_cause(
@@ -605,6 +631,7 @@ int main(int argc, char **argv)
 		if (selected("step"))
 			single_steps_run_with_a_full_link_table(isa, next());
 	}
+	chain_host = nullptr;
 	if (selected("exclusive"))
 		for (const std::size_t capacity : {4U, 5U, 9U})
 			exclusive_runs_run_beside_unlinked_blocks(next(), capacity);
