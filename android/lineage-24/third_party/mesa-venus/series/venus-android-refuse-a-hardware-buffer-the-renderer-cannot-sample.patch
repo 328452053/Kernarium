@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Tue, 1 Dec 2026 23:35:07 +0000
+Date: Wed, 2 Dec 2026 01:21:02 +0000
 Subject: [PATCH] venus/android: refuse a hardware buffer the renderer cannot
  sample
 
@@ -16,7 +16,11 @@ although the renderer lists no R8G8B8_UNORM image for any usage.
 Ask the renderer first, for the same format, tiling, usage and flags
 with nothing chained, and refuse as it does. The query then never
 accepts a combination the plain query refuses, and nothing changes for a
-format the renderer lists.
+format the renderer lists. The refusal leaves zeros in the caller's
+imageFormatProperties, as the specification requires of a refused query:
+the zeros the renderer wrote are in a copy of the driver's own, and a
+client that reuses the output of an earlier, accepted query would
+otherwise read that query's limits.
 
 A buffer that exists anyway, because an application allocated it through
 gralloc, was described by the properties of the equivalent format, which
@@ -29,15 +33,15 @@ which is sampled through a YCbCr conversion, keeps its answer.
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
- src/virtio/vulkan/vn_physical_device.c | 24 ++++++++++++++++++++++++
- src/vulkan/runtime/vk_android.c        | 11 +++++++++++
- 2 files changed, 35 insertions(+)
+ src/virtio/vulkan/vn_physical_device.c | 29 ++++++++++++++++++++++++++
+ src/vulkan/runtime/vk_android.c        | 11 ++++++++++
+ 2 files changed, 40 insertions(+)
 
 diff --git a/src/virtio/vulkan/vn_physical_device.c b/src/virtio/vulkan/vn_physical_device.c
-index 4037e52e183a92a5d4adb0ff5d79675acb42997c..f37100604b18931a649837feb9aa3042c3a0f2f0 100644
+index 4037e52e183a92a5d4adb0ff5d79675acb42997c..010acc79c6131bdf76549eb22ccdf0b70c3f930d 100644
 --- a/src/virtio/vulkan/vn_physical_device.c
 +++ b/src/virtio/vulkan/vn_physical_device.c
-@@ -2769,6 +2769,30 @@ vn_get_ahb_image_props(struct vn_physical_device *physical_dev,
+@@ -2769,6 +2769,35 @@ vn_get_ahb_image_props(struct vn_physical_device *physical_dev,
     if (result != VK_SUCCESS)
        return result;
  
@@ -62,8 +66,13 @@ index 4037e52e183a92a5d4adb0ff5d79675acb42997c..f37100604b18931a649837feb9aa3042
 +   };
 +   result = vn_GetPhysicalDeviceImageFormatProperties2(
 +      vn_physical_device_to_handle(physical_dev), &plain_info, &plain_props);
-+   if (result != VK_SUCCESS)
++   if (result != VK_SUCCESS) {
++      /* The specification zeroes the limits of a refused query. The zeros
++       * the renderer wrote are in plain_props, not in the caller's output.
++       */
++      props->imageFormatProperties = (VkImageFormatProperties){ 0 };
 +      return result;
++   }
 +
     /* Now properly fill all the default props. */
  
