@@ -43,23 +43,25 @@ public struct KeyStoreReadyProperty: Equatable, Sendable {
     }
 
     /// Reads a value. Anything but 32 lowercase hex digits, a colon and a
-    /// plain decimal epoch of 1 or more (no sign, no leading zero) is nil.
+    /// plain decimal epoch of 1 or more (no sign, no leading zero) is nil. The
+    /// whole boot id field is checked as bytes before any of it is read as a
+    /// character, so a multibyte character in it is refused, not stepped over.
     public init?(value: String) {
         let parts = value.split(separator: ":", omittingEmptySubsequences: false)
         guard parts.count == 2, parts[0].utf8.count == 32, !parts[1].isEmpty, parts[1].utf8.count <= 10,
               parts[1].utf8.allSatisfy({ $0 >= 0x30 && $0 <= 0x39 }), parts[1].first != "0",
               let epoch = UInt32(parts[1]) else { return nil }
-        var bytes: [UInt8] = []
-        var index = parts[0].startIndex
-        while index < parts[0].endIndex {
-            let next = parts[0].index(index, offsetBy: 2)
-            let pair = parts[0][index ..< next]
-            guard pair.utf8.allSatisfy({ ($0 >= 0x30 && $0 <= 0x39) || ($0 >= 0x61 && $0 <= 0x66) }),
-                  let byte = UInt8(pair, radix: 16) else { return nil }
-            bytes.append(byte)
-            index = next
+        func digit(_ byte: UInt8) -> UInt8? {
+            switch byte {
+            case 0x30 ... 0x39: byte - 0x30
+            case 0x61 ... 0x66: byte - 0x61 + 10
+            default: nil
+            }
         }
-        self.init(bootID: bytes, epoch: epoch)
+        let digits = parts[0].utf8.map(digit)
+        guard digits.allSatisfy({ $0 != nil }) else { return nil }
+        let nibbles = digits.compactMap { $0 }
+        self.init(bootID: stride(from: 0, to: 32, by: 2).map { nibbles[$0] << 4 | nibbles[$0 + 1] }, epoch: epoch)
     }
 }
 
@@ -154,11 +156,13 @@ public struct KeyStoreBootstrapRule: Equatable, Sendable {
 
     public init() {}
 
-    /// Whether the host may open a connection to 704 now: only the first.
-    public mutating func mayConnect() -> Bool {
-        guard !connected else { return false }
+    /// Whether the host may try to open a connection to 704: until one is
+    /// accepted. A refused attempt leaves the allowance, so the host retries.
+    public var mayConnect: Bool { !connected }
+
+    /// A connection to 704 was accepted: the boot's one connection. Later calls change nothing.
+    public mutating func connectionAccepted() {
         connected = true
-        return true
     }
 
     public mutating func acknowledgementReceived() {

@@ -136,6 +136,8 @@ struct GuestKeyStoreProtocolTests {
         #expect(value.tokens.token(for: .fingerprint) == Array(0x80 ... 0x9f))
         let deliver = try KeyStoreCodec.decode(try golden.frame("deliver").bytes, from: .host, on: 700)
         guard case .deliver(let delivery) = deliver.frame else { Issue.record("not a DELIVER"); return }
+        #expect(delivery.storeTag == [0x53, 0x74, 0x30, 0x31, 0, 0, 0, 1])
+        #expect(delivery.generation == 3)
         #expect(delivery.root == Array(0xc0 ... 0xdf))
         #expect(delivery.assertionKey == Array(0xe0 ... 0xff))
         #expect(delivery.classCBranch)
@@ -157,6 +159,29 @@ struct GuestKeyStoreProtocolTests {
             #expect(throws: KeyStoreWireError.wrongPort(.ack, port)) { try KeyStoreCodec.decode(wire, from: .guest, on: port) }
         }
         #expect(throws: KeyStoreWireError.wrongPort(.ack, 704)) { try KeyStoreCodec.decode(wire, from: .host, on: 704) }
+    }
+
+    @Test func aRemoveTravelsOnTheFingerprintPortFromEitherSender() throws {
+        let record = KeyStoreEnrolmentRecord(user: 11, enrolmentID: bytes(16), epoch: 4)
+        let wire = try KeyStoreCodec.encode(.remove(record), requestID: 13)
+        for sender in [KeyStoreSender.host, .guest] {
+            #expect(try KeyStoreCodec.decode(wire, from: sender, on: 703).frame == .remove(record))
+            for port: UInt16 in [700, 702, 704] {
+                #expect(throws: KeyStoreWireError.wrongPort(.remove, port)) { try KeyStoreCodec.decode(wire, from: sender, on: port) }
+            }
+        }
+    }
+
+    @Test func aDeliveryNamesTheStoreAndGenerationItBelongsTo() throws {
+        let delivery = KeyStoreDelivery(storeTag: bytes(8), generation: 7, root: bytes(32), assertionKey: bytes(32),
+                                        classCBranch: false, bindings: [])
+        let wire = try KeyStoreCodec.encode(.deliver(delivery), requestID: 1)
+        #expect(Array(wire[16 ..< 24]) == bytes(8))
+        #expect(Array(wire[24 ..< 28]) == [7, 0, 0, 0])
+        guard case .deliver(let back) = try KeyStoreCodec.decode(wire, from: .host, on: 700).frame else {
+            Issue.record("not a DELIVER"); return
+        }
+        #expect(back.storeTag == bytes(8) && back.generation == 7)
     }
 
     @Test func aHelloMustNameTheRoleThatOwnsThePort() throws {
@@ -190,8 +215,8 @@ struct GuestKeyStoreProtocolTests {
         let foreign = KeyStoreForeignRecord(slot: .max, sha256: bytes(32))
         let enrolment = KeyStoreEnrolmentRecord(user: .max, enrolmentID: bytes(16), epoch: .max)
         let frames: [(KeyStoreFrame, KeyStoreSender, UInt16)] = [
-            (.deliver(KeyStoreDelivery(root: bytes(32), assertionKey: bytes(32), classCBranch: true,
-                                       bindings: Array(repeating: binding, count: 256))), .host, 700),
+            (.deliver(KeyStoreDelivery(storeTag: bytes(8), generation: .max, root: bytes(32), assertionKey: bytes(32),
+                                       classCBranch: true, bindings: Array(repeating: binding, count: 256))), .host, 700),
             (.bindings(Array(repeating: binding, count: 256)), .host, 700),
             (.ready(.weaver(records: .max, foreign: Array(repeating: foreign, count: 256))), .guest, 702),
             (.status(.weaverCensus(records: .max, foreign: Array(repeating: foreign, count: 256))), .guest, 702),
@@ -217,7 +242,8 @@ struct GuestKeyStoreProtocolTests {
 
     @Test func theSmallestFramesRoundTrip() throws {
         let frames: [(KeyStoreFrame, KeyStoreSender, UInt16)] = [
-            (.deliver(KeyStoreDelivery(root: bytes(32), assertionKey: bytes(32), classCBranch: false, bindings: [])), .host, 700),
+            (.deliver(KeyStoreDelivery(storeTag: bytes(8), generation: 0, root: bytes(32), assertionKey: bytes(32),
+                                       classCBranch: false, bindings: [])), .host, 700),
             (.bindings([]), .host, 700),
             (.ready(.weaver(records: 0, foreign: [])), .guest, 702),
             (.ready(.fingerprint(enrolments: [])), .guest, 703),
@@ -270,8 +296,12 @@ struct GuestKeyStoreProtocolTests {
             ("welcome pin 15", .welcome(KeyStoreWelcome(storeTag: bytes(8), generation: 1, epoch: 1, flags: 0, pinKeyID: bytes(15)))),
             ("bootstrap token 31", .bootstrap(KeyStoreBootstrap(bootID: bytes(16), tokens: KeyStoreTokens(
                 keyMint: bytes(32), weaver: bytes(31), fingerprint: bytes(32))))),
-            ("deliver root 31", .deliver(KeyStoreDelivery(root: bytes(31), assertionKey: bytes(32), classCBranch: false, bindings: []))),
-            ("deliver 257 bindings", .deliver(KeyStoreDelivery(root: bytes(32), assertionKey: bytes(32), classCBranch: false,
+            ("deliver root 31", .deliver(KeyStoreDelivery(storeTag: bytes(8), generation: 1, root: bytes(31),
+                                                          assertionKey: bytes(32), classCBranch: false, bindings: []))),
+            ("deliver tag 7", .deliver(KeyStoreDelivery(storeTag: bytes(7), generation: 1, root: bytes(32),
+                                                        assertionKey: bytes(32), classCBranch: false, bindings: []))),
+            ("deliver 257 bindings", .deliver(KeyStoreDelivery(storeTag: bytes(8), generation: 1, root: bytes(32),
+                                                                assertionKey: bytes(32), classCBranch: false,
                                                                 bindings: Array(repeating: binding, count: 257)))),
             ("binding id 15", .bindings([KeyStoreBinding(kind: .any, user: 1, bindingID: bytes(15), identifier: 1)])),
             ("keymint ready epoch 0", .ready(.keyMint(epoch: 0))),

@@ -38,12 +38,17 @@ struct GuestKeyStoreRulesTests {
 
     @Test func aReadyPropertyThatIsNotExactlyThatIsNotRead() {
         let id = "101112131415161718191a1b1c1d1e1f"
-        let bad = [
+        var bad: [String] = [
             "", ":", id, id + ":", id + ":0", id + ":01", id + ":+1", id + ":-1", id + ":1:2", id + ":1 ",
             id + ":4294967296", id + ":12345678901", id + ":x",
+        ]
+        bad += [
             id.uppercased() + ":1", String(id.dropLast()) + ":1", id + "00:1", "g" + id.dropFirst() + ":1",
             " " + id + ":1", id + "\n:1",
         ]
+        // 32 bytes whose last character is multibyte: not stepped over, refused.
+        let head30 = String(id.prefix(30)), head28 = String(id.prefix(28)), head31 = String(id.prefix(31))
+        bad += [head30 + "\u{e9}:1", head28 + "\u{e9}\u{e9}:1", head31 + "\u{e9}:1", "\u{e9}" + head30 + ":1"]
         for value in bad {
             #expect(KeyStoreReadyProperty(value: value) == nil, "\(value.debugDescription)")
         }
@@ -191,17 +196,21 @@ struct GuestKeyStoreRulesTests {
 
     @Test func theHostMakesOneConnectionToTheBootstrapPerBoot() {
         var rule = KeyStoreBootstrapRule()
-        #expect(call { rule.mayConnect() })
-        #expect(!call { rule.mayConnect() })
+        // Attempts that nothing accepts leave the allowance: the host keeps trying.
+        #expect(rule.mayConnect)
+        #expect(rule.mayConnect)
+        rule.connectionAccepted()
+        #expect(!rule.mayConnect)
         // Whatever happens to it: acknowledged or not, a second connection is never made.
         rule.acknowledgementReceived()
         #expect(rule.isAcknowledged)
-        #expect(!call { rule.mayConnect() })
+        #expect(!rule.mayConnect)
+        rule.connectionAccepted()
+        #expect(!rule.mayConnect)
         var failed = KeyStoreBootstrapRule()
-        #expect(call { failed.mayConnect() })
+        failed.connectionAccepted()
         #expect(!failed.isAcknowledged)
-        #expect(!call { failed.mayConnect() })
-        #expect(!call { failed.mayConnect() })
+        #expect(!failed.mayConnect)
     }
 
     @Test func aBootstrapAckWithoutAConnectionIsNothing() {

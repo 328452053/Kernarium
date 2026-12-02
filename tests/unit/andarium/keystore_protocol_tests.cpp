@@ -627,8 +627,8 @@ const std::vector<Expected> kRoutes = {
     {"auth", "guest", {703}},              {"enroll", "guest", {703}},
     {"cancel", "guest", {703}},            {"match", "host", {703}},
     {"enrolled", "host", {703}},           {"invalidated", "host", {703}},
-    {"remove", "host", {703}},             {"status", "guest", {700, 702, 703}},
-    {"result", "host", {700, 702, 703}},
+    {"remove", "host", {703}},             {"remove", "guest", {703}},
+    {"status", "guest", {700, 702, 703}},  {"result", "host", {700, 702, 703}},
 };
 
 const std::set<std::string> kReasons = {"magic", "version", "reserved", "type", "size", "sender", "port", "role", "field"};

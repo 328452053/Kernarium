@@ -68,7 +68,8 @@ public enum KeyStoreFrameType: UInt8, CaseIterable, Sendable {
 
     /// The ports a frame of this type may travel on, by sender. A type with one
     /// sender has one entry; ACK has both (the guest's acknowledges DELIVER,
-    /// the host's acknowledges READY).
+    /// the host's acknowledges READY), and so has REMOVE (the host names a record
+    /// to delete, the guest reports the ones it deleted).
     var routes: [(sender: KeyStoreSender, ports: [UInt16])] {
         let hals: [UInt16] = [700, 702, 703]
         switch self {
@@ -82,7 +83,8 @@ public enum KeyStoreFrameType: UInt8, CaseIterable, Sendable {
         case .weaverWrite, .weaverRead, .rekeyRecord: return [(.guest, [702])]
         case .rekeyBegin, .rekeyReplace, .rekeySkip, .rekeyLost, .rekeyDone: return [(.host, [702])]
         case .auth, .enroll, .cancel: return [(.guest, [703])]
-        case .match, .enrolled, .invalidated, .remove: return [(.host, [703])]
+        case .match, .enrolled, .invalidated: return [(.host, [703])]
+        case .remove: return [(.host, [703]), (.guest, [703])]
         case .result: return [(.host, hals)]
         }
     }
@@ -212,13 +214,22 @@ public struct KeyStoreBinding: Equatable, Sendable {
 }
 
 public struct KeyStoreDelivery: Equatable, Sendable {
+    /// The store and generation the keys belong to: a HAL that already holds
+    /// keys accepts a re-delivery only when both match its own.
+    public var storeTag: [UInt8]
+    public var generation: UInt32
     public var root: [UInt8]
     public var assertionKey: [UInt8]
     /// The class C branch: one predicate chosen by the host; clear until the probe passes.
     public var classCBranch: Bool
     public var bindings: [KeyStoreBinding]
 
-    public init(root: [UInt8], assertionKey: [UInt8], classCBranch: Bool, bindings: [KeyStoreBinding]) {
+    public init(
+        storeTag: [UInt8], generation: UInt32, root: [UInt8], assertionKey: [UInt8], classCBranch: Bool,
+        bindings: [KeyStoreBinding]
+    ) {
+        self.storeTag = storeTag
+        self.generation = generation
         self.root = root
         self.assertionKey = assertionKey
         self.classCBranch = classCBranch
@@ -938,6 +949,8 @@ extension KeyStoreFrame {
             w.u32(v.flags)
             try w.fixed(v.pinKeyID, 16, "pin")
         case .deliver(let d):
+            try w.fixed(d.storeTag, 8, "tag")
+            w.u32(d.generation)
             try w.fixed(d.root, 32, "root")
             try w.fixed(d.assertionKey, 32, "assert")
             w.u32(d.classCBranch ? 1 : 0)
@@ -1078,13 +1091,15 @@ extension KeyStoreFrame {
                 storeTag: try r.fixed(8, "tag"), generation: try r.u32("generation"), epoch: try r.u32("epoch"),
                 flags: try r.u32("flags"), pinKeyID: try r.fixed(16, "pin")))
         case .deliver:
+            let storeTag = try r.fixed(8, "tag")
+            let generation = try r.u32("generation")
             let root = try r.fixed(32, "root")
             let assertionKey = try r.fixed(32, "assert")
             let flags = try r.u32("flags")
             guard flags <= 1 else { throw KeyStoreWireError.badField("flags") }
             let count = try r.count16(0 ... Limit.bindings, "bindings")
             return .deliver(KeyStoreDelivery(
-                root: root, assertionKey: assertionKey, classCBranch: flags == 1,
+                storeTag: storeTag, generation: generation, root: root, assertionKey: assertionKey, classCBranch: flags == 1,
                 bindings: try (0 ..< count).map { _ in try KeyStoreBinding.read(&r) }))
         case .ready:
             guard let role = KeyStoreRole(rawValue: try r.u8("role")) else { throw KeyStoreWireError.badField("role") }

@@ -332,7 +332,7 @@ enum KeyStoreSummary {
         case .welcome(let w):
             fields = ["tag=\(hex(w.storeTag))", "generation=\(w.generation)", "epoch=\(w.epoch)", "flags=\(w.flags)", "pin=\(hex(w.pinKeyID))"]
         case .deliver(let d):
-            fields = ["root=\(hex(d.root))", "assert=\(hex(d.assertionKey))", "flags=\(d.classCBranch ? 1 : 0)",
+            fields = ["tag=\(hex(d.storeTag))", "generation=\(d.generation)", "root=\(hex(d.root))", "assert=\(hex(d.assertionKey))", "flags=\(d.classCBranch ? 1 : 0)",
                       "bindings=\(list(d.bindings.map(binding)))"]
         case .ready(let ready):
             switch ready {
