@@ -621,6 +621,17 @@ void VirtioInputDevice::reset() noexcept
     events_->reset();
 }
 
+void VirtioInputDevice::ringEnabledAgain(std::uint32_t queueIndex) noexcept
+{
+    /* A suspended guest reads nothing, and its input device keeps the keys it
+     * held. What the host sent meanwhile would replay as a stroke the user
+     * finished long ago, and a stroke the guest holds would never end: the
+     * stylus forgets the queue and leads with its neutral report, as after a
+     * reset. The other devices' reports are not state a replay can harm. */
+    if (kind_ == DeviceKind::stylus && queueIndex == protocol::eventQueue)
+        events_->reset();
+}
+
 int VirtioInputDevice::eventDescriptor() const noexcept
 {
     return events_->descriptor();

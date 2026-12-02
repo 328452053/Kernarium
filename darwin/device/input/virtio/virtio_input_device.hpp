@@ -232,6 +232,7 @@ public:
         std::span<const std::uint8_t> request,
         std::size_t responseCapacity) override;
     void reset() noexcept override;
+    void ringEnabledAgain(std::uint32_t queueIndex) noexcept override;
     [[nodiscard]] int eventDescriptor() const noexcept override;
     void drainEventSource() override;
     [[nodiscard]] bool configChangePending() const noexcept override;
