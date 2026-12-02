@@ -17,16 +17,6 @@ void A32Compiler::emit_cold_paths() {
     cold_words_[kind] += static_cast<std::uint32_t>(emitter_.size() - mark);
     mark = emitter_.size();
   };
-  /* A grouped access's miss ends in an ungrouped translation of its own,
-   * whose cold paths these add to the lists below. */
-  for (const auto &path : leader_cold_) {
-    emit_leader_cold(path);
-    counted(0);
-  }
-  for (const auto &path : follower_cold_) {
-    emit_follower_cold(path);
-    counted(0);
-  }
   for (const auto &path : translation_cold_) {
     emit_translation_cold(path);
     counted(0);

@@ -478,8 +478,6 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
         OBJECTS ${UML_ARM64_COUNTING_RUNTIME_TEST_OBJECTS})
     uml_add_arm64_unit_test(jit_a32_shared_exits WITHOUT_HARNESS
         OBJECTS ${UML_ARM64_COUNTING_RUNTIME_TEST_OBJECTS})
-    uml_add_arm64_unit_test(jit_a32_probe_group WITHOUT_HARNESS
-        OBJECTS ${UML_ARM64_COUNTING_RUNTIME_TEST_OBJECTS})
     uml_add_arm64_unit_test(jit_a32_acquire_release WITHOUT_HARNESS
         OBJECTS ${UML_ARM64_COUNTING_RUNTIME_TEST_OBJECTS})
     uml_add_arm64_unit_test(jit_a32_encoder WITHOUT_HARNESS NO_OBJECTS)

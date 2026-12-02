@@ -703,9 +703,7 @@ A32Compilation compile_a32_block(std::uint64_t key,
                                           .itstate = aarch32::ItState{itstate},
                                           .single = single});
   return {.code = copied_code(compiled.translation),
-          .guest_units = compiled.guest_units,
-          .grouped_leaders = compiled.grouped_leaders,
-          .grouped_followers = compiled.grouped_followers};
+          .guest_units = compiled.guest_units};
 }
 
 A32Compilation compile_a32_linked_block(std::uint64_t key,
@@ -728,9 +726,7 @@ A32Compilation compile_a32_linked_block(std::uint64_t key,
   a32::A32Compiler compiler{&context, direct, false, indirect};
   const auto compiled = compiler.compile({.key = key, .bytes = bytes});
   return {.code = copied_code(compiled.translation),
-          .guest_units = compiled.guest_units,
-          .grouped_leaders = compiled.grouped_leaders,
-          .grouped_followers = compiled.grouped_followers};
+          .guest_units = compiled.guest_units};
 }
 
 A32Compilation compile_a32_tracked_block(std::uint64_t key,
@@ -738,9 +734,7 @@ A32Compilation compile_a32_tracked_block(std::uint64_t key,
   a32::A32Compiler compiler{nullptr, nullptr, true};
   const auto compiled = compiler.compile({.key = key, .bytes = bytes});
   return {.code = copied_code(compiled.translation),
-          .guest_units = compiled.guest_units,
-          .grouped_leaders = compiled.grouped_leaders,
-          .grouped_followers = compiled.grouped_followers};
+          .guest_units = compiled.guest_units};
 }
 
 ModeCompilation compile_block_in_mode(

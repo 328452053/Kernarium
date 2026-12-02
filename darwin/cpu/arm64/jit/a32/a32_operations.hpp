@@ -46,10 +46,6 @@ enum class Ext : std::uint8_t {
  * forms, SSAT16, USAT16 and USAD8/USADA8, and the complete-level forms it
  * leaves to the library. */
 [[nodiscard]] bool is_library_form(aarch32::Form form) noexcept;
-/* Whether a parallel add or subtract runs in the library, which ends the
- * block, instead of inline: the saturating forms, and any that names the PC. */
-[[nodiscard]] bool parallel_through_helper(
-    const aarch32::Instruction &inst) noexcept;
 
 /* Whether the instruction ends a block: it writes the PC, raises an event or
  * is not an instruction. */

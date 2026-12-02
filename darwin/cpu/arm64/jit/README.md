@@ -378,20 +378,6 @@ family's lowering; these contracts span them.
   for a fault) and changes no flag. Translations are entered and left through
   `uml_arm64_jit_a32_enter`, `_enter_kept` and `_leave` (`jit_a32_frame.S`),
   except in an SME host mode, which keeps its inline frame.
-- Accesses that share a base register, a direction and a span of at most 256
-  bytes share one probe of the TLB (`a32_probe_group.cpp` plans the groups,
-  at most two at a time, with fixed arrays in the compile arena). The first
-  of a group, its leader, probes the page of the group's lowest byte against
-  the tag of its highest and, on a hit, leaves the host pointer of the lowest
-  byte in the group's slot, x21 or the free word at `[sp, #120]`; each
-  follower adds its distance to it. A zero slot means the span straddles a
-  page, and the follower then translates as an access of its own, out of line, with the crossing
-  staging and the refill of an ungrouped access. A group ends at the first
-  instruction that writes its base, at an exclusive or ordered access and at
-  a form that leaves the unit through a helper; a write-back by a constant
-  keeps it open. A translation with a group puts the link selector back into
-  x21 before a linked exit. A tracked-store variant and a single step plan
-  no group.
 - VFP and Advanced SIMD keep Q0-Q15 in the A64 compiler's vector residency, and
   the switches between the guest's FPCR and the Standard FPSCR value follow the
   [gadget engine's rule](../gadgets/README.md#aarch32). The executor installs
@@ -421,9 +407,7 @@ linked blocks is one) with the instructions they retired and what ended each
 (a system call, a fault, another guest event, an indirect miss, the chain
 budget, any other return), the one-instruction translations it ran, the
 atomics it handed back, the calls of the AArch32 helper, the links its chains
-took, the guest memory instructions its translations executed inline with the
-tag lookups of their hot and cold paths and their TLB refills, and the words of
-code its compiles stored (by kind of cold path), the
+took and the words of code its compiles stored (by kind of cold path), the
 indirect misses and the (estimated) exits at
 a unit's entry test, the dispatches that begin under a held reservation with
 what they retired, by whether the unit has stores, the entries of v2's

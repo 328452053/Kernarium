@@ -211,35 +211,24 @@ A32Compiler::Flow A32Compiler::emit_vector_register_transfer(bool store) {
   const auto slow = cold_exit(ColdPath::Kind::slow);
   const auto fault = slow;
   const auto offset = static_cast<std::uint32_t>(o.imm32);
-  const auto *group = probe_entry();
-  const auto crossing =
-      store ? std::nullopt : std::optional<Arm64Emitter::Label>{make_label()};
-  if (group != nullptr)
-    verify_probe_entry(*group, n, store, bytes,
-                       o.add ? static_cast<std::int64_t>(offset)
-                             : -static_cast<std::int64_t>(offset));
-  if (group != nullptr && group->role == ProbeRole::follower) {
-    emit_follower(slow, 4U, bytes, store ? Access::write : Access::read,
-                  crossing, 4U, *group);
+  if (n == 15U) {
+    const std::uint32_t base = pc_align_read();
+    load_u32(address_register, o.add ? base + offset : base - offset);
   } else {
-    if (n == 15U) {
-      const std::uint32_t base = pc_align_read();
-      load_u32(address_register, o.add ? base + offset : base - offset);
+    const unsigned base = use(n, fallback_n);
+    if (offset == 0U) {
+      if (base != address_register)
+        emit(enc::mov(address_register, base));
     } else {
-      const unsigned base = use(n, fallback_n);
-      if (offset == 0U) {
-        if (base != address_register)
-          emit(enc::mov(address_register, base));
-      } else {
-        emit(o.add ? enc::add_i(address_register, base, offset)
-                   : enc::sub_i(address_register, base, offset));
-      }
+      emit(o.add ? enc::add_i(address_register, base, offset)
+                 : enc::sub_i(address_register, base, offset));
     }
-    // MemA: both widths need the alignment of their words.
-    emit_alignment_check(address_register, 4, slow);
-    emit_translate(address_register, store ? Access::write : Access::read, slow,
-                   fault, bytes, crossing, 4U);
   }
+  // MemA: both widths need the alignment of their words.
+  emit_alignment_check(address_register, 4, slow);
+  emit_translate(address_register, store ? Access::write : Access::read, slow,
+                 fault, bytes,
+                 store ? std::nullopt : std::optional{make_label()}, 4U);
   const unsigned log2_size = bytes == 4U ? word_size : double_size;
   if (store) {
     track_direct_store(address_register, bytes);
@@ -290,36 +279,26 @@ A32Compiler::Flow A32Compiler::emit_vector_block_transfer(bool store) {
   const auto fault = slow;
   const auto offset = static_cast<std::uint32_t>(o.imm32);
   const unsigned bytes = (single ? 4U : 8U) * regs;
-  const auto *group = probe_entry();
-  /* A group's access takes the host pointer, not a fold's delta. */
-  const bool fold =
-      group == nullptr && vmem_folds(store, bytes, first, single ? 4U : 2U);
-  const auto crossing = store || bytes > staged_load_limit
-                            ? std::nullopt
-                            : std::optional<Arm64Emitter::Label>{make_label()};
-  if (group != nullptr)
-    verify_probe_entry(*group, n, store, bytes,
-                       o.add ? 0 : -static_cast<std::int64_t>(offset));
-  if (group != nullptr && group->role == ProbeRole::follower) {
-    emit_follower(slow, 4U, bytes, store ? Access::write : Access::read,
-                  crossing, 4U, *group);
+  const unsigned base = use(n, fallback_n);
+  if (o.add) {
+    if (base != address_register)
+      emit(enc::mov(address_register, base));
   } else {
-    const unsigned base = use(n, fallback_n);
-    if (o.add) {
-      if (base != address_register)
-        emit(enc::mov(address_register, base));
-    } else {
-      emit(enc::sub_i(address_register, base, offset));
-    }
-    emit_alignment_check(address_register, 4, slow);
-    emit_translate(address_register, store ? Access::write : Access::read, slow,
-                   fault, bytes, crossing, 4U, fold);
+    emit(enc::sub_i(address_register, base, offset));
   }
+  emit_alignment_check(address_register, 4, slow);
+  const bool fold = vmem_folds(store, bytes, first, single ? 4U : 2U);
+  emit_translate(address_register, store ? Access::write : Access::read, slow,
+                 fault, bytes,
+                 store || bytes > staged_load_limit
+                     ? std::nullopt
+                     : std::optional{make_label()},
+                 4U, fold);
   if (store)
     track_direct_store(address_register, bytes);
   vmem_run(!store, single, first, regs, fold);
   if (o.wback) {
-    const auto dest = def_planned(n, true, fallback_m);
+    const auto dest = def(n, true, fallback_m);
     emit(o.add ? enc::add_i(dest.native.host, dest.native.host, offset)
                : enc::sub_i(dest.native.host, dest.native.host, offset));
     done(dest);
@@ -389,30 +368,21 @@ A32Compiler::Flow A32Compiler::emit_vector_structure(const VInfo &v) {
     mark_direct_memory_write();
   const auto slow = cold_exit(ColdPath::Kind::slow);
   const auto fault = slow;
-  const auto *group = probe_entry();
-  const bool fold = group == nullptr && multiple && structs == 1U &&
+  const unsigned base = use(n, fallback_n);
+  if (base != address_register)
+    emit(enc::mov(address_register, base));
+  if (o.alignment > 1)
+    emit_alignment_check(address_register,
+                         static_cast<unsigned>(o.alignment), slow);
+  const bool fold = multiple && structs == 1U &&
                     vmem_folds(store, bytes, dregs[0], 2U);
-  const auto crossing = store || bytes > staged_load_limit
-                            ? std::nullopt
-                            : std::optional<Arm64Emitter::Label>{make_label()};
-  const unsigned aligned =
-      o.alignment > 1 ? static_cast<unsigned>(o.alignment) : 0U;
-  if (group != nullptr)
-    verify_probe_entry(*group, n, store, bytes, 0);
-  if (group != nullptr && group->role == ProbeRole::follower) {
-    emit_follower(slow, o.alignment > 1 ? aligned : 1U, bytes,
-                  store ? Access::write : Access::read, crossing, aligned,
-                  *group);
-  } else {
-    const unsigned base = use(n, fallback_n);
-    if (base != address_register)
-      emit(enc::mov(address_register, base));
-    if (o.alignment > 1)
-      emit_alignment_check(address_register,
-                           static_cast<unsigned>(o.alignment), slow);
-    emit_translate(address_register, store ? Access::write : Access::read, slow,
-                   fault, bytes, crossing, aligned, fold);
-  }
+  emit_translate(address_register, store ? Access::write : Access::read, slow,
+                 fault, bytes,
+                 store || bytes > staged_load_limit
+                     ? std::nullopt
+                     : std::optional{make_label()},
+                 o.alignment > 1 ? static_cast<unsigned>(o.alignment) : 0U,
+                 fold);
   if (store)
     track_direct_store(address_register, bytes);
 
@@ -488,7 +458,7 @@ A32Compiler::Flow A32Compiler::emit_vector_structure(const VInfo &v) {
   }
 
   if (o.wback) {
-    const auto dest = def_planned(n, true, fallback_m);
+    const auto dest = def(n, true, fallback_m);
     if (o.register_index) {
       const unsigned m = use(static_cast<unsigned>(o.m), fallback_n);
       emit(enc::add(dest.native.host, dest.native.host, m));
