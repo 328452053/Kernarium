@@ -63,6 +63,9 @@ Report = getdents.Report
 
 DEFAULT_ADB_PORT = 5591
 SETTLE_SECONDS = 20
+#: The package manager writes a user's package restrictions (the disabled wizard) up to 10 s after the change, and
+#: an `adb reboot` does not flush it.
+PACKAGE_WRITE_SECONDS = 15
 WIZARD_PACKAGE = "org.lineageos.setupwizard"
 FALLBACK_HOME = "com.android.settings/.FallbackHome"
 PIN = "2468"
@@ -235,6 +238,8 @@ def probe_launches(guest: Guest, apk: pathlib.Path) -> str:
 def boot_with_package(guest: Guest, boot_timeout: int) -> str:
     """A boot with a 32-bit package installed starts the 32-bit zygote, and the probe still launches."""
     boot_android.provision_guest(guest.adb, guest.serial)  # the wizard is disabled for the boots that follow
+    time.sleep(PACKAGE_WRITE_SECONDS)
+    guest.shell("sync")
     reboot(guest, boot_timeout)
     zygotes = guest.processes()
     if zygotes != ["zygote", "zygote64"]:
