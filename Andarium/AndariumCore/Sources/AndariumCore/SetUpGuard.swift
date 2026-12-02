@@ -144,18 +144,25 @@ extension InstanceFiles {
     }
 
     /// The one removal of Set Up and of the create a start applies. A guarded
-    /// name that exists is refused, so a removal added later cannot reach user
-    /// data without changing the list; anything else goes as it always did,
-    /// and a failure to remove it is not Set Up's to stop on. The erase has its
-    /// own removal (`removeAll`).
+    /// name is never removed, so a removal added later cannot reach user data
+    /// without changing the list: the name returns on confirmed absence, and
+    /// presence or a lookup that cannot say throws, with no removal issued.
+    /// Anything else goes as it always did, and a failure to remove it is not
+    /// Set Up's to stop on. The erase has its own removal (`removeAll`).
     func removeForNewGuest(_ url: URL) throws {
+        guard Self.isSetUpGuarded(url.lastPathComponent) else {
+            try? io.remove(url)
+            return
+        }
         // What is there is judged without following a link: a link that points
         // nowhere is there.
-        if Self.isSetUpGuarded(url.lastPathComponent),
-           (try? FileManager.default.attributesOfItem(atPath: url.path)) != nil {
-            throw InstanceError.refused(KeyStoreWords.removalRefused)
+        do {
+            _ = try FileManager.default.attributesOfItem(atPath: url.path)
+        } catch {
+            if Self.isNoSuchFile(error) { return }
+            throw InstanceError.refused(KeyStoreWords.unreadableBody)
         }
-        try? io.remove(url)
+        throw InstanceError.refused(KeyStoreWords.removalRefused)
     }
 
     /// `ENOENT` as Foundation and the POSIX layer each report it.

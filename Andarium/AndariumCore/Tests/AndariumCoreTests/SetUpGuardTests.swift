@@ -394,6 +394,82 @@ struct SetUpGuardTests {
         #expect(try manifest(storage.locations.directory) == before)
     }
 
+    // MARK: no removal of a guarded name, whatever the lookups say
+
+    @Test(arguments: ["data.img", "Data.IMG"])
+    func aDiskThatAppearsAfterTheListingIsNeverRemovedByTheCreate(_ name: String) async throws {
+        let armed = Box(false)
+        let removed = Box<[String]>([])
+        var io = SnapshotFileOperations.live
+        let live = io.list
+        io.list = { url in
+            let names = try live(url)
+            // After the create's own listing and before its lookup of the disk.
+            if armed.value, url.lastPathComponent == "Guest" {
+                armed.value = false
+                try Data("appeared".utf8).write(to: url.appendingPathComponent(name))
+            }
+            return names
+        }
+        let liveRemove = io.remove
+        io.remove = { url in
+            removed.value.append(url.lastPathComponent)
+            try liveRemove(url)
+        }
+        let (storage, root) = try makeStorage(io: io)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: storage.locations.directory, withIntermediateDirectories: true)
+        armed.value = true
+        let files = storage.files
+        #expect(throws: InstanceError.refused(KeyStoreWords.removalRefused)) {
+            try files.apply(InstanceDecision(.create, "A new guest."), release: releaseIdentity())
+        }
+        #expect(try manifest(storage.locations.directory).keys.contains(name))
+        #expect(!removed.value.contains { $0.lowercased() == "data.img" })
+    }
+
+    @Test func aCreateThatFindsNoGuardedNameIssuesNoRemovalOfOne() throws {
+        let removed = Box<[String]>([])
+        var io = SnapshotFileOperations.live
+        let liveRemove = io.remove
+        io.remove = { url in
+            removed.value.append(url.lastPathComponent)
+            try liveRemove(url)
+        }
+        let (storage, root) = try makeStorage(io: io)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: storage.locations.directory, withIntermediateDirectories: true)
+        let files = storage.files
+        try files.apply(InstanceDecision(.create, "A new guest."), release: releaseIdentity())
+        #expect(removed.value.filter { InstanceFiles.isSetUpGuarded($0) }.isEmpty)
+    }
+
+    @Test func aLookupThatCannotSayIsARefusalAndRemovesNothing() throws {
+        let removed = Box<[String]>([])
+        var io = SnapshotFileOperations.live
+        // The listing says the folder holds nothing; the lookup then fails for
+        // another reason than absence (no search permission on the folder).
+        io.list = { _ in [] }
+        let liveRemove = io.remove
+        io.remove = { url in
+            removed.value.append(url.lastPathComponent)
+            try liveRemove(url)
+        }
+        let (storage, root) = try makeStorage(io: io)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try seed(storage, "data.img")
+        let folder = storage.locations.directory
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: folder.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path) }
+        let files = storage.files
+        #expect(throws: InstanceError.refused(KeyStoreWords.unreadableBody)) {
+            try files.apply(InstanceDecision(.create, "A new guest."), release: releaseIdentity())
+        }
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path)
+        #expect(try manifest(folder).keys.contains("data.img"))
+        #expect(removed.value.isEmpty)
+    }
+
     // MARK: SU11: the removal helper
 
     @Test(arguments: guardedCases)
