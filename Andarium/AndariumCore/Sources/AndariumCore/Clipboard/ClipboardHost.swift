@@ -679,12 +679,19 @@ public final class ClipboardHost {
         if set != nil {
             // H9b: held until the SET is answered.
             trace("H9b", Int64(report.seq))
-            if held == nil || report.seq > held!.seq { held = report }
+            if held == nil || report.seq > held!.seq || releases(held, with: report) { held = report }
         } else {
             // H9c.
             trace("H9c", Int64(report.seq))
             apply(report, live: isLive)
         }
+    }
+
+    /// Whether `report` is the release CLIP of the deferred NOTICE that is held: the one report of the same
+    /// sequence that replaces a held one, because it carries what the notice only announced.
+    func releases(_ held: Report?, with report: Report) -> Bool {
+        guard let held, held.kind == .notice, held.deferredFlag else { return false }
+        return report.kind == .clip && report.release && report.seq == held.seq
     }
 
     /// H12a, H12x, H13 and H13n: ACK.
