@@ -8,9 +8,9 @@ Subject: [PATCH] Clipboard: bridge the eligible foreground user in
  .../clipboardoverlay/ClipboardListener.java   |   2 +-
  .../server/clipboard/ClipboardService.java    |  70 +-
  .../KernariumClipboardEligibility.java        |  39 +
- .../clipboard/KernariumClipboardMonitor.java  | 775 ++++++++++++++++++
+ .../clipboard/KernariumClipboardMonitor.java  | 792 ++++++++++++++++++
  .../clipboard/KernariumClipboardWire.java     | 195 +++++
- 5 files changed, 1077 insertions(+), 4 deletions(-)
+ 5 files changed, 1094 insertions(+), 4 deletions(-)
  create mode 100644 services/core/java/com/android/server/clipboard/KernariumClipboardEligibility.java
  create mode 100644 services/core/java/com/android/server/clipboard/KernariumClipboardMonitor.java
  create mode 100644 services/core/java/com/android/server/clipboard/KernariumClipboardWire.java
@@ -220,10 +220,10 @@ index 0000000000000000000000000000000000000000..c2ace1bff74a719c87a4afc179467d97
 +}
 diff --git a/services/core/java/com/android/server/clipboard/KernariumClipboardMonitor.java b/services/core/java/com/android/server/clipboard/KernariumClipboardMonitor.java
 new file mode 100644
-index 0000000000000000000000000000000000000000..165deefba5c0f08efacb320b0f65b49a27b1f024
+index 0000000000000000000000000000000000000000..e0e8548c7693516c2e9271e4318b23b6e6e1d7ca
 --- /dev/null
 +++ b/services/core/java/com/android/server/clipboard/KernariumClipboardMonitor.java
-@@ -0,0 +1,775 @@
+@@ -0,0 +1,792 @@
 +// SPDX-License-Identifier: Apache-2.0
 +package com.android.server.clipboard;
 +
@@ -305,6 +305,7 @@ index 0000000000000000000000000000000000000000..165deefba5c0f08efacb320b0f65b49a
 +    // The service's mLock protects the clipboard and the mutation stamps together.
 +    private int mUser = UserHandle.USER_NULL;
 +    private int mEligibility = INELIGIBLE;
++    private boolean mSetupComplete;
 +    private long mSession;
 +    private long mSeq;
 +    private long mEligibilityGeneration = 1;
@@ -369,15 +370,17 @@ index 0000000000000000000000000000000000000000..165deefba5c0f08efacb320b0f65b49a
 +                new ContentObserver(mEvents) {
 +                    @Override
 +                    public void onChange(boolean selfChange) {
-+                        refreshEligibility();
++                        refreshSetup();
 +                    }
 +                }, UserHandle.USER_ALL);
 +        Pair<Integer, Integer> users = mActivity.getCurrentAndTargetUserIds();
 +        int user = users.second == UserHandle.USER_NULL ? users.first : users.second;
-+        int eligibility = eligibilityOf(user);
++        boolean setupComplete = readSetup(user);
++        int eligibility = eligibilityOf(user, setupComplete);
 +        synchronized (mLock) {
 +            mUser = user;
 +            mSession = identity();
++            mSetupComplete = setupComplete;
 +            mEligibility = eligibility;
 +        }
 +        scheduleConnect(FIRST_RETRY_MS);
@@ -392,7 +395,7 @@ index 0000000000000000000000000000000000000000..165deefba5c0f08efacb320b0f65b49a
 +            // UserController calls observers before clearing its target.
 +            mEvents.postDelayed(() -> completeSwitch(user, deadline), 25);
 +        } else {
-+            refreshEligibility();
++            refreshSetup();
 +        }
 +    }
 +
@@ -414,8 +417,8 @@ index 0000000000000000000000000000000000000000..165deefba5c0f08efacb320b0f65b49a
 +        return value;
 +    }
 +
-+    private int eligibilityOf(int user) {
-+        int live = liveEligibility(user);
++    private int eligibilityOf(int user, boolean setupComplete) {
++        int live = liveEligibility(user, setupComplete);
 +        if (live != ELIGIBLE) {
 +            return live;
 +        }
@@ -423,29 +426,42 @@ index 0000000000000000000000000000000000000000..165deefba5c0f08efacb320b0f65b49a
 +        return info != null && info.isFull() ? ELIGIBLE : INELIGIBLE;
 +    }
 +
-+    // SP14. WindowManagerInternal.isKeyguardShowing reads the policy delegate's volatile
-+    // showing flag without taking the WindowManager lock or calling SystemUI. The user
-+    // controller snapshot takes its own lock. Settings reads run with system identity.
-+    // Lock order at a clipboard point of use: mLock -> these reads; no WindowManager lock.
-+    private int liveEligibility(int user) {
-+        Pair<Integer, Integer> users = mActivity.getCurrentAndTargetUserIds();
-+        if (users.first != user || users.second != UserHandle.USER_NULL) {
-+            return SWITCHING;
-+        }
-+        boolean setupComplete;
++    private boolean readSetup(int user) {
++        // The provider may make a synchronous IPC on a cache miss. This runs on
++        // the monitor thread outside mLock. The observer refreshes the per-user value.
 +        long callingIdentity = Binder.clearCallingIdentity();
 +        try {
-+            setupComplete = Settings.Secure.getIntForUser(mContext.getContentResolver(),
++            return Settings.Secure.getIntForUser(mContext.getContentResolver(),
 +                    Settings.Secure.USER_SETUP_COMPLETE, 0, user) == 1;
 +        } finally {
 +            Binder.restoreCallingIdentity(callingIdentity);
 +        }
-+        // Read the volatile policy flag after the settings query.
-+        return mWindows.isKeyguardShowing() ? LOCKED : setupComplete ? ELIGIBLE : SETUP;
++    }
++
++    private void refreshSetup() {
++        boolean setupComplete = readSetup(mUser);
++        synchronized (mLock) {
++            mSetupComplete = setupComplete;
++        }
++        refreshEligibility();
++    }
++
++    // SP14. mLock can nest the user controller's lock to read the user pair.
++    // The window policy accessor reads a volatile flag without a WindowManager lock.
++    // Setup comes from the observer's snapshot, so this path makes no provider call.
++    private int liveEligibility(int user, boolean setupComplete) {
++        Pair<Integer, Integer> users = mActivity.getCurrentAndTargetUserIds();
++        if (users.first != user || users.second != UserHandle.USER_NULL) {
++            return SWITCHING;
++        }
++        if (mWindows.isKeyguardShowing()) {
++            return LOCKED;
++        }
++        return setupComplete ? ELIGIBLE : SETUP;
 +    }
 +
 +    private int liveIfEligibleLocked() {
-+        return mEligibility == ELIGIBLE ? liveEligibility(mUser) : mEligibility;
++        return mEligibility == ELIGIBLE ? liveEligibility(mUser, mSetupComplete) : mEligibility;
 +    }
 +
 +    private int eligibilityAtUseLocked() {
@@ -667,7 +683,7 @@ index 0000000000000000000000000000000000000000..165deefba5c0f08efacb320b0f65b49a
 +
 +    // G14. Only this row reopens eligibility and releases a deferred report.
 +    private void refreshEligibility() {
-+        int eligibility = eligibilityOf(mUser);
++        int eligibility = eligibilityOf(mUser, mSetupComplete);
 +        Frame state;
 +        Snapshot release = null;
 +        synchronized (mLock) {
@@ -710,6 +726,7 @@ index 0000000000000000000000000000000000000000..165deefba5c0f08efacb320b0f65b49a
 +            }
 +            mEligibility = SWITCHING;
 +            mUser = user;
++            mSetupComplete = false;
 +            mSession = identity();
 +            mSeq = 0;
 +            mBridgeLast = false;
