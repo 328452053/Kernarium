@@ -676,7 +676,8 @@ void a_store_into_code_reaches_a_cached_unit_after_the_guest_cleans_it()
 }
 
 /* While any vCPU holds a reservation every store is tracked: a v2 unit with a
- * store then runs as the legacy backend's tracked variant of its words. */
+ * store then runs as its tracked unit, the same words lowered with the range
+ * of each store recorded. */
 void a_unit_with_stores_is_tracked_while_a_reservation_is_held()
 {
 	const std::vector<std::uint32_t> words{
@@ -694,25 +695,27 @@ void a_unit_with_stores_is_tracked_while_a_reservation_is_held()
 	arm64::end_jit_reservation(holder);
 	require(tracked.v2.event == Event::system_call);
 	require(tracked.v2.executed == words.size());
-	/* The unit ran as its legacy variant, and nothing was refused. */
-	require(tracked.v2.v2_counts.units == 1);
-	require(tracked.v2.v2_counts.tracked == 1);
+	/* The unit and its tracked unit were made, the tracked one ran, and the
+	 * legacy backend had no part. */
+	require(tracked.v2.v2_counts.units == 2);
+	require(tracked.v2.v2_counts.tracked_units == 1);
+	require(tracked.v2.v2_counts.tracked == 0);
 	require(tracked.v2.v2_counts.tracked_single == 0);
-	require(tracked.v2.v2_counts.dispatches == 0);
+	require(tracked.v2.v2_counts.dispatches == 1);
 	/* Without a reservation the unit itself runs. */
 	const auto direct = both(words, cpu);
-	require(direct.v2.v2_counts.tracked == 0);
+	require(direct.v2.v2_counts.units == 1);
+	require(direct.v2.v2_counts.tracked_units == 0);
 	require(direct.v2.v2_counts.dispatches == 1);
 	require(direct.v2.data == tracked.v2.data);
 }
 
-/* The tracked variant is built again from the words now in memory. Code
- * rewritten with no published change leaves the cached unit valid for an
- * untracked run, but the variant built for a held reservation is another
- * block than the unit: the executor declines it, and makes progress with the
- * unit's first instruction as the legacy backend's own single translation,
- * then runs on from there, as the legacy backend does with its own block. */
-void a_unit_whose_tracked_variant_cannot_be_had_runs_one_instruction()
+/* The tracked unit is made from the words now in memory. Code rewritten with
+ * no published change leaves the cached unit valid for an untracked run, but
+ * the unit made for a held reservation reads the code as it is, and runs
+ * what the guest now holds, as the legacy backend does with the single
+ * translation of the unit's first instruction and then the block after it. */
+void a_tracked_unit_is_made_from_the_code_now_in_memory()
 {
 	const std::vector<std::uint32_t> words{
 		add_x0_one,
@@ -750,12 +753,96 @@ void a_unit_whose_tracked_variant_cannot_be_had_runs_one_instruction()
 	}
 	require_same(pair.legacy, pair.v2);
 	require(pair.v2.event == Event::system_call);
-	/* The first add ran alone, then the store and the system call: the add
-	 * that was rewritten did not. */
+	/* The first add ran, then the store and the system call: the add that
+	 * was rewritten did not. */
 	require(pair.v2.cpu.registers[0] == cpu.registers[0] + 1);
-	require(pair.v2.v2_counts.tracked_single == 1);
-	/* The unit made from the code now in memory, with the store, is tracked. */
-	require(pair.v2.v2_counts.tracked == 1);
+	/* One tracked unit of the code now in memory ran it all. */
+	require(pair.v2.v2_counts.tracked_units == 1);
+	require(pair.v2.v2_counts.tracked == 0);
+	require(pair.v2.v2_counts.tracked_single == 0);
+}
+
+/* A change to guest code that the guest publishes retires the tracked unit of
+ * the words it rewrote together with the unit: both are cached under keys
+ * that name the same code, which the range of the change names too. A
+ * reservation held again then runs the new word, where a unit that stayed
+ * would run the old one. */
+void a_code_change_retires_the_tracked_unit_of_the_words_it_rewrote()
+{
+	const std::vector<std::uint32_t> words{
+		0xf9000023,  // str x3, [x1]
+		add_x0_one,
+		add_x0_one,
+		svc,
+	};
+	constexpr std::uint32_t add_x0_two = 0x9100'0800U;
+	const auto cpu = initial_state();
+	Both pair;
+	for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
+		Machine machine{next_generation++, words};
+		auto executor = make_executor(backend);
+		arm64::CpuState holder{};
+		require(arm64::begin_jit_reservation(holder));
+		{
+			auto first = cpu;
+			const auto before = run(executor, machine, first);
+			require(before.event == Event::system_call && before.executed == 4);
+			require(first.registers[0] == cpu.registers[0] + 2);
+			if (backend == JitBackend::v2)
+				require(before.v2_counts.tracked_units == 1);
+		}
+		machine.change_code32(2 * 4, add_x0_two);
+		auto again = cpu;
+		auto result = run(executor, machine, again);
+		arm64::end_jit_reservation(holder);
+		(backend == JitBackend::legacy ? pair.legacy : pair.v2) =
+			std::move(result);
+	}
+	require_same(pair.legacy, pair.v2);
+	require(pair.v2.event == Event::system_call);
+	/* The first add and the one that replaced the second. */
+	require(pair.v2.cpu.registers[0] == cpu.registers[0] + 3);
+	/* The unit and its tracked unit were retired, and the tracked unit made
+	 * again from the new word. */
+	require(pair.v2.v2_counts.units_retired == 2);
+	require(pair.v2.v2_counts.tracked_units == 1);
+}
+
+/* A tracked unit the builder cannot hold is no reason to run the stores
+ * untracked: the legacy backend's tracked variant of the same words runs
+ * them, and the result is the legacy backend's. A builder that holds the
+ * unit but not its tracked lowering is one cap away from each. */
+void a_tracked_unit_the_builder_cannot_hold_runs_as_the_legacy_variant()
+{
+	const std::vector<std::uint32_t> words{
+		add_x0_one,
+		0xf9000023,  // str x3, [x1]
+		0xa9001043,  // stp x3, x4, [x2]
+		add_x0_one,
+		svc,
+	};
+	auto cpu = initial_state();
+	cpu.registers[2] = data_base + 0x80;
+	arm64::CpuState holder{};
+	require(arm64::begin_jit_reservation(holder));
+	bool variant = false;
+	for (std::size_t cap = 4; cap <= 80; cap += 2) {
+		JitExecutorDiagnosticsOptions options;
+		options.v2_builder_words = cap;
+		Machine machine{next_generation++, words};
+		auto executor = JitExecutor{
+			JitExecutorOptions{.jit_backend = JitBackend::v2}, options};
+		auto state = cpu;
+		const auto result = run(executor, machine, state);
+		Machine control{next_generation++, words};
+		auto legacy = make_executor(JitBackend::legacy);
+		auto reference = cpu;
+		const auto expected = run(legacy, control, reference);
+		require_same(expected, result);
+		variant = variant || result.v2_counts.tracked != 0;
+	}
+	arm64::end_jit_reservation(holder);
+	require(variant);
 }
 
 /* A unit of loads that follows one with a store is no unit with stores: with
@@ -777,9 +864,12 @@ void a_unit_after_one_with_stores_is_not_tracked()
 	arm64::end_jit_reservation(holder);
 	require(result.v2.event == Event::system_call);
 	require(result.v2.executed == words.size());
-	require(result.v2.v2_counts.units == 2);
-	require(result.v2.v2_counts.tracked == 1);
-	require(result.v2.v2_counts.dispatches == 1);
+	/* The first unit and its tracked unit, and the unit of loads. */
+	require(result.v2.v2_counts.units == 3);
+	require(result.v2.v2_counts.tracked_units == 1);
+	require(result.v2.v2_counts.tracked == 0);
+	/* The tracked unit and the unit of loads. */
+	require(result.v2.v2_counts.dispatches == 2);
 }
 
 /* A miss in the executor's TLB is filled through the execution context the
@@ -1344,7 +1434,9 @@ int main(int argc, char **argv)
 	ROW(the_fp_environment_survives_a_refill);
 	ROW(a_store_into_code_reaches_a_cached_unit_after_the_guest_cleans_it);
 	ROW(a_unit_with_stores_is_tracked_while_a_reservation_is_held);
-	ROW(a_unit_whose_tracked_variant_cannot_be_had_runs_one_instruction);
+	ROW(a_tracked_unit_is_made_from_the_code_now_in_memory);
+	ROW(a_code_change_retires_the_tracked_unit_of_the_words_it_rewrote);
+	ROW(a_tracked_unit_the_builder_cannot_hold_runs_as_the_legacy_variant);
 	ROW(a_unit_after_one_with_stores_is_not_tracked);
 	ROW(an_sp_access_that_leaves_its_block_at_a_page_end_faults);
 	ROW(a_store_to_a_page_cached_for_reads_only_faults);

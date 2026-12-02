@@ -106,6 +106,7 @@ JitExecutor::Implementation::Implementation(
     v2_context_ = std::make_unique<::uml::cpu::arm64::jit::v2::RuntimeContext>(
         v2_sites);
     v2_context_->sites.set_base(arena_.base());
+    v2_context_->tracked_stores = tracked_store_ranges_.data();
 #if UML_JIT_RUNTIME_DIAGNOSTICS
     v2_context_->unit.limit(
         diagnostics.v2_builder_words.value_or(

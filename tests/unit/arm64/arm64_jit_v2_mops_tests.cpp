@@ -257,8 +257,8 @@ void the_main_stage_is_no_code_in_its_unit()
 }
 
 /* Words before the sequence are in its unit, a store among them is the unit's,
- * and a unit with the epilogue's stores is the legacy backend's tracked variant
- * while a reservation is held. */
+ * and a unit with the epilogue's stores is its tracked unit while a
+ * reservation is held. */
 void a_unit_with_a_store_and_a_sequence_is_tracked_while_a_reservation_is_held()
 {
 	std::vector<std::uint32_t> words{
@@ -273,9 +273,11 @@ void a_unit_with_a_store_and_a_sequence_is_tracked_while_a_reservation_is_held()
 	const auto tracked = both(words, cpu, [](Machine &) {}, data_pages, 0, 1);
 	arm64::end_jit_reservation(holder);
 	require(tracked.v2.event == Event::continued && tracked.v2.executed == 5);
-	require(tracked.v2.v2_counts.units == 1 && tracked.v2.v2_counts.tracked == 1);
+	require(tracked.v2.v2_counts.units == 2 &&
+		tracked.v2.v2_counts.tracked_units == 1 &&
+		tracked.v2.v2_counts.tracked == 0);
 	const auto direct = both(words, cpu, [](Machine &) {}, data_pages, 0, 1);
-	require(direct.v2.v2_counts.tracked == 0 && direct.v2.v2_counts.dispatches == 1);
+	require(direct.v2.v2_counts.tracked_units == 0 && direct.v2.v2_counts.dispatches == 1);
 	require(direct.v2.data == tracked.v2.data);
 }
 

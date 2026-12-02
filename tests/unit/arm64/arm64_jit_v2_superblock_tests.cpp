@@ -1220,9 +1220,9 @@ void a_superblock_ends_at_a_write_to_fpcr()
 	require_v2_ran(result.v2, 7);
 }
 
-/* A reservation held, a unit with stores runs as the legacy backend's block
- * up to its first branch, and the dispatcher goes on from there: the memory
- * is the direct run's. */
+/* A reservation held, a unit with stores runs as its tracked unit, which
+ * ends at its last conditional branch, and the dispatcher goes on from there:
+ * the memory is the direct run's. */
 void a_superblock_with_stores_is_tracked_while_a_reservation_is_held()
 {
 	const std::vector<std::uint32_t> words{
@@ -1248,8 +1248,8 @@ void a_superblock_with_stores_is_tracked_while_a_reservation_is_held()
 		require(tracked.v2.event == Event::system_call);
 		require(tracked.v2.data == direct.v2.data);
 		require(tracked.v2.executed == direct.v2.executed);
-		require(tracked.v2.v2_counts.tracked >= 1);
-		require(direct.v2.v2_counts.tracked == 0);
+		require(tracked.v2.v2_counts.tracked_units >= 1);
+		require(direct.v2.v2_counts.tracked_units == 0);
 		/* The first branch's block retired two, the rest ran after it. */
 		require(tracked.v2.executed == (x9 == 0 ? 4U : 6U));
 	}

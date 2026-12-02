@@ -112,13 +112,14 @@ register the run touches has a scratch host copy, taken before the load and
 written back after the store, so the host interval holds nothing but the run's
 own words. A branch that leaves discards the attempt: the load-exclusive
 re-executes on the software reservation and the guest takes the branch from
-there, so no exit clears the monitor and continues. The tracked-store variant
-fuses the same runs and records the store's range only after a host store that
-succeeded. A run with no exit that leaves it may be linked to, and one that can
-leave is linked to only when its rollback can put back the guest registers it
-overwrote before its store; otherwise the executor alone enters it. A run the
-decoder or the pool of scratch registers cannot take is a block of one semantic
-instruction.
+there, so no exit clears the monitor and continues. The tracked-store variant,
+and v2's tracked unit, fuse the same runs and record the store's range only
+after a host store that succeeded; v2's leaves a run that discards the
+store-exclusive's status to its words. A run with no exit that leaves it may be
+linked to, and one that can leave is linked to only when its rollback can put
+back the guest registers it overwrote before its store; otherwise the executor
+alone enters it. A run the decoder or the pool of scratch registers cannot take
+is a block of one semantic instruction.
 
 A CLREX ends its block (and a v2 unit), so the executor ends the vCPU's software
 reservation before the words after it run; a fused run's end clears the
@@ -154,10 +155,10 @@ never reach it, and neither does a guest in an SME mode.
 An executor compiles A64 into the units of `v2/` where it can, which is the
 default; `DARWIN_UML_A64_JIT_BACKEND=legacy` is a diagnostics switch that makes
 it use the legacy backend alone, and any word but `v2` does the same. Every word
-v2 does not lower, a guest in an SME mode, a single step and trapped floating
-point run on the legacy backend, which compiles a block from the PC that v2
-hands over; so does AArch32. An executor whose budget cannot fund v2's tables
-beside the smallest code arena runs the legacy backend alone.
+v2 does not lower and a guest in an SME mode run on the legacy backend, which
+compiles a block from the PC that v2 hands over; so does AArch32. An executor
+whose budget cannot fund v2's tables beside the smallest code arena runs the
+legacy backend alone.
 
 **Units.** A unit is a superblock of at most 64 instructions
 (`v2/v2_compiler.hpp` lists what v2 lowers and what ends a unit). It goes on past
@@ -218,12 +219,36 @@ environment with them unless the AArch32 engine's Standard mode
 
 **Reservations.** Every dispatch that may run a store holds the block store
 publication, so the store is no link requirement. While a reservation is held, a
-unit with stores runs as the legacy tracked variant, and one without chains as a
-legacy block without stores does: its budget fails the charge of every unit with
-stores, which leaves at its entry before it ran anything, and the dispatcher runs
-that unit tracked. Load-exclusive and store-exclusive words that no run fuses,
-and CASP, end their unit, and the dispatcher runs the word once the unit's
-publication has ended.
+unit with stores runs as its tracked unit, and one without chains as a legacy
+block without stores does: its budget fails the charge of every unit with
+stores, which leaves at its entry before it ran anything, and the dispatcher
+runs that unit tracked. A tracked unit is the same superblock lowered again from
+the code in memory, cached under the key with `translation_mode_tracked` set and
+retired with the plain unit by a change to the code. It has no link and no
+back-edge, so every exit leaves to the dispatcher, and each store writes the
+host range it wrote into the context's 64 store records (`UML_V2_CTX_STORES`) at
+its instruction's index, after the access and before a writeback. The executor
+zeroes the records before the entry and publishes them when the unit returns,
+before the reservation is looked at. When the compile of the tracked unit is
+refused, the dispatch runs the legacy backend's tracked variant of the words.
+Load-exclusive and store-exclusive words that no run fuses, and CASP, end their
+unit, and the dispatcher runs the word once the unit's publication has ended.
+
+**Single instructions.** A single step, and an instruction that an enabled
+floating-point trap runs alone, run as a unit of one word, lowered unlinked into
+the single-instruction arena (which holds nothing else while it runs) and
+entered past its charge: nothing is cached or linked, and every exit leaves to
+the dispatcher. Its one memory access has its record in the runtime context
+under `single_site_number`. It runs under the store publication as any unit's
+stores do, as its tracked unit while a reservation is held, and a load-exclusive
+or atomic it leaves to the dispatcher runs once the publication has ended. A
+word of a trap transaction (register-only floating point) runs on the isolated
+copy of the state that the executor commits or discards by the trap decision;
+the host's floating-point environment is restored after the unit, whatever it
+ended with, and the reservation is the real state's, reconciled at the commit.
+The legacy backend's single-instruction translation runs the word when v2 has no
+such unit: a guest in an SME mode, a word v2 does not lower, a unit with more
+than one memory access, or a tracked unit that cannot be had.
 
 ## Software TLB
 

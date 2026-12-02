@@ -1,16 +1,20 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "cpu/arm64/jit/v2/v2_unit.hpp"
 
+#include "cpu/arm64/jit/jit_runtime_contract.hpp"
+
+#include <cstddef>
+
 namespace uml::cpu::arm64::jit::v2 {
 
-UnitBuilder::UnitBuilder(std::uint64_t pc, std::size_t length,
-			 bool tbi) noexcept
+UnitBuilder::UnitBuilder(std::uint64_t pc, std::size_t length, bool tbi,
+			 UnitMode mode) noexcept
 {
-	reset(pc, length, tbi);
+	reset(pc, length, tbi, mode);
 }
 
-void UnitBuilder::reset(std::uint64_t pc, std::size_t length,
-			bool tbi) noexcept
+void UnitBuilder::reset(std::uint64_t pc, std::size_t length, bool tbi,
+			UnitMode mode) noexcept
 {
 	count_ = 0;
 	fixups_.clear();
@@ -29,6 +33,7 @@ void UnitBuilder::reset(std::uint64_t pc, std::size_t length,
 	pc_ = pc;
 	length_ = length;
 	tbi_ = tbi;
+	mode_ = mode;
 	failed_ = false;
 	if (length == 0 || length > maximum_unit_instructions) {
 		failed_ = true;
@@ -86,6 +91,25 @@ void UnitBuilder::load_guest(unsigned host, unsigned guest) noexcept
 void UnitBuilder::store_guest(unsigned host, unsigned guest) noexcept
 {
 	emit(encode::store_sp(host, guest_slot(guest)));
+}
+
+void UnitBuilder::record_store(std::uint32_t index, unsigned bytes) noexcept
+{
+	if (!tracking())
+		return;
+	constexpr unsigned entry = 16;
+	static_assert(sizeof(JitStoreRange) == entry &&
+		      offsetof(JitStoreRange, address) == 0 &&
+		      offsetof(JitStoreRange, size) == 8);
+	if (index >= maximum_unit_instructions || bytes == 0 || bytes > 0xffffU) {
+		failed_ = true;
+		return;
+	}
+	emit(encode::load_x(scratch2, 31, UML_V2_SLOT_CTX));
+	emit(encode::load_x(scratch2, scratch2, UML_V2_CTX_STORES));
+	emit(encode::store_x(scratch0, scratch2, index * entry));
+	emit(encode::movz(scratch1, static_cast<std::uint16_t>(bytes), 0));
+	emit(encode::store_x(scratch1, scratch2, index * entry + 8U));
 }
 
 std::size_t UnitBuilder::emit_forward(std::uint32_t word,
@@ -151,6 +175,14 @@ void UnitBuilder::link_exit(ExitKind kind, std::uint32_t index,
 			    std::uint64_t target) noexcept
 {
 	const auto row = exit_row(kind);
+	if (unlinked()) {
+		if (row.resume != Resume::target) {
+			failed_ = true;
+			return;
+		}
+		exit(kind, index, target);
+		return;
+	}
 	if (!thunk_has_exit(row.event) || row.resume != Resume::target ||
 	    index + (row.counted ? 1U : 0U) > length_) {
 		failed_ = true;
@@ -185,6 +217,13 @@ void UnitBuilder::exit_indirect(ExitKind kind, std::uint32_t index,
 	    (!guest_in_host(host) && host != scratch0) ||
 	    index + (row.counted ? 1U : 0U) > length_) {
 		failed_ = true;
+		return;
+	}
+	if (unlinked()) {
+		/* The target is the PC the dispatcher resumes at. */
+		if (host != scratch0)
+			emit(encode::move_x(scratch0, host));
+		branch_to_exit(kind, index);
 		return;
 	}
 	const auto refund = exit_refund(kind, static_cast<std::uint32_t>(length_),
@@ -361,7 +400,7 @@ void UnitBuilder::back_edge(std::uint32_t inverse, FixupKind kind,
 			    std::uint32_t index,
 			    std::uint32_t target_index) noexcept
 {
-	if (target_index > index || index >= length_) {
+	if (unlinked() || target_index > index || index >= length_) {
 		failed_ = true;
 		return;
 	}
@@ -400,7 +439,7 @@ void UnitBuilder::finish() noexcept
 	/* A unit with a store is not entered in a dispatch that must track
 	 * stores: its charge tests the bit such a dispatch's budget holds set
 	 * (store_charge_bit, v2_abi.hpp). */
-	if (store_mask_ != 0U)
+	if (store_mask_ != 0U && !tracking())
 		words_[1] = encode::test_bit_nonzero(host_budget,
 						     store_charge_bit);
 	/* The charge's sign test (word 1) leaves for the exit that follows. */
