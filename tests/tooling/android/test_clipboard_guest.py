@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Run the guest's frame encoder, decoder and eligibility guards on the build host."""
+"""Run the guest monitor and relay framing against host-side platform fakes."""
 
 from __future__ import annotations
 
 import argparse
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -22,6 +23,92 @@ MUTANTS = {
     "set": ("int eligibility = atUse(cached, live);", "int eligibility = cached;"),
     "unlock": ("return cached == ELIGIBLE ? live : cached;", "return live;"),
 }
+
+
+MONITOR_SCENARIOS = ('hook',)
+MONITOR_MUTANTS = {
+    "reader-close": ("reader", "monitor", "if (!mReaderStarted)", "if (mReaderStarted)"),
+    "hook": ("hook", "bindings", "mKernariumMonitor.changed(clipboard.userId, token);", ""),
+    "setup-read": ("setup", "monitor", "liveEligibility(mUser, mSetupComplete)",
+                   "liveEligibility(mUser, readSetup(mUser))"),
+    "release": ("release", "monitor", "queue(report(release, RELEASE));", ""),
+    "ordered-lock": ("release", "monitor", "mEvents::post, this::refreshEligibility",
+                     "mEvents::post, ignored -> refreshEligibility()"),
+    "coalesced": ("coalesced", "monitor", "if (eligibility == ELIGIBLE && mReleasePending",
+                  "if (changed && eligibility == ELIGIBLE && mReleasePending"),
+    "off-reservation": ("off", "bindings", "mKernariumMonitor != null && KernariumClipboardMonitor.SOURCE",
+                        "KernariumClipboardMonitor.SOURCE"),
+    "off-trust": ("off", "bindings", ": Set.of(SHELL_PACKAGE, SYSTEMUI_PACKAGE);",
+                  ': Set.of(SHELL_PACKAGE, SYSTEMUI_PACKAGE, "android");'),
+    "switch-retry": ("switch", "monitor", "mEvents.postDelayed(() -> completeSwitch(user, session,",
+                     "if (delay < 1000) mEvents.postDelayed(() -> completeSwitch(user, session,"),
+}
+RELAY_MUTANTS = {
+    "relay-length": (" || length > profile_.maximum - 4", ""),
+    "relay-hangup": ("if (monitorClosed != hostClosed)", "if (!monitorClosed && !hostClosed)"),
+}
+
+
+def mutate(code: str, before: str, after: str) -> str:
+    if code.count(before) != 1:
+        raise RuntimeError(f"clipboard mutant is missing its unique site: {before!r}")
+    return code.replace(before, after)
+
+
+def patched_fragments(topic: Path, name: str) -> str:
+    """Get the new side of one file's hunks for the two framework integration excerpts."""
+    for section in topic.read_text().split("\ndiff --git ")[1:]:
+        header, _, patch = section.partition("\n")
+        if header.endswith("/" + name):
+            return "\n".join(line[1:] for line in patch.splitlines()
+                             if line.startswith(("+", " ")) and not line.startswith("+++"))
+    raise RuntimeError(f"clipboard patch has no hunks for {name}")
+
+
+def clipboard_bindings(topic: Path) -> str:
+    """Keep the actual service hook and attribution decisions in the host harness."""
+    service = patched_fragments(topic, "ClipboardService.java")
+    systemui = patched_fragments(topic, "ClipboardListener.java")
+    start = service.index("clipboard.primaryClip = clip;")
+    hook = service[start:service.index("clipboard.mNotifiedUids.clear();", start)]
+    start = service.index("// SystemUI trusts this attribution")
+    reservation = service[start:service.index("if (clip == null ||", start)]
+    start = systemui.index("static final Set<String> ALLOWED_PACKAGES")
+    allowed = systemui[start:systemui.index(";", start) + 1]
+    enabled, = re.findall(r'mKernariumMonitor = (.*SystemProperties.get\("[^"]+"\)\))', service)
+    return f"""
+package com.android.server.clipboard;
+import static com.android.server.clipboard.ClipboardPlatformFake.*;
+import com.android.server.clipboard.ClipboardPlatformFake.Process;
+import java.util.Set;
+final class ClipboardBindings {{
+    private static final int DEVICE_ID_DEFAULT = 0;
+    private final KernariumClipboardMonitor mKernariumMonitor;
+    ClipboardBindings(KernariumClipboardMonitor monitor) {{
+        mKernariumMonitor = {enabled} ? monitor : null;
+    }}
+    static final class Clipboard {{
+        final int userId;
+        final int deviceId;
+        ClipData primaryClip;
+        Clipboard(int userId, int deviceId) {{
+            this.userId = userId;
+            this.deviceId = deviceId;
+        }}
+    }}
+    void mutate(Clipboard clipboard, ClipData clip, KernariumClipboardMonitor.Token token) {{
+        {hook}
+    }}
+    void reserve(String sourcePackage) {{
+        {reservation}
+    }}
+    static final class SystemUi {{
+        private static final String SHELL_PACKAGE = "com.android.shell";
+        private static final String SYSTEMUI_PACKAGE = "com.android.systemui";
+        {allowed}
+    }}
+}}
+"""
 
 
 def compile_or_apply(command: list[str], work: Path) -> None:
@@ -49,7 +136,10 @@ def run_bounded(command: list[str], work: Path) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--fixture", type=Path, default=FIXTURE)
-    parser.add_argument("--mutant", choices=(*MUTANTS, "relay-length"))
+    parser.add_argument("--mutant", choices=(*MUTANTS, *(mutant for mutant, row in MONITOR_MUTANTS.items() if row[0] in MONITOR_SCENARIOS), *RELAY_MUTANTS))
+    parser.add_argument("--scenario", choices=MONITOR_SCENARIOS)
+    parser.add_argument("--topic", type=Path,
+                        default=ROUTE / "Clipboard-bridge-the-eligible-foreground-user-in-system_server.patch")
     args = parser.parse_args()
 
     clang = shutil.which("clang++")
@@ -67,37 +157,60 @@ def main() -> int:
 
     with tempfile.TemporaryDirectory(prefix="clipboard-guest-") as directory:
         work = Path(directory)
-        if args.mutant not in MUTANTS:
+        if args.mutant in RELAY_MUTANTS or (not args.mutant and not args.scenario):
             header = RELAY
-            if args.mutant == "relay-length":
+            if args.mutant:
                 header = work
                 code = (RELAY / "frame.hpp").read_text()
-                (work / "frame.hpp").write_text(code.replace(" || length > profile_.maximum - 4", ""))
+                (work / "frame.hpp").write_text(mutate(code, *RELAY_MUTANTS[args.mutant]))
             relay = work / "relay_frame_test"
             compile_or_apply([clang, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-I", str(header),
                               str(HARNESS / "relay_frame_test.cpp"), "-o", str(relay)], work)
             outcome = run_bounded([str(relay)], work)
             if outcome or args.mutant:
                 return outcome
-        topic, = ROUTE.glob("Clipboard-bridge-the-eligible-foreground-user-in-system_server.patch")
+        topic = args.topic.resolve()
         source = Path("services/core/java/com/android/server/clipboard")
-        paths = [source / f"KernariumClipboard{name}.java" for name in ("Wire", "Eligibility")]
+        paths = [source / f"KernariumClipboard{name}.java" for name in ("Wire", "Eligibility", "Monitor")]
         compile_or_apply(["git", "apply", *(f"--include={path}" for path in paths), str(topic)], work)
+        guard = work / paths[1]
+        monitor = work / paths[2]
         if args.mutant in MUTANTS:
-            guard = work / paths[1]
-            before, after = MUTANTS[args.mutant]
-            code = guard.read_text()
-            if code.count(before) != 1:
-                raise RuntimeError(f"clipboard mutant {args.mutant} is missing its mutation site")
-            guard.write_text(code.replace(before, after))
+            guard.write_text(mutate(guard.read_text(), *MUTANTS[args.mutant]))
+        scenarios = (args.scenario,) if args.scenario else MONITOR_SCENARIOS
+        bindings = clipboard_bindings(topic)
+        monitor_source = re.sub(
+            r"^import (android\..*|com\.android\.server\.wm\.WindowManagerInternal|java\.io\.FileDescriptor);\n",
+            "", monitor.read_text(), flags=re.MULTILINE)
+        monitor_source = monitor_source.replace("import java.io.IOException;",
+                "import com.android.server.clipboard.ClipboardPlatformFake.*;\n\nimport java.io.IOException;")
+        if args.mutant in MONITOR_MUTANTS:
+            scenario, instrument, before, after = MONITOR_MUTANTS[args.mutant]
+            scenarios = (scenario,)
+            if instrument == "monitor":
+                monitor_source = mutate(monitor_source, before, after)
+            else:
+                bindings = mutate(bindings, before, after)
+        monitor.write_text(monitor_source)
+        binding = work / "ClipboardBindings.java"
+        binding.write_text(bindings)
         compile_or_apply([javac, "-J-Xmx256m", "--release", "17", "-d", str(work), *map(str, paths),
-                          str(HARNESS / "ClipboardWireTest.java")], work)
-        command = [java, "-Xmx128m", "-cp", str(work), "com.android.server.clipboard.ClipboardWireTest"]
-        if args.mutant:
-            command += ["--guard", args.mutant]
-        else:
-            command.append(str(args.fixture.resolve()))
-        return run_bounded(command, work)
+                          str(binding), *(str(HARNESS / name) for name in (
+                              "ClipboardWireTest.java", "ClipboardPlatformFake.java", "ClipboardMonitorTest.java"))],
+                         work)
+        command = [java, "-Xmx128m", "-cp", str(work)]
+        if args.mutant in MUTANTS:
+            return run_bounded([*command, "com.android.server.clipboard.ClipboardWireTest", "--guard", args.mutant], work)
+        if not args.scenario and not args.mutant:
+            outcome = run_bounded([*command, "com.android.server.clipboard.ClipboardWireTest",
+                                   str(args.fixture.resolve())], work)
+            if outcome:
+                return outcome
+        for scenario in scenarios:
+            outcome = run_bounded([*command, "com.android.server.clipboard.ClipboardMonitorTest", scenario], work)
+            if outcome:
+                return outcome
+        return 0
 
 
 if __name__ == "__main__":

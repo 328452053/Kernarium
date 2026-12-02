@@ -1,0 +1,351 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+package com.android.server.clipboard;
+
+import static com.android.server.clipboard.ClipboardPlatformFake.*;
+import static com.android.server.clipboard.KernariumClipboardWire.*;
+
+import java.io.ByteArrayOutputStream;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.function.BooleanSupplier;
+
+/** Exercises the production monitor, including its reader and writer, against fake Android services. */
+public final class ClipboardMonitorTest {
+    private static void check(boolean ok, String message) {
+        if (!ok) {
+            throw new AssertionError(message);
+        }
+    }
+
+    private record Report(int kind, int flags, long epoch, long session, long id, int eligibility, int reason,
+                          byte[] body) {}
+
+    private static final class Rig implements AutoCloseable, KernariumClipboardMonitor.Store {
+        final Object lock = new Object();
+        final Context context = new Context();
+        final ActivityManagerInternal activity = new ActivityManagerInternal();
+        final WindowManagerInternal windows = new WindowManagerInternal();
+        final KernariumClipboardMonitor monitor = new KernariumClipboardMonitor(context, lock, this, activity, windows);
+        final ClipboardBindings binding;
+        final Map<Integer, ClipboardBindings.Clipboard> clips = new HashMap<>();
+        final Handler events = HandlerThread.latest;
+        final ByteArrayOutputStream output = new ByteArrayOutputStream();
+        final List<Report> reports = new ArrayList<>();
+        FileDescriptor stream;
+        long epoch;
+        long session;
+        long mark;
+
+        Rig(boolean start, boolean setup) {
+            SystemClock.time = 0;
+            SystemProperties.clipboard = "1";
+            Os.sockets.clear();
+            Os.failConnect = false;
+            binding = new ClipboardBindings(monitor);
+            context.resolver.clipboardLock = lock;
+            context.resolver.setup = setup;
+            if (start) {
+                monitor.start();
+                events.pump();
+            }
+        }
+
+        private ClipboardBindings.Clipboard clipboard(int user) {
+            return clips.computeIfAbsent(user, id -> new ClipboardBindings.Clipboard(id, 0));
+        }
+
+        @Override
+        public ClipData clip(int user) { return clipboard(user).primaryClip; }
+
+        @Override
+        public boolean set(int user, ClipData content, KernariumClipboardMonitor.Token token) {
+            binding.mutate(clipboard(user), content, token);
+            return true;
+        }
+
+        void copy(int user, String text) {
+            synchronized (lock) {
+                binding.mutate(clipboard(user), ClipData.newPlainText("", text), null);
+            }
+        }
+
+        void virtualCopy() {
+            synchronized (lock) {
+                binding.mutate(new ClipboardBindings.Clipboard(0, 42), ClipData.newPlainText("", "virtual"), null);
+            }
+        }
+
+        void waitFor(BooleanSupplier ready, String message) throws InterruptedException {
+            long until = System.nanoTime() + 1_500_000_000L;
+            do {
+                events.pump();
+                collect();
+                if (ready.getAsBoolean()) {
+                    return;
+                }
+                Thread.sleep(1);
+            } while (System.nanoTime() < until);
+            throw new AssertionError(message);
+        }
+
+        void connect() throws InterruptedException {
+            int count = Os.sockets.size();
+            events.advance(100);
+            check(Os.sockets.size() == count + 1, "monitor did not reconnect");
+            stream = Os.sockets.get(count);
+            reports.clear();
+            output.reset();
+            Report hello = take(HELLO_G);
+            epoch = hello.epoch;
+            session = hello.session;
+            mark = 0;
+            send(HELLO_H, 0, session, null);
+            take(STATE);
+            take(NOTICE);
+        }
+
+        void send(int kind, long id, long session, byte[] body) {
+            Frame frame = new Frame(kind, 0, epoch, session, id, 0, 0, 0, 0, body);
+            stream.send(frame.header());
+            if (body != null) {
+                stream.send(body);
+            }
+        }
+
+        Report take(int kind) throws InterruptedException {
+            waitFor(() -> !reports.isEmpty(), "no report waiting for kind " + kind);
+            Report report = reports.remove(0);
+            check(report.kind == kind, "unexpected report kind " + report.kind + " while waiting for " + kind);
+            return report;
+        }
+
+        void onlyMark() throws InterruptedException {
+            send(MARK, ++mark, session, null);
+            take(MARK_ECHO);
+        }
+
+        private void collect() {
+            if (stream == null) {
+                return;
+            }
+            output.writeBytes(stream.take());
+            byte[] bytes = output.toByteArray();
+            ByteBuffer frames = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
+            while (frames.remaining() >= HEADER) {
+                int start = frames.position();
+                int size = frames.getInt() + 4;
+                if (bytes.length - start < size) {
+                    frames.position(start);
+                    break;
+                }
+                check(frames.get() == VERSION, "version");
+                int kind = Byte.toUnsignedInt(frames.get());
+                int flags = Short.toUnsignedInt(frames.getShort());
+                long epoch = frames.getLong(), session = frames.getLong(), id = frames.getLong();
+                frames.getLong();
+                int eligibility = Byte.toUnsignedInt(frames.get());
+                frames.get();
+                int reason = Byte.toUnsignedInt(frames.get());
+                frames.get();
+                byte[] body = new byte[size - HEADER];
+                frames.get(body);
+                reports.add(new Report(kind, flags, epoch, session, id, eligibility, reason, body));
+            }
+            output.reset();
+            output.write(bytes, frames.position(), frames.remaining());
+        }
+
+        @Override
+        public void close() throws Exception {
+            for (FileDescriptor fd : Os.sockets) {
+                Os.shutdown(fd, OsConstants.SHUT_RDWR);
+                Thread reader = fd.reader;
+                if (reader != null) {
+                    reader.join(1500);
+                }
+            }
+        }
+    }
+
+    private static void reader() throws Exception {
+        try (Rig rig = new Rig(true, false)) {
+            Os.failConnect = true;
+            rig.events.advance(100);
+            check(Os.sockets.get(0).closedBy != null && Os.sockets.get(0).reader == null,
+                    "failed connection did not close its own descriptor");
+        }
+        try (Rig rig = new Rig(true, false)) {
+            for (int attempt = 0; attempt < 3; ++attempt) {
+                rig.connect();
+                FileDescriptor fd = rig.stream;
+                check(fd.firstReadTimeout == -1, "idle read used a periodic poll timeout");
+                rig.send(MARK, 1, rig.session, null);
+                rig.take(MARK_ECHO);
+                rig.send(MARK, 1, rig.session, null);
+                rig.waitFor(() -> fd.closedBy != null, "reader did not close after replay reset");
+                check(fd.closedBy.endsWith("-reader"), "reader did not own descriptor close after callback reset");
+                fd.reader.join(1500);
+                check(!fd.reader.isAlive(), "reader survived callback reset");
+            }
+        }
+        System.out.println("PASS monitor reader releases descriptor across replay reconnects");
+    }
+
+    private static void hook() throws Exception {
+        // Keep setup closed so the hook can be exercised even before the setup-cache fix.
+        try (Rig rig = new Rig(true, false)) {
+            rig.connect();
+            rig.copy(0, "foreground");
+            Report report = rig.take(NOTICE);
+            check(report.id == 1 && report.reason == 5, "clipboard mutation hook lost its report");
+            rig.copy(12, "background");
+            rig.virtualCopy();
+            rig.onlyMark();
+        }
+        System.out.println("PASS ClipboardService mutation hook reaches the monitor and filters users and devices");
+    }
+
+    private static void setup() throws Exception {
+        try (Rig rig = new Rig(true, false)) {
+            rig.connect();
+            rig.context.resolver.setup = true;
+            rig.context.resolver.changed();
+            check(rig.take(STATE).eligibility == ELIGIBLE, "setup observer did not reopen");
+            int reads = rig.context.resolver.reads;
+            rig.copy(0, "copy");
+            rig.take(CLIP);
+            rig.send(SET, 1, rig.session, encodeBody("set", null, 3, 0));
+            check((rig.take(ACK).flags & APPLIED) != 0, "SET after setup");
+            check(rig.context.resolver.reads == reads, "points of use queried the provider");
+        }
+        System.out.println("PASS monitor setup observer refresh without provider I/O under clipboard lock");
+    }
+
+    private static void release(boolean deliveredLock) throws Exception {
+        try (Rig rig = new Rig(true, true)) {
+            rig.connect();
+            rig.copy(0, "eligible");
+            rig.windows.showing = true;
+            Report deferred = rig.take(NOTICE);
+            check((deferred.flags & DEFERRED) != 0, "eligible copy was not deferred");
+            rig.send(SET, 1, rig.session, encodeBody("set", null, 3, 0));
+            check(rig.take(ACK).reason == 4, "in-flight SET entered while keyguard showed");
+            // Even an unlock notification must wait for the live guard.
+            rig.context.keyguard.dispatch(false);
+            check(rig.take(STATE).eligibility == LOCKED, "stale unlock reopened a live lock");
+            rig.windows.showing = false;
+            if (deliveredLock) {
+                rig.context.keyguard.dispatch(true);
+            }
+            rig.context.keyguard.dispatch(false);
+            check(rig.take(STATE).eligibility == ELIGIBLE, "confirmed unlock did not reopen");
+            Report release = rig.take(CLIP);
+            check((release.flags & RELEASE) != 0 && release.id == deferred.id
+                    && Arrays.equals(release.body, encodeBody("eligible", null, 8, 0)),
+                    "G14 did not release the withheld eligible copy");
+            rig.context.keyguard.dispatch(false);
+            rig.onlyMark();
+
+            // Reopen live state before delivering either ordered notification.
+            rig.copy(0, "second");
+            rig.windows.showing = true;
+            Report second = rig.take(NOTICE);
+            check((second.flags & DEFERRED) != 0, "second eligible copy was not deferred");
+            rig.windows.showing = false;
+            if (deliveredLock) {
+                rig.context.keyguard.dispatch(true);
+                check(rig.take(STATE).eligibility == LOCKED, "ordered lock notification was lost");
+            }
+            rig.context.keyguard.dispatch(false);
+            if (deliveredLock) {
+                check(rig.take(STATE).eligibility == ELIGIBLE, "ordered unlock was lost");
+            }
+            check(rig.take(CLIP).id == second.id, "deferred copy missing after delayed callbacks");
+            rig.context.keyguard.dispatch(false);
+            rig.onlyMark();
+
+            rig.windows.showing = true;
+            rig.copy(0, "locked");
+            check((rig.take(NOTICE).flags & DEFERRED) == 0, "copy made while locked was deferred");
+            rig.windows.showing = false;
+            rig.context.keyguard.dispatch(false);
+            rig.onlyMark();
+        }
+        System.out.println("PASS G14 releases one copy after " + (deliveredLock ? "ordered" : "coalesced")
+                + " callbacks and discards locked copies");
+    }
+
+    private static void attribution(boolean enabled) throws Exception {
+        SystemProperties.clipboard = enabled ? "1" : "";
+        Context context = new Context();
+        KernariumClipboardMonitor monitor = new KernariumClipboardMonitor(
+                context, new Object(), null, new ActivityManagerInternal(), new WindowManagerInternal());
+        ClipboardBindings gate = new ClipboardBindings(monitor);
+        Binder.caller = 7;
+        boolean refused = false;
+        try {
+            gate.reserve("android");
+        } catch (SecurityException e) {
+            refused = true;
+        }
+        check(refused == enabled, "source reservation disagrees with boot property");
+        check(ClipboardBindings.SystemUi.ALLOWED_PACKAGES.contains("android") == enabled,
+                "SystemUI source trust disagrees with boot property");
+        Binder.caller = ClipboardPlatformFake.Process.myPid();
+        gate.reserve("android");
+        check(ClipboardBindings.SystemUi.ALLOWED_PACKAGES.contains("com.android.shell"),
+                "platform overlay suppressors changed");
+        System.out.println("PASS clipboard source reservation and SystemUI trust on " + (enabled ? "On" : "Off") + " boot");
+    }
+
+    private static void userSwitch() throws Exception {
+        try (Rig rig = new Rig(true, true)) {
+            rig.connect();
+            rig.activity.target = 12;
+            ActivityManager.getService().observer.onBeforeUserSwitching(12, result -> {});
+            rig.take(STATE);
+            rig.waitFor(() -> rig.stream.closedBy != null, "switch did not close its old connection");
+            rig.events.pump();
+            rig.activity.current = 12;
+            ActivityManager.getService().observer.onUserSwitchComplete(12);
+            rig.events.pump();
+            rig.connect();
+            int reads = rig.activity.reads;
+            for (int tick = 0; tick < 160; ++tick) {
+                rig.events.advance(100);
+            }
+            check(rig.activity.reads - reads <= 12, "user-switch retry did not back off");
+            rig.activity.target = UserHandle.USER_NULL;
+            rig.events.advance(5000);
+            check(rig.take(STATE).eligibility == ELIGIBLE, "switch retry stopped before target cleared");
+            rig.copy(12, "current");
+            rig.take(CLIP);
+        }
+        System.out.println("PASS monitor resumes after a delayed switch target clears");
+    }
+
+    public static void main(String[] args) {
+        try {
+            switch (args[0]) {
+                case "reader" -> reader();
+                case "hook" -> hook();
+                case "setup" -> setup();
+                case "release" -> release(true);
+                case "coalesced" -> release(false);
+                case "off" -> attribution(false);
+                case "on" -> attribution(true);
+                case "switch" -> userSwitch();
+                default -> throw new AssertionError(args[0]);
+            }
+        } catch (Throwable problem) {
+            problem.printStackTrace();
+            System.exit(1);
+        }
+        System.exit(0);
+    }
+}
