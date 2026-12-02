@@ -8,9 +8,9 @@ Subject: [PATCH] Clipboard: bridge the eligible foreground user in
  .../clipboardoverlay/ClipboardListener.java   |   2 +-
  .../server/clipboard/ClipboardService.java    |  70 +-
  .../KernariumClipboardEligibility.java        |  39 +
- .../clipboard/KernariumClipboardMonitor.java  | 763 ++++++++++++++++++
+ .../clipboard/KernariumClipboardMonitor.java  | 775 ++++++++++++++++++
  .../clipboard/KernariumClipboardWire.java     | 195 +++++
- 5 files changed, 1065 insertions(+), 4 deletions(-)
+ 5 files changed, 1077 insertions(+), 4 deletions(-)
  create mode 100644 services/core/java/com/android/server/clipboard/KernariumClipboardEligibility.java
  create mode 100644 services/core/java/com/android/server/clipboard/KernariumClipboardMonitor.java
  create mode 100644 services/core/java/com/android/server/clipboard/KernariumClipboardWire.java
@@ -220,10 +220,10 @@ index 0000000000000000000000000000000000000000..c2ace1bff74a719c87a4afc179467d97
 +}
 diff --git a/services/core/java/com/android/server/clipboard/KernariumClipboardMonitor.java b/services/core/java/com/android/server/clipboard/KernariumClipboardMonitor.java
 new file mode 100644
-index 0000000000000000000000000000000000000000..e3c5b9a58ba2af4deeaa68bd48f539f17713d565
+index 0000000000000000000000000000000000000000..165deefba5c0f08efacb320b0f65b49a27b1f024
 --- /dev/null
 +++ b/services/core/java/com/android/server/clipboard/KernariumClipboardMonitor.java
-@@ -0,0 +1,763 @@
+@@ -0,0 +1,775 @@
 +// SPDX-License-Identifier: Apache-2.0
 +package com.android.server.clipboard;
 +
@@ -498,7 +498,12 @@ index 0000000000000000000000000000000000000000..e3c5b9a58ba2af4deeaa68bd48f539f1
 +            mConnection.enqueue(state(HELLO_G));
 +        }
 +        Connection connection = mConnection;
-+        connection.start();
++        try {
++            connection.start();
++        } catch (RuntimeException | Error failure) {
++            reset(connection);
++            throw failure;
++        }
 +        mEvents.postDelayed(() -> {
 +            if (mConnection == connection && mLink == Link.AWAIT_HELLO) {
 +                reset(connection);
@@ -779,7 +784,8 @@ index 0000000000000000000000000000000000000000..e3c5b9a58ba2af4deeaa68bd48f539f1
 +        final long epoch;
 +        private final FileDescriptor mFd;
 +        private final ArrayDeque<Pending> mOut = new ArrayDeque<>();
-+        private boolean mClosed;
++        private volatile boolean mClosed;
++        private boolean mReaderStarted;
 +        private Frame mClosing;
 +
 +        Connection(FileDescriptor fd, long epoch) {
@@ -789,6 +795,7 @@ index 0000000000000000000000000000000000000000..e3c5b9a58ba2af4deeaa68bd48f539f1
 +
 +        void start() {
 +            new Thread(this::read, TAG + "-reader").start();
++            mReaderStarted = true;
 +            new Thread(this::write, TAG + "-writer").start();
 +        }
 +
@@ -872,13 +879,16 @@ index 0000000000000000000000000000000000000000..e3c5b9a58ba2af4deeaa68bd48f539f1
 +            } catch (ErrnoException ignored) {
 +                // The other end may already be gone.
 +            }
-+            closeFd(mFd);
++            // The reader owns the descriptor once started, including across callbacks.
++            if (!mReaderStarted) {
++                closeFd(mFd);
++            }
 +        }
 +
 +        private void read() {
 +            try {
 +                byte[] header = new byte[HEADER];
-+                while (true) {
++                while (!mClosed) {
 +                    transfer(header, 0, 1, false, Long.MAX_VALUE);
 +                    long deadline = SystemClock.uptimeMillis() + DEADLINE_MS;
 +                    transfer(header, 1, HEADER - 1, false, deadline);
@@ -909,6 +919,7 @@ index 0000000000000000000000000000000000000000..e3c5b9a58ba2af4deeaa68bd48f539f1
 +            } catch (IOException | ErrnoException | InterruptedException ignored) {
 +                // G16/G17 below.
 +            } finally {
++                closeFd(mFd);
 +                mEvents.post(() -> reset(this));
 +            }
 +        }
@@ -957,7 +968,8 @@ index 0000000000000000000000000000000000000000..e3c5b9a58ba2af4deeaa68bd48f539f1
 +            StructPollfd[] fds = {poll};
 +            while (length > 0) {
 +                long left = deadline - SystemClock.uptimeMillis();
-+                if (left <= 0 || Os.poll(fds, deadline == Long.MAX_VALUE ? -1 : (int) left) == 0
++                if (mClosed || !mFd.valid() || left <= 0
++                        || Os.poll(fds, deadline == Long.MAX_VALUE ? -1 : (int) left) == 0
 +                        || !mFd.valid()) {
 +                    throw new IOException("stream timeout or closed");
 +                }
