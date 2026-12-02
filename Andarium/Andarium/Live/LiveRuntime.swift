@@ -173,6 +173,13 @@ final class LiveRuntime: RuntimeDriver {
     var bluetoothOffered = false
     /// Whether the Android release this copy carries offers the clipboard (`ReleaseBootOptions.clipboard`), set at launch.
     var clipboardOffered = false
+    /// The run's clipboard bridge, the host's half: nil in a run without the capability. It is made at the run's start
+    /// and ends with the run.
+    private(set) var clipboard: ClipboardSync?
+    /// How a run makes its bridge, given the way to hand a key to Android; a test supplies its own.
+    var makeClipboard: @MainActor (_ deliver: @escaping (UInt32, Bool) -> Void) -> ClipboardSync = {
+        ClipboardSync(capability: true, deliver: $0)
+    }
     #if ANDARIUM_BLUETOOTH
     /// The run's Bluetooth: what the run asked for, the controller's identity, the session that owns the radio and the
     /// stream to the guest's HAL.
@@ -909,6 +916,7 @@ final class LiveRuntime: RuntimeDriver {
         #endif
         // The run's clipboard capability is fixed here, from the stored switch and the release, and every boot of the run carries it.
         let clipboardRequested = ClipboardStart.capability(switchOn: run.guest.clipboard, releaseOffers: clipboardOffered)
+        beginClipboard(requested: clipboardRequested)
         let hostFeatures = Self.hostFeatures(
             hapticsAvailable: hapticsAvailable, followsDeviceOrientation: model?.followsDeviceOrientation == true,
             compassAvailable: motion.compassAvailable, highRefresh: asksForHighRefresh, bluetooth: bluetoothRequested,
@@ -1506,6 +1514,7 @@ final class LiveRuntime: RuntimeDriver {
         if bootCompleted {
             reachedBootCompleted = true
             androidIsGoingDown = false
+            clipboard?.guestDidBoot()
             // First, so that the command is on its way before a player makes a track.
             audioHardening?.guestBooted(shell: audioHardeningShell())
             // Android's completion is the end of what a told boot owed (`AppModel.edgesBootMarker`): a boot that
@@ -1578,6 +1587,9 @@ final class LiveRuntime: RuntimeDriver {
         #if ANDARIUM_BLUETOOTH
         bluetooth.guestRestarted()
         #endif
+        // The guest of the clipboard's session is gone, and the one that boots next starts a new session.
+        clipboard?.guestDidStop()
+        clipboard?.guestWillStart()
         keyboardMouse.guestRestarted()
         // The stylus of the guest that restarts is gone with it.
         stylus?.release()
@@ -1602,6 +1614,7 @@ final class LiveRuntime: RuntimeDriver {
         normalRun = false
         runActive = false
         inputRunReady = false
+        endClipboard()
         stylus?.release()
         shuttingDown = false
         spaceAlertOpen = false
@@ -1802,6 +1815,7 @@ final class LiveRuntime: RuntimeDriver {
     /// display's keys and pointer reach them while the application is in front
     /// and the guest is not held still.
     private func updateKeyboardMouse() {
+        clipboard?.setGuestPaused(!pause.guestCanBeAsked)
         keyboardMouse.update(
             running: runActive && inputRunReady, foreground: active && !holdsGuestStill,
             overlaid: !(model?.guestHasKeys ?? true))
@@ -1901,6 +1915,40 @@ final class LiveRuntime: RuntimeDriver {
         location.update(
             enabled: model.locationShownOn, authorization: model.locationAuthorization,
             foreground: active && !holdsGuestStill, running: normalRun)
+    }
+
+    // MARK: Clipboard
+
+    /// The run begins: its bridge exists when the run has the capability, whatever the run's mode, and not otherwise. The
+    /// keyboard's keys go through it from now on, and Settings offers the Paste control.
+    private func beginClipboard(requested: Bool) {
+        endClipboard()
+        guard requested else { return }
+        let sync = makeClipboard { [keyboardMouse] usage, pressed in
+            // What Android is to see: not through the gate again.
+            keyboardMouse.hardwareKey(usage: usage, pressed: pressed)
+        }
+        clipboard = sync
+        keyboardMouse.input.gate = sync
+        model?.clipboardPaste = sync
+        // H0a, before Android boots.
+        sync.guestWillStart()
+        sync.setGuestPaused(!pause.guestCanBeAsked)
+        // The run starts with the application in front and the display holding the keys, which no edge will say again.
+        if active { sync.didBecomeActive() }
+        sync.gateResponderChanged(view?.isFirstResponder == true)
+    }
+
+    /// The run is over: the guest has stopped, the keys go straight to the guest again, and the connection and the
+    /// Paste control are gone.
+    private func endClipboard() {
+        guard let sync = clipboard else { return }
+        // H5, and the keys the bridge held are let go before the gate leaves.
+        sync.guestDidStop()
+        keyboardMouse.input.gate = nil
+        model?.clipboardPaste = nil
+        sync.stop()
+        clipboard = nil
     }
 
     // MARK: Bluetooth
@@ -2330,12 +2378,15 @@ final class LiveRuntime: RuntimeDriver {
                 $0.motion.stop()
                 $0.updateGuestRotation()
                 $0.pause.willResignActive()
+                $0.clipboard?.willResignActive()
+                $0.clipboard?.setGuestPaused(!$0.pause.guestCanBeAsked)
             }),
             (UIApplication.didEnterBackgroundNotification, {
                 // The output's state as it is now, which the edge decides by.
                 $0.media.audio?.sync()
                 $0.stylus?.release()
                 $0.pause.didEnterBackground()
+                $0.clipboard?.setGuestPaused(!$0.pause.guestCanBeAsked)
                 $0.holdStartClock()
                 $0.updateSpaceWatch()
             }),
@@ -2382,6 +2433,7 @@ final class LiveRuntime: RuntimeDriver {
         pause.didBecomeActive()
         // Whether the guest is awake is the pause's to say, after its edges.
         updateKeyboardMouse()
+        clipboard?.didBecomeActive()
         let free = freeSpace()
         model.host.freeStorageBytes = free
         // A guest paused for space waits for the person, who may have made

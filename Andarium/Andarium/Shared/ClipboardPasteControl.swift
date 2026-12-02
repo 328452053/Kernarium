@@ -1,0 +1,142 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import AndariumCore
+import SwiftUI
+import UIKit
+import UniformTypeIdentifiers
+
+/// What the Paste control needs of the run's clipboard (`ClipboardSync`).
+@MainActor
+protocol ClipboardPasting: AnyObject {
+    /// The control was tapped: a tap number for its load, or nil when the tap
+    /// has none (the failure is already reported).
+    func pasteControlActivated() -> Int?
+    /// Registers how to cancel the load of the tap that is loading.
+    func pasteControlLoading(cancel: @escaping () -> Void)
+    /// The providers of `tapNo` finished loading: `body` is nil when they hold no text.
+    func pasteControlLoaded(tapNo: Int, body: ClipboardFrame.Body?)
+}
+
+/// The load of one tap of the Paste control: the plain text of the first
+/// provider that has some, and its HTML where it has that too. This is the one
+/// place the device's pasteboard content is read for the control, and iOS
+/// shows no prompt for it because the person tapped the system's control.
+/// `done` is called once, on the main actor, unless the load was cancelled,
+/// which ends it silently.
+@MainActor
+final class ClipboardPasteLoad {
+    private var progresses: [Progress] = []
+    private var provider: NSItemProvider?
+    private var cancelled = false
+    private var finished = false
+
+    func start(providers: [NSItemProvider], done: @escaping @MainActor (ClipboardFrame.Body?) -> Void) {
+        guard let provider = providers.first(where: { $0.canLoadObject(ofClass: NSString.self) }) else {
+            finish(nil, done)
+            return
+        }
+        self.provider = provider
+        let plain = provider.loadObject(ofClass: NSString.self) { [weak self] object, _ in
+            let text = (object as? NSString).map { String($0) }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { self?.plainLoaded(text, done: done) }
+            }
+        }
+        progresses.append(plain)
+    }
+
+    /// Ends the load without an answer: what it was loading is dropped.
+    func cancel() {
+        cancelled = true
+        for progress in progresses { progress.cancel() }
+        progresses = []
+        provider = nil
+    }
+
+    private func plainLoaded(_ text: String?, done: @escaping @MainActor (ClipboardFrame.Body?) -> Void) {
+        guard !cancelled else { return }
+        guard let text else { return finish(nil, done) }
+        let html = UTType.html.identifier
+        guard let provider, provider.hasItemConformingToTypeIdentifier(html) else {
+            return finish(ClipboardFrame.Body(plain: text), done)
+        }
+        let loading = provider.loadDataRepresentation(forTypeIdentifier: html) { [weak self] data, _ in
+            let markup = data.flatMap { String(data: $0, encoding: .utf8) }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self, !self.cancelled else { return }
+                    // HTML that cannot be read leaves the plain text, which is what the tap is for.
+                    self.finish(ClipboardFrame.Body(plain: text, html: markup), done)
+                }
+            }
+        }
+        progresses.append(loading)
+    }
+
+    private func finish(_ body: ClipboardFrame.Body?, _ done: @MainActor (ClipboardFrame.Body?) -> Void) {
+        guard !finished, !cancelled else { return }
+        finished = true
+        progresses = []
+        provider = nil
+        done(body)
+    }
+}
+
+/// The system's Paste control, which reads the pasteboard on the person's tap
+/// without a prompt, wired to the run's clipboard. Its label is the system's.
+struct ClipboardPasteControl: UIViewRepresentable {
+    let paste: any ClipboardPasting
+
+    func makeUIView(context: Context) -> ClipboardPasteTarget { ClipboardPasteTarget(paste: paste) }
+
+    func updateUIView(_ view: ClipboardPasteTarget, context: Context) { view.paste = paste }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView view: ClipboardPasteTarget, context: Context) -> CGSize? {
+        view.intrinsicContentSize
+    }
+}
+
+/// The control and the object it pastes to: a view that takes plain text and
+/// starts one load for each tap.
+final class ClipboardPasteTarget: UIView {
+    var paste: any ClipboardPasting
+    private let control: UIPasteControl
+    private var load: ClipboardPasteLoad?
+
+    init(paste: any ClipboardPasting) {
+        self.paste = paste
+        let configuration = UIPasteControl.Configuration()
+        configuration.displayMode = .iconAndLabel
+        configuration.cornerStyle = .capsule
+        control = UIPasteControl(configuration: configuration)
+        super.init(frame: .zero)
+        pasteConfiguration = UIPasteConfiguration(acceptableTypeIdentifiers: [UTType.plainText.identifier])
+        control.target = self
+        control.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(control)
+        NSLayoutConstraint.activate([
+            control.leadingAnchor.constraint(equalTo: leadingAnchor),
+            control.trailingAnchor.constraint(equalTo: trailingAnchor),
+            control.topAnchor.constraint(equalTo: topAnchor),
+            control.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override var intrinsicContentSize: CGSize { control.intrinsicContentSize }
+
+    override func paste(itemProviders: [NSItemProvider]) { tapped(itemProviders) }
+
+    func tapped(_ providers: [NSItemProvider]) {
+        guard let tapNo = paste.pasteControlActivated() else { return }
+        let load = ClipboardPasteLoad()
+        self.load = load
+        paste.pasteControlLoading(cancel: { [weak load] in load?.cancel() })
+        load.start(providers: providers) { [weak self] body in
+            guard let self else { return }
+            paste.pasteControlLoaded(tapNo: tapNo, body: body)
+        }
+    }
+}

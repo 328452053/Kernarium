@@ -1159,6 +1159,9 @@ final class AppModel {
     /// then. The device application reads it from the staged release; a
     /// preview screen sets it.
     var clipboardOffered = false
+    /// The run's clipboard, for the Paste control in Settings: set while a run
+    /// has the capability (`ClipboardStart`), and nil otherwise.
+    var clipboardPaste: (any ClipboardPasting)?
     /// The alert that asks before a safe start is up (`Model+Root.swift`).
     var rootSafeStartAlertShowing = false
     /// The boot of `bootRun` that the person started in safe mode: Android's
