@@ -523,6 +523,20 @@ class Publish(ReleaseCase):
         verified = run("verify-release.py", "--release", str(release), "--acceptance", str(acceptance))
         self.assertEqual(verified.returncode, 0, verified.stderr)
 
+        destination = self.root / "installed"
+        rejected = run("accept-release.py", "--source", str(release), "--install", *proposal,
+                       "--acceptance", str(acceptance), "--destination-root", str(destination))
+        self.assertEqual(rejected.returncode, 2, rejected.stderr)
+        self.assertIn("--kernel-descriptor requires --print-acceptance", rejected.stderr)
+        self.assertFalse(destination.exists())
+
+        rejected = run("verify-release.py", "--release", str(release),
+                       "--acceptance", str(acceptance), *proposal)
+        self.assertEqual(rejected.returncode, 2, rejected.stderr)
+        self.assertIn("not allowed with argument --acceptance", rejected.stderr)
+        with failure(self, "a release acceptance already records the kernel identity"):
+            image_release.verify_release(release, self.repo, descriptor=acceptance, kernel_descriptor=kernel)
+
         kernel.write_text(kernel.read_text().replace("SLICE='x86_64'", "SLICE='arm64'"))
         rejected = run("verify-release.py", "--release", str(release), *proposal)
         self.assertNotEqual(rejected.returncode, 0)
