@@ -60,10 +60,11 @@ EOF
 # The features of ART's compiler: dex2oat for the boot image and the preopted
 # code, the on-device compiler and the runtime's JIT. The virtual CPU runs LSE
 # atomics and the dot product natively. Every CPU variant of ART that has LSE
-# also has half-precision arithmetic, which the engines run only in software,
-# so the board names the list (BOARD_DEX2OAT_TARGET_INSTRUCTION_SET_FEATURES,
-# which the build/make topic of route p0002 reads) and keeps variant
-# cortex-a53. It reaches the generated dexpreopt config and the vendor property
+# also has half-precision arithmetic, which the engines run natively only when
+# the host has it and the AOT rewriter steps out on, so the board names the
+# list (BOARD_DEX2OAT_TARGET_INSTRUCTION_SET_FEATURES, which the build/make
+# topic of route p0002 reads) and keeps variant cortex-a53. It reaches the
+# generated dexpreopt config and the vendor property
 # dalvik.vm.isa.arm64.features, which the compiler and the JIT read at run
 # time. A variable given to m would be an environment variable, which the make
 # files override, so the build is checked, not told.
@@ -237,7 +238,10 @@ lunch "${LINEAGE24_PRODUCT}-${LINEAGE24_RELEASE_CONFIG}-${LINEAGE24_BUILD_VARIAN
 # The 64-bit native code targets ARMv8.2-A with the dot product (LSE atomics)
 # and keeps the Cortex-A53 CPU variant: a variant that has LSE for ART also
 # has the half-precision arithmetic, and the native flags follow the variant.
-# ART's own features are ART_FEATURES, checked in the dexpreopt config below.
+# The target also admits the LOR (LDLAR, STLLR) and DPB (DC CVAP) encodings,
+# which the guest does not implement or advertise; compilers do not emit them
+# on their own. ART's own features are ART_FEATURES, checked in the dexpreopt
+# config below.
 [[ "$(get_build_var TARGET_ARCH_VARIANT)" == armv8-2a-dotprod ]] ||
 	fail "architecture variant is not armv8-2a-dotprod"
 [[ "$(get_build_var TARGET_CPU_VARIANT)" == cortex-a53 ]] ||
