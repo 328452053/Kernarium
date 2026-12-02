@@ -563,10 +563,10 @@ VSOCK_TYPES = frozenset({
     "socket_vsock_proxy", "storageproxyd_system", "tombstone_transmit", "traced",
     "trusty_security_vm_launcher_early_virtmgr", "untrusted_app_all_virtualizationmanager",
     "virtualizationmanager_vendor", "virtualizationservice", "virtualizationservice_virtualizationmanager",
-    "vmlauncher_app", "kernarium_sms_listener"})
+    "vmlauncher_app", "kernarium_sms_listener", "kernarium_stream_relay"})
 RUNNING_VSOCK_TYPES = frozenset({
     "adbd", "traced", "kernarium_gamepad", "hal_vibrator_default", "hal_thermal_default", "hal_sensors_default",
-    "hal_camera_default", "hal_graphics_composer_default", "kernarium_sms_listener"})
+    "hal_camera_default", "hal_graphics_composer_default", "kernarium_sms_listener", "kernarium_stream_relay"})
 # The vsock ports that answer from inside the guest: adbd's, and the host-only daemons' and the service's.
 EXPECTED_PORTS = frozenset(range(5555, 5561))
 
@@ -677,9 +677,9 @@ def wakelock_problems(power: str, pids: set[int]) -> list[str]:
 
 
 def port_problems(answering: set[int]) -> list[str]:
-    """G6 (2): the ports that answered are exactly the expected ones."""
+    """G6 (2): the ports that answer are the usual set and the boot-gated clipboard port."""
     problems = [f"vsock port {port} did not answer" for port in sorted(EXPECTED_PORTS - answering)]
-    problems += [f"vsock port {port} answered and is not one of the guest's" for port in sorted(answering - EXPECTED_PORTS)]
+    problems += [f"vsock port {port} answered and is not one of the guest's" for port in sorted(answering - EXPECTED_PORTS - {5562})]
     return problems
 
 

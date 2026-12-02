@@ -393,6 +393,8 @@ REQUIRED_ENTRIES = {
     "SYSTEM_EXT/bin/kernarium_sms_listener",
     "SYSTEM_EXT/bin/kernarium_sms_wake.sh",
     "SYSTEM_EXT/etc/init/kernarium_sms_listener.rc",
+    "SYSTEM_EXT/bin/kernarium_stream_relay",
+    "SYSTEM_EXT/etc/init/kernarium_clipboard.rc",
     # The application that draws the launcher applications' icons for kernarium_apps (overlay/app_icons).
     "SYSTEM_EXT/app/KernariumIcons/KernariumIcons.apk",
     # The display edges helper (overlay/edges) and the allowlist that grants it its one privileged permission.
@@ -6139,6 +6141,15 @@ SMS_LISTENER = "kernarium_sms_listener"
 SMS_WAKE = "kernarium_sms_wake"
 SMS_SOCKET_TYPE = "kernarium_sms_socket"
 SMS_APK = "SYSTEM_EXT/app/KernariumSms/KernariumSms.apk"
+CLIP_RELAY = "kernarium_stream_relay"
+CLIP_SERVICE = "kernarium_clipboard"
+CLIP_BINARY = "/system_ext/bin/kernarium_stream_relay"
+CLIP_SOCKET = "/dev/socket/kernarium_clipboard"
+CLIP_SOCKET_TYPE = "kernarium_clipboard_socket"
+CLIP_INIT_RC = "SYSTEM_EXT/etc/init/kernarium_clipboard.rc"
+CLIP_BOOT_PROP = "ro.boot.kernarium.clipboard"
+CLIP_VSOCK_REQUIRED = frozenset({"create", "bind", "listen", "accept", "read", "write", "shutdown", "getopt"})
+CLIP_VSOCK_ALLOWED = CLIP_VSOCK_REQUIRED | {"getattr", "setopt"}
 SMS_INIT_RC = "SYSTEM_EXT/etc/init/kernarium_sms_listener.rc"
 SMS_WAKE_SCRIPT = "SYSTEM_EXT/bin/kernarium_sms_wake.sh"
 SMS_SOCKET_PATH = "/dev/socket/kernarium_sms"
@@ -6659,14 +6670,14 @@ def check_sms_policy(contexts: list[str], policies: tuple[bytes, ...], seapp_con
         return found
 
     creators = holders({"create", "bind", "listen"})
-    reviewed = VSOCK_SOCKET_TYPES | {SMS_LISTENER}
+    reviewed = VSOCK_SOCKET_TYPES | {SMS_LISTENER, CLIP_RELAY}
     if creators != reviewed:
         fail(
             "the types that may create, bind or listen on a vsock socket are not the reviewed ones "
             f"(unreviewed: {sorted(creators - reviewed)}; reviewed and missing: {sorted(reviewed - creators)})"
         )
     listeners = holders({"listen"})
-    reviewed_listeners = (VSOCK_SOCKET_TYPES - VSOCK_TYPES_WITHOUT_LISTEN) | {SMS_LISTENER}
+    reviewed_listeners = (VSOCK_SOCKET_TYPES - VSOCK_TYPES_WITHOUT_LISTEN) | {SMS_LISTENER, CLIP_RELAY}
     if listeners != reviewed_listeners:
         fail(
             "the types that may listen on a vsock socket are not the reviewed ones "
@@ -6803,6 +6814,107 @@ def check_sms_policy(contexts: list[str], policies: tuple[bytes, ...], seapp_con
         other = seapp_context_for(entries, "system", "platform", package)
         if other is None or other.get("domain") != "system_app":
             fail(f"seapp_contexts select {other} for {package}: it stays in system_app")
+    check_clipboard_policy(contexts, policies, sets, rules_of, file_contexts, build_variant)
+
+
+def check_clipboard_policy(contexts: list[str], policies: tuple[bytes, ...], sets: CilSets,
+                           rules_of: Callable[[str], list[SmsRule]], file_contexts: bytes,
+                           build_variant: str) -> None:
+    """SP11. Check effective socket grants, including grants through attributes."""
+    for path, label in ((CLIP_BINARY, CLIP_RELAY + "_exec"), (CLIP_SOCKET, CLIP_SOCKET_TYPE)):
+        if file_context_label(file_contexts, path) != f"u:object_r:{label}:s0":
+            fail(f"clipboard file contexts must label {path} as {label}")
+    if (CLIP_RELAY not in sets.members("coredomain")
+            or CLIP_RELAY not in sets.members("unconstrained_vsock_violators")
+            or CLIP_RELAY in sets.members("appdomain")):
+        fail("clipboard relay must be a plain core domain with direct vsock access")
+    if property_label(CLIP_BOOT_PROP, contexts) != "kernarium_clipboard_boot_prop":
+        fail("clipboard boot property lacks its system_server-readable label")
+    for key in (f"ctl.{CLIP_SERVICE}", *(f"ctl.{action}${CLIP_SERVICE}" for action in
+                  ("start", "stop", "restart", "oneshot_on", "oneshot_off"))):
+        label = "ctl_kernarium_clipboard_prop"
+        if property_label(key, contexts) != label or not property_entry_is_exact(key, contexts):
+            fail(f"clipboard service control lacks its exact label for {key}")
+        for rule in rules_of("property_service"):
+            if rule.targets and label in rule.targets and "set" in rule.permissions and rule.sources - {"init"}:
+                fail(f"only init may control the clipboard relay through {key}")
+
+    required = set()
+    for rule in rules_of("vsock_socket"):
+        targets = rule.targets
+        if "system_server" in rule.sources and not (
+                rule.from_platform and rule.sources == {"system_server"}
+                and targets == {"priv_app_all_virtualizationmanager"}
+                and rule.permissions <= {"getopt", "read", "write"}):
+            fail("system_server holds an unexpected vsock right")
+        if CLIP_RELAY in rule.sources:
+            if (targets is not None and targets != {CLIP_RELAY}) or rule.permissions - CLIP_VSOCK_ALLOWED:
+                fail("clipboard relay holds unexpected vsock rights")
+            required.update(rule.permissions)
+        if targets and CLIP_RELAY in targets and rule.sources - {CLIP_RELAY} and not (
+                rule.from_platform and (rule.source, rule.target, rule.permissions) == SMS_PLATFORM_VSOCK_GRANT):
+            fail("another domain holds rights on the clipboard relay's vsock socket")
+    if CLIP_VSOCK_REQUIRED - required:
+        fail("clipboard relay lacks required vsock rights")
+    for object_class in ("sock_file", "unix_stream_socket"):
+        target, permissions = (CLIP_SOCKET_TYPE, {"write", "append"}) if object_class == "sock_file" else (
+            CLIP_RELAY, {"connectto"})
+        sources = set().union(*(rule.sources for rule in rules_of(object_class)
+                                if rule.targets and target in rule.targets and rule.permissions & permissions))
+        if sources != {"system_server"}:
+            fail(f"clipboard relay {object_class} client must be only system_server: {sorted(sources)}")
+
+    # Keep the relay free of product grants to the framework, network and file classes.
+    forbidden = SMS_HOLDER_FORBIDDEN_CLASSES | {"file"}
+    for object_class in forbidden:
+        for rule in rules_of(object_class):
+            if CLIP_RELAY not in rule.sources:
+                continue
+            if object_class == "file" and rule.targets == {CLIP_RELAY + "_exec"}:
+                continue  # init_daemon_domain's entry point
+            if not rule.from_platform or object_class in SMS_DAEMON_NO_GRANT_CLASSES:
+                fail(f"clipboard relay holds a forbidden {object_class} grant")
+            reviewed = SMS_PLATFORM_DOMAIN_GRANTS.get(object_class)
+            if object_class == "binder" and build_variant != "user":
+                reviewed = {**(reviewed or {}), "su": SMS_DEBUGGABLE_SU_BINDER_RIGHTS}
+            if object_class == "chr_file":
+                reviewed = SMS_BINDER_DEVICES
+            if reviewed is not None and (rule.targets is None or any(
+                    rule.permissions - reviewed.get(target, frozenset()) for target in rule.targets)):
+                fail(f"clipboard relay holds an unreviewed {object_class} grant")
+
+
+def check_clipboard_init(payload: str) -> None:
+    """Section 3.6. Pin the listener profile, its socket and its only startup action."""
+    lines = [" ".join(line.split("#", 1)[0].split()) for line in payload.splitlines()]
+    lines = [line for line in lines if line]
+    expected = [
+        f"service {CLIP_SERVICE} {CLIP_BINARY} 5562 {CLIP_SERVICE} - 1 44 393264",
+        "class main",
+        "user nobody",
+        "group nobody",
+        "disabled",
+        f"socket {CLIP_SERVICE} stream 0660 system system u:r:{CLIP_RELAY}:s0",
+        f"on property:{CLIP_BOOT_PROP}=1",
+        f"start {CLIP_SERVICE}",
+    ]
+    if lines != expected:
+        fail("clipboard relay init service or boot trigger differs from the reviewed block")
+
+
+def check_clipboard_service_files(archive: zipfile.ZipFile, infos: dict[str, zipfile.ZipInfo]) -> None:
+    for name, info in infos.items():
+        if "/etc/init/" not in name or not name.endswith(".rc"):
+            continue
+        payload = read_small(archive, info).decode("utf-8", errors="strict")
+        if name == CLIP_INIT_RC:
+            check_clipboard_init(payload)
+            continue
+        for raw in payload.splitlines():
+            fields = raw.split("#", 1)[0].split()
+            if fields and (CLIP_BINARY in fields or fields[0] in {"start", "restart", "enable"} and
+                           fields[1:] == [CLIP_SERVICE]):
+                fail(f"{name} starts a second clipboard relay or bypasses its boot trigger")
 
 
 def check_sms_service_files(archive: zipfile.ZipFile, infos: dict[str, zipfile.ZipInfo]) -> None:
@@ -8050,6 +8162,7 @@ def main() -> None:
         check_gamepad_relay(archive, infos)
         check_edges_power_save(archive, infos)
         check_sms_service_files(archive, infos)
+        check_clipboard_service_files(archive, infos)
         check_cas_hal(archive, infos)
         check_wifi_hals(archive, infos)
         check_adbd_launch_properties(archive, infos)

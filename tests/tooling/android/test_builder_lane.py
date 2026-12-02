@@ -705,6 +705,26 @@ def sms_policy_fixture(verifier: Path, variant: str | None, build_variant: str =
             ("/(system_ext|system/system_ext)/bin/kernarium_sms_wake\\.sh", "kernarium_sms_wake_exec"),
             ("/dev/socket/kernarium_sms", "kernarium_sms_socket"))
         if labels.get(variant or "") != label)
+    ext += (
+        "(typeattributeset domain (kernarium_stream_relay))\n"
+        "(typeattributeset coredomain (kernarium_stream_relay))\n"
+        "(typeattributeset unconstrained_vsock_violators (kernarium_stream_relay))\n"
+        "(typeattributeset property_type (ctl_kernarium_clipboard_prop kernarium_clipboard_boot_prop))\n"
+        "(allow kernarium_stream_relay self (vsock_socket (create bind listen accept read write shutdown getopt)))\n"
+        "(allow system_server kernarium_clipboard_socket (sock_file (write)))\n"
+        "(allow system_server kernarium_stream_relay (unix_stream_socket (connectto)))\n"
+    )
+    if variant == "clipboard-shell-connect":
+        ext += "(allow shell kernarium_stream_relay (unix_stream_socket (connectto)))\n"
+    if variant == "clipboard-relay-binder":
+        ext += "(allow kernarium_stream_relay servicemanager (binder (call)))\n"
+    if variant == "clipboard-system-server-vsock":
+        ext += "(allow system_server kernarium_stream_relay (vsock_socket (getopt)))\n"
+    sepolicy = verifier.parents[1] / "overlay/sepolicy/system_ext/private"
+    property_context += "\n".join(line for line in (sepolicy / "property_contexts").read_text().splitlines()
+                                   if "kernarium_clipboard" in line) + "\n"
+    file_context += "\n".join(line for line in (sepolicy / "file_contexts").read_text().splitlines()
+                              if "kernarium_stream_relay" in line or "kernarium_clipboard" in line) + "\n"
     # What each variant adds: one defect.
     if variant == "listener-through-attribute":
         ext += ("(typeattributeset base_typeattr_77 (untrusted_app))\n"
@@ -1160,6 +1180,12 @@ def sms_service_fixture(verifier: Path, variant: str | None) -> dict[str, bytes 
         "SYSTEM_EXT/bin/kernarium_sms_listener": synthetic_aarch64_elf(),
         "SYSTEM_EXT/bin/kernarium_sms_wake.sh": script.encode(),
         "SYSTEM_EXT/etc/init/kernarium_sms_listener.rc": rc.encode(),
+        "SYSTEM_EXT/bin/kernarium_stream_relay": synthetic_aarch64_elf(),
+        "SYSTEM_EXT/etc/init/kernarium_clipboard.rc":
+            (verifier.parents[1] / "overlay/clipboard/kernarium_clipboard.rc").read_bytes().replace(
+                b"on property:ro.boot.kernarium.clipboard=1", b"on boot")
+            if variant == "clipboard-starts-unconditionally" else
+            (verifier.parents[1] / "overlay/clipboard/kernarium_clipboard.rc").read_bytes(),
     }
 
 
@@ -7740,6 +7766,14 @@ def verify_target_files_fixtures(verifier: Path) -> None:
              "required entries are missing: .*SYSTEM_EXT/bin/kernarium_sms_listener"),
             ("sms-missing-waker-script", {"entries": {"SYSTEM_EXT/bin/kernarium_sms_wake.sh": None}},
              "required entries are missing: .*SYSTEM_EXT/bin/kernarium_sms_wake.sh"),
+            ("clipboard-shell-connect", {"sms_policy_variant": "clipboard-shell-connect"},
+             "clipboard relay unix_stream_socket client must be only system_server"),
+            ("clipboard-relay-binder", {"sms_policy_variant": "clipboard-relay-binder"},
+             "clipboard relay holds a forbidden binder grant"),
+            ("clipboard-system-server-vsock", {"sms_policy_variant": "clipboard-system-server-vsock"},
+             "system_server holds an unexpected vsock right"),
+            ("clipboard-starts-unconditionally", {"sms_service_variant": "clipboard-starts-unconditionally"},
+             "clipboard relay init service or boot trigger differs"),
             ("sms-missing-init-script", {"entries": {"SYSTEM_EXT/etc/init/kernarium_sms_listener.rc": None}},
              "required entries are missing: .*SYSTEM_EXT/etc/init/kernarium_sms_listener.rc"),
             ("sms-rc-missing-holder", {"sms_service_variant": "rc-missing-holder"},

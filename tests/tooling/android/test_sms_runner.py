@@ -308,6 +308,9 @@ u:r:system_app:s0              system         950    300   10000   1000 0       
         self.assertEqual(runner.port_problems(set(range(5555, 5561)) | {5599}),
                          ["vsock port 5599 answered and is not one of the guest's"])
         self.assertEqual(runner.port_problems(set(range(5555, 5560))), ["vsock port 5560 did not answer"])
+        self.assertEqual(runner.port_problems(set(range(5555, 5561)) | {5562}), [])
+        self.assertEqual(runner.port_problems(set(range(5555, 5561)) | {5562, 5563}),
+                         ["vsock port 5563 answered and is not one of the guest's"])
 
     def test_adb_server_replies(self) -> None:
         self.assertEqual(runner.smart_request("host:transport:x"), b"0010host:transport:x")
