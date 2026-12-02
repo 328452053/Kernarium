@@ -7776,6 +7776,13 @@ def verify_target_files_fixtures(verifier: Path) -> None:
              {"entries": {"SYSTEM_EXT/etc/init/clipboard-extra.rc":
                           b'on boot\n    exec_start "kernarium_clipboard"\n'}},
              "clipboard-extra.rc starts a second clipboard relay or bypasses its boot trigger"),
+            *(
+                (f"clipboard-{key}-in-another-rc",
+                 {"entries": {"SYSTEM_EXT/etc/init/clipboard-extra.rc":
+                              f'on boot\n    setprop {key} "kernarium_clipboard"\n'.encode()}},
+                 "clipboard-extra.rc starts a second clipboard relay or bypasses its boot trigger")
+                for key in ("ctl.start", "ctl.restart", "ctl.interface_start")
+            ),
             ("clipboard-starts-unconditionally", {"sms_service_variant": "clipboard-starts-unconditionally"},
              "clipboard relay init service or boot trigger differs"),
             ("sms-missing-init-script", {"entries": {"SYSTEM_EXT/etc/init/kernarium_sms_listener.rc": None}},
