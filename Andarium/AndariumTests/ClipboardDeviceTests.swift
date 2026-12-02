@@ -124,6 +124,28 @@ struct ClipboardDeviceTests {
         #expect(await load([provider(), provider(text: "second"), provider(text: "third")]) == .some(nil))
     }
 
+    @Test func theTextOfALoadBelongsToTheLoadAndEndsWithIt() async throws {
+        let slow = NSItemProvider()
+        slow.registerObject("held" as NSString, visibility: .all)
+        slow.registerDataRepresentation(forTypeIdentifier: UTType.html.identifier, visibility: .all) { done in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { done(Data("<p>held</p>".utf8), nil) }
+            return nil
+        }
+        let cancelled = ClipboardPasteLoad()
+        cancelled.start(providers: [slow]) { _ in }
+        for _ in 0..<100 where cancelled.heldText == nil { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(cancelled.heldText == "held", "the text waits in the load while its markup loads")
+        cancelled.cancel()
+        #expect(cancelled.heldText == nil, "a cancelled load kept the text")
+
+        let finished = ClipboardPasteLoad()
+        var answer: ClipboardFrame.Body??
+        finished.start(providers: [slow]) { answer = .some($0) }
+        for _ in 0..<300 where answer == nil { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(answer == .some(ClipboardFrame.Body(plain: "held", html: "<p>held</p>")))
+        #expect(finished.heldText == nil, "a finished load kept the text")
+    }
+
     @Test func providersWithNoTextGiveNothingToPaste() async {
         #expect(await load([]) == .some(nil))
         #expect(await load([provider()]) == .some(nil))

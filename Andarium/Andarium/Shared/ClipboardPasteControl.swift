@@ -28,6 +28,8 @@ protocol ClipboardPasting: AnyObject {
 final class ClipboardPasteLoad {
     private var progresses: [Progress] = []
     private var provider: NSItemProvider?
+    /// The text, held only while its HTML loads: the load ending takes it along, and no completion keeps it.
+    private(set) var heldText: String?
     private var cancelled = false
     private var finished = false
 
@@ -52,6 +54,7 @@ final class ClipboardPasteLoad {
         for progress in progresses { progress.cancel() }
         progresses = []
         provider = nil
+        heldText = nil
     }
 
     private func plainLoaded(_ text: String?, done: @escaping @MainActor (ClipboardFrame.Body?) -> Void) {
@@ -61,11 +64,12 @@ final class ClipboardPasteLoad {
         guard let provider, provider.hasItemConformingToTypeIdentifier(html) else {
             return finish(ClipboardFrame.Body(plain: text), done)
         }
+        heldText = text
         let loading = provider.loadDataRepresentation(forTypeIdentifier: html) { [weak self] data, _ in
             let markup = data.flatMap { String(data: $0, encoding: .utf8) }
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    guard let self, !self.cancelled else { return }
+                    guard let self, !self.cancelled, let text = self.heldText else { return }
                     // HTML that cannot be read leaves the plain text, which is what the tap is for.
                     self.finish(ClipboardFrame.Body(plain: text, html: markup), done)
                 }
@@ -79,6 +83,7 @@ final class ClipboardPasteLoad {
         finished = true
         progresses = []
         provider = nil
+        heldText = nil
         done(body)
     }
 }
