@@ -452,6 +452,77 @@ struct GuestWriteBackTests {
         #expect(recorder.logged == ["guest storage settled on import"])
     }
 
+    /// The operations of the run `run`, which the gate has been told of.
+    private func operations(
+        on adbd: DiscardingAdbd, recorder: SyncRecorder, gate: GuestWriteBackGate, run: GuestRunMark
+    ) throws -> AdbGuestOperations {
+        var writeBack = recorder.writeBack
+        writeBack.gate = gate
+        writeBack.run = run
+        return AdbGuestOperations(
+            identity: try throwawayIdentity(), clock: GuestRunClock(), device: "iPad", connector: adbd,
+            hostFree: { .max }, run: run, writeBack: writeBack)
+    }
+
+    @Test @MainActor func aBatchThatBeganInOneRunAsksNothingOfTheRunThatFollowsIt() async throws {
+        let adbd = DiscardingAdbd()
+        defer { adbd.shutdown() }
+        let recorder = SyncRecorder(adbd: adbd)
+        let gate = GuestWriteBackGate()
+        let (first, second) = (GuestRunMark.random(), GuestRunMark.random())
+        gate.begin(run: first)
+        var current = try operations(on: adbd, recorder: recorder, gate: gate, run: first)
+        let held = ledger()
+        defer { try? FileManager.default.removeItem(at: held.directory) }
+        let backend = LiveGuestFiles(operations: { current }, partials: held.ledger, hostFree: { .max })
+        try await backend.prepareImport(bytes: 50_000, into: Self.folder)
+        let url = try temporaryFile(bytes(30, count: 50_000), name: "one.bin")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try await backend.send(pick(url, name: "one.bin"), to: Self.folder + "/one.bin", replacing: false, progress: { _, _ in })
+        // The guest restarts before the batch ends: the operations the application
+        // hands out now are the next run's, and the batch's end must not use them.
+        gate.begin(run: second)
+        current = try operations(on: adbd, recorder: recorder, gate: gate, run: second)
+        // A file that was already on its way when it restarted does not make the batch the new run's.
+        let late = try temporaryFile(bytes(33, count: 50_000), name: "late.bin")
+        defer { try? FileManager.default.removeItem(at: late) }
+        try await backend.send(pick(late, name: "late.bin"), to: Self.folder + "/late.bin", replacing: false, progress: { _, _ in })
+        await backend.finishImport()
+        #expect(recorder.requests.isEmpty)
+        #expect(recorder.logged == ["guest write-back on import dropped: its run is over"])
+    }
+
+    @Test @MainActor func aBatchThatNeverEndedLeavesNothingForTheNextOne() async throws {
+        let adbd = DiscardingAdbd()
+        defer { adbd.shutdown() }
+        let recorder = SyncRecorder(adbd: adbd)
+        let gate = GuestWriteBackGate()
+        let (first, second) = (GuestRunMark.random(), GuestRunMark.random())
+        gate.begin(run: first)
+        var current = try operations(on: adbd, recorder: recorder, gate: gate, run: first)
+        let held = ledger()
+        defer { try? FileManager.default.removeItem(at: held.directory) }
+        let backend = LiveGuestFiles(operations: { current }, partials: held.ledger, hostFree: { .max })
+        try await backend.prepareImport(bytes: 50_000, into: Self.folder)
+        let url = try temporaryFile(bytes(31, count: 50_000), name: "one.bin")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try await backend.send(pick(url, name: "one.bin"), to: Self.folder + "/one.bin", replacing: false, progress: { _, _ in })
+        // The restart cut that batch short and the browser never asked for its end.
+        gate.begin(run: second)
+        current = try operations(on: adbd, recorder: recorder, gate: gate, run: second)
+        try await backend.prepareImport(bytes: 50_000, into: Self.folder)
+        let other = try temporaryFile(bytes(32, count: 50_000), name: "two.bin")
+        defer { try? FileManager.default.removeItem(at: other) }
+        try await backend.send(pick(other, name: "two.bin"), to: Self.folder + "/two.bin", replacing: false, progress: { _, _ in })
+        await backend.finishImport()
+        // The new run's batch asked once, in its own name.
+        #expect(recorder.requests.count == 1)
+        #expect(recorder.logged == ["guest storage settled on import"])
+        // And the end of a batch that was already asked for asks nothing more.
+        await backend.finishImport()
+        #expect(recorder.requests.count == 1)
+    }
+
     @Test func aFailedImportAsksForNoRequest() async throws {
         let adbd = DiscardingAdbd()
         defer { adbd.shutdown() }

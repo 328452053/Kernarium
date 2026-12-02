@@ -384,7 +384,9 @@ authorized via `android_adb_public_key`.
   The action waits for the guest's reply and the host's flush together for five
   seconds at most; a run has one request outstanding, and one made for an
   earlier run is dropped. A request that is not confirmed is logged and never
-  fails the action.
+  fails the action. A batch asks through the operations it began with, so one
+  that a restart or the run's end cut short asks nothing of the guest that
+  follows (the person's own cancel still asks once).
 - **Split app containers.** Installs `.apks`, `.xapk` and `.apkm` (never `.zip`
   or `.aab`) in place via bounded `ZipArchive` (`ApkContainer`, `BundleTable`):
   matches bundletool `toc.pb` variants and install-time asset packs strictly to

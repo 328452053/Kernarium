@@ -412,6 +412,11 @@ final class LiveGuestFiles: GuestFilesBackend {
     private let operations: () -> AdbGuestOperations
     private let partials: PartialSweepLedger
     private let hostFree: @Sendable () -> UInt64
+    /// The operations the import batch under way began with, run mark and all.
+    /// The batch asks the guest to write back through these at its end, so a
+    /// guest that restarted meanwhile finds the request of a run that is over
+    /// (`GuestWriteBack`) and not one made in its own name.
+    private var batchOperations: AdbGuestOperations?
 
     /// `operations` is read for each call, since the key and the run's mark
     /// change; `partials` is the guest's record of the partial files its
@@ -444,6 +449,8 @@ final class LiveGuestFiles: GuestFilesBackend {
     }
 
     func prepareImport(bytes: UInt64, into folder: String) async throws {
+        // A batch begins: what an earlier one that never ended left is not its.
+        batchOperations = nil
         try await operations().prepareImport(bytes: bytes, into: folder, hostFree: hostFree())
     }
 
@@ -463,12 +470,16 @@ final class LiveGuestFiles: GuestFilesBackend {
         _ pick: FilePick, to path: String, replacing: Bool,
         progress: @escaping @Sendable (UInt64, UInt64) -> Void
     ) async throws {
-        try await operations().upload(
+        let current = operations()
+        if batchOperations == nil { batchOperations = current }
+        try await current.upload(
             pick, to: path, replacing: replacing, partials: partials, syncAfter: false, progress: progress)
     }
 
     func finishImport() async {
-        await operations().finishImport()
+        guard let batch = batchOperations else { return }
+        batchOperations = nil
+        await batch.finishImport()
     }
 
     func receive(

@@ -278,6 +278,30 @@ struct FileBrowserModelTests {
         try await waitUntil { backend.writtenBack == [1] }
     }
 
+    @Test func aBatchThatTheGuestsRestartCutShortAsksNothingOfTheGuestThatFollows() async throws {
+        let backend = ScriptedBackend()
+        backend.holding = ["held.bin"]
+        let (browser, _) = await makeBrowser(backend: backend)
+        browser.received([pick("done.txt"), pick("held.bin")])
+        let transfer = try #require(browser.transfer)
+        try await waitUntil { backend.started.contains("held.bin") }
+        // The first file is in place; the guest restarts while the second is sent.
+        browser.reset()
+        await transfer.task?.value
+        #expect(backend.cancelled == ["held.bin"])
+        #expect(backend.writtenBack.isEmpty)
+    }
+
+    @Test func aBatchThatWasOverBeforeTheGuestsRestartHasAskedAlreadyAndAsksNoMore() async throws {
+        let (browser, backend) = await makeBrowser()
+        browser.received([pick("one.txt"), pick("two.txt")])
+        let transfer = try #require(browser.transfer)
+        try await settle(transfer)
+        browser.reset()
+        await transfer.task?.value
+        #expect(backend.writtenBack == [2])
+    }
+
     // MARK: Stopping
 
     @Test func leavingTheForegroundStopsTheTransferAndItsFilesSayWhy() async throws {

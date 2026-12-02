@@ -94,6 +94,9 @@ final class FileTransfer: Identifiable {
     @ObservationIgnored var directory: URL?
     /// Why the transfer was stopped from outside, which its files then say.
     @ObservationIgnored var interruption: String?
+    /// The run the transfer belonged to is over (`FileBrowserModel.reset`): a
+    /// guest that is up now is not the one its files went to.
+    @ObservationIgnored var runEnded = false
     @ObservationIgnored var task: Task<Void, Never>?
 
     init(direction: Direction, folder: String, items: [Item]) {
@@ -449,9 +452,11 @@ final class FileBrowserModel {
 
     /// The one request that the guest write back what this run of the import
     /// placed, made when the run ends, however it ends, if a file arrived. A
-    /// run that iOS stopped by taking the guest away asks nothing of it.
+    /// run that iOS stopped by taking the guest away asks nothing of it, and
+    /// neither does one whose guest run is over (`reset`): the guest that is up
+    /// next did not receive those files. The person's own cancel still asks.
     private func writeBackImport(_ transfer: FileTransfer, indices: [Int]) async {
-        guard transfer.interruption != Self.leftForegroundReason,
+        guard transfer.interruption != Self.leftForegroundReason, !transfer.runEnded,
               indices.contains(where: { transfer.items[$0].state == .done }) else { return }
         await backend.finishImport()
     }
@@ -697,6 +702,7 @@ final class FileBrowserModel {
     /// browser held belonged to it.
     func reset() {
         if let transfer {
+            transfer.runEnded = true
             transfer.task?.cancel()
             Self.removeStaged(transfer)
         }
