@@ -40,7 +40,8 @@ final class SystemPasteboard: ClipboardPasteboard {
         else { return nil }
         let html = pasteboard.data(forPasteboardType: UTType.html.identifier, inItemSet: zero)?
             .first.flatMap { String(data: $0, encoding: .utf8) }
-        return ClipboardFrame.Body(plain: plain, html: html)
+        // Markup of an item with no text is dropped: the host's rows for an empty copy take it from there.
+        return ClipboardFrame.Body(plain: plain, html: plain.isEmpty ? nil : html)
     }
 
     private static func text(_ value: Any) -> String? {

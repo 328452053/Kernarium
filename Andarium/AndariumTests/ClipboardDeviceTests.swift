@@ -124,6 +124,19 @@ struct ClipboardDeviceTests {
         #expect(await load([provider(), provider(text: "second"), provider(text: "third")]) == .some(nil))
     }
 
+    @Test func markupOfAnItemWithNoTextIsDropped() async {
+        #expect(await load([provider(text: "", html: "<img src=x>")]) == .some(ClipboardFrame.Body(plain: "")))
+    }
+
+    @Test func markupOfAnEmptyCopyOnThePasteboardIsNotRead() throws {
+        let pasteboard = try privatePasteboard()
+        defer { UIPasteboard.remove(withName: pasteboard.name) }
+        pasteboard.setItems(
+            [[UTType.utf8PlainText.identifier: "", UTType.html.identifier: "<img src=x>"]], options: [:])
+        let read = SystemPasteboard(pasteboard).readText()
+        #expect(read?.html == nil, "the markup of an empty copy was read")
+    }
+
     @Test func theTextOfALoadBelongsToTheLoadAndEndsWithIt() async throws {
         let slow = NSItemProvider()
         slow.registerObject("held" as NSString, visibility: .all)

@@ -61,7 +61,8 @@ final class ClipboardPasteLoad {
         guard !cancelled else { return }
         guard let text else { return finish(nil, done) }
         let html = UTType.html.identifier
-        guard let provider, provider.hasItemConformingToTypeIdentifier(html) else {
+        // Markup of an item with no text is dropped: the host's rows for an empty copy take it from there.
+        guard !text.isEmpty, let provider, provider.hasItemConformingToTypeIdentifier(html) else {
             return finish(ClipboardFrame.Body(plain: text), done)
         }
         heldText = text
