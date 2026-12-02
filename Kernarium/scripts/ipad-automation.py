@@ -3448,16 +3448,22 @@ def recent_reexecs(now):
 
 
 def dump_stacks():
-    """The stacks of all threads, to stderr: faulthandler's, which writes
-    without the interpreter's help (a thread blocked in a system call shows its
-    Python frames), or the interpreter's own where stderr has no descriptor."""
-    try:
-        faulthandler.dump_traceback(file=sys.stderr, all_threads=True)
-        return
-    except (AttributeError, ValueError, OSError):
-        pass
+    """The stacks of all threads, to the log: each frame by file, line and
+    function (a thread blocked in a system call still has its Python frames,
+    and nothing here reads a file). They are written as any line is, which lets
+    the other threads run while a write waits: faulthandler's dump holds the
+    whole process while it writes, so a log that does not take it (a stalled
+    volume, a full pipe) would hold the watchdog that must end the watch."""
+    names = {thread.ident: thread.name for thread in threading.enumerate()}
     for ident, frame in sys._current_frames().items():
-        log(f"thread {ident}:\n" + "".join(traceback.format_stack(frame)).rstrip())
+        frames = []
+        while frame is not None:
+            code = frame.f_code
+            frames.append(f'  File "{code.co_filename}", line {frame.f_lineno}, '
+                          f"in {code.co_name}")
+            frame = frame.f_back
+        log(f"thread {ident} ({names.get(ident, 'unknown')}), most recent call "
+            "first:\n" + "\n".join(frames))
 
 
 class Watchdog(threading.Thread):

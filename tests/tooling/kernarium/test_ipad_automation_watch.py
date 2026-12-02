@@ -4944,8 +4944,64 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(commands[1][1], "-ax")
 
 
+# The report of a stuck loop, made in a process whose log (stderr) is a pipe
+# that nobody reads and that has room for the notice lines and not for the
+# stacks of its many threads. The line printed to stdout is what the process
+# knows when the report is over.
+STACK_REPORTER = """
+import importlib.util, os, sys, threading
+spec = importlib.util.spec_from_file_location("ipad_automation", sys.argv[1])
+a = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(a)
+a.WATCH_DOG_WRITE_WAIT = 0.3
+ready, hold = threading.Barrier(41), threading.Event()
+def deep(depth):
+    if depth:
+        return deep(depth - 1)
+    ready.wait()
+    hold.wait(60)
+for _ in range(40):
+    threading.Thread(target=deep, args=(60,), daemon=True).start()
+ready.wait()
+restarter = a.Restarter(None, None, execute=lambda *what: None,
+                        leave=lambda code: None)
+restarter.report(700, "stuck")
+os.write(1, b"report over, silent=%d\\n" % restarter.silent)
+os._exit(0)
+"""
+
+
 class SafeLogTests(unittest.TestCase):
     """A log on the volume that is stuck does not hold back the watchdog."""
+
+    def test_the_stacks_of_a_stuck_loop_cannot_hold_the_whole_process(self) -> None:
+        # Rule: the stacks are written like any line of the log, which lets
+        # the other threads run while the write waits: a log that takes the
+        # notice and not the stacks leaves the watchdog its bounded step, and
+        # with it the end of the watch. (faulthandler's dump holds the whole
+        # process while its write waits.)
+        reader, writer = os.pipe()
+        self.addCleanup(os.close, reader)
+        os.set_blocking(writer, False)
+        try:
+            while True:
+                os.write(writer, b"x" * 4096)
+        except BlockingIOError:
+            pass
+        os.read(reader, 8192)  # room for the notice lines, not for the stacks
+        os.set_blocking(writer, True)
+        child = subprocess.Popen(
+            [sys.executable, "-c", STACK_REPORTER, str(SCRIPT)],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=writer)
+        os.close(writer)
+        try:
+            output, _ = child.communicate(timeout=20)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.communicate()
+            self.fail("the report of a stuck loop held the whole process while "
+                      "its log did not take the stacks")
+        self.assertEqual(output, b"report over, silent=1\n")
 
     def test_nothing_a_stalled_log_does_holds_back_the_end_or_the_start(self) -> None:
         # Rule: the notice, the stacks and the flush go to the log in a helper
