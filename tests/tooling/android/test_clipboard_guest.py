@@ -25,9 +25,17 @@ MUTANTS = {
 }
 
 
-MONITOR_SCENARIOS = ("reader", "hook", "setup", "release", "coalesced", "off", "on", "switch")
+MONITOR_SCENARIOS = ("reader", "disconnect", "partial-start", "hook", "setup", "release", "coalesced",
+                     "off", "on", "switch")
 MONITOR_MUTANTS = {
-    "reader-close": ("reader", "monitor", "if (!mReaderStarted)", "if (mReaderStarted)"),
+    "reader-close": ("disconnect", "monitor",
+                     "} finally {\n                mEvents.post(() -> reset(this));\n            }\n        }\n\n"
+                     "        private void write()",
+                     "} finally {\n                closeFd(mFd);\n                mEvents.post(() -> reset(this));\n"
+                     "            }\n        }\n\n        private void write()"),
+    "partial-start": ("partial-start", "monitor",
+                      "} catch (RuntimeException | Error failure) {\n                --mIoThreads;",
+                      "} catch (RuntimeException | Error failure) {"),
     "hook": ("hook", "bindings", "mKernariumMonitor.changed(clipboard.userId, token);", ""),
     "setup-read": ("setup", "monitor", "liveEligibility(mUser, mSetupComplete)",
                    "liveEligibility(mUser, readSetup(mUser))"),
@@ -184,6 +192,7 @@ def main() -> int:
             "", monitor.read_text(), flags=re.MULTILINE)
         monitor_source = monitor_source.replace("import java.io.IOException;",
                 "import com.android.server.clipboard.ClipboardPlatformFake.*;\n\nimport java.io.IOException;")
+        monitor_source = monitor_source.replace("new Thread(", "new IoThread(")
         if args.mutant in MONITOR_MUTANTS:
             scenario, instrument, before, after = MONITOR_MUTANTS[args.mutant]
             scenarios = (scenario,)

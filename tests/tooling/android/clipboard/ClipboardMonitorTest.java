@@ -5,6 +5,7 @@ import static com.android.server.clipboard.ClipboardPlatformFake.*;
 import static com.android.server.clipboard.KernariumClipboardWire.*;
 
 import java.io.ByteArrayOutputStream;
+import java.lang.reflect.InvocationTargetException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
@@ -12,6 +13,8 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 
 /** Exercises the production monitor, including its reader and writer, against fake Android services. */
@@ -187,13 +190,81 @@ public final class ClipboardMonitorTest {
                 rig.send(MARK, 1, rig.session, null);
                 rig.take(MARK_ECHO);
                 rig.send(MARK, 1, rig.session, null);
-                rig.waitFor(() -> fd.closedBy != null, "reader did not close after replay reset");
-                check(fd.closedBy.endsWith("-reader"), "reader did not own descriptor close after callback reset");
+                rig.waitFor(() -> fd.closes != 0, "descriptor not closed after replay reset");
                 fd.reader.join(1500);
                 check(!fd.reader.isAlive(), "reader survived callback reset");
+                check(fd.closes == 1 && fd.ioAfterClose == 0, "replay reset violated descriptor lifetime");
             }
         }
         System.out.println("PASS monitor reader releases descriptor across replay reconnects");
+    }
+
+    private static void disconnect() throws Exception {
+        try (Rig rig = new Rig(true, false)) {
+            rig.connect();
+            FileDescriptor fd = rig.stream;
+            fd.pauseAfterWritePoll = true;
+            rig.send(MARK, 1, rig.session, null);
+            rig.waitFor(() -> fd.writerSampled.getCount() == 0, "writer did not sample a valid descriptor");
+            int closesBeforeWriterResumed;
+            try {
+                rig.send(MARK, 1, rig.session, null);
+                rig.waitFor(() -> !fd.reader.isAlive(), "reader did not exit during disconnect");
+                closesBeforeWriterResumed = fd.closes;
+            } finally {
+                fd.resumeWriter.countDown();
+            }
+            rig.waitFor(() -> fd.closes != 0 && (fd.writesAfterShutdown != 0 || fd.ioAfterClose != 0),
+                    "resumed writer did not finish its pending send");
+            check(fd.ioAfterClose == 0, "writer called I/O on a closed descriptor");
+            check(closesBeforeWriterResumed == 0 && fd.closes == 1,
+                    "descriptor was not closed exactly once after the writer resumed");
+        }
+        System.out.println("PASS monitor disconnect keeps descriptor alive for the paused writer and closes once");
+    }
+
+    private static void partialStart() throws Exception {
+        Class<?> type = Class.forName(KernariumClipboardMonitor.class.getName() + "$Connection");
+        var constructor = type.getDeclaredConstructor(KernariumClipboardMonitor.class, FileDescriptor.class,
+                long.class);
+        var start = type.getDeclaredMethod("startIo", Runnable.class, String.class);
+        var close = type.getDeclaredMethod("close");
+        constructor.setAccessible(true);
+        start.setAccessible(true);
+        close.setAccessible(true);
+        try (Rig rig = new Rig(false, false)) {
+            // Exercise the same registration path with either I/O thread as the only survivor.
+            for (String survivor : List.of("reader", "writer")) {
+                FileDescriptor fd = Os.socket(0, 0, 0);
+                Object connection = constructor.newInstance(rig.monitor, fd, 1L);
+                CountDownLatch resume = new CountDownLatch(1);
+                start.invoke(connection, (Runnable) () -> {
+                    try {
+                        check(resume.await(5, TimeUnit.SECONDS), "partial start survivor was not released");
+                    } catch (InterruptedException e) {
+                        throw new AssertionError(e);
+                    }
+                }, survivor);
+                IoThread.failStart = survivor.equals("reader") ? "writer" : "reader";
+                try {
+                    try {
+                        start.invoke(connection, (Runnable) () -> {}, IoThread.failStart);
+                        throw new AssertionError("injected thread start unexpectedly succeeded");
+                    } catch (InvocationTargetException e) {
+                        check(e.getCause() instanceof IllegalStateException, "wrong thread start failure");
+                    }
+                    close.invoke(connection);
+                    check(fd.shut && fd.closes == 0, "partial start closed before the survivor finished");
+                } finally {
+                    IoThread.failStart = null;
+                    resume.countDown();
+                }
+                rig.waitFor(() -> fd.closes != 0, "partial start descriptor did not close");
+                close.invoke(connection);
+                check(fd.closes == 1, "partial start closed more than once");
+            }
+        }
+        System.out.println("PASS monitor closes exactly once after either partial I/O thread start");
     }
 
     private static void hook() throws Exception {
@@ -333,6 +404,8 @@ public final class ClipboardMonitorTest {
         try {
             switch (args[0]) {
                 case "reader" -> reader();
+                case "disconnect" -> disconnect();
+                case "partial-start" -> partialStart();
                 case "hook" -> hook();
                 case "setup" -> setup();
                 case "release" -> release(true);

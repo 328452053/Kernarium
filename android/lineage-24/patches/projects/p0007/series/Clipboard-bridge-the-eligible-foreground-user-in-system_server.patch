@@ -8,9 +8,9 @@ Subject: [PATCH] Clipboard: bridge the eligible foreground user in
  .../clipboardoverlay/ClipboardListener.java   |   5 +-
  .../server/clipboard/ClipboardService.java    |  70 +-
  .../KernariumClipboardEligibility.java        |  39 +
- .../clipboard/KernariumClipboardMonitor.java  | 816 ++++++++++++++++++
- .../clipboard/KernariumClipboardWire.java     | 195 +++++
- 5 files changed, 1121 insertions(+), 4 deletions(-)
+ .../clipboard/KernariumClipboardMonitor.java  | 837 ++++++++++++++++++
+ .../clipboard/KernariumClipboardWire.java     | 195 ++++
+ 5 files changed, 1142 insertions(+), 4 deletions(-)
  create mode 100644 services/core/java/com/android/server/clipboard/KernariumClipboardEligibility.java
  create mode 100644 services/core/java/com/android/server/clipboard/KernariumClipboardMonitor.java
  create mode 100644 services/core/java/com/android/server/clipboard/KernariumClipboardWire.java
@@ -230,10 +230,10 @@ index 0000000000000000000000000000000000000000..c2ace1bff74a719c87a4afc179467d97
 +}
 diff --git a/services/core/java/com/android/server/clipboard/KernariumClipboardMonitor.java b/services/core/java/com/android/server/clipboard/KernariumClipboardMonitor.java
 new file mode 100644
-index 0000000000000000000000000000000000000000..f6470c9d443aae53617bfa4f3c0ee0fccb329876
+index 0000000000000000000000000000000000000000..1a1c10c964134154349acf58b9eda2aacab0d7c7
 --- /dev/null
 +++ b/services/core/java/com/android/server/clipboard/KernariumClipboardMonitor.java
-@@ -0,0 +1,816 @@
+@@ -0,0 +1,837 @@
 +// SPDX-License-Identifier: Apache-2.0
 +package com.android.server.clipboard;
 +
@@ -836,7 +836,7 @@ index 0000000000000000000000000000000000000000..f6470c9d443aae53617bfa4f3c0ee0fc
 +        private final FileDescriptor mFd;
 +        private final ArrayDeque<Pending> mOut = new ArrayDeque<>();
 +        private volatile boolean mClosed;
-+        private boolean mReaderStarted;
++        private int mIoThreads;
 +        private Frame mClosing;
 +
 +        Connection(FileDescriptor fd, long epoch) {
@@ -845,9 +845,30 @@ index 0000000000000000000000000000000000000000..f6470c9d443aae53617bfa4f3c0ee0fc
 +        }
 +
 +        void start() {
-+            new Thread(this::read, TAG + "-reader").start();
-+            mReaderStarted = true;
-+            new Thread(this::write, TAG + "-writer").start();
++            startIo(this::read, TAG + "-reader");
++            startIo(this::write, TAG + "-writer");
++        }
++
++        private synchronized void startIo(Runnable action, String name) {
++            ++mIoThreads;
++            try {
++                new Thread(() -> {
++                    try {
++                        action.run();
++                    } finally {
++                        ioFinished();
++                    }
++                }, name).start();
++            } catch (RuntimeException | Error failure) {
++                --mIoThreads;
++                throw failure;
++            }
++        }
++
++        private synchronized void ioFinished() {
++            if (--mIoThreads == 0 && mClosed) {
++                closeFd(mFd);
++            }
 +        }
 +
 +        // Q-report and Q-control.
@@ -918,20 +939,21 @@ index 0000000000000000000000000000000000000000..f6470c9d443aae53617bfa4f3c0ee0fc
 +            mOut.clear();
 +        }
 +
-+        void close() {
-+            synchronized (this) {
-+                mClosed = true;
-+                clearQueue();
-+                notifyAll();
++        synchronized void close() {
++            if (mClosed) {
++                return;
 +            }
-+            // Wake pending poll/read/write before releasing the descriptor.
++            mClosed = true;
++            clearQueue();
++            notifyAll();
++            // Shut down under the connection lock so the last I/O thread cannot
++            // release the descriptor until shutdown has finished waking its peer.
 +            try {
 +                Os.shutdown(mFd, OsConstants.SHUT_RDWR);
 +            } catch (ErrnoException ignored) {
 +                // The other end may already be gone.
 +            }
-+            // The reader owns the descriptor once started, including across callbacks.
-+            if (!mReaderStarted) {
++            if (mIoThreads == 0) {
 +                closeFd(mFd);
 +            }
 +        }
@@ -970,7 +992,6 @@ index 0000000000000000000000000000000000000000..f6470c9d443aae53617bfa4f3c0ee0fc
 +            } catch (IOException | ErrnoException | InterruptedException ignored) {
 +                // G16/G17 below.
 +            } finally {
-+                closeFd(mFd);
 +                mEvents.post(() -> reset(this));
 +            }
 +        }

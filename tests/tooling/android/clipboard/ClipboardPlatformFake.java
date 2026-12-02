@@ -8,7 +8,9 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.PriorityQueue;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 /** The Android API surface used by the real monitor, with a manual clock and a stream per fd. */
@@ -208,14 +210,53 @@ final class ClipboardPlatformFake {
     public static final class UnixSocketAddress {
         public static UnixSocketAddress createFileSystem(String path) { return new UnixSocketAddress(); }
     }
+    public static final class IoThread extends Thread {
+        static String failStart;
+
+        public IoThread(Runnable action, String name) { super(action, name); }
+
+        @Override
+        public synchronized void start() {
+            if (getName().equals(failStart)) {
+                throw new IllegalStateException("injected thread start failure");
+            }
+            super.start();
+        }
+    }
+
     public static final class FileDescriptor {
         final ArrayDeque<Byte> fromHost = new ArrayDeque<>();
         private final ByteArrayOutputStream toHost = new ByteArrayOutputStream();
+        final CountDownLatch writerSampled = new CountDownLatch(1);
+        final CountDownLatch resumeWriter = new CountDownLatch(1);
+        volatile boolean pauseAfterWritePoll;
+        boolean writePolled;
         boolean shut;
         volatile String closedBy;
+        volatile int closes;
+        volatile int ioAfterClose;
+        volatile int writesAfterShutdown;
         volatile Thread reader;
         volatile int firstReadTimeout = Integer.MIN_VALUE;
-        public boolean valid() { return closedBy == null; }
+
+        public boolean valid() {
+            boolean valid = closedBy == null;
+            if (Thread.currentThread().getName().endsWith("-writer") && writePolled) {
+                writePolled = false;
+                if (pauseAfterWritePoll) {
+                    pauseAfterWritePoll = false;
+                    writerSampled.countDown();
+                    try {
+                        if (!resumeWriter.await(5, TimeUnit.SECONDS)) {
+                            throw new AssertionError("paused writer was not released");
+                        }
+                    } catch (InterruptedException e) {
+                        throw new AssertionError(e);
+                    }
+                }
+            }
+            return valid;
+        }
 
         synchronized void send(byte[] bytes) {
             for (byte value : bytes) {
@@ -264,9 +305,8 @@ final class ClipboardPlatformFake {
         }
         public static void close(FileDescriptor fd) throws ErrnoException {
             synchronized (fd) {
-                if (fd.valid()) {
-                    fd.closedBy = Thread.currentThread().getName();
-                }
+                ++fd.closes;
+                fd.closedBy = Thread.currentThread().getName();
                 // Closing an fd is not a wakeup for poll on an invalid descriptor.
             }
         }
@@ -274,15 +314,17 @@ final class ClipboardPlatformFake {
             StructPollfd poll = fds[0];
             FileDescriptor fd = poll.fd;
             synchronized (fd) {
+                if (fd.closedBy != null) {
+                    ++fd.ioAfterClose;
+                    throw new AssertionError("poll received a closed descriptor");
+                }
                 if (poll.events == OsConstants.POLLOUT) {
+                    fd.writePolled = true;
                     return 1;
                 }
                 if (fd.reader == null) {
                     fd.firstReadTimeout = timeout;
                     fd.reader = Thread.currentThread();
-                }
-                if (timeout < 0 && !fd.valid()) {
-                    throw new AssertionError("idle poll received a closed descriptor");
                 }
                 if (fd.fromHost.isEmpty() && !fd.shut) {
                     try {
@@ -296,6 +338,10 @@ final class ClipboardPlatformFake {
         }
         public static int read(FileDescriptor fd, byte[] bytes, int offset, int count) throws ErrnoException {
             synchronized (fd) {
+                if (fd.closedBy != null) {
+                    ++fd.ioAfterClose;
+                    throw new AssertionError("read received a closed descriptor");
+                }
                 int got = Math.min(count, fd.fromHost.size());
                 for (int index = 0; index < got; ++index) {
                     bytes[offset + index] = fd.fromHost.remove();
@@ -309,7 +355,12 @@ final class ClipboardPlatformFake {
         public static int sendto(FileDescriptor fd, byte[] bytes, int offset, int count, int flags, Object address)
                 throws IOException {
             synchronized (fd) {
+                if (fd.closedBy != null) {
+                    ++fd.ioAfterClose;
+                    throw new AssertionError("send received a closed descriptor");
+                }
                 if (fd.shut) {
+                    ++fd.writesAfterShutdown;
                     throw new IOException("shutdown");
                 }
                 fd.toHost.write(bytes, offset, count);
