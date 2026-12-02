@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Wed, 2 Dec 2026 06:54:00 +0000
+Date: Wed, 2 Dec 2026 07:59:40 +0000
 Subject: [PATCH] zygote: start the secondary zygote when a package needs it
 
 init started the secondary zygote at every boot, although a device with
@@ -20,7 +20,11 @@ to the zygote connect timeout (scaled by the hardware timeout
 multiplier). The wait ends in a failed start, never a hang: the query
 for the zygote's ABIs has a read timeout, a zygote that does not
 answer is asked for again, and init is asked again every second,
-which also recovers a start that init failed to make.
+which also recovers a start that init failed to make. The timeouts are
+worked out when they are used, not in a static initializer: Build's
+initializer calls Process.is64Bit() before it assigns
+HW_TIMEOUT_MULTIPLIER, and the first use of Process creates this class,
+so a static here reads 0 and every wait ends at once.
 
 A secondary zygote that is connected for the first time is sent what
 the primary zygote was given at boot or since: the USAP pool setting,
@@ -34,16 +38,16 @@ package.
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
- core/java/android/os/ZygoteProcess.java       | 356 +++++++++++++++++-
+ core/java/android/os/ZygoteProcess.java       | 362 +++++++++++++++++-
  .../com/android/internal/os/ZygoteInit.java   |   2 +-
  .../java/com/android/server/SystemServer.java |  26 +-
- 3 files changed, 355 insertions(+), 29 deletions(-)
+ 3 files changed, 361 insertions(+), 29 deletions(-)
 
 diff --git a/core/java/android/os/ZygoteProcess.java b/core/java/android/os/ZygoteProcess.java
-index 7d4f78b7fb1256c622455163d9612be19127928e..c2e9a38296a89c52a144daa04694f0cf625adcf2 100644
+index 7d4f78b7fb1256c622455163d9612be19127928e..c0ef0b6af80f9ca5d2ca79b32cbb27d685e42da6 100644
 --- a/core/java/android/os/ZygoteProcess.java
 +++ b/core/java/android/os/ZygoteProcess.java
-@@ -84,6 +84,36 @@ public class ZygoteProcess implements IZygoteProcess {
+@@ -84,6 +84,42 @@ public class ZygoteProcess implements IZygoteProcess {
  
      private static final String LOG_TAG = "ZygoteProcess";
  
@@ -62,10 +66,20 @@ index 7d4f78b7fb1256c622455163d9612be19127928e..c2e9a38296a89c52a144daa04694f0cf
 +
 +    /**
 +     * How long a start that needs the on-demand secondary zygote waits for it, which is how long
-+     * a start waits for any zygote to listen.
++     * a start waits for any zygote to listen, and how long that zygote may take to accept its
++     * pending settings.
++     *
++     * <p>These are computed when used, not in a static initializer: {@code Build}'s initializer
++     * calls {@code Process.is64Bit()} before it sets {@code HW_TIMEOUT_MULTIPLIER}, the first use
++     * of {@code Process} creates this class, and a static initializer here would then read 0.
 +     */
-+    private static final int SECONDARY_ZYGOTE_TIMEOUT_MS =
-+            ZYGOTE_CONNECT_TIMEOUT_MS * Build.HW_TIMEOUT_MULTIPLIER;
++    private static long secondaryZygoteTimeoutMs() {
++        return (long) ZYGOTE_CONNECT_TIMEOUT_MS * Math.max(1, Build.HW_TIMEOUT_MULTIPLIER);
++    }
++
++    private static int secondaryZygoteSettingsTimeoutMs() {
++        return 10000 * Math.max(1, Build.HW_TIMEOUT_MULTIPLIER);
++    }
 +
 +    /** How often a start looks again while another thread brings the secondary zygote up. */
 +    private static final int SECONDARY_ZYGOTE_POLL_MS = 20;
@@ -73,14 +87,10 @@ index 7d4f78b7fb1256c622455163d9612be19127928e..c2e9a38296a89c52a144daa04694f0cf
 +    /** How often init is asked again for a secondary zygote that has not come up. */
 +    private static final int SECONDARY_ZYGOTE_REQUEST_INTERVAL_MS = 1000;
 +
-+    /** How long a freshly started secondary zygote may take to accept its pending settings. */
-+    private static final int SECONDARY_ZYGOTE_SETTINGS_TIMEOUT_MS =
-+            10000 * Build.HW_TIMEOUT_MULTIPLIER;
-+
      /**
       * The name of the socket used to communicate with the primary zygote.
       */
-@@ -185,9 +215,21 @@ public class ZygoteProcess implements IZygoteProcess {
+@@ -185,9 +221,21 @@ public class ZygoteProcess implements IZygoteProcess {
          static ZygoteState connect(@NonNull LocalSocketAddress zygoteSocketAddress,
                  @Nullable LocalSocketAddress usapSocketAddress)
                  throws IOException {
@@ -102,7 +112,7 @@ index 7d4f78b7fb1256c622455163d9612be19127928e..c2e9a38296a89c52a144daa04694f0cf
              final LocalSocket zygoteSessionSocket = new LocalSocket();
  
              if (zygoteSocketAddress == null) {
-@@ -196,11 +238,18 @@ public class ZygoteProcess implements IZygoteProcess {
+@@ -196,11 +244,18 @@ public class ZygoteProcess implements IZygoteProcess {
  
              try {
                  zygoteSessionSocket.connect(zygoteSocketAddress);
@@ -121,7 +131,7 @@ index 7d4f78b7fb1256c622455163d9612be19127928e..c2e9a38296a89c52a144daa04694f0cf
              } catch (IOException ex) {
                  try {
                      zygoteSessionSocket.close();
-@@ -211,7 +260,7 @@ public class ZygoteProcess implements IZygoteProcess {
+@@ -211,7 +266,7 @@ public class ZygoteProcess implements IZygoteProcess {
  
              return new ZygoteState(zygoteSocketAddress, usapSocketAddress,
                                     zygoteSessionSocket, zygoteInputStream, zygoteOutputWriter,
@@ -130,7 +140,7 @@ index 7d4f78b7fb1256c622455163d9612be19127928e..c2e9a38296a89c52a144daa04694f0cf
          }
  
          LocalSocket getUsapSessionSocket() throws IOException {
-@@ -272,7 +321,22 @@ public class ZygoteProcess implements IZygoteProcess {
+@@ -272,7 +327,22 @@ public class ZygoteProcess implements IZygoteProcess {
      /**
       * The state of the connection to the secondary zygote.
       */
@@ -154,7 +164,7 @@ index 7d4f78b7fb1256c622455163d9612be19127928e..c2e9a38296a89c52a144daa04694f0cf
  
      /**
       * If this Zygote supports the creation and maintenance of a USAP pool.
-@@ -780,12 +844,27 @@ public class ZygoteProcess implements IZygoteProcess {
+@@ -780,12 +850,27 @@ public class ZygoteProcess implements IZygoteProcess {
          deliQueueSb.append(useDeliQueue);
          argsForZygote.add(deliQueueSb.toString());
  
@@ -164,7 +174,7 @@ index 7d4f78b7fb1256c622455163d9612be19127928e..c2e9a38296a89c52a144daa04694f0cf
 -            return zygoteSendArgsAndGetResult(openZygoteSocketIfNeeded(abi),
 -                                              zygotePolicyFlags,
 -                                              argsForZygote);
-+        final long deadline = SystemClock.elapsedRealtime() + SECONDARY_ZYGOTE_TIMEOUT_MS;
++        final long deadline = SystemClock.elapsedRealtime() + secondaryZygoteTimeoutMs();
 +        while (true) {
 +            // Waits for a secondary zygote that init has not started yet, without mLock, which
 +            // starts for the primary zygote need.
@@ -188,7 +198,7 @@ index 7d4f78b7fb1256c622455163d9612be19127928e..c2e9a38296a89c52a144daa04694f0cf
          }
      }
  
-@@ -841,6 +920,7 @@ public class ZygoteProcess implements IZygoteProcess {
+@@ -841,6 +926,7 @@ public class ZygoteProcess implements IZygoteProcess {
       */
      public void establishZygoteConnectionForAbi(String abi) {
          try {
@@ -196,7 +206,7 @@ index 7d4f78b7fb1256c622455163d9612be19127928e..c2e9a38296a89c52a144daa04694f0cf
              synchronized(mLock) {
                  openZygoteSocketIfNeeded(abi);
              }
-@@ -854,6 +934,7 @@ public class ZygoteProcess implements IZygoteProcess {
+@@ -854,6 +940,7 @@ public class ZygoteProcess implements IZygoteProcess {
       */
      public int getZygotePid(String abi) {
          try {
@@ -204,7 +214,7 @@ index 7d4f78b7fb1256c622455163d9612be19127928e..c2e9a38296a89c52a144daa04694f0cf
              synchronized (mLock) {
                  ZygoteState state = openZygoteSocketIfNeeded(abi);
  
-@@ -882,12 +963,25 @@ public class ZygoteProcess implements IZygoteProcess {
+@@ -882,12 +969,25 @@ public class ZygoteProcess implements IZygoteProcess {
       * Notify the Zygote processes that boot completed.
       */
      public void bootCompleted() {
@@ -236,7 +246,7 @@ index 7d4f78b7fb1256c622455163d9612be19127928e..c2e9a38296a89c52a144daa04694f0cf
          }
      }
  
-@@ -895,15 +989,206 @@ public class ZygoteProcess implements IZygoteProcess {
+@@ -895,15 +995,206 @@ public class ZygoteProcess implements IZygoteProcess {
          try {
              synchronized (mLock) {
                  ZygoteState state = openZygoteSocketIfNeeded(abi);
@@ -324,7 +334,7 @@ index 7d4f78b7fb1256c622455163d9612be19127928e..c2e9a38296a89c52a144daa04694f0cf
 +    }
 +
 +    private void prepareSecondaryZygote(String abi) throws ZygoteStartFailedEx {
-+        prepareSecondaryZygote(abi, SystemClock.elapsedRealtime() + SECONDARY_ZYGOTE_TIMEOUT_MS);
++        prepareSecondaryZygote(abi, SystemClock.elapsedRealtime() + secondaryZygoteTimeoutMs());
 +    }
 +
 +    /**
@@ -426,7 +436,7 @@ index 7d4f78b7fb1256c622455163d9612be19127928e..c2e9a38296a89c52a144daa04694f0cf
 +     */
 +    @GuardedBy("mLock")
 +    private void initializeSecondaryZygote(ZygoteState state) throws IOException {
-+        state.mZygoteSessionSocket.setSoTimeout(SECONDARY_ZYGOTE_SETTINGS_TIMEOUT_MS);
++        state.mZygoteSessionSocket.setSoTimeout(secondaryZygoteSettingsTimeoutMs());
 +        try {
 +            state.mZygoteOutputWriter.write("1\n--usap-pool-enabled=" + mUsapPoolEnabled + "\n");
 +            state.mZygoteOutputWriter.flush();
@@ -446,7 +456,7 @@ index 7d4f78b7fb1256c622455163d9612be19127928e..c2e9a38296a89c52a144daa04694f0cf
      /**
       * Push hidden API deny-listing exemptions into the zygote process(es).
       *
-@@ -917,7 +1202,7 @@ public class ZygoteProcess implements IZygoteProcess {
+@@ -917,7 +1208,7 @@ public class ZygoteProcess implements IZygoteProcess {
          synchronized (mLock) {
              mApiDenylistExemptions = exemptions;
              boolean ok = maybeSetApiDenylistExemptions(primaryZygoteState, true);
@@ -455,7 +465,7 @@ index 7d4f78b7fb1256c622455163d9612be19127928e..c2e9a38296a89c52a144daa04694f0cf
                  ok = maybeSetApiDenylistExemptions(secondaryZygoteState, true);
              }
              return ok;
-@@ -1052,10 +1337,15 @@ public class ZygoteProcess implements IZygoteProcess {
+@@ -1052,10 +1343,15 @@ public class ZygoteProcess implements IZygoteProcess {
  
      /**
       * Creates a ZygoteState for the secondary zygote if it doesn't exist or has been disconnected.
@@ -471,7 +481,7 @@ index 7d4f78b7fb1256c622455163d9612be19127928e..c2e9a38296a89c52a144daa04694f0cf
              secondaryZygoteState =
                      ZygoteState.connect(mZygoteSecondarySocketAddress,
                              mUsapPoolSecondarySocketAddress);
-@@ -1109,6 +1399,7 @@ public class ZygoteProcess implements IZygoteProcess {
+@@ -1109,6 +1405,7 @@ public class ZygoteProcess implements IZygoteProcess {
      @Override
      public boolean preloadApp(ApplicationInfo appInfo, String abi)
              throws ZygoteStartFailedEx, IOException {
@@ -479,7 +489,7 @@ index 7d4f78b7fb1256c622455163d9612be19127928e..c2e9a38296a89c52a144daa04694f0cf
          synchronized (mLock) {
              int ret;
              ZygoteState state = openZygoteSocketIfNeeded(abi);
-@@ -1149,8 +1440,27 @@ public class ZygoteProcess implements IZygoteProcess {
+@@ -1149,8 +1446,27 @@ public class ZygoteProcess implements IZygoteProcess {
       * or due to a previous call to {@code preloadDefault}. Note that this call is synchronous.
       */
      public boolean preloadDefault(String abi) throws ZygoteStartFailedEx, IOException {
@@ -488,7 +498,7 @@ index 7d4f78b7fb1256c622455163d9612be19127928e..c2e9a38296a89c52a144daa04694f0cf
 +            // from it, on a connection that is not yet in use and without holding mLock.
 +            // Returns false when a start brought it up first.
 +            return bringUpSecondaryZygote(
-+                    SystemClock.elapsedRealtime() + SECONDARY_ZYGOTE_TIMEOUT_MS, true);
++                    SystemClock.elapsedRealtime() + secondaryZygoteTimeoutMs(), true);
 +        }
          synchronized (mLock) {
 -            ZygoteState state = openZygoteSocketIfNeeded(abi);
@@ -508,7 +518,7 @@ index 7d4f78b7fb1256c622455163d9612be19127928e..c2e9a38296a89c52a144daa04694f0cf
              // Each query starts with the argument count (1 in this case)
              state.mZygoteOutputWriter.write("1");
              state.mZygoteOutputWriter.newLine();
-@@ -1159,6 +1469,10 @@ public class ZygoteProcess implements IZygoteProcess {
+@@ -1159,6 +1475,10 @@ public class ZygoteProcess implements IZygoteProcess {
              state.mZygoteOutputWriter.flush();
  
              return (state.mZygoteInputStream.readInt() == 0);
@@ -519,7 +529,7 @@ index 7d4f78b7fb1256c622455163d9612be19127928e..c2e9a38296a89c52a144daa04694f0cf
          }
      }
  
-@@ -1235,7 +1549,9 @@ public class ZygoteProcess implements IZygoteProcess {
+@@ -1235,7 +1555,9 @@ public class ZygoteProcess implements IZygoteProcess {
                  return;
              }
  

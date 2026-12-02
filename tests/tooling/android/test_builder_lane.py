@@ -9009,7 +9009,7 @@ def on_demand_zygote_problems(zygote: str, webview: str, init: str, init_patch: 
         "the request to init": (zygote, 'SystemProperties.set(SECONDARY_ZYGOTE_START_PROPERTY, "1")'),
         "the wait that holds no lock": (zygote, "SystemClock.sleep(SECONDARY_ZYGOTE_POLL_MS)"),
         "the one thread that brings the zygote up": (zygote, "claimed = !mSecondaryBusy;"),
-        "the bound of the wait": (zygote, "ZYGOTE_CONNECT_TIMEOUT_MS * Build.HW_TIMEOUT_MULTIPLIER"),
+        "the bound of the wait": (zygote, "ZYGOTE_CONNECT_TIMEOUT_MS * Math.max(1, Build.HW_TIMEOUT_MULTIPLIER)"),
         "the read timeout of the query for the ABIs": (zygote, "zygoteSessionSocket.setSoTimeout(readTimeoutMs)"),
         "the connection that never waits for init under the lock": (
             zygote, 'throw new IOException("The secondary zygote is not running");'),
@@ -9040,6 +9040,11 @@ def on_demand_zygote_problems(zygote: str, webview: str, init: str, init_patch: 
             init_patch, "+on zygote-start && property:ro.zygote=zygote32_64\n     start zygote_secondary"),
     }
     problems = [f"the topics lack {what}" for what, (text, needle) in required.items() if needle not in text]
+    # Build's initializer calls Process.is64Bit() before it assigns HW_TIMEOUT_MULTIPLIER, and Process creates
+    # ZygoteProcess, so a static initializer here reads 0 and every wait ends at once.
+    if re.search(r"static\s+final\s+\w+\s+\w+\s*=[^;{}()]*Build\.HW_TIMEOUT_MULTIPLIER", zygote):
+        problems.append("a static initializer of ZygoteProcess reads Build.HW_TIMEOUT_MULTIPLIER while Build is "
+                        "still initializing, which is 0")
     for name in ("sys.zygote_secondary.on_demand", "sys.zygote_secondary.start"):
         if name not in zygote or name not in init:
             problems.append(f"system_server and init do not both name {name}")
@@ -9074,6 +9079,9 @@ def verify_on_demand_zygote_topics(android_root: Path) -> None:
          (zygote, webview.replace("Process.ZYGOTE_PROCESS.isSecondaryZygoteReady()", "true"), init, init_patch)),
         ("a relro file made twice for one provider",
          (zygote, webview.replace("key.equals(mSecondaryRelroProvider)", "false"), init, init_patch)),
+        ("a timeout read in a static initializer",
+         (zygote + "\nprivate static final int WAIT_MS =\n        ZYGOTE_CONNECT_TIMEOUT_MS * Build.HW_TIMEOUT_MULTIPLIER;\n",
+          webview, init, init_patch)),
         ("a zygote that init starts at boot", (zygote, webview, init.replace("disabled", ""), init_patch)),
         ("a request that init never resets",
          (zygote, webview, init.replace("setprop sys.zygote_secondary.start 0", ""), init_patch)),
