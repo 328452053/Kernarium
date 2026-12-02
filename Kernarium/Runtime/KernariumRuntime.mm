@@ -23,6 +23,7 @@
 #include "KernariumRestartLoop.hpp"
 #include "KernariumSettle.hpp"
 #include "KernariumStatistics.hpp"
+#include "KernariumStylus.hpp"
 #include "KernariumVcpuQos.hpp"
 #include "guest_end.hpp"
 #if KERNARIUM_AUTOMATION_HARNESS
@@ -202,6 +203,9 @@ std::mutex activeInputMutex;
 uml::input::virtio::InProcessInputService* activeTouchscreen;
 uml::input::virtio::Touchscreen touchscreenContacts;
 uml::input::virtio::InProcessInputService* activeKeyboard;
+/* The guest's stylus, for a run whose request asked for it (null otherwise).
+ * Its encoder keeps no state. */
+uml::input::virtio::InProcessInputService* activeStylus;
 /* The way into the running guest's vsock device. Callers copy the pointer and
  * open their stream without the mutex, which an open can hold for seconds. */
 std::mutex activeVsockMutex;
@@ -1002,12 +1006,14 @@ class ActiveInputRegistration final {
 public:
     ActiveInputRegistration(
         uml::input::virtio::InProcessInputService& touchscreen,
-        uml::input::virtio::InProcessInputService& keyboard)
+        uml::input::virtio::InProcessInputService& keyboard,
+        uml::input::virtio::InProcessInputService* stylus)
     {
         std::lock_guard lock(activeInputMutex);
         touchscreenContacts = {};
         activeTouchscreen = &touchscreen;
         activeKeyboard = &keyboard;
+        activeStylus = stylus;
     }
 
     ~ActiveInputRegistration()
@@ -1015,6 +1021,7 @@ public:
         std::lock_guard lock(activeInputMutex);
         activeTouchscreen = nullptr;
         activeKeyboard = nullptr;
+        activeStylus = nullptr;
     }
 
     ActiveInputRegistration(const ActiveInputRegistration&) = delete;
@@ -1586,6 +1593,8 @@ struct GuestRequest final {
     /* The host features an Android guest is told, the known bits of the boot
      * request's android_host_features; a Linux guest ignores them. */
     std::uint32_t hostFeatures {};
+    /* The boot request asked for the guest's stylus (stylus). */
+    bool stylus {};
 #if KERNARIUM_RUNTIME_ANDROID_GUEST
     /* The boot request asked for a launch without the ahead-of-time component
      * (android_aot_disabled): the release is not stated to the emulator. */
@@ -1968,6 +1977,9 @@ private:
         std::unique_ptr<uml::input::virtio::InProcessInputService>
             hardwarePointer;
 #endif
+        /* The stylus, when the request asked for it: the last Virtio device of
+         * the boot, in either guest flavour. */
+        std::unique_ptr<uml::input::virtio::InProcessInputService> stylus;
         std::optional<ConsoleBridge> console;
         std::vector<std::string> arguments;
         std::vector<const char*> pointers;
@@ -2179,6 +2191,16 @@ private:
             }
         }
 #endif
+        /* The stylus comes after every other device, so that no other device's
+         * index moves, and is found by name like the devices before it. */
+        if (request_.stylus) {
+            boot->stylus =
+                std::make_unique<uml::input::virtio::InProcessInputService>(
+                    uml::input::virtio::DeviceKind::stylus);
+            arguments.emplace_back(uml::gpu::virtioDeviceArgument(
+                boot->stylus->takeConnectionName(),
+                uml::input::virtio::protocol::deviceId));
+        }
 #if KERNARIUM_RUNTIME_ANDROID_GUEST
         /* The release's read-only system disk and the instance's data disk are
          * the guest's only block devices. The selected ramdisk is exposed from
@@ -2247,7 +2269,8 @@ private:
             boot->pointers.push_back(argument.c_str());
         requireKernelCommandLineFits(boot->pointers);
         boot->consoleRegistration.emplace(*boot->console);
-        boot->inputRegistration.emplace(*boot->touchscreen, *boot->keyboard);
+        boot->inputRegistration.emplace(
+            *boot->touchscreen, *boot->keyboard, boot->stylus.get());
         boot->vsockRegistration.emplace(boot->vsock->endpoint);
 #if KERNARIUM_RUNTIME_ANDROID_GUEST
         boot->gnssRegistration.emplace(boot->gnss->endpoint);
@@ -2583,6 +2606,7 @@ int runtimeRun(
                 request.jitCacheBudget =
                     readyJitCacheBudget(guestMemoryMiB, guestProcessorCount);
         }
+        request.stylus = kernarium::stylus::requested(*boot);
 #if KERNARIUM_RUNTIME_ANDROID_GUEST
         /* A bit the runtime has no row for is dropped, because a feature
          * never fails a boot: the guest finds the others and not that one. */
@@ -3135,6 +3159,21 @@ void runtimeSendTouch(
         const auto report = touchscreenContacts.touch(slot, x, y, pressed != 0);
         activeTouchscreen->send(report.span());
     }
+}
+
+void runtimeSendStylus(const kernarium_runtime_stylus_sample* sample)
+{
+    const auto converted = kernarium::stylus::sampleOf(sample);
+    if (!converted)
+        return;
+    const auto report = uml::input::virtio::encodeStylus(*converted);
+    if (!report)
+        return;
+    /* No wake: a stylus, like a touch, never wakes a guest that suspended
+     * itself. */
+    std::lock_guard lock(activeInputMutex);
+    if (activeStylus != nullptr)
+        activeStylus->send(report->span());
 }
 
 void runtimeCancelTouch(uint32_t slot)
@@ -3908,6 +3947,7 @@ const kernarium_runtime_api runtimeApi {
     .read_gpu_waiters = runtimeReadGpuWaiters,
     .set_audio_cushion = runtimeSetAudioCushion,
     .audio_cushion_command = runtimeAudioCushionCommand,
+    .send_stylus = runtimeSendStylus,
 };
 
 } // namespace

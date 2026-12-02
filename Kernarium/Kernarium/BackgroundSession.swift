@@ -100,6 +100,10 @@ final class BackgroundSession: ObservableObject {
     private var inForeground = true
     /// Resumes of a quiesced guest that have started and not returned.
     private var resumesInFlight = 0
+    /// A quiesced guest is being resumed: its input does not run yet.
+    var isResumingGuest: Bool { resumesInFlight > 0 }
+    /// Runs on the main actor whenever a resume starts or returns.
+    var resumeDidChange: (@MainActor () -> Void)?
     /// Set when this launch follows a process that ended in the background,
     /// until the user dismisses it.
     @Published private(set) var restart: GuestRestart?
@@ -138,6 +142,7 @@ final class BackgroundSession: ObservableObject {
     /// A quiesced guest is being resumed.
     func guestResumeStarted() {
         resumesInFlight += 1
+        resumeDidChange?()
     }
 
     /// The resume returned, so the guest and everything it hibernated are
@@ -145,6 +150,7 @@ final class BackgroundSession: ObservableObject {
     func guestResumeFinished() {
         resumesInFlight = max(resumesInFlight - 1, 0)
         disarmWhenSettled()
+        resumeDidChange?()
     }
 
     private func disarmWhenSettled() {

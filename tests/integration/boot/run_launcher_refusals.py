@@ -73,6 +73,10 @@ REFUSALS: list[tuple[list[str], str]] = [
     (["--location=route:{tmp}/nonexistent/route.csv"],
      CONFIGURE + "invalid --location 'route:{tmp}/nonexistent/route.csv': "
      "cannot read the route file"),
+    # The scripted input is the test launchers' alone (uml-darwin-input-test).
+    (["--input-script=/nonexistent/input.script"],
+     CONFIGURE + "--input-script belongs to the test launchers; this launcher "
+     "has no scripted input"),
     (["--video", explicit(VIDEO)], COLLISION.format("--video", "Virtio video")),
     (["--video-encoder", explicit(VIDEO_ENCODER)],
      COLLISION.format("--video-encoder", "Virtio video encoder")),

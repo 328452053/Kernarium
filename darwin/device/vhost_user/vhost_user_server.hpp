@@ -100,6 +100,9 @@ private:
         UniqueDescriptor kickDescriptor;
         UniqueDescriptor callDescriptor;
         bool enabled {};
+        /* The guest disabled the ring after it was enabled; the next enable
+         * is its resume. */
+        bool suspended {};
         bool started {};
         bool polling {};
         bool callPolling {};
