@@ -43,18 +43,10 @@ CONFIG_IP6_NF_NAT=y
 # Android product leaves them off, as GKI does (see android.fragment).
 CONFIG_POSIX_AUX_CLOCKS=y
 
-# Linux userspace uses the NT synchronization device and the input interfaces
-# for virtual game controllers.
+# Linux userspace uses the NT synchronization device and joystick input.
 CONFIG_NTSYNC=y
 CONFIG_INPUT_FF_MEMLESS=y
 CONFIG_INPUT_JOYDEV=y
-CONFIG_HIDRAW=y
-CONFIG_UHID=y
-CONFIG_HID_MICROSOFT=y
-CONFIG_NEW_LEDS=y
-CONFIG_LEDS_CLASS=y
-CONFIG_LEDS_CLASS_MULTICOLOR=y
-CONFIG_HID_PLAYSTATION=y
 
 # Sxmo, which postmarketOS Linux guests run, suspends the guest on its own
 # whenever /sys/power/wake_lock exists, and a desktop guest has no wakelock
