@@ -14,21 +14,27 @@ Two behaviours of the release (route p0007 of android/lineage-24/patches, and p0
 The runner boots the release on a fresh data disk with the macOS launcher (tools/boot_android.py), without the
 helper that skips the wizard, and reads what Android's own event log and `ps` say:
 
-- the first boot: the wizard resumes, the fallback home never does, no zygote of the 32-bit ABI runs, init holds
-  it (sys.zygote_secondary.on_demand), the log has no WebView relro error and no illegal instruction;
+- the first boot: the wizard is the first home activity (no other home ran before it), the fallback home never
+  resumes, no zygote of the 32-bit ABI runs and init neither runs nor restarts it (sys.zygote_secondary.on_demand),
+  the log has no WebView relro error and no illegal instruction, and the boot completes once: one phase 1000 and one
+  user unlocking, in order;
 - a 32-bit application installed after that boot launches at once, with no restart of Android (the boot id and
   system_server are the same, the 32-bit zygote was not running before the install and runs after it), its second
   cold launch works, a 32-bit WebView works in a second 32-bit application, and an install, an uninstall and an
-  install again work; the step fails when the 32-bit zygote already ran before the install;
+  install again work; the step fails when the 32-bit zygote already ran before the install; a launch five seconds
+  after the install takes under two seconds, and a 64-bit application's cold start beside the late start takes
+  within half a second of its time alone;
 - the boot after that, with the 32-bit package installed: the 32-bit zygote runs and the probe still reports,
   and the launcher is the first home activity (the wizard is disabled by the runner);
 - the boot with a PIN set: the user is locked, the fallback home runs and the launcher does not until the
   credential is verified; and the boot after the PIN is cleared has no fallback home again;
 - each of these starts from a boot with no 32-bit package and no 32-bit zygote: a 32-bit WebView in the first 32-bit
-  application; an install while a 64-bit application cold-starts; two 32-bit applications installed back to back;
-  a dual-ABI application installed with `--abi armeabi-v7a`; and, after a restart of the framework (`stop` and `start`,
-  or the watchdog's restart where the shell may not stop it), a 32-bit launch with a package installed and a late
-  install with none.
+  application (its 32-bit relro process ran, with no relro error); an install while a 64-bit application cold-starts;
+  two 32-bit applications installed back to back; a dual-ABI application installed with `--abi armeabi-v7a`; a
+  foreground activity of the first 32-bit application with the USAP pool enabled; and, after a restart of the framework
+  (`stop` and `start`, or the watchdog's restart where the shell may not stop it), a 32-bit launch with a package
+  installed and a late install with none. The primary zygote's restart restarts the secondary too (`onrestart`), so
+  after a restart the 32-bit zygote may already run; the step then reports it and does not call the late start proven.
 
 Every wait has a deadline. The guest's launcher is stopped through its own process on any exit, and the guest is
 reached through the shared adb server, always named with `-s`. The 32-bit library needs `--clang` and `--lld`
@@ -41,6 +47,7 @@ from __future__ import annotations
 __import__("sys").dont_write_bytecode = True
 
 import argparse
+import dataclasses
 import importlib.util
 import os
 import pathlib
@@ -81,6 +88,15 @@ PACKAGE_WRITE_SECONDS = 15
 LAUNCH_LIMIT_SECONDS = 30
 #: A 64-bit application's cold start while a 32-bit package is installed and launched.
 COLD_START_LIMIT_SECONDS = 30
+#: A launch this long after the install finished finds the 32-bit zygote started and takes under two seconds.
+SETTLED_AFTER_INSTALL_SECONDS = 5
+SETTLED_LAUNCH_LIMIT_SECONDS = 2.0
+#: A 64-bit application's cold start beside the late start of the 32-bit zygote.
+COLD_START_BESIDE_LIMIT_SECONDS = 0.5
+#: The framework rereads the USAP pool setting at most once a minute.
+USAP_PROPERTY = "persist.device_config.runtime_native.usap_pool_enabled"
+USAP_REREAD_SECONDS = 65
+FOREGROUND_ACTIVITY = "android.app.ListActivity"
 SETTINGS_ACTIVITY = "com.android.settings/.Settings"
 WIZARD_PACKAGE = "org.lineageos.setupwizard"
 FALLBACK_HOME = "com.android.settings/.FallbackHome"
@@ -91,6 +107,10 @@ RELRO_ERRORS = re.compile(
     r"WebViewLibraryLoader.*(can't create relro|failed to create relro|error starting relro|Cannot reach"
     r" WebViewUpdateService)|Timed out waiting for relro creation")
 ILLEGAL = re.compile(r"SIGILL|illegal instruction", re.IGNORECASE)
+#: The home activities that can come first: the set-up wizard, the fallback home and a launcher.
+HOME_ACTIVITY = re.compile(r"^org\.lineageos\.setupwizard/|/\.FallbackHome$|Launcher")
+PHASE_BOOT_COMPLETED = re.compile(r"SystemServiceManager.*Starting phase 1000")
+PHASE_ERROR = re.compile(r"Next phase must be larger than previous|IllegalArgumentException.*[Pp]hase")
 
 
 class Guest(getdents.Serial):
@@ -100,6 +120,14 @@ class Guest(getdents.Serial):
         super().__init__(adb, serial)
         self.process = process
         self.log = log
+
+    def connect(self) -> None:
+        """Connects the adb transport again: a guest that restarts in its own process drops the TCP transport."""
+        try:
+            subprocess.run([self.adb, "connect", self.serial], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=10, check=False)
+        except subprocess.TimeoutExpired:
+            pass
 
     def alive(self) -> None:
         if self.process.poll() is not None:
@@ -137,6 +165,11 @@ def resumed(events: str) -> list[tuple[float, str]]:
         if match:
             result.append((float(match.group(1)), match.group(2)))
     return result
+
+
+def first_home(activities: list[tuple[float, str]]) -> tuple[float, str] | None:
+    """The first home activity that resumed: the wizard, the fallback home or a launcher, whichever came first."""
+    return next(((t, component) for t, component in activities if HOME_ACTIVITY.search(component)), None)
 
 
 def launcher_resumed(events: str) -> bool:
@@ -196,6 +229,7 @@ def reboot(guest: Guest, boot_timeout: int) -> None:
     while time.monotonic() < deadline:
         guest.alive()
         time.sleep(3)
+        guest.connect()
         try:
             if guest.adb_run("shell", "cat /proc/sys/kernel/random/boot_id", timeout=15).stdout.strip() not in ("", old) \
                     and guest.adb_run("shell", "getprop sys.boot_completed", timeout=15).stdout.strip() == "1":
@@ -217,7 +251,34 @@ def fresh_first_home(guest: Guest) -> str:
     wizard = [t for t, component in activities if component.startswith(WIZARD_PACKAGE)]
     if not wizard:
         raise Failure(f"the set-up wizard never resumed on a fresh data disk: {activities[:6]}")
-    return f"the wizard resumed at {wizard[0]:.1f} s, no fallback home"
+    home = first_home(activities)
+    if home is None or not home[1].startswith(WIZARD_PACKAGE):
+        raise Failure(f"another home activity ran before the set-up wizard: {home}; {activities[:6]}")
+    return f"the wizard is the first home activity (resumed at {wizard[0]:.1f} s), no fallback home"
+
+
+def boot_completes_once(guest: Guest) -> str:
+    """The boot completes once: one boot phase 1000, no phase error, and the user unlocks once after it starts; the log
+    buffers still hold the boot (a probe's `logcat -c` comes later)."""
+    text = guest.log_text()
+    phases = [line for line in text.splitlines() if PHASE_BOOT_COMPLETED.search(line)]
+    errors = [line.strip() for line in text.splitlines() if PHASE_ERROR.search(line)]
+    events = guest.events()
+    unlocking = re.findall(r"ssm_user_unlocking:\s*0\b", events)
+    unlocked = re.findall(r"ssm_user_unlocked:\s*0\b", events)
+    screens = re.findall(r"boot_progress_enable_screen", events)
+    problems = []
+    if len(phases) != 1:
+        problems.append(f"{len(phases)} lines of boot phase 1000, not one")
+    if errors:
+        problems.append(f"boot phase errors: {errors[:2]}")
+    if len(unlocking) != 1 or len(unlocked) != 1:
+        problems.append(f"user 0 unlocking {len(unlocking)} times and unlocked {len(unlocked)} times, not once each")
+    if len(screens) != 1:
+        problems.append(f"the screen was enabled {len(screens)} times, not once")
+    if problems:
+        raise Failure("; ".join(problems))
+    return "boot phase 1000 once, the user unlocked once, the screen enabled once"
 
 
 def no_secondary_zygote(guest: Guest) -> str:
@@ -225,8 +286,11 @@ def no_secondary_zygote(guest: Guest) -> str:
     problems = []
     if guest.prop("sys.zygote_secondary.on_demand") != "1":
         problems.append("init does not hold the secondary zygote (sys.zygote_secondary.on_demand is not 1)")
-    if guest.prop("init.svc.zygote_secondary") == "running":
-        problems.append("init.svc.zygote_secondary is running")
+    state = guest.prop("init.svc.zygote_secondary")
+    if state not in ("stopped", ""):
+        problems.append(f"init.svc.zygote_secondary is {state}, not stopped")
+    if guest.prop("sys.zygote_secondary.start") == "1":
+        problems.append("a start of the secondary zygote was requested (sys.zygote_secondary.start is 1)")
     zygotes = guest.processes()
     if zygotes != ["zygote64"]:
         problems.append(f"the zygote processes are {zygotes}, not the 64-bit one alone")
@@ -241,7 +305,7 @@ def no_secondary_zygote(guest: Guest) -> str:
         problems.append(f"illegal instruction lines: {illegal[:3]}")
     if problems:
         raise Failure("; ".join(problems))
-    return "only zygote64 runs, init holds zygote_secondary, no relro error, no illegal instruction"
+    return "only zygote64 runs, init holds zygote_secondary stopped, no relro error, no illegal instruction"
 
 
 def probe_launches(guest: Guest, apk: pathlib.Path) -> str:
@@ -268,9 +332,11 @@ def boot_with_package(guest: Guest, boot_timeout: int) -> str:
     activities = resumed(guest.events())
     if any(component == FALLBACK_HOME for _, component in activities):
         raise Failure(f"the fallback home ran at a boot with no credential: {activities[:6]}")
-    if not launcher_resumed(guest.events()):
-        raise Failure(f"the launcher did not resume: {activities[:6]}")
-    return getdents.run_probe(guest) + "; the launcher is the first home activity"
+    home = first_home(activities)
+    if home is None or "Launcher" not in home[1]:
+        raise Failure(f"the first home activity is {home}, not the launcher: {activities[:6]}")
+    return (boot_completes_once(guest) + "; " + getdents.run_probe(guest)
+            + "; the launcher is the first home activity")
 
 
 def pin_boot(guest: Guest, boot_timeout: int) -> str:
@@ -284,11 +350,14 @@ def pin_boot(guest: Guest, boot_timeout: int) -> str:
     state = guest.shell("am get-started-user-state 0").strip()
     if "LOCKED" not in state or "UNLOCKED" in state:
         raise Failure(f"user 0 is {state!r} after a boot with a PIN set")
-    if not any(component == FALLBACK_HOME for _, component in activities):
-        raise Failure(f"the fallback home did not run for a user with a PIN: {activities[:6]}")
+    home = first_home(activities)
+    if home is None or home[1] != FALLBACK_HOME:
+        raise Failure(f"the first home activity for a user with a PIN is {home}, not the fallback home: {activities[:6]}")
     if launcher_resumed(events):
         raise Failure(f"the launcher resumed before the credential was entered: {activities[:6]}")
     guest.shell(f"locksettings verify --old {PIN}", timeout=60)
+    guest.shell("input keyevent KEYCODE_WAKEUP", timeout=30)
+    guest.adb_run("shell", "wm dismiss-keyguard", timeout=30)
     deadline = time.monotonic() + 120
     while time.monotonic() < deadline:
         if launcher_resumed(guest.events()):
@@ -304,8 +373,9 @@ def pin_cleared(guest: Guest, boot_timeout: int) -> str:
     activities = resumed(guest.events())
     if any(component == FALLBACK_HOME for _, component in activities):
         raise Failure(f"the fallback home ran after the PIN was cleared: {activities[:6]}")
-    if not launcher_resumed(guest.events()):
-        raise Failure(f"the launcher did not resume: {activities[:6]}")
+    home = first_home(activities)
+    if home is None or "Launcher" not in home[1]:
+        raise Failure(f"the first home activity is {home}, not the launcher: {activities[:6]}")
     return "no fallback home; the launcher is the first home activity"
 
 
@@ -334,11 +404,27 @@ def build_dual_apk(destination: pathlib.Path, library: pathlib.Path, *, clang: s
         shutil.rmtree(scratch, ignore_errors=True)
 
 
-class Apps:
-    """The test packages: the getdents probe (32-bit), its dual-ABI variant, and the WebView probe (32-bit)."""
+def build_foreground_apk(destination: pathlib.Path, library: pathlib.Path) -> pathlib.Path:
+    """The getdents probe with a framework activity (`android.app.ListActivity`, exported) beside its receiver: a
+    32-bit package whose activity the system starts in the foreground."""
+    tree = probe.manifest_tree()
+    application = tree.children[1]
+    activity = probe.binary_xml.Element("activity", (("name", FOREGROUND_ACTIVITY), ("exported", True)))
+    tree = dataclasses.replace(tree, children=(
+        tree.children[0], dataclasses.replace(application, children=(*application.children, activity))))
+    files = {"classes.dex": probe.getdents_probe_dex.build_dex(), f"{probe.ABI_DIRECTORY}/lib{probe.PROBE_LIBRARY}.so":
+             library.read_bytes()}
+    return probe.binary_xml.build_apk(destination, None, tree, files)
 
-    def __init__(self, getdents_apk: pathlib.Path, dual_apk: pathlib.Path, webview_apk: pathlib.Path) -> None:
+
+class Apps:
+    """The test packages: the getdents probe (32-bit), its dual-ABI variant, its variant with a foreground activity, and
+    the WebView probe (32-bit)."""
+
+    def __init__(self, getdents_apk: pathlib.Path, dual_apk: pathlib.Path, webview_apk: pathlib.Path,
+                 foreground_apk: pathlib.Path | None = None) -> None:
         self.getdents_apk, self.dual_apk, self.webview_apk = getdents_apk, dual_apk, webview_apk
+        self.foreground_apk = foreground_apk
 
     packages = (probe.PACKAGE, webview.PACKAGE)
 
@@ -395,12 +481,17 @@ def reset_without_secondary(guest: Guest, boot_timeout: int) -> str:
     return only_primary(guest) + "; " + no_log_problems(guest)
 
 
-def late_launch(guest: Guest, install: Callable[[], float], launch: Callable[[], str]) -> str:
-    """Install a 32-bit package and launch it at once, with no restart of Android: the secondary zygote was not
-    running before and runs after, system_server kept its pid, and the launch took under the limit."""
+def late_launch(guest: Guest, install: Callable[[], float], launch: Callable[[], str], *, settle: float = 0,
+                limit: float = LAUNCH_LIMIT_SECONDS) -> str:
+    """Install a 32-bit package and launch it, with no restart of Android: the secondary zygote was not running
+    before and runs after, system_server kept its pid, and the launch took under the limit. With no `settle` the
+    launch follows the install at once (only a hang or a failure fails it); after a `settle` of seconds the late
+    start has finished and the launch is quick."""
     only_primary(guest)
     before = android_identity(guest)
     install_seconds = install()
+    if settle:
+        time.sleep(settle)
     start = time.monotonic()
     note = launch()
     launch_seconds = time.monotonic() - start
@@ -408,8 +499,8 @@ def late_launch(guest: Guest, install: Callable[[], float], launch: Callable[[],
         raise Failure("Android restarted (boot id or system_server changed) between the install and the launch")
     if guest.processes() != ["zygote", "zygote64"]:
         raise Failure(f"the 32-bit zygote is not running after the launch: {guest.processes()}")
-    if launch_seconds > LAUNCH_LIMIT_SECONDS:
-        raise Failure(f"the first launch took {launch_seconds:.1f} s (limit {LAUNCH_LIMIT_SECONDS} s); {note}")
+    if launch_seconds > limit:
+        raise Failure(f"the first launch took {launch_seconds:.1f} s (limit {limit} s); {note}")
     return f"{note}; install {install_seconds:.1f} s, first launch {launch_seconds:.1f} s, no restart of Android"
 
 
@@ -464,6 +555,90 @@ def install_during_64bit_cold_start(guest: Guest, apps: Apps) -> str:
             f"(alone {alone:.1f} s), install {install_seconds:.1f} s")
 
 
+def cold_start_seconds(guest: Guest) -> float:
+    """A 64-bit application's cold start: the system's own TotalTime of `am start -W` (the wall time when it prints
+    none)."""
+    guest.adb_run("shell", f"am force-stop {SETTINGS_ACTIVITY.split('/')[0]}", timeout=30)
+    wall = time.monotonic()
+    output = guest.adb_run("shell", f"am start -W -n {SETTINGS_ACTIVITY}", timeout=120).stdout
+    wall = time.monotonic() - wall
+    if "Status: ok" not in output and "Complete" not in output:
+        raise Failure(f"a 64-bit cold start said: {output.strip()[-200:]}")
+    total = re.search(r"TotalTime:\s*(\d+)", output)
+    return int(total.group(1)) / 1000 if total else wall
+
+
+def cold_start_beside_late_start(guest: Guest, apps: Apps) -> str:
+    """A 64-bit cold start while the 32-bit zygote starts for the package just installed takes within half a second of
+    its time alone (the median of three), and the package still launches."""
+    only_primary(guest)
+    alone = sorted(cold_start_seconds(guest) for _ in range(3))[1]
+    install_seconds = install_package(guest, probe.PACKAGE, apps.getdents_apk)
+    beside = cold_start_seconds(guest)
+    if beside > alone + COLD_START_BESIDE_LIMIT_SECONDS:
+        raise Failure(f"the 64-bit cold start took {beside:.2f} s beside the late start (alone {alone:.2f} s; limit "
+                      f"+{COLD_START_BESIDE_LIMIT_SECONDS} s)")
+    return (f"{getdents.run_probe(guest)}; the 64-bit cold start took {beside:.2f} s beside the late start "
+            f"(alone {alone:.2f} s), install {install_seconds:.1f} s")
+
+
+def process_parent(guest: Guest, package: str) -> tuple[str, str]:
+    """The pid of a package's process and the name of the zygote it descends from ('zygote' is the 32-bit one)."""
+    rows = [line.split() for line in guest.shell("ps -A -o PID,PPID,NAME").splitlines()]
+    zygotes = {row[0]: row[2] for row in rows if len(row) >= 3 and row[1] == "1" and row[2] in ("zygote", "zygote64")}
+    for row in rows:
+        if len(row) >= 3 and row[2] == package:
+            return row[0], zygotes.get(row[1], f"pid {row[1]}")
+    raise Failure(f"no process of {package}")
+
+
+def usap_foreground_launch(guest: Guest, apps: Apps) -> str:
+    """With the USAP pool enabled, a foreground activity of the first 32-bit package launches (it neither hangs on the
+    secondary zygote's pool nor fails), and its process descends from the 32-bit zygote."""
+    if apps.foreground_apk is None:
+        raise Failure("no package with a foreground activity")
+    only_primary(guest)
+    guest.shell("device_config put runtime_native usap_pool_enabled true", timeout=30)
+    try:
+        deadline = time.monotonic() + 15
+        while guest.prop(USAP_PROPERTY) != "true":
+            if time.monotonic() > deadline:
+                raise Failure(f"the shell could not enable the USAP pool ({USAP_PROPERTY} stays {guest.prop(USAP_PROPERTY)!r})")
+            time.sleep(1)
+        time.sleep(USAP_REREAD_SECONDS)
+        cold_start_seconds(guest)  # a start reads the setting again and tells the zygotes that run
+        if "usapPoolEnabled = true" not in guest.log_text():
+            raise Failure("the framework did not enable the USAP pool: no 'usapPoolEnabled = true' line")
+        install_seconds = install_package(guest, probe.PACKAGE, apps.foreground_apk)
+        start = time.monotonic()
+        output = guest.adb_run("shell", f"am start -W -n {probe.PACKAGE}/{FOREGROUND_ACTIVITY}",
+                               timeout=LAUNCH_LIMIT_SECONDS + 60).stdout
+        seconds = time.monotonic() - start
+        if "Status: ok" not in output and "Complete" not in output:
+            raise Failure(f"the foreground launch said: {output.strip()[-300:]}")
+        if seconds > LAUNCH_LIMIT_SECONDS:
+            raise Failure(f"the foreground launch took {seconds:.1f} s (limit {LAUNCH_LIMIT_SECONDS} s)")
+        pid, parent = process_parent(guest, probe.PACKAGE)
+        if parent != "zygote":
+            raise Failure(f"the foreground application (pid {pid}) descends from {parent}, not the 32-bit zygote")
+        return (f"a foreground 32-bit activity with the USAP pool enabled: {seconds:.1f} s after install "
+                f"{install_seconds:.1f} s, process {pid} from the 32-bit zygote")
+    finally:
+        guest.adb_run("shell", "device_config delete runtime_native usap_pool_enabled", timeout=30)
+        guest.adb_run("shell", f"am force-stop {probe.PACKAGE}", timeout=30)
+
+
+def late_relro_ran(guest: Guest) -> str:
+    """The late start made the 32-bit WebView relro file: its process started and no relro error came with it."""
+    text = guest.log_text()
+    if "WebViewLoader-armeabi" not in text:
+        raise Failure("no 32-bit WebView relro process ran after the late start of the 32-bit zygote")
+    errors = [line.strip() for line in text.splitlines() if RELRO_ERRORS.search(line)]
+    if errors:
+        raise Failure(f"WebView relro errors after the late start: {errors[:3]}")
+    return "the late start ran the 32-bit WebView relro process with no relro error"
+
+
 def two_apps_back_to_back(guest: Guest, apps: Apps) -> str:
     only_primary(guest)
     before = android_identity(guest)
@@ -495,6 +670,7 @@ def framework_restart(guest: Guest, boot_timeout: int) -> str:
     while time.monotonic() < deadline:
         guest.alive()
         time.sleep(5)
+        guest.connect()
         try:
             new = guest.adb_run("shell", "pidof system_server", timeout=15).stdout.strip()
             if new and new != old and guest.adb_run("shell", "getprop sys.boot_completed", timeout=15).stdout.strip() == "1":
@@ -511,16 +687,26 @@ def after_restart_with_package(guest: Guest, boot_timeout: int) -> str:
 
 
 def after_restart_without_package(guest: Guest, apps: Apps, boot_timeout: int) -> str:
-    """Nothing 32-bit is installed when the framework restarts; a package installed afterwards launches at once."""
+    """Nothing 32-bit is installed when the framework restarts; a package installed afterwards launches within the
+    limit. The primary zygote's restart restarts the secondary (`onrestart restart zygote_secondary`), so the 32-bit
+    zygote may run after the restart; leaving it running is right, and the late start is proven by the steps from a boot.
+    The step fails when init reports the secondary as restarting, and it names what ran."""
     reset_without_secondary(guest, boot_timeout)
     restarted = framework_restart(guest, boot_timeout)
+    state = guest.prop("init.svc.zygote_secondary")
+    if state not in ("stopped", "running"):
+        raise Failure(f"init.svc.zygote_secondary is {state} after the restart of the framework")
+    ran = "the 32-bit zygote runs after the restart (init restarts it with the primary)" if state == "running" else \
+        "the 32-bit zygote does not run after the restart"
     install_package(guest, probe.PACKAGE, apps.getdents_apk)
     start = time.monotonic()
     note = getdents.run_probe(guest)
     seconds = time.monotonic() - start
     if seconds > LAUNCH_LIMIT_SECONDS:
         raise Failure(f"the first launch after the restart took {seconds:.1f} s (limit {LAUNCH_LIMIT_SECONDS} s); {note}")
-    return f"{restarted}; {note}; first launch {seconds:.1f} s; {no_log_problems(guest)}"
+    if guest.processes() != ["zygote", "zygote64"]:
+        raise Failure(f"the 32-bit zygote is not running after the launch: {guest.processes()}")
+    return f"{restarted}; {ran}; {note}; first launch {seconds:.1f} s; {no_log_problems(guest)}"
 
 
 def run(options: argparse.Namespace, adb: str, private: pathlib.Path, report: Report) -> None:
@@ -532,12 +718,15 @@ def run(options: argparse.Namespace, adb: str, private: pathlib.Path, report: Re
     library = probe.compile_library(private / f"lib{probe.PROBE_LIBRARY}.so", clang=clang, lld=lld)
     apk = probe.build_apk(private / "getdents-probe.apk", library)
     apps = Apps(apk, build_dual_apk(private / "getdents-probe-dual.apk", library, clang=clang, lld=lld),
-                webview.build_apk(private / "webview-probe.apk", library))
+                webview.build_apk(private / "webview-probe.apk", library),
+                build_foreground_apk(private / "getdents-probe-foreground.apk", library))
     timeout = options.boot_timeout
     guest = start_guest(options, adb, private / "guest")
     try:
         time.sleep(SETTLE_SECONDS)
         report.run("a fresh data disk lands in the set-up wizard, not the fallback home", lambda: fresh_first_home(guest))
+        report.run("the boot completes once: one boot phase 1000, one unlock, one screen enable",
+                   lambda: boot_completes_once(guest))
         report.run("no 32-bit zygote and no 32-bit WebView relro at a boot with no 32-bit package",
                    lambda: no_secondary_zygote(guest))
         report.run("a 32-bit application installed after that boot launches at once, with no restart of Android",
@@ -556,6 +745,16 @@ def run(options: argparse.Namespace, adb: str, private: pathlib.Path, report: Re
         report.run("a 32-bit WebView in the first 32-bit application launches at once",
                    lambda: late_launch(guest, lambda: install_package(guest, webview.PACKAGE, apps.webview_apk),
                                        lambda: run_webview_probe(guest)))
+        report.run("the late start made the 32-bit WebView relro file", lambda: late_relro_ran(guest))
+        report.run("a launch five seconds after the install takes under two seconds",
+                   lambda: (reset_without_secondary(guest, timeout),
+                            late_launch(guest, lambda: install_package(guest, probe.PACKAGE, apps.getdents_apk),
+                                        lambda: getdents.run_probe(guest), settle=SETTLED_AFTER_INSTALL_SECONDS,
+                                        limit=SETTLED_LAUNCH_LIMIT_SECONDS))[1])
+        report.run("a 64-bit cold start beside the late start takes within half a second of its time alone",
+                   lambda: (reset_without_secondary(guest, timeout), cold_start_beside_late_start(guest, apps))[1])
+        report.run("a foreground 32-bit activity with the USAP pool enabled launches from the 32-bit zygote",
+                   lambda: (reset_without_secondary(guest, timeout), usap_foreground_launch(guest, apps))[1])
         report.run("the same after a boot, with the install while a 64-bit application cold-starts",
                    lambda: (reset_without_secondary(guest, timeout), install_during_64bit_cold_start(guest, apps))[1])
         report.run("two 32-bit applications installed back to back launch",

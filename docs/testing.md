@@ -2341,14 +2341,21 @@ build), the verdicts, the steps and the route's one-line patch without a guest.
 `android-boot-home` (integration) registers when `UML_ANDROID_BOOT_HOME_RELEASE`
 names a release built with routes `p0007` and `p0037` of the patch routes
 ([README](../android/lineage-24/README.md#android-product)) and boots it on a fresh
-data disk: the set-up wizard is the first home activity and the fallback home never
-runs, no 32-bit zygote and no 32-bit WebView relro process runs, and a 32-bit
-package (the getdents probe, a WebView probe, a dual-ABI package run as 32-bit)
-installed after that boot launches at once with `system_server` unchanged, also
-while a 64-bit application cold-starts and after a restart of the framework; a boot
-with a 32-bit package installed starts the 32-bit zygote, and with a PIN set the
-fallback home runs until the credential is verified. `android17-boot-home-runner` (tooling) runs its
-readings and steps against scripted guests.
+data disk: the set-up wizard is the first home activity (no other home runs before
+it) and the fallback home never runs, the boot completes once, no 32-bit zygote and
+no 32-bit WebView relro process runs, and a 32-bit package (the getdents probe, a
+WebView probe, a dual-ABI package run as 32-bit, a foreground activity with the USAP
+pool enabled) installed after that boot launches correctly at once, in under two
+seconds when five seconds have passed since the install, with `system_server`
+unchanged and the late start's WebView relro file made. A 64-bit cold start beside
+the late start takes within half a second of its time alone, and a 64-bit cold
+start, two installs back to back, and a restart of the framework (the primary
+zygote's restart restarts the secondary, which the step reports) do not break it. A
+boot with a 32-bit package installed starts the 32-bit zygote, and with a PIN set
+the fallback home runs until the credential is verified.
+`android17-boot-home-runner` (tooling) runs its readings and steps against scripted
+guests. The black gap between the boot animation and the launcher's first frame is a
+manual check by display capture of a boot, not a runner step.
 `android-camera` (integration) registers when `UML_ANDROID_CAMERA_RELEASE`
 names the release: the runner boots it with the launcher's synthetic camera
 (`--camera=synthetic|blocked`, `--camera-profile=`) and a layout on the vendor
