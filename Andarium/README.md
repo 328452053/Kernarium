@@ -40,7 +40,9 @@ ignored `Signing.local.xcconfig`
 - `AndariumUITests`: UI tests of `Andarium`, never shipped in the app.
 - `AndariumPreview` and `AndariumPreviewUITests`: Simulator-only mock target
   (`Shared` + `Preview`, no runtime) driven by launch arguments in
-  `Preview/AppEntry.swift` and `scripts/capture-screens.py`:
+  `Preview/AppEntry.swift` and `scripts/capture-screens.py`. A hook in `Shared`
+  that only the mock target uses sits behind `ANDARIUM_PREVIEW`, which only
+  this target defines:
 
 ```sh
 xcodebuild -project Andarium/Andarium.xcodeproj -scheme AndariumPreview \
@@ -233,6 +235,12 @@ controls are gated on runtime `Capabilities`.
   virtual machine deletes all guest data, snapshots, ADB key, installation
   identity, and SMS state. Guests are excluded from iCloud/computer backups
   unless "Include in backups" is enabled; snapshots are never backed up.
+  Set Up removes nothing that holds guest data: it goes on only when a folder
+  listing that throws shows none of `InstanceFiles.setUpGuardedNames` (data and
+  first-release disks, `instance.json`, the key store's files, snapshots), and
+  otherwise leaves the folder as it was. Home then offers Repair (writes the
+  settings only), Erase, or Try Again for an unreadable folder; only a
+  confirmed Erase removes a first-release disk.
 - **Snapshots.** APFS clones of `data.img` plus `instance.json` under
   `Library/Guest/Snapshots/` (`SnapshotStore`, `SnapshotDriver`,
   `SnapshotWords`), retaining installation identity on restore. Create, Restore
@@ -241,6 +249,17 @@ controls are gated on runtime `Capabilities`.
   point with startup recovery (`TwoDiskStorage.recoverSnapshots`). Restoring an
   older Android triggers an update on next start; newer Androids or older
   layouts are refused. Rename works at any time.
+- **Key store records.** `GuestKeyStore` keeps a locked disk's master key
+  sealed to the device's chip keys (the `ChipKeys` seam; the application's
+  Secure Enclave implementation is not wired yet). `keystore.json` indexes the
+  generations; the sealed, code and recovery files name their store and
+  generation in both name and header; `instance.json` schema 3 records the
+  lock. Lock, re-seal and Erase each write `keystore-journal.json` first
+  (objects owned, referenced and retired), and launch recovery rolls an
+  unfinished one forward or back by name and header, never deleting a file
+  that names another store or generation. The macOS Android launcher and
+  `tools/boot_android.py` refuse such a folder
+  ([block devices](../darwin/device/block/README.md#folders-locked-with-andariums-key-store)).
 - **Release notes.** Stored in `Shared/WhatsNew.json` and
   `Localization/WhatsNew.xcstrings` (`WhatsNewRules`, `WhatsNewStore`). Home
   shows a launch-limited ribbon for eligible device/feature entries up to the
@@ -291,6 +310,11 @@ show the end screen and require reopening the app.
   (`GamepadProtocol`) exposing connected controllers (DualSense, DualShock 4,
   Xbox, generic HID) with rumble/light/player LEDs; button presses wake a
   self-suspended guest.
+- **Key store wire.** The guest's key services reach the host over vsock 700
+  (KeyMint), 702 (Weaver), 703 (fingerprint) and 704 (bootstrap) in KNKS
+  frames (`GuestKeyStoreProtocol`, with its bounds in `GuestKeyStoreRules`).
+  The golden file `tests/unit/andarium/fixtures/keystore-golden.txt` is the
+  contract; the Swift tests and `keystore_protocol_tests.cpp` both read it.
 - **Bluetooth controller and LE switch.** `AndariumCore` implements a bounded,
   hostile-guest-safe LE controller and ATT bridge over vsock 5561
   (`HciController`, `BluetoothBridge`, `BluetoothWire`, salted static random

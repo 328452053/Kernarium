@@ -14,10 +14,14 @@ from __future__ import annotations
 
 __import__("sys").dont_write_bytecode = True
 
+from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import key_store_cases  # noqa: E402
 
 EMULATOR = ""
 
@@ -25,6 +29,14 @@ EMULATOR = ""
 def launcher(*arguments: str) -> subprocess.CompletedProcess:
     return subprocess.run(
         [EMULATOR, "--help", *arguments], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT, text=True, timeout=30, check=False)
+
+
+def launch(*arguments: str) -> subprocess.CompletedProcess:
+    """A start, not a help request: every release here is a path that is not there, so a
+    launcher that went on would stop at the release and never reach a guest."""
+    return subprocess.run(
+        [EMULATOR, *arguments], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT, text=True, timeout=30, check=False)
 
 
@@ -116,6 +128,144 @@ class LauncherArgumentTests(unittest.TestCase):
                 result = launcher(*arguments)
                 self.assertNotEqual(result.returncode, 0, result.stdout)
                 self.assertIn(reason, result.stdout)
+
+
+class LockedFolderTests(unittest.TestCase):
+    """A guest locked with Andarium's key store is Andarium's to start: the raw launcher refuses
+    its folder, with one line, before it validates the release or prepares, reads or writes
+    anything."""
+
+    LOCKED = {
+        "only the tries file": {"keystore-tries.json": b"{}"},
+        "the index": {"keystore.json": b"{}", "data.img": b"x"},
+        "any letter case": {"KeyStore-Journal.json": b"{}"},
+        "a sealed file": {
+            "keystore-0123456789abcdef-g1-0123456789abcdef0123456789abcdef-01234567.sealed": b"x",
+        },
+        "a record of schema 3": {"instance.json": b'{"schema": 3, "key_store": {}}'},
+    }
+
+    def folder(self, root: Path, files: dict) -> tuple[Path, dict]:
+        folder = root / "guest"
+        folder.mkdir()
+        for name, content in files.items():
+            (folder / name).write_bytes(content)
+        return folder, {entry.name: entry.read_bytes() for entry in folder.iterdir()}
+
+    def test_a_locked_folder_is_refused_before_anything_else_is_looked_at(self) -> None:
+        for name, files in self.LOCKED.items():
+            with self.subTest(name), tempfile.TemporaryDirectory(prefix="android-launcher-") as temporary:
+                root = Path(temporary)
+                folder, before = self.folder(root, files)
+                result = launch(f"--android-release={root}/no-release",
+                                f"--android-data-disk={folder}/data.img")
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn("Andarium's key store", result.stdout)
+                self.assertNotIn("release", result.stdout)
+                self.assertEqual(len(result.stdout.strip().splitlines()), 1, result.stdout)
+                self.assertEqual({e.name: e.read_bytes() for e in folder.iterdir()}, before)
+
+    def test_the_folder_a_link_leads_to_and_the_identity_files_folder_are_looked_at_too(self) -> None:
+        for name, arguments in (
+            ("a data disk that is a link into a locked folder",
+             lambda root, locked, clean: [f"--android-data-disk={clean}/data.img"]),
+            ("an identity file in a locked folder",
+             lambda root, locked, clean: [f"--android-data-disk={clean}/data.img",
+                                          f"--android-identity={locked}/identity.json"]),
+            ("an identity file that is a link into a locked folder",
+             lambda root, locked, clean: [f"--android-data-disk={clean}/data.img",
+                                          f"--android-identity={clean}/identity.json"]),
+        ):
+            with self.subTest(name), tempfile.TemporaryDirectory(prefix="android-launcher-") as temporary:
+                root = Path(temporary)
+                locked, locked_before = self.folder(root, {"data.img": b"x", "identity.json": b"x",
+                                                    "keystore-tries.json": b"{}"})
+                clean = root / "clean"
+                clean.mkdir()
+                if "data disk" in name:
+                    (clean / "data.img").symlink_to(locked / "data.img")
+                if "link" in name and "identity" in name:
+                    (clean / "identity.json").symlink_to(locked / "identity.json")
+                before = {e.name for e in clean.iterdir()}
+                result = launch(f"--android-release={root}/no-release", *arguments(root, locked, clean))
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn("Andarium's key store", result.stdout)
+                self.assertEqual(len(result.stdout.strip().splitlines()), 1, result.stdout)
+                self.assertEqual({e.name: e.read_bytes() for e in locked.iterdir()}, locked_before)
+                self.assertEqual({e.name for e in clean.iterdir()}, before)
+
+    def test_an_identity_file_the_launch_does_not_name_is_not_looked_at(self) -> None:
+        """Without --android-identity the launch neither reads nor writes an identity file, so
+        where one would lie says nothing: a healthy folder whose identity.json is a link into a
+        locked folder is no locked folder."""
+        for name, arguments in (("none stated", []), ("a serial number stated", ["--android-serialno=TESTONLY123"])):
+            with self.subTest(name), tempfile.TemporaryDirectory(prefix="android-launcher-") as temporary:
+                root = Path(temporary)
+                locked, _ = self.folder(root, {"identity.json": b"x", "keystore-tries.json": b"{}"})
+                clean = root / "clean"
+                clean.mkdir()
+                (clean / "data.img").write_bytes(b"x")
+                (clean / "instance.json").write_bytes(b'{"schema": 1}')
+                (clean / "identity.json").symlink_to(locked / "identity.json")
+                result = launch(f"--android-release={root}/no-release", f"--android-data-disk={clean}/data.img",
+                                *arguments)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertNotIn("Andarium's key store", result.stdout)
+                self.assertIn("release", result.stdout)
+
+    def test_each_file_name_and_record_is_refused_or_not_as_the_cases_say(self) -> None:
+        """The launcher refuses a key store file, and every record that is not one of the tools'
+        own schemas 1 and 2: the cases the tools' reader and the launcher's own are tested
+        against."""
+        names, records = key_store_cases.read()
+        cases = [(f"the name {case.name}", {"data.img": b"x", case.name: b"{}"}, None, case.locked)
+                 for case in names]
+        cases += [(f"the record {case.name}", {"data.img": b"x"}, case, not case.launcher_recognises)
+                  for case in records]
+        for name, files, record, refused in cases:
+            with self.subTest(name), tempfile.TemporaryDirectory(prefix="android-launcher-") as temporary:
+                root = Path(temporary)
+                folder, _ = self.folder(root, files)
+                if record is not None:
+                    key_store_cases.lay_out(folder, record)
+                before = key_store_cases.snapshot(folder)
+                result = launch(f"--android-release={root}/no-release",
+                                f"--android-data-disk={folder}/data.img")
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertEqual("Andarium's key store" in result.stdout, refused, result.stdout)
+                self.assertEqual("real local directory" in result.stdout or "release" in result.stdout,
+                                 not refused, result.stdout)
+                self.assertEqual(key_store_cases.snapshot(folder), before)
+
+    def test_a_record_that_cannot_be_read_as_one_of_the_tools_is_refused(self) -> None:
+        for name, make in (
+            ("a directory", lambda path: path.mkdir()),
+            ("a record past the bound", lambda path: path.write_bytes(b'{"schema": 1, "pad": "' + b"x" * 70000 + b'"}')),
+        ):
+            with self.subTest(name), tempfile.TemporaryDirectory(prefix="android-launcher-") as temporary:
+                root = Path(temporary)
+                folder, _ = self.folder(root, {"data.img": b"x"})
+                make(folder / "instance.json")
+                result = launch(f"--android-release={root}/no-release",
+                                f"--android-data-disk={folder}/data.img")
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn("Andarium's key store", result.stdout)
+
+    def test_a_folder_that_is_not_locked_is_not_refused_for_it(self) -> None:
+        for name, files in (("an empty folder", {}),
+                            ("a folder of the tools", {"data.img": b"x", "instance.json": b'{"schema": 2}'}),
+                            ("a folder that is not there", None)):
+            with self.subTest(name), tempfile.TemporaryDirectory(prefix="android-launcher-") as temporary:
+                root = Path(temporary)
+                folder = root / "guest"
+                if files is not None:
+                    folder, before = self.folder(root, files)
+                result = launch(f"--android-release={root}/no-release",
+                                f"--android-data-disk={folder}/data.img")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn("key store", result.stdout)
+                self.assertIn("release", result.stdout)
+                self.assertEqual(folder.exists(), files is not None)
 
 
 if __name__ == "__main__":
