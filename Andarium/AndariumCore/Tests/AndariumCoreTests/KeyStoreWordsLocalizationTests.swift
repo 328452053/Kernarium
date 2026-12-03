@@ -22,20 +22,26 @@ private enum Say {
 
 private struct Word: Sendable {
     let name: String
-    /// What the code says in the machine's language, which these tests take to be English.
-    let code: String
+    /// What the production accessor says: it reads the language the lookup is run in
+    /// (`KeyStoreWords.locale`), so a test names the language and gets the accessor's own text.
+    let read: @Sendable () -> String
     let english: String
     let ja: String
     let hans: String
     let hant: String
 
-    init(_ name: String, _ code: String, _ english: String, ja: String, hans: String, hant: String) {
+    init(_ name: String, _ code: @autoclosure @escaping @Sendable () -> String, _ english: String, ja: String, hans: String, hant: String) {
         self.name = name
-        self.code = code
+        self.read = code
         self.english = english
         self.ja = ja
         self.hans = hans
         self.hant = hant
+    }
+
+    /// The production accessor's text with the lookup run in `language`.
+    func code(in language: String) -> String {
+        KeyStoreWords.$locale.withValue(Locale(identifier: language)) { read() }
     }
 
     func approved(in language: String) -> String {
@@ -140,7 +146,7 @@ private struct Word: Sendable {
 
     @Test func theCodeSaysTheApprovedEnglish() {
         for word in Word.all() {
-            #expect(word.code == word.english, "\(word.name)")
+            #expect(word.code(in: "en") == word.english, "\(word.name)")
             #expect(Say.text(word.english, in: "en") == word.english, "\(word.name)")
         }
     }
@@ -151,6 +157,15 @@ private struct Word: Sendable {
             let found = Say.text(word.english, in: language)
             #expect(found == word.approved(in: language), "\(word.name) in \(language)")
             #expect(found != word.english, "\(word.name) in \(language) is English")
+        }
+    }
+
+    /// The accessor the screens read, run in each language: a plain English constant, or a key
+    /// that is not the catalog's, shows here whatever language the machine of the test speaks.
+    @Test(arguments: ["ja", "zh-Hans", "zh-Hant"])
+    func everyProductionAccessorSpeaksTheLanguageItIsRunIn(language: String) {
+        for word in Word.all() {
+            #expect(word.code(in: language) == word.approved(in: language), "\(word.name) in \(language)")
         }
     }
 
