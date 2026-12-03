@@ -377,19 +377,49 @@ if(NOT APPLE_PLATFORM STREQUAL "ios-simulator" AND
         "UML_APPLE_PLATFORM=${APPLE_PLATFORM} configuration: cache "
         "UML_GPU_SOFTWARE_RENDERER is ${GPU_SOFTWARE_RENDERER_CACHE}")
 endif()
-# Whether a link fragment names a framework by name: -framework X, also the
-# weak, needed and reexport forms, and the compiler driver's forwarding of any
-# of them (-Wl,-framework,X, which the driver expands to the two linker
-# arguments).
-function(uml_fragment_names_framework_by_name FRAGMENT NAME RESULT)
-    string(REPLACE "-Wl," " " NORMALIZED "${FRAGMENT}")
-    string(REPLACE "," " " NORMALIZED "${NORMALIZED}")
-    if(NORMALIZED MATCHES
-       "(^| )-(weak_|needed_|reexport_)?framework +${NAME}( |$)")
-        set(${RESULT} TRUE PARENT_SCOPE)
-    else()
-        set(${RESULT} FALSE PARENT_SCOPE)
-    endif()
+# A driver may forward each word in its own File API fragment. Shell-split
+# the original link line once, then keep each linker operand intact.
+function(uml_link_names_framework_by_name LINK_LINE NAME RESULT)
+    separate_arguments(WORDS UNIX_COMMAND "${LINK_LINE}")
+    string(TOLOWER "${NAME}" EXPECTED_NAME)
+    set(FORWARD_NEXT FALSE)
+    set(EXPECT_FRAMEWORK FALSE)
+    set(SKIP_OPERAND FALSE)
+    foreach(WORD IN LISTS WORDS)
+        string(REPLACE ";" "\\;" ARGUMENTS "${WORD}")
+        if(FORWARD_NEXT)
+            set(FORWARD_NEXT FALSE)
+        elseif(WORD STREQUAL "-Xlinker")
+            set(FORWARD_NEXT TRUE)
+            continue()
+        elseif(WORD STREQUAL "-Xclang-linker")
+            # This prefix forwards a driver word, which may itself use -Wl.
+            continue()
+        elseif(ARGUMENTS MATCHES "^-Wl,(.*)$")
+            string(REPLACE "," ";" ARGUMENTS "${CMAKE_MATCH_1}")
+        endif()
+        foreach(ARGUMENT IN LISTS ARGUMENTS)
+            if(EXPECT_FRAMEWORK)
+                # ld accepts a framework operand as name[,suffix].
+                string(REGEX REPLACE ",.*$" "" FRAMEWORK "${ARGUMENT}")
+                string(TOLOWER "${FRAMEWORK}" FRAMEWORK)
+                if(FRAMEWORK STREQUAL EXPECTED_NAME)
+                    set(${RESULT} TRUE PARENT_SCOPE)
+                    return()
+                endif()
+                set(EXPECT_FRAMEWORK FALSE)
+            elseif(SKIP_OPERAND)
+                set(SKIP_OPERAND FALSE)
+            elseif(ARGUMENT MATCHES
+                "^-(weak_|needed_|reexport_|upward_|merge_|delay_|assert_weak_)?framework$")
+                set(EXPECT_FRAMEWORK TRUE)
+            elseif(ARGUMENT MATCHES
+                "^-(rpath|install_name|bundle_loader|force_load|L|F|weak_library|reexport_library)$")
+                set(SKIP_OPERAND TRUE)
+            endif()
+        endforeach()
+    endforeach()
+    set(${RESULT} FALSE PARENT_SCOPE)
 endfunction()
 
 function(uml_audit_simulator_only_software_renderer TARGET_NAME TARGET_JSON)
@@ -432,17 +462,17 @@ function(uml_audit_simulator_only_software_renderer TARGET_NAME TARGET_JSON)
     if(FRAGMENT_ERROR)
         return()
     endif()
+    set(LINK_LINE "")
     foreach(FRAGMENT_INDEX RANGE 0 ${FRAGMENT_COUNT})
         if(FRAGMENT_INDEX EQUAL FRAGMENT_COUNT)
             break()
         endif()
         string(JSON FRAGMENT GET "${TARGET_JSON}"
             link commandFragments ${FRAGMENT_INDEX} fragment)
+        string(APPEND LINK_LINE " ${FRAGMENT}")
         # lavapipe, wherever it comes from: its framework by path or by
         # name, or the driver library itself.
-        uml_fragment_names_framework_by_name("${FRAGMENT}" Lavapipe LAVAPIPE_BY_NAME)
         if(FRAGMENT MATCHES "Lavapipe\\.framework/Lavapipe" OR
-           LAVAPIPE_BY_NAME OR
            FRAGMENT MATCHES "libvulkan_lvp")
             message(FATAL_ERROR
                 "${PREFIX} ${TARGET_NAME} links ${FRAGMENT}")
@@ -458,6 +488,12 @@ function(uml_audit_simulator_only_software_renderer TARGET_NAME TARGET_JSON)
             endif()
         endif()
     endforeach()
+    # A Swift link reply can put each forwarded word in its own fragment.
+    uml_link_names_framework_by_name("${LINK_LINE}" Lavapipe LAVAPIPE_BY_NAME)
+    if(LAVAPIPE_BY_NAME)
+        string(STRIP "${LINK_LINE}" LINK_LINE)
+        message(FATAL_ERROR "${PREFIX} ${TARGET_NAME} links ${LINK_LINE}")
+    endif()
 endfunction()
 
 # The Simulator runtime's Vulkan provider is lavapipe and nothing else. The
@@ -479,14 +515,15 @@ function(uml_audit_simulator_vulkan_provider)
         set(FRAGMENT_COUNT 0)
     endif()
     set(LINKS_LAVAPIPE FALSE)
+    set(LINK_LINE "")
     foreach(FRAGMENT_INDEX RANGE 0 ${FRAGMENT_COUNT})
         if(FRAGMENT_INDEX EQUAL FRAGMENT_COUNT)
             break()
         endif()
         string(JSON FRAGMENT GET "${RUNTIME_JSON}"
             link commandFragments ${FRAGMENT_INDEX} fragment)
-        uml_fragment_names_framework_by_name("${FRAGMENT}" KosmicKrisp KOSMICKRISP_BY_NAME)
-        if(FRAGMENT MATCHES "KosmicKrisp\\.framework" OR KOSMICKRISP_BY_NAME)
+        string(APPEND LINK_LINE " ${FRAGMENT}")
+        if(FRAGMENT MATCHES "KosmicKrisp\\.framework")
             message(FATAL_ERROR
                 "${PREFIX} KernariumRuntime links ${FRAGMENT}")
         endif()
@@ -494,6 +531,11 @@ function(uml_audit_simulator_vulkan_provider)
             set(LINKS_LAVAPIPE TRUE)
         endif()
     endforeach()
+    uml_link_names_framework_by_name("${LINK_LINE}" KosmicKrisp KOSMICKRISP_BY_NAME)
+    if(KOSMICKRISP_BY_NAME)
+        string(STRIP "${LINK_LINE}" LINK_LINE)
+        message(FATAL_ERROR "${PREFIX} KernariumRuntime links ${LINK_LINE}")
+    endif()
     if(NOT LINKS_LAVAPIPE)
         message(FATAL_ERROR
             "${PREFIX} KernariumRuntime does not link "
