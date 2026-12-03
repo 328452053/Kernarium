@@ -57,9 +57,9 @@ APPLICATION_INACTIVE_LINE = "Andarium: application inactive"
 # the Android runtime's binary identifies that build.
 AUTOMATION_SYMBOL = b"KERNARIUM_ANDROID_ADB_AUTH"
 ANDROID_RUNTIME_FRAMEWORKS = ("KRuntime_Android_6_18_4K",)
-# The application reads the memory setting in 64 MiB steps within the range
-# its ruler spans.
-MEMORY_MIB_RANGE = (1024, 4096)
+# Limits.runtimeMemoryRangeMiB caps requests at 1 TiB. The device may offer
+# less, in which case Andarium refuses an explicit size above its ceiling.
+MEMORY_MIB_RANGE = (1024, 1 << 20)
 MEMORY_MIB_STEP = 64
 START_MODES = ("normal", "recovery")
 SETTING_NAME = re.compile(r"(?:KERNARIUM|ANDARIUM)_[A-Z0-9_]+")

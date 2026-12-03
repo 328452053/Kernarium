@@ -257,7 +257,13 @@ controls are gated on runtime `Capabilities`.
   lock. Lock, re-seal and Erase each write `keystore-journal.json` first
   (objects owned, referenced and retired), and launch recovery rolls an
   unfinished one forward or back by name and header, never deleting a file
-  that names another store or generation. The macOS Android launcher and
+  that names another store or generation. The recovery code (15 random
+  bytes, typed as 24 Crockford symbols and a check symbol of the same 32; the
+  entry folds width forms) is shown only after a fresh owner
+  check opens the `code` key and the code opens the recovery file; a start
+  never uses that key. An index whose chip keys belong to another app is not
+  damaged: the code re-seals it under this app's keys and none of the other's
+  is used or deleted. The macOS Android launcher and
   `tools/boot_android.py` refuse such a folder
   ([block devices](../darwin/device/block/README.md#folders-locked-with-andariums-key-store)).
 - **Release notes.** Stored in `Shared/WhatsNew.json` and
@@ -312,8 +318,9 @@ show the end screen and require reopening the app.
   self-suspended guest.
 - **Key store wire.** The guest's key services reach the host over vsock 700
   (KeyMint), 702 (Weaver), 703 (fingerprint) and 704 (bootstrap) in KNKS
-  frames (`GuestKeyStoreProtocol`, with its bounds in `GuestKeyStoreRules`).
-  The golden file `tests/unit/andarium/fixtures/keystore-golden.txt` is the
+  frames (`GuestKeyStoreProtocol`, with its bounds in `GuestKeyStoreRules`
+  and the Weaver record in `KeyStoreWeaverRecord`, at most 4096 bytes). The
+  golden file `tests/unit/andarium/fixtures/keystore-golden.txt` is the
   contract; the Swift tests and `keystore_protocol_tests.cpp` both read it.
 - **Bluetooth controller and LE switch.** `AndariumCore` implements a bounded,
   hostile-guest-safe LE controller and ATT bridge over vsock 5561
@@ -475,8 +482,9 @@ Cards/alerts pass `String.keepingTogether` (`LineBreaksTests`).
 Validation gate: `scripts/localization.py check` and, after building `Andarium`
 and `AndariumPreview` with `SWIFT_EMIT_LOC_STRINGS=YES
 FEEDBACK_ADDRESS=feedback@example.com FOLLOW_X_HANDLE=example_handle`,
-`scripts/localization.py sync --check --stringsdata <DerivedData>`. Verify new
-screens under Xcode's Accented Pseudolanguage.
+`scripts/localization.py sync --check --stringsdata <DerivedData>`; the
+`andarium-core-localization-sync` tooling test checks `AndariumCore`'s table.
+Verify new screens under Xcode's Accented Pseudolanguage.
 
 ## Automation
 

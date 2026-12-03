@@ -960,7 +960,7 @@ class AotTests(unittest.TestCase):
         self.repo = self.fixture.repo
         for index, relative in enumerate(release_artifact.GENERATOR_INPUTS):
             write(self.repo, relative, f"generator input {index}\n")
-        write(self.repo, "tools/aot/rewrite.py", "BLOB_VERSION = 3\n")
+        write(self.repo, "tools/aot/rewrite.py", "BLOB_VERSION = 4\n")
         write(self.repo, "tools/aot/libraries.txt",
               "library /system/lib64/libz.so\nboot /system/framework/arm64/boot*.oat\n")
         commit(self.repo, "the AOT tools")
@@ -1027,14 +1027,6 @@ class AotTests(unittest.TestCase):
     def test_no_framework_while_the_switch_is_no_passes(self) -> None:
         self.accept("no")
         self.passes(self.run_check())
-
-    def test_the_accepted_blob_in_an_archive_passes_when_the_switch_is_yes(self) -> None:
-        self.accept("yes")
-        self.package_aot()
-        result = self.run_check()
-        self.passes(result)
-        self.assertIn("is the blob of the AOT artifact of", result.stdout)
-        self.assertIn("generator inputs are the ones on this commit", result.stdout)
 
     def test_a_runtime_that_links_the_framework_fails_an_application_without_it(self) -> None:
         # With no accepted artifact, with the switch at no and with it at yes:
@@ -1222,6 +1214,23 @@ class AotTests(unittest.TestCase):
         self.passes(decided)
         self.assertIn("the archive will not carry it", decided.stderr)
 
+    def test_a_pinned_legacy_artifact_is_pending_on_the_rewriter(self) -> None:
+        write(self.repo, "tools/aot/rewrite.py", "BLOB_VERSION = 3\n")
+        blob = bytearray(self.blob)
+        struct.pack_into("<8sI", blob, 0, release_artifact.LEGACY_BLOB_MAGIC,
+                         release_artifact.LEGACY_BLOB_VERSION)
+        self.blob = bytes(blob)
+        self.accept("yes")
+        self.package_aot()
+        current = self.run_check()
+        self.passes(current)
+        self.assertIn("is the blob of the AOT artifact of", current.stdout)
+        self.assertIn("generator inputs are the ones on this commit", current.stdout)
+        write(self.repo, "tools/aot/rewrite.py", "BLOB_VERSION = 4\n")
+        commit(self.repo, "aot: the v4 rewriter")
+        self.fails(self.run_check(), "is behind this commit", "tools/aot/rewrite.py",
+                   f"PENDING_INPUTS_DECISION=aot-{RELEASE_ID}")
+
     def test_a_decision_for_another_artifact_covers_nothing(self) -> None:
         self.accept("yes")
         self.package_aot()
@@ -1234,12 +1243,24 @@ class AotTests(unittest.TestCase):
         self.package_aot()
         self.fails(self.run_check(), "is not installed", ".build/android/aot/")
 
-    def test_an_installed_artifact_that_is_not_the_accepted_one_fails(self) -> None:
-        self.accept("yes")
-        directory = self.repo / ".build/android/aot" / AOT_DIRECTORY
-        (directory / "blob.bin").write_bytes(aot_blob(self.identity["release_manifest_sha256"], filler=3))
-        self.package_aot()
-        self.fails(self.run_check(), "the installed AOT artifact is not the accepted one")
+    def test_the_archive_refuses_an_invalid_installed_blob(self) -> None:
+        with self.subTest("the installed digest differs"):
+            self.accept("yes")
+            directory = self.repo / ".build/android/aot" / AOT_DIRECTORY
+            (directory / "blob.bin").write_bytes(aot_blob(self.identity["release_manifest_sha256"], filler=3))
+            self.package_aot()
+            self.fails(self.run_check(), "the installed AOT artifact is not the accepted one",
+                       "differs from the artifact's digest")
+
+        with self.subTest("both digests match but the blob version is incompatible"):
+            blob = bytearray(self.blob)
+            struct.pack_into("<8sI", blob, 0, release_artifact.BLOB_MAGIC, 3)
+            self.blob = bytes(blob)
+            self.accept("yes")
+            self.package_aot()
+            self.fails(self.run_check(), "the installed AOT artifact is not the accepted one",
+                       "the packaged AOT blob cannot be compared",
+                       "layout mark UMLAOT20 requires at least version 4, found 3")
 
     def test_a_dirty_generator_input_fails(self) -> None:
         self.accept("yes")

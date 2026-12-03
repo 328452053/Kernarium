@@ -33,7 +33,6 @@ touches a device.
 
 from __future__ import annotations
 
-import fcntl
 import json
 import os
 import pathlib
@@ -156,7 +155,9 @@ def info_details(arguments: list[str]) -> int:
     hardware = {} if udid == "none" else {"udid": udid}
     emit_json(arguments, json.dumps({"result": {
         "identifier": "00000000-0000-0000-0000-000000000000",
-        "properties": {"hardware": hardware}}}))
+        "properties": {"hardware": hardware},
+        "deviceProperties": {"name": os.environ.get(
+            "FAKE_DEVICE_NAME", "Fake iOS device")}}}))
     return 0
 
 
@@ -203,9 +204,15 @@ def launch(arguments: list[str]) -> int:
         name[len(CHILD):]: value
         for name, value in os.environ.items() if name.startswith(CHILD)
     }
-    record("launch", arguments, environment=environment)
     signal.signal(signal.SIGINT, lambda *_: terminate())
     signal.signal(signal.SIGTERM, lambda *_: terminate())
+    if diagnostic := os.environ.get("FAKE_DEVICE_DIAGNOSTIC"):
+        print(diagnostic, flush=True)
+    record("launch", arguments, environment=environment)
+    if refusal := os.environ.get("FAKE_GUEST_REFUSAL"):
+        print(refusal, flush=True)
+        while True:
+            time.sleep(0.1)
     print("Andarium thermal state: phase=start state=nominal uptime=2.0",
           flush=True)
     if os.environ.get("FAKE_AUTH") != "missing":
@@ -252,7 +259,7 @@ def launch(arguments: list[str]) -> int:
     while not (STATE / "poweroff").exists():
         if not restarted and (STATE / "workload-ran").exists():
             restarted = True
-            rewrite = after_the_work(aot, say)
+            rewrite = after_the_work(aot, say, ending)
         time.sleep(0.02)
     if rewrite is not None:
         # The run is reading the console while it waits for the runtime's end:
@@ -281,7 +288,7 @@ RELEASED_LINE = "Kernarium: the restarted guest may boot"
 ANSWERED_LINE = "Kernarium: restart 1: the new guest's console answers"
 
 
-def after_the_work(aot: str | None, say):
+def after_the_work(aot: str | None, say, ending: str):
     """What the console shows once the measured work has run (FAKE_AOT):
     ``restart-refused`` another start's line that refuses the blob;
     ``restart-nothing`` the launcher's restart marker and nothing after it;
@@ -292,14 +299,15 @@ def after_the_work(aot: str | None, say):
     that the new guest's console answers, with ``-half`` half a word of the line;
     ``second-boot`` a kernel banner and no line, ``second-boot-entered`` a line and a
     banner. FAKE_CONSOLE_MEDDLE then does what another process
-    may to the console file this tool's output goes to: ``truncate`` cuts out
+    may to the runner's held console file: ``truncate`` cuts out
     what was written just now, ``replace`` rotates the file away and leaves one
     that holds what it held before, ``append`` writes a refusal to it, and ``rewrite``
     (returned to the caller, which does it once the run has been reading) writes
     ordinary text of the same length over what was written just now."""
-    path = fcntl.fcntl(1, fcntl.F_GETPATH, b"\0" * 1024).split(b"\0", 1)[0].decode()
-    before = os.fstat(1).st_size
-    snapshot = pathlib.Path(path).read_bytes()
+    meddle = os.environ.get("FAKE_CONSOLE_MEDDLE")
+    if meddle:
+        (path,) = pathlib.Path(os.environ["FAKE_ARTIFACT_ROOT"]).glob("*/console.log")
+        snapshot = path.read_bytes()
     lines = {
         "restart-refused": ["Darwin AOT: not entered: the launch states no release"],
         "restart-nothing": [RESTART_MARKER],
@@ -317,18 +325,28 @@ def after_the_work(aot: str | None, say):
     if aot in ("restart-half", "restart-answered-half"):
         sys.stdout.write("Darwin AOT: entered rel" if aot == "restart-half" else "Darwin AO")
         sys.stdout.flush()
-    meddle = os.environ.get("FAKE_CONSOLE_MEDDLE")
+    if not meddle:
+        return None
+    # The runner now filters stdout through a pipe. Wait for the bytes the
+    # fake just emitted to reach the held file before changing that file.
+    before = len(snapshot)
+    end = before + sum(len((line + ending).encode()) for line in lines)
+    deadline = time.monotonic() + 5
+    while path.stat().st_size < end:
+        if time.monotonic() >= deadline:
+            raise RuntimeError("the fake console did not reach the held file")
+        time.sleep(0.01)
     if meddle == "truncate":
-        os.ftruncate(1, before)
+        os.truncate(path, before)
     elif meddle == "replace":
-        os.rename(path, path + ".rotated")
-        pathlib.Path(path).write_bytes(snapshot)
+        path.rename(path.with_suffix(".log.rotated"))
+        path.write_bytes(snapshot)
     elif meddle == "append":
         # Longer than what this tool writes after it, so that it is not written over.
         with open(path, "ab") as handle:
             handle.write(("Darwin AOT: not entered: " + "x" * 400 + "\n").encode())
     elif meddle == "rewrite" and lines:
-        return path, before, os.fstat(1).st_size
+        return path, before, end
     return None
 
 
@@ -340,7 +358,8 @@ def terminate() -> None:
 def iproxy(arguments: list[str]) -> int:
     record("iproxy", arguments)
     if os.environ.get("FAKE_IPROXY") == "fail":
-        print("no device found", file=sys.stderr)
+        print(os.environ.get("FAKE_DEVICE_DIAGNOSTIC", "no device found"),
+              file=sys.stderr)
         return 1
     port = int(arguments[-1].split(":")[0])
     with socket.socket() as listener:
@@ -358,6 +377,9 @@ def adb(arguments: list[str]) -> int:
         arguments = arguments[2:]
     never = os.environ.get("FAKE_ADB") == "never-ready"
     command = arguments[0]
+    diagnostic = os.environ.get("FAKE_DEVICE_DIAGNOSTIC")
+    if diagnostic and command == "logcat" and ("-d" in arguments or "-g" in arguments):
+        print(diagnostic)
     if command == "connect":
         print(f"{'failed to connect' if never else 'connected'} to "
               f"{arguments[1]}")
@@ -441,6 +463,7 @@ def settings(words: list[str]) -> None:
 
 
 def shell(text: str) -> int:
+    diagnostic = os.environ.get("FAKE_DEVICE_DIAGNOSTIC")
     if text == "getprop sys.boot_completed":
         polls = STATE / "boot-polls"
         count = int(polls.read_text()) + 1 if polls.exists() else 1
@@ -478,6 +501,8 @@ def shell(text: str) -> int:
         (STATE / "workload-ran").write_text(text)
         time.sleep(0.5)
         print("workload ran")
+        if diagnostic:
+            print(diagnostic, file=sys.stderr)
         print(f"ANDARIUM_SCRIPT_EXIT:{os.environ.get('FAKE_SCRIPT_EXIT', 0)}")
     elif text.startswith(("am start -W -n ", "am start -S -W -n ")):
         component = text.split()[-1]
@@ -490,6 +515,8 @@ def shell(text: str) -> int:
         if " -S " in text:
             print(f"Stopping: {component.split('/', 1)[0]}")
         print("Status: ok")
+        if diagnostic:
+            print(diagnostic)
         if state != "NONE":
             print(f"LaunchState: {'COLD' if state == 'NOMARK' else state}")
         print("TotalTime: 321")

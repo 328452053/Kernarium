@@ -115,6 +115,7 @@ def main(argv: list[str] | None = None) -> int:
         "%Y%m%d-%H%M%S"
     )
     artifact.mkdir(parents=True, exist_ok=False)
+    redact = ios_device.device_redactor(options.device)
     ios_device_reports.preflight(options, [kernarium.APPLICATION])
     written = build_payload(options).write(
         artifact / "payload.cpio", options.initramfs_tool
@@ -147,6 +148,7 @@ def main(argv: list[str] | None = None) -> int:
         timeout=options.timeout,
         stall_timeout=options.stall_timeout,
         label="the device workload",
+        redact=redact,
     )
     elapsed = time.monotonic() - started
     kernarium.require_automation_boot(transcript)
@@ -155,7 +157,6 @@ def main(argv: list[str] | None = None) -> int:
     runtime = kernarium.runtime_result(transcript)
     summary = {
         "schema_version": 1,
-        "device": options.device,
         "rootfs": options.rootfs_filename,
         "payload": name,
         "guest": {
