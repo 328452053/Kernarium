@@ -720,6 +720,15 @@ def sms_policy_fixture(verifier: Path, variant: str | None, build_variant: str =
         ext += "(allow kernarium_stream_relay servicemanager (binder (call)))\n"
     if variant == "clipboard-system-server-vsock":
         ext += "(allow system_server kernarium_stream_relay (vsock_socket (getopt)))\n"
+    # Build 4 and accepted r34 compile the same platform aiseal_use(system_server) rule.
+    aiseal_permissions = "read write getattr getopt"
+    aiseal_rule = f"(allow system_server aisealhostservice (vsock_socket ({aiseal_permissions})))\n"
+    if variant == "clipboard-aiseal-widened":
+        plat += aiseal_rule.replace(aiseal_permissions, aiseal_permissions + " connect")
+    else:
+        plat += aiseal_rule
+    if variant == "clipboard-aiseal-repeated-outside-platform":
+        ext += aiseal_rule
     sepolicy = verifier.parents[1] / "overlay/sepolicy/system_ext/private"
     property_context += "\n".join(line for line in (sepolicy / "property_contexts").read_text().splitlines()
                                    if "kernarium_clipboard" in line) + "\n"
@@ -7771,6 +7780,11 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             ("clipboard-relay-binder", {"sms_policy_variant": "clipboard-relay-binder"},
              "clipboard relay holds a forbidden binder grant"),
             ("clipboard-system-server-vsock", {"sms_policy_variant": "clipboard-system-server-vsock"},
+             "system_server holds an unexpected vsock right"),
+            ("clipboard-aiseal-widened", {"sms_policy_variant": "clipboard-aiseal-widened"},
+             "system_server holds an unexpected vsock right"),
+            ("clipboard-aiseal-repeated-outside-platform",
+             {"sms_policy_variant": "clipboard-aiseal-repeated-outside-platform"},
              "system_server holds an unexpected vsock right"),
             ("clipboard-exec-start-in-another-rc",
              {"entries": {"SYSTEM_EXT/etc/init/clipboard-extra.rc":

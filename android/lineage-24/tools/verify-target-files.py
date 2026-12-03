@@ -6159,6 +6159,8 @@ CLIP_INIT_RC = "SYSTEM_EXT/etc/init/kernarium_clipboard.rc"
 CLIP_BOOT_PROP = "ro.boot.kernarium.clipboard"
 CLIP_VSOCK_REQUIRED = frozenset({"create", "bind", "listen", "accept", "read", "write", "shutdown", "getopt"})
 CLIP_VSOCK_ALLOWED = CLIP_VSOCK_REQUIRED | {"getattr", "setopt"}
+# The platform's aiseal_use(system_server) grant in system/sepolicy/private/system_server.te.
+CLIP_AISEAL_PLATFORM_VSOCK_GRANT = (b"system_server", b"aisealhostservice", frozenset({"read", "write", "getattr", "getopt"}))
 SMS_INIT_RC = "SYSTEM_EXT/etc/init/kernarium_sms_listener.rc"
 SMS_WAKE_SCRIPT = "SYSTEM_EXT/bin/kernarium_sms_wake.sh"
 SMS_SOCKET_PATH = "/dev/socket/kernarium_sms"
@@ -6853,8 +6855,10 @@ def check_clipboard_policy(contexts: list[str], policies: tuple[bytes, ...], set
         targets = rule.targets
         if "system_server" in rule.sources and not (
                 rule.from_platform and rule.sources == {"system_server"}
-                and targets == {"priv_app_all_virtualizationmanager"}
-                and rule.permissions <= {"getopt", "read", "write"}):
+                and ((targets == {"priv_app_all_virtualizationmanager"}
+                      and rule.permissions <= {"getopt", "read", "write"})
+                     or (targets == {"aisealhostservice"}
+                         and (rule.source, rule.target, rule.permissions) == CLIP_AISEAL_PLATFORM_VSOCK_GRANT))):
             fail("system_server holds an unexpected vsock right")
         if CLIP_RELAY in rule.sources:
             if (targets is not None and targets != {CLIP_RELAY}) or rule.permissions - CLIP_VSOCK_ALLOWED:
