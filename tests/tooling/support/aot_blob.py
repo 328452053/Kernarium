@@ -69,9 +69,8 @@ def layout_blob(filler: int = 0) -> bytearray:
     tools/aot/rewrite.py lays one out: the header, the library records,
     ENTER, a unit for each library (its code, its entry table, its stored
     page hashes) and the page-digest hash. A group of each table names two
-    words of native code at the start of its unit. A nonzero `filler` fills
-    the first page of ENTER with it, which no check reads, to give two blobs
-    that differ."""
+    words of native code at the start of its unit. A nonzero `filler`
+    supplies the immediate in a synthetic ENTER word to vary the digest."""
     blob = bytearray(HASH_AT + 16 * HASH_SLOTS)
     struct.pack_into("<8sIIIIIIII", blob, 0, R.BLOB_MAGIC, 4, 256, 2,
                      RECORDS_AT, ENTER_AT, HASH_AT, HASH_SLOTS, 0)
@@ -100,7 +99,7 @@ def layout_blob(filler: int = 0) -> bytearray:
                          HASH_AT + 16 * (digest & (HASH_SLOTS - 1)), digest,
                          library, page)
     if filler:
-        blob[ENTER_AT:ENTER_AT + 4096] = bytes([filler]) * 4096
+        struct.pack_into("<I", blob, ENTER_AT, A.movz(0, filler))
     return blob
 
 
