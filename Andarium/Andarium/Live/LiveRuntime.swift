@@ -2378,6 +2378,9 @@ final class LiveRuntime: RuntimeDriver {
     private func observeLifecycle() {
         let edges: [(Notification.Name, @MainActor (LiveRuntime) -> Void)] = [
             (UIApplication.willResignActiveNotification, {
+                // First: the rotation and keyboard updates below let go of the keys through the gate, which runs the
+                // clipboard's due work, and nothing may be written to the pasteboard once the application is inactive.
+                $0.clipboard?.willResignActive()
                 print(ConsoleReport.application(active: false))
                 $0.active = false
                 $0.model?.applicationActive = false
@@ -2385,7 +2388,6 @@ final class LiveRuntime: RuntimeDriver {
                 $0.motion.stop()
                 $0.updateGuestRotation()
                 $0.pause.willResignActive()
-                $0.clipboard?.willResignActive()
                 $0.clipboard?.setGuestPaused(!$0.pause.guestCanBeAsked)
             }),
             (UIApplication.didEnterBackgroundNotification, {

@@ -150,6 +150,44 @@ final class ClipboardRunTests {
         await finish(rig, run)
     }
 
+    // MARK: Resignation
+
+    /// The notification path of the application's resignation, with the keyboard in front and a write due: the
+    /// rotation and keyboard updates of the notification let go of the keys through the gate, which runs the machine's
+    /// due work, so the clipboard has to be settled before them. Nothing is written once the application is inactive,
+    /// and the staged copy is written once, on the return.
+    @Test func theResignationNotificationSettlesTheClipboardBeforeTheKeyboardLetsGo() async throws {
+        let rig = try rig()
+        let run = Run()
+        try await begin(rig, run)
+        completeBoot(rig)
+        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        let host = try #require(rig.runtime.clipboard).host!
+        #expect(host.currentPhase == .live)
+        rig.sync.sync.gateResponderChanged(true)
+        rig.sync.connect()
+        // The keyboard is in front, as it is in a run the person types in.
+        let input = rig.runtime.keyboardMouse.input
+        input.isActive = true
+        rig.sync.guest.copy("first")
+        rig.sync.pump()
+        // Inside the write spacing of the first, the second is staged, and its time passes with no timer fired.
+        rig.sync.guest.copy("second")
+        rig.sync.pump()
+        rig.sync.clock.now += 501
+        #expect(rig.sync.pasteboard.writes.map(\.body.plain) == ["first"])
+        NotificationCenter.default.post(name: UIApplication.willResignActiveNotification, object: nil)
+        #expect(host.currentPhase == .away)
+        #expect(
+            rig.sync.pasteboard.writes.map(\.body.plain) == ["first"],
+            "the device's pasteboard was written inside the resignation")
+        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        rig.sync.pump()
+        rig.sync.wait(600)
+        #expect(rig.sync.pasteboard.writes.map(\.body.plain) == ["first", "second"], "once, on the return")
+        await finish(rig, run)
+    }
+
     // MARK: What the person is told
 
     /// A paste that cannot be made and a tap that went through each reach the model as one notice; the run's end
