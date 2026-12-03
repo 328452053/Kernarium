@@ -257,7 +257,12 @@ controls are gated on runtime `Capabilities`.
   lock. Lock, re-seal and Erase each write `keystore-journal.json` first
   (objects owned, referenced and retired), and launch recovery rolls an
   unfinished one forward or back by name and header, never deleting a file
-  that names another store or generation. The macOS Android launcher and
+  that names another store or generation. The recovery code (15 random
+  bytes, typed as 25 Crockford symbols) is shown only after a fresh owner
+  check opens the `code` key and the code opens the recovery file; a start
+  never uses that key. An index whose chip keys belong to another app is not
+  damaged: the code re-seals it under this app's keys and none of the other's
+  is used or deleted. The macOS Android launcher and
   `tools/boot_android.py` refuse such a folder
   ([block devices](../darwin/device/block/README.md#folders-locked-with-andariums-key-store)).
 - **Release notes.** Stored in `Shared/WhatsNew.json` and

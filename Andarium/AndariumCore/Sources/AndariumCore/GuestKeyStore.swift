@@ -34,6 +34,10 @@ enum KeyStoreError: Error, Equatable, LocalizedError {
     case readBackFailed
     /// A key file is already under the name that was to be created.
     case exists(String)
+    /// The typed recovery code is not one: its length, a symbol or its check symbol is wrong. Nothing was read.
+    case codeMistyped
+    /// The disk is not locked: no recovery code is kept for it.
+    case notLocked
 
     var errorDescription: String? {
         switch self {
@@ -42,7 +46,8 @@ enum KeyStoreError: Error, Equatable, LocalizedError {
         case .alreadyLocked: nil
         case .indexLost: KeyStoreWords.keyFilesWithoutIndex
         case .needsCode, .keysElsewhere: KeyStoreWords.needsCode
-        case .wrongCode, .noRecoveryFile: KeyStoreWords.wrongCode
+        case .wrongCode, .noRecoveryFile, .codeMistyped: KeyStoreWords.wrongCode
+        case .notLocked: nil
         case .readBackFailed, .exists: KeyStoreWords.keysNotChecked
         }
     }
@@ -81,6 +86,10 @@ struct KeyStoreResealOutcome: Equatable {
     /// only here, in memory; no file holds it.
     var escrowScalar: Data
     var cleanupPending = false
+    /// The device has no passcode and no `code` key is here (T26): the roles that
+    /// need none are replaced, the code is not kept, and Home shows its card at
+    /// each start until a passcode is set and the code is entered again.
+    var codeNeedsPasscode = false
 }
 
 struct KeyStoreResealOptions: Equatable {
@@ -118,7 +127,7 @@ struct GuestKeyStore: Sendable {
     var entropy: KeyStoreEntropy = .system
 
     private var directory: URL { locations.directory }
-    private var files: InstanceFiles { InstanceFiles(directory: directory, io: io) }
+    var files: InstanceFiles { InstanceFiles(directory: directory, io: io) }
     private var snapshots: SnapshotStore { SnapshotStore(locations: locations, release: release, io: io) }
 
     private func url(_ name: String) -> URL { directory.appendingPathComponent(name) }
@@ -127,7 +136,7 @@ struct GuestKeyStore: Sendable {
 
     /// A whole file, within the bound its format has: nil when it is not
     /// there, and `damaged` when it is longer than a file of its name can be.
-    private func read(_ name: String) throws -> Data? {
+    func read(_ name: String) throws -> Data? {
         let limit = KeyStoreName.readLimit(ofFileNamed: name)
         do {
             let data = try io.read(url(name), limit + 1)
@@ -174,7 +183,7 @@ struct GuestKeyStore: Sendable {
         return journal
     }
 
-    private func readRecord() throws -> InstanceState {
+    func readRecord() throws -> InstanceState {
         guard let state = try files.readState() else { throw KeyStoreError.noRecord }
         return state
     }
@@ -260,13 +269,13 @@ struct GuestKeyStore: Sendable {
         throw KeyStoreError.exists(last)
     }
 
-    private func publicKeyDigest(_ publicKey: Data) -> String {
+    func publicKeyDigest(_ publicKey: Data) -> String {
         KeyStoreHex.encode(Data(SHA256.hash(data: publicKey)))
     }
 
     /// A role is present when the chip holds a key under its tag whose public
     /// key is the one the index recorded. Another key under the tag is absence.
-    private func present(_ role: KeyStoreIndex.Role?) throws -> Bool {
+    func present(_ role: KeyStoreIndex.Role?) throws -> Bool {
         guard let role else { return false }
         do {
             guard let publicKey = try chip.publicKey(tag: role.tag) else { return false }
@@ -276,7 +285,7 @@ struct GuestKeyStore: Sendable {
         }
     }
 
-    private static func keyID(ofTag tag: String) -> String {
+    static func keyID(ofTag tag: String) -> String {
         String(tag.split(separator: ".").last ?? "")
     }
 
@@ -504,7 +513,12 @@ struct GuestKeyStore: Sendable {
     private func resealOnce(code: Data, options: KeyStoreResealOptions) throws -> KeyStoreResealOutcome {
         if try readJournal() != nil { throw KeyStoreError.journalPending }
         guard code.count == KeyStoreRecoveryFile.codeLength else { throw KeyStoreError.wrongCode }
-        let index = try readIndex()
+        let reading = try readIndexReading()
+        let index = reading?.index
+        // The keys of an index that is another app's are not here, and none of
+        // them is asked for or deleted (T8): every role of it is absent.
+        let elsewhere: Bool
+        if case .elsewhere? = reading { elsewhere = true } else { elsewhere = false }
         // K1: which recovery file the code opens. Nothing is written.
         var candidates: [String] = []
         var lockedBy: InstanceState.KeyStoreRecord?
@@ -553,26 +567,32 @@ struct GuestKeyStore: Sendable {
         else { throw KeyStoreError.wrongCode }
         let existing: KeyStoreIndex.Generation?
         if let index {
-            guard index.store == store, let entry = index.entry(generation), entry.recoveryFile == opened.name,
+            guard index.store == store, var entry = index.entry(generation), entry.recoveryFile == opened.name,
                 entry.escrowPublicKey == KeyStoreHex.encode(escrow)
             else { throw KeyStoreError.wrongCode }
+            if elsewhere { for role in ChipRole.allCases { entry.set(role, nil) } }
             existing = entry
         } else {
             existing = nil
         }
         // Which roles are replaced (S4): only what is absent here, or asked for.
         var replaced: [ChipRole] = []
+        var codeHere = false
         if existing == nil {
             replaced = [.seal, .pin] + (options.passcodeSet ? [.code] : [])
         } else {
+            codeHere = try present(existing?.code)
             if try !present(existing?.seal) || options.replaceSeal { replaced.append(.seal) }
             if try !present(existing?.pin) { replaced.append(.pin) }
-            if options.passcodeSet, try !present(existing?.code) || options.codeFileUnreadable { replaced.append(.code) }
+            if options.passcodeSet, !codeHere || options.codeFileUnreadable { replaced.append(.code) }
         }
+        // T26: a device without a passcode makes no `code` key, and keeps none here.
+        let codeNeedsPasscode = !options.passcodeSet && !codeHere
         let repair = options.repairSealedFile && !replaced.contains(.seal) && existing?.seal != nil
         if replaced.isEmpty && !repair {
             return KeyStoreResealOutcome(
-                store: store, generation: generation, replaced: [], repairedSealedFile: false, escrowScalar: scalar.scalar)
+                store: store, generation: generation, replaced: [], repairedSealedFile: false, escrowScalar: scalar.scalar,
+                codeNeedsPasscode: codeNeedsPasscode)
         }
         // K2: the journal.
         let op = randomHex(8)
@@ -608,18 +628,23 @@ struct GuestKeyStore: Sendable {
         if newSealedName != nil, let old = base.sealedFile { retire.append(.file(old)) }
         if newCodeName != nil, let old = base.codeFile { retire.append(.file(old)) }
         for role in replaced { if let old = base.role(role) { retire.append(.chipKey(old.tag)) } }
+        // The code file of keys that are elsewhere opens with none of ours: with no new
+        // one it goes, and the index names none.
+        let droppedCodeFile = elsewhere && newCodeName == nil ? base.codeFile : nil
+        if let droppedCodeFile { retire.append(.file(droppedCodeFile)) }
         var refs: [KeyStoreJournal.Object] = [.file(opened.name)]
         for role in ChipRole.allCases where !replaced.contains(role) {
             if let kept = base.role(role) { refs.append(.chipKey(kept.tag)) }
         }
         if newSealedName == nil, let kept = base.sealedFile { refs.append(.file(kept)) }
-        if newCodeName == nil, let kept = base.codeFile { refs.append(.file(kept)) }
+        if newCodeName == nil, droppedCodeFile == nil, let kept = base.codeFile { refs.append(.file(kept)) }
         let owned: [KeyStoreJournal.Object] = (index == nil ? [.index] : []) + newKeys.map { .chipKey($0.tag) }
             + [newSealedName, newCodeName].compactMap { $0.map { .file($0) } }
         // The journal names the new tags and files; the commit test compares names, so
         // the public keys' digests are not in it.
         if let newSealedName { target.sealedFile = newSealedName }
         if let newCodeName { target.codeFile = newCodeName }
+        if droppedCodeFile != nil { target.codeFile = nil }
         for key in newKeys { target.set(key.role, .init(tag: key.tag, publicKeySHA256: "")) }
         let journal = KeyStoreJournal(
             op: .reseal, id: op, store: store, generation: generation, owned: owned, refs: refs, retire: retire,
@@ -662,6 +687,11 @@ struct GuestKeyStore: Sendable {
             }
             // K5: the commit: the index's generation names the new tags and files.
             var next = index ?? KeyStoreIndex(store: store, nextGeneration: generation + 1, generations: [base])
+            // An index of this app names none of another's keys: the other generations'
+            // are dropped, their files stay.
+            if elsewhere {
+                for at in next.generations.indices { for role in ChipRole.allCases { next.generations[at].set(role, nil) } }
+            }
             if let at = next.generations.firstIndex(where: { $0.generation == generation }) {
                 next.generations[at] = target
             } else {
@@ -676,7 +706,7 @@ struct GuestKeyStore: Sendable {
         let pending = (try? rollForward(journal, commitIsDurable: true)) == nil
         return KeyStoreResealOutcome(
             store: store, generation: generation, replaced: replaced, repairedSealedFile: repair,
-            escrowScalar: scalar.scalar, cleanupPending: pending)
+            escrowScalar: scalar.scalar, cleanupPending: pending, codeNeedsPasscode: codeNeedsPasscode)
     }
 
     // MARK: Erase (table X)
@@ -802,7 +832,10 @@ struct GuestKeyStore: Sendable {
             guard let locked = try files.readState()?.keyStore else { return false }
             return locked.store == journal.store && locked.generation == journal.generation
         case .reseal:
-            guard let index = try readIndex(), let entry = index.entry(journal.generation) else { return false }
+            // An index that is still another app's has not taken the attempt.
+            guard case .own(let index)? = try readIndexReading(), let entry = index.entry(journal.generation) else {
+                return false
+            }
             return journal.target.map { entry.hasNames(of: $0) } ?? false
         case .erase:
             return true
