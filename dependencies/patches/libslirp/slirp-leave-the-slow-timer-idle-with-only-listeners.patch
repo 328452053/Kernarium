@@ -10,7 +10,7 @@ IP fragments.
  1 file changed, 6 insertions(+), 2 deletions(-)
 
 diff --git a/src/slirp.c b/src/slirp.c
-index a674a178fa63dec26f06f501ef62316076c5852b..14cbb3dac391c8382033db7c0397869a0fdb0b16 100644
+index 4c671e6bf5466a1e4467198baf60a9d83362a759..da678376e5784e20719eb8d84b91b0115796b105 100644
 --- a/src/slirp.c
 +++ b/src/slirp.c
 @@ -828,14 +828,18 @@ void slirp_pollfds_fill_socket(Slirp *slirp, uint32_t *timeout,

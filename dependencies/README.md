@@ -135,7 +135,9 @@ a series edit that keeps the same tree does not.
 For IPv4 host forwards, removing a listener retires its saved bind identity
 and leaves accepted TCP flows available to the caller. The caller can reset
 those flows by host port or check each descriptor on return to the foreground.
-Libslirp admits up to 64 accepted TCP flows per instance. A UDP forward can
+Libslirp admits up to 64 accepted TCP flows per instance. An IPv4 UDP bind
+stages the listener. The caller commits it on the driver thread to release
+ordinary UDP sockets for the forward's guest endpoint. A UDP forward can
 reply to its 64 most recently active peers for 240 seconds after each peer's
 last datagram. Its peer table and reply status belong to the bound socket.
 

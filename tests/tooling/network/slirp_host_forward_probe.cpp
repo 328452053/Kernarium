@@ -359,6 +359,30 @@ void warm_peer(Network &net, const Socket &peer, std::uint32_t address,
 	require(guest_datagram(net, key, peer_port), "peer's datagram reached guest");
 }
 
+void udp_rollback()
+{
+	Network net;
+	require(net.resolve(), "resolve gateway");
+	const Socket sink{SOCK_DGRAM};
+	const auto sink_port = bind_socket(sink, loopback);
+	net.input(udp_frame(guest_ip, alias, guest_port, sink_port));
+	const auto ordinary_port = receive_reply(sink, true);
+	warm_peer(net, sink, loopback, ordinary_port, alias, sink_port);
+
+	const auto before = net.unregistrations();
+	const auto staged = add_forward(net, true);
+	const int listener = net.registered_fd();
+	require(remove_forward(net, true, staged) == 0, "roll back staged listener");
+
+	/* Reply to the original host socket before the guest can open another. */
+	warm_peer(net, sink, loopback, ordinary_port, alias, sink_port);
+	net.input(udp_frame(guest_ip, alias, guest_port, sink_port));
+	require(receive_reply(sink, true) == ordinary_port,
+		"guest still sends from the original host socket");
+	require(net.unregistrations() == before + 1 && net.unregistered_fd() == listener,
+		"rollback unregistered only the staged listener");
+}
+
 void udp_cleanup()
 {
 	Network net;
@@ -381,14 +405,27 @@ void udp_cleanup()
 		"failed add preserved the ordinary socket");
 
 	const auto before = net.unregistrations();
-	require(add_forward(net, true, loopback, initial) == initial, "re-add forward");
-	require(net.unregistrations() == before + 1 && net.unregistered_fd() == ordinary,
-		"committed add detached the shadowing socket");
+	const in_addr bind_address{htonl(loopback)};
+	require(slirp_commit_udp_hostfwd(net.slirp(), bind_address, 0) == -1 &&
+		errno == EINVAL, "reject invalid host port");
+	require(slirp_commit_udp_hostfwd(net.slirp(), bind_address, initial) == -1 &&
+		errno == ENOENT, "reject commit without a listener");
+
+	require(add_forward(net, true, loopback, initial) == initial, "stage replacement");
 	const auto again = add_forward(net, true);
-	require(net.unregistrations() == before + 1,
-		"committed add did not detach another forward");
-	require(remove_forward(net, true, initial) == 0 &&
-		remove_forward(net, true, again) == 0, "both forwards remained registered");
+	require(net.unregistrations() == before, "staging kept guest sockets");
+	require(slirp_commit_udp_hostfwd(net.slirp(), in_addr{htonl(INADDR_ANY)}, initial) ==
+			-1 && errno == ENOENT && net.unregistrations() == before,
+		"wrong bind address left guest sockets intact");
+	requireSyscall(slirp_commit_udp_hostfwd(net.slirp(), bind_address, initial) == 0,
+		       "commit replacement");
+	require(net.unregistrations() == before + 1 && net.unregistered_fd() == ordinary,
+		"commit detached only the shadowing socket");
+	require(remove_forward(net, true, again) == 0, "other forward survived cleanup");
+	warm_peer(net, sink, loopback, initial, alias, sink_port);
+	net.input(udp_frame(guest_ip, alias, guest_port, sink_port));
+	require(receive_reply(sink, true) == initial, "reply routed through committed forward");
+	require(remove_forward(net, true, initial) == 0, "committed listener remained registered");
 }
 
 void udp_loopback()
@@ -577,6 +614,8 @@ int main(int argc, char **argv)
 		accepted_cap();
 	else if (test == "idle")
 		slow_timer();
+	else if (test == "udp-rollback")
+		udp_rollback();
 	else if (test == "udp-cleanup")
 		udp_cleanup();
 	else if (test == "udp-loopback")

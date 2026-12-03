@@ -6,23 +6,24 @@ Subject: [PATCH] udp: restrict host-forward replies to live peers
 Match the guest port and a learned peer before the UDP socket cache.
 Keep the peer key unique and retain the last reply error per forward.
 ---
- src/libslirp.h   |  16 ++++
+ src/libslirp.h   |  17 ++++
  src/libslirp.map |   1 +
  src/slirp.h      |   1 +
  src/socket.c     |  13 ++-
  src/socket.h     |   1 +
  src/udp.c        | 203 +++++++++++++++++++++++++++++++++++++++++++++--
  src/udp.h        |   3 +
- 7 files changed, 229 insertions(+), 9 deletions(-)
+ 7 files changed, 230 insertions(+), 9 deletions(-)
 
 diff --git a/src/libslirp.h b/src/libslirp.h
-index 1a178fab814a5e032946b0e083e56710ee0cdac6..d891d21bcba443d23034cdbe2a3346ca6d04f9f3 100644
+index 85592022fc21b174e45a2642df6c7c84b0087815..4cb3ea9c98c5abefacee6b6b5d99026eecfb6294 100644
 --- a/src/libslirp.h
 +++ b/src/libslirp.h
-@@ -346,6 +346,22 @@ SLIRP_EXPORT
- int slirp_remove_hostfwd(Slirp *slirp, int is_udp, struct in_addr host_addr,
-                          int host_port);
+@@ -356,6 +356,23 @@ SLIRP_EXPORT
+ int slirp_commit_udp_hostfwd(Slirp *slirp, struct in_addr host_addr,
+                              int host_port);
  
++
 +typedef struct SlirpHostfwdUdpStatus {
 +    int last_reply_errno;
 +    bool reply_delivered_since_error;
@@ -43,13 +44,13 @@ index 1a178fab814a5e032946b0e083e56710ee0cdac6..d891d21bcba443d23034cdbe2a3346ca
  #define SLIRP_HOSTFWD_V6ONLY 2
  SLIRP_EXPORT
 diff --git a/src/libslirp.map b/src/libslirp.map
-index 22ccf41bea5d7a66fcdc64a9eaaf981d0de96078..bd07ee10911bb221d7d94c8bb984ec43d8b3db0c 100644
+index 96e9f6b381507ff0c90475a49c8658cc5ca5aec4..ea73a13af5fa712bab4440f3fb7a7a8df4ac218d 100644
 --- a/src/libslirp.map
 +++ b/src/libslirp.map
-@@ -44,6 +44,7 @@ SLIRP_4.9 {
-     slirp_reset_tcp_flows;
+@@ -45,6 +45,7 @@ SLIRP_4.9 {
      slirp_reset_hostfwd_tcp_flows;
      slirp_check_hostfwd_tcp_flows;
+     slirp_commit_udp_hostfwd;
 +    slirp_get_hostfwd_udp_status;
      slirp_set_debug;
      slirp_reset_debug;

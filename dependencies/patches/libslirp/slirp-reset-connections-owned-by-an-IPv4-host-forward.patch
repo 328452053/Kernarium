@@ -3,17 +3,17 @@ From: Yi Xie <imxieyi@users.noreply.github.com>
 Date: Fri, 4 Dec 2026 00:27:24 +0900
 Subject: [PATCH] slirp: reset connections owned by an IPv4 host forward
 
-Separately select accepted TCP flows by their listener port and drop
-stale UDP flows shadowing a successfully installed forward.
+Select accepted TCP flows by their listener port. Detach ordinary UDP
+sockets shadowing a bound forward when the caller commits it.
 ---
- src/libslirp.h   | 11 ++++++++++
- src/libslirp.map |  2 ++
- src/slirp.c      | 52 +++++++++++++++++++++++++++++++++++++++++++++++-
+ src/libslirp.h   | 21 +++++++++++
+ src/libslirp.map |  3 ++
+ src/slirp.c      | 95 +++++++++++++++++++++++++++++++++++++++++++-----
  src/tcp_subr.c   |  1 +
- 4 files changed, 65 insertions(+), 1 deletion(-)
+ 4 files changed, 110 insertions(+), 10 deletions(-)
 
 diff --git a/src/libslirp.h b/src/libslirp.h
-index 4b0d465fc07b7d8e4d64bad669c4b038cc9c0a27..1a178fab814a5e032946b0e083e56710ee0cdac6 100644
+index 4b0d465fc07b7d8e4d64bad669c4b038cc9c0a27..85592022fc21b174e45a2642df6c7c84b0087815 100644
 --- a/src/libslirp.h
 +++ b/src/libslirp.h
 @@ -312,6 +312,17 @@ SLIRP_EXPORT
@@ -34,21 +34,39 @@ index 4b0d465fc07b7d8e4d64bad669c4b038cc9c0a27..1a178fab814a5e032946b0e083e56710
  /* This is called by the application when the guest emits a packet on the
   * guest network, to be interpreted by slirp. */
  SLIRP_EXPORT
+@@ -335,6 +346,16 @@ SLIRP_EXPORT
+ int slirp_remove_hostfwd(Slirp *slirp, int is_udp, struct in_addr host_addr,
+                          int host_port);
+ 
++/* Commit a staged IPv4 UDP forward on the instance's driver thread, before
++ * dispatching traffic. Discard ordinary sockets for the forward's guest
++ * endpoint. Use the saved bind address and actual port (host byte order).
++ * Returns 0 on success, or -1 with errno set to ENOENT for a missing IPv4
++ * forward or EINVAL for an invalid instance or port. On rollback just
++ * remove the staged listener without calling this function. */
++SLIRP_EXPORT
++int slirp_commit_udp_hostfwd(Slirp *slirp, struct in_addr host_addr,
++                             int host_port);
++
+ #define SLIRP_HOSTFWD_UDP 1
+ #define SLIRP_HOSTFWD_V6ONLY 2
+ SLIRP_EXPORT
 diff --git a/src/libslirp.map b/src/libslirp.map
-index d9addf6649b3bed035fb79deb4d77f2fd46301a3..22ccf41bea5d7a66fcdc64a9eaaf981d0de96078 100644
+index d9addf6649b3bed035fb79deb4d77f2fd46301a3..96e9f6b381507ff0c90475a49c8658cc5ca5aec4 100644
 --- a/src/libslirp.map
 +++ b/src/libslirp.map
-@@ -42,6 +42,8 @@ SLIRP_4.7 {
+@@ -42,6 +42,9 @@ SLIRP_4.7 {
  SLIRP_4.9 {
      slirp_pollfds_fill_socket;
      slirp_reset_tcp_flows;
 +    slirp_reset_hostfwd_tcp_flows;
 +    slirp_check_hostfwd_tcp_flows;
++    slirp_commit_udp_hostfwd;
      slirp_set_debug;
      slirp_reset_debug;
  } SLIRP_4.7;
 diff --git a/src/slirp.c b/src/slirp.c
-index cac7c49fdb6cf49a92d1d2583b0ffa0401753eae..a674a178fa63dec26f06f501ef62316076c5852b 100644
+index cac7c49fdb6cf49a92d1d2583b0ffa0401753eae..4c671e6bf5466a1e4467198baf60a9d83362a759 100644
 --- a/src/slirp.c
 +++ b/src/slirp.c
 @@ -1263,6 +1263,43 @@ int slirp_reset_tcp_flows(Slirp *slirp, SlirpSelectSocketCb should_reset,
@@ -95,30 +113,88 @@ index cac7c49fdb6cf49a92d1d2583b0ffa0401753eae..a674a178fa63dec26f06f501ef623160
  static void arp_input(Slirp *slirp, const uint8_t *pkt, int pkt_len)
  {
      const struct slirp_arphdr *ah =
-@@ -1535,9 +1572,22 @@ int slirp_add_hostfwd(Slirp *slirp, int is_udp, struct in_addr host_addr,
-         guest_addr = slirp->vdhcp_startaddr;
+@@ -1506,26 +1543,36 @@ int if_encap(Slirp *slirp, struct mbuf *ifm)
+     return 1;
+ }
+ 
+-/* Drop host forwarding rule, return 0 if found. */
+-int slirp_remove_hostfwd(Slirp *slirp, int is_udp, struct in_addr host_addr,
+-                         int host_port)
++static struct socket *find_ipv4_hostfwd(struct socket *head,
++                                        struct in_addr host_addr, int host_port)
+ {
+     struct socket *so;
+-    struct socket *head = (is_udp ? &slirp->udb : &slirp->tcb);
+-    int port = htons(host_port);
++    uint16_t port = htons(host_port);
+ 
+     for (so = head->so_next; so != head; so = so->so_next) {
+         if ((so->so_state & SS_HOSTFWD) && so->hostfwd_bind_port != 0 &&
+             so->hostfwd_bind_addr.s_addr == host_addr.s_addr &&
+             so->hostfwd_bind_port == port) {
+-            slirp_unregister_poll_socket(so);
+-            closesocket(so->s);
+-            sofree(so);
+-            return 0;
++            return so;
+         }
      }
-     if (is_udp) {
-+        struct socket *so, *next;
-+        uint16_t port = htons(guest_port);
++    return NULL;
++}
+ 
+-    return -1;
++/* Drop host forwarding rule, return 0 if found. */
++int slirp_remove_hostfwd(Slirp *slirp, int is_udp, struct in_addr host_addr,
++                         int host_port)
++{
++    struct socket *head = is_udp ? &slirp->udb : &slirp->tcb;
++    struct socket *so = find_ipv4_hostfwd(head, host_addr, host_port);
 +
-         if (!udp_listen(slirp, host_addr.s_addr, htons(host_port),
--                        guest_addr.s_addr, htons(guest_port), SS_HOSTFWD))
-+                        guest_addr.s_addr, port, SS_HOSTFWD))
-             return -1;
++    if (!so)
++        return -1;
 +
-+        /* The bind succeeded. An ordinary socket for the same endpoint
-+         * would otherwise intercept packets meant for the new forward. */
-+        for (so = slirp->udb.so_next; so != &slirp->udb; so = next) {
-+            next = so->so_next;
-+            if (!(so->so_state & SS_HOSTFWD) && so->so_lfamily == AF_INET &&
-+                so->so_laddr.s_addr == guest_addr.s_addr && so->so_lport == port) {
-+                udp_detach(so);
-+            }
++    slirp_unregister_poll_socket(so);
++    closesocket(so->s);
++    sofree(so);
++    return 0;
+ }
+ 
+ int slirp_add_hostfwd(Slirp *slirp, int is_udp, struct in_addr host_addr,
+@@ -1546,6 +1593,34 @@ int slirp_add_hostfwd(Slirp *slirp, int is_udp, struct in_addr host_addr,
+     return 0;
+ }
+ 
++int slirp_commit_udp_hostfwd(Slirp *slirp, struct in_addr host_addr,
++                             int host_port)
++{
++    struct socket *forward, *so, *next;
++
++    if (!slirp || host_port <= 0 || host_port > 65535) {
++        errno = EINVAL;
++        return -1;
++    }
++    forward = find_ipv4_hostfwd(&slirp->udb, host_addr, host_port);
++    if (!forward || forward->so_lfamily != AF_INET) {
++        errno = ENOENT;
++        return -1;
++    }
++
++    /* A staged listener may still be rolled back. Only at commit can we
++     * detach the ordinary sockets that would intercept its guest traffic. */
++    for (so = slirp->udb.so_next; so != &slirp->udb; so = next) {
++        next = so->so_next;
++        if (!(so->so_state & SS_HOSTFWD) && so->so_lfamily == AF_INET &&
++            so->so_laddr.s_addr == forward->so_laddr.s_addr &&
++            so->so_lport == forward->so_lport) {
++            udp_detach(so);
 +        }
-     } else {
-         if (!tcp_listen(slirp, host_addr.s_addr, htons(host_port),
-                         guest_addr.s_addr, htons(guest_port), SS_HOSTFWD))
++    }
++    return 0;
++}
++
+ int slirp_remove_hostxfwd(Slirp *slirp,
+                           const struct sockaddr *haddr, socklen_t haddrlen,
+                           int flags)
 diff --git a/src/tcp_subr.c b/src/tcp_subr.c
 index b11ae2563f4c2a93d3aca29adf979851abef4784..e9fa74092fe77d86e7b8f13459c01502723d378b 100644
 --- a/src/tcp_subr.c
