@@ -94,9 +94,9 @@ EXIT_BUDGET, EXIT_BRANCH, EXIT_STEP, EXIT_SVC = 0, 1, 2, 3
 ABSOLUTE = 0x100
 
 PAGE = 4096
-# The magic names the entry table's layout: a record of one byte per source
-# word and a 32-bit anchor for each group of 16 words (Library.fill_entries).
-ENTRY_MAGIC = b"UMLAOT19"
+# The magic names the entry table layout and the required host features.
+# Older runtimes must reject a blob containing native FEAT_SHA512.
+ENTRY_MAGIC = b"UMLAOT20"
 # The source words of a group, and the bytes of its record: one byte for each
 # word, then the anchor.
 GROUP_WORDS = 16
@@ -113,8 +113,8 @@ ENTRY_SLACK = 8
 # The version of the layout the magic names (see the runtime's blob_version):
 # 2 adds the count of libraries the rewriter left to the engine, 3 the
 # digests of the release's manifest and system partition beside its ID, which
-# bind the blob to the system a launch boots.
-BLOB_VERSION = 3
+# bind the blob to the system a launch boots. Version 4 requires FEAT_SHA512.
+BLOB_VERSION = 4
 HEADER_SIZE = 256
 LIB_RECORD_SIZE = 256
 
@@ -401,6 +401,7 @@ SIMD_FEATURES = {"FEAT_AdvSIMD", "FEAT_AES", "FEAT_PMULL", "FEAT_SHA1",
 # SDOT and UDOT, by element and by vector, run as the host's own instruction;
 # the others of the dot-product family (USDOT, SUDOT) stay with the engine.
 DOT_CLASSES = {"asimdelem", "asimdsame2"}
+SHA512_CLASSES = {"cryptosha512_2", "cryptosha512_3"}
 # Scalar floating point. The engine runs these as the host's own instruction
 # under the guest FPCR and FPSR for single and double precision; its software
 # paths exist for half precision (FEAT_FP16), BFloat16, FRINT32/64
@@ -1280,6 +1281,10 @@ class Library:
             # size 10 forms are allocated: the decoder's rows leave the size
             # open, the engine raises an illegal instruction at the others
             # and the host would raise it, so they stay with the engine.
+            return []
+        if cls in SHA512_CLASSES and feature == "FEAT_SHA512":
+            # All four forms name only vector registers. The runtime
+            # requires FEAT_SHA512 before admitting the blob.
             return []
         if cls in SIMD_CLASSES and feature in SIMD_FEATURES:
             if cls == "asimdins" and not (word >> 29) & 1:
