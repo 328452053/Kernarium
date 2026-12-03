@@ -250,16 +250,31 @@ final class KeyStoreKills: @unchecked Sendable {
         return captured
     }
 
+    /// The state after the last call, which ends the run: with it there is one
+    /// capture per instrumented call and one for the end, and a run that has
+    /// fewer or more is a failed test, not a shorter list of crash points.
     @discardableResult
-    func captureNow() -> Capture? {
+    func captureNow(sourceLocation: SourceLocation = #_sourceLocation) -> Capture? {
         lock.lock()
         defer { lock.unlock() }
-        return captureLocked()
+        let capture = captureLocked(sourceLocation: sourceLocation)
+        #expect(
+            captured.count == recorded.count + 1,
+            "\(captured.count) captures for \(recorded.count) calls: one before each call and one after the last",
+            sourceLocation: sourceLocation)
+        return capture
     }
 
-    private func captureLocked() -> Capture? {
+    /// A clone that fails fails the test at once: a crash point that was not
+    /// kept is a crash point that was not tested.
+    private func captureLocked(sourceLocation: SourceLocation = #_sourceLocation) -> Capture? {
         let copy = captureRoot.appendingPathComponent(String(format: "%03d", captured.count))
-        guard clonefile(directory.path, copy.path, 0) == 0 else { return nil }
+        guard clonefile(directory.path, copy.path, 0) == 0 else {
+            Issue.record(
+                "kill-point capture \(captured.count) was not kept: \(String(cString: strerror(errno)))",
+                sourceLocation: sourceLocation)
+            return nil
+        }
         let capture = Capture(folder: copy, chip: chip.state)
         captured.append(capture)
         return capture

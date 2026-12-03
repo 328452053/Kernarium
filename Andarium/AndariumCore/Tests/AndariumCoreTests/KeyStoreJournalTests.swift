@@ -1786,3 +1786,51 @@ private final class CallLog: @unchecked Sendable {
         #expect(names(restored.directory).contains(live))
     }
 }
+
+// MARK: The kill points the tests rely on are all kept
+
+@Suite struct KeyStoreKillCaptureTests {
+    private func issue(containing text: String) -> @Sendable (Issue) -> Bool {
+        { issue in issue.comments.contains { $0.rawValue.contains(text) } }
+    }
+
+    /// A clone that cannot be made is a failed test: a crash point that is
+    /// not kept is not tested, and a shorter list would pass every row.
+    @Test func aCaptureThatCannotBeKeptFailsTheTest() async throws {
+        let world = try await KeyStoreWorld.make()
+        defer { world.cleanUp() }
+        world.kills.reset()
+        try FileManager.default.removeItem(at: world.fixture.root.appendingPathComponent("captures"))
+        try withKnownIssue("the clone has nowhere to go", {
+            try world.kills.operations.flush(world.directory)
+        }, matching: issue(containing: "was not kept"))
+    }
+
+    /// One capture before each instrumented call and one after the last.
+    @Test func aRunKeepsOneCapturePerCallAndOneForTheEnd() async throws {
+        let world = try await KeyStoreWorld.make()
+        defer { world.cleanUp() }
+        world.kills.reset()
+        try world.kills.operations.flush(world.directory)
+        try world.kills.operations.flush(world.directory)
+        world.kills.captureNow()
+        #expect(world.kills.calls.count == 2)
+        #expect(world.kills.captures.count == 3)
+        withKnownIssue("a second end state is one capture too many", {
+            world.kills.captureNow()
+        }, matching: issue(containing: "captures for"))
+    }
+
+    /// The chip's calls are numbered and kept like the file calls.
+    @Test func everyChipCallIsAKillPointToo() async throws {
+        let world = try await KeyStoreWorld.make()
+        defer { world.cleanUp() }
+        world.kills.reset()
+        let tag = "\(KeyStoreWorld.bundleID).keystore.0123456789abcdef.g1.seal.\(String(repeating: "a", count: 32))"
+        _ = try world.kills.chipKeys.makeKey(tag: tag, role: .seal)
+        try world.kills.chipKeys.deleteKey(tag: tag)
+        world.kills.captureNow()
+        #expect(world.kills.calls.map(\.name) == ["makeKey", "deleteKey"])
+        #expect(world.kills.captures.count == 3)
+    }
+}
