@@ -276,10 +276,11 @@ bool has_guest_frame(Provider &provider, int milliseconds)
 	return poll(&descriptor, 1, milliseconds) == 1 && (descriptor.revents & POLLIN) != 0;
 }
 
-bool received_revoked_bytes(Provider &provider, std::array<char, 4> message)
+bool received_udp_bytes(Provider &provider, std::array<char, 4> message,
+	std::chrono::milliseconds wait = std::chrono::milliseconds{350})
 {
 	using Clock = std::chrono::steady_clock;
-	const auto deadline = Clock::now() + std::chrono::milliseconds{350};
+	const auto deadline = Clock::now() + wait;
 	std::array<std::byte, 2048> frame{};
 	const auto bytes = std::as_bytes(std::span{message});
 	while (Clock::now() < deadline) {
@@ -291,10 +292,6 @@ bool received_revoked_bytes(Provider &provider, std::array<char, 4> message)
 		if (length >= 46 && frame[23] == std::byte{IPPROTO_UDP} &&
 		    std::equal(bytes.begin(), bytes.end(), frame.begin() + 42))
 			return true;
-		if (length >= 14)
-			std::printf("Unrelated frame during revocation check (EtherType %02x%02x)\n",
-				std::to_integer<unsigned>(frame[12]),
-				std::to_integer<unsigned>(frame[13]));
 	}
 	return false;
 }
@@ -468,7 +465,7 @@ void revoke_before_poll_dispatch(Revocation kind, const char *label)
 	constexpr std::array<char, 4> stalled_message{'R', 'V', 'O', 'K'};
 	send_udp(client.get(), port, stalled_message);
 	provider.resume_transmit_for_testing();
-	if (received_revoked_bytes(provider, stalled_message)) {
+	if (received_udp_bytes(provider, stalled_message)) {
 		std::fprintf(stderr, "%s: bytes through revoked listener reached the guest\n", label);
 		++failures;
 	}
@@ -755,7 +752,7 @@ void protocol_switches_bind_before_close_and_reach_switches_close_first()
 	std::puts("Forward restart order row exercised: protocols, guest port, widening and narrowing");
 }
 
-uint16_t ordinary_udp_source_port(Provider &provider, int sink, uint16_t guest_port,
+uint16_t guest_udp_source_port(Provider &provider, int sink, uint16_t guest_port,
 	uint16_t sink_port)
 {
 	using namespace slirp_harness;
@@ -804,14 +801,15 @@ void refused_tcp_rebind_keeps_ordinary_udp()
 		return;
 	}
 	open_provider(provider);
+	learn_guest_address(provider);
 	expect(provider.set_port_forward_gate(true, true) == 0, "open UDP rollback gate");
 	const uml_port_forward old{1, unused_loopback_port(), 7001, UML_PORT_FORWARD_TCP, 1, 0};
 	expect(provider.change_port_forward(nullptr, &old, nullptr) == 0, "install the TCP half");
 	const auto sink_port = ntohs(destination.sin_port);
-	const auto source = ordinary_udp_source_port(provider, sink.get(), old.guest_port, sink_port);
+	const auto source = guest_udp_source_port(provider, sink.get(), old.guest_port, sink_port);
 	expect(source != 0, "ordinary guest UDP flow did not reach the fixture");
 	const auto unrelated_port = static_cast<uint16_t>(old.guest_port + 1);
-	const auto unrelated = ordinary_udp_source_port(provider, sink.get(), unrelated_port, sink_port);
+	const auto unrelated = guest_udp_source_port(provider, sink.get(), unrelated_port, sink_port);
 	expect(unrelated != 0, "unrelated ordinary guest UDP flow did not reach the fixture");
 	const auto registrations = provider.internet_sockets_for_testing();
 	auto combined = old;
@@ -823,19 +821,31 @@ void refused_tcp_rebind_keeps_ordinary_udp()
 	expect(provider.port_forward_states(saved) == 1 && saved[0].listening &&
 	       saved[0].forward.protocols == UML_PORT_FORWARD_TCP,
 	       "the rollback left a different saved forward or lost TCP");
-	expect(ordinary_udp_source_port(provider, sink.get(), old.guest_port, sink_port) == source &&
-	       ordinary_udp_source_port(provider, sink.get(), unrelated_port, sink_port) == unrelated &&
+	expect(guest_udp_source_port(provider, sink.get(), old.guest_port, sink_port) == source &&
+	       guest_udp_source_port(provider, sink.get(), unrelated_port, sink_port) == unrelated &&
 	       provider.internet_sockets_for_testing() == registrations + 2,
 	       "a refused UDP staging operation detached the ordinary guest UDP flow");
+	constexpr std::array control{'P', 'R', 'E', '+'};
+	send_udp(sink.get(), source, control);
+	expect(received_udp_bytes(provider, control, std::chrono::seconds{2}),
+	       "the original ordinary socket could not carry a reply before commit");
 	expect(provider.change_port_forward(&old, &combined, nullptr) == 0 &&
 	       provider.port_forward_states(saved) == 1 && saved[0].listening &&
 	       saved[0].forward.protocols == combined.protocols,
 	       "the combined retry did not commit both halves");
 	const auto after_commit = provider.internet_sockets_for_testing();
-	expect(ordinary_udp_source_port(provider, sink.get(), old.guest_port, sink_port) != 0 &&
-	       ordinary_udp_source_port(provider, sink.get(), unrelated_port, sink_port) == unrelated &&
-	       provider.internet_sockets_for_testing() == after_commit + 1,
-	       "UDP commit did not clean up only the matching ordinary flow");
+	constexpr std::array retired{'O', 'L', 'D', '-'};
+	send_udp(sink.get(), source, retired);
+	expect(!received_udp_bytes(provider, retired),
+	       "the old ordinary UDP socket still carried a reply after commit");
+	expect(guest_udp_source_port(provider, sink.get(), unrelated_port, sink_port) == unrelated &&
+	       provider.internet_sockets_for_testing() == after_commit,
+	       "UDP commit detached an unrelated ordinary flow");
+	constexpr std::array peer{'P', 'E', 'E', 'R'};
+	send_udp(sink.get(), old.host_port, peer);
+	expect(received_udp_bytes(provider, peer, std::chrono::seconds{2}) &&
+	       guest_udp_source_port(provider, sink.get(), old.guest_port, sink_port) == old.host_port,
+	       "the committed UDP forward did not carry the live peer's reply");
 	std::puts("Forward UDP rollback row exercised: TCP rebind refused, ordinary UDP kept");
 }
 
