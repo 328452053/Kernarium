@@ -563,12 +563,13 @@ VSOCK_TYPES = frozenset({
     "socket_vsock_proxy", "storageproxyd_system", "tombstone_transmit", "traced",
     "trusty_security_vm_launcher_early_virtmgr", "untrusted_app_all_virtualizationmanager",
     "virtualizationmanager_vendor", "virtualizationservice", "virtualizationservice_virtualizationmanager",
-    "vmlauncher_app", "kernarium_sms_listener"})
+    "vmlauncher_app", "kernarium_sms_listener", "kernarium_stream_relay"})
 RUNNING_VSOCK_TYPES = frozenset({
     "adbd", "traced", "kernarium_gamepad", "hal_vibrator_default", "hal_thermal_default", "hal_sensors_default",
-    "hal_camera_default", "hal_graphics_composer_default", "kernarium_sms_listener"})
+    "hal_camera_default", "hal_graphics_composer_default", "kernarium_sms_listener", "kernarium_stream_relay"})
 # The vsock ports that answer from inside the guest: adbd's, and the host-only daemons' and the service's.
 EXPECTED_PORTS = frozenset(range(5555, 5561))
+VSOCK_PORTS = range(1, 65536)
 
 
 def inventory_problems(ps_text: str) -> list[str]:
@@ -676,10 +677,11 @@ def wakelock_problems(power: str, pids: set[int]) -> list[str]:
     return problems
 
 
-def port_problems(answering: set[int]) -> list[str]:
-    """G6 (2): the ports that answered are exactly the expected ones."""
-    problems = [f"vsock port {port} did not answer" for port in sorted(EXPECTED_PORTS - answering)]
-    problems += [f"vsock port {port} answered and is not one of the guest's" for port in sorted(answering - EXPECTED_PORTS)]
+def port_problems(answering: set[int], clipboard_boot: bool) -> list[str]:
+    """G6 (2): the clipboard port must answer exactly on a clipboard-enabled boot."""
+    expected = EXPECTED_PORTS | ({5562} if clipboard_boot else set())
+    problems = [f"vsock port {port} did not answer" for port in sorted(expected - answering)]
+    problems += [f"vsock port {port} answered and is not one of the guest's" for port in sorted(answering - expected)]
     return problems
 
 
@@ -1672,16 +1674,17 @@ def row_g6(run: Run) -> None:
         problems.append("a crosvm process runs")
     problems += inventory_problems(guest.shell("ps -A -Z"))
     if getattr(run.options, "adbd_vsock_forward", False):
+        clipboard_boot = guest.shell("getprop ro.boot.kernarium.clipboard").strip() == "1"
         answering: set[int] = set()
         started = time.monotonic()
         with concurrent.futures.ThreadPoolExecutor(SWEEP_WIDTH) as pool:
-            futures = {pool.submit(open_vsock_through_adbd, guest.serial, port): port for port in range(1, 65536)}
+            futures = {pool.submit(open_vsock_through_adbd, guest.serial, port): port for port in VSOCK_PORTS}
             for future in concurrent.futures.as_completed(futures, timeout=SWEEP_SECONDS):
                 if future.result() == "OKAY":
                     answering.add(futures[future])
                 if time.monotonic() - started > SWEEP_SECONDS:
                     raise Failure("the port sweep passed its deadline")
-        problems += port_problems(answering)
+        problems += port_problems(answering, clipboard_boot)
     else:
         run.note("the port sweep is not shown: adbd's forward reaches only its own port 5555 here, so it can show no "
                  "listener; the verifier's creator and listener sets (U6) hold who may listen")
