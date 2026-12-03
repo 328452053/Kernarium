@@ -21,6 +21,7 @@ import argparse
 import collections
 import dataclasses
 import hashlib
+import itertools
 import json
 import multiprocessing
 import os
@@ -512,6 +513,26 @@ class EntryTableRefused(Exception):
     blob and the engine runs it."""
 
 
+def text_symbols(elf):
+    """Names and addresses retained by the executable and its mini debug ELF."""
+    tables = [(elf, ".dynsym", ".dynstr"), (elf, ".symtab", ".strtab")]
+    if ".gnu_debugdata" in elf.sections:
+        tables.append((elf._debug_elf(), ".symtab", ".strtab"))
+    for source, symbols, strings in tables:
+        if symbols not in source.sections or strings not in source.sections:
+            continue
+        _, at, size = source.sections[symbols]
+        _, names, names_size = source.sections[strings]
+        for offset in range(at, at + size - 23, 24):
+            name, info, _, section, value, length = struct.unpack_from(
+                "<IBBHQQ", source.data, offset)
+            if not 0 < section < 0xff00 or name >= names_size:
+                continue
+            end = source.data.find(b"\0", names + name, names + names_size)
+            if end >= 0:
+                yield source.data[names + name:end], info & 15, value, length
+
+
 class Library:
     """One library's rewrite: classification, then emission into the blob."""
 
@@ -558,6 +579,7 @@ class Library:
             for offset in range(0, len(data), 4):
                 self.words[function.start + offset] = struct.unpack_from(
                     "<I", data, offset)[0]
+        self.text_coverage = self._cover_unsized_text()
         self.entry_labels: list[int] = []
         self.step_list: list[tuple[int, str]] = []
         # Inlined instructions by "class:mnemonic": where each kind occurs,
@@ -614,6 +636,137 @@ class Library:
         if cls == "branch_reg" and mnemonic in ("BR", "BLR", "RET"):
             return "indirect", None
         return "seq", None
+
+    def _cover_unsized_text(self) -> dict:
+        """Add only instructions reachable from established entries in .text.
+
+        A direct edge can establish a new entry; falling out of an old
+        function's recorded extent cannot. Computed jump destinations need
+        independent evidence, or the normal entry lookup leaves them to the
+        engine. The walk never changes an existing entry.
+        """
+        if not isinstance(self.elf, elf64.Elf) or ".text" not in self.elf.sections:
+            return {}
+        low, _, size = self.elf.sections[".text"]
+        high = low + size
+        if low % 4 or size % 4 or not (
+                self.segment.vaddr <= low <= high <=
+                self.segment.vaddr + self.segment.filesz):
+            return {"bytes": size, "reason": "invalid text bounds"}
+        baseline = sum(at in self.covered for at in range(low, high, 4)) * 4
+        if ".eh_frame" not in self.elf.sections:
+            # Boot OAT methods keep the exact ranges given by their symbols.
+            return {"bytes": size, "baseline_bytes": baseline,
+                    "added_bytes": 0, "reason": "symbol-sized methods only"}
+        source = self.elf.read_vaddr(low, size)
+        starts = {f.start for f in self.functions}
+        starts.update(start for start, _ in self.elf._eh_frame_functions())
+        mapping = collections.defaultdict(set)
+        for name, kind, address, length in text_symbols(self.elf):
+            if not low <= address < high:
+                continue
+            if name.split(b".", 1)[0] in (b"$x", b"$d"):
+                mapping[address].add(name[:2])
+            if kind != elf64.STT_FUNC or address % 4:
+                continue
+            if length == 0 or address in self.covered:
+                starts.add(address)
+            if name.endswith(b".cfi_jt") and length >= 8 and address + 8 <= high:
+                bti, branch = struct.unpack_from("<II", source, address - low)
+                if bti == 0xd503245f and branch >> 26 == 5:
+                    starts.add(address)
+
+        # Index the span by guest word. Mark any word overlapping a data
+        # mapping, including bytes after a non-word-aligned data symbol.
+        unseen, seen, data, unknown = range(4)
+        marks = bytearray(size // 4)
+        mapping[high].add(b"$x")
+        begin = low
+        is_data = False
+        for address, kinds in sorted(mapping.items()):
+            if is_data:
+                first, last = (begin - low) // 4, (address - low + 3) // 4
+                marks[first:last] = bytes([data]) * (last - first)
+            begin, is_data = address, b"$d" in kinds
+
+        pending = sorted(starts)
+        added = {}
+        conflicted = False
+        while pending:
+            offset = pending.pop()
+            while low <= offset < high and offset % 4 == 0:
+                index = (offset - low) // 4
+                if marks[index] != unseen:
+                    break
+                word, = struct.unpack_from("<I", source, offset - low)
+                encoding = self.decoder.decode(word)
+                if encoding is None or encoding.mnemonic in ("UNALLOCATED", "UDF"):
+                    marks[index] = unknown
+                    break
+                marks[index] = seen
+                old = offset in self.covered
+                if not old:
+                    added[offset] = word
+                cls, mnemonic = encoding.decode_class, encoding.mnemonic
+                if ((cls in RESERVED_CORNER_CLASSES and reserved_corner(cls, word))
+                        or reserved_form(cls, word)):
+                    break
+                if cls == "loadlit":
+                    opc, vector = word >> 30, (word >> 26) & 1
+                    if opc < 3:
+                        literal = offset + sext((word >> 5) & 0x7ffff, 19) * 4
+                        width = (4, 8, 16 if vector else 4)[opc]
+                        for at in range(max(low, literal), min(high, literal + width), 4):
+                            conflicted |= at in added
+                            marks[(at - low) // 4] = data
+                flow, target = self._flow(word, offset)
+                if target is not None:
+                    pending.append(target)
+                if flow == "jump" or (cls == "branch_reg" and not
+                        mnemonic.startswith("BLR")):
+                    break
+                if flow == "seq" and ("branch" in cls or cls == "exception"):
+                    break
+                offset += 4
+                if old and offset not in self.covered:
+                    break
+
+        if conflicted:
+            # Some edges may have been discovered by decoding a literal
+            # before its load. Discard the entire extension in that case.
+            added.clear()
+        def omission(at):
+            if at in self.covered or at in added:
+                return None
+            mark = marks[(at - low) // 4]
+            if mark == data:
+                return "data"
+            if mark == unknown:
+                return "unclassified-instruction"
+            if mark == seen and conflicted:
+                return "conflicting-literal-reachability"
+            return "no-proven-entry"
+
+        omitted = []
+        for reason, positions in itertools.groupby(range(low, high, 4), omission):
+            if reason is not None:
+                first = last = next(positions)
+                for last in positions:
+                    pass
+                omitted.append({"start": first, "end": last + 4, "reason": reason})
+        ranges = []
+        for _, words in itertools.groupby(enumerate(sorted(added)),
+                                          lambda item: item[1] - 4 * item[0]):
+            _, first = next(words)
+            last = first
+            for _, last in words:
+                pass
+            ranges.append(elf64.Function(first, last + 4))
+        self.functions = sorted(self.functions + ranges, key=lambda f: f.start)
+        self.words.update(added)
+        self.covered.update(added)
+        return {"bytes": size, "baseline_bytes": baseline,
+                "added_bytes": len(added) * 4, "omitted": omitted}
 
     def _plan_charges(self) -> dict[int, int]:
         """Where the budget is charged, and by how much.
@@ -2840,6 +2993,7 @@ def build_unit(job: tuple) -> dict:
         "vaddr": segment.vaddr,
         "filesz": segment.filesz,
         "functions": [(f.start, f.end) for f in library.functions],
+        "text_coverage": library.text_coverage,
         "step_list": library.step_list,
         "sites": library.sites,
         "host_path": file_path,
@@ -2969,6 +3123,7 @@ def build_blob(units: list[dict], layout: dict[str, int],
             "build_id": unit["build_id"].hex(),
             "executable_segment": {"vaddr": unit["vaddr"],
                                    "filesz": unit["filesz"]},
+            "text_coverage": unit.get("text_coverage", {}),
             "unit_bytes": len(unit["unit"]),
             "table_bytes": unit["table_region"],
             "entry_rows": unit["stats"]["entry_rows"],

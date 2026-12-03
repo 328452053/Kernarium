@@ -1071,6 +1071,34 @@ COUNT_CODE = {COUNT_PAIR: LDR_X1_0, COUNT_PAIR + 4: LDR_X1_8,
 COUNT_FUNCTIONS = ((COUNT_PAIR, 12), (COUNT_ALTERNATING, 16),
                    (COUNT_UNTAGGED_FIRST, 12))
 
+# The unsized entry reaches a computed destination that lacks independent
+# evidence. The inline table and the CFI target's literal look like code.
+COVER_STUB, COVER_CALLER = 0x6800, 0x6810
+COVER_EXPORTED, COVER_TABLE, COVER_INDIRECT = 0x6840, 0x6848, 0x6858
+COVER_CFI, COVER_DIRECT, COVER_UNKNOWN, COVER_LITERAL = (
+    0x6860, 0x6870, 0x6880, 0x68a0)
+COVER_UNDEFINED = 0x6890
+COVER_CODE = {
+    COVER_STUB: 0xd503245f,
+    COVER_STUB + 4: b(COVER_STUB + 4, COVER_CFI),
+    COVER_CALLER: b(COVER_CALLER, COVER_DIRECT),
+    COVER_EXPORTED: 0x100000c9,      # adr x9, COVER_INDIRECT
+    COVER_EXPORTED + 4: 0xd61f0120,  # br x9
+    COVER_TABLE: NOP,
+    COVER_TABLE + 4: NOP,
+    COVER_INDIRECT: 0x91002400,      # add x0, x0, #9
+    COVER_INDIRECT + 4: SVC,
+    COVER_CFI: 0x18000208,           # ldr w8, COVER_LITERAL
+    COVER_CFI + 4: 0x91000c00,       # add x0, x0, #3
+    COVER_CFI + 8: SVC,
+    COVER_DIRECT: 0x91001400,        # add x0, x0, #5
+    COVER_DIRECT + 4: SVC,
+    COVER_UNKNOWN: 0xffffffff,
+    COVER_UNDEFINED: 0,
+    COVER_UNDEFINED + 4: NOP,
+    COVER_LITERAL: NOP,
+}
+
 
 def eh_frame() -> bytes:
     # CIE: version 1, "zR", code alignment 4, data alignment -8, return
@@ -1089,7 +1117,7 @@ def eh_frame() -> bytes:
                         ((LASTWORD_AT, 16),) + SVC_FUNCTIONS +
                         ((SHA512_AT, 4 * len(SHA512_WORDS)),) +
                         COUNT_FUNCTIONS + BOUND_FUNCTIONS +
-                        CYCLE_FUNCTIONS):
+                        CYCLE_FUNCTIONS + ((COVER_CALLER, 4),)):
         position = len(out)
         field = EH_FRAME + position + 8
         body = struct.pack("<Iii", position + 4, start - field, size)
@@ -1147,7 +1175,7 @@ def build() -> bytes:
     if CROSS_AT + len(cross_rows()) * CROSS_STEP > SVC_EDGE:
         raise ValueError("the page-crossing rows run into the system calls")
     for address, word in {**SVC_CODE, **COUNT_CODE, **BOUND_CODE,
-                          **CYCLE_CODE}.items():
+                          **CYCLE_CODE, **COVER_CODE}.items():
         struct.pack_into("<I", text, address - TEXT, word)
     for index, word in enumerate(SHA512_WORDS):
         struct.pack_into("<I", text, SHA512_AT - TEXT + 4 * index, word)
@@ -1174,6 +1202,12 @@ def build() -> bytes:
             ("no_size", STT_FUNC, 1, SYMBOLS_NO_RANGE[0], 0),
             ("object", STT_OBJECT, 1, SYMBOLS_NO_RANGE[1], 0x20),
             ("misaligned", STT_FUNC, 1, SYMBOLS_NO_RANGE[2], 0x10),
+            ("exported", 0x10 | STT_FUNC, 1, COVER_EXPORTED, 0),
+            ("hidden.cfi_jt", STT_FUNC, 1, COVER_STUB, 8),
+            ("unclassified", STT_FUNC, 1, COVER_UNKNOWN, 0),
+            ("undefined_word", STT_FUNC, 1, COVER_UNDEFINED, 0),
+            ("$d.cover", 0, 1, COVER_TABLE, 0),
+            ("$x.cover", 0, 1, COVER_INDIRECT, 0),
             ("undefined", STT_FUNC, 0, 0, 0x10)):
         symbols.append(struct.pack("<IBBHQQ", len(symbol_names), kind, 0,
                                    shndx, value, size))

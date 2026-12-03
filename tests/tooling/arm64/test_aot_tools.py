@@ -1017,6 +1017,38 @@ class FixtureTests(unittest.TestCase):
                        fixture.SYMBOL_ONLY + 4 * len(fixture.SYMBOL_CODE)),
                       functions)
 
+    def test_unsized_starts_have_evidence(self) -> None:
+        old = {at for f in self.elf.functions() for at in range(f.start, f.end, 4)}
+        for start in (fixture.COVER_EXPORTED, fixture.COVER_CFI,
+                      fixture.COVER_DIRECT):
+            self.assertNotIn(start, old)
+            self.assertIn(start, self.library.covered)
+            self.assertIn(start + 4, self.library.covered)
+
+    def test_unsized_text_exclusions_are_reported(self) -> None:
+        with tempfile.TemporaryDirectory() as scratch:
+            path = pathlib.Path(scratch) / "fixture.so"
+            path.write_bytes(self.elf.data)
+            unit = rewrite.build_unit((0, "/test/fixture.so", str(path), False))
+            _, manifest = rewrite.build_blob(
+                [unit], self.library.layout, "fixture", False,
+                manifest_sha256="00" * 32, system_sha256="00" * 32)
+        coverage = manifest["libraries"][0]["text_coverage"]
+        for at, reason in ((fixture.COVER_TABLE, "data"),
+                           (fixture.COVER_TABLE + 4, "data"),
+                           (fixture.COVER_LITERAL, "data"),
+                           (fixture.COVER_UNKNOWN, "unclassified-instruction"),
+                           (fixture.COVER_UNDEFINED, "unclassified-instruction"),
+                           (fixture.COVER_UNDEFINED + 4, "no-proven-entry"),
+                           (fixture.COVER_INDIRECT, "no-proven-entry")):
+            self.assertNotIn(at, self.library.covered)
+            self.assertEqual([row["reason"] for row in coverage["omitted"]
+                              if row["start"] <= at < row["end"]], [reason])
+        baseline = sum(f.end - f.start for f in self.elf.functions())
+        self.assertEqual(coverage["baseline_bytes"], baseline)
+        self.assertEqual(coverage["added_bytes"],
+                         4 * len(self.library.covered) - baseline)
+
     def test_symbols_that_name_no_range_or_one_already_given_add_nothing(
             self) -> None:
         functions = [(f.start, f.end) for f in self.elf.functions()]

@@ -4733,6 +4733,31 @@ void sha512_runs_without_steps(const LibraryImage &image)
 	require(stats.enters == 1 && stats.steps == 0);
 }
 
+void unsized_assembly_preserves_execution(const LibraryImage &image)
+{
+	constexpr auto bias = Fixture::bias;
+	Fixture ref{4921, image}, native{4922, image};
+	SplitMix rng{6800};
+	/* COVER_EXPORTED, an interior word of COVER_CFI, and COVER_DIRECT.
+	 * The computed destination at 0x6858 has no entry and must still run. */
+	for (const auto &[pc, result] : {std::pair{0x6840U, 10U},
+		std::pair{0x6864U, 4U}, std::pair{0x6870U, 6U}}) {
+		auto c = make_case(rng, bias, pc, false, true, arena_base(bias));
+		enterable(c);
+		c.cpu.registers[0] = 1;
+		aot::set_enabled(false);
+		const auto want = drive(ref.env, ref.arena, c, max_blocks);
+		aot::reset_stats();
+		aot::set_enabled(true);
+		const auto have = drive(native.env, native.arena, c, aot_max_blocks);
+		aot::set_enabled(false);
+		require(want.finished && have.finished);
+		require(same(want, have, c));
+		require(have.cpu.registers[0] == result);
+		require(aot::stats().enters == 1);
+	}
+}
+
 /* The count of retired instructions an entry of rewritten code reports. A
  * layout that counts each instruction (UML_AOT_COUNT_RETIRED) reports the
  * engine's number, and so does every row here. The product's is the budget
@@ -8145,6 +8170,7 @@ int main(int argc, char **argv)
 		AOT_ROW(a_crossing_on_a_pages_last_word_is_the_engines(image));
 		AOT_ROW(a_system_call_retires_once(image));
 		AOT_ROW(sha512_runs_without_steps(image));
+		AOT_ROW(unsized_assembly_preserves_execution(image));
 		AOT_ROW(an_unpaid_run_before_a_stepped_fault_reports_what_was_paid(
 			image));
 		AOT_ROW(a_series_of_unpaid_entries_stays_within_the_bound(image));
