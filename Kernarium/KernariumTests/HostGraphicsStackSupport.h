@@ -36,6 +36,10 @@ typedef NS_ENUM(NSInteger, KernariumLinearImageRow) {
     /* A width past the device's 2D limit, and one whose row bytes wrap in 32
      * bits, are refused. */
     KernariumLinearImageRowWidthLimit,
+    /* 64x64 in a two-plane 4:2:0 format, the planes at offsets 0 and 4096,
+     * both with row pitch 64: the layout the driver reports for each memory
+     * plane is the one the guest gave that plane. */
+    KernariumLinearImageRowPlaneLayouts,
 };
 FOUNDATION_EXPORT NSString *_Nullable KernariumSimulatorVulkanLinearImage(
     KernariumLinearImageRow row);

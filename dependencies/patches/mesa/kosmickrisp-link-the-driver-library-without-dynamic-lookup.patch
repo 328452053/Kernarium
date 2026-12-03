@@ -3,8 +3,39 @@ From: Yi Xie <imxieyi@users.noreply.github.com>
 Date: Thu, 3 Dec 2026 07:35:31 +0900
 Subject: [PATCH] kosmickrisp: link the driver library without dynamic lookup
 
-Resolve unsupported entry points to NULL at link time. Keep the
-generator in Mesa utility code so another Darwin driver can use it.
+libvulkan_kosmickrisp was linked with -undefined dynamic_lookup, so
+every symbol that no linked library defines was bound by dynamic lookup,
+the flat namespace: dyld searches the export table of every loaded image
+for each one when the library loads. The library had 3038 such imports,
+and loading it took a share of a second at every start of an
+application that embeds it.
+
+Two kinds of symbol were behind it. Twenty-two are system symbols (the
+Foundation classes and constants the Metal bridge uses, and the
+CoreGraphics colour spaces the window system uses) of frameworks the
+library never named; they are linked by name now. The rest are optional
+entrypoints: the generated tables of kk_, wsi_, vk_common_,
+vk_cmd_enqueue_ and vk_cmd_enqueue_unless_primary_ name every entrypoint
+of the API weakly, so one the driver does not implement stays undefined
+and reads as NULL.
+
+On Darwin the library is now linked twice. A probe link, which still
+allows dynamic lookup and is not installed, shows which weak symbols
+nothing defines; kk_null_entrypoints_gen.py writes a file that defines
+each as the absolute address 0, private to the library, which is what
+the undefined weak symbol read as; and the library proper links with
+that file and with the default treatment of an undefined symbol, so any
+other symbol no library defines fails the link. A symbol the driver
+defines is never in the probe's list, so the definitions cannot collide
+with it. The exported symbols and the entrypoint tables are unchanged.
+
+The generator lives in src/util, so that lavapipe can use it for its own
+link.
+
+kosmickrisp_two_level_imports fails when the library binds an import by
+dynamic lookup.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
  src/kosmickrisp/vulkan/meson.build            | 78 ++++++++++++++++---
  .../vulkan/tests/check_two_level_imports.py   | 27 +++++++

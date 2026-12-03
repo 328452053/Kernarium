@@ -53,6 +53,7 @@ constexpr uint64_t linearModifier = 0;
 /* A modifier no driver of this stack lists: vendor 1, value 1. */
 constexpr uint64_t otherModifier = (UINT64_C(1) << 56) | 1;
 constexpr VkFormat imageFormat = VK_FORMAT_R8G8B8A8_UNORM;
+constexpr VkFormat planarFormat = VK_FORMAT_G8_B8R8_2PLANE_420_UNORM;
 constexpr uint32_t texelBytes = 4;
 constexpr uint8_t untouched = 0x5A;
 constexpr std::array<uint8_t, 4> drawnTexel{0xFF, 0x00, 0x00, 0xFF};
@@ -312,6 +313,54 @@ public:
         require(created == VK_SUCCESS,
                 "the image was not created: " + std::to_string(created));
         return image;
+    }
+
+    /* A 64x64 image of a two-plane 4:2:0 format whose planes the guest laid
+     * at `offsets`, each with the row pitch `rowPitch`. */
+    VkImage requirePlanarImage(const std::array<uint64_t, 2> &offsets, uint64_t rowPitch)
+    {
+        std::array<VkSubresourceLayout, 2> layouts{};
+        for (size_t plane = 0; plane < layouts.size(); ++plane) {
+            layouts[plane].offset = offsets[plane];
+            layouts[plane].rowPitch = rowPitch;
+        }
+        VkImageDrmFormatModifierExplicitCreateInfoEXT explicitInfo{};
+        explicitInfo.sType =
+            VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT;
+        explicitInfo.drmFormatModifier = linearModifier;
+        explicitInfo.drmFormatModifierPlaneCount = layouts.size();
+        explicitInfo.pPlaneLayouts = layouts.data();
+        VkImageCreateInfo info{};
+        info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+        info.pNext = &explicitInfo;
+        info.imageType = VK_IMAGE_TYPE_2D;
+        info.format = planarFormat;
+        info.extent = {64, 64, 1};
+        info.mipLevels = 1;
+        info.arrayLayers = 1;
+        info.samples = VK_SAMPLE_COUNT_1_BIT;
+        info.tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT;
+        info.usage = VK_IMAGE_USAGE_SAMPLED_BIT;
+        info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        VkImage image = VK_NULL_HANDLE;
+        const VkResult created =
+            call<PFN_vkCreateImage>("vkCreateImage")(device_, &info, nullptr, &image);
+        require(created == VK_SUCCESS,
+                "the two-plane image was not created: " + std::to_string(created));
+        images_.push_back(image);
+        return image;
+    }
+
+    /* The layout the driver reports for one memory plane of an image. */
+    VkSubresourceLayout memoryPlaneLayout(VkImage image, VkImageAspectFlagBits aspect) const
+    {
+        VkImageSubresource subresource{};
+        subresource.aspectMask = aspect;
+        VkSubresourceLayout layout{};
+        call<PFN_vkGetImageSubresourceLayout>("vkGetImageSubresourceLayout")(
+            device_, image, &subresource, &layout);
+        return layout;
     }
 
     uint64_t requiredBytes(VkImage image) const
@@ -686,6 +735,22 @@ void checkLinearImage(KernariumLinearImageRow row)
         require(vulkan.createImage(64, 64, 256, 0, &image, linearModifier, 2) != VK_SUCCESS,
                 "an image with two plane layouts was created");
         break;
+    case KernariumLinearImageRowPlaneLayouts: {
+        const uint64_t pitch = 64;
+        const uint64_t chromaOffset = 4096;
+        image = vulkan.requirePlanarImage({0, chromaOffset}, pitch);
+        const VkSubresourceLayout luma =
+            vulkan.memoryPlaneLayout(image, VK_IMAGE_ASPECT_MEMORY_PLANE_0_BIT_EXT);
+        require(luma.offset == 0 && luma.rowPitch == pitch,
+                "memory plane 0 is at " + number(luma.offset) + " with pitch " +
+                    number(luma.rowPitch));
+        const VkSubresourceLayout chroma =
+            vulkan.memoryPlaneLayout(image, VK_IMAGE_ASPECT_MEMORY_PLANE_1_BIT_EXT);
+        require(chroma.offset == chromaOffset && chroma.rowPitch == pitch,
+                "memory plane 1 is at " + number(chroma.offset) + " with pitch " +
+                    number(chroma.rowPitch));
+        break;
+    }
     case KernariumLinearImageRowPitchAndOffset:
         require(vulkan.createImage(64, 64, 256, 0, &image) == VK_SUCCESS,
                 "the row pitch of the row's bytes was refused");

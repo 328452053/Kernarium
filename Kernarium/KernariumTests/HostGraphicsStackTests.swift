@@ -136,6 +136,7 @@ struct HostGraphicsStackTests {
         .pitchAndOffset,
         .paddedRows,
         .widthLimit,
+        .planeLayouts,
     ])
     func simulatorVulkanDriverHoldsAGuestImageLayoutToItsMemory(
         row: KernariumLinearImageRow

@@ -8,10 +8,10 @@ guest allocation can back an image. Advertise the same linear modifier
 and shape limits in format queries.
 ---
  src/gallium/frontends/lavapipe/lvp_device.c  |  16 ++
- src/gallium/frontends/lavapipe/lvp_formats.c |  36 ++++-
- src/gallium/frontends/lavapipe/lvp_image.c   | 157 ++++++++++++++++++-
+ src/gallium/frontends/lavapipe/lvp_formats.c |  36 +++-
+ src/gallium/frontends/lavapipe/lvp_image.c   | 178 ++++++++++++++++++-
  src/gallium/frontends/lavapipe/lvp_private.h |   8 +
- 4 files changed, 210 insertions(+), 7 deletions(-)
+ 4 files changed, 230 insertions(+), 8 deletions(-)
 
 diff --git a/src/gallium/frontends/lavapipe/lvp_device.c b/src/gallium/frontends/lavapipe/lvp_device.c
 index 3d6c5cce7b28b760ec6326cf2cb23ea547852f16..6a88967a6884096872a1bc0b87745350a84d70dd 100644
@@ -130,7 +130,7 @@ index d8e4f3069cdf14aebfa4ee684b231f2ddbcec6ae..46b4c4df0831bbf06e94b0dc0d65a237
        goto skip_checks;
  
 diff --git a/src/gallium/frontends/lavapipe/lvp_image.c b/src/gallium/frontends/lavapipe/lvp_image.c
-index 44d457fd454878bde30591ac7aed16154e41a071..48129b198458d36275fb26cf6a5727330c996c6a 100644
+index 44d457fd454878bde30591ac7aed16154e41a071..dc947eca6112b1f70824fccb87c2e0f1ec03336f 100644
 --- a/src/gallium/frontends/lavapipe/lvp_image.c
 +++ b/src/gallium/frontends/lavapipe/lvp_image.c
 @@ -30,22 +30,131 @@
@@ -353,6 +353,34 @@ index 44d457fd454878bde30591ac7aed16154e41a071..48129b198458d36275fb26cf6a572733
     vk_image_destroy(&device->vk, alloc, &image->vk);
     return result;
  }
+@@ -483,7 +630,26 @@ VKAPI_ATTR void VKAPI_CALL lvp_GetImageSubresourceLayout(
+    VK_FROM_HANDLE(lvp_image, image, _image);
+    uint64_t value;
+ 
+-   const uint8_t p = lvp_image_aspects_to_plane(image, pSubresource->aspectMask);
++   uint8_t p = UINT8_MAX;
++#if DETECT_OS_APPLE
++   if (image->vk.tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT) {
++      /* A query of an image with a DRM format modifier names a memory plane,
++       * and the memory plane of a linear image is its image plane of the same
++       * index. The helper below knows only the image's own aspects. A plane
++       * the image lacks reads the first. */
++      switch (pSubresource->aspectMask) {
++      case VK_IMAGE_ASPECT_MEMORY_PLANE_0_BIT_EXT: p = 0; break;
++      case VK_IMAGE_ASPECT_MEMORY_PLANE_1_BIT_EXT: p = 1; break;
++      case VK_IMAGE_ASPECT_MEMORY_PLANE_2_BIT_EXT: p = 2; break;
++      case VK_IMAGE_ASPECT_MEMORY_PLANE_3_BIT_EXT: p = 3; break;
++      default: break;
++      }
++      if (p != UINT8_MAX && p >= image->plane_count)
++         p = 0;
++   }
++#endif
++   if (p == UINT8_MAX)
++      p = lvp_image_aspects_to_plane(image, pSubresource->aspectMask);
+    const struct lvp_image_plane *plane = &image->planes[p];
+ 
+    device->pscreen->resource_get_param(device->pscreen,
 diff --git a/src/gallium/frontends/lavapipe/lvp_private.h b/src/gallium/frontends/lavapipe/lvp_private.h
 index bdb61144beff0759021a4b71cfa9e9423cab57b9..8f8833fe8ee8afb53f472b3a3d8222e1351d9e4b 100644
 --- a/src/gallium/frontends/lavapipe/lvp_private.h
