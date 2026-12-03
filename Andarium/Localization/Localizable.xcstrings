@@ -934,7 +934,26 @@
       }
     },
     "%lld open to other devices" : {
-
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld件はほかのデバイスから接続可能"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld个对其他设备开放"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld個對其他裝置開放"
+          }
+        }
+      }
     },
     "%lld percent" : {
       "localizations" : {
@@ -1377,7 +1396,26 @@
       }
     },
     "A web server in Android" : {
-
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android内のWebサーバ"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android中的Web服务器"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android中的網頁伺服器"
+          }
+        }
+      }
     },
     "Accessibility" : {
       "localizations" : {
@@ -1469,7 +1507,26 @@
       }
     },
     "Add" : {
-
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "追加"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "添加"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "加入"
+          }
+        }
+      }
     },
     "Add a name" : {
       "localizations" : {
@@ -1494,7 +1551,26 @@
       }
     },
     "Add Port Forward" : {
-
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ポート転送を追加"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "添加端口转发"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "加入連接埠轉送"
+          }
+        }
+      }
     },
     "Add to Home Screen" : {
       "localizations" : {
@@ -1541,10 +1617,48 @@
       }
     },
     "Address" : {
-
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "アドレス"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "地址"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "位址"
+          }
+        }
+      }
     },
     "After you apply, other devices can reach this port in Android from any network this device is on, including VPN and Personal Hotspot." : {
-
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "適用すると、VPNやインターネット共有を含め、このデバイスが使用しているどのネットワークからでも、ほかのデバイスがAndroidのこのポートにアクセスできるようになります。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "应用更改后，其他设备可以从此设备所在的任何网络（包括VPN和个人热点）访问Android中的此端口。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "套用後，其他裝置可以從此裝置所在的任何網路（包括VPN和個人熱點）連線到Android中的此連接埠。"
+          }
+        }
+      }
     },
     "All its data and its %lld snapshots are deleted. This can’t be undone." : {
       "localizations" : {
@@ -3125,7 +3239,26 @@
       }
     },
     "answers on port 8080" : {
-
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ポート8080で応答する"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在端口8080上响应"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在連接埠8080上回應"
+          }
+        }
+      }
     },
     "App" : {
       "localizations" : {
@@ -3240,16 +3373,92 @@
       }
     },
     "Apply" : {
-
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "適用"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "应用更改"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "套用"
+          }
+        }
+      }
     },
     "Apply Changes" : {
-
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "変更を適用"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "应用更改"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "套用變更"
+          }
+        }
+      }
     },
     "Apply changes?" : {
-
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "変更を適用しますか？"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要应用更改吗？"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要套用變更嗎？"
+          }
+        }
+      }
     },
     "Applying changes ends open connections." : {
-
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "変更を適用すると、現在の接続は切断されます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "应用更改会断开当前的连接。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "套用變更會中斷目前的連線。"
+          }
+        }
+      }
     },
     "Approximate location" : {
       "localizations" : {
@@ -4236,10 +4445,48 @@
       }
     },
     "Copy %@" : {
-
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@をコピー"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拷贝%@"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拷貝%@"
+          }
+        }
+      }
     },
     "Copy Address" : {
-
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "アドレスをコピー"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拷贝地址"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拷貝位址"
+          }
+        }
+      }
     },
     "Copy command" : {
       "localizations" : {
@@ -4750,7 +4997,26 @@
       }
     },
     "Delete Port Forward" : {
-
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ポート転送を削除"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "删除端口转发"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "刪除連接埠轉送"
+          }
+        }
+      }
     },
     "Delete snapshot…" : {
       "localizations" : {
@@ -5061,7 +5327,26 @@
       }
     },
     "Discard Changes" : {
-
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "変更を破棄"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "放弃更改"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "捨棄變更"
+          }
+        }
+      }
     },
     "Dismiss" : {
       "comment" : "A button that closes a notice; VoiceOver reads it too.",
@@ -5578,7 +5863,26 @@
       }
     },
     "For example" : {
-
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用例"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "示例"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "範例"
+          }
+        }
+      }
     },
     "For old apps that crash: Android runs the app more like older versions did." : {
       "comment" : "The first paragraph of the Old app compatibility page's footer: what the feature is for.",
@@ -6722,7 +7026,26 @@
       }
     },
     "is forwarded to port 8080 in Android" : {
-
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidのポート8080に転送される"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "转发到Android中的端口8080"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "轉送到Android中的連接埠8080"
+          }
+        }
+      }
     },
     "It is no longer in the virtual machine." : {
       "localizations" : {
@@ -6969,7 +7292,26 @@
       }
     },
     "Keep Editing" : {
-
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "編集を続ける"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "继续编辑"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "繼續編輯"
+          }
+        }
+      }
     },
     "Keep Going" : {
       "localizations" : {
@@ -8318,7 +8660,26 @@
       }
     },
     "Not applied. The forward keeps its previous settings." : {
-
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "適用されませんでした。この転送は以前の設定のままです。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未应用。此端口转发保留之前的设置。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未套用。此連接埠轉送保留先前的設定。"
+          }
+        }
+      }
     },
     "Not confirmed. Send it again to check; it won’t arrive twice." : {
       "localizations" : {
@@ -8743,7 +9104,26 @@
       }
     },
     "On this device: %@" : {
-
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このデバイスから: %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在此设备上：%@"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在此裝置上：%@"
+          }
+        }
+      }
     },
     "Only %@ is free. Free up more space, then resume. %@ needs %@ free to continue." : {
       "localizations" : {
@@ -8834,7 +9214,26 @@
       }
     },
     "Only apps on this device can connect." : {
-
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このデバイス上のアプリだけが接続できます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "只有此设备上的应用可以连接。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "只有此裝置上的應用程式可以連線。"
+          }
+        }
+      }
     },
     "Only Bluetooth Low Energy devices that don’t need pairing." : {
       "localizations" : {
@@ -9014,7 +9413,26 @@
       }
     },
     "opens 127.0.0.1:8080" : {
-
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "127.0.0.1:8080を開く"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开127.0.0.1:8080"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "開啟127.0.0.1:8080"
+          }
+        }
+      }
     },
     "Opens an app in Android." : {
       "localizations" : {
@@ -9129,16 +9547,92 @@
       }
     },
     "Other devices can connect" : {
-
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ほかのデバイスから接続可能"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "其他设备可连接"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "其他裝置可連線"
+          }
+        }
+      }
     },
     "Other devices can connect to forwards with this mark at %@ on Wi-Fi. They can also connect from any other network this device is on, including VPN and Personal Hotspot." : {
-
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このマークの付いた転送には、ほかのデバイスからWi-Fi経由で%@に接続できます。VPNやインターネット共有を含め、このデバイスが使用しているほかのネットワークからも接続できます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "其他设备可以通过Wi-Fi上的%@连接到带有此标记的端口转发，也可以从此设备所在的其他任何网络（包括VPN和个人热点）连接。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "其他裝置可以透過Wi-Fi上的%@連線到帶有此標記的連接埠轉送，也可以從此裝置所在的其他任何網路（包括VPN和個人熱點）連線。"
+          }
+        }
+      }
     },
     "Other devices can connect to forwards with this mark from any network this device is on, including VPN and Personal Hotspot." : {
-
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このマークの付いた転送には、VPNやインターネット共有を含め、このデバイスが使用しているどのネットワークからでも、ほかのデバイスが接続できます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "其他设备可以从此设备所在的任何网络（包括VPN和个人热点）连接到带有此标记的端口转发。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "其他裝置可以從此裝置所在的任何網路（包括VPN和個人熱點）連線到帶有此標記的連接埠轉送。"
+          }
+        }
+      }
     },
     "Other devices can reach this port in Android from any network this device is on, including VPN and Personal Hotspot." : {
-
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "VPNやインターネット共有を含め、このデバイスが使用しているどのネットワークからでも、ほかのデバイスがAndroidのこのポートにアクセスできます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "其他设备可以从此设备所在的任何网络（包括VPN和个人热点）访问Android中的此端口。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "其他裝置可以從此裝置所在的任何網路（包括VPN和個人熱點）連線到Android中的此連接埠。"
+          }
+        }
+      }
     },
     "Pause Android" : {
       "comment" : "A choice of Home's \"When you leave\": Android pauses while Andarium is out of the foreground.",
@@ -9277,7 +9771,26 @@
       }
     },
     "Port" : {
-
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ポート"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "端口"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "連接埠"
+          }
+        }
+      }
     },
     "Port %@ is already in use on this device." : {
       "localizations" : {
@@ -9303,22 +9816,136 @@
       "comment" : "The ADB over network port, written as plain digits (5555), never grouped."
     },
     "Port 8080 on this device" : {
-
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このデバイスのポート8080"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此设备上的端口8080"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此裝置上的連接埠8080"
+          }
+        }
+      }
     },
     "Port forwarding" : {
-
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ポート転送"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "端口转发"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "連接埠轉送"
+          }
+        }
+      }
     },
     "Port forwarding is off. Each forward keeps its own setting when you turn it back on." : {
-
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ポート転送はオフです。オンに戻したときも、各転送はそれぞれの設定のままです。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "端口转发已关闭。重新打开后，每个端口转发都会保留各自的设置。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "連接埠轉送已關閉。重新開啟後，每個連接埠轉送都會保留各自的設定。"
+          }
+        }
+      }
     },
     "Port forwarding is off. This forward keeps its own setting." : {
-
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ポート転送はオフです。この転送の設定はそのまま保たれます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "端口转发已关闭。此端口转发会保留自己的设置。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "連接埠轉送已關閉。此連接埠轉送會保留自己的設定。"
+          }
+        }
+      }
     },
     "Port in Android" : {
-
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidのポート"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android中的端口"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android中的連接埠"
+          }
+        }
+      }
     },
     "Port on this device" : {
-
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このデバイスのポート"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此设备上的端口"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此裝置上的連接埠"
+          }
+        }
+      }
     },
     "portForwarding.on" : {
       "comment" : "The label of a port forward's own switch on its page.",
@@ -9328,6 +9955,24 @@
           "stringUnit" : {
             "state" : "new",
             "value" : "On"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "オン"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "開啟"
           }
         }
       }
@@ -9340,6 +9985,24 @@
           "stringUnit" : {
             "state" : "new",
             "value" : "Turn Off"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "オフにする"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关闭"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "關閉"
           }
         }
       }
@@ -9544,7 +10207,26 @@
       }
     },
     "Protocol" : {
-
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "プロトコル"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "协议"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "通訊協定"
+          }
+        }
+      }
     },
     "Reading apps from Android…" : {
       "localizations" : {
@@ -10239,7 +10921,26 @@
       }
     },
     "Safari on this device" : {
-
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このデバイスのSafari"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此设备上的Safari浏览器"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此裝置上的Safari"
+          }
+        }
+      }
     },
     "Safe area" : {
       "comment" : "A choice of Screen area: the virtual machine's display keeps to the area the system keeps safe, clear of the camera, the rounded corners and the bar at the bottom where the home indicator is.",
@@ -10265,7 +10966,26 @@
       }
     },
     "Same" : {
-
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "同じ番号"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "同上"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "同上"
+          }
+        }
+      }
     },
     "Save" : {
       "localizations" : {
@@ -14213,7 +14933,26 @@
       }
     },
     "This device only" : {
-
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このデバイスのみ"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅限此设备"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "僅限此裝置"
+          }
+        }
+      }
     },
     "This device’s settings, such as Screen Time or a profile, do not let apps use Bluetooth, so Andarium cannot share it." : {
       "localizations" : {
@@ -15623,7 +16362,26 @@
       }
     },
     "Works while Android stays running. Turn on “Other devices can connect” to reach it from a computer too." : {
-
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidの実行中に動作します。コンピュータからもアクセスするには、“ほかのデバイスから接続可能”をオンにしてください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android保持运行时可用。如果也要从电脑访问，请打开“其他设备可连接”。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android保持執行時可用。如果也要從電腦連線，請開啟「其他裝置可連線」。"
+          }
+        }
+      }
     },
     "You can keep waiting, or stop it. To start again after a stop, close and reopen Andarium." : {
       "comment" : "Text of the slow-start notice on the boot screen: the virtual machine goes on starting behind it, and a stop ends the virtual machine for this launch of the app.",
