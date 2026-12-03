@@ -134,6 +134,10 @@ final class LiveRuntime: RuntimeDriver {
     /// every start and at every restart of the guest inside the run
     /// (`GuestRunMark`).
     private(set) var runMark = GuestRunMark.random()
+    /// The run's one place for a sync after an install or an import, and the
+    /// run its requests must belong to (`GuestWriteBack`): told of each new
+    /// mark where `runMark` is renewed.
+    private let writeBackGate = GuestWriteBackGate()
     /// Whether the guest's storage may hold partial files that imports left,
     /// on disk beside the guest's other files: the sweep below is made only
     /// when it does.
@@ -513,6 +517,19 @@ final class LiveRuntime: RuntimeDriver {
             // The next guest is a new one: it boots with a key of its own.
             keyStore.delete()
             adbIdentity = nil
+        }
+    }
+
+    func setUpRefusal() -> SetUpRefusal? { storage.setUpRefusal() }
+
+    func repairSettings(_ guest: Guest) async throws -> Guest {
+        try await withGuestFiles {
+            storageBusy = true
+            defer {
+                snapshotRevision += 1
+                storageBusy = false
+            }
+            return try storage.repairSettings(guest)
         }
     }
 
@@ -1169,7 +1186,14 @@ final class LiveRuntime: RuntimeDriver {
     var operations: AdbGuestOperations {
         AdbGuestOperations(
             identity: adbIdentity, clock: clock, device: model?.host.name ?? "device", hostFree: freeSpace,
-            run: runMark)
+            run: runMark, writeBack: GuestWriteBack(gate: writeBackGate, run: runMark))
+    }
+
+    /// The run has a new mark, which its write-back is told of as well: a
+    /// request made under the mark before this one is over (`GuestWriteBack`).
+    private func renewRunMark() {
+        runMark = GuestRunMark.random()
+        writeBackGate.begin(run: runMark)
     }
 
     /// A new run has its own mark, and a normal one sweeps the partial files
@@ -1179,7 +1203,7 @@ final class LiveRuntime: RuntimeDriver {
     /// be asked either.
     private func beginPartialSweep() {
         partialSweep?.runEnded()
-        runMark = GuestRunMark.random()
+        renewRunMark()
         guard normalRun, adbIdentity != nil else {
             partialSweep = nil
             return
@@ -1558,7 +1582,7 @@ final class LiveRuntime: RuntimeDriver {
         // the run so far are leftovers to the boot that follows. Only the
         // removal of a cut-off import's own partial file waits for that boot,
         // and it names its file.
-        runMark = GuestRunMark.random()
+        renewRunMark()
         partialSweep?.guestRestarting()
         audioHardening?.guestRestarting()
         spaceAlertOpen = false
