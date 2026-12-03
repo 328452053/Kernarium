@@ -399,9 +399,19 @@ SIMD_CLASSES = {
 }
 SIMD_FEATURES = {"FEAT_AdvSIMD", "FEAT_AES", "FEAT_PMULL", "FEAT_SHA1",
                  "FEAT_SHA256"}
-# SDOT and UDOT, by element and by vector, run as the host's own instruction;
-# the others of the dot-product family (USDOT, SUDOT) stay with the engine.
 DOT_CLASSES = {"asimdelem", "asimdsame2"}
+I8MM_DISPATCHED = frozenset({
+    "/apex/com.android.media.swcodec/lib64/libvpx.so",
+    "/apex/com.android.media.swcodec/lib64/libcodec2_soft_av1dec_dav1d.so",
+})
+I8MM_FORMS = (
+    (0xbfc0f400, 0x0f00f000),  # SUDOT by element
+    (0xbfc0f400, 0x0f80f000),  # USDOT by element
+    (0xbfe0fc00, 0x0e809c00),  # USDOT by vector
+    (0xffe0fc00, 0x4e80a400),  # SMMLA
+    (0xffe0fc00, 0x6e80a400),  # UMMLA
+    (0xffe0fc00, 0x4e80ac00),  # USMMLA
+)
 SHA512_CLASSES = {"cryptosha512_2", "cryptosha512_3"}
 # Scalar floating point. The engine runs these as the host's own instruction
 # under the guest FPCR and FPSR for single and double precision; its software
@@ -533,6 +543,87 @@ def text_symbols(elf):
                 yield source.data[names + name:end], info & 15, value, length
 
 
+def i8mm_encoding(word: int) -> bool:
+    return any(word & mask == value for mask, value in I8MM_FORMS)
+
+
+def i8mm_symbol_ranges(elf: elf64.Elf) -> list[tuple[int, int]]:
+    return sorted({(start, start + size)
+                   for name, kind, start, size in text_symbols(elf)
+                   if kind == elf64.STT_FUNC and size > 0
+                   and start % 4 == 0 and size % 4 == 0
+                   and name.lower().removesuffix(b".cfi").endswith(b"_i8mm")})
+
+
+def i8mm_entry_predecessors(elf: elf64.Elf, native: set[int],
+                            decoder: a64decode.Decoder) -> set[int]:
+    """Offsets that can reach a native site by direct edges or fall-through."""
+    text = elf.executable_segment()
+    base = text.vaddr
+    words = list(struct.iter_unpack("<I", elf.data[
+        text.offset:text.offset + text.filesz // 4 * 4]))
+    limit = base + len(words) * 4
+    callers = collections.defaultdict(list)
+    for index, (word,) in enumerate(words):
+        if word & 0x7c000000 == 0x14000000:
+            displacement = sext(word & 0x3ffffff, 26)
+        elif (word & 0xff000010 == 0x54000000 or
+              word & 0x7e000000 == 0x34000000):
+            displacement = sext((word >> 5) & 0x7ffff, 19)
+        elif word & 0x7e000000 == 0x36000000:
+            displacement = sext((word >> 5) & 0x3fff, 14)
+        else:
+            continue
+        source = base + 4 * index
+        target = source + 4 * displacement
+        if base <= target < limit:
+            callers[target].append(source)
+
+    reached = set(native)
+    pending = list(native)
+    while pending:
+        at = pending.pop()
+        previous = at - 4
+        incoming = callers.get(at, ())
+        for source in incoming:
+            if source not in reached:
+                reached.add(source)
+                pending.append(source)
+        if previous < base or previous in reached:
+            continue
+        word, = words[(previous - base) // 4]
+        if word & 0xfc000000 == 0x14000000:
+            continue
+        if word & 0xfe000000 == 0xd6000000:
+            encoding = decoder.decode(word)
+            if encoding is not None and encoding.mnemonic.startswith(
+                    ("BR", "RET", "ERET", "DRPS")):
+                continue
+        reached.add(previous)
+        pending.append(previous)
+    return reached
+
+
+def i8mm_excluded_ranges(functions: list[elf64.Function],
+                         predecessors: set[int]) -> list[tuple[int, int]]:
+    """Expand E to the complete covered ranges used for differential starts."""
+    excluded = set(predecessors)
+    for function in functions:
+        offsets = range(function.start, function.end, 4)
+        if any(at in predecessors for at in offsets):
+            excluded.update(offsets)
+    groups = itertools.groupby(enumerate(sorted(excluded)),
+                               lambda item: item[1] - 4 * item[0])
+    ranges = []
+    for _, group in groups:
+        _, first = next(group)
+        last = first
+        for _, last in group:
+            pass
+        ranges.append((first, last + 4))
+    return ranges
+
+
 class Library:
     """One library's rewrite: classification, then emission into the blob."""
 
@@ -540,7 +631,8 @@ class Library:
                  decoder: a64decode.Decoder, layout: dict[str, int],
                  count_retired: bool = False,
                  count_runs: bool = False,
-                 count_tags: bool = False) -> None:
+                 count_tags: bool = False,
+                 i8mm_dispatched: bool = False) -> None:
         self.count_retired = count_retired
         # A diagnostics layout that also counts, in the count word, the runs
         # of accesses the planner finds and those whose bytes would cross a
@@ -580,6 +672,10 @@ class Library:
                 self.words[function.start + offset] = struct.unpack_from(
                     "<I", data, offset)[0]
         self.text_coverage = self._cover_unsized_text()
+        self.i8mm_ranges = i8mm_symbol_ranges(elf) if (
+            name in I8MM_DISPATCHED or i8mm_dispatched) else []
+        self.i8mm_native: list[int] = []
+        self.i8mm_stepped: list[int] = []
         self.entry_labels: list[int] = []
         self.step_list: list[tuple[int, str]] = []
         # Inlined instructions by "class:mnemonic": where each kind occurs,
@@ -1009,6 +1105,8 @@ class Library:
         page) only find the library in the blob's hash.
         """
         asm = self.asm = A.Assembler()
+        self.i8mm_native.clear()
+        self.i8mm_stepped.clear()
         self.xb_emitted = {}
         self.refill_used = set()
         asm.label("UNIT")
@@ -1323,9 +1421,25 @@ class Library:
         self._site_key = f"{cls}:{mnemonic}"
         if mnemonic == "UNALLOCATED":
             return self._step(offset, "unallocated")
+        six_form = feature == "FEAT_I8MM" and cls in DOT_CLASSES and \
+            i8mm_encoding(word)
+        dispatched = six_form and any(start <= offset < end
+                                     for start, end in self.i8mm_ranges)
+        sudot = dispatched and mnemonic == "SUDOT" and \
+            word & 0xbfc0f400 == 0x0f00f000
         if (cls in RESERVED_CORNER_CLASSES and reserved_corner(cls, word)) \
-                or reserved_form(cls, word):
+                or (not sudot and reserved_form(cls, word)):
+            if six_form:
+                self.i8mm_stepped.append(offset)
             return self._step(offset, "reserved")
+        if dispatched:
+            # The exact SUDOT by-element form uses size 00, which the
+            # general by-element reserved check would reject.
+            self.asm.label(self.lab("I8MM", offset))
+            self.i8mm_native.append(offset)
+            return self._copy(offset, word, encoding, [])
+        if six_form:
+            self.i8mm_stepped.append(offset)
         if cls == "branch_imm":
             return self._branch_imm(offset, word, mnemonic == "BL")
         if cls == "condbranch" and mnemonic == "B":
@@ -2961,12 +3075,13 @@ def build_unit(job: tuple) -> dict:
     index, name, file_path, count_retired = job[:4]
     count_runs = len(job) > 4 and job[4]
     count_tags = len(job) > 5 and job[5]
+    i8mm_dispatched = len(job) > 6 and job[6]
     decoder = a64decode.Decoder(a64decode.DEFAULT_TABLE)
     layout = read_layout(LAYOUT_HEADER)
     data = pathlib.Path(file_path).read_bytes()
     elf = elf64.Elf(data)
     library = Library(index, name, elf, decoder, layout, count_retired,
-                      count_runs, count_tags)
+                      count_runs, count_tags, i8mm_dispatched)
     segment = library.segment
     digests = []
     pages = []
@@ -2994,6 +3109,15 @@ def build_unit(job: tuple) -> dict:
         "filesz": segment.filesz,
         "functions": [(f.start, f.end) for f in library.functions],
         "text_coverage": library.text_coverage,
+        "i8mm": {
+            "native": [(offset, library.asm.label_address(library.lab("I8MM", offset)))
+                       for offset in library.i8mm_native],
+            "stepped": library.i8mm_stepped,
+        },
+        "i8mm_excluded": i8mm_excluded_ranges(
+            library.functions,
+            i8mm_entry_predecessors(elf, set(library.i8mm_native), decoder))
+            if library.i8mm_native else [],
         "step_list": library.step_list,
         "sites": library.sites,
         "host_path": file_path,
@@ -3124,6 +3248,7 @@ def build_blob(units: list[dict], layout: dict[str, int],
             "executable_segment": {"vaddr": unit["vaddr"],
                                    "filesz": unit["filesz"]},
             "text_coverage": unit.get("text_coverage", {}),
+            "i8mm": unit.get("i8mm", {"native": [], "stepped": []}),
             "unit_bytes": len(unit["unit"]),
             "table_bytes": unit["table_region"],
             "entry_rows": unit["stats"]["entry_rows"],
@@ -3178,6 +3303,9 @@ def main(argv: list[str] | None = None) -> int:
                         help="a library generated for the tests (tools/aot/"
                         "fixture.py), not part of the release; it has no "
                         "licence notice; repeatable")
+    parser.add_argument("--i8mm-dispatched", action="append", default=[],
+                        metavar="GUESTPATH",
+                        help="add a test library to the dispatched I8MM paths")
     parser.add_argument("--release-id", required=True)
     parser.add_argument("--release-manifest-sha256", required=True,
                         help="the SHA-256 of the release's manifest (hex)")
@@ -3218,11 +3346,12 @@ def main(argv: list[str] | None = None) -> int:
     arguments.library, skipped = expand_libraries(
         arguments.root, mounts, arguments.library)
     jobs = [(index, path, str(resolve_library(arguments.root, mounts, path)),
-             count, runs, tags)
+             count, runs, tags, path in arguments.i8mm_dispatched)
             for index, path in enumerate(arguments.library)]
     for item in arguments.generated:
         guest, _, host = item.partition("=")
-        jobs.append((len(jobs), guest, host, count, runs, tags))
+        jobs.append((len(jobs), guest, host, count, runs, tags,
+                     guest in arguments.i8mm_dispatched))
     workers = arguments.jobs or max(1, (os.cpu_count() or 2) // 2)
     order = sorted(jobs, key=lambda job: -pathlib.Path(job[2]).stat().st_size)
     if workers == 1 or len(jobs) == 1:
@@ -3278,6 +3407,13 @@ def main(argv: list[str] | None = None) -> int:
         for unit in sorted(units, key=lambda unit: unit["index"]):
             for offset, cause in sorted(unit["step_list"]):
                 handle.write(f"{unit['index']} {offset:x} {cause}\n")
+    with open(arguments.out / "i8mm_sites.txt", "w") as sites, \
+            open(arguments.out / "i8mm_excluded.txt", "w") as excluded:
+        for unit in sorted(units, key=lambda unit: unit["index"]):
+            for source, code in unit["i8mm"]["native"]:
+                sites.write(f"{unit['index']} {source:x} {code:x}\n")
+            for start, stop in unit["i8mm_excluded"]:
+                excluded.write(f"{unit['index']} {start:x} {stop:x}\n")
     # The functions the blob covers, for the tests that walk them.
     with open(arguments.out / "functions.txt", "w") as handle:
         for unit in sorted(units, key=lambda unit: unit["index"]):

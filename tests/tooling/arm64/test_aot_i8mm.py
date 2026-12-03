@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""The I8MM copy rule and its differential exclusions on an ELF fixture."""
+
+import pathlib
+import struct
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[3] / "tools/aot"))
+import a64decode
+import elf64
+import fixture
+import rewrite
+
+FORMS = (0x0f00f000, 0x4f20f800, 0x0f80f000, 0x4fa0f800, 0x0e809c00,
+         0x4e809c00, 0x4e80a400, 0x6e80a400, 0x4e80ac00)
+NEIGHBOURS = (0x0e80a400, 0x6e80ac00, 0x4f40f000, 0x4fc0f000,
+              0x6e40ec00, 0x2e40fc00, 0x0ea16800, 0x1e634000,
+              0x44807800, 0x44a01800, 0x45009800, 0x0f00e000)
+BODY = 0x7c20
+STUB = BODY - 8
+GAP = fixture.SYMBOLS_NO_RANGE[0]
+CALL = fixture.COVER_CALLER
+CFI = fixture.COVER_STUB
+OUTSIDE = fixture.COVER_DIRECT
+
+
+def test_elf() -> bytes:
+    image = bytearray(fixture.build())
+    elf = elf64.Elf(image)
+    _, symtab, size = elf.sections[".symtab"]
+    _, strings, _ = elf.sections[".strtab"]
+    edits = {
+        b"symbol_only": (b"BLOCK__I8MM", BODY, 4 * (len(FORMS + NEIGHBOURS) + 1)),
+        b"no_size": (b"zz_i8mm", GAP, 0),
+        b"exported": (b"stub", STUB, 0),
+        b"unclassified": (b"outside", OUTSIDE, 0),
+    }
+    for at in range(symtab, symtab + size, 24):
+        name, = struct.unpack_from("<I", image, at)
+        end = image.index(0, strings + name)
+        old = bytes(image[strings + name:end])
+        if old in edits:
+            new, value, length = edits[old]
+            image[strings + name:end] = new.ljust(len(old), b"\0")
+            struct.pack_into("<QQ", image, at + 8, value, length)
+    sequences = {
+        BODY: (*FORMS, *NEIGHBOURS, fixture.RET),
+        STUB: (fixture.NOP, fixture.NOP),
+        GAP: (FORMS[0], fixture.RET),
+        CALL: (fixture.bl(CALL, BODY), fixture.RET),
+        CFI + 4: (fixture.b(CFI + 4, BODY),),
+        OUTSIDE: (FORMS[2], fixture.RET),
+    }
+    for at, words in sequences.items():
+        struct.pack_into(f"<{len(words)}I", image, at, *words)
+    return bytes(image)
+
+
+class I8MMTests(unittest.TestCase):
+    def build(self, name="/test/fixture.so", override=False):
+        with tempfile.TemporaryDirectory() as scratch:
+            path = pathlib.Path(scratch) / "fixture.so"
+            path.write_bytes(test_elf())
+            return rewrite.build_unit((0, name, str(path), False, False,
+                                       False, override))
+
+    def test_exact_forms_and_positions(self):
+        unit = self.build(sorted(rewrite.I8MM_DISPATCHED)[0])
+        sites = unit["i8mm"]["native"]
+        self.assertEqual([at for at, _ in sites],
+                         list(range(BODY, BODY + 4 * len(FORMS), 4)))
+        for (_, position), expected in zip(sites, FORMS):
+            self.assertEqual(struct.unpack_from("<I", unit["unit"], position),
+                             (expected,))
+        self.assertEqual(unit["i8mm"]["stepped"], [GAP, OUTSIDE])
+        for index in range(len(NEIGHBOURS)):
+            self.assertIn(BODY + 4 * (len(FORMS) + index),
+                          dict(unit["step_list"]))
+        self.assertEqual(dict(unit["step_list"])[GAP], "reserved")
+        _, manifest = rewrite.build_blob(
+            [unit], rewrite.read_layout(rewrite.LAYOUT_HEADER), "fixture", False,
+            manifest_sha256="00" * 32, system_sha256="00" * 32)
+        self.assertEqual(manifest["libraries"][0]["i8mm"], unit["i8mm"])
+
+    def test_unlisted_library_steps_and_test_override_copies(self):
+        unit = self.build()
+        self.assertEqual(unit["i8mm"]["native"], [])
+        self.assertEqual(len(unit["i8mm"]["stepped"]), len(FORMS) + 2)
+        self.assertEqual(unit["i8mm_excluded"], [])
+        self.assertEqual(len(self.build(override=True)["i8mm"]["native"]),
+                         len(FORMS))
+
+    def test_direct_and_fallthrough_predecessors(self):
+        elf = elf64.Elf(test_elf())
+        e = rewrite.i8mm_entry_predecessors(elf, {BODY}, a64decode.Decoder())
+        self.assertTrue({STUB, STUB + 4, CFI, CALL} <= e)
+        self.assertNotIn(CALL + 4, e)
+        unit = self.build(override=True)
+        self.assertTrue(any(start <= STUB < BODY < end
+                            for start, end in unit["i8mm_excluded"]))
+        self.assertTrue(any(start <= STUB < end
+                            for start, end in unit["functions"]))
+        x = rewrite.i8mm_excluded_ranges([elf64.Function(CALL, CALL + 8)], e)
+        self.assertTrue(any(start <= CALL and CALL + 8 <= end for start, end in x))
+
+
+if __name__ == "__main__":
+    unittest.main()
