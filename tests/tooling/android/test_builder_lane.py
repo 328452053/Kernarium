@@ -729,6 +729,17 @@ def sms_policy_fixture(verifier: Path, variant: str | None, build_variant: str =
         plat += aiseal_rule
     if variant == "clipboard-aiseal-repeated-outside-platform":
         ext += aiseal_rule
+    device_permissions = "ioctl read write getattr lock append map open watch watch_reads"
+    if variant == "clipboard-platform-device-widened":
+        device_permissions += " setattr"
+    plat += f"(allow domain null_device (chr_file ({device_permissions})))\n"
+    camera_permissions = "read getattr map open"
+    if variant == "clipboard-vendor-camera-widened":
+        camera_permissions += " write"
+    camera_rule = f"(allow domain vendor_camera_config (file ({camera_permissions})))\n"
+    vendor = camera_rule
+    if variant == "clipboard-camera-repeated-outside-vendor":
+        ext += camera_rule
     sepolicy = verifier.parents[1] / "overlay/sepolicy/system_ext/private"
     property_context += "\n".join(line for line in (sepolicy / "property_contexts").read_text().splitlines()
                                    if "kernarium_clipboard" in line) + "\n"
@@ -910,7 +921,7 @@ def sms_policy_fixture(verifier: Path, variant: str | None, build_variant: str =
         ext += "(allow kernarium_sms system_app_data_file (file (read)))\n"
     elif variant == "settings-in-the-domain":
         seapp_ext += "user=system seinfo=platform name=com.android.settings domain=kernarium_sms type=kernarium_sms_data_file\n"
-    return {"plat": plat, "ext": ext, "seapp_plat": seapp_plat, "seapp_ext": seapp_ext,
+    return {"plat": plat, "ext": ext, "vendor": vendor, "seapp_plat": seapp_plat, "seapp_ext": seapp_ext,
             "property_context": property_context, "file_context": file_context}
 
 
@@ -3489,6 +3500,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                     "(policycap open_perms)\n"
                     if missing_memfd_policy
                     else "(policycap memfd_class)\n"
+                    + sms_policy["vendor"]
                     + (
                         ""
                         if missing_spl_policy
@@ -7786,6 +7798,12 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             ("clipboard-aiseal-repeated-outside-platform",
              {"sms_policy_variant": "clipboard-aiseal-repeated-outside-platform"},
              "system_server holds an unexpected vsock right"),
+            ("clipboard-platform-device-widened", {"sms_policy_variant": "clipboard-platform-device-widened"},
+             "clipboard relay holds an unreviewed chr_file grant"),
+            ("clipboard-vendor-camera-widened", {"sms_policy_variant": "clipboard-vendor-camera-widened"},
+             "clipboard relay holds a forbidden file grant"),
+            ("clipboard-camera-repeated-outside-vendor", {"sms_policy_variant": "clipboard-camera-repeated-outside-vendor"},
+             "clipboard relay holds a forbidden file grant"),
             ("clipboard-exec-start-in-another-rc",
              {"entries": {"SYSTEM_EXT/etc/init/clipboard-extra.rc":
                           b'on boot\n    exec_start "kernarium_clipboard"\n'}},

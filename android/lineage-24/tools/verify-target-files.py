@@ -6161,6 +6161,18 @@ CLIP_VSOCK_REQUIRED = frozenset({"create", "bind", "listen", "accept", "read", "
 CLIP_VSOCK_ALLOWED = CLIP_VSOCK_REQUIRED | {"getattr", "setopt"}
 # The platform's aiseal_use(system_server) grant in system/sepolicy/private/system_server.te.
 CLIP_AISEAL_PLATFORM_VSOCK_GRANT = (b"system_server", b"aisealhostservice", frozenset({"read", "write", "getattr", "getopt"}))
+# Inherited character-device grants from system/sepolicy/private/domain.te.
+CLIP_PLATFORM_DOMAIN_DEVICES = {
+    **dict.fromkeys(
+        ("owntty_device", "null_device", "zero_device", "ptmx_device", "random_device"),
+        frozenset({"ioctl", "read", "write", "getattr", "lock", "append", "map", "open", "watch", "watch_reads"}),
+    ),
+    **dict.fromkeys(
+        ("ashmem_device", "ashmem_libcutils_device"),
+        frozenset({"ioctl", "read", "write", "getattr", "lock", "append", "map"}),
+    ),
+    "pmsg_device": frozenset({"write", "lock", "append", "map", "open"}),
+}
 SMS_INIT_RC = "SYSTEM_EXT/etc/init/kernarium_sms_listener.rc"
 SMS_WAKE_SCRIPT = "SYSTEM_EXT/bin/kernarium_sms_wake.sh"
 SMS_SOCKET_PATH = "/dev/socket/kernarium_sms"
@@ -6627,14 +6639,22 @@ def check_sms_control_properties(contexts: list[str], policies: tuple[bytes, ...
 class SmsRule(NamedTuple):
     """An allow rule as the text-message check reads it: the types its source and target stand for (a target of
     None is the rule's own domain), its permissions, the source and target as the policy writes them, and
-    whether it stands in the platform's policy."""
+    which partition policy contains it."""
 
     sources: frozenset[str]
     targets: frozenset[str] | None
     permissions: frozenset[str]
     source: bytes
     target: bytes
-    from_platform: bool
+    policy_index: int
+
+    @property
+    def from_platform(self) -> bool:
+        return self.policy_index == 0
+
+    @property
+    def from_vendor(self) -> bool:
+        return self.policy_index == 1
 
 
 def check_sms_policy(contexts: list[str], policies: tuple[bytes, ...], seapp_contexts: str,
@@ -6649,7 +6669,7 @@ def check_sms_policy(contexts: list[str], policies: tuple[bytes, ...], seapp_con
     holder's and the waker's domains, the handoff socket is the service's alone to connect to, and the control
     property that starts the waker is set by the holder and by init only; the package selects the service's domain and
     no other package does; and the shell cannot move adbd's own listener. Every grant counts, through
-    attributes and set expressions. The first policy is the platform's."""
+    attributes and set expressions. The policies start with platform and vendor, in that order."""
     sets = CilSets(policies)
     if not sets.members("appdomain") or not sets.members("coredomain"):
         fail("the policy lists no type for appdomain or coredomain: the check could not tell who runs applications")
@@ -6664,7 +6684,7 @@ def check_sms_policy(contexts: list[str], policies: tuple[bytes, ...], seapp_con
                 frozenset(permission.decode() for permission in permissions),
                 source,
                 target,
-                index == 0,
+                index,
             )
             for index, policy in enumerate(policies)
             for source, target, rule_class, permissions in cil_rules(policy, CIL_ALLOW_RULE)
@@ -6877,7 +6897,7 @@ def check_clipboard_policy(contexts: list[str], policies: tuple[bytes, ...], set
         if sources != {"system_server"}:
             fail(f"clipboard relay {object_class} client must be only system_server: {sorted(sources)}")
 
-    # Keep the relay free of product grants to the framework, network and file classes.
+    # Check the relay's framework, network and file grants, including inherited rights.
     forbidden = SMS_HOLDER_FORBIDDEN_CLASSES | {"file"}
     for object_class in forbidden:
         for rule in rules_of(object_class):
@@ -6885,12 +6905,20 @@ def check_clipboard_policy(contexts: list[str], policies: tuple[bytes, ...], set
                 continue
             if object_class == "file" and rule.targets == {CLIP_RELAY + "_exec"}:
                 continue  # init_daemon_domain's entry point
+            if (object_class == "file" and rule.from_vendor and rule.source == b"domain"
+                    and rule.target == b"vendor_camera_config" and rule.targets == {"vendor_camera_config"}
+                    and rule.permissions == {"read", "getattr", "map", "open"}):
+                continue  # Cuttlefish's domain-wide camera property read
             if not rule.from_platform or object_class in SMS_DAEMON_NO_GRANT_CLASSES:
                 fail(f"clipboard relay holds a forbidden {object_class} grant")
             reviewed = SMS_PLATFORM_DOMAIN_GRANTS.get(object_class)
             if object_class == "binder" and build_variant != "user":
                 reviewed = {**(reviewed or {}), "su": SMS_DEBUGGABLE_SU_BINDER_RIGHTS}
             if object_class == "chr_file":
+                device = rule.target.decode()
+                if (rule.source == b"domain" and rule.targets == {device}
+                        and rule.permissions == CLIP_PLATFORM_DOMAIN_DEVICES.get(device)):
+                    continue
                 reviewed = SMS_BINDER_DEVICES
             if reviewed is not None and (rule.targets is None or any(
                     rule.permissions - reviewed.get(target, frozenset()) for target in rule.targets)):
