@@ -1078,6 +1078,13 @@ COVER_EXPORTED, COVER_TABLE, COVER_INDIRECT = 0x6840, 0x6848, 0x6858
 COVER_CFI, COVER_DIRECT, COVER_UNKNOWN, COVER_LITERAL = (
     0x6860, 0x6870, 0x6880, 0x68a0)
 COVER_UNDEFINED = 0x6890
+COVER_LITERAL_ENTRY = 0x68b0
+COVER_LITERAL_BRANCH = COVER_LITERAL_ENTRY + 4
+COVER_LITERAL_TARGET = COVER_LITERAL_ENTRY + 8
+COVER_END = 0x68d0
+COVER_FOREIGN = 0x68e0
+COVER_OBJECT = 0x6900
+COVER_CONFLICT_LOAD, COVER_CONFLICT_WORD = 0x6920, 0x6924
 COVER_CODE = {
     COVER_STUB: 0xd503245f,
     COVER_STUB + 4: b(COVER_STUB + 4, COVER_CFI),
@@ -1097,6 +1104,13 @@ COVER_CODE = {
     COVER_UNDEFINED: 0,
     COVER_UNDEFINED + 4: NOP,
     COVER_LITERAL: NOP,
+    COVER_LITERAL_ENTRY: 0x18000020,  # ldr w0, COVER_LITERAL_BRANCH
+    COVER_LITERAL_BRANCH: b(COVER_LITERAL_BRANCH, COVER_LITERAL_TARGET),
+    COVER_LITERAL_TARGET: RET,
+    COVER_END: NOP,
+    COVER_END + 4: RET,
+    COVER_FOREIGN: RET,
+    COVER_OBJECT: RET,
 }
 
 
@@ -1128,7 +1142,7 @@ def eh_frame() -> bytes:
     return bytes(out)
 
 
-def build() -> bytes:
+def build(*, coverage_conflict: bool = False) -> bytes:
     text = bytearray(PAGE * TEXT_PAGES)
     for offset in range(0, len(text), 4):
         struct.pack_into("<I", text, offset, BRK)
@@ -1177,6 +1191,9 @@ def build() -> bytes:
     for address, word in {**SVC_CODE, **COUNT_CODE, **BOUND_CODE,
                           **CYCLE_CODE, **COVER_CODE}.items():
         struct.pack_into("<I", text, address - TEXT, word)
+    if coverage_conflict:
+        struct.pack_into("<II", text, COVER_CONFLICT_LOAD - TEXT,
+                         0x18000020, RET)
     for index, word in enumerate(SHA512_WORDS):
         struct.pack_into("<I", text, SHA512_AT - TEXT + 4 * index, word)
     for index, word in enumerate(PLT_CODE):
@@ -1203,11 +1220,24 @@ def build() -> bytes:
             ("object", STT_OBJECT, 1, SYMBOLS_NO_RANGE[1], 0x20),
             ("misaligned", STT_FUNC, 1, SYMBOLS_NO_RANGE[2], 0x10),
             ("exported", 0x10 | STT_FUNC, 1, COVER_EXPORTED, 0),
-            ("hidden.cfi_jt", STT_FUNC, 1, COVER_STUB, 8),
+            # These two instructions are described by a non-word-sized
+            # symbol, so only the checked stub pattern establishes an entry.
+            ("hidden.cfi_jt", STT_FUNC, 1, COVER_STUB, 10),
             ("unclassified", STT_FUNC, 1, COVER_UNKNOWN, 0),
             ("undefined_word", STT_FUNC, 1, COVER_UNDEFINED, 0),
             ("$d.cover", 0, 1, COVER_TABLE, 0),
+            ("$x.foreign", 0, 3, COVER_TABLE + 4, 0),
             ("$x.cover", 0, 1, COVER_INDIRECT, 0),
+            ("table_alias", STT_FUNC, 1, COVER_TABLE + 4, 0),
+            ("literal_entry", STT_FUNC, 1, COVER_LITERAL_ENTRY, 0),
+            ("sized_end", STT_FUNC, 1, COVER_END, 4),
+            ("foreign", STT_FUNC, 3, COVER_FOREIGN, 0),
+            ("object_alias", STT_FUNC, 1, COVER_OBJECT, 0),
+            ("text_object", STT_OBJECT, 1, COVER_OBJECT, 8),
+            *((
+                ("conflict_load", STT_FUNC, 1, COVER_CONFLICT_LOAD, 0),
+                ("conflict_literal", STT_FUNC, 1, COVER_CONFLICT_WORD, 0),
+            ) if coverage_conflict else ()),
             ("undefined", STT_FUNC, 0, 0, 0x10)):
         symbols.append(struct.pack("<IBBHQQ", len(symbol_names), kind, 0,
                                    shndx, value, size))

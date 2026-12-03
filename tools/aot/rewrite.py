@@ -513,24 +513,110 @@ class EntryTableRefused(Exception):
     blob and the engine runs it."""
 
 
+def simd_structure_bytes(cls: str, word: int) -> int | None:
+    q, size = (word >> 30) & 1, (word >> 10) & 3
+    if cls in ("asisdlse", "asisdlsep"):
+        opcode = (word >> 12) & 15
+        registers = {0: 4, 2: 4, 4: 3, 6: 3, 7: 1, 8: 2, 10: 2}.get(opcode)
+        if registers is None or (opcode in (0, 4, 8) and size == 3 and not q):
+            return None
+        return registers * (16 if q else 8)
+    opcode = (word >> 13) & 7
+    scale = opcode >> 1
+    selem = (((opcode & 1) << 1) | ((word >> 21) & 1)) + 1
+    s_bit = (word >> 12) & 1
+    if scale == 3:
+        if ((word >> 22) & 1) == 0 or s_bit:
+            return None
+        scale = size
+    elif scale == 1 and size & 1:
+        return None
+    elif scale == 2:
+        if size & 2 or (size & 1 and s_bit):
+            return None
+        if size & 1:
+            scale = 3
+    return selem * (1 << scale)
+
+
+def mops_family(word: int) -> str | None:
+    if word & 0x3fe00c00 == 0x19c00400:
+        return "set"
+    if word & 0x3fe00c00 == 0x1dc00400:
+        return None
+    if word & 0x3f200c00 == 0x19000400:
+        return "cpyf"
+    if word & 0x3f200c00 == 0x1d000400:
+        return "cpy"
+    return None
+
+
+def instruction_rejection(word: int, encoding: a64decode.Encoding,
+                          *, exact_sudot: bool = False) -> str | None:
+    """Reserved encodings and operands, shared by discovery and emission."""
+    cls, feature = encoding.decode_class, encoding.feature
+    if encoding.mnemonic == "UNALLOCATED":
+        return "unallocated"
+    if (cls in RESERVED_CORNER_CLASSES and reserved_corner(cls, word)) or \
+            (not exact_sudot and reserved_form(cls, word)):
+        return "reserved"
+    if cls in SIMD_STRUCT_CLASSES and feature == "FEAT_AdvSIMD" and \
+            simd_structure_bytes(cls, word) is None:
+        return "simd-struct-reserved"
+    if cls in MEM_CLASSES and feature in MEM_FEATURES:
+        vector = (word >> 26) & 1
+        pair = cls in PAIR_CLASSES
+        rn, rt, rt2 = (word >> 5) & 31, word & 31, (word >> 10) & 31
+        if pair:
+            if word >> 30 == 3:
+                return "pair-reserved"
+            if (word >> 22) & 1 and rt == rt2:
+                return "pair-same-register"
+        elif not vector and word >> 30 == 3 and (word >> 22) & 3 == 2:
+            return None  # Prefetch has no destination or writeback.
+        if cls in ("ldstpair_pre", "ldstpair_post", "ldst_immpre", "ldst_immpost") \
+                and not vector and rn != 31 and (rn == rt or (pair and rn == rt2)):
+            return "writeback-overlap"
+        if cls == "ldst_regoff" and ((word >> 13) & 7) not in (2, 3, 6, 7):
+            return "regoff-option"
+    if cls == "memcms" and feature == "FEAT_MOPS":
+        family = mops_family(word)
+        if family is not None:
+            d, n, s = word & 31, (word >> 5) & 31, (word >> 16) & 31
+            family_set = family == "set"
+            stage = (word >> (14 if family_set else 22)) & 3
+            if word >> 30 or stage == 3 or d == 31 or n == 31 or \
+                    d == n or s in (d, n) or (not family_set and s == 31):
+                return "mops-invalid"
+    return None
+
+
 def text_symbols(elf):
-    """Names and addresses retained by the executable and its mini debug ELF."""
+    """Symbols defined in .text of the executable or its own mini debug ELF."""
     tables = [(elf, ".dynsym", ".dynstr"), (elf, ".symtab", ".strtab")]
     if ".gnu_debugdata" in elf.sections:
         tables.append((elf._debug_elf(), ".symtab", ".strtab"))
     for source, symbols, strings in tables:
         if symbols not in source.sections or strings not in source.sections:
             continue
+        section_names, = struct.unpack_from(
+            "<Q", source.data, source.shoff + source.shstrndx * source.shentsize + 24)
+        text_indices = set()
+        for index in range(1, source.shnum):
+            label, = struct.unpack_from(
+                "<I", source.data, source.shoff + index * source.shentsize)
+            if source.data.startswith(b".text\0", section_names + label):
+                text_indices.add(index)
         _, at, size = source.sections[symbols]
         _, names, names_size = source.sections[strings]
         for offset in range(at, at + size - 23, 24):
             name, info, _, section, value, length = struct.unpack_from(
                 "<IBBHQQ", source.data, offset)
-            if not 0 < section < 0xff00 or name >= names_size:
+            if section >= 0xff00 or section not in text_indices or name >= names_size:
                 continue
             end = source.data.find(b"\0", names + name, names + names_size)
             if end >= 0:
-                yield source.data[names + name:end], info & 15, value, length
+                yield bytes(source.data[names + name:end]), info & 15, value, length
 
 
 class Library:
@@ -662,7 +748,10 @@ class Library:
         starts = {f.start for f in self.functions}
         starts.update(start for start, _ in self.elf._eh_frame_functions())
         mapping = collections.defaultdict(set)
+        objects = []
         for name, kind, address, length in text_symbols(self.elf):
+            if kind == 1 and length and address < high and address + length > low:
+                objects.append((max(low, address), min(high, address + length)))
             if not low <= address < high:
                 continue
             if name.split(b".", 1)[0] in (b"$x", b"$d"):
@@ -685,9 +774,11 @@ class Library:
         is_data = False
         for address, kinds in sorted(mapping.items()):
             if is_data:
-                first, last = (begin - low) // 4, (address - low + 3) // 4
-                marks[first:last] = bytes([data]) * (last - first)
+                objects.append((begin, address))
             begin, is_data = address, b"$d" in kinds
+        for begin, end in objects:
+            first, last = (begin - low) // 4, (end - low + 3) // 4
+            marks[first:last] = bytes([data]) * (last - first)
 
         pending = sorted(starts)
         added = {}
@@ -700,7 +791,8 @@ class Library:
                     break
                 word, = struct.unpack_from("<I", source, offset - low)
                 encoding = self.decoder.decode(word)
-                if encoding is None or encoding.mnemonic in ("UNALLOCATED", "UDF"):
+                if encoding is None or encoding.mnemonic == "UDF" or \
+                        instruction_rejection(word, encoding) is not None:
                     marks[index] = unknown
                     break
                 marks[index] = seen
@@ -708,9 +800,6 @@ class Library:
                 if not old:
                     added[offset] = word
                 cls, mnemonic = encoding.decode_class, encoding.mnemonic
-                if ((cls in RESERVED_CORNER_CLASSES and reserved_corner(cls, word))
-                        or reserved_form(cls, word)):
-                    break
                 if cls == "loadlit":
                     opc, vector = word >> 30, (word >> 26) & 1
                     if opc < 3:
@@ -720,6 +809,14 @@ class Library:
                             conflicted |= at in added
                             marks[(at - low) // 4] = data
                 flow, target = self._flow(word, offset)
+                if flow == "cond":
+                    if cls == "condbranch" and (word & 15) >= 14:
+                        flow = "jump"
+                    elif cls in ("compbranch", "testbranch") and (word & 31) == 31:
+                        if word & (1 << 24):  # CBNZ or TBNZ on ZR
+                            target = None
+                        else:
+                            flow = "jump"
                 if target is not None:
                     pending.append(target)
                 if flow == "jump" or (cls == "branch_reg" and not
@@ -748,12 +845,18 @@ class Library:
             return "no-proven-entry"
 
         omitted = []
+        omitted_totals = {}
         for reason, positions in itertools.groupby(range(low, high, 4), omission):
             if reason is not None:
                 first = last = next(positions)
                 for last in positions:
                     pass
-                omitted.append({"start": first, "end": last + 4, "reason": reason})
+                end = last + 4
+                totals = omitted_totals.setdefault(reason, {"count": 0, "bytes": 0})
+                totals["count"] += 1
+                totals["bytes"] += end - first
+                if end - first >= 64 or reason != "no-proven-entry":
+                    omitted.append({"start": first, "end": end, "reason": reason})
         ranges = []
         for _, words in itertools.groupby(enumerate(sorted(added)),
                                           lambda item: item[1] - 4 * item[0]):
@@ -766,7 +869,8 @@ class Library:
         self.words.update(added)
         self.covered.update(added)
         return {"bytes": size, "baseline_bytes": baseline,
-                "added_bytes": len(added) * 4, "omitted": omitted}
+                "added_bytes": len(added) * 4, "omitted": omitted,
+                "omitted_totals": omitted_totals}
 
     def _plan_charges(self) -> dict[int, int]:
         """Where the budget is charged, and by how much.
@@ -1321,11 +1425,9 @@ class Library:
         cls, mnemonic, feature = (encoding.decode_class, encoding.mnemonic,
                                   encoding.feature)
         self._site_key = f"{cls}:{mnemonic}"
-        if mnemonic == "UNALLOCATED":
-            return self._step(offset, "unallocated")
-        if (cls in RESERVED_CORNER_CLASSES and reserved_corner(cls, word)) \
-                or reserved_form(cls, word):
-            return self._step(offset, "reserved")
+        rejection = instruction_rejection(word, encoding)
+        if rejection is not None:
+            return self._step(offset, rejection)
         if cls == "branch_imm":
             return self._branch_imm(offset, word, mnemonic == "BL")
         if cls == "condbranch" and mnemonic == "B":
@@ -1713,12 +1815,8 @@ class Library:
             imm7 = sext((word >> 15) & 0x7f, 7)
             rt2, base, rt = (word >> 10) & 31, (word >> 5) & 31, word & 31
             if vector:
-                if opc == 3:
-                    return self._step(offset, "pair-reserved")
                 n = {0: 4, 1: 8, 2: 16}[opc]
             else:
-                if opc == 3:
-                    return self._step(offset, "pair-reserved")
                 n = {0: 4, 1: 4, 2: 8}[opc]
             imm = imm7 * n
             wb_mode = {"ldstpair_off": "none", "ldstnapair_offs": "none",
@@ -1749,12 +1847,6 @@ class Library:
             operands = [self._resolve(rt, False)]
             if pair:
                 operands.append(self._resolve(rt2, False))
-        if pair and load and rt == rt2:
-            # Unpredictable, and the engine rejects it, the zero register
-            # twice and a vector register twice included.
-            return self._step(offset, "pair-same-register")
-        if wb_mode != "none" and any(o == base_g for o in operands):
-            return self._step(offset, "writeback-overlap")
         base_virtual = base_g in VIRTUAL
         virtual_operands = [o for o in operands if o in VIRTUAL]
         if pair and base_virtual and virtual_operands and wb_mode != "none":
@@ -1776,8 +1868,6 @@ class Library:
             ea = T0
         elif regoff is not None:
             rm, option, s_bit = regoff
-            if option not in (2, 3, 6, 7):
-                return self._step(offset, "regoff-option")
             idx_g = self._resolve(rm, False)
             amount = (4 if n == 16 else size) if s_bit else 0
             if base_virtual:
@@ -1911,36 +2001,9 @@ class Library:
         whole access and a miss restarts the instruction untouched."""
         asm = self.asm
         load = bool((word >> 22) & 1)
-        q = (word >> 30) & 1
-        size = (word >> 10) & 3
         post = cls in ("asisdlsep", "asisdlsop")
-        if cls in ("asisdlse", "asisdlsep"):
-            opcode = (word >> 12) & 15
-            registers = {0: 4, 2: 4, 4: 3, 6: 3, 7: 1, 8: 2, 10: 2
-                         }.get(opcode)
-            if registers is None or (opcode in (0, 4, 8) and size == 3 and
-                                     not q):
-                return self._step(offset, "simd-struct-reserved")
-            total = registers * (16 if q else 8)
-        else:
-            opcode, replicate = (word >> 13) & 7, False
-            scale = opcode >> 1
-            selem = (((opcode & 1) << 1) | ((word >> 21) & 1)) + 1
-            s_bit = (word >> 12) & 1
-            if scale == 3:
-                if not load or s_bit:
-                    return self._step(offset, "simd-struct-reserved")
-                scale = size
-            elif scale == 1 and (size & 1):
-                return self._step(offset, "simd-struct-reserved")
-            elif scale == 2:
-                if size & 2:
-                    return self._step(offset, "simd-struct-reserved")
-                if size & 1:
-                    if s_bit:
-                        return self._step(offset, "simd-struct-reserved")
-                    scale = 3
-            total = selem * (1 << scale)
+        total = simd_structure_bytes(cls, word)
+        assert total is not None
         base = (word >> 5) & 31
         rm = (word >> 16) & 31
         if base == 31:
@@ -2125,22 +2188,14 @@ class Library:
         implements option B (darwin/cpu/arm64/detail/memory_copy_set.hpp): the
         prologue formats the registers and the flags, the main stage does
         nothing, and the epilogue, which moves the data, is the engine's."""
-        family_set = (word & 0x3fe00c00) == 0x19c00400
-        tag = (word & 0x3fe00c00) == 0x1dc00400
-        forward = not family_set and not tag and \
-            (word & 0x3f200c00) == 0x19000400
-        general = not family_set and not tag and not forward and \
-            (word & 0x3f200c00) == 0x1d000400
-        if not (family_set or forward or general):
+        family = mops_family(word)
+        if family is None:
             return self._step(offset, "mops-other")
+        family_set, general = family == "set", family == "cpy"
         d, n, s = word & 31, (word >> 5) & 31, (word >> 16) & 31
         stage = (word >> 14) & 3 if family_set else (word >> 22) & 3
-        if (word >> 30) != 0 or stage == 3 or d == 31 or n == 31 or \
-                d == n or s == d or s == n or (not family_set and s == 31):
-            return self._step(offset, "mops-invalid")
         if stage == 2:
-            return self._mops_epilogue(offset, "set" if family_set else
-                                       "cpyf" if forward else "cpy", d, n, s)
+            return self._mops_epilogue(offset, family, d, n, s)
         names = [("n", n), ("d", d), ("s", s)] if general else [("n", n)]
         virtual = [name for name, reg in names
                    if self._resolve(reg, False) in VIRTUAL]
