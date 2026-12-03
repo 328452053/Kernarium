@@ -14,7 +14,8 @@ allow kernarium_stream_relay self:vsock_socket { create bind listen accept read 
 unix_socket_connect(system_server, kernarium_clipboard, kernarium_stream_relay)
 
 neverallow { domain -system_server } kernarium_clipboard_socket:sock_file { write append };
-neverallow { domain -system_server } kernarium_stream_relay:unix_stream_socket connectto;
+# The platform also grants domain self:unix_stream_socket connectto.
+neverallow { domain -kernarium_stream_relay -system_server } kernarium_stream_relay:unix_stream_socket connectto;
 neverallow { shell appdomain system_server } kernarium_stream_relay:vsock_socket *;
 neverallow system_server self:vsock_socket *;
 
