@@ -831,6 +831,22 @@ public struct InstanceFiles: Sendable {
         return updated
     }
 
+    /// The copy of the data from before an update, when the call that ended the
+    /// update failed after its record was visible: the directory flush that
+    /// makes the record durable threw, so the record has no pending update,
+    /// nothing names the copy any more, and it is still there under the name of
+    /// the release the record is at. It goes once the record is durable, that
+    /// is, once the directory flushes: until then it is what a lost record
+    /// would be restored from.
+    private func removeFinishedUpdateCopy(of record: InstanceState) throws {
+        guard record.pendingUpdate == nil else { return }
+        let copy = snapshot(for: record.releaseID)
+        // A name that is there without being followed: a link to nothing is there.
+        guard (try? FileManager.default.attributesOfItem(atPath: copy.path)) != nil else { return }
+        try io.flush(directory)
+        try? FileManager.default.removeItem(at: copy)
+    }
+
     /// Records that a start of `release` reached `sys.boot_completed`. Call it
     /// at the moment the host first sees the guest boot. A pending update
     /// counts as applied from then on: it ends, its snapshot is deleted, and a
@@ -842,6 +858,7 @@ public struct InstanceFiles: Sendable {
         guard var current = try readState(), current.releaseID == release.releaseID else {
             throw InstanceError.state("The virtual machine was not started with this system.")
         }
+        try removeFinishedUpdateCopy(of: current)
         // Android booted: this was the guest's first boot, or it no longer is.
         try? FileManager.default.removeItem(at: firstBoot)
         // A start of a locked disk reaches here only with the host's keys: the
@@ -876,6 +893,7 @@ public struct InstanceFiles: Sendable {
         guard var current = try readState(), current.releaseID == release.releaseID else {
             throw InstanceError.state("The virtual machine was not started with this system.")
         }
+        try removeFinishedUpdateCopy(of: current)
         try? FileManager.default.removeItem(at: firstBoot)
         let snapshot = current.pendingUpdate?.snapshot
         current.lastCompleted = InstanceState.Completed(
