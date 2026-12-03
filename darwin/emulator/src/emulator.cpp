@@ -1087,7 +1087,7 @@ public:
 		return static_cast<int>(result.failed);
 	}
 
-	void resume() noexcept
+	[[nodiscard]] int resume() noexcept
 	{
 		/* A hibernation still writing leaves what it has not reached in the
 		 * process. */
@@ -2097,10 +2097,11 @@ extern "C" int uml_emulator_quiesce_resident(uml_emulator *emulator,
 	return failed;
 }
 
-extern "C" void uml_emulator_resume(uml_emulator *emulator)
+extern "C" int uml_emulator_resume(uml_emulator *emulator)
 {
-	if (emulator != nullptr)
-		emulator->implementation.resume();
+	if (emulator == nullptr)
+		return -UML_EMULATOR_INVALID_ARGUMENT;
+	return emulator->implementation.resume();
 }
 
 extern "C" void uml_emulator_wake(uml_emulator *emulator)
