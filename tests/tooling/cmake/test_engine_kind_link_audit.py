@@ -717,11 +717,11 @@ def main() -> int:
             ),
             "software-lavapipe-name-macos": (
                 "macos", [LAVAPIPE_NAME_LINK], (),
-                "product links -framework Lavapipe",
+                ("product links ", "-framework Lavapipe"),
             ),
             "software-lavapipe-forwarded-macos": (
                 "macos", [LAVAPIPE_FORWARDED_LINK], (),
-                "product links -Wl,-framework,Lavapipe",
+                ("product links ", "-Wl,-framework,Lavapipe"),
             ),
             "software-lavapipe-xlinker-split-macos": (
                 "macos", [LAVAPIPE_XLINKER_SPLIT], (),
@@ -729,12 +729,43 @@ def main() -> int:
             ),
             "software-lavapipe-xlinker-one-ios": (
                 "ios", [LAVAPIPE_XLINKER_ONE], (),
-                "product links -Xlinker -framework -Xlinker Lavapipe",
+                ("product links ", "-Xlinker -framework -Xlinker Lavapipe"),
             ),
             "software-kosmickrisp-xlinker-macos": (
                 "macos", [KOSMICKRISP_XLINKER_SPLIT], (), None,
             ),
         }
+        framework_options = (
+            "framework", "weak_framework", "needed_framework", "reexport_framework",
+            "upward_framework", "merge_framework", "delay_framework", "assert_weak_framework",
+        )
+        for option in framework_options:
+            for driver, flags in (
+                ("plain", f"-{option} lavapipe"),
+                ("wl", f"-Wl,-{option},lavapipe"),
+                ("xlinker", f"-Xlinker -{option} -Xlinker lavapipe"),
+                ("xclang-linker", f"-Xclang-linker -{option} -Xclang-linker lavapipe"),
+            ):
+                software_graphs[f"software-{option}-{driver}"] = (
+                    "macos",
+                    ["add_executable(product main.cpp)",
+                     f'target_link_options(product PRIVATE "SHELL:{flags}")'],
+                    (),
+                    ("product links ", flags),
+                )
+        for name, flags in (
+            ("assert-weak", "-Xlinker -assert_weak_framework -Xlinker Lavapipe"),
+            ("rpath", "-Xlinker -rpath -Xlinker '@loader_path/cache -framework Lavapipe'"),
+            ("wl-rpath", "-Wl,-rpath,'@loader_path/cache -framework Lavapipe'"),
+            ("unrelated-operand", "-framework Metal -Xlinker Lavapipe"),
+        ):
+            software_graphs[f"software-probe-{name}"] = (
+                "macos",
+                ["add_executable(product main.cpp)",
+                 f'target_link_options(product PRIVATE "SHELL:{flags}")'],
+                (),
+                ("product links ", flags) if name == "assert-weak" else None,
+            )
         # The Simulator runtime's Vulkan provider is lavapipe: the rule holds
         # for the KernariumRuntime target of a configuration that builds it.
         provider_graphs = {
@@ -756,14 +787,14 @@ def main() -> int:
                 [PROVIDER_RENDERER, PROVIDER_RUNTIME, PROVIDER_RUNTIME_EDGE,
                  PROVIDER_KOSMICKRISP_NAME],
                 PROVIDER_CACHE,
-                "KernariumRuntime links -framework KosmicKrisp",
+                ("KernariumRuntime links ", "-framework KosmicKrisp"),
             ),
             "provider-kosmickrisp-forwarded-simulator": (
                 "ios-simulator",
                 [PROVIDER_RENDERER, PROVIDER_RUNTIME, PROVIDER_RUNTIME_EDGE,
                  PROVIDER_KOSMICKRISP_FORWARDED],
                 PROVIDER_CACHE,
-                "KernariumRuntime links -Wl,-framework,KosmicKrisp",
+                ("KernariumRuntime links ", "-Wl,-framework,KosmicKrisp"),
             ),
             "provider-kosmickrisp-xlinker-simulator": (
                 "ios-simulator",
