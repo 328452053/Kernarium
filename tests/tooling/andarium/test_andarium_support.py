@@ -6,6 +6,7 @@ from __future__ import annotations
 
 __import__("sys").dont_write_bytecode = True
 
+import json
 import pathlib
 import sys
 import tempfile
@@ -129,6 +130,37 @@ class SettingsTests(unittest.TestCase):
                 andarium.AndariumError, "GUEST_SLOT_PORT_BASE is not set"
             ):
                 andarium.host_port_from_slot(environment)
+
+
+class DeviceIdentityTests(unittest.TestCase):
+    def test_the_details_layouts_supply_exact_identity_values(self) -> None:
+        identifier = "-".join(("FABC1234", "1234", "5678", "ABCD", "123456789ABC"))
+        udid = "a123456789" * 4
+        name = "Fixture [Display]"
+        hardware = {"udid": udid, "serialNumber": "SERIAL1234", "ecid": 1234567890}
+        common = {"identifier": identifier}
+        layouts = (
+            {**common, "deviceProperties": {"name": name}, "hardwareProperties": hardware},
+            {**common, "properties": {
+                "device": {"name": name},
+                "hardware": {"UDID": udid, "serialNumber": "SERIAL1234",
+                             "ECID": "0x1234567890"},
+            }},
+        )
+        for index, result in enumerate(layouts):
+            with self.subTest(layout=index):
+                with mock.patch.object(ios_device.subprocess, "run") as run:
+                    run.return_value.stdout = json.dumps({"result": result}).encode()
+                    filter_ = ios_device.device_redactor("test-selector")
+                ecid = "1234567890" if index == 0 else "0x1234567890"
+                unrelated = "b123456789" * 4
+                diagnostic = (f"{identifier} {udid} SERIAL1234 {ecid} "
+                              f"{name}_suffix {name}Suffix {unrelated} test-selector")
+                self.assertEqual(
+                    filter_.sub(ios_device.DEVICE_PLACEHOLDER, diagnostic.encode()).decode(),
+                    f"<device> <device> <device> <device> <device>_suffix "
+                    f"{name}Suffix {unrelated} <device>",
+                )
 
 
 class ConsoleTests(unittest.TestCase):

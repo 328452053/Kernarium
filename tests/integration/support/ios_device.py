@@ -85,16 +85,26 @@ def device_redactor(device: str) -> Redact:
             timeout=30,
         )
         result = json.loads(details.stdout)["result"]
-        display_name = result["deviceProperties"]["name"]
-        if not isinstance(display_name, str) or not display_name.strip():
+        properties = result.get("properties") or {}
+        display_names = (
+            (result.get("deviceProperties") or {}).get("name"),
+            (properties.get("device") or {}).get("name"),
+            properties.get("name"),
+        )
+        reported_names = {name for name in display_names
+                          if isinstance(name, str) and name.strip()}
+        if not reported_names:
             raise ValueError
-        names.add(display_name)
-        for value in (
-            result.get("identifier"),
-            (result.get("hardwareProperties") or {}).get("udid"),
-        ):
-            if isinstance(value, str):
-                names.add(value)
+        names.update(reported_names)
+        identifier = result.get("identifier")
+        if isinstance(identifier, str):
+            names.add(identifier)
+        for hardware in (result.get("hardwareProperties") or {},
+                         properties.get("hardware") or {}):
+            for key in ("udid", "UDID", "serialNumber", "ecid", "ECID"):
+                value = hardware.get(key)
+                if isinstance(value, str) or type(value) is int:
+                    names.add(str(value))
     except (OSError, subprocess.SubprocessError, ValueError, KeyError,
             AttributeError, TypeError):
         raise DeviceError("cannot resolve the device's display name") from None
@@ -106,7 +116,7 @@ def device_pattern(*names: str) -> Redact:
     # A subprocess exception can quote its command's argument list.
     tokens.update(repr(name)[1:-1] for name in tuple(tokens))
     alternatives = [DEVICE_ID, *(
-        rb"(?<!\w)" + re.escape(name.encode()) + rb"(?!\w)"
+        rb"(?<!\w)" + re.escape(name.encode()) + rb"(?![a-z0-9])"
         for name in sorted(tokens, key=len, reverse=True)
     )]
     return re.compile(b"|".join(alternatives), re.IGNORECASE)
