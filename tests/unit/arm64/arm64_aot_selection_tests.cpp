@@ -925,6 +925,9 @@ int current_and_legacy_blob_host_requirements()
 	require(!admits());
 	host.supported.set(dotprod);
 
+	blob.put32(8, 5);
+	require(admits());
+	require(!aot::host_runs_blob(blob.bytes.data(), 11, host));
 	blob.put32(8, 3);
 	require(!admits());
 	std::memcpy(blob.bytes.data(), "UMLAOT19", 8);

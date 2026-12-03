@@ -15,6 +15,7 @@ import io
 import json
 import os
 import pathlib
+import re
 import shutil
 import struct
 import sys
@@ -112,6 +113,17 @@ class BlobLayoutTests(unittest.TestCase):
                           W.PAGE))
         self.assertEqual(R.BLOB_MAGIC, W.ENTRY_MAGIC)
         self.assertEqual(W.HEADER_SIZE, 256)
+
+    def test_the_legacy_format_matches_runtime_admission(self) -> None:
+        source = (R.repository_root() /
+                  "darwin/cpu/arm64/aot/aot_runtime.cpp").read_text()
+        magic = re.search(r"legacy_blob_magic\[8\]\s*=\s*\{([^}]+)\}", source)
+        version = re.search(r"legacy_blob_version\s*=\s*(\d+)\s*;", source)
+        self.assertIsNotNone(magic)
+        self.assertIsNotNone(version)
+        letters = re.findall(r"'(.)'", magic[1])
+        self.assertEqual("".join(letters).encode("ascii"), R.LEGACY_BLOB_MAGIC)
+        self.assertEqual(int(version[1]), R.LEGACY_BLOB_VERSION)
 
     def test_header_and_records_out_of_place_are_refused(self) -> None:
         def put(at, value):

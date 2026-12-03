@@ -1222,6 +1222,32 @@ class AotTests(unittest.TestCase):
         self.passes(decided)
         self.assertIn("the archive will not carry it", decided.stderr)
 
+    def test_an_incompatible_blob_version_fails_the_archive_check(self) -> None:
+        blob = bytearray(self.blob)
+        struct.pack_into("<8sI", blob, 0, release_artifact.BLOB_MAGIC, 3)
+        self.blob = bytes(blob)
+        self.accept("yes")
+        self.package_aot()
+        result = self.run_check()
+        self.fails(result, "the installed AOT artifact is not the accepted one",
+                   "the packaged AOT blob cannot be compared",
+                   "layout mark UMLAOT20 requires at least version 4, found 3")
+
+    def test_a_pinned_legacy_artifact_is_pending_on_the_rewriter(self) -> None:
+        write(self.repo, "tools/aot/rewrite.py", "BLOB_VERSION = 3\n")
+        commit(self.repo, "the v3 rewriter")
+        blob = bytearray(self.blob)
+        struct.pack_into("<8sI", blob, 0, release_artifact.LEGACY_BLOB_MAGIC,
+                         release_artifact.LEGACY_BLOB_VERSION)
+        self.blob = bytes(blob)
+        self.accept("yes")
+        self.package_aot()
+        self.passes(self.run_check())
+        write(self.repo, "tools/aot/rewrite.py", "BLOB_VERSION = 4\n")
+        commit(self.repo, "aot: the v4 rewriter")
+        self.fails(self.run_check(), "is behind this commit", "tools/aot/rewrite.py",
+                   f"PENDING_INPUTS_DECISION=aot-{RELEASE_ID}")
+
     def test_a_decision_for_another_artifact_covers_nothing(self) -> None:
         self.accept("yes")
         self.package_aot()
