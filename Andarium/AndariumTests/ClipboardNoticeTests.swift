@@ -123,6 +123,41 @@ struct ClipboardNoticeTests {
         #expect(model.clipboardNotice == nil, "the model's run end clears it too")
     }
 
+    /// The Settings sheet can cover the notice for the whole of its four seconds, so a confirmation that comes while
+    /// Settings is open is shown, told and timed when it closes. A refusal is not held: nothing it says is asked of
+    /// the sheet.
+    @Test func aConfirmationThatComesWhileSettingsIsOpenShowsWhenItCloses() async {
+        let (model, pace) = setup()
+        let reader = model.settingsOpened()
+        model.clipboardPasteSent()
+        try? await Task.sleep(for: .milliseconds(30))
+        #expect(model.clipboardNotice == nil, "the notice rose under the sheet")
+        #expect(pace.told.isEmpty, "VoiceOver was told while the sheet was up")
+        #expect(pace.waits.isEmpty, "the notice's time began under the sheet")
+        model.settingsClosed(reader)
+        #expect(model.clipboardNotice == .sent)
+        #expect(pace.told == [ClipboardWords.pasteSent])
+        #expect(await ClipboardNoticePace.until { pace.waits == [ClipboardNotice.lingerFor] })
+        // Shown once: a later close shows nothing again.
+        model.settingsClosed(model.settingsOpened())
+        #expect(pace.told == [ClipboardWords.pasteSent])
+    }
+
+    @Test func aHeldConfirmationIsDiscardedWithTheRunAndARefusalIsNotHeld() async {
+        let (model, pace) = setup()
+        var reader = model.settingsOpened()
+        model.clipboardPasteSent()
+        model.endClipboardNotice()
+        model.settingsClosed(reader)
+        try? await Task.sleep(for: .milliseconds(30))
+        #expect(model.clipboardNotice == nil, "a notice of an ended run showed")
+        #expect(pace.told.isEmpty)
+        reader = model.settingsOpened()
+        model.clipboardPasteFailed()
+        #expect(model.clipboardNotice == .failed, "a refusal is shown as it comes")
+        model.settingsClosed(reader)
+    }
+
     @Test func theWordsAreShortPlainSentencesThatSayAndroidNotTheGuest() {
         for words in [ClipboardWords.pasteFailed, ClipboardWords.pasteSent] {
             #expect(words.hasSuffix("."))

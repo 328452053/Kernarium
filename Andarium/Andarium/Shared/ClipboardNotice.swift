@@ -28,10 +28,24 @@ extension AppModel {
     /// The run's clipboard could not paste: K8.
     func clipboardPasteFailed() { showClipboardNotice(.failed) }
 
-    /// The run's clipboard sent the Paste control's text to Android: C3.
-    func clipboardPasteSent() { showClipboardNotice(.sent) }
+    /// The run's clipboard sent the Paste control's text to Android: C3. The Settings sheet can cover the notice
+    /// for the whole of its time, so a confirmation that comes while Settings is open waits until it is gone.
+    func clipboardPasteSent() {
+        guard session.reader.settingsOpen == 0 else {
+            heldClipboardNotice = .sent
+            return
+        }
+        showClipboardNotice(.sent)
+    }
+
+    /// Settings has closed: what came while it was open shows now.
+    func releaseHeldClipboardNotice() {
+        guard let held = heldClipboardNotice else { return }
+        showClipboardNotice(held)
+    }
 
     private func showClipboardNotice(_ kind: ClipboardNotice) {
+        heldClipboardNotice = nil
         clipboardNotice = kind
         announce(ClipboardWords.notice(kind))
         clipboardNoticeExpiry?.cancel()
@@ -45,6 +59,7 @@ extension AppModel {
 
     /// The run is over, or its clipboard is gone: nothing shows.
     func endClipboardNotice() {
+        heldClipboardNotice = nil
         clipboardNoticeExpiry?.cancel()
         clipboardNoticeExpiry = nil
         clipboardNotice = nil

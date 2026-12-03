@@ -1321,6 +1321,8 @@ final class AppModel {
         try? await Task.sleep(for: duration)
     }
     @ObservationIgnored var clipboardNoticeExpiry: Task<Void, Never>?
+    /// A confirmation that came while Settings was open, which shows when it closes.
+    @ObservationIgnored var heldClipboardNotice: ClipboardNotice?
     /// The question about a permission the person is being asked, if any.
     var permissionPrompt: PermissionPrompt?
     /// The person went to Settings to allow the microphone: when Andarium is
