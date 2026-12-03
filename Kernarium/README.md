@@ -274,6 +274,10 @@ Xcode or `scripts/run-ios-simulator-tests.sh`
 
 ## Scripts
 
+The iPad automation watch gives a pending runner relaunch time to report its
+outcome and keeps the host if its heartbeat resumes. Its status reports the
+automation host's thermal state when the heartbeat supplies it.
+
 Script options live in each script's `--help` or header. Two non-obvious rules:
 `package-ios-frameworks.sh` overwrites one shared output directory, so re-run
 the full set after `--runtimes android` before building Kernarium; and
