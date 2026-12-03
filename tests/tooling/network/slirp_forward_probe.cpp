@@ -684,7 +684,7 @@ void refused_narrowing_never_rebinds_wildcard()
 
 void protocol_switches_bind_before_close_and_reach_switches_close_first()
 {
-	enum class Step { idle, to_udp, to_tcp, widen };
+	enum class Step { idle, to_udp, to_tcp, change_guest_port, widen, narrow };
 	std::atomic<Step> step{Step::idle};
 	std::atomic_bool expected_order{false};
 	Provider provider;
@@ -710,8 +710,14 @@ void protocol_switches_bind_before_close_and_reach_switches_close_first()
 		case Step::to_tcp:
 			expected_order.store(protocol == UML_PORT_FORWARD_TCP && !udp_available());
 			break;
+		case Step::change_guest_port:
+			expected_order.store(protocol == UML_PORT_FORWARD_TCP && !external && !tcp_reachable());
+			break;
 		case Step::widen:
 			expected_order.store(external && !tcp_reachable());
+			break;
+		case Step::narrow:
+			expected_order.store(!external && !tcp_reachable());
 			break;
 		}
 		return 0;
@@ -730,12 +736,23 @@ void protocol_switches_bind_before_close_and_reach_switches_close_first()
 	expect(provider.change_port_forward(&udp, &tcp, nullptr) == 0 &&
 	       expected_order.exchange(false) && tcp_reachable() && udp_available(),
 	       "UDP-to-TCP must stage TCP while UDP is still open");
-	auto external = tcp;
+	auto changed_guest = tcp;
+	changed_guest.guest_port = 7002;
+	step.store(Step::change_guest_port);
+	expect(provider.change_port_forward(&tcp, &changed_guest, nullptr) == 0 &&
+	       expected_order.exchange(false) && tcp_reachable(),
+	       "changing the guest port must close the colliding TCP listener before the bind");
+	auto external = changed_guest;
 	external.external = 1;
 	step.store(Step::widen);
-	expect(provider.change_port_forward(&tcp, &external, nullptr) == 0 &&
+	expect(provider.change_port_forward(&changed_guest, &external, nullptr) == 0 &&
 	       expected_order.exchange(false) && tcp_reachable(),
 	       "widening must close the previous TCP listener before the wildcard bind");
+	step.store(Step::narrow);
+	expect(provider.change_port_forward(&external, &changed_guest, nullptr) == 0 &&
+	       provider.check_port_forwards() == 0 && expected_order.exchange(false) && tcp_reachable(),
+	       "narrowing must close the wildcard listener before the loopback bind");
+	std::puts("Forward restart order row exercised: protocols, guest port, widening and narrowing");
 }
 
 uint16_t ordinary_udp_source_port(Provider &provider, int sink, uint16_t guest_port,
@@ -1089,18 +1106,31 @@ void revocation_ends_tcp_kept_across_pause()
 
 void check_ends_only_a_replaced_accepted_socket()
 {
+	using namespace slirp_harness;
 	Provider provider;
 	open_provider(provider);
 	expect(provider.set_port_forward_gate(true, true) == 0, "open accepted descriptor gate");
 	const uml_port_forward forward{1, unused_loopback_port(), 7001, UML_PORT_FORWARD_TCP, 1, 0};
 	expect(provider.change_port_forward(nullptr, &forward, nullptr) == 0, "install listener for descriptor check");
+	learn_guest_address(provider);
 	const auto initial_registrations = provider.internet_sockets_for_testing();
 	const UniqueDescriptor first{socket(AF_INET, SOCK_STREAM, 0)};
 	const UniqueDescriptor second{socket(AF_INET, SOCK_STREAM, 0)};
 	const auto address = local_address(forward.host_port);
-	for (int fd : {first.get(), second.get()})
+	std::array<uint16_t, 2> peers{};
+	size_t index = 0;
+	for (int fd : {first.get(), second.get()}) {
 		expect(connect(fd, reinterpret_cast<const sockaddr *>(&address), sizeof(address)) == 0,
 		       "could not connect before replacing accepted socket");
+		const auto syn = guest_tcp_segment(provider, forward.guest_port, tcp_syn, 0);
+		expect(syn.has_value(), "guest received no SYN before accepted descriptor check");
+		if (!syn)
+			return;
+		peers[index++] = syn->source_port;
+		const auto reply = tcp_frame(syn->destination, syn->source, forward.guest_port,
+			syn->source_port, 1024, syn->seq + 1, tcp_syn | tcp_ack, 65535);
+		expect(provider.write(std::as_bytes(std::span{reply})) == 0, "guest SYN ACK failed");
+	}
 	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{2};
 	while (provider.internet_sockets_for_testing() < initial_registrations + 2 &&
 	       std::chrono::steady_clock::now() < deadline)
@@ -1115,12 +1145,16 @@ void check_ends_only_a_replaced_accepted_socket()
 	expect(provider.check_port_forwards() == 0, "accepted descriptor check failed");
 	expect(provider.failed_accepted_checks_for_testing() == 1,
 	       "check did not select exactly the replaced accepted connection");
+	const auto reset = guest_tcp_segment(provider, forward.guest_port, tcp_rst, 0);
+	expect(reset && (reset->source_port == peers[0] || reset->source_port == peers[1]),
+	       "the bad accepted connection did not reset to Android");
 	std::array<pollfd, 2> hosts{{{first.get(), POLLIN, 0}, {second.get(), POLLIN, 0}}};
 	expect(poll(hosts.data(), hosts.size(), 150) == 1,
 	       "one original host connection should still be open");
 	const UniqueDescriptor fresh{socket(AF_INET, SOCK_STREAM, 0)};
 	expect(connect(fresh.get(), reinterpret_cast<const sockaddr *>(&address), sizeof(address)) == 0,
 	       "accepted descriptor failure retired the listener");
+	std::puts("Forward accepted descriptor row exercised: one reset to Android, one flow kept");
 }
 
 } // namespace
