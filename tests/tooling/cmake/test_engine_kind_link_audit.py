@@ -192,6 +192,18 @@ LAVAPIPE_FORWARDED_LINK = (
     "add_executable(product main.cpp)\n"
     'target_link_libraries(product PRIVATE "-Wl,-framework,Lavapipe")'
 )
+# File API replies may put a driver option and each argument in separate
+# fragments (target_link_options), or keep them in one (target_link_libraries).
+LAVAPIPE_XLINKER_SPLIT = (
+    "add_executable(product main.cpp)\n"
+    'target_link_options(product PRIVATE '
+    '"SHELL:-Xlinker -framework -Xlinker Lavapipe")'
+)
+LAVAPIPE_XLINKER_ONE = (
+    "add_executable(product main.cpp)\n"
+    'target_link_libraries(product PRIVATE "-Xlinker -framework -Xlinker Lavapipe")'
+)
+KOSMICKRISP_XLINKER_SPLIT = LAVAPIPE_XLINKER_SPLIT.replace("Lavapipe", "KosmicKrisp")
 # The Simulator runtime, which reaches its Vulkan provider through the static
 # renderer as the product does.
 PROVIDER_PREFIX = "Simulator Vulkan provider in a UML_APPLE_PLATFORM="
@@ -220,6 +232,10 @@ PROVIDER_KOSMICKRISP_NAME = (
 PROVIDER_KOSMICKRISP_FORWARDED = (
     'target_link_libraries(KernariumRuntime PRIVATE '
     '"-Wl,-framework,KosmicKrisp")'
+)
+PROVIDER_KOSMICKRISP_XLINKER = (
+    'target_link_options(KernariumRuntime PRIVATE '
+    '"SHELL:-Xlinker -weak_framework -Xlinker KosmicKrisp")'
 )
 
 
@@ -707,6 +723,17 @@ def main() -> int:
                 "macos", [LAVAPIPE_FORWARDED_LINK], (),
                 "product links -Wl,-framework,Lavapipe",
             ),
+            "software-lavapipe-xlinker-split-macos": (
+                "macos", [LAVAPIPE_XLINKER_SPLIT], (),
+                ("product links ", "-Xlinker -framework -Xlinker Lavapipe"),
+            ),
+            "software-lavapipe-xlinker-one-ios": (
+                "ios", [LAVAPIPE_XLINKER_ONE], (),
+                "product links -Xlinker -framework -Xlinker Lavapipe",
+            ),
+            "software-kosmickrisp-xlinker-macos": (
+                "macos", [KOSMICKRISP_XLINKER_SPLIT], (), None,
+            ),
         }
         # The Simulator runtime's Vulkan provider is lavapipe: the rule holds
         # for the KernariumRuntime target of a configuration that builds it.
@@ -737,6 +764,14 @@ def main() -> int:
                  PROVIDER_KOSMICKRISP_FORWARDED],
                 PROVIDER_CACHE,
                 "KernariumRuntime links -Wl,-framework,KosmicKrisp",
+            ),
+            "provider-kosmickrisp-xlinker-simulator": (
+                "ios-simulator",
+                [PROVIDER_RENDERER, PROVIDER_RUNTIME, PROVIDER_RUNTIME_EDGE,
+                 PROVIDER_KOSMICKRISP_XLINKER],
+                PROVIDER_CACHE,
+                ("KernariumRuntime links ",
+                 "-Xlinker -weak_framework -Xlinker KosmicKrisp"),
             ),
             "provider-no-edge-simulator": (
                 "ios-simulator", [PROVIDER_RENDERER, PROVIDER_RUNTIME],

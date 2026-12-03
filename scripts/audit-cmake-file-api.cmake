@@ -379,11 +379,15 @@ if(NOT APPLE_PLATFORM STREQUAL "ios-simulator" AND
 endif()
 # Whether a link fragment names a framework by name: -framework X, also the
 # weak, needed and reexport forms, and the compiler driver's forwarding of any
-# of them (-Wl,-framework,X, which the driver expands to the two linker
-# arguments).
+# of them (-Wl,-framework,X or -Xlinker -framework -Xlinker X).
 function(uml_fragment_names_framework_by_name FRAGMENT NAME RESULT)
     string(REPLACE "-Wl," " " NORMALIZED "${FRAGMENT}")
     string(REPLACE "," " " NORMALIZED "${NORMALIZED}")
+    if(NORMALIZED MATCHES "(^|[ 	])-Xlinker([ 	]|$)")
+        separate_arguments(WORDS UNIX_COMMAND "${NORMALIZED}")
+        list(FILTER WORDS EXCLUDE REGEX "^-Xlinker$")
+        list(JOIN WORDS " " NORMALIZED)
+    endif()
     if(NORMALIZED MATCHES
        "(^| )-(weak_|needed_|reexport_)?framework +${NAME}( |$)")
         set(${RESULT} TRUE PARENT_SCOPE)
@@ -432,12 +436,14 @@ function(uml_audit_simulator_only_software_renderer TARGET_NAME TARGET_JSON)
     if(FRAGMENT_ERROR)
         return()
     endif()
+    set(LINK_LINE "")
     foreach(FRAGMENT_INDEX RANGE 0 ${FRAGMENT_COUNT})
         if(FRAGMENT_INDEX EQUAL FRAGMENT_COUNT)
             break()
         endif()
         string(JSON FRAGMENT GET "${TARGET_JSON}"
             link commandFragments ${FRAGMENT_INDEX} fragment)
+        string(APPEND LINK_LINE " ${FRAGMENT}")
         # lavapipe, wherever it comes from: its framework by path or by
         # name, or the driver library itself.
         uml_fragment_names_framework_by_name("${FRAGMENT}" Lavapipe LAVAPIPE_BY_NAME)
@@ -458,6 +464,12 @@ function(uml_audit_simulator_only_software_renderer TARGET_NAME TARGET_JSON)
             endif()
         endif()
     endforeach()
+    # A Swift link reply can put each forwarded word in its own fragment.
+    uml_fragment_names_framework_by_name("${LINK_LINE}" Lavapipe LAVAPIPE_BY_NAME)
+    if(LAVAPIPE_BY_NAME)
+        string(STRIP "${LINK_LINE}" LINK_LINE)
+        message(FATAL_ERROR "${PREFIX} ${TARGET_NAME} links ${LINK_LINE}")
+    endif()
 endfunction()
 
 # The Simulator runtime's Vulkan provider is lavapipe and nothing else. The
@@ -479,12 +491,14 @@ function(uml_audit_simulator_vulkan_provider)
         set(FRAGMENT_COUNT 0)
     endif()
     set(LINKS_LAVAPIPE FALSE)
+    set(LINK_LINE "")
     foreach(FRAGMENT_INDEX RANGE 0 ${FRAGMENT_COUNT})
         if(FRAGMENT_INDEX EQUAL FRAGMENT_COUNT)
             break()
         endif()
         string(JSON FRAGMENT GET "${RUNTIME_JSON}"
             link commandFragments ${FRAGMENT_INDEX} fragment)
+        string(APPEND LINK_LINE " ${FRAGMENT}")
         uml_fragment_names_framework_by_name("${FRAGMENT}" KosmicKrisp KOSMICKRISP_BY_NAME)
         if(FRAGMENT MATCHES "KosmicKrisp\\.framework" OR KOSMICKRISP_BY_NAME)
             message(FATAL_ERROR
@@ -494,6 +508,11 @@ function(uml_audit_simulator_vulkan_provider)
             set(LINKS_LAVAPIPE TRUE)
         endif()
     endforeach()
+    uml_fragment_names_framework_by_name("${LINK_LINE}" KosmicKrisp KOSMICKRISP_BY_NAME)
+    if(KOSMICKRISP_BY_NAME)
+        string(STRIP "${LINK_LINE}" LINK_LINE)
+        message(FATAL_ERROR "${PREFIX} KernariumRuntime links ${LINK_LINE}")
+    endif()
     if(NOT LINKS_LAVAPIPE)
         message(FATAL_ERROR
             "${PREFIX} KernariumRuntime does not link "
