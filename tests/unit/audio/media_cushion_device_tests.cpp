@@ -1394,6 +1394,43 @@ void aHoldPublishedDuringTheReturnToFrontDoesNotAdoptTheTail()
     std::printf("front published before hold: one flush, no periods queued\n");
 }
 
+void aFlushPublishedDuringTheReturnToFrontKeepsTheGuestRing()
+{
+    bool preserved = true;
+    for (const auto queued : {1U, ringPeriods}) {
+        Rig rig;
+        rig.background->setCushion(3000);
+        if (queued == 1)
+            rig.background->setMode(BackgroundMode::media);
+        rig.setUp();
+        rig.start();
+        for (unsigned index = 0; index < queued; ++index)
+            require(rig.give());
+        require(rig.outstanding() == queued && rig.sink->queue.size() == queued &&
+                rig.sink->marked.empty() && !rig.sink->held);
+        const std::vector<std::uint64_t> ring(
+            rig.sink->queue.begin(), rig.sink->queue.end());
+
+        // With a full ring, request media just before the worker enters.
+        // In both cases front and then the flush arrive during that turn.
+        if (queued == ringPeriods)
+            rig.background->setMode(BackgroundMode::media);
+        rig.clock->onDrain = [&] {
+            const auto before = rig.background->modeWord();
+            require(before.mode == BackgroundMode::media && !before.playbackHeld);
+            rig.background->setMode(BackgroundMode::front);
+            rig.background->flushCushion();
+        };
+        (void)rig.serve();
+        (void)rig.advance(period * queued);
+        preserved &= rig.sink->flushes == 0 && rig.sink->playedOrder == ring &&
+            rig.outstanding() == 0;
+        std::printf("front published before flush: %u queued, %zu rendered, %u flushes\n",
+            queued, rig.sink->playedOrder.size(), rig.sink->flushes);
+    }
+    require(preserved, "front published before flush: every guest period plays once without a flush");
+}
+
 void aHoldAfterTheStoppedCushionDrainsKeepsTheRingAtRelease()
 {
     for (const auto mode : {BackgroundMode::media, BackgroundMode::front}) {
@@ -2178,6 +2215,7 @@ int main()
     aLateBackgroundHoldKeepsTheTailForAMatchingRestart();
     aFaultBeforeAnAdoptedStartRestartsTheSink();
     aHoldPublishedDuringTheReturnToFrontDoesNotAdoptTheTail();
+    aFlushPublishedDuringTheReturnToFrontKeepsTheGuestRing();
     aHoldAfterTheStoppedCushionDrainsKeepsTheRingAtRelease();
     aFlushEndsTheSoundAStreamThatEndedWasKeeping();
     aNewSetupOfAnotherFormatDropsTheHeldSound();

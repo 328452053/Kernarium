@@ -1157,17 +1157,15 @@ void VirtioSoundDevice::syncCushion(ClockTime now)
 {
     if (!background_)
         return;
-    const auto mode = background_->modeWord();
     for (auto& stream : playback_)
-        syncCushion(stream, now, mode);
+        syncCushion(stream, now);
 }
 
 /* Reads the hub's levels for one stream: whether it has a cushion and how
  * deep, whether the host holds the guest's media, and whether the cushion was
  * dropped. A process whose application never set a depth does nothing here,
  * so that the output is what it always was. */
-void VirtioSoundDevice::syncCushion(
-    PlaybackStream& stream, ClockTime now, const AudioBackground::ModeWord& mode)
+void VirtioSoundDevice::syncCushion(PlaybackStream& stream, ClockTime now)
 {
     const auto depth = background_->cushionMilliseconds();
     const auto flushes = background_->cushionFlushes();
@@ -1201,6 +1199,9 @@ void VirtioSoundDevice::syncCushion(
     const bool owns = stream.holdApplied || stream.heldRelease ||
         stream.cushion.ahead() != 0 || stream.releaseDeferred ||
         stream.stopDeferred;
+    // A flush published after a return to front must see that mode before
+    // deciding whether the cushion owns the sound.
+    const auto mode = background_->modeWord();
     const bool behindTheScreen = mode.mode == BackgroundMode::media;
     const bool held = media && mode.playbackHeld &&
         (owns || behindTheScreen);
