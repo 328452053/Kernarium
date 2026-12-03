@@ -3430,16 +3430,17 @@ class CleanupTests(WatchTestCase):
         # nonce-bearing xcodebuild shows the group is the host's; that is held
         # through the call, so the helper is ended with SIGKILL, and the result
         # is ENDED only because the group was listed and is empty.
-        fake = self.device.bin / "xcodebuild"
-        source = fake.read_text()
-        needle = '    child = subprocess.Popen(["sleep", "3600"]).pid'
-        self.assertIn(needle, source)
-        helper = ("import signal,time,pathlib,sys; "
-                  "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
-                  "pathlib.Path(sys.argv[1]).write_text('ready'); time.sleep(120)")
-        fake.write_text(source.replace(
-            needle, "    child = subprocess.Popen([sys.executable, '-c', "
-            + repr(helper) + ", os.path.join(root, 'helper-ready')]).pid"))
+        helper = self.device.bin / "host-helper"
+        ready = self.device.root / "helper-ready"
+        helper.write_text(f"""#!{sys.executable}
+import signal
+import time
+from pathlib import Path
+
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+Path({str(ready)!r}).write_text("ready")
+time.sleep(120)
+""")
         self.device.scenarios([{"kind": "serve", "child": True}])
         host = self.start_host()
         helper_pid = self.device.invocations()[0]["child"]
