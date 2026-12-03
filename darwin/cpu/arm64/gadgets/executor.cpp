@@ -578,6 +578,7 @@ std::atomic<unsigned> stress_renewal_period{64};
 std::atomic<std::size_t> stress_live_spaces{};
 std::atomic<std::uint64_t> stress_closes{};
 std::atomic<std::uint64_t> stress_limbo_pushes{};
+thread_local std::size_t stress_release_locks{};
 #endif
 
 [[nodiscard]] inline std::size_t renewal_floor() noexcept
@@ -901,33 +902,34 @@ public:
 	{
 		auto &shard = shard_of(body->guest_address);
 		const std::lock_guard guard{shard.mutex};
-		const auto number =
-			shard.links.find_number(body->guest_address);
-		auto *record =
-			number != 0 ? shard.links.record_at(number) : nullptr;
-		assert(body->holders != 0);
-		const bool last = --body->holders == 0;
-		if (record != nullptr) {
-			auto &companion = shard.links.companion_at(number);
-			if (companion.indexed() == body && (last || stale))
-				companion.set_indexed(nullptr);
-		}
-		if (!last)
-			return;
-		/* Only a body that leaves can leave a record nothing names. */
-		if (key_.owner != nullptr)
-			++departed_;
-		else
-			note_released(*body);
-		/* Nothing names it from here on; executors that loaded the
-		 * record before this may still be running it, so it waits for
-		 * them in limbo. */
-		if (record != nullptr && record->names(*body))
-			record->reset();
 #if UML_GADGET_SWEEP_STRESS
-		stress_limbo_pushes.fetch_add(1, std::memory_order_relaxed);
+		++stress_release_locks;
 #endif
-		limbo_.push(body);
+		release_locked(shard, body, stale);
+	}
+
+	static constexpr std::size_t shard_count = 8;
+
+	[[nodiscard]] static std::size_t body_shard(const Body &body) noexcept
+	{
+		return shard_index(body.guest_address);
+	}
+
+	template <typename Visit>
+	void release_shard(std::size_t index, Visit visit)
+	{
+		auto &shard = shards_[index];
+		std::unique_lock guard{shard.mutex, std::defer_lock};
+		visit([&](Body *body) {
+			assert(body_shard(*body) == index);
+			if (!guard.owns_lock()) {
+				guard.lock();
+#if UML_GADGET_SWEEP_STRESS
+				++stress_release_locks;
+#endif
+			}
+			release_locked(shard, body, false);
+		});
 	}
 
 	/* Link the record for `pc` to `body`, which the caller holds and
@@ -1222,8 +1224,6 @@ public:
 #endif
 
 private:
-	static constexpr std::size_t shard_count = 8;
-
 	struct Shard final {
 		mutable std::mutex mutex;
 		/* These grow with the code the address space runs. The records
@@ -1237,6 +1237,37 @@ private:
 		std::vector<std::uint32_t> live_links;
 		std::vector<arm64::gadgets::IndirectLink *> live_indirect;
 	};
+
+	void release_locked(Shard &shard, Body *body, bool stale)
+	{
+		const auto number =
+			shard.links.find_number(body->guest_address);
+		auto *record =
+			number != 0 ? shard.links.record_at(number) : nullptr;
+		assert(body->holders != 0);
+		const bool last = --body->holders == 0;
+		if (record != nullptr) {
+			auto &companion = shard.links.companion_at(number);
+			if (companion.indexed() == body && (last || stale))
+				companion.set_indexed(nullptr);
+		}
+		if (!last)
+			return;
+		/* Only a body that leaves can leave a record nothing names. */
+		if (key_.owner != nullptr)
+			++departed_;
+		else
+			note_released(*body);
+		/* Nothing names it from here on; executors that loaded the
+		 * record before this may still be running it, so it waits for
+		 * them in limbo. */
+		if (record != nullptr && record->names(*body))
+			record->reset();
+#if UML_GADGET_SWEEP_STRESS
+		stress_limbo_pushes.fetch_add(1, std::memory_order_relaxed);
+#endif
+		limbo_.push(body);
+	}
 
 	[[nodiscard]] static std::size_t shard_index(std::uint64_t key) noexcept
 	{
@@ -2313,10 +2344,10 @@ private:
 	 * buys nothing. The bodies stay as they are for the executors still
 	 * running the space, which may adopt one this cache held or release the
 	 * slot of one it shares; a count of holders above the slots that hold it
-	 * only keeps the body until the space goes. A space still open is let
-	 * go of body by body: it may stay in use and have its arena renewed,
-	 * which counts the bodies released. A generation the MMU destroyed is
-	 * never entered again, so its space is let go of like a doomed one.
+	 * only keeps the body until the space goes. An open space may stay in
+	 * use and have its arena renewed, which counts the bodies released.
+	 * A generation the MMU destroyed is never entered again, so its space
+	 * is let go of like a doomed one.
 	 *
 	 * The generation's number leaves the window's order unless `tombstone`
 	 * keeps its place there (leave_gone). A number in the order that names
@@ -2336,17 +2367,7 @@ private:
 		 * retirable again. */
 		window_.reserve_id();
 		const bool doomed = tombstone || space->doomed();
-		if (owner->second.slots_complete) {
-			for (const auto index : owner->second.slots)
-				release(slot_at(index), id, doomed);
-		} else {
-			for (auto &slab : slabs_) {
-				if (!slab)
-					continue;
-				for (auto &slot : slab->slots)
-					release(slot, id, doomed);
-			}
-		}
+		release_slots(owner->second, doomed);
 		if (link_memo_)
 			for (auto &entry : *link_memo_)
 				if (entry.generation == generation)
@@ -2373,20 +2394,71 @@ private:
 			SpaceRegistry::instance().close(&space);
 	}
 
-	/* Let go of the translation in `slot` if it is one of the address space
-	 * `owner`'s: the slot is emptied and, unless the space is `doomed`
-	 * (retire()), the space is told. */
-	void release(Slot &slot, std::uint16_t owner, bool doomed)
+	/* Group the retiring slots in place so concurrent executors can hand
+	 * off each shard lock once, instead of once per released body. */
+	void release_slots(Generation &state, bool doomed)
 	{
-		if (slot.body() == nullptr || slot.owner() != owner)
+		const auto id = state.id;
+		const auto held = [id](const Slot &slot) {
+			return slot.owner() == id && slot.body() != nullptr;
+		};
+		const auto visit_slabs = [this](auto visit) {
+			for (auto &slab : slabs_)
+				if (slab)
+					for (auto &slot : slab->slots)
+						visit(slot);
+		};
+		if (doomed) {
+			const auto vacate = [&](Slot &slot) {
+				if (held(slot))
+					retire_slot(slot, [](Body *) {});
+			};
+			if (state.slots_complete)
+				for (const auto index : state.slots)
+					vacate(slot_at(index));
+			else
+				visit_slabs(vacate);
 			return;
+		}
+		auto first = state.slots.begin();
+		const auto end = state.slots.end();
+		for (std::size_t shard = 0; shard < Space::shard_count; ++shard) {
+			const auto belongs = [&](const Slot &slot) {
+				return held(slot) &&
+					Space::body_shard(*slot.body()) == shard;
+			};
+			auto last = end;
+			if (state.slots_complete)
+				last = std::partition(first, end, [&](auto index) {
+					return belongs(slot_at(index));
+				});
+			state.space->release_shard(shard, [&](auto release) {
+				if (!state.slots_complete) {
+					visit_slabs([&](Slot &slot) {
+						if (belongs(slot))
+							retire_slot(slot, release);
+					});
+					return;
+				}
+				for (; first != last; ++first) {
+					auto &slot = slot_at(*first);
+					/* The slot list can name a slot twice. */
+					if (held(slot))
+						retire_slot(slot, release);
+				}
+			});
+		}
+	}
+
+	template <typename Release>
+	void retire_slot(Slot &slot, Release release)
+	{
 #if UML_GADGET_CACHE_CENSUS
 		history_.depart(generation_of(slot), slot.key(),
 			body_digest(*slot.body()), body_bytes(*slot.body()),
 			census::Departure::retired);
 #endif
-		if (!doomed)
-			space_of(slot).release(slot.body(), false);
+		release(slot.body());
 		slot.vacate();
 	}
 
@@ -4066,6 +4138,11 @@ std::uint64_t closes() noexcept
 std::uint64_t limbo_pushes() noexcept
 {
 	return stress_limbo_pushes.load(std::memory_order_relaxed);
+}
+
+std::size_t release_locks() noexcept
+{
+	return stress_release_locks;
 }
 
 void set_renewal_period(unsigned stores) noexcept
