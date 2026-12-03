@@ -24,6 +24,7 @@
 #include "cpu/arm64/jit/jit_cache_geometry.hpp"
 #include "cpu/arm64/jit/jit_executor.hpp"
 #include "cpu/arm64/jit/jit_publication.hpp"
+#include "cpu/arm64/jit/jit_semantic_reservation.hpp"
 #include "cpu/arm64/jit/jit_test_api.hpp"
 #include "cpu/arm64/jit/jit_exclusive_run.hpp"
 #include "cpu/arm64/jit/v2/v2_compiler.hpp"
@@ -1287,6 +1288,80 @@ struct V2Counts final {
          !streaming.unexplained_handoff();
 }
 
+namespace reservation = ::uml::cpu::arm64::jit::semantic;
+
+/* An initial monitor from the pack carries a synthetic key and version.
+ * Step the slot past nearby versions so a colliding store cannot mistake
+ * the synthetic version for a snapshot of this process's slot. For a distant
+ * version, return true so the caller can check that the run stayed below it. */
+[[nodiscard]] bool step_past_pack_monitor(const arm64::CpuState &cpu) {
+  if (cpu.exclusive_size == 0U)
+    return false;
+  const auto live = reservation::reservation_version(cpu.exclusive_key);
+  if (live > cpu.exclusive_version)
+    return false;
+  constexpr std::uint64_t reach = std::uint64_t{1} << 16;
+  const auto gap = cpu.exclusive_version - live;
+  if (gap >= reach)
+    return true;
+  arm64::CpuState nobody{};
+  for (std::uint64_t step = 0; step <= gap; ++step)
+    reservation::reservation_store(nobody, cpu.exclusive_key);
+  if (reservation::reservation_version(cpu.exclusive_key) <=
+      cpu.exclusive_version)
+    throw CorpusError{"could not step past the pack monitor version"};
+  return false;
+}
+
+/* --monitor-in-step: moves the case's monitor to a key that names another
+ * granule of the reservation slot of the first byte the case writes, with the
+ * slot's live version, as the case starts and as it expects it to end: the
+ * case's own store to that byte then finds the monitor in step with its slot,
+ * unless the runner's entry steps the slot past it. Whether the case has a
+ * monitor that it expects to keep and a byte that it writes. */
+[[nodiscard]] bool put_monitor_in_step(
+    arm64::CpuState &initial, arm64::CpuState &expected,
+    const std::vector<std::unique_ptr<CaseRegion>> &regions) {
+  if (initial.exclusive_size == 0U ||
+      expected.exclusive_size != initial.exclusive_size ||
+      expected.exclusive_address != initial.exclusive_address ||
+      expected.exclusive_key != initial.exclusive_key ||
+      expected.exclusive_value != initial.exclusive_value ||
+      expected.exclusive_value2 != initial.exclusive_value2 ||
+      expected.exclusive_version != initial.exclusive_version)
+    return false;
+  for (const auto &region : regions) {
+    const auto before = region->initial();
+    const auto after = region->expected();
+    const auto written = std::ranges::mismatch(before, after).in1;
+    if (written == before.end())
+      continue;
+    void *host = nullptr;
+    if (darwin_uml_static_vm_translate(
+            generation,
+            region->address() +
+                static_cast<std::uint64_t>(written - before.begin()),
+            DARWIN_UML_STATIC_WRITE, &host) != DARWIN_UML_STATIC_TRANSLATED ||
+        host == nullptr)
+      continue;
+    /* Bit 19 of a key is not hashed into its slot. */
+    const auto granule =
+        reinterpret_cast<std::uintptr_t>(host) & ~std::uintptr_t{15};
+    const auto key = granule ^ (std::uintptr_t{1} << 19);
+    if (reservation::reservation_slot_index(
+            reinterpret_cast<const std::byte *>(key)) !=
+        reservation::reservation_slot_index(
+            reinterpret_cast<const std::byte *>(granule)))
+      throw std::runtime_error{"--monitor-in-step: the key is not in the "
+                               "slot of the written granule"};
+    initial.exclusive_key = expected.exclusive_key = key;
+    initial.exclusive_version = expected.exclusive_version =
+        reservation::reservation_version(key);
+    return true;
+  }
+  return false;
+}
+
 struct Outcome final {
   Event event{Event::fatal};
   arm64::CpuState cpu;
@@ -1396,6 +1471,7 @@ public:
 
   [[nodiscard]] Outcome run(Lane lane, const arm64::CpuState &initial,
                             StaticGuestMemory &memory) {
+    const bool check_distant_monitor = step_past_pack_monitor(initial);
     Outcome outcome;
     outcome.cpu = initial;
     /* Enter as the runtime does (load_cpu): the task's vectors deferred and
@@ -1419,6 +1495,10 @@ public:
       result = run_engine(lane, outcome.cpu, memory, execution_limit);
       result.retired_instructions += retired;
     }
+    if (check_distant_monitor &&
+        reservation::reservation_version(initial.exclusive_key) >=
+            initial.exclusive_version)
+      throw CorpusError{"case stores reached a distant pack monitor version"};
     if (outcome.cpu.fp_dirty)
       saved = outcome.cpu.vectors;
     outcome.cpu.fpcr = outcome.cpu.effective_fpcr();
@@ -1797,6 +1877,11 @@ struct Options final {
    * virtual CPU for the whole run, so a unit with stores runs as the v2
    * tracked unit, and the lane stands on one having been entered. */
   bool hold_reservation{};
+  /* With --hold-reservation (--monitor-in-step): key each case's monitor to
+   * another granule of the slot of the first byte the case writes, with the
+   * slot's live version, so that the case's own store would find the monitor
+   * in step with its slot. */
+  bool monitor_in_step{};
   std::size_t max_failures{25};
   bool list{};
   bool emitted_registers{};
@@ -2061,6 +2146,8 @@ struct Counts final {
   std::size_t exclusive_recovered{};
   /* Under --inject, the cases a fault was committed in. */
   std::size_t injected{};
+  /* Under --monitor-in-step, the cases whose monitor was put in step. */
+  std::size_t monitors_in_step{};
   std::map<std::string_view, std::size_t> missing_features;
   /* The features the gadget lane's virtual CPU lacks, by case. */
   std::map<std::string_view, std::size_t> gadgets_missing_features;
@@ -2376,6 +2463,9 @@ private:
               region, corpus_.blobs[region.blob]));
         require_exclusive_loop(record, test_case, program, *initial,
                                *expected);
+        if (options_.monitor_in_step)
+          counts_.monitors_in_step +=
+              put_monitor_in_step(*initial, *expected, regions);
       }
       const auto lost = lost_store(test_case, program, *initial, *expected);
       /* Under --inject only the cases a fault fits. */
@@ -3050,6 +3140,10 @@ void usage() {
       "  --hold-reservation with jit-v2: hold a reservation on another\n"
       "                     virtual CPU throughout, so a unit with stores\n"
       "                     runs as a tracked unit; fails if none was entered\n"
+      "  --monitor-in-step  with --hold-reservation: put each case's monitor\n"
+      "                     in step with the slot of a granule the case\n"
+      "                     writes before a JIT run; fails if none was\n"
+      "                     (the control of the pack monitor's step)\n"
       "  --assume-host-feature TOKEN\n"
       "                     translate as if the host had feature TOKEN\n"
       "                     (repeatable); cases needing it natively still\n"
@@ -3140,6 +3234,8 @@ void usage() {
       options.force_legacy_v2 = true;
     } else if (argument == "--hold-reservation") {
       options.hold_reservation = true;
+    } else if (argument == "--monitor-in-step") {
+      options.monitor_in_step = true;
     } else if (argument == "--emitted-registers") {
       options.emitted_registers = true;
     } else if (argument == "--interrupt") {
@@ -3160,6 +3256,8 @@ void usage() {
     return std::nullopt;
   if (options.hold_reservation &&
       (!options.run_jit_v2 || options.force_legacy_v2))
+    return std::nullopt;
+  if (options.monitor_in_step && !options.hold_reservation)
     return std::nullopt;
   return options;
 }
@@ -3627,6 +3725,17 @@ int main(int argc, char **argv) {
                     counts.v2_not_run, counts.failures - counts.v2_not_run,
                     counts.v2_observed.units_entered);
         return failed_as_required ? 0 : 1;
+      }
+    }
+    /* A control that put no monitor in step proved nothing. */
+    if (options->monitor_in_step) {
+      std::printf("monitor in step: %zu cases put their monitor in step "
+                  "with its slot\n",
+                  counts.monitors_in_step);
+      if (counts.monitors_in_step == 0U) {
+        std::fprintf(stderr, "--monitor-in-step: no case had a monitor to "
+                             "put in step, so nothing was proved\n");
+        return 1;
       }
     }
     return counts.failures == 0U ? 0 : 1;
