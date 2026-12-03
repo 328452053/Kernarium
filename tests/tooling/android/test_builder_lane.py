@@ -487,6 +487,18 @@ def load_tool(path: Path):
 
 _SMS_TOOL = None
 
+# The inherited rules in the platform CIL and one permission absent from each.
+CLIPBOARD_DEVICE_RULES = (
+    ("owntty_device", "ioctl read write getattr lock append map open watch watch_reads", "setattr"),
+    ("null_device", "ioctl read write getattr lock append map open watch watch_reads", "setattr"),
+    ("zero_device", "ioctl read write getattr lock append map open watch watch_reads", "setattr"),
+    ("ptmx_device", "ioctl read write getattr lock append map open watch watch_reads", "setattr"),
+    ("random_device", "ioctl read write getattr lock append map open watch watch_reads", "setattr"),
+    ("ashmem_device", "ioctl read write getattr lock append map", "open"),
+    ("ashmem_libcutils_device", "ioctl read write getattr lock append map", "open"),
+    ("pmsg_device", "write lock append map open", "read"),
+)
+
 
 def sms_policy_fixture(verifier: Path, variant: str | None, build_variant: str = "user") -> dict[str, str]:
     """The text message service's part of the policy a target-files fixture carries: the platform's vsock
@@ -729,14 +741,22 @@ def sms_policy_fixture(verifier: Path, variant: str | None, build_variant: str =
         plat += aiseal_rule
     if variant == "clipboard-aiseal-repeated-outside-platform":
         ext += aiseal_rule
-    device_permissions = "ioctl read write getattr lock append map open watch watch_reads"
-    if variant == "clipboard-platform-device-widened":
-        device_permissions += " setattr"
-    plat += f"(allow domain null_device (chr_file ({device_permissions})))\n"
+    for device, permissions, extra in CLIPBOARD_DEVICE_RULES:
+        source = "domain"
+        if variant == f"clipboard-{device}-widened":
+            permissions += f" {extra}"
+        if device == "null_device" and variant == "clipboard-device-other-source":
+            source = "coredomain"
+        rule = f"(allow {source} {device} (chr_file ({permissions})))\n"
+        plat += rule
+        if variant == f"clipboard-{device}-repeated-outside-platform":
+            ext += rule
     camera_permissions = "read getattr map open"
     if variant == "clipboard-vendor-camera-widened":
         camera_permissions += " write"
-    camera_rule = f"(allow domain vendor_camera_config (file ({camera_permissions})))\n"
+    camera_source = "coredomain" if variant == "clipboard-camera-other-source" else "domain"
+    camera_target = "vendor_file" if variant == "clipboard-camera-other-target" else "vendor_camera_config"
+    camera_rule = f"(allow {camera_source} {camera_target} (file ({camera_permissions})))\n"
     vendor = camera_rule
     if variant == "clipboard-camera-repeated-outside-vendor":
         ext += camera_rule
@@ -7798,8 +7818,23 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             ("clipboard-aiseal-repeated-outside-platform",
              {"sms_policy_variant": "clipboard-aiseal-repeated-outside-platform"},
              "system_server holds an unexpected vsock right"),
-            ("clipboard-platform-device-widened", {"sms_policy_variant": "clipboard-platform-device-widened"},
+            *(
+                (f"clipboard-{device}-widened", {"sms_policy_variant": f"clipboard-{device}-widened"},
+                 "clipboard relay holds an unreviewed chr_file grant")
+                for device, _, _ in CLIPBOARD_DEVICE_RULES
+            ),
+            *(
+                (f"clipboard-{device}-repeated-outside-platform",
+                 {"sms_policy_variant": f"clipboard-{device}-repeated-outside-platform"},
+                 "clipboard relay holds a forbidden chr_file grant")
+                for device, _, _ in CLIPBOARD_DEVICE_RULES
+            ),
+            ("clipboard-device-other-source", {"sms_policy_variant": "clipboard-device-other-source"},
              "clipboard relay holds an unreviewed chr_file grant"),
+            ("clipboard-camera-other-source", {"sms_policy_variant": "clipboard-camera-other-source"},
+             "clipboard relay holds a forbidden file grant"),
+            ("clipboard-camera-other-target", {"sms_policy_variant": "clipboard-camera-other-target"},
+             "clipboard relay holds a forbidden file grant"),
             ("clipboard-vendor-camera-widened", {"sms_policy_variant": "clipboard-vendor-camera-widened"},
              "clipboard relay holds a forbidden file grant"),
             ("clipboard-camera-repeated-outside-vendor", {"sms_policy_variant": "clipboard-camera-repeated-outside-vendor"},
