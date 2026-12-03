@@ -798,6 +798,12 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
         COMMAND uml_arm64_gadget_retirement_tests locks
         LABELS tsan TIMEOUT 60)
 
+    foreach(SHAPE IN ITEMS overflow sparse)
+        uml_add_unit_test(NAME arm64-gadget-retirement-${SHAPE}
+            COMMAND uml_arm64_gadget_retirement_tests ${SHAPE}
+            LABELS tsan TIMEOUT 60)
+    endforeach()
+
     # Executors let go of the spaces of generations the MMU destroyed.
     uml_add_arm64_unit_test(gadget_dead_space WITHOUT_HARNESS
         OBJECTS ${UML_ARM64_GADGET_STRESS_TEST_OBJECTS}

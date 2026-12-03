@@ -579,6 +579,28 @@ std::atomic<std::size_t> stress_live_spaces{};
 std::atomic<std::uint64_t> stress_closes{};
 std::atomic<std::uint64_t> stress_limbo_pushes{};
 thread_local std::size_t stress_release_locks{};
+thread_local stress::RetirementScan stress_retirement_scan{};
+thread_local unsigned stress_held_shard_locks{};
+
+class ShardMutex final {
+public:
+	void lock()
+	{
+		mutex_.lock();
+		++stress_held_shard_locks;
+	}
+
+	void unlock() noexcept
+	{
+		--stress_held_shard_locks;
+		mutex_.unlock();
+	}
+
+private:
+	std::mutex mutex_;
+};
+#else
+using ShardMutex = std::mutex;
 #endif
 
 [[nodiscard]] inline std::size_t renewal_floor() noexcept
@@ -901,11 +923,25 @@ public:
 	void release(Body *body, bool stale)
 	{
 		auto &shard = shard_of(body->guest_address);
-		const std::lock_guard guard{shard.mutex};
+		{
+			const std::lock_guard guard{shard.mutex};
 #if UML_GADGET_SWEEP_STRESS
-		++stress_release_locks;
+			++stress_release_locks;
 #endif
-		release_locked(shard, body, stale);
+			if (!release_locked(shard, body, stale))
+				return;
+		}
+		queue_released(body);
+	}
+
+	/* Only the last slot to let go can queue a body. The space's links
+	 * already leave it unreachable, but readers may still be in it. */
+	void queue_released(Body *body) noexcept
+	{
+#if UML_GADGET_SWEEP_STRESS
+		stress_limbo_pushes.fetch_add(1, std::memory_order_relaxed);
+#endif
+		limbo_.push(body);
 	}
 
 	static constexpr std::size_t shard_count = 8;
@@ -928,7 +964,7 @@ public:
 				++stress_release_locks;
 #endif
 			}
-			release_locked(shard, body, false);
+			return release_locked(shard, body, false);
 		});
 	}
 
@@ -1225,7 +1261,7 @@ public:
 
 private:
 	struct Shard final {
-		mutable std::mutex mutex;
+		mutable ShardMutex mutex;
 		/* These grow with the code the address space runs. The records
 		 * live in chunks, so each stays where translated link cells name
 		 * it, until a sweep of a private address space releases what
@@ -1238,7 +1274,7 @@ private:
 		std::vector<arm64::gadgets::IndirectLink *> live_indirect;
 	};
 
-	void release_locked(Shard &shard, Body *body, bool stale)
+	[[nodiscard]] bool release_locked(Shard &shard, Body *body, bool stale)
 	{
 		const auto number =
 			shard.links.find_number(body->guest_address);
@@ -1252,7 +1288,7 @@ private:
 				companion.set_indexed(nullptr);
 		}
 		if (!last)
-			return;
+			return false;
 		/* Only a body that leaves can leave a record nothing names. */
 		if (key_.owner != nullptr)
 			++departed_;
@@ -1263,10 +1299,7 @@ private:
 		 * them in limbo. */
 		if (record != nullptr && record->names(*body))
 			record->reset();
-#if UML_GADGET_SWEEP_STRESS
-		stress_limbo_pushes.fetch_add(1, std::memory_order_relaxed);
-#endif
-		limbo_.push(body);
+		return true;
 	}
 
 	[[nodiscard]] static std::size_t shard_index(std::uint64_t key) noexcept
@@ -2403,63 +2436,120 @@ private:
 			return slot.owner() == id && slot.body() != nullptr;
 		};
 		const auto visit_slabs = [this](auto visit) {
-			for (auto &slab : slabs_)
-				if (slab)
-					for (auto &slot : slab->slots)
-						visit(slot);
+			for (std::size_t slab = 0; slab < slab_count; ++slab) {
+				if (!slabs_[slab])
+					continue;
+				for (std::size_t offset = 0; offset < slab_slots;
+				     ++offset) {
+#if UML_GADGET_SWEEP_STRESS
+					++stress_retirement_scan.slots;
+					if (stress_held_shard_locks != 0)
+						++stress_retirement_scan.locked_slots;
+#endif
+					visit(static_cast<std::uint32_t>(
+						slab * slab_slots + offset));
+				}
+			}
 		};
 		if (doomed) {
-			const auto vacate = [&](Slot &slot) {
-				if (held(slot))
-					retire_slot(slot, [](Body *) {});
+			const auto vacate = [&](auto index) {
+				auto &slot = slot_at(index);
+				if (held(slot)) {
+					note_retired_slot(slot);
+					slot.vacate();
+				}
 			};
 			if (state.slots_complete)
 				for (const auto index : state.slots)
-					vacate(slot_at(index));
+					vacate(index);
 			else
 				visit_slabs(vacate);
 			return;
 		}
-		auto first = state.slots.begin();
-		const auto end = state.slots.end();
-		for (std::size_t shard = 0; shard < Space::shard_count; ++shard) {
-			const auto belongs = [&](const Slot &slot) {
-				return held(slot) &&
-					Space::body_shard(*slot.body()) == shard;
-			};
-			auto last = end;
-			if (state.slots_complete)
-				last = std::partition(first, end, [&](auto index) {
-					return belongs(slot_at(index));
+
+		auto &slots = state.slots;
+		if (!state.slots_complete) {
+			/* Build the list before taking any shard lock. Allocation
+			 * failure leaves the slots untouched for the old walk. */
+			try {
+				std::vector<std::uint32_t> found;
+				visit_slabs([&](auto index) {
+					const auto &slot = slot_at(index);
+					if (!held(slot))
+						return;
+#if UML_GADGET_SWEEP_STRESS
+					stress_retirement_scan.shards |=
+						1U << Space::body_shard(*slot.body());
+#endif
+					found.push_back(index);
 				});
+				slots = std::move(found);
+			} catch (const std::bad_alloc &) {
+				visit_slabs([&](auto index) {
+					auto &slot = slot_at(index);
+					if (held(slot)) {
+						note_retired_slot(slot);
+						state.space->release(slot.body(), false);
+						slot.vacate();
+					}
+				});
+				return;
+			}
+		} else {
+			std::erase_if(slots, [&](auto index) {
+				return !held(slot_at(index));
+			});
+		}
+
+#if UML_GADGET_CACHE_CENSUS
+		/* Record each occupied slot once, before taking a shard lock:
+		 * departure history can allocate. */
+		std::sort(slots.begin(), slots.end());
+		slots.erase(std::unique(slots.begin(), slots.end()), slots.end());
+		for (const auto index : slots)
+			note_retired_slot(slot_at(index));
+#endif
+
+		auto first = slots.begin();
+		const auto end = slots.end();
+		for (std::size_t shard = 0; shard < Space::shard_count; ++shard) {
+			const auto last = std::partition(first, end, [&](auto index) {
+				return Space::body_shard(*slot_at(index).body()) == shard;
+			});
+			auto queued = first;
 			state.space->release_shard(shard, [&](auto release) {
-				if (!state.slots_complete) {
-					visit_slabs([&](Slot &slot) {
-						if (belongs(slot))
-							retire_slot(slot, release);
-					});
-					return;
-				}
-				for (; first != last; ++first) {
-					auto &slot = slot_at(*first);
+				for (auto entry = first; entry != last; ++entry) {
+					auto &slot = slot_at(*entry);
 					/* The slot list can name a slot twice. */
-					if (held(slot))
-						retire_slot(slot, release);
+					if (!held(slot))
+						continue;
+					if (release(slot.body())) {
+						/* Reuse the retired slot and list entry
+						 * to carry the body to limbo after unlock. */
+						slot.tag = 0;
+						*queued++ = *entry;
+					} else {
+						slot.vacate();
+					}
 				}
 			});
+			for (; first != queued; ++first) {
+				auto &slot = slot_at(*first);
+				auto *body = slot.body();
+				slot.vacate();
+				state.space->queue_released(body);
+			}
+			first = last;
 		}
 	}
 
-	template <typename Release>
-	void retire_slot(Slot &slot, Release release)
+	void note_retired_slot([[maybe_unused]] const Slot &slot) noexcept
 	{
 #if UML_GADGET_CACHE_CENSUS
 		history_.depart(generation_of(slot), slot.key(),
 			body_digest(*slot.body()), body_bytes(*slot.body()),
 			census::Departure::retired);
 #endif
-		release(slot.body());
-		slot.vacate();
 	}
 
 	/* The address space a slot's translation belongs to. */
@@ -4143,6 +4233,11 @@ std::uint64_t limbo_pushes() noexcept
 std::size_t release_locks() noexcept
 {
 	return stress_release_locks;
+}
+
+RetirementScan take_retirement_scan() noexcept
+{
+	return std::exchange(stress_retirement_scan, {});
 }
 
 void set_renewal_period(unsigned stores) noexcept

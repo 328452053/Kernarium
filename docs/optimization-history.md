@@ -1019,9 +1019,6 @@ Shrank AArch32/T32 gadget stream words by about a fifth while keeping Geekbench 
 
 ## Shared gadget space retirement
 
-- Concurrent generation retirement can convoy on shard locks when every
-  body release hands off the lock. Retained one lock acquisition per occupied
-  shard on arm64 and unfair shard locks on x86-64, where last releases also
-  update page indexes outside the shard lock. Count lock acquisitions to
-  check the arm64 bound independently of scheduler timing. Device impact
-  awaits measurement.
+| Attempt | Disposition and lesson |
+| --- | --- |
+| Batch arm64 slot releases by shard and use unfair x86-64 link-shard locks to reduce contention during concurrent generation retirement | Accepted. Host tests bound arm64 retirement to one acquisition per occupied shard. Filter stale slots before grouping and rebuild an overflowed list outside shard locks. |
