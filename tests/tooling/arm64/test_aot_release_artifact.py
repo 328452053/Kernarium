@@ -124,6 +124,24 @@ class BlobLayoutTests(unittest.TestCase):
                 with self.assertRaisesRegex(R.ArtifactError, "watched instruction"):
                     R.check_blob_layout(blob, manifest)
 
+    def test_watched_words_are_refused_in_enter(self):
+        blob, manifest = layout_i8mm_blob()
+        struct.pack_into("<I", blob, ENTER_AT, 0x4e80ac00)
+        with self.assertRaisesRegex(R.ArtifactError, "watched instruction.*ENTER"):
+            R.check_blob_layout(blob, manifest)
+
+    def test_rows_only_branch_into_their_own_code(self):
+        unit = unit_at(0)
+        row = unit + HASHES_AT + 2 * R.BLOB_PAGE_HASH_BYTES
+        for word in (0x4e80ac00, 0x4f40f000, 0xd503201f,
+                     b_word(row + 4, unit + TABLE_AT),
+                     b_word(row + 4, unit_at(1))):
+            with self.subTest(word=hex(word)):
+                blob, manifest = layout_i8mm_blob("row")
+                struct.pack_into("<I", blob, row + 4, word)
+                with self.assertRaisesRegex(R.ArtifactError, "row word.*branch"):
+                    R.check_blob_layout(blob, manifest)
+
     def test_recorded_native_word_and_entry_must_agree(self):
         blob, manifest = layout_i8mm_blob()
         metadata = manifest["libraries"][0]["i8mm"]
@@ -420,6 +438,7 @@ class BlobLayoutTests(unittest.TestCase):
             row = unit + UNIT_BYTES - 64
             struct.pack_into("<i", blob, record + 16, row - 4 - record)
             blob[record + 2] = 3
+            struct.pack_into("<I", blob, row + 8, b_word(row + 8, unit + 80))
 
         blob = layout_blob()
         to_row(blob)

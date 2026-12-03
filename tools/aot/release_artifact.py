@@ -279,6 +279,11 @@ _I8MM_WATCH = tuple(
     for group in range(32))
 
 
+def _watched_instruction(word: int) -> bool:
+    family = _I8MM_WATCH[(word >> 24) & 31]
+    return bool(family and any(word & mask == value for mask, value in family))
+
+
 def _i8mm_inventory(libraries, index, name, broken):
     native = {}
     stepped = set()
@@ -428,6 +433,12 @@ def check_blob_layout(blob, manifest=None, source=None) -> None:
             or starts[-1] >= hash_at:
         fail("blob.bin: the units are not in order between ENTER and the "
              "page-digest hash")
+    if enter % 4 or starts[0] % 4:
+        fail("blob.bin: ENTER is not word-aligned")
+    for at in range(enter, starts[0], 4):
+        word, = struct.unpack_from("<I", blob, at)
+        if _watched_instruction(word):
+            fail(f"blob.bin: watched instruction {word:08x} in ENTER")
 
     for index, (name, base, end, table_at, words, pages, start,
                 hashes) in enumerate(units):
@@ -455,6 +466,8 @@ def check_blob_layout(blob, manifest=None, source=None) -> None:
         # order, rows last): never the table or the hashes, and a group's
         # entries lie in one of the two.
         rows_from = hashes + BLOB_PAGE_HASH_BYTES * pages
+        if any(at % 4 for at in (start, table_at, rows_from, stop)):
+            broken("the code and rows are not word-aligned")
         group = 0
         for *entries, relative in struct.iter_unpack("<16Bi", table):
             top = max(entries)
@@ -469,6 +482,15 @@ def check_blob_layout(blob, manifest=None, source=None) -> None:
                     broken(f"group {group}'s anchor and entries name "
                            "native code outside the unit's code and rows")
             group += 1
+
+        for at in range(rows_from, stop, 4):
+            word, = struct.unpack_from("<I", blob, at)
+            if word == 0:
+                continue
+            target = _branch_target(blob, at)
+            if target is None or not start <= target < table_at:
+                broken(f"row word {word:08x} at {at:#x} is not a branch "
+                       "into its unit's code")
 
         native, stepped = _i8mm_inventory(inventory, index, name, broken)
         _check_native_table(blob, start, table_at, words, broken, native)
