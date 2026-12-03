@@ -632,9 +632,8 @@ uml::virtio::VhostUserQueueResult VirtioSoundDevice::processPlaybackControl(
             .channels = protocol::channelCount,
             .bytesPerSample = protocol::bytesPerSample,
         };
-        // A stream the guest ended while the host held its media sets up again
-        // with the same geometry: the held sound stays in the sink, and the
-        // new stream continues behind it.
+        // A stream with sound held for Play sets up again with the same
+        // geometry: the new stream continues behind the held sound.
         if (stream.heldRelease && stream.releaseDeferred &&
             stream.state == StreamState::released &&
             parameters.bufferBytes == stream.parameters.bufferBytes &&
@@ -679,8 +678,8 @@ uml::virtio::VhostUserQueueResult VirtioSoundDevice::processPlaybackControl(
         const auto command = static_cast<protocol::Request>(code);
         const bool waitedForStart = stream.adopted;
         if (command == protocol::Request::pcmPrepare) {
-            // A stream the guest ended while the host held its media may
-            // prepare again without new parameters: it continues the same way.
+            // A stream with sound held for Play may prepare again without
+            // new parameters: it continues the same way.
             if (!stream.adopted && stream.heldRelease &&
                 stream.releaseDeferred && stream.state == StreamState::released) {
                 stream.adopted = true;
@@ -717,8 +716,8 @@ uml::virtio::VhostUserQueueResult VirtioSoundDevice::processPlaybackControl(
             // left to end.
             stream.stopDeferred = false;
             stream.releaseDeferred = false;
-            // The sound held for the pause stays bound (and heldRelease says
-            // so) until the hold ends, whatever the guest's stream does.
+            // The sound kept for Play retains its deadline, if any, while
+            // the hold stands.
             if (!stream.holdApplied)
                 stream.heldRelease = false;
             stream.adopted = false;
@@ -771,7 +770,7 @@ uml::virtio::VhostUserQueueResult VirtioSoundDevice::processPlaybackControl(
             std::vector<MediaCushion::Completion> letGo;
             stream.cushion.releaseHeld(letGo);
             queueEarlyCompletions(stream, letGo);
-            keepHeldSound(stream, now);
+            keepHeldSound(stream, now + MediaCushion::heldReleaseBound);
             if (aheadInSink(stream) == 0)
                 stream.sink->stop();
             else
@@ -1178,8 +1177,7 @@ void VirtioSoundDevice::syncCushion(PlaybackStream& stream, ClockTime now)
         stream.flushesSeen = flushes;
         return;
     }
-    // A stream the guest ended while the host held its media is still the
-    // media's: its sound waits for the Play.
+    // A stream with sound held for Play is still the media's.
     const bool live = stream.state == StreamState::prepared ||
         stream.state == StreamState::running ||
         stream.state == StreamState::stopped || stream.heldRelease ||
@@ -1203,7 +1201,8 @@ void VirtioSoundDevice::syncCushion(PlaybackStream& stream, ClockTime now)
     const bool owns = stream.holdApplied || stream.heldRelease ||
         stream.cushion.ahead() != 0 || stream.releaseDeferred ||
         stream.stopDeferred;
-    const bool behindTheScreen = background_->mode() == BackgroundMode::media;
+    const auto mode = background_->mode();
+    const bool behindTheScreen = mode == BackgroundMode::media;
     const bool held = media && background_->playbackHeld() &&
         (owns || behindTheScreen);
     // The cushion builds only while the application keeps media going behind
@@ -1230,15 +1229,21 @@ void VirtioSoundDevice::syncCushion(PlaybackStream& stream, ClockTime now)
         stream.holdApplied = held;
         stream.sink->hold(held);
         holdPaced(stream, held, now);
+        // A deferred STOP can still keep the tail at RELEASE. After RELEASE,
+        // let a new background hold keep the tail for same-geometry setup.
+        // RELEASE marks guest-ring tickets ahead, so the tail is bounded by
+        // reserved cushion slots plus guest slots, capped at maximumPeriods.
+        if (held && mode != BackgroundMode::front && stream.releaseDeferred)
+            keepHeldSound(stream, ClockTime::max());
         // The sound kept for a pause is the stream's own again once the hold
         // ends (a stream that plays), or plays out (one that does not).
         if (!held && stream.state == StreamState::running)
             stream.heldRelease = false;
     }
-    // A pause nobody answers does not hold the output for ever; the sound it
-    // kept goes once.
+    // A timed hold drops its sound once at the deadline.
     if (stream.heldRelease && stream.holdApplied &&
-        now >= stream.heldReleaseAt + MediaCushion::heldReleaseBound) {
+        stream.heldReleaseDeadline != ClockTime::max() &&
+        now >= stream.heldReleaseDeadline) {
         stream.heldRelease = false;
         flushCushion(stream, now);
         settleCushion(stream, now);
@@ -1391,19 +1396,17 @@ void VirtioSoundDevice::settleCushion(PlaybackStream& stream, ClockTime now)
     }
 }
 
-/* The guest's stream ended while the host held its media: the sound the sink
- * holds stays for the Play, and the guest's next stream continues behind it.
- * What is kept is the cushion's depth and the guest's own ring at most (the
- * ring's periods are completed at the release and stay ahead). */
+/* The sound the sink holds waits for Play, and the guest's next stream
+ * continues behind it. */
 void VirtioSoundDevice::keepHeldSound(
-    PlaybackStream& stream, ClockTime now) noexcept
+    PlaybackStream& stream, ClockTime deadline) noexcept
 {
     if (stream.heldRelease || !stream.holdApplied ||
         stream.cushion.ahead() == 0) {
         return;
     }
     stream.heldRelease = true;
-    stream.heldReleaseAt = now;
+    stream.heldReleaseDeadline = deadline;
 }
 
 void VirtioSoundDevice::finishPlayout(PlaybackStream& stream) noexcept
@@ -1487,7 +1490,7 @@ void VirtioSoundDevice::abandonPlayout(PlaybackStream& stream, ClockTime now)
 void VirtioSoundDevice::releaseCushion(PlaybackStream& stream)
 {
     const auto now = clock_->now();
-    keepHeldSound(stream, now);
+    keepHeldSound(stream, now + MediaCushion::heldReleaseBound);
     for (auto transfer = stream.paced.begin(); transfer != stream.paced.end();) {
         if (stream.cushion.isAhead(transfer->requestId)) {
             // The sound the host holds waits for the Play, on the device's
@@ -1620,8 +1623,10 @@ void VirtioSoundDevice::rearmClock()
         if (const auto bound = stream.cushion.deadline())
             earlier(*bound);
         // The bound of the sound held for a pause the guest's stream outlived.
-        if (stream.heldRelease && stream.holdApplied)
-            earlier(stream.heldReleaseAt + MediaCushion::heldReleaseBound);
+        if (stream.heldRelease && stream.holdApplied &&
+            stream.heldReleaseDeadline != ClockTime::max()) {
+            earlier(stream.heldReleaseDeadline);
+        }
     }
     if (captureState_ == StreamState::running)
         earlier(captureNextTick_);

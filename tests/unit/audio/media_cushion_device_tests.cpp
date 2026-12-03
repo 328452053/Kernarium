@@ -1192,6 +1192,123 @@ void aStreamTheGuestEndsWhileTheMediaIsHeldKeepsItsSoundForThePlay()
         held.size(), static_cast<long long>(worst));
 }
 
+std::vector<std::uint64_t> holdAfterTheGuestReleases(
+    Rig& rig, BackgroundMode mode)
+{
+    startMedia(rig);
+    (void)rig.serve();
+    require(build(rig, threeSeconds, 2.0) < 100000);
+    rig.background->setMode(mode);
+    if (mode == BackgroundMode::paused)
+        rig.sink->playing = false;
+    (void)rig.serve();
+    theGuestEndsItsStream(rig);
+    require(rig.outstanding() == 0 && rig.sink->stops == 0 &&
+            rig.sink->releases == 0 && rig.sink->flushes == 0 &&
+            rig.sink->queue.size() >= threeSeconds && !rig.sink->held,
+        "STOP and RELEASE were deferred with sound still in the sink");
+    const std::vector<std::uint64_t> tail(
+        rig.sink->queue.begin(), rig.sink->queue.end());
+    rig.background->setPlaybackHeld(true);
+    (void)rig.serve();
+    require(rig.sink->held, "the hold arrived after the deferred release");
+    return tail;
+}
+
+void aLateBackgroundHoldKeepsTheTailForAMatchingRestart()
+{
+    Rig rig;
+    auto tail = holdAfterTheGuestReleases(rig, BackgroundMode::paused);
+    require(tail.size() == threeSeconds + ringPeriods,
+        "the paused output retained both the cushion and the released ring");
+    const auto playedAtHold = rig.sink->playedOrder.size();
+    rig.setUp();
+    rig.start();
+    (void)rig.advance(period);
+    require(rig.sink->configures == 1 && rig.sink->prepares == 1 &&
+            rig.sink->starts == 1 && rig.sink->flushes == 0 &&
+            rig.sink->releases == 0 && rig.sink->held &&
+            std::equal(tail.begin(), tail.end(),
+                rig.sink->queue.begin(), rig.sink->queue.end()) &&
+            rig.sink->playedOrder.size() == playedAtHold,
+        "late background hold: matching setup adopts the whole held tail");
+
+    rig.sink->playing = true;
+    rig.background->setMode(BackgroundMode::media);
+    rig.background->setPlaybackHeld(false);
+    (void)rig.serve();
+    (void)rig.advance(period);
+    tail.push_back(rig.nextId);
+    require(rig.give(), "the new stream can write behind the tail");
+    (void)rig.advance(period * (tail.size() - 1));
+    const auto& played = rig.sink->playedOrder;
+    require(std::equal(tail.begin(), tail.end(),
+                played.begin() + playedAtHold, played.end()),
+        "late background hold: every old period plays once in order, then new sound");
+    std::printf("late background hold: played all %zu old periods once in order\n",
+        tail.size() - 1);
+}
+
+void aLateFrontHoldStillDropsTheTailAtAMatchingRestart()
+{
+    Rig rig;
+    const auto tail = holdAfterTheGuestReleases(rig, BackgroundMode::front);
+    const auto playedAtHold = rig.sink->playedOrder.size();
+    rig.setUp();
+    require(rig.sink->flushes == 1 && rig.sink->releases == 1 &&
+            rig.sink->configures == 2 && rig.sink->queue.empty(),
+        "late front hold: matching setup flushes and configures a fresh sink");
+    rig.background->setPlaybackHeld(false);
+    (void)rig.serve();
+    rig.start();
+    const auto fresh = rig.nextId;
+    require(rig.give());
+    (void)rig.advance(period);
+    const auto& played = rig.sink->playedOrder;
+    require(played.size() == playedAtHold + 1 && played.back() == fresh,
+        "late front hold: only the fresh stream plays after setup");
+    std::printf("late front hold: matching setup dropped %zu old periods\n",
+        tail.size());
+}
+
+void aLateBackgroundHoldDoesNotExpireTheReleasedTail()
+{
+    Rig rig;
+    const auto tail = holdAfterTheGuestReleases(rig, BackgroundMode::media);
+    const auto playedAtHold = rig.sink->playedOrder.size();
+    const auto armedWhileHeld = rig.clock->armed;
+    (void)rig.advance(uml::audio::MediaCushion::heldReleaseBound + 1s);
+    require(rig.sink->flushes == 0 && rig.sink->releases == 0 &&
+            rig.sink->held && std::equal(tail.begin(), tail.end(),
+                rig.sink->queue.begin(), rig.sink->queue.end()),
+        "late hold past the deadline: the worker leaves the released tail queued");
+    require(!armedWhileHeld, "late hold past the deadline: no timed wake was armed");
+
+    rig.background->setPlaybackHeld(false);
+    (void)rig.serve();
+    (void)rig.advance(period * tail.size());
+    const auto& played = rig.sink->playedOrder;
+    require(rig.sink->configures == 1 && rig.sink->releases == 1 &&
+            rig.sink->flushes == 0 && rig.sink->queue.empty() &&
+            std::equal(tail.begin(), tail.end(),
+                played.begin() + playedAtHold, played.end()),
+        "late hold past the deadline: unhold plays the original tail and releases");
+    std::printf("late hold past the deadline: played all %zu old periods without setup\n",
+        tail.size());
+}
+
+void aLateBackgroundHoldStillDropsTheTailAtADifferentGeometry()
+{
+    Rig rig;
+    const auto tail = holdAfterTheGuestReleases(rig, BackgroundMode::paused);
+    rig.setUp(periodBytes / 2);
+    require(rig.sink->flushes == 1 && rig.sink->releases == 1 &&
+            rig.sink->configures == 2 && rig.sink->queue.empty(),
+        "late hold with different geometry: setup flushes the original tail");
+    std::printf("late hold with different geometry: setup dropped %zu old periods\n",
+        tail.size());
+}
+
 void aFlushEndsTheSoundAStreamThatEndedWasKeeping()
 {
     // A seek, a skip, a track change and a session that ends all reach the
@@ -1915,6 +2032,10 @@ int main()
     theNullOutputModelsTheCushionToo();
     theNullOutputHoldsTheCushionWhileTheMediaIsHeld();
     aStreamTheGuestEndsWhileTheMediaIsHeldKeepsItsSoundForThePlay();
+    aLateFrontHoldStillDropsTheTailAtAMatchingRestart();
+    aLateBackgroundHoldDoesNotExpireTheReleasedTail();
+    aLateBackgroundHoldStillDropsTheTailAtADifferentGeometry();
+    aLateBackgroundHoldKeepsTheTailForAMatchingRestart();
     aFlushEndsTheSoundAStreamThatEndedWasKeeping();
     aNewSetupOfAnotherFormatDropsTheHeldSound();
     aPauseNobodyAnswersDoesNotHoldTheSoundForEver();
