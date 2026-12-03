@@ -220,6 +220,9 @@ struct KeyFileHeader: Equatable, Sendable {
 enum KeyStoreRecoveryFile {
     static let codeLength = 15
     static let nonceLength = 12
+    /// A recovery file is exactly this long: the 30-byte header, the nonce, the
+    /// 32-byte master key's ciphertext and the 16-byte tag.
+    static let fileLength = KeyFileHeader.prefixLength + nonceLength + 32 + 16
     static let recoveryInfo = Data("kernarium keystore recovery v1".utf8)
     static let escrowInfo = Data("kernarium keystore escrow v1".utf8)
 
@@ -252,9 +255,7 @@ enum KeyStoreRecoveryFile {
     /// or the bytes are not the ones it was made with.
     static func open(file: Data, code: Data) -> Data? {
         let file = Data(file)
-        guard let header = KeyFileHeader.parse(file), header.kind == .recovery,
-            file.count > header.length + nonceLength + 16
-        else { return nil }
+        guard file.count == fileLength, let header = KeyFileHeader.parse(file), header.kind == .recovery else { return nil }
         let nonce = file.subdata(in: header.length..<header.length + nonceLength)
         let body = file.suffix(from: header.length + nonceLength)
         let tag = body.suffix(16)

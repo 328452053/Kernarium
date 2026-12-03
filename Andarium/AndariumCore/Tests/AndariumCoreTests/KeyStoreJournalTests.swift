@@ -522,6 +522,18 @@ private func lockRow(_ done: [KeyStoreKills.Call]) -> String {
         _ = old
     }
 
+    /// A recovery file is 90 bytes; its 30-byte header alone is not one.
+    @Test func aReLockThatFindsTheRecoveryFileCutToItsHeaderRollsBackAtOnce() async throws {
+        let (world, _) = try await goneBack()
+        defer { world.cleanUp() }
+        let name = try #require(readIndex(world.directory)?.generations.first?.recoveryFile)
+        let file = world.directory.appendingPathComponent(name)
+        try Data(contentsOf: file).prefix(KeyFileHeader.prefixLength).write(to: file)
+        let old = KeyStoreSnapshotState(directory: world.directory, chip: world.chip)
+        #expect(throws: KeyStoreError.readBackFailed) { try world.store.lock() }
+        #expect(KeyStoreSnapshotState(directory: world.directory, chip: world.chip) == old)
+    }
+
     @Test func aReLockThatFindsTheSealedFileUnreadableRollsBackAtOnce() async throws {
         let (world, _) = try await goneBack()
         defer { world.cleanUp() }
@@ -761,6 +773,51 @@ private func lockRow(_ done: [KeyStoreKills.Call]) -> String {
         #expect(try first.store.lockCase() == .reuse(generation: 1))
         #expect(readIndex(first.directory)?.store == secondOutcome.store)
         _ = (firstCode, firstMaster, secondMaster)
+    }
+
+    /// A second store whose recovery file is in the first store's folder.
+    private func withForeignRecoveryFile() async throws -> (
+        first: KeyStoreWorld, second: KeyStoreWorld, theirs: String, theirCode: Data
+    ) {
+        let (first, _) = try await lockedWorld(seed: 1)
+        let (second, _) = try await lockedWorld(seed: 2)
+        let (_, theirCode) = try expectLocked(second.directory, second.chip)
+        let theirs = try #require(readIndex(second.directory)?.generations.first?.recoveryFile)
+        return (first, second, theirs, theirCode)
+    }
+
+    /// With the index lost, a record that cannot be read does not widen the
+    /// search to every recovery file in the folder.
+    @Test func aLostIndexWithTheRecordUnreadableDoesNotTryTheFoldersRecoveryFiles() async throws {
+        let (first, second, theirs, theirCode) = try await withForeignRecoveryFile()
+        defer { first.cleanUp(); second.cleanUp() }
+        try FileManager.default.copyItem(
+            at: second.directory.appendingPathComponent(theirs), to: first.directory.appendingPathComponent(theirs))
+        try FileManager.default.removeItem(at: first.directory.appendingPathComponent(KeyStoreName.indexFile))
+        for tag in first.chip.tags { try first.chip.deleteKey(tag: tag) }
+        let old = KeyStoreSnapshotState(directory: first.directory, chip: first.chip)
+        let record = first.directory.appendingPathComponent(InstanceFiles.stateFile)
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: record.path)
+        #expect(throws: (any Error).self) { try first.store.reseal(code: theirCode) }
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: record.path)
+        #expect(KeyStoreSnapshotState(directory: first.directory, chip: first.chip) == old)
+        #expect(!names(first.directory).contains(KeyStoreName.journalFile))
+    }
+
+    /// A recovery file of another store under the name of the locked one opens
+    /// with its own code, and is still not the record's: nothing is rebuilt from it.
+    @Test func aRecoveryFileOfAnotherStoreUnderTheLockedNamesIsNotOpened() async throws {
+        let (first, second, theirs, theirCode) = try await withForeignRecoveryFile()
+        defer { first.cleanUp(); second.cleanUp() }
+        let ownName = try #require(readIndex(first.directory)?.generations.first?.recoveryFile)
+        try FileManager.default.removeItem(at: first.directory.appendingPathComponent(KeyStoreName.indexFile))
+        try FileManager.default.removeItem(at: first.directory.appendingPathComponent(ownName))
+        try FileManager.default.copyItem(
+            at: second.directory.appendingPathComponent(theirs), to: first.directory.appendingPathComponent(ownName))
+        let old = KeyStoreSnapshotState(directory: first.directory, chip: first.chip)
+        #expect(throws: KeyStoreError.wrongCode) { try first.store.reseal(code: theirCode) }
+        #expect(KeyStoreSnapshotState(directory: first.directory, chip: first.chip) == old)
+        #expect(readIndex(first.directory) == nil)
     }
 
     @Test func aWrongCodeAtALostIndexWithNoRecoveryFileIsRefusedAsHavingNoFile() async throws {

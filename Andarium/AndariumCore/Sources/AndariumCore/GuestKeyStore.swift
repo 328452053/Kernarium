@@ -364,6 +364,7 @@ struct GuestKeyStore: Sendable {
             // E6: checks without writing. A `code` key that is absent is not a failure.
             guard let sealed = entry.sealedFile, let seal = entry.seal, try present(entry.pin),
                 let recovery = try read(entry.recoveryFile),
+                recovery.count == KeyStoreRecoveryFile.fileLength,
                 let header = KeyFileHeader.identity(of: recovery), header.kind == .recovery,
                 header.store == index.store, header.generation == generation
             else { throw KeyStoreError.readBackFailed }
@@ -442,16 +443,21 @@ struct GuestKeyStore: Sendable {
         let index = try readIndex()
         // K1: which recovery file the code opens. Nothing is written.
         var candidates: [String] = []
+        var lockedBy: InstanceState.KeyStoreRecord?
         if let index {
             guard let entry = index.generations.first else { throw KeyStoreError.damaged(KeyStoreName.indexFile) }
             candidates = [entry.recoveryFile]
-        } else if let locked = (try? files.readState())?.keyStore {
-            // The index is missing and the record is locked: only the record's own store and generation.
-            if let tag = KeyStoreName.storeTagHex(locked.store) {
-                candidates = [KeyStoreName.recoveryFile(storeTag: tag, generation: locked.generation)]
-            }
         } else {
-            candidates = try io.list(directory).filter { KeyStoreName.identity(ofFileNamed: $0)?.kind == .recovery }.sorted()
+            // The index is missing: the disk's record, which has to be read, says which files apply.
+            lockedBy = try readRecord().keyStore
+            if let locked = lockedBy {
+                // A locked record: only its own store and generation.
+                if let tag = KeyStoreName.storeTagHex(locked.store) {
+                    candidates = [KeyStoreName.recoveryFile(storeTag: tag, generation: locked.generation)]
+                }
+            } else {
+                candidates = try io.list(directory).filter { KeyStoreName.identity(ofFileNamed: $0)?.kind == .recovery }.sorted()
+            }
         }
         var opened: (name: String, header: KeyFileHeader, master: Data)?
         var anyFile = false
@@ -459,6 +465,11 @@ struct GuestKeyStore: Sendable {
             guard let file = try read(name) else { continue }
             anyFile = true
             if let master = KeyStoreRecoveryFile.open(file: file, code: code), let header = KeyFileHeader.parse(file) {
+                // Whatever the name says, the file that opens has to be the record's own.
+                if let locked = lockedBy,
+                    KeyStoreName.storeID(header.store) != locked.store || Int(header.generation) != locked.generation {
+                    continue
+                }
                 opened = (name, header, master)
                 break
             }

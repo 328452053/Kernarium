@@ -114,6 +114,8 @@ struct KeyStoreFormatsTests {
             #expect(KeyStoreRecoveryFile.open(file: damaged, code: Vector.code) == nil, "byte \(index)")
         }
         #expect(KeyStoreRecoveryFile.open(file: file.dropLast(), code: Vector.code) == nil)
+        #expect(KeyStoreRecoveryFile.open(file: file + Data([0]), code: Vector.code) == nil)
+        #expect(file.count == KeyStoreRecoveryFile.fileLength)
         #expect(KeyStoreRecoveryFile.open(file: Vector.sealHeader, code: Vector.code) == nil)
     }
 
