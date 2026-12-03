@@ -174,6 +174,9 @@ public:
      * reason reported, when it cannot be built. */
     [[nodiscard]] virtual bool startBoot(unsigned restarts) = 0;
 
+    /* Brackets each entry, including retries of the same prepared boot. */
+    virtual void setRunAttemptActive(bool) {}
+
     /* Runs the guest of the boot: uml_emulator_run. */
     [[nodiscard]] virtual int enter() = 0;
 
@@ -316,6 +319,14 @@ private:
     return status;
 }
 
+[[nodiscard]] inline int enter(Machine& machine)
+{
+    machine.setRunAttemptActive(true);
+    const int status = machine.enter();
+    machine.setRunAttemptActive(false);
+    return status;
+}
+
 } // namespace detail
 
 /* Runs the loop and returns what the application's run returns: the last
@@ -358,7 +369,7 @@ private:
             if (restarts != 0)
                 watcher.emplace(machine, restarts, timing);
 
-            status = machine.enter();
+            status = detail::enter(machine);
             /* The library refuses to take a restarted guest back while a
              * kernel thread of the old one is still ending, and changes
              * nothing when it does. */
@@ -372,7 +383,7 @@ private:
                     "again (" + std::to_string(attempt) + " of " +
                     std::to_string(uml::emulator::restart_run_retries) + ")");
                 machine.pause(uml::emulator::restart_run_retry_delay);
-                status = machine.enter();
+                status = detail::enter(machine);
             }
         }
 

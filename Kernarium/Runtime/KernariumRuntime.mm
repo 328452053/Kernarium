@@ -633,6 +633,7 @@ auto forwardGatePublisher(void* context)
     };
 }
 
+#if KERNARIUM_RUNTIME_ANDROID_GUEST
 void setForwardBootEligible(bool eligible)
 {
     const NetworkRead network;
@@ -645,6 +646,7 @@ void setForwardBootEligible(bool eligible)
     if (revision != 0)
         (void)uml_slirp_net_wait_port_forward_gate(network.context, revision);
 }
+#endif
 
 void pauseForwarding()
 {
@@ -1880,10 +1882,6 @@ public:
             if (restarts != 0)
                 gpu_.startNextConnection();
             boot_ = buildBoot();
-#if KERNARIUM_RUNTIME_ANDROID_GUEST
-            setForwardBootEligible(
-                androidBoot_.kind() != uml::android::RamdiskKind::recovery);
-#endif
             return true;
         } catch (const std::exception& error) {
             boot_.reset();
@@ -1902,16 +1900,21 @@ public:
         }
     }
 
+#if KERNARIUM_RUNTIME_ANDROID_GUEST
+    void setRunAttemptActive(bool active) override
+    {
+        setForwardBootEligible(
+            active && androidBoot_.kind() != uml::android::RamdiskKind::recovery);
+    }
+#endif
+
     int enter() override
     {
-        const int result = uml_emulator_run(
+        return uml_emulator_run(
             emulator_,
             static_cast<int>(boot_->pointers.size()),
             boot_->pointers.data(),
             nullptr);
-        if (KERNARIUM_RUNTIME_ANDROID_GUEST)
-            setForwardBootEligible(false);
-        return result;
     }
 
     bool startRefusedForMemory() noexcept override
