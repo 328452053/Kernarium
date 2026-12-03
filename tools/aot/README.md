@@ -21,11 +21,13 @@ layout at build time.
 - Paths in `--library` resolve strictly inside the unpacked image root; a path
   listed twice or two paths with identical bytes are refused because units bind
   by page content.
-- The blob requires `FEAT_DotProd` and `FEAT_SHA512` on the host. Both engines
-  use the same admission check.
+- Both engines use the same admission check. The current blob requires host
+  `FEAT_DotProd` and `FEAT_SHA512`. The accepted legacy v3 blob requires
+  `FEAT_DotProd`.
 - The blob magic identifies incompatible changes to the layout or host
-  requirements. With matching magic, the runtime accepts its `BLOB_VERSION`
-  or newer.
+  requirements. The runtime accepts version 3 with the legacy magic and
+  `BLOB_VERSION` or newer with the current magic. A product build may use the
+  legacy blob pinned by the accepted descriptor across the rewriter update.
   `rewrite.py`, `release_artifact.py`, and `aot_runtime.hpp` own the binary
   layout; `UML_AOT_INSTANCE_CAPACITY` (a CMake cache value) sizes the runtime's
   library instances and does not affect the blob.

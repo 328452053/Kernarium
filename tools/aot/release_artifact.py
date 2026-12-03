@@ -49,6 +49,8 @@ from pathlib import Path
 ARTIFACT_SCHEMA = 1
 ARTIFACT_FILES = ("artifact.json", "blob.bin", "licences.json", "manifest.json")
 BLOB_MAGIC = b"UMLAOT20"
+LEGACY_BLOB_MAGIC = b"UMLAOT19"
+LEGACY_BLOB_VERSION = 3
 # The release fields of the blob header, which rewrite.py writes and the
 # runtime compares with the release a launch boots: the ID, then the SHA-256
 # of the release's manifest and of its system partition.
@@ -477,8 +479,8 @@ def verify(artifact: Path, *, repo: Path | None = None,
 
     With `release`, the artifact must be the one built from that release's
     system partition. With `accepted`, it must be the one the descriptor
-    names. With `generator`, every file the rewrite is a function of must be
-    what the artifact was built with."""
+    names. With `generator`, the rewrite inputs must match, except for the
+    rewriter itself when an accepted descriptor pins a legacy v3 blob."""
     repo = repo or repository_root()
     _check_regular_files(artifact)
     description = load_json(artifact / "artifact.json")
@@ -499,7 +501,9 @@ def verify(artifact: Path, *, repo: Path | None = None,
             not isinstance(blob["version"], int) or \
             not isinstance(blob["bytes"], int):
         fail("artifact.json blob is malformed")
-    if blob["magic"] != BLOB_MAGIC.decode():
+    legacy = (blob["magic"] == LEGACY_BLOB_MAGIC.decode() and
+              blob["version"] == LEGACY_BLOB_VERSION)
+    if not legacy and blob["magic"] != BLOB_MAGIC.decode():
         fail(f"the artifact's blob has layout mark {blob['magic']}, the "
              f"tools of this tree read {BLOB_MAGIC.decode()}: it was built "
              "for another layout and needs building again")
@@ -524,7 +528,8 @@ def verify(artifact: Path, *, repo: Path | None = None,
         if sha256_file(artifact / name) != digest:
             fail(f"{name} differs from the artifact's digest")
     magic, version, header_release = read_blob_header(blob_path)
-    if magic != BLOB_MAGIC or version != blob["version"]:
+    if magic != (LEGACY_BLOB_MAGIC if legacy else BLOB_MAGIC) or \
+            version != blob["version"]:
         fail("blob.bin header differs from artifact.json (layout mark "
              f"{magic.decode('ascii', 'replace')} version {version}, "
              f"artifact.json names {blob['magic']} version {blob['version']})")
@@ -548,10 +553,16 @@ def verify(artifact: Path, *, repo: Path | None = None,
         if set(recorded) != set(current):
             fail("artifact.json names other generator inputs than the tree")
         changed = generator_changes(description, repo)
+        # Only the descriptor-pinned legacy blob may keep its old rewriter.
+        # The archive checker still reports the rewriter as a pending input.
+        pinned_legacy = legacy and accepted is not None
+        if pinned_legacy:
+            changed = [path for path in changed
+                       if path != "tools/aot/rewrite.py"]
         if changed:
             fail("the artifact was built with other generator inputs than "
                  f"this tree's: {', '.join(changed)}")
-        if blob["version"] != blob_version(repo):
+        if not pinned_legacy and blob["version"] != blob_version(repo):
             fail("the blob's layout version is not the tree's BLOB_VERSION")
         listed_libraries, listed_boot = library_list(repo)
         if libraries != {"library": listed_libraries, "boot": listed_boot}:

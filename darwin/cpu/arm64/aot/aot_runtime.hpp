@@ -45,8 +45,8 @@ namespace uml::cpu::arm64::aot {
 [[nodiscard]] bool blob_layout_is_sound(const std::uint8_t *blob,
 	std::size_t size) noexcept;
 
-/* Admission for both engines. Native rewrites of SDOT, UDOT and SHA-512
- * require FEAT_DotProd and FEAT_SHA512 on the physical host. */
+/* Admission for both engines. Both formats require host FEAT_DotProd.
+ * The format with native SHA-512 also requires host FEAT_SHA512. */
 [[nodiscard]] bool host_runs_blob(const std::uint8_t *blob, std::size_t size,
 	const ::uml::platform::HostCapabilities &host) noexcept;
 

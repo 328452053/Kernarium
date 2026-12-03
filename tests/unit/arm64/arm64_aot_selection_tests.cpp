@@ -907,7 +907,7 @@ struct Blob final {
 	}
 };
 
-int native_crypto_requires_host_sha512()
+int current_and_legacy_blob_host_requirements()
 {
 	using uml::platform::ArmFeature;
 	uml::platform::HostCapabilities host;
@@ -927,8 +927,15 @@ int native_crypto_requires_host_sha512()
 
 	blob.put32(8, 3);
 	require(!admits());
-	blob.put32(8, 4);
 	std::memcpy(blob.bytes.data(), "UMLAOT19", 8);
+	host.supported.reset(sha512);
+	require(admits());
+	host.supported.reset(dotprod);
+	require(!admits());
+	host.supported.set(dotprod);
+	host.supported.set(sha512);
+	require(admits());
+	blob.put32(8, 4);
 	require(!admits());
 	return 0;
 }
@@ -1010,8 +1017,8 @@ int a_malformed_layout_is_not_admitted()
 }
 
 const Case cases[]{
-	{"native_crypto_requires_host_sha512", nullptr,
-		native_crypto_requires_host_sha512},
+	{"current_and_legacy_blob_host_requirements", nullptr,
+		current_and_legacy_blob_host_requirements},
 	{"malformed_layout_is_not_admitted", nullptr,
 		a_malformed_layout_is_not_admitted},
 	{"blob_names_a_release", nullptr, the_blob_names_a_release},

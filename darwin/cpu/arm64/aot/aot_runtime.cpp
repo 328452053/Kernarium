@@ -69,11 +69,13 @@ static_assert(page_state_ring % host_page_bytes == 0 &&
  * can outlive the address space that filed it and never be answered wrongly. */
 VerdictTable g_verdicts;
 constexpr char blob_magic[8] = {'U', 'M', 'L', 'A', 'O', 'T', '2', '0'};
+constexpr char legacy_blob_magic[8] = {'U', 'M', 'L', 'A', 'O', 'T', '1', '9'};
 /* The magic changes when an old runtime cannot safely use the new blob.
- * For the same magic the runtime accepts its version or newer
+ * For the current magic the runtime accepts its version or newer
  * (tools/aot/rewrite.py: BLOB_VERSION). */
 constexpr std::size_t header_version = 8;
 constexpr std::uint32_t blob_version = 4;
+constexpr std::uint32_t legacy_blob_version = 3;
 /* The stored hash of a text page: SHA-256 (tools/aot/rewrite.py:
  * page_hashes). */
 constexpr std::size_t page_hash_size = CC_SHA256_DIGEST_LENGTH;
@@ -256,11 +258,15 @@ bool host_runs_blob(const std::uint8_t *blob, std::size_t size,
 	const ::uml::platform::HostCapabilities &host) noexcept
 {
 	using ::uml::platform::ArmFeature;
-	return size >= header_bytes &&
+	if (size < header_bytes || !host.has(ArmFeature::dotprod))
+		return false;
+	const auto version = read_from<std::uint32_t>(blob, header_version);
+	const bool legacy = version == legacy_blob_version &&
+		std::memcmp(blob, legacy_blob_magic, sizeof(legacy_blob_magic)) == 0;
+	const bool current = version >= blob_version &&
 		std::memcmp(blob, blob_magic, sizeof(blob_magic)) == 0 &&
-		read_from<std::uint32_t>(blob, header_version) >= blob_version &&
-		host.has(ArmFeature::dotprod) && host.has(ArmFeature::sha512) &&
-		blob_layout_is_sound(blob, size);
+		host.has(ArmFeature::sha512);
+	return (legacy || current) && blob_layout_is_sound(blob, size);
 }
 
 namespace {

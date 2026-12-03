@@ -492,6 +492,34 @@ class ArtifactTests(unittest.TestCase):
                 self.tree / "tools/aot/rewrite.py")}))
         self.refuses("BLOB_VERSION")
 
+    def test_accepted_v3_can_keep_its_legacy_rewriter(self) -> None:
+        rewriter = self.tree / "tools/aot/rewrite.py"
+        rewriter.write_text("BLOB_VERSION = 3\n")
+        blob = self.artifact / "blob.bin"
+        data = bytearray(blob.read_bytes())
+        struct.pack_into("<8sI", data, 0, b"UMLAOT19", 3)
+        blob.write_bytes(data)
+        libraries, boot = R.library_list(self.tree)
+        description = R.write_description(
+            self.artifact, R.release_identity(self.release), libraries, boot,
+            self.tree)
+        descriptor = self.scratch / "accepted-aot.env"
+        text = R.render_accepted(
+            description, R.sha256_file(self.artifact / "artifact.json"))
+        descriptor.write_text(text)
+
+        rewriter.write_text("BLOB_VERSION = 4\n")
+        self.refuses("tools/aot/rewrite.py")
+        self.check(accepted=descriptor)
+        self.assertEqual(R.generator_changes(description, self.tree),
+                         ["tools/aot/rewrite.py"])
+        descriptor.write_text(text.replace(description["blob"]["sha256"],
+                                           "11" * 32))
+        self.refuses("ACCEPTED_AOT_BLOB_SHA256", accepted=descriptor)
+        descriptor.write_text(text)
+        (self.tree / "tools/aot/asm.py").write_text("changed\n")
+        self.refuses("tools/aot/asm.py", accepted=descriptor)
+
     def test_changed_library_list_is_refused(self) -> None:
         with open(self.tree / "tools/aot/libraries.txt", "a") as handle:
             handle.write("library /system/lib64/libm.so\n")
