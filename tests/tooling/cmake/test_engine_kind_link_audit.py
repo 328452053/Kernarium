@@ -186,6 +186,12 @@ LAVAPIPE_NAME_LINK = (
     "add_executable(product main.cpp)\n"
     'target_link_libraries(product PRIVATE "-framework Lavapipe")'
 )
+# The same name through the compiler driver, which expands the forwarded form
+# to the two linker arguments.
+LAVAPIPE_FORWARDED_LINK = (
+    "add_executable(product main.cpp)\n"
+    'target_link_libraries(product PRIVATE "-Wl,-framework,Lavapipe")'
+)
 # The Simulator runtime, which reaches its Vulkan provider through the static
 # renderer as the product does.
 PROVIDER_PREFIX = "Simulator Vulkan provider in a UML_APPLE_PLATFORM="
@@ -207,6 +213,13 @@ PROVIDER_KOSMICKRISP = (
     "target_link_libraries(KernariumRuntime PRIVATE "
     "${CMAKE_SOURCE_DIR}/hardware/Frameworks/KosmicKrisp.framework/"
     "KosmicKrisp)"
+)
+PROVIDER_KOSMICKRISP_NAME = (
+    'target_link_libraries(KernariumRuntime PRIVATE "-framework KosmicKrisp")'
+)
+PROVIDER_KOSMICKRISP_FORWARDED = (
+    'target_link_libraries(KernariumRuntime PRIVATE '
+    '"-Wl,-framework,KosmicKrisp")'
 )
 
 
@@ -690,6 +703,10 @@ def main() -> int:
                 "macos", [LAVAPIPE_NAME_LINK], (),
                 "product links -framework Lavapipe",
             ),
+            "software-lavapipe-forwarded-macos": (
+                "macos", [LAVAPIPE_FORWARDED_LINK], (),
+                "product links -Wl,-framework,Lavapipe",
+            ),
         }
         # The Simulator runtime's Vulkan provider is lavapipe: the rule holds
         # for the KernariumRuntime target of a configuration that builds it.
@@ -706,6 +723,20 @@ def main() -> int:
                 PROVIDER_CACHE,
                 ("KernariumRuntime links ",
                  "/hardware/Frameworks/KosmicKrisp.framework/KosmicKrisp"),
+            ),
+            "provider-kosmickrisp-name-simulator": (
+                "ios-simulator",
+                [PROVIDER_RENDERER, PROVIDER_RUNTIME, PROVIDER_RUNTIME_EDGE,
+                 PROVIDER_KOSMICKRISP_NAME],
+                PROVIDER_CACHE,
+                "KernariumRuntime links -framework KosmicKrisp",
+            ),
+            "provider-kosmickrisp-forwarded-simulator": (
+                "ios-simulator",
+                [PROVIDER_RENDERER, PROVIDER_RUNTIME, PROVIDER_RUNTIME_EDGE,
+                 PROVIDER_KOSMICKRISP_FORWARDED],
+                PROVIDER_CACHE,
+                "KernariumRuntime links -Wl,-framework,KosmicKrisp",
             ),
             "provider-no-edge-simulator": (
                 "ios-simulator", [PROVIDER_RENDERER, PROVIDER_RUNTIME],

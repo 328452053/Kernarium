@@ -377,6 +377,21 @@ if(NOT APPLE_PLATFORM STREQUAL "ios-simulator" AND
         "UML_APPLE_PLATFORM=${APPLE_PLATFORM} configuration: cache "
         "UML_GPU_SOFTWARE_RENDERER is ${GPU_SOFTWARE_RENDERER_CACHE}")
 endif()
+# Whether a link fragment names a framework by name: -framework X, also the
+# weak, needed and reexport forms, and the compiler driver's forwarding of any
+# of them (-Wl,-framework,X, which the driver expands to the two linker
+# arguments).
+function(uml_fragment_names_framework_by_name FRAGMENT NAME RESULT)
+    string(REPLACE "-Wl," " " NORMALIZED "${FRAGMENT}")
+    string(REPLACE "," " " NORMALIZED "${NORMALIZED}")
+    if(NORMALIZED MATCHES
+       "(^| )-(weak_|needed_|reexport_)?framework +${NAME}( |$)")
+        set(${RESULT} TRUE PARENT_SCOPE)
+    else()
+        set(${RESULT} FALSE PARENT_SCOPE)
+    endif()
+endfunction()
+
 function(uml_audit_simulator_only_software_renderer TARGET_NAME TARGET_JSON)
     set(PREFIX
         "Simulator-only software GPU renderer in a UML_APPLE_PLATFORM=${APPLE_PLATFORM} configuration:")
@@ -425,8 +440,9 @@ function(uml_audit_simulator_only_software_renderer TARGET_NAME TARGET_JSON)
             link commandFragments ${FRAGMENT_INDEX} fragment)
         # lavapipe, wherever it comes from: its framework by path or by
         # name, or the driver library itself.
+        uml_fragment_names_framework_by_name("${FRAGMENT}" Lavapipe LAVAPIPE_BY_NAME)
         if(FRAGMENT MATCHES "Lavapipe\\.framework/Lavapipe" OR
-           FRAGMENT MATCHES "-framework[ ]+Lavapipe" OR
+           LAVAPIPE_BY_NAME OR
            FRAGMENT MATCHES "libvulkan_lvp")
             message(FATAL_ERROR
                 "${PREFIX} ${TARGET_NAME} links ${FRAGMENT}")
@@ -469,7 +485,8 @@ function(uml_audit_simulator_vulkan_provider)
         endif()
         string(JSON FRAGMENT GET "${RUNTIME_JSON}"
             link commandFragments ${FRAGMENT_INDEX} fragment)
-        if(FRAGMENT MATCHES "KosmicKrisp\\.framework")
+        uml_fragment_names_framework_by_name("${FRAGMENT}" KosmicKrisp KOSMICKRISP_BY_NAME)
+        if(FRAGMENT MATCHES "KosmicKrisp\\.framework" OR KOSMICKRISP_BY_NAME)
             message(FATAL_ERROR
                 "${PREFIX} KernariumRuntime links ${FRAGMENT}")
         endif()
