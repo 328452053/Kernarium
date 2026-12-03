@@ -2,6 +2,7 @@
 
 import Darwin
 import Foundation
+import GuestHostCore
 
 /// What a file is, once its links are followed.
 struct FileFacts: Equatable, Sendable {
@@ -52,6 +53,16 @@ struct SnapshotFileOperations: Sendable {
     var isExcludedFromBackup: @Sendable (_ url: URL) throws -> Bool? = { url in
         try URL(fileURLWithPath: url.path, isDirectory: true).resourceValues(forKeys: [.isExcludedFromBackupKey])
             .isExcludedFromBackup
+    }
+    /// The bytes a write can use on the volume `url` is on, or will be on while
+    /// it is not made yet (`HostStorage.freeBytes`); zero where the volume
+    /// cannot be read. Set Up checks the reserve through it.
+    var freeBytes: @Sendable (_ url: URL) -> UInt64 = { url in
+        var probe = url
+        while !FileManager.default.fileExists(atPath: probe.path), probe.path != "/" {
+            probe.deleteLastPathComponent()
+        }
+        return HostStorage.freeBytes(on: probe)
     }
     /// Renames `source` to the absent `destination`; a destination that exists
     /// is `EEXIST` and stays as it is. The key store's files appear whole under

@@ -314,6 +314,14 @@ public struct TwoDiskStorage: GuestStorage {
         // creation that has not been allowed to begin.
         try requireSetUpAbsence()
         try requireCreationPermitted()
+        // The reserve is looked at last, over a folder that is known to be
+        // empty: what the sheet checked is older than this call, and a
+        // refusal over the folder enables Create at any space, so a Try Again
+        // that finds the folder empty now is a fresh guest the sheet never
+        // measured. Repair and Erase ask for no room.
+        guard snapshotIO.freeBytes(locations.directory) >= createRequirementBytes else {
+            throw StorageError.notEnoughSpace(neededBytes: createRequirementBytes)
+        }
         try FileManager.default.createDirectory(at: locations.directory, withIntermediateDirectories: true)
         try files.apply(InstanceDecision(.create, "A new guest."), release: release)
         var created = guest.erased

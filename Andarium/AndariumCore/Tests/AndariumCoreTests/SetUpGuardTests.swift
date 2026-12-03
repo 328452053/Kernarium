@@ -374,6 +374,69 @@ struct SetUpGuardTests {
         #expect(settledBackupFlag(of: storage.locations.settings, to: !included))
     }
 
+    // MARK: the reserve, once the folder is known to be empty
+
+    private static var reserve: UInt64 { Limits.firstStartReserveBytes }
+
+    /// Create asks for room after the folder has been looked at: a fresh guest
+    /// below the reserve is refused with nothing written.
+    @Test func aFreshGuestBelowTheReserveIsRefusedAndNothingIsWritten() async throws {
+        var io = SnapshotFileOperations.live
+        io.freeBytes = { _ in Self.reserve - 1 }
+        let (storage, root) = try makeStorage(io: io)
+        defer { try? FileManager.default.removeItem(at: root) }
+        await #expect(throws: StorageError.notEnoughSpace(neededBytes: Self.reserve)) {
+            try await storage.create(Guest.fresh(on: host))
+        }
+        #expect(!FileManager.default.fileExists(atPath: storage.locations.directory.path))
+    }
+
+    @Test func aFreshGuestAtTheReserveIsCreated() async throws {
+        var io = SnapshotFileOperations.live
+        io.freeBytes = { _ in Self.reserve }
+        let (storage, root) = try makeStorage(io: io)
+        defer { try? FileManager.default.removeItem(at: root) }
+        _ = try await storage.create(Guest.fresh(on: host))
+        #expect(try storage.load() != nil)
+    }
+
+    /// The sheet enables Create over a refusal at any space. A folder that was
+    /// unreadable and reads empty at Try Again is a fresh guest, which the
+    /// reserve gates after all.
+    @Test func tryAgainOverAFolderThatReadsEmptyNowStillAsksForRoom() async throws {
+        let readable = Box(false)
+        var io = SnapshotFileOperations.live
+        let live = io.list
+        io.list = { directory in
+            if !readable.value { throw POSIXError(.EIO) }
+            return try live(directory)
+        }
+        io.freeBytes = { _ in Self.reserve - 1 }
+        let (storage, root) = try makeStorage(io: io)
+        defer { try? FileManager.default.removeItem(at: root) }
+        await #expect(throws: StorageError.setUpRefused(.unreadableFolder)) { try await storage.create(Guest.fresh(on: host)) }
+        readable.value = true
+        await #expect(throws: StorageError.notEnoughSpace(neededBytes: Self.reserve)) {
+            try await storage.create(Guest.fresh(on: host))
+        }
+        #expect(!FileManager.default.fileExists(atPath: storage.locations.directory.path))
+    }
+
+    /// What is already there is the refusal with a way on, at any space; Repair
+    /// and Erase ask for no room.
+    @Test func existingStorageStaysReachableBelowTheReserve() async throws {
+        var io = SnapshotFileOperations.live
+        io.freeBytes = { _ in 0 }
+        let (storage, root) = try makeStorage(io: io)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try seed(storage, "data.img", "android data")
+        await #expect(throws: StorageError.setUpRefused(.incompleteStorage)) { try await storage.create(Guest.fresh(on: host)) }
+        try storage.repairSettings(Guest.fresh(on: host))
+        #expect(try storage.load() != nil)
+        try await storage.erase { _ in }
+        #expect(try storage.load() == nil)
+    }
+
     // MARK: Repair sizes the disk the listing found
 
     private static let gib: UInt64 = 1 << 30
