@@ -933,6 +933,9 @@
         }
       }
     },
+    "%lld open to other devices" : {
+
+    },
     "%lld percent" : {
       "localizations" : {
         "ja" : {
@@ -1373,6 +1376,9 @@
         }
       }
     },
+    "A web server in Android" : {
+
+    },
     "Accessibility" : {
       "localizations" : {
         "ja" : {
@@ -1462,6 +1468,9 @@
         }
       }
     },
+    "Add" : {
+
+    },
     "Add a name" : {
       "localizations" : {
         "ja" : {
@@ -1483,6 +1492,9 @@
           }
         }
       }
+    },
+    "Add Port Forward" : {
+
     },
     "Add to Home Screen" : {
       "localizations" : {
@@ -1527,6 +1539,12 @@
           }
         }
       }
+    },
+    "Address" : {
+
+    },
+    "After you apply, other devices can reach this port in Android from any network this device is on, including VPN and Personal Hotspot." : {
+
     },
     "All its data and its %lld snapshots are deleted. This can’t be undone." : {
       "localizations" : {
@@ -3106,6 +3124,9 @@
         }
       }
     },
+    "answers on port 8080" : {
+
+    },
     "App" : {
       "localizations" : {
         "ja" : {
@@ -3217,6 +3238,18 @@
           }
         }
       }
+    },
+    "Apply" : {
+
+    },
+    "Apply Changes" : {
+
+    },
+    "Apply changes?" : {
+
+    },
+    "Applying changes ends open connections." : {
+
     },
     "Approximate location" : {
       "localizations" : {
@@ -4202,6 +4235,12 @@
         }
       }
     },
+    "Copy %@" : {
+
+    },
+    "Copy Address" : {
+
+    },
     "Copy command" : {
       "localizations" : {
         "ja" : {
@@ -4710,6 +4749,9 @@
         }
       }
     },
+    "Delete Port Forward" : {
+
+    },
     "Delete snapshot…" : {
       "localizations" : {
         "ja" : {
@@ -5017,6 +5059,9 @@
           }
         }
       }
+    },
+    "Discard Changes" : {
+
     },
     "Dismiss" : {
       "comment" : "A button that closes a notice; VoiceOver reads it too.",
@@ -5531,6 +5576,9 @@
           }
         }
       }
+    },
+    "For example" : {
+
     },
     "For old apps that crash: Android runs the app more like older versions did." : {
       "comment" : "The first paragraph of the Old app compatibility page's footer: what the feature is for.",
@@ -6673,6 +6721,9 @@
         }
       }
     },
+    "is forwarded to port 8080 in Android" : {
+
+    },
     "It is no longer in the virtual machine." : {
       "localizations" : {
         "ja" : {
@@ -6916,6 +6967,9 @@
           }
         }
       }
+    },
+    "Keep Editing" : {
+
     },
     "Keep Going" : {
       "localizations" : {
@@ -8263,6 +8317,9 @@
         }
       }
     },
+    "Not applied. The forward keeps its previous settings." : {
+
+    },
     "Not confirmed. Send it again to check; it won’t arrive twice." : {
       "localizations" : {
         "ja" : {
@@ -8685,6 +8742,9 @@
         }
       }
     },
+    "On this device: %@" : {
+
+    },
     "Only %@ is free. Free up more space, then resume. %@ needs %@ free to continue." : {
       "localizations" : {
         "ja" : {
@@ -8772,6 +8832,9 @@
           }
         }
       }
+    },
+    "Only apps on this device can connect." : {
+
     },
     "Only Bluetooth Low Energy devices that don’t need pairing." : {
       "localizations" : {
@@ -8950,6 +9013,9 @@
         }
       }
     },
+    "opens 127.0.0.1:8080" : {
+
+    },
     "Opens an app in Android." : {
       "localizations" : {
         "ja" : {
@@ -9061,6 +9127,18 @@
           }
         }
       }
+    },
+    "Other devices can connect" : {
+
+    },
+    "Other devices can connect to forwards with this mark at %@ on Wi-Fi. They can also connect from any other network this device is on, including VPN and Personal Hotspot." : {
+
+    },
+    "Other devices can connect to forwards with this mark from any network this device is on, including VPN and Personal Hotspot." : {
+
+    },
+    "Other devices can reach this port in Android from any network this device is on, including VPN and Personal Hotspot." : {
+
     },
     "Pause Android" : {
       "comment" : "A choice of Home's \"When you leave\": Android pauses while Andarium is out of the foreground.",
@@ -9198,6 +9276,9 @@
         }
       }
     },
+    "Port" : {
+
+    },
     "Port %@ is already in use on this device." : {
       "localizations" : {
         "ja" : {
@@ -9220,6 +9301,48 @@
         }
       },
       "comment" : "The ADB over network port, written as plain digits (5555), never grouped."
+    },
+    "Port 8080 on this device" : {
+
+    },
+    "Port forwarding" : {
+
+    },
+    "Port forwarding is off. Each forward keeps its own setting when you turn it back on." : {
+
+    },
+    "Port forwarding is off. This forward keeps its own setting." : {
+
+    },
+    "Port in Android" : {
+
+    },
+    "Port on this device" : {
+
+    },
+    "portForwarding.on" : {
+      "comment" : "The label of a port forward's own switch on its page.",
+      "extractionState" : "extracted_with_value",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "On"
+          }
+        }
+      }
+    },
+    "portForwarding.turnOff" : {
+      "comment" : "The menu and swipe action of a port forward in the list that switches that forward off.",
+      "extractionState" : "extracted_with_value",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Turn Off"
+          }
+        }
+      }
     },
     "Power" : {
       "localizations" : {
@@ -9419,6 +9542,9 @@
           }
         }
       }
+    },
+    "Protocol" : {
+
     },
     "Reading apps from Android…" : {
       "localizations" : {
@@ -10112,6 +10238,9 @@
         }
       }
     },
+    "Safari on this device" : {
+
+    },
     "Safe area" : {
       "comment" : "A choice of Screen area: the virtual machine's display keeps to the area the system keeps safe, clear of the camera, the rounded corners and the bar at the bottom where the home indicator is.",
       "localizations" : {
@@ -10134,6 +10263,9 @@
           }
         }
       }
+    },
+    "Same" : {
+
     },
     "Save" : {
       "localizations" : {
@@ -14080,6 +14212,9 @@
         }
       }
     },
+    "This device only" : {
+
+    },
     "This device’s settings, such as Screen Time or a profile, do not let apps use Bluetooth, so Andarium cannot share it." : {
       "localizations" : {
         "ja" : {
@@ -15486,6 +15621,9 @@
           }
         }
       }
+    },
+    "Works while Android stays running. Turn on “Other devices can connect” to reach it from a computer too." : {
+
     },
     "You can keep waiting, or stop it. To start again after a stop, close and reopen Andarium." : {
       "comment" : "Text of the slow-start notice on the boot screen: the virtual machine goes on starting behind it, and a stop ends the virtual machine for this launch of the app.",

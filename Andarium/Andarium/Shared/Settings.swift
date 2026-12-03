@@ -29,6 +29,8 @@ struct SessionSettingsSheet: View {
     @State private var oldAppsOpen = false
     /// The Add to Home Screen page is pushed.
     @State private var addToHomeOpen = false
+    /// The Port forwarding page is pushed.
+    @State private var portForwardingOpen = false
 
     init(large: Bool) {
         _detent = State(initialValue: large ? .large : .medium)
@@ -47,7 +49,8 @@ struct SessionSettingsSheet: View {
                     if normalSession { PerformanceSection() }
                     if model.host.supportsPointer { pointer }
                     if let probe = model.inputProbe { inputProbe(probe) }
-                    if normalSession, model.capabilities.adbOverNetwork || model.capabilities.textMessages {
+                    if normalSession,
+                       model.capabilities.adbOverNetwork || model.capabilities.textMessages || model.offersPortForwarding {
                         developer(session)
                     }
                     if normalSession, model.capabilities.bugReport { diagnostics }
@@ -64,6 +67,11 @@ struct SessionSettingsSheet: View {
                     guard model.sessionPreset.oldAppsPage else { return }
                     try? await Task.sleep(for: .milliseconds(400))
                     oldAppsOpen = true
+                }
+                .task {
+                    guard model.sessionPreset.portForwardPage, model.offersPortForwarding else { return }
+                    try? await Task.sleep(for: .milliseconds(400))
+                    portForwardingOpen = true
                 }
                 .task {
                     guard model.sessionPreset.addToHomePage, model.hostOffersAddToHomeScreen else { return }
@@ -86,6 +94,7 @@ struct SessionSettingsSheet: View {
                 }
             }
             .navigationDestination(isPresented: $oldAppsOpen) { OldAppsPage() }
+            .navigationDestination(isPresented: $portForwardingOpen) { PortForwardingPage() }
             .navigationDestination(isPresented: $addToHomeOpen) {
                 AddToHomeScreenPage(query: model.sessionPreset.addToHomeQuery ?? "")
             }
@@ -122,7 +131,9 @@ struct SessionSettingsSheet: View {
         .readFilesBarHeight(into: $filesBarHeight)
         .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { filesBarInset = $0 }
         .animation(.snappy, value: model.fileBrowser?.browsing)
-        .interactiveDismissDisabled(model.fileBrowser?.running == true)
+        // A running transfer would end with the sheet, and so would a forward's
+        // draft that is not applied.
+        .interactiveDismissDisabled(model.fileBrowser?.running == true || model.session.portForwarding.draftPending)
         .confirmationDialog("Stop the transfer?", isPresented: $confirmingStop, titleVisibility: .visible) {
             Button("Stop and Close", role: .destructive) {
                 model.fileBrowser?.closeTransfer()
@@ -339,14 +350,15 @@ struct SessionSettingsSheet: View {
     // MARK: Developer
 
     /// ADB over network with its footer, and, as a group of its own under that
-    /// footer, the entrance to the text message bar, so the footer describes
-    /// the toggle alone.
+    /// footer, the entrances to port forwarding and the text message bar, so
+    /// the footer describes the toggle alone.
     @ViewBuilder
     private func developer(_ session: SessionState) -> some View {
         if model.capabilities.adbOverNetwork { adbOverNetwork(session) }
-        if model.offersTextMessage {
+        if model.offersPortForwarding || model.offersTextMessage {
             Section {
-                textMessageRow
+                if model.offersPortForwarding { PortForwardingRow { portForwardingOpen = true } }
+                if model.offersTextMessage { textMessageRow }
             } header: {
                 // The group stands alone only where there is no ADB section above it.
                 if !model.capabilities.adbOverNetwork { Text("Developer") }

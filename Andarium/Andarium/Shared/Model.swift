@@ -44,6 +44,11 @@ struct SessionPreset: Equatable {
     var addToHomeGuide: String?
     /// The text the Add to Home Screen page's search starts with (the preview).
     var addToHomeQuery: String?
+    /// Settings opens on the Port forwarding page (the preview), on the page of
+    /// the forward at this index when one is stated, or on the add sheet.
+    var portForwardPage = false
+    var portForwardOpen: Int?
+    var portForwardAdd = false
     var powerMenu = false
     var leftEdge = false
     var guestScreen: GuestScreen = .home
@@ -80,6 +85,8 @@ final class SessionState {
     var storageReady: Bool?
     /// What the session knows of Old app compatibility (`OldApps.swift`).
     let oldApps = OldAppsState()
+    /// What the session knows of port forwarding (`PortForwarding.swift`).
+    let portForwarding = PortForwardingState()
     var showStats = false
     var readout = Readout()
     /// The side keys are open. The session owns it because a touch on the
@@ -1422,6 +1429,7 @@ final class AppModel {
                 if applicationActive {
                     reopenAdbListenerIfLost()
                     androidAppsApplicationBecameActive()
+                    portForwardingBecameActive()
                 }
             }
         }
@@ -1563,6 +1571,7 @@ final class AppModel {
         didSet {
             oldValue?.setWanted(false)
             networkWatcher?.changed = { [weak self] in self?.networkWatcherChanged() }
+            networkWatcher?.reported = { [weak self] in self?.portForwardingPathReported() }
             refreshNetworkWatch()
         }
     }
@@ -2606,6 +2615,13 @@ final class AppModel {
     /// probe session plays in place of the runtime's (`ScriptedAndroidApps`).
     @ObservationIgnored
     var scriptedAndroidApps: (any AndroidAppsSource)?
+    /// The port forwarding a preview or a UI test's probe session plays in
+    /// place of the runtime's (`ScriptedPortForwarding`).
+    @ObservationIgnored
+    var scriptedPortForwarding: ScriptedPortForwarding?
+    /// The runtime's check at the latest return to the front, which a test waits for.
+    @ObservationIgnored
+    var portForwardingCheck: Task<Void, Never>?
     /// The iPad-app host a test plays in place of this process's
     /// (`padAppHost`).
     @ObservationIgnored
@@ -2688,6 +2704,9 @@ final class AppModel {
                 // "Start without root" is the person's answer to a stopped start.
                 if withoutRoot, current.root.attention == .stoppedStart { guest?.root.attention = nil }
             }
+            // The runtime holds the stored forwards from the start, so they are
+            // installed with the network (`PortForwardingSource`).
+            handPortForwardsToRuntime()
             if let driver, var begun = guest {
                 // The choices are written before the runtime is handed the
                 // start. A start with root whose write failed begins without
@@ -2756,6 +2775,8 @@ final class AppModel {
         // A request to open an Android app that started this boot opens now,
         // and the app list is brought up to date once the guest has settled.
         androidAppsBootFinished(recovery: kind == .recovery)
+        // The forwards bound with the network: what each does is read now.
+        refreshPortForwarding()
     }
 
     func powerOff() {

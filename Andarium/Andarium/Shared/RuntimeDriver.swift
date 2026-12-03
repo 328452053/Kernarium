@@ -335,6 +335,9 @@ protocol RuntimeDriver: AnyObject, OldAppsSource, AndroidAppsSource {
     /// The guest's shell, for the short questions about the Magisk app; nil
     /// when there is none to ask.
     var guestShell: (any GuestShell)? { get }
+    /// The runtime's port forwarding; nil where the driver carries none, and
+    /// Settings then offers none.
+    var portForwarding: (any PortForwardingSource)? { get }
 }
 
 extension RuntimeDriver {
@@ -359,6 +362,7 @@ extension RuntimeDriver {
     var rootApkURL: URL? { nil }
     func installRootApp() async throws { throw CancellationError() }
     var guestShell: (any GuestShell)? { nil }
+    var portForwarding: (any PortForwardingSource)? { nil }
     func currentSessionRecord() -> SessionRecord? { nil }
     func retireRunRecord() {}
     var retiredAnEarlierRun: Bool { false }

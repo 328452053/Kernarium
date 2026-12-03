@@ -188,7 +188,7 @@ struct AppEntry {
         "settings-stats": "stats",
         "settings-side-keys": "sideKeys",
         "settings-feedback": "diagnostics",
-        "settings-text-message": "developer",
+        "settings-text-message": "developer", "settings-port-forwarding": "developer",
         "settings-adb": "developer", "settings-adb-no-address": "developer", "settings-adb-off": "developer",
         "settings-accessibility": "accessibility",
         "settings-performance": "stats", "settings-performance-menu": "stats", "settings-performance-off": "stats",
@@ -559,7 +559,8 @@ struct AppEntry {
              "install-part-too-large", "install-legacy-hint", "install-legacy-hint-data",
              "settings-old-apps", "settings-old-apps-page", "settings-old-apps-turn-on", "settings-old-apps-turn-on-open",
              "settings-old-apps-turn-off", "settings-old-apps-refused", "settings-old-apps-empty",
-             "settings-old-apps-failed", "settings-old-apps-loading":
+             "settings-old-apps-failed", "settings-old-apps-loading",
+             "settings-port-forwarding", "settings-port-forwarding-page":
             let session = model.session
             switch screen {
             case "settings-adb":
@@ -579,15 +580,23 @@ struct AppEntry {
                 break
             }
             Self.playOldApps(screen: screen, in: model, play: play)
+            Self.playPortForwarding(screen: screen, in: model)
             // The guest operations play on the full-screen overlay with
             // Settings already gone.
             let operation = Self.operationScreens.contains(screen)
-            model.sessionPreset = SessionPreset(
+            var preset = SessionPreset(
                 settings: !operation,
                 settingsLarge: Self.settingsScrolls.keys.contains(screen) || screen == "settings",
                 settingsScroll: Self.settingsScrolls[screen],
                 oldAppsPage: screen.hasPrefix("settings-old-apps-")
             )
+            if screen == "settings-port-forwarding-page" {
+                let defaults = UserDefaults.standard
+                preset.portForwardPage = true
+                preset.portForwardOpen = defaults.string(forKey: "portForwardOpen").flatMap { Int($0) }
+                preset.portForwardAdd = defaults.bool(forKey: "portForwardAdd")
+            }
+            model.sessionPreset = preset
             model.phase = .running(.normal)
             // The real operation lasts a few seconds, too short for a
             // screenshot to catch: hold its overlay part way unless `-play`.
@@ -687,6 +696,42 @@ struct AppEntry {
         default:
             state.apply(.apps(ScriptedOldApps.sampleApps))
         }
+    }
+
+    /// Port forwarding's screens: the forwards the runtime plays and how it
+    /// answers. `-portForwardSample` picks the forwards (`sample`, with a port
+    /// another app holds, `healthy`, `none`, `many` for the limit), and the
+    /// other launch arguments change one thing each: `-portForwardAllOff`,
+    /// `-portForwardNoWifi`, `-portForwardBusyPorts 2222,8090`,
+    /// `-portForwardNotAllowedPorts 80`, `-portForwardExpire`.
+    @MainActor
+    private static func playPortForwarding(screen: String, in model: AppModel) {
+        guard screen.hasPrefix("settings-port-forwarding") else { return }
+        let defaults = UserDefaults.standard
+        let sample = defaults.string(forKey: "portForwardSample") ?? "sample"
+        var forwards: [PortForward]
+        switch sample {
+        case "none": forwards = []
+        case "many":
+            forwards = (0..<PortForwardLimits.maximumForwards).map { index in
+                PortForward(name: "Server \(index + 1)", androidPort: 9000 + index, otherDevices: index % 3 == 0)
+            }
+        default: forwards = ScriptedPortForwarding.sampleForwards
+        }
+        let allOn = !defaults.bool(forKey: "portForwardAllOff")
+        let scripted = ScriptedPortForwarding(forwards: forwards, allOn: allOn)
+        if sample == "sample" { scripted.busyPorts[2222] = .tcp }
+        func ports(_ key: String) -> [Int] {
+            (defaults.string(forKey: key) ?? "").split(separator: ",").compactMap { Int($0) }
+        }
+        for port in ports("portForwardBusyPorts") { scripted.busyPorts[port] = .tcp }
+        scripted.notAllowedPorts = Set(ports("portForwardNotAllowedPorts"))
+        if defaults.bool(forKey: "portForwardNoWifi") { scripted.wifiAddress = nil }
+        if defaults.bool(forKey: "portForwardExpire") { scripted.outcomeOverride = .expired }
+        model.guest?.portForwards = forwards
+        model.guest?.portForwardingOn = allOn
+        model.scriptedPortForwarding = scripted
+        model.refreshPortForwarding()
     }
 
     /// The screens that show a guest operation on the full-screen overlay.

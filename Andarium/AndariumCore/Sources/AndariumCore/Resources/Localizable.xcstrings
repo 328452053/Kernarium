@@ -1,6 +1,32 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "%@ port %@ could not be opened." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ port %2$@ could not be opened."
+          }
+        }
+      }
+    },
+    "%@ port %@ is already in use on this device." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ port %2$@ is already in use on this device."
+          }
+        }
+      }
+    },
+    "%lld not working" : {
+
+    },
+    "%lld on" : {
+
+    },
     "%lld vCPUs" : {
       "localizations" : {
         "en" : {
@@ -651,6 +677,9 @@
         }
       }
     },
+    "Enter a port from 1 to 65535." : {
+
+    },
     "Erase Virtual Machine" : {
       "comment" : "Destructive button of that alert: it erases the virtual machine.",
       "localizations" : {
@@ -784,6 +813,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "安裝時缺少%@"
+          }
+        }
+      }
+    },
+    "iOS does not let apps use %@ port %@." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "iOS does not let apps use %1$@ port %2$@."
           }
         }
       }
@@ -1064,6 +1103,9 @@
         }
       }
     },
+    "None" : {
+
+    },
     "Not Now" : {
       "comment" : "Button that closes the alert and changes nothing.",
       "localizations" : {
@@ -1086,6 +1128,9 @@
           }
         }
       }
+    },
+    "Off" : {
+
     },
     "Opens the sideloading notes on GitHub." : {
       "comment" : "The VoiceOver hint of the How to fix button.",
@@ -1110,6 +1155,9 @@
         }
       }
     },
+    "Other devices get no UDP replies until you allow Local Network for Andarium in Settings." : {
+
+    },
     "Parts may sit under the corners or the bottom bar. Restart Android to try again." : {
       "comment" : "The sentence of the session notice that Android may be partly covered: Android could not be told the screen's corners and the bar at the bottom in this run.",
       "localizations" : {
@@ -1132,6 +1180,12 @@
           }
         }
       }
+    },
+    "Port %@" : {
+
+    },
+    "Port 5555 is reserved for ADB over network." : {
+
     },
     "Repair" : {
       "comment" : "Button of that alert: it keeps the data and writes new settings.",
@@ -1227,6 +1281,52 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%1$@%2$@"
+          }
+        }
+      }
+    },
+    "TCP" : {
+
+    },
+    "TCP %@ → %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "TCP %1$@ → %2$@"
+          }
+        }
+      }
+    },
+    "TCP and UDP" : {
+
+    },
+    "TCP and UDP, port %@ to port %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "TCP and UDP, port %1$@ to port %2$@"
+          }
+        }
+      }
+    },
+    "TCP+UDP %@ → %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "TCP+UDP %1$@ → %2$@"
+          }
+        }
+      }
+    },
+    "TCP, port %@ to port %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "TCP, port %1$@ to port %2$@"
           }
         }
       }
@@ -1732,6 +1832,29 @@
         }
       }
     },
+    "UDP" : {
+
+    },
+    "UDP %@ → %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "UDP %1$@ → %2$@"
+          }
+        }
+      }
+    },
+    "UDP, port %@ to port %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "UDP, port %1$@ to port %2$@"
+          }
+        }
+      }
+    },
     "Virtual machine ended: %@" : {
       "comment" : "The line of the report the end screen offers to copy that says why the run ended. %@ is a clause such as \"it was stopped from the boot screen\".",
       "localizations" : {
@@ -1914,6 +2037,9 @@
         }
       }
     },
+    "Waiting for Android to resume." : {
+
+    },
     "Writing new settings for the virtual machine's data." : {
       "comment" : "Detail line of the busy overlay while Repair writes new settings.",
       "localizations" : {
@@ -1933,6 +2059,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在為虛擬機器的資料寫入新設定。"
+          }
+        }
+      }
+    },
+    "You can have up to 16 forwards." : {
+
+    },
+    "“%@” already forwards UDP to port %@ in Android." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "“%1$@” already forwards UDP to port %2$@ in Android."
+          }
+        }
+      }
+    },
+    "“%@” already uses %@ port %@ on this device." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "“%1$@” already uses %2$@ port %3$@ on this device."
           }
         }
       }

@@ -40,11 +40,11 @@ public struct PortForwardDraft: Equatable, Sendable {
     private var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     /// The port in Android as typed; nil when empty or not a number.
-    var androidPort: Int? { Self.port(androidPortText) }
+    public var androidPort: Int? { Self.port(androidPortText) }
 
     /// The port on this device: the same as Android's when empty; nil when the
     /// text is not a number or the port in Android is missing.
-    var devicePort: Int? {
+    public var devicePort: Int? {
         devicePortText.trimmingCharacters(in: .whitespaces).isEmpty ? androidPort : Self.port(devicePortText)
     }
 
