@@ -298,6 +298,8 @@ private func unlock(_ directory: URL) throws {
         try await broken({ $0[32] ^= 1 }, expecting: .fileDamaged)
         try await broken({ $0[50] ^= 1 }, expecting: .fileDamaged)
         try await broken({ $0 = Data($0.prefix(KeyFileHeader.prefixLength + 16 + 31)) }, expecting: .fileDamaged)
+        // Cut exactly where the header ends: no ciphertext, so no owner check for a file nothing can open.
+        try await broken({ $0 = Data($0.prefix(KeyFileHeader.prefixLength + 16 + 32)) }, expecting: .fileDamaged)
         try await broken({ $0 = Data() }, expecting: .fileDamaged)
         try await broken({ $0 += Data(count: KeyStoreName.keyFileLimit) }, expecting: .fileDamaged)
     }

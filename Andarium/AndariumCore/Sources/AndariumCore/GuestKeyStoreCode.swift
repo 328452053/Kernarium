@@ -80,6 +80,8 @@ extension GuestKeyStore {
             header.keyID == KeyStoreHex.decode(Self.keyID(ofTag: role.tag)),
             header.publicKeyDigest.map(KeyStoreHex.encode) == role.publicKeySHA256
         else { return problem(.fileDamaged) }
+        // A file that stops where its header does holds nothing the key could open.
+        guard file.count > header.length else { return problem(.fileDamaged) }
         return (nil, Data(file.dropFirst(header.length)), Data(file.prefix(header.length)), role.tag)
     }
 
