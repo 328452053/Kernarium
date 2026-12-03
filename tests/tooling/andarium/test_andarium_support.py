@@ -95,8 +95,8 @@ class SettingsTests(unittest.TestCase):
         self
     ) -> None:
         for keywords in (
-            {"start": "auto"}, {"memory_mib": 512}, {"memory_mib": 8192},
-            {"memory_mib": 1500}, {"cpus": 0}, {"host_port": 80},
+            {"start": "auto"}, {"memory_mib": 512},
+            {"cpus": 0}, {"host_port": 80},
             {"host_port": 65535},
             {"extra": {"PATH": "/usr/bin"}},
             {"extra": {"KERNARIUM_ANDROID_ADB_AUTH": "1"}},
@@ -105,6 +105,18 @@ class SettingsTests(unittest.TestCase):
             with self.subTest(keywords=keywords):
                 with self.assertRaises(andarium.AndariumError):
                     settings(**keywords)
+
+    def test_memory_requests_use_the_absolute_ceiling_and_step(self) -> None:
+        for mib in (1024, 9152, 1048576):
+            with self.subTest(mib=mib):
+                self.assertEqual(
+                    settings(memory_mib=mib)["KERNARIUM_GUEST_MEMORY_MIB"],
+                    str(mib),
+                )
+        for mib in (1048640, 9153):
+            with self.subTest(mib=mib):
+                with self.assertRaises(andarium.AndariumError):
+                    settings(memory_mib=mib)
 
     def test_the_forward_port_comes_from_the_guest_slot(self) -> None:
         self.assertEqual(
