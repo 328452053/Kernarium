@@ -97,8 +97,10 @@ void *uml_mesa_gallium_fixture(void)
 EOF
 cat >"$TEST_ROOT/virgl.c" <<'EOF'
 extern void *vkGetInstanceProcAddr(void *, const char *);
+extern void kk_set_device_memory_pool(const void *);
 void *uml_direct_vulkan_provider(void)
 {
+    kk_set_device_memory_pool(0);
     return vkGetInstanceProcAddr(0, "vkCreateInstance");
 }
 EOF
@@ -521,8 +523,10 @@ expect_framework_rejection \
 cat >"$TEST_ROOT/virgl-loader.c" <<'EOF'
 #include <dlfcn.h>
 extern void *vkGetInstanceProcAddr(void *, const char *);
+extern void kk_set_device_memory_pool(const void *);
 void *uml_direct_vulkan_provider(void)
 {
+    kk_set_device_memory_pool(0);
     (void)dlsym(dlopen("libvulkan.dylib", RTLD_NOW), "vkCreateInstance");
     return vkGetInstanceProcAddr(0, "vkCreateInstance");
 }
@@ -534,6 +538,22 @@ copy_fixture "$CASE_PREFIX"
 rm "$CASE_PREFIX/lib/libvirglrenderer.a"
 xcrun ar rcs "$CASE_PREFIX/lib/libvirglrenderer.a" "$TEST_ROOT/virgl-loader.o"
 expect_cmake_diagnostic "libvirglrenderer.a contains a dynamic-loader fallback" \
+	verify "$CASE_PREFIX"
+# A renderer built without the KosmicKrisp memory hooks.
+cat >"$TEST_ROOT/virgl-no-pool.c" <<'EOF'
+extern void *vkGetInstanceProcAddr(void *, const char *);
+void *uml_direct_vulkan_provider(void)
+{
+    return vkGetInstanceProcAddr(0, "vkCreateInstance");
+}
+EOF
+xcrun --sdk macosx clang -arch arm64 -mmacosx-version-min=27.0 \
+	-c "$TEST_ROOT/virgl-no-pool.c" -o "$TEST_ROOT/virgl-no-pool.o"
+CASE_PREFIX="$TEST_ROOT/renderer-no-pool"
+copy_fixture "$CASE_PREFIX"
+rm "$CASE_PREFIX/lib/libvirglrenderer.a"
+xcrun ar rcs "$CASE_PREFIX/lib/libvirglrenderer.a" "$TEST_ROOT/virgl-no-pool.o"
+expect_cmake_diagnostic "libvirglrenderer.a does not set KosmicKrisp's device memory pool" \
 	verify "$CASE_PREFIX"
 cat >"$TEST_ROOT/epoxy-loader.c" <<'EOF'
 #include <dlfcn.h>

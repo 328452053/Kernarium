@@ -311,6 +311,13 @@ foreach(_archive IN LISTS _static_archives)
             message(FATAL_ERROR
                 "${_archive} contains a dynamic-loader fallback")
         endif()
+        # KosmicKrisp bounds a guest's device memory by the pool Venus hands
+        # it; a renderer built without that call leaves the guest unbounded.
+        if(NOT _software AND NOT _archive_undefined_symbols MATCHES
+           "(^|\n)_kk_set_device_memory_pool(\n|$)")
+            message(FATAL_ERROR
+                "${_archive} does not set KosmicKrisp's device memory pool")
+        endif()
         string(REGEX REPLACE
             "[^\n]*_vkGetInstanceProcAddr[^\n]*(\n|$)" ""
             _unexpected_provider_symbols "${_archive_undefined_symbols}")

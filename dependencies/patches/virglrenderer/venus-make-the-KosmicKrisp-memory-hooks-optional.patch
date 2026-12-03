@@ -4,11 +4,24 @@ Date: Thu, 3 Dec 2026 07:35:50 +0900
 Subject: [PATCH] venus: make the KosmicKrisp memory hooks optional
 
 ---
+ config.h.meson           |  1 +
  meson.build              |  3 +++
  meson_options.txt        |  7 +++++++
  src/venus/vkr_renderer.c | 30 +++++++++++++++++++++++++++++-
- 3 files changed, 39 insertions(+), 1 deletion(-)
+ 4 files changed, 40 insertions(+), 1 deletion(-)
 
+diff --git a/config.h.meson b/config.h.meson
+index 8c02e34bc704dd289b84839ccbe39b496950cabe..3c01b90f77e1662143771e18ee15374691fae014 100644
+--- a/config.h.meson
++++ b/config.h.meson
+@@ -38,6 +38,7 @@
+ #mesondefine ENABLE_VENUS
+ #mesondefine ENABLE_VULKAN_DLOAD
+ #mesondefine ENABLE_VULKAN_PRELOAD
++#mesondefine ENABLE_VENUS_KOSMICKRISP_HOOKS
+ #mesondefine ENABLE_GBM
+ #mesondefine ENABLE_DRM
+ #mesondefine ENABLE_DRM_MSM
 diff --git a/meson.build b/meson.build
 index eadee665f738b0f76fc4cecd50917327ae8a9a5d..82b5e899ec89d153c86e13b4b3c21e0e5001fae8 100644
 --- a/meson.build
