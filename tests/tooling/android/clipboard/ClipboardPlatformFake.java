@@ -242,7 +242,8 @@ final class ClipboardPlatformFake {
         volatile String closedBy;
         volatile int closes;
         volatile int ioAfterClose;
-        volatile int writesAfterShutdown;
+        volatile boolean peerGone;
+        volatile int brokenPipeWrites;
         volatile Thread reader;
         volatile int firstReadTimeout = Integer.MIN_VALUE;
 
@@ -284,8 +285,8 @@ final class ClipboardPlatformFake {
     }
     public static final class OsConstants {
         public static final int AF_UNIX = 1, SOCK_STREAM = 2, SOCK_CLOEXEC = 4, SOCK_NONBLOCK = 8;
-        public static final int SHUT_RDWR = 2, MSG_NOSIGNAL = 4, POLLIN = 1, POLLOUT = 2;
-        public static final int EAGAIN = 11, EINTR = 4;
+        public static final int SHUT_RDWR = 2, POLLIN = 1, POLLOUT = 2;
+        public static final int EAGAIN = 11, EINTR = 4, EPIPE = 32;
     }
     public static final class ErrnoException extends Exception {
         public final int errno;
@@ -359,16 +360,15 @@ final class ClipboardPlatformFake {
                 return got;
             }
         }
-        public static int sendto(FileDescriptor fd, byte[] bytes, int offset, int count, int flags, Object address)
-                throws IOException {
+        public static int write(FileDescriptor fd, byte[] bytes, int offset, int count) throws ErrnoException {
             synchronized (fd) {
                 if (fd.closedBy != null) {
                     ++fd.ioAfterClose;
                     throw new AssertionError("send received a closed descriptor");
                 }
-                if (fd.shut) {
-                    ++fd.writesAfterShutdown;
-                    throw new IOException("shutdown");
+                if (fd.shut || fd.peerGone) {
+                    ++fd.brokenPipeWrites;
+                    throw new ErrnoException(OsConstants.EPIPE);
                 }
                 fd.toHost.write(bytes, offset, count);
                 return count;

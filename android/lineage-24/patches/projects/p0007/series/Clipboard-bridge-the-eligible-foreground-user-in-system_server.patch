@@ -10,9 +10,9 @@ Subject: [PATCH] Clipboard: bridge the eligible foreground user in
  .../clipboardoverlay/ClipboardListener.java   |   5 +-
  .../server/clipboard/ClipboardService.java    |  70 +-
  .../KernariumClipboardEligibility.java        |  39 +
- .../clipboard/KernariumClipboardMonitor.java  | 857 ++++++++++++++++++
+ .../clipboard/KernariumClipboardMonitor.java  | 859 ++++++++++++++++++
  .../clipboard/KernariumClipboardWire.java     | 195 ++++
- 7 files changed, 1200 insertions(+), 4 deletions(-)
+ 7 files changed, 1202 insertions(+), 4 deletions(-)
  create mode 100644 core/java/android/provider/KernariumClipboardSetup.java
  create mode 100644 services/core/java/com/android/server/clipboard/KernariumClipboardEligibility.java
  create mode 100644 services/core/java/com/android/server/clipboard/KernariumClipboardMonitor.java
@@ -302,10 +302,10 @@ index 0000000000000000000000000000000000000000..c2ace1bff74a719c87a4afc179467d97
 +}
 diff --git a/services/core/java/com/android/server/clipboard/KernariumClipboardMonitor.java b/services/core/java/com/android/server/clipboard/KernariumClipboardMonitor.java
 new file mode 100644
-index 0000000000000000000000000000000000000000..5da454a21193e6c6142841fbcd6e0cc8e900cfc6
+index 0000000000000000000000000000000000000000..5821b7789bff3e08152907180dd794e81c39a4d5
 --- /dev/null
 +++ b/services/core/java/com/android/server/clipboard/KernariumClipboardMonitor.java
-@@ -0,0 +1,857 @@
+@@ -0,0 +1,859 @@
 +// SPDX-License-Identifier: Apache-2.0
 +package com.android.server.clipboard;
 +
@@ -1139,7 +1139,9 @@ index 0000000000000000000000000000000000000000..5da454a21193e6c6142841fbcd6e0cc8
 +                }
 +                int count;
 +                try {
-+                    count = write ? Os.sendto(mFd, data, offset, length, OsConstants.MSG_NOSIGNAL, null)
++                    // ART blocks SIGPIPE before Zygote forks system_server. A broken
++                    // pipe is reported as an ErrnoException on this connection.
++                    count = write ? Os.write(mFd, data, offset, length)
 +                            : Os.read(mFd, data, offset, length);
 +                } catch (ErrnoException e) {
 +                    if (e.errno == OsConstants.EAGAIN || e.errno == OsConstants.EINTR) {

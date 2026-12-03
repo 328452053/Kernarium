@@ -25,7 +25,7 @@ MUTANTS = {
 }
 
 
-MONITOR_SCENARIOS = ("reader", "disconnect", "partial-start", "hook", "setup", "setup-revoked",
+MONITOR_SCENARIOS = ("reader", "disconnect", "broken-pipe", "partial-start", "hook", "setup", "setup-revoked",
                      "release", "coalesced", "off", "on", "switch")
 MONITOR_MUTANTS = {
     "reader-close": ("disconnect", "monitor",

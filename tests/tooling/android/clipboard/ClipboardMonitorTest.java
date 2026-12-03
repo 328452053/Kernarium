@@ -217,13 +217,28 @@ public final class ClipboardMonitorTest {
             } finally {
                 fd.resumeWriter.countDown();
             }
-            rig.waitFor(() -> fd.closes != 0 && (fd.writesAfterShutdown != 0 || fd.ioAfterClose != 0),
+            rig.waitFor(() -> fd.closes != 0 && (fd.brokenPipeWrites != 0 || fd.ioAfterClose != 0),
                     "resumed writer did not finish its pending send");
             check(fd.ioAfterClose == 0, "writer called I/O on a closed descriptor");
             check(closesBeforeWriterResumed == 0 && fd.closes == 1,
                     "descriptor was not closed exactly once after the writer resumed");
         }
         System.out.println("PASS monitor disconnect keeps descriptor alive for the paused writer and closes once");
+    }
+
+    private static void brokenPipe() throws Exception {
+        try (Rig rig = new Rig(true, false)) {
+            rig.connect();
+            FileDescriptor fd = rig.stream;
+            fd.peerGone = true;
+            rig.send(MARK, 1, rig.session, null);
+            rig.waitFor(() -> fd.closes != 0, "broken write did not reset the connection");
+            check(fd.brokenPipeWrites == 1 && fd.closes == 1 && fd.ioAfterClose == 0,
+                    "broken write did not retire its descriptor safely");
+            rig.connect();
+            rig.onlyMark();
+        }
+        System.out.println("PASS monitor resets and reconnects after EPIPE on a stream write");
     }
 
     private static void partialStart() throws Exception {
@@ -435,6 +450,7 @@ public final class ClipboardMonitorTest {
             switch (args[0]) {
                 case "reader" -> reader();
                 case "disconnect" -> disconnect();
+                case "broken-pipe" -> brokenPipe();
                 case "partial-start" -> partialStart();
                 case "hook" -> hook();
                 case "setup" -> setup();
