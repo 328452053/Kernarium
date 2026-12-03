@@ -740,6 +740,11 @@ def plan_start(
     instance: Path,
 ) -> android_instance.Decision:
     """What the instance needs before this release starts on it."""
+    # A folder of a guest locked with the host's keys is refused before
+    # anything is decided, in a dry run too.
+    reason = android_instance.locked_folder(instance)
+    if reason is not None:
+        raise LauncherError(reason)
     data = instance / android_instance.DATA_DISK
     try:
         state = android_instance.read_state(instance)

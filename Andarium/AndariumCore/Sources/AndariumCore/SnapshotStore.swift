@@ -218,10 +218,19 @@ struct SnapshotStore: Sendable {
     /// whole.
     @discardableResult
     func create(name rawName: String, now: Date = Date()) throws -> SnapshotID {
+        try create(id: SnapshotID(), name: rawName, now: now)
+    }
+
+    /// The same, under an id chosen before: a key store's journal names the
+    /// snapshot it will take, so that a rollback deletes that one by its id
+    /// whatever it was renamed to, and no other of the same name.
+    @discardableResult
+    func create(id: SnapshotID, name rawName: String, now: Date = Date()) throws -> SnapshotID {
         guard let name = SnapshotRules.normalizedName(rawName) else { throw SnapshotRefusal.invalidName }
         let inputs = try checkCreate()
         let state = try JSONDecoder().decode(InstanceState.self, from: inputs.instanceBytes)
-        let id = SnapshotID()
+        // A snapshot already under the id is never replaced.
+        if FileManager.default.fileExists(atPath: directory(id).path) { throw POSIXError(.EEXIST) }
         let staging = root.appendingPathComponent(Self.stagingPrefix + id.rawValue, isDirectory: true)
         let gib = Int64(Limits.bytesPerGiB)
         let record = SnapshotRecord(
@@ -286,6 +295,22 @@ struct SnapshotStore: Sendable {
         try io.rename(directory(id), gone)
         try? io.flush(root)
         try? io.remove(gone)
+    }
+
+    /// Removes what a create under `id` made, whatever stage it reached: the
+    /// snapshot, its staging directory (a partial clone included) and a
+    /// removal left half done. What is not there counts as removed; the first
+    /// failure is thrown once the others were tried.
+    func discard(_ id: SnapshotID) throws {
+        var failure: Error?
+        for url in [
+            directory(id), root.appendingPathComponent(Self.stagingPrefix + id.rawValue, isDirectory: true),
+            root.appendingPathComponent(Self.removalPrefix + id.rawValue, isDirectory: true),
+        ] where (try? FileManager.default.attributesOfItem(atPath: url.path)) != nil {
+            do { try io.remove(url) } catch { failure = failure ?? error }
+        }
+        if let failure { throw failure }
+        try? io.flush(root)
     }
 
     /// Renames a snapshot: the write of its record is the commit, and the

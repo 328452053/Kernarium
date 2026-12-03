@@ -208,3 +208,14 @@ uml_add_unit_test(NAME andarium-clipboard-protocol
     COMMAND uml_andarium_clipboard_protocol_tests
         ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/clipboard-golden-frames.txt
     LABELS andarium)
+
+# The key store's wire (android/lineage-24, Andarium/AndariumCore
+# GuestKeyStoreProtocol.swift): the golden file that both ends read, by a reader
+# of its layouts that shares nothing with the codec. The fixture's path is the
+# test's argument, so the file has one copy; the guest's key HALs and bootstrap
+# are built against the same file.
+add_executable(uml_andarium_keystore_protocol_tests keystore_protocol_tests.cpp)
+uml_add_unit_test(NAME andarium-keystore-protocol
+    COMMAND uml_andarium_keystore_protocol_tests
+        ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/keystore-golden.txt
+    LABELS andarium)
