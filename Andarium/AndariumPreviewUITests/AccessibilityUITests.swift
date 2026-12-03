@@ -125,6 +125,7 @@ final class AccessibilityUITests: XCTestCase {
         ("session-location-not-allowed", "location-notice"), ("session-location-services-off", "location-notice"),
         ("session-location-on", "location-notice-on"), ("settings", "Settings"), ("settings-side-keys", "Settings"),
         ("settings-accessibility", "settings-talkback"), ("settings-adb", "Settings"),
+        ("settings-port-forwarding", "settings-port-forwarding"), ("settings-port-forwarding-page", "portForwarding-all"),
         ("settings-adb-no-address", "Settings"),
         ("install-done", ""), ("install-failed", ""), ("space-pause", "space-pause"),
         ("space-pause-running", "space-pause"), ("recovery-open", "side-keys-power"), ("failed", ""), ("failed-memory", ""),
@@ -210,8 +211,14 @@ final class AccessibilityUITests: XCTestCase {
         continueAfterFailure = true
         // The screens of the Bluetooth row run with Bluetooth LE available (`-bluetoothLE on`, as the application's
         // `ANDARIUM_BLUETOOTH_LE=on`): without it Home has no row to audit.
-        let cases = Self.screens.map { ($0.name, $0.ready, $0.name.hasPrefix("home-bluetooth") ? ["-bluetoothLE", "on"] : [String]()) }
+        let cases: [(String, String, [String])] = Self.screens.map { ($0.name, $0.ready, $0.name.hasPrefix("home-bluetooth") ? ["-bluetoothLE", "on"] : [String]()) }
             + [("session", "screen-reader-card", ["-voiceOver", "YES"])]
+            // Port forwarding's other pages: a forward's, the add sheet and the empty page.
+            + [
+                ("settings-port-forwarding-page", "portForward-apply", ["-portForwardOpen", "0"]),
+                ("settings-port-forwarding-page", "portForwardAdd-add", ["-portForwardAdd", "YES"]),
+                ("settings-port-forwarding-page", "portForwarding-empty-add", ["-portForwardSample", "none"]),
+            ]
         for (screen, ready, arguments) in cases {
             let app = XCUIApplication()
             app.launchArguments = previewTestLanguage + ["-screen", screen] + arguments

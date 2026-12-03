@@ -586,7 +586,8 @@ struct AppEntry {
             let operation = Self.operationScreens.contains(screen)
             var preset = SessionPreset(
                 settings: !operation,
-                settingsLarge: Self.settingsScrolls.keys.contains(screen) || screen == "settings",
+                settingsLarge: Self.settingsScrolls.keys.contains(screen) || screen == "settings"
+                    || screen == "settings-port-forwarding-page",
                 settingsScroll: Self.settingsScrolls[screen],
                 oldAppsPage: screen.hasPrefix("settings-old-apps-")
             )
@@ -700,7 +701,8 @@ struct AppEntry {
 
     /// Port forwarding's screens: the forwards the runtime plays and how it
     /// answers. `-portForwardSample` picks the forwards (`sample`, with a port
-    /// another app holds, `healthy`, `none`, `many` for the limit), and the
+    /// another app holds, `healthy`, `private` (none open to other devices),
+    /// `none`, `many` for the limit), and the
     /// other launch arguments change one thing each: `-portForwardAllOff`,
     /// `-portForwardNoWifi`, `-portForwardBusyPorts 2222,8090`,
     /// `-portForwardNotAllowedPorts 80`, `-portForwardExpire`.
@@ -712,6 +714,7 @@ struct AppEntry {
         var forwards: [PortForward]
         switch sample {
         case "none": forwards = []
+        case "private": forwards = ScriptedPortForwarding.sampleForwards.map { $0.with(otherDevices: false) }
         case "many":
             forwards = (0..<PortForwardLimits.maximumForwards).map { index in
                 PortForward(name: "Server \(index + 1)", androidPort: 9000 + index, otherDevices: index % 3 == 0)
