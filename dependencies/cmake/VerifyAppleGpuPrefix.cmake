@@ -312,11 +312,22 @@ foreach(_archive IN LISTS _static_archives)
                 "${_archive} contains a dynamic-loader fallback")
         endif()
         # KosmicKrisp bounds a guest's device memory by the pool Venus hands
-        # it; a renderer built without that call leaves the guest unbounded.
-        if(NOT _software AND NOT _archive_undefined_symbols MATCHES
-           "(^|\n)_kk_set_device_memory_pool(\n|$)")
-            message(FATAL_ERROR
-                "${_archive} does not set KosmicKrisp's device memory pool")
+        # it and accounts for it through five more calls; a renderer built
+        # without one leaves the guest unbounded or unmeasured, and every
+        # test still passes.
+        if(NOT _software)
+            foreach(_hook IN ITEMS
+                    kk_set_device_memory_pool
+                    kk_imported_host_memory_bytes
+                    kk_resident_heap_bytes
+                    kk_freed_memory_bytes
+                    kk_release_idle_cached_memory
+                    kk_wait_for_pool_headroom)
+                if(NOT _archive_undefined_symbols MATCHES "(^|\n)_${_hook}(\n|$)")
+                    message(FATAL_ERROR
+                        "${_archive} does not call KosmicKrisp's ${_hook}")
+                endif()
+            endforeach()
         endif()
         string(REGEX REPLACE
             "[^\n]*_vkGetInstanceProcAddr[^\n]*(\n|$)" ""

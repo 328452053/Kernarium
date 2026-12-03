@@ -98,9 +98,19 @@ EOF
 cat >"$TEST_ROOT/virgl.c" <<'EOF'
 extern void *vkGetInstanceProcAddr(void *, const char *);
 extern void kk_set_device_memory_pool(const void *);
+extern void kk_imported_host_memory_bytes(void);
+extern void kk_resident_heap_bytes(void);
+extern void kk_freed_memory_bytes(void);
+extern void kk_release_idle_cached_memory(void);
+extern void kk_wait_for_pool_headroom(void);
 void *uml_direct_vulkan_provider(void)
 {
     kk_set_device_memory_pool(0);
+    kk_imported_host_memory_bytes();
+    kk_resident_heap_bytes();
+    kk_freed_memory_bytes();
+    kk_release_idle_cached_memory();
+    kk_wait_for_pool_headroom();
     return vkGetInstanceProcAddr(0, "vkCreateInstance");
 }
 EOF
@@ -553,8 +563,36 @@ CASE_PREFIX="$TEST_ROOT/renderer-no-pool"
 copy_fixture "$CASE_PREFIX"
 rm "$CASE_PREFIX/lib/libvirglrenderer.a"
 xcrun ar rcs "$CASE_PREFIX/lib/libvirglrenderer.a" "$TEST_ROOT/virgl-no-pool.o"
-expect_cmake_diagnostic "libvirglrenderer.a does not set KosmicKrisp's device memory pool" \
+expect_cmake_diagnostic "libvirglrenderer.a does not call KosmicKrisp's kk_set_device_memory_pool" \
 	verify "$CASE_PREFIX"
+# A renderer that keeps the pool call and loses one of the five accounting
+# calls: a misspelled guard or a call moved outside it does this, and the pool
+# call alone would pass.
+ACCOUNTING_HOOKS="kk_imported_host_memory_bytes kk_resident_heap_bytes
+kk_freed_memory_bytes kk_release_idle_cached_memory kk_wait_for_pool_headroom"
+for hook in $ACCOUNTING_HOOKS; do
+	{
+		printf '%s\n' 'extern void *vkGetInstanceProcAddr(void *, const char *);'
+		printf '%s\n' 'extern void kk_set_device_memory_pool(const void *);'
+		for other in $ACCOUNTING_HOOKS; do
+			[ "$other" = "$hook" ] || printf 'extern void %s(void);\n' "$other"
+		done
+		printf '%s\n' 'void *uml_direct_vulkan_provider(void)' '{' \
+			'    kk_set_device_memory_pool(0);'
+		for other in $ACCOUNTING_HOOKS; do
+			[ "$other" = "$hook" ] || printf '    %s();\n' "$other"
+		done
+		printf '%s\n' '    return vkGetInstanceProcAddr(0, "vkCreateInstance");' '}'
+	} >"$TEST_ROOT/virgl-without-$hook.c"
+	xcrun --sdk macosx clang -arch arm64 -mmacosx-version-min=27.0 \
+		-c "$TEST_ROOT/virgl-without-$hook.c" -o "$TEST_ROOT/virgl-without-$hook.o"
+	CASE_PREFIX="$TEST_ROOT/renderer-without-$hook"
+	copy_fixture "$CASE_PREFIX"
+	rm "$CASE_PREFIX/lib/libvirglrenderer.a"
+	xcrun ar rcs "$CASE_PREFIX/lib/libvirglrenderer.a" "$TEST_ROOT/virgl-without-$hook.o"
+	expect_cmake_diagnostic "libvirglrenderer.a does not call KosmicKrisp's $hook" \
+		verify "$CASE_PREFIX"
+done
 cat >"$TEST_ROOT/epoxy-loader.c" <<'EOF'
 #include <dlfcn.h>
 void *uml_epoxy_fixture(const char *name)
