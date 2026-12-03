@@ -34,20 +34,48 @@ final class SystemPasteboard: ClipboardPasteboard {
     /// Item zero only: the first item is the copy, and another item's text was never meant for Android.
     func readText() -> ClipboardFrame.Body? {
         let zero = IndexSet(integer: 0)
-        guard let types = pasteboard.types(forItemSet: zero)?.first,
-            let textType = types.first(where: { UTType($0)?.conforms(to: .plainText) == true }),
-            let plain = pasteboard.values(forPasteboardType: textType, inItemSet: zero)?.first.flatMap(Self.text)
-        else { return nil }
-        let html = pasteboard.data(forPasteboardType: UTType.html.identifier, inItemSet: zero)?
-            .first.flatMap { String(data: $0, encoding: .utf8) }
-        // Markup of an item with no text is dropped: the host's rows for an empty copy take it from there.
-        return ClipboardFrame.Body(plain: plain, html: plain.isEmpty ? nil : html)
+        return Self.body(
+            types: pasteboard.types(forItemSet: zero)?.first ?? [],
+            value: { pasteboard.values(forPasteboardType: $0, inItemSet: zero)?.first },
+            html: { pasteboard.data(forPasteboardType: UTType.html.identifier, inItemSet: zero)?.first })
     }
 
-    private static func text(_ value: Any) -> String? {
+    /// The copy of one item from what it offers: its types in the item's order, the value of one of them and the
+    /// item's markup. The markup is read only for a copy with text: an empty copy takes the host's rows for it.
+    static func body(types: [String], value: (String) -> Any?, html: () -> Data?) -> ClipboardFrame.Body? {
+        guard let textType = types.first(where: { UTType($0)?.conforms(to: .plainText) == true }),
+            let plain = value(textType).flatMap({ text($0, declaredAs: textType) })
+        else { return nil }
+        guard !plain.isEmpty else { return ClipboardFrame.Body(plain: plain) }
+        return ClipboardFrame.Body(plain: plain, html: html().flatMap { String(data: $0, encoding: .utf8) })
+    }
+
+    /// A string as it is; data in the encoding its type declares. The UTF-16 types honour a byte-order mark and
+    /// otherwise take their own order: the external representation is big-endian, the plain type is the device's
+    /// own. Any other text type is UTF-8.
+    static func text(_ value: Any, declaredAs type: String) -> String? {
         if let text = value as? String { return text }
-        if let data = value as? Data { return String(data: data, encoding: .utf8) ?? String(data: data, encoding: .utf16) }
-        return nil
+        guard let data = value as? Data else { return nil }
+        switch type {
+        case UTType.utf16ExternalPlainText.identifier: return utf16(data, littleEndianWithoutMark: false)
+        case UTType.utf16PlainText.identifier: return utf16(data, littleEndianWithoutMark: 1.littleEndian == 1)
+        default: return String(data: data, encoding: .utf8)
+        }
+    }
+
+    private static func utf16(_ data: Data, littleEndianWithoutMark: Bool) -> String? {
+        var littleEndian = littleEndianWithoutMark
+        var units = data
+        if data.starts(with: [0xFE, 0xFF]) {
+            littleEndian = false
+            units = Data(data.dropFirst(2))
+        } else if data.starts(with: [0xFF, 0xFE]) {
+            littleEndian = true
+            units = Data(data.dropFirst(2))
+        }
+        // A stray byte is no text: Foundation would read the units before it and drop it.
+        guard units.count.isMultiple(of: 2) else { return nil }
+        return String(data: units, encoding: littleEndian ? .utf16LittleEndian : .utf16BigEndian)
     }
 
     /// One item, the plain text and the HTML if there is one, replacing what was there.

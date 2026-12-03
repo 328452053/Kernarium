@@ -86,6 +86,81 @@ struct ClipboardDeviceTests {
         #expect(device.readText() == ClipboardFrame.Body(plain: "the first item"))
     }
 
+    /// UTF-16 data of `text`: with the byte-order mark of its order when `mark`.
+    private func utf16(_ text: String, bigEndian: Bool, mark: Bool) -> Data {
+        var data = Data(mark ? (bigEndian ? [0xFE, 0xFF] : [0xFF, 0xFE]) : [])
+        for unit in text.utf16 {
+            let pair = [UInt8(unit >> 8), UInt8(unit & 0xFF)]
+            data.append(contentsOf: bigEndian ? pair : pair.reversed())
+        }
+        return data
+    }
+
+    /// What each UTF-16 type holds as its text: a mark decides the order, and with none the external representation
+    /// is big-endian and the plain type is the device's own (little-endian on every supported device).
+    private func utf16Cases(_ text: String) -> [(type: String, data: Data, why: String)] {
+        let external = UTType.utf16ExternalPlainText.identifier
+        let plain = UTType.utf16PlainText.identifier
+        return [
+            (external, utf16(text, bigEndian: true, mark: false), "external, big-endian, no mark"),
+            (external, utf16(text, bigEndian: true, mark: true), "external, big-endian, marked"),
+            (external, utf16(text, bigEndian: false, mark: true), "external, little-endian, marked"),
+            (plain, utf16(text, bigEndian: false, mark: false), "plain, native order, no mark"),
+            (plain, utf16(text, bigEndian: false, mark: true), "plain, little-endian, marked"),
+            (plain, utf16(text, bigEndian: true, mark: true), "plain, big-endian, marked"),
+        ]
+    }
+
+    @Test func dataIsDecodedByTheTypeItDeclares() {
+        // Two NUL-padded Latin letters are valid UTF-8 too: read as such, they would not be the text.
+        for text in ["AB", "Copy \u{e9} \u{20ac} \u{1F600}"] {
+            for found in utf16Cases(text) {
+                let body = SystemPasteboard.body(
+                    types: [found.type], value: { _ in found.data }, html: { nil })
+                #expect(body == ClipboardFrame.Body(plain: text), "\(found.why): \(text)")
+            }
+        }
+        let utf8 = Data("Copy \u{e9} \u{20ac}".utf8)
+        let body = SystemPasteboard.body(
+            types: [UTType.utf8PlainText.identifier], value: { _ in utf8 }, html: { nil })
+        #expect(body == ClipboardFrame.Body(plain: "Copy \u{e9} \u{20ac}"))
+        // A string is the text however its type is named.
+        let string = SystemPasteboard.body(
+            types: [UTType.utf16ExternalPlainText.identifier], value: { _ in "as is" }, html: { nil })
+        #expect(string == ClipboardFrame.Body(plain: "as is"))
+        // Bytes that are not text of the type they declare are no text.
+        let broken = SystemPasteboard.body(
+            types: [UTType.utf16ExternalPlainText.identifier], value: { _ in Data([0x00]) }, html: { nil })
+        #expect(broken == nil)
+    }
+
+    @Test func utf16TextOfItemZeroIsReadWhateverItsByteOrder() throws {
+        let pasteboard = try privatePasteboard()
+        defer { UIPasteboard.remove(withName: pasteboard.name) }
+        let device = SystemPasteboard(pasteboard)
+        let text = "Copy \u{e9} \u{20ac} \u{1F600}"
+        for found in utf16Cases(text) {
+            pasteboard.setItems(
+                [[found.type: found.data], [UTType.utf8PlainText.identifier: "the second item"]], options: [:])
+            #expect(device.readText() == ClipboardFrame.Body(plain: text), "\(found.why)")
+        }
+    }
+
+    @Test func theMarkupOfACopyWithNoTextIsNotFetched() {
+        var fetched = 0
+        let html = { () -> Data? in
+            fetched += 1
+            return Data("<img src=x>".utf8)
+        }
+        let types = [UTType.utf8PlainText.identifier, UTType.html.identifier]
+        let empty = SystemPasteboard.body(types: types, value: { _ in "" }, html: html)
+        #expect(empty == ClipboardFrame.Body(plain: ""))
+        #expect(fetched == 0, "the markup of an empty copy was fetched")
+        let full = SystemPasteboard.body(types: types, value: { _ in "text" }, html: html)
+        #expect(full == ClipboardFrame.Body(plain: "text", html: "<img src=x>"))
+        #expect(fetched == 1)
+    }
+
     // MARK: The Paste control's load
 
     private func provider(text: String? = nil, html: String? = nil) -> NSItemProvider {
