@@ -521,13 +521,20 @@ struct GuestKeyStore: Sendable {
         if case .elsewhere? = reading { elsewhere = true } else { elsewhere = false }
         // K1: which recovery file the code opens. Nothing is written.
         var candidates: [String] = []
-        var lockedBy: InstanceState.KeyStoreRecord?
+        // The disk's record says which store and generation apply: an unlocked one (a re-lock
+        // on a device that does not hold the keys) says nothing, and a locked one is the only
+        // disk this code entry can recover.
+        let lockedBy = try readRecord().keyStore
         if let index {
             guard let entry = index.generations.first else { throw KeyStoreError.damaged(KeyStoreName.indexFile) }
+            // T8b: a record that names another store or generation than the index has no recovery
+            // file here: the code of that index recovers another copy, and nothing is changed.
+            if let locked = lockedBy, locked.store != index.store || locked.generation != entry.generation {
+                throw KeyStoreError.noRecoveryFile
+            }
             candidates = [entry.recoveryFile]
         } else {
-            // The index is missing: the disk's record, which has to be read, says which files apply.
-            lockedBy = try readRecord().keyStore
+            // The index is missing: the record says which files apply.
             if let locked = lockedBy {
                 // A locked record: only its own store and generation.
                 if let tag = KeyStoreName.storeTagHex(locked.store) {

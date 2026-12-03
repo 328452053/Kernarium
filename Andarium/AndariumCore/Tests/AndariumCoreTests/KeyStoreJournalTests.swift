@@ -2087,14 +2087,14 @@ private final class CallLog: @unchecked Sendable {
     static let original = "test.original"
 
     /// The disk as the first app left it, locked, and this app's empty chip over it.
-    private func elsewhereDisk(seed: UInt8 = 1) async throws -> (
+    private func elsewhereDisk(seed: UInt8 = 1, originalSeed: UInt8 = 7) async throws -> (
         world: KeyStoreWorld, originalChip: SoftChipKeys, code: Data, master: Data, oldIndex: KeyStoreIndex
     ) {
         let world = try await KeyStoreWorld.make(seed: seed)
         let originalChip = SoftChipKeys()
         let original = GuestKeyStore(
             locations: world.locations, release: world.fixture.storage.release, bundleID: Self.original,
-            chip: originalChip, entropy: CountingEntropy(seed: 7).entropy)
+            chip: originalChip, entropy: CountingEntropy(seed: originalSeed).entropy)
         try original.lock()
         let index = try #require(readIndex(world.directory, bundleID: Self.original))
         let code = try recoveryCode(world.directory, originalChip, bundleID: Self.original)
@@ -2250,6 +2250,55 @@ private final class CallLog: @unchecked Sendable {
             #expect(opened == master && shown == code)
         }
         #expect(outcomes == [true, false])
+    }
+
+    /// T8b: the disk's record is locked to one store and the key files of another store are in the
+    /// folder. The other store's code recovers another copy, not this disk: nothing is read past
+    /// the record, written or asked of the chip, whether that index is another app's or this one's.
+    @Test(arguments: [true, false]) func aCodeOfAnotherStoreThanTheLockedRecordsRecoversNothing(otherIsAnotherApps: Bool) async throws {
+        let (world, _, _, _, _) = try await elsewhereDisk()
+        defer { world.cleanUp() }
+        let other: KeyStoreWorld
+        let otherCode: Data
+        if otherIsAnotherApps {
+            let disk = try await elsewhereDisk(seed: 2, originalSeed: 8)
+            (other, otherCode) = (disk.world, disk.code)
+        } else {
+            let disk = try await lockedWorld(seed: 2)
+            other = disk.world
+            otherCode = try recoveryCode(other.directory, other.chip)
+        }
+        defer { other.cleanUp() }
+        let mine = try #require(readIndex(world.directory, bundleID: Self.original))
+        let theirs = try #require(readIndex(other.directory, bundleID: otherIsAnotherApps ? Self.original : KeyStoreWorld.bundleID))
+        #expect(theirs.store != mine.store)
+        // The other copy's key files and index come over the folder; the record stays this disk's.
+        for name in names(other.directory) where name == KeyStoreName.indexFile || KeyStoreName.identity(ofFileNamed: name) != nil {
+            let target = world.directory.appendingPathComponent(name)
+            try? FileManager.default.removeItem(at: target)
+            try FileManager.default.copyItem(at: other.directory.appendingPathComponent(name), to: target)
+        }
+        world.kills.reset()
+        let before = KeyStoreSnapshotState(directory: world.directory, chip: world.chip)
+        #expect(throws: KeyStoreError.noRecoveryFile) { try world.store.reseal(code: otherCode) }
+        #expect(KeyStoreSnapshotState(directory: world.directory, chip: world.chip) == before)
+        #expect(!names(world.directory).contains(KeyStoreName.journalFile))
+        #expect(world.chip.calls.isEmpty && world.chip.tagCalls.isEmpty && world.kills.calls.isEmpty)
+    }
+
+    /// The same for the generation: the record names a generation the index's first entry is not.
+    @Test func aCodeForAGenerationOtherThanTheLockedRecordsRecoversNothing() async throws {
+        let (world, _, code, _, _) = try await elsewhereDisk()
+        defer { world.cleanUp() }
+        var record = try #require(try readRecord(world.directory))
+        record.keyStore?.generation += 1
+        try InstanceFiles(directory: world.directory).write(record)
+        world.kills.reset()
+        let before = KeyStoreSnapshotState(directory: world.directory, chip: world.chip)
+        #expect(throws: KeyStoreError.noRecoveryFile) { try world.store.reseal(code: code) }
+        #expect(KeyStoreSnapshotState(directory: world.directory, chip: world.chip) == before)
+        #expect(world.chip.calls.isEmpty && world.chip.tagCalls.isEmpty && world.kills.calls.isEmpty)
+        #expect(!names(world.directory).contains(KeyStoreName.journalFile))
     }
 
     @Test func aWrongCodeOrAnEscrowKeyThatIsNotTheGenerationsChangesNothingAndAsksTheChipForNothing() async throws {
