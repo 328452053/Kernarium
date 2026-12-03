@@ -289,6 +289,85 @@ struct ClipboardSyncTests {
         #expect(rig.sync.host.nextWake != nil)
     }
 
+    // MARK: The guest's suspend
+
+    /// A connected sync with a MARK pending: the app is in front, the link is open, and the guest has not echoed.
+    private func markPending() -> SyncRig {
+        let rig = SyncRig()
+        rig.boot()
+        rig.sync.didBecomeActive()
+        rig.sync.gateResponderChanged(true)
+        rig.guest.holdEchoes = true
+        rig.connect()
+        #expect(rig.sync.host.currentLink == .open && rig.sync.host.currentPhase == .syncing(1))
+        return rig
+    }
+
+    @Test func aSuspendShorterThanTheMarkDeadlineKeepsTheConnectionAndGivesItsWholeTimeAgain() {
+        let rig = markPending()
+        let closes = rig.link.closes
+        rig.wait(500)
+        rig.sync.setGuestPaused(true)
+        rig.wait(300)
+        rig.sync.setGuestPaused(false)
+        rig.pump()
+        #expect(rig.link.pauses == [true, false], "the connection is paused with the machine")
+        #expect(rig.guest.markNs == [1], "a MARK whose time did not run out is not sent again")
+        rig.wait(1_999)
+        #expect(rig.sync.host.currentLink == .open && rig.link.closes == closes)
+        for frame in rig.guest.releaseEchoes() { rig.sync.linkEvent(.frame(frame)) }
+        rig.pump()
+        #expect(rig.sync.host.currentPhase == .live)
+    }
+
+    @Test func aSuspendLongerThanTheMarkDeadlineEndsNothingAndRetriesTheMarkOnce() {
+        let rig = markPending()
+        let closes = rig.link.closes
+        rig.wait(500)
+        rig.sync.setGuestPaused(true)
+        rig.wait(60_000)
+        #expect(rig.sync.host.currentLink == .open && rig.link.closes == closes, "the deadline did not run across the suspend")
+        #expect(rig.guest.markNs == [1])
+        rig.sync.setGuestPaused(false)
+        rig.pump()
+        #expect(rig.sync.host.currentLink == .open && rig.link.closes == closes)
+        #expect(rig.guest.markNs == [1, 2], "one immediate retry")
+        rig.wait(1_999)
+        #expect(rig.guest.markNs == [1, 2] && rig.sync.host.currentLink == .open)
+        for frame in rig.guest.releaseEchoes() { rig.sync.linkEvent(.frame(frame)) }
+        rig.pump()
+        #expect(rig.sync.host.currentPhase == .live && rig.sync.host.currentLink == .open)
+    }
+
+    @Test func aSuspendDuringAPendingRetryRetriesAtOnceAtTheResume() {
+        let rig = SyncRig()
+        rig.boot()
+        rig.clock.now += 1_000
+        rig.sync.host.advance()
+        #expect(rig.link.opens == 1)
+        rig.sync.linkEvent(.attemptFailed)
+        rig.wait(500)
+        rig.sync.setGuestPaused(true)
+        rig.wait(60_000)
+        #expect(rig.link.opens == 1, "no attempt runs across the suspend")
+        rig.sync.setGuestPaused(false)
+        #expect(rig.link.opens == 2, "the retry that waited is made at once")
+        rig.wait(30_000)
+        #expect(rig.link.opens == 2, "once: the attempt is in flight")
+    }
+
+    @Test func aGuestThatStopsAnsweringWhileItRunsStillEndsTheConnectionAfterASuspend() {
+        let rig = markPending()
+        let closes = rig.link.closes
+        rig.wait(500)
+        rig.sync.setGuestPaused(true)
+        rig.wait(300)
+        rig.sync.setGuestPaused(false)
+        rig.wait(2_000)
+        #expect(rig.sync.host.currentLink == .backoff && rig.link.closes > closes)
+        #expect(rig.sync.host.currentPhase == .live)
+    }
+
     // MARK: The Paste control
 
     @Test func aTapLoadsAndItsTextGoesToAndroidAndIsConfirmed() throws {

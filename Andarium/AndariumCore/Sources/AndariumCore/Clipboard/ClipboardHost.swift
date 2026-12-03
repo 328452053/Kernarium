@@ -389,21 +389,42 @@ public final class ClipboardHost {
         return coalescerTick()
     }
 
-    /// The guest is paused or resumed. Link deadlines count only the time the
-    /// guest runs; gesture deadlines and the sensitive ones count wall time.
+    /// The guest is paused or resumed. A paused guest keeps its connection: the
+    /// vsock device holds the stream's data for the resume, so no link
+    /// deadline may end the connection for a silence the guest could not
+    /// break. The link's deadlines and its retry timer therefore run only
+    /// while the guest runs. At the resume each pending deadline starts again
+    /// with its whole time (the guest needs a moment to answer, and one armed
+    /// during the pause counts from the resume too), a retry that was waiting
+    /// is made at once, and a MARK sent before the pause whose time ran out
+    /// during it is sent once more. Gesture and sensitive deadlines count wall
+    /// time.
     public func setGuestPaused(_ paused: Bool) {
         guard paused != guestPaused else { return }
-        let now = env.now
         if paused {
-            pausedSince = now
+            // What ran out before the pause ran out on a guest that could answer.
+            runDue()
+            pausedSince = env.now
         } else if let since = pausedSince {
-            let slept = max(0, now - since)
-            nextAttempt = nextAttempt.map { $0 + slept }
-            helloDeadline = helloDeadline.map { $0 + slept }
-            stateDeadline = stateDeadline.map { $0 + slept }
-            markDeadline = markDeadline.map { $0 + slept }
-            if set != nil { set?.recDeadline += slept }
+            let now = env.now
+            // H15m, resumed: the MARK's wall-clock time passed during the pause.
+            let markRanOut: Bool
+            if case .syncing = phase, let deadline = markDeadline {
+                markRanOut = deadline - Limits.frameWait <= since && now >= deadline
+            } else {
+                markRanOut = false
+            }
+            // H2, resumed: a retry that was waiting for its time is made at once.
+            if link == .backoff, !connecting { nextAttempt = now }
+            if helloDeadline != nil { helloDeadline = now + Limits.frameWait }
+            if stateDeadline != nil { stateDeadline = now + Limits.frameWait }
+            if markDeadline != nil { markDeadline = now + Limits.frameWait }
+            if set != nil { set?.recDeadline = now + Limits.reconcile }
             pausedSince = nil
+            if markRanOut {
+                trace("H15m retry")
+                mark()
+            }
         }
         guestPaused = paused
         turn {}
@@ -491,7 +512,8 @@ public final class ClipboardHost {
         turn {
             guard link == .backoff, connecting else { return }
             connecting = false
-            backoffDelay = min(backoffDelay * 2, Limits.lastBackoff)
+            // A failure during a pause says nothing of the guest: the delay stays, and the resume retries at once.
+            if !guestPaused { backoffDelay = min(backoffDelay * 2, Limits.lastBackoff) }
             nextAttempt = env.now + backoffDelay
             trace("H2 failed", backoffDelay)
         }

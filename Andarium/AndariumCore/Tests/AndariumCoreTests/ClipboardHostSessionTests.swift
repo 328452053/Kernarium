@@ -48,18 +48,17 @@ struct ClipboardHostSessionTests {
         }
     }
 
-    @Test func theBackoffTimerRunsOnlyWhileTheGuestRuns() {
-        // H2: the guest is not paused.
+    @Test func theBackoffTimerRunsOnlyWhileTheGuestRunsAndTheRetryComesAtOnceAtTheResume() {
+        // H2: the guest is not paused. The retry that waited is made when the guest runs again, not a delay later.
         let kit = ClipboardKit(up: false)
         kit.rig.boot()
         kit.host.setGuestPaused(true)
         kit.rig.wait(20_000)
         #expect(kit.env.openLinkCalls == 0)
         kit.host.setGuestPaused(false)
-        kit.rig.wait(999)
-        #expect(kit.env.openLinkCalls == 0)
-        kit.rig.wait(1)
         #expect(kit.env.openLinkCalls == 1)
+        kit.rig.wait(20_000)
+        #expect(kit.env.openLinkCalls == 1, "one attempt is in flight")
     }
 
     @Test func aConnectionThatCompletesAfterAStopIsClosed() {
