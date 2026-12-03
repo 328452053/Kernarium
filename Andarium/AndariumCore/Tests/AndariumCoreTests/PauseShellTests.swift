@@ -170,21 +170,22 @@ private final class ShellRig {
         var result: T?
     }
 
-    /// Waits for `task` for at most `seconds` and returns nil at the bound,
-    /// whether or not the task ever finishes: a structured join (a task group
-    /// with a timer child) cannot end before a child that waits on a callback
-    /// that never comes, because cancelling does not end a suspended
-    /// continuation. The task is watched from a task of its own and polled
-    /// against a deadline, so the join returns at the bound with an issue
-    /// for the caller to record; a task still suspended then is left behind.
-    func join<T: Sendable>(_ task: Task<T, Never>, within seconds: Double = 10) async -> T? {
+    /// Waits for `task` for at most `turns` polls of 5 ms and returns nil at
+    /// the bound, whether or not the task ever finishes: a structured join (a
+    /// task group with a timer child) cannot end before a child that waits on
+    /// a callback that never comes, because cancelling does not end a
+    /// suspended continuation. The task is watched from a task of its own and
+    /// polled, so the join returns at the bound with an issue for the caller
+    /// to record; a task still suspended then is left behind. The bound counts
+    /// the join's own turns, not host time, which the package's other tests
+    /// can hold for longer than any bound here.
+    func join<T: Sendable>(_ task: Task<T, Never>, within turns: Int = 2000) async -> T? {
         let outcome = Outcome<T>()
         Task { @MainActor in
             outcome.result = await task.value
             outcome.finished = true
         }
-        let deadline = ContinuousClock.now + .seconds(seconds)
-        while !outcome.finished, ContinuousClock.now < deadline {
+        for _ in 0..<turns where !outcome.finished {
             try? await Task.sleep(for: .milliseconds(5))
         }
         guard outcome.finished else {
@@ -239,7 +240,7 @@ struct PauseShellTests {
 
         rig.guest.guestDidEnd()
         let suspends = rig.effects.suspends
-        guard let result = await rig.join(retry, within: 2) else {
+        guard let result = await rig.join(retry, within: 400) else {
             Issue.record("the retry stayed suspended behind the wake of a run that ended")
             return
         }
@@ -260,7 +261,7 @@ struct PauseShellTests {
 
         let resumed = rig.guest.resumeFromSpacePause(finished: {})
         #expect(resumed)
-        guard let result = await rig.join(retry, within: 2) else {
+        guard let result = await rig.join(retry, within: 400) else {
             Issue.record("the retry stayed suspended behind a wake after the person's resume")
             return
         }
