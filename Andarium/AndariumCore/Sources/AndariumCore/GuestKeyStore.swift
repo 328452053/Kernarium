@@ -23,6 +23,9 @@ enum KeyStoreError: Error, Equatable, LocalizedError {
     case indexLost
     /// This device lacks the generation's `seal` or `pin` key: the code opens it.
     case needsCode
+    /// `keystore.json` names the chip keys of another app (another bundle id or another
+    /// signing), which this one cannot use (T8): the code opens the generation here.
+    case keysElsewhere
     /// The code does not open any recovery file that applies, or its escrow key is not the generation's (T9).
     case wrongCode
     /// No recovery file applies: no code can open anything here.
@@ -38,7 +41,7 @@ enum KeyStoreError: Error, Equatable, LocalizedError {
         case .damaged, .noRecord: KeyStoreWords.keyStoreDamaged
         case .alreadyLocked: nil
         case .indexLost: KeyStoreWords.keyFilesWithoutIndex
-        case .needsCode: KeyStoreWords.needsCode
+        case .needsCode, .keysElsewhere: KeyStoreWords.needsCode
         case .wrongCode, .noRecoveryFile: KeyStoreWords.wrongCode
         case .readBackFailed, .exists: KeyStoreWords.keysNotChecked
         }
@@ -146,10 +149,23 @@ struct GuestKeyStore: Sendable {
         }
     }
 
-    func readIndex() throws -> KeyStoreIndex? {
+    /// The index, whoever's it is: nil when there is none, and `damaged` when it is
+    /// not one a key store writer makes, of one app.
+    func readIndexReading() throws -> KeyStoreIndex.Reading? {
         guard let data = try read(KeyStoreName.indexFile) else { return nil }
-        guard let index = KeyStoreIndex.decode(data, bundleID: bundleID) else { throw KeyStoreError.damaged(KeyStoreName.indexFile) }
-        return index
+        let reading = KeyStoreIndex.read(data, bundleID: bundleID)
+        if case .unreadable = reading { throw KeyStoreError.damaged(KeyStoreName.indexFile) }
+        return reading
+    }
+
+    /// This app's own index: nil when there is none. The index of another app is
+    /// `keysElsewhere`, not damage.
+    func readIndex() throws -> KeyStoreIndex? {
+        switch try readIndexReading() {
+        case nil: return nil
+        case .own(let index)?: return index
+        default: throw KeyStoreError.keysElsewhere
+        }
     }
 
     func readJournal() throws -> KeyStoreJournal? {
@@ -267,11 +283,15 @@ struct GuestKeyStore: Sendable {
     // MARK: Which kind of lock
 
     func lockCase() throws -> KeyStoreLockCase {
-        guard let index = try readIndex() else {
+        guard let reading = try readIndexReading() else {
             let names = try io.list(directory)
             return names.contains { KeyStoreName.identity(ofFileNamed: $0) != nil } ? .indexLost : .newStore
         }
-        guard let entry = index.generations.first else { throw KeyStoreError.damaged(KeyStoreName.indexFile) }
+        guard let index = reading.index, let entry = index.generations.first else {
+            throw KeyStoreError.damaged(KeyStoreName.indexFile)
+        }
+        // The keys of another app are not in this app's chip, whatever the chip answers.
+        guard case .own = reading else { return .needsCode(generation: entry.generation) }
         let here = try present(entry.seal) && present(entry.pin)
         return here ? .reuse(generation: entry.generation) : .needsCode(generation: entry.generation)
     }
