@@ -199,21 +199,24 @@ class LockedFolderTests(unittest.TestCase):
         own schemas 1 and 2: the cases the tools' reader and the launcher's own are tested
         against."""
         names, records = key_store_cases.read()
-        cases = [(f"the name {case.name}", {"data.img": b"x", case.name: b"{}"}, case.locked)
+        cases = [(f"the name {case.name}", {"data.img": b"x", case.name: b"{}"}, None, case.locked)
                  for case in names]
-        cases += [(f"the record {case.name}", {"data.img": b"x", "instance.json": case.content},
-                   not case.launcher_recognises) for case in records]
-        for name, files, refused in cases:
+        cases += [(f"the record {case.name}", {"data.img": b"x"}, case, not case.launcher_recognises)
+                  for case in records]
+        for name, files, record, refused in cases:
             with self.subTest(name), tempfile.TemporaryDirectory(prefix="android-launcher-") as temporary:
                 root = Path(temporary)
-                folder, before = self.folder(root, files)
+                folder, _ = self.folder(root, files)
+                if record is not None:
+                    key_store_cases.lay_out(folder, record)
+                before = key_store_cases.snapshot(folder)
                 result = launch(f"--android-release={root}/no-release",
                                 f"--android-data-disk={folder}/data.img")
                 self.assertNotEqual(result.returncode, 0, result.stdout)
                 self.assertEqual("Andarium's key store" in result.stdout, refused, result.stdout)
                 self.assertEqual("real local directory" in result.stdout or "release" in result.stdout,
                                  not refused, result.stdout)
-                self.assertEqual({e.name: e.read_bytes() for e in folder.iterdir()}, before)
+                self.assertEqual(key_store_cases.snapshot(folder), before)
 
     def test_a_record_that_cannot_be_read_as_one_of_the_tools_is_refused(self) -> None:
         for name, make in (

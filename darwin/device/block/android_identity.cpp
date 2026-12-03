@@ -416,19 +416,26 @@ bool declaresToolsSchema(std::string_view text) noexcept
 	return false;
 }
 
-/* What the tools' record beside the disk is: nothing when it is not there,
- * and nothing known when it is there and is too large, is no regular file or
- * cannot be read. */
+/* What the tools' record beside the disk is: nothing when there is no entry
+ * for it, and nothing known when it is there and is too large, is no regular
+ * file, leads nowhere or cannot be read. */
 GuestFolder::Record readRecord(const std::filesystem::path &file)
 {
 	/* A pipe with no writer does not block (O_NONBLOCK) and is no regular
 	 * file; a link is followed, as the tools follow it. */
 	const int descriptor =
 		open(file.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
-	if (descriptor < 0)
+	if (descriptor < 0) {
+		/* A name that leads nowhere is absent only where there is no
+		 * entry for it: a link to nothing is an entry whose record is
+		 * somewhere that cannot be looked at. */
+		struct stat entry {};
+		if (lstat(file.c_str(), &entry) == 0)
+			return GuestFolder::Record::unrecognised;
 		return errno == ENOENT || errno == ENOTDIR ?
 			       GuestFolder::Record::absent :
 			       GuestFolder::Record::unrecognised;
+	}
 	Descriptor guard{descriptor};
 	struct stat details {};
 	if (fstat(descriptor, &details) != 0 || !S_ISREG(details.st_mode))

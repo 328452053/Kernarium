@@ -20,6 +20,11 @@
 #                             'unrecognised' for the launcher's (its record
 #                             kind); TEXT is the rest of the line, or 'hex:'
 #                             and the bytes in hexadecimal
+#   link CASE TOOLS LAUNCHER TARGET [TEXT]
+#                             the folder's instance.json is a link to TARGET,
+#                             a name beside it; TARGET holds TEXT when the line
+#                             has it and is not there when it does not (a link
+#                             to nothing)
 
 # The names of a folder's files.
 name keystore.json yes
@@ -75,3 +80,9 @@ record an-empty-file free unrecognised hex:
 record a-name-cut-off free unrecognised {"schema
 record a-value-cut-off free unrecognised {"schema": 1
 record text-after-the-object free unrecognised {"schema": 1} x
+
+# The record as a link, as the tools follow it.
+link a-link-to-a-record free tools real.json {"schema": 2}
+link a-link-to-a-locked-record locked unrecognised real.json {"schema": 3}
+link a-link-to-an-unrecognised-record free unrecognised real.json {"build": 7}
+link a-link-to-nothing free unrecognised nowhere.json

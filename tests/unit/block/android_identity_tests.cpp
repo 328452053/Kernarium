@@ -1827,6 +1827,11 @@ struct FolderCases {
 		std::string name;
 		std::string bytes;
 		bool recognised;
+		/* A name beside the record that instance.json is a link to, with
+		 * `bytes` in it when `hasTarget`; empty when instance.json is the
+		 * record itself. */
+		std::string linkTarget;
+		bool hasTarget;
 	};
 	std::vector<Record> records;
 };
@@ -1872,7 +1877,17 @@ FolderCases readFolderCases(const fs::path &file)
 			const auto launcher = word(at);
 			require(launcher == "tools" || launcher == "unrecognised");
 			cases.records.push_back({name, bytesOf(line.substr(at)),
-						 launcher == "tools"});
+						 launcher == "tools", {}, false});
+		} else if (kind == "link") {
+			const auto name = word(at);
+			(void)word(at);
+			const auto launcher = word(at);
+			require(launcher == "tools" || launcher == "unrecognised");
+			const auto target = word(at);
+			require(!target.empty());
+			cases.records.push_back({name, bytesOf(line.substr(at)),
+						 launcher == "tools", target,
+						 at < line.size()});
 		} else {
 			require(false);
 		}
@@ -1943,9 +1958,19 @@ void testGuestFolder(const fs::path &directory, const fs::path &casesFile)
 
 	/* The record, by the cases' own account. */
 	for (const auto &record : cases.records) {
-		const auto disk = folder(
-			("record-" + std::to_string(index++)).c_str(),
-			{{"data.img", "x"}, {"instance.json", record.bytes}});
+		const auto disk = record.linkTarget.empty() ?
+					  folder(("record-" + std::to_string(index++)).c_str(),
+						 {{"data.img", "x"},
+						  {"instance.json", record.bytes}}) :
+					  folder(("link-" + std::to_string(index++)).c_str(),
+						 {{"data.img", "x"}});
+		if (!record.linkTarget.empty()) {
+			if (record.hasTarget)
+				writeText(disk.parent_path() / record.linkTarget,
+					  record.bytes);
+			fs::create_symlink(record.linkTarget,
+					   disk.parent_path() / "instance.json");
+		}
 		const auto held = android::inspectGuestFolder(disk);
 		require(!held.keyStoreFile);
 		require(held.record ==
@@ -1984,15 +2009,15 @@ void testGuestFolder(const fs::path &directory, const fs::path &casesFile)
 		close(writer);
 		require(held == Record::unrecognised);
 	}
-	/* A record that a link leads to is read as the tools read it; a link to
-	 * nothing is no record. */
+	/* A record that a link leads to is read as the tools read it (the cases'
+	 * links). A link to nothing is an entry, so it is no absent record, and
+	 * the one name that is not there at all is. */
 	{
-		const auto disk = folder("link", {{"real.json", "{\"schema\": 2}"}});
-		fs::create_symlink("real.json", disk.parent_path() / "instance.json");
-		require(android::inspectGuestFolder(disk).record == Record::tools);
 		const auto dangling = folder("dangling", {});
 		fs::create_symlink("nowhere.json", dangling.parent_path() / "instance.json");
-		require(android::inspectGuestFolder(dangling).record == Record::absent);
+		require(android::inspectGuestFolder(dangling).record == Record::unrecognised);
+		require(android::inspectGuestFolder(folder("no-entry", {{"data.img", "x"}})).record ==
+			Record::absent);
 	}
 	/* A record that cannot be read is not one of the tools'. */
 	{

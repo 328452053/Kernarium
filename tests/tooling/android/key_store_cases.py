@@ -7,6 +7,7 @@ from __future__ import annotations
 
 __import__("sys").dont_write_bytecode = True
 
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -25,6 +26,26 @@ class Record:
     tools_locked: bool
     launcher_recognises: bool
     content: bytes
+    # The name beside it that instance.json is a link to, when it is one, and
+    # whether that name is there (a link to nothing when it is not).
+    link_target: str | None = None
+    target_exists: bool = False
+
+
+def lay_out(folder: Path, record: Record) -> None:
+    """The case's instance.json in `folder`: the record, or the link and what it leads to."""
+    if record.link_target is None:
+        (folder / "instance.json").write_bytes(record.content)
+        return
+    if record.target_exists:
+        (folder / record.link_target).write_bytes(record.content)
+    (folder / "instance.json").symlink_to(record.link_target)
+
+
+def snapshot(folder: Path) -> dict[str, bytes]:
+    """What `folder` holds, a link as where it leads: a link to nothing reads."""
+    return {entry.name: os.readlink(entry).encode() if entry.is_symlink() else entry.read_bytes()
+            for entry in folder.iterdir()}
 
 
 def read() -> tuple[list[Name], list[Record]]:
@@ -43,6 +64,11 @@ def read() -> tuple[list[Name], list[Record]]:
             assert tools in ("locked", "free") and launcher in ("tools", "unrecognised"), line
             content = bytes.fromhex(text[4:]) if text.startswith("hex:") else text.encode("utf-8")
             records.append(Record(name, tools == "locked", launcher == "tools", content))
+        elif kind == "link":
+            name, tools, launcher, target, *text = rest.split(" ", 4)
+            assert tools in ("locked", "free") and launcher in ("tools", "unrecognised"), line
+            content = text[0].encode("utf-8") if text else b""
+            records.append(Record(name, tools == "locked", launcher == "tools", content, target, bool(text)))
         else:
             raise AssertionError(line)
     assert len(names) > 5 and len(records) > 20

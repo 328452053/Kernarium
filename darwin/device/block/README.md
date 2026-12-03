@@ -70,8 +70,8 @@ as on any Android device.
 A guest locked with Andarium's key store is Andarium's alone to start.
 `inspectGuestFolder` (`android_identity.hpp`) reports what a data disk's folder
 holds: a `keystore.json` or `keystore-` file in any letter case, and whether
-`instance.json` is absent, a record of the tools' own schemas (1 or 2), or
-anything else. The policy is the launcher's: the macOS Android launcher refuses
+`instance.json` is absent (no entry at all), a record of the tools' own
+schemas (1 or 2), or anything else (a link to nothing included). The policy is the launcher's: the macOS Android launcher refuses
 the folders of the data disk and of the identity files, as named and where
 their links lead, unless they hold no key store file and no record or a
 record of the tools, before it validates the release or prepares, reads or

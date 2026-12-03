@@ -742,7 +742,8 @@ class LockedFolderCases(unittest.TestCase):
         _, records = key_store_cases.read()
         for case in records:
             with self.subTest(case.name), tempfile.TemporaryDirectory(prefix="android-cases-") as temporary:
-                folder = self.folder(Path(temporary), {"data.img": b"x", "instance.json": case.content})
+                folder = self.folder(Path(temporary), {"data.img": b"x"})
+                key_store_cases.lay_out(folder, case)
                 reason = android_instance.locked_folder(folder)
                 self.assertEqual(reason is not None, case.tools_locked, reason)
                 if reason is not None:
