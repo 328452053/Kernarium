@@ -19,7 +19,22 @@ final class StubDriver: RuntimeDriver {
 
     init(plan: StartPlan?) { self.plan = plan }
 
-    func create(_ guest: Guest, progress: @escaping @Sendable (Double) -> Void) async throws -> Guest { guest }
+    /// What Set Up would be refused over, as the folder's listing says.
+    var existingStorage: SetUpRefusal?
+    func setUpRefusal() -> SetUpRefusal? { existingStorage }
+    /// What Set Up fails with, as over files that are already there.
+    var createError: (any Error)?
+    func create(_ guest: Guest, progress: @escaping @Sendable (Double) -> Void) async throws -> Guest {
+        if let createError { throw createError }
+        return guest
+    }
+    private(set) var repaired: [Guest] = []
+    var repairError: (any Error)?
+    func repairSettings(_ guest: Guest) async throws -> Guest {
+        if let repairError { throw repairError }
+        repaired.append(guest)
+        return guest
+    }
     private(set) var erased = 0
     var eraseFails = false
     func erase(progress: @escaping @Sendable (Double) -> Void) async throws {
