@@ -214,6 +214,24 @@ private func unlock(_ directory: URL) throws {
     try InstanceFiles(directory: directory).write(record)
 }
 
+/// What a store read of its storage, by name, from any thread.
+private final class StorageTouches: @unchecked Sendable {
+    private let lock = NSLock()
+    private var names: [String] = []
+
+    func note(_ name: String) {
+        lock.lock()
+        names.append(name)
+        lock.unlock()
+    }
+
+    var all: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return names
+    }
+}
+
 @Suite struct KeyStoreCodeViewTests {
     /// A locked disk, and the code that was made for it.
     private struct Disk {
@@ -623,19 +641,33 @@ private func unlock(_ directory: URL) throws {
         defer { disk.world.cleanUp() }
         let before = disk.state
         let calls = disk.world.chip.calls.count
+        // A store that notes every read of the storage and every listing of the folder.
+        var store = disk.store
+        let touched = StorageTouches()
+        store.io.read = { url, count in
+            touched.note("read " + url.lastPathComponent)
+            return try SnapshotFileOperations.live.read(url, count)
+        }
+        store.io.list = { directory in
+            touched.note("list")
+            return try SnapshotFileOperations.live.list(directory)
+        }
         var text = Array(try #require(RecoveryCode.text(of: disk.code)))
         text[0] = text[0] == "0" ? "1" : "0"
-        #expect(throws: KeyStoreError.codeMistyped) { try disk.store.reseal(entering: String(text)) }
-        #expect(throws: KeyStoreError.codeMistyped) { try disk.store.reseal(entering: "") }
-        #expect(throws: KeyStoreError.codeMistyped) { try disk.store.reseal(entering: "not a code at all, really") }
+        #expect(throws: KeyStoreError.codeMistyped) { try store.reseal(entering: String(text)) }
+        #expect(throws: KeyStoreError.codeMistyped) { try store.reseal(entering: "") }
+        #expect(throws: KeyStoreError.codeMistyped) { try store.reseal(entering: "not a code at all, really") }
         #expect(disk.state == before && disk.world.chip.calls.count == calls)
+        #expect(touched.all.isEmpty, "a typo read the storage: \(touched.all)")
         // The words are the existing ones: no screen text is added.
         #expect(KeyStoreError.codeMistyped.errorDescription == KeyStoreWords.wrongCode)
         // A code that is well formed and opens nothing is the wrong code.
         var other = disk.code
         other[5] ^= 0x40
-        #expect(throws: KeyStoreError.wrongCode) { try disk.store.reseal(entering: try #require(RecoveryCode.text(of: other))) }
+        #expect(throws: KeyStoreError.wrongCode) { try store.reseal(entering: try #require(RecoveryCode.text(of: other))) }
         #expect(disk.state == before)
+        // The same store does read for a code that is well formed: the count above is one that can be non-zero.
+        #expect(!touched.all.isEmpty)
     }
 
     // MARK: T26: a device without a passcode
