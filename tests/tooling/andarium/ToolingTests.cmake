@@ -169,6 +169,17 @@ uml_add_tooling_test(
     LABELS andarium
     TIMEOUT 180)
 
+# AndariumCore's String Catalog against what its own code extracts: the check
+# of the application's catalogs that needs no Xcode build of the application.
+# The package builds in the build tree and is kept between runs.
+uml_add_tooling_test(
+    NAME andarium-core-localization-sync
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_core_localization_sync.py
+        --scratch ${CMAKE_BINARY_DIR}/andarium-core-localization
+    LABELS andarium
+    TIMEOUT 900)
+
 # Shortcuts offers "Open Android App", and its automatic shortcut, from iOS 27
 # only: before it the apps are no entities, so the action has nothing to ask
 # for. The declarations are @available(iOS 27.0, *) in the source, and the

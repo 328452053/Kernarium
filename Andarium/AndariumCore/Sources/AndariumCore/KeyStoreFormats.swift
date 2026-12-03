@@ -133,6 +133,22 @@ enum KeyStoreName {
         return ChipTagIdentity(store: store, generation: generation, role: role, keyID: keyID)
     }
 
+    /// The app a chip tag is of, when the tag is one a key store writer makes
+    /// for `store`: the bundle id is a reverse-DNS name, and nothing else may
+    /// stand where it does. This app's own tags are read with
+    /// `identity(ofChipTag:bundleID:)`; this reads another app's, for the one
+    /// question of whose keys an index names.
+    static func bundleID(ofChipTag tag: String, store: String) -> String? {
+        let roles = ChipRole.allCases.map(\.rawValue).joined(separator: "|")
+        let suffix = "\\.keystore\\.\(NSRegularExpression.escapedPattern(for: store))\\.g[1-9][0-9]{0,8}\\.(?:\(roles))\\.[0-9a-f]{32}\\z"
+        guard let pattern = try? NSRegularExpression(
+            pattern: "^([A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)*)\(suffix)"),
+            let match = pattern.firstMatch(in: tag, range: NSRange(tag.startIndex..., in: tag)),
+            let range = Range(match.range(at: 1), in: tag)
+        else { return nil }
+        return String(tag[range])
+    }
+
     /// Between a file's name and the id of the write that makes it.
     static let temporaryInfix = ".tmp-"
 

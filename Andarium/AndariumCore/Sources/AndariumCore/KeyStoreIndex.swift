@@ -127,10 +127,43 @@ struct KeyStoreIndex: Codable, Equatable, Sendable {
     /// it is the writer's, of its store. Anything else is unreadable, and
     /// nothing is deleted on its word.
     static func decode(_ data: Data, bundleID: String) -> KeyStoreIndex? {
-        guard let index = decode(data),
-            index.generations.allSatisfy({ $0.isCanonical(store: index.store, bundleID: bundleID) })
-        else { return nil }
+        guard case .own(let index) = read(data, bundleID: bundleID) else { return nil }
         return index
+    }
+
+    /// What `keystore.json` is to an app.
+    enum Reading: Equatable, Sendable {
+        /// Every name and tag in it is the writer's, of its store and this app.
+        case own(KeyStoreIndex)
+        /// An index that is whole, and whose chip keys all belong to one other app: a
+        /// reinstall under another bundle id, or another signing (T8). This app
+        /// holds none of those keys, and none of them is used or deleted on this
+        /// word; the recovery code opens the generation here.
+        case elsewhere(KeyStoreIndex, bundleID: String)
+        /// Not an index of this version, or one that names things no writer of
+        /// ours makes, or keys of more than one app.
+        case unreadable
+
+        var index: KeyStoreIndex? {
+            switch self {
+            case .own(let index), .elsewhere(let index, _): index
+            case .unreadable: nil
+            }
+        }
+    }
+
+    /// The index in `data`, and whose it is.
+    static func read(_ data: Data, bundleID: String) -> Reading {
+        guard let index = decode(data) else { return .unreadable }
+        if index.generations.allSatisfy({ $0.isCanonical(store: index.store, bundleID: bundleID) }) { return .own(index) }
+        // The first chip tag says which app the index is of; every name and tag
+        // in it then has to be that app's own writer's. (When that app is this
+        // one the check above has failed already, and so does this.)
+        guard let tag = index.generations.lazy.flatMap({ entry in ChipRole.allCases.compactMap { entry.role($0)?.tag } }).first,
+            let other = KeyStoreName.bundleID(ofChipTag: tag, store: index.store),
+            index.generations.allSatisfy({ $0.isCanonical(store: index.store, bundleID: other) })
+        else { return .unreadable }
+        return .elsewhere(index, bundleID: other)
     }
 }
 
