@@ -381,6 +381,36 @@ private func unlock(_ directory: URL) throws {
         #expect(try disk.store.codeKeyState() == .stored)
     }
 
+    @Test(arguments: [0, 1, 89, 91, 512, 513]) func aRecoveryFileOfAnotherLengthThanTheirsIsAsUnusableAsAnyOther(length: Int) async throws {
+        let disk = try await lockedDisk()
+        defer { disk.world.cleanUp() }
+        let url = disk.world.directory.appendingPathComponent(disk.entry.recoveryFile)
+        let file = try Data(contentsOf: url)
+        #expect(file.count == KeyStoreRecoveryFile.fileLength)
+        try (length < file.count ? file.prefix(length) : file + Data(count: length - file.count)).write(to: url)
+        // The code file is whole and opens: only the recovery file is wrong, whatever its length.
+        let asked = disk.world.chip.ownerChecksAsked
+        #expect(try disk.store.viewCode() == .cannotShow(.opensNothing))
+        #expect(disk.world.chip.ownerChecksAsked == asked + 1)
+        #expect(try disk.store.codeKeyState() == .stored)
+    }
+
+    @Test func anErrorOfTheDiskThatIsNotTheFilesLengthStillStopsTheView() async throws {
+        let disk = try await lockedDisk()
+        defer { disk.world.cleanUp() }
+        var store = disk.store
+        let name = disk.entry.recoveryFile
+        // The header of the file reads as it does; the read of the whole file, at the bound of its
+        // name and one byte more, is the one that fails.
+        let whole = KeyStoreName.readLimit(ofFileNamed: name) + 1
+        store.io.read = { url, count in
+            if url.lastPathComponent == name, count == whole { throw POSIXError(.EIO) }
+            return try SnapshotFileOperations.live.read(url, count)
+        }
+        // A file that cannot be read is not a file that is not a recovery file.
+        #expect(throws: POSIXError.self) { try store.viewCode() }
+    }
+
     @Test func aCodeThatOpensTheRecoveryFileButIsNotTheGenerationsEscrowIsNeverShown() async throws {
         let disk = try await lockedDisk()
         defer { disk.world.cleanUp() }

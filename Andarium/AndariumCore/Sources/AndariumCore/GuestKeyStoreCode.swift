@@ -122,7 +122,14 @@ extension GuestKeyStore {
         let code = Data(plaintext.suffix(KeyStoreRecoveryFile.codeLength))
         // The file opens with the code, and the key that code makes is the generation's: the
         // header's store and generation are what the escrow key is made from.
-        guard let file = try read(locked.entry.recoveryFile), KeyStoreRecoveryFile.open(file: file, code: code) != nil,
+        let recoveryFile: Data?
+        do {
+            recoveryFile = try read(locked.entry.recoveryFile)
+        } catch KeyStoreError.damaged {
+            // Longer than a recovery file is: as unusable as one that is cut short or does not open.
+            return .cannotShow(.opensNothing)
+        }
+        guard let file = recoveryFile, KeyStoreRecoveryFile.open(file: file, code: code) != nil,
             let header = KeyFileHeader.parse(file),
             KeyStoreRecoveryFile.escrowPublicKey(code: code, store: header.store, generation: header.generation)
                 .map(KeyStoreHex.encode) == locked.entry.escrowPublicKey
