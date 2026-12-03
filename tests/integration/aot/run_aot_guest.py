@@ -71,7 +71,9 @@ from __future__ import annotations
 __import__("sys").dont_write_bytecode = True
 
 import argparse
+import hashlib
 import json
+import mmap
 import os
 import pathlib
 import re
@@ -344,7 +346,40 @@ def size_bytes(text: str) -> int:
     return int(float(text[:-1]) * units[text[-1]])
 
 
-def framework_resident(vmmap: str, pid: int) -> int:
+def verify_candidate(artifact: pathlib.Path, framework: pathlib.Path) -> str:
+    """Verify the exact embedded bytes before allowing either guest boot."""
+    blob = artifact / "blob.bin"
+    try:
+        release = json.loads((artifact / "artifact.json").read_text())["release"]["release_id"]
+        count = 0
+        with blob.open("rb") as source, framework.open("rb") as executable:
+            with mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_READ) as expected, \
+                 mmap.mmap(executable.fileno(), 0, access=mmap.ACCESS_READ) as binary:
+                size = len(expected)
+                magic = expected[:8]
+                if magic not in (b"UMLAOT20", b"UMLAOT19"):
+                    raise Failure("the candidate has no AOT blob header")
+                start = binary.find(magic)
+                while 0 <= start <= len(binary) - size:
+                    chunk = 1 << 20
+                    if all(binary[start + offset:start + min(offset + chunk, size)] ==
+                           expected[offset:offset + chunk]
+                           for offset in range(0, size, chunk)):
+                        count += 1
+                    start = binary.find(magic, start + 1)
+                if count != 1:
+                    raise Failure(f"the framework contains {count} copies of the candidate blob")
+                digest = hashlib.sha256(expected).hexdigest()
+        if not isinstance(release, str) or not release:
+            raise Failure("the candidate has no release ID")
+    except (OSError, ValueError, KeyError, TypeError) as problem:
+        raise Failure(f"cannot verify the candidate framework: {problem}") from problem
+    print(f"candidate blob {digest} embedded", flush=True)
+    return release
+
+
+def framework_resident(vmmap: str, pid: int,
+                       framework: pathlib.Path | None = None) -> int:
     """The resident bytes of the AOT framework's text in process `pid`."""
     result = subprocess.run(
         [vmmap, "-wide", str(pid)], text=True, stdin=subprocess.DEVNULL,
@@ -355,6 +390,10 @@ def framework_resident(vmmap: str, pid: int) -> int:
     for line in result.stdout.splitlines():
         match = re.match(r"__TEXT\s+\S+\s+\[\s*(\S+)\s+(\S+)\s", line)
         if match and "UmlArm64Aot" in line:
+            if framework is not None:
+                path = re.search(r"\s(/.*)$", line[match.end():])
+                if path is None or pathlib.Path(path[1]).resolve() != framework.resolve():
+                    raise Failure(f"vmmap does not map the expected framework: {line}")
             return size_bytes(match.group(2))
     raise Failure("vmmap shows no text of the AOT framework in the emulator")
 
@@ -590,6 +629,7 @@ class Arm:
                    "--instance", str(self.scratch / f"instance-{self.label}"),
                    "--adb", options.adb, "--adb-port", str(options.adb_port),
                    "--display", "offscreen", "--cpus", str(options.cpus),
+                   "--audio-output=null",
                    "--boot-timeout", str(options.boot_timeout)]
         if options.release:
             command += ["--release", str(options.release)]
@@ -650,11 +690,11 @@ class Arm:
             # has its own line, and the arm is judged by all of them (finally,
             # below, once the sampling is over and the launcher has ended).
             self.judge_component(capture)
-            if not options.diagnostics:
+            if not options.diagnostics or options.framework is not None:
                 pid = emulator_pid(guest.pid)
                 if pid is None:
                     raise Failure("no emulator process below the launcher")
-                self.resident = framework_resident(options.vmmap, pid)
+                self.resident = framework_resident(options.vmmap, pid, options.framework)
             self.report = self.settled_report(report)
         except (Failure, subprocess.TimeoutExpired, OSError) as problem:
             tail = launcher_tail(capture)
@@ -692,6 +732,14 @@ class Arm:
         found = aot_start.starts(text)
         self.component_starts = [aot_start.describe(line) for line in found]
         self.component = self.component_starts[-1] if found else None
+        if self.options.candidate_release:
+            if lost is not None:
+                raise Failure(f"{self.label}: cannot verify the candidate launch log: {lost}")
+            entered = [line["release"] for line in found if line["release"] is not None]
+            wanted = [self.options.candidate_release] if self.aot else []
+            if entered != wanted:
+                raise Failure(f"{self.label}: candidate release entry: expected {wanted}, saw {entered}"
+                              f"{launcher_tail(capture)}")
         if self.aot:
             if lost is not None:
                 raise Failure(f"{self.label}: DARWIN_UML_AOT=1 asked for the translated libraries, and the "
@@ -980,6 +1028,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--vmmap", default="vmmap",
                         help="the tool that lists the emulator's regions "
                         "(the product mode reads the framework's residency)")
+    parser.add_argument("--framework", type=pathlib.Path,
+                        help="the staged UmlArm64Aot framework binary")
+    parser.add_argument("--candidate-artifact", type=pathlib.Path,
+                        help="verify that the staged framework embeds this artifact")
     parser.add_argument("--diagnostics", action="store_true",
                         help="the framework is a diagnostics build")
     parser.add_argument("--manifest", type=pathlib.Path,
@@ -995,6 +1047,8 @@ def build_parser() -> argparse.ArgumentParser:
 def check_options(parser: argparse.ArgumentParser, options: argparse.Namespace) -> None:
     """Refuses, before any guest starts, an option whose row cannot run or
     cannot be judged in this invocation."""
+    if options.candidate_artifact and options.framework is None:
+        parser.error("--candidate-artifact requires --framework")
     if options.study_eviction:
         if not options.share_program:
             parser.error("--study-eviction adds a row of the share program: it needs --share-program")
@@ -1013,6 +1067,9 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="aot-guest-") as scratch_name:
         scratch = pathlib.Path(scratch_name)
         try:
+            options.candidate_release = (
+                verify_candidate(options.candidate_artifact, options.framework)
+                if options.candidate_artifact else None)
             off = Arm("off", False, options, scratch)
             on = Arm("on", True, options, scratch)
             off.run()

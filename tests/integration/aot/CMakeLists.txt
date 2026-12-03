@@ -2,13 +2,15 @@
 
 # The ahead-of-time component against a running Android guest: workloads of
 # the covered library families and the guest probe, with the component off
-# and on (run_aot_guest.py). It needs a framework generated from the image
-# (UML_AOT_IMAGE), whose libraries it builds its probe against, and boots
-# Android twice with the macOS launcher, so it exists only where both are.
-if(UML_AOT_IMAGE AND TARGET uml_arm64_aot_framework AND
+# and on (run_aot_guest.py). It builds probes against the release it boots
+# and uses either a generated framework or one wrapping an artifact.
+get_property(_uml_aot_release GLOBAL PROPERTY UML_AOT_GUEST_RELEASE_DIR)
+if(_uml_aot_release AND TARGET uml_arm64_aot_framework AND
    TARGET uml-darwin-android17)
-    get_property(_uml_aot_root GLOBAL PROPERTY UML_AOT_IMAGE_ROOT)
-    set(_uml_aot_probe_args)
+    get_property(_uml_aot_root GLOBAL PROPERTY UML_AOT_GUEST_ROOT)
+    cmake_path(GET _uml_aot_root PARENT_PATH _uml_aot_guest_image)
+    set(_uml_aot_image_inputs uml_aot_guest_image
+        "${_uml_aot_guest_image}/identity.json")
 
     # The probe is built for Android arm64 against the image's own libc.so and
     # libz.so, with no headers and no runtime of its own.
@@ -25,7 +27,7 @@ if(UML_AOT_IMAGE AND TARGET uml_arm64_aot_framework AND
             -L${_uml_aot_root}/system/lib64/bootstrap
             -L${_uml_aot_root}/system/lib64 -lc -ldl -lz
             -o ${_uml_aot_probe}
-        DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/aot_guest_probe.cpp
+        DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/aot_guest_probe.cpp ${_uml_aot_image_inputs}
         COMMENT "Building the AOT guest probe"
         VERBATIM)
     add_custom_target(uml-aot-guest-probe DEPENDS ${_uml_aot_probe})
@@ -46,7 +48,7 @@ if(UML_AOT_IMAGE AND TARGET uml_arm64_aot_framework AND
             -L${_uml_aot_root}/system/lib64 -lc -ldl -lz
             -o ${_uml_aot_debug}
         DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/aot_guest_debug.cpp
-            ${CMAKE_CURRENT_SOURCE_DIR}/guest_records.hpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/guest_records.hpp ${_uml_aot_image_inputs}
         COMMENT "Building the AOT guest debug program"
         VERBATIM)
     add_custom_target(uml-aot-guest-debug DEPENDS ${_uml_aot_debug})
@@ -66,7 +68,7 @@ if(UML_AOT_IMAGE AND TARGET uml_arm64_aot_framework AND
             -L${_uml_aot_root}/system/lib64/bootstrap
             -L${_uml_aot_root}/system/lib64 -lc -ldl -lz
             -o ${_uml_aot_share}
-        DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/aot_guest_share.cpp
+        DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/aot_guest_share.cpp ${_uml_aot_image_inputs}
         COMMENT "Building the AOT guest share program"
         VERBATIM)
     add_custom_target(uml-aot-guest-share DEPENDS ${_uml_aot_share})
@@ -93,15 +95,22 @@ if(UML_AOT_IMAGE AND TARGET uml_arm64_aot_framework AND
             --manifest ${_uml_aot_manifest}
             --expect-entered ${_uml_aot_expect_entered})
     endif()
+    get_property(_uml_aot_artifact GLOBAL PROPERTY UML_AOT_ARTIFACT_DIR)
+    set(_uml_aot_framework_args
+        --framework "$<TARGET_FILE_DIR:uml-darwin-android17>/Frameworks/UmlArm64Aot.framework/UmlArm64Aot")
+    if(_uml_aot_artifact)
+        list(APPEND _uml_aot_framework_args --candidate-artifact "${_uml_aot_artifact}")
+    endif()
     uml_add_integration_test(
         NAME aot-guest-workloads
         COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/run_aot_guest.py
-            --release ${UML_AOT_IMAGE}
+            --release "${_uml_aot_release}"
             --emulator $<TARGET_FILE:uml-darwin-android17>
             --probe ${_uml_aot_probe}
             --debug-program ${_uml_aot_debug}
             --share-program ${_uml_aot_share}
+            ${_uml_aot_framework_args}
             ${_uml_aot_diagnostics_args}
         LABELS guest;boot;android;aot
         TIMEOUT 3600
@@ -114,12 +123,13 @@ if(UML_AOT_IMAGE AND TARGET uml_arm64_aot_framework AND
         NAME aot-guest-workloads-jit
         COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/run_aot_guest.py
-            --release ${UML_AOT_IMAGE}
+            --release "${_uml_aot_release}"
             --emulator $<TARGET_FILE:uml-darwin-android17>
             --probe ${_uml_aot_probe}
             --debug-program ${_uml_aot_debug}
             --share-program ${_uml_aot_share}
             --engine jit
+            ${_uml_aot_framework_args}
             ${_uml_aot_diagnostics_args}
         LABELS guest;boot;android;aot
         TIMEOUT 3600
