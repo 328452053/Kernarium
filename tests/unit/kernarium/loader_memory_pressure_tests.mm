@@ -495,7 +495,7 @@ void stylusTests()
  * tell the guest the screen's shape, 53 no way to raise the vCPU threads'
  * quality of service, 54 no way to say that the media session is paused, 55 no
  * way to read the processes that wait on a held GPU, 56 no media cushion and
- * 57 no stylus. */
+ * 57 no stylus, 58 no port-forward requests. */
 void tableTests()
 {
     kernarium_runtime_api api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
@@ -504,7 +504,8 @@ void tableTests()
     check(!validApi(nullptr, KERNARIUM_RUNTIME_GUEST_LINUX), "a null table was taken");
 
     for (const uint32_t version : {39U, 40U, 41U, 42U, 43U, 44U, 45U, 46U, 47U, 48U, 49U, 50U,
-             51U, 52U, 53U, 54U, 55U, 56U, 57U, KERNARIUM_RUNTIME_API_VERSION + 1U}) {
+             51U, 52U, 53U, 54U, 55U, 56U, 57U, 58U,
+             KERNARIUM_RUNTIME_API_VERSION + 1U}) {
         api = fullTable(version);
         check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a table of another version was taken");
     }
@@ -614,6 +615,14 @@ void tableTests()
     api.send_stylus = nullptr;
     check(api.struct_size == sizeof(api), "the table with no stylus is not of full size");
     check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a full-size table without send_stylus was taken");
+    api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.struct_size = offsetof(kernarium_runtime_api, check_port_forwards);
+    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX),
+        "a table truncated before the forward check was taken");
+    api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.check_port_forwards = nullptr;
+    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX),
+        "a full-size table without a forward check was taken");
     api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
     check(validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "the table with every entry was refused");
 
