@@ -72,8 +72,8 @@ A guest locked with Andarium's key store is Andarium's alone to start.
 holds: a `keystore.json` or `keystore-` file in any letter case, and whether
 `instance.json` is absent (no entry at all), a record of the tools' own
 schemas (1 or 2), or anything else (a link to nothing included). The policy is the launcher's: the macOS Android launcher refuses
-the folders of the data disk and of the identity files, as named and where
-their links lead, unless they hold no key store file and no record or a
+the folders of the data disk and of the identity file the launch names, as
+named and where their links lead, unless they hold no key store file and no record or a
 record of the tools, before it validates the release or prepares, reads or
 writes anything. `tools/boot_android.py` refuses the same folders before it
 acts, in a dry run too. `tests/support/android/key_store_refusal_cases.txt`
