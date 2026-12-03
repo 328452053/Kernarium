@@ -274,6 +274,9 @@ import Testing
         defer { world.cleanUp() }
         let first = world.chip.tags
         let (reinstall, chip) = reinstalled(world)
+        // The first app's keys are in the reinstalled app's chip too, as when the keychain follows
+        // the device: the erase must leave every one of them where it is.
+        for tag in first { _ = try chip.makeKey(tag: tag, role: .seal) }
         try reinstall.erase()
         let left = ((try? FileManager.default.contentsOfDirectory(atPath: world.directory.path)) ?? [])
         #expect(!left.contains { KeyStoreName.identity(ofFileNamed: $0) != nil || $0 == KeyStoreName.indexFile })
@@ -281,7 +284,7 @@ import Testing
         // The keys of the first app's keychain are another app's: not listed, not deleted.
         #expect(world.chip.tags == first && first.count == 3)
         #expect(first.allSatisfy { $0.contains(store) })
-        #expect(chip.tags.isEmpty)
+        #expect(chip.tags == first)
     }
 }
 
