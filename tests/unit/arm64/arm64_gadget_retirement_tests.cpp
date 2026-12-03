@@ -129,13 +129,17 @@ void retire_shared_space(unsigned long generation, bool count_locks)
 	require(uml::cpu::gadget_cache::ledger_state().total == charged);
 }
 
-void retire_sparse_or_overflowed_space(bool overflow)
+enum class Shape { sparse, duplicate, overflow };
+
+void retire_slot_list(Shape shape)
 {
-	// The stress variant's cache has 1024 slots. Distinct PCs force both
-	// same-generation replacement and slot-list overflow.
+	// Same-generation replacements repeat slot indices. The duplicate
+	// fixture stops below the stress variant's 1024-entry list limit.
 	constexpr std::size_t stress_slots = 1024;
-	const auto count = overflow ? 1536U : 2U;
-	const auto keeper_count = overflow ? 16U : 1U;
+	const bool overflow = shape == Shape::overflow;
+	const bool sparse = shape == Shape::sparse;
+	const auto count = sparse ? 2U : overflow ? 1536U : 900U;
+	const auto keeper_count = sparse ? 1U : 16U;
 	const auto pages = pages_for(count * 8);
 	JitBacking backing{pages};
 	put_blocks(backing, count);
@@ -148,9 +152,9 @@ void retire_sparse_or_overflowed_space(bool overflow)
 	const auto keeper_bytes = stress::open_space_bytes(first_generation).held;
 	require(keeper_bytes != 0 && keeper_bytes % keeper_count == 0);
 	const auto pushes = stress::limbo_pushes();
-	run_blocks(*retiring, first_generation, overflow ? 0 : 1, count);
-	require((stress::limbo_pushes() > pushes) == overflow,
-		"only the overflow fixture must replace its own bodies");
+	run_blocks(*retiring, first_generation, sparse ? 1 : 0, count);
+	require((stress::limbo_pushes() > pushes) == !sparse,
+		"fixture must exercise its expected same-generation replacements");
 
 	for (unsigned long offset = 1; offset <= UML_GADGET_RESIDENT_GENERATIONS;
 	     ++offset) {
@@ -182,7 +186,7 @@ void retire_sparse_or_overflowed_space(bool overflow)
 		const auto occupied = static_cast<std::size_t>(std::popcount(scan.shards));
 		require(occupied != 0 && acquired == occupied,
 			"overflow retirement must acquire each occupied shard once");
-	} else {
+	} else if (sparse) {
 		require(acquired == 1, "one retiring body must acquire exactly one shard");
 	}
 	const auto left = stress::open_space_bytes(first_generation);
@@ -193,6 +197,11 @@ void retire_sparse_or_overflowed_space(bool overflow)
 	const auto translated = keeper->executor.cache_diagnostics().translations;
 	run_blocks(*keeper, first_generation, 0, keeper_count);
 	require(keeper->executor.cache_diagnostics().translations == translated);
+	if (shape == Shape::duplicate) {
+		// Rebuild a released block to drive reclamation of the queued bodies.
+		run_blocks(*keeper, first_generation, keeper_count, keeper_count + 1);
+		require(keeper->executor.cache_diagnostics().translations == translated + 1);
+	}
 }
 
 } // namespace
@@ -204,8 +213,9 @@ int main(int argc, char **argv)
 	stress::set_renewal_period(0);
 	stress::set_renewal_floor(std::numeric_limits<std::size_t>::max());
 	const auto mode = argc == 2 ? std::string_view{argv[1]} : std::string_view{};
-	if (mode == "overflow" || mode == "sparse") {
-		retire_sparse_or_overflowed_space(mode == "overflow");
+	if (mode == "overflow" || mode == "sparse" || mode == "duplicate") {
+		retire_slot_list(mode == "overflow" ? Shape::overflow :
+			mode == "sparse" ? Shape::sparse : Shape::duplicate);
 		std::printf("gadget retirement %s: ok\n", argv[1]);
 	} else if (mode == "locks") {
 		retire_shared_space<1>(first_generation, true);

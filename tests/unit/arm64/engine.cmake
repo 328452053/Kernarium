@@ -798,7 +798,7 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
         COMMAND uml_arm64_gadget_retirement_tests locks
         LABELS tsan TIMEOUT 60)
 
-    foreach(SHAPE IN ITEMS overflow sparse)
+    foreach(SHAPE IN ITEMS overflow sparse duplicate)
         uml_add_unit_test(NAME arm64-gadget-retirement-${SHAPE}
             COMMAND uml_arm64_gadget_retirement_tests ${SHAPE}
             LABELS tsan TIMEOUT 60)
