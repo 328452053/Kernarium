@@ -169,7 +169,6 @@ def main() -> int:
     speedup = medians_ms["fragmented-32k"] / medians_ms["batched-128m"]
     summary = {
         "schema_version": 1,
-        "device": arguments.device,
         "app": str(app),
         "guest": {
             "cpus": arguments.cpus,

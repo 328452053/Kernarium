@@ -150,6 +150,7 @@ class Scratch:
             # is the one the run finds.
             "PATH": os.pathsep.join([str(self.bin), "/usr/bin", "/bin"]),
             "FAKE_STATE": str(self.state),
+            "FAKE_ARTIFACT_ROOT": str(artifacts),
             # Reports a run moves go under the user's home.
             "HOME": str(self.root / "home"),
             **(environment or {}),
@@ -301,6 +302,48 @@ class AndroidRunnerTests(unittest.TestCase):
         self.assertEqual(outcome.status, 1)
         self.assertIn("ANDARIUM_HAPTICS", outcome.err)
         self.assertEqual(outcome.tool("launch"), [])
+
+    def test_a_failed_name_lookup_writes_only_the_summary(self) -> None:
+        outcome = self.run_android(
+            "--script", str(self.scratch.script),
+            environment={"FAKE_DEVICE_NAME": ""},
+        )
+        self.assertEqual(outcome.status, 1)
+        self.assertIn("cannot resolve the device's display name", outcome.summary["problems"])
+        self.assertEqual(outcome.tool("launch"), [])
+        self.assertEqual([path.name for path in outcome.artifacts.glob("*/*")],
+                         ["summary.json"])
+
+    def test_run_artifacts_omit_device_identifiers_and_display_names(self) -> None:
+        hardware = "-".join(("1234ABCD", "1011121314151617"))
+        coredevice = "-".join(("ABCDEF12", "3456", "7890", "ABCD", "1234567890AB"))
+        name = "Synthetic Display Name"
+        diagnostic = f"diagnostic for {name} ({hardware}, {coredevice})"
+        for index, selector in enumerate((hardware, coredevice)):
+            with self.subTest(selector=selector):
+                scratch = Scratch(self.scratch.root / f"privacy-{index}")
+                outcome = scratch.run(
+                    "--device", selector, "--script", str(scratch.script),
+                    environment={"FAKE_DEVICE_NAME": name,
+                                 "FAKE_DEVICE_DIAGNOSTIC": diagnostic,
+                                 "FAKE_IPROXY": "fail",
+                                 "FAKE_START_AFTER": "iproxy:launch"},
+                )
+                self.assertEqual(outcome.status, 1, outcome.err)
+                self.assertNotIn("device", outcome.summary)
+                self.assertIn("iproxy ended", outcome.summary["problems"][0])
+                files = [path for path in outcome.artifacts.rglob("*")
+                         if path.is_file()]
+                self.assertCountEqual(
+                    [path.name for path in files],
+                    ["summary.json", "console.log", "iproxy.log"],
+                )
+                for path in files:
+                    data = path.read_bytes()
+                    for private in (hardware, coredevice, name):
+                        self.assertNotIn(private.encode(), data)
+                        self.assertNotIn(private, str(path.relative_to(outcome.artifacts)))
+                    self.assertIn(b"<device>", data)
 
     def test_a_run_boots_works_powers_off_and_leaves_nothing(self) -> None:
         scratch = self.scratch

@@ -277,6 +277,7 @@ def run_campaign(
         "device", "process", "launch", "--device", options.device,
         "--console", "--terminate-existing", BUNDLE_ID,
     )
+    redact = ios_device.device_redactor(options.device)
     deadline = time.monotonic() + options.timeout
     stall_deadline = time.monotonic() + options.stall_timeout
     next_update = time.monotonic() + PROGRESS_INTERVAL
@@ -285,12 +286,8 @@ def run_campaign(
     oom_report: str | None = None
     transport_report: str | None = None
     with log.open("wb") as output:
-        process = subprocess.Popen(
-            command,
-            stdout=output,
-            stderr=subprocess.STDOUT,
-            env=launch_environment(options),
-        )
+        capture = ios_device.DeviceLog(output, redact)
+        process = capture.start(command, env=launch_environment(options))
         try:
             while True:
                 transcript = log.read_text(
@@ -305,6 +302,8 @@ def run_campaign(
                     observed = size
                     stall_deadline = now + options.stall_timeout
                 if exited:
+                    capture.finish()
+                    transcript = log.read_text(encoding="utf-8", errors="replace")
                     return transcript, oom_report, transport_report
                 if grace_deadline is None:
                     found = GUEST_OOM_KILL.search(transcript)
@@ -352,6 +351,7 @@ def run_campaign(
                 time.sleep(1.0)
         finally:
             stop_console(process)
+            capture.finish()
 
 
 def report(

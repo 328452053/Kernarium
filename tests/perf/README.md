@@ -27,6 +27,7 @@ its script own its options and its output.
   run and settle about 45 s between runs, because iOS releases the previous
   guest's wired window asynchronously. Every device runner first guarantees
   free diagnostic-report slots on the device ([testing](../../docs/testing.md)).
+  Device-run artifacts omit device identifiers and display names.
   Attached Instruments or other sampling turns a run into a diagnostic
   capture.
 - Summarize an accepted or rejected trial in

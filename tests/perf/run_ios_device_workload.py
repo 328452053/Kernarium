@@ -138,6 +138,7 @@ def main(argv: list[str] | None = None) -> int:
         remove_payload=True,
     )
     log = artifact / "console.log"
+    redact = ios_device.device_redactor(options.device)
     started = time.monotonic()
     transcript = ios_device.run_device_console(
         options.device,
@@ -147,6 +148,7 @@ def main(argv: list[str] | None = None) -> int:
         timeout=options.timeout,
         stall_timeout=options.stall_timeout,
         label="the device workload",
+        redact=redact,
     )
     elapsed = time.monotonic() - started
     kernarium.require_automation_boot(transcript)
@@ -155,7 +157,6 @@ def main(argv: list[str] | None = None) -> int:
     runtime = kernarium.runtime_result(transcript)
     summary = {
         "schema_version": 1,
-        "device": options.device,
         "rootfs": options.rootfs_filename,
         "payload": name,
         "guest": {

@@ -97,6 +97,10 @@ class FakeDevice:
                     return subprocess.CompletedProcess(
                         command, 0, stdout=text.encode(), stderr=b"")
                 pathlib.Path(target).write_text(text)
+            elif arguments[:3] == ["device", "info", "details"]:
+                return subprocess.CompletedProcess(
+                    command, 0,
+                    stdout=b'{"result":{"deviceProperties":{"name":"Fake iOS device"}}}')
             elif arguments[:3] == ["device", "copy", "to"]:
                 source = pathlib.Path(
                     arguments[arguments.index("--source") + 1]
@@ -133,12 +137,12 @@ class FakeDevice:
                 text += kernarium.PAYLOAD_REMOVED_LINE + name + "\n"
             if not self.hangs:
                 text += self.guest_output(data)
-        stdout.write(text.encode())
-        stdout.flush()
-        return self.Console(self.hangs)
+        assert stdout == subprocess.PIPE
+        return self.Console(self.hangs, text.encode())
 
     class Console:
-        def __init__(self, hangs: bool) -> None:
+        def __init__(self, hangs: bool, text: bytes) -> None:
+            self.stdout = io.BytesIO(text)
             self.returncode = None if hangs else 0
 
         def poll(self) -> int | None:
@@ -236,6 +240,9 @@ class PayloadRemovalTests(unittest.TestCase):
                     status = workload.main(argv)
                 except ios_device.DeviceError:
                     pass
+            if status is not None:
+                (summary,) = (root / "artifacts").glob("*/summary.json")
+                self.assertNotIn("device", json.loads(summary.read_text()))
         return status, errors.getvalue()
 
     def assert_container_untouched(self, device: FakeDevice) -> None:
@@ -250,7 +257,8 @@ class PayloadRemovalTests(unittest.TestCase):
             self.assertEqual(command[:2], ["xcrun", "devicectl"])
             self.assertIn(
                 command[2:5],
-                (["device", "info", "files"], ["device", "copy", "to"],
+                (["device", "info", "files"], ["device", "info", "details"],
+                 ["device", "copy", "to"],
                  ["device", "install", "app"],
                  ["device", "process", "launch"]),
             )
@@ -306,6 +314,8 @@ class PayloadRemovalTests(unittest.TestCase):
             ), contextlib.redirect_stdout(io.StringIO()), \
                     contextlib.redirect_stderr(errors):
                 self.assertEqual(discard_bench.main(), 0)
+            (summary,) = (root / "out").glob("*/summary.json")
+            self.assertNotIn("device", json.loads(summary.read_text()))
         self.assertEqual(errors.getvalue(), "")
         self.assertEqual(len(device.launches), 2)
         names = {launch[PAYLOAD_SETTING] for launch in device.launches}

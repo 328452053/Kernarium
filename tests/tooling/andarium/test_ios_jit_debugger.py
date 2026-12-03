@@ -191,10 +191,13 @@ class HostSideTests(unittest.TestCase):
         self.assertIn("jit_serve --log /work/serve.log --timeout 900", script)
 
     def test_serving_starts_lldb_on_the_given_pid_without_listing_processes(self) -> None:
-        with mock.patch.object(debugger.subprocess, "Popen") as popen, \
-                mock.patch.object(debugger.subprocess, "run") as run:
-            debugger.start_serving("device", 4242, pathlib.Path("/work/serve.log"), serve_timeout=60)
-        self.assertIn("device process attach -p 4242", " ".join(popen.call_args.args[0]))
+        capture = mock.Mock(redact=debugger.ios_device.device_pattern("device"))
+        with mock.patch.object(debugger.subprocess, "run") as run:
+            debugger.start_serving(
+                "device", 4242, pathlib.Path("/work/serve.log"),
+                serve_timeout=60, capture=capture)
+        self.assertIn("device process attach -p 4242",
+                      " ".join(capture.start.call_args.args[0]))
         run.assert_not_called()
 
 
@@ -253,11 +256,12 @@ class LaunchEnvironmentTests(unittest.TestCase):
                     mock.patch.object(debugger, "application_pids", return_value=set()), \
                     mock.patch.object(debugger, "launched_pid", return_value=123), \
                     mock.patch.object(debugger, "start_serving"), \
-                    mock.patch.object(debugger.subprocess, "Popen") as popen, \
+                    mock.patch.object(debugger.ios_device, "device_redactor"), \
+                    mock.patch.object(debugger.ios_device.DeviceLog, "start") as start, \
                     contextlib.redirect_stdout(io.StringIO()):
-                popen.return_value.poll.return_value = 0
+                start.return_value.poll.return_value = 0
                 self.assertEqual(debugger.main(command), 0)
-            return popen.call_args.kwargs["env"]
+            return start.call_args.kwargs["env"]
 
     def test_the_default_launch_is_silent_whatever_the_caller_inherited(self) -> None:
         for inherited in ({}, {self.KEY: "1"}):

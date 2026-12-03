@@ -35,6 +35,7 @@ from __future__ import annotations
 __import__("sys").dont_write_bytecode = True
 
 import argparse
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 import json
 import os
@@ -280,10 +281,11 @@ class Iproxy:
     """The USB tunnel from a Mac port to the guest's forward on the device."""
 
     def __init__(self, program: str, device: str, port: int,
-                 log: Path) -> None:
+                 log: Path, redact: ios_device.Redact) -> None:
         self.command = [program, "-u", device, f"{port}:{port}"]
         self.port = port
         self.log = log
+        self.redact = redact
         self.process: subprocess.Popen[bytes] | None = None
 
     def __enter__(self) -> "Iproxy":
@@ -291,35 +293,41 @@ class Iproxy:
             raise andarium.AndariumError(
                 f"port {self.port} on this Mac is already in use"
             )
-        with self.log.open("wb") as output:
-            self.process = subprocess.Popen(
-                self.command, stdin=subprocess.DEVNULL, stdout=output,
-                stderr=subprocess.STDOUT,
-            )
-        deadline = time.monotonic() + IPROXY_LISTEN_SECONDS
-        while not port_is_open(self.port):
-            if self.process.poll() is not None:
-                raise andarium.AndariumError(
-                    f"iproxy ended with status {self.process.returncode}: "
-                    + self.log.read_text(errors="replace").strip()
-                )
-            if time.monotonic() >= deadline:
-                raise andarium.AndariumError(
-                    f"iproxy did not listen on port {self.port}"
-                )
-            time.sleep(0.1)
+        self.output = self.log.open("wb")
+        self.capture = ios_device.DeviceLog(self.output, self.redact)
+        try:
+            self.process = self.capture.start(self.command)
+            deadline = time.monotonic() + IPROXY_LISTEN_SECONDS
+            while not port_is_open(self.port):
+                if self.process.poll() is not None:
+                    self.capture.finish()
+                    raise andarium.AndariumError(
+                        f"iproxy ended with status {self.process.returncode}: "
+                        + self.log.read_text(errors="replace").strip()
+                    )
+                if time.monotonic() >= deadline:
+                    raise andarium.AndariumError(
+                        f"iproxy did not listen on port {self.port}"
+                    )
+                time.sleep(0.1)
+        except BaseException:
+            self.__exit__()
+            raise
         return self
 
     def __exit__(self, *_exception: object) -> None:
-        process = self.process
-        if process is None or process.poll() is not None:
-            return
-        process.terminate()
         try:
-            process.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait(timeout=10)
+            process = self.process
+            if process is not None and process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=10)
+            self.capture.finish()
+        finally:
+            self.output.close()
 
 
 class Adb:
@@ -717,6 +725,7 @@ class Run:
     settings: dict[str, str]
     artifact: Path
     summary: dict
+    redact: ios_device.Redact | None = None
     problems: list[str] = field(default_factory=list)
     # Whether the run's problems already say the translated libraries were not entered.
     aot_reported: bool = False
@@ -738,6 +747,7 @@ class Run:
         options, plan = self.options, self.plan
         self.check_unlocked()
         ios_device_reports.preflight(options, [andarium.APPLICATION])
+        self.redact = ios_device.device_redactor(options.device)
         if options.app is not None:
             app = options.app.resolve()
             andarium.require_automation_app(app)
@@ -750,6 +760,8 @@ class Run:
         self.summary["console"] = log.name
         started = time.monotonic()
         debugger: subprocess.Popen[bytes] | None = None
+        debugger_capture: ios_device.DeviceLog | None = None
+        debugger_files = ExitStack()
         try:
             # What the device lists before the launch is not the launch's
             # process.
@@ -758,21 +770,24 @@ class Run:
                 if self.serves_jit else set())
             with ios_device.Console(
                 options.device, andarium.APPLICATION, self.settings, log,
-                start_stopped=self.serves_jit,
+                start_stopped=self.serves_jit, redact=self.redact,
             ) as console:
                 self.console = console
                 try:
                     if self.serves_jit:
+                        lldb = debugger_files.enter_context(
+                            (self.artifact / "lldb.log").open("wb"))
+                        debugger_capture = ios_device.DeviceLog(lldb, self.redact)
                         debugger = ios_jit_debugger.start_serving(
                             options.device,
                             ios_jit_debugger.launched_pid(
                                 options.device, "Andarium", before,
                                 ios_jit_debugger.PID_TIMEOUT),
                             self.artifact / "jit-debugger.log",
-                            output=self.artifact / "lldb.log")
+                            capture=debugger_capture)
                     with Iproxy(self.iproxy_program, options.device,
                                 self.host_port,
-                                self.artifact / "iproxy.log"):
+                                self.artifact / "iproxy.log", self.redact):
                         self.drive(adb, console, started)
                 except (ios_device.DeviceError, ios_jit_debugger.DebuggerError,
                         subprocess.SubprocessError, OSError) as error:
@@ -781,12 +796,16 @@ class Run:
             self.problems.append(str(error))
         finally:
             self.summary["seconds"] = round(time.monotonic() - started, 1)
-            if debugger is not None and debugger.poll() is None:
-                debugger.terminate()
-                try:
-                    debugger.wait(timeout=30)
-                except subprocess.TimeoutExpired:
-                    debugger.kill()
+            with debugger_files:
+                if debugger is not None and debugger.poll() is None:
+                    debugger.terminate()
+                    try:
+                        debugger.wait(timeout=30)
+                    except subprocess.TimeoutExpired:
+                        debugger.kill()
+                        debugger.wait(timeout=10)
+                if debugger_capture is not None:
+                    debugger_capture.finish()
             adb.disconnect()
             # What the run captured itself, through the descriptor it held, and
             # whether that file is still what the launch wrote.
@@ -883,7 +902,11 @@ class Run:
             self.problems.append(f"the runtime returned {result}")
 
     def write_summary(self) -> None:
-        self.summary["problems"] = self.problems
+        redact = self.redact or ios_device.device_pattern(self.options.device)
+        self.summary["problems"] = [
+            redact.sub(ios_device.DEVICE_PLACEHOLDER, problem.encode()).decode()
+            for problem in self.problems
+        ]
         self.summary["status"] = "failed" if self.problems else "ok"
         (self.artifact / "summary.json").write_text(
             json.dumps(self.summary, indent=2, sort_keys=True) + "\n",
@@ -894,7 +917,6 @@ def main(argv: list[str] | None = None) -> int:
     options = parse_arguments(argv)
     summary: dict = {
         "schema_version": 1,
-        "device": options.device,
         "guest": {
             "start": options.start,
             "erase": options.erase,
@@ -937,7 +959,7 @@ def main(argv: list[str] | None = None) -> int:
         raise
     finally:
         run.write_summary()
-    for problem in run.problems:
+    for problem in summary["problems"]:
         print(f"run_ios_device_android.py: {problem}", file=sys.stderr)
     print(f"Android run {summary['status']}, runtime returned "
           f"{summary['runtime_result']}; console: {artifact / 'console.log'}",

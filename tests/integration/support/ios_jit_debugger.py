@@ -45,19 +45,20 @@ import os
 import pathlib
 import re
 import shlex
-import signal
 import subprocess
 import sys
-import tempfile
 import time
 
 import andarium
+import ios_device
 import ios_device_reports
 
 # ``brk #0xf00d``.
 REQUEST_WORD = 0xD43E01A0
 PREPARE = 1
 DETACH = 0
+LOG_REDACTION = "UML_IOS_JIT_LOG_REDACTION"
+
 # The host page of the devices that need this route.
 PAGE_BYTES = 0x4000
 # The debugger reads the address and the length as 40 bits.
@@ -167,13 +168,17 @@ def serve(debugger, command, _context, _result, _internal) -> None:  # noqa: ANN
     options.add_argument("--log", type=pathlib.Path)
     options.add_argument("--timeout", type=float, default=900)
     parsed = options.parse_args(shlex.split(command))
-    log_file = parsed.log.open("a", encoding="utf-8") if parsed.log else None
+    log_file = parsed.log.open("ab") if parsed.log else None
+    pattern = os.environ.get(LOG_REDACTION)
+    redact = re.compile(pattern.encode(), re.IGNORECASE) if pattern else None
 
     def log(message: str) -> None:
         line = time.strftime("%H:%M:%S ") + message
         sys.stderr.write(line + "\n")
         if log_file is not None:
-            log_file.write(line + "\n")
+            data = (line + "\n").encode()
+            log_file.write(redact.sub(ios_device.DEVICE_PLACEHOLDER, data)
+                           if redact else data)
             log_file.flush()
 
     try:
@@ -305,19 +310,18 @@ def find_pids(listing: object, process_name: str) -> set[int]:
 
 def application_pids(device: str, process_name: str) -> set[int]:
     """The pids the device lists for the application now."""
-    with tempfile.TemporaryDirectory(prefix="ios-jit-processes-") as name:
-        report = pathlib.Path(name) / "processes.json"
-        subprocess.run(
-            device_command(
-                "device", "info", "processes", "--device", device,
-                "--json-output", str(report), "--quiet", "--timeout", "30",
-            ),
-            check=False, stdin=subprocess.DEVNULL, timeout=60,
-        )
-        if not report.exists():
-            raise DebuggerError("the device did not list its processes")
-        return find_pids(json.loads(report.read_text(encoding="utf-8")),
-                         process_name)
+    completed = subprocess.run(
+        device_command(
+            "device", "info", "processes", "--device", device,
+            "--json-output", "-", "--quiet", "--timeout", "30",
+        ),
+        capture_output=True, stdin=subprocess.DEVNULL, timeout=60,
+    )
+    try:
+        listing = json.loads(completed.stdout)
+    except (TypeError, ValueError):
+        raise DebuggerError("the device did not list its processes") from None
+    return find_pids(listing, process_name)
 
 
 def launched_pid(device: str, process_name: str, before: set[int],
@@ -352,14 +356,12 @@ def launch_command(device: str, bundle_id: str) -> list[str]:
 
 def start_serving(device: str, pid: int, log: pathlib.Path, *,
                   serve_timeout: float = 900,
-                  output: pathlib.Path | None = None) -> subprocess.Popen[bytes]:
-    """Starts lldb serving the stopped process ``pid``; the caller waits for
-    the returned process, which ends once the application has detached (or the
-    time is up), and reads ``log``."""
-    sink = output.open("wb") if output is not None else subprocess.DEVNULL
-    return subprocess.Popen(
-        attach_command(device, pid, log, serve_timeout),
-        stdin=subprocess.DEVNULL, stdout=sink, stderr=subprocess.STDOUT)
+                  capture: ios_device.DeviceLog) -> subprocess.Popen[bytes]:
+    """Start lldb serving the stopped process and record filtered diagnostics."""
+    environment = {**os.environ,
+                   LOG_REDACTION: capture.redact.pattern.decode()}
+    return capture.start(
+        attach_command(device, pid, log, serve_timeout), env=environment)
 
 
 def launch_settings(
@@ -426,20 +428,24 @@ def main(argv: list[str] | None = None) -> int:
     environment.pop(f"DEVICECTL_CHILD_{andarium.HAPTICS_SETTING}", None)
     for name, value in settings.items():
         environment[f"DEVICECTL_CHILD_{name}"] = value
-    with console_log.open("wb") as console:
-        launch = subprocess.Popen(
-            launch_command(options.device, options.bundle_id),
-            stdin=subprocess.DEVNULL, stdout=console, stderr=subprocess.STDOUT,
-            env=environment)
+    redact = ios_device.device_redactor(options.device)
+    with console_log.open("wb") as console, (options.log / "lldb.log").open("wb") as lldb:
+        console_capture = ios_device.DeviceLog(console, redact)
+        launch = console_capture.start(
+            launch_command(options.device, options.bundle_id), env=environment)
         try:
             pid = launched_pid(
                 options.device, options.process_name, before,
                 options.pid_timeout)
+            debugger_capture = ios_device.DeviceLog(lldb, redact)
             debugger = start_serving(
                 options.device, pid, serve_log,
-                serve_timeout=options.serve_timeout,
-                output=options.log / "lldb.log")
-            debugger.wait(timeout=options.serve_timeout + 60)
+                serve_timeout=options.serve_timeout, capture=debugger_capture)
+            try:
+                debugger.wait(timeout=options.serve_timeout + 60)
+            finally:
+                ios_device.stop_console(debugger)
+                debugger_capture.finish()
             until = re.compile(options.until) if options.until else None
             deadline = time.monotonic() + options.hold_seconds
             while launch.poll() is None and time.monotonic() < deadline:
@@ -448,12 +454,8 @@ def main(argv: list[str] | None = None) -> int:
                     break
                 time.sleep(1.0)
         finally:
-            if launch.poll() is None:
-                launch.send_signal(signal.SIGINT)
-                try:
-                    launch.wait(timeout=30)
-                except subprocess.TimeoutExpired:
-                    launch.terminate()
+            ios_device.stop_console(launch)
+            console_capture.finish()
     print(f"console: {console_log}; debugger: {serve_log}")
     return 0
 

@@ -29,7 +29,7 @@ import pathlib
 import re
 import signal
 import subprocess
-import tempfile
+import threading
 import time
 from typing import IO
 
@@ -37,6 +37,11 @@ import aot_start
 
 
 PROGRESS_INTERVAL_SECONDS = 60
+DEVICE_ID = (
+    rb"(?<![0-9a-f])[0-9a-f]{8}-(?:[0-9a-f]{16}|(?:[0-9a-f]{4}-){3}[0-9a-f]{12})(?![0-9a-f])"
+)
+Redact = re.Pattern[bytes]
+DEVICE_PLACEHOLDER = b"<device>"
 
 
 class DeviceError(RuntimeError):
@@ -65,26 +70,107 @@ def device_command(*arguments: str) -> list[str]:
     return ["xcrun", "devicectl", *arguments]
 
 
+def device_redactor(device: str) -> Redact:
+    """Keep the selector, reported name and device identifier forms out of logs."""
+    names = {device}
+    try:
+        details = subprocess.run(
+            device_command(
+                "device", "info", "details", "--device", device,
+                "--json-output", "-", "--quiet", "--timeout", "20",
+            ),
+            check=True,
+            capture_output=True,
+            stdin=subprocess.DEVNULL,
+            timeout=30,
+        )
+        result = json.loads(details.stdout)["result"]
+        display_name = result["deviceProperties"]["name"]
+        if not isinstance(display_name, str) or not display_name.strip():
+            raise ValueError
+        names.add(display_name)
+        for value in (
+            result.get("identifier"),
+            (result.get("hardwareProperties") or {}).get("udid"),
+        ):
+            if isinstance(value, str):
+                names.add(value)
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError,
+            AttributeError, TypeError):
+        raise DeviceError("cannot resolve the device's display name") from None
+    return device_pattern(*names)
+
+
+def device_pattern(*names: str) -> Redact:
+    tokens = {name for name in names if name}
+    # A subprocess exception can quote its command's argument list.
+    tokens.update(repr(name)[1:-1] for name in tuple(tokens))
+    alternatives = [DEVICE_ID, *(
+        rb"(?<!\w)" + re.escape(name.encode()) + rb"(?!\w)"
+        for name in sorted(tokens, key=len, reverse=True)
+    )]
+    return re.compile(b"|".join(alternatives), re.IGNORECASE)
+
+
+class DeviceLog:
+    """Drain a tool's console into the held file, redacting before each write."""
+
+    def __init__(self, output: IO[bytes], redact: Redact) -> None:
+        self.output = output
+        self.redact = redact
+        self.reader: threading.Thread | None = None
+        self.error: OSError | None = None
+
+    def start(self, command: list[str], *,
+              env: Mapping[str, str] | None = None) -> subprocess.Popen[bytes]:
+        process = subprocess.Popen(
+            command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL, env=env,
+        )
+        assert process.stdout is not None
+        self.reader = threading.Thread(
+            target=self.copy, args=(process.stdout,), daemon=True,
+        )
+        self.reader.start()
+        return process
+
+    def copy(self, source: IO[bytes]) -> None:
+        with source:
+            try:
+                for line in source:
+                    self.output.write(self.redact.sub(DEVICE_PLACEHOLDER, line))
+                    self.output.flush()
+            except OSError as error:
+                self.error = error
+
+    def finish(self) -> None:
+        if self.reader is not None:
+            self.reader.join(timeout=5)
+            if self.reader.is_alive():
+                raise DeviceError("the device log did not drain after the tool exited")
+        if self.error is not None:
+            raise self.error
+
+
 def device_documents(
     device: str, application: Application, timeout: int = 120
 ) -> dict[str, int]:
     """The files in the application's Documents directory and their sizes."""
-    with tempfile.TemporaryDirectory(prefix="ios-device-documents-") as name:
-        report = pathlib.Path(name) / "files.json"
-        subprocess.run(
-            device_command(
-                "device", "info", "files", "--device", device,
-                "--domain-type", "appDataContainer",
-                "--domain-identifier", application.bundle_id,
-                "--subdirectory", "Documents",
-                "--json-output", str(report),
-                "--quiet", "--timeout", str(timeout),
-            ),
-            check=True,
-            stdin=subprocess.DEVNULL,
-            timeout=timeout + 30,
-        )
-        listing = json.loads(report.read_text(encoding="utf-8"))
+    completed = subprocess.run(
+        device_command(
+            "device", "info", "files", "--device", device,
+            "--domain-type", "appDataContainer",
+            "--domain-identifier", application.bundle_id,
+            "--subdirectory", "Documents",
+            "--json-output", "-",
+            "--quiet", "--timeout", str(timeout),
+        ),
+        check=True,
+        capture_output=True,
+        stdin=subprocess.DEVNULL,
+        timeout=timeout + 30,
+    )
+    listing = json.loads(completed.stdout)
     return {
         entry["relativePath"]: entry["metadata"]["size"]
         for entry in listing["result"]["files"]
@@ -236,8 +322,10 @@ class Console:
         log: pathlib.Path,
         *,
         start_stopped: bool = False,
+        redact: Redact | None = None,
     ) -> None:
         self.log = log
+        self._redact = redact if redact is not None else device_redactor(device)
         self._command = device_command(
             "device", "process", "launch", "--device", device,
             "--console", "--terminate-existing",
@@ -246,19 +334,15 @@ class Console:
         )
         self._environment = device_launch_environment(application, settings)
         self._capture: aot_start.Capture | None = None
+        self._output: DeviceLog | None = None
         self._process: subprocess.Popen[bytes] | None = None
         self._final: tuple[str, str | None] | None = None
 
     def __enter__(self) -> "Console":
         self._capture = aot_start.Capture(self.log)
+        self._output = DeviceLog(self._capture.file, self._redact)
         try:
-            self._process = subprocess.Popen(
-                self._command,
-                stdout=self._capture.file,
-                stderr=subprocess.STDOUT,
-                stdin=subprocess.DEVNULL,
-                env=self._environment,
-            )
+            self._process = self._output.start(self._command, env=self._environment)
         except BaseException:
             self._capture.finish()
             raise
@@ -266,8 +350,10 @@ class Console:
 
     def __exit__(self, *_exception: object) -> None:
         assert self._capture is not None and self._process is not None
+        assert self._output is not None
         try:
             stop_console(self._process)
+            self._output.finish()
         finally:
             self._final = self._capture.finish()
 
@@ -305,8 +391,11 @@ class Console:
         return self._final
 
     def running(self) -> bool:
-        assert self._process is not None
-        return self._process.poll() is None
+        assert self._process is not None and self._output is not None
+        if self._process.poll() is None:
+            return True
+        self._output.finish()
+        return False
 
 
 def run_device_console(
@@ -319,6 +408,7 @@ def run_device_console(
     stall_timeout: int,
     label: str,
     finished: Callable[[str], bool] | None = None,
+    redact: Redact | None = None,
 ) -> str:
     """Launch the application and hold its console until the run ends.
 
@@ -326,12 +416,13 @@ def run_device_console(
     ``finished`` accepts the transcript. The wait is bounded by an overall
     deadline and by a stall deadline that only a growing console resets.
     """
+    console = Console(device, application, settings, log, redact=redact)
     started = time.monotonic()
     deadline = started + timeout
     stall_deadline = started + stall_timeout
     next_update = started + PROGRESS_INTERVAL_SECONDS
     observed = 0
-    with Console(device, application, settings, log) as console:
+    with console:
         while True:
             transcript = console.transcript()
             result = application.runtime_result
@@ -340,7 +431,7 @@ def run_device_console(
             ):
                 return transcript
             if not console.running():
-                return transcript
+                return console.transcript()
             now = time.monotonic()
             size = console.size()
             if size > observed:

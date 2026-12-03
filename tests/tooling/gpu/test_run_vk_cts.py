@@ -1939,12 +1939,14 @@ class VulkanCtsToolingTests(unittest.TestCase):
         clock = {"now": 0.0}
 
         class Console:
-            def __init__(self, *_arguments, stdout=None, **_keywords) -> None:
+            def __init__(self) -> None:
                 self.returncode = None
-                stdout.write(b"Kernarium Vulkan CTS mustpass campaign enabled\n")
-                if killed:
-                    stdout.write(killed.encode())
-                stdout.flush()
+
+            @staticmethod
+            def start(capture, _command, **_keywords):
+                text = "Kernarium Vulkan CTS mustpass campaign enabled\n" + killed
+                capture.copy(io.BytesIO(text.encode()))
+                return Console()
 
             def poll(self) -> None:
                 return None
@@ -1972,7 +1974,11 @@ class VulkanCtsToolingTests(unittest.TestCase):
             log = Path(temporary) / "console.log"
             with contextlib.ExitStack() as stack:
                 stack.enter_context(
-                    mock.patch.object(device.subprocess, "Popen", Console)
+                    mock.patch.object(device.ios_device.DeviceLog, "start", Console.start)
+                )
+                stack.enter_context(
+                    mock.patch.object(device.ios_device, "device_redactor",
+                                      side_effect=device.ios_device.device_pattern)
                 )
                 stack.enter_context(
                     mock.patch.object(
