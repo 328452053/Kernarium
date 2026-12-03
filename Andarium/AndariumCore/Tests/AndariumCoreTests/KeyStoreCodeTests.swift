@@ -7,30 +7,60 @@ import Testing
 
 /// The recovery code as it is written down and typed.
 @Suite struct RecoveryCodeTests {
-    @Test func aCodeIsFiveGroupsOfFiveSymbolsTheLastOfThemTheCheckSymbol() {
-        // 24 symbols of 5 bits are the 15 bytes; the 25th is the code modulo 37.
-        #expect(RecoveryCode.text(of: Data(count: 15)) == "00000-00000-00000-00000-00000")
-        #expect(RecoveryCode.text(of: Data(repeating: 0xff, count: 15)) == "ZZZZZ-ZZZZZ-ZZZZZ-ZZZZZ-ZZZZS")
-        #expect(RecoveryCode.text(of: Data(0..<15)) == "000G4-0R40M-30E20-9185G-R38E3")
-        #expect(RecoveryCode.text(of: Data(1..<16)) == "04106-1050R-3GG28-A1C60-T3GF6")
-        #expect(RecoveryCode.text(of: Data([0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd]))
-            == "04HMA-SW9NF-6YY09-38NKR-KAYDR")
+    /// The 24 symbols of a code as 5-bit values, and the code of 24 such values.
+    private static func code(of values: [Int]) -> Data {
+        var buffer = 0
+        var bits = 0
+        var bytes = Data()
+        for value in values {
+            buffer = (buffer << 5) | value
+            bits += 5
+            if bits >= 8 {
+                bits -= 8
+                bytes.append(UInt8((buffer >> bits) & 0xff))
+                buffer &= (1 << bits) - 1
+            }
+        }
+        return bytes
     }
 
-    @Test func theCheckSymbolIsOneOfThirtySevenAndTheLastFiveAreThoseOfCrockford() throws {
-        // The last byte alone gives the value, so 32 to 36 reach the five extra symbols.
-        for (value, symbol) in zip(32 ... 36, ["*", "~", "$", "=", "U"]) {
-            let code = Data(count: 14) + Data([UInt8(value)])
-            #expect(RecoveryCode.checkSymbol(of: code).map(String.init) == symbol, "\(value)")
+    /// The 25 symbols of a code's text, as characters, without separators.
+    private static func symbols(of values: [Int]) throws -> [Character] {
+        Array(try #require(RecoveryCode.text(of: code(of: values))).filter { $0 != "-" })
+    }
+
+    @Test func aCodeIsFiveGroupsOfFiveSymbolsTheLastOfThemTheCheckSymbol() {
+        // 24 symbols of 5 bits are the 15 bytes; the 25th is the weighted sum of the 24 over GF(32).
+        #expect(RecoveryCode.text(of: Data(count: 15)) == "00000-00000-00000-00000-00000")
+        #expect(RecoveryCode.text(of: Data(repeating: 0xff, count: 15)) == "ZZZZZ-ZZZZZ-ZZZZZ-ZZZZZ-ZZZZW")
+        #expect(RecoveryCode.text(of: Data(0..<15)) == "000G4-0R40M-30E20-9185G-R38ED")
+        #expect(RecoveryCode.text(of: Data(1..<16)) == "04106-1050R-3GG28-A1C60-T3GFZ")
+        #expect(RecoveryCode.text(of: Data([0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd]))
+            == "04HMA-SW9NF-6YY09-38NKR-KAYDC")
+    }
+
+    @Test func theCheckSymbolIsOneOfTheThirtyTwoAndTheWeightsAreTheDistinctPowersOfX() throws {
+        // The last data symbol has weight x, so a lone value v there gives x * v in GF(32): the
+        // value shifted left, and reduced by x^5 = x^2 + 1 when it leaves five bits
+        // (16 -> 5, 31 -> 0b111110 ^ 0b100101 = 27).
+        for (value, check) in [(0, 0), (1, 2), (2, 4), (15, 30), (16, 5), (17, 7), (31, 27)] {
+            let code = Self.code(of: Array(repeating: 0, count: 23) + [value])
+            #expect(RecoveryCode.checkSymbol(of: code) == RecoveryCode.symbols[check], "\(value)")
         }
-        let high = Data(count: 14) + Data([32])
-        #expect(RecoveryCode.text(of: high) == "00000-00000-00000-00000-0010*")
-        #expect(try RecoveryCode.code(from: "00000-00000-00000-00000-0010*") == high)
-        #expect(try RecoveryCode.code(from: "00000-00000-00000-00000-0014U") == Data(count: 14) + Data([36]))
-        // U is a check symbol and no more: it is not one of the 24.
+        // A lone 1 in the first place gives its weight, x^24 = 30, written Y.
+        #expect(RecoveryCode.checkSymbol(of: Self.code(of: [1] + Array(repeating: 0, count: 23))) == "Y")
+        // Every check symbol is a symbol of the 32: none needs a second keyboard layer.
+        let entropy = CountingEntropy(seed: 4).entropy
+        for _ in 0 ..< 400 {
+            let check = try #require(RecoveryCode.checkSymbol(of: entropy.bytes(15)))
+            #expect(RecoveryCode.symbols.contains(check))
+        }
+        #expect(RecoveryCode.symbols.count == 32)
+        for bad in ["*", "~", "$", "=", "U"] {
+            #expect(throws: RecoveryCode.Fault.symbol) { try RecoveryCode.code(from: "00000-00000-00000-00000-0000" + bad) }
+        }
+        // U is no symbol of any place, and the check place takes the same symbols as the others.
         #expect(throws: RecoveryCode.Fault.symbol) { try RecoveryCode.code(from: "0000U-00000-00000-00000-00000") }
-        // A check symbol is not one of the 24.
-        #expect(throws: RecoveryCode.Fault.symbol) { try RecoveryCode.code(from: "0000*-00000-00000-00000-00000") }
     }
 
     @Test func aCodeOfAnotherLengthHasNoText() {
@@ -52,54 +82,98 @@ import Testing
 
     @Test func aTypedCodeMayBeInEitherCaseSeparatedAsTheWriterLikesAndConfusedLettersFold() throws {
         let code = Data(0..<15)
-        let text = "000G4-0R40M-30E20-9185G-R38E3"
+        let text = "000G4-0R40M-30E20-9185G-R38ED"
         #expect(try RecoveryCode.code(from: text.lowercased()) == code)
         #expect(try RecoveryCode.code(from: text.replacingOccurrences(of: "-", with: "")) == code)
         #expect(try RecoveryCode.code(from: text.replacingOccurrences(of: "-", with: " ")) == code)
         #expect(try RecoveryCode.code(from: "  " + text + "\n") == code)
         #expect(try RecoveryCode.code(from: text.replacingOccurrences(of: "-", with: "\u{2013}")) == code)
-        #expect(try RecoveryCode.code(from: "000G4 - 0R40M 30E20-9185G R38E3") == code)
+        #expect(try RecoveryCode.code(from: "000G4 - 0R40M 30E20-9185G R38ED") == code)
         // O reads as 0, I and L as 1.
-        #expect(try RecoveryCode.code(from: "OOOG4-OR4OM-3OE2O-9l85G-R38E3") == code)
-        #expect(try RecoveryCode.code(from: "0o0g4-0r4om-3oe2o-9I85g-r38e3") == code)
+        #expect(try RecoveryCode.code(from: "OOOG4-OR4OM-3OE2O-9l85G-R38ED") == code)
+        #expect(try RecoveryCode.code(from: "0o0g4-0r4om-3oe2o-9I85g-r38ed") == code)
     }
 
     @Test func textThatIsNotTwentyFiveSymbolsIsOfTheWrongLength() {
-        let text = "000G4-0R40M-30E20-9185G-R38E3"
+        let text = "000G4-0R40M-30E20-9185G-R38ED"
         for typed in ["", "0", String(text.dropLast()), text + "0", text + "-0", "00000-00000-00000-00000-0000"] {
             #expect(throws: RecoveryCode.Fault.length, "\(typed)") { try RecoveryCode.code(from: typed) }
         }
     }
 
     @Test func aSymbolThatIsNoCrockfordSymbolIsRefused() {
-        let text = "000G4-0R40M-30E20-9185G-R38E3"
+        let text = "000G4-0R40M-30E20-9185G-R38ED"
         // "ı" and "ſ" are upper-cased to I and S; the minus sign is no hyphen.
-        for bad in ["!", "é", "٣", "Ａ", "?", "/", "_", "\u{0}", "ı", "ſ", "\u{2212}"] {
+        for bad in ["!", "é", "٣", "Ａ", "?", "/", "_", "\u{0}", "ı", "ſ", "\u{2212}", "U", "*"] {
             let typed = bad + String(text.dropFirst())
             #expect(throws: RecoveryCode.Fault.symbol, "\(bad.debugDescription)") { try RecoveryCode.code(from: typed) }
         }
     }
 
-    @Test func everyOneSymbolTypoAndEveryTranspositionIsCaughtByTheCheckSymbol() throws {
-        let code = Data(0..<15)
-        let text = Array(try #require(RecoveryCode.text(of: code)).filter { $0 != "-" })
-        // A different symbol in any of the 25 places.
-        for place in 0 ..< text.count {
-            for symbol in RecoveryCode.symbols where symbol != text[place] {
-                var typed = text
-                typed[place] = symbol
-                let result = Result { try RecoveryCode.code(from: String(typed)) }
-                if case .success = result { Issue.record("place \(place) read as \(symbol)") }
+    /// The check symbol's proof, over every place and every pair of symbols: what a wrong symbol or
+    /// a swap changes does not depend on the other symbols, so each case is made with the others
+    /// varied until all of its values are reached.
+    @Test func everySingleSymbolSubstitutionAndEveryNeighbourSwapIsFoundByTheCheck() throws {
+        func accepted(_ text: [Character]) -> Bool { (try? RecoveryCode.code(from: String(text))) != nil }
+        let zero = Array(repeating: 0, count: 24)
+        // Every substitution in each of the 24 places, whatever the symbol it replaces.
+        for place in 0 ..< 24 {
+            for was in 0 ..< 32 {
+                var values = zero
+                values[place] = was
+                let text = try Self.symbols(of: values)
+                #expect(accepted(text))
+                for now in 0 ..< 32 where now != was {
+                    var typed = text
+                    typed[place] = RecoveryCode.symbols[now]
+                    #expect(!accepted(typed), "place \(place): \(was) typed as \(now)")
+                }
             }
         }
-        // Two neighbours that differ, swapped.
-        for place in 0 ..< text.count - 1 where text[place] != text[place + 1] {
-            var typed = text
-            typed.swapAt(place, place + 1)
-            let result = Result { try RecoveryCode.code(from: String(typed)) }
-            if case .success = result { Issue.record("places \(place) and \(place + 1) swapped read as a code") }
+        // The check place: every one of the 32 checks, replaced by each of the other 31.
+        for check in 0 ..< 32 {
+            // The last data symbol has weight x, a bijection of the 32 values: it reaches every check.
+            var found = false
+            for last in 0 ..< 32 {
+                var values = zero
+                values[23] = last
+                let text = try Self.symbols(of: values)
+                guard text[24] == RecoveryCode.symbols[check] else { continue }
+                found = true
+                for now in 0 ..< 32 where RecoveryCode.symbols[now] != text[24] {
+                    var typed = text
+                    typed[24] = RecoveryCode.symbols[now]
+                    #expect(!accepted(typed), "check \(check) typed as \(now)")
+                }
+            }
+            #expect(found, "no code has the check \(check)")
         }
-        #expect(throws: RecoveryCode.Fault.check) { try RecoveryCode.code(from: "000G4-0R40M-30E20-9185G-R38E4") }
+        // Two data neighbours that differ, swapped, in every pair of values and every place.
+        for place in 0 ..< 23 {
+            for first in 0 ..< 32 {
+                for second in 0 ..< 32 where second != first {
+                    var values = zero
+                    values[place] = first
+                    values[place + 1] = second
+                    var typed = try Self.symbols(of: values)
+                    typed.swapAt(place, place + 1)
+                    #expect(!accepted(typed), "places \(place) and \(place + 1): \(first) and \(second)")
+                }
+            }
+        }
+        // The last data symbol and the check, swapped: the check is varied through the symbol before.
+        for last in 0 ..< 32 {
+            for before in 0 ..< 32 {
+                var values = zero
+                values[23] = last
+                values[22] = before
+                var typed = try Self.symbols(of: values)
+                guard typed[23] != typed[24] else { continue }
+                typed.swapAt(23, 24)
+                #expect(!accepted(typed), "the last symbol \(last) and the check, with \(before) before them")
+            }
+        }
+        #expect(throws: RecoveryCode.Fault.check) { try RecoveryCode.code(from: "000G4-0R40M-30E20-9185G-R38EE") }
     }
 }
 

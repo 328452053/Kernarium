@@ -8,10 +8,9 @@ import Foundation
 /// (`KeyStoreRecoveryFile`); this is only the text.
 enum RecoveryCode {
     /// Crockford's 32 symbols: the digits and the letters but I, L, O and U.
+    /// The check symbol is one of them too: nothing in the text needs a
+    /// second or third keyboard layer.
     static let symbols = Array("0123456789ABCDEFGHJKMNPQRSTVWXYZ")
-    /// The check symbol is the code's value modulo 37, written with the 32
-    /// symbols and five more (Crockford's check symbols).
-    static let checkSymbols = symbols + Array("*~$=U")
     static let separator: Character = "-"
     static let groupSize = 5
     static let dataSymbolCount = 24
@@ -27,31 +26,55 @@ enum RecoveryCode {
         case check
     }
 
-    private static let checkModulus = 37
+    /// GF(32) is the polynomials over two elements modulo x^5 + x^2 + 1.
+    private static let reduction = 0b100101
 
-    /// The check symbol of a code.
-    static func checkSymbol(of code: Data) -> Character? {
-        guard code.count == KeyStoreRecoveryFile.codeLength else { return nil }
-        let value = code.reduce(0) { ($0 * 256 + Int($1)) % checkModulus }
-        return checkSymbols[value]
+    /// Multiplication by x in GF(32).
+    private static func timesX(_ value: Int) -> Int {
+        let shifted = value << 1
+        return shifted & 0b100000 != 0 ? shifted ^ reduction : shifted
     }
 
-    /// The code as it is shown: 25 symbols in five groups of five.
-    static func text(of code: Data) -> String? {
-        guard let check = checkSymbol(of: code) else { return nil }
+    /// The check symbol is the weighted sum of the 24 symbols over GF(32): the
+    /// symbol in place i (0 to 23) has weight x^(24 - i), so the check symbol
+    /// itself, the 25th, has weight x^0 = 1 and the weighted sum of all 25 is zero. The
+    /// weights are distinct and none is zero (x has order 31, which is prime,
+    /// and 25 is below it). A wrong symbol in any place therefore changes the
+    /// sum by a nonzero amount, and two neighbours that differ, swapped, change
+    /// it by their difference times the difference of two different weights,
+    /// also nonzero: both are always found, the check symbol's place included.
+    /// (Horner's rule on the weights.)
+    private static func checkValue(of values: [Int]) -> Int {
+        values.reduce(0) { timesX($0 ^ $1) }
+    }
+
+    /// The 24 symbol values of a code, 5 bits each.
+    private static func symbolValues(of code: Data) -> [Int]? {
+        guard code.count == KeyStoreRecoveryFile.codeLength else { return nil }
         var buffer = 0
         var bits = 0
-        var symbolsOut: [Character] = []
+        var values: [Int] = []
         for byte in code {
             buffer = (buffer << 8) | Int(byte)
             bits += 8
             while bits >= 5 {
                 bits -= 5
-                symbolsOut.append(symbols[(buffer >> bits) & 31])
+                values.append((buffer >> bits) & 31)
             }
             buffer &= (1 << bits) - 1
         }
-        symbolsOut.append(check)
+        return values
+    }
+
+    /// The check symbol of a code.
+    static func checkSymbol(of code: Data) -> Character? {
+        symbolValues(of: code).map { symbols[checkValue(of: $0)] }
+    }
+
+    /// The code as it is shown: 25 symbols in five groups of five.
+    static func text(of code: Data) -> String? {
+        guard let values = symbolValues(of: code) else { return nil }
+        let symbolsOut = values.map { symbols[$0] } + [symbols[checkValue(of: values)]]
         return stride(from: 0, to: symbolsOut.count, by: groupSize)
             .map { String(symbolsOut[$0 ..< min($0 + groupSize, symbolsOut.count)]) }
             .joined(separator: String(separator))
@@ -78,11 +101,16 @@ enum RecoveryCode {
             typed.append(character)
         }
         guard typed.count == dataSymbolCount + 1 else { throw Fault.length }
+        // The 24 places and the check place take the same 32 symbols.
+        let values = try typed.map { character -> Int in
+            guard let value = symbols.firstIndex(of: character) else { throw Fault.symbol }
+            return value
+        }
+        guard checkValue(of: Array(values.prefix(dataSymbolCount))) == values[dataSymbolCount] else { throw Fault.check }
         var buffer = 0
         var bits = 0
         var bytes = Data()
-        for character in typed.prefix(dataSymbolCount) {
-            guard let value = symbols.firstIndex(of: character) else { throw Fault.symbol }
+        for value in values.prefix(dataSymbolCount) {
             buffer = (buffer << 5) | value
             bits += 5
             if bits >= 8 {
@@ -91,8 +119,6 @@ enum RecoveryCode {
                 buffer &= (1 << bits) - 1
             }
         }
-        guard let last = typed.last, checkSymbols.contains(last) else { throw Fault.symbol }
-        guard checkSymbol(of: bytes) == last else { throw Fault.check }
         return bytes
     }
 }
