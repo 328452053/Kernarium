@@ -257,7 +257,7 @@ def validate_non_mustpass_report(
 
 
 def run_campaign(
-    options: argparse.Namespace, log: Path
+    options: argparse.Namespace, log: Path, redact: ios_device.Redact
 ) -> tuple[str, str | None, str | None]:
     """Hold the console until the campaign's last frame or the deadline.
 
@@ -277,7 +277,6 @@ def run_campaign(
         "device", "process", "launch", "--device", options.device,
         "--console", "--terminate-existing", BUNDLE_ID,
     )
-    redact = ios_device.device_redactor(options.device)
     deadline = time.monotonic() + options.timeout
     stall_deadline = time.monotonic() + options.stall_timeout
     next_update = time.monotonic() + PROGRESS_INTERVAL
@@ -534,6 +533,7 @@ def main(argv: list[str] | None = None) -> int:
     if options.artifact_root.exists():
         fail(f"artifact directory already exists: {options.artifact_root}")
     options.artifact_root.mkdir(parents=True)
+    redact = ios_device.device_redactor(options.device)
     ios_device_reports.preflight(options, [kernarium.APPLICATION])
 
     if options.app is not None:
@@ -549,7 +549,7 @@ def main(argv: list[str] | None = None) -> int:
 
     log = options.artifact_root / "console.log"
     started = time.monotonic()
-    transcript, oom_report, transport_report = run_campaign(options, log)
+    transcript, oom_report, transport_report = run_campaign(options, log, redact)
     print(f"console closed after {time.monotonic() - started:.0f}s: {log}")
     kernarium.require_automation_boot(transcript)
     kernarium.report_payload_removal(transcript, options.payload)

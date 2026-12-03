@@ -1956,11 +1956,10 @@ class VulkanCtsToolingTests(unittest.TestCase):
         options = argparse.Namespace(device="fixture", timeout=10, stall_timeout=5)
         with tempfile.TemporaryDirectory() as scratch, \
                 mock.patch.object(device, "launch_environment"), \
-                mock.patch.object(device.ios_device.DeviceLog, "start", start), \
-                mock.patch.object(device.ios_device, "device_redactor",
-                                  return_value=device.ios_device.device_pattern("RG")):
+                mock.patch.object(device.ios_device.DeviceLog, "start", start):
             log = Path(scratch) / "console.log"
-            transcript, _, _ = device.run_campaign(options, log)
+            transcript, _, _ = device.run_campaign(
+                options, log, device.ios_device.device_pattern("RG"))
             self.assertEqual(transcript, raw.decode())
             kept = log.read_bytes()
             self.assertEqual(kept, raw.replace(b"RG: ", b"<device>: "))
@@ -2012,10 +2011,6 @@ class VulkanCtsToolingTests(unittest.TestCase):
                     mock.patch.object(device.ios_device.DeviceLog, "start", Console.start)
                 )
                 stack.enter_context(
-                    mock.patch.object(device.ios_device, "device_redactor",
-                                      side_effect=device.ios_device.device_pattern)
-                )
-                stack.enter_context(
                     mock.patch.object(
                         device.time, "monotonic", lambda: clock["now"]
                     )
@@ -2031,7 +2026,8 @@ class VulkanCtsToolingTests(unittest.TestCase):
                 )
                 stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
                 try:
-                    _, report, _ = device.run_campaign(options, log)
+                    _, report, _ = device.run_campaign(
+                        options, log, device.ios_device.device_pattern(options.device))
                 except cts.common.CampaignError as error:
                     self.assertIn("stopped growing", str(error))
                     report = None

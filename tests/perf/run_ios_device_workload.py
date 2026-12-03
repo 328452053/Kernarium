@@ -115,6 +115,7 @@ def main(argv: list[str] | None = None) -> int:
         "%Y%m%d-%H%M%S"
     )
     artifact.mkdir(parents=True, exist_ok=False)
+    redact = ios_device.device_redactor(options.device)
     ios_device_reports.preflight(options, [kernarium.APPLICATION])
     written = build_payload(options).write(
         artifact / "payload.cpio", options.initramfs_tool
@@ -138,7 +139,6 @@ def main(argv: list[str] | None = None) -> int:
         remove_payload=True,
     )
     log = artifact / "console.log"
-    redact = ios_device.device_redactor(options.device)
     started = time.monotonic()
     transcript = ios_device.run_device_console(
         options.device,

@@ -66,7 +66,7 @@ def parse_arguments() -> argparse.Namespace:
 
 
 def launch(
-    arguments: argparse.Namespace, mode: str, directory: Path
+    arguments: argparse.Namespace, mode: str, directory: Path, redact: ios_device.Redact
 ) -> list[dict[str, int | str]]:
     payload = kernarium.workload_payload(
         kernarium.root_type(arguments.rootfs_filename),
@@ -101,6 +101,7 @@ def launch(
         timeout=arguments.timeout,
         stall_timeout=arguments.timeout,
         label=f"iPad discard benchmark {mode}",
+        redact=redact,
     )
     kernarium.require_automation_boot(transcript)
     kernarium.report_payload_removal(transcript, name)
@@ -153,11 +154,12 @@ def main() -> int:
         "%Y%m%d-%H%M%S"
     )
     artifact.mkdir(parents=True, exist_ok=False)
+    redact = ios_device.device_redactor(arguments.device)
     ios_device_reports.preflight(arguments, [kernarium.APPLICATION])
     ios_device.install_app(arguments.device, app, 300)
     results: dict[str, list[dict[str, int | str]]] = {}
     for mode in MODES:
-        results[mode] = launch(arguments, mode, artifact)
+        results[mode] = launch(arguments, mode, artifact, redact)
 
     medians_ms = {
         mode: statistics.median(

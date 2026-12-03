@@ -286,6 +286,32 @@ class PayloadRemovalTests(unittest.TestCase):
             "Documents/" + launch[PAYLOAD_SETTING],
         )
 
+    def test_identity_failure_precedes_all_device_mutations(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            script = root / "probe.sh"
+            script.write_text("#!/bin/sh\necho hello\n")
+            app = automation_app(root)
+            commands = {
+                "workload": (workload.main, ["--script", str(script)]),
+                "discard": (lambda argv: discard_bench.main(), []),
+                "cts": (device_cts.main, [
+                    "--rootfs", str(root / IMAGE),
+                    "--campaign", device_cts.vulkan.apple_campaigns()[0],
+                ]),
+            }
+            for name, (main, extra) in commands.items():
+                with self.subTest(runner=name):
+                    device = FakeDevice(display_name="")
+                    argv = ["--device", "fake", "--app", str(app),
+                            "--artifact-root", str(root / name), *extra]
+                    with attached(device), mock.patch.object(sys, "argv", ["runner", *argv]):
+                        with self.assertRaisesRegex(ios_device.DeviceError, "display name"):
+                            main(argv)
+                    self.assertEqual([command[2:5] for command in device.commands],
+                                     [["device", "info", "details"]])
+                    self.assert_container_untouched(device)
+
     def test_a_failed_workload_leaves_nothing(self) -> None:
         device = FakeDevice(status=3)
         status, _ = self.run_workload(device)
@@ -324,6 +350,8 @@ class PayloadRemovalTests(unittest.TestCase):
             self.assertNotIn("device", json.loads(summary.read_text()))
         self.assertEqual(errors.getvalue(), "")
         self.assertEqual(len(device.launches), 2)
+        self.assertEqual(sum(command[2:5] == ["device", "info", "details"]
+                             for command in device.commands), 1)
         names = {launch[PAYLOAD_SETTING] for launch in device.launches}
         self.assertEqual(len(names), 2)
         self.assertTrue(all(l[KNOB] == "1" for l in device.launches))
