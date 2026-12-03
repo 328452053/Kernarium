@@ -312,9 +312,10 @@ show the end screen and require reopening the app.
   self-suspended guest.
 - **Key store wire.** The guest's key services reach the host over vsock 700
   (KeyMint), 702 (Weaver), 703 (fingerprint) and 704 (bootstrap) in KNKS
-  frames (`GuestKeyStoreProtocol`, with its bounds in `GuestKeyStoreRules`).
-  The golden file `tests/unit/andarium/fixtures/keystore-golden.txt` is the
-  contract; the Swift tests and `keystore_protocol_tests.cpp` both read it.
+  frames (`GuestKeyStoreProtocol`, with its bounds in `GuestKeyStoreRules`
+  and the Weaver record in `KeyStoreWeaverRecord`). The golden file
+  `tests/unit/andarium/fixtures/keystore-golden.txt` is the contract; the
+  Swift tests and `keystore_protocol_tests.cpp` both read it.
 - **Bluetooth controller and LE switch.** `AndariumCore` implements a bounded,
   hostile-guest-safe LE controller and ATT bridge over vsock 5561
   (`HciController`, `BluetoothBridge`, `BluetoothWire`, salted static random

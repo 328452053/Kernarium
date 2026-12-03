@@ -7,12 +7,16 @@
 // codec. Every `frame` reads as its `expect` line and encodes back to its
 // bytes, every `reject` is refused for its reason, and the HELLO proofs and
 // the MATCH assertions are HMAC-SHA256s that this file computes itself. The
-// reader ignores entries it does not know, so the file may grow.
+// Weaver record has a layout line of its own (`layout weaver_record v1`) and one
+// golden record, read with the same walker. The reader ignores entries it does
+// not know, so the file may grow, and the lines that the file had at d87ec0ef are
+// pinned by their digest: the guest image is staged against them.
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <optional>
 #include <set>
@@ -402,6 +406,9 @@ struct Outcome {
     std::string reason;
 };
 
+// What a RESULT may say on the fingerprint port (1 FAILED, 3 THROTTLE, 7 TEMPORARY), by hand.
+const std::set<uint64_t> kResultStatusesOn703 = {1, 3, 7};
+
 struct Golden {
     std::vector<std::pair<std::string, uint8_t>> types;
     std::map<unsigned, uint64_t> port_roles;
@@ -411,6 +418,10 @@ struct Golden {
     std::vector<Reject> rejects;
     std::map<std::string, Proof> proofs;
     std::map<std::string, Proof> assertions;
+    Fields record_layout;                          // `layout weaver_record v1`
+    std::map<std::string, Bytes> records;          // `record NAME: BYTES`
+    std::map<std::string, std::string> record_expects;
+    std::map<std::string, Proof> record_macs;      // `recordmac NAME: key=... input=... mac=...`
     std::size_t ignored = 0;
 
     std::optional<std::string> type_name(uint8_t code) const {
@@ -485,6 +496,10 @@ struct Golden {
         } catch (const Refusal&) {
             return refuse("field");
         }
+        // A RESULT on 703 answers an AUTH or an ENROLL: FAILED, THROTTLE or TEMPORARY, nothing else.
+        if (*name == "result" && port == 703 && kResultStatusesOn703.count(decoded.values.front().number) == 0) {
+            return refuse("field");
+        }
         if (!chosen->fields.empty() && chosen->fields.front().name == "role") {
             const auto role = port_roles.find(port);
             if (role == port_roles.end() || role->second != decoded.values.front().number) return refuse("role");
@@ -509,8 +524,9 @@ struct Golden {
 };
 
 Golden load(std::istream& stream) {
-    static const std::set<std::string> known = {"type", "portrole", "route", "layout", "frame",
-                                                "expect", "reject", "proof", "assertion"};
+    static const std::set<std::string> known = {"type", "portrole", "route", "layout", "frame", "expect",
+                                                "reject", "proof", "assertion", "record", "recordexpect",
+                                                "recordmac"};
     Golden golden;
     std::map<std::string, std::string> expects;
     std::vector<Frame> pending;
@@ -542,6 +558,12 @@ Golden load(std::istream& stream) {
             golden.routes.push_back(std::move(route));
         } else if (kind == "layout") {
             require(head.size() == 3, "layout TYPE SELECTOR: FIELDS");
+            if (head[1] == "weaver_record") {
+                // The record is no frame: its selector is a version label.
+                require(head[2] == "v1" && golden.record_layout.empty(), "one layout weaver_record v1");
+                for (const auto& token : split(value, ' ')) golden.record_layout.push_back(parse_field(token));
+                continue;
+            }
             Layout layout{head[1], head[2] == "-" ? Bytes{} : compact_hex(head[2]), {}};
             if (value != "-") {
                 for (const auto& token : split(value, ' ')) layout.fields.push_back(parse_field(token));
@@ -553,6 +575,12 @@ Golden load(std::istream& stream) {
         } else if (kind == "expect") {
             require(head.size() == 2, "expect NAME: TEXT");
             expects[head[1]] = value;
+        } else if (kind == "record") {
+            require(head.size() == 2, "record NAME: BYTES");
+            require(golden.records.emplace(head[1], spaced_hex(value)).second, "record names are unique");
+        } else if (kind == "recordexpect") {
+            require(head.size() == 2, "recordexpect NAME: TEXT");
+            golden.record_expects[head[1]] = value;
         } else if (kind == "reject") {
             require(head.size() == 5, "reject NAME SENDER PORT REASON: BYTES");
             golden.rejects.push_back({head[1], head[2], unsigned(std::stoul(head[3])), head[4], spaced_hex(value)});
@@ -568,7 +596,8 @@ Golden load(std::istream& stream) {
             require(pairs.count("input") == 1 && pairs.count("mac") == 1, "a proof has an input and a mac");
             const char* key_name = pairs.count("token") == 1 ? "token" : "key";
             require(pairs.count(key_name) == 1, "a proof has a key");
-            (kind == "proof" ? golden.proofs : golden.assertions)[head[1]] = {pairs[key_name], pairs["input"], pairs["mac"]};
+            auto& table = kind == "proof" ? golden.proofs : kind == "assertion" ? golden.assertions : golden.record_macs;
+            table[head[1]] = {pairs[key_name], pairs["input"], pairs["mac"]};
         }
     }
     for (Frame& frame : pending) {
@@ -772,6 +801,8 @@ void test_routes_swept(const Golden& golden) {
                     require(outcome.reason == "sender", "refused for its sender: " + where);
                 } else if (!port_routed) {
                     require(outcome.reason == "port", "refused for its port: " + where);
+                } else if (type == "result" && port == 703 && kResultStatusesOn703.count(get(decoded_of(decoded), "status").number) == 0) {
+                    require(outcome.reason == "field", "refused for a status that does not travel on 703: " + where);
                 } else if (has_role && roles.at(port) != role) {
                     require(outcome.reason == "role", "refused for its role: " + where);
                 } else {
@@ -892,6 +923,210 @@ void test_match_assertions(const Golden& golden) {
     require(get(bare, "challenge").number == 0 && get(bare, "ref").bytes.empty(), "a match with no operation has challenge 0 and no key ref");
 }
 
+// RESULT on 703 answers an AUTH or an ENROLL: FAILED, THROTTLE and TEMPORARY only. On 700 and 702 all eight
+// statuses read; a ninth is refused everywhere.
+void test_result_on_fingerprint_port(const Golden& golden) {
+    const Frame& failed = golden.frame("result-failed");
+    for (unsigned status = 0; status < 9; ++status) {
+        Bytes bytes = failed.bytes;
+        bytes[16] = uint8_t(status);  // the status is the payload's first byte
+        const bool travels = status == 1 || status == 3 || status == 7;
+        const Outcome fingerprint = golden.read(bytes, "host", 703);
+        require(fingerprint.frame.has_value() == travels, "RESULT status " + std::to_string(status) + " on 703");
+        if (!travels) require(fingerprint.reason == "field", "a RESULT status that does not travel on 703 is refused as a field");
+        for (const unsigned port : {700u, 702u}) {
+            require(golden.read(bytes, "host", port).frame.has_value() == (status < 8),
+                    "RESULT status " + std::to_string(status) + " on " + std::to_string(port));
+        }
+    }
+    require(golden.read(failed.bytes, "guest", 703).reason == "sender", "RESULT is the host's");
+    require(golden.read(failed.bytes, "host", 704).reason == "port", "RESULT does not travel on 704");
+
+    const struct { const char* name; uint64_t status; uint64_t timeout; const char* question; } answers[] = {
+        {"result-failed", 1, 0, "auth"}, {"result-throttle", 3, 60000, "auth"}, {"result-temporary", 7, 0, "enroll"},
+    };
+    for (const auto& answer : answers) {
+        const Decoded result = decoded_of(golden.read(golden.frame(answer.name).bytes, "host", 703));
+        require(get(result, "status").number == answer.status, std::string("the status of ") + answer.name);
+        require(get(result, "timeout").number == answer.timeout, std::string("the timeout of ") + answer.name);
+        require(get(result, "body").bytes.empty(), std::string("no body in ") + answer.name);
+        const Decoded question = decoded_of(golden.read(golden.frame(answer.question).bytes, "guest", 703));
+        require(result.request == question.request, std::string(answer.name) + " echoes the request id of the " + answer.question);
+    }
+}
+
+// The answers on 700 to OPEN and CHIP_*, and the EPOCH that comes before a READY.
+void test_keymint_answers(const Golden& golden) {
+    const auto request_of = [&](const std::string& name, const std::string& sender, unsigned port) {
+        return decoded_of(golden.read(golden.frame(name).bytes, sender, port)).request;
+    };
+    const struct { const char* name; uint64_t status; const char* question; std::size_t body; } results[] = {
+        {"result-ok", 0, "open", 32},
+        {"result-chip-make", 0, "chip-make", 65},
+        {"result-chip-sign", 0, "chip-sign", 70},
+        {"result-chip-agree", 0, "chip-agree", 32},
+        {"result-cap", 4, "chip-make", 0},
+        {"result-not-authenticated", 5, "open", 0},
+        {"result-invalidated", 6, "chip-sign", 0},
+        {"result-keymint-temporary", 7, "chip-make", 0},
+    };
+    for (const auto& answer : results) {
+        const Decoded result = decoded_of(golden.read(golden.frame(answer.name).bytes, "host", 700));
+        require(get(result, "status").number == answer.status, std::string("the status of ") + answer.name);
+        require(get(result, "body").bytes.size() == answer.body, std::string("the body of ") + answer.name);
+        require(result.request == request_of(answer.question, "guest", 700), std::string(answer.name) + " echoes the request id of the " + answer.question);
+    }
+    const Bytes key = get(decoded_of(golden.read(golden.frame("result-chip-make").bytes, "host", 700)), "body").bytes;
+    require(key.front() == 0x04, "a CHIP_MAKE answer carries an uncompressed point");
+    const Bytes der = get(decoded_of(golden.read(golden.frame("result-chip-sign").bytes, "host", 700)), "body").bytes;
+    require(der.size() > 2 && der[0] == 0x30 && der[1] == der.size() - 2 && der[2] == 0x02, "a CHIP_SIGN answer is a DER sequence of integers");
+
+    // EPOCH {count}, then READY with the same count; the host's ACK echoes the READY.
+    const auto count_of = [&](const std::string& name) { return get(decoded_of(golden.read(golden.frame(name).bytes, "guest", 700)), "count").number; };
+    const auto epoch_of = [&](const std::string& name) { return get(decoded_of(golden.read(golden.frame(name).bytes, "guest", 700)), "epoch").number; };
+    require(count_of("epoch-first") == 1 && epoch_of("ready-keymint") == 1, "the first EPOCH counts 1 and its READY says 1");
+    require(count_of("epoch") == 2 && epoch_of("ready-keymint-epoch-2") == 2, "the second EPOCH counts 2 and its READY says 2");
+    require(request_of("epoch-first", "guest", 700) < request_of("ready-keymint", "guest", 700), "the EPOCH comes before its READY");
+    require(request_of("epoch", "guest", 700) < request_of("ready-keymint-epoch-2", "guest", 700), "the second EPOCH comes before its READY");
+    require(request_of("ack-ready-epoch-2", "host", 700) == request_of("ready-keymint-epoch-2", "guest", 700), "the ACK echoes the READY");
+
+    // K_root, the store tag and the generation come from DELIVER, which WELCOME names the store of.
+    const Decoded deliver = decoded_of(golden.read(golden.frame("deliver").bytes, "host", 700));
+    const Decoded welcome = decoded_of(golden.read(golden.frame("welcome-keymint").bytes, "host", 700));
+    require(get(deliver, "tag").bytes == get(welcome, "tag").bytes && get(deliver, "generation").number == get(welcome, "generation").number,
+            "DELIVER names the store that WELCOME names");
+}
+
+// The Weaver record: its layout line, the golden record read with it, its MAC, and the frames that carry it.
+void test_weaver_record(const Golden& golden) {
+    // The layout, by hand: the clear header, then the rest, then the MAC.
+    const std::vector<std::string> names = {"magic", "version", "tag", "generation", "pin", "slot", "rounds",
+                                            "nonce", "iv", "value", "escrow", "mac"};
+    require(golden.record_layout.size() == names.size(), "the record layout has twelve fields");
+    for (std::size_t i = 0; i < names.size(); ++i) require(golden.record_layout[i].name == names[i], "record field " + names[i]);
+    const std::size_t widths[] = {8, 1, 8, 4, 16, 4, 2, 16, 12};
+    for (std::size_t i = 0; i < 9; ++i) {
+        const Field& field = golden.record_layout[i];
+        require(field.width == widths[i] && (field.kind == Field::Kind::fixed || field.kind == Field::Kind::integer),
+                "the width of record field " + names[i]);
+    }
+    require(golden.record_layout[9].kind == Field::Kind::bytes && golden.record_layout[9].width == 2 &&
+                golden.record_layout[9].low == 17 && golden.record_layout[9].high == 271, "the value is 17-271 bytes behind a 2-byte length");
+    require(golden.record_layout[10].kind == Field::Kind::bytes && golden.record_layout[10].width == 2 &&
+                golden.record_layout[10].low == 1 && golden.record_layout[10].high == 4096, "the escrow is 1-4096 bytes behind a 2-byte length");
+    require(golden.record_layout[11].kind == Field::Kind::fixed && golden.record_layout[11].width == 32, "the MAC is 32 bytes");
+    require(golden.record_layout[1].allowed == std::set<uint64_t>{1}, "the version is 1");
+    require(golden.record_layout[6].minimum == std::optional<uint64_t>(1), "the rounds are at least 1");
+
+    require(golden.records.size() == 1 && golden.record_expects.size() == 1 && golden.record_macs.size() == 1, "one golden record");
+    const Bytes& record = golden.records.at("weaver-record");
+    const auto reads = [&](const Bytes& bytes, std::vector<Value>* values) {
+        try {
+            Cursor cursor{bytes};
+            auto read = walk(golden.record_layout, cursor);
+            if (!cursor.at_end()) return false;
+            if (values != nullptr) *values = std::move(read);
+            return true;
+        } catch (const Refusal&) {
+            return false;
+        }
+    };
+    std::vector<Value> values;
+    require(reads(record, &values), "the golden record reads with its layout");
+    require("weaver_record " + join(show(golden.record_layout, values), " ") == golden.record_expects.at("weaver-record"), "the record reads as its recordexpect line");
+    Bytes again;
+    put(golden.record_layout, values, again);
+    require(again == record, "the record encodes back to its bytes");
+    require(record.size() == 316, "the golden record is 316 bytes");
+    require(Bytes(record.begin(), record.begin() + 8) == text_bytes("KNKS-WVR"), "the magic is KNKS-WVR");
+    require(values[1].number == 1, "version 1");
+    require(values[9].bytes.size() == 48 && values[10].bytes.size() == 161, "a 48-byte value and a 161-byte escrow");
+
+    // The fields the guest reads are the ones WELCOME names for the store, and the slot of the write.
+    const Decoded welcome = decoded_of(golden.read(golden.frame("welcome-weaver").bytes, "host", 702));
+    require(values[2].bytes == get(welcome, "tag").bytes && values[3].number == get(welcome, "generation").number &&
+                values[4].bytes == get(welcome, "pin").bytes, "the header names WELCOME's store tag, generation and pin key id: not foreign");
+    const Decoded write = decoded_of(golden.read(golden.frame("weaver-write").bytes, "guest", 702));
+    require(values[5].number == get(write, "slot").number, "the record is for the slot of the write");
+
+    // The MAC covers every byte before it.
+    const Proof& mac = golden.record_macs.at("weaver-record");
+    require(mac.input == Bytes(record.begin(), record.end() - 32), "the MAC input is every byte before the MAC");
+    require(hmac_sha256(mac.key, mac.input) == mac.mac, "the MAC is the HMAC of its input");
+    require(Bytes(record.end() - 32, record.end()) == mac.mac && values[11].bytes == mac.mac, "the MAC is the record's last field");
+    for (std::size_t i = 0; i < mac.input.size(); ++i) {
+        Bytes tampered = mac.input;
+        tampered[i] ^= 1;
+        require(hmac_sha256(mac.key, tampered) != mac.mac, "a changed byte of the record changes its MAC: " + std::to_string(i));
+    }
+
+    // The frames that carry it.
+    const Decoded written = decoded_of(golden.read(golden.frame("result-weaver-write").bytes, "host", 702));
+    require(get(written, "body").bytes == record && get(written, "status").number == 0, "the answer to WEAVER_WRITE carries the record");
+    require(written.request == write.request, "and echoes the request id of the write");
+    const Decoded read = decoded_of(golden.read(golden.frame("weaver-read-record").bytes, "guest", 702));
+    require(get(read, "record").bytes == record && get(read, "slot").number == values[5].number, "WEAVER_READ carries the record and its slot");
+
+    // The layout bounds.
+    for (std::size_t cut = 0; cut < record.size(); ++cut) {
+        require(!reads(Bytes(record.begin(), record.begin() + std::ptrdiff_t(cut)), nullptr), "a record cut to " + std::to_string(cut) + " bytes is refused");
+    }
+    Bytes longer = record;
+    longer.push_back(0);
+    require(!reads(longer, nullptr), "a record with a byte to spare is refused");
+    const auto rebuilt = [&](const std::function<void(std::vector<Value>&)>& change) {
+        std::vector<Value> edited = values;
+        change(edited);
+        Bytes out;
+        put(golden.record_layout, edited, out);
+        return reads(out, nullptr);
+    };
+    require(rebuilt([](auto&) {}), "the rebuilt record reads");
+    require(!rebuilt([](auto& v) { v[1].number = 0; }), "version 0 is refused");
+    require(!rebuilt([](auto& v) { v[1].number = 2; }), "version 2 is refused");
+    require(!rebuilt([](auto& v) { v[6].number = 0; }), "0 rounds are refused");
+    require(rebuilt([](auto& v) { v[6].number = 1; }), "1 round is read");
+    require(rebuilt([](auto& v) { v[6].number = 65535; }), "65535 rounds are read");
+    require(!rebuilt([](auto& v) { v[9].bytes.resize(16); }), "a 16-byte value is refused: it cannot hold the tag");
+    require(rebuilt([](auto& v) { v[9].bytes.resize(17); }), "a 17-byte value is read");
+    require(rebuilt([](auto& v) { v[9].bytes.resize(271); }), "a 271-byte value is read");
+    require(!rebuilt([](auto& v) { v[9].bytes.resize(272); }), "a 272-byte value is refused");
+    require(!rebuilt([](auto& v) { v[10].bytes.clear(); }), "an empty escrow is refused");
+    require(rebuilt([](auto& v) { v[10].bytes.resize(1); }), "a 1-byte escrow is read");
+    require(rebuilt([](auto& v) { v[10].bytes.resize(4096); }), "a 4096-byte escrow is read");
+    require(!rebuilt([](auto& v) { v[10].bytes.resize(4097); }), "a 4097-byte escrow is refused");
+    require(!rebuilt([](auto& v) { v[4].bytes.resize(15); }), "a 15-byte pin key id is refused");
+}
+
+// The fixture at commit d87ec0ef is what the guest image is staged against: every line of it is still there,
+// unchanged and in its order. The lines added since are named here.
+void test_first_lines_unchanged(const char* path, const Golden& golden) {
+    const std::set<std::string> added_frames = {
+        "epoch-first", "ready-keymint-epoch-2", "ack-ready-epoch-2", "result-failed", "result-throttle",
+        "result-temporary", "result-chip-make", "result-chip-sign", "result-chip-agree", "result-not-authenticated",
+        "result-invalidated", "result-keymint-temporary", "result-weaver-write", "weaver-read-record"};
+    for (const std::string& name : added_frames) (void)golden.frame(name);
+    require(golden.frames.size() == 50 + added_frames.size(), "the 50 frames of d87ec0ef and the added ones");
+    require(golden.rejects.size() == 44, "the 44 rejects of d87ec0ef");
+
+    std::istringstream stream(read_text(path));
+    std::string line, kept;
+    std::size_t count = 0;
+    while (std::getline(stream, line)) {
+        if (line.empty() || line[0] == '#') continue;
+        const auto head = split(line.substr(0, line.find(':')), ' ');
+        if (head.empty()) continue;
+        if (head[0] == "record" || head[0] == "recordexpect" || head[0] == "recordmac") continue;
+        if (head[0] == "layout" && head.size() > 1 && head[1] == "weaver_record") continue;
+        if ((head[0] == "frame" || head[0] == "expect") && head.size() > 1 && added_frames.count(head[1]) != 0) continue;
+        kept += line + "\n";
+        ++count;
+    }
+    require(count == 260, "260 lines of d87ec0ef remain: " + std::to_string(count));
+    require(hex(sha256(text_bytes(kept))) == "5f48bf27924115abf6114f360483b3e0d8d4cd76f93e1c19ad28fc231b97d887",
+            "the lines of d87ec0ef are unchanged and in their order");
+}
+
 // A file that grows is read by an older reader: entries it does not know, and
 // lines that are not entries, change nothing.
 void test_unknown_entries(const char* path, const Golden& golden) {
@@ -925,8 +1160,12 @@ int main(int argc, char** argv) {
     test_frames_mutated(golden);
     test_hello_proofs(golden);
     test_match_assertions(golden);
+    test_result_on_fingerprint_port(golden);
+    test_keymint_answers(golden);
+    test_weaver_record(golden);
+    test_first_lines_unchanged(argv[1], golden);
     test_unknown_entries(argv[1], golden);
-    std::printf("keystore protocol: %zu frames, %zu rejects, %zu proofs, %zu assertions\n", golden.frames.size(),
-                golden.rejects.size(), golden.proofs.size(), golden.assertions.size());
+    std::printf("keystore protocol: %zu frames, %zu rejects, %zu proofs, %zu assertions, %zu record\n", golden.frames.size(),
+                golden.rejects.size(), golden.proofs.size(), golden.assertions.size(), golden.records.size());
     return 0;
 }
