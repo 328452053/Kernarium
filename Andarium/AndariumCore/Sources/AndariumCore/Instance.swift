@@ -228,7 +228,7 @@ public struct InstanceState: Equatable, Sendable {
             let generation = try values.decode(Int.self, forKey: .generation)
             let level = try values.decode(Int.self, forKey: .level)
             guard KeyStoreName.isStoreID(store), generation >= 1, level == Self.level1 else {
-                throw InstanceError.state("This virtual machine's key store is of a kind Andarium does not know.")
+                throw InstanceError.state(KeyStoreWords.keyStoreOfUnknownKind)
             }
             self.init(
                 store: store, generation: generation, level: level,

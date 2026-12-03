@@ -106,6 +106,19 @@ struct KeyStoreRecordTests {
         #expect(try attempt(lock { $0.removeValue(forKey: "milestones") }), "milestones are optional")
     }
 
+    /// A lock of a kind this version does not know is said in the key store's
+    /// words, which live in one place.
+    @Test func aLockOfAnUnknownKindIsSaidInTheKeyStoreWords() throws {
+        let (files, base, _) = try lockedGuest()
+        defer { try? FileManager.default.removeItem(at: base) }
+        var object = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: files.state)) as? [String: Any])
+        var lock = try #require(object["key_store"] as? [String: Any])
+        lock["level"] = 2
+        object["key_store"] = lock
+        try JSONSerialization.data(withJSONObject: object).write(to: files.state)
+        #expect(throws: InstanceError.state(KeyStoreWords.keyStoreOfUnknownKind)) { try files.readState() }
+    }
+
     @Test func theLockSurvivesAnUpdateARetryABootAndACompletion() throws {
         let (files, base, _) = try lockedGuest()
         defer { try? FileManager.default.removeItem(at: base) }

@@ -44,6 +44,8 @@ public enum KeyStoreWords {
     public static let needsCode = "Enter the recovery code to use this virtual machine's keys on this device."
     public static let keyFilesWithoutIndex = "Keys of an earlier setup are in the folder, but their index is missing."
     public static let keyStoreDamaged = "The virtual machine's key files are damaged."
+    /// What a record's lock reads as when it is of a kind this version does not know.
+    public static let keyStoreOfUnknownKind = "This virtual machine's key store is of a kind Andarium does not know."
 
     /// The title and body of the refusal the application shows at Set Up.
     public static func words(for refusal: SetUpRefusal) -> (title: String, body: String) {
