@@ -589,11 +589,16 @@ public struct InstanceFiles: Sendable {
     /// failure to read it is thrown.
     func readStateData() throws -> Data? {
         do {
-            return try io.read(state)
+            let data = try io.read(state, Self.stateLimit + 1)
+            guard data.count <= Self.stateLimit else { throw POSIXError(.EFBIG) }
+            return data
         } catch where Self.isNoSuchFile(error) {
             return nil
         }
     }
+
+    /// A record is a few hundred bytes of JSON; one larger than this is not one.
+    static let stateLimit = 1 << 20
 
     /// The record, or nil when there is none. Only a record that is not there
     /// is absent: a lookup or a read that fails is thrown, so that no caller

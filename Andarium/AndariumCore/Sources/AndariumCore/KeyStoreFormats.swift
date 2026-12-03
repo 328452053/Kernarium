@@ -73,16 +73,19 @@ enum KeyStoreName {
         "\(bundleID).keystore.\(store)."
     }
 
-    /// What a key file's name says: the store's tag (16 hex digits) and the
-    /// generation, whatever the file.
+    /// What a key file's name says: the store's tag (16 hex digits), the
+    /// generation and, for a sealed or code file, the id of its chip key and
+    /// its own id.
     struct FileIdentity: Equatable {
         var storeTag: String
         var generation: Int
         var kind: KeyFileKind
+        var keyID: String?
+        var fileID: String?
     }
 
     private static let fileNamePattern = try! NSRegularExpression(
-        pattern: "^keystore-([0-9a-f]{16})-g([1-9][0-9]{0,8})(?:-[0-9a-f]{32}-[0-9a-f]{8}\\.(sealed|code)|\\.(recovery))$"
+        pattern: "^keystore-([0-9a-f]{16})-g([1-9][0-9]{0,8})(?:-([0-9a-f]{32})-([0-9a-f]{8})\\.(sealed|code)|\\.(recovery))$"
     )
 
     static func identity(ofFileNamed name: String) -> FileIdentity? {
@@ -92,17 +95,64 @@ enum KeyStoreName {
             Range(match.range(at: index), in: name).map { String(name[$0]) }
         }
         guard let tag = group(1), let generation = group(2).flatMap({ Int($0) }),
-            let kind = (group(3) ?? group(4)).flatMap(KeyFileKind.init(rawValue:))
+            let kind = (group(5) ?? group(6)).flatMap(KeyFileKind.init(rawValue:))
         else { return nil }
-        return FileIdentity(storeTag: tag, generation: generation, kind: kind)
+        return FileIdentity(storeTag: tag, generation: generation, kind: kind, keyID: group(3), fileID: group(4))
+    }
+
+    /// What a chip key's tag says, as `chipTag` writes it. Only this app's
+    /// tags are read: the bundle id is part of the match.
+    struct ChipTagIdentity: Equatable {
+        var store: String
+        var generation: Int
+        var role: ChipRole
+        var keyID: String
+    }
+
+    static func identity(ofChipTag tag: String, bundleID: String) -> ChipTagIdentity? {
+        let prefix = NSRegularExpression.escapedPattern(for: bundleID)
+        let roles = ChipRole.allCases.map(\.rawValue).joined(separator: "|")
+        guard let pattern = try? NSRegularExpression(
+            pattern: "^\(prefix)\\.keystore\\.([0-9a-f-]{36})\\.g([1-9][0-9]{0,8})\\.(\(roles))\\.([0-9a-f]{32})$"),
+            let match = pattern.firstMatch(in: tag, range: NSRange(tag.startIndex..., in: tag))
+        else { return nil }
+        func group(_ index: Int) -> String? {
+            Range(match.range(at: index), in: tag).map { String(tag[$0]) }
+        }
+        guard let store = group(1), isStoreID(store), let generation = group(2).flatMap({ Int($0) }),
+            let role = group(3).flatMap(ChipRole.init(rawValue:)), let keyID = group(4)
+        else { return nil }
+        return ChipTagIdentity(store: store, generation: generation, role: role, keyID: keyID)
     }
 
     /// Between a file's name and the id of the write that makes it.
     static let temporaryInfix = ".tmp-"
 
-    /// A write cut short: `<file>.tmp-<op id>`, of a key store file or the record.
+    /// Every file the key store or the record's writer puts a write's bytes in
+    /// first: the files whose names those writers make.
+    static func isWrittenFile(_ name: String) -> Bool {
+        name == indexFile || name == journalFile || name == triesFile || name == InstanceFiles.stateFile
+            || identity(ofFileNamed: name) != nil
+    }
+
+    /// A write cut short: `<file>.tmp-<16 hex digits>` of a file that is written
+    /// that way. Nothing else with such a name is one: a copy a person kept is not.
     static func isTemporary(_ name: String) -> Bool {
-        (name.hasPrefix("keystore") || name.hasPrefix(InstanceFiles.stateFile)) && name.contains(temporaryInfix)
+        guard let end = name.range(of: "\\.tmp-[0-9a-f]{16}$", options: .regularExpression) else { return false }
+        return isWrittenFile(String(name[..<end.lowerBound]))
+    }
+
+    /// The most JSON metadata a file of this name holds, and the most a sealed,
+    /// a code or a recovery file does: a longer file is not one.
+    static let metadataLimit = 1 << 20
+    static let keyFileLimit = 512
+
+    static func readLimit(ofFileNamed name: String) -> Int {
+        switch identity(ofFileNamed: name)?.kind {
+        case .recovery: KeyStoreRecoveryFile.fileLength
+        case .sealed, .code: keyFileLimit
+        case nil: metadataLimit
+        }
     }
 }
 

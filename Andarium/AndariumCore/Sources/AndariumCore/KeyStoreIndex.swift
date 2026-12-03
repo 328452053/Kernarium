@@ -44,6 +44,46 @@ struct KeyStoreIndex: Codable, Equatable, Sendable {
                 && recoveryFile == other.recoveryFile
         }
 
+        /// Every object this entry names: its files and its chip keys.
+        var objects: Set<KeyStoreJournal.Object> {
+            var objects: Set<KeyStoreJournal.Object> = [.file(recoveryFile)]
+            if let sealedFile { objects.insert(.file(sealedFile)) }
+            if let codeFile { objects.insert(.file(codeFile)) }
+            for role in ChipRole.allCases { if let held = self.role(role) { objects.insert(.chipKey(held.tag)) } }
+            return objects
+        }
+
+        /// The names are the ones the writer makes, of this store and this
+        /// generation: files by the store's tag, chip keys by the store's id,
+        /// a sealed or code file by the id of the key it is for. A journal's
+        /// target has no public key digests yet.
+        func isCanonical(store: String, bundleID: String, digestsMayBeEmpty: Bool = false) -> Bool {
+            guard let tag = KeyStoreName.storeTagHex(store), generation >= 1,
+                KeyStoreHex.decode(escrowPublicKey)?.count == 65,
+                let recovery = KeyStoreName.identity(ofFileNamed: recoveryFile), recovery.kind == .recovery,
+                recovery.storeTag == tag, recovery.generation == generation
+            else { return false }
+            var fileKeyIDs: [KeyFileKind: String] = [:]
+            for (name, kind) in [(sealedFile, KeyFileKind.sealed), (codeFile, KeyFileKind.code)] {
+                guard let name else { continue }
+                guard let identity = KeyStoreName.identity(ofFileNamed: name), identity.kind == kind,
+                    identity.storeTag == tag, identity.generation == generation
+                else { return false }
+                fileKeyIDs[kind] = identity.keyID
+            }
+            for role in ChipRole.allCases {
+                guard let held = self.role(role) else { continue }
+                guard let named = KeyStoreName.identity(ofChipTag: held.tag, bundleID: bundleID), named.store == store,
+                    named.generation == generation, named.role == role
+                else { return false }
+                guard (digestsMayBeEmpty && held.publicKeySHA256.isEmpty) || KeyStoreHex.decode(held.publicKeySHA256)?.count == 32
+                else { return false }
+                if role == .seal, let id = fileKeyIDs[.sealed], id != named.keyID { return false }
+                if role == .code, let id = fileKeyIDs[.code], id != named.keyID { return false }
+            }
+            return true
+        }
+
         mutating func set(_ role: ChipRole, _ value: Role?) {
             switch role {
             case .seal: seal = value
@@ -79,6 +119,16 @@ struct KeyStoreIndex: Codable, Equatable, Sendable {
             index.version == Self.version, KeyStoreName.isStoreID(index.store), index.nextGeneration >= 1,
             Set(index.generations.map(\.generation)).count == index.generations.count,
             index.generations.allSatisfy({ $0.generation >= 1 && $0.generation < index.nextGeneration })
+        else { return nil }
+        return index
+    }
+
+    /// The index in `data` that is also this app's own: every name and tag in
+    /// it is the writer's, of its store. Anything else is unreadable, and
+    /// nothing is deleted on its word.
+    static func decode(_ data: Data, bundleID: String) -> KeyStoreIndex? {
+        guard let index = decode(data),
+            index.generations.allSatisfy({ $0.isCanonical(store: index.store, bundleID: bundleID) })
         else { return nil }
         return index
     }
@@ -175,5 +225,60 @@ struct KeyStoreJournal: Codable, Equatable, Sendable {
             journal.id.range(of: "^[0-9a-f]{16}$", options: .regularExpression) != nil
         else { return nil }
         return journal
+    }
+
+    /// The journal in `data` that is also consistent: what recovery deletes on
+    /// its word is only what the operation can have made or given up, of its
+    /// own store and generation. A journal that is not is unreadable.
+    static func decode(_ data: Data, bundleID: String) -> KeyStoreJournal? {
+        guard let journal = decode(data), journal.isConsistent(bundleID: bundleID) else { return nil }
+        return journal
+    }
+
+    /// The object sets each operation has (§7.1): which kinds it owns, uses and
+    /// gives up, every name the writer's and the store's own, the lists apart
+    /// from one another, and a re-seal gives up nothing its target names.
+    func isConsistent(bundleID: String) -> Bool {
+        guard objectsAreDisjoint else { return false }
+        if op == .erase {
+            return store == nil && generation == 0 && owned.isEmpty && refs.isEmpty && retire.isEmpty && snapshot == nil
+                && target == nil && stores.allSatisfy(KeyStoreName.isStoreID) && Set(stores).count == stores.count
+        }
+        guard let store, KeyStoreName.isStoreID(store), generation >= 1, stores.isEmpty,
+            let tag = KeyStoreName.storeTagHex(store)
+        else { return false }
+        func belong(_ objects: [Object], _ kinds: Set<Object.Kind>) -> Bool {
+            objects.allSatisfy { object in
+                guard kinds.contains(object.kind) else { return false }
+                switch object.kind {
+                case .index:
+                    return object.name == KeyStoreName.indexFile
+                case .file:
+                    guard let named = KeyStoreName.identity(ofFileNamed: object.name) else { return false }
+                    return named.storeTag == tag && named.generation == generation
+                case .chipKey:
+                    guard let named = KeyStoreName.identity(ofChipTag: object.name, bundleID: bundleID) else { return false }
+                    return named.store == store && named.generation == generation
+                case .snapshot:
+                    return SnapshotID(object.name) != nil
+                }
+            }
+        }
+        switch op {
+        case .lock:
+            guard let plan = snapshot, SnapshotID(plan.id) != nil, target == nil, retire.isEmpty,
+                owned.filter({ $0.kind == .snapshot }) == [.snapshot(plan.id)]
+            else { return false }
+            return belong(owned, [.index, .snapshot, .chipKey, .file]) && belong(refs, [.index, .chipKey, .file])
+        case .reseal:
+            guard snapshot == nil, let target, target.generation == generation,
+                target.isCanonical(store: store, bundleID: bundleID, digestsMayBeEmpty: true),
+                Set(retire).isDisjoint(with: target.objects)
+            else { return false }
+            return belong(owned, [.index, .chipKey, .file]) && belong(refs, [.chipKey, .file])
+                && belong(retire, [.chipKey, .file])
+        case .erase:
+            return false
+        }
     }
 }

@@ -23,9 +23,15 @@ struct SnapshotFileOperations: Sendable {
     /// Whether the volume `url` is on can clone files; nil when it does not say.
     var volumeClones: @Sendable (_ url: URL) -> Bool?
     var measure = SnapshotMeasure.Primitives.live
-    /// A file's contents. The key store reads its index, journal and headers
-    /// through it, so a test can see and fail those reads.
-    var read: @Sendable (_ file: URL) throws -> Data = { try Data(contentsOf: $0) }
+    /// The first `count` bytes of a file, or all of it when it is shorter. The
+    /// key store reads its index, journal, headers and key files through it,
+    /// each with the bound its format has, so that a file that is not what its
+    /// name says is never read whole; a test can see and fail those reads.
+    var read: @Sendable (_ file: URL, _ count: Int) throws -> Data = { file, count in
+        let handle = try FileHandle(forReadingFrom: file)
+        defer { try? handle.close() }
+        return try handle.read(upToCount: count) ?? Data()
+    }
     /// Renames `source` to the absent `destination`; a destination that exists
     /// is `EEXIST` and stays as it is. The key store's files appear whole under
     /// their names this way and are never overwritten.

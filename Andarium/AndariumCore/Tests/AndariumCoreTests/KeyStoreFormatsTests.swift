@@ -185,7 +185,9 @@ struct KeyStoreFormatsTests {
         #expect(sealed == "keystore-01c5ae875d885885-g3-55555555555555555555555555555555-a1b2c3d4.sealed")
         #expect(
             KeyStoreName.identity(ofFileNamed: sealed)
-                == KeyStoreName.FileIdentity(storeTag: "01c5ae875d885885", generation: 3, kind: .sealed))
+                == KeyStoreName.FileIdentity(
+                    storeTag: "01c5ae875d885885", generation: 3, kind: .sealed, keyID: String(repeating: "5", count: 32),
+                    fileID: "a1b2c3d4"))
         let code = KeyStoreName.codeFile(
             storeTag: "01c5ae875d885885", generation: 12, keyID: String(repeating: "5", count: 32), fileID: "a1b2c3d4")
         #expect(KeyStoreName.identity(ofFileNamed: code)?.kind == .code)
@@ -209,12 +211,54 @@ struct KeyStoreFormatsTests {
         #expect(!tag.hasPrefix(KeyStoreName.chipPrefix(bundleID: "app.id", store: "11111111-1111-4111-8111-111111111111")))
     }
 
-    @Test func temporaryNamesAreOnlyTheKeyStoreFilesAndTheRecordsOwn() {
-        #expect(KeyStoreName.isTemporary("keystore.json.tmp-0123456789abcdef"))
-        #expect(KeyStoreName.isTemporary("keystore-journal.json.tmp-0123456789abcdef"))
-        #expect(KeyStoreName.isTemporary("instance.json.tmp-0123456789abcdef"))
-        #expect(!KeyStoreName.isTemporary("keystore.json"))
-        #expect(!KeyStoreName.isTemporary("data.img.tmp-0123456789abcdef"))
+    @Test func temporaryNamesAreOnlyWhatTheWritersMake() {
+        let id = "0123456789abcdef"
+        let key = KeyStoreName.sealedFile(
+            storeTag: "01c5ae875d885885", generation: 1, keyID: String(repeating: "5", count: 32), fileID: "a1b2c3d4")
+        for file in [
+            "keystore.json", "keystore-journal.json", "keystore-tries.json", "instance.json", key,
+            KeyStoreName.recoveryFile(storeTag: "01c5ae875d885885", generation: 1),
+        ] {
+            #expect(KeyStoreName.isTemporary(file + ".tmp-" + id), "\(file)")
+            #expect(!KeyStoreName.isTemporary(file), "\(file)")
+        }
+        // A person's copy, a file of another writer, and a name that only looks like one.
+        for name in [
+            "data.img.tmp-" + id, "keystore-backup.tmp-" + id, "keystore.json.tmp-old", "instance.json.tmp-copy",
+            "keystore.json.tmp-" + id + ".bak", "keystore.json.tmp-0123456789ABCDEF", "keystore.json.tmp-0123456789abcde",
+            "keystore.json.tmp-" + id + "0", "instance.json.bak.tmp-" + id, "keystore-notes.txt.tmp-" + id,
+            "my-keystore.json.tmp-" + id, key + "x.tmp-" + id,
+        ] {
+            #expect(!KeyStoreName.isTemporary(name), "\(name)")
+        }
+    }
+
+    @Test func chipTagsAreReadBackWithTheirStoreGenerationRoleAndKeyID() {
+        let keyID = String(repeating: "7", count: 32)
+        let tag = KeyStoreName.chipTag(bundleID: "app.id", store: Vector.store, generation: 3, role: .pin, keyID: keyID)
+        #expect(
+            KeyStoreName.identity(ofChipTag: tag, bundleID: "app.id")
+                == KeyStoreName.ChipTagIdentity(store: Vector.store, generation: 3, role: .pin, keyID: keyID))
+        #expect(KeyStoreName.identity(ofChipTag: tag, bundleID: "other.id") == nil)
+        #expect(KeyStoreName.identity(ofChipTag: tag, bundleID: "app") == nil)
+        for bad in [
+            "app.id.keystore.\(Vector.store).g0.pin.\(keyID)", "app.id.keystore.\(Vector.store).g3.face.\(keyID)",
+            "app.id.keystore.\(Vector.store).g3.pin.abcd", "app.id.keystore.\(Vector.store).g3.pin.\(keyID)x",
+            "app.id.keystore.not-a-store.g3.pin.\(keyID)", "x" + tag, tag + ".more",
+        ] {
+            #expect(KeyStoreName.identity(ofChipTag: bad, bundleID: "app.id") == nil, "\(bad)")
+        }
+    }
+
+    @Test func eachFileIsReadWithinTheBoundItsFormatHas() {
+        let key = KeyStoreName.sealedFile(
+            storeTag: "01c5ae875d885885", generation: 1, keyID: String(repeating: "5", count: 32), fileID: "a1b2c3d4")
+        #expect(KeyStoreName.readLimit(ofFileNamed: KeyStoreName.recoveryFile(storeTag: "01c5ae875d885885", generation: 1)) == 90)
+        #expect(KeyStoreName.readLimit(ofFileNamed: key) == KeyStoreName.keyFileLimit)
+        #expect(KeyStoreName.readLimit(ofFileNamed: key.replacingOccurrences(of: ".sealed", with: ".code")) == KeyStoreName.keyFileLimit)
+        for json in [KeyStoreName.indexFile, KeyStoreName.journalFile, KeyStoreName.triesFile, InstanceFiles.stateFile] {
+            #expect(KeyStoreName.readLimit(ofFileNamed: json) == KeyStoreName.metadataLimit)
+        }
     }
 
     @Test func theIndexAndTheJournalRoundTripAndRefuseWhatIsNotOfTheirVersion() throws {
@@ -247,5 +291,193 @@ struct KeyStoreFormatsTests {
         other = journal
         other.id = "xyz"
         #expect(KeyStoreJournal.decode(try other.encoded()) == nil)
+    }
+
+    // MARK: Canonical metadata (R14)
+
+    private enum Canon {
+        static let bundle = "app.id"
+        static let store = Vector.store
+        static let other = "11111111-1111-4111-8111-111111111111"
+        static var tag: String { KeyStoreName.storeTagHex(store)! }
+        static var otherTag: String { KeyStoreName.storeTagHex(other)! }
+        static let seal = String(repeating: "a", count: 32)
+        static let pin = String(repeating: "b", count: 32)
+        static let code = String(repeating: "c", count: 32)
+
+        static func chip(_ role: ChipRole, id: String, store: String = Canon.store, generation: Int = 1, bundle: String = Canon.bundle) -> String {
+            KeyStoreName.chipTag(bundleID: bundle, store: store, generation: generation, role: role, keyID: id)
+        }
+
+        static func sealed(tag: String = Canon.tag, generation: Int = 1, keyID: String = Canon.seal, fileID: String = "11111111") -> String {
+            KeyStoreName.sealedFile(storeTag: tag, generation: generation, keyID: keyID, fileID: fileID)
+        }
+
+        static func codeFile(tag: String = Canon.tag, generation: Int = 1, keyID: String = Canon.code, fileID: String = "22222222") -> String {
+            KeyStoreName.codeFile(storeTag: tag, generation: generation, keyID: keyID, fileID: fileID)
+        }
+
+        static func recovery(tag: String = Canon.tag, generation: Int = 1) -> String {
+            KeyStoreName.recoveryFile(storeTag: tag, generation: generation)
+        }
+
+        static func generation(_ number: Int = 1) -> KeyStoreIndex.Generation {
+            KeyStoreIndex.Generation(
+                generation: number, seal: .init(tag: chip(.seal, id: seal, generation: number), publicKeySHA256: String(repeating: "ab", count: 32)),
+                pin: .init(tag: chip(.pin, id: pin, generation: number), publicKeySHA256: String(repeating: "cd", count: 32)),
+                code: .init(tag: chip(.code, id: code, generation: number), publicKeySHA256: String(repeating: "ef", count: 32)),
+                sealedFile: sealed(generation: number), codeFile: codeFile(generation: number),
+                recoveryFile: recovery(generation: number), escrowPublicKey: String(repeating: "04", count: 65))
+        }
+
+        static func index() -> KeyStoreIndex {
+            KeyStoreIndex(store: store, nextGeneration: 2, generations: [generation()])
+        }
+
+        static func lock() -> KeyStoreJournal {
+            let snapshot = "33333333-3333-4333-8333-333333333333"
+            return KeyStoreJournal(
+                op: .lock, id: "0123456789abcdef", store: store, generation: 1,
+                owned: [.index, .snapshot(snapshot), .chipKey(chip(.seal, id: seal)), .file(sealed()), .file(recovery())],
+                refs: [], snapshot: .init(id: snapshot, name: "n"))
+        }
+
+        /// A repair of the sealed file: a new file under the same key id, the old one retired.
+        static func reseal() -> KeyStoreJournal {
+            var target = generation()
+            target.sealedFile = sealed(fileID: "44444444")
+            return KeyStoreJournal(
+                op: .reseal, id: "0123456789abcdef", store: store, generation: 1, owned: [.file(sealed(fileID: "44444444"))],
+                refs: [.file(recovery()), .chipKey(chip(.seal, id: seal))], retire: [.file(sealed())], target: target)
+        }
+
+        static func erase() -> KeyStoreJournal {
+            KeyStoreJournal(op: .erase, id: "0123456789abcdef", store: nil, generation: 0, stores: [store, other])
+        }
+    }
+
+    private func decodesIndex(_ index: KeyStoreIndex) throws -> Bool {
+        KeyStoreIndex.decode(try index.encoded(), bundleID: Canon.bundle) != nil
+    }
+
+    private func decodesJournal(_ journal: KeyStoreJournal) throws -> Bool {
+        KeyStoreJournal.decode(try journal.encoded(), bundleID: Canon.bundle) != nil
+    }
+
+    @Test func anIndexOfCanonicalNamesAndTagsOfItsOwnStoreIsRead() throws {
+        #expect(try decodesIndex(Canon.index()))
+        var rebuilt = Canon.index()
+        rebuilt.generations[0].seal = nil
+        rebuilt.generations[0].pin = nil
+        rebuilt.generations[0].code = nil
+        rebuilt.generations[0].sealedFile = nil
+        rebuilt.generations[0].codeFile = nil
+        #expect(try decodesIndex(rebuilt), "an index rebuilt from the recovery file has no roles or files yet")
+    }
+
+    @Test(arguments: [
+        "recoveryOfAnotherStore", "recoveryOfAnotherGeneration", "recoveryNamedAsSealed", "recoveryNotAKeyFile",
+        "sealedOfAnotherStore", "sealedOfAnotherGeneration", "sealedInTheCodeSlot", "sealedForAnotherKey",
+        "codeForAnotherKey", "tagOfAnotherStore", "tagOfAnotherGeneration", "tagOfAnotherApp", "tagInAnotherRole",
+        "digestNotHex", "digestTooShort", "digestEmpty", "escrowTooShort", "escrowNotHex",
+    ])
+    func anIndexWithAnInconsistentNameOrTagIsUnreadable(_ fault: String) throws {
+        var index = Canon.index()
+        switch fault {
+        case "recoveryOfAnotherStore": index.generations[0].recoveryFile = Canon.recovery(tag: Canon.otherTag)
+        case "recoveryOfAnotherGeneration": index.generations[0].recoveryFile = Canon.recovery(generation: 2)
+        case "recoveryNamedAsSealed": index.generations[0].recoveryFile = Canon.sealed()
+        case "recoveryNotAKeyFile": index.generations[0].recoveryFile = "../instance.json"
+        case "sealedOfAnotherStore": index.generations[0].sealedFile = Canon.sealed(tag: Canon.otherTag)
+        case "sealedOfAnotherGeneration": index.generations[0].sealedFile = Canon.sealed(generation: 2)
+        case "sealedInTheCodeSlot": index.generations[0].codeFile = Canon.sealed()
+        case "sealedForAnotherKey": index.generations[0].sealedFile = Canon.sealed(keyID: String(repeating: "9", count: 32))
+        case "codeForAnotherKey": index.generations[0].codeFile = Canon.codeFile(keyID: String(repeating: "9", count: 32))
+        case "tagOfAnotherStore": index.generations[0].seal?.tag = Canon.chip(.seal, id: Canon.seal, store: Canon.other)
+        case "tagOfAnotherGeneration": index.generations[0].seal?.tag = Canon.chip(.seal, id: Canon.seal, generation: 2)
+        case "tagOfAnotherApp": index.generations[0].seal?.tag = Canon.chip(.seal, id: Canon.seal, bundle: "other.id")
+        case "tagInAnotherRole": index.generations[0].seal?.tag = Canon.chip(.pin, id: Canon.seal)
+        case "digestNotHex": index.generations[0].pin?.publicKeySHA256 = String(repeating: "zz", count: 32)
+        case "digestTooShort": index.generations[0].pin?.publicKeySHA256 = "abcd"
+        case "digestEmpty": index.generations[0].pin?.publicKeySHA256 = ""
+        case "escrowTooShort": index.generations[0].escrowPublicKey = "04"
+        case "escrowNotHex": index.generations[0].escrowPublicKey = String(repeating: "zz", count: 65)
+        default: Issue.record("unknown fault \(fault)")
+        }
+        #expect(try !decodesIndex(index), "\(fault)")
+    }
+
+    @Test func journalsOfEachOperationAreReadWhenTheyAreWhatThatOperationMakes() throws {
+        #expect(try decodesJournal(Canon.lock()))
+        #expect(try decodesJournal(Canon.reseal()))
+        #expect(try decodesJournal(Canon.erase()))
+        var relock = Canon.lock()
+        relock.owned = [.snapshot("33333333-3333-4333-8333-333333333333")]
+        relock.refs = [.index, .file(Canon.sealed()), .chipKey(Canon.chip(.seal, id: Canon.seal))]
+        #expect(try decodesJournal(relock))
+        var placeholder = Canon.reseal()
+        placeholder.target?.seal?.publicKeySHA256 = ""
+        #expect(try decodesJournal(placeholder), "a re-seal's target has no digests until the keys exist")
+    }
+
+    @Test(arguments: [
+        "lockRetires", "lockHasATarget", "lockHasNoSnapshotPlan", "lockPlanIsNotOwned", "lockOwnsTwoSnapshots",
+        "lockPlanNotASnapshotID", "lockOwnsAFileOfAnotherStore", "lockOwnsAFileOfAnotherGeneration",
+        "lockOwnsTheRecord", "lockOwnsAPathOutsideTheFolder", "lockOwnsAKeyOfAnotherStore", "lockOwnsAKeyOfAnotherApp",
+        "lockOwnsTheSameObjectTwice", "lockOwnsWhatItRefersTo", "lockNamesStores", "lockHasNoStore", "lockGenerationZero",
+        "lockStoreNotAStoreID",
+        "resealHasASnapshot", "resealOwnsASnapshot", "resealHasNoTarget", "resealTargetOfAnotherGeneration",
+        "resealTargetNotCanonical", "resealRetiresWhatTheTargetNames", "resealRetiresTheRecord", "resealRetiresTheIndex",
+        "resealRetiresAFileOfAnotherStore", "resealRefersToASnapshot", "resealRetiresWhatItRefersTo",
+        "resealRetiresWhatItOwns",
+        "eraseOwns", "eraseRefers", "eraseRetires", "eraseHasAStore", "eraseHasAGeneration", "eraseHasAPlan",
+        "eraseHasATarget", "eraseNamesAnEmptyStore", "eraseNamesAStoreTwice", "eraseNamesAPrefix",
+    ])
+    func aJournalThatIsNotWhatItsOperationMakesIsUnreadable(_ fault: String) throws {
+        var journal = fault.hasPrefix("lock") ? Canon.lock() : fault.hasPrefix("reseal") ? Canon.reseal() : Canon.erase()
+        switch fault {
+        case "lockRetires": journal.retire = [.file(Canon.sealed(fileID: "55555555"))]
+        case "lockHasATarget": journal.target = Canon.generation()
+        case "lockHasNoSnapshotPlan": journal.snapshot = nil
+        case "lockPlanIsNotOwned": journal.snapshot = .init(id: "44444444-4444-4444-8444-444444444444", name: "n")
+        case "lockOwnsTwoSnapshots": journal.owned.append(.snapshot("44444444-4444-4444-8444-444444444444"))
+        case "lockPlanNotASnapshotID": journal.snapshot = .init(id: "../x", name: "n")
+        case "lockOwnsAFileOfAnotherStore": journal.owned.append(.file(Canon.sealed(tag: Canon.otherTag, fileID: "66666666")))
+        case "lockOwnsAFileOfAnotherGeneration": journal.owned.append(.file(Canon.sealed(generation: 2, fileID: "66666666")))
+        case "lockOwnsTheRecord": journal.owned.append(.file(InstanceFiles.stateFile))
+        case "lockOwnsAPathOutsideTheFolder": journal.owned.append(.file("../" + Canon.sealed(fileID: "66666666")))
+        case "lockOwnsAKeyOfAnotherStore": journal.owned.append(.chipKey(Canon.chip(.pin, id: Canon.pin, store: Canon.other)))
+        case "lockOwnsAKeyOfAnotherApp": journal.owned.append(.chipKey(Canon.chip(.pin, id: Canon.pin, bundle: "other.id")))
+        case "lockOwnsTheSameObjectTwice": journal.owned.append(.file(Canon.sealed()))
+        case "lockOwnsWhatItRefersTo": journal.refs = [.file(Canon.recovery())]
+        case "lockNamesStores": journal.stores = [Canon.store]
+        case "lockHasNoStore": journal.store = nil
+        case "lockGenerationZero": journal.generation = 0
+        case "lockStoreNotAStoreID": journal.store = "x"
+        case "resealHasASnapshot": journal.snapshot = .init(id: "44444444-4444-4444-8444-444444444444", name: "n")
+        case "resealOwnsASnapshot": journal.owned.append(.snapshot("44444444-4444-4444-8444-444444444444"))
+        case "resealHasNoTarget": journal.target = nil
+        case "resealTargetOfAnotherGeneration": journal.target = Canon.generation(2)
+        case "resealTargetNotCanonical": journal.target?.recoveryFile = Canon.recovery(tag: Canon.otherTag)
+        case "resealRetiresWhatTheTargetNames": journal.retire.append(.file(Canon.codeFile()))
+        case "resealRetiresTheRecord": journal.retire.append(.file(InstanceFiles.stateFile))
+        case "resealRetiresTheIndex": journal.retire.append(.index)
+        case "resealRetiresAFileOfAnotherStore": journal.retire.append(.file(Canon.sealed(tag: Canon.otherTag, fileID: "66666666")))
+        case "resealRefersToASnapshot": journal.refs.append(.snapshot("44444444-4444-4444-8444-444444444444"))
+        case "resealRetiresWhatItRefersTo": journal.refs.append(.file(Canon.sealed()))
+        case "resealRetiresWhatItOwns": journal.retire.append(.file(Canon.sealed(fileID: "44444444")))
+        case "eraseOwns": journal.owned = [.file(Canon.sealed())]
+        case "eraseRefers": journal.refs = [.file(Canon.sealed())]
+        case "eraseRetires": journal.retire = [.file(Canon.sealed())]
+        case "eraseHasAStore": journal.store = Canon.store
+        case "eraseHasAGeneration": journal.generation = 1
+        case "eraseHasAPlan": journal.snapshot = .init(id: "44444444-4444-4444-8444-444444444444", name: "n")
+        case "eraseHasATarget": journal.target = Canon.generation()
+        case "eraseNamesAnEmptyStore": journal.stores.append("")
+        case "eraseNamesAStoreTwice": journal.stores.append(Canon.store)
+        case "eraseNamesAPrefix": journal.stores.append("01234567")
+        default: Issue.record("unknown fault \(fault)")
+        }
+        #expect(try !decodesJournal(journal), "\(fault)")
     }
 }

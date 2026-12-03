@@ -122,9 +122,24 @@ struct GuestKeyStore: Sendable {
 
     // MARK: Reading
 
+    /// A whole file, within the bound its format has: nil when it is not
+    /// there, and `damaged` when it is longer than a file of its name can be.
     private func read(_ name: String) throws -> Data? {
+        let limit = KeyStoreName.readLimit(ofFileNamed: name)
         do {
-            return try io.read(url(name))
+            let data = try io.read(url(name), limit + 1)
+            guard data.count <= limit else { throw KeyStoreError.damaged(name) }
+            return data
+        } catch {
+            if InstanceFiles.isNoSuchFile(error) { return nil }
+            throw error
+        }
+    }
+
+    /// The start of a key file, which says whose it is, however long the file is.
+    private func readHeader(_ name: String) throws -> Data? {
+        do {
+            return try io.read(url(name), KeyFileHeader.prefixLength)
         } catch {
             if InstanceFiles.isNoSuchFile(error) { return nil }
             throw error
@@ -133,13 +148,13 @@ struct GuestKeyStore: Sendable {
 
     func readIndex() throws -> KeyStoreIndex? {
         guard let data = try read(KeyStoreName.indexFile) else { return nil }
-        guard let index = KeyStoreIndex.decode(data) else { throw KeyStoreError.damaged(KeyStoreName.indexFile) }
+        guard let index = KeyStoreIndex.decode(data, bundleID: bundleID) else { throw KeyStoreError.damaged(KeyStoreName.indexFile) }
         return index
     }
 
     func readJournal() throws -> KeyStoreJournal? {
         guard let data = try read(KeyStoreName.journalFile) else { return nil }
-        guard let journal = KeyStoreJournal.decode(data) else { throw KeyStoreError.journalUnreadable }
+        guard let journal = KeyStoreJournal.decode(data, bundleID: bundleID) else { throw KeyStoreError.journalUnreadable }
         return journal
     }
 
@@ -651,18 +666,20 @@ struct GuestKeyStore: Sendable {
     /// is pending is resumed, not replaced: it holds the inventory.
     func erase() throws {
         var stores = Set<String>()
-        if let index = try readLeniently(KeyStoreName.indexFile, as: KeyStoreIndex.decode) { stores.insert(index.store) }
+        if let index = try readLeniently(KeyStoreName.indexFile, as: { KeyStoreIndex.decode($0, bundleID: bundleID) }) {
+            stores.insert(index.store)
+        }
         if let data = try files.readStateData(), let locked = (try? JSONDecoder().decode(InstanceState.self, from: data))?.keyStore {
             stores.insert(locked.store)
         }
-        if let journal = try readLeniently(KeyStoreName.journalFile, as: KeyStoreJournal.decode) {
+        if let journal = try readLeniently(KeyStoreName.journalFile, as: { KeyStoreJournal.decode($0, bundleID: bundleID) }) {
             if journal.op == .erase { return try finishErase(journal) }
             if let store = journal.store { stores.insert(store) }
             stores.formUnion(journal.stores)
         }
         // A lost index leaves the stores' ids in the headers of their files.
         for name in try listedFolder() where KeyStoreName.identity(ofFileNamed: name) != nil {
-            if let data = try read(name), let identity = KeyFileHeader.identity(of: data) { stores.insert(identity.store) }
+            if let data = try readHeader(name), let identity = KeyFileHeader.identity(of: data) { stores.insert(identity.store) }
         }
         let journal = KeyStoreJournal(
             op: .erase, id: randomHex(8), store: nil, generation: 0, stores: stores.sorted())
@@ -757,7 +774,7 @@ struct GuestKeyStore: Sendable {
         for object in journal.owned.reversed() {
             switch object.kind {
             case .file:
-                guard let data = try read(object.name) else { continue }
+                guard let data = try readHeader(object.name) else { continue }
                 guard let identity = KeyFileHeader.identity(of: data) else { throw KeyStoreError.damaged(object.name) }
                 if identity.store == journal.store, identity.generation == journal.generation {
                     try removeIfPresent(url(object.name))
@@ -766,7 +783,7 @@ struct GuestKeyStore: Sendable {
                 }
             case .index:
                 guard let data = try read(object.name) else { continue }
-                guard let index = KeyStoreIndex.decode(data) else { throw KeyStoreError.damaged(object.name) }
+                guard let index = KeyStoreIndex.decode(data, bundleID: bundleID) else { throw KeyStoreError.damaged(object.name) }
                 if index.store == journal.store { try removeIfPresent(url(object.name)) } else { left.append(object.name) }
             case .chipKey:
                 try chip.deleteKey(tag: object.name)
