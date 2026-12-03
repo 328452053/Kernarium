@@ -90,7 +90,11 @@ public:
     }
     bool start() override
     {
+        if (started)
+            return true;
         ++starts;
+        started = true;
+        faulted = false;
         playing = true;
         head = clock->time;
         return true;
@@ -98,17 +102,21 @@ public:
     void stop() noexcept override
     {
         ++stops;
+        started = false;
         playing = false;
     }
     void release() noexcept override
     {
         ++releases;
+        started = false;
         playing = false;
         dropAll();
     }
     void reset() noexcept override
     {
         ++resets;
+        started = false;
+        faulted = false;
         playing = false;
         queue.clear();
         completions.clear();
@@ -118,6 +126,8 @@ public:
     PlaybackEnqueueResult enqueue(
         std::uint64_t requestId, std::span<const std::uint8_t>) override
     {
+        if (faulted)
+            return PlaybackEnqueueResult::discarded;
         if (queue.size() >= capacity)
             return PlaybackEnqueueResult::retry;
         if (queue.empty()) {
@@ -208,6 +218,15 @@ public:
         queue.clear();
     }
 
+    // A terminal output fault stops the player and returns its tickets.
+    void failOutput()
+    {
+        started = false;
+        playing = false;
+        faulted = true;
+        dropAll();
+    }
+
     std::shared_ptr<TestClock> clock;
     std::deque<std::uint64_t> queue;
     std::deque<PlaybackCompletion> completions;
@@ -220,6 +239,8 @@ public:
     std::size_t capacity {};
     std::chrono::nanoseconds each {period};
     uml::audio::ClockTime head {};
+    bool started {};
+    bool faulted {};
     bool playing {};
     bool held {};
     bool dry {};
@@ -1309,6 +1330,125 @@ void aLateBackgroundHoldStillDropsTheTailAtADifferentGeometry()
         tail.size());
 }
 
+void aFaultBeforeAnAdoptedStartRestartsTheSink()
+{
+    bool recovered = true;
+    for (const bool prepareOnly : {false, true}) {
+        Rig rig;
+        const auto tail = holdAfterTheGuestReleases(rig, BackgroundMode::media);
+        if (prepareOnly)
+            rig.command(protocol::Request::pcmPrepare);
+        else
+            rig.setUp();
+        require(rig.sink->configures == 1 && rig.sink->prepares == 1 &&
+                rig.sink->queue.size() == tail.size(),
+            "the prepared stream adopted the healthy tail before the fault");
+        rig.sink->failOutput();
+        (void)rig.serve();
+        require(rig.outstanding() == 0 && rig.sink->queue.empty());
+        const auto playedAtFault = rig.sink->playedOrder.size();
+
+        rig.background->setPlaybackHeld(false);
+        (void)rig.serve();
+        rig.start();
+        const auto fresh = rig.nextId;
+        require(rig.give());
+        (void)rig.advance(period);
+        (void)rig.advance(uml::audio::MediaCushion::holdBackBound);
+        const auto& played = rig.sink->playedOrder;
+        const bool renderedOnce = rig.sink->starts == 2 &&
+            played.size() == playedAtFault + 1 && played.back() == fresh &&
+            rig.finished.contains(fresh);
+        recovered &= renderedOnce;
+        std::printf("fault after %s: %s\n",
+            prepareOnly ? "PREPARE alone" : "SET_PARAMS and PREPARE",
+            renderedOnce ? "fresh period rendered and completed once"
+                         : "fresh period did not render and complete once");
+    }
+    require(recovered,
+        "fault after adoption: the next START renders the fresh period once");
+}
+
+void aHoldPublishedDuringTheReturnToFrontDoesNotAdoptTheTail()
+{
+    Rig rig;
+    startMedia(rig);
+    (void)rig.serve();
+    require(build(rig, threeSeconds, 2.0) < 100000);
+    theGuestEndsItsStream(rig);
+    require(rig.sink->queue.size() >= threeSeconds && rig.sink->releases == 0);
+
+    // Enter the worker turn in media mode. Only after front is published
+    // does a hold exist. A split reader across this boundary sees media/held.
+    rig.clock->onDrain = [&] {
+        const auto before = rig.background->modeWord();
+        require(before.mode == BackgroundMode::media && !before.playbackHeld);
+        rig.background->setMode(BackgroundMode::front);
+        rig.background->setPlaybackHeld(true);
+    };
+    (void)rig.serve();
+    require(rig.sink->held);
+    rig.setUp();
+    require(rig.sink->flushes == 1 && rig.sink->queue.empty(),
+        "front published before hold: matching setup flushes the tail once");
+    std::printf("front published before hold: one flush, no periods queued\n");
+}
+
+void aHoldAfterTheStoppedCushionDrainsKeepsTheRingAtRelease()
+{
+    for (const auto mode : {BackgroundMode::media, BackgroundMode::front}) {
+        Rig rig;
+        startMedia(rig);
+        (void)rig.serve();
+        require(build(rig, threeSeconds, 2.0) < 100000);
+        for (auto queued = rig.outstanding(); queued < ringPeriods; ++queued)
+            require(rig.give());
+        rig.command(protocol::Request::pcmStop);
+        (void)rig.serve();
+        require(rig.sink->stops == 0 && rig.ahead() == threeSeconds);
+        (void)rig.advance(period * threeSeconds);
+        require(rig.sink->stops == 0 && rig.outstanding() == ringPeriods &&
+                rig.sink->queue.size() == ringPeriods,
+            "STOP remains deferred with only unmarked guest tickets");
+        std::vector<std::uint64_t> tail(
+            rig.sink->queue.begin(), rig.sink->queue.end());
+
+        rig.background->setMode(mode);
+        rig.background->setPlaybackHeld(true);
+        (void)rig.serve();
+        const auto playedAtHold = rig.sink->playedOrder.size();
+        rig.command(protocol::Request::pcmRelease);
+        (void)rig.serve();
+        require(rig.sink->held && rig.outstanding() == 0 &&
+                rig.sink->queue.size() == ringPeriods);
+        const auto deadline = rig.clock->armed;
+        rig.setUp();
+        if (mode == BackgroundMode::front) {
+            require(rig.sink->flushes == 1 && rig.sink->queue.empty(),
+                "front hold before ring release: matching setup flushes once");
+            continue;
+        }
+        require(rig.sink->flushes == 0 && rig.sink->configures == 1 &&
+                rig.sink->queue.size() == ringPeriods,
+            "ring-only release: matching setup keeps the four released periods");
+        require(deadline == rig.clock->time + uml::audio::MediaCushion::heldReleaseBound,
+            "ring-only release: the existing timed hold applies");
+
+        rig.start();
+        rig.background->setPlaybackHeld(false);
+        (void)rig.serve();
+        (void)rig.advance(period);
+        tail.push_back(rig.nextId);
+        require(rig.give());
+        (void)rig.advance(period * ringPeriods);
+        const auto& played = rig.sink->playedOrder;
+        require(std::equal(tail.begin(), tail.end(),
+                    played.begin() + playedAtHold, played.end()),
+            "ring-only release: all four old periods play once in order before fresh audio");
+        std::printf("ring-only release: four old periods played once in order before fresh audio\n");
+    }
+}
+
 void aFlushEndsTheSoundAStreamThatEndedWasKeeping()
 {
     // A seek, a skip, a track change and a session that ends all reach the
@@ -2036,6 +2176,9 @@ int main()
     aLateBackgroundHoldDoesNotExpireTheReleasedTail();
     aLateBackgroundHoldStillDropsTheTailAtADifferentGeometry();
     aLateBackgroundHoldKeepsTheTailForAMatchingRestart();
+    aFaultBeforeAnAdoptedStartRestartsTheSink();
+    aHoldPublishedDuringTheReturnToFrontDoesNotAdoptTheTail();
+    aHoldAfterTheStoppedCushionDrainsKeepsTheRingAtRelease();
     aFlushEndsTheSoundAStreamThatEndedWasKeeping();
     aNewSetupOfAnotherFormatDropsTheHeldSound();
     aPauseNobodyAnswersDoesNotHoldTheSoundForEver();

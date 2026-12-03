@@ -258,7 +258,8 @@ private:
     // completions then follow media_cushion.hpp.
     [[nodiscard]] static bool mediaStream(const PlaybackStream& stream) noexcept;
     void syncCushion(ClockTime now);
-    void syncCushion(PlaybackStream& stream, ClockTime now);
+    void syncCushion(PlaybackStream& stream, ClockTime now,
+        const AudioBackground::ModeWord& mode);
     // Completes the periods the cushion owes now into the stream's ready
     // list, and ends a play-out that has played out.
     void settleCushion(PlaybackStream& stream, ClockTime now);

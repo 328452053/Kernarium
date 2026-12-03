@@ -702,18 +702,16 @@ uml::virtio::VhostUserQueueResult VirtioSoundDevice::processPlaybackControl(
             }
             stream.state = StreamState::prepared;
         } else if (command == protocol::Request::pcmStart) {
-            // A sink that was never stopped (it plays the cushion out) needs
-            // no start.
-            const bool playingOut = (stream.stopDeferred &&
-                                        stream.state == StreamState::stopped) ||
-                stream.adopted;
+            // A STOP still playing out needs no start. An adopted stream
+            // asks the sink again in case it faulted since PREPARE.
+            const bool playingOut = stream.stopDeferred &&
+                stream.state == StreamState::stopped;
             if ((stream.state != StreamState::prepared &&
                  stream.state != StreamState::stopped) ||
                 (!playingOut && !stream.sink->start())) {
                 return status(protocol::Status::ioError, responseCapacity);
             }
-            // The sink was never stopped: nothing of the earlier stream is
-            // left to end.
+            // Nothing of the earlier stream is left to end.
             stream.stopDeferred = false;
             stream.releaseDeferred = false;
             // The sound kept for Play retains its deadline, if any, while
@@ -1157,18 +1155,20 @@ bool VirtioSoundDevice::mediaStream(const PlaybackStream& stream) noexcept
 
 void VirtioSoundDevice::syncCushion(ClockTime now)
 {
+    if (!background_)
+        return;
+    const auto mode = background_->modeWord();
     for (auto& stream : playback_)
-        syncCushion(stream, now);
+        syncCushion(stream, now, mode);
 }
 
 /* Reads the hub's levels for one stream: whether it has a cushion and how
  * deep, whether the host holds the guest's media, and whether the cushion was
  * dropped. A process whose application never set a depth does nothing here,
  * so that the output is what it always was. */
-void VirtioSoundDevice::syncCushion(PlaybackStream& stream, ClockTime now)
+void VirtioSoundDevice::syncCushion(
+    PlaybackStream& stream, ClockTime now, const AudioBackground::ModeWord& mode)
 {
-    if (!background_)
-        return;
     const auto depth = background_->cushionMilliseconds();
     const auto flushes = background_->cushionFlushes();
     if (depth == 0 && !stream.cushionCapable && stream.cushion.empty() &&
@@ -1201,14 +1201,13 @@ void VirtioSoundDevice::syncCushion(PlaybackStream& stream, ClockTime now)
     const bool owns = stream.holdApplied || stream.heldRelease ||
         stream.cushion.ahead() != 0 || stream.releaseDeferred ||
         stream.stopDeferred;
-    const auto mode = background_->mode();
-    const bool behindTheScreen = mode == BackgroundMode::media;
-    const bool held = media && background_->playbackHeld() &&
+    const bool behindTheScreen = mode.mode == BackgroundMode::media;
+    const bool held = media && mode.playbackHeld &&
         (owns || behindTheScreen);
     // The cushion builds only while the application keeps media going behind
     // its edge, and the host neither holds the guest nor its media.
     const bool allowed = media && !held &&
-        background_->mode() == BackgroundMode::media &&
+        behindTheScreen &&
         !background_->hold().on;
     if (periods != 0 && allowed && stream.reserved < periods) {
         if (stream.sink->reserve(periods))
@@ -1233,7 +1232,7 @@ void VirtioSoundDevice::syncCushion(PlaybackStream& stream, ClockTime now)
         // let a new background hold keep the tail for same-geometry setup.
         // RELEASE marks guest-ring tickets ahead, so the tail is bounded by
         // reserved cushion slots plus guest slots, capped at maximumPeriods.
-        if (held && mode != BackgroundMode::front && stream.releaseDeferred)
+        if (held && mode.mode != BackgroundMode::front && stream.releaseDeferred)
             keepHeldSound(stream, ClockTime::max());
         // The sound kept for a pause is the stream's own again once the hold
         // ends (a stream that plays), or plays out (one that does not).
@@ -1490,7 +1489,8 @@ void VirtioSoundDevice::abandonPlayout(PlaybackStream& stream, ClockTime now)
 void VirtioSoundDevice::releaseCushion(PlaybackStream& stream)
 {
     const auto now = clock_->now();
-    keepHeldSound(stream, now + MediaCushion::heldReleaseBound);
+    const auto deadline = now + MediaCushion::heldReleaseBound;
+    keepHeldSound(stream, deadline);
     for (auto transfer = stream.paced.begin(); transfer != stream.paced.end();) {
         if (stream.cushion.isAhead(transfer->requestId)) {
             // The sound the host holds waits for the Play, on the device's
@@ -1514,6 +1514,13 @@ void VirtioSoundDevice::releaseCushion(PlaybackStream& stream)
     std::vector<MediaCushion::Completion> all;
     stream.cushion.releaseAll(all);
     queueEarlyCompletions(stream, all);
+    // The cushion can drain before RELEASE while the sink still holds
+    // the guest's ring. Those tickets become adoptable when marked ahead.
+    if (stream.stopDeferred && stream.holdApplied && background_) {
+        const auto mode = background_->modeWord();
+        if (mode.playbackHeld && mode.mode != BackgroundMode::front)
+            keepHeldSound(stream, deadline);
+    }
     if (stream.heldRelease)
         timePacedTransfers(stream);
     if (aheadInSink(stream) == 0) {
