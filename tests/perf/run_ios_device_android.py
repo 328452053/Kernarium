@@ -64,6 +64,7 @@ DEFAULT_APPS_MANIFEST = Path(__file__).resolve().parent / (
     "android_launch_apps.tsv"
 )
 SCRIPT_GUEST_PATH = "/data/local/tmp/andarium-harness-script.sh"
+START_FAILURE = re.compile(r"^Andarium: cannot start the guest: [^\r\n]*", re.MULTILINE)
 SCRIPT_EXIT = re.compile(r"ANDARIUM_SCRIPT_EXIT:([0-9]+)")
 LAUNCH_STATE = re.compile(r"^LaunchState:\s*(\S+)", re.MULTILINE)
 # Characters of the guest's log a failed launch keeps (its newest lines).
@@ -400,6 +401,8 @@ def guard_console(console: ios_device.Console) -> None:
     """Stop a run whose guest or devicectl ended before it asked them to."""
     running = console.running()
     transcript = console.transcript()
+    if failure := START_FAILURE.search(transcript):
+        raise andarium.AndariumError(failure.group())
     result = andarium.runtime_result(transcript)
     if result is not None:
         raise andarium.AndariumError(

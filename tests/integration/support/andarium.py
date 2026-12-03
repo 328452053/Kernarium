@@ -58,7 +58,7 @@ APPLICATION_INACTIVE_LINE = "Andarium: application inactive"
 AUTOMATION_SYMBOL = b"KERNARIUM_ANDROID_ADB_AUTH"
 ANDROID_RUNTIME_FRAMEWORKS = ("KRuntime_Android_6_18_4K",)
 # Limits.runtimeMemoryRangeMiB caps requests at 1 TiB. The device may offer
-# less, in which case Andarium silently clamps the request to its own bound.
+# less, in which case Andarium refuses an explicit size above its ceiling.
 MEMORY_MIB_RANGE = (1024, 1 << 20)
 MEMORY_MIB_STEP = 64
 START_MODES = ("normal", "recovery")

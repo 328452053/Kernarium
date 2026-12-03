@@ -573,6 +573,19 @@ class AndroidRunnerTests(unittest.TestCase):
         self.assert_container_untouched(outcome)
         self.assert_only_allowed_devicectl(outcome)
 
+    def test_an_explicit_size_refusal_reports_the_app_line(self) -> None:
+        refusal = ("Andarium: cannot start the guest: 9 GiB of memory is more than this "
+                   "device can give the virtual machine (at most 8.94 GiB)")
+        outcome = self.run_android(
+            "--memory-mib", "9216", "--launch-timeout", "2",
+            "--script", str(self.scratch.script),
+            environment={"FAKE_GUEST_REFUSAL": refusal},
+        )
+        self.assertEqual(outcome.status, 1)
+        self.assertEqual(outcome.summary["problems"], [refusal])
+        self.assertNotIn("boot_seconds", outcome.summary)
+        self.assertEqual(outcome.summary["guest"]["memory_mib"], 9216)
+
     def test_a_console_that_never_reports_the_end_fails_the_run(self) -> None:
         outcome = self.run_android(
             "--script", str(self.scratch.script), "--poweroff-timeout", "1",

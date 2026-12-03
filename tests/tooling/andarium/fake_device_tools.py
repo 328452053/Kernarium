@@ -209,6 +209,10 @@ def launch(arguments: list[str]) -> int:
     if diagnostic := os.environ.get("FAKE_DEVICE_DIAGNOSTIC"):
         print(diagnostic, flush=True)
     record("launch", arguments, environment=environment)
+    if refusal := os.environ.get("FAKE_GUEST_REFUSAL"):
+        print(refusal, flush=True)
+        while True:
+            time.sleep(0.1)
     print("Andarium thermal state: phase=start state=nominal uptime=2.0",
           flush=True)
     if os.environ.get("FAKE_AUTH") != "missing":
