@@ -99,6 +99,10 @@ struct AppEntry {
     /// application's launch setting `ANDARIUM_BLUETOOTH_LE=on` does; absent, it
     /// is not offered, as in every shipped build, and Home has no Bluetooth row.
     var bluetoothLE = BluetoothLEAvailability.off
+    /// What Create is refused over ("-setUpRefusal incompleteStorage",
+    /// "unreadableFolder" or "firstReleaseDisk"), as a driver would report it
+    /// for a folder with files in it; absent, Create sets the mock guest up.
+    var setUpRefusal: SetUpRefusal?
 
     static func fromArguments() -> AppEntry {
         let defaults = UserDefaults.standard
@@ -129,7 +133,8 @@ struct AppEntry {
             displayEdges: defaults.string(forKey: "displayEdges").flatMap { Int($0) },
             screenArea: defaults.string(forKey: "screenArea").flatMap(ScreenArea.init(rawValue:)),
             backgroundModes: BackgroundModeAvailability(launchValue: defaults.string(forKey: "backgroundModes")),
-            bluetoothLE: BluetoothLEAvailability(launchValue: defaults.string(forKey: "bluetoothLE"))
+            bluetoothLE: BluetoothLEAvailability(launchValue: defaults.string(forKey: "bluetoothLE")),
+            setUpRefusal: defaults.string(forKey: "setUpRefusal").flatMap(Self.setUpRefusal(named:))
         )
     }
 
@@ -229,6 +234,15 @@ struct AppEntry {
         try? Tips.configure([.displayFrequency(.immediate)])
     }
 
+    private static func setUpRefusal(named name: String) -> SetUpRefusal? {
+        switch name {
+        case "incompleteStorage": .incompleteStorage
+        case "unreadableFolder": .unreadableFolder
+        case "firstReleaseDisk": .firstReleaseDisk
+        default: nil
+        }
+    }
+
     func makeModel() -> AppModel {
         CaptureState.begin(screen: screen)
         applyColorScheme()
@@ -248,6 +262,7 @@ struct AppEntry {
         )
         applyDisplay(to: model)
         model.backgroundModes = backgroundModes
+        model.previewSetUpRefusal = setUpRefusal
         if let displayEdges { model.system.displayEdges = displayEdges }
         if let screenArea { model.screenArea = screenArea }
         model.sideKeysIdleOpacity = SideKeysPreference.clampedIdleOpacity(Double(sideKeysIdleOpacity ?? 100) / 100)

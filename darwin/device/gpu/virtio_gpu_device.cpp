@@ -121,16 +121,18 @@ constexpr std::uint32_t virglBindStaging = std::uint32_t {1} << 19U;
     return true;
 }
 
-/* The software renderer of the iOS Simulator has no Vulkan driver, so the
- * device offers no Venus capset there and refuses a guest that asks for one. */
+/* Every product offers the Venus capset; a test can withdraw it to cover the
+ * refusal of a capset the device does not offer. */
+#define UML_GPU_VENUS_PRODUCT 1
 #if UML_GPU_DEVICE_TESTING
 #define UML_GPU_RENDERER dependencies_
 #define UML_GPU_DISPLAY dependencies_
-#define UML_GPU_VENUS_OFFERED dependencies_.offersVenus()
+#define UML_GPU_VENUS_OFFERED \
+    (UML_GPU_VENUS_PRODUCT && dependencies_.offersVenus())
 #else
 #define UML_GPU_RENDERER renderer_
 #define UML_GPU_DISPLAY display_
-#define UML_GPU_VENUS_OFFERED (UML_GPU_SOFTWARE_RENDERER == 0)
+#define UML_GPU_VENUS_OFFERED UML_GPU_VENUS_PRODUCT
 #endif
 /* What the guest's contexts hold of the host GPU's memory (the display keeps
  * it, since the display outlives this connection). */
@@ -2935,6 +2937,7 @@ std::vector<std::uint8_t> VirtioGpuDevice::processInternal(
             scanout->format, scanout->strides[0], scanout->offsets[0],
             texture);
         const bool readback = scanoutResult != 0 || texture == nullptr;
+#if !UML_GPU_SOFTWARE_RENDERER
         if (readback && blob->second.venus) {
             displayActivityLog().record(
                 "scanout set kind=blob resource=%u source=%ux%u format=%u "
@@ -2949,6 +2952,7 @@ std::vector<std::uint8_t> VirtioGpuDevice::processInternal(
             return response(
                 *header, protocol::GpuResponse::errorInvalidParameter);
         }
+#endif
         /*
          * A Virgl context's blob is a GL texture with no scanout texture of
          * its own; Android's gralloc allocates the compositor's framebuffers
@@ -2999,7 +3003,11 @@ std::vector<std::uint8_t> VirtioGpuDevice::processInternal(
             scanout->strides[0],
             scanout->offsets[0],
             texture,
+#if UML_GPU_SOFTWARE_RENDERER
+            readback ? (blob->second.venus ? "mapped" : "virgl") : "metal");
+#else
             readback ? "virgl" : "metal");
+#endif
 
         releaseBlobScanout();
         scanoutResource_ = scanout->resourceId;
@@ -3010,7 +3018,13 @@ std::vector<std::uint8_t> VirtioGpuDevice::processInternal(
         scanoutStride_ = scanout->strides[0];
         scanoutOffset_ = scanout->offsets[0];
         scanoutTexture_ = texture;
+#if UML_GPU_SOFTWARE_RENDERER
+        // lavapipe's Venus blobs are host memory in a shared-memory file, so
+        // each flush copies from the blob's mapping.
+        scanoutVirglBlob_ = readback && !blob->second.venus;
+#else
         scanoutVirglBlob_ = readback;
+#endif
         UML_GPU_DISPLAY.setGuestScanoutMode(
             scanout->rectangle.width, scanout->rectangle.height);
         UML_GPU_DISPLAY.setGuestScanoutActive(true);

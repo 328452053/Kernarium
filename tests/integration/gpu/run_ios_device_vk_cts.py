@@ -256,8 +256,33 @@ def validate_non_mustpass_report(
     return summary
 
 
+def artifact_frame_offset(line: bytes) -> int | None:
+    """Locate a complete CTS frame whose original bytes can be kept."""
+    offset = line.find(b"UML_CTS_ARTIFACT_")
+    if offset < 0:
+        return None
+    frame = cts.artifact_marker(line.decode("utf-8", errors="replace"))
+    if frame is None:
+        return None
+    for syntax in (cts.BEGIN_ARTIFACT, cts.CHUNK_ARTIFACT,
+                   cts.END_ARTIFACT, cts.ACK_ARTIFACT):
+        match = syntax.fullmatch(frame)
+        if match is None:
+            continue
+        name = match.group(1)
+        if name not in cts.ALLOWED_ARTIFACTS and cts.QPA_SEGMENT.fullmatch(name) is None:
+            return None
+        if syntax is cts.CHUNK_ARTIFACT:
+            payload = match.group(3)
+            unpadded = payload.rstrip("=")
+            if len(payload) % 4 or len(payload) - len(unpadded) > 2 or "=" in unpadded:
+                return None
+        return offset
+    return None
+
+
 def run_campaign(
-    options: argparse.Namespace, log: Path
+    options: argparse.Namespace, log: Path, redact: ios_device.Redact
 ) -> tuple[str, str | None, str | None]:
     """Hold the console until the campaign's last frame or the deadline.
 
@@ -271,7 +296,7 @@ def run_campaign(
     keeps the console growing with one driver warning per interrupt, so the
     stall guard never fires at all.
 
-    Returns the transcript, the reaper's own line, and the backend's own line.
+    Returns the original transcript, the reaper's line, and a filtered backend diagnostic.
     """
     command = device_command(
         "device", "process", "launch", "--device", options.device,
@@ -285,26 +310,25 @@ def run_campaign(
     oom_report: str | None = None
     transport_report: str | None = None
     with log.open("wb") as output:
-        process = subprocess.Popen(
-            command,
-            stdout=output,
-            stderr=subprocess.STDOUT,
-            env=launch_environment(options),
+        capture = ios_device.DeviceLog(
+            output, redact, retain=True,
+            keep=artifact_frame_offset,
         )
+        process = capture.start(command, env=launch_environment(options))
         try:
             while True:
-                transcript = log.read_text(
-                    encoding="utf-8", errors="replace"
-                )
+                transcript = capture.transcript()
                 if cts.FINAL_ARTIFACT_FRAME in transcript:
                     return transcript, oom_report, transport_report
                 exited = process.poll() is not None
                 now = time.monotonic()
-                size = log.stat().st_size
+                size = capture.size()
                 if size > observed:
                     observed = size
                     stall_deadline = now + options.stall_timeout
                 if exited:
+                    capture.finish()
+                    transcript = capture.transcript()
                     return transcript, oom_report, transport_report
                 if grace_deadline is None:
                     found = GUEST_OOM_KILL.search(transcript)
@@ -320,7 +344,9 @@ def run_campaign(
                 if grace_deadline is None:
                     found = LOST_VHOST_USER.search(transcript)
                     if found is not None:
-                        transport_report = found.group(0).strip()
+                        transport_report = redact.sub(
+                            ios_device.DEVICE_PLACEHOLDER, found.group(0).strip().encode()
+                        ).decode()
                         grace_deadline = now + LOST_TRANSPORT_GRACE_SECONDS
                         print(
                             "a vhost-user backend abandoned its connection; "
@@ -352,6 +378,7 @@ def run_campaign(
                 time.sleep(1.0)
         finally:
             stop_console(process)
+            capture.finish()
 
 
 def report(
@@ -533,6 +560,7 @@ def main(argv: list[str] | None = None) -> int:
     if options.artifact_root.exists():
         fail(f"artifact directory already exists: {options.artifact_root}")
     options.artifact_root.mkdir(parents=True)
+    redact = ios_device.device_redactor(options.device)
     ios_device_reports.preflight(options, [kernarium.APPLICATION])
 
     if options.app is not None:
@@ -548,7 +576,7 @@ def main(argv: list[str] | None = None) -> int:
 
     log = options.artifact_root / "console.log"
     started = time.monotonic()
-    transcript, oom_report, transport_report = run_campaign(options, log)
+    transcript, oom_report, transport_report = run_campaign(options, log, redact)
     print(f"console closed after {time.monotonic() - started:.0f}s: {log}")
     kernarium.require_automation_boot(transcript)
     kernarium.report_payload_removal(transcript, options.payload)

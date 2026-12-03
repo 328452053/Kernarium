@@ -21,11 +21,13 @@ import io
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -192,6 +194,33 @@ class LostConnectionTests(unittest.TestCase):
         self.processes.append(process)
         self.device.wait(lambda: self.device.serving(nonce), 30, "the host serves")
         return process, nonce, log
+
+    def test_fake_device_waits_for_the_signalled_host_before_removing_files(self) -> None:
+        # The kernel can return from kill before the process stops. Hold the
+        # signal to the fake writer until cleanup starts polling for its exit.
+        self.supervise(named=True)
+        pid = self.device.invocations()[0]["pid"]
+        kill = os.kill
+        pending = []
+
+        def signal_process(target, number):
+            if target == pid:
+                self.assertEqual(number, signal.SIGKILL)
+                pending.append(number)
+            else:
+                kill(target, number)
+
+        def poll_delay(seconds):
+            if pending:
+                kill(pid, pending.pop())
+            time.sleep(seconds)
+
+        with mock.patch("automation_fakes.os.kill", side_effect=signal_process), \
+                mock.patch("automation_fakes.time", wraps=time) as clock:
+            clock.sleep.side_effect = poll_delay
+            self.device.cleanup()
+        self.assertFalse(self.device.alive(pid))
+        self.assertFalse(self.device.root.exists())
 
     def test_xcodebuild_is_ended_before_it_starts_the_runner_again(self) -> None:
         # Rule: with its log named, the supervisor ends xcodebuild (SIGTERM) as

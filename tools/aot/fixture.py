@@ -988,6 +988,17 @@ SVC_CODE = {SVC_ONE: SVC,
 SVC_FUNCTIONS = ((SVC_ONE, 4), (SVC_PATH, 8), (SVC_CALLEE, 8),
                  (SVC_TWICE, 8), (SVC_HOP, 8), (SVC_DOT, 8), (SVC_EDGE, 4))
 
+# The SHA-512 differential checks the state and verifies that all four
+# instructions execute within the entry.
+SHA512_AT = SVC_AT + 0x60
+SHA512_WORDS = (
+    0xce628020,  # sha512h q0, q1, v2.2d
+    0xce658483,  # sha512h2 q3, q4, v5.2d
+    0xcec080e6,  # sha512su0 v6.2d, v7.2d
+    0xce6a8928,  # sha512su1 v8.2d, v9.2d, v10.2d
+    SVC,
+)
+
 # Two unpaid prefixes and a loop, for the bound on what a series of entries
 # runs between polls. BOUND_A (entered at its second word) runs 23 adds to x3
 # and a direct branch into BOUND_B's second word, BOUND_OFFSET away: a
@@ -1076,6 +1087,7 @@ def eh_frame() -> bytes:
                         stepfail_functions() + EXCL_FUNCTIONS + LINK_FUNCTIONS +
                         LATE_FUNCTIONS +
                         ((LASTWORD_AT, 16),) + SVC_FUNCTIONS +
+                        ((SHA512_AT, 4 * len(SHA512_WORDS)),) +
                         COUNT_FUNCTIONS + BOUND_FUNCTIONS +
                         CYCLE_FUNCTIONS):
         position = len(out)
@@ -1137,6 +1149,8 @@ def build() -> bytes:
     for address, word in {**SVC_CODE, **COUNT_CODE, **BOUND_CODE,
                           **CYCLE_CODE}.items():
         struct.pack_into("<I", text, address - TEXT, word)
+    for index, word in enumerate(SHA512_WORDS):
+        struct.pack_into("<I", text, SHA512_AT - TEXT + 4 * index, word)
     for index, word in enumerate(PLT_CODE):
         struct.pack_into("<I", text, PLT - TEXT + 4 * index, word)
         struct.pack_into("<I", text, IPLT - TEXT + 4 * index, word)

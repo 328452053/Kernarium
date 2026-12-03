@@ -191,11 +191,50 @@ class HostSideTests(unittest.TestCase):
         self.assertIn("jit_serve --log /work/serve.log --timeout 900", script)
 
     def test_serving_starts_lldb_on_the_given_pid_without_listing_processes(self) -> None:
-        with mock.patch.object(debugger.subprocess, "Popen") as popen, \
-                mock.patch.object(debugger.subprocess, "run") as run:
-            debugger.start_serving("device", 4242, pathlib.Path("/work/serve.log"), serve_timeout=60)
-        self.assertIn("device process attach -p 4242", " ".join(popen.call_args.args[0]))
+        capture = mock.Mock(redact=debugger.ios_device.device_pattern("device"))
+        with mock.patch.object(debugger.subprocess, "run") as run:
+            debugger.start_serving(
+                "device", 4242, pathlib.Path("/work/serve.log"),
+                serve_timeout=60, capture=capture)
+        self.assertIn("device process attach -p 4242",
+                      " ".join(capture.start.call_args.args[0]))
         run.assert_not_called()
+
+    def test_the_stand_in_filters_both_debugger_logs(self) -> None:
+        selector = "-".join(("ABCD1234", "0011223344556677"))
+        display_name = "Fixture [Debug]"
+        diagnostics = f"{selector} via {display_name}"
+        redact = debugger.ios_device.device_pattern(selector, display_name)
+
+        def popen(command, *, env, **kwargs):
+            self.assertEqual(kwargs["stdout"], debugger.subprocess.PIPE)
+            stderr = io.StringIO()
+            with mock.patch.dict(debugger.os.environ, env, clear=True), \
+                    contextlib.redirect_stderr(stderr), \
+                    mock.patch.object(debugger, "_serve",
+                                      side_effect=lambda _lldb, _timeout, log: log(diagnostics)):
+                command_name, arguments = command[-1].split(" ", 1)
+                self.assertEqual(command_name, "jit_serve")
+                debugger.serve(None, arguments, None, None, None)
+            return mock.Mock(stdout=io.BytesIO(
+                f"(lldb) device select {selector}\n{stderr.getvalue()}".encode()
+            ))
+
+        with tempfile.TemporaryDirectory() as scratch:
+            root = pathlib.Path(scratch)
+            lldb_log = root / "lldb.log"
+            service_log = root / "jit-debugger.log"
+            with lldb_log.open("wb") as output, \
+                    mock.patch.object(debugger.subprocess, "Popen", side_effect=popen):
+                capture = debugger.ios_device.DeviceLog(output, redact)
+                debugger.start_serving(selector, 42, service_log, capture=capture)
+                capture.finish()
+            for log in (lldb_log, service_log):
+                with self.subTest(log=log.name):
+                    contents = log.read_text()
+                    self.assertIn("<device> via <device>", contents)
+                    self.assertNotIn(selector, contents)
+                    self.assertNotIn(display_name, contents)
 
 
 class LaunchSettingsTests(unittest.TestCase):
@@ -253,11 +292,12 @@ class LaunchEnvironmentTests(unittest.TestCase):
                     mock.patch.object(debugger, "application_pids", return_value=set()), \
                     mock.patch.object(debugger, "launched_pid", return_value=123), \
                     mock.patch.object(debugger, "start_serving"), \
-                    mock.patch.object(debugger.subprocess, "Popen") as popen, \
+                    mock.patch.object(debugger.ios_device, "device_redactor"), \
+                    mock.patch.object(debugger.ios_device.DeviceLog, "start") as start, \
                     contextlib.redirect_stdout(io.StringIO()):
-                popen.return_value.poll.return_value = 0
+                start.return_value.poll.return_value = 0
                 self.assertEqual(debugger.main(command), 0)
-            return popen.call_args.kwargs["env"]
+            return start.call_args.kwargs["env"]
 
     def test_the_default_launch_is_silent_whatever_the_caller_inherited(self) -> None:
         for inherited in ({}, {self.KEY: "1"}):
@@ -289,21 +329,19 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(gadgets["KERNARIUM_EXECUTION_ENGINE"], "gadgets")
 
     def test_the_record_says_whether_the_jit_ran_and_what_the_debugger_did(self) -> None:
-        with tempfile.TemporaryDirectory() as name:
-            log = pathlib.Path(name) / "jit-debugger.log"
-            log.write_text(
-                "10:00:00 request Request(command=1, address=4398046511104, length=100663296)\n"
-                "10:00:41 prepared 0x10400000000+0x6000000: 6144 pages in 40.8 s\n")
-            ran = runner.jit_record("Andarium: JIT ready\n", log)
-            self.assertEqual(ran, {
-                "ran": True, "fallback": None, "region_bytes": 0x6000000,
-                "region_pages": 6144, "bless_seconds": 40.8})
-            fell = runner.jit_record(
-                "Andarium: Started without JIT: StikDebug is not connected.\n",
-                pathlib.Path(name) / "absent.log")
-            self.assertEqual(fell, {
-                "ran": False,
-                "fallback": "Started without JIT: StikDebug is not connected."})
+        debugger_transcript = (
+            "10:00:00 request Request(command=1, address=4398046511104, length=100663296)\n"
+            "10:00:41 prepared 0x10400000000+0x6000000: 6144 pages in 40.8 s\n"
+        )
+        ran = runner.jit_record("Andarium: JIT ready\n", debugger_transcript)
+        self.assertEqual(ran, {
+            "ran": True, "fallback": None, "region_bytes": 0x6000000,
+            "region_pages": 6144, "bless_seconds": 40.8})
+        fell = runner.jit_record(
+            "Andarium: Started without JIT: StikDebug is not connected.\n", "")
+        self.assertEqual(fell, {
+            "ran": False,
+            "fallback": "Started without JIT: StikDebug is not connected."})
 
 
 if __name__ == "__main__":

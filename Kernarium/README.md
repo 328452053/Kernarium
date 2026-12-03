@@ -3,7 +3,7 @@
 Kernarium is the iOS application that runs one Linux or Android guest on the
 Darwin runtime. It targets iOS devices (also running on Apple silicon Macs in
 Designed for iPad mode from macOS 27.0 via `LSMinimumSystemVersion`) and the
-iOS Simulator, where the guest renders on the CPU for UI tests
+iOS Simulator, where the guest renders on the CPU, GL and Vulkan, for UI tests
 ([`graphics.md`](../docs/graphics.md#ios-simulator-software-renderer)). Build,
 launch, and test entry points are in
 [`testing.md`](../docs/testing.md#apple-builds-and-kernarium).
@@ -273,6 +273,10 @@ Xcode or `scripts/run-ios-simulator-tests.sh`
 ([`docs/testing.md`](../docs/testing.md#apple-builds-and-kernarium)).
 
 ## Scripts
+
+The iPad automation watch gives a pending runner relaunch time to report its
+outcome and keeps the host if its heartbeat resumes. Its status reports the
+automation host's thermal state when the heartbeat supplies it.
 
 Script options live in each script's `--help` or header. Two non-obvious rules:
 `package-ios-frameworks.sh` overwrites one shared output directory, so re-run
