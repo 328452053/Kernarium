@@ -74,6 +74,27 @@ if(_uml_aot_release AND TARGET uml_arm64_aot_framework AND
     add_custom_target(uml-aot-guest-share DEPENDS ${_uml_aot_share})
     add_dependencies(integration-test-binaries uml-aot-guest-share)
 
+    set(_uml_aot_media ${CMAKE_CURRENT_BINARY_DIR}/libaotmedia.so)
+    add_custom_command(
+        OUTPUT ${_uml_aot_media}
+        COMMAND ${CMAKE_CXX_COMPILER}
+            --target=aarch64-linux-android30 -std=c++20 -O1 -fPIC
+            -ffreestanding -fno-exceptions -fno-rtti -fno-builtin -nostdlib
+            -nostdinc++ -fuse-ld=lld -shared -Wall -Wextra -Werror
+            -Wl,-soname,libaotmedia.so -Wl,--no-undefined
+            -Wl,-z,max-page-size=16384
+            ${CMAKE_CURRENT_SOURCE_DIR}/aot_guest_media.cpp
+            -L${_uml_aot_root}/system/lib64/bootstrap
+            -L${_uml_aot_root}/system/lib64 -lc -ldl -lmediandk -lbinder_ndk
+            -o ${_uml_aot_media}
+        DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/aot_guest_media.cpp ${_uml_aot_image_inputs}
+        COMMENT "Building the AOT guest media program"
+        VERBATIM)
+    add_custom_target(uml-aot-guest-media DEPENDS ${_uml_aot_media})
+    add_dependencies(integration-test-binaries uml-aot-guest-media)
+    set(_uml_aot_media_args --media-program "${_uml_aot_media}"
+        --media-clips "${CMAKE_CURRENT_SOURCE_DIR}/media")
+
     set(_uml_aot_diagnostics_args)
     if(UML_AOT_DIAGNOSTICS)
         get_property(_uml_aot_manifest GLOBAL PROPERTY UML_AOT_MANIFEST)
@@ -93,6 +114,7 @@ if(_uml_aot_release AND TARGET uml_arm64_aot_framework AND
         endif()
         set(_uml_aot_diagnostics_args --diagnostics
             --manifest ${_uml_aot_manifest}
+            --media-counterparts "${CMAKE_CURRENT_SOURCE_DIR}/media/counterparts.tsv"
             --expect-entered ${_uml_aot_expect_entered})
     endif()
     get_property(_uml_aot_artifact GLOBAL PROPERTY UML_AOT_ARTIFACT_DIR)
@@ -110,6 +132,7 @@ if(_uml_aot_release AND TARGET uml_arm64_aot_framework AND
             --probe ${_uml_aot_probe}
             --debug-program ${_uml_aot_debug}
             --share-program ${_uml_aot_share}
+            ${_uml_aot_media_args}
             ${_uml_aot_framework_args}
             ${_uml_aot_diagnostics_args}
         LABELS guest;boot;android;aot
@@ -129,6 +152,7 @@ if(_uml_aot_release AND TARGET uml_arm64_aot_framework AND
             --debug-program ${_uml_aot_debug}
             --share-program ${_uml_aot_share}
             --engine jit
+            ${_uml_aot_media_args}
             ${_uml_aot_framework_args}
             ${_uml_aot_diagnostics_args}
         LABELS guest;boot;android;aot

@@ -780,7 +780,8 @@ def study_arm(label: str, **eviction) -> types.SimpleNamespace:  # noqa: C901
 
 def study_options(**changes) -> types.SimpleNamespace:
     values = dict(probe=None, debug_program=None, share_program=pathlib.Path("libaotshare.so"),
-                  study_eviction=True, diagnostics=False, manifest=None, expect_entered=[])
+                  study_eviction=True, diagnostics=False, manifest=None, expect_entered=[],
+                  candidate=None)
     values.update(changes)
     return types.SimpleNamespace(**values)
 
@@ -949,6 +950,84 @@ class ExpectEnteredTest(unittest.TestCase):
             self.judge(["libnope.so"], [0])
         with self.assertRaisesRegex(runner.Failure, "does not cover"):
             self.judge(["lib64/libcrypto.so.1"], [1])
+
+
+class CandidateResidencyTest(unittest.TestCase):
+    PAGE = 16384
+
+    def off_limit(self, slots: int, records: int = 256) -> int:
+        layout = runner.release_artifact
+        libraries = 94
+        enter = records + layout.BLOB_LIBRARY_RECORD * libraries
+        hash_at = 0x12000
+        header = layout.BLOB_HEADER.pack(
+            layout.BLOB_MAGIC, layout.BLOB_MIN_VERSION, records, libraries,
+            records, enter, hash_at, slots, 0)
+        return runner.candidate_off_limit(
+            header.ljust(layout.BLOB_HEADER_BYTES, b"\0"),
+            hash_at + layout.BLOB_HASH_SLOT.size * slots, self.PAGE, self.PAGE)
+
+    def test_off_bound_tracks_the_hash_table_and_rounds_both_ends(self):
+        self.assertEqual(self.off_limit(65536), 72 * self.PAGE)
+        self.assertEqual(self.off_limit(32768), 40 * self.PAGE)
+        self.assertEqual(self.off_limit(65536, records=0x8000), 73 * self.PAGE)
+
+    def test_off_arm_reading_translated_pages_exceeds_its_allowance(self):
+        expected_startup = 68 * self.PAGE
+        off_limit = self.off_limit(65536)
+        on = 90 * self.PAGE
+        runner.check_candidate_residency(expected_startup, on, off_limit, 10 * self.PAGE)
+        runner.check_candidate_residency(off_limit, on, off_limit, 10 * self.PAGE)
+        with self.assertRaisesRegex(runner.Failure, "above the .* startup allowance"):
+            runner.check_candidate_residency(expected_startup + 5 * self.PAGE,
+                                             on, off_limit, 10 * self.PAGE)
+        with self.assertRaisesRegex(runner.Failure, "below the .* minimum"):
+            runner.check_candidate_residency(expected_startup,
+                                             expected_startup + 9 * self.PAGE,
+                                             off_limit, 10 * self.PAGE)
+
+
+class MediaRowsTest(unittest.TestCase):
+    def test_media_output_needs_the_component_hwcap_and_every_frame(self):
+        media = runner.media_rows
+        row = media.ROWS[0]
+        output = (f"component {row.component}\nhwcap2_i8mm=0\n"
+                  "frame 0 0123456789abcdef\nframe 1 fedcba9876543210\n"
+                  "frames in=2 out=2\n")
+        with tempfile.TemporaryDirectory() as scratch:
+            clip = pathlib.Path(scratch) / row.clip
+            clip.write_bytes(bytes(24) + (2).to_bytes(4, "little") + bytes(4))
+            self.assertEqual(len(media.verify_output(row, clip, output, 0)), 64)
+            for invalid in (output.replace(row.component, media.ROWS[1].component),
+                            output.replace("hwcap2_i8mm=0", "hwcap2_i8mm=1"),
+                            output.replace("frame 1 fedcba9876543210\n", ""),
+                            output.replace("frames in=2 out=2", "frames in=2 out=1")):
+                with self.assertRaisesRegex(media.MediaError, "invalid decode output"):
+                    media.verify_output(row, clip, invalid, 0)
+
+    def test_media_entry_needs_a_new_hit_inside_the_right_function(self):
+        media = runner.media_rows
+        vp9, av1 = media.ROWS
+        watch = [media.Watch(vp9.name, 3, "vp9_dotprod", 16, 32),
+                 media.Watch(av1.name, 6, "av1_dotprod", 32, 48)]
+        before = {"entry_watch.0.enters": 1, "entry_watch.0.offset": 16}
+        after = {"entry_watch.0.enters": 2, "entry_watch.0.offset": 20}
+        self.assertEqual(media.verify_entry(vp9, watch, before, after),
+                         "vp9_dotprod+0x4 (1 entries)")
+        for row, snapshot in ((vp9, before), (av1, after),
+                              (vp9, {**after, "entry_watch.0.offset": 32})):
+            with self.assertRaisesRegex(media.MediaError, "no DotProd counterpart"):
+                media.verify_entry(row, watch, before, snapshot)
+
+    def test_media_console_requires_one_boot_and_no_crash(self):
+        banner = RunnerTest.BANNER
+        runner.verify_console(banner)
+        for text in ("", banner + banner):
+            with self.assertRaisesRegex(runner.Failure, "expected one kernel boot"):
+                runner.verify_console(text)
+        for fatal in ("Kernel panic", "Kernel mode signal 4", "SIGILL", "Illegal instruction"):
+            with self.assertRaisesRegex(runner.Failure, "guest crash"):
+                runner.verify_console(banner + fatal + "\n")
 
 
 if __name__ == "__main__":
