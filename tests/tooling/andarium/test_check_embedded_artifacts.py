@@ -960,7 +960,7 @@ class AotTests(unittest.TestCase):
         self.repo = self.fixture.repo
         for index, relative in enumerate(release_artifact.GENERATOR_INPUTS):
             write(self.repo, relative, f"generator input {index}\n")
-        write(self.repo, "tools/aot/rewrite.py", "BLOB_VERSION = 3\n")
+        write(self.repo, "tools/aot/rewrite.py", "BLOB_VERSION = 4\n")
         write(self.repo, "tools/aot/libraries.txt",
               "library /system/lib64/libz.so\nboot /system/framework/arm64/boot*.oat\n")
         commit(self.repo, "the AOT tools")

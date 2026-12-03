@@ -47,7 +47,7 @@ def make_tree(root: pathlib.Path) -> pathlib.Path:
         path = root / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(f"input {index}\n")
-    (root / "tools/aot/rewrite.py").write_text("BLOB_VERSION = 3\n")
+    (root / "tools/aot/rewrite.py").write_text("BLOB_VERSION = 4\n")
     (root / "tools/aot/libraries.txt").write_text(
         "# libraries\nlibrary /system/lib64/libz.so\n"
         "library /apex/com.android.art/lib64/libart.so\n"
@@ -485,7 +485,7 @@ class ArtifactTests(unittest.TestCase):
         self.check(generator=False)
 
     def test_changed_blob_version_is_refused(self) -> None:
-        (self.tree / "tools/aot/rewrite.py").write_text("BLOB_VERSION = 4\n")
+        (self.tree / "tools/aot/rewrite.py").write_text("BLOB_VERSION = 5\n")
         self.refuses("tools/aot/rewrite.py")
         self.rewrite_description(lambda d: d["generator"].update(
             {"tools/aot/rewrite.py": R.sha256_file(
@@ -529,7 +529,7 @@ class ArtifactTests(unittest.TestCase):
         descriptor.write_text(text)
         self.check(accepted=descriptor)
         self.assertEqual(R.read_accepted(descriptor)[
-            "LINEAGE24_ACCEPTED_AOT_BLOB_VERSION"], "3")
+            "LINEAGE24_ACCEPTED_AOT_BLOB_VERSION"], "4")
         descriptor.write_text(text.replace(self.description["blob"]["sha256"],
                                            "11" * 32))
         self.refuses("ACCEPTED_AOT_BLOB_SHA256", accepted=descriptor)
@@ -611,7 +611,7 @@ class ArtifactTests(unittest.TestCase):
         self.assertGreater(len(libraries), 40)
         self.assertEqual(len(libraries), len(set(libraries)))
         self.assertEqual(boot, ["/system/framework/arm64/boot*.oat"])
-        self.assertEqual(R.blob_version(R.repository_root()), 3)
+        self.assertEqual(R.blob_version(R.repository_root()), 4)
 
 
 if __name__ == "__main__":

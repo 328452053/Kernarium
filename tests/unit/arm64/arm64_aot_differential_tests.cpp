@@ -4712,6 +4712,27 @@ void a_crossing_on_a_pages_last_word_is_the_engines(const LibraryImage &image)
 	}
 }
 
+void sha512_runs_without_steps(const LibraryImage &image)
+{
+	constexpr auto bias = Fixture::bias;
+	Fixture ref{4911, image}, native{4912, image};
+	SplitMix rng{512};
+	/* SHA512_AT in tools/aot/fixture.py. Each form writes a different
+	 * vector, so the final state observes all four results. */
+	auto c = make_case(rng, bias, 0x6160, false, true, arena_base(bias));
+	enterable(c);
+	aot::set_enabled(false);
+	const auto want = drive(ref.env, ref.arena, c, max_blocks);
+	aot::reset_stats();
+	aot::set_enabled(true);
+	const auto have = drive(native.env, native.arena, c, aot_max_blocks);
+	aot::set_enabled(false);
+	require(want.finished && have.finished);
+	require(same(want, have, c));
+	const auto stats = aot::stats();
+	require(stats.enters == 1 && stats.steps == 0);
+}
+
 /* The count of retired instructions an entry of rewritten code reports. A
  * layout that counts each instruction (UML_AOT_COUNT_RETIRED) reports the
  * engine's number, and so does every row here. The product's is the budget
@@ -8123,6 +8144,7 @@ int main(int argc, char **argv)
 		AOT_ROW(accesses_over_a_boundary_match_the_engine(image));
 		AOT_ROW(a_crossing_on_a_pages_last_word_is_the_engines(image));
 		AOT_ROW(a_system_call_retires_once(image));
+		AOT_ROW(sha512_runs_without_steps(image));
 		AOT_ROW(an_unpaid_run_before_a_stepped_fault_reports_what_was_paid(
 			image));
 		AOT_ROW(a_series_of_unpaid_entries_stays_within_the_bound(image));

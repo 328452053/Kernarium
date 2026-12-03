@@ -5,6 +5,7 @@
 #include "cpu/arm64/cpu_state.hpp"
 #include "memory/static_guest_memory.hpp"
 #include "memory/tlb.hpp"
+#include "platform/host_capabilities.hpp"
 
 #include <array>
 #include <cstddef>
@@ -43,6 +44,11 @@ namespace uml::cpu::arm64::aot {
  * at every start would read the whole table region. */
 [[nodiscard]] bool blob_layout_is_sound(const std::uint8_t *blob,
 	std::size_t size) noexcept;
+
+/* Admission for both engines. Native rewrites of SDOT, UDOT and SHA-512
+ * require FEAT_DotProd and FEAT_SHA512 on the physical host. */
+[[nodiscard]] bool host_runs_blob(const std::uint8_t *blob, std::size_t size,
+	const ::uml::platform::HostCapabilities &host) noexcept;
 
 /* A launch's own word (--aot=) and the release it boots (null for a guest
  * that is not an Android release). The blob runs only with the release it

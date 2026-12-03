@@ -874,8 +874,8 @@ struct Blob final {
 	}
 	Blob()
 	{
-		std::memcpy(bytes.data(), "UMLAOT19", 8);
-		put32(8, 3);                   /* layout version */
+		std::memcpy(bytes.data(), "UMLAOT20", 8);
+		put32(8, 4);                   /* layout version */
 		put32(12, 256);                /* header size */
 		put32(16, 2);                  /* libraries */
 		put32(20, records);
@@ -906,6 +906,32 @@ struct Blob final {
 		return aot::blob_layout_is_sound(bytes.data(), length);
 	}
 };
+
+int native_crypto_requires_host_sha512()
+{
+	using uml::platform::ArmFeature;
+	uml::platform::HostCapabilities host;
+	const auto dotprod = static_cast<std::size_t>(ArmFeature::dotprod);
+	const auto sha512 = static_cast<std::size_t>(ArmFeature::sha512);
+	Blob blob;
+	const auto admits = [&] {
+		return aot::host_runs_blob(blob.bytes.data(), blob.bytes.size(), host);
+	};
+	host.supported.set(dotprod);
+	require(!admits());
+	host.supported.set(sha512);
+	require(admits());
+	host.supported.reset(dotprod);
+	require(!admits());
+	host.supported.set(dotprod);
+
+	blob.put32(8, 3);
+	require(!admits());
+	blob.put32(8, 4);
+	std::memcpy(blob.bytes.data(), "UMLAOT19", 8);
+	require(!admits());
+	return 0;
+}
 
 /* The directory is admitted once, from the blob's header, its library
  * records and its page-digest hash, and a lookup then indexes the records and
@@ -984,6 +1010,8 @@ int a_malformed_layout_is_not_admitted()
 }
 
 const Case cases[]{
+	{"native_crypto_requires_host_sha512", nullptr,
+		native_crypto_requires_host_sha512},
 	{"malformed_layout_is_not_admitted", nullptr,
 		a_malformed_layout_is_not_admitted},
 	{"blob_names_a_release", nullptr, the_blob_names_a_release},

@@ -68,13 +68,12 @@ static_assert(page_state_ring % host_page_bytes == 0 &&
  * A verdict names a physical-page record that is never reused, so an entry
  * can outlive the address space that filed it and never be answered wrongly. */
 VerdictTable g_verdicts;
-constexpr char blob_magic[8] = {'U', 'M', 'L', 'A', 'O', 'T', '1', '9'};
-/* The magic names the layout, and the word after it the version of that
- * layout: a change an older runtime would misread changes the magic, and an
- * addition it can ignore raises the version, which a runtime accepts at or
- * above the one it was built for (tools/aot/rewrite.py: BLOB_VERSION). */
+constexpr char blob_magic[8] = {'U', 'M', 'L', 'A', 'O', 'T', '2', '0'};
+/* The magic changes when an old runtime cannot safely use the new blob.
+ * For the same magic the runtime accepts its version or newer
+ * (tools/aot/rewrite.py: BLOB_VERSION). */
 constexpr std::size_t header_version = 8;
-constexpr std::uint32_t blob_version = 3;
+constexpr std::uint32_t blob_version = 4;
 /* The stored hash of a text page: SHA-256 (tools/aot/rewrite.py:
  * page_hashes). */
 constexpr std::size_t page_hash_size = CC_SHA256_DIGEST_LENGTH;
@@ -253,24 +252,26 @@ bool blob_layout_is_sound(const std::uint8_t *blob, std::size_t size) noexcept
 	return occupied < slots;
 }
 
-namespace {
-
-/* The blob runs SDOT and UDOT as the host's own instruction
- * (tools/aot/rewrite.py: DOT_CLASSES): a host without FEAT_DotProd would
- * fault on them, so the engine runs everything there. */
-[[nodiscard]] bool host_runs_blob() noexcept
+bool host_runs_blob(const std::uint8_t *blob, std::size_t size,
+	const ::uml::platform::HostCapabilities &host) noexcept
 {
-	return ::uml::platform::apple::probed_host_capabilities().has(
-		::uml::platform::ArmFeature::dotprod);
+	using ::uml::platform::ArmFeature;
+	return size >= header_bytes &&
+		std::memcmp(blob, blob_magic, sizeof(blob_magic)) == 0 &&
+		read_from<std::uint32_t>(blob, header_version) >= blob_version &&
+		host.has(ArmFeature::dotprod) && host.has(ArmFeature::sha512) &&
+		blob_layout_is_sound(blob, size);
 }
+
+namespace {
 
 [[nodiscard]] const Directory &directory() noexcept
 {
 	static const Directory value = []() noexcept {
 		Directory d;
-		if (std::memcmp(uml_aot_blob, blob_magic, sizeof(blob_magic)) != 0)
-			return d;
-		if (read<std::uint32_t>(header_version) < blob_version)
+		if (!host_runs_blob(uml_aot_blob,
+			static_cast<std::size_t>(uml_aot_blob_end - uml_aot_blob),
+			::uml::platform::apple::probed_host_capabilities()))
 			return d;
 		d.libraries = read<std::uint32_t>(header_library_count);
 		d.records = read<std::uint32_t>(header_records);
@@ -278,12 +279,9 @@ namespace {
 		d.hash = read<std::uint32_t>(header_hash);
 		d.slots = read<std::uint32_t>(header_slots);
 		d.refused = read<std::uint32_t>(header_refused);
-		d.valid = blob_layout_is_sound(uml_aot_blob,
-			static_cast<std::size_t>(uml_aot_blob_end - uml_aot_blob)) &&
-			host_runs_blob();
-		if (d.valid)
-			for (std::uint32_t index = 0; index < d.libraries; ++index)
-				d.max_pages = std::max(d.max_pages, d.library(index).pages);
+		d.valid = true;
+		for (std::uint32_t index = 0; index < d.libraries; ++index)
+			d.max_pages = std::max(d.max_pages, d.library(index).pages);
 		return d;
 	}();
 	return value;
