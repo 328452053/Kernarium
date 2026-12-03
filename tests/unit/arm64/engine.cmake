@@ -180,6 +180,14 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
         COMMAND uml_arm64_instruction_corpus_jit_v2_tests
             ${UML_ARM64_INSTRUCTION_CORPUS} --engine jit-v2
             --hold-reservation)
+    # Give MOPS copy cases synthetic monitors that collide with their stores
+    # at the slot's live version. Lane entry must step the slot past them.
+    # JIT copies must then advance the slot while preserving the stale monitor.
+    uml_add_unit_test(NAME arm64-instruction-corpus-jit-v2-monitor-in-step
+        COMMAND uml_arm64_instruction_corpus_jit_v2_tests
+            ${UML_ARM64_INSTRUCTION_CORPUS} --engine jit-v2
+            --hold-reservation --monitor-in-step
+            --record arm64-base-mops-copy)
 
     # A store-exclusive may fail without cause (a host interrupt ends the
     # monitor the engines use), and a corpus case that discards the status

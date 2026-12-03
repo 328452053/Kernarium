@@ -36,6 +36,8 @@ Store-exclusive cases may fail spuriously on host exclusives; the runner retries
 only an exact reservation-loss difference for the proven 4-word
 `LDXR/LDXP; STXR/STXP; CLREX; SVC` shape (up to 16 attempts;
 `arm64_exclusive_retry.hpp` owns the rule). Every other program runs once.
+The runner steps a reservation slot past nearby synthetic monitor versions
+at lane entry to keep pack expectations independent of host page placement.
 
 [`build-unit-corpus.py`](../../../../tools/arm64-tests/build-unit-corpus.py)
 (`encode_pack`, `STATE_FIELDS`, `OPTION_NAMES`, `EVENTS`) and
