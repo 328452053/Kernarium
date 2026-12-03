@@ -487,6 +487,30 @@ void stylusTests()
     selectedApi.store(nullptr);
 }
 
+void forwardCheckTests()
+{
+    static unsigned checks;
+    static unsigned resumes;
+    kernarium_runtime_api api {};
+    api.check_port_forwards = [] {
+        ++checks;
+        return -EIO;
+    };
+    api.resume = [] { ++resumes; };
+    selectedApi.store(nullptr);
+    check(kernarium_runtime_loader_check_port_forwards() == -ENODEV,
+        "an unloaded runtime accepted a forward check");
+    selectedApi.store(&api);
+    check(kernarium_runtime_loader_check_port_forwards() == -EIO &&
+            checks == 1 && resumes == 0,
+        "a return without a pause must send one check and report its result");
+    kernarium_runtime_loader_resume();
+    check(kernarium_runtime_loader_check_port_forwards() == -EIO &&
+            checks == 2 && resumes == 1,
+        "a return after resume must send one check and report its result");
+    selectedApi.store(nullptr);
+}
+
 /* The loader takes the table of its own version and refuses one of any other,
  * a table too short for the entries it reads, and one that lacks an entry
  * added since version 39. Versions 49, 50, 51, 52, 53, 54, 55, 56 and 57 are
@@ -633,6 +657,7 @@ void tableTests()
     gpuWaitersTests();
     audioCushionTests();
     stylusTests();
+    forwardCheckTests();
 
     std::puts("loader table: ok");
     std::fflush(stdout);

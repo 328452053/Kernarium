@@ -626,15 +626,21 @@ public:
     void* context {};
 };
 
+auto forwardGatePublisher(void* context)
+{
+    return [context](bool open, bool retainConnections) {
+        return uml_slirp_net_begin_port_forward_gate(context, open, retainConnections);
+    };
+}
+
 void setForwardBootEligible(bool eligible)
 {
     const NetworkRead network;
     uint64_t revision = 0;
     {
         std::lock_guard lock(publishedNetwork.forwardsMutex);
-        publishedNetwork.forwardGate.setBootEligible(eligible);
-        revision = uml_slirp_net_begin_port_forward_gate(
-            network.context, publishedNetwork.forwardGate.open(), eligible);
+        revision = publishedNetwork.forwardGate.setBootEligible(
+            eligible, forwardGatePublisher(network.context));
     }
     if (revision != 0)
         (void)uml_slirp_net_wait_port_forward_gate(network.context, revision);
@@ -646,8 +652,7 @@ void pauseForwarding()
     uint64_t revision = 0;
     {
         std::lock_guard lock(publishedNetwork.forwardsMutex);
-        publishedNetwork.forwardGate.pause();
-        revision = uml_slirp_net_begin_port_forward_gate(network.context, 0, 1);
+        revision = publishedNetwork.forwardGate.pause(forwardGatePublisher(network.context));
     }
     if (revision != 0)
         (void)uml_slirp_net_wait_port_forward_gate(network.context, revision);
@@ -657,9 +662,7 @@ void confirmForwardResume(int result)
 {
     const NetworkRead network;
     std::lock_guard lock(publishedNetwork.forwardsMutex);
-    publishedNetwork.forwardGate.resume(result);
-    if (result == 0 && publishedNetwork.forwardGate.open())
-        (void)uml_slirp_net_begin_port_forward_gate(network.context, 1, 1);
+    publishedNetwork.forwardGate.resume(result, forwardGatePublisher(network.context));
 }
 
 bool readPublishedNetwork(uml::runtime::SessionNetworkCounts& counts) noexcept
@@ -710,7 +713,7 @@ public:
             for (auto& state : publishedNetwork.saved)
                 state.listening = 0;
             publishedNetwork.context.store(nullptr, std::memory_order_seq_cst);
-            publishedNetwork.forwardGate.setBootEligible(false);
+            publishedNetwork.forwardGate.unpublish();
         }
         while (publishedNetwork.readers.load(std::memory_order_seq_cst) != 0)
             std::this_thread::yield();
