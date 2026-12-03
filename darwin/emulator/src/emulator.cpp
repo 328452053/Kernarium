@@ -1097,19 +1097,25 @@ public:
 		 * woken. A restore that fails ends the process and does not
 		 * return; where the end is replaced, nothing is woken either. */
 		if (!bring_back_guest_locked())
-			return;
+			return -UML_EMULATOR_RUNTIME_ERROR;
 		participant_hold_.end();
-		const auto suspension = std::exchange(guest_suspension_,
-			::uml::device::GuestSuspension::none);
 		::uml::runtime::note_host_wake();
 		/* The host may have changed its thermal state or power mode while
 		 * the process was suspended, and the system's notice with it: the
 		 * stall watch reads them once. */
 		::uml::runtime::request_host_state_reading();
-		::uml::device::resume_guest(suspension);
+		const auto wake = ::uml::device::resume_guest(guest_suspension_);
+		if (wake != ::uml::device::GuestRequest::done) {
+			/* Host resources are already restored. Keep only the obligation
+			 * to confirm the wake, never treat this as known asleep again. */
+			guest_suspension_ = ::uml::device::GuestSuspension::unconfirmed;
+			return guest_request_result(wake);
+		}
+		guest_suspension_ = ::uml::device::GuestSuspension::none;
 		/* What was wanted while the guest slept, and a change that did not
 		 * go through before: one that fails stays owed. */
 		(void)apply_trimming(true);
+		return UML_EMULATOR_OK;
 	}
 
 	/* The guest's periodic trimmer runs while the application wants it or
