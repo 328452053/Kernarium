@@ -105,7 +105,9 @@ what it could not establish and ends with a status of its own.
 - Retiring the old host and starting the next run under the launch lock that
   `start` takes, from before the watch checks again that the heartbeat is still
   the one it judged, and that no start was published meanwhile (either one
-  changed: it looks again), until the new host is published. The old host's
+  changed: it looks again), until the new host is published. The watch gives
+  a pending runner relaunch up to the runner wait bound to report its outcome,
+  then checks the heartbeat again before retiring the host. The old host's
   whole process group (supervisor, xcodebuild and what else is in it) must
   be listed and empty before anything starts; what the watch cannot show is the
   host's, cannot list, or cannot name at all (the supervisor records its own
@@ -121,8 +123,8 @@ what it could not establish and ends with a status of its own.
   cancelled, by the system or the owner), or a runner came up that the log does
   not show initialized: one that xcodebuild started again after the host's
   runner died and whose restart notice and "Executed 0 tests" the log does not
-  show (a relaunch that initialized is no risk, and the host is replaced at
-  once; a log that ends before it says is not shown), or one of a launch that
+  show (a relaunch that initialized is no risk, and a host that still does
+  not serve is replaced), or one of a launch that
   never served and whose test (`testServe`, which runs only after the runner
   initialized for UI testing) never started. That is recorded (the
   file approval.json in the state directory) before anything is ended and read
@@ -1556,7 +1558,7 @@ def command_status(options):
     state = host_state(options)
     reason = liveness(state)
     record = local_record(options)
-    summary = {"serving": reason is None}
+    summary = {"serving": reason is None, "thermal": (state or {}).get("thermal")}
     if reason is not None:
         summary["reason"] = reason
     if state:
@@ -3068,13 +3070,20 @@ class Watch:
         options = self.options
         observer = self.observer
         why = self.recheck(verdict)
+        if not why:
+            if self.latch.read():
+                return self.refuse_after_approval_failure()
+            scans = self.approval_scans(verdict)
+            if self.settle_relaunch(scans[0][1]):
+                if self.stop.is_set():
+                    return self.stopped()
+                why = self.recheck(verdict)
+                if self.stop.is_set():
+                    return self.stopped()
         if why:
             self.say(f"not replacing it: {why}; looking again")
             observer.reset(forget=why in (UNREADABLE_NOW, OTHER_HOST_NOW))
             return AGAIN
-        if self.latch.read():
-            return self.refuse_after_approval_failure()
-        scans = self.approval_scans(verdict)
         risk = self.approval_risk(scans)
         if risk:
             # Before anything is ended: a crash from here on leaves it.
@@ -3114,6 +3123,24 @@ class Watch:
                 f"minutes, and the bound is {options.max_restarts}; the host ended "
                 "again", EXIT_WATCH_GAVE_UP)
         return self.start_attempt()
+
+    def settle_relaunch(self, scan):
+        """Wait for a pending relaunch's log outcome, returning whether the
+        caller needs to recheck its verdict. XCTest gives the prompt 60 s."""
+        deadline = self.clock.monotonic() + WATCH_RUNNER_WAIT
+        scan.read()
+        waited = False
+        while (scan.relaunches and scan.relaunches[-1] in ("pending", "restarted")
+               and not scan.approval_failure and not scan.exit_status):
+            left = deadline - self.clock.monotonic()
+            if left <= 0:
+                break
+            self.turn()
+            waited = True
+            if self.clock.wait(self.stop, min(WATCH_POLL, left)):
+                break
+            scan.read()
+        return waited
 
     def end_all(self, verdict, remainder):
         """Ends what is left of the host the verdict names and of the last

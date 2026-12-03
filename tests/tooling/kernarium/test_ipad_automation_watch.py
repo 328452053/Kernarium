@@ -679,9 +679,9 @@ class FailureTests(WatchTestCase):
 
     def test_a_relaunched_runner_whose_outcome_comes_late_is_not_retired_unrecorded(self) -> None:
         # Rule (R1, sequence 1): the relaunched runner's approval outcome
-        # arrives long after the watch has decided (here 8 s after the runner
-        # came up, and the watch ends it in about a second). The watch records
-        # that the device may have been asked BEFORE it ends the runner, and
+        # arrives beyond the scaled runner wait (8 s after the runner came
+        # up). The watch records that the device may have been asked before
+        # it ends the runner, and
         # starts no second host that would put a second prompt up.
         self.device.scenarios([{"kind": "serve", "relaunch_after": 8}])
         first = self.watch_over_host()
@@ -1525,6 +1525,61 @@ class VerdictBoundaryTests(unittest.TestCase):
         end.assert_not_called()
         launch.assert_not_called()
         self.assert_lock_free()
+
+    def pending_relaunch(self, *lines: str, after: float, resumes=False) -> float:
+        with self.log.open("a") as stream:
+            stream.write(automation.RUNNER_UP_LINE + "\n")
+        began = self.clock.monotonic()
+
+        def publish(clock):
+            if clock.monotonic() - began >= after:
+                with self.log.open("a") as stream:
+                    stream.write("\n".join(lines) + "\n")
+                if resumes:
+                    self.state["time"] += 1
+                clock.hooks.remove(publish)
+
+        if lines:
+            self.clock.hooks.append(publish)
+        return began
+
+    def test_a_pending_relaunch_that_initializes_and_serves_is_kept(self) -> None:
+        began = self.pending_relaunch(automation.RESTART_LINE, automation.NO_TESTS_LINE,
+                                     after=60, resumes=True)
+        with mock.patch.object(self.watch, "end_all") as end, \
+                mock.patch.object(automation, "launch_host") as launch:
+            self.assertEqual(self.watch.replace(self.reason), automation.AGAIN)
+        self.assertEqual(self.clock.monotonic() - began, 60)
+        self.assertIsNone(self.watch.latch.read())
+        end.assert_not_called()
+        launch.assert_not_called()
+        self.assert_lock_free()
+
+    def check_relaunch_refusal(self, began: float, elapsed: float, kind: str) -> None:
+        def cleanup(verdict, remainder):
+            self.assertEqual(self.clock.monotonic() - began, elapsed)
+            self.assertEqual(self.watch.latch.read()["kind"], kind)
+            return automation.ENDED
+
+        with mock.patch.object(self.watch, "end_all", side_effect=cleanup) as end, \
+                mock.patch.object(automation, "launch_host") as launch:
+            self.assertEqual(self.watch.replace(self.reason), automation.EXIT_NEEDS_APPROVAL)
+        end.assert_called_once()
+        launch.assert_not_called()
+        self.assertEqual(self.watch.latch.read()["kind"], kind)
+        self.assert_lock_free()
+
+    def test_a_pending_relaunch_that_fails_approval_is_recorded_as_observed(self) -> None:
+        began = self.pending_relaunch(PROMPT, after=60)
+        self.check_relaunch_refusal(began, 60, "observed")
+
+    def test_a_pending_relaunch_that_exits_stops_the_wait(self) -> None:
+        began = self.pending_relaunch(f"{automation.EXIT_STATUS_LINE} 65", after=12)
+        self.check_relaunch_refusal(began, 12, "possible")
+
+    def test_a_pending_relaunch_without_an_outcome_is_recorded_at_the_bound(self) -> None:
+        began = self.pending_relaunch(after=0)
+        self.check_relaunch_refusal(began, automation.WATCH_RUNNER_WAIT, "possible")
 
     def test_a_relaunch_is_latched_before_cleanup_even_if_cleanup_crashes(self) -> None:
         with self.log.open("a") as stream:
@@ -5257,6 +5312,17 @@ class AnswerTests(WatchTestCase):
         with contextlib.redirect_stdout(shown):
             code = automation.command_status(self.options("status"))
         return code, json.loads(shown.getvalue())
+
+    def test_status_reports_thermal_state_with_or_without_the_field(self) -> None:
+        state = {"nonce": "synthetic", "time": time.time(), "deadline": time.time() + 60}
+        heartbeat = self.device.channel / "state.json"
+        heartbeat.parent.mkdir(parents=True)
+        for fields, expected in (({}, None), ({"thermal": 0}, 0), ({"thermal": 2}, 2)):
+            with self.subTest(fields=fields):
+                heartbeat.write_text(json.dumps(state | fields))
+                code, summary = self.status()
+                self.assertEqual(code, 0, summary)
+                self.assertEqual(summary["thermal"], expected)
 
     def follow(self, nonce: str, turned: float | None = None) -> None:
         """A running watch (it holds the lock) that follows `nonce`, whose

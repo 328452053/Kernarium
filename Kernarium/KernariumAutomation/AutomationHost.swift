@@ -179,6 +179,7 @@ private final class HostState: @unchecked Sendable {
                 "deadline": deadline.timeIntervalSince1970,
                 "served": served,
                 "finished": finished,
+                "thermal": ProcessInfo.processInfo.thermalState.rawValue,
             ]
             if let command, let commandStarted {
                 state["command"] = command
