@@ -1019,7 +1019,10 @@ void test_weaver_record(const Golden& golden) {
 
     require(golden.records.size() == 1 && golden.record_expects.size() == 1 && golden.record_macs.size() == 1, "one golden record");
     const Bytes& record = golden.records.at("weaver-record");
+    // The whole record is at most 4096 bytes, the limit of the frame fields that carry it.
+    constexpr std::size_t record_limit = 4096;
     const auto reads = [&](const Bytes& bytes, std::vector<Value>* values) {
+        if (bytes.size() > record_limit) return false;
         try {
             Cursor cursor{bytes};
             auto read = walk(golden.record_layout, cursor);
@@ -1092,8 +1095,11 @@ void test_weaver_record(const Golden& golden) {
     require(!rebuilt([](auto& v) { v[9].bytes.resize(272); }), "a 272-byte value is refused");
     require(!rebuilt([](auto& v) { v[10].bytes.clear(); }), "an empty escrow is refused");
     require(rebuilt([](auto& v) { v[10].bytes.resize(1); }), "a 1-byte escrow is read");
-    require(rebuilt([](auto& v) { v[10].bytes.resize(4096); }), "a 4096-byte escrow is read");
     require(!rebuilt([](auto& v) { v[10].bytes.resize(4097); }), "a 4097-byte escrow is refused");
+    // The escrow's own limit is not the record's: the whole record is at most 4096 bytes.
+    const std::size_t without_escrow = record.size() - values[10].bytes.size();
+    require(rebuilt([&](auto& v) { v[10].bytes.resize(record_limit - without_escrow); }), "a record of 4096 bytes is read");
+    require(!rebuilt([&](auto& v) { v[10].bytes.resize(record_limit - without_escrow + 1); }), "a record of 4097 bytes is refused");
     require(!rebuilt([](auto& v) { v[4].bytes.resize(15); }), "a 15-byte pin key id is refused");
 }
 

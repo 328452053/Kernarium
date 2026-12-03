@@ -207,7 +207,9 @@ struct GuestKeyStoreContractAdditionsTests {
             #expect(((try? edited.encoded(macKey: macKey)) != nil) == fits, "value \(count)")
             if fits { agree(try edited.encoded(macKey: macKey), "value \(count)") }
         }
-        for (count, fits) in [(0, false), (1, true), (4096, true), (4097, false)] {
+        // The escrow's own limit is 4096, and the whole record's is 4096 too: what is left of it decides.
+        let mostEscrow = KeyStoreWeaverRecord.maximumSize - (record.count - (try KeyStoreWeaverRecord.parse(record).record.escrow.count))
+        for (count, fits) in [(0, false), (1, true), (mostEscrow, true), (mostEscrow + 1, false), (4096, false), (4097, false)] {
             var edited = try KeyStoreWeaverRecord.parse(record).record
             edited.escrow = Array(repeating: 9, count: count)
             #expect(((try? edited.encoded(macKey: macKey)) != nil) == fits, "escrow \(count)")
@@ -228,7 +230,7 @@ struct GuestKeyStoreContractAdditionsTests {
             agree(bytes, "raw value \(value)")
             #expect(((try? KeyStoreWeaverRecord.parse(bytes)) != nil) == fits, "raw value \(value)")
         }
-        for (escrow, fits) in [(0, false), (1, true), (4096, true), (4097, false), (65535, false)] {
+        for (escrow, fits) in [(0, false), (1, true), (3972, true), (3973, false), (4096, false), (4097, false), (65535, false)] {
             let bytes = raw(value: 17, escrow: escrow)
             agree(bytes, "raw escrow \(escrow)")
             #expect(((try? KeyStoreWeaverRecord.parse(bytes)) != nil) == fits, "raw escrow \(escrow)")
@@ -259,6 +261,34 @@ struct GuestKeyStoreContractAdditionsTests {
         _ = try one.encoded(macKey: macKey)
         var most = good; most.rounds = .max
         #expect(try KeyStoreWeaverRecord.parse(most.encoded(macKey: macKey)).record.rounds == .max)
+    }
+
+    /// The whole record, the MAC included, fits the 4096 bytes of the frame fields that carry it:
+    /// written, parsed and carried.
+    @Test func aRecordOfMoreThanTheFrameLimitIsRefusedWhereItIsWrittenAndWhereItIsParsed() throws {
+        #expect(KeyStoreWeaverRecord.maximumSize == 4096)
+        var edited = try KeyStoreWeaverRecord.parse(record).record
+        edited.sealedValue = Array(repeating: 7, count: 17)
+        // 17-byte value: the rest of the record is 107 bytes, so the escrow that makes 4096 is 3972.
+        edited.escrow = Array(repeating: 9, count: 3972)
+        let full = try edited.encoded(macKey: macKey)
+        #expect(full.count == 4096)
+        #expect(try KeyStoreWeaverRecord.parse(full).record == edited)
+        #expect(KeyStoreWeaverRecord.isAuthentic(full, macKey: macKey))
+        edited.escrow.append(9)
+        #expect(throws: KeyStoreWireError.badField("record")) { try edited.encoded(macKey: macKey) }
+        #expect(throws: KeyStoreWireError.badField("record")) { try edited.macInput() }
+        // The same bytes, which no encoder is in the way of: the 4097th byte is a spare one at the end.
+        #expect(throws: KeyStoreWireError.badField("record")) { try KeyStoreWeaverRecord.parse(full + [0]) }
+        #expect(golden.readRecord(full) == .success(KeyStoreSummary.of(try KeyStoreWeaverRecord.parse(full).record, mac: Array(full.suffix(32)))))
+        #expect(golden.readRecord(full + [0]) == .failure(.init(reason: "field")))
+        // The frames that carry it take 4096 bytes and no more, the same limit.
+        let slot = try #require(KeyStoreWeaverRecord.Header.read(record)?.slot)
+        let key = [UInt8](repeating: 3, count: 8)
+        let atLimit = KeyStoreFrame.weaverRead(KeyStoreWeaverRead(slot: slot, key: key, record: full))
+        #expect(try KeyStoreCodec.decode(KeyStoreCodec.encode(atLimit, requestID: 5), from: .guest, on: 702).frame == atLimit)
+        let over = KeyStoreFrame.weaverRead(KeyStoreWeaverRead(slot: slot, key: key, record: full + [0]))
+        #expect(throws: KeyStoreWireError.self) { try KeyStoreCodec.encode(over, requestID: 5) }
     }
 
     @Test func theMACKeyIsTheOnlyThingTheRecordHoldsBackFromTheWire() throws {

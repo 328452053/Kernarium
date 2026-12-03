@@ -879,7 +879,7 @@ private enum Limit {
     static let enrolments = 64
     static let secureIDs = 16
     static let refMaximum = 32
-    static let record = 4096
+    static let record = KeyStoreWeaverRecord.maximumSize
 }
 
 extension KeyStoreBinding {

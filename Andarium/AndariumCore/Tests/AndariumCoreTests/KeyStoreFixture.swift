@@ -274,7 +274,10 @@ struct KeyStoreGolden: Sendable {
     /// What the record layout says a Weaver record is, or that it is refused.
     func readRecord(_ bytes: [UInt8]) -> Result<String, Refusal> {
         var cursor = Cursor(bytes: bytes)
-        guard let parts = try? Self.walk(recordLayout, &cursor), cursor.isAtEnd else { return .failure(.init(reason: "field")) }
+        // The whole record is at most 4096 bytes, the limit of the frame fields that carry it.
+        guard bytes.count <= 4096, let parts = try? Self.walk(recordLayout, &cursor), cursor.isAtEnd else {
+            return .failure(.init(reason: "field"))
+        }
         return .success((["weaver_record"] + parts).joined(separator: " "))
     }
 
