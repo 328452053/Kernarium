@@ -97,6 +97,7 @@ test's header holds the mechanics.
 | `dependency-kosmickrisp-spirv-regeneration` | `cmake --preset macos-tooling -DUML_KOSMICKRISP_SPIRV_BUILD_HOST=<host>` | prebuilt KosmicKrisp SPIR-V against a rebuild on the pinned Debian host |
 | `apple-ios-mac-vk-gl-cts` | `macos-integration` with `UML_IOS_MAC_CTS_ROOTFS`, `_ROOTFS_RECEIPT` and `_CAMPAIGN` | CTS campaign in the unmodified iOS device build on an Apple silicon Mac |
 | `apple-ios-device-vk-cts` | `macos-integration` with `UML_IOS_DEVICE_VK_CTS_DEVICE` and `_CAMPAIGN` | Vulkan CTS campaign on a connected iOS device |
+| `andarium-simulator-vulkan` | `macos-integration` with `UML_ANDARIUM_SIMULATOR_VULKAN_DEVICE` | Android's Vulkan presentation on lavapipe in Andarium's iOS Simulator build |
 | `guest-v4l2-decode`, `-gpu` | `UML_V4L2_PROBE_BINARY` | the [Virtio video decoder](../darwin/device/video/README.md) |
 | `guest-v4l2-encode` | `UML_V4L2_ENCODE_PROBE_BINARY` | the Virtio video encoder |
 | `guest-v4l2-mmap-capture` | `UML_V4L2_MMAP_CAPTURE_PROBE_BINARY` | blob-backed capture buffer allocation on an idle guest |
@@ -184,7 +185,7 @@ Kernarium runtime presets target Linux and Android on iOS device
 (`kernarium-ios-device*`) and Simulator (`kernarium-ios-simulator*`).
 `Kernarium/scripts/package-ios-frameworks.sh --sdk device|simulator` packages
 slices for Xcode; pass `EXCLUDED_ARCHS=x86_64` for generic Simulator
-destinations. KosmicKrisp is device-only
+destinations. KosmicKrisp is device-only and Lavapipe Simulator-only
 (`Kernarium/scripts/embed-device-framework.sh`). Signing comes from the ignored
 `GuestHost/Config/Signing.local.xcconfig` ([setup](../GuestHost/README.md#signing));
 Simulator builds work unsigned without it. Apple builds validate the accepted

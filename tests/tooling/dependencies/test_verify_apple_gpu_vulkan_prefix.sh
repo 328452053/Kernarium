@@ -334,6 +334,14 @@ cp -R "$CASE_PREFIX/Frameworks/KosmicKrisp.framework" \
 	"$CASE_PREFIX/Frameworks/Vulkan.framework"
 expect_failure "duplicate Vulkan provider" verify "$CASE_PREFIX"
 
+# The Simulator's Vulkan driver is refused by name in a device or macOS prefix.
+CASE_PREFIX="$TEST_ROOT/with-lavapipe"
+copy_fixture "$CASE_PREFIX"
+cp -R "$CASE_PREFIX/Frameworks/KosmicKrisp.framework" \
+	"$CASE_PREFIX/Frameworks/Lavapipe.framework"
+expect_cmake_diagnostic "Unexpected Apple GPU frameworks: Lavapipe.framework" \
+	verify "$CASE_PREFIX"
+
 # Each framework has its own dependency allowlist. The GL pair may use
 # libexpat, Foundation, and its two Mesa edges; KosmicKrisp may use only Metal,
 # QuartzCore, Foundation, CoreGraphics, CoreFoundation, and the base system

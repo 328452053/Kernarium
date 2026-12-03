@@ -31,8 +31,8 @@ under [`platforms/`](platforms).
   executable memory only through embedder hooks, and prefix verification rejects
   a FEXCore archive that toggles JIT write protection itself.
 - `apple-gpu-vulkan-experiment`: Mesa (KosmicKrisp + Zink), virglrenderer, and
-  libepoxy for macOS and iOS device, or the CPU software variant for iOS
-  Simulator ([`../docs/graphics.md`](../docs/graphics.md#ios-simulator-software-renderer)).
+  libepoxy for macOS and iOS device, or the CPU software variant (llvmpipe and
+  lavapipe) for the iOS Simulator ([`../docs/graphics.md`](../docs/graphics.md#ios-simulator-software-renderer)).
   Prefixes must carry matching dSYMs under `dSYMs/` before archiving an iOS app.
 - `ios-network`: iOS GLib/libslirp network closure.
 - `kernel-host-tools`: build-host pahole and static libelf for kernel BTF.
@@ -81,10 +81,12 @@ paths in archived binaries.
 
 `apple-gpu-vulkan-experiment` builds macOS and iOS device from one source
 matrix and patch set (`--platform ios-simulator` selects the software variant).
-Prefix and runtime verification require `gl_provider=zink-kosmickrisp` and
-`vk_provider=venus-kosmickrisp` and reject a second Vulkan provider, an ambient
-loader, `dlopen`/`dlsym` imports in the renderer or KosmicKrisp, duplicate
-frameworks, or flat-namespace / undefined-library imports
+Device and macOS verification require `gl_provider=zink-kosmickrisp` and
+`vk_provider=venus-kosmickrisp`; the Simulator requires
+`vk_provider=venus-lavapipe`, a lavapipe without ray tracing that exports only
+its loader entry points. Verification rejects a second Vulkan provider, an
+ambient loader, `dlopen`/`dlsym` imports in the renderer or KosmicKrisp,
+duplicate frameworks, or flat-namespace / undefined-library imports
 (`Andarium/scripts/check-release-archive.py` enforces the same on archives).
 
 The virglrenderer series and guest Mesa series under `tools/rootfs/vulkan/`

@@ -181,3 +181,15 @@ uml_add_tooling_test(
         --root ${PROJECT_SOURCE_DIR}
     LABELS andarium
     TIMEOUT 60)
+
+# The Simulator Vulkan runner passes only on a result bundle that holds its
+# case as passed: xcodebuild succeeds on a skipped case, so a skipped, missing
+# or failed case, a refused image bind in the application's output and a run
+# past the time limit each fail.
+uml_add_tooling_test(
+    NAME andarium-simulator-vulkan-runner
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_simulator_vulkan_runner.py
+        --runner ${PROJECT_SOURCE_DIR}/tests/integration/android/run_andarium_simulator_vulkan.py
+    LABELS andarium;gpu
+    TIMEOUT 120)

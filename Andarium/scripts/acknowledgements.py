@@ -43,7 +43,9 @@ project, at the tag of the version the release carries (MAGISK_VERSION).
 Coverage is measured against what the application embeds: the frameworks in
 Andarium/Andarium.xcodeproj and the components of the iOS device prefixes'
 contracts under dependencies/platforms. A project lists the frameworks and
-components it covers; a project that covers none (the system) lists none.
+components it covers; a project that covers none (the system) lists none. A
+framework that only the Simulator embeds is covered by the project that
+SIMULATOR_ONLY_FRAMEWORKS names for it, and the resource does not list it.
 
 Line breaks inside a paragraph of a license text are reflowed so the text fits
 a phone. The words are unchanged, which the generator checks.
@@ -589,7 +591,17 @@ def device_components(platforms: Path = PLATFORMS) -> set[str]:
     return components
 
 
-def check_document(document: dict, frameworks: set[str], components: set[str]) -> list[str]:
+# Frameworks that only the Simulator embeds, and the project that covers each.
+# The bundled resource does not list them, so it is the same in every product.
+SIMULATOR_ONLY_FRAMEWORKS = {"Lavapipe": "mesa"}
+
+
+def check_document(
+    document: dict,
+    frameworks: set[str],
+    components: set[str],
+    simulator_only: dict[str, str] = SIMULATOR_ONLY_FRAMEWORKS,
+) -> list[str]:
     """Return what is wrong with `document` as the acknowledgements of the app."""
     problems: list[str] = []
     if document.get("schema") != SCHEMA:
@@ -627,6 +639,11 @@ def check_document(document: dict, frameworks: set[str], components: set[str]) -
         covered_frameworks.update(project.get("frameworks", []))
         covered_components.update(project.get("components", []))
     identifiers = {project.get("id") for project in document.get("projects", [])}
+    for framework, covering in sorted(simulator_only.items()):
+        if covering in identifiers:
+            covered_frameworks.add(framework)
+        else:
+            problems.append(f"Simulator-only framework {framework}: {covering!r} is not a project")
     for project in document.get("projects", []):
         name = project.get("id", "?")
         parent = project.get("parent")

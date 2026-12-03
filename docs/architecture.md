@@ -142,8 +142,8 @@ Gadget streams, MMU backing and shadow mappings are non-executable data. Only
 publish RW-to-RX pages, toggle JIT write protection or flush instruction
 caches; arm64 JIT and FEXCore reach executable memory solely through it,
 enforced by target engine kinds and `architecture-audit`. The sole exception is
-Mesa llvmpipe's LLVM JIT in the iOS Simulator product (rejected in macOS and
-iOS device packaging). On macOS, JIT memory allocates from a near-image window.
+Mesa llvmpipe's LLVM JIT, under Mesa's OpenGL and its lavapipe Vulkan driver,
+in the iOS Simulator product (rejected in macOS and iOS device packaging). On macOS, JIT memory allocates from a near-image window.
 
 On physical iOS devices (`UML_IOS_DEBUGGER_JIT`), where `MAP_JIT` is
 unavailable without a debugger launch, `cpu/jit_memory/executable_memory.cpp`
