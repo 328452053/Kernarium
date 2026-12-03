@@ -1128,6 +1128,9 @@ final class AppModel {
     var confirmingStop = false
     /// The preview's frozen boot screen shows the start's own clock, which runs.
     @ObservationIgnored var previewClockRuns = false
+    /// The Simulator preview plays Set Up's refusal over files that are
+    /// already there (`SetUpRefusal`), as a driver's Create would report it.
+    @ObservationIgnored var previewSetUpRefusal: SetUpRefusal?
     /// What tells the runtime's session record of the boot under way from any
     /// other (`BootRecordBinding`): made as a start begins, and counted on at
     /// each restart of the guest in place. nil before the first start.
@@ -1766,6 +1769,11 @@ final class AppModel {
 
     func create(_ guest: Guest) {
         guard let driver else {
+            if let refusal = previewSetUpRefusal {
+                incompleteStorage = IncompleteStorage(refusal: refusal, guest: guest)
+                existingStorage = refusal
+                return
+            }
             lifecycle.create(guest)
             plan = .firstStart
             forgetSnapshots()
