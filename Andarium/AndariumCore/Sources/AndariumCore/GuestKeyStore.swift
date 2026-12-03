@@ -214,10 +214,11 @@ struct GuestKeyStore: Sendable {
         }
     }
 
-    /// A journal that owns something it also refers to or retires would have
-    /// recovery delete a live object: it is never published.
+    /// A journal that recovery would not read, or that owns something it also
+    /// refers to or retires, would have recovery delete a live object or leave
+    /// the attempt's own: it is never published.
     func writeJournal(_ journal: KeyStoreJournal) throws {
-        guard journal.objectsAreDisjoint else { throw KeyStoreError.damaged(KeyStoreName.journalFile) }
+        guard journal.isConsistent(bundleID: bundleID) else { throw KeyStoreError.damaged(KeyStoreName.journalFile) }
         try replace(journal.encoded(), KeyStoreName.journalFile, op: journal.id)
     }
 
@@ -508,11 +509,16 @@ struct GuestKeyStore: Sendable {
             guard let file = try read(name) else { continue }
             anyFile = true
             if let master = KeyStoreRecoveryFile.open(file: file, code: code), let header = KeyFileHeader.parse(file) {
-                // Whatever the name says, the file that opens has to be the record's own.
+                // Whatever the name says, the file that opens has to be the record's own,
+                // and the name has to say what the header does: the journal and the
+                // index that follow are written from the one and read back by the other.
                 if let locked = lockedBy,
                     KeyStoreName.storeID(header.store) != locked.store || Int(header.generation) != locked.generation {
                     continue
                 }
+                guard let headerStore = KeyStoreName.storeID(header.store),
+                    let named = KeyStoreName.identity(ofFileNamed: name), named.storeTag == KeyStoreName.storeTagHex(headerStore), named.generation == Int(header.generation)
+                else { continue }
                 opened = (name, header, master)
                 break
             }

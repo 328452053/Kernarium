@@ -549,7 +549,7 @@ private func lockRow(_ done: [KeyStoreKills.Call]) -> String {
 
 // MARK: Table K
 
-@Suite struct KeyStoreResealTests {
+@Suite struct KeyStoreResealTests: HandJournals {
     /// A locked disk moved to a device that has none of its keys.
     private func movedDisk() async throws -> (world: KeyStoreWorld, code: Data, master: Data, oldIndex: KeyStoreIndex) {
         let (world, _) = try await lockedWorld()
@@ -821,6 +821,42 @@ private func lockRow(_ done: [KeyStoreKills.Call]) -> String {
         #expect(throws: KeyStoreError.wrongCode) { try first.store.reseal(code: theirCode) }
         #expect(KeyStoreSnapshotState(directory: first.directory, chip: first.chip) == old)
         #expect(readIndex(first.directory) == nil)
+    }
+
+    /// With the disk unlocked, the folder's recovery files are tried by name. One that
+    /// opens is also named for what its header says: the journal and the rebuilt index
+    /// that follow are written from the header and read back by its name.
+    @Test func anUnlockedLostIndexDoesNotOpenARecoveryFileUnderAnotherStoresName() async throws {
+        let (first, second, theirs, theirCode) = try await withForeignRecoveryFile()
+        defer { first.cleanUp(); second.cleanUp() }
+        let ownName = try #require(readIndex(first.directory)?.generations.first?.recoveryFile)
+        try FileManager.default.removeItem(at: first.directory.appendingPathComponent(KeyStoreName.indexFile))
+        try FileManager.default.removeItem(at: first.directory.appendingPathComponent(ownName))
+        try FileManager.default.copyItem(
+            at: second.directory.appendingPathComponent(theirs), to: first.directory.appendingPathComponent(ownName))
+        var record = try #require(try readRecord(first.directory))
+        record.keyStore = nil
+        try InstanceFiles(directory: first.directory).write(record)
+        for tag in first.chip.tags { try first.chip.deleteKey(tag: tag) }
+        let old = KeyStoreSnapshotState(directory: first.directory, chip: first.chip)
+        #expect(throws: KeyStoreError.wrongCode) { try first.store.reseal(code: theirCode) }
+        #expect(KeyStoreSnapshotState(directory: first.directory, chip: first.chip) == old)
+        #expect(readIndex(first.directory) == nil)
+        #expect(!names(first.directory).contains(KeyStoreName.journalFile))
+    }
+
+    @Test(arguments: ["store", "generation"])
+    func anUnlockedLostIndexDoesNotOpenARecoveryFileWhoseHeaderDisagreesWithItsName(_ field: String) async throws {
+        let world = try await KeyStoreWorld.make()
+        defer { world.cleanUp() }
+        let store = field == "store" ? "22222222-2222-4222-8222-222222222222" : Self.hand
+        let file = try KeyStoreRecoveryFile.file(
+            master: Data(count: 32), code: Data(count: 15), store: try #require(KeyStoreName.storeBytes(store)),
+            generation: field == "generation" ? 2 : 1, nonce: Data(count: 12))
+        try file.write(to: world.directory.appendingPathComponent(recoveryName(Self.hand)))
+        #expect(throws: KeyStoreError.wrongCode) { try world.plainStore().reseal(code: Data(count: 15)) }
+        #expect(!names(world.directory).contains(KeyStoreName.journalFile))
+        #expect(!names(world.directory).contains(KeyStoreName.indexFile))
     }
 
     @Test func aWrongCodeAtALostIndexWithNoRecoveryFileIsRefusedAsHavingNoFile() async throws {
@@ -1212,7 +1248,60 @@ private func lockRow(_ done: [KeyStoreKills.Call]) -> String {
 
 // MARK: Recovery details
 
-@Suite struct KeyStoreRecoveryTests {
+/// The names and journals of a hand-made store, as the writer makes them.
+private protocol HandJournals {}
+
+extension HandJournals {
+    static var hand: String { "11111111-1111-4111-8111-111111111111" }
+
+    /// The names of a hand-made store's files: the ones the writer makes.
+    func tag(of store: String) -> String { KeyStoreName.storeTagHex(store)! }
+
+    func recoveryName(_ store: String, generation: Int = 1) -> String {
+        KeyStoreName.recoveryFile(storeTag: tag(of: store), generation: generation)
+    }
+
+    func sealedName(_ store: String, generation: Int = 1) -> String {
+        KeyStoreName.sealedFile(
+            storeTag: tag(of: store), generation: generation, keyID: String(repeating: "b", count: 32), fileID: "cccccccc")
+    }
+
+    func codeName(_ store: String, generation: Int = 1) -> String {
+        KeyStoreName.codeFile(
+            storeTag: tag(of: store), generation: generation, keyID: String(repeating: "d", count: 32), fileID: "eeeeeeee")
+    }
+
+    /// A lock journal as the writer makes one for a new store (E1): the index,
+    /// the snapshot, a key of each role and a file of each kind, nothing in use.
+    func handLock(_ store: String = Self.hand) -> KeyStoreJournal {
+        let snapshot = UUID().uuidString.lowercased()
+        func key(_ role: ChipRole, _ digit: String) -> KeyStoreJournal.Object {
+            .chipKey(
+                KeyStoreName.chipTag(
+                    bundleID: KeyStoreWorld.bundleID, store: store, generation: 1, role: role,
+                    keyID: String(repeating: digit, count: 32)))
+        }
+        return KeyStoreJournal(
+            op: .lock, id: "0123456789abcdef", store: store, generation: 1,
+            owned: [.index, .snapshot(snapshot), key(.seal, "b"), key(.pin, "c"), key(.code, "d")]
+                + [.file(sealedName(store)), .file(codeName(store)), .file(recoveryName(store))],
+            snapshot: .init(id: snapshot, name: "x"))
+    }
+
+    /// A re-seal journal as the writer makes one for the repair of the sealed
+    /// file: the target names the new file, which the attempt owns, and the
+    /// recovery file, which it uses.
+    func handReseal(_ store: String = Self.hand, generation: Int = 1, owned sealed: String) -> KeyStoreJournal {
+        let target = KeyStoreIndex.Generation(
+            generation: generation, seal: nil, pin: nil, code: nil, sealedFile: sealed, codeFile: nil,
+            recoveryFile: recoveryName(store, generation: generation), escrowPublicKey: String(repeating: "04", count: 65))
+        return KeyStoreJournal(
+            op: .reseal, id: "0123456789abcdef", store: store, generation: generation, owned: [.file(sealed)],
+            refs: [.file(target.recoveryFile)], target: target)
+    }
+}
+
+@Suite struct KeyStoreRecoveryTests: HandJournals {
     @Test func temporaryFilesOfAnInterruptedWriteAreDeletedFirst() async throws {
         let world = try await KeyStoreWorld.make()
         defer { world.cleanUp() }
@@ -1235,44 +1324,11 @@ private func lockRow(_ done: [KeyStoreKills.Call]) -> String {
         #expect(throws: (any Error).self) { try store.recover() }
     }
 
-    private static let hand = "11111111-1111-4111-8111-111111111111"
-
-    /// The names of a hand-made store's files: the ones the writer makes.
-    private func tag(of store: String) -> String { KeyStoreName.storeTagHex(store)! }
-
-    private func recoveryName(_ store: String, generation: Int = 1) -> String {
-        KeyStoreName.recoveryFile(storeTag: tag(of: store), generation: generation)
-    }
-
-    private func sealedName(_ store: String, generation: Int = 1) -> String {
-        KeyStoreName.sealedFile(
-            storeTag: tag(of: store), generation: generation, keyID: String(repeating: "b", count: 32), fileID: "cccccccc")
-    }
-
-    /// A lock journal as the writer makes one: its snapshot is named and owned.
-    private func handLock(
-        _ store: String = hand, owned: [KeyStoreJournal.Object], refs: [KeyStoreJournal.Object] = []
-    ) -> KeyStoreJournal {
-        let snapshot = UUID().uuidString.lowercased()
-        return KeyStoreJournal(
-            op: .lock, id: "0123456789abcdef", store: store, generation: 1, owned: owned + [.snapshot(snapshot)], refs: refs,
-            snapshot: .init(id: snapshot, name: "x"))
-    }
-
-    /// A re-seal journal whose target is the generation's entry, as it names it.
-    private func handReseal(_ store: String = hand, generation: Int = 1, owned: [KeyStoreJournal.Object]) -> KeyStoreJournal {
-        let target = KeyStoreIndex.Generation(
-            generation: generation, seal: nil, pin: nil, code: nil, sealedFile: nil, codeFile: nil,
-            recoveryFile: recoveryName(store, generation: generation), escrowPublicKey: String(repeating: "04", count: 65))
-        return KeyStoreJournal(
-            op: .reseal, id: "0123456789abcdef", store: store, generation: generation, owned: owned, target: target)
-    }
-
     /// A lock journal killed after the snapshot and the keys, with a file at an owned name.
     private func staged(fileHeader store: String) async throws -> (world: KeyStoreWorld, name: String, bytes: Data) {
         let world = try await KeyStoreWorld.make()
         let own = sealedName(Self.hand)
-        let journal = handLock(owned: [.file(own)])
+        let journal = handLock()
         try journal.encoded().write(to: world.directory.appendingPathComponent(KeyStoreName.journalFile))
         let bytes = try KeyStoreRecoveryFile.file(
             master: Data(count: 32), code: Data(count: 15), store: try #require(KeyStoreName.storeBytes(store)),
@@ -1301,8 +1357,8 @@ private func lockRow(_ done: [KeyStoreKills.Call]) -> String {
     @Test func aRollbackOfAnotherGenerationsFileLeavesIt() async throws {
         let world = try await KeyStoreWorld.make()
         defer { world.cleanUp() }
-        let own = recoveryName(Self.hand, generation: 2)
-        let journal = handReseal(generation: 2, owned: [.file(own)])
+        let own = sealedName(Self.hand, generation: 2)
+        let journal = handReseal(generation: 2, owned: own)
         try journal.encoded().write(to: world.directory.appendingPathComponent(KeyStoreName.journalFile))
         // Same store, generation 1.
         try KeyStoreRecoveryFile.file(
@@ -1315,8 +1371,8 @@ private func lockRow(_ done: [KeyStoreKills.Call]) -> String {
     @Test func aHeaderThatCannotBeReadKeepsTheJournalAndSaysSo() async throws {
         let world = try await KeyStoreWorld.make()
         defer { world.cleanUp() }
-        let own = recoveryName(Self.hand)
-        let journal = handReseal(owned: [.file(own)])
+        let own = sealedName(Self.hand)
+        let journal = handReseal(owned: own)
         try journal.encoded().write(to: world.directory.appendingPathComponent(KeyStoreName.journalFile))
         try Data("not a key file".utf8).write(to: world.directory.appendingPathComponent(own))
         #expect(throws: KeyStoreError.damaged(own)) { try world.plainStore().recover() }
@@ -1344,10 +1400,7 @@ private func lockRow(_ done: [KeyStoreKills.Call]) -> String {
     @Test func aMissingOwnedObjectCountsAsDeleted() async throws {
         let world = try await KeyStoreWorld.make()
         defer { world.cleanUp() }
-        let absent = KeyStoreName.chipTag(
-            bundleID: KeyStoreWorld.bundleID, store: Self.hand, generation: 1, role: .seal,
-            keyID: String(repeating: "d", count: 32))
-        let journal = handLock(owned: [.index, .chipKey(absent), .file(recoveryName(Self.hand))])
+        let journal = handLock()
         try journal.encoded().write(to: world.directory.appendingPathComponent(KeyStoreName.journalFile))
         let report = try world.plainStore().recover()
         #expect(report.outcome == .rolledBack && report.left.isEmpty)
@@ -1357,7 +1410,7 @@ private func lockRow(_ done: [KeyStoreKills.Call]) -> String {
     @Test func aJournalOfTheNewStoreDoesNotDeleteAnotherStoresIndex() async throws {
         let (world, other) = try await lockedWorld()
         defer { world.cleanUp() }
-        let journal = handLock(owned: [.index])
+        let journal = handLock()
         try journal.encoded().write(to: world.directory.appendingPathComponent(KeyStoreName.journalFile))
         var record = try #require(try readRecord(world.directory))
         record.keyStore = nil
@@ -1597,7 +1650,7 @@ private final class CallLog: @unchecked Sendable {
 
 // MARK: Bounds and names (R14)
 
-@Suite struct KeyStoreBoundsTests {
+@Suite struct KeyStoreBoundsTests: HandJournals {
     /// A file of `size` bytes that takes no room: a hole, then its first bytes.
     private func hole(_ url: URL, size: UInt64, start: Data = Data()) throws {
         try start.write(to: url)
@@ -1709,10 +1762,7 @@ private final class CallLog: @unchecked Sendable {
         let store = "11111111-1111-4111-8111-111111111111"
         let own = KeyStoreName.sealedFile(
             storeTag: KeyStoreName.storeTagHex(store)!, generation: 1, keyID: String(repeating: "b", count: 32), fileID: "cccccccc")
-        let snapshot = UUID().uuidString.lowercased()
-        let journal = KeyStoreJournal(
-            op: .lock, id: "0123456789abcdef", store: store, generation: 1, owned: [.file(own), .snapshot(snapshot)],
-            snapshot: .init(id: snapshot, name: "x"))
+        let journal = handLock(store)
         try journal.encoded().write(to: world.directory.appendingPathComponent(KeyStoreName.journalFile))
         let header = try KeyStoreRecoveryFile.file(
             master: Data(count: 32), code: Data(count: 15), store: try #require(KeyStoreName.storeBytes(store)),
@@ -1737,6 +1787,8 @@ private final class CallLog: @unchecked Sendable {
         let kept = [
             "keystore-notes.tmp-" + id, "keystore.json.tmp-old", "instance.json.tmp-copy", "data.img.tmp-" + id,
             "keystore.json.tmp-" + id + ".bak", "keystore-saved-copy.json.tmp-" + id,
+            // A line break ends a name no writer made: it is not covered by the last pattern.
+            sealed + "\n.tmp-" + id, sealed + ".tmp-" + id + "\n", "instance.json\n.tmp-" + id,
         ]
         for name in doomed + kept { try Data("x".utf8).write(to: world.directory.appendingPathComponent(name)) }
         try world.plainStore().recover()
@@ -1760,6 +1812,43 @@ private final class CallLog: @unchecked Sendable {
         #expect(throws: KeyStoreError.damaged(KeyStoreName.indexFile)) { try world.plainStore().lockCase() }
         try genuine.write(to: indexURL)
         _ = try world.plainStore().lockCase()
+    }
+
+    /// A lock of a store that has its keys owns the snapshot and nothing else: a
+    /// journal that also owns the generation's recovery file is not one the writer
+    /// made, and rolling it back would delete the recovery file.
+    @Test func aRelockJournalThatOwnsTheLiveRecoveryFileIsUnreadableAndDeletesNothing() async throws {
+        let (world, _) = try await lockedWorld()
+        defer { world.cleanUp() }
+        let entry = try #require(readIndex(world.directory)?.generations.first)
+        var record = try #require(try readRecord(world.directory))
+        let store = try #require(record.keyStore?.store)
+        record.keyStore = nil
+        try InstanceFiles(directory: world.directory).write(record)
+        let snapshot = UUID().uuidString.lowercased()
+        let journal = KeyStoreJournal(
+            op: .lock, id: "0123456789abcdef", store: store, generation: entry.generation,
+            owned: [.snapshot(snapshot), .file(entry.recoveryFile)], refs: [.index],
+            snapshot: .init(id: snapshot, name: "x"))
+        try journal.encoded().write(to: world.directory.appendingPathComponent(KeyStoreName.journalFile))
+        let before = KeyStoreSnapshotState(directory: world.directory, chip: world.chip)
+        #expect(throws: KeyStoreError.journalUnreadable) { try world.plainStore().recover() }
+        #expect(KeyStoreSnapshotState(directory: world.directory, chip: world.chip) == before)
+        #expect(names(world.directory).contains(entry.recoveryFile))
+    }
+
+    /// What recovery would refuse to read is not published either.
+    @Test func aJournalThatRecoveryWouldNotReadIsNotPublished() async throws {
+        let world = try await KeyStoreWorld.make()
+        defer { world.cleanUp() }
+        var journal = handLock()
+        let plan = try #require(journal.snapshot)
+        journal.owned = [.snapshot(plan.id), .file(recoveryName(Self.hand))]
+        journal.refs = [.index]
+        #expect(throws: KeyStoreError.damaged(KeyStoreName.journalFile)) { try world.plainStore().writeJournal(journal) }
+        #expect(!names(world.directory).contains(KeyStoreName.journalFile))
+        try world.plainStore().writeJournal(handLock())
+        #expect(names(world.directory).contains(KeyStoreName.journalFile))
     }
 
     /// A restored journal that gives up what the committed state names is not

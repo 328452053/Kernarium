@@ -84,8 +84,11 @@ enum KeyStoreName {
         var fileID: String?
     }
 
+    /// These patterns end in `\z`: `NSRegularExpression`'s `$` also matches
+    /// before a final line break, and a name that ends in one is no name the
+    /// writer made. (`String.range(of:options:)` ends at the end already.)
     private static let fileNamePattern = try! NSRegularExpression(
-        pattern: "^keystore-([0-9a-f]{16})-g([1-9][0-9]{0,8})(?:-([0-9a-f]{32})-([0-9a-f]{8})\\.(sealed|code)|\\.(recovery))$"
+        pattern: "^keystore-([0-9a-f]{16})-g([1-9][0-9]{0,8})(?:-([0-9a-f]{32})-([0-9a-f]{8})\\.(sealed|code)|\\.(recovery))\\z"
     )
 
     static func identity(ofFileNamed name: String) -> FileIdentity? {
@@ -113,7 +116,7 @@ enum KeyStoreName {
         let prefix = NSRegularExpression.escapedPattern(for: bundleID)
         let roles = ChipRole.allCases.map(\.rawValue).joined(separator: "|")
         guard let pattern = try? NSRegularExpression(
-            pattern: "^\(prefix)\\.keystore\\.([0-9a-f-]{36})\\.g([1-9][0-9]{0,8})\\.(\(roles))\\.([0-9a-f]{32})$"),
+            pattern: "^\(prefix)\\.keystore\\.([0-9a-f-]{36})\\.g([1-9][0-9]{0,8})\\.(\(roles))\\.([0-9a-f]{32})\\z"),
             let match = pattern.firstMatch(in: tag, range: NSRange(tag.startIndex..., in: tag))
         else { return nil }
         func group(_ index: Int) -> String? {

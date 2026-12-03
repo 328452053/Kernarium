@@ -334,12 +334,29 @@ struct KeyStoreFormatsTests {
             KeyStoreIndex(store: store, nextGeneration: 2, generations: [generation()])
         }
 
+        static let snapshot = "33333333-3333-4333-8333-333333333333"
+
+        /// A lock of a new store, as the writer makes it: the index, the snapshot,
+        /// a key of each role and a file of each kind.
         static func lock() -> KeyStoreJournal {
-            let snapshot = "33333333-3333-4333-8333-333333333333"
-            return KeyStoreJournal(
+            KeyStoreJournal(
                 op: .lock, id: "0123456789abcdef", store: store, generation: 1,
-                owned: [.index, .snapshot(snapshot), .chipKey(chip(.seal, id: seal)), .file(sealed()), .file(recovery())],
+                owned: [
+                    .index, .snapshot(snapshot), .chipKey(chip(.seal, id: seal)), .chipKey(chip(.pin, id: pin)),
+                    .chipKey(chip(.code, id: code)), .file(sealed()), .file(codeFile()), .file(recovery()),
+                ],
                 refs: [], snapshot: .init(id: snapshot, name: "n"))
+        }
+
+        /// A lock of a store that has its keys: the snapshot is all it makes.
+        static func relock() -> KeyStoreJournal {
+            KeyStoreJournal(
+                op: .lock, id: "0123456789abcdef", store: store, generation: 1, owned: [.snapshot(snapshot)],
+                refs: [
+                    .index, .chipKey(chip(.seal, id: seal)), .chipKey(chip(.pin, id: pin)), .chipKey(chip(.code, id: code)),
+                    .file(sealed()), .file(codeFile()), .file(recovery()),
+                ],
+                snapshot: .init(id: snapshot, name: "n"))
         }
 
         /// A repair of the sealed file: a new file under the same key id, the old one retired.
@@ -348,7 +365,10 @@ struct KeyStoreFormatsTests {
             target.sealedFile = sealed(fileID: "44444444")
             return KeyStoreJournal(
                 op: .reseal, id: "0123456789abcdef", store: store, generation: 1, owned: [.file(sealed(fileID: "44444444"))],
-                refs: [.file(recovery()), .chipKey(chip(.seal, id: seal))], retire: [.file(sealed())], target: target)
+                refs: [
+                    .file(recovery()), .chipKey(chip(.seal, id: seal)), .chipKey(chip(.pin, id: pin)),
+                    .chipKey(chip(.code, id: code)), .file(codeFile()),
+                ], retire: [.file(sealed())], target: target)
         }
 
         static func erase() -> KeyStoreJournal {
@@ -407,14 +427,40 @@ struct KeyStoreFormatsTests {
         #expect(try !decodesIndex(index), "\(fault)")
     }
 
+    /// `$` matches before a final line break; no name here ends in one.
+    @Test func aNameThatEndsInALineBreakIsNoNameTheWriterMade() throws {
+        let recovery = Canon.recovery()
+        let temporary = ".tmp-0123456789abcdef"
+        #expect(KeyStoreName.identity(ofFileNamed: recovery) != nil)
+        #expect(KeyStoreName.identity(ofFileNamed: recovery + "\n") == nil)
+        #expect(KeyStoreName.identity(ofFileNamed: Canon.sealed() + "\n") == nil)
+        #expect(KeyStoreName.isTemporary(recovery + temporary))
+        #expect(!KeyStoreName.isTemporary(recovery + "\n" + temporary))
+        #expect(!KeyStoreName.isTemporary(recovery + temporary + "\n"))
+        #expect(KeyStoreName.isStoreID(Canon.store))
+        #expect(!KeyStoreName.isStoreID(Canon.store + "\n"))
+        let chip = Canon.chip(.seal, id: Canon.seal)
+        #expect(KeyStoreName.identity(ofChipTag: chip, bundleID: Canon.bundle) != nil)
+        #expect(KeyStoreName.identity(ofChipTag: chip + "\n", bundleID: Canon.bundle) == nil)
+        #expect(SnapshotID(Canon.snapshot) != nil)
+        #expect(SnapshotID(Canon.snapshot + "\n") == nil)
+        var journal = Canon.erase()
+        #expect(try decodesJournal(journal))
+        journal.id += "\n"
+        #expect(try !decodesJournal(journal))
+    }
+
     @Test func journalsOfEachOperationAreReadWhenTheyAreWhatThatOperationMakes() throws {
         #expect(try decodesJournal(Canon.lock()))
         #expect(try decodesJournal(Canon.reseal()))
         #expect(try decodesJournal(Canon.erase()))
-        var relock = Canon.lock()
-        relock.owned = [.snapshot("33333333-3333-4333-8333-333333333333")]
-        relock.refs = [.index, .file(Canon.sealed()), .chipKey(Canon.chip(.seal, id: Canon.seal))]
-        #expect(try decodesJournal(relock))
+        #expect(try decodesJournal(Canon.relock()))
+        var rebuilt = Canon.relock()
+        rebuilt.refs = [.index, .file(Canon.recovery())]
+        #expect(try decodesJournal(rebuilt), "a generation rebuilt from the recovery file has no keys or files yet")
+        rebuilt.refs.append(.file(Canon.sealed()))
+        rebuilt.refs.append(.chipKey(Canon.chip(.seal, id: Canon.seal)))
+        #expect(try decodesJournal(rebuilt), "a generation whose code was never set has no code key or file")
         var placeholder = Canon.reseal()
         placeholder.target?.seal?.publicKeySHA256 = ""
         #expect(try decodesJournal(placeholder), "a re-seal's target has no digests until the keys exist")
@@ -425,16 +471,22 @@ struct KeyStoreFormatsTests {
         "lockPlanNotASnapshotID", "lockOwnsAFileOfAnotherStore", "lockOwnsAFileOfAnotherGeneration",
         "lockOwnsTheRecord", "lockOwnsAPathOutsideTheFolder", "lockOwnsAKeyOfAnotherStore", "lockOwnsAKeyOfAnotherApp",
         "lockOwnsTheSameObjectTwice", "lockOwnsWhatItRefersTo", "lockNamesStores", "lockHasNoStore", "lockGenerationZero",
-        "lockStoreNotAStoreID",
+        "lockStoreNotAStoreID", "lockOwnsNoPinKey", "lockOwnsTwoSealKeys", "lockOwnsNoRecoveryFile",
+        "lockOwnsASealedFileForAnotherKey", "lockOwnsACodeFileForAnotherKey", "lockOfANewStoreUsesAFile",
+        "lockOwnsTwoCodeFilesAndNoRecoveryFile", "lockOfASecondGenerationOwnsAWholeStore",
+        "relockOwnsTheRecoveryFile", "relockUsesNoIndex", "relockUsesNoRecoveryFile", "relockOwnsAFile",
+        "relockUsesTwoSealedFiles", "relockUsesTwoCodeFiles", "relockUsesTwoKeysOfARole",
         "resealHasASnapshot", "resealOwnsASnapshot", "resealHasNoTarget", "resealTargetOfAnotherGeneration",
         "resealTargetNotCanonical", "resealRetiresWhatTheTargetNames", "resealRetiresTheRecord", "resealRetiresTheIndex",
         "resealRetiresAFileOfAnotherStore", "resealRefersToASnapshot", "resealRetiresWhatItRefersTo",
-        "resealRetiresWhatItOwns",
+        "resealRetiresWhatItOwns", "resealTargetNamesAKeyItDoesNotUse", "resealTargetNamesAFileItDoesNotUse",
+        "resealOwnsTheRecoveryFile", "resealOwnsWhatTheTargetDoesNotName", "resealUsesWhatTheTargetDoesNotName",
         "eraseOwns", "eraseRefers", "eraseRetires", "eraseHasAStore", "eraseHasAGeneration", "eraseHasAPlan",
         "eraseHasATarget", "eraseNamesAnEmptyStore", "eraseNamesAStoreTwice", "eraseNamesAPrefix",
     ])
     func aJournalThatIsNotWhatItsOperationMakesIsUnreadable(_ fault: String) throws {
-        var journal = fault.hasPrefix("lock") ? Canon.lock() : fault.hasPrefix("reseal") ? Canon.reseal() : Canon.erase()
+        var journal = fault.hasPrefix("lock") ? Canon.lock()
+            : fault.hasPrefix("relock") ? Canon.relock() : fault.hasPrefix("reseal") ? Canon.reseal() : Canon.erase()
         switch fault {
         case "lockRetires": journal.retire = [.file(Canon.sealed(fileID: "55555555"))]
         case "lockHasATarget": journal.target = Canon.generation()
@@ -454,6 +506,38 @@ struct KeyStoreFormatsTests {
         case "lockHasNoStore": journal.store = nil
         case "lockGenerationZero": journal.generation = 0
         case "lockStoreNotAStoreID": journal.store = "x"
+        case "lockOwnsNoPinKey": journal.owned.removeAll { $0 == .chipKey(Canon.chip(.pin, id: Canon.pin)) }
+        case "lockOwnsTwoSealKeys":
+            journal.owned.removeAll { $0 == .chipKey(Canon.chip(.pin, id: Canon.pin)) }
+            journal.owned.append(.chipKey(Canon.chip(.seal, id: Canon.pin)))
+        case "lockOwnsNoRecoveryFile": journal.owned.removeAll { $0 == .file(Canon.recovery()) }
+        case "lockOwnsASealedFileForAnotherKey":
+            journal.owned.removeAll { $0 == .file(Canon.sealed()) }
+            journal.owned.append(.file(Canon.sealed(keyID: Canon.pin)))
+        case "lockOwnsACodeFileForAnotherKey":
+            journal.owned.removeAll { $0 == .file(Canon.codeFile()) }
+            journal.owned.append(.file(Canon.codeFile(keyID: Canon.pin)))
+        case "lockOfANewStoreUsesAFile": journal.refs = [.file(Canon.sealed(fileID: "55555555"))]
+        case "lockOwnsTwoCodeFilesAndNoRecoveryFile":
+            journal.owned.removeAll { $0 == .file(Canon.recovery()) }
+            journal.owned.append(.file(Canon.codeFile(fileID: "55555555")))
+        case "lockOfASecondGenerationOwnsAWholeStore":
+            journal.generation = 2
+            journal.owned = [
+                .index, .snapshot(Canon.snapshot), .chipKey(Canon.chip(.seal, id: Canon.seal, generation: 2)),
+                .chipKey(Canon.chip(.pin, id: Canon.pin, generation: 2)),
+                .chipKey(Canon.chip(.code, id: Canon.code, generation: 2)), .file(Canon.sealed(generation: 2)),
+                .file(Canon.codeFile(generation: 2)), .file(Canon.recovery(generation: 2)),
+            ]
+        case "relockOwnsTheRecoveryFile":
+            journal.refs = [.index]
+            journal.owned.append(.file(Canon.recovery()))
+        case "relockUsesNoIndex": journal.refs.removeAll { $0 == .index }
+        case "relockUsesNoRecoveryFile": journal.refs.removeAll { $0 == .file(Canon.recovery()) }
+        case "relockOwnsAFile": journal.owned.append(.file(Canon.sealed(fileID: "55555555")))
+        case "relockUsesTwoSealedFiles": journal.refs.append(.file(Canon.sealed(fileID: "55555555")))
+        case "relockUsesTwoCodeFiles": journal.refs.append(.file(Canon.codeFile(fileID: "55555555")))
+        case "relockUsesTwoKeysOfARole": journal.refs.append(.chipKey(Canon.chip(.seal, id: Canon.pin)))
         case "resealHasASnapshot": journal.snapshot = .init(id: "44444444-4444-4444-8444-444444444444", name: "n")
         case "resealOwnsASnapshot": journal.owned.append(.snapshot("44444444-4444-4444-8444-444444444444"))
         case "resealHasNoTarget": journal.target = nil
@@ -466,6 +550,14 @@ struct KeyStoreFormatsTests {
         case "resealRefersToASnapshot": journal.refs.append(.snapshot("44444444-4444-4444-8444-444444444444"))
         case "resealRetiresWhatItRefersTo": journal.refs.append(.file(Canon.sealed()))
         case "resealRetiresWhatItOwns": journal.retire.append(.file(Canon.sealed(fileID: "44444444")))
+        case "resealTargetNamesAKeyItDoesNotUse":
+            journal.refs.removeAll { $0 == .chipKey(Canon.chip(.pin, id: Canon.pin)) }
+        case "resealTargetNamesAFileItDoesNotUse": journal.refs.removeAll { $0 == .file(Canon.codeFile()) }
+        case "resealOwnsTheRecoveryFile":
+            journal.refs.removeAll { $0 == .file(Canon.recovery()) }
+            journal.owned.append(.file(Canon.recovery()))
+        case "resealOwnsWhatTheTargetDoesNotName": journal.owned.append(.file(Canon.sealed(fileID: "66666666")))
+        case "resealUsesWhatTheTargetDoesNotName": journal.refs.append(.file(Canon.sealed(fileID: "66666666")))
         case "eraseOwns": journal.owned = [.file(Canon.sealed())]
         case "eraseRefers": journal.refs = [.file(Canon.sealed())]
         case "eraseRetires": journal.retire = [.file(Canon.sealed())]

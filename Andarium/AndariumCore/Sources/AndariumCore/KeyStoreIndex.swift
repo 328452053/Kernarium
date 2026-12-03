@@ -235,6 +235,36 @@ struct KeyStoreJournal: Codable, Equatable, Sendable {
         return journal
     }
 
+    /// A lock of a store that has no key files (§7.1, E1): the index, the
+    /// snapshot, one chip key of each role and one file of each kind, and
+    /// nothing in use. The sealed and the code file are named by the key
+    /// each is for. Generation 1 is the first the index hands out.
+    private func locksANewStore(bundleID: String) -> Bool {
+        let chips = owned.filter { $0.kind == .chipKey }.compactMap {
+            KeyStoreName.identity(ofChipTag: $0.name, bundleID: bundleID)
+        }
+        let files = owned.filter { $0.kind == .file }.compactMap { KeyStoreName.identity(ofFileNamed: $0.name) }
+        guard generation == 1, refs.isEmpty, chips.count == 3, files.count == 3,
+            Set(chips.map(\.role)) == Set(ChipRole.allCases), Set(files.map(\.kind)) == Set(KeyFileKind.allCases)
+        else { return false }
+        func keyID(_ role: ChipRole) -> String? { chips.first { $0.role == role }?.keyID }
+        func fileKeyID(_ kind: KeyFileKind) -> String? { files.first { $0.kind == kind }?.keyID }
+        return fileKeyID(.sealed) == keyID(.seal) && fileKeyID(.code) == keyID(.code)
+    }
+
+    /// A lock of a store that has key files (E1): the snapshot is all it owns,
+    /// and the index and the generation's recovery file are in use, with
+    /// whatever else the generation holds, once each.
+    private func locksAnExistingStore(bundleID: String) -> Bool {
+        let chips = refs.filter { $0.kind == .chipKey }.compactMap {
+            KeyStoreName.identity(ofChipTag: $0.name, bundleID: bundleID)
+        }
+        let files = refs.filter { $0.kind == .file }.compactMap { KeyStoreName.identity(ofFileNamed: $0.name) }
+        func count(_ kind: KeyFileKind) -> Int { files.filter { $0.kind == kind }.count }
+        return owned.count == 1 && refs.contains(.index) && count(.recovery) == 1 && count(.sealed) <= 1
+            && count(.code) <= 1 && Set(chips.map(\.role)).count == chips.count
+    }
+
     /// The object sets each operation has (§7.1): which kinds it owns, uses and
     /// gives up, every name the writer's and the store's own, the lists apart
     /// from one another, and a re-seal gives up nothing its target names.
@@ -267,16 +297,21 @@ struct KeyStoreJournal: Codable, Equatable, Sendable {
         switch op {
         case .lock:
             guard let plan = snapshot, SnapshotID(plan.id) != nil, target == nil, retire.isEmpty,
-                owned.filter({ $0.kind == .snapshot }) == [.snapshot(plan.id)]
+                owned.filter({ $0.kind == .snapshot }) == [.snapshot(plan.id)],
+                belong(owned, [.index, .snapshot, .chipKey, .file]), belong(refs, [.index, .chipKey, .file])
             else { return false }
-            return belong(owned, [.index, .snapshot, .chipKey, .file]) && belong(refs, [.index, .chipKey, .file])
+            return owned.contains(.index) ? locksANewStore(bundleID: bundleID) : locksAnExistingStore(bundleID: bundleID)
         case .reseal:
             guard snapshot == nil, let target, target.generation == generation,
                 target.isCanonical(store: store, bundleID: bundleID, digestsMayBeEmpty: true),
-                Set(retire).isDisjoint(with: target.objects)
+                Set(retire).isDisjoint(with: target.objects),
+                belong(owned, [.index, .chipKey, .file]), belong(refs, [.chipKey, .file]),
+                belong(retire, [.chipKey, .file])
             else { return false }
-            return belong(owned, [.index, .chipKey, .file]) && belong(refs, [.chipKey, .file])
-                && belong(retire, [.chipKey, .file])
+            // What the target names is the attempt's own or in use, and the
+            // recovery file, which opens the store, is only ever in use.
+            return Set(owned.filter { $0.kind != .index }).union(refs) == target.objects
+                && refs.contains(.file(target.recoveryFile))
         case .erase:
             return false
         }
