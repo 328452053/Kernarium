@@ -706,6 +706,12 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
         uml_add_unit_test(NAME arm64-aot-jit-exclusive
             COMMAND uml_arm64_aot_differential_tests --executor jit
                 --rows an_unfused_reservation,a_reservation_and_a_long_copy,a_cut_sequence,atomics_are_shared)
+        uml_add_unit_test(NAME arm64-aot-i8mm
+            COMMAND uml_arm64_aot_differential_tests
+                --rows i8mm_fixture_is_native,i8mm_runs_without_steps)
+        uml_add_unit_test(NAME arm64-aot-i8mm-jit
+            COMMAND uml_arm64_aot_differential_tests --executor jit
+                --rows i8mm_fixture_is_native,i8mm_runs_without_steps)
         # The diagnostics runtime's reporter thread, and a process that ends
         # through exit() while it runs.
         uml_add_arm64_unit_test(aot_reporter WITHOUT_HARNESS
@@ -716,6 +722,8 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
         get_property(_uml_aot_functions GLOBAL PROPERTY UML_AOT_FUNCTIONS)
         get_property(_uml_aot_sites GLOBAL PROPERTY UML_AOT_SITES)
         get_property(_uml_aot_steps GLOBAL PROPERTY UML_AOT_STEPS)
+        get_property(_uml_aot_i8mm_sites GLOBAL PROPERTY UML_AOT_I8MM_SITES)
+        get_property(_uml_aot_i8mm_excluded GLOBAL PROPERTY UML_AOT_I8MM_EXCLUDED)
         # The JIT host's row that fails every allocation of a call in turn.
         target_link_libraries(uml_arm64_aot_differential_tests PRIVATE
             uml_test_allocation_failure)
@@ -730,7 +738,9 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
             AOT_TEST_LIBRARIES="${_uml_aot_libraries}"
             AOT_TEST_FUNCTIONS="${_uml_aot_functions}"
             AOT_TEST_SITES="${_uml_aot_sites}"
-            AOT_TEST_STEPS="${_uml_aot_steps}")
+            AOT_TEST_STEPS="${_uml_aot_steps}"
+            AOT_TEST_I8MM_SITES="${_uml_aot_i8mm_sites}"
+            AOT_TEST_I8MM_EXCLUDED="${_uml_aot_i8mm_excluded}")
     endif()
     # The AArch32 gadget tests read the library-exit counters, which only the
     # semantic library's counting variant has.

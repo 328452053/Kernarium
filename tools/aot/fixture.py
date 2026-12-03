@@ -28,7 +28,7 @@ import sys
 PAGE = 4096
 STT_OBJECT, STT_FUNC = 1, 2
 TEXT = 0x1000
-TEXT_PAGES = 7
+TEXT_PAGES = 8
 EH_FRAME = TEXT + TEXT_PAGES * PAGE
 
 
@@ -1099,6 +1099,21 @@ COVER_CODE = {
     COVER_LITERAL: NOP,
 }
 
+# The existing fixed-address scenarios can map only the preceding pages on
+# hosts without I8MM. The differential uses the whole ELF and its exclusions.
+I8MM_AT = TEXT + 7 * PAGE + 0x10
+I8MM_WORDS = (
+    0x0f00f000,  # sudot by element
+    0x4f80f000,  # usdot by element
+    0x4e809c00,  # usdot by vector
+    0x4e80a400,  # smmla
+    0x6e80a400,  # ummla
+    0x4e80ac00,  # usmmla
+    0x4f40f000,  # bfdot by element
+    0x0e80a400,  # unallocated Q=0 SMMLA
+    SVC,
+)
+
 
 def eh_frame() -> bytes:
     # CIE: version 1, "zR", code alignment 4, data alignment -8, return
@@ -1179,6 +1194,9 @@ def build() -> bytes:
         struct.pack_into("<I", text, address - TEXT, word)
     for index, word in enumerate(SHA512_WORDS):
         struct.pack_into("<I", text, SHA512_AT - TEXT + 4 * index, word)
+    struct.pack_into("<I", text, I8MM_AT - TEXT - 4, RET)
+    for index, word in enumerate(I8MM_WORDS):
+        struct.pack_into("<I", text, I8MM_AT - TEXT + 4 * index, word)
     for index, word in enumerate(PLT_CODE):
         struct.pack_into("<I", text, PLT - TEXT + 4 * index, word)
         struct.pack_into("<I", text, IPLT - TEXT + 4 * index, word)
@@ -1202,6 +1220,7 @@ def build() -> bytes:
             ("no_size", STT_FUNC, 1, SYMBOLS_NO_RANGE[0], 0),
             ("object", STT_OBJECT, 1, SYMBOLS_NO_RANGE[1], 0x20),
             ("misaligned", STT_FUNC, 1, SYMBOLS_NO_RANGE[2], 0x10),
+            ("block_i8mm", STT_FUNC, 1, I8MM_AT, 4 * len(I8MM_WORDS)),
             ("exported", 0x10 | STT_FUNC, 1, COVER_EXPORTED, 0),
             ("hidden.cfi_jt", STT_FUNC, 1, COVER_STUB, 8),
             ("unclassified", STT_FUNC, 1, COVER_UNKNOWN, 0),
