@@ -490,6 +490,12 @@ public struct KeyStoreResult: Equatable, Sendable {
     public var timeoutMilliseconds: UInt32
     public var body: [UInt8]
 
+    /// A RESULT on the fingerprint port answers an AUTH or an ENROLL, and only
+    /// three statuses travel there: FAILED (a finger that did not match: an AUTH
+    /// stays open, an ENROLL ends), THROTTLE (an iOS lockout) and TEMPORARY. A
+    /// match and an enrolment have frames of their own.
+    public static let onFingerprintPort: Set<Status> = [.failed, .throttle, .temporary]
+
     public init(status: Status, timeoutMilliseconds: UInt32 = 0, body: [UInt8] = []) {
         self.status = status
         self.timeoutMilliseconds = timeoutMilliseconds
@@ -593,8 +599,10 @@ public struct KeyStoreMessage: Equatable, Sendable {
 public enum KeyStoreCodec {
     /// The frame as it goes on the wire. A field that does not fit its
     /// layout (a fixed field of the wrong size, a list over its limit, an
-    /// epoch of 0) is an error, so an encoded frame always decodes.
-    public static func encode(_ frame: KeyStoreFrame, requestID: UInt32) throws -> [UInt8] {
+    /// epoch of 0) is an error, so an encoded frame always decodes. No rule
+    /// that depends on the port is checked here, so a sender goes through
+    /// `encode(_:requestID:on:)`, which is the only public way.
+    static func encode(_ frame: KeyStoreFrame, requestID: UInt32) throws -> [UInt8] {
         var payload = KeyStoreWriter()
         try frame.writePayload(&payload)
         // No layout allows a payload over the header's maximum: the largest frame
@@ -606,6 +614,20 @@ public enum KeyStoreCodec {
         bytes.append(contentsOf: littleEndian(requestID))
         bytes.append(contentsOf: littleEndian(UInt32(payload.bytes.count)))
         return bytes + payload.bytes
+    }
+
+    /// The frame as it goes on `port`: `encode`, after the one rule that
+    /// depends on the port (a RESULT on 703 carries FAILED, THROTTLE or TEMPORARY).
+    public static func encode(_ frame: KeyStoreFrame, requestID: UInt32, on port: UInt16) throws -> [UInt8] {
+        try checkResultStatus(frame, on: port)
+        return try encode(frame, requestID: requestID)
+    }
+
+    private static func checkResultStatus(_ frame: KeyStoreFrame, on port: UInt16) throws {
+        if case .result(let result) = frame, port == KeyStoreRole.fingerprint.port,
+           !KeyStoreResult.onFingerprintPort.contains(result.status) {
+            throw KeyStoreWireError.badField("status")
+        }
     }
 
     /// The frame header's checks, as soon as its 16 bytes are there.
@@ -643,6 +665,7 @@ public enum KeyStoreCodec {
         var reader = KeyStoreReader(payload)
         let frame = try KeyStoreFrame.read(type, &reader)
         try reader.finish()
+        try checkResultStatus(frame, on: port)
         if let role = frame.namedRole, role.port != port { throw KeyStoreWireError.wrongRole(type) }
         return KeyStoreMessage(requestID: requestID, frame: frame)
     }
@@ -858,7 +881,7 @@ private enum Limit {
     static let enrolments = 64
     static let secureIDs = 16
     static let refMaximum = 32
-    static let record = 4096
+    static let record = KeyStoreWeaverRecord.maximumSize
 }
 
 extension KeyStoreBinding {

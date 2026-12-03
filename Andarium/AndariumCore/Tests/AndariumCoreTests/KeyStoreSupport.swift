@@ -19,6 +19,8 @@ final class SoftChipKeys: ChipKeys, @unchecked Sendable {
     private var corrupt = false
     /// Calls by name, for a test that asserts one was not made.
     private(set) var calls: [String] = []
+    /// The same calls with the tag they were for, as "call tag".
+    private(set) var tagCalls: [String] = []
 
     init(state: [String: Data] = [:]) {
         for (tag, raw) in state { keys[tag] = try? P256.KeyAgreement.PrivateKey(rawRepresentation: raw) }
@@ -48,15 +50,16 @@ final class SoftChipKeys: ChipKeys, @unchecked Sendable {
         corrupt = on
     }
 
-    private func enter(_ call: String) throws {
+    private func enter(_ call: String, tag: String? = nil) throws {
         lock.lock()
         defer { lock.unlock() }
         calls.append(call)
+        if let tag { tagCalls.append("\(call) \(tag)") }
         if let error = failures.removeValue(forKey: call) { throw error }
     }
 
     func makeKey(tag: String, role: ChipRole) throws -> Data {
-        try enter("makeKey")
+        try enter("makeKey", tag: tag)
         lock.lock()
         defer { lock.unlock() }
         guard keys[tag] == nil else { throw ChipKeyError.exists }
@@ -67,14 +70,14 @@ final class SoftChipKeys: ChipKeys, @unchecked Sendable {
     }
 
     func publicKey(tag: String) throws -> Data? {
-        try enter("publicKey")
+        try enter("publicKey", tag: tag)
         lock.lock()
         defer { lock.unlock() }
         return keys[tag]?.publicKey.x963Representation
     }
 
     func deleteKey(tag: String) throws {
-        try enter("deleteKey")
+        try enter("deleteKey", tag: tag)
         lock.lock()
         defer { lock.unlock() }
         keys[tag] = nil
@@ -99,12 +102,62 @@ final class SoftChipKeys: ChipKeys, @unchecked Sendable {
         return ephemeral.publicKey.x963Representation + box.combined!
     }
 
+    /// The role of the key under `tag`: what it was made for, or what its tag says
+    /// after a restore of the keychain's state.
+    private func roleOf(_ tag: String) -> ChipRole? {
+        if let made = roles[tag] { return made }
+        let parts = tag.split(separator: ".")
+        return parts.count >= 2 ? ChipRole(rawValue: String(parts[parts.count - 2])) : nil
+    }
+
     func decrypt(_ ciphertext: Data, tag: String) throws -> Data {
-        try enter("decrypt")
+        try enter("decrypt", tag: tag)
         lock.lock()
         let key = keys[tag]
+        let role = roleOf(tag)
         lock.unlock()
         guard let key else { throw ChipKeyError.absent }
+        // The `code` key's rule asks the owner at each use: no call without the check opens it.
+        guard role != .code else { throw ChipKeyError.failed(-25293) }
+        return try open(ciphertext, with: key)
+    }
+
+    /// What the owner's check answers while a test scripts it: nil, the owner passes.
+    private var ownerAnswer: ChipKeyError?
+    /// The owner's checks that were asked, one for each call of `decryptAfterOwnerCheck` on a present key.
+    private(set) var ownerChecksAsked = 0
+
+    /// Forgets the calls and the checks counted so far.
+    func resetCounts() {
+        lock.lock()
+        defer { lock.unlock() }
+        calls = []
+        tagCalls = []
+        ownerChecksAsked = 0
+    }
+
+    func answerOwnerChecks(with error: ChipKeyError?) {
+        lock.lock()
+        defer { lock.unlock() }
+        ownerAnswer = error
+    }
+
+    func decryptAfterOwnerCheck(_ ciphertext: Data, tag: String) throws -> Data {
+        try enter("decryptAfterOwnerCheck", tag: tag)
+        lock.lock()
+        let key = keys[tag]
+        let role = roleOf(tag)
+        // A key that is not there asks nobody; every other call asks.
+        if key != nil { ownerChecksAsked += 1 }
+        let answer = ownerAnswer
+        lock.unlock()
+        guard let key else { throw ChipKeyError.absent }
+        guard role == .code else { throw ChipKeyError.failed(-50) }
+        if let answer { throw answer }
+        return try open(ciphertext, with: key)
+    }
+
+    private func open(_ ciphertext: Data, with key: P256.KeyAgreement.PrivateKey) throws -> Data {
         guard ciphertext.count > 65 else { throw ChipKeyError.failed(-1) }
         let ephemeral = try P256.KeyAgreement.PublicKey(x963Representation: ciphertext.prefix(65))
         let secret = try key.sharedSecretFromKeyAgreement(with: ephemeral)
@@ -331,6 +384,9 @@ final class KeyStoreKills: @unchecked Sendable {
         func tags(withPrefix prefix: String) throws -> [String] { try kills.chip.tags(withPrefix: prefix) }
         func encrypt(_ plaintext: Data, to publicKey: Data) throws -> Data { try kills.chip.encrypt(plaintext, to: publicKey) }
         func decrypt(_ ciphertext: Data, tag: String) throws -> Data { try kills.chip.decrypt(ciphertext, tag: tag) }
+        func decryptAfterOwnerCheck(_ ciphertext: Data, tag: String) throws -> Data {
+            try kills.chip.decryptAfterOwnerCheck(ciphertext, tag: tag)
+        }
     }
 }
 

@@ -55,6 +55,11 @@ struct KeyStoreGolden: Sendable {
     var rejects: [Reject] = []
     var proofs: [String: Proof] = [:]
     var assertions: [String: Proof] = [:]
+    /// `recordlayout weaver_record v1`, which is no frame's layout, and the golden record read with it.
+    var recordLayout: [Field] = []
+    var records: [String: [UInt8]] = [:]
+    var recordExpects: [String: String] = [:]
+    var recordMACs: [String: Proof] = [:]
 
     struct Malformed: Error { var line: String }
     struct Missing: Error { var name: String }
@@ -126,7 +131,10 @@ struct KeyStoreGolden: Sendable {
         var golden = KeyStoreGolden()
         var expects: [String: String] = [:]
         var pending: [(name: String, sender: KeyStoreSender, port: UInt16, bytes: [UInt8])] = []
-        let known: Set<Substring> = ["type", "portrole", "route", "layout", "frame", "expect", "reject", "proof", "assertion"]
+        let known: Set<Substring> = [
+            "type", "portrole", "route", "layout", "frame", "expect", "reject", "proof", "assertion",
+            "recordlayout", "record", "recordexpect", "recordmac",
+        ]
         for line in text.split(separator: "\n") where !line.hasPrefix("#") && !line.isEmpty {
             // An entry this reader does not know is ignored: the file may grow.
             guard known.contains(line.prefix { $0 != " " && $0 != ":" }) else { continue }
@@ -141,6 +149,12 @@ struct KeyStoreGolden: Sendable {
             case "route":
                 let parts = rest.split(separator: " ")
                 golden.routes.append((String(head[1]), try sender(parts[0]), parts[1].split(separator: ",").map { UInt16($0)! }))
+            case "recordlayout":
+                // The record is no frame: its own line kind, a name and a version label, then the fields of a layout.
+                guard head.count == 3, head[1] == "weaver_record", head[2] == "v1", golden.recordLayout.isEmpty else {
+                    throw Malformed(line: String(line))
+                }
+                golden.recordLayout = try parseFields(rest)
             case "layout":
                 let selector = head[2] == "-" ? [] : try compactHex(String(head[2]))
                 golden.layouts.append(Layout(type: String(head[1]), selector: selector, fields: try parseFields(rest)))
@@ -152,10 +166,18 @@ struct KeyStoreGolden: Sendable {
                 golden.rejects.append(Reject(
                     name: String(head[1]), sender: try sender(head[2]), port: UInt16(head[3])!,
                     reason: String(head[4]), bytes: try hexBytes(rest)))
-            case "proof", "assertion":
+            case "record":
+                golden.records[String(head[1])] = try hexBytes(rest)
+            case "recordexpect":
+                golden.recordExpects[String(head[1])] = String(rest)
+            case "proof", "assertion", "recordmac":
                 let values = try pairs(rest)
                 let proof = Proof(token: values["token"] ?? values["key"] ?? [], input: values["input"]!, mac: values["mac"]!)
-                if head.first == "proof" { golden.proofs[String(head[1])] = proof } else { golden.assertions[String(head[1])] = proof }
+                switch head.first {
+                case "proof": golden.proofs[String(head[1])] = proof
+                case "assertion": golden.assertions[String(head[1])] = proof
+                default: golden.recordMACs[String(head[1])] = proof
+                }
             default:
                 break
             }
@@ -239,10 +261,24 @@ struct KeyStoreGolden: Sendable {
         guard let parts = try? Self.walk(matching[0].fields, &cursor), cursor.isAtEnd else {
             return .failure(.init(reason: "field"))
         }
+        // A RESULT on 703 answers an AUTH or an ENROLL: FAILED (1), THROTTLE (3) or TEMPORARY (7), nothing else.
+        if typeName == "result", port == 703, let status = Int(parts[0].split(separator: "=")[1]), ![1, 3, 7].contains(status) {
+            return .failure(.init(reason: "field"))
+        }
         if matching[0].fields.first?.name == "role", let role = Int(parts[0].split(separator: "=")[1]), UInt8(role) != portRoles[port] {
             return .failure(.init(reason: "role"))
         }
         return .success(([typeName + " request=\(request)"] + parts).joined(separator: " "))
+    }
+
+    /// What the record layout says a Weaver record is, or that it is refused.
+    func readRecord(_ bytes: [UInt8]) -> Result<String, Refusal> {
+        var cursor = Cursor(bytes: bytes)
+        // The whole record is at most 4096 bytes, the limit of the frame fields that carry it.
+        guard bytes.count <= 4096, let parts = try? Self.walk(recordLayout, &cursor), cursor.isAtEnd else {
+            return .failure(.init(reason: "field"))
+        }
+        return .success((["weaver_record"] + parts).joined(separator: " "))
     }
 
     struct Refusal: Error, Equatable { var reason: String }
@@ -399,6 +435,16 @@ enum KeyStoreSummary {
             fields = ["status=\(r.status.rawValue)", "timeout=\(r.timeoutMilliseconds)", "body=\(hex(r.body))"]
         }
         return ([head] + fields).joined(separator: " ")
+    }
+
+    /// A Weaver record as the fixture's `recordexpect` line says it, by hand.
+    static func of(_ record: KeyStoreWeaverRecord, mac: [UInt8]) -> String {
+        [
+            "weaver_record", "magic=\(hex(KeyStoreWeaverRecord.magic))", "version=\(KeyStoreWeaverRecord.version)",
+            "tag=\(hex(record.header.storeTag))", "generation=\(record.header.generation)", "pin=\(hex(record.header.pinKeyID))",
+            "slot=\(record.header.slot)", "rounds=\(record.rounds)", "nonce=\(hex(record.nonce))", "iv=\(hex(record.iv))",
+            "value=\(hex(record.sealedValue))", "escrow=\(hex(record.escrow))", "mac=\(hex(mac))",
+        ].joined(separator: " ")
     }
 
     /// The type's name as the fixture spells it (`pendingOp` is `pending_op`).
