@@ -4,9 +4,8 @@ include_guard(GLOBAL)
 
 # The Apple GPU product renders OpenGL with Mesa's Zink Gallium driver on the
 # KosmicKrisp Vulkan driver. The iOS Simulator has no Metal 4 device for
-# KosmicKrisp, so its prefix is the software variant: Mesa's llvmpipe
-# rasterizer (and softpipe) on the CPU, no Vulkan driver and no Venus. The
-# platform alone selects it; no cache option does.
+# KosmicKrisp, so its prefix uses Mesa's llvmpipe and softpipe for GL and
+# lavapipe for Venus. The platform selects the prefix.
 set(_uml_apple_gpu_software FALSE)
 if(UML_APPLE_PLATFORM STREQUAL "macos")
     set(_uml_apple_gpu_default_prefix
@@ -42,11 +41,15 @@ foreach(_uml_apple_gl_framework IN LISTS _uml_apple_gl_frameworks)
     list(APPEND _uml_apple_gpu_inputs
         "${_uml_apple_gpu_frameworks}/${_uml_apple_gl_framework}.framework/${_uml_apple_gl_framework}")
 endforeach()
-if(NOT _uml_apple_gpu_software)
+list(APPEND _uml_apple_gpu_inputs
+    "${_uml_apple_gpu_include}/vulkan/vulkan.h"
+    "${_uml_apple_gpu_include}/vulkan/vulkan_core.h"
+    "${PROJECT_SOURCE_DIR}/tools/rootfs/vulkan/patches/venus-protocol/series.tsv")
+if(_uml_apple_gpu_software)
     list(APPEND _uml_apple_gpu_inputs
-        "${_uml_apple_gpu_include}/vulkan/vulkan.h"
-        "${_uml_apple_gpu_include}/vulkan/vulkan_core.h"
-        "${PROJECT_SOURCE_DIR}/tools/rootfs/vulkan/patches/venus-protocol/series.tsv"
+        "${_uml_apple_gpu_frameworks}/Lavapipe.framework/Lavapipe")
+else()
+    list(APPEND _uml_apple_gpu_inputs
         "${_uml_apple_gpu_frameworks}/KosmicKrisp.framework/KosmicKrisp"
         "${_uml_apple_gpu_frameworks}/KosmicKrisp.framework/Modules/module.modulemap")
 endif()
@@ -93,7 +96,14 @@ add_library(UML::ThirdPartyEpoxy ALIAS uml_third_party_epoxy)
 
 set(_uml_apple_gpu_virgl_links
     UML::ThirdPartyEpoxy Threads::Threads "${_uml_apple_gpu_math}")
-if(NOT _uml_apple_gpu_software)
+if(_uml_apple_gpu_software)
+    add_library(uml_third_party_lavapipe SHARED IMPORTED GLOBAL)
+    set_target_properties(uml_third_party_lavapipe PROPERTIES
+        IMPORTED_LOCATION
+            "${_uml_apple_gpu_frameworks}/Lavapipe.framework/Lavapipe"
+        INTERFACE_INCLUDE_DIRECTORIES "${_uml_apple_gpu_include}")
+    list(APPEND _uml_apple_gpu_virgl_links uml_third_party_lavapipe)
+else()
     add_library(uml_third_party_kosmickrisp SHARED IMPORTED GLOBAL)
     set_target_properties(uml_third_party_kosmickrisp PROPERTIES
         IMPORTED_LOCATION
@@ -133,12 +143,17 @@ set(UML_APPLE_GPU_GL_FRAMEWORK_NAMES
     "${_uml_apple_gl_frameworks}"
     CACHE INTERNAL "Packaged Apple host GL provider frameworks")
 if(_uml_apple_gpu_software)
+    set(UML_APPLE_GPU_LAVAPIPE_FRAMEWORK
+        "${_uml_apple_gpu_frameworks}/Lavapipe.framework"
+        CACHE INTERNAL "Verified Lavapipe runtime framework")
     set(UML_APPLE_GPU_KOSMICKRISP_FRAMEWORK ""
         CACHE INTERNAL "Verified KosmicKrisp runtime framework")
 else()
+    set(UML_APPLE_GPU_LAVAPIPE_FRAMEWORK ""
+        CACHE INTERNAL "Verified Lavapipe runtime framework")
     set(UML_APPLE_GPU_KOSMICKRISP_FRAMEWORK
         "${_uml_apple_gpu_frameworks}/KosmicKrisp.framework"
         CACHE INTERNAL "Verified KosmicKrisp runtime framework")
 endif()
 set(UML_GPU_SOFTWARE_RENDERER ${_uml_apple_gpu_software}
-    CACHE INTERNAL "The host GL provider is a CPU rasterizer without Vulkan")
+    CACHE INTERNAL "The host GL provider is a CPU rasterizer")

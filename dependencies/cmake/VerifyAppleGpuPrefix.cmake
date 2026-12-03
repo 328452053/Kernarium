@@ -24,8 +24,7 @@ elseif(PLATFORM STREQUAL "ios")
     set(_deployment_target 26.0)
 elseif(PLATFORM STREQUAL "ios-simulator")
     # KosmicKrisp is a Metal 4 driver and the iOS Simulator exposes no Metal 4
-    # device, so the Simulator prefix is the software variant: Mesa's llvmpipe
-    # and softpipe rasterizers on the CPU, with no Vulkan driver and no Venus.
+    # device. The Simulator uses CPU renderers for both GL and Venus.
     set(_platform_contract ios-simulator-gpu-software-arm64.tsv)
     set(_mach_platform 7)
     set(_minimum_os_key MinimumOSVersion)
@@ -102,9 +101,19 @@ file(GLOB _frameworks RELATIVE "${PREFIX}/Frameworks"
     "${PREFIX}/Frameworks/*")
 list(SORT _frameworks)
 set(_expected_frameworks MesaEGL.framework MesaGallium.framework)
-if(NOT _software)
-    list(APPEND _expected_frameworks KosmicKrisp.framework)
+if(_software)
+    set(_vulkan_provider Lavapipe)
+    set(_forbidden_vulkan_provider KosmicKrisp)
+else()
+    set(_vulkan_provider KosmicKrisp)
+    set(_forbidden_vulkan_provider Lavapipe)
 endif()
+list(FIND _frameworks "${_forbidden_vulkan_provider}.framework" _forbidden_index)
+if(NOT _forbidden_index EQUAL -1)
+    message(FATAL_ERROR
+        "Unexpected Apple GPU frameworks: ${_forbidden_vulkan_provider}.framework")
+endif()
+list(APPEND _expected_frameworks "${_vulkan_provider}.framework")
 list(SORT _expected_frameworks)
 if(NOT _frameworks STREQUAL _expected_frameworks)
     message(FATAL_ERROR "Unexpected Apple GPU frameworks: ${_frameworks}")
@@ -170,10 +179,7 @@ endif()
 
 file(GLOB _include_roots RELATIVE "${PREFIX}/include" "${PREFIX}/include/*")
 list(SORT _include_roots)
-set(_expected_include_roots EGL GL KHR epoxy virgl)
-if(NOT _software)
-    list(APPEND _expected_include_roots vk_video vulkan)
-endif()
+set(_expected_include_roots EGL GL KHR epoxy virgl vk_video vulkan)
 list(SORT _expected_include_roots)
 if(NOT _include_roots STREQUAL _expected_include_roots)
     message(FATAL_ERROR "Unexpected Apple GPU include payload: ${_include_roots}")
@@ -199,10 +205,7 @@ set(_receipt
 file(STRINGS "${_receipt}" _receipt_rows)
 set(_receipt_fields
     format product platform sdk_name sdk_version sdk_path compiler
-    built_at_utc)
-if(NOT _software)
-    list(APPEND _receipt_fields venus_protocol_generated_sha256)
-endif()
+    built_at_utc venus_protocol_generated_sha256)
 # A row is a field and its value, with no list separator in either. Each field
 # is known and appears once; _receipt_value_<field> holds its value.
 foreach(_row IN LISTS _receipt_rows)
@@ -236,13 +239,11 @@ endfunction()
 _receipt_expect(format 2)
 _receipt_expect(product apple-gpu-vulkan-experiment)
 _receipt_expect(platform "${PLATFORM}")
-if(NOT _software)
-    string(LENGTH "${_receipt_value_venus_protocol_generated_sha256}" _length)
-    if(NOT _receipt_value_venus_protocol_generated_sha256 MATCHES "^[0-9a-f]+$" OR
-       NOT _length EQUAL 64)
-        message(FATAL_ERROR
-            "Invalid protocol build identity: venus_protocol_generated_sha256")
-    endif()
+string(LENGTH "${_receipt_value_venus_protocol_generated_sha256}" _length)
+if(NOT _receipt_value_venus_protocol_generated_sha256 MATCHES "^[0-9a-f]+$" OR
+   NOT _length EQUAL 64)
+    message(FATAL_ERROR
+        "Invalid protocol build identity: venus_protocol_generated_sha256")
 endif()
 foreach(_field IN ITEMS sdk_name sdk_version sdk_path compiler built_at_utc)
     if(_receipt_value_${_field} STREQUAL "")
@@ -259,10 +260,8 @@ foreach(_framework IN LISTS _gl_frameworks)
     list(APPEND _framework_binaries
         "${PREFIX}/Frameworks/${_framework}.framework/${_framework}")
 endforeach()
-if(NOT _software)
-    list(APPEND _framework_binaries
-        "${PREFIX}/Frameworks/KosmicKrisp.framework/KosmicKrisp")
-endif()
+list(APPEND _framework_binaries
+    "${PREFIX}/Frameworks/${_vulkan_provider}.framework/${_vulkan_provider}")
 set(_required
     ${_static_archives}
     ${_framework_binaries}
@@ -274,10 +273,13 @@ foreach(_framework IN LISTS _gl_frameworks)
     list(APPEND _required
         "${PREFIX}/Frameworks/${_framework}.framework/Info.plist")
 endforeach()
-if(NOT _software)
+list(APPEND _required
+    "${PREFIX}/include/vulkan/vulkan.h"
+    "${PREFIX}/Frameworks/${_vulkan_provider}.framework/Info.plist")
+if(_software)
+    list(APPEND _required "${PREFIX}/include/vulkan/vulkan_core.h")
+else()
     list(APPEND _required
-        "${PREFIX}/include/vulkan/vulkan.h"
-        "${PREFIX}/Frameworks/KosmicKrisp.framework/Info.plist"
         "${PREFIX}/Frameworks/KosmicKrisp.framework/Headers/KosmicKrisp.h"
         "${PREFIX}/Frameworks/KosmicKrisp.framework/Modules/module.modulemap")
 endif()
@@ -293,11 +295,14 @@ foreach(_archive IN LISTS _static_archives)
         RESULT_VARIABLE _archive_nm_status
         OUTPUT_VARIABLE _archive_undefined_symbols)
     get_filename_component(_archive_name "${_archive}" NAME)
-    # Venus calls KosmicKrisp's vkGetInstanceProcAddr directly and loads no
+    # Venus calls the provider's vkGetInstanceProcAddr directly and loads no
     # code at run time (venus_dynamic_loading=disabled in the platform
     # contract). libepoxy may dlopen: its Apple topic opens only the packaged
     # @rpath/MesaEGL.framework/MesaEGL and resolves GL through EGL.
-    if(_archive_name STREQUAL "libvirglrenderer.a" AND NOT _software)
+    if(_archive_name STREQUAL "libvirglrenderer.a")
+        if(_software AND _archive_undefined_symbols MATCHES "(^|\n)_kk_")
+            message(FATAL_ERROR "${_archive} references a KosmicKrisp hook")
+        endif()
         if(NOT _archive_undefined_symbols MATCHES "_vkGetInstanceProcAddr")
             message(FATAL_ERROR
                 "${_archive} does not directly reference vkGetInstanceProcAddr")
@@ -305,6 +310,24 @@ foreach(_archive IN LISTS _static_archives)
         if(_archive_undefined_symbols MATCHES "(^|\n)_(dlopen|dlsym)(\n|$)")
             message(FATAL_ERROR
                 "${_archive} contains a dynamic-loader fallback")
+        endif()
+        # KosmicKrisp bounds a guest's device memory by the pool Venus hands
+        # it and accounts for it through five more calls; a renderer built
+        # without one leaves the guest unbounded or unmeasured, and every
+        # test still passes.
+        if(NOT _software)
+            foreach(_hook IN ITEMS
+                    kk_set_device_memory_pool
+                    kk_imported_host_memory_bytes
+                    kk_resident_heap_bytes
+                    kk_freed_memory_bytes
+                    kk_release_idle_cached_memory
+                    kk_wait_for_pool_headroom)
+                if(NOT _archive_undefined_symbols MATCHES "(^|\n)_${_hook}(\n|$)")
+                    message(FATAL_ERROR
+                        "${_archive} does not call KosmicKrisp's ${_hook}")
+                endif()
+            endforeach()
         endif()
         string(REGEX REPLACE
             "[^\n]*_vkGetInstanceProcAddr[^\n]*(\n|$)" ""
@@ -417,6 +440,9 @@ function(_verify_two_level_imports _name)
             "${_name}.framework is linked in the flat namespace (no "
             "MH_TWOLEVEL)")
     endif()
+    if(_name STREQUAL "Lavapipe" AND _header MATCHES "[ \t]WEAK_DEFINES([ \t\n]|$)")
+        message(FATAL_ERROR "Lavapipe.framework has WEAK_DEFINES")
+    endif()
     execute_process(COMMAND "${_tool_nm}" -m -u "${_binary}"
         RESULT_VARIABLE _imports_status OUTPUT_VARIABLE _imports)
     if(NOT _imports_status EQUAL 0)
@@ -428,6 +454,9 @@ function(_verify_two_level_imports _name)
         if(NOT _line MATCHES
            "^[ \t]*\\(undefined\\) (weak )?external [^ \t]+ \\(from [^()]+\\)[ \t]*$")
             list(APPEND _unbound_imports "${_line}")
+        elseif(_name STREQUAL "Lavapipe" AND _line MATCHES " weak external " AND
+           NOT _line MATCHES " \\(from libSystem\\)[ \t]*$")
+            message(FATAL_ERROR "Lavapipe.framework has a weak import outside libSystem: ${_line}")
         endif()
     endforeach()
     list(LENGTH _unbound_imports _unbound_count)
@@ -540,7 +569,26 @@ foreach(_framework IN LISTS _gl_frameworks)
     _verify_two_level_imports(${_framework})
 endforeach()
 
-if(NOT _software)
+if(_software)
+    _verify_framework(Lavapipe
+        SYSTEM "CoreFoundation|CoreGraphics|Foundation|IOKit|IOSurface|Metal|QuartzCore"
+        DEPENDENCIES /usr/lib/libexpat.1.dylib)
+    _verify_two_level_imports(Lavapipe)
+    execute_process(COMMAND "${_tool_nm}" -gjU
+        "${PREFIX}/Frameworks/Lavapipe.framework/Lavapipe"
+        RESULT_VARIABLE _export_status OUTPUT_VARIABLE _exports
+        OUTPUT_STRIP_TRAILING_WHITESPACE)
+    string(REPLACE "\n" ";" _exports "${_exports}")
+    list(SORT _exports)
+    set(_expected_exports
+        _vkGetInstanceProcAddr
+        _vk_icdGetInstanceProcAddr
+        _vk_icdGetPhysicalDeviceProcAddr
+        _vk_icdNegotiateLoaderICDInterfaceVersion)
+    if(NOT _export_status EQUAL 0 OR NOT _exports STREQUAL _expected_exports)
+        message(FATAL_ERROR "Lavapipe.framework exports differ from the loader interface")
+    endif()
+else()
     set(_binary "${PREFIX}/Frameworks/KosmicKrisp.framework/KosmicKrisp")
     _verify_framework(KosmicKrisp
         SYSTEM "CoreFoundation|CoreGraphics|Foundation|Metal|QuartzCore")

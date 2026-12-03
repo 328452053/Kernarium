@@ -3,7 +3,7 @@
 Kernarium is the iOS application that runs one Linux or Android guest on the
 Darwin runtime. It targets iOS devices (also running on Apple silicon Macs in
 Designed for iPad mode from macOS 27.0 via `LSMinimumSystemVersion`) and the
-iOS Simulator, where the guest renders on the CPU for UI tests
+iOS Simulator, where the guest renders on the CPU, GL and Vulkan, for UI tests
 ([`graphics.md`](../docs/graphics.md#ios-simulator-software-renderer)). Build,
 launch, and test entry points are in
 [`testing.md`](../docs/testing.md#apple-builds-and-kernarium).
