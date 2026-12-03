@@ -24,9 +24,9 @@ legacy v3 blobs.
 `build` runs on the Mac against an installed release and needs an fsck.erofs
 that decodes Zstandard (README.md). `verify` reads the directory and, with
 `--release --fsck-erofs`, checks the I8MM inventory against the source ELFs.
-`describe` prints the descriptor
-(android/lineage-24/metadata/accepted-aot.env) that accepts the artifact, and
-`verify --accepted` checks the artifact against it.
+`describe` prints a new acceptance descriptor. For native I8MM it must
+reproduce the blob from the release with the current tools.
+`verify --accepted` checks the artifact against an existing descriptor.
 """
 
 from __future__ import annotations
@@ -34,6 +34,7 @@ from __future__ import annotations
 __import__("sys").dont_write_bytecode = True
 
 import argparse
+import filecmp
 import hashlib
 import json
 import mmap
@@ -147,15 +148,23 @@ def _no_duplicates(pairs: list) -> dict:
     return result
 
 
-def load_json(path: Path) -> dict:
+def _read_json(path: Path, digest: str | None = None) -> tuple[dict, str]:
     try:
-        value = json.loads(path.read_text(encoding="utf-8"),
+        data = path.read_bytes()
+        actual = hashlib.sha256(data).hexdigest()
+        if digest is not None and actual != digest:
+            fail(f"{path.name} differs from the artifact's digest")
+        value = json.loads(data.decode("utf-8"),
                            object_pairs_hook=_no_duplicates)
     except (OSError, ValueError) as error:
         fail(f"{path}: {error}")
     if not isinstance(value, dict):
         fail(f"{path}: not a JSON object")
-    return value
+    return value, actual
+
+
+def load_json(path: Path) -> dict:
+    return _read_json(path)[0]
 
 
 def library_list(repo: Path) -> tuple[list[str], list[str]]:
@@ -629,6 +638,18 @@ def _check_blob_file(path: Path, manifest: dict, source=None) -> None:
             check_blob_layout(blob, manifest, source)
 
 
+def _source_file(root: Path, mounts: dict[str, Path], name: str) -> Path:
+    # The generator records canonical guest paths after following image
+    # links. Do not turn a record's raw name into a host path.
+    if rewrite.follow_in_image(root, mounts, name) != name:
+        fail(f"{name!r} is not a canonical regular file of the image")
+    path = rewrite.resolve_library(root, mounts, name).resolve()
+    if not any(path.is_relative_to(directory.resolve())
+               for directory in (root, *mounts.values())):
+        fail(f"{name!r} is outside the image")
+    return path
+
+
 def _check_regular_files(artifact: Path) -> None:
     if artifact.is_symlink() or not artifact.is_dir():
         fail(f"{artifact}: not a regular directory")
@@ -661,11 +682,22 @@ def verify(artifact: Path, *, repo: Path | None = None,
     system partition. With `accepted`, it must be the one the descriptor
     names. With `generator`, the rewrite inputs must match, except for the
     rewriter itself when an accepted descriptor pins a legacy v3 blob."""
+    description, _, _ = _verify(
+        artifact, repo=repo, release=release, accepted=accepted,
+        generator=generator, fsck_erofs=fsck_erofs, sources=_sources)
+    return description
+
+
+def _verify(artifact: Path, *, repo: Path | None = None,
+            release: Path | None = None, accepted: Path | None = None,
+            generator: bool = True, fsck_erofs: Path | None = None,
+            sources: tuple[Path, dict[str, Path]] | None = None
+            ) -> tuple[dict, str, dict]:
     if fsck_erofs is not None and release is None:
         fail("--fsck-erofs requires --release")
     repo = repo or repository_root()
     _check_regular_files(artifact)
-    description = load_json(artifact / "artifact.json")
+    description, description_sha = _read_json(artifact / "artifact.json")
     if set(description) != ARTIFACT_KEYS:
         fail("artifact.json keys differ from the artifact contract")
     if description["schema"] != ARTIFACT_SCHEMA:
@@ -702,9 +734,6 @@ def verify(artifact: Path, *, repo: Path | None = None,
     if blob_path.stat().st_size != blob["bytes"] or \
             sha256_file(blob_path) != blob["sha256"]:
         fail("blob.bin differs from the artifact's digest")
-    for name, digest in files.items():
-        if sha256_file(artifact / name) != digest:
-            fail(f"{name} differs from the artifact's digest")
     magic, version, header_release = read_blob_header(blob_path)
     if magic != (LEGACY_BLOB_MAGIC if legacy else BLOB_MAGIC) or \
             version != blob["version"]:
@@ -714,11 +743,11 @@ def verify(artifact: Path, *, repo: Path | None = None,
     for key in RELEASE_KEYS:
         if header_release[key] != bound[key]:
             fail(f"blob.bin names another release than artifact.json ({key})")
-    manifest = load_json(artifact / "manifest.json")
+    manifest, _ = _read_json(artifact / "manifest.json", files["manifest.json"])
     if manifest.get("release_id") != bound["release_id"] or \
             manifest.get("blob_bytes") != blob["bytes"]:
         fail("manifest.json differs from the blob")
-    licences = load_json(artifact / "licences.json")
+    licences, _ = _read_json(artifact / "licences.json", files["licences.json"])
     if licences.get("release_id") != bound["release_id"]:
         fail("licences.json names another release")
 
@@ -752,25 +781,24 @@ def verify(artifact: Path, *, repo: Path | None = None,
                 fail(f"the artifact was not built from this release ({key})")
     if accepted is not None:
         expected = read_accepted(accepted)
-        values = accepted_values(description,
-                                 sha256_file(artifact / "artifact.json"))
+        values = accepted_values(description, description_sha)
         for key, _ in ACCEPTED_FIELDS:
             if key != ARCHIVES_KEY and expected[key] != values[key]:
                 fail(f"the artifact differs from accepted descriptor {key}")
-    if _sources is not None:
-        root, mounts = _sources
+    if sources is not None:
+        root, mounts = sources
         _check_blob_file(blob_path, manifest,
-                         lambda name: rewrite.resolve_library(root, mounts, name))
+                         lambda name: _source_file(root, mounts, name))
     elif fsck_erofs is not None and not legacy:
         with tempfile.TemporaryDirectory(prefix=".aot-source-",
                                          dir=artifact.parent) as scratch:
             root, mounts = _extract_sources(release, fsck_erofs, Path(scratch),
                                             repo, libraries["library"])
             _check_blob_file(blob_path, manifest,
-                             lambda name: rewrite.resolve_library(root, mounts, name))
+                             lambda name: _source_file(root, mounts, name))
     else:
         _check_blob_file(blob_path, manifest)
-    return description
+    return description, description_sha, manifest
 
 
 def accepted_values(description: dict, artifact_json_sha256: str,
@@ -881,6 +909,54 @@ def _extract_sources(release, fsck_erofs, work, repo, libraries):
     return image / "root", mounts
 
 
+def _rewrite_release(root, mounts, output, repo, identity, libraries, boot,
+                     jobs):
+    mount_args = [arg for guest, directory in mounts.items()
+                  for arg in ("--mount", f"{guest}={directory}")]
+    command = [sys.executable, "-B", str(repo / "tools/aot/rewrite.py"),
+               "--root", str(root), *mount_args,
+               "--release-id", identity["release_id"],
+               "--release-manifest-sha256", identity["release_manifest_sha256"],
+               "--system-partition-sha256", identity["system_partition_sha256"],
+               "--out", str(output)]
+    for path in (*libraries, *boot):
+        command += ["--library", path]
+    if jobs:
+        command += ["--jobs", str(jobs)]
+    _run(command)
+
+
+def describe(artifact: Path, *, release: Path | None = None,
+             fsck_erofs: Path | None = None, archives: str = "no",
+             repo: Path | None = None, jobs: int = 0) -> str:
+    """Issue a descriptor for a structurally verified, qualified artifact."""
+    if fsck_erofs is not None and release is None:
+        fail("--fsck-erofs requires --release")
+    repo = repo or repository_root()
+    description, digest, manifest = _verify(artifact, repo=repo,
+                                            release=release)
+    if any(unit["i8mm"]["native"]
+           for unit in manifest.get("libraries", []) if unit.get("i8mm")):
+        if release is None or fsck_erofs is None:
+            fail("describe of a native I8MM artifact requires "
+                 "--release and --fsck-erofs")
+        libraries, boot = library_list(repo)
+        with tempfile.TemporaryDirectory(prefix=".aot-qualify-",
+                                         dir=artifact.parent) as scratch:
+            work = Path(scratch)
+            root, mounts = _extract_sources(release, fsck_erofs, work, repo,
+                                            libraries)
+            output = work / "rewritten"
+            _rewrite_release(root, mounts, output, repo, description["release"],
+                             libraries, boot, jobs)
+            regenerated = output / "blob.bin"
+            if sha256_file(regenerated) != description["blob"]["sha256"] or \
+                    not filecmp.cmp(regenerated, artifact / "blob.bin",
+                                    shallow=False):
+                fail("blob.bin differs from the blob regenerated from --release")
+    return render_accepted(description, digest, archives)
+
+
 def build(release: Path, fsck_erofs: Path, out: Path, *,
           repo: Path | None = None, jobs: int = 0) -> dict:
     """Build the artifact of an installed release into `out` (which must not
@@ -890,28 +966,13 @@ def build(release: Path, fsck_erofs: Path, out: Path, *,
         fail(f"{out} exists")
     identity = release_identity(release)
     libraries, boot = library_list(repo)
-    tools = repo / "tools/aot"
-    python = sys.executable
     out.parent.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix=f".{out.name}.", dir=out.parent))
     try:
         root, mounts = _extract_sources(release, fsck_erofs, work, repo, libraries)
-        mount_args = [arg for guest, directory in mounts.items()
-                      for arg in ("--mount", f"{guest}={directory}")]
         rewritten = work / "rewritten"
-        command = [python, "-B", str(tools / "rewrite.py"),
-                   "--root", str(root), *mount_args,
-                   "--release-id", identity["release_id"],
-                   "--release-manifest-sha256",
-                   identity["release_manifest_sha256"],
-                   "--system-partition-sha256",
-                   identity["system_partition_sha256"],
-                   "--out", str(rewritten)]
-        for path in (*libraries, *boot):
-            command += ["--library", path]
-        if jobs:
-            command += ["--jobs", str(jobs)]
-        _run(command)
+        _rewrite_release(root, mounts, rewritten, repo, identity, libraries,
+                         boot, jobs)
         staging = work / "artifact"
         staging.mkdir()
         for name in ("blob.bin", "licences.json", "manifest.json"):
@@ -972,6 +1033,9 @@ def main(argv: list[str] | None = None) -> int:
     verify_parser.add_argument("--no-generator", action="store_true")
     describe_parser = commands.add_parser("describe")
     describe_parser.add_argument("--artifact", type=Path, required=True)
+    describe_parser.add_argument("--release", type=Path)
+    describe_parser.add_argument("--fsck-erofs", type=Path)
+    describe_parser.add_argument("--jobs", type=int, default=0)
     describe_parser.add_argument("--archives", choices=ARCHIVE_STATES,
                                  default="no", help="whether the archive "
                                  "configurations may carry the component")
@@ -1002,11 +1066,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"AOT artifact of {description['release']['release_id']} "
                   "verified")
         elif arguments.command == "describe":
-            artifact = arguments.artifact.resolve()
-            description = verify(artifact)
-            sys.stdout.write(render_accepted(
-                description, sha256_file(artifact / "artifact.json"),
-                arguments.archives))
+            sys.stdout.write(describe(
+                arguments.artifact.resolve(), release=arguments.release,
+                fsck_erofs=arguments.fsck_erofs, archives=arguments.archives,
+                jobs=arguments.jobs))
         else:
             root = arguments.destination_root or repo / ".build/android/aot"
             destination = install(arguments.artifact.resolve(),
