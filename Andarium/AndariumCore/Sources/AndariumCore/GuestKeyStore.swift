@@ -593,8 +593,9 @@ struct GuestKeyStore: Sendable {
             if try !present(existing?.pin) { replaced.append(.pin) }
             if options.passcodeSet, !codeHere || options.codeFileUnreadable { replaced.append(.code) }
         }
-        // T26: a device without a passcode makes no `code` key, and keeps none here.
-        let codeNeedsPasscode = !options.passcodeSet && !codeHere
+        // T26: a device without a passcode makes no `code` key; the role needs repair when the
+        // key is absent here or its file cannot be opened, and only a passcode makes it.
+        let codeNeedsPasscode = !options.passcodeSet && (!codeHere || options.codeFileUnreadable)
         let repair = options.repairSealedFile && !replaced.contains(.seal) && existing?.seal != nil
         if replaced.isEmpty && !repair {
             return KeyStoreResealOutcome(

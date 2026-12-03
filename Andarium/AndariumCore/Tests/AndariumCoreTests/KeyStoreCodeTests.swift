@@ -593,6 +593,24 @@ private func unlock(_ directory: URL) throws {
         #expect(try disk.store.viewCode() == .code(disk.code))
     }
 
+    @Test func aCodeKeyThatIsHereWhoseFileCannotBeOpenedIsT26WhereNoPasscodeCanRepairIt() async throws {
+        let disk = try await movedDisk()
+        defer { disk.world.cleanUp() }
+        // The code key is here (the chip kept it), its file is not a code file, and there is no passcode.
+        _ = try disk.store.reseal(code: disk.code, options: KeyStoreResealOptions(passcodeSet: true))
+        try Data(count: 120).write(to: disk.codeFile)
+        let before = disk.state
+        let outcome = try disk.store.reseal(
+            code: disk.code, options: KeyStoreResealOptions(codeFileUnreadable: true, passcodeSet: false))
+        #expect(outcome.replaced.isEmpty && outcome.codeNeedsPasscode)
+        #expect(disk.state == before)
+        // With a passcode the same entry repairs it, and nothing is asked for afterwards.
+        let repaired = try disk.store.reseal(code: disk.code, options: KeyStoreResealOptions(codeFileUnreadable: true))
+        #expect(repaired.replaced == [.code] && !repaired.codeNeedsPasscode)
+        try disk.store.lock()
+        #expect(try disk.store.viewCode() == .code(disk.code))
+    }
+
     @Test func aReSealWithoutAPasscodeThatHasNothingToReplaceButTheCodeWritesNothing() async throws {
         let disk = try await movedDisk()
         defer { disk.world.cleanUp() }
