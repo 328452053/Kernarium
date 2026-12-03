@@ -162,6 +162,14 @@ struct KeyStoreJournal: Codable, Equatable, Sendable {
         return try encoder.encode(self)
     }
 
+    /// Nothing is listed twice, and nothing the attempt creates is also
+    /// something it uses or gives up, or is used and given up at once.
+    var objectsAreDisjoint: Bool {
+        let owned = Set(self.owned), refs = Set(self.refs), retire = Set(self.retire)
+        return owned.count == self.owned.count && refs.count == self.refs.count && retire.count == self.retire.count
+            && owned.isDisjoint(with: refs) && owned.isDisjoint(with: retire) && refs.isDisjoint(with: retire)
+    }
+
     static func decode(_ data: Data) -> KeyStoreJournal? {
         guard let journal = try? JSONDecoder().decode(KeyStoreJournal.self, from: data), journal.schema == 1,
             journal.id.range(of: "^[0-9a-f]{16}$", options: .regularExpression) != nil

@@ -146,6 +146,36 @@ final class CountingEntropy: @unchecked Sendable {
     }
 }
 
+/// Randomness that answers the draws of one length from `answers` first, one
+/// after the other (the last again and again when `repeating`), and counts on
+/// from a seed for everything else: a test that makes a draw collide.
+final class ScriptedEntropy: @unchecked Sendable {
+    private let lock = NSLock()
+    private var answers: [Data]
+    private let length: Int
+    private let repeating: Bool
+    private let counting: KeyStoreEntropy
+
+    init(length: Int, answers: [Data], repeating: Bool = false, seed: UInt8 = 5) {
+        self.length = length
+        self.answers = answers
+        self.repeating = repeating
+        counting = CountingEntropy(seed: seed).entropy
+    }
+
+    var entropy: KeyStoreEntropy {
+        KeyStoreEntropy { [self] count in
+            lock.lock()
+            defer { lock.unlock() }
+            if count == length, let first = answers.first {
+                if !repeating || answers.count > 1 { answers.removeFirst() }
+                return first
+            }
+            return counting.bytes(count)
+        }
+    }
+}
+
 /// The file and chip calls of one run, numbered from 1 in the order they are
 /// made: each call that changes a file or a key keeps a copy of the guest's
 /// folder and of the chip's keys from before it (an APFS clone, so cheap),

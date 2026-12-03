@@ -187,7 +187,10 @@ struct GuestKeyStore: Sendable {
         }
     }
 
-    private func writeJournal(_ journal: KeyStoreJournal) throws {
+    /// A journal that owns something it also refers to or retires would have
+    /// recovery delete a live object: it is never published.
+    func writeJournal(_ journal: KeyStoreJournal) throws {
+        guard journal.objectsAreDisjoint else { throw KeyStoreError.damaged(KeyStoreName.journalFile) }
         try replace(journal.encoded(), KeyStoreName.journalFile, op: journal.id)
     }
 
@@ -199,6 +202,19 @@ struct GuestKeyStore: Sendable {
     // MARK: Names and keys
 
     private func randomHex(_ bytes: Int) -> String { KeyStoreHex.encode(entropy.bytes(bytes)) }
+
+    /// A file name that nothing holds: not in `taken`, which is the folder's
+    /// files and every name the generation refers to. A draw that is taken is
+    /// drawn again, so the names a journal owns are never ones it refers to or
+    /// retires. The chosen name joins `taken`.
+    private func freshFileName(taken: inout Set<String>, _ name: (String) -> String) throws -> String {
+        var last = ""
+        for _ in 0..<16 {
+            last = name(randomHex(4))
+            if taken.insert(last).inserted { return last }
+        }
+        throw KeyStoreError.exists(last)
+    }
 
     private func publicKeyDigest(_ publicKey: Data) -> String {
         KeyStoreHex.encode(Data(SHA256.hash(data: publicKey)))
@@ -523,13 +539,17 @@ struct GuestKeyStore: Sendable {
         let sealKeyID = newKey(.seal)?.keyID ?? base.seal.map { Self.keyID(ofTag: $0.tag) }
         var newSealedName: String?
         var newCodeName: String?
+        var taken = Set(try listedFolder())
+        taken.formUnion([opened.name, base.sealedFile, base.codeFile, base.recoveryFile].compactMap { $0 })
         if replaced.contains(.seal) || repair, let sealKeyID {
-            newSealedName = KeyStoreName.sealedFile(
-                storeTag: tag, generation: generation, keyID: sealKeyID, fileID: randomHex(4))
+            newSealedName = try freshFileName(taken: &taken) {
+                KeyStoreName.sealedFile(storeTag: tag, generation: generation, keyID: sealKeyID, fileID: $0)
+            }
         }
         if let codeKey = newKey(.code) {
-            newCodeName = KeyStoreName.codeFile(
-                storeTag: tag, generation: generation, keyID: codeKey.keyID, fileID: randomHex(4))
+            newCodeName = try freshFileName(taken: &taken) {
+                KeyStoreName.codeFile(storeTag: tag, generation: generation, keyID: codeKey.keyID, fileID: $0)
+            }
         }
         var retire: [KeyStoreJournal.Object] = []
         if newSealedName != nil, let old = base.sealedFile { retire.append(.file(old)) }

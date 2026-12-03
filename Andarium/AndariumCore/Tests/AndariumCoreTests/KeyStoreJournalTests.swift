@@ -858,6 +858,102 @@ private func lockRow(_ done: [KeyStoreKills.Call]) -> String {
         #expect(try #require(entry.sealedFile).contains("-\(keyID)-"))
     }
 
+    /// The eight hex digits of a key file's name before its extension.
+    private func fileID(of name: String) throws -> Data {
+        let digits = try #require(name.split(separator: ".").first?.split(separator: "-").last)
+        return try #require(KeyStoreHex.decode(String(digits)))
+    }
+
+    /// A repair keeps the seal key's id, so the name differs from the old one
+    /// by the file id alone: a draw that is the current id draws again.
+    @Test func aRepairWhoseDrawnFileIDIsTheCurrentOneDrawsAgain() async throws {
+        let (world, code, master, before) = try await damaged()
+        defer { world.cleanUp() }
+        let current = try fileID(of: try #require(before.sealedFile))
+        var store = world.plainStore()
+        store.entropy = ScriptedEntropy(length: 4, answers: [current]).entropy
+        let outcome = try store.reseal(code: code, options: KeyStoreResealOptions(repairSealedFile: true))
+        #expect(outcome.repairedSealedFile && outcome.cleanupPending == false)
+        let entry = try #require(readIndex(world.directory)?.generations.first)
+        #expect(entry.sealedFile != before.sealedFile)
+        #expect(names(world.directory).contains(try #require(entry.sealedFile)))
+        #expect(!names(world.directory).contains(try #require(before.sealedFile)))
+        #expect(try masterKey(world.directory, world.chip) == master)
+        #expect(!names(world.directory).contains(KeyStoreName.journalFile))
+    }
+
+    /// A file already in the folder under the drawn name is not made over, and
+    /// not deleted by the rollback of an attempt that never owned it.
+    @Test func aRepairWhoseDrawnNameIsAFileInTheFolderLeavesThatFileAlone() async throws {
+        let (world, code, _, before) = try await damaged()
+        defer { world.cleanUp() }
+        let sealed = try #require(before.sealedFile)
+        let stray = String(sealed.dropLast("00000000.sealed".count)) + "0badf00d.sealed"
+        let strayURL = world.directory.appendingPathComponent(stray)
+        try Data("not ours".utf8).write(to: strayURL)
+        var store = world.plainStore()
+        store.entropy = ScriptedEntropy(length: 4, answers: [try #require(KeyStoreHex.decode("0badf00d"))]).entropy
+        let outcome = try store.reseal(code: code, options: KeyStoreResealOptions(repairSealedFile: true))
+        #expect(outcome.repairedSealedFile)
+        #expect(try Data(contentsOf: strayURL) == Data("not ours".utf8))
+        #expect(readIndex(world.directory)?.generations.first?.sealedFile != stray)
+    }
+
+    /// Where every draw is taken the repair stops before it writes anything.
+    @Test func aRepairThatCanOnlyDrawTheCurrentNameChangesNothing() async throws {
+        let (world, code, _, before) = try await damaged()
+        defer { world.cleanUp() }
+        let current = try fileID(of: try #require(before.sealedFile))
+        var store = world.plainStore()
+        store.entropy = ScriptedEntropy(length: 4, answers: [current], repeating: true).entropy
+        let old = KeyStoreSnapshotState(directory: world.directory, chip: world.chip)
+        #expect(throws: KeyStoreError.exists(try #require(before.sealedFile))) {
+            try store.reseal(code: code, options: KeyStoreResealOptions(repairSealedFile: true))
+        }
+        #expect(KeyStoreSnapshotState(directory: world.directory, chip: world.chip) == old)
+    }
+
+    /// The index's name is taken even where its file is gone from the folder.
+    @Test func aRepairOfAMissingSealedFileDoesNotDrawTheNameTheIndexStillHolds() async throws {
+        let (world, code, master, before) = try await damaged()
+        defer { world.cleanUp() }
+        let missing = try #require(before.sealedFile)
+        try FileManager.default.removeItem(at: world.directory.appendingPathComponent(missing))
+        var store = world.plainStore()
+        store.entropy = ScriptedEntropy(length: 4, answers: [try fileID(of: missing)]).entropy
+        let outcome = try store.reseal(code: code, options: KeyStoreResealOptions(repairSealedFile: true))
+        #expect(outcome.repairedSealedFile)
+        let entry = try #require(readIndex(world.directory)?.generations.first)
+        #expect(entry.sealedFile != missing)
+        #expect(names(world.directory).contains(try #require(entry.sealedFile)))
+        #expect(try masterKey(world.directory, world.chip) == master)
+    }
+
+    /// A journal that owns what it refers to or retires is never published.
+    @Test func aJournalThatOwnsWhatItRefersToOrRetiresIsNotPublished() async throws {
+        let (world, _, _, before) = try await damaged()
+        defer { world.cleanUp() }
+        let live = KeyStoreJournal.Object.file(try #require(before.sealedFile))
+        let store = try #require(KeyStoreName.storeID(Data(count: 16)))
+        func journal(owned: [KeyStoreJournal.Object], refs: [KeyStoreJournal.Object], retire: [KeyStoreJournal.Object])
+            -> KeyStoreJournal
+        {
+            KeyStoreJournal(
+                op: .reseal, id: "0123456789abcdef", store: store, generation: 1, owned: owned, refs: refs, retire: retire)
+        }
+        let other = KeyStoreJournal.Object.file("keystore-0000000000000000-g1-other.sealed")
+        #expect(journal(owned: [other], refs: [live], retire: [.chipKey("a")]).objectsAreDisjoint)
+        #expect(!journal(owned: [live], refs: [live], retire: []).objectsAreDisjoint)
+        #expect(!journal(owned: [live], refs: [], retire: [live]).objectsAreDisjoint)
+        #expect(!journal(owned: [], refs: [live], retire: [live]).objectsAreDisjoint)
+        #expect(!journal(owned: [other, other], refs: [], retire: []).objectsAreDisjoint)
+        let old = KeyStoreSnapshotState(directory: world.directory, chip: world.chip)
+        #expect(throws: KeyStoreError.damaged(KeyStoreName.journalFile)) {
+            try world.plainStore().writeJournal(journal(owned: [live], refs: [live], retire: []))
+        }
+        #expect(KeyStoreSnapshotState(directory: world.directory, chip: world.chip) == old)
+    }
+
     @Test func everyKillOfTheRepairLeavesTheOldDiskOrTheRepairedOne() async throws {
         let (world, code, master, _) = try await damaged()
         defer { world.cleanUp() }
