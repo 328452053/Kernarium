@@ -1340,6 +1340,12 @@ public:
 		return ::uml::runtime::current_context() == &runtime_;
 	}
 
+	[[nodiscard]] bool guest_boot_completed() const noexcept
+	{
+		return boot_signal_ready_.load(std::memory_order_acquire) &&
+			guest_running() && ::uml::runtime::console_boot_completed();
+	}
+
 	[[nodiscard]] ::uml::runtime::ExecutionEngine
 	execution_engine() const noexcept
 	{
@@ -1556,9 +1562,11 @@ private:
 		explicit RunEndRecorder(Emulator &emulator) noexcept
 			: emulator_{emulator}
 		{
+			emulator_.boot_signal_ready_.store(true, std::memory_order_release);
 		}
 		~RunEndRecorder()
 		{
+			emulator_.boot_signal_ready_.store(false, std::memory_order_release);
 			{
 				const LifecycleLock lock{emulator_};
 				(void)::uml::runtime::release_guest_file_locks(true);
@@ -1863,6 +1871,7 @@ private:
 	/* Set where a run is refused for want of memory before its kernel starts,
 	 * and cleared when the next run of the handle begins. */
 	std::atomic_bool start_refused_for_memory_{false};
+	std::atomic_bool boot_signal_ready_{false};
 
 	/* The result of a run refused for want of memory before its kernel
 	 * started, with the mark that says so: the same number also comes from a
@@ -1898,6 +1907,11 @@ bool start_refused_for_memory(const uml_emulator *emulator) noexcept
 {
 	return emulator != nullptr &&
 		emulator->implementation.start_refused_for_memory();
+}
+
+bool guest_boot_completed(const uml_emulator *emulator) noexcept
+{
+	return emulator != nullptr && emulator->implementation.guest_boot_completed();
 }
 
 } // namespace uml::emulator
