@@ -10609,7 +10609,7 @@ def verify_default_wallpaper(android_root: Path) -> None:
 
 
 def verify_overlay_sepolicy(android_root: Path) -> None:
-    """The overlay's sepolicy sources keep core domains off vendor-owned properties."""
+    """The overlay checker enforces property ownership, namespaces, and init access."""
     tool = android_root / "tools/check-overlay-sepolicy.py"
     overlay = android_root / "overlay"
     subprocess.run([str(tool), "--overlay", str(overlay)], check=True)
@@ -10645,6 +10645,25 @@ def verify_overlay_sepolicy(android_root: Path) -> None:
         )
         if result.returncode == 0 or "system_server may be a core domain" not in result.stderr:
             fail("the overlay sepolicy check accepted an allow rule of a core domain")
+        bad.unlink()
+        (copy / "sepolicy/odm").mkdir(exist_ok=True)
+        for partition in ("vendor", "odm"):
+            contexts = copy / "sepolicy" / partition / "property_contexts"
+            good_contexts = contexts.read_text() if contexts.exists() else ""
+            for line, needle in (
+                ("ro.vendor.kernarium.probe u:object_r:kernarium_probe_prop:s0 exact bool",
+                 "context type kernarium_probe_prop must start with vendor_ or odm_"),
+                ("kernarium.probe u:object_r:odm_kernarium_probe_prop:s0 exact bool",
+                 "property name must start with one of"),
+            ):
+                contexts.write_text(f"{good_contexts}\n{line}\n")
+                result = subprocess.run(
+                    [str(tool), "--overlay", str(copy)], capture_output=True, text=True
+                )
+                if result.returncode != 1 or needle not in result.stderr:
+                    fail(f"the overlay sepolicy check did not reject {partition} property {line!r}: "
+                         f"{result.stderr!r}")
+            contexts.write_text(good_contexts)
         # A property that a product init trigger names must be readable by vendor_init.
         system_ext = copy / "sepolicy/system_ext/private"
         good = (system_ext / "adb_host_prop.te").read_text()
@@ -10652,7 +10671,6 @@ def verify_overlay_sepolicy(android_root: Path) -> None:
             (good.replace("system_public_prop(", "system_internal_prop("), "system_internal_prop"),
             (good.replace("get_prop(vendor_init, kernarium_adb_host_prop)", ""), "lacks get_prop(vendor_init"),
         ):
-            bad.unlink(missing_ok=True)
             (system_ext / "adb_host_prop.te").write_text(broken)
             result = subprocess.run(
                 [str(tool), "--overlay", str(copy)], capture_output=True, text=True
