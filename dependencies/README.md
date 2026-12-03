@@ -91,9 +91,9 @@ duplicate frameworks, or flat-namespace / undefined-library imports
 
 The virglrenderer series and guest Mesa series under `tools/rootfs/vulkan/`
 form one compatibility epoch: changing either invalidates both the prefix and
-the Vulkan rootfs receipt (not a formal Khronos conformance claim). A
-virglrenderer series change opens no new epoch for the receipt when the device
-and macOS products are proven identical to those built without it in
+the Vulkan rootfs receipt (not a formal Khronos conformance claim). A Mesa or
+virglrenderer series change opens no new epoch for the receipt when the
+device and macOS products are proven identical to those built without it in
 everything that is loaded or run (code, data, symbols and embedded
 frameworks); debug information and the build tools' own unordered or
 timestamped resource outputs are outside that comparison.
