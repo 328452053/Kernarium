@@ -28,6 +28,7 @@ import asm as A  # noqa: E402
 import elf64  # noqa: E402
 import fixture  # noqa: E402
 import rewrite  # noqa: E402
+from test_aot_i8mm import I8MMTests as I8MMTests  # noqa: E402
 
 # The release the blobs are built for: the header carries both digests.
 RELEASE = {"manifest_sha256": "ab" * 32, "system_sha256": "cd" * 32}
