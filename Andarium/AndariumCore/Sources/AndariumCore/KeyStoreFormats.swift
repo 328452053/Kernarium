@@ -68,9 +68,14 @@ enum KeyStoreName {
         "\(bundleID).keystore.\(store).g\(generation).\(role.rawValue).\(keyID)"
     }
 
+    /// What every chip key of this app's key stores starts with.
+    static func chipPrefix(bundleID: String) -> String {
+        "\(bundleID).keystore."
+    }
+
     /// What every chip key of a store starts with, and so what an erase lists.
     static func chipPrefix(bundleID: String, store: String) -> String {
-        "\(bundleID).keystore.\(store)."
+        "\(chipPrefix(bundleID: bundleID))\(store)."
     }
 
     /// What a key file's name says: the store's tag (16 hex digits), the

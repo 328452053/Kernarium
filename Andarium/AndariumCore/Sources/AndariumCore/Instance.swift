@@ -687,10 +687,13 @@ public struct InstanceFiles: Sendable {
     ///
     /// A key store's erase keeps its own journal (`keepingKeyStoreJournal`):
     /// it records what is left to do and is the last thing the erase deletes.
+    /// The journal is the entry its own path reaches; any other spelling of its
+    /// name is a file of its own, which a guarded folder would still hold.
     public func removeAll(keepingKeyStoreJournal: Bool = false) throws {
+        let entries = try listedEntries()
+        let journal = keepingKeyStoreJournal ? try keyStoreJournalEntry(among: entries) : nil
         var doomed: [URL] = []
-        for entry in try listedEntries()
-        where Self.isEraseTarget(entry) && !(keepingKeyStoreJournal && Self.isKeyStoreJournal(entry)) {
+        for entry in entries where Self.isEraseTarget(entry) && entry != journal {
             doomed.append(directory.appendingPathComponent(entry))
         }
         // The record of the walk the guest owes (`PartialSweepLedger`) is the
@@ -699,6 +702,21 @@ public struct InstanceFiles: Sendable {
         doomed.append(firstBoot)
         doomed.append(directory.appendingPathComponent(Self.textMessageNotice))
         try removeAbsentOrFail(doomed)
+    }
+
+    /// The listed entry that the journal's own path reaches: the name itself, or
+    /// on a volume that does not tell letter cases apart, the one spelling the
+    /// listing shows for a path that is there. nil when the path reaches none.
+    private func keyStoreJournalEntry(among entries: [String]) throws -> String? {
+        let spellings = entries.filter(Self.isKeyStoreJournal)
+        if spellings.contains(KeyStoreName.journalFile) { return KeyStoreName.journalFile }
+        guard let spelling = spellings.first else { return nil }
+        do {
+            _ = try io.inspect(directory.appendingPathComponent(KeyStoreName.journalFile))
+            return spelling
+        } catch where Self.isNoSuchFile(error) {
+            return nil
+        }
     }
 
     /// The first release's disk and its partial copy, as the folder lists

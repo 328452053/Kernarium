@@ -231,4 +231,90 @@ struct KeyStoreRecordTests {
         try files.removeAll()
         #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
     }
+
+    // MARK: The journal's own entry
+
+    /// Every call of a closure that cannot be told apart from another: what an erase removes.
+    private final class Removals: @unchecked Sendable {
+        private let lock = NSLock()
+        private var names: [String] = []
+        func add(_ name: String) { lock.lock(); names.append(name); lock.unlock() }
+        var all: [String] { lock.lock(); defer { lock.unlock() }; return names }
+    }
+
+    private func listing(
+        _ entries: [String], in base: URL, removals: Removals,
+        inspect: (@Sendable (URL) throws -> FileFacts)? = nil
+    ) -> InstanceFiles {
+        var io = SnapshotFileOperations.live
+        io.list = { _ in entries }
+        if let inspect { io.inspect = inspect }
+        io.remove = { removals.add($0.lastPathComponent) }
+        return InstanceFiles(directory: base, io: io)
+    }
+
+    @Test func anEraseThatKeepsItsJournalRemovesAnotherSpellingOfItsName() throws {
+        let (_, base, _) = try lockedGuest()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let removals = Removals()
+        let files = listing(["keystore-journal.json", "KeyStore-Journal.json", "instance.json"], in: base, removals: removals)
+        try files.removeAll(keepingKeyStoreJournal: true)
+        #expect(removals.all.contains("KeyStore-Journal.json"))
+        #expect(removals.all.contains("instance.json"))
+        #expect(!removals.all.contains("keystore-journal.json"))
+    }
+
+    /// A volume that does not tell letter cases apart lists the one spelling the path reaches.
+    @Test func anEraseThatKeepsItsJournalKeepsTheOneSpellingItsPathReaches() throws {
+        let (_, base, _) = try lockedGuest()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let removals = Removals()
+        try Data("x".utf8).write(to: base.appendingPathComponent("keystore-journal.json"))
+        let files = listing(["Keystore-Journal.json"], in: base, removals: removals)
+        try files.removeAll(keepingKeyStoreJournal: true)
+        #expect(!removals.all.contains("Keystore-Journal.json"))
+    }
+
+    @Test func anEraseThatKeepsItsJournalRemovesASpellingTheJournalsPathDoesNotReach() throws {
+        let (_, base, _) = try lockedGuest()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let removals = Removals()
+        let files = listing(["Keystore-Journal.json"], in: base, removals: removals)
+        try files.removeAll(keepingKeyStoreJournal: true)
+        #expect(removals.all.contains("Keystore-Journal.json"))
+    }
+
+    /// An entry whose path cannot be looked up is not known to be another file: nothing is removed.
+    @Test func anEraseThatCannotLookUpItsJournalsPathRemovesNothing() throws {
+        let (_, base, _) = try lockedGuest()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let removals = Removals()
+        let files = listing(["Keystore-Journal.json", "instance.json"], in: base, removals: removals) { _ in
+            throw POSIXError(.EIO)
+        }
+        #expect(throws: POSIXError.self) { try files.removeAll(keepingKeyStoreJournal: true) }
+        #expect(removals.all.isEmpty)
+    }
+
+    /// The device's volume lists both spellings as two files.
+    @Test(.enabled(if: caseSensitiveBase != nil))
+    func anEraseOnAVolumeThatTellsCasesApartLeavesOnlyTheJournal() throws {
+        let base = try #require(Self.caseSensitiveBase).appendingPathComponent("journal-cases-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        for name in ["keystore-journal.json", "KeyStore-Journal.JSON"] {
+            try Data("x".utf8).write(to: base.appendingPathComponent(name))
+        }
+        try InstanceFiles(directory: base).removeAll(keepingKeyStoreJournal: true)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: base.path) == ["keystore-journal.json"])
+    }
+
+    private static let caseSensitiveBase: URL? = {
+        let candidates = [ProcessInfo.processInfo.environment["ANDARIUM_CASE_SENSITIVE_DIRECTORY"]
+            .map { URL(fileURLWithPath: $0, isDirectory: true) }, FileManager.default.temporaryDirectory]
+        return candidates.compactMap { $0 }.first {
+            (try? $0.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey]))?
+                .volumeSupportsCaseSensitiveNames == true
+        }
+    }()
 }

@@ -1171,9 +1171,11 @@ private func lockRow(_ done: [KeyStoreKills.Call]) -> String {
     func aReadThatFailsBeforeTheJournalStopsEraseWithNothingChanged(_ name: String) async throws {
         let (world, _, _, _) = try await busyWorld()
         defer { world.cleanUp() }
-        // A journal that is pending is one more thing the erase reads.
-        let pendingJournal = KeyStoreJournal(op: .erase, id: "0123456789abcdef", store: nil, generation: 0, stores: [])
-        try pendingJournal.encoded().write(to: world.directory.appendingPathComponent(KeyStoreName.journalFile))
+        // A journal that is pending is read first, and is resumed whatever else cannot be read.
+        if name == KeyStoreName.journalFile {
+            let pendingJournal = KeyStoreJournal(op: .erase, id: "0123456789abcdef", store: nil, generation: 0, stores: [])
+            try pendingJournal.encoded().write(to: world.directory.appendingPathComponent(KeyStoreName.journalFile))
+        }
         let old = KeyStoreSnapshotState(directory: world.directory, chip: world.chip)
         var store = world.plainStore()
         store.io.read = { url, count in
@@ -1217,6 +1219,87 @@ private func lockRow(_ done: [KeyStoreKills.Call]) -> String {
         try world.store.erase()
         #expect(!names(world.directory).contains(KeyStoreName.journalFile))
         #expect(Set(world.chip.tags) == Set(others))
+    }
+
+    /// A pending erase is read before anything else, so nothing that cannot be
+    /// read keeps it from going on: it holds the whole inventory.
+    @Test func aPendingEraseIsResumedWhateverElseCannotBeRead() async throws {
+        let (world, store, _, others) = try await busyWorld()
+        defer { world.cleanUp() }
+        let pending = KeyStoreJournal(op: .erase, id: "0123456789abcdef", store: nil, generation: 0, stores: [store])
+        try pending.encoded().write(to: world.directory.appendingPathComponent(KeyStoreName.journalFile))
+        var unreadable = world.plainStore()
+        unreadable.io.read = { url, count in
+            if [KeyStoreName.indexFile, InstanceFiles.stateFile].contains(url.lastPathComponent) { throw POSIXError(.EIO) }
+            return try SnapshotFileOperations.live.read(url, count)
+        }
+        try unreadable.erase()
+        #expect(Set(world.chip.tags) == Set(others))
+        #expect(!names(world.directory).contains(KeyStoreName.journalFile))
+        #expect(!names(world.directory).contains(KeyStoreName.indexFile))
+        #expect(!names(world.directory).contains(InstanceFiles.stateFile))
+    }
+
+    /// What is left once an erase has deleted the folder's files and not yet the keys:
+    /// the journal, which says whose keys, and nothing else.
+    private func leaving(onlyTheJournal world: KeyStoreWorld, text: String) throws -> URL {
+        let journal = world.directory.appendingPathComponent(KeyStoreName.journalFile)
+        for name in names(world.directory) { try FileManager.default.removeItem(at: world.directory.appendingPathComponent(name)) }
+        try Data(text.utf8).write(to: journal)
+        return journal
+    }
+
+    /// A journal that cannot be read may be the only record of whose keys are left. It is
+    /// not replaced by an inventory made of what remains unless that inventory covers
+    /// every key the chip holds for this app's key stores.
+    @Test func anUnrecognizedJournalStaysWhenTheChipHoldsKeysThatNothingNamesAnyMore() async throws {
+        let (world, _) = try await lockedWorld()
+        defer { world.cleanUp() }
+        let journal = try leaving(onlyTheJournal: world, text: "{ not a journal")
+        #expect(!world.chip.tags.isEmpty)
+        let old = KeyStoreSnapshotState(directory: world.directory, chip: world.chip)
+        #expect(throws: KeyStoreError.journalUnreadable) { try world.plainStore().erase() }
+        #expect(KeyStoreSnapshotState(directory: world.directory, chip: world.chip) == old)
+        #expect(try Data(contentsOf: journal) == Data("{ not a journal".utf8))
+    }
+
+    @Test func anUnrecognizedJournalOverAFolderThatStillNamesTheStoreIsReplacedAndTheEraseGoesOn() async throws {
+        let (world, _) = try await lockedWorld()
+        defer { world.cleanUp() }
+        try Data("{ not a journal".utf8).write(to: world.directory.appendingPathComponent(KeyStoreName.journalFile))
+        try world.plainStore().erase()
+        #expect(world.chip.tags.isEmpty)
+        #expect(!names(world.directory).contains(KeyStoreName.journalFile))
+        #expect(!names(world.directory).contains { $0.hasPrefix("keystore") })
+    }
+
+    @Test func anUnrecognizedJournalWithNothingLeftForItToNameIsRemoved() async throws {
+        let (world, _) = try await lockedWorld()
+        defer { world.cleanUp() }
+        for tag in world.chip.tags { try world.chip.deleteKey(tag: tag) }
+        _ = try leaving(onlyTheJournal: world, text: "{ not a journal")
+        try world.plainStore().erase()
+        #expect(names(world.directory).isEmpty)
+    }
+
+    /// A resumed erase deletes only what the directory says lasts: a journal put in
+    /// place by a write whose flush failed is flushed first, and a flush that fails
+    /// again leaves the folder and the keys as they are.
+    @Test func aResumedEraseWhoseDirectoryFlushFailsKeepsEveryFileAndKey() async throws {
+        let (world, store, _, others) = try await busyWorld()
+        defer { world.cleanUp() }
+        let pending = KeyStoreJournal(op: .erase, id: "0123456789abcdef", store: nil, generation: 0, stores: [store])
+        try pending.encoded().write(to: world.directory.appendingPathComponent(KeyStoreName.journalFile))
+        let old = KeyStoreSnapshotState(directory: world.directory, chip: world.chip)
+        var failing = world.plainStore()
+        failing.io.flush = { _ in throw POSIXError(.EIO) }
+        #expect(throws: KeyStoreError.notDurable(KeyStoreName.journalFile)) { try failing.erase() }
+        #expect(KeyStoreSnapshotState(directory: world.directory, chip: world.chip) == old)
+        #expect(throws: KeyStoreError.notDurable(KeyStoreName.journalFile)) { try failing.recover() }
+        #expect(KeyStoreSnapshotState(directory: world.directory, chip: world.chip) == old)
+        try world.plainStore().erase()
+        #expect(Set(world.chip.tags) == Set(others))
+        #expect(!names(world.directory).contains(KeyStoreName.journalFile))
     }
 
     /// The pending journal holds the inventory: a second erase goes on from it
@@ -1528,6 +1611,76 @@ private final class CallLog: @unchecked Sendable {
         #expect(!names(world.directory).contains(oldSealed))
         #expect(!world.chip.tags.contains(oldSeal))
         #expect(!names(world.directory).contains(KeyStoreName.journalFile))
+    }
+
+    /// A retry finds the commit in place, and deletes what it retires only when its
+    /// directory flush now succeeds: the commit may not have lasted, and the old
+    /// objects are what the old index would still name.
+    @Test func aRetryWhoseDirectoryFlushFailsAgainKeepsTheRetiredObjectsAndTheJournal() async throws {
+        let options = KeyStoreResealOptions(replaceSeal: true)
+        func prepared() async throws -> (world: KeyStoreWorld, code: Data, before: KeyStoreIndex.Generation) {
+            let (world, _) = try await lockedWorld()
+            let (_, code) = try expectLocked(world.directory, world.chip)
+            let before = try #require(readIndex(world.directory)?.generations.first)
+            world.kills.reset()
+            return (world, code, before)
+        }
+        let probe = try await prepared()
+        defer { probe.world.cleanUp() }
+        _ = try probe.world.store.reseal(code: probe.code, options: options)
+        let commit = try #require(
+            directoryFlushes(probe.world.kills.calls, in: probe.world.directory)
+                .last { $0.put.path.hasSuffix("/" + KeyStoreName.indexFile) })
+
+        let (world, code, before) = try await prepared()
+        defer { world.cleanUp() }
+        let oldSealed = try #require(before.sealedFile)
+        let oldSeal = try #require(before.seal).tag
+        world.kills.fail(call: commit.number)
+        #expect(throws: KeyStoreError.notDurable(KeyStoreName.indexFile)) { try world.store.reseal(code: code, options: options) }
+        var failing = world.plainStore()
+        failing.io.flush = { _ in throw POSIXError(.EIO) }
+        #expect(throws: KeyStoreError.notDurable(KeyStoreName.indexFile)) { try failing.recover() }
+        #expect(names(world.directory).contains(KeyStoreName.journalFile))
+        #expect(names(world.directory).contains(oldSealed))
+        #expect(world.chip.tags.contains(oldSeal))
+        #expect(try world.plainStore().recover().outcome == .rolledForward)
+        #expect(!names(world.directory).contains(oldSealed))
+        #expect(!world.chip.tags.contains(oldSeal))
+    }
+
+    /// A re-seal that has just flushed its commit goes on to delete at once: the
+    /// flush a retry makes is for a commit it did not write.
+    @Test func aResealThatFlushedItsCommitDeletesWhatItRetiresWithoutFlushingAgain() async throws {
+        let (world, _) = try await lockedWorld()
+        defer { world.cleanUp() }
+        let (_, code) = try expectLocked(world.directory, world.chip)
+        world.kills.reset()
+        _ = try world.store.reseal(code: code, options: KeyStoreResealOptions(replaceSeal: true))
+        let calls = world.kills.calls
+        let commit = try #require(
+            directoryFlushes(calls, in: world.directory).last { $0.put.path.hasSuffix("/" + KeyStoreName.indexFile) })
+        #expect(calls[commit.number].name == "remove")
+    }
+
+    /// The same for a lock whose record flush failed: the journal is not deleted on
+    /// a commit that may not last.
+    @Test func aRetryWhoseDirectoryFlushFailsAgainKeepsALocksJournal() async throws {
+        let probe = try await KeyStoreWorld.make()
+        defer { probe.cleanUp() }
+        try probe.store.lock()
+        let record = try #require(
+            directoryFlushes(probe.kills.calls, in: probe.directory).last { $0.put.path.hasSuffix("/" + InstanceFiles.stateFile) })
+        let world = try await KeyStoreWorld.make()
+        defer { world.cleanUp() }
+        world.kills.fail(call: record.number)
+        #expect(throws: KeyStoreError.notDurable(InstanceFiles.stateFile)) { try world.store.lock() }
+        var failing = world.plainStore()
+        failing.io.flush = { _ in throw POSIXError(.EIO) }
+        #expect(throws: KeyStoreError.notDurable(InstanceFiles.stateFile)) { try failing.recover() }
+        #expect(names(world.directory).contains(KeyStoreName.journalFile))
+        #expect(try world.plainStore().recover().outcome == .rolledForward)
+        try expectLocked(world.directory, world.chip)
     }
 
     /// A journal whose deletion may not last is reported as pending, not as gone.

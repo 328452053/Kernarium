@@ -653,7 +653,7 @@ struct GuestKeyStore: Sendable {
             throw error
         }
         // K6, K7: the retired objects, then the journal.
-        let pending = (try? rollForward(journal)) == nil
+        let pending = (try? rollForward(journal, commitIsDurable: true)) == nil
         return KeyStoreResealOutcome(
             store: store, generation: generation, replaced: replaced, repairedSealedFile: repair,
             escrowScalar: scalar.scalar, cleanupPending: pending)
@@ -665,32 +665,56 @@ struct GuestKeyStore: Sendable {
     /// store, the journal's deletion. It never rolls back: a kill, or an error,
     /// leaves the journal and the next launch goes on.
     ///
-    /// Everything that names a store is read before the journal is written, and
-    /// only absence reads as nothing: a read or a listing that fails stops the
-    /// erase while it has changed nothing, since an inventory that is short
-    /// leaves keys behind that nothing names any more. An erase journal that
-    /// is pending is resumed, not replaced: it holds the inventory.
+    /// The journal is read first: an erase journal that is pending is resumed,
+    /// not replaced, as it holds the inventory, and nothing else is read for it.
+    /// Everything else that names a store is read before a journal is written,
+    /// and only absence reads as nothing: a read or a listing that fails stops
+    /// the erase while it has changed nothing, since an inventory that is short
+    /// leaves keys behind that nothing names any more.
     func erase() throws {
         var stores = Set<String>()
+        var unrecognized = false
+        if let data = try read(KeyStoreName.journalFile) {
+            if let journal = KeyStoreJournal.decode(data, bundleID: bundleID) {
+                if journal.op == .erase { return try finishErase(journal, resumed: true) }
+                if let store = journal.store { stores.insert(store) }
+                stores.formUnion(journal.stores)
+            } else {
+                unrecognized = true
+            }
+        }
         if let index = try readLeniently(KeyStoreName.indexFile, as: { KeyStoreIndex.decode($0, bundleID: bundleID) }) {
             stores.insert(index.store)
         }
         if let data = try files.readStateData(), let locked = (try? JSONDecoder().decode(InstanceState.self, from: data))?.keyStore {
             stores.insert(locked.store)
         }
-        if let journal = try readLeniently(KeyStoreName.journalFile, as: { KeyStoreJournal.decode($0, bundleID: bundleID) }) {
-            if journal.op == .erase { return try finishErase(journal) }
-            if let store = journal.store { stores.insert(store) }
-            stores.formUnion(journal.stores)
-        }
         // A lost index leaves the stores' ids in the headers of their files.
         for name in try listedFolder() where KeyStoreName.identity(ofFileNamed: name) != nil {
             if let data = try readHeader(name), let identity = KeyFileHeader.identity(of: data) { stores.insert(identity.store) }
         }
+        // A journal this build cannot read may hold an inventory this one lacks,
+        // since the files that name a store are gone once an erase has begun. It
+        // is replaced only where the chip holds no key of a store that is not
+        // in this one; otherwise it stays, and nothing is changed.
+        if unrecognized, try !inventoryCoversTheChip(stores) { throw KeyStoreError.journalUnreadable }
         let journal = KeyStoreJournal(
             op: .erase, id: randomHex(8), store: nil, generation: 0, stores: stores.sorted())
         try writeJournal(journal)
-        try finishErase(journal)
+        try finishErase(journal, resumed: false)
+    }
+
+    /// Whether every key this app's key store keeps in the chip is of a store in
+    /// `stores`: the one proof that an inventory made from what is left is whole.
+    private func inventoryCoversTheChip(_ stores: Set<String>) throws -> Bool {
+        let prefix = KeyStoreName.chipPrefix(bundleID: bundleID)
+        for tag in try chip.tags(withPrefix: prefix) where tag.hasPrefix(prefix) {
+            let rest = tag.dropFirst(prefix.count)
+            let store = String(rest.prefix(36))
+            guard KeyStoreName.isStoreID(store), rest.dropFirst(36).first == "." else { continue }
+            if !stores.contains(store) { return false }
+        }
+        return true
     }
 
     /// A file's content as `decode` reads it: nil when the file is not there or
@@ -710,7 +734,12 @@ struct GuestKeyStore: Sendable {
         }
     }
 
-    private func finishErase(_ journal: KeyStoreJournal) throws {
+    /// A journal that was there before this run may have been put in place by a
+    /// write whose directory flush failed: it is flushed before anything it
+    /// names is deleted, and a flush that fails again leaves the journal and
+    /// every key alone.
+    private func finishErase(_ journal: KeyStoreJournal, resumed: Bool) throws {
+        if resumed { try flushDirectory(after: KeyStoreName.journalFile) }
         // X2: every file but the journal; deleting is idempotent.
         try files.removeAll(keepingKeyStoreJournal: true)
         // X3: every chip key of each store, whatever its generation or role.
@@ -736,7 +765,7 @@ struct GuestKeyStore: Sendable {
 
     private func finish(_ journal: KeyStoreJournal) throws -> KeyStoreRecoveryReport {
         if journal.op == .erase {
-            try finishErase(journal)
+            try finishErase(journal, resumed: true)
             return KeyStoreRecoveryReport(outcome: .erased)
         }
         if try committed(journal) {
@@ -760,8 +789,15 @@ struct GuestKeyStore: Sendable {
         }
     }
 
-    /// The commit holds: the retired objects go, then the journal.
-    private func rollForward(_ journal: KeyStoreJournal) throws {
+    /// The commit holds: the retired objects go, then the journal. A commit that
+    /// a launch finds in place may be one whose directory flush failed, and what
+    /// it retires would be lost with it: unless the caller has just flushed it,
+    /// the directory is flushed first, and a flush that fails again leaves the
+    /// journal and every object alone.
+    private func rollForward(_ journal: KeyStoreJournal, commitIsDurable: Bool = false) throws {
+        if !commitIsDurable {
+            try flushDirectory(after: journal.op == .reseal ? KeyStoreName.indexFile : InstanceFiles.stateFile)
+        }
         for object in journal.retire {
             switch object.kind {
             case .file: try removeIfPresent(url(object.name))
