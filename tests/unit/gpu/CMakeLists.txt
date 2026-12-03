@@ -867,6 +867,15 @@ if(TARGET uml_gpu_service)
         INCLUDES ${_uml_gpu_device_directory} ${CMAKE_CURRENT_SOURCE_DIR}
         UNIT_DIRECTORY)
 
+    # The device as the iOS Simulator compiles it: Venus offered, and a
+    # Venus blob's scanout copied from its host mapping.
+    uml_add_gpu_unit_test(gpu-virtio-device-software-variant
+        uml_gpu_device_software_variant_tests
+        virtio_gpu_device_software_variant_tests.cpp
+        LIBRARIES uml_gpu_protocol_device_software_test_variant
+        INCLUDES ${_uml_gpu_device_directory} ${CMAKE_CURRENT_SOURCE_DIR}
+        UNIT_DIRECTORY)
+
     # A guest's suspend with a fenced command still on the host: the device
     # keeps its context, and a driver that ends resets it.
     uml_add_gpu_unit_test(gpu-device-suspend-held-fence

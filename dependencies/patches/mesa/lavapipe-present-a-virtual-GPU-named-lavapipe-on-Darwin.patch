@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 07:37:24 +0900
+Subject: [PATCH] lavapipe: present a virtual GPU named lavapipe on Darwin
+
+---
+ src/gallium/frontends/lavapipe/lvp_device.c | 16 ++++++++++++++++
+ 1 file changed, 16 insertions(+)
+
+diff --git a/src/gallium/frontends/lavapipe/lvp_device.c b/src/gallium/frontends/lavapipe/lvp_device.c
+index 6a88967a6884096872a1bc0b87745350a84d70dd..f9da39015f1f2781412b2f555ab5f98e5ea55923 100644
+--- a/src/gallium/frontends/lavapipe/lvp_device.c
++++ b/src/gallium/frontends/lavapipe/lvp_device.c
+@@ -975,7 +975,12 @@ lvp_get_properties(const struct lvp_physical_device *device, struct vk_propertie
+       .driverVersion = vk_get_driver_version(),
+       .vendorID = VK_VENDOR_ID_MESA,
+       .deviceID = 0,
++#if DETECT_OS_APPLE
++      /* On Darwin lavapipe serves virglrenderer's Venus as a virtual GPU. */
++      .deviceType = VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU,
++#else
+       .deviceType = VK_PHYSICAL_DEVICE_TYPE_CPU,
++#endif
+       .maxImageDimension1D                      = device->pscreen->caps.max_texture_2d_size,
+       .maxImageDimension2D                      = device->pscreen->caps.max_texture_2d_size,
+       .maxImageDimension3D                      = (1 << device->pscreen->caps.max_texture_3d_levels),
+@@ -1422,7 +1427,18 @@ lvp_get_properties(const struct lvp_physical_device *device, struct vk_propertie
+       snprintf(p->deviceName, sizeof(p->deviceName), "%s",
+                instance->drirc.debug.force_vk_devicename);
+    } else {
++#if DETECT_OS_APPLE
++      const char *name = device->pscreen->get_name(device->pscreen);
++      /* Guest-side checks for a software renderer look for llvmpipe. */
++      const char prefix[] = "llvmpipe";
++      if (strncmp(name, prefix, sizeof(prefix) - 1) == 0)
++         snprintf(p->deviceName, sizeof(p->deviceName), "lavapipe%s",
++                  name + sizeof(prefix) - 1);
++      else
++         snprintf(p->deviceName, sizeof(p->deviceName), "%s", name);
++#else
+       strcpy(p->deviceName, device->pscreen->get_name(device->pscreen));
++#endif
+    }
+    lvp_device_get_cache_uuid(p->pipelineCacheUUID);
+ 

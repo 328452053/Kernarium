@@ -98,8 +98,8 @@ public:
 
     [[nodiscard]] virtual VirglRenderer::Capset capset(
         std::uint32_t capsetId) const = 0;
-    /* A renderer without a Vulkan driver, as the iOS Simulator's, offers no
-     * Venus capset. */
+    /* A test can withdraw the Venus capset to cover the device's refusal of
+     * a capset it does not offer. */
     [[nodiscard]] virtual bool offersVenus() const noexcept { return true; }
     [[nodiscard]] virtual int createContext(
         std::uint32_t contextId,

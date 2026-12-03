@@ -129,6 +129,7 @@ SOFTWARE_CONTRACT = (
 )
 SOFTWARE_SOURCES = {
     "main.cpp": "int main() { return 0; }\n",
+    "lib.cpp": "int fixture_library;\n",
     SOFTWARE_CONTRACT: "field\tvalue\n",
     "hardware/share/uml-dependencies/ios-gpu-vulkan-arm64.tsv":
         "field\tvalue\n",
@@ -156,6 +157,69 @@ HARDWARE_LINK = (
     "add_executable(product main.cpp)\n"
     "target_link_libraries(product PRIVATE "
     "${CMAKE_SOURCE_DIR}/hardware/lib/libvirglrenderer.a)"
+)
+# The one target that compiles the device as the Simulator does, and its test.
+SOFTWARE_VARIANT = (
+    "add_library(uml_gpu_protocol_device_software_test_variant STATIC "
+    "lib.cpp)\n"
+    "target_compile_definitions("
+    "uml_gpu_protocol_device_software_test_variant "
+    "PRIVATE UML_GPU_SOFTWARE_RENDERER=1)"
+)
+SOFTWARE_VARIANT_TEST = (
+    "add_executable(uml_gpu_device_software_variant_tests main.cpp)\n"
+    "target_link_libraries(uml_gpu_device_software_variant_tests PRIVATE "
+    "uml_gpu_protocol_device_software_test_variant)"
+)
+SOFTWARE_VARIANT_PRODUCT = (
+    "add_executable(product main.cpp)\n"
+    "target_link_libraries(product PRIVATE "
+    "uml_gpu_protocol_device_software_test_variant)"
+)
+# lavapipe from a directory that carries no contract, and by name.
+LAVAPIPE_PATH_LINK = (
+    "add_executable(product main.cpp)\n"
+    "target_link_libraries(product PRIVATE "
+    "${CMAKE_SOURCE_DIR}/hardware/Frameworks/Lavapipe.framework/Lavapipe)"
+)
+LAVAPIPE_NAME_LINK = (
+    "add_executable(product main.cpp)\n"
+    'target_link_libraries(product PRIVATE "-framework Lavapipe")'
+)
+# The same name through the compiler driver, which expands the forwarded form
+# to the two linker arguments.
+LAVAPIPE_FORWARDED_LINK = (
+    "add_executable(product main.cpp)\n"
+    'target_link_libraries(product PRIVATE "-Wl,-framework,Lavapipe")'
+)
+# The Simulator runtime, which reaches its Vulkan provider through the static
+# renderer as the product does.
+PROVIDER_PREFIX = "Simulator Vulkan provider in a UML_APPLE_PLATFORM="
+PROVIDER_CACHE = (
+    "UML_GPU_SOFTWARE_RENDERER:INTERNAL=TRUE",
+    "UML_BUILD_KERNARIUM_RUNTIME:BOOL=ON",
+)
+PROVIDER_RENDERER = (
+    "add_library(renderer STATIC lib.cpp)\n"
+    "target_link_libraries(renderer PRIVATE "
+    "${CMAKE_SOURCE_DIR}/prefix/lib/libvirglrenderer.a "
+    "${CMAKE_SOURCE_DIR}/prefix/Frameworks/Lavapipe.framework/Lavapipe)"
+)
+PROVIDER_RUNTIME = "add_library(KernariumRuntime SHARED main.cpp)"
+PROVIDER_RUNTIME_EDGE = (
+    "target_link_libraries(KernariumRuntime PRIVATE renderer)"
+)
+PROVIDER_KOSMICKRISP = (
+    "target_link_libraries(KernariumRuntime PRIVATE "
+    "${CMAKE_SOURCE_DIR}/hardware/Frameworks/KosmicKrisp.framework/"
+    "KosmicKrisp)"
+)
+PROVIDER_KOSMICKRISP_NAME = (
+    'target_link_libraries(KernariumRuntime PRIVATE "-framework KosmicKrisp")'
+)
+PROVIDER_KOSMICKRISP_FORWARDED = (
+    'target_link_libraries(KernariumRuntime PRIVATE '
+    '"-Wl,-framework,KosmicKrisp")'
 )
 
 
@@ -606,8 +670,101 @@ def main() -> int:
                 ("UML_GPU_SOFTWARE_RENDERER:INTERNAL=TRUE",),
                 None,
             ),
+            # The one test variant may compile with it, for its own test.
+            "software-variant-macos": (
+                "macos", [SOFTWARE_VARIANT, SOFTWARE_VARIANT_TEST], (), None,
+            ),
+            "software-variant-second-macos": (
+                "macos",
+                [SOFTWARE_VARIANT, SOFTWARE_VARIANT_TEST, SOFTWARE_DEFINE],
+                (),
+                "product compiles with UML_GPU_SOFTWARE_RENDERER=1",
+            ),
+            "software-variant-product-macos": (
+                "macos",
+                [SOFTWARE_VARIANT, SOFTWARE_VARIANT_TEST,
+                 SOFTWARE_VARIANT_PRODUCT],
+                (),
+                "product depends on "
+                "uml_gpu_protocol_device_software_test_variant",
+            ),
+            # lavapipe is refused by name, whatever directory holds it.
+            "software-lavapipe-path-macos": (
+                "macos", [LAVAPIPE_PATH_LINK], (),
+                ("product links ",
+                 "/hardware/Frameworks/Lavapipe.framework/Lavapipe"),
+            ),
+            "software-lavapipe-path-ios": (
+                "ios", [LAVAPIPE_PATH_LINK], (),
+                ("product links ",
+                 "/hardware/Frameworks/Lavapipe.framework/Lavapipe"),
+            ),
+            "software-lavapipe-name-macos": (
+                "macos", [LAVAPIPE_NAME_LINK], (),
+                "product links -framework Lavapipe",
+            ),
+            "software-lavapipe-forwarded-macos": (
+                "macos", [LAVAPIPE_FORWARDED_LINK], (),
+                "product links -Wl,-framework,Lavapipe",
+            ),
         }
-        for label, (platform, body, cache, message) in software_graphs.items():
+        # The Simulator runtime's Vulkan provider is lavapipe: the rule holds
+        # for the KernariumRuntime target of a configuration that builds it.
+        provider_graphs = {
+            "provider-simulator": (
+                "ios-simulator",
+                [PROVIDER_RENDERER, PROVIDER_RUNTIME, PROVIDER_RUNTIME_EDGE],
+                PROVIDER_CACHE, None,
+            ),
+            "provider-kosmickrisp-simulator": (
+                "ios-simulator",
+                [PROVIDER_RENDERER, PROVIDER_RUNTIME, PROVIDER_RUNTIME_EDGE,
+                 PROVIDER_KOSMICKRISP],
+                PROVIDER_CACHE,
+                ("KernariumRuntime links ",
+                 "/hardware/Frameworks/KosmicKrisp.framework/KosmicKrisp"),
+            ),
+            "provider-kosmickrisp-name-simulator": (
+                "ios-simulator",
+                [PROVIDER_RENDERER, PROVIDER_RUNTIME, PROVIDER_RUNTIME_EDGE,
+                 PROVIDER_KOSMICKRISP_NAME],
+                PROVIDER_CACHE,
+                "KernariumRuntime links -framework KosmicKrisp",
+            ),
+            "provider-kosmickrisp-forwarded-simulator": (
+                "ios-simulator",
+                [PROVIDER_RENDERER, PROVIDER_RUNTIME, PROVIDER_RUNTIME_EDGE,
+                 PROVIDER_KOSMICKRISP_FORWARDED],
+                PROVIDER_CACHE,
+                "KernariumRuntime links -Wl,-framework,KosmicKrisp",
+            ),
+            "provider-no-edge-simulator": (
+                "ios-simulator", [PROVIDER_RENDERER, PROVIDER_RUNTIME],
+                PROVIDER_CACHE,
+                "KernariumRuntime does not link Lavapipe.framework/Lavapipe",
+            ),
+            "provider-no-runtime-simulator": (
+                "ios-simulator",
+                [PROVIDER_RENDERER,
+                 "add_executable(product main.cpp)\n"
+                 "target_link_libraries(product PRIVATE renderer)"],
+                PROVIDER_CACHE,
+                "there is no KernariumRuntime target",
+            ),
+            # A Simulator configuration that builds no runtime has no anchor.
+            "provider-no-runtime-build-simulator": (
+                "ios-simulator", [PROVIDER_RENDERER],
+                ("UML_GPU_SOFTWARE_RENDERER:INTERNAL=TRUE",), None,
+            ),
+        }
+        software_rows = [
+            (SOFTWARE_PREFIX, label, row)
+            for label, row in software_graphs.items()
+        ] + [
+            (PROVIDER_PREFIX, label, row)
+            for label, row in provider_graphs.items()
+        ]
+        for prefix, label, (platform, body, cache, message) in software_rows:
             fixture = root / label
             configured = configure(
                 options.cmake,
@@ -642,7 +799,7 @@ def main() -> int:
                 parts = (message,) if isinstance(message, str) else message
                 if (
                     audited.returncode == 0
-                    or SOFTWARE_PREFIX not in output
+                    or prefix not in output
                     or any(part not in output for part in parts)
                 ):
                     failures.append(f"accepted {label}:\n{audited.stdout}")

@@ -6,11 +6,9 @@
 #
 # The ios-simulator platform is the product's software variant: the iOS
 # Simulator has no Metal 4 device, so KosmicKrisp cannot run there. It builds
-# the same pinned Mesa, libepoxy and virglrenderer as CPU rasterizers
-# (MESA_SOFTWARE_DRIVERS) with no Vulkan driver and no Venus. llvmpipe, the
-# fast one, JITs through LLVM, which dependencies/build-apple-gpu-llvm.sh
-# builds from its authenticated source archive and Mesa links statically; the
-# macOS and iOS device builds neither build nor link it.
+# the same pinned Mesa, libepoxy and virglrenderer with llvmpipe for GL and
+# lavapipe for Venus. Both CPU renderers use the static LLVM built from the
+# authenticated archive by dependencies/build-apple-gpu-llvm.sh.
 set -eu
 
 ROOT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
@@ -107,8 +105,6 @@ esac
 MACOS_DEPLOYMENT_TARGET=27.0
 IOS_DEPLOYMENT_TARGET=26.0
 
-# The software variant has no Vulkan driver, no Venus protocol and no render
-# server; the other platforms render on KosmicKrisp.
 SOFTWARE=0
 MESA_SOFTWARE_DRIVERS=
 case "$PLATFORM" in
@@ -456,30 +452,27 @@ MESA_BUILD="$BUILDS/Mesa"
 MESA_PKG_CONFIG="$BUILDS/empty-mesa-pkgconfig"
 mkdir -p -- "$MESA_PKG_CONFIG"
 MESA_TOOL_PATH="$(dirname -- "$PYTHON"):$(dirname -- "$MESON"):$(dirname -- "$NINJA"):$APPLE_GPU_TOOL_PATH"
-VENUS_PROTOCOL_GENERATED_SHA256=
-if [ "$SOFTWARE" -eq 0 ]; then
-	# The protocol producer runs out of tree against authenticated source, so
-	# its Git banner records the real prepared topic rather than an outer repo.
-	VENUS_PROTOCOL_BUILD="$BUILDS/venus-protocol"
-	env -i PATH="$MESA_TOOL_PATH" TMPDIR="$APPLE_GPU_TEMP_DIR" \
-		CC="$NATIVE_CC" SDKROOT="$NATIVE_SDK_ROOT" \
-		CFLAGS="-isysroot $NATIVE_SDK_ROOT -target $NATIVE_TARGET" \
-		MACOSX_DEPLOYMENT_TARGET="$MACOS_DEPLOYMENT_TARGET" \
-		PKG_CONFIG_PATH= PKG_CONFIG_LIBDIR="$MESA_PKG_CONFIG" \
-		"$MESON" setup "$VENUS_PROTOCOL_BUILD" "$VENUS_PROTOCOL_SOURCE" \
-			--buildtype debugoptimized -Db_ndebug=false --wrap-mode=nodownload \
-			-Dvulkan-headers-dir="$VULKAN_HEADERS_SOURCE"
-	env -i PATH="$MESA_TOOL_PATH" TMPDIR="$APPLE_GPU_TEMP_DIR" \
-		SDKROOT="$NATIVE_SDK_ROOT" MACOSX_DEPLOYMENT_TARGET="$MACOS_DEPLOYMENT_TARGET" \
-		"$MESON" compile -C "$VENUS_PROTOCOL_BUILD" -j "$JOBS"
-	env -i PATH="$MESA_TOOL_PATH" TMPDIR="$APPLE_GPU_TEMP_DIR" \
-		"$MESON" test -C "$VENUS_PROTOCOL_BUILD" --print-errorlogs
-	VENUS_PROTOCOL_GENERATED_SHA256=$(
-		CDPATH= cd -- "$VENUS_PROTOCOL_BUILD"
-		shasum -a 256 vn_protocol_driver*.h vn_protocol_renderer*.h |
-			shasum -a 256 | awk '{print $1}'
-	)
-fi
+# The protocol producer runs out of tree against authenticated source, so
+# its Git banner records the real prepared topic rather than an outer repo.
+VENUS_PROTOCOL_BUILD="$BUILDS/venus-protocol"
+env -i PATH="$MESA_TOOL_PATH" TMPDIR="$APPLE_GPU_TEMP_DIR" \
+	CC="$NATIVE_CC" SDKROOT="$NATIVE_SDK_ROOT" \
+	CFLAGS="-isysroot $NATIVE_SDK_ROOT -target $NATIVE_TARGET" \
+	MACOSX_DEPLOYMENT_TARGET="$MACOS_DEPLOYMENT_TARGET" \
+	PKG_CONFIG_PATH= PKG_CONFIG_LIBDIR="$MESA_PKG_CONFIG" \
+	"$MESON" setup "$VENUS_PROTOCOL_BUILD" "$VENUS_PROTOCOL_SOURCE" \
+		--buildtype debugoptimized -Db_ndebug=false --wrap-mode=nodownload \
+		-Dvulkan-headers-dir="$VULKAN_HEADERS_SOURCE"
+env -i PATH="$MESA_TOOL_PATH" TMPDIR="$APPLE_GPU_TEMP_DIR" \
+	SDKROOT="$NATIVE_SDK_ROOT" MACOSX_DEPLOYMENT_TARGET="$MACOS_DEPLOYMENT_TARGET" \
+	"$MESON" compile -C "$VENUS_PROTOCOL_BUILD" -j "$JOBS"
+env -i PATH="$MESA_TOOL_PATH" TMPDIR="$APPLE_GPU_TEMP_DIR" \
+	"$MESON" test -C "$VENUS_PROTOCOL_BUILD" --print-errorlogs
+VENUS_PROTOCOL_GENERATED_SHA256=$(
+	CDPATH= cd -- "$VENUS_PROTOCOL_BUILD"
+	shasum -a 256 vn_protocol_driver*.h vn_protocol_renderer*.h |
+		shasum -a 256 | awk '{print $1}'
+)
 # vtn_bindgen2 and the drivers' precompiled shader compilers run on the build
 # machine. A cross configuration cannot produce them -- they would have to link
 # build machine targets against the host machine's vtn, nir and util, which
@@ -556,6 +549,7 @@ fi
 # which Mesa links statically, so the prefix carries no LLVM file, and softpipe
 # interprets without one.
 if [ "$SOFTWARE" -eq 0 ]; then
+	MESA_GL_VULKAN_ARGS="-Dvulkan-drivers="
 	MESA_GL_DRIVER_ARGS="-Dgallium-drivers=zink -Dzink-vulkan-library-file=$STAGE/Frameworks/KosmicKrisp.framework/KosmicKrisp"
 	MESA_LLVM_ARGS="-Dllvm=disabled"
 else
@@ -573,6 +567,7 @@ else
 		}
 	' "$VIRGL_CROSS" > "$VIRGL_CROSS.llvm"
 	mv -- "$VIRGL_CROSS.llvm" "$VIRGL_CROSS"
+	MESA_GL_VULKAN_ARGS="-Dvulkan-drivers=swrast -Dlavapipe-ray-tracing=disabled"
 	MESA_GL_DRIVER_ARGS="-Dgallium-drivers=$MESA_SOFTWARE_DRIVERS"
 	MESA_LLVM_ARGS="-Dllvm=enabled -Dshared-llvm=disabled -Ddraw-use-llvm=true"
 fi
@@ -608,7 +603,7 @@ mesa_setup "$MESA_GL_TOOL_PATH" \
 		-Ddebug=true \
 		--wrap-mode=nodownload \
 		$MESA_MACHINE_ARGS $MESA_PRECOMP_ARGS \
-		-Dplatforms=macos -Dvulkan-drivers= \
+		-Dplatforms=macos $MESA_GL_VULKAN_ARGS \
 		$MESA_GL_DRIVER_ARGS -Dopengl=true -Degl=enabled \
 		-Dglx=disabled -Dgles1=disabled -Dgles2=disabled \
 		-Dzstd=disabled $MESA_LLVM_ARGS -Dspirv-tools=disabled
@@ -630,6 +625,13 @@ install_framework MesaEGL "$MESA_EGL_BINARY" \
 "$INSTALL_NAME_TOOL" -change \
 	"$MESA_GALLIUM_INSTALL_NAME" "@rpath/MesaGallium.framework/MesaGallium" \
 	"$STAGE/Frameworks/MesaEGL.framework/MesaEGL"
+if [ "$SOFTWARE" -eq 1 ]; then
+	install_framework Lavapipe "$MESA_GL_STAGE/lib/libvulkan_lvp.dylib" \
+		org.linux-um-darwin.Lavapipe "$MESA_VERSION"
+	mkdir -p -- "$STAGE/include/vulkan" "$STAGE/include/vk_video"
+	$RSYNC -a "$VULKAN_HEADERS_SOURCE/include/vulkan/" "$STAGE/include/vulkan/"
+	$RSYNC -a "$VULKAN_HEADERS_SOURCE/include/vk_video/" "$STAGE/include/vk_video/"
+fi
 for headers in EGL GL KHR; do
 	mkdir -p -- "$STAGE/include/$headers"
 	$RSYNC -a "$MESA_GL_STAGE/include/$headers/" \
@@ -667,7 +669,13 @@ if [ "$SOFTWARE" -eq 0 ]; then
 		-Dvulkan-include-dir="$VULKAN_HEADERS_SOURCE/include" \
 		-Dvulkan-library-file="$KOSMICKRISP_BINARY"
 else
-	set -- "$@" -Dvenus=false
+	set -- "$@" \
+		-Drender-server-mode=thread \
+		-Dvenus=true -Dvulkan-dload=false -Dvulkan-preload=false \
+		-Dvenus-protocol-dir="$VENUS_PROTOCOL_BUILD" \
+		-Dvulkan-include-dir="$VULKAN_HEADERS_SOURCE/include" \
+		-Dvulkan-library-file="$STAGE/Frameworks/Lavapipe.framework/Lavapipe" \
+		-Dvenus-kosmickrisp-hooks=false
 fi
 # The renderer compiles the path of its render server executable in from its
 # prefix. The server runs as a thread of the host here and is never executed,
@@ -750,10 +758,8 @@ BUILD_TIMESTAMP=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
 	printf 'sdk_path\t%s\n' "$SDK_ROOT"
 	printf 'compiler\t%s\n' "$COMPILER_VERSION"
 	printf 'built_at_utc\t%s\n' "$BUILD_TIMESTAMP"
-	if [ "$SOFTWARE" -eq 0 ]; then
-		printf 'venus_protocol_generated_sha256\t%s\n' \
-			"$VENUS_PROTOCOL_GENERATED_SHA256"
-	fi
+	printf 'venus_protocol_generated_sha256\t%s\n' \
+		"$VENUS_PROTOCOL_GENERATED_SHA256"
 } > "$STAGE/share/uml-dependencies/build-receipt.tsv"
 cp "$PLATFORM_CONTRACT" \
 	"$STAGE/share/uml-dependencies/$CONTRACT_NAME"
