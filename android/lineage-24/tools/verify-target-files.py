@@ -4764,6 +4764,15 @@ def check_kernel_policy(
     if not kernel_release or packaged_release != kernel_release:
         fail("packaged kernel release differs from the UML build")
 
+    check_selinux_policy(archive, infos, build_variant)
+
+
+def check_selinux_policy(
+    archive: zipfile.ZipFile,
+    infos: dict[str, zipfile.ZipInfo],
+    build_variant: str,
+) -> None:
+    """Check built policy and contexts, and check vendor and ODM init triggers when supplied."""
     vendor_policy = read_small(
         archive, infos["VENDOR/etc/selinux/vendor_sepolicy.cil"]
     )
