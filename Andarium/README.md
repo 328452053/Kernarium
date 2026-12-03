@@ -40,7 +40,9 @@ ignored `Signing.local.xcconfig`
 - `AndariumUITests`: UI tests of `Andarium`, never shipped in the app.
 - `AndariumPreview` and `AndariumPreviewUITests`: Simulator-only mock target
   (`Shared` + `Preview`, no runtime) driven by launch arguments in
-  `Preview/AppEntry.swift` and `scripts/capture-screens.py`:
+  `Preview/AppEntry.swift` and `scripts/capture-screens.py`. A hook in `Shared`
+  that only the mock target uses sits behind `ANDARIUM_PREVIEW`, which only
+  this target defines:
 
 ```sh
 xcodebuild -project Andarium/Andarium.xcodeproj -scheme AndariumPreview \
