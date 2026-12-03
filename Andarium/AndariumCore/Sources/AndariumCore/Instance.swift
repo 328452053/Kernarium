@@ -595,10 +595,13 @@ public struct InstanceFiles: Sendable {
         }
     }
 
+    /// The record, or nil when there is none. Only a record that is not there
+    /// is absent: a lookup or a read that fails is thrown, so that no caller
+    /// takes a transient failure for a missing record.
     public func readState() throws -> InstanceState? {
-        guard FileManager.default.fileExists(atPath: state.path) else { return nil }
         do {
-            return try JSONDecoder().decode(InstanceState.self, from: Data(contentsOf: state))
+            guard let data = try readStateData() else { return nil }
+            return try JSONDecoder().decode(InstanceState.self, from: data)
         } catch let error as InstanceError {
             throw error
         } catch {
@@ -612,9 +615,18 @@ public struct InstanceFiles: Sendable {
     public func write(_ value: InstanceState) throws {
         try io.createDirectory(directory)
         let data = try Self.encoded(value)
-        try io.write(data, state)
-        try io.flush(state)
-        try? io.flush(directory)
+        // Named as the key store's recovery expects of an interrupted write: `<file>.tmp-<16 hex digits>`.
+        let temporary = directory.appendingPathComponent(
+            Self.stateFile + KeyStoreName.temporaryInfix + KeyStoreHex.encode(KeyStoreEntropy.system.bytes(8)))
+        do {
+            try io.write(data, temporary)
+            try io.flush(temporary)
+            try io.rename(temporary, state)
+        } catch {
+            try? io.remove(temporary)
+            throw error
+        }
+        try io.flush(directory)
     }
 
     /// The bytes of a record, as every writer of one makes them.

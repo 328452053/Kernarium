@@ -97,9 +97,12 @@ enum KeyStoreName {
         return FileIdentity(storeTag: tag, generation: generation, kind: kind)
     }
 
+    /// Between a file's name and the id of the write that makes it.
+    static let temporaryInfix = ".tmp-"
+
     /// A write cut short: `<file>.tmp-<op id>`, of a key store file or the record.
     static func isTemporary(_ name: String) -> Bool {
-        (name.hasPrefix("keystore") || name.hasPrefix(InstanceFiles.stateFile)) && name.contains(".tmp-")
+        (name.hasPrefix("keystore") || name.hasPrefix(InstanceFiles.stateFile)) && name.contains(temporaryInfix)
     }
 }
 

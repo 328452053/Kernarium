@@ -1350,3 +1350,215 @@ private func lockRow(_ done: [KeyStoreKills.Call]) -> String {
         try expectLocked(restored.directory, restored.chip)
     }
 }
+
+// MARK: Durability (R11)
+
+/// The calls of a run, as the order the instrumented file seam saw them.
+private final class CallLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var recorded: [String] = []
+
+    func add(_ entry: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        recorded.append(entry)
+    }
+
+    var entries: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return recorded
+    }
+}
+
+@Suite struct KeyStoreDurabilityTests {
+    /// The number (from 1) of each call that flushes the folder right after a
+    /// file was put in place in it, with the call that put it there.
+    private func directoryFlushes(_ calls: [KeyStoreKills.Call], in directory: URL) -> [(number: Int, put: KeyStoreKills.Call)] {
+        var result: [(number: Int, put: KeyStoreKills.Call)] = []
+        for (index, call) in calls.enumerated() where call.name == "rename" || call.name == "renameExclusive" {
+            guard index + 1 < calls.count, calls[index + 1].name == "flush", calls[index + 1].path == directory.path else {
+                continue
+            }
+            result.append((index + 2, call))
+        }
+        return result
+    }
+
+    @Test func aFolderThatDoesNotFlushAfterAnyStepOfALockKeepsTheJournalAndTheNextLaunchFinishesIt() async throws {
+        let probe = try await KeyStoreWorld.make()
+        defer { probe.cleanUp() }
+        try probe.store.lock()
+        let flushes = directoryFlushes(probe.kills.calls, in: probe.directory)
+        // The journal, the index, three key files, the index again and the record.
+        #expect(flushes.count == 7)
+        for flush in flushes {
+            let world = try await KeyStoreWorld.make()
+            defer { world.cleanUp() }
+            let old = KeyStoreSnapshotState(directory: world.directory, chip: world.chip)
+            let name = URL(fileURLWithPath: flush.put.path).lastPathComponent
+            world.kills.fail(call: flush.number)
+            #expect(throws: KeyStoreError.notDurable(name), "\(name)") { try world.store.lock() }
+            #expect(names(world.directory).contains(KeyStoreName.journalFile), "\(name)")
+            let report = try world.plainStore().recover()
+            if name == InstanceFiles.stateFile {
+                #expect(report.outcome == .rolledForward)
+                try expectLocked(world.directory, world.chip)
+            } else {
+                #expect(report.outcome == .rolledBack, "\(name)")
+                #expect(KeyStoreSnapshotState(directory: world.directory, chip: world.chip) == old, "\(name)")
+            }
+        }
+    }
+
+    /// The retired objects are deleted only once the commit is known to last.
+    @Test func aFolderThatDoesNotFlushAfterTheResealCommitKeepsTheRetiredObjects() async throws {
+        let options = KeyStoreResealOptions(replaceSeal: true)
+        func prepared() async throws -> (world: KeyStoreWorld, code: Data, before: KeyStoreIndex.Generation) {
+            let (world, _) = try await lockedWorld()
+            let (_, code) = try expectLocked(world.directory, world.chip)
+            let before = try #require(readIndex(world.directory)?.generations.first)
+            world.kills.reset()
+            return (world, code, before)
+        }
+        let probe = try await prepared()
+        defer { probe.world.cleanUp() }
+        _ = try probe.world.store.reseal(code: probe.code, options: options)
+        let commit = try #require(
+            directoryFlushes(probe.world.kills.calls, in: probe.world.directory)
+                .last { $0.put.path.hasSuffix("/" + KeyStoreName.indexFile) })
+
+        let (world, code, before) = try await prepared()
+        defer { world.cleanUp() }
+        let oldSealed = try #require(before.sealedFile)
+        let oldSeal = try #require(before.seal).tag
+        world.kills.fail(call: commit.number)
+        #expect(throws: KeyStoreError.notDurable(KeyStoreName.indexFile)) { try world.store.reseal(code: code, options: options) }
+        #expect(names(world.directory).contains(KeyStoreName.journalFile))
+        #expect(names(world.directory).contains(oldSealed))
+        #expect(world.chip.tags.contains(oldSeal))
+        #expect(readIndex(world.directory)?.generations.first?.seal?.tag != oldSeal)
+        let report = try world.plainStore().recover()
+        #expect(report.outcome == .rolledForward)
+        #expect(!names(world.directory).contains(oldSealed))
+        #expect(!world.chip.tags.contains(oldSeal))
+        #expect(!names(world.directory).contains(KeyStoreName.journalFile))
+    }
+
+    /// A journal whose deletion may not last is reported as pending, not as gone.
+    @Test func aFolderThatDoesNotFlushAfterTheJournalsDeletionLeavesTheCleanupPending() async throws {
+        let probe = try await KeyStoreWorld.make()
+        defer { probe.cleanUp() }
+        try probe.store.lock()
+        let calls = probe.kills.calls
+        let removal = try #require(calls.lastIndex { $0.name == "remove" && $0.path.hasSuffix("/" + KeyStoreName.journalFile) })
+        #expect(calls[removal + 1] == KeyStoreKills.Call(name: "flush", path: probe.directory.path))
+
+        let world = try await KeyStoreWorld.make()
+        defer { world.cleanUp() }
+        world.kills.fail(call: removal + 2)
+        let outcome = try world.store.lock()
+        #expect(outcome.cleanupPending)
+        #expect(try world.plainStore().recover().outcome == .nothing)
+    }
+
+    // MARK: The record's own write
+
+    private func recordWorld() async throws -> (world: KeyStoreWorld, record: InstanceState) {
+        let world = try await KeyStoreWorld.make()
+        let record = try #require(try readRecord(world.directory))
+        return (world, record)
+    }
+
+    private func logged(_ log: CallLog, failing fails: (@Sendable (String) -> Bool)? = nil) -> SnapshotFileOperations {
+        let live = SnapshotFileOperations.live
+        var io = live
+        io.write = { data, url in
+            log.add("write " + url.lastPathComponent)
+            try live.write(data, url)
+        }
+        io.flush = { url in
+            log.add("flush " + url.lastPathComponent)
+            if fails?(url.lastPathComponent) == true { throw POSIXError(.EIO) }
+            try live.flush(url)
+        }
+        io.rename = { source, destination in
+            log.add("rename " + destination.lastPathComponent)
+            try live.rename(source, destination)
+        }
+        return io
+    }
+
+    @Test func theRecordIsFlushedUnderItsTemporaryNameBeforeItIsPublished() async throws {
+        let (world, record) = try await recordWorld()
+        defer { world.cleanUp() }
+        let log = CallLog()
+        try InstanceFiles(directory: world.directory, io: logged(log)).write(record)
+        let entries = log.entries
+        #expect(entries.count == 4)
+        let temporary = try #require(entries.first.flatMap { $0.hasPrefix("write ") ? String($0.dropFirst(6)) : nil })
+        #expect(KeyStoreName.isTemporary(temporary) && temporary.hasPrefix(InstanceFiles.stateFile + "."))
+        #expect(entries == [
+            "write " + temporary, "flush " + temporary, "rename " + InstanceFiles.stateFile,
+            "flush " + world.directory.lastPathComponent,
+        ])
+        #expect(!names(world.directory).contains(temporary))
+    }
+
+    @Test func aRecordWhoseTemporaryFileDoesNotFlushIsNotPublishedAndLeavesNothingBehind() async throws {
+        let (world, record) = try await recordWorld()
+        defer { world.cleanUp() }
+        var changed = record
+        changed.releaseID = "another-release"
+        let before = try Data(contentsOf: world.directory.appendingPathComponent(InstanceFiles.stateFile))
+        let io = logged(CallLog(), failing: { KeyStoreName.isTemporary($0) })
+        #expect(throws: POSIXError.self) { try InstanceFiles(directory: world.directory, io: io).write(changed) }
+        #expect(try Data(contentsOf: world.directory.appendingPathComponent(InstanceFiles.stateFile)) == before)
+        #expect(!names(world.directory).contains { KeyStoreName.isTemporary($0) })
+    }
+
+    @Test func aRecordWhoseFolderDoesNotFlushIsAnErrorNotASuccess() async throws {
+        let (world, record) = try await recordWorld()
+        defer { world.cleanUp() }
+        let folder = world.directory.lastPathComponent
+        let io = logged(CallLog(), failing: { $0 == folder })
+        #expect(throws: POSIXError.self) { try InstanceFiles(directory: world.directory, io: io).write(record) }
+    }
+
+    // MARK: Reading the record
+
+    /// A launch that cannot tell whether the record names the store does not
+    /// take that for "it does not": the journal stays.
+    @Test func aRecordThatCannotBeReadAtRecoveryKeepsTheJournalOfACommittedLock() async throws {
+        let world = try await KeyStoreWorld.make()
+        defer { world.cleanUp() }
+        try world.store.lock()
+        world.kills.captureNow()
+        let commit = try #require(world.kills.calls.lastIndex { isRename($0, to: InstanceFiles.stateFile) })
+        let restored = try world.crashed(at: world.kills.captures[commit + 1], name: "committed")
+        var store = restored.store
+        store.io.read = { url in
+            if url.lastPathComponent == InstanceFiles.stateFile { throw POSIXError(.EIO) }
+            return try Data(contentsOf: url)
+        }
+        #expect(throws: (any Error).self) { try store.recover() }
+        #expect(names(restored.directory).contains(KeyStoreName.journalFile))
+        let report = try restored.store.recover()
+        #expect(report.outcome == .rolledForward)
+        try expectLocked(restored.directory, restored.chip)
+    }
+
+    @Test func aRecordThatIsNotThereIsAbsentAndOnlyThat() async throws {
+        let world = try await KeyStoreWorld.make()
+        defer { world.cleanUp() }
+        let files = InstanceFiles(directory: world.directory)
+        #expect(try files.readState() != nil)
+        try FileManager.default.removeItem(at: files.state)
+        #expect(try files.readState() == nil)
+        try Data("{".utf8).write(to: files.state)
+        #expect(throws: InstanceError.self) { try files.readState() }
+        var failing = SnapshotFileOperations.live
+        failing.read = { _ in throw POSIXError(.EIO) }
+        #expect(throws: InstanceError.self) { try InstanceFiles(directory: world.directory, io: failing).readState() }
+    }
+}

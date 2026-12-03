@@ -9,6 +9,9 @@ enum KeyStoreError: Error, Equatable, LocalizedError {
     case journalPending
     /// The journal cannot be read.
     case journalUnreadable
+    /// A file is in place under its name, and the flush of its directory failed:
+    /// nothing says it survives a power cut. The journal stays.
+    case notDurable(String)
     /// A key store file cannot be read as what it should be, or holds a header
     /// that is not the one its name or the journal says.
     case damaged(String)
@@ -31,7 +34,7 @@ enum KeyStoreError: Error, Equatable, LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .journalPending, .journalUnreadable: KeyStoreWords.operationUnfinished
+        case .journalPending, .journalUnreadable, .notDurable: KeyStoreWords.operationUnfinished
         case .damaged, .noRecord: KeyStoreWords.keyStoreDamaged
         case .alreadyLocked: nil
         case .indexLost: KeyStoreWords.keyFilesWithoutIndex
@@ -148,10 +151,11 @@ struct GuestKeyStore: Sendable {
     // MARK: Durable writes
 
     /// A file replaced whole: a temporary file `<name>.tmp-<op id>`, flushed,
-    /// renamed over the name, and the directory flushed. A failure to flush
-    /// the directory is not one: the rename is in place.
+    /// renamed over the name, and the directory flushed. A directory that
+    /// does not flush is an error of its own: the rename is in place and
+    /// nothing says it lasts, so the attempt stops with its journal.
     private func replace(_ data: Data, _ name: String, op: String) throws {
-        let temporary = url(name + ".tmp-" + op)
+        let temporary = url(name + KeyStoreName.temporaryInfix + op)
         do {
             try io.write(data, temporary)
             try io.flush(temporary)
@@ -160,13 +164,13 @@ struct GuestKeyStore: Sendable {
             try? io.remove(temporary)
             throw error
         }
-        try? io.flush(directory)
+        try flushDirectory(after: name)
     }
 
     /// A file that appears whole under a name nothing holds, and is never
     /// overwritten: written under a temporary name and renamed exclusively.
     private func create(_ data: Data, _ name: String, op: String) throws {
-        let temporary = url(name + ".tmp-" + op)
+        let temporary = url(name + KeyStoreName.temporaryInfix + op)
         do {
             try io.write(data, temporary)
             try io.flush(temporary)
@@ -176,7 +180,15 @@ struct GuestKeyStore: Sendable {
             if let posix = error as? POSIXError, posix.code == .EEXIST { throw KeyStoreError.exists(name) }
             throw error
         }
-        try? io.flush(directory)
+        try flushDirectory(after: name)
+    }
+
+    private func flushDirectory(after name: String) throws {
+        do {
+            try io.flush(directory)
+        } catch {
+            throw KeyStoreError.notDurable(name)
+        }
     }
 
     private func removeIfPresent(_ target: URL) throws {
@@ -196,7 +208,7 @@ struct GuestKeyStore: Sendable {
 
     private func removeJournal() throws {
         try removeIfPresent(url(KeyStoreName.journalFile))
-        try? io.flush(directory)
+        try flushDirectory(after: KeyStoreName.journalFile)
     }
 
     // MARK: Names and keys
@@ -769,7 +781,10 @@ struct GuestKeyStore: Sendable {
 
     /// After a step of an operation failed: what the next launch would do, now.
     /// An error of its own leaves the journal, which the next launch finishes.
+    /// A step that is in place and not known to last is not finished either
+    /// way: the journal stays, and the next launch decides.
     private func rollBackAfter(_ failure: Error, _ journal: KeyStoreJournal) {
+        if case KeyStoreError.notDurable = failure { return }
         _ = try? finish(journal)
     }
 }
