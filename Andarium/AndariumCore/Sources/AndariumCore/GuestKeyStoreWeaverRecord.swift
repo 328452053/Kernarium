@@ -4,7 +4,7 @@ import CryptoKit
 import Foundation
 
 /// The Weaver record, version 1: what the host makes and the Weaver HAL keeps
-/// in the guest (the fixture's `layout weaver_record v1` line). Numbers are
+/// in the guest (the fixture's `recordlayout weaver_record v1` line). Numbers are
 /// little endian. The guest reads only the clear header (`Header`); the host
 /// checks the MAC, with a key it derives from K_weaver that is not on the wire,
 /// and opens the rest.
@@ -14,6 +14,9 @@ public struct KeyStoreWeaverRecord: Equatable, Sendable {
     public static let macSize = 32
     public static let valueSize = 17 ... 271
     public static let escrowSize = 1 ... 4096
+    /// The whole record, the MAC included: the limit of the frame fields that carry it (the
+    /// limits of its own fields do not add up to it).
+    public static let maximumSize = 4096
 
     /// What the guest reads: the magic, the version, and the fields that say
     /// which store, generation, `pin` key and slot the record is for.
@@ -82,6 +85,7 @@ public struct KeyStoreWeaverRecord: Equatable, Sendable {
         try w.fixed(iv, 12, "iv")
         try w.bytes16(sealedValue, Self.valueSize, "value")
         try w.bytes16(escrow, Self.escrowSize, "escrow")
+        guard w.bytes.count + Self.macSize <= Self.maximumSize else { throw KeyStoreWireError.badField("record") }
         return w.bytes
     }
 
@@ -98,6 +102,7 @@ public struct KeyStoreWeaverRecord: Equatable, Sendable {
 
     /// The record's layout, whatever its MAC: the bytes, and the MAC they end in.
     public static func parse(_ bytes: [UInt8]) throws -> (record: KeyStoreWeaverRecord, mac: [UInt8]) {
+        guard bytes.count <= maximumSize else { throw KeyStoreWireError.badField("record") }
         var r = KeyStoreReader(bytes)
         guard try r.fixed(8, "magic") == magic else { throw KeyStoreWireError.badField("magic") }
         guard try r.u8("version") == version else { throw KeyStoreWireError.badField("version") }

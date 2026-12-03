@@ -599,8 +599,10 @@ public struct KeyStoreMessage: Equatable, Sendable {
 public enum KeyStoreCodec {
     /// The frame as it goes on the wire. A field that does not fit its
     /// layout (a fixed field of the wrong size, a list over its limit, an
-    /// epoch of 0) is an error, so an encoded frame always decodes.
-    public static func encode(_ frame: KeyStoreFrame, requestID: UInt32) throws -> [UInt8] {
+    /// epoch of 0) is an error, so an encoded frame always decodes. No rule
+    /// that depends on the port is checked here, so a sender goes through
+    /// `encode(_:requestID:on:)`, which is the only public way.
+    static func encode(_ frame: KeyStoreFrame, requestID: UInt32) throws -> [UInt8] {
         var payload = KeyStoreWriter()
         try frame.writePayload(&payload)
         // No layout allows a payload over the header's maximum: the largest frame
@@ -879,7 +881,7 @@ private enum Limit {
     static let enrolments = 64
     static let secureIDs = 16
     static let refMaximum = 32
-    static let record = 4096
+    static let record = KeyStoreWeaverRecord.maximumSize
 }
 
 extension KeyStoreBinding {
