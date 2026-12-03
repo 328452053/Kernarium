@@ -490,6 +490,11 @@ def check_blob_layout(blob, manifest=None, source=None) -> None:
                         rows_from <= low):
                     broken(f"group {group}'s anchor and entries name "
                            "native code outside the unit's code and rows")
+                if low >= rows_from:
+                    for delta in filter(None, entries):
+                        at = anchor + 4 * delta
+                        if struct.unpack_from("<I", blob, at)[0] == 0:
+                            broken(f"group {group} points to a zero row word at {at:#x}")
             group += 1
 
         for at in range(rows_from, stop, 4):

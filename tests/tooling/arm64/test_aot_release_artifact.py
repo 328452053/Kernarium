@@ -144,6 +144,22 @@ class BlobLayoutTests(unittest.TestCase):
                 with self.assertRaisesRegex(R.ArtifactError, "row word.*branch"):
                     R.check_blob_layout(blob, manifest)
 
+    def test_an_ordinary_entry_cannot_point_to_a_zero_row_word(self):
+        blob, manifest = layout_i8mm_blob("row")
+        row = unit_at(0) + HASHES_AT + 2 * R.BLOB_PAGE_HASH_BYTES
+        struct.pack_into("<I", blob, row + 4, 0)
+        with self.assertRaisesRegex(R.ArtifactError, "points to a zero row word"):
+            R.check_blob_layout(blob, manifest)
+
+    def test_an_unreferenced_zero_row_word_is_allowed(self):
+        blob, manifest = layout_i8mm_blob("row")
+        unit = unit_at(0)
+        row = unit + HASHES_AT + 2 * R.BLOB_PAGE_HASH_BYTES
+        # Move the ordinary entry one slot forward, leaving a hole in the row.
+        blob[unit + TABLE_AT + 1] = 3
+        struct.pack_into("<II", blob, row + 4, 0, b_word(row + 8, unit + 36))
+        R.check_blob_layout(blob, manifest)
+
     def test_recorded_native_word_and_entry_must_agree(self):
         blob, manifest = layout_i8mm_blob()
         metadata = manifest["libraries"][0]["i8mm"]
