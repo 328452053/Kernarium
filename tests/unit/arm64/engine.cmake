@@ -788,6 +788,22 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
     target_link_libraries(uml_arm64_gadget_shared_bound_tests PRIVATE
         uml_test_allocation_failure)
 
+    uml_add_arm64_unit_test(gadget_retirement WITHOUT_HARNESS
+        OBJECTS ${UML_ARM64_GADGET_STRESS_TEST_OBJECTS}
+        LABELS tsan TIMEOUT 60)
+    target_compile_definitions(uml_arm64_gadget_retirement_tests PRIVATE
+        UML_GADGET_SWEEP_STRESS=1
+        UML_GADGET_RESIDENT_GENERATIONS=${UML_GADGET_RESIDENT_GENERATIONS})
+    uml_add_unit_test(NAME arm64-gadget-retirement-locks
+        COMMAND uml_arm64_gadget_retirement_tests locks
+        LABELS tsan TIMEOUT 60)
+
+    foreach(SHAPE IN ITEMS overflow sparse duplicate)
+        uml_add_unit_test(NAME arm64-gadget-retirement-${SHAPE}
+            COMMAND uml_arm64_gadget_retirement_tests ${SHAPE}
+            LABELS tsan TIMEOUT 60)
+    endforeach()
+
     # Executors let go of the spaces of generations the MMU destroyed.
     uml_add_arm64_unit_test(gadget_dead_space WITHOUT_HARNESS
         OBJECTS ${UML_ARM64_GADGET_STRESS_TEST_OBJECTS}
