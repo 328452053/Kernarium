@@ -188,6 +188,9 @@ def serve(debugger, command, _context, _result, _internal) -> None:  # noqa: ANN
 
         log("the debugger script failed:\n" + traceback.format_exc())
         raise
+    finally:
+        if log_file is not None:
+            log_file.close()
 
 
 def _serve(debugger, timeout: float, log: Callable[[str], None]) -> None:  # noqa: ANN001

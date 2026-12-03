@@ -200,6 +200,42 @@ class HostSideTests(unittest.TestCase):
                       " ".join(capture.start.call_args.args[0]))
         run.assert_not_called()
 
+    def test_the_stand_in_filters_both_debugger_logs(self) -> None:
+        selector = "-".join(("ABCD1234", "0011223344556677"))
+        display_name = "Fixture [Debug]"
+        diagnostics = f"{selector} via {display_name}"
+        redact = debugger.ios_device.device_pattern(selector, display_name)
+
+        def popen(command, *, env, **kwargs):
+            self.assertEqual(kwargs["stdout"], debugger.subprocess.PIPE)
+            stderr = io.StringIO()
+            with mock.patch.dict(debugger.os.environ, env, clear=True), \
+                    contextlib.redirect_stderr(stderr), \
+                    mock.patch.object(debugger, "_serve",
+                                      side_effect=lambda _lldb, _timeout, log: log(diagnostics)):
+                command_name, arguments = command[-1].split(" ", 1)
+                self.assertEqual(command_name, "jit_serve")
+                debugger.serve(None, arguments, None, None, None)
+            return mock.Mock(stdout=io.BytesIO(
+                f"(lldb) device select {selector}\n{stderr.getvalue()}".encode()
+            ))
+
+        with tempfile.TemporaryDirectory() as scratch:
+            root = pathlib.Path(scratch)
+            lldb_log = root / "lldb.log"
+            service_log = root / "jit-debugger.log"
+            with lldb_log.open("wb") as output, \
+                    mock.patch.object(debugger.subprocess, "Popen", side_effect=popen):
+                capture = debugger.ios_device.DeviceLog(output, redact)
+                debugger.start_serving(selector, 42, service_log, capture=capture)
+                capture.finish()
+            for log in (lldb_log, service_log):
+                with self.subTest(log=log.name):
+                    contents = log.read_text()
+                    self.assertIn("<device> via <device>", contents)
+                    self.assertNotIn(selector, contents)
+                    self.assertNotIn(display_name, contents)
+
 
 class LaunchSettingsTests(unittest.TestCase):
     def test_an_andarium_launch_keeps_the_phone_silent_by_default(self) -> None:
