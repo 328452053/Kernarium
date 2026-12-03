@@ -1933,18 +1933,103 @@ class VulkanCtsToolingTests(unittest.TestCase):
         self.assertNotIn("vulkan_campaign_complete=", text)
         self.assertNotIn("vulkan_statuses_accepted=", text)
 
+    def test_device_transport_failure_is_redacted_in_both_reports(self) -> None:
+        name = "Fixture Display"
+        diagnostic = f"{name}: vhost-user connection failed: disconnected"
+        raw = diagnostic + "\n"
+
+        def start(capture, _command, **_kwargs):
+            capture.copy(io.BytesIO(raw.encode()))
+            return mock.Mock(**{"poll.side_effect": [None, 0, 0]})
+
+        options = argparse.Namespace(device="fixture", timeout=10, stall_timeout=5)
+        printed = io.StringIO()
+        with tempfile.TemporaryDirectory() as scratch, \
+                mock.patch.object(device, "launch_environment"), \
+                mock.patch.object(device.ios_device.DeviceLog, "start", start), \
+                mock.patch.object(device.time, "sleep"), \
+                contextlib.redirect_stdout(printed):
+            log = Path(scratch) / "console.log"
+            transcript, oom_report, transport_report = device.run_campaign(
+                options, log, device.ios_device.device_pattern(name))
+            self.assertEqual(transcript, raw)
+            self.assertNotIn(name, log.read_text())
+            status = device.report(
+                {}, transcript, oom_report, transport_report=transport_report)
+        self.assertEqual(status, 1)
+        text = printed.getvalue()
+        filtered = "<device>: vhost-user connection failed: disconnected"
+        self.assertIn(f"to transport what it has: {filtered}", text)
+        self.assertIn(f"lost_vhost_user_transport={filtered}", text)
+        self.assertNotIn(name, text)
+
+    def test_device_console_redacts_malformed_artifact_lines(self) -> None:
+        name = b"Fixture Display"
+        raw = (
+            b"invalid UML_CTS_ARTIFACT_END| sequence from Fixture Display\r\n"
+            b"device: UML_CTS_ARTIFACT_END|summary.txt|1 from Fixture Display\n"
+            b"device: UML_CTS_ARTIFACT_END|Fixture Display|1\n"
+            b"device: UML_CTS_ARTIFACT_CHUNK|summary.txt|0|RG=\n"
+            b"diagnostic RG contains UML_CTS_ARTIFACT_CHUNK|summary.txt|0|+RG/\n"
+        )
+        output = io.BytesIO()
+        capture = device.ios_device.DeviceLog(
+            output, device.ios_device.device_pattern(name.decode(), "RG"), retain=True,
+            keep=device.artifact_frame_offset,
+        )
+        capture.copy(io.BytesIO(raw))
+        self.assertEqual(capture.transcript(), raw.decode())
+        self.assertEqual(output.getvalue(),
+                         raw.replace(name, b"<device>").replace(b"RG", b"<device>"))
+
+    def test_device_console_keeps_frames_decodable(self) -> None:
+        # The gzip payload contains the synthetic device name between base64
+        # delimiters, where ordinary diagnostic text would mask it.
+        encoded = ("H4sIAAAAAAAA/wFAAL//9bFlIkpYt5HfavHYMD5hzcS7hsPRxCcQPDRMQYnrLx"
+                   "571dR+RG/OwqPYEXNhEOV4G8zOppZ2LmEWxunJLZm/NTsVwb1AAAAA")
+        compressed = base64.b64decode(encoded)
+        name = "summary.txt"
+        frames = [
+            f"UML_CTS_ARTIFACT_BEGIN|{name}|gzip+base64|{len(compressed)}|"
+            f"{hashlib.sha256(compressed).hexdigest()}",
+            f"UML_CTS_ARTIFACT_CHUNK|{name}|0|{encoded}",
+            f"UML_CTS_ARTIFACT_ACK|{name}|0",
+            f"UML_CTS_ARTIFACT_END|{name}|1",
+        ]
+        raw = "".join(f"RG: {frame}\r\n" for frame in frames).encode()
+
+        def start(capture, _command, **_kwargs):
+            capture.copy(io.BytesIO(raw))
+            return mock.Mock(**{"poll.return_value": 0})
+
+        options = argparse.Namespace(device="fixture", timeout=10, stall_timeout=5)
+        with tempfile.TemporaryDirectory() as scratch, \
+                mock.patch.object(device, "launch_environment"), \
+                mock.patch.object(device.ios_device.DeviceLog, "start", start):
+            log = Path(scratch) / "console.log"
+            transcript, _, _ = device.run_campaign(
+                options, log, device.ios_device.device_pattern("RG"))
+            self.assertEqual(transcript, raw.decode())
+            kept = log.read_bytes()
+            self.assertEqual(kept, raw.replace(b"RG: ", b"<device>: "))
+            delivered = kept.replace(f"<device>: {frames[2]}\r\n".encode(), b"")
+            self.assertEqual(device.cts.decode_artifacts(delivered.decode()),
+                             {name: gzip.decompress(compressed)})
+
     def _device_wait(self, killed: str) -> tuple[float, str | None]:
         """Drive the device console wait over a scripted transcript."""
 
         clock = {"now": 0.0}
 
         class Console:
-            def __init__(self, *_arguments, stdout=None, **_keywords) -> None:
+            def __init__(self) -> None:
                 self.returncode = None
-                stdout.write(b"Kernarium Vulkan CTS mustpass campaign enabled\n")
-                if killed:
-                    stdout.write(killed.encode())
-                stdout.flush()
+
+            @staticmethod
+            def start(capture, _command, **_keywords):
+                text = "Kernarium Vulkan CTS mustpass campaign enabled\n" + killed
+                capture.copy(io.BytesIO(text.encode()))
+                return Console()
 
             def poll(self) -> None:
                 return None
@@ -1972,7 +2057,7 @@ class VulkanCtsToolingTests(unittest.TestCase):
             log = Path(temporary) / "console.log"
             with contextlib.ExitStack() as stack:
                 stack.enter_context(
-                    mock.patch.object(device.subprocess, "Popen", Console)
+                    mock.patch.object(device.ios_device.DeviceLog, "start", Console.start)
                 )
                 stack.enter_context(
                     mock.patch.object(
@@ -1990,7 +2075,8 @@ class VulkanCtsToolingTests(unittest.TestCase):
                 )
                 stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
                 try:
-                    _, report, _ = device.run_campaign(options, log)
+                    _, report, _ = device.run_campaign(
+                        options, log, device.ios_device.device_pattern(options.device))
                 except cts.common.CampaignError as error:
                     self.assertIn("stopped growing", str(error))
                     report = None

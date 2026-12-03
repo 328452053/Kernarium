@@ -21,8 +21,13 @@ layout at build time.
 - Paths in `--library` resolve strictly inside the unpacked image root; a path
   listed twice or two paths with identical bytes are refused because units bind
   by page content.
-- The blob magic identifies incompatible layout changes; `BLOB_VERSION` bumps
-  for backwards-compatible additions (a runtime accepts its version or newer).
+- Both engines use the same admission check. The current blob requires host
+  `FEAT_DotProd` and `FEAT_SHA512`. The accepted legacy v3 blob requires
+  `FEAT_DotProd`.
+- The blob magic identifies incompatible changes to the layout or host
+  requirements. The runtime accepts version 3 with the legacy magic and
+  `BLOB_VERSION` or newer with the current magic. A product build may use the
+  legacy blob pinned by the accepted descriptor across the rewriter update.
   `rewrite.py`, `release_artifact.py`, and `aot_runtime.hpp` own the binary
   layout; `UML_AOT_INSTANCE_CAPACITY` (a CMake cache value) sizes the runtime's
   library instances and does not affect the blob.
@@ -34,10 +39,9 @@ Homebrew `erofs-utils` is built without libzstd and cannot read the release
 (CMake fails the configure step when the tool's `--help` does not list
 `zstd`).
 
-Entry points: `ctest -R '^arm64-aot-tools$'` for the encoders, decoder and
-assembler, and `ctest -R '^arm64-aot-differential$'` (a configuration with
-`UML_AOT_DIAGNOSTICS=ON`) for the rewritten libraries against the gadget
-engine.
+Entry points are `ctest -R '^arm64-aot-tools$'` for the encoders, decoder and
+assembler, and `ctest -R '^arm64-aot-differential(-jit)?$'` (a configuration with
+`UML_AOT_DIAGNOSTICS=ON`) for gadget and JIT differential execution.
 
 Licence: the tool is GPL-2.0-or-later. The libraries it rewrites keep their
 own licences, and each artifact's `licences.json` records the notice every

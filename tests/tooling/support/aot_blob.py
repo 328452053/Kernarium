@@ -73,7 +73,7 @@ def layout_blob(filler: int = 0) -> bytearray:
     the first page of ENTER with it, which no check reads, to give two blobs
     that differ."""
     blob = bytearray(HASH_AT + 16 * HASH_SLOTS)
-    struct.pack_into("<8sIIIIIIII", blob, 0, R.BLOB_MAGIC, 3, 256, 2,
+    struct.pack_into("<8sIIIIIIII", blob, 0, R.BLOB_MAGIC, 4, 256, 2,
                      RECORDS_AT, ENTER_AT, HASH_AT, HASH_SLOTS, 0)
     for library in range(2):
         unit = unit_at(library)

@@ -445,6 +445,53 @@ class DotProductTests(unittest.TestCase):
                                  [0x1000])
 
 
+class Sha512Tests(unittest.TestCase):
+    def test_sha512_is_copied_and_only_sha512_is_removed_from_steps(
+            self) -> None:
+        forms = [
+            (0xce628020, "SHA512H", "cryptosha512_3"),
+            (0xce658483, "SHA512H2", "cryptosha512_3"),
+            (0xcec080e6, "SHA512SU0", "cryptosha512_2"),
+            (0xce6a8928, "SHA512SU1", "cryptosha512_3"),
+        ]
+        decoder = a64decode.Decoder()
+        for word, mnemonic, cls in forms:
+            with self.subTest(mnemonic):
+                encoding = decoder.decode(word)
+                self.assertEqual(encoding.mnemonic, mnemonic)
+                self.assertEqual(encoding.decode_class, cls)
+                self.assertEqual(encoding.feature, "FEAT_SHA512")
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "libaotfixture.so"
+            path.write_bytes(fixture.build())
+            unit = rewrite.build_unit((0, "/aot-test/libaotfixture.so",
+                                       str(path), False))
+        built = struct.unpack(f"<{len(unit['unit']) // 4}I", unit["unit"])
+        for word, _, _ in forms:
+            self.assertIn(word, built)
+        _, manifest = rewrite.build_blob(
+            [unit], rewrite.read_layout(rewrite.LAYOUT_HEADER),
+            "sha512-fixture", False, **RELEASE)
+        causes = manifest["libraries"][0]["steps_by_cause"]
+        self.assertFalse(any(cause.endswith(":FEAT_SHA512")
+                             for cause in causes), causes)
+
+    def test_other_features_in_the_same_classes_still_step(self) -> None:
+        # SM4E shares the two-register class. SM3PARTW1 and RAX1 share
+        # the three-register class.
+        words = [0xcec08420, 0xce62c020, 0xce608c00]
+        library = library_of([*words, RET], [(0, 16)])
+        built = unit_words(library)
+        self.assertEqual(library.step_list, [
+            (0x1000, "cryptosha512_2:SM4E:FEAT_SM4"),
+            (0x1004, "cryptosha512_3:SM3PARTW1:FEAT_SM3"),
+            (0x1008, "cryptosha512_3:RAX1:FEAT_SHA3"),
+        ])
+        for word in words:
+            self.assertNotIn(word, built)
+
+
 class ReservedWordTests(unittest.TestCase):
     """A word the instruction tables hold but the architecture leaves
     unallocated is left to the engine, which raises the illegal instruction
@@ -1276,7 +1323,7 @@ class EntryTableTests(unittest.TestCase):
         self.assertEqual(census["table"], unit["table_region"])
         blob, manifest = rewrite.build_blob(
             [unit], self.layout, "entry-table-row", False, **RELEASE)
-        self.assertEqual(blob[:8], b"UMLAOT19")
+        self.assertEqual(blob[:8], b"UMLAOT20")
         self.assertEqual(struct.unpack_from("<I", blob, 8)[0],
                          rewrite.BLOB_VERSION)
         self.assertEqual(struct.unpack_from("<I", blob, 36)[0], 0)
