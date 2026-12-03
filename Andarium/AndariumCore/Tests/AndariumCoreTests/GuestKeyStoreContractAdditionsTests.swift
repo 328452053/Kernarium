@@ -41,6 +41,22 @@ struct GuestKeyStoreContractAdditionsTests {
         }
     }
 
+    /// A sender is wired through the encoder that knows the port: the one that does not is the
+    /// codec's own and the tests'. The test target imports the module `@testable`, so the access
+    /// level is read from the source.
+    @Test func theOnlyPublicEncoderTakesThePortTheFrameGoesTo() throws {
+        var url = URL(fileURLWithPath: #filePath)
+        for _ in 0 ..< 3 { url.deleteLastPathComponent() }
+        let source = try String(contentsOf: url.appending(path: "Sources/AndariumCore/GuestKeyStoreProtocol.swift"), encoding: .utf8)
+        let signatures = source.split(separator: "\n").filter { $0.contains("static func encode(") }.map {
+            $0.trimmingCharacters(in: .whitespaces)
+        }
+        #expect(signatures == [
+            "static func encode(_ frame: KeyStoreFrame, requestID: UInt32) throws -> [UInt8] {",
+            "public static func encode(_ frame: KeyStoreFrame, requestID: UInt32, on port: UInt16) throws -> [UInt8] {",
+        ])
+    }
+
     @Test func aResultOnTheFingerprintPortCarriesOnlyFailedThrottleOrTemporary() throws {
         for raw in 0 ... 7 {
             let status = KeyStoreResult.Status(rawValue: UInt8(raw))!
