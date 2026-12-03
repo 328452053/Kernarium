@@ -4,7 +4,7 @@ import CryptoKit
 import Foundation
 
 /// The Weaver record, version 1: what the host makes and the Weaver HAL keeps
-/// in the guest (the fixture's `layout weaver_record v1` line). Numbers are
+/// in the guest (the fixture's `recordlayout weaver_record v1` line). Numbers are
 /// little endian. The guest reads only the clear header (`Header`); the host
 /// checks the MAC, with a key it derives from K_weaver that is not on the wire,
 /// and opens the rest.

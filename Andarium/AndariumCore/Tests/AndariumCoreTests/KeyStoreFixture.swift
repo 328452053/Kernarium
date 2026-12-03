@@ -55,7 +55,7 @@ struct KeyStoreGolden: Sendable {
     var rejects: [Reject] = []
     var proofs: [String: Proof] = [:]
     var assertions: [String: Proof] = [:]
-    /// `layout weaver_record v1`, which is no frame's layout, and the golden record read with it.
+    /// `recordlayout weaver_record v1`, which is no frame's layout, and the golden record read with it.
     var recordLayout: [Field] = []
     var records: [String: [UInt8]] = [:]
     var recordExpects: [String: String] = [:]
@@ -133,7 +133,7 @@ struct KeyStoreGolden: Sendable {
         var pending: [(name: String, sender: KeyStoreSender, port: UInt16, bytes: [UInt8])] = []
         let known: Set<Substring> = [
             "type", "portrole", "route", "layout", "frame", "expect", "reject", "proof", "assertion",
-            "record", "recordexpect", "recordmac",
+            "recordlayout", "record", "recordexpect", "recordmac",
         ]
         for line in text.split(separator: "\n") where !line.hasPrefix("#") && !line.isEmpty {
             // An entry this reader does not know is ignored: the file may grow.
@@ -149,9 +149,11 @@ struct KeyStoreGolden: Sendable {
             case "route":
                 let parts = rest.split(separator: " ")
                 golden.routes.append((String(head[1]), try sender(parts[0]), parts[1].split(separator: ",").map { UInt16($0)! }))
-            case "layout" where head[1] == "weaver_record":
-                // The record is no frame: its selector is a version label.
-                guard head[2] == "v1", golden.recordLayout.isEmpty else { throw Malformed(line: String(line)) }
+            case "recordlayout":
+                // The record is no frame: its own line kind, a name and a version label, then the fields of a layout.
+                guard head.count == 3, head[1] == "weaver_record", head[2] == "v1", golden.recordLayout.isEmpty else {
+                    throw Malformed(line: String(line))
+                }
                 golden.recordLayout = try parseFields(rest)
             case "layout":
                 let selector = head[2] == "-" ? [] : try compactHex(String(head[2]))

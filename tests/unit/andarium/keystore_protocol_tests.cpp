@@ -7,7 +7,7 @@
 // codec. Every `frame` reads as its `expect` line and encodes back to its
 // bytes, every `reject` is refused for its reason, and the HELLO proofs and
 // the MATCH assertions are HMAC-SHA256s that this file computes itself. The
-// Weaver record has a layout line of its own (`layout weaver_record v1`) and one
+// Weaver record has a line kind of its own (`recordlayout weaver_record v1`) and one
 // golden record, read with the same walker. The reader ignores entries it does
 // not know, so the file may grow, and the lines that the file had at d87ec0ef are
 // pinned by their digest: the guest image is staged against them.
@@ -418,7 +418,7 @@ struct Golden {
     std::vector<Reject> rejects;
     std::map<std::string, Proof> proofs;
     std::map<std::string, Proof> assertions;
-    Fields record_layout;                          // `layout weaver_record v1`
+    Fields record_layout;                          // `recordlayout weaver_record v1`
     std::map<std::string, Bytes> records;          // `record NAME: BYTES`
     std::map<std::string, std::string> record_expects;
     std::map<std::string, Proof> record_macs;      // `recordmac NAME: key=... input=... mac=...`
@@ -525,8 +525,8 @@ struct Golden {
 
 Golden load(std::istream& stream) {
     static const std::set<std::string> known = {"type", "portrole", "route", "layout", "frame", "expect",
-                                                "reject", "proof", "assertion", "record", "recordexpect",
-                                                "recordmac"};
+                                                "reject", "proof", "assertion", "recordlayout", "record",
+                                                "recordexpect", "recordmac"};
     Golden golden;
     std::map<std::string, std::string> expects;
     std::vector<Frame> pending;
@@ -558,17 +558,16 @@ Golden load(std::istream& stream) {
             golden.routes.push_back(std::move(route));
         } else if (kind == "layout") {
             require(head.size() == 3, "layout TYPE SELECTOR: FIELDS");
-            if (head[1] == "weaver_record") {
-                // The record is no frame: its selector is a version label.
-                require(head[2] == "v1" && golden.record_layout.empty(), "one layout weaver_record v1");
-                for (const auto& token : split(value, ' ')) golden.record_layout.push_back(parse_field(token));
-                continue;
-            }
             Layout layout{head[1], head[2] == "-" ? Bytes{} : compact_hex(head[2]), {}};
             if (value != "-") {
                 for (const auto& token : split(value, ' ')) layout.fields.push_back(parse_field(token));
             }
             golden.layouts.push_back(std::move(layout));
+        } else if (kind == "recordlayout") {
+            // The record is no frame: its own kind, name and version label, and the fields of a layout.
+            require(head.size() == 3 && head[1] == "weaver_record" && head[2] == "v1" && golden.record_layout.empty(),
+                    "one recordlayout weaver_record v1: FIELDS");
+            for (const auto& token : split(value, ' ')) golden.record_layout.push_back(parse_field(token));
         } else if (kind == "frame") {
             require(head.size() == 4, "frame NAME SENDER PORT: BYTES");
             pending.push_back({head[1], head[2], unsigned(std::stoul(head[3])), spaced_hex(value), ""});
@@ -1116,8 +1115,7 @@ void test_first_lines_unchanged(const char* path, const Golden& golden) {
         if (line.empty() || line[0] == '#') continue;
         const auto head = split(line.substr(0, line.find(':')), ' ');
         if (head.empty()) continue;
-        if (head[0] == "record" || head[0] == "recordexpect" || head[0] == "recordmac") continue;
-        if (head[0] == "layout" && head.size() > 1 && head[1] == "weaver_record") continue;
+        if (head[0] == "recordlayout" || head[0] == "record" || head[0] == "recordexpect" || head[0] == "recordmac") continue;
         if ((head[0] == "frame" || head[0] == "expect") && head.size() > 1 && added_frames.count(head[1]) != 0) continue;
         kept += line + "\n";
         ++count;

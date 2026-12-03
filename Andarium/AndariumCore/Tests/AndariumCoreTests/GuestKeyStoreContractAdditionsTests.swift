@@ -6,7 +6,7 @@ import Testing
 
 /// What the key store contract added to the fixture after d87ec0ef: RESULT on
 /// the fingerprint port, the answers to OPEN and CHIP_* on 700, the EPOCH that
-/// comes before a READY, and the Weaver record with its layout line. The old
+/// comes before a READY, and the Weaver record with its `recordlayout` line. The old
 /// lines are pinned by the C++ cross-check (`keystore_protocol_tests.cpp`).
 struct GuestKeyStoreContractAdditionsTests {
     private let golden = KeyStoreGolden.shared
