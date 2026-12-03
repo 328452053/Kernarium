@@ -334,8 +334,9 @@ std::filesystem::path validated_data_disk(
 }
 
 /* Throws when a folder this launch would write in is not one of a guest this
- * launcher may start: the data disk's, and the identity files' (beside the
- * data disk unless the launch names one). Each is looked at as named and where
+ * launcher may start: the data disk's, and the identity file's when the launch
+ * names one (without one, the identity file is neither read nor written, and
+ * nothing is made of where it would lie). Each is looked at as named and where
  * its link leads, as the kernel resolves them when they are opened. A folder
  * with a key store file belongs to Andarium, which locked the guest with the
  * host's keys, and so does one whose record is anything but a record of the
@@ -344,9 +345,8 @@ void refuse_locked_folders(const std::filesystem::path &data_disk,
 			   const std::filesystem::path &identity_file)
 {
 	std::set<std::filesystem::path> files{data_disk};
-	files.insert(identity_file.empty() ?
-			     uml::android::identityFile(data_disk) :
-			     identity_file);
+	if (!identity_file.empty())
+		files.insert(identity_file);
 	for (const auto &file : std::vector(files.begin(), files.end())) {
 		std::error_code error;
 		const auto resolved = std::filesystem::weakly_canonical(file, error);
