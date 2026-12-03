@@ -22,6 +22,23 @@ enum PortForwardingWords {
         localized: "After you apply, other devices can reach this port in Android from any network this device is on, including VPN and Personal Hotspot.")
 }
 
+/// A line in red with its icon: a reason a forward does not work, or why a request was not
+/// applied. VoiceOver reads the sentence as one element and skips the icon.
+struct PortForwardIssueLabel: View {
+    let text: String
+    var symbol = "exclamationmark.circle.fill"
+
+    var body: some View {
+        Label {
+            Text(text)
+        } icon: {
+            Image(systemName: symbol).accessibilityHidden(true)
+        }
+        .foregroundStyle(.red)
+        .accessibilityElement(children: .combine)
+    }
+}
+
 /// The Wi-Fi mark that stands for "Other devices can connect": in the list
 /// beside a forward, in a footer in front of the sentence that explains it,
 /// and beside the switch of the same name.
@@ -132,12 +149,10 @@ private struct PortForwardForm: View {
             .disabled(!model.portForwardingAllOn)
             .accessibilityIdentifier("portForward-on")
             if let failure = status.failure {
-                Label {
-                    Text(PortForwardWords.reason(failure, devicePort: stored.devicePort))
-                        .foregroundStyle(.red)
-                } icon: {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
-                }
+                PortForwardIssueLabel(
+                    text: PortForwardWords.reason(failure, devicePort: stored.devicePort),
+                    symbol: "exclamationmark.triangle.fill"
+                )
                 .font(.subheadline)
                 .accessibilityIdentifier("portForward-reason")
             } else {
@@ -164,13 +179,20 @@ private struct PortForwardForm: View {
                 }
             }
         }
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text("Address"))
+        .accessibilityValue(spoken(address))
         .accessibilityIdentifier("portForward-address")
         .contextMenu {
             ForEach(address.copyItems, id: \.self) { item in
                 Button("Copy \(item)") { copy(item) }
             }
         }
+    }
+
+    private func spoken(_ address: PortForwardAddress) -> String {
+        guard let local = address.onThisDevice else { return address.primary }
+        return "\(address.primary), " + String(localized: "On this device: \(local)")
     }
 
     private func copy(_ address: String) {
@@ -207,7 +229,7 @@ private struct PortForwardForm: View {
     @ViewBuilder
     private var otherDevicesFooter: some View {
         if let problem, problem.place == .otherDevices {
-            Label(problem.text, systemImage: "exclamationmark.circle.fill").foregroundStyle(.red)
+            PortForwardIssueLabel(text: problem.text)
         } else if draft.otherDevices {
             VStack(alignment: .leading, spacing: 4) {
                 Label(
@@ -343,9 +365,8 @@ struct PortForwardFields: View {
                     .accessibilityIdentifier(identifier)
             }
             if let problem, problem.place == place {
-                Label(problem.text, systemImage: "exclamationmark.circle.fill")
+                PortForwardIssueLabel(text: problem.text)
                     .font(.caption)
-                    .foregroundStyle(.red)
                     .accessibilityIdentifier("\(identifier)-problem")
             }
         }

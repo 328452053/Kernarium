@@ -67,6 +67,7 @@ struct PortForwardingPage: View {
     @Environment(AppModel.self) private var model
     @State private var adding = false
     @State private var opened: UUID?
+    @State private var presetApplied = false
 
     var body: some View {
         let forwards = model.portForwards
@@ -91,9 +92,10 @@ struct PortForwardingPage: View {
         .navigationDestination(item: $opened) { id in PortForwardPage(id: id) }
         .task {
             model.refreshPortForwarding()
-            // A launch argument of the preview opens a page or the sheet directly.
+            // A launch argument of the preview opens a page or the sheet directly, once.
             let preset = model.sessionPreset
-            guard preset.portForwardAdd || preset.portForwardOpen != nil else { return }
+            guard !presetApplied, preset.portForwardAdd || preset.portForwardOpen != nil else { return }
+            presetApplied = true
             try? await Task.sleep(for: .milliseconds(400))
             if preset.portForwardAdd {
                 adding = true
@@ -206,12 +208,10 @@ private struct PortForwardList: View {
     @ViewBuilder
     private func secondLine(_ status: PortForwardStatus) -> some View {
         if let failure = status.failure {
-            Label {
-                Text(PortForwardWords.reason(failure, devicePort: status.forward.devicePort))
-                    .foregroundStyle(.red)
-            } icon: {
-                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
-            }
+            PortForwardIssueLabel(
+                text: PortForwardWords.reason(failure, devicePort: status.forward.devicePort),
+                symbol: "exclamationmark.triangle.fill"
+            )
             .font(.subheadline)
         } else {
             Text(PortForwardWords.rule(status.forward))
@@ -272,11 +272,14 @@ private struct PortForwardingEmpty: View {
     var body: some View {
         List {
             Section {
-                step("safari", "Safari on this device", "opens 127.0.0.1:8080")
-                arrow
-                step("arrow.left.arrow.right", "Port 8080 on this device", "is forwarded to port 8080 in Android")
-                arrow
-                step("server.rack", "A web server in Android", "answers on port 8080")
+                VStack(alignment: .leading, spacing: 6) {
+                    step("safari", "Safari on this device", "opens 127.0.0.1:8080")
+                    arrow
+                    step("arrow.left.arrow.right", "Port 8080 on this device", "is forwarded to port 8080 in Android")
+                    arrow
+                    step("server.rack", "A web server in Android", "answers on port 8080")
+                }
+                .padding(.vertical, 4)
             } header: {
                 Text("For example")
             } footer: {
