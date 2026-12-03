@@ -315,6 +315,107 @@ void learn_guest_address(Provider &provider)
 	expect(provider.read(frame) >= 42, "could not read guest ARP answer");
 }
 
+std::optional<slirp_harness::Segment> guest_tcp_segment(
+	Provider &provider, uint16_t port, uint8_t flags, size_t payload)
+{
+	using Clock = std::chrono::steady_clock;
+	const auto deadline = Clock::now() + std::chrono::seconds{2};
+	std::vector<uint8_t> frame(2048);
+	while (Clock::now() < deadline) {
+		const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
+			deadline - Clock::now()).count();
+		if (left <= 0 || !has_guest_frame(provider, static_cast<int>(left)))
+			break;
+		frame.resize(2048);
+		const int length = provider.read(std::as_writable_bytes(std::span{frame}));
+		if (length <= 0)
+			continue;
+		frame.resize(static_cast<size_t>(length));
+		const auto segment = slirp_harness::parse_tcp(frame);
+		if (segment && segment->destination_port == port &&
+		    (segment->flags & flags) == flags && segment->payload == payload)
+			return segment;
+	}
+	return std::nullopt;
+}
+
+void check_healthy_connection_through_refusal_and_pause()
+{
+	using namespace slirp_harness;
+	Provider provider;
+	provider.set_before_app_bind_for_testing(
+		[](uint8_t, uint16_t, uint16_t guest, bool) {
+			return guest == 7002 ? EADDRINUSE : 0;
+		});
+	open_provider(provider);
+	expect(provider.set_port_forward_gate(true, true) == 0, "open healthy connection gate");
+	const uml_port_forward forward{1, unused_loopback_port(), 7001, UML_PORT_FORWARD_TCP, 1, 0};
+	expect(provider.change_port_forward(nullptr, &forward, nullptr) == 0, "install healthy forward");
+	learn_guest_address(provider);
+	UniqueDescriptor client{socket(AF_INET, SOCK_STREAM, 0)};
+	const auto address = local_address(forward.host_port);
+	expect(connect(client.get(), reinterpret_cast<const sockaddr *>(&address), sizeof(address)) == 0,
+	       "could not open the healthy host connection");
+	const auto syn = guest_tcp_segment(provider, forward.guest_port, tcp_syn, 0);
+	expect(syn.has_value(), "guest received no SYN");
+	if (!syn)
+		return;
+	uint32_t seq = 1024;
+	const auto write = [&](uint32_t ack, uint8_t flags, size_t count) {
+		const auto frame = tcp_frame(syn->destination, syn->source, forward.guest_port,
+			syn->source_port, seq, ack, flags, 65535, count);
+		expect(provider.write(std::as_bytes(std::span{frame})) == 0, "guest TCP write failed");
+	};
+	write(syn->seq + 1, tcp_syn | tcp_ack, 0);
+	++seq;
+	const auto exchange = [&] {
+		constexpr std::array expected{'a', 'b', 'c', 'd'};
+		expect(send(client.get(), expected.data(), expected.size(), MSG_NOSIGNAL) ==
+		       static_cast<ssize_t>(expected.size()), "host sent no echo bytes");
+		const auto segment = guest_tcp_segment(provider, forward.guest_port, tcp_ack, expected.size());
+		if (!segment)
+			return false;
+		write(segment->seq + expected.size(), tcp_psh | tcp_ack, expected.size());
+		seq += expected.size();
+		pollfd host{client.get(), POLLIN, 0};
+		std::array<char, expected.size()> reply{};
+		return poll(&host, 1, 2000) == 1 &&
+		       recv(client.get(), reply.data(), reply.size(), MSG_WAITALL | MSG_DONTWAIT) ==
+		           static_cast<ssize_t>(reply.size()) && reply == expected;
+	};
+	expect(exchange(), "initial host-forward TCP echo failed");
+	const auto installs = provider.forwards_installed_while_running_for_testing();
+	const auto registrations = provider.internet_sockets_for_testing();
+	expect(provider.check_port_forwards() == 0 &&
+	       provider.forwards_installed_while_running_for_testing() == installs &&
+	       provider.internet_sockets_for_testing() == registrations && exchange(),
+	       "a healthy check changed sockets or interrupted the original TCP echo");
+	auto moved = forward;
+	moved.host_port = unused_loopback_port();
+	moved.guest_port = 7002;
+	expect(provider.change_port_forward(&forward, &moved, nullptr) == -EADDRINUSE &&
+	       provider.forwards_installed_while_running_for_testing() == installs && exchange(),
+	       "a step-one refusal interrupted the old forward's connection");
+	expect(provider.set_port_forward_gate(false, true) == 0 &&
+	       provider.set_port_forward_gate(true, true) == 0 &&
+	       provider.check_port_forwards() == 0 && exchange(),
+	       "a pause and checked resume interrupted the original TCP echo");
+
+	const auto resumed_installs = provider.forwards_installed_while_running_for_testing();
+	const linger reset{1, 0};
+	expect(setsockopt(client.get(), SOL_SOCKET, SO_LINGER, &reset, sizeof(reset)) == 0,
+	       "could not prepare client reset");
+	client.reset();
+	expect(guest_tcp_segment(provider, forward.guest_port, tcp_rst, 0).has_value(),
+	       "client reset did not reach the guest");
+	const UniqueDescriptor next{socket(AF_INET, SOCK_STREAM, 0)};
+	expect(provider.check_port_forwards() == 0 &&
+	       provider.forwards_installed_while_running_for_testing() == resumed_installs &&
+	       connect(next.get(), reinterpret_cast<const sockaddr *>(&address), sizeof(address)) == 0,
+	       "client reset retired or rebuilt a healthy listener");
+	std::puts("Forward healthy TCP row exercised: checked, refused edit, paused, resumed, reset");
+}
+
 /* The positive control proves that the queued host datagram generates a
  * guest UDP frame after the guest's ARP request learned its address. */
 void revoke_before_poll_dispatch(Revocation kind, const char *label)
@@ -579,6 +680,62 @@ void refused_narrowing_never_rebinds_wildcard()
 	expect(provider.check_port_forwards() == 0 &&
 	       provider.port_forward_states(saved) == 1 && saved[0].listening,
 	       "only the saved loopback bind should be retried");
+}
+
+void protocol_switches_bind_before_close_and_reach_switches_close_first()
+{
+	enum class Step { idle, to_udp, to_tcp, widen };
+	std::atomic<Step> step{Step::idle};
+	std::atomic_bool expected_order{false};
+	Provider provider;
+	const uint16_t port = unused_loopback_port();
+	const auto address = local_address(port);
+	const auto tcp_reachable = [&] {
+		const UniqueDescriptor client{socket(AF_INET, SOCK_STREAM, 0)};
+		return connect(client.get(), reinterpret_cast<const sockaddr *>(&address),
+			sizeof(address)) == 0;
+	};
+	const auto udp_available = [&] {
+		const UniqueDescriptor socket_fd{socket(AF_INET, SOCK_DGRAM, 0)};
+		return bind(socket_fd.get(), reinterpret_cast<const sockaddr *>(&address),
+			sizeof(address)) == 0;
+	};
+	provider.set_before_app_bind_for_testing([&](uint8_t protocol, uint16_t, uint16_t, bool external) {
+		switch (step.load()) {
+		case Step::idle:
+			break;
+		case Step::to_udp:
+			expected_order.store(protocol == UML_PORT_FORWARD_UDP && tcp_reachable());
+			break;
+		case Step::to_tcp:
+			expected_order.store(protocol == UML_PORT_FORWARD_TCP && !udp_available());
+			break;
+		case Step::widen:
+			expected_order.store(external && !tcp_reachable());
+			break;
+		}
+		return 0;
+	});
+	open_provider(provider);
+	expect(provider.set_port_forward_gate(true, true) == 0, "open protocol-order gate");
+	const uml_port_forward tcp{1, port, 7001, UML_PORT_FORWARD_TCP, 1, 0};
+	auto udp = tcp;
+	udp.protocols = UML_PORT_FORWARD_UDP;
+	expect(provider.change_port_forward(nullptr, &tcp, nullptr) == 0, "initial TCP forward");
+	step.store(Step::to_udp);
+	expect(provider.change_port_forward(&tcp, &udp, nullptr) == 0 &&
+	       expected_order.exchange(false) && !tcp_reachable() && !udp_available(),
+	       "TCP-to-UDP must stage UDP while TCP is still open");
+	step.store(Step::to_tcp);
+	expect(provider.change_port_forward(&udp, &tcp, nullptr) == 0 &&
+	       expected_order.exchange(false) && tcp_reachable() && udp_available(),
+	       "UDP-to-TCP must stage TCP while UDP is still open");
+	auto external = tcp;
+	external.external = 1;
+	step.store(Step::widen);
+	expect(provider.change_port_forward(&tcp, &external, nullptr) == 0 &&
+	       expected_order.exchange(false) && tcp_reachable(),
+	       "widening must close the previous TCP listener before the wildcard bind");
 }
 
 uint16_t ordinary_udp_source_port(Provider &provider, int sink, uint16_t guest_port,
@@ -1024,6 +1181,7 @@ int main(void)
 	saved_forwards_survive_a_failed_link_open();
 	refused_edits_preserve_saved_forward_across_resume();
 	refused_narrowing_never_rebinds_wildcard();
+	protocol_switches_bind_before_close_and_reach_switches_close_first();
 	environment_udp_ports_conflict_with_app_ports();
 	tcp_probe_refuses_overlapping_listener(false);
 	tcp_probe_refuses_overlapping_listener(true);
@@ -1037,6 +1195,7 @@ int main(void)
 		stopped_listener_is_retired_or_rebuilt(UML_PORT_FORWARD_TCP, true);
 		revocation_ends_tcp_kept_across_pause();
 		check_ends_only_a_replaced_accepted_socket();
+		check_healthy_connection_through_refusal_and_pause();
 	} else {
 		std::puts("SKIP: forward descriptor replacement requires saved bind identity");
 	}
