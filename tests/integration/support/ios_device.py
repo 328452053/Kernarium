@@ -116,7 +116,7 @@ def device_pattern(*names: str) -> Redact:
     # A subprocess exception can quote its command's argument list.
     tokens.update(repr(name)[1:-1] for name in tuple(tokens))
     alternatives = [DEVICE_ID, *(
-        rb"(?<!\w)" + re.escape(name.encode()) + rb"(?![a-z0-9])"
+        rb"(?<![a-z0-9])" + re.escape(name.encode()) + rb"(?![a-z0-9])"
         for name in sorted(tokens, key=len, reverse=True)
     )]
     return re.compile(b"|".join(alternatives), re.IGNORECASE)

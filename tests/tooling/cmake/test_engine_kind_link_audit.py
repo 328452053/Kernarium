@@ -753,18 +753,40 @@ def main() -> int:
                     (),
                     ("product links ", flags),
                 )
-        for name, flags in (
-            ("assert-weak", "-Xlinker -assert_weak_framework -Xlinker Lavapipe"),
-            ("rpath", "-Xlinker -rpath -Xlinker '@loader_path/cache -framework Lavapipe'"),
-            ("wl-rpath", "-Wl,-rpath,'@loader_path/cache -framework Lavapipe'"),
-            ("unrelated-operand", "-framework Metal -Xlinker Lavapipe"),
-        ):
+        rejected_probes = {
+            "assert-weak": "-Xlinker -assert_weak_framework -Xlinker Lavapipe",
+            "suffix-plain": "-framework Lavapipe,_debug",
+            "suffix-xlinker": "-Xlinker -weak_framework -Xlinker Lavapipe,_debug",
+            "xclang-wl": "-Xclang-linker -Wl,-framework,Lavapipe",
+            "uppercase": "-framework LAVAPIPE",
+            "split-wl": "-Wl,-framework -Wl,Lavapipe",
+            "rpath-before-framework": "-Wl,-rpath,@loader_path/Frameworks -framework Lavapipe",
+            "quoted-library": "'/fixture path/libx.a' -Xlinker -framework -Xlinker Lavapipe",
+        }
+        accepted_probes = {
+            "rpath": "-Xlinker -rpath -Xlinker '@loader_path/cache -framework Lavapipe'",
+            "wl-rpath": "-Wl,-rpath,'@loader_path/cache -framework Lavapipe'",
+            "rpath-option-operand": "-Xlinker -rpath -Xlinker -framework /x/Lavapipe.a",
+            "unrelated-operand": "-framework Metal -Xlinker Lavapipe",
+            "wl-input-file": "-Wl,-framework,Metal,Lavapipe",
+            "shim": "-Wl,-framework,LavapipeShim",
+            "search-path": "-F /x/Lavapipe -framework Metal",
+            "input-path": "-framework Metal /x/Lavapipe",
+            "install-name": "-Xlinker -install_name -Xlinker Lavapipe -framework Metal",
+            "output-name": "-L /x -framework Metal -o Lavapipe",
+        }
+        for name, flags in (rejected_probes | accepted_probes).items():
+            expected = None
+            if name in rejected_probes:
+                # CMake supplies its own quoting for a library path with spaces.
+                spelling = flags if name != "quoted-library" else "-Xlinker -framework -Xlinker Lavapipe"
+                expected = ("product links ", spelling)
             software_graphs[f"software-probe-{name}"] = (
                 "macos",
                 ["add_executable(product main.cpp)",
                  f'target_link_options(product PRIVATE "SHELL:{flags}")'],
                 (),
-                ("product links ", flags) if name == "assert-weak" else None,
+                expected,
             )
         # The Simulator runtime's Vulkan provider is lavapipe: the rule holds
         # for the KernariumRuntime target of a configuration that builds it.

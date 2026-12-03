@@ -155,11 +155,12 @@ class DeviceIdentityTests(unittest.TestCase):
                 ecid = "1234567890" if index == 0 else "0x1234567890"
                 unrelated = "b123456789" * 4
                 diagnostic = (f"{identifier} {udid} SERIAL1234 {ecid} "
-                              f"{name}_suffix {name}Suffix {unrelated} test-selector")
+                              f"{name}_suffix prefix_{name} prefix_{name}_suffix "
+                              f"{name}Suffix {unrelated} test-selector")
                 self.assertEqual(
                     filter_.sub(ios_device.DEVICE_PLACEHOLDER, diagnostic.encode()).decode(),
                     f"<device> <device> <device> <device> <device>_suffix "
-                    f"{name}Suffix {unrelated} <device>",
+                    f"prefix_<device> prefix_<device>_suffix {name}Suffix {unrelated} <device>",
                 )
 
 
