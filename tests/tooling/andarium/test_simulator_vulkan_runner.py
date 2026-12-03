@@ -3,8 +3,9 @@
 """The Simulator Vulkan runner's verdict on a result bundle.
 
 `xcodebuild test` succeeds when the case it selected was skipped, so the runner
-may pass only on a result bundle that holds the case as passed. Stand-ins for
-xcodebuild and xcresulttool give it each kind of bundle.
+may pass only on a result bundle that holds the case as passed, with what the
+case prints as it draws. Stand-ins for xcodebuild and xcresulttool give it each
+kind of bundle.
 """
 
 from __future__ import annotations
@@ -23,6 +24,10 @@ import unittest
 
 RUNNER: pathlib.Path
 CASE = "androidPresentsThroughTheSimulatorsVulkanDriver()"
+# What a case that drew leaves in the application's output.
+LISTED = 'SIMULATOR_VULKAN: Android\'s Vulkan devices: ["Virtio-GPU Venus (lavapipe (LLVM 22.1.8, 128 bits))"]'
+DREW = ("Android booted", LISTED, "SIMULATOR_VULKAN: kernarium_vk_present said:",
+        "swapchain 1668x2420 format 37 images 3", "presented 300 of 300 frames")
 
 XCODEBUILD = """\
 #!/bin/sh
@@ -87,7 +92,7 @@ class RunnerVerdict(unittest.TestCase):
             tool.write_text(text, encoding="utf-8")
             tool.chmod(0o755)
 
-    def run_runner(self, found: dict, *, status: int = 0, said: tuple[str, ...] = ("Android booted",),
+    def run_runner(self, found: dict, *, status: int = 0, said: tuple[str, ...] = DREW,
                    extra: tuple[str, ...] = ()) -> subprocess.CompletedProcess:
         (self.directory / "status").write_text(str(status), encoding="utf-8")
         (self.directory / "tests.json").write_text(json.dumps(found), encoding="utf-8")
@@ -146,9 +151,25 @@ class RunnerVerdict(unittest.TestCase):
 
     def test_a_refused_image_bind_fails_a_passed_case(self) -> None:
         refusal = "MESA: error: lavapipe image bind refused: plane end 263168, allocation size 262400"
-        done = self.run_runner(tests(case("Passed")), said=("Android booted", refusal))
+        done = self.run_runner(tests(case("Passed")), said=(*DREW, refusal))
         self.assertEqual(done.returncode, 1)
         self.assertIn("refused to bind an image to Android's memory: " + refusal, done.stderr)
+
+    def test_a_passed_case_that_did_not_draw_fails(self) -> None:
+        no_device = "names no Vulkan device of the Simulator's driver"
+        no_frames = "holds no count of frames, all presented, after the device it names"
+        for lacks, said in (
+            (no_device, ("Android booted",)),
+            (no_device, ("SIMULATOR_VULKAN: Android's Vulkan devices: [\"SwiftShader Device\"]", *DREW[2:])),
+            (no_frames, DREW[:-1]),
+            (no_frames, (*DREW[:-1], "presented 299 of 300 frames")),
+            (no_frames, (*DREW[:-1], "presented 0 of 0 frames")),
+            (no_frames, ("presented 300 of 300 frames", *DREW[:-1])),
+        ):
+            with self.subTest(said=said):
+                done = self.run_runner(tests(case("Passed")), said=said)
+                self.assertEqual(done.returncode, 1)
+                self.assertIn(f"passed, but the application's output {lacks}", done.stderr)
 
     def test_a_failed_xcodebuild_fails_a_passed_case(self) -> None:
         done = self.run_runner(tests(case("Passed")), status=70)

@@ -12,10 +12,13 @@ the packaged Simulator Android runtime and a staged system image
 `xcodebuild test` exits with success when the case it selected was skipped, so
 its exit status proves nothing here. The runner reads the result bundle and
 passes only when it holds that one case and the case passed: a skipped case, a
-case that is not there, and a failure each fail. It also fails when the
-application's output holds the Vulkan driver's refusal to bind an image to
-memory that ends before the image does, whatever the case reported: Android's
-own buffers must cover what the driver writes.
+case that is not there, and a failure each fail. A passed case counts only
+with what it printed while it ran, in the application's output: the device
+Android listed, on the Simulator's driver, and after it the tool's count of
+frames, all presented. The runner also fails when that output holds the Vulkan
+driver's refusal to bind an image to memory that ends before the image does,
+whatever the case reported: Android's own buffers must cover what the driver
+writes.
 
 The application is built signed to run locally, as the Simulator's keychain
 needs for the adb key the case authenticates with. xcodebuild runs under a
@@ -31,6 +34,7 @@ import argparse
 import json
 import os
 import pathlib
+import re
 import shlex
 import signal
 import subprocess
@@ -48,6 +52,11 @@ ASKED = {
     "TEST_RUNNER_ANDARIUM_GUEST_INSTANCE": "simulator-vulkan",
 }
 BIND_REFUSAL = "lavapipe image bind refused"
+# What the case prints once Android listed the Simulator's driver, and what
+# `kernarium_vk_present` prints, through the case, when it ends.
+LISTED = "SIMULATOR_VULKAN: Android's Vulkan devices:"
+DRIVER = "Virtio-GPU Venus (lavapipe"
+PRESENTED = re.compile(r"\bpresented (\d+) of (\d+) frames\b")
 
 
 class Failure(Exception):
@@ -75,9 +84,22 @@ def messages(node: dict) -> str:
     return "; ".join(part for part in said if part)
 
 
+def drew(lines: list[str]) -> str | None:
+    """What `lines` lack of a case that listed the driver and presented."""
+    listed = [index for index, line in enumerate(lines) if LISTED in line and DRIVER in line]
+    if not listed:
+        return "names no Vulkan device of the Simulator's driver"
+    for line in lines[listed[0] + 1:]:
+        counted = PRESENTED.search(line)
+        if counted and int(counted[1]) > 0 and counted[1] == counted[2]:
+            return None
+    return "holds no count of frames, all presented, after the device it names"
+
+
 def judge(tests: dict, output: str) -> None:
     """Raise unless the result bundle's tests hold the one case, passed."""
-    for line in output.splitlines():
+    lines = output.splitlines()
+    for line in lines:
         if BIND_REFUSAL in line:
             raise Failure(
                 "the Vulkan driver refused to bind an image to Android's memory: "
@@ -91,6 +113,10 @@ def judge(tests: dict, output: str) -> None:
     if result != "Passed":
         said = messages(selected[0])
         raise Failure(f"{CASE} is {result!r}, not 'Passed'" + (f": {said}" if said else ""))
+    # A case that returned before it drew passes too.
+    lacks = drew(lines)
+    if lacks:
+        raise Failure(f"{CASE} passed, but the application's output {lacks}")
 
 
 def log_text(section: object) -> str:

@@ -21,8 +21,9 @@ import UIKit
 ///
 /// A run that does not ask reports the case as skipped. Inside the case every
 /// unmet need is a failure and nothing returns early, so a passed case always
-/// presented: `tests/integration/android/run_andarium_simulator_vulkan.py`
-/// relies on that.
+/// presented. `tests/integration/android/run_andarium_simulator_vulkan.py`
+/// counts a pass only with the two `SIMULATOR_VULKAN:` lines the case prints
+/// on the way: the devices Android listed, and what the tool said.
 @Suite(.serialized)
 struct SimulatorVulkanTests {
     private static let instance = "simulator-vulkan"
