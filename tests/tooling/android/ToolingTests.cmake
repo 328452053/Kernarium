@@ -617,3 +617,11 @@ uml_add_tooling_test(
         ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_camera_layouts.py
     LABELS android
     TIMEOUT 30)
+
+uml_add_tooling_test(
+    NAME lineage24-clipboard-guest
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_clipboard_guest.py
+    LABELS android
+    TIMEOUT 120
+    SKIP_RETURN_CODE 77)

@@ -89,4 +89,13 @@ struct ReleaseBootOptionsTests {
             #expect(!ReleaseBootOptions(manifest: manifest(options)).safeMode, "options \(options)")
         }
     }
+
+    @Test func clipboardRequiresAValidManifestOption() throws {
+        #expect(ReleaseBootOptions(manifest: manifest(["clipboard"])).clipboard)
+        #expect(ReleaseBootOptions(manifest: manifest(["clipboard", "edges"])).clipboard)
+        #expect(!ReleaseBootOptions(manifest: manifest([])).clipboard)
+        #expect(!ReleaseBootOptions(manifest: manifest(["bluetooth"])).clipboard)
+        #expect(!ReleaseBootOptions(manifest: manifest(["clipboard", "clipboard"])).clipboard)
+        #expect(!ReleaseBootOptions(manifest: manifest(["clipboard"], android: false)).clipboard)
+    }
 }

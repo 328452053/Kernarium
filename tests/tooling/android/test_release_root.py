@@ -817,10 +817,11 @@ class ProducerTests(unittest.TestCase):
         self.assertEqual(
             release_common.BOOT_OPTION_ENTRIES,
             {"safe_mode": "SYSTEM_EXT/etc/init/kernarium_safe_mode.rc",
-             "bluetooth": "VENDOR/bin/hw/android.hardware.bluetooth-service.andarium"})
+             "bluetooth": "VENDOR/bin/hw/android.hardware.bluetooth-service.andarium",
+             "clipboard": "SYSTEM_EXT/etc/init/kernarium_clipboard.rc"})
         # "edges" is code of the framework with no file of its own: the product property marks it.
         self.assertEqual(release_common.BOOT_OPTION_PROPERTIES, {"edges": "ro.kernarium.display_edges_boot"})
-        self.assertEqual(release_common.BOOT_OPTIONS, ("safe_mode", "bluetooth", "edges"))
+        self.assertEqual(release_common.BOOT_OPTIONS, ("safe_mode", "bluetooth", "clipboard", "edges"))
         marked = {"ro.kernarium.display_edges_boot": "1"}
         self.assertEqual(release_common.boot_options_of(["SYSTEM/build.prop"], marked), ["edges"])
         self.assertEqual(release_common.boot_options_of([*carried, hal], marked), ["safe_mode", "bluetooth", "edges"])
@@ -828,6 +829,13 @@ class ProducerTests(unittest.TestCase):
             self.assertEqual(release_common.boot_options_of(carried, {"ro.kernarium.display_edges_boot": value}),
                              ["safe_mode"], value)
         self.assertEqual(release_common.boot_options_of(carried, {}), ["safe_mode"])
+
+    def test_clipboard_option_is_derived_from_the_system_ext_init_entry(self) -> None:
+        rc = "SYSTEM_EXT/etc/init/kernarium_clipboard.rc"
+        self.assertEqual(release_common.boot_options_of([rc]), ["clipboard"])
+        for entry in ("SYSTEM/etc/init/kernarium_clipboard.rc",
+                      "SYSTEM_EXT/bin/kernarium_stream_relay", rc + "/"):
+            self.assertEqual(release_common.boot_options_of([entry]), [])
 
     def test_the_publisher_needs_root_files_or_an_explicit_choice_not_to(self) -> None:
         base = [
