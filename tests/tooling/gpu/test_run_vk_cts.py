@@ -1933,6 +1933,55 @@ class VulkanCtsToolingTests(unittest.TestCase):
         self.assertNotIn("vulkan_campaign_complete=", text)
         self.assertNotIn("vulkan_statuses_accepted=", text)
 
+    def test_device_transport_failure_is_redacted_in_both_reports(self) -> None:
+        name = "Fixture Display"
+        diagnostic = f"{name}: vhost-user connection failed: disconnected"
+        raw = diagnostic + "\n"
+
+        def start(capture, _command, **_kwargs):
+            capture.copy(io.BytesIO(raw.encode()))
+            return mock.Mock(**{"poll.side_effect": [None, 0, 0]})
+
+        options = argparse.Namespace(device="fixture", timeout=10, stall_timeout=5)
+        printed = io.StringIO()
+        with tempfile.TemporaryDirectory() as scratch, \
+                mock.patch.object(device, "launch_environment"), \
+                mock.patch.object(device.ios_device.DeviceLog, "start", start), \
+                mock.patch.object(device.time, "sleep"), \
+                contextlib.redirect_stdout(printed):
+            log = Path(scratch) / "console.log"
+            transcript, oom_report, transport_report = device.run_campaign(
+                options, log, device.ios_device.device_pattern(name))
+            self.assertEqual(transcript, raw)
+            self.assertNotIn(name, log.read_text())
+            status = device.report(
+                {}, transcript, oom_report, transport_report=transport_report)
+        self.assertEqual(status, 1)
+        text = printed.getvalue()
+        filtered = "<device>: vhost-user connection failed: disconnected"
+        self.assertIn(f"to transport what it has: {filtered}", text)
+        self.assertIn(f"lost_vhost_user_transport={filtered}", text)
+        self.assertNotIn(name, text)
+
+    def test_device_console_redacts_malformed_artifact_lines(self) -> None:
+        name = b"Fixture Display"
+        raw = (
+            b"invalid UML_CTS_ARTIFACT_END| sequence from Fixture Display\r\n"
+            b"device: UML_CTS_ARTIFACT_END|summary.txt|1 from Fixture Display\n"
+            b"device: UML_CTS_ARTIFACT_END|Fixture Display|1\n"
+            b"device: UML_CTS_ARTIFACT_CHUNK|summary.txt|0|RG=\n"
+            b"diagnostic RG contains UML_CTS_ARTIFACT_CHUNK|summary.txt|0|+RG/\n"
+        )
+        output = io.BytesIO()
+        capture = device.ios_device.DeviceLog(
+            output, device.ios_device.device_pattern(name.decode(), "RG"), retain=True,
+            keep=device.artifact_frame_offset,
+        )
+        capture.copy(io.BytesIO(raw))
+        self.assertEqual(capture.transcript(), raw.decode())
+        self.assertEqual(output.getvalue(),
+                         raw.replace(name, b"<device>").replace(b"RG", b"<device>"))
+
     def test_device_console_keeps_frames_decodable(self) -> None:
         # The gzip payload contains the synthetic device name between base64
         # delimiters, where ordinary diagnostic text would mask it.

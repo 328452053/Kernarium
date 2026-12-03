@@ -357,6 +357,29 @@ class AndroidRunnerTests(unittest.TestCase):
                     if path.name != "iproxy.log":
                         self.assertIn(b"<device>", data)
 
+    def test_scenario_metric_names_are_redacted_without_collisions(self) -> None:
+        name = "Fixture Display"
+        self.scratch.scenario.write_text(json.dumps({
+            **SCENARIO,
+            "values": {
+                "score": r"score=(42)",
+                name: r"score=(4)2",
+                name.upper(): r"score=4(2)",
+                "<device>": r"score=(42)",
+                "<device>-2": r"score=(42)",
+            },
+        }))
+        outcome = self.run_android(
+            "--launch-app", "settings", "--scenario", str(self.scratch.scenario),
+            environment={"FAKE_DEVICE_NAME": name},
+        )
+        self.assertEqual(outcome.status, 0, outcome.err)
+        (scenario,) = outcome.summary["workload"]["scenarios"]
+        self.assertEqual(scenario["values"], {
+            "score": 42.0, "<device>-3": 4.0, "<device>-4": 2.0,
+            "<device>": 42.0, "<device>-2": 42.0,
+        })
+
     def test_app_named_device_keeps_original_runtime_result(self) -> None:
         outcome = self.run_android(
             "--script", str(self.scratch.script),

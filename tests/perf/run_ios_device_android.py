@@ -500,7 +500,18 @@ def redact_summary(value: object, redact: ios_device.Redact) -> object:
     if isinstance(value, str):
         return redact_text(value, redact)
     if isinstance(value, dict):
-        return {key: redact_summary(item, redact) for key, item in value.items()}
+        result = {}
+        for key, item in value.items():
+            safe_key = redact_text(key, redact) if isinstance(key, str) else key
+            if safe_key != key:
+                # Reserve original names so redaction cannot overwrite a metric.
+                stem = safe_key
+                index = 2
+                while safe_key in value or safe_key in result:
+                    safe_key = f"{stem}-{index}"
+                    index += 1
+            result[safe_key] = redact_summary(item, redact)
+        return result
     if isinstance(value, list):
         return [redact_summary(item, redact) for item in value]
     return value

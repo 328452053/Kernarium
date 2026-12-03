@@ -123,10 +123,10 @@ def device_pattern(*names: str) -> Redact:
 
 
 class DeviceLog:
-    """Drain a tool's console into the held file, redacting before each write."""
+    """Drain and redact a tool's console. A keep callback locates a validated frame suffix."""
 
     def __init__(self, output: IO[bytes], redact: Redact, *,
-                 retain: bool = False, keep: re.Pattern[bytes] | None = None) -> None:
+                 retain: bool = False, keep: Callable[[bytes], int | None] | None = None) -> None:
         self.output = output
         self.redact = redact
         self.keep = keep
@@ -152,8 +152,8 @@ class DeviceLog:
         with source:
             try:
                 for line in source:
-                    marker = self.keep.search(line) if self.keep is not None else None
-                    cut = marker.start() if marker is not None else len(line)
+                    offset = self.keep(line) if self.keep is not None else None
+                    cut = offset if offset is not None else len(line)
                     filtered = self.redact.sub(DEVICE_PLACEHOLDER, line[:cut]) + line[cut:]
                     with self.lock:
                         self.output.write(filtered)

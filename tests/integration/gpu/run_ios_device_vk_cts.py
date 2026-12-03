@@ -256,6 +256,31 @@ def validate_non_mustpass_report(
     return summary
 
 
+def artifact_frame_offset(line: bytes) -> int | None:
+    """Locate a complete CTS frame whose original bytes can be kept."""
+    offset = line.find(b"UML_CTS_ARTIFACT_")
+    if offset < 0:
+        return None
+    frame = cts.artifact_marker(line.decode("utf-8", errors="replace"))
+    if frame is None:
+        return None
+    for syntax in (cts.BEGIN_ARTIFACT, cts.CHUNK_ARTIFACT,
+                   cts.END_ARTIFACT, cts.ACK_ARTIFACT):
+        match = syntax.fullmatch(frame)
+        if match is None:
+            continue
+        name = match.group(1)
+        if name not in cts.ALLOWED_ARTIFACTS and cts.QPA_SEGMENT.fullmatch(name) is None:
+            return None
+        if syntax is cts.CHUNK_ARTIFACT:
+            payload = match.group(3)
+            unpadded = payload.rstrip("=")
+            if len(payload) % 4 or len(payload) - len(unpadded) > 2 or "=" in unpadded:
+                return None
+        return offset
+    return None
+
+
 def run_campaign(
     options: argparse.Namespace, log: Path, redact: ios_device.Redact
 ) -> tuple[str, str | None, str | None]:
@@ -271,7 +296,7 @@ def run_campaign(
     keeps the console growing with one driver warning per interrupt, so the
     stall guard never fires at all.
 
-    Returns the transcript, the reaper's own line, and the backend's own line.
+    Returns the original transcript, the reaper's line, and a filtered backend diagnostic.
     """
     command = device_command(
         "device", "process", "launch", "--device", options.device,
@@ -287,7 +312,7 @@ def run_campaign(
     with log.open("wb") as output:
         capture = ios_device.DeviceLog(
             output, redact, retain=True,
-            keep=re.compile(rb"UML_CTS_ARTIFACT_(?:BEGIN|CHUNK|END|ACK)\|"),
+            keep=artifact_frame_offset,
         )
         process = capture.start(command, env=launch_environment(options))
         try:
@@ -319,7 +344,9 @@ def run_campaign(
                 if grace_deadline is None:
                     found = LOST_VHOST_USER.search(transcript)
                     if found is not None:
-                        transport_report = found.group(0).strip()
+                        transport_report = redact.sub(
+                            ios_device.DEVICE_PLACEHOLDER, found.group(0).strip().encode()
+                        ).decode()
                         grace_deadline = now + LOST_TRANSPORT_GRACE_SECONDS
                         print(
                             "a vhost-user backend abandoned its connection; "
