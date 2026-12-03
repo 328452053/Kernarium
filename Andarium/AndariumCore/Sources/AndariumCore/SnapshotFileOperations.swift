@@ -3,6 +3,13 @@
 import Darwin
 import Foundation
 
+/// What a file is, once its links are followed.
+struct FileFacts: Equatable, Sendable {
+    var isRegular: Bool
+    /// The logical size in bytes.
+    var size: UInt64
+}
+
 /// The file calls the snapshot store makes, as values, so that a test can have
 /// any of them fail with a real error and can look at the guest's files after
 /// each one (`SnapshotStore`). The application uses `live`. A call that reads
@@ -31,6 +38,20 @@ struct SnapshotFileOperations: Sendable {
         let handle = try FileHandle(forReadingFrom: file)
         defer { try? handle.close() }
         return try handle.read(upToCount: count) ?? Data()
+    }
+    /// What `file` is, following links: the call Repair sizes the data disk the
+    /// listing found with. A name that points nowhere is `ENOENT`.
+    var inspect: @Sendable (_ file: URL) throws -> FileFacts = { file in
+        var status = stat()
+        guard stat(file.path, &status) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        return FileFacts(isRegular: status.st_mode & S_IFMT == S_IFREG, size: UInt64(max(0, status.st_size)))
+    }
+    /// Whether `url` is left out of backups, as its flag says now (a new URL
+    /// each time: a value read through an old one may be cached); nil when the
+    /// platform does not say. Repair reads the folder's choice through it.
+    var isExcludedFromBackup: @Sendable (_ url: URL) throws -> Bool? = { url in
+        try URL(fileURLWithPath: url.path, isDirectory: true).resourceValues(forKeys: [.isExcludedFromBackupKey])
+            .isExcludedFromBackup
     }
     /// Renames `source` to the absent `destination`; a destination that exists
     /// is `EEXIST` and stays as it is. The key store's files appear whole under

@@ -107,6 +107,11 @@ public enum StorageError: Error, Equatable, LocalizedError {
     case setUpRefused(SetUpRefusal)
     /// Repair has nothing to write: the settings are here.
     case settingsExist
+    /// The folder lists a data disk that is not a regular file Repair can size
+    /// (a link to nothing, a directory), or the platform does not say how the
+    /// folder is backed up: settings written over that could say anything
+    /// about the files.
+    case existingFilesUnusable
 
     public var errorDescription: String? {
         switch self {
@@ -120,6 +125,8 @@ public enum StorageError: Error, Equatable, LocalizedError {
             return KeyStoreWords.words(for: refusal).body
         case .settingsExist:
             return KeyStoreWords.settingsExistBody
+        case .existingFilesUnusable:
+            return KeyStoreWords.existingFilesUnusableBody
         }
     }
 }
@@ -233,8 +240,11 @@ public struct TwoDiskStorage: GuestStorage {
         repaired.usedBytes = 0
         // The settings say what the files are, not what Set Up was asked for: the
         // disk's size (it only grows) and the backup choice the folder carries.
-        if let size = existingDiskGiB() { repaired.capacityGiB = max(size, release.minimumGiB) }
-        if let included = existingBackupChoice() { repaired.includeInBackups = included }
+        // Both are read before anything is written, and a read that fails is
+        // the repair's failure: the draft stands in only for a folder that
+        // shows no disk and no flag.
+        if let size = try existingDiskGiB() { repaired.capacityGiB = max(size, release.minimumGiB) }
+        if let included = try existingBackupChoice() { repaired.includeInBackups = included }
         try writeSettings(repaired)
         applyBackupPolicy(repaired, to: [locations.settings], snapshots: false)
         return repaired
@@ -253,22 +263,41 @@ public struct TwoDiskStorage: GuestStorage {
         if (try? JSONDecoder().decode(Guest.self, from: data)) != nil { throw StorageError.settingsExist }
     }
 
-    /// The data disk's logical size in whole GiB, rounded up; nil when there is
-    /// no disk or it holds nothing.
-    private func existingDiskGiB() -> Int? {
-        guard let attributes = try? FileManager.default.attributesOfItem(atPath: locations.data.path),
-              let bytes = (attributes[.size] as? NSNumber)?.uint64Value, bytes > 0 else { return nil }
-        let (whole, remainder) = bytes.quotientAndRemainder(dividingBy: Limits.bytesPerGiB)
-        return Int(clamping: whole + (remainder == 0 ? 0 : 1))
+    /// The logical size, in whole GiB rounded up, of the data disk the folder
+    /// lists, as the listing spells it (the volume may tell letter cases
+    /// apart); the largest where it lists more than one. nil only where the
+    /// listing shows no disk or only empty ones. A listed disk that is not a
+    /// regular file, or that cannot be inspected, throws.
+    private func existingDiskGiB() throws -> Int? {
+        var largest: Int?
+        for name in try files.listedDataDisks() {
+            let facts: FileFacts
+            do {
+                facts = try snapshotIO.inspect(locations.directory.appendingPathComponent(name))
+            } catch where InstanceFiles.isNoSuchFile(error) {
+                // The listing has the name: a link to nothing is there.
+                throw StorageError.existingFilesUnusable
+            }
+            guard facts.isRegular else { throw StorageError.existingFilesUnusable }
+            guard facts.size > 0 else { continue }
+            let (whole, remainder) = facts.size.quotientAndRemainder(dividingBy: Limits.bytesPerGiB)
+            largest = max(largest ?? 0, Int(clamping: whole + (remainder == 0 ? 0 : 1)))
+        }
+        return largest
     }
 
     /// Whether the folder is in backups as it stands: the flag sits on the
-    /// guest's directory (`applyBackupPolicy`); nil when it cannot be read.
-    private func existingBackupChoice() -> Bool? {
-        // A new URL: a value read earlier through another one may be cached.
-        guard let excluded = try? URL(fileURLWithPath: locations.directory.path, isDirectory: true)
-            .resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup else { return nil }
-        return !excluded
+    /// guest's directory (`applyBackupPolicy`). nil only where the folder is
+    /// not there; a read that fails otherwise throws.
+    private func existingBackupChoice() throws -> Bool? {
+        do {
+            guard let excluded = try snapshotIO.isExcludedFromBackup(locations.directory) else {
+                throw StorageError.existingFilesUnusable
+            }
+            return !excluded
+        } catch where InstanceFiles.isNoSuchFile(error) {
+            return nil
+        }
     }
 
     private func writeSettings(_ guest: Guest) throws {

@@ -33,8 +33,10 @@ private final class Box<Value>: @unchecked Sendable {
     }
 }
 
-private func makeStorage(io: SnapshotFileOperations = .live) throws -> (TwoDiskStorage, URL) {
-    let root = FileManager.default.temporaryDirectory
+private func makeStorage(
+    io: SnapshotFileOperations = .live, in base: URL = FileManager.default.temporaryDirectory
+) throws -> (TwoDiskStorage, URL) {
+    let root = base
         .appendingPathComponent("andarium-setup-guard-\(UUID().uuidString)")
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     let storage = TwoDiskStorage(
@@ -329,6 +331,22 @@ struct SetUpGuardTests {
         #expect(try storage.load()?.capacityGiB == expected)
     }
 
+    /// A disk that holds nothing says nothing of a size, and a folder that is
+    /// not there shows no disk and no flag: the draft stands in for both.
+    @Test(arguments: ["an empty disk", "no folder", "a flag read that finds no folder"])
+    func repairKeepsTheDraftsChoicesWhereTheFilesSayNothing(_ what: String) throws {
+        var io = SnapshotFileOperations.live
+        if what.hasPrefix("a flag") { io.isExcludedFromBackup = { _ in throw POSIXError(.ENOENT) } }
+        let (storage, root) = try makeStorage(io: io)
+        defer { try? FileManager.default.removeItem(at: root) }
+        if what == "an empty disk" { try seed(storage, "data.img", "") }
+        var draft = Guest.fresh(on: host)
+        draft.capacityGiB = 12
+        let repaired = try storage.repairSettings(draft)
+        #expect(repaired.capacityGiB == 12)
+        #expect(try storage.load()?.capacityGiB == 12)
+    }
+
     @Test func repairKeepsTheDraftsCapacityWhereThereIsNoDisk() throws {
         let (storage, root) = try makeStorage()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -354,6 +372,140 @@ struct SetUpGuardTests {
         #expect(repaired.includeInBackups == included)
         #expect(try storage.load()?.includeInBackups == included)
         #expect(settledBackupFlag(of: storage.locations.settings, to: !included))
+    }
+
+    // MARK: Repair sizes the disk the listing found
+
+    private static let gib: UInt64 = 1 << 30
+
+    /// Where a name's letter case tells files apart: the directory named by
+    /// the environment (a case-sensitive volume), else the temporary directory
+    /// when it is one.
+    private static let caseSensitiveBase: URL? = {
+        let candidates = [ProcessInfo.processInfo.environment["ANDARIUM_CASE_SENSITIVE_DIRECTORY"]
+            .map { URL(fileURLWithPath: $0, isDirectory: true) }, FileManager.default.temporaryDirectory]
+        return candidates.compactMap { $0 }.first {
+            (try? $0.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey]))?
+                .volumeSupportsCaseSensitiveNames == true
+        }
+    }()
+
+    /// The device's volume tells `DATA.IMG` from `data.img`: the guard saw the
+    /// first, so Repair sizes it, not a `data.img` that is not there.
+    @Test(.enabled(if: caseSensitiveBase != nil))
+    func repairSizesTheDiskUnderTheSpellingTheFolderHas() throws {
+        let (storage, root) = try makeStorage(in: try #require(Self.caseSensitiveBase))
+        defer { try? FileManager.default.removeItem(at: root) }
+        let spelled = storage.locations.directory.appendingPathComponent("DATA.IMG")
+        try seed(storage, "DATA.IMG", "")
+        let handle = try FileHandle(forWritingTo: spelled)
+        try handle.truncate(atOffset: 64 * Self.gib)
+        try handle.close()
+        #expect(!FileManager.default.fileExists(atPath: storage.locations.data.path))
+        var draft = Guest.fresh(on: host)
+        draft.capacityGiB = 8
+        #expect(try storage.repairSettings(draft).capacityGiB == 64)
+    }
+
+    /// The same on any volume: the listing says `DATA.IMG`, and that is the
+    /// name the size is asked of.
+    @Test func repairAsksTheSizeOfTheListedSpellingNotOfTheCanonicalOne() throws {
+        let asked = Box<[String]>([])
+        var io = SnapshotFileOperations.live
+        io.list = { _ in ["DATA.IMG"] }
+        io.inspect = { file in
+            asked.value.append(file.lastPathComponent)
+            guard file.lastPathComponent == "DATA.IMG" else { throw POSIXError(.ENOENT) }
+            return FileFacts(isRegular: true, size: 64 * Self.gib)
+        }
+        let (storage, root) = try makeStorage(io: io)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var draft = Guest.fresh(on: host)
+        draft.capacityGiB = 8
+        #expect(try storage.repairSettings(draft).capacityGiB == 64)
+        #expect(asked.value == ["DATA.IMG"])
+    }
+
+    /// Where the folder lists the disk under two spellings, the larger one
+    /// sets the capacity: settings never say less than a disk there is.
+    @Test func repairTakesTheLargestOfTheSpellingsTheFolderLists() throws {
+        var io = SnapshotFileOperations.live
+        io.list = { _ in ["Data.Img", "data.img"] }
+        io.inspect = { file in
+            FileFacts(isRegular: true, size: (file.lastPathComponent == "Data.Img" ? 32 : 16) * Self.gib)
+        }
+        let (storage, root) = try makeStorage(io: io)
+        defer { try? FileManager.default.removeItem(at: root) }
+        #expect(try storage.repairSettings(Guest.fresh(on: host)).capacityGiB == 32)
+    }
+
+    /// A data disk that is a link is the file it points at: a 64 GiB disk behind
+    /// a link is not a one-byte-per-name-character disk.
+    @Test func repairFollowsALinkToTheDisk() throws {
+        let (storage, root) = try makeStorage()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let target = root.appendingPathComponent("elsewhere.img")
+        try Data().write(to: target)
+        let handle = try FileHandle(forWritingTo: target)
+        try handle.truncate(atOffset: 64 * Self.gib)
+        try handle.close()
+        try FileManager.default.createDirectory(at: storage.locations.directory, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: storage.locations.data, withDestinationURL: target)
+        var draft = Guest.fresh(on: host)
+        draft.capacityGiB = 8
+        #expect(try storage.repairSettings(draft).capacityGiB == 64)
+    }
+
+    /// A listed disk Repair cannot size is no disk it may write settings over.
+    @Test(arguments: ["dangling link", "directory"])
+    func repairRefusesAListedDiskThatIsNotARegularFile(_ kind: String) throws {
+        let (storage, root) = try makeStorage()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: storage.locations.directory, withIntermediateDirectories: true)
+        if kind == "directory" {
+            try FileManager.default.createDirectory(at: storage.locations.data, withIntermediateDirectories: true)
+        } else {
+            try FileManager.default.createSymbolicLink(
+                at: storage.locations.data, withDestinationURL: root.appendingPathComponent("nothing.img"))
+        }
+        let before = try FileManager.default.contentsOfDirectory(atPath: storage.locations.directory.path)
+        #expect(throws: StorageError.existingFilesUnusable) { try storage.repairSettings(Guest.fresh(on: host)) }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: storage.locations.directory.path) == before)
+    }
+
+    /// An inspection that fails is the repair's failure, and nothing is written.
+    @Test(arguments: ["the disk", "the backup flag"])
+    func repairPropagatesAnInspectionThatFailsBeforeWritingSettings(_ what: String) throws {
+        let writes = Box(0)
+        var io = SnapshotFileOperations.live
+        let live = io.write
+        io.write = { data, url in
+            writes.value += 1
+            try live(data, url)
+        }
+        if what == "the disk" {
+            io.inspect = { _ in throw POSIXError(.EIO) }
+        } else {
+            io.isExcludedFromBackup = { _ in throw POSIXError(.EIO) }
+        }
+        let (storage, root) = try makeStorage(io: io)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try seed(storage, "data.img", "android data")
+        #expect(throws: POSIXError.self) { try storage.repairSettings(Guest.fresh(on: host)) }
+        #expect(writes.value == 0)
+        #expect(!FileManager.default.fileExists(atPath: storage.locations.settings.path))
+    }
+
+    /// A platform that does not say how the folder is backed up says nothing
+    /// the draft may stand in for.
+    @Test func repairRefusesAFolderWhoseBackupChoiceTheVolumeDoesNotSay() throws {
+        var io = SnapshotFileOperations.live
+        io.isExcludedFromBackup = { _ in nil }
+        let (storage, root) = try makeStorage(io: io)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try seed(storage, "data.img")
+        #expect(throws: StorageError.existingFilesUnusable) { try storage.repairSettings(Guest.fresh(on: host)) }
+        #expect(!FileManager.default.fileExists(atPath: storage.locations.settings.path))
     }
 
     @Test func aWriteThatFailsInRepairLeavesTheOldStateAndRepairAgainWorks() async throws {

@@ -131,6 +131,18 @@ extension InstanceFiles {
         return present ? .present(legacyImage: legacy) : .absent
     }
 
+    /// The names the folder lists for the data disk, in any letter case: the
+    /// listing Set Up's guard reads, so that what Repair sizes is what the
+    /// guard saw. A folder that is not there lists none; any other failure of
+    /// the listing throws.
+    func listedDataDisks() throws -> [String] {
+        do {
+            return try io.list(directory).filter { $0.lowercased() == Self.dataDisk }
+        } catch where Self.isNoSuchFile(error) {
+            return []
+        }
+    }
+
     /// The key store's index and every file it keeps beside it.
     static func isKeyStoreFile(_ name: String) -> Bool {
         let lowered = name.lowercased()

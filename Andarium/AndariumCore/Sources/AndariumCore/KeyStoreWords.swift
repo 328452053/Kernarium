@@ -32,6 +32,10 @@ public enum KeyStoreWords {
     // A removal the guard refused (a programming error, never shown to the person).
     public static let removalRefused = "A file of the virtual machine was not removed."
 
+    // Repair over files it cannot size or inspect (not in the design's list; DRAFT).
+    public static let existingFilesUnusableBody =
+        "The virtual machine's files can't be read as they are, so new settings were not written. Nothing was changed."
+
     // Repair on settings that are there already (not in the design's list).
     public static let settingsExistBody = "This virtual machine's settings are already here."
 
