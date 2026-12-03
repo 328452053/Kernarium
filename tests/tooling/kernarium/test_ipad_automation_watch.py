@@ -1648,7 +1648,104 @@ class VerdictBoundaryTests(unittest.TestCase):
 
         with mock.patch.object(automation, "host_state", side_effect=copy):
             self.check_relaunch_refusal(began, automation.WATCH_RUNNER_WAIT, "possible")
-        self.assertEqual(copies[-1], (88, 2))
+        self.assertEqual(copies[-2:], [(88, automation.WATCH_READ_WAIT),
+                                       (90, automation.WATCH_READ_WAIT)])
+
+    def test_slow_heartbeat_copies_allow_the_pending_relaunch_to_time_out(self) -> None:
+        for tenths in range(1, 41):
+            with self.subTest(cost=tenths / 10):
+                self.setUp()
+                began = self.pending_relaunch(after=0)
+
+                def copy(options, timeout=60):
+                    cost = tenths / 10
+                    self.clock.advance(min(cost, timeout))
+                    return dict(self.state) if cost <= timeout else None
+
+                def cleanup(verdict, remainder):
+                    self.assertEqual(self.watch.latch.read()["kind"], "possible")
+                    return automation.ENDED
+
+                with mock.patch.object(automation, "host_state", side_effect=copy), \
+                        mock.patch.object(self.watch, "end_all", side_effect=cleanup) as end, \
+                        mock.patch.object(automation, "launch_host") as launch:
+                    self.assertEqual(self.watch.replace(self.reason), automation.EXIT_NEEDS_APPROVAL)
+                elapsed = self.clock.monotonic() - began
+                self.assertGreaterEqual(elapsed, automation.WATCH_RUNNER_WAIT)
+                self.assertLessEqual(elapsed, automation.WATCH_RUNNER_WAIT
+                                     + 2 * automation.WATCH_READ_WAIT)
+                end.assert_called_once()
+                launch.assert_not_called()
+                self.assert_lock_free()
+
+    def test_one_unreadable_heartbeat_in_the_wait_is_no_news(self) -> None:
+        began = self.pending_relaunch(after=0)
+
+        def copy(options, timeout=60):
+            if self.clock.monotonic() - began == 40:
+                self.clock.advance(1.5)
+                return None
+            return dict(self.state)
+
+        with mock.patch.object(automation, "host_state", side_effect=copy):
+            self.check_relaunch_refusal(began, automation.WATCH_RUNNER_WAIT, "possible")
+
+    def test_a_heartbeat_that_advances_in_the_last_poll_keeps_the_host(self) -> None:
+        began = self.pending_relaunch(after=0)
+        copies = []
+
+        def copy(options, timeout=60):
+            elapsed = self.clock.monotonic() - began
+            state = dict(self.state)
+            if elapsed >= 89:
+                state["time"] += 1
+            copies.append((elapsed, state["time"], timeout))
+            return state
+
+        with mock.patch.object(automation, "host_state", side_effect=copy):
+            self.check_relaunch_left_alone(began, 90, automation.AGAIN)
+        self.assertEqual(copies[-2:], [(88, self.state["time"], automation.WATCH_READ_WAIT),
+                                       (90, self.state["time"] + 1, automation.WATCH_READ_WAIT)])
+
+    def test_an_unreadable_final_recheck_keeps_the_same_runner_window_spent(self) -> None:
+        began = self.pending_relaunch(after=0)
+        final_copies = []
+
+        def copy(options, timeout=60):
+            elapsed = self.clock.monotonic() - began
+            if timeout == automation.WATCH_READ_WAIT and elapsed >= automation.WATCH_RUNNER_WAIT:
+                final_copies.append(elapsed)
+                self.clock.advance(1)
+                if len(final_copies) < 3:
+                    return None
+            return dict(self.state)
+
+        def observe_again():
+            for _ in range(3):
+                self.clock.advance(3)
+                reason = self.watch.observer.check()
+            self.assertIsNotNone(reason)
+            self.reason = reason
+            return self.clock.monotonic()
+
+        with mock.patch.object(automation, "host_state", side_effect=copy):
+            self.check_relaunch_left_alone(began, 91, automation.AGAIN)
+            self.check_relaunch_left_alone(observe_again(), 1, automation.AGAIN)
+            self.check_relaunch_refusal(observe_again(), 1, "possible")
+        self.assertEqual(final_copies, [90, 100, 110])
+
+    def test_a_runner_seen_during_the_expiry_copy_gets_its_own_wait(self) -> None:
+        began = self.pending_relaunch(after=0)
+        self.log_after(PROMPT, seconds=101)
+
+        def copy(options, timeout=60):
+            if self.clock.monotonic() - began == 90:
+                self.clock.advance(1)
+                self.append_log(automation.RUNNER_UP_LINE)
+            return dict(self.state)
+
+        with mock.patch.object(automation, "host_state", side_effect=copy):
+            self.check_relaunch_refusal(began, 101, "observed")
 
     def test_a_third_pending_relaunch_exhausts_the_follow_limit(self) -> None:
         began = self.pending_relaunch(automation.RUNNER_UP_LINE, after=12)
