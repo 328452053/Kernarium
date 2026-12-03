@@ -94,6 +94,26 @@ import Testing
         #expect(try RecoveryCode.code(from: "0o0g4-0r4om-3oe2o-9I85g-r38ed") == code)
     }
 
+    /// What a Japanese or Chinese keyboard may give for the same keys: width forms, the
+    /// long-vowel mark and the minus sign for a hyphen.
+    @Test func aCodeTypedOnAWideKeyboardReadsAsTheSameCode() throws {
+        let code = Data(0..<15)
+        for typed in [
+            "０００Ｇ４－０Ｒ４０Ｍ－３０Ｅ２０－９１８５Ｇ－Ｒ３８ＥＤ", // full-width letters, digits and hyphen
+            "000G4ー0R40Mー30E20ー9185Gー R38ED", // U+30FC between the groups
+            "000G4\u{2212}0R40M\u{2212}30E20\u{2212}9185G\u{2212}R38ED", // U+2212
+            "000G4\u{3000}0R40M\u{3000}30E20\u{3000}9185G\u{3000}R38ED", // ideographic spaces
+            "ｏｏｏｇ４-ｏｒ４ｏｍ-３ｏｅ２ｏ-９ｌ８５ｇ-ｒ３８ｅｄ", // full-width lower case, o and l
+        ] {
+            #expect(try RecoveryCode.code(from: typed) == code, "\(typed.debugDescription)")
+        }
+        // Every dash of U+2010 to U+2015 is a separator, as the hyphen is.
+        for dash in 0x2010 ... 0x2015 {
+            let separator = String(UnicodeScalar(dash)!)
+            #expect(try RecoveryCode.code(from: "000G4\(separator)0R40M\(separator)30E20\(separator)9185G\(separator)R38ED") == code)
+        }
+    }
+
     @Test func textThatIsNotTwentyFiveSymbolsIsOfTheWrongLength() {
         let text = "000G4-0R40M-30E20-9185G-R38ED"
         for typed in ["", "0", String(text.dropLast()), text + "0", text + "-0", "00000-00000-00000-00000-0000"] {
@@ -103,8 +123,8 @@ import Testing
 
     @Test func aSymbolThatIsNoCrockfordSymbolIsRefused() {
         let text = "000G4-0R40M-30E20-9185G-R38ED"
-        // "ı" and "ſ" are upper-cased to I and S; the minus sign is no hyphen.
-        for bad in ["!", "é", "٣", "Ａ", "?", "/", "_", "\u{0}", "ı", "ſ", "\u{2212}", "U", "*"] {
+        // "ı" has no mapping to an ASCII letter; "٣" is an Arabic-Indic digit, no width form of one.
+        for bad in ["!", "é", "٣", "?", "/", "_", "\u{0}", "ı", "U", "*"] {
             let typed = bad + String(text.dropFirst())
             #expect(throws: RecoveryCode.Fault.symbol, "\(bad.debugDescription)") { try RecoveryCode.code(from: typed) }
         }

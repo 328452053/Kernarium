@@ -80,13 +80,16 @@ enum RecoveryCode {
             .joined(separator: String(separator))
     }
 
-    /// The 15 bytes of typed text. Letters may be of either case; separators
-    /// (hyphens, dashes, spaces) are left out wherever they are; O reads as 0,
-    /// and I and L as 1.
+    /// The 15 bytes of typed text. The text is first folded as the compatibility
+    /// mapping of Unicode does (full-width letters and digits, a full-width
+    /// hyphen or space of a Japanese or Chinese keyboard). Letters may be of
+    /// either case; separators (hyphens, dashes, the minus sign, the long-vowel
+    /// mark and spaces) are left out wherever they are; O reads as 0, and I and
+    /// L as 1.
     static func code(from text: String) throws -> Data {
         var typed: [Character] = []
-        for scalar in text.unicodeScalars {
-            if scalar == "-" || (0x2010 ... 0x2015).contains(scalar.value)
+        for scalar in text.precomposedStringWithCompatibilityMapping.unicodeScalars {
+            if scalar == "-" || (0x2010 ... 0x2015).contains(scalar.value) || scalar.value == 0x2212 || scalar.value == 0x30FC
                 || CharacterSet.whitespacesAndNewlines.contains(scalar) {
                 continue
             }
