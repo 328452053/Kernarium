@@ -1432,8 +1432,18 @@ class FastClock(ManualClock):
     """A clock whose waits cost no real time: for a watch that runs for hours
     of the policy's time in a moment of the test's."""
 
+    def __init__(self) -> None:
+        super().__init__()
+        self.wait_calls = 0
+
     def sleep(self, seconds: float) -> None:
         self.advance(seconds)
+
+    def wait(self, event: threading.Event, seconds: float) -> bool:
+        self.wait_calls += 1
+        if self.wait_calls > 1000:
+            raise RuntimeError("the code under test waits without a bound")
+        return super().wait(event, seconds)
 
 
 # The reads that VerdictBoundaryTests.setUp replaces, for the rows that want the
@@ -1526,34 +1536,42 @@ class VerdictBoundaryTests(unittest.TestCase):
         launch.assert_not_called()
         self.assert_lock_free()
 
-    def pending_relaunch(self, *lines: str, after: float, resumes=False) -> float:
+    def append_log(self, *lines: str) -> None:
         with self.log.open("a") as stream:
-            stream.write(automation.RUNNER_UP_LINE + "\n")
+            stream.write("\n".join(lines) + "\n")
+
+    def log_after(self, *lines: str, seconds: float, resumes=False) -> None:
         began = self.clock.monotonic()
 
         def publish(clock):
-            if clock.monotonic() - began >= after:
-                with self.log.open("a") as stream:
-                    stream.write("\n".join(lines) + "\n")
+            if clock.monotonic() - began >= seconds:
+                self.append_log(*lines)
                 if resumes:
                     self.state["time"] += 1
                 clock.hooks.remove(publish)
 
-        if lines:
-            self.clock.hooks.append(publish)
-        return began
+        self.clock.hooks.append(publish)
 
-    def test_a_pending_relaunch_that_initializes_and_serves_is_kept(self) -> None:
-        began = self.pending_relaunch(automation.RESTART_LINE, automation.NO_TESTS_LINE,
-                                     after=60, resumes=True)
+    def pending_relaunch(self, *lines: str, after: float, resumes=False) -> float:
+        self.append_log(automation.RUNNER_UP_LINE)
+        if lines:
+            self.log_after(*lines, seconds=after, resumes=resumes)
+        return self.clock.monotonic()
+
+    def check_relaunch_left_alone(self, began: float, elapsed: float, result) -> None:
         with mock.patch.object(self.watch, "end_all") as end, \
                 mock.patch.object(automation, "launch_host") as launch:
-            self.assertEqual(self.watch.replace(self.reason), automation.AGAIN)
-        self.assertEqual(self.clock.monotonic() - began, 60)
+            self.assertEqual(self.watch.replace(self.reason), result)
+        self.assertEqual(self.clock.monotonic() - began, elapsed)
         self.assertIsNone(self.watch.latch.read())
         end.assert_not_called()
         launch.assert_not_called()
         self.assert_lock_free()
+
+    def test_a_pending_relaunch_that_initializes_and_serves_is_kept(self) -> None:
+        began = self.pending_relaunch(automation.RESTART_LINE, automation.NO_TESTS_LINE,
+                                     after=60, resumes=True)
+        self.check_relaunch_left_alone(began, 60, automation.AGAIN)
 
     def check_relaunch_refusal(self, began: float, elapsed: float, kind: str) -> None:
         def cleanup(verdict, remainder):
@@ -1580,6 +1598,82 @@ class VerdictBoundaryTests(unittest.TestCase):
     def test_a_pending_relaunch_without_an_outcome_is_recorded_at_the_bound(self) -> None:
         began = self.pending_relaunch(after=0)
         self.check_relaunch_refusal(began, automation.WATCH_RUNNER_WAIT, "possible")
+
+    def test_a_relaunch_during_the_outcome_heartbeat_copy_gets_a_wait(self) -> None:
+        began = self.pending_relaunch(automation.RESTART_LINE, automation.NO_TESTS_LINE,
+                                     after=12)
+        self.log_after(PROMPT, seconds=24)
+
+        def copy(options, timeout=60):
+            if self.clock.monotonic() - began == 12:
+                self.append_log(automation.RUNNER_UP_LINE)
+            return dict(self.state)
+
+        with mock.patch.object(automation, "host_state", side_effect=copy):
+            self.check_relaunch_refusal(began, 24, "observed")
+
+    def test_a_partial_relaunch_line_completed_for_the_risk_scan_gets_a_wait(self) -> None:
+        with self.log.open("a") as stream:
+            stream.write(automation.RUNNER_UP_LINE)
+        scan = self.watch.observer.scan
+        scan.read()
+        self.assertEqual(scan.relaunches, [])
+        began = self.clock.monotonic()
+        self.log_after(PROMPT, seconds=12)
+        assess = self.watch.approval_risk
+        completed = False
+
+        def assess_completed_line(scans):
+            nonlocal completed
+            if not completed:
+                self.append_log("")
+                completed = True
+            return assess(scans)
+
+        with mock.patch.object(self.watch, "approval_risk", side_effect=assess_completed_line):
+            self.check_relaunch_refusal(began, 12, "observed")
+
+    def test_a_relaunch_late_in_the_first_wait_has_its_own_deadline(self) -> None:
+        began = self.pending_relaunch(automation.RUNNER_UP_LINE, after=88)
+        self.check_relaunch_refusal(began, 88 + automation.WATCH_RUNNER_WAIT, "possible")
+
+    def test_repeated_scans_of_the_same_runner_keep_the_deadline(self) -> None:
+        # The restart notice changes the outcome of the same runner.
+        began = self.pending_relaunch(automation.RESTART_LINE, after=40)
+        copies = []
+
+        def copy(options, timeout=60):
+            copies.append((self.clock.monotonic() - began, timeout))
+            return dict(self.state)
+
+        with mock.patch.object(automation, "host_state", side_effect=copy):
+            self.check_relaunch_refusal(began, automation.WATCH_RUNNER_WAIT, "possible")
+        self.assertEqual(copies[-1], (88, 2))
+
+    def test_a_third_pending_relaunch_exhausts_the_follow_limit(self) -> None:
+        began = self.pending_relaunch(automation.RUNNER_UP_LINE, after=12)
+        self.log_after(automation.RUNNER_UP_LINE, seconds=24)
+        with mock.patch.object(self.watch, "say", wraps=self.watch.say) as say:
+            self.check_relaunch_refusal(began, 24, "possible")
+        waits = [message for (message,), _ in say.call_args_list
+                 if "waiting up to" in message]
+        self.assertEqual(len(waits), 2)
+
+    def test_a_new_runner_does_not_erase_earlier_approval_failure(self) -> None:
+        began = self.pending_relaunch(PROMPT, automation.RUNNER_UP_LINE, after=12)
+        self.check_relaunch_refusal(began, 12, "observed")
+
+    def test_a_heartbeat_that_resumes_during_a_silent_relaunch_ends_the_wait(self) -> None:
+        began = self.pending_relaunch(after=0)
+        self.clock.hooks.append(lambda clock: self.state.update(time=10001)
+                                if clock.monotonic() - began >= 2 else None)
+        self.check_relaunch_left_alone(began, 2, automation.AGAIN)
+
+    def test_a_stop_during_the_relaunch_wait_ends_and_starts_nothing(self) -> None:
+        began = self.pending_relaunch(after=0)
+        self.clock.hooks.append(lambda clock: self.watch.stop.set()
+                                if clock.monotonic() - began >= 10 else None)
+        self.check_relaunch_left_alone(began, 10, 0)
 
     def test_a_relaunch_is_latched_before_cleanup_even_if_cleanup_crashes(self) -> None:
         with self.log.open("a") as stream:

@@ -106,8 +106,8 @@ what it could not establish and ends with a status of its own.
   `start` takes, from before the watch checks again that the heartbeat is still
   the one it judged, and that no start was published meanwhile (either one
   changed: it looks again), until the new host is published. The watch gives
-  a pending runner relaunch up to the runner wait bound to report its outcome,
-  then checks the heartbeat again before retiring the host. The old host's
+  up to two pending runner relaunches each their own runner wait to report
+  an outcome, checking the heartbeat along the way. The old host's
   whole process group (supervisor, xcodebuild and what else is in it) must
   be listed and empty before anything starts; what the watch cannot show is the
   host's, cannot list, or cannot name at all (the supervisor records its own
@@ -299,6 +299,9 @@ WATCH_STALL = 15
 # runner that is up and neither serves nor says why within this is ended, and
 # what it may have asked of the device is not known.
 WATCH_RUNNER_WAIT = 90
+# Allow one further relaunch its own approval window. More relaunches leave
+# a possible approval risk so a loop of relaunches cannot hold the launch lock.
+WATCH_RELAUNCH_LIMIT = 2
 # Attempts to start a host that does not come to anything the device could
 # have been asked for: one that is refused before anything starts (the device
 # is not connected, the report store has no room) and one that ended with the
@@ -2793,7 +2796,7 @@ class Watch:
         now = self.clock.time()
         return [t for t in self.restart_times if now - t < WATCH_STORM_WINDOW]
 
-    def recheck(self, verdict):
+    def recheck(self, verdict, timeout=60):
         """Under the launch lock, before anything is signalled: why the
         verdict no longer stands, or None. It was about one host, and a
         start published since (its record, or a host it is still bringing up)
@@ -2804,7 +2807,7 @@ class Watch:
             return "a start was published meanwhile"
         if record.get("nonce") != verdict["nonce"] and host_unsettled(record, options.wait):
             return "a host another launch started is still coming up"
-        state = host_state(options)
+        state = host_state(options, timeout=timeout)
         if state is None:
             return UNREADABLE_NOW
         if state.get("nonce") != verdict["nonce"]:
@@ -3074,17 +3077,13 @@ class Watch:
             if self.latch.read():
                 return self.refuse_after_approval_failure()
             scans = self.approval_scans(verdict)
-            if self.settle_relaunch(scans[0][1]):
-                if self.stop.is_set():
-                    return self.stopped()
-                why = self.recheck(verdict)
-                if self.stop.is_set():
-                    return self.stopped()
+            why, risk = self.settle_relaunch(verdict, scans)
+            if self.stop.is_set():
+                return self.stopped()
         if why:
             self.say(f"not replacing it: {why}; looking again")
             observer.reset(forget=why in (UNREADABLE_NOW, OTHER_HOST_NOW))
             return AGAIN
-        risk = self.approval_risk(scans)
         if risk:
             # Before anything is ended: a crash from here on leaves it.
             self.latch.set(risk[0], risk[1], risk[3], risk[2])
@@ -3124,23 +3123,43 @@ class Watch:
                 "again", EXIT_WATCH_GAVE_UP)
         return self.start_attempt()
 
-    def settle_relaunch(self, scan):
-        """Wait for a pending relaunch's log outcome, returning whether the
-        caller needs to recheck its verdict. XCTest gives the prompt 60 s."""
-        deadline = self.clock.monotonic() + WATCH_RUNNER_WAIT
-        scan.read()
-        waited = False
-        while (scan.relaunches and scan.relaunches[-1] in ("pending", "restarted")
-               and not scan.approval_failure and not scan.exit_status):
+    def settle_relaunch(self, verdict, scans):
+        """Return why the verdict no longer stands, or the final approval risk.
+
+        The last risk scan also identifies the newest runner: a relaunch can
+        appear while a heartbeat copy is in flight."""
+        scan = scans[0][1]
+        waited_runner = 0
+        followed = 0
+        while not self.stop.is_set():
+            risk = self.approval_risk(scans)
+            if (not risk or risk[0] == "observed" or scan.exit_status
+                    or not scan.relaunches
+                    or scan.relaunches[-1] not in ("pending", "restarted")):
+                return None, risk
+            runner = scan.runner_up
+            if runner != waited_runner:
+                if followed >= WATCH_RELAUNCH_LIMIT:
+                    return None, risk
+                followed += 1
+                waited_runner = runner
+                deadline = self.clock.monotonic() + WATCH_RUNNER_WAIT
+                self.say("xcodebuild started the runner again; waiting up to "
+                         f"{WATCH_RUNNER_WAIT} s for its outcome")
             left = deadline - self.clock.monotonic()
             if left <= 0:
-                break
+                return None, risk
             self.turn()
-            waited = True
             if self.clock.wait(self.stop, min(WATCH_POLL, left)):
                 break
-            scan.read()
-        return waited
+            # A relaunch makes the observer pull on every poll. Keep that
+            # cadence here and leave the final log scan after the copy.
+            left = deadline - self.clock.monotonic()
+            if left > 0:
+                why = self.recheck(verdict, timeout=min(WATCH_READ_WAIT, left))
+                if why:
+                    return why, None
+        return None, None
 
     def end_all(self, verdict, remainder):
         """Ends what is left of the host the verdict names and of the last
