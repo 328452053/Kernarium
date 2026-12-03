@@ -25,6 +25,8 @@ GAP = fixture.SYMBOLS_NO_RANGE[0]
 CALL = fixture.COVER_CALLER
 CFI = fixture.COVER_STUB
 OUTSIDE = fixture.COVER_DIRECT
+# The differential fixture also contributes one word for each form.
+DIFFERENTIAL_FORMS = fixture.I8MM_WORDS[:6]
 
 
 def test_elf() -> bytes:
@@ -49,7 +51,7 @@ def test_elf() -> bytes:
     sequences = {
         BODY: (*FORMS, *NEIGHBOURS, fixture.RET),
         STUB: (fixture.NOP, fixture.NOP),
-        GAP: (FORMS[0], fixture.RET),
+        GAP: (FORMS[2], fixture.RET),
         CALL: (fixture.bl(CALL, BODY), fixture.RET),
         CFI + 4: (fixture.b(CFI + 4, BODY),),
         OUTSIDE: (FORMS[2], fixture.RET),
@@ -71,15 +73,17 @@ class I8MMTests(unittest.TestCase):
         unit = self.build(sorted(rewrite.I8MM_DISPATCHED)[0])
         sites = unit["i8mm"]["native"]
         self.assertEqual([at for at, _ in sites],
-                         list(range(BODY, BODY + 4 * len(FORMS), 4)))
-        for (_, position), expected in zip(sites, FORMS):
+                         list(range(BODY, BODY + 4 * len(FORMS), 4)) +
+                         list(range(fixture.I8MM_AT,
+                                    fixture.I8MM_AT + 4 * len(DIFFERENTIAL_FORMS), 4)))
+        for (_, position), expected in zip(sites, FORMS + DIFFERENTIAL_FORMS):
             self.assertEqual(struct.unpack_from("<I", unit["unit"], position),
                              (expected,))
         self.assertEqual(unit["i8mm"]["stepped"], [GAP, OUTSIDE])
         for index in range(len(NEIGHBOURS)):
             self.assertIn(BODY + 4 * (len(FORMS) + index),
                           dict(unit["step_list"]))
-        self.assertEqual(dict(unit["step_list"])[GAP], "reserved")
+        self.assertEqual(dict(unit["step_list"])[GAP], "asimdelem:USDOT:FEAT_I8MM")
         _, manifest = rewrite.build_blob(
             [unit], rewrite.read_layout(rewrite.LAYOUT_HEADER), "fixture", False,
             manifest_sha256="00" * 32, system_sha256="00" * 32)
@@ -88,10 +92,11 @@ class I8MMTests(unittest.TestCase):
     def test_unlisted_library_steps_and_test_override_copies(self):
         unit = self.build()
         self.assertEqual(unit["i8mm"]["native"], [])
-        self.assertEqual(len(unit["i8mm"]["stepped"]), len(FORMS) + 2)
+        self.assertEqual(len(unit["i8mm"]["stepped"]),
+                         len(FORMS + DIFFERENTIAL_FORMS) + 2)
         self.assertEqual(unit["i8mm_excluded"], [])
         self.assertEqual(len(self.build(override=True)["i8mm"]["native"]),
-                         len(FORMS))
+                         len(FORMS + DIFFERENTIAL_FORMS))
 
     def test_direct_and_fallthrough_predecessors(self):
         elf = elf64.Elf(test_elf())
