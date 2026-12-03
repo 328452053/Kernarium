@@ -489,6 +489,20 @@ def require_adb_ready(adb: Adb) -> None:
         )
 
 
+def redact_text(text: str, redact: ios_device.Redact) -> str:
+    return redact.sub(ios_device.DEVICE_PLACEHOLDER, text.encode()).decode()
+
+
+def redact_summary(value: object, redact: ios_device.Redact) -> object:
+    if isinstance(value, str):
+        return redact_text(value, redact)
+    if isinstance(value, dict):
+        return {key: redact_summary(item, redact) for key, item in value.items()}
+    if isinstance(value, list):
+        return [redact_summary(item, redact) for item in value]
+    return value
+
+
 def push_file(adb: Adb, source: Path, guest: str, timeout: int) -> dict:
     started = time.monotonic()
     pushed = adb.run("push", str(source), guest, timeout=timeout)
@@ -505,7 +519,8 @@ def push_file(adb: Adb, source: Path, guest: str, timeout: int) -> dict:
     }
 
 
-def run_script(adb: Adb, source: Path, timeout: int, output: Path) -> dict:
+def run_script(adb: Adb, source: Path, timeout: int, output: Path,
+               redact: ios_device.Redact) -> dict:
     pushed = adb.run("push", str(source), SCRIPT_GUEST_PATH, timeout=120)
     if pushed.returncode != 0:
         raise andarium.AndariumError(
@@ -518,7 +533,7 @@ def run_script(adb: Adb, source: Path, timeout: int, output: Path) -> dict:
         timeout=timeout,
     )
     seconds = time.monotonic() - started
-    output.write_text(result.stdout + result.stderr, encoding="utf-8")
+    output.write_text(redact_text(result.stdout + result.stderr, redact), encoding="utf-8")
     found = SCRIPT_EXIT.findall(result.stdout)
     adb.shell(f"rm -f {SCRIPT_GUEST_PATH}", timeout=30)
     return {
@@ -528,8 +543,8 @@ def run_script(adb: Adb, source: Path, timeout: int, output: Path) -> dict:
     }
 
 
-def keep_launch_evidence(adb: Adb, artifact: Path, app: launch_suite.App,
-                         number: int, evidence: dict) -> list[str]:
+def keep_launch_evidence(adb: Adb, artifact: Path, index: int, evidence: dict,
+                         redact: ios_device.Redact) -> list[str]:
     """Save what explains a launch that failed, and return the file names.
 
     The guest's answer to the start, the newest part of the log the last poll
@@ -541,14 +556,14 @@ def keep_launch_evidence(adb: Adb, artifact: Path, app: launch_suite.App,
     if logcat is None:
         logcat = adb.run("logcat", "-d", "-v", "epoch", timeout=60).stdout
     sizes = adb.run("logcat", "-g", timeout=30)
-    stem = f"launch-{re.sub(r'[^A-Za-z0-9._-]', '_', app.name)}-{number}"
+    stem = f"launch-{index}"
     files = {
         f"{stem}-start.txt": evidence["start"],
         f"{stem}-logcat.txt": logcat[-LAUNCH_LOGCAT_TAIL:],
         f"{stem}-logcat-g.txt": sizes.stdout + sizes.stderr,
     }
     for name, text in files.items():
-        (artifact / name).write_text(text, encoding="utf-8")
+        (artifact / name).write_text(redact_text(text, redact), encoding="utf-8")
     return list(files)
 
 
@@ -620,7 +635,7 @@ def run_scenario(adb: Adb, scenario: launch_suite.Scenario,
 
 def run_workload(adb: Adb, plan: Plan, options: argparse.Namespace,
                  artifact: Path, deadline: float,
-                 problems: list[str]) -> dict:
+                 problems: list[str], redact: ios_device.Redact) -> dict:
     require_adb_ready(adb)
     record: dict = {"pushes": [], "script": None, "launches": [],
                     "scenarios": []}
@@ -630,7 +645,7 @@ def run_workload(adb: Adb, plan: Plan, options: argparse.Namespace,
     if plan.script is not None:
         record["script"] = run_script(
             adb, plan.script, options.script_timeout,
-            artifact / "script.out",
+            artifact / "script.out", redact,
         )
         if record["script"]["exit_status"] != 0:
             problems.append(
@@ -659,7 +674,7 @@ def run_workload(adb: Adb, plan: Plan, options: argparse.Namespace,
             else:
                 problem = None
             if problem is not None:
-                kept = keep_launch_evidence(adb, artifact, app, number, evidence)
+                kept = keep_launch_evidence(adb, artifact, len(record["launches"]), evidence, redact)
                 problems.append(f"{problem}; kept {', '.join(kept)}")
                 return record
             if number == 1:
@@ -878,9 +893,10 @@ class Run:
                 if options.erase and not options.keep_setup_wizard:
                     self.summary["provisioned"] = provision_guest(adb)
                 time.sleep(options.settle)
+                assert self.redact is not None
                 self.summary["workload"] = run_workload(
                     adb, self.plan, options, self.artifact,
-                    started + options.timeout, self.problems,
+                    started + options.timeout, self.problems, self.redact,
                 )
         except (ios_device.DeviceError, subprocess.SubprocessError,
                 OSError) as error:
@@ -901,13 +917,11 @@ class Run:
 
     def write_summary(self) -> None:
         redact = self.redact or ios_device.device_pattern(self.options.device)
-        self.summary["problems"] = [
-            redact.sub(ios_device.DEVICE_PLACEHOLDER, problem.encode()).decode()
-            for problem in self.problems
-        ]
+        self.summary["problems"] = self.problems
         self.summary["status"] = "failed" if self.problems else "ok"
+        record = redact_summary(self.summary, redact)
         (self.artifact / "summary.json").write_text(
-            json.dumps(self.summary, indent=2, sort_keys=True) + "\n",
+            json.dumps(record, indent=2, sort_keys=True) + "\n",
             encoding="utf-8",
         )
 
@@ -957,8 +971,9 @@ def main(argv: list[str] | None = None) -> int:
         raise
     finally:
         run.write_summary()
-    for problem in summary["problems"]:
-        print(f"run_ios_device_android.py: {problem}", file=sys.stderr)
+    redact = run.redact or ios_device.device_pattern(options.device)
+    for problem in run.problems:
+        print(f"run_ios_device_android.py: {redact_text(problem, redact)}", file=sys.stderr)
     print(f"Android run {summary['status']}, runtime returned "
           f"{summary['runtime_result']}; console: {artifact / 'console.log'}",
           flush=True)

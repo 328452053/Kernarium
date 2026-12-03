@@ -373,6 +373,9 @@ def adb(arguments: list[str]) -> int:
         arguments = arguments[2:]
     never = os.environ.get("FAKE_ADB") == "never-ready"
     command = arguments[0]
+    diagnostic = os.environ.get("FAKE_DEVICE_DIAGNOSTIC")
+    if diagnostic and command == "logcat" and ("-d" in arguments or "-g" in arguments):
+        print(diagnostic)
     if command == "connect":
         print(f"{'failed to connect' if never else 'connected'} to "
               f"{arguments[1]}")
@@ -456,6 +459,7 @@ def settings(words: list[str]) -> None:
 
 
 def shell(text: str) -> int:
+    diagnostic = os.environ.get("FAKE_DEVICE_DIAGNOSTIC")
     if text == "getprop sys.boot_completed":
         polls = STATE / "boot-polls"
         count = int(polls.read_text()) + 1 if polls.exists() else 1
@@ -493,6 +497,8 @@ def shell(text: str) -> int:
         (STATE / "workload-ran").write_text(text)
         time.sleep(0.5)
         print("workload ran")
+        if diagnostic:
+            print(diagnostic, file=sys.stderr)
         print(f"ANDARIUM_SCRIPT_EXIT:{os.environ.get('FAKE_SCRIPT_EXIT', 0)}")
     elif text.startswith(("am start -W -n ", "am start -S -W -n ")):
         component = text.split()[-1]
@@ -505,6 +511,8 @@ def shell(text: str) -> int:
         if " -S " in text:
             print(f"Stopping: {component.split('/', 1)[0]}")
         print("Status: ok")
+        if diagnostic:
+            print(diagnostic)
         if state != "NONE":
             print(f"LaunchState: {'COLD' if state == 'NOMARK' else state}")
         print("TotalTime: 321")

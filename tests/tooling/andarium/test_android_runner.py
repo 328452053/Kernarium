@@ -322,28 +322,40 @@ class AndroidRunnerTests(unittest.TestCase):
         for index, selector in enumerate((hardware, coredevice)):
             with self.subTest(selector=selector):
                 scratch = Scratch(self.scratch.root / f"privacy-{index}")
+                package = scratch.root / f"{name}.apk"
+                package.write_bytes(scratch.package.read_bytes())
+                manifest = scratch.root / "apps.tsv"
+                manifest.write_text(
+                    "name\tcomponent\tdone\tlimit_seconds\n"
+                    f"{hardware}\tcom.android.settings/.Settings\tDisplayed\t2\n"
+                )
                 outcome = scratch.run(
                     "--device", selector, "--script", str(scratch.script),
+                    "--push", f"{package}:/data/local/tmp/probe.apk",
+                    "--apps-manifest", str(manifest), "--launch-app", hardware,
                     environment={"FAKE_DEVICE_NAME": name,
                                  "FAKE_DEVICE_DIAGNOSTIC": diagnostic,
-                                 "FAKE_IPROXY": "fail",
-                                 "FAKE_START_AFTER": "iproxy:launch"},
+                                 "FAKE_LAUNCH_STATES": "WARM"},
                 )
                 self.assertEqual(outcome.status, 1, outcome.err)
                 self.assertNotIn("device", outcome.summary)
-                self.assertIn("iproxy ended", outcome.summary["problems"][0])
-                files = [path for path in outcome.artifacts.rglob("*")
-                         if path.is_file()]
+                workload = outcome.summary["workload"]
+                self.assertEqual(workload["pushes"][0]["file"], "<device>.apk")
+                self.assertEqual(workload["script"]["exit_status"], 0)
+                self.assertEqual(workload["launches"][0]["app"], "<device>")
+                files = [path for path in outcome.artifacts.rglob("*") if path.is_file()]
                 self.assertCountEqual(
                     [path.name for path in files],
-                    ["summary.json", "console.log", "iproxy.log"],
+                    ["summary.json", "console.log", "iproxy.log", "script.out",
+                     "launch-1-start.txt", "launch-1-logcat.txt", "launch-1-logcat-g.txt"],
                 )
                 for path in files:
                     data = path.read_bytes()
                     for private in (hardware, coredevice, name):
                         self.assertNotIn(private.encode(), data)
                         self.assertNotIn(private, str(path.relative_to(outcome.artifacts)))
-                    self.assertIn(b"<device>", data)
+                    if path.name != "iproxy.log":
+                        self.assertIn(b"<device>", data)
 
     def test_app_named_device_keeps_original_runtime_result(self) -> None:
         outcome = self.run_android(
@@ -1020,7 +1032,7 @@ class AndroidRunnerTests(unittest.TestCase):
                          ["COLD", "COLD"])
 
     def kept_files(self, number: int) -> list[str]:
-        return [f"launch-settings-{number}-{name}.txt"
+        return [f"launch-{number}-{name}.txt"
                 for name in ("start", "logcat", "logcat-g")]
 
     def assert_evidence_kept(self, outcome: Outcome, problem: str,
@@ -1104,27 +1116,25 @@ class AndroidRunnerTests(unittest.TestCase):
         (artifact,) = outcome.artifacts.iterdir()
         self.assertEqual(list(artifact.glob("launch-*")), [])
 
-    def test_the_kept_log_is_bounded_and_named_by_app_and_launch(self) -> None:
+    def test_the_kept_log_is_bounded_and_named_by_launch_index(self) -> None:
         class Guest:
             def run(self, *arguments: str, **_: object):
                 text = "x" * (3 * runner.LAUNCH_LOGCAT_TAIL)
                 return subprocess.CompletedProcess(
                     arguments, 0, text if "-d" in arguments else "buffers\n",
                     "")
-        app = runner.launch_suite.App(
-            "odd/name", "odd.pkg/.Main", re.compile("x"), 1)
         with tempfile.TemporaryDirectory() as directory:
             kept = runner.keep_launch_evidence(
-                Guest(), pathlib.Path(directory), app, 4,
-                {"start": "Status: ok\n"})
-            self.assertEqual(kept, ["launch-odd_name-4-start.txt",
-                                    "launch-odd_name-4-logcat.txt",
-                                    "launch-odd_name-4-logcat-g.txt"])
+                Guest(), pathlib.Path(directory), 4,
+                {"start": "Status: ok\n"}, runner.ios_device.device_pattern())
+            self.assertEqual(kept, ["launch-4-start.txt",
+                                    "launch-4-logcat.txt",
+                                    "launch-4-logcat-g.txt"])
             sizes = {name: len((pathlib.Path(directory) / name).read_bytes())
                      for name in kept}
-        self.assertEqual(sizes["launch-odd_name-4-logcat.txt"],
+        self.assertEqual(sizes["launch-4-logcat.txt"],
                          runner.LAUNCH_LOGCAT_TAIL)
-        self.assertEqual(sizes["launch-odd_name-4-logcat-g.txt"],
+        self.assertEqual(sizes["launch-4-logcat-g.txt"],
                          len("buffers\n"))
 
 
