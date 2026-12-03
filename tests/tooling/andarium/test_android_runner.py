@@ -345,6 +345,16 @@ class AndroidRunnerTests(unittest.TestCase):
                         self.assertNotIn(private, str(path.relative_to(outcome.artifacts)))
                     self.assertIn(b"<device>", data)
 
+    def test_app_named_device_keeps_original_runtime_result(self) -> None:
+        outcome = self.run_android(
+            "--script", str(self.scratch.script),
+            environment={"FAKE_DEVICE_NAME": "Andarium"},
+        )
+        self.assertEqual(outcome.status, 0, outcome.err)
+        self.assertEqual(outcome.summary["runtime_result"], 0)
+        (log,) = outcome.artifacts.glob("*/console.log")
+        self.assertIn("<device>: runtime returned 0", log.read_text())
+
     def test_a_run_boots_works_powers_off_and_leaves_nothing(self) -> None:
         scratch = self.scratch
         app = scratch.app(automation=True)

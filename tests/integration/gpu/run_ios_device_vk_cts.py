@@ -286,24 +286,25 @@ def run_campaign(
     oom_report: str | None = None
     transport_report: str | None = None
     with log.open("wb") as output:
-        capture = ios_device.DeviceLog(output, redact)
+        capture = ios_device.DeviceLog(
+            output, redact, retain=True,
+            keep=re.compile(rb"UML_CTS_ARTIFACT_(?:BEGIN|CHUNK|END|ACK)\|"),
+        )
         process = capture.start(command, env=launch_environment(options))
         try:
             while True:
-                transcript = log.read_text(
-                    encoding="utf-8", errors="replace"
-                )
+                transcript = capture.transcript()
                 if cts.FINAL_ARTIFACT_FRAME in transcript:
                     return transcript, oom_report, transport_report
                 exited = process.poll() is not None
                 now = time.monotonic()
-                size = log.stat().st_size
+                size = capture.size()
                 if size > observed:
                     observed = size
                     stall_deadline = now + options.stall_timeout
                 if exited:
                     capture.finish()
-                    transcript = log.read_text(encoding="utf-8", errors="replace")
+                    transcript = capture.transcript()
                     return transcript, oom_report, transport_report
                 if grace_deadline is None:
                     found = GUEST_OOM_KILL.search(transcript)

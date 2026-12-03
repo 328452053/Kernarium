@@ -68,13 +68,14 @@ class FakeDevice:
     """
 
     def __init__(self, *, honours_removal: bool = True, status: int = 0,
-                 hangs: bool = False) -> None:
+                 hangs: bool = False, display_name: str = "Fake iOS device") -> None:
         self.documents: dict[str, bytes] = {
             IMAGE: b"the image", **LEFTOVERS,
         }
         self.honours_removal = honours_removal
         self.status = status
         self.hangs = hangs
+        self.display_name = display_name
         self.commands: list[list[str]] = []
         self.launches: list[dict[str, str]] = []
 
@@ -100,7 +101,8 @@ class FakeDevice:
             elif arguments[:3] == ["device", "info", "details"]:
                 return subprocess.CompletedProcess(
                     command, 0,
-                    stdout=b'{"result":{"deviceProperties":{"name":"Fake iOS device"}}}')
+                    stdout=json.dumps({"result": {
+                        "deviceProperties": {"name": self.display_name}}}).encode())
             elif arguments[:3] == ["device", "copy", "to"]:
                 source = pathlib.Path(
                     arguments[arguments.index("--source") + 1]
@@ -243,6 +245,10 @@ class PayloadRemovalTests(unittest.TestCase):
             if status is not None:
                 (summary,) = (root / "artifacts").glob("*/summary.json")
                 self.assertNotIn("device", json.loads(summary.read_text()))
+                console = (summary.parent / "console.log").read_text()
+                self.assertNotIn(device.display_name, console)
+                if device.display_name == "Kernarium":
+                    self.assertIn("<device>: runtime returned 0", console)
         return status, errors.getvalue()
 
     def assert_container_untouched(self, device: FakeDevice) -> None:
@@ -265,7 +271,7 @@ class PayloadRemovalTests(unittest.TestCase):
 
     def test_the_workload_runner_asks_for_removal_and_leaves_nothing(self
                                                                       ) -> None:
-        device = FakeDevice()
+        device = FakeDevice(display_name="Kernarium")
         status, errors = self.run_workload(device)
         self.assertEqual(status, 0)
         self.assertEqual(errors, "")

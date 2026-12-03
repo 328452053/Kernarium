@@ -293,21 +293,19 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(gadgets["KERNARIUM_EXECUTION_ENGINE"], "gadgets")
 
     def test_the_record_says_whether_the_jit_ran_and_what_the_debugger_did(self) -> None:
-        with tempfile.TemporaryDirectory() as name:
-            log = pathlib.Path(name) / "jit-debugger.log"
-            log.write_text(
-                "10:00:00 request Request(command=1, address=4398046511104, length=100663296)\n"
-                "10:00:41 prepared 0x10400000000+0x6000000: 6144 pages in 40.8 s\n")
-            ran = runner.jit_record("Andarium: JIT ready\n", log)
-            self.assertEqual(ran, {
-                "ran": True, "fallback": None, "region_bytes": 0x6000000,
-                "region_pages": 6144, "bless_seconds": 40.8})
-            fell = runner.jit_record(
-                "Andarium: Started without JIT: StikDebug is not connected.\n",
-                pathlib.Path(name) / "absent.log")
-            self.assertEqual(fell, {
-                "ran": False,
-                "fallback": "Started without JIT: StikDebug is not connected."})
+        debugger_transcript = (
+            "10:00:00 request Request(command=1, address=4398046511104, length=100663296)\n"
+            "10:00:41 prepared 0x10400000000+0x6000000: 6144 pages in 40.8 s\n"
+        )
+        ran = runner.jit_record("Andarium: JIT ready\n", debugger_transcript)
+        self.assertEqual(ran, {
+            "ran": True, "fallback": None, "region_bytes": 0x6000000,
+            "region_pages": 6144, "bless_seconds": 40.8})
+        fell = runner.jit_record(
+            "Andarium: Started without JIT: StikDebug is not connected.\n", "")
+        self.assertEqual(fell, {
+            "ran": False,
+            "fallback": "Started without JIT: StikDebug is not connected."})
 
 
 if __name__ == "__main__":

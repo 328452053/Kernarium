@@ -375,7 +375,7 @@ JIT_PREPARED = re.compile(
     r"prepared 0x[0-9a-f]+\+0x([0-9a-f]+): ([0-9]+) pages in ([0-9.]+) s")
 
 
-def jit_record(transcript: str, debugger_log: Path) -> dict:
+def jit_record(transcript: str, debugger_transcript: str) -> dict:
     """What the application said about the JIT and what the debugger did: the
     JIT ran, or the sentence it fell back to gadgets with, and the region the
     debugger prepared with how long it took."""
@@ -383,13 +383,11 @@ def jit_record(transcript: str, debugger_log: Path) -> dict:
     fallback = JIT_FALLBACK_LINE.search(transcript)
     if fallback is not None:
         record["fallback"] = fallback.group(1)
-    if debugger_log.exists():
-        prepared = JIT_PREPARED.search(
-            debugger_log.read_text(errors="replace"))
-        if prepared is not None:
-            record["region_bytes"] = int(prepared.group(1), 16)
-            record["region_pages"] = int(prepared.group(2))
-            record["bless_seconds"] = float(prepared.group(3))
+    prepared = JIT_PREPARED.search(debugger_transcript)
+    if prepared is not None:
+        record["region_bytes"] = int(prepared.group(1), 16)
+        record["region_pages"] = int(prepared.group(2))
+        record["bless_seconds"] = float(prepared.group(3))
     return record
 
 
@@ -777,7 +775,7 @@ class Run:
                     if self.serves_jit:
                         lldb = debugger_files.enter_context(
                             (self.artifact / "lldb.log").open("wb"))
-                        debugger_capture = ios_device.DeviceLog(lldb, self.redact)
+                        debugger_capture = ios_device.DeviceLog(lldb, self.redact, retain=True)
                         debugger = ios_jit_debugger.start_serving(
                             options.device,
                             ios_jit_debugger.launched_pid(
@@ -838,7 +836,7 @@ class Run:
                 self.aot_reported = True
             if self.options.engine == "jit" or self.serves_jit:
                 self.summary["jit"] = jit_record(
-                    transcript, self.artifact / "jit-debugger.log")
+                    transcript, debugger_capture.transcript() if debugger_capture else "")
             if "boot_seconds" in self.summary and not (
                 self.summary["thermal"]["complete"]
             ):

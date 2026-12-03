@@ -115,9 +115,13 @@ def device_pattern(*names: str) -> Redact:
 class DeviceLog:
     """Drain a tool's console into the held file, redacting before each write."""
 
-    def __init__(self, output: IO[bytes], redact: Redact) -> None:
+    def __init__(self, output: IO[bytes], redact: Redact, *,
+                 retain: bool = False, keep: re.Pattern[bytes] | None = None) -> None:
         self.output = output
         self.redact = redact
+        self.keep = keep
+        self.raw = bytearray() if retain else None
+        self.lock = threading.Lock()
         self.reader: threading.Thread | None = None
         self.error: OSError | None = None
 
@@ -138,10 +142,29 @@ class DeviceLog:
         with source:
             try:
                 for line in source:
-                    self.output.write(self.redact.sub(DEVICE_PLACEHOLDER, line))
-                    self.output.flush()
+                    marker = self.keep.search(line) if self.keep is not None else None
+                    cut = marker.start() if marker is not None else len(line)
+                    filtered = self.redact.sub(DEVICE_PLACEHOLDER, line[:cut]) + line[cut:]
+                    with self.lock:
+                        self.output.write(filtered)
+                        self.output.flush()
+                        if self.raw is not None:
+                            self.raw.extend(line)
             except OSError as error:
                 self.error = error
+
+    def transcript(self, check: Callable[[], object] | None = None) -> str:
+        """Read the original stream alongside an optional evidence-file check."""
+        assert self.raw is not None
+        with self.lock:
+            if check is not None:
+                check()
+            return self.raw.decode("utf-8", errors="replace")
+
+    def size(self) -> int:
+        assert self.raw is not None
+        with self.lock:
+            return len(self.raw)
 
     def finish(self) -> None:
         if self.reader is not None:
@@ -307,11 +330,10 @@ class Console:
     block interrupts it. ``start_stopped`` launches it stopped, for a debugger
     to attach to before it runs (tests/integration/support/ios_jit_debugger.py).
 
-    The console is the file the run holds open (aot_start.Capture): the
-    transcript is read through that descriptor, never through the path, so a
-    run judges what it captured. ``mark`` notes what has been judged, and
-    ``lost`` says whether the file still holds what the launch wrote; after
-    the block, ``final`` is the transcript and the verdict.
+    Runners parse the in-memory original. The held file (aot_start.Capture)
+    contains filtered evidence. ``mark`` pins its boot prefix, and ``lost``
+    detects changes to the evidence. ``final`` returns the original transcript
+    and the evidence verdict.
     """
 
     def __init__(
@@ -337,10 +359,11 @@ class Console:
         self._output: DeviceLog | None = None
         self._process: subprocess.Popen[bytes] | None = None
         self._final: tuple[str, str | None] | None = None
+        self._booted = ""
 
     def __enter__(self) -> "Console":
         self._capture = aot_start.Capture(self.log)
-        self._output = DeviceLog(self._capture.file, self._redact)
+        self._output = DeviceLog(self._capture.file, self._redact, retain=True)
         try:
             self._process = self._output.start(self._command, env=self._environment)
         except BaseException:
@@ -355,30 +378,31 @@ class Console:
             stop_console(self._process)
             self._output.finish()
         finally:
-            self._final = self._capture.finish()
+            _, lost = self._capture.finish()
+            self._final = self._output.transcript(), lost
 
     def transcript(self) -> str:
         assert self._capture is not None
         if self._final is not None:
             return self._final[0]
-        return self._capture.text()
+        assert self._output is not None
+        return self._output.transcript(self._capture.read)
 
     def size(self) -> int:
-        assert self._capture is not None
-        if self._final is not None:
-            return len(self._final[0].encode("utf-8", errors="replace"))
-        return os.fstat(self._capture.file.fileno()).st_size
+        assert self._output is not None
+        return self._output.size()
 
     def mark(self) -> None:
         """What the run has judged so far must stay the console's start."""
         assert self._capture is not None
+        assert self._output is not None
         if self._final is None:
-            self._capture.mark()
+            self._booted = self._output.transcript(self._capture.mark)
 
     def booted(self) -> str:
         """The console as it was when the run marked it (the boot it waited for)."""
         assert self._capture is not None
-        return self._capture.booted()
+        return self._booted
 
     def lost(self) -> str | None:
         """Why the console file no longer holds what the launch wrote, if it does not."""

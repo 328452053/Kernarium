@@ -1933,6 +1933,41 @@ class VulkanCtsToolingTests(unittest.TestCase):
         self.assertNotIn("vulkan_campaign_complete=", text)
         self.assertNotIn("vulkan_statuses_accepted=", text)
 
+    def test_device_console_keeps_frames_decodable(self) -> None:
+        # The gzip payload contains the synthetic device name between base64
+        # delimiters, where ordinary diagnostic text would mask it.
+        encoded = ("H4sIAAAAAAAA/wFAAL//9bFlIkpYt5HfavHYMD5hzcS7hsPRxCcQPDRMQYnrLx"
+                   "571dR+RG/OwqPYEXNhEOV4G8zOppZ2LmEWxunJLZm/NTsVwb1AAAAA")
+        compressed = base64.b64decode(encoded)
+        name = "summary.txt"
+        frames = [
+            f"UML_CTS_ARTIFACT_BEGIN|{name}|gzip+base64|{len(compressed)}|"
+            f"{hashlib.sha256(compressed).hexdigest()}",
+            f"UML_CTS_ARTIFACT_CHUNK|{name}|0|{encoded}",
+            f"UML_CTS_ARTIFACT_ACK|{name}|0",
+            f"UML_CTS_ARTIFACT_END|{name}|1",
+        ]
+        raw = "".join(f"RG: {frame}\r\n" for frame in frames).encode()
+
+        def start(capture, _command, **_kwargs):
+            capture.copy(io.BytesIO(raw))
+            return mock.Mock(**{"poll.return_value": 0})
+
+        options = argparse.Namespace(device="fixture", timeout=10, stall_timeout=5)
+        with tempfile.TemporaryDirectory() as scratch, \
+                mock.patch.object(device, "launch_environment"), \
+                mock.patch.object(device.ios_device.DeviceLog, "start", start), \
+                mock.patch.object(device.ios_device, "device_redactor",
+                                  return_value=device.ios_device.device_pattern("RG")):
+            log = Path(scratch) / "console.log"
+            transcript, _, _ = device.run_campaign(options, log)
+            self.assertEqual(transcript, raw.decode())
+            kept = log.read_bytes()
+            self.assertEqual(kept, raw.replace(b"RG: ", b"<device>: "))
+            delivered = kept.replace(f"<device>: {frames[2]}\r\n".encode(), b"")
+            self.assertEqual(device.cts.decode_artifacts(delivered.decode()),
+                             {name: gzip.decompress(compressed)})
+
     def _device_wait(self, killed: str) -> tuple[float, str | None]:
         """Drive the device console wait over a scripted transcript."""
 

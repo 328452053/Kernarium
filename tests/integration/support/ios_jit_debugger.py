@@ -430,7 +430,7 @@ def main(argv: list[str] | None = None) -> int:
         environment[f"DEVICECTL_CHILD_{name}"] = value
     redact = ios_device.device_redactor(options.device)
     with console_log.open("wb") as console, (options.log / "lldb.log").open("wb") as lldb:
-        console_capture = ios_device.DeviceLog(console, redact)
+        console_capture = ios_device.DeviceLog(console, redact, retain=True)
         launch = console_capture.start(
             launch_command(options.device, options.bundle_id), env=environment)
         try:
@@ -450,7 +450,7 @@ def main(argv: list[str] | None = None) -> int:
             deadline = time.monotonic() + options.hold_seconds
             while launch.poll() is None and time.monotonic() < deadline:
                 if until is not None and until.search(
-                        console_log.read_text(encoding="utf-8", errors="replace")):
+                        console_capture.transcript()):
                     break
                 time.sleep(1.0)
         finally:
