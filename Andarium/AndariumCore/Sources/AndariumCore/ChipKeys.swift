@@ -24,6 +24,12 @@ enum ChipKeyError: Error, Equatable, Sendable {
     case failed(Int32)
     /// A key is already there under the tag.
     case exists
+    /// The check of the device's owner cannot be asked: Face ID is denied to the
+    /// app, no face or finger is enrolled, biometry is locked out, or the device
+    /// has no passcode. Not a failed try, and nothing about the key (T21b).
+    case unavailable
+    /// The owner declined or cancelled the check. Not a failed try either.
+    case cancelled
 }
 
 /// The device's Secure Enclave keys the key store uses, as one seam. The
@@ -47,6 +53,12 @@ protocol ChipKeys: Sendable {
     /// to a public key. No key of the chip is used, so no check is asked.
     func encrypt(_ plaintext: Data, to publicKey: Data) throws -> Data
 
-    /// The plaintext of an ECIES ciphertext made for the key under `tag`.
+    /// The plaintext of an ECIES ciphertext made for the key under `tag`. A key
+    /// whose rule asks the device's owner (the `code` role) does not open here.
     func decrypt(_ ciphertext: Data, tag: String) throws -> Data
+
+    /// The same for a key whose rule asks the device's owner (the `code` role): a
+    /// new check each call, with no window in which an earlier one counts. The
+    /// chip itself enforces the check; the app cannot skip it.
+    func decryptAfterOwnerCheck(_ ciphertext: Data, tag: String) throws -> Data
 }
