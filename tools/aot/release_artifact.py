@@ -22,8 +22,9 @@ match the tree being built, with a rewriter exception for descriptor-pinned
 legacy v3 blobs.
 
 `build` runs on the Mac against an installed release and needs an fsck.erofs
-that decodes Zstandard (README.md). `verify` reads the directory, and the
-release when one is named; it runs no tool. `describe` prints the descriptor
+that decodes Zstandard (README.md). `verify` reads the directory and, with
+`--release --fsck-erofs`, checks the I8MM inventory against the source ELFs.
+`describe` prints the descriptor
 (android/lineage-24/metadata/accepted-aot.env) that accepts the artifact, and
 `verify --accepted` checks the artifact against it.
 """
@@ -45,6 +46,9 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+import elf64
+import rewrite
 
 ARTIFACT_SCHEMA = 1
 ARTIFACT_FILES = ("artifact.json", "blob.bin", "licences.json", "manifest.json")
@@ -262,7 +266,124 @@ def check_blob_format(magic: str, version: int) -> None:
              "for another layout and needs building again")
 
 
-def check_blob_layout(blob) -> None:
+_I8MM_WATCH_MASKS = (
+    (0xbf00f400, 0x0f00f000),
+    *((0x9fe0fc00, value) for value in
+      (0x0e809c00, 0x0e80a400, 0x0e80ac00, 0x0e40ec00, 0x0e40fc00, 0x0ec0fc00)),
+    (0xbffffc00, 0x0ea16800), (0xfffffc00, 0x1e634000),
+    (0x1e000000, 0x04000000), (0x9e000000, 0x80000000),
+)
+_I8MM_WATCH = tuple(
+    tuple((mask, value) for mask, value in _I8MM_WATCH_MASKS
+          if ((mask & 0x1f000000) & (group << 24)) == value & 0x1f000000)
+    for group in range(32))
+
+
+def _i8mm_inventory(libraries, index, name, broken):
+    native = {}
+    stepped = set()
+    if index >= len(libraries):
+        return native, stepped
+    library = libraries[index]
+    if not isinstance(library, dict):
+        broken("malformed manifest library")
+    entry = library.get("i8mm")
+    if entry is None:
+        return native, stepped
+    if library.get("path") != name or not isinstance(entry, dict) or \
+            set(entry) != {"native", "stepped"}:
+        broken("malformed manifest I8MM inventory")
+
+    def aligned(value):
+        return type(value) is int and value >= 0 and value % 4 == 0
+
+    pairs, steps = entry["native"], entry["stepped"]
+    if not isinstance(pairs, list) or not isinstance(steps, list) or \
+            any(not isinstance(pair, (tuple, list)) or len(pair) != 2 or
+                not all(aligned(value) for value in pair) for pair in pairs) or \
+            not all(aligned(value) for value in steps):
+        broken("malformed manifest I8MM offsets")
+    native = dict(pairs)
+    stepped = set(steps)
+    if len(native) != len(pairs) or len(set(native.values())) != len(pairs) or \
+            len(stepped) != len(steps) or native.keys() & stepped:
+        broken("manifest I8MM offsets are not one-to-one")
+    if native and name not in rewrite.I8MM_DISPATCHED:
+        broken("native I8MM in a library outside the dispatched allow-list")
+    return native, stepped
+
+
+def _entry_target(table, table_at, number):
+    group, entry = divmod(number, BLOB_GROUP_WORDS)
+    record = group * BLOB_GROUP_RECORD
+    delta = table[record + entry]
+    if not delta:
+        return None
+    relative, = struct.unpack_from("<i", table, record + BLOB_GROUP_WORDS)
+    return table_at + record + relative + 4 * delta
+
+
+def _branch_target(blob, at):
+    word, = struct.unpack_from("<I", blob, at)
+    if word & 0xfc000000 != 0x14000000:
+        return None
+    return at + 4 * _signed(word & 0x3ffffff, 26)
+
+
+def _check_i8mm_entries(blob, base, start, table_at, words, table,
+                        rows_from, stop, native, broken):
+    for source, code in native.items():
+        number = (source - base) // 4
+        if not 0 <= number < words:
+            broken(f"I8MM source {source:#x} lies outside the table's span")
+        at = _entry_target(table, table_at, number)
+        if at is not None and rows_from <= at <= stop - 4:
+            at = _branch_target(blob, at)
+        if at is None or not start <= at < table_at:
+            broken(f"I8MM source {source:#x} does not have a code entry")
+        first, = struct.unpack_from("<I", blob, at)
+        if first & 0xffc003ff == 0xd1000318 and at + 8 < table_at:
+            second, = struct.unpack_from("<I", blob, at + 4)
+            if second & 0xfff8001f == 0xb7f80018:
+                at += 8
+            elif second == 0xb6f80058 and at + 12 < table_at and \
+                    _branch_target(blob, at + 8) is not None:
+                at += 12
+        if at != start + code:
+            broken(f"I8MM source {source:#x} does not reach its recorded code position")
+
+
+def _check_i8mm_source(blob, name, base, start, table, words, inventory,
+                       source, broken):
+    native, stepped = inventory
+    try:
+        elf = elf64.Elf(source(name).read_bytes())
+        text = elf.executable_segment()
+    except (OSError, ValueError, elf64.ElfError, struct.error) as error:
+        broken(f"cannot read the source ELF: {error}")
+    exact = set()
+    contents = elf.data[text.offset:text.offset + text.filesz // 4 * 4]
+    for index, (word,) in enumerate(struct.iter_unpack("<I", contents)):
+        if ((word >> 24) & 31) not in (14, 15) or not rewrite.i8mm_encoding(word):
+            continue
+        at = text.vaddr + 4 * index
+        number = (at - base) // 4
+        if 0 <= number < words:
+            group, entry = divmod(number, BLOB_GROUP_WORDS)
+            if table[group * BLOB_GROUP_RECORD + entry]:
+                exact.add(at)
+    if native.keys() | stepped != exact:
+        broken("the native and stepped I8MM offsets do not cover all source sites")
+    if native:
+        allowed = rewrite.i8mm_symbol_ranges(elf)
+        for at, code in native.items():
+            if not any(lo <= at < hi for lo, hi in allowed):
+                broken(f"I8MM source {at:#x} is outside a sized _i8mm symbol")
+            if elf.read_vaddr(at, 4) != blob[start + code:start + code + 4]:
+                broken(f"I8MM source {at:#x} differs from its copied word")
+
+
+def check_blob_layout(blob, manifest=None, source=None) -> None:
     """Refuse a blob whose offsets, counts and entries do not lie where the
     runtime reads them (`blob` is its bytes or a map of them).
 
@@ -290,6 +411,9 @@ def check_blob_layout(blob) -> None:
         fail("blob.bin: the page-digest hash runs past the end of the blob")
 
     units = []
+    inventory = [] if manifest is None else manifest.get("libraries", [])
+    if not isinstance(inventory, list) or len(inventory) > libraries:
+        fail("manifest.json has an invalid library inventory")
     for index in range(libraries):
         at = records + BLOB_LIBRARY_RECORD * index
         name = bytes(blob[at:at + 96]).split(b"\0", 1)[0].decode(
@@ -346,7 +470,13 @@ def check_blob_layout(blob) -> None:
                            "native code outside the unit's code and rows")
             group += 1
 
-        _check_native_table(blob, start, table_at, words, broken)
+        native, stepped = _i8mm_inventory(inventory, index, name, broken)
+        _check_native_table(blob, start, table_at, words, broken, native)
+        _check_i8mm_entries(blob, base, start, table_at, words, table,
+                            rows_from, stop, native, broken)
+        if source is not None:
+            _check_i8mm_source(blob, name, base, start, table, words,
+                               (native, stepped), source, broken)
 
     occupied = 0
     digests = bytes(blob[hash_at:hash_at + BLOB_HASH_SLOT.size * slots])
@@ -406,7 +536,7 @@ def _refill_slot(code, index: int):
 
 
 def _check_native_table(blob, start: int, table_at: int, words: int,
-                        broken) -> None:
+                        broken, native) -> None:
     """The native code of a unit reads the entry table the record names, and
     every word a miss restarts through it has an entry.
 
@@ -422,9 +552,17 @@ def _check_native_table(blob, start: int, table_at: int, words: int,
     if count <= 0:
         broken("the unit has no native code before its entry table")
     code = memoryview(bytes(blob[start:start + 4 * count])).cast("I")
+    positions = set(native.values())
     lookups = 0
     for index in range(count):
         word = code[index]
+        family = _I8MM_WATCH[(word >> 24) & 31]
+        if family and any(word & mask == value for mask, value in family):
+            position = 4 * index
+            if position not in positions or not rewrite.i8mm_encoding(word):
+                broken(f"watched instruction {word:08x} at {position:#x} "
+                       "is not a recorded native I8MM word")
+            positions.remove(position)
         if (word & 0x9f00001f) == 0x90000000 | NATIVE_T0:
             # Nothing else forms an address in T0 by ADRP: one that does not
             # head a lookup (a shifted ADD, another instruction after it, or
@@ -459,12 +597,14 @@ def _check_native_table(blob, start: int, table_at: int, words: int,
                        "which has no entry")
     if lookups == 0:
         broken("the native code reads no entry table")
+    if positions:
+        broken(f"recorded I8MM position {min(positions):#x} has no native I8MM word")
 
 
-def _check_blob_file(path: Path) -> None:
+def _check_blob_file(path: Path, manifest: dict, source=None) -> None:
     with open(path, "rb") as handle:
         with mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as blob:
-            check_blob_layout(blob)
+            check_blob_layout(blob, manifest, source)
 
 
 def _check_regular_files(artifact: Path) -> None:
@@ -491,13 +631,16 @@ BLOB_KEYS = {"bytes", "sha256", "magic", "version"}
 
 def verify(artifact: Path, *, repo: Path | None = None,
            release: Path | None = None, accepted: Path | None = None,
-           generator: bool = True) -> dict:
+           generator: bool = True, fsck_erofs: Path | None = None,
+           _sources: tuple[Path, dict[str, Path]] | None = None) -> dict:
     """Check an artifact directory and return its artifact.json.
 
     With `release`, the artifact must be the one built from that release's
     system partition. With `accepted`, it must be the one the descriptor
     names. With `generator`, the rewrite inputs must match, except for the
     rewriter itself when an accepted descriptor pins a legacy v3 blob."""
+    if fsck_erofs is not None and release is None:
+        fail("--fsck-erofs requires --release")
     repo = repo or repository_root()
     _check_regular_files(artifact)
     description = load_json(artifact / "artifact.json")
@@ -549,7 +692,6 @@ def verify(artifact: Path, *, repo: Path | None = None,
     for key in RELEASE_KEYS:
         if header_release[key] != bound[key]:
             fail(f"blob.bin names another release than artifact.json ({key})")
-    _check_blob_file(blob_path)
     manifest = load_json(artifact / "manifest.json")
     if manifest.get("release_id") != bound["release_id"] or \
             manifest.get("blob_bytes") != blob["bytes"]:
@@ -593,6 +735,19 @@ def verify(artifact: Path, *, repo: Path | None = None,
         for key, _ in ACCEPTED_FIELDS:
             if key != ARCHIVES_KEY and expected[key] != values[key]:
                 fail(f"the artifact differs from accepted descriptor {key}")
+    if _sources is not None:
+        root, mounts = _sources
+        _check_blob_file(blob_path, manifest,
+                         lambda name: rewrite.resolve_library(root, mounts, name))
+    elif fsck_erofs is not None and not legacy:
+        with tempfile.TemporaryDirectory(prefix=".aot-source-",
+                                         dir=artifact.parent) as scratch:
+            root, mounts = _extract_sources(release, fsck_erofs, Path(scratch),
+                                            repo, libraries["library"])
+            _check_blob_file(blob_path, manifest,
+                             lambda name: rewrite.resolve_library(root, mounts, name))
+    else:
+        _check_blob_file(blob_path, manifest)
     return description
 
 
@@ -686,6 +841,24 @@ def write_description(staging: Path, identity: dict, libraries: list[str],
     return description
 
 
+def _extract_sources(release, fsck_erofs, work, repo, libraries):
+    extract = [sys.executable, "-B", str(repo / "tools/aot/extract_image.py"),
+               "--release", str(release), "--fsck-erofs", str(fsck_erofs)]
+    image = work / "image"
+    _run([*extract, "--out", str(image)])
+    mounts = {}
+    for kind, name in trees_for(libraries):
+        directory = work / f"{kind}-{name}"
+        if kind == "apex":
+            _run([*extract, "--apex", name, "--system-root",
+                  str(image / "root"), "--out", str(directory)])
+            mounts[f"/apex/{name}"] = directory / "root"
+        else:
+            _run([*extract, "--partition", name, "--out", str(directory)])
+            mounts[f"/{name}"] = directory / "root"
+    return image / "root", mounts
+
+
 def build(release: Path, fsck_erofs: Path, out: Path, *,
           repo: Path | None = None, jobs: int = 0) -> dict:
     """Build the artifact of an installed release into `out` (which must not
@@ -700,24 +873,12 @@ def build(release: Path, fsck_erofs: Path, out: Path, *,
     out.parent.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix=f".{out.name}.", dir=out.parent))
     try:
-        extract = [python, "-B", str(tools / "extract_image.py"),
-                   "--release", str(release), "--fsck-erofs", str(fsck_erofs)]
-        image = work / "image"
-        _run([*extract, "--out", str(image)])
-        mounts: list[str] = []
-        for kind, name in trees_for(libraries):
-            directory = work / f"{kind}-{name}"
-            if kind == "apex":
-                _run([*extract, "--apex", name, "--system-root",
-                      str(image / "root"), "--out", str(directory)])
-                mounts += ["--mount", f"/apex/{name}={directory}/root"]
-            else:
-                _run([*extract, "--partition", name, "--out",
-                      str(directory)])
-                mounts += ["--mount", f"/{name}={directory}/root"]
+        root, mounts = _extract_sources(release, fsck_erofs, work, repo, libraries)
+        mount_args = [arg for guest, directory in mounts.items()
+                      for arg in ("--mount", f"{guest}={directory}")]
         rewritten = work / "rewritten"
         command = [python, "-B", str(tools / "rewrite.py"),
-                   "--root", str(image / "root"), *mounts,
+                   "--root", str(root), *mount_args,
                    "--release-id", identity["release_id"],
                    "--release-manifest-sha256",
                    identity["release_manifest_sha256"],
@@ -735,7 +896,8 @@ def build(release: Path, fsck_erofs: Path, out: Path, *,
             shutil.copyfile(rewritten / name, staging / name)
         description = write_description(staging, identity, libraries, boot,
                                         repo)
-        verify(staging, repo=repo, release=release)
+        verify(staging, repo=repo, release=release,
+               _sources=(root, mounts))
         os.replace(staging, out)
     finally:
         shutil.rmtree(work, ignore_errors=True)
@@ -782,6 +944,8 @@ def main(argv: list[str] | None = None) -> int:
     verify_parser = commands.add_parser("verify")
     verify_parser.add_argument("--artifact", type=Path, required=True)
     verify_parser.add_argument("--release", type=Path)
+    verify_parser.add_argument("--fsck-erofs", type=Path,
+                               help="extract --release and check source I8MM words")
     verify_parser.add_argument("--accepted", type=Path)
     verify_parser.add_argument("--no-generator", action="store_true")
     describe_parser = commands.add_parser("describe")
@@ -811,7 +975,8 @@ def main(argv: list[str] | None = None) -> int:
                 if arguments.release else None,
                 accepted=arguments.accepted.resolve()
                 if arguments.accepted else None,
-                generator=not arguments.no_generator)
+                generator=not arguments.no_generator,
+                fsck_erofs=arguments.fsck_erofs)
             print(f"AOT artifact of {description['release']['release_id']} "
                   "verified")
         elif arguments.command == "describe":

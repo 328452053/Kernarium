@@ -29,9 +29,11 @@ sys.path.insert(0, str(HERE.parents[1] / "support"))
 
 import asm as A  # noqa: E402
 import release_artifact as R  # noqa: E402
+import rewrite  # noqa: E402
+from test_aot_i8mm import BODY, GAP, test_elf as i8mm_elf  # noqa: E402
 from aot_blob import (  # noqa: E402
     ENTER_AT, HASH_AT, HASH_SLOTS, HASHES_AT, RECORD_FIELDS_AT, RECORDS_AT,
-    TABLE_AT, UNIT_BYTES, b_word, layout_blob, unit_at)
+    TABLE_AT, UNIT_BYTES, b_word, layout_blob, layout_i8mm_blob, unit_at)
 
 RELEASE_ID = "20261201-los24-r99"
 SYSTEM_SHA = "ab" * 32
@@ -104,6 +106,82 @@ class BlobLayoutTests(unittest.TestCase):
 
     def test_a_blob_of_the_layout_is_accepted(self) -> None:
         R.check_blob_layout(bytes(layout_blob()))
+
+    def test_i8mm_entry_routes(self):
+        for route in ("direct", "short", "relaxed", "row"):
+            with self.subTest(route=route):
+                blob, manifest = layout_i8mm_blob(route)
+                R.check_blob_layout(blob, manifest)
+
+    def test_watched_unrecorded_words_are_refused(self):
+        for word in (0x4f40f000, 0x0e80a400, 0x6e80ac00, 0x6e40ec00,
+                     0x4fc0f000, 0x2e40fc00, 0x2ec0fc00, 0x0ea16800,
+                     0x1e634000, 0x44807800, 0x44a01800, 0x45009800,
+                     0x80800000, 0x4e809c00):
+            with self.subTest(word=hex(word)):
+                blob, manifest = layout_i8mm_blob()
+                struct.pack_into("<I", blob, unit_at(0) + 0x60, word)
+                with self.assertRaisesRegex(R.ArtifactError, "watched instruction"):
+                    R.check_blob_layout(blob, manifest)
+
+    def test_recorded_native_word_and_entry_must_agree(self):
+        blob, manifest = layout_i8mm_blob()
+        metadata = manifest["libraries"][0]["i8mm"]
+        [pair] = metadata["native"]
+        at = unit_at(0) + pair[1]
+        struct.pack_into("<I", blob, at, 0xd503201f)
+        with self.assertRaisesRegex(R.ArtifactError, "has no native I8MM"):
+            R.check_blob_layout(blob, manifest)
+        struct.pack_into("<I", blob, at, 0x4e80ac00)
+        pair[0] += 4
+        with self.assertRaisesRegex(R.ArtifactError, "does not reach"):
+            R.check_blob_layout(blob, manifest)
+        pair[0] -= 4
+        metadata["native"].append([pair[0] + 4, pair[1]])
+        with self.assertRaisesRegex(R.ArtifactError, "not one-to-one"):
+            R.check_blob_layout(blob, manifest)
+
+    def test_native_words_are_refused_in_an_unlisted_unit(self):
+        blob, manifest = layout_i8mm_blob()
+        blob[RECORDS_AT:RECORDS_AT + 96] = b"/not-dispatched.so".ljust(96, b"\0")
+        manifest["libraries"][0]["path"] = "/not-dispatched.so"
+        with self.assertRaisesRegex(R.ArtifactError, "dispatched allow-list"):
+            R.check_blob_layout(blob, manifest)
+
+    def test_real_rewriter_and_source_i8mm_checks(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = pathlib.Path(scratch)
+            elf = root / "fixture.so"
+            original = i8mm_elf()
+            elf.write_bytes(original)
+            name = sorted(rewrite.I8MM_DISPATCHED)[0]
+            layout = rewrite.read_layout(rewrite.LAYOUT_HEADER)
+            unit = rewrite.build_unit((0, name, str(elf), False, False, False, True))
+            generated, manifest = rewrite.build_blob(
+                [unit], layout, RELEASE_ID, False,
+                manifest_sha256="00" * 32, system_sha256=SYSTEM_SHA)
+            source = lambda _: elf
+            R.check_blob_layout(generated, manifest, source)
+            records = R.BLOB_HEADER.unpack_from(generated)[4]
+            table_at = struct.unpack_from(
+                "<I", generated, records + R.BLOB_LIBRARY_FIELDS_AT + 16)[0]
+            for word in (0x4f40f000, 0x44807800):
+                modified = bytearray(generated)
+                struct.pack_into("<I", modified, table_at - 4, word)
+                with self.assertRaisesRegex(R.ArtifactError, "watched instruction"):
+                    R.check_blob_layout(modified, manifest, source)
+            changed = bytearray(original)
+            changed[BODY] ^= 1
+            elf.write_bytes(changed)
+            with self.assertRaisesRegex(R.ArtifactError, "differs from its copied word"):
+                R.check_blob_layout(generated, manifest, source)
+            elf.write_bytes(original.replace(b"BLOCK__I8MM", b"BLOCK_OTHER"))
+            with self.assertRaisesRegex(R.ArtifactError, "outside a sized _i8mm"):
+                R.check_blob_layout(generated, manifest, source)
+            elf.write_bytes(original)
+            manifest["libraries"][0]["i8mm"]["stepped"].remove(GAP)
+            with self.assertRaisesRegex(R.ArtifactError, "do not cover all source sites"):
+                R.check_blob_layout(generated, manifest, source)
 
     def test_the_constants_are_the_generators(self) -> None:
         import rewrite as W
