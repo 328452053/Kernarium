@@ -444,6 +444,20 @@ authorized via `android_adb_public_key`.
   permission (its listener is a plain socket). `AdbNetworkBridge` relays up
   to 8 raw IPv4 TCP 5555 connections (including `127.0.0.1`, not `::1`) to
   fresh vsock streams while foregrounded; guest `adbd` handles authentication.
+- **Port forwarding.** Settings > Developer > Port forwarding keeps up to 16
+  forwards from a TCP, UDP or TCP and UDP port on this device to a port in
+  Android, each optionally open to other devices (`PortForward`; the guest
+  record's `portForwards` and the switch for all, `portForwardingOn`, which
+  reads off when only the forwards are stored). The runtime that carries it
+  supplies `RuntimeDriver.portForwarding` (`PortForwardingSource`); without it
+  Settings has no entry. `AppModel+PortForwarding` saves only what the runtime
+  reports applied, hands it the list at each start, asks it to check its
+  listeners at every activation, and reads the Wi-Fi address again at each path
+  report. A forward's page applies its draft through the checkmark; its
+  switches act at once; a change that restarts a served forward ends its open
+  connections. UDP replies to other devices need Local Network, and the page
+  says so when iOS refuses them. The Simulator preview plays the runtime with
+  `ScriptedPortForwarding`.
 - **Privacy.** Required-reason APIs added by these operations are DiskSpace
   (`E174.1`) and FileTimestamp (`3B52.1` on import, `C617.1` on export).
 
