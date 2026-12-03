@@ -642,8 +642,9 @@ def i8mm_symbol_ranges(elf: elf64.Elf) -> list[tuple[int, int]]:
 
 
 def i8mm_entry_predecessors(elf: elf64.Elf, native: set[int],
-                            decoder: a64decode.Decoder) -> set[int]:
-    """Offsets that can reach a native site by direct edges or fall-through."""
+                            decoder: a64decode.Decoder,
+                            stepped: set[int]) -> set[int]:
+    """Direct and fall-through predecessors before an exit to the engine."""
     text = elf.executable_segment()
     base = text.vaddr
     words = list(struct.iter_unpack("<I", elf.data[
@@ -662,7 +663,7 @@ def i8mm_entry_predecessors(elf: elf64.Elf, native: set[int],
             continue
         source = base + 4 * index
         target = source + 4 * displacement
-        if base <= target < limit:
+        if base <= target < limit and source not in stepped:
             callers[target].append(source)
 
     reached = set(native)
@@ -675,7 +676,7 @@ def i8mm_entry_predecessors(elf: elf64.Elf, native: set[int],
             if source not in reached:
                 reached.add(source)
                 pending.append(source)
-        if previous < base or previous in reached:
+        if previous < base or previous in reached or previous in stepped:
             continue
         word, = words[(previous - base) // 4]
         if word & 0xfc000000 == 0x14000000:
@@ -690,15 +691,9 @@ def i8mm_entry_predecessors(elf: elf64.Elf, native: set[int],
     return reached
 
 
-def i8mm_excluded_ranges(functions: list[elf64.Function],
-                         predecessors: set[int]) -> list[tuple[int, int]]:
-    """Expand E to the complete covered ranges used for differential starts."""
-    excluded = set(predecessors)
-    for function in functions:
-        offsets = range(function.start, function.end, 4)
-        if any(at in predecessors for at in offsets):
-            excluded.update(offsets)
-    groups = itertools.groupby(enumerate(sorted(excluded)),
+def i8mm_excluded_ranges(predecessors: set[int]) -> list[tuple[int, int]]:
+    """Group contiguous predecessors without widening to whole functions."""
+    groups = itertools.groupby(enumerate(sorted(predecessors)),
                                lambda item: item[1] - 4 * item[0])
     ranges = []
     for _, group in groups:
@@ -3176,8 +3171,8 @@ def build_unit(job: tuple) -> dict:
             "stepped": library.i8mm_stepped,
         },
         "i8mm_excluded": i8mm_excluded_ranges(
-            library.functions,
-            i8mm_entry_predecessors(elf, set(library.i8mm_native), decoder))
+            i8mm_entry_predecessors(elf, set(library.i8mm_native), decoder,
+                                    {at for at, _ in library.step_list}))
             if library.i8mm_native else [],
         "step_list": library.step_list,
         "sites": library.sites,

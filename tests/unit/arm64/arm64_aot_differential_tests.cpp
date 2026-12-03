@@ -82,6 +82,13 @@ struct Function final {
 	std::uint64_t start, end;
 };
 
+[[nodiscard]] bool includes_pc(const std::vector<Function> &ranges,
+	std::uint64_t pc)
+{
+	const auto after = std::ranges::upper_bound(ranges, pc, {}, &Function::start);
+	return after != ranges.begin() && pc < (after - 1)->end;
+}
+
 [[nodiscard]] bool has_native_i8mm()
 {
 	static const bool supported = ::uml::platform::apple::probed_host_capabilities()
@@ -153,6 +160,7 @@ public:
 	{
 		for (const auto &range : ranges)
 			i8mm_ranges_.push_back({bias + range.start, bias + range.end});
+		std::ranges::sort(i8mm_ranges_, {}, &Function::start);
 	}
 	[[nodiscard]] bool needs_i8mm_check() const noexcept
 	{
@@ -161,8 +169,7 @@ public:
 	[[nodiscard]] bool i8mm_excluded(std::uint64_t pc) const noexcept
 	{
 		pc &= 0x00ff'ffff'ffff'ffffULL;
-		return std::any_of(i8mm_ranges_.begin(), i8mm_ranges_.end(),
-			[pc](const Function &f) { return f.start <= pc && pc < f.end; });
+		return includes_pc(i8mm_ranges_, pc);
 	}
 	bool i8mm_checked{};
 	void set_single_step(bool enabled) noexcept
@@ -278,8 +285,10 @@ struct LibraryImage final {
 	std::size_t library;
 	std::uint64_t start, end;
 	while (in >> std::dec >> library >> std::hex >> start >> end)
-		if (library == index)
+		if (library == index) {
+			require(start < end && (result.empty() || result.back().end < start));
 			result.push_back({start, end});
+		}
 	require(in.eof());
 	return result;
 }
@@ -388,19 +397,27 @@ std::vector<std::uint64_t> g_cross_targets;
 			out.push_back({std::strtoull(a.c_str(), nullptr, 0),
 				std::strtoull(b.c_str(), nullptr, 0)});
 	require(!out.empty());
-	std::size_t starts = 0;
-	const auto removed = std::erase_if(out, [&](const Function &f) {
-		const bool excluded = std::any_of(image.i8mm_excluded.begin(),
-			image.i8mm_excluded.end(),
-			[&](const Function &x) { return x.start < f.end && f.start < x.end; });
-		if (excluded)
-			starts += (f.end - f.start) / 4;
-		return excluded;
-	});
-	if (!image.i8mm_excluded.empty())
-		std::fprintf(stderr, "I8MM library %zu: dropped %zu function ranges "
-			"(%zu possible starts)\n", image.index, removed, starts);
-	return out;
+	if (image.i8mm_excluded.empty())
+		return out;
+	std::vector<Function> kept;
+	std::size_t excluded_words = 0;
+	for (const auto &f : out) {
+		auto start = f.start;
+		auto x = std::ranges::upper_bound(image.i8mm_excluded, start,
+			{}, &Function::end);
+		for (; x != image.i8mm_excluded.end() && x->start < f.end; ++x) {
+			if (start < x->start)
+				kept.push_back({start, x->start});
+			excluded_words += (std::min(x->end, f.end) -
+				std::max(start, x->start)) / 4;
+			start = x->end;
+		}
+		if (start < f.end)
+			kept.push_back({start, f.end});
+	}
+	std::fprintf(stderr, "I8MM library %zu: excluded %zu covered starts\n",
+		image.index, excluded_words);
+	return kept;
 }
 
 /* A sample of each kind of instruction the rewriter inlined, per library:
@@ -422,10 +439,7 @@ struct Site final {
 		if (index == image.index)
 			out.push_back({std::strtoull(offset.c_str(), nullptr, 16), kind});
 	const auto removed = std::erase_if(out, [&](const Site &site) {
-		return std::any_of(image.i8mm_excluded.begin(), image.i8mm_excluded.end(),
-			[&](const Function &x) {
-				return x.start <= site.offset && site.offset < x.end;
-			});
+		return includes_pc(image.i8mm_excluded, site.offset);
 	});
 	if (!image.i8mm_excluded.empty())
 		std::fprintf(stderr, "I8MM library %zu: dropped %zu sampled sites\n",
@@ -1358,7 +1372,7 @@ void randomize_fp_state(Case &c)
 		std::fprintf(stderr, "I8MM trace checked %zu of %zu retired "
 			"instructions at start %llx\n", trace.retired, want.retired,
 			static_cast<unsigned long long>(bias + c.pc_offset));
-		require(false);
+		return false;
 	}
 	return true;
 }
@@ -4942,8 +4956,14 @@ void i8mm_fixture_is_native(const LibraryImage &image)
 	require(std::any_of(excluded.begin(), excluded.end(), [](const Function &f) {
 		return f.start <= i8mm_fixture_pc && i8mm_fixture_pc + 24 <= f.end;
 	}));
+	LibraryImage restricted;
+	restricted.index = image.index;
+	restricted.i8mm_excluded = excluded;
+	const auto starts = load_functions(AOT_TEST_FUNCTIONS, restricted);
+	require(!includes_pc(starts, i8mm_fixture_pc));
+	require(includes_pc(starts, i8mm_fixture_pc + 24));
 	std::fprintf(stderr, "I8MM fixture: %zu native words at their entries, "
-		"two neighbours stepped\n", count);
+		"two neighbours stepped, neighbour starts retained\n", count);
 }
 
 void i8mm_runs_without_steps(const LibraryImage &image)
@@ -4971,6 +4991,25 @@ void i8mm_runs_without_steps(const LibraryImage &image)
 	const auto stats = aot::stats();
 	require(stats.enters == 1 && stats.steps == 2);
 	std::fprintf(stderr, "I8MM fixture: six native words and two neighbour steps agreed\n");
+}
+
+void i8mm_incomplete_trace_is_refused(const LibraryImage &image)
+{
+	auto guarded = image;
+	guarded.i8mm_excluded = i8mm_exclusions(image.index);
+	Fixture reference{4943, guarded};
+	SplitMix rng{8011};
+	const auto c = make_case(rng, Fixture::bias, i8mm_fixture_pc + 32,
+		false, true, arena_base(Fixture::bias));
+	aot::set_enabled(false);
+	auto want = drive(reference.env, reference.arena, c, max_blocks);
+	require(want.finished);
+	/* An engine-only replay that ends sooner in a different state does
+	 * not prove the path. Only this case must be left out. */
+	++want.retired;
+	want.cpu.registers[0] ^= 1;
+	require(!i8mm_clear_path(reference.env, reference.arena, c, want,
+		Fixture::bias));
 }
 
 void unsized_assembly_preserves_execution(const LibraryImage &image)
@@ -8408,7 +8447,9 @@ int main(int argc, char **argv)
 	                              const std::vector<Function> &functions) {
 		AOT_ROW(i8mm_fixture_is_native(full_image));
 		AOT_ROW(i8mm_runs_without_steps(full_image));
+		AOT_ROW(i8mm_incomplete_trace_is_refused(full_image));
 		std::optional<LibraryImage> fixed;
+		std::vector<Function> fixed_functions;
 		if (!full_image.i8mm_excluded.empty()) {
 			/* The fixed-address scenarios map only the pages before the
 			 * dedicated I8MM page. The generic differential above and
@@ -8420,11 +8461,15 @@ int main(int argc, char **argv)
 			fixed->bytes.resize(end);
 			fixed->pages = end / page_bytes;
 			fixed->i8mm_excluded.clear();
+			for (const auto &f : functions)
+				if (f.start < end)
+					fixed_functions.push_back({f.start, std::min(f.end, end)});
 		}
 		const auto &image = fixed ? *fixed : full_image;
-		AOT_ROW(loop_through_another_range(image, functions));
-		AOT_ROW(code_change_in_the_dispatch_window(image, functions, false));
-		AOT_ROW(code_change_in_the_dispatch_window(image, functions, true));
+		const auto &scenario_functions = fixed ? fixed_functions : functions;
+		AOT_ROW(loop_through_another_range(image, scenario_functions));
+		AOT_ROW(code_change_in_the_dispatch_window(image, scenario_functions, false));
+		AOT_ROW(code_change_in_the_dispatch_window(image, scenario_functions, true));
 		AOT_ROW(edges_into_a_page_that_differs(image));
 		AOT_ROW(edges_into_a_page_that_matches(image));
 		AOT_ROW(next_page_changes_after_its_neighbour_was_compared(image));
@@ -8434,8 +8479,8 @@ int main(int argc, char **argv)
 		AOT_ROW(misaligned_cas_follows_the_profile(image));
 		AOT_ROW(more_instances_than_the_binder_holds(image));
 		AOT_ROW(a_dropped_binder_gives_back_its_page_states(image));
-		AOT_ROW(code_change_history_overflows(image, functions));
-		AOT_ROW(a_changed_bit_anywhere_in_a_page_is_refused(image, functions));
+		AOT_ROW(code_change_history_overflows(image, scenario_functions));
+		AOT_ROW(a_changed_bit_anywhere_in_a_page_is_refused(image, scenario_functions));
 		AOT_ROW(a_shootdown_reaches_a_native_loop(image));
 		AOT_ROW(memory_copy_and_set_match_the_engine(image));
 		AOT_ROW(memory_copy_and_set_started_at_the_epilogue(image));

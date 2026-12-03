@@ -708,10 +708,10 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
                 --rows an_unfused_reservation,a_reservation_and_a_long_copy,a_cut_sequence,atomics_are_shared)
         uml_add_unit_test(NAME arm64-aot-i8mm
             COMMAND uml_arm64_aot_differential_tests
-                --rows i8mm_fixture_is_native,i8mm_runs_without_steps)
+                --rows i8mm_fixture_is_native,i8mm_runs_without_steps,i8mm_incomplete_trace_is_refused)
         uml_add_unit_test(NAME arm64-aot-i8mm-jit
             COMMAND uml_arm64_aot_differential_tests --executor jit
-                --rows i8mm_fixture_is_native,i8mm_runs_without_steps)
+                --rows i8mm_fixture_is_native,i8mm_runs_without_steps,i8mm_incomplete_trace_is_refused)
         # The diagnostics runtime's reporter thread, and a process that ends
         # through exit() while it runs.
         uml_add_arm64_unit_test(aot_reporter WITHOUT_HARNESS

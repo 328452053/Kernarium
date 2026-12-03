@@ -100,7 +100,8 @@ class I8MMTests(unittest.TestCase):
 
     def test_direct_and_fallthrough_predecessors(self):
         elf = elf64.Elf(test_elf())
-        e = rewrite.i8mm_entry_predecessors(elf, {BODY}, a64decode.Decoder())
+        decoder = a64decode.Decoder()
+        e = rewrite.i8mm_entry_predecessors(elf, {BODY}, decoder, set())
         self.assertTrue({STUB, STUB + 4, CFI, CALL} <= e)
         self.assertNotIn(CALL + 4, e)
         unit = self.build(override=True)
@@ -108,8 +109,15 @@ class I8MMTests(unittest.TestCase):
                             for start, end in unit["i8mm_excluded"]))
         self.assertTrue(any(start <= STUB < end
                             for start, end in unit["functions"]))
-        x = rewrite.i8mm_excluded_ranges([elf64.Function(CALL, CALL + 8)], e)
-        self.assertTrue(any(start <= CALL and CALL + 8 <= end for start, end in x))
+        self.assertFalse(any(start <= CALL + 4 < end
+                             for start, end in unit["i8mm_excluded"]))
+
+    def test_stepped_words_cut_both_kinds_of_predecessor(self):
+        elf = elf64.Elf(test_elf())
+        e = rewrite.i8mm_entry_predecessors(
+            elf, {BODY}, a64decode.Decoder(), {STUB + 4, CALL})
+        self.assertTrue({BODY, CFI} <= e)
+        self.assertFalse({STUB, STUB + 4, CALL} & e)
 
 
 if __name__ == "__main__":
