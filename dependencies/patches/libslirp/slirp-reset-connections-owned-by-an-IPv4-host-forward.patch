@@ -1,0 +1,133 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 00:27:24 +0900
+Subject: [PATCH] slirp: reset connections owned by an IPv4 host forward
+
+Separately select accepted TCP flows by their listener port and drop
+stale UDP flows shadowing a successfully installed forward.
+---
+ src/libslirp.h   | 11 ++++++++++
+ src/libslirp.map |  2 ++
+ src/slirp.c      | 52 +++++++++++++++++++++++++++++++++++++++++++++++-
+ src/tcp_subr.c   |  1 +
+ 4 files changed, 65 insertions(+), 1 deletion(-)
+
+diff --git a/src/libslirp.h b/src/libslirp.h
+index 4b0d465fc07b7d8e4d64bad669c4b038cc9c0a27..1a178fab814a5e032946b0e083e56710ee0cdac6 100644
+--- a/src/libslirp.h
++++ b/src/libslirp.h
+@@ -312,6 +312,17 @@ SLIRP_EXPORT
+ int slirp_reset_tcp_flows(Slirp *slirp, SlirpSelectSocketCb should_reset,
+                           void *opaque);
+ 
++/* End the connections accepted from the IPv4 TCP forward's host port
++ * (host byte order), including connections kept after listener removal.
++ * Both calls return the number ended and run on the instance's driver thread.
++ * The check variant only ends connections selected by should_reset, under
++ * the same callback restrictions as slirp_reset_tcp_flows. */
++SLIRP_EXPORT
++int slirp_reset_hostfwd_tcp_flows(Slirp *slirp, int host_port);
++SLIRP_EXPORT
++int slirp_check_hostfwd_tcp_flows(Slirp *slirp, int host_port,
++                                 SlirpSelectSocketCb should_reset, void *opaque);
++
+ /* This is called by the application when the guest emits a packet on the
+  * guest network, to be interpreted by slirp. */
+ SLIRP_EXPORT
+diff --git a/src/libslirp.map b/src/libslirp.map
+index d9addf6649b3bed035fb79deb4d77f2fd46301a3..22ccf41bea5d7a66fcdc64a9eaaf981d0de96078 100644
+--- a/src/libslirp.map
++++ b/src/libslirp.map
+@@ -42,6 +42,8 @@ SLIRP_4.7 {
+ SLIRP_4.9 {
+     slirp_pollfds_fill_socket;
+     slirp_reset_tcp_flows;
++    slirp_reset_hostfwd_tcp_flows;
++    slirp_check_hostfwd_tcp_flows;
+     slirp_set_debug;
+     slirp_reset_debug;
+ } SLIRP_4.7;
+diff --git a/src/slirp.c b/src/slirp.c
+index cac7c49fdb6cf49a92d1d2583b0ffa0401753eae..a674a178fa63dec26f06f501ef62316076c5852b 100644
+--- a/src/slirp.c
++++ b/src/slirp.c
+@@ -1263,6 +1263,43 @@ int slirp_reset_tcp_flows(Slirp *slirp, SlirpSelectSocketCb should_reset,
+     return dropped;
+ }
+ 
++static int reset_hostfwd_tcp_flows(Slirp *slirp, int host_port,
++                                  SlirpSelectSocketCb should_reset,
++                                  void *opaque)
++{
++    struct socket *so, *next;
++    int dropped = 0;
++    uint16_t port = htons(host_port);
++
++    for (so = slirp->tcb.so_next; so != &slirp->tcb; so = next) {
++        next = so->so_next;
++        if (!(so->so_state & SS_INCOMING) ||
++            so->hostfwd_bind_port != port) {
++            continue;
++        }
++        if (should_reset && !should_reset(so->s, opaque)) {
++            continue;
++        }
++        tcp_drop(sototcpcb(so), ECONNRESET);
++        dropped++;
++    }
++    return dropped;
++}
++
++int slirp_reset_hostfwd_tcp_flows(Slirp *slirp, int host_port)
++{
++    g_return_val_if_fail(slirp != NULL && host_port > 0 && host_port <= 65535, 0);
++    return reset_hostfwd_tcp_flows(slirp, host_port, NULL, NULL);
++}
++
++int slirp_check_hostfwd_tcp_flows(Slirp *slirp, int host_port,
++                                 SlirpSelectSocketCb should_reset, void *opaque)
++{
++    g_return_val_if_fail(slirp != NULL && host_port > 0 && host_port <= 65535, 0);
++    g_return_val_if_fail(should_reset != NULL, 0);
++    return reset_hostfwd_tcp_flows(slirp, host_port, should_reset, opaque);
++}
++
+ static void arp_input(Slirp *slirp, const uint8_t *pkt, int pkt_len)
+ {
+     const struct slirp_arphdr *ah =
+@@ -1535,9 +1572,22 @@ int slirp_add_hostfwd(Slirp *slirp, int is_udp, struct in_addr host_addr,
+         guest_addr = slirp->vdhcp_startaddr;
+     }
+     if (is_udp) {
++        struct socket *so, *next;
++        uint16_t port = htons(guest_port);
++
+         if (!udp_listen(slirp, host_addr.s_addr, htons(host_port),
+-                        guest_addr.s_addr, htons(guest_port), SS_HOSTFWD))
++                        guest_addr.s_addr, port, SS_HOSTFWD))
+             return -1;
++
++        /* The bind succeeded. An ordinary socket for the same endpoint
++         * would otherwise intercept packets meant for the new forward. */
++        for (so = slirp->udb.so_next; so != &slirp->udb; so = next) {
++            next = so->so_next;
++            if (!(so->so_state & SS_HOSTFWD) && so->so_lfamily == AF_INET &&
++                so->so_laddr.s_addr == guest_addr.s_addr && so->so_lport == port) {
++                udp_detach(so);
++            }
++        }
+     } else {
+         if (!tcp_listen(slirp, host_addr.s_addr, htons(host_port),
+                         guest_addr.s_addr, htons(guest_port), SS_HOSTFWD))
+diff --git a/src/tcp_subr.c b/src/tcp_subr.c
+index b11ae2563f4c2a93d3aca29adf979851abef4784..e9fa74092fe77d86e7b8f13459c01502723d378b 100644
+--- a/src/tcp_subr.c
++++ b/src/tcp_subr.c
+@@ -514,6 +514,7 @@ void tcp_connect(struct socket *inso)
+     } else {
+         so = socreate(slirp, IPPROTO_TCP);
+         tcp_attach(so);
++        so->hostfwd_bind_port = inso->hostfwd_bind_port;
+         so->lhost = inso->lhost;
+         so->so_ffamily = inso->so_ffamily;
+     }

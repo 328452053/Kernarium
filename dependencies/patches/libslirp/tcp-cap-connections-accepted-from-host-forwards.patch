@@ -1,0 +1,114 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 00:27:48 +0900
+Subject: [PATCH] tcp: cap connections accepted from host forwards
+
+Drain excess clients from the listener backlog. Count only successful
+host-forward accepts and balance each count on socket destruction.
+---
+ src/slirp.h    |  1 +
+ src/socket.c   |  3 +++
+ src/socket.h   |  1 +
+ src/tcp_subr.c | 37 ++++++++++++++-----------------------
+ 4 files changed, 19 insertions(+), 23 deletions(-)
+
+diff --git a/src/slirp.h b/src/slirp.h
+index 63330314ef9a7a6d99946e349cadddce012adb3f..0127950d88c6a085498e8bb0bc9e2433c34b3afe 100644
+--- a/src/slirp.h
++++ b/src/slirp.h
+@@ -186,6 +186,7 @@ struct Slirp {
+     char *vdomainname;
+ 
+     /* tcp states */
++    unsigned int hostfwd_tcp_connections;
+     struct socket tcb;
+     struct socket *tcp_last_so;
+     tcp_seq tcp_iss; /* tcp initial send seq # */
+diff --git a/src/socket.c b/src/socket.c
+index 662eb0a298423bef58fa06a92cb8a6853efc8fcd..e32b0a8ce5eaa52eaec21dbe88cd6d7767414e4d 100644
+--- a/src/socket.c
++++ b/src/socket.c
+@@ -84,6 +84,9 @@ void sofree(struct socket *so)
+ {
+     Slirp *slirp = so->slirp;
+ 
++    if (so->counted_hostfwd_tcp)
++        slirp->hostfwd_tcp_connections--;
++
+     if (have_valid_socket(so->s_aux)) {
+         closesocket(so->s_aux);
+     }
+diff --git a/src/socket.h b/src/socket.h
+index 2ebf54fe1711d2ddebee27f22d61b16ebde2d474..0287ee7b16ec79acef536044cb7e66433caf5fd0 100644
+--- a/src/socket.h
++++ b/src/socket.h
+@@ -72,6 +72,7 @@ struct socket {
+     struct in_addr hostfwd_bind_addr;
+     uint16_t hostfwd_bind_port; /* Actual IPv4 bind port, in network order. */
+ 
++    bool counted_hostfwd_tcp;
+     uint8_t so_iptos; /* Type of service */
+     uint8_t so_emu; /* Is the socket emulated? */
+ 
+diff --git a/src/tcp_subr.c b/src/tcp_subr.c
+index e9fa74092fe77d86e7b8f13459c01502723d378b..e0fd870f6e0e19255805d8d054899eb5364c747f 100644
+--- a/src/tcp_subr.c
++++ b/src/tcp_subr.c
+@@ -458,6 +458,7 @@ void tcp_connect(struct socket *inso)
+     struct tcpcb *tp;
+     slirp_os_socket s;
+     int opt, ret;
++    bool hostfwd = (inso->so_state & SS_HOSTFWD) != 0;
+     /* AF_INET6 addresses are bigger than AF_INET, so this is big enough. */
+     char addrstr[INET6_ADDRSTRLEN];
+     char portstr[6];
+@@ -479,29 +480,15 @@ void tcp_connect(struct socket *inso)
+     DEBUG_ARG("ip = [%s]:%s", addrstr, portstr);
+     DEBUG_ARG("so_state = 0x%x", inso->so_state);
+ 
+-    /* Perform lazy guest IP address resolution if needed. */
+-    if (inso->so_state & SS_HOSTFWD) {
+-        /*
+-         * We can only reject the connection request by accepting it and
+-         * then immediately closing it. Note that SS_FACCEPTONCE sockets can't
+-         * get here.
+-         */
+-        if (soassign_guest_addr_if_needed(inso) < 0) {
+-            /*
+-             * Guest address isn't available yet. We could either try to defer
+-             * completing this connection request until the guest address is
+-             * available, or punt. It's easier to punt. Otherwise we need to
+-             * complicate the mechanism by which we're called to defer calling
+-             * us again until the guest address is available.
+-             */
+-            DEBUG_MISC(" guest address not available yet");
+-            addrlen = sizeof(addr);
+-            s = accept(inso->s, (struct sockaddr *)&addr, &addrlen);
+-            if (have_valid_socket(s)) {
+-                closesocket(s);
+-            }
+-            return;
+-        }
++    /* Drain refused clients from the backlog too. An accept-once socket
++     * is not a host forward and does not participate in the cap. */
++    if (hostfwd && (slirp->hostfwd_tcp_connections >= 64 ||
++                    soassign_guest_addr_if_needed(inso) < 0)) {
++        addrlen = sizeof(addr);
++        s = accept(inso->s, (struct sockaddr *)&addr, &addrlen);
++        if (have_valid_socket(s))
++            closesocket(s);
++        return;
+     }
+ 
+     /*
+@@ -527,6 +514,10 @@ void tcp_connect(struct socket *inso)
+         tcp_close(sototcpcb(so)); /* This will sofree() as well */
+         return;
+     }
++    if (hostfwd) {
++        so->counted_hostfwd_tcp = true;
++        slirp->hostfwd_tcp_connections++;
++    }
+     so->s = s;
+     slirp_set_nonblock(s);
+     slirp_register_poll_socket(so);
