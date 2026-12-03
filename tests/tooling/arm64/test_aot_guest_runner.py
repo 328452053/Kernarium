@@ -987,6 +987,74 @@ class CandidateResidencyTest(unittest.TestCase):
                                              off_limit, 10 * self.PAGE)
 
 
+class QualificationTest(unittest.TestCase):
+    ARTIFACT_ARGS = ["--candidate-artifact", "artifact", "--framework", "framework"]
+    MEDIA_ARGS = ["--media-program", "media.so", "--media-clips", "clips",
+                  "--release", "image"]
+    DIGEST = "a" * 64
+
+    def run_main(self, host: str, *arguments: str, problem: runner.Failure | None = None):
+        arm = unittest.mock.Mock()
+        arm.return_value.component_starts = []
+        candidate = runner.Candidate("r1", 16384, 1179648, self.DIGEST)
+        argv = ["run_aot_guest.py", *self.MEDIA_ARGS, *arguments]
+        with (unittest.mock.patch.object(runner, "Arm", arm),
+              unittest.mock.patch.object(runner, "check", side_effect=problem) as check,
+              unittest.mock.patch.object(runner, "verify_candidate", return_value=candidate),
+              unittest.mock.patch.object(runner.signal, "signal"),
+              unittest.mock.patch.object(runner.subprocess, "run",
+                                         return_value=subprocess.CompletedProcess(
+                                             ["sysctl"], 0, host + "\n", "")),
+              unittest.mock.patch("sys.argv", argv),
+              contextlib.redirect_stdout(io.StringIO()) as output,
+              contextlib.redirect_stderr(io.StringIO()) as error):
+            status = runner.main()
+        return status, output.getvalue(), error.getvalue(), arm, check
+
+    def test_i8mm_host_runs_image_and_default_artifact_without_qualification(self):
+        image_args = ["--diagnostics", "--manifest", "image.json",
+                      "--media-counterparts", "counterparts.tsv"]
+        for arguments in (image_args, self.ARTIFACT_ARGS):
+            with self.subTest(arguments=arguments):
+                status, stdout, stderr, arm, check = self.run_main("1", *arguments)
+                self.assertEqual(status, 0, stderr)
+                self.assertIn("host FEAT_I8MM=1", stdout)
+                self.assertNotIn("qualified candidate", stdout)
+                self.assertEqual(arm.call_count, 2)
+                check.assert_called_once()
+                options = check.call_args.args[2]
+                self.assertEqual(options.hwcap, 1)
+                self.assertEqual(options.watches, [])
+
+    def test_i8mm_host_refuses_qualification_before_boot(self):
+        status, stdout, stderr, arm, check = self.run_main("1", *self.ARTIFACT_ARGS, "--qualify")
+        self.assertEqual(status, 1)
+        self.assertIn("candidate qualification requires host FEAT_I8MM=0", stderr)
+        self.assertNotIn("qualified candidate", stdout)
+        arm.assert_not_called()
+        check.assert_not_called()
+
+    def test_qualification_line_requires_an_explicit_artifact(self):
+        parser = runner.build_parser()
+        options = parser.parse_args([*self.MEDIA_ARGS, "--qualify"])
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            runner.check_options(parser, options)
+        status, stdout, stderr, _, _ = self.run_main("0")
+        self.assertEqual(status, 0, stderr)
+        self.assertNotIn("qualified candidate", stdout)
+        status, stdout, stderr, _, check = self.run_main("0", *self.ARTIFACT_ARGS, "--qualify")
+        self.assertEqual(status, 0, stderr)
+        check.assert_called_once()
+        expected = f"qualified candidate {self.DIGEST} for r1 on host FEAT_I8MM=0"
+        self.assertEqual(stdout.splitlines().count(expected), 1)
+        self.assertEqual(stdout.splitlines()[-1], expected)
+        status, stdout, stderr, _, _ = self.run_main(
+            "0", *self.ARTIFACT_ARGS, "--qualify", problem=runner.Failure("rows differ"))
+        self.assertEqual(status, 1)
+        self.assertIn("rows differ", stderr)
+        self.assertNotIn("qualified candidate", stdout)
+
+
 class MediaRowsTest(unittest.TestCase):
     def test_media_output_needs_the_component_hwcap_and_every_frame(self):
         media = runner.media_rows
@@ -998,6 +1066,8 @@ class MediaRowsTest(unittest.TestCase):
             clip = pathlib.Path(scratch) / row.clip
             clip.write_bytes(bytes(24) + (2).to_bytes(4, "little") + bytes(4))
             self.assertEqual(len(media.verify_output(row, clip, output, 0)), 64)
+            with_i8mm = output.replace("hwcap2_i8mm=0", "hwcap2_i8mm=1")
+            self.assertEqual(len(media.verify_output(row, clip, with_i8mm, 1)), 64)
             for invalid in (output.replace(row.component, media.ROWS[1].component),
                             output.replace("hwcap2_i8mm=0", "hwcap2_i8mm=1"),
                             output.replace("frame 1 fedcba9876543210\n", ""),

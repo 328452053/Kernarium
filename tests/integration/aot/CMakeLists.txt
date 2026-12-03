@@ -122,6 +122,11 @@ if(_uml_aot_release AND TARGET uml_arm64_aot_framework AND
         --framework "$<TARGET_FILE_DIR:uml-darwin-android17>/Frameworks/UmlArm64Aot.framework/UmlArm64Aot")
     if(_uml_aot_artifact)
         list(APPEND _uml_aot_framework_args --candidate-artifact "${_uml_aot_artifact}")
+        # The installed default also needs artifact residency checks. Only
+        # an explicit candidate and release constitute a qualification.
+        if(UML_AOT_ARTIFACT AND UML_AOT_GUEST_RELEASE)
+            list(APPEND _uml_aot_framework_args --qualify)
+        endif()
     endif()
     uml_add_integration_test(
         NAME aot-guest-workloads

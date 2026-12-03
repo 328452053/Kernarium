@@ -43,10 +43,10 @@ Entry points are `ctest -R '^arm64-aot-tools$'` for the encoders, decoder and
 assembler, and `ctest -R '^arm64-aot-differential(-jit)?$'` (a configuration with
 `UML_AOT_DIAGNOSTICS=ON`) for gadget and JIT differential execution.
 
-Before acceptance, qualify the candidate with `UML_AOT_GUEST_RELEASE` and the
-AOT guest workload rows on gadgets and JIT on a host without FEAT_I8MM. When a
-clip or codec changes, use the image diagnostics build to verify that each
-clip still enters a DotProd counterpart.
+Before acceptance, set `UML_AOT_ARTIFACT` and `UML_AOT_GUEST_RELEASE` and
+require both AOT guest workload rows to report qualification on a host without
+FEAT_I8MM. When a clip or codec changes, use the image diagnostics build on a
+host without FEAT_I8MM to verify that each clip still enters a DotProd counterpart.
 
 Licence: the tool is GPL-2.0-or-later. The libraries it rewrites keep their
 own licences, and each artifact's `licences.json` records the notice every

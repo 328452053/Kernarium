@@ -367,6 +367,7 @@ class Candidate(NamedTuple):
     release: str
     page_bytes: int
     off_limit: int
+    digest: str
 
 
 def candidate_off_limit(header: bytes, blob_size: int, blob_offset: int,
@@ -436,7 +437,7 @@ def verify_candidate(artifact: pathlib.Path, framework: pathlib.Path) -> Candida
     except (OSError, ValueError, KeyError, TypeError) as problem:
         raise Failure(f"cannot verify the candidate framework: {problem}") from problem
     print(f"candidate blob {digest} embedded", flush=True)
-    return Candidate(release, page_bytes, off_limit)
+    return Candidate(release, page_bytes, off_limit, digest)
 
 
 def framework_resident(vmmap: str, pid: int, framework: pathlib.Path | None = None,
@@ -1184,6 +1185,8 @@ def build_parser() -> argparse.ArgumentParser:
                         help="the staged UmlArm64Aot framework binary")
     parser.add_argument("--candidate-artifact", type=pathlib.Path,
                         help="verify that the staged framework embeds this artifact")
+    parser.add_argument("--qualify", action="store_true",
+                        help="qualify an explicit artifact and release on a host without FEAT_I8MM")
     parser.add_argument("--diagnostics", action="store_true",
                         help="the framework is a diagnostics build")
     parser.add_argument("--manifest", type=pathlib.Path,
@@ -1199,6 +1202,8 @@ def build_parser() -> argparse.ArgumentParser:
 def check_options(parser: argparse.ArgumentParser, options: argparse.Namespace) -> None:
     """Refuses, before any guest starts, an option whose row cannot run or
     cannot be judged in this invocation."""
+    if options.qualify and not (options.candidate_artifact and options.release):
+        parser.error("--qualify requires --candidate-artifact and --release")
     if options.candidate_artifact and options.framework is None:
         parser.error("--candidate-artifact requires --framework")
     if options.candidate_artifact and options.media_program is None:
@@ -1225,19 +1230,23 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="aot-guest-") as scratch_name:
         scratch = pathlib.Path(scratch_name)
         try:
-            options.candidate = (
-                verify_candidate(options.candidate_artifact, options.framework)
-                if options.candidate_artifact else None)
-            options.watches = (media_rows.load_watches(options.manifest, options.media_counterparts)
-                               if options.media_counterparts else [])
             if options.media_program:
                 result = subprocess.run(
                     ["/usr/sbin/sysctl", "-n", "hw.optional.arm.FEAT_I8MM"],
                     stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
                 value = result.stdout.strip()
-                if result.returncode or value != "0":
-                    raise Failure(f"the media check needs host FEAT_I8MM=0, got {value!r}")
+                if result.returncode or value not in ("0", "1"):
+                    raise Failure(f"cannot determine host FEAT_I8MM: {value!r}")
                 options.hwcap = int(value)
+                print(f"host FEAT_I8MM={options.hwcap}", flush=True)
+                if options.qualify and options.hwcap:
+                    raise Failure("candidate qualification requires host FEAT_I8MM=0")
+            options.candidate = (
+                verify_candidate(options.candidate_artifact, options.framework)
+                if options.candidate_artifact else None)
+            # The DotProd proof applies when the I8MM counterparts are disabled.
+            options.watches = (media_rows.load_watches(options.manifest, options.media_counterparts)
+                               if options.media_counterparts and options.hwcap == 0 else [])
             off = Arm("off", False, options, scratch)
             on = Arm("on", True, options, scratch)
             off.run()
@@ -1246,6 +1255,9 @@ def main() -> int:
                   f"the arm that turned it off: {'; '.join(off.component_starts) or 'no line'}")
             check(off, on, options)
             print("PASS")
+            if options.qualify:
+                print(f"qualified candidate {options.candidate.digest} for "
+                      f"{options.candidate.release} on host FEAT_I8MM={options.hwcap}")
             return 0
         except (Failure, media_rows.MediaError, ValueError, OSError, subprocess.TimeoutExpired) as problem:
             print(f"FAIL: {problem}", file=sys.stderr)
