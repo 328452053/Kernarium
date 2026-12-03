@@ -297,7 +297,8 @@ show the end screen and require reopening the app.
   bootstrap connection per boot, the bounded restart and the one answer per
   re-key record are `GuestKeyStoreRules`). The golden file
   `tests/unit/andarium/fixtures/keystore-golden.txt` is the whole contract: its
-  layouts, routes, frames and rejects are read by the Swift tests and by
+  layouts, routes, frames, rejects and the Weaver record
+  (`KeyStoreWeaverRecord`) are read by the Swift tests and by
   `keystore_protocol_tests.cpp`, and the guest's code is built against it.
 - **Bluetooth controller and LE switch.** `AndariumCore` implements a bounded,
   hostile-guest-safe LE controller and ATT bridge over vsock 5561
