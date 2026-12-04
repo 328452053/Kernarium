@@ -237,9 +237,8 @@ private:
         // A period of the stream was left on the guest's ring until its START
         // (the transport offers it again when the device wakes it).
         bool awaitsStart {};
-        // The kept-tail console episode and its played completions.
+        // The kept-tail console episode.
         bool keptSoundReported {};
-        std::uint16_t keptPeriodsPlayed {};
         // A late keep can retain the tail without a deadline.
         ClockTime heldReleaseDeadline {ClockTime::max()};
         // The hub's flush generation this stream has acted on.
@@ -247,6 +246,8 @@ private:
         // The cushion's level as the console last said it: its state, and
         // when it was said.
         std::uint8_t cushionReported {};
+        std::uint16_t keptPeriodsPlayed {};
+        std::uint16_t keptPeriodsDiscarded {};
         ClockTime cushionReportedAt {};
     };
 

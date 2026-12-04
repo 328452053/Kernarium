@@ -1597,6 +1597,85 @@ void theDeviceReportsHowKeptSoundEnds()
     }
 }
 
+void requireKeptRingFaultLog(
+    const std::string& log, std::string_view end, std::string_view message)
+{
+    constexpr std::string_view keep = "Audio cushion: 4 periods kept for the Play\n";
+    constexpr std::string_view endPrefix = "Audio cushion: kept sound ";
+    const auto first = log.find(keep);
+    const auto last = log.find(endPrefix);
+    require(first != std::string::npos && last != std::string::npos &&
+            first < last && log.find(keep, first + keep.size()) == std::string::npos &&
+            log.compare(last, end.size(), end) == 0 &&
+            log.find(endPrefix, last + endPrefix.size()) == std::string::npos,
+        message);
+    std::fputs(std::string(end).c_str(), stdout);
+}
+
+void theDeviceReportsWhenAFaultDiscardsTheWholeKeptRing()
+{
+    Rig rig;
+    (void)holdTheRingAfterTheStoppedCushionDrains(rig);
+    const auto playedAtHold = rig.sink->playedOrder.size();
+    const auto log = captureCushionLog([&] {
+        releaseHeldRing(rig);
+        rig.sink->failOutput();
+        (void)rig.serve();
+        require(rig.sink->queue.empty() && rig.sink->releases == 1 &&
+                rig.sink->playedOrder.size() == playedAtHold);
+        rig.device->reset();
+    });
+    requireKeptRingFaultLog(log, "Audio cushion: kept sound discarded, 4 periods\n",
+        "all-discarded kept ring: one discarded end line");
+}
+
+void theDeviceReportsPlayedAndDiscardedPeriodsOfAKeptRing()
+{
+    Rig rig;
+    const auto ring = holdTheRingAfterTheStoppedCushionDrains(rig);
+    const auto playedAtHold = rig.sink->playedOrder.size();
+    const auto log = captureCushionLog([&] {
+        releaseHeldRing(rig);
+        rig.background->setPlaybackHeld(false);
+        (void)rig.serve();
+        (void)rig.advance(period * 2);
+        require(rig.sink->queue.size() == 2 && rig.sink->releases == 0);
+        rig.sink->failOutput();
+        (void)rig.serve();
+        const auto& played = rig.sink->playedOrder;
+        require(rig.sink->queue.empty() && rig.sink->releases == 1 &&
+                std::equal(ring.begin(), ring.begin() + 2,
+                    played.begin() + playedAtHold, played.end()));
+        rig.device->reset();
+    });
+    requireKeptRingFaultLog(log, "Audio cushion: kept sound mixed (played 2), 4 periods\n",
+        "mixed kept ring: one end line with the played count and total");
+}
+
+void abandoningAnEmptyAdoptedTailClosesItsLogEpisode()
+{
+    Rig rig;
+    (void)holdTheRingAfterTheStoppedCushionDrains(rig);
+    const auto kept = captureCushionLog([&] { releaseHeldRing(rig); });
+    rig.setUp();
+    rig.start();
+    const auto beforeAbandon = captureCushionLog([&] {
+        rig.sink->failOutput();
+        (void)rig.serve();
+        rig.command(protocol::Request::pcmStop);
+        rig.command(protocol::Request::pcmRelease);
+        (void)rig.serve();
+    });
+    require(rig.sink->queue.empty() && rig.sink->held &&
+            beforeAbandon.find("Audio cushion: kept sound ") == std::string::npos);
+    const auto atAbandon = captureCushionLog([&] { rig.setUp(periodBytes / 2); });
+    const auto afterAbandon = captureCushionLog([&] { rig.device->reset(); });
+    requireKeptRingFaultLog(kept + beforeAbandon + atAbandon,
+        "Audio cushion: kept sound discarded, 4 periods\n",
+        "abandon empty adopted tail: one discarded end line");
+    require(afterAbandon.find("Audio cushion: kept sound ") == std::string::npos);
+}
+
 void aFlushEndsTheSoundAStreamThatEndedWasKeeping()
 {
     // A seek, a skip, a track change and a session that ends all reach the
@@ -2336,6 +2415,9 @@ int main()
     aHoldAfterTheStoppedCushionDrainsKeepsTheRingAtRelease();
     theDeviceReportsTheKeptRingOnce();
     theDeviceReportsHowKeptSoundEnds();
+    theDeviceReportsWhenAFaultDiscardsTheWholeKeptRing();
+    theDeviceReportsPlayedAndDiscardedPeriodsOfAKeptRing();
+    abandoningAnEmptyAdoptedTailClosesItsLogEpisode();
     aFlushEndsTheSoundAStreamThatEndedWasKeeping();
     aNewSetupOfAnotherFormatDropsTheHeldSound();
     aPauseNobodyAnswersDoesNotHoldTheSoundForEver();
