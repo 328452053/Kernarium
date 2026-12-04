@@ -15,8 +15,6 @@ The handler now returns the indefinite for those operands, with the
 precision and rounded-up flags cleared and invalid operation set, and
 converts the rounded value as unsigned so that the 10^18 bound is a
 comparison, not a wrapped signed result.
-
-Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
  .../Core/Interpreter/Fallbacks/F80Fallbacks.h    | 16 +++++++++++++++-
  1 file changed, 15 insertions(+), 1 deletion(-)

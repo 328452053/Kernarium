@@ -28,17 +28,15 @@ the record's HostCode field, not by its address.
 
 A dispatcher whose memory could not be allocated stops the process: FEXCore's
 assertions are compiled out of a release build.
-
-Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
  CodeEmitter/CodeEmitter/Buffer.h              | 18 ++++
- .../Interface/Core/Dispatcher/Dispatcher.cpp  | 93 ++++++++++---------
+ .../Interface/Core/Dispatcher/Dispatcher.cpp  | 95 ++++++++++---------
  .../Interface/Core/Dispatcher/Dispatcher.h    | 11 +++
  FEXCore/Source/Interface/Core/JIT/JIT.cpp     | 22 +++--
  FEXCore/Source/Utils/Allocator.cpp            |  5 +-
  FEXCore/Source/Utils/ArchHelpers/Arm64.cpp    |  8 ++
  .../include/FEXCore/Utils/AllocatorHooks.h    | 22 +++++
- 7 files changed, 126 insertions(+), 53 deletions(-)
+ 7 files changed, 127 insertions(+), 54 deletions(-)
 
 diff --git a/CodeEmitter/CodeEmitter/Buffer.h b/CodeEmitter/CodeEmitter/Buffer.h
 index 6688c9efdb1b0a2bce0a4000bedd3cceb720263e..909331c34b52d5cd4c59b93aadf3c04b51afd2f1 100644
@@ -80,7 +78,7 @@ index 6688c9efdb1b0a2bce0a4000bedd3cceb720263e..909331c34b52d5cd4c59b93aadf3c04b
  
    size_t GetCursorOffset() const {
 diff --git a/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.cpp b/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.cpp
-index fbaa9f42ca4ae891c4e6def9222a466558f495a7..b3af26fe069fe85aa837846560dc6bdc3e15be89 100644
+index 024dc3f9a991e0c859becde2f9b5098a5eb9012b..e63fd6e335f7a95af78af663f841f02218cc8f5f 100644
 --- a/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.cpp
 +++ b/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.cpp
 @@ -37,18 +37,25 @@ static void SleepThread(FEXCore::Context::ContextImpl* CTX, FEXCore::Core::CpuSt
@@ -263,7 +261,16 @@ index fbaa9f42ca4ae891c4e6def9222a466558f495a7..b3af26fe069fe85aa837846560dc6bdc
      stp<ARMEmitter::IndexType::PRE>(ARMEmitter::XReg::x2, ARMEmitter::XReg::x30, ARMEmitter::Reg::rsp, -16);
      stp<ARMEmitter::IndexType::PRE>(REG_PF.X(), REG_AF.X(), ARMEmitter::Reg::rsp, -16);
      stp<ARMEmitter::IndexType::PRE>(VTMP1.Q(), VTMP2.Q(), ARMEmitter::Reg::rsp, -32);
-@@ -528,10 +535,10 @@ void Dispatcher::EmitDispatcher() {
+@@ -532,7 +539,7 @@ void Dispatcher::EmitDispatcher() {
+     // Some games abuse SIGILL/SIGTRAP/SIGSEGV heavily and the fault overhead is visible.
+     // Instead of double faulting, clean up state and jump to the frontend to handle this.
+     // `FEXCore::Core::CpuStateFrame::SynchronousFaultData` needs to be setup at this point.
+-    GuestSignal_SynchronousFault = GetCursorAddress<uint64_t>();
++    GuestSignal_SynchronousFault = GetExecutableCursorAddress<uint64_t>();
+ 
+     SpillStaticRegs(TMP1);
+ 
+@@ -548,10 +555,10 @@ void Dispatcher::EmitDispatcher() {
    }
  
    {
@@ -276,7 +283,7 @@ index fbaa9f42ca4ae891c4e6def9222a466558f495a7..b3af26fe069fe85aa837846560dc6bdc
      // We are pausing, this means the frontend should be waiting for this thread to idle
      // We will have faulted and jumped to this location at this point
  
-@@ -545,7 +552,7 @@ void Dispatcher::EmitDispatcher() {
+@@ -565,7 +572,7 @@ void Dispatcher::EmitDispatcher() {
        blr(ARMEmitter::Reg::r2);
      }
  
@@ -285,7 +292,7 @@ index fbaa9f42ca4ae891c4e6def9222a466558f495a7..b3af26fe069fe85aa837846560dc6bdc
      // Fault to start running again
      hlt(0);
    }
-@@ -566,7 +573,7 @@ void Dispatcher::EmitDispatcher() {
+@@ -586,7 +593,7 @@ void Dispatcher::EmitDispatcher() {
      // On return to the thunk, the thunk can get whatever its return value is from the thread context depending on ABI handling on its end
      // When the thunk itself returns, it'll do its regular return logic there
      // void ReentrantCallback(FEXCore::Core::InternalThreadState *Thread, uint64_t RIP);
@@ -294,7 +301,7 @@ index fbaa9f42ca4ae891c4e6def9222a466558f495a7..b3af26fe069fe85aa837846560dc6bdc
  
      // We expect the thunk to have previously pushed the registers it was using
      PushCalleeSavedRegisters();
-@@ -605,7 +612,7 @@ void Dispatcher::EmitDispatcher() {
+@@ -625,7 +632,7 @@ void Dispatcher::EmitDispatcher() {
    {
      // All dynamic and static registers are spilled coming in to this handler.
      // It's also the end of block and RIP might have changed, so we jump directly to the top of the loop.
@@ -303,7 +310,7 @@ index fbaa9f42ca4ae891c4e6def9222a466558f495a7..b3af26fe069fe85aa837846560dc6bdc
  
      // Store in the state that we are in a syscall
      // 16bit LoadConstant to be a single instruction
-@@ -641,7 +648,7 @@ void Dispatcher::EmitDispatcher() {
+@@ -676,7 +683,7 @@ void Dispatcher::EmitDispatcher() {
    {
      // All dynamic and static registers are spilled coming in to this handler.
      // It's also the end of block and RIP might have changed, so we jump directly to the top of the loop.
@@ -312,16 +319,16 @@ index fbaa9f42ca4ae891c4e6def9222a466558f495a7..b3af26fe069fe85aa837846560dc6bdc
  
      // Arguments are already in x0, x1. Just jump to the handler.
      ldr(ARMEmitter::XReg::x2, STATE, offsetof(FEXCore::Core::CpuStateFrame, Pointers.ThreadRemoveCodeEntryFromJIT));
-@@ -661,7 +668,7 @@ void Dispatcher::EmitDispatcher() {
-   }
+@@ -697,7 +704,7 @@ void Dispatcher::EmitDispatcher() {
  
-   auto EmitLongALUOpHandler = [&](auto R, auto Offset) {
--    auto Address = GetCursorAddress<uint64_t>();
-+    auto Address = GetExecutableCursorAddress<uint64_t>();
+   if (CTX->Embedded) {
+     auto EmitLongALUOpHandler = [&](auto R, auto Offset) {
+-      auto Address = GetCursorAddress<uint64_t>();
++      auto Address = GetExecutableCursorAddress<uint64_t>();
  
-     PushDynamicRegs(TMP4);
-     SpillStaticRegs(TMP4);
-@@ -752,7 +759,7 @@ void Dispatcher::EmitDispatcher() {
+       PushDynamicRegs(TMP4);
+       SpillStaticRegs(TMP4);
+@@ -789,7 +796,7 @@ void Dispatcher::EmitDispatcher() {
    dc64(PMFCompileSingleStep.GetConvertedPointer());
  
    Start = reinterpret_cast<uint64_t>(DispatchPtr);
@@ -330,7 +337,7 @@ index fbaa9f42ca4ae891c4e6def9222a466558f495a7..b3af26fe069fe85aa837846560dc6bdc
    ClearICache(reinterpret_cast<void*>(DispatchPtr), End - reinterpret_cast<uint64_t>(DispatchPtr));
  
    if (CTX->Config.BlockJITNaming()) {
-@@ -1044,7 +1051,7 @@ void Dispatcher::EmitF64ToExtF80() {
+@@ -1081,7 +1088,7 @@ void Dispatcher::EmitF64ToExtF80() {
  }
  
  void Dispatcher::EmitF64Sin() {
@@ -339,7 +346,7 @@ index fbaa9f42ca4ae891c4e6def9222a466558f495a7..b3af26fe069fe85aa837846560dc6bdc
  
    constexpr auto V2 = ARMEmitter::VReg::v2;
    constexpr auto V3 = ARMEmitter::VReg::v3;
-@@ -1175,7 +1182,7 @@ void Dispatcher::EmitF64Sin() {
+@@ -1212,7 +1219,7 @@ void Dispatcher::EmitF64Sin() {
  }
  
  void Dispatcher::EmitF64Cos() {
@@ -348,7 +355,7 @@ index fbaa9f42ca4ae891c4e6def9222a466558f495a7..b3af26fe069fe85aa837846560dc6bdc
  
    constexpr auto Accum = ARMEmitter::VReg::v2;
  
-@@ -1298,7 +1305,7 @@ void Dispatcher::EmitF64Cos() {
+@@ -1335,7 +1342,7 @@ void Dispatcher::EmitF64Cos() {
  }
  
  void Dispatcher::EmitF64Tan() {
@@ -357,7 +364,7 @@ index fbaa9f42ca4ae891c4e6def9222a466558f495a7..b3af26fe069fe85aa837846560dc6bdc
  
    constexpr auto Accum = ARMEmitter::VReg::v2;
  
-@@ -1443,7 +1450,7 @@ void Dispatcher::EmitF64Tan() {
+@@ -1480,7 +1487,7 @@ void Dispatcher::EmitF64Tan() {
  void Dispatcher::EmitF64Scale() {
    // Computes result = src1 * 2^trunc(src2).
    // Input: VTMP1 = base (src1), VTMP2 = exponent (src2). Output: VTMP1.
@@ -366,7 +373,7 @@ index fbaa9f42ca4ae891c4e6def9222a466558f495a7..b3af26fe069fe85aa837846560dc6bdc
  
    ARMEmitter::ForwardLabel Fallback;
  
-@@ -1494,7 +1501,7 @@ void Dispatcher::EmitF64F2XM1() {
+@@ -1531,7 +1538,7 @@ void Dispatcher::EmitF64F2XM1() {
    // then compute 2^x - 1 = 2^n * (2^r - 1) + (2^n - 1).
    // 2^r - 1 is approximated via a 13-term Horner polynomial in r.
    // Input in VTMP1.D(), output in VTMP1.D().
@@ -375,7 +382,7 @@ index fbaa9f42ca4ae891c4e6def9222a466558f495a7..b3af26fe069fe85aa837846560dc6bdc
  
    constexpr auto Accum = ARMEmitter::VReg::v2;
  
-@@ -1618,7 +1625,7 @@ void Dispatcher::EmitF64F2XM1() {
+@@ -1655,7 +1662,7 @@ void Dispatcher::EmitF64F2XM1() {
  // Algorithm: 20-term Horner polynomial from ARM optimized-routines atan_data.c.
  // atan(z) = z + z^3 * P(z^2), with range reduction to [0,1] and quadrant adjustment.
  void Dispatcher::EmitF64Atan() {
@@ -384,7 +391,7 @@ index fbaa9f42ca4ae891c4e6def9222a466558f495a7..b3af26fe069fe85aa837846560dc6bdc
  
    constexpr auto Accum = ARMEmitter::VReg::v2;
  
-@@ -1797,7 +1804,7 @@ void Dispatcher::EmitF64Atan() {
+@@ -1834,7 +1841,7 @@ void Dispatcher::EmitF64Atan() {
  // Input: VTMP1 = x, VTMP2 = y. Output: VTMP1 = y * log2(x).
  // Constants in `C` are shared with EmitF64FYL2XP1 and emitted by EmitF64Log2Constants.
  void Dispatcher::EmitF64FYL2X(F64Log2Constants& C) {
@@ -393,7 +400,7 @@ index fbaa9f42ca4ae891c4e6def9222a466558f495a7..b3af26fe069fe85aa837846560dc6bdc
  
    constexpr auto Accum = ARMEmitter::VReg::v2;
  
-@@ -1898,7 +1905,7 @@ void Dispatcher::EmitF64FYL2X(F64Log2Constants& C) {
+@@ -1935,7 +1942,7 @@ void Dispatcher::EmitF64FYL2X(F64Log2Constants& C) {
  // Loses 1-2 ulps of precision near x=0 (FYL2XP1's original purpose) but
  // matches main's lowering and avoids the range-check cliff into a fallback.
  void Dispatcher::EmitF64FYL2XP1(F64Log2Constants& C) {
@@ -402,7 +409,7 @@ index fbaa9f42ca4ae891c4e6def9222a466558f495a7..b3af26fe069fe85aa837846560dc6bdc
  
    constexpr auto Accum = ARMEmitter::VReg::v2;
  
-@@ -2156,7 +2163,7 @@ void Dispatcher::EmitF64Log2Constants(F64Log2Constants& C) {
+@@ -2193,7 +2200,7 @@ void Dispatcher::EmitF64Log2Constants(F64Log2Constants& C) {
  void Dispatcher::EmitF64FPREM() {
    // JIT-inlined double-precision FPREM (C-library style truncated remainder).
    // Input: VTMP1 = dividend (src1), VTMP2 = divisor (src2). Output: VTMP1.
@@ -411,7 +418,7 @@ index fbaa9f42ca4ae891c4e6def9222a466558f495a7..b3af26fe069fe85aa837846560dc6bdc
  
    constexpr auto Scratch = ARMEmitter::VReg::v2;
    ARMEmitter::ForwardLabel ReturnX;
-@@ -2282,7 +2289,7 @@ void Dispatcher::EmitF64FPREM() {
+@@ -2319,7 +2326,7 @@ void Dispatcher::EmitF64FPREM() {
  void Dispatcher::EmitF64FPREM1() {
    // JIT-inlined double-precision FPREM1 (IEEE round-to-nearest remainder).
    // Input: VTMP1 = dividend (src1), VTMP2 = divisor (src2). Output: VTMP1.
@@ -420,7 +427,7 @@ index fbaa9f42ca4ae891c4e6def9222a466558f495a7..b3af26fe069fe85aa837846560dc6bdc
  
    constexpr auto Scratch = ARMEmitter::VReg::v2;
    ARMEmitter::ForwardLabel ReturnX;
-@@ -2370,7 +2377,7 @@ void Dispatcher::EmitF64FPREM1() {
+@@ -2407,7 +2414,7 @@ void Dispatcher::EmitF64FPREM1() {
  }
  
  uint64_t Dispatcher::GenerateABICall(FallbackABI ABI) {
@@ -430,7 +437,7 @@ index fbaa9f42ca4ae891c4e6def9222a466558f495a7..b3af26fe069fe85aa837846560dc6bdc
    constexpr static auto ABI1 = ARMEmitter::XReg::x0;
    constexpr static auto ABI2 = ARMEmitter::XReg::x1;
 diff --git a/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.h b/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.h
-index 59eff6ff0f7092c48908d9ccf68b0b4231b978b9..e02cb7e5bb735c0ff314ea517bfef78cbb77798a 100644
+index afa665138c0f1fe47ccf7d0d3375414f01f1d93f..25224be693dd5a069383a3def7c33ffab30443f9 100644
 --- a/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.h
 +++ b/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.h
 @@ -68,6 +68,15 @@ public:
@@ -449,7 +456,7 @@ index 59eff6ff0f7092c48908d9ccf68b0b4231b978b9..e02cb7e5bb735c0ff314ea517bfef78c
    using AsmDispatch = void (*)(FEXCore::Core::CpuStateFrame* Frame, bool SingleInst);
    using JITCallback = void (*)(FEXCore::Core::CpuStateFrame* Frame, uint64_t RIP);
  
-@@ -122,6 +131,8 @@ private:
+@@ -121,6 +130,8 @@ private:
    uint64_t F64FPREMHandlerAddress {};
    uint64_t F64FPREM1HandlerAddress {};
  
@@ -459,10 +466,10 @@ index 59eff6ff0f7092c48908d9ccf68b0b4231b978b9..e02cb7e5bb735c0ff314ea517bfef78c
    uint64_t GenerateABICall(FallbackABI ABI);
  
 diff --git a/FEXCore/Source/Interface/Core/JIT/JIT.cpp b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
-index bd3480dbb29073c9152ae2e8e549efe1c124f37c..fd59ee0a28349eb0882d0c54f1d6a6572bc06770 100644
+index 9ca50124911a9f3b8bc83e8682d48818476a35d0..b4de1fb9bc30ec54e0d52687d3699e27db02bbb1 100644
 --- a/FEXCore/Source/Interface/Core/JIT/JIT.cpp
 +++ b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
-@@ -587,7 +587,8 @@ static void DirectBlockDelinker(FEXCore::Context::ExitFunctionLinkData* Record,
+@@ -575,7 +575,8 @@ static void DirectBlockDelinker(FEXCore::Context::ExitFunctionLinkData* Record,
      BranchEmit.b(BranchOffset);
    }
  
@@ -472,7 +479,7 @@ index bd3480dbb29073c9152ae2e8e549efe1c124f37c..fd59ee0a28349eb0882d0c54f1d6a657
    ARMEmitter::Emitter::ClearICache(reinterpret_cast<void*>(CallerAddress), 4);
  }
  
-@@ -599,7 +600,7 @@ static void IndirectBlockDelinker(FEXCore::Context::ExitFunctionLinkData* Record
+@@ -587,7 +588,7 @@ static void IndirectBlockDelinker(FEXCore::Context::ExitFunctionLinkData* Record
    // Restore branch +2 instructions to jump to the linker block
    BranchEmit.b(0x2);
  
@@ -481,7 +488,7 @@ index bd3480dbb29073c9152ae2e8e549efe1c124f37c..fd59ee0a28349eb0882d0c54f1d6a657
    ARMEmitter::Emitter::ClearICache(reinterpret_cast<void*>(JumpThunkStartAddress), 4);
  
    // No need to reset HostCode here as the exit linker pointer is stored separately, and if the block is relinked it will be updated.
-@@ -668,20 +669,23 @@ uint64_t Arm64JITCore::ExitFunctionLink(FEXCore::Core::CpuStateFrame* Frame, FEX
+@@ -656,20 +657,23 @@ uint64_t Arm64JITCore::ExitFunctionLink(FEXCore::Core::CpuStateFrame* Frame, FEX
          GuestRip, Record, [](FEXCore::Context::ExitFunctionLinkData* Record) { DirectBlockDelinker(Record, false); }, lk);
      }
  
@@ -509,7 +516,7 @@ index bd3480dbb29073c9152ae2e8e549efe1c124f37c..fd59ee0a28349eb0882d0c54f1d6a657
      ARMEmitter::Emitter::ClearICache(reinterpret_cast<void*>(JumpThunkStartAddress), 4);
  
      Thread->LookupCache->AddBlockLink(GuestRip, Record, IndirectBlockDelinker, lk);
-@@ -1285,8 +1289,8 @@ CPUBackend::CompiledCode Arm64JITCore::CompileCode(uint64_t Entry, uint64_t Size
+@@ -1279,8 +1283,8 @@ CPUBackend::CompiledCode Arm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Size
      CodeBegin += Delta;
      CodeData.HostCodeOffset = CodeData.BlockBegin - CurrentCodeBuffer->GetBufferBase();
  
@@ -520,7 +527,7 @@ index bd3480dbb29073c9152ae2e8e549efe1c124f37c..fd59ee0a28349eb0882d0c54f1d6a657
    }
  
    TempCodeBufferAllocator.DelayedDisownBuffer();
-@@ -1332,7 +1336,7 @@ CPUBackend::CompiledCode Arm64JITCore::LoadCachedCode(std::span<const uint8_t> H
+@@ -1326,7 +1330,7 @@ CPUBackend::CompiledCode Arm64JITCore::LoadCachedCode(std::span<const uint8_t> H
  
    FEXCore::Allocator::ScopedExecutableWrite ExecutableWriteScope;
    uint8_t* Dest = AllocatedInfo.BufferAllocationOffset;
@@ -530,7 +537,7 @@ index bd3480dbb29073c9152ae2e8e549efe1c124f37c..fd59ee0a28349eb0882d0c54f1d6a657
  
    CPUBackend::CompiledCode Result;
 diff --git a/FEXCore/Source/Utils/Allocator.cpp b/FEXCore/Source/Utils/Allocator.cpp
-index ecd27404fd9f4218fa564c1cfd800cfb36f09bff..ef9ce407f497074608d74a145a29812587a1576f 100644
+index 293924dfa63a2bc537a92790379b019a6c5f4d0e..dccd74b97efcc5a93de9f1af3fb0f24bde543367 100644
 --- a/FEXCore/Source/Utils/Allocator.cpp
 +++ b/FEXCore/Source/Utils/Allocator.cpp
 @@ -1,6 +1,7 @@
@@ -541,7 +548,7 @@ index ecd27404fd9f4218fa564c1cfd800cfb36f09bff..ef9ce407f497074608d74a145a298125
  #include <FEXCore/Utils/Allocator.h>
  #include <FEXCore/Utils/CompilerDefs.h>
  #include <FEXCore/Utils/LogManager.h>
-@@ -43,10 +44,12 @@ namespace {
+@@ -45,10 +46,12 @@ namespace {
  } // namespace
  
  void SetExecutableMemoryHooks(const ExecutableMemoryHooks& Hooks) {

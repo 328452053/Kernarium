@@ -33,8 +33,6 @@ The microcode's own rounding noise (about 9% of F2XM1, FYL2X and
 FYL2XP1 results one place off, about 4% of FPTAN, under 2% of FSIN and
 FCOS, and about 1% of results differing only in C1) is not a function of
 the operand that can be reproduced and remains.
-
-Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
  External/cephes/CMakeLists.txt                |   5 +-
  External/cephes/include/cephes_128bit.h       |  25 +

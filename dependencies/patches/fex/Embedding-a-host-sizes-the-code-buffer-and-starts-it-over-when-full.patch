@@ -40,8 +40,6 @@ a page of the temporary buffer the unit is written in, and the unit moves into
 the code buffer to an offset that is not a whole page. The size the host sets
 is checked in a release build, and a context with a fixed buffer serves one
 thread.
-
-Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
  FEXCore/Source/Interface/Context/Context.h    |   5 +
  FEXCore/Source/Interface/Core/CPUBackend.h    |   3 +
@@ -57,7 +55,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  11 files changed, 183 insertions(+), 55 deletions(-)
 
 diff --git a/FEXCore/Source/Interface/Context/Context.h b/FEXCore/Source/Interface/Context/Context.h
-index 5cf4f65d5c79ef6da837ba63e3e48aff18daea24..dd848620943a0fd3feb166b08e83cc8587f6fadb 100644
+index 74a157666bf3ee2d43c5db5c3886b5077f8cb19f..df4bec8be6e6ad71858ae5899b7b4818facfc70c 100644
 --- a/FEXCore/Source/Interface/Context/Context.h
 +++ b/FEXCore/Source/Interface/Context/Context.h
 @@ -187,6 +187,9 @@ public:
@@ -70,7 +68,7 @@ index 5cf4f65d5c79ef6da837ba63e3e48aff18daea24..dd848620943a0fd3feb166b08e83cc85
    void ExecuteEmbedded(FEXCore::Core::InternalThreadState* Thread, bool SingleInst, uint32_t SingleInstFPMode) override;
  
    void ExecuteThread(FEXCore::Core::InternalThreadState* Thread) override;
-@@ -588,6 +591,8 @@ private:
+@@ -589,6 +592,8 @@ private:
  
    bool MonoDetected = false;
    std::atomic<uint64_t> MonoBackpatcherBlock;
@@ -80,7 +78,7 @@ index 5cf4f65d5c79ef6da837ba63e3e48aff18daea24..dd848620943a0fd3feb166b08e83cc85
    std::mutex CodeBufferListLock;
    fextl::vector<std::weak_ptr<CPU::CodeBuffer>> CodeBufferList;
 diff --git a/FEXCore/Source/Interface/Core/CPUBackend.h b/FEXCore/Source/Interface/Core/CPUBackend.h
-index 5b6540b4140b36c6e5947ad4781810fd783106d1..bc6867a2a121b75d5b24cc3a9f022719849b7756 100644
+index ed9463c79cdfd92273c13b4c467da3e4d71efb2f..d946b290bdb1e5775c85eec5af9e41771a45a98c 100644
 --- a/FEXCore/Source/Interface/Core/CPUBackend.h
 +++ b/FEXCore/Source/Interface/Core/CPUBackend.h
 @@ -59,6 +59,9 @@ namespace CPU {
@@ -94,7 +92,7 @@ index 5b6540b4140b36c6e5947ad4781810fd783106d1..bc6867a2a121b75d5b24cc3a9f022719
  
      // Header that can live at the start of a JIT block.
 diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
-index 90c386b5a7d19c7e82396aa8b20fb654aedb7670..58a7173c6168852b75a2f2ede8795e74b49a454e 100644
+index 24d429c3e2aaecb3edef6200365ba761e7069727..4eeed23b925308a7722d105b4c413370cb57c386 100644
 --- a/FEXCore/Source/Interface/Core/Core.cpp
 +++ b/FEXCore/Source/Interface/Core/Core.cpp
 @@ -428,6 +428,9 @@ void ContextImpl::InitializeCompiler(FEXCore::Core::InternalThreadState* Thread)
@@ -125,7 +123,7 @@ index 90c386b5a7d19c7e82396aa8b20fb654aedb7670..58a7173c6168852b75a2f2ede8795e74
    if (NewCodeBuffer) {
      // Allocate new CodeBuffer + L3 LookupCache and clear L1+L2 caches
      Thread->CPUBackend->ClearCache();
-@@ -853,54 +860,69 @@ ContextImpl::CompileCodeResult ContextImpl::CompileCode(FEXCore::Core::InternalT
+@@ -859,54 +866,69 @@ ContextImpl::CompileCodeResult ContextImpl::CompileCode(FEXCore::Core::InternalT
      }
    }
  
@@ -189,13 +187,13 @@ index 90c386b5a7d19c7e82396aa8b20fb654aedb7670..58a7173c6168852b75a2f2ede8795e74
 -  bool TFSet = Thread->CurrentFrame->State.flags[X86State::RFLAG_TF_RAW_LOC];
 +    auto DebugData = fextl::make_unique<FEXCore::Core::DebugData>();
  
--  auto CompiledCode = Thread->CPUBackend->CompileCode(GuestRIP, Length, TotalInstructions == 1, &*IRView, DebugData.get(), TFSet);
+-  auto CompiledCode = Thread->CPUBackend->EmitJITCode(GuestRIP, Length, TotalInstructions == 1, &*IRView, DebugData.get(), TFSet);
 +    // If the trap flag is set we generate single instruction blocks that each check to generate a single step exception.
 +    bool TFSet = Thread->CurrentFrame->State.flags[X86State::RFLAG_TF_RAW_LOC];
  
 -  // Release the IR
 -  Thread->OpDispatcher->DelayedDisownBuffer();
-+    auto CompiledCode = Thread->CPUBackend->CompileCode(GuestRIP, Length, TotalInstructions == 1, &*IRView, DebugData.get(), TFSet);
++    auto CompiledCode = Thread->CPUBackend->EmitJITCode(GuestRIP, Length, TotalInstructions == 1, &*IRView, DebugData.get(), TFSet);
  
 -  Thread->FrontendDecoder->ValidateDisownedOrFree();
 -  Thread->OpDispatcher->ValidateDisownedOrFree();
@@ -236,7 +234,7 @@ index 90c386b5a7d19c7e82396aa8b20fb654aedb7670..58a7173c6168852b75a2f2ede8795e74
  
  uintptr_t ContextImpl::CompileBlock(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestRIP, uint64_t MaxInst) {
 diff --git a/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp b/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp
-index 84b56744f93d5d3d20e589cc658be52c370d369f..dbdd383a8abd12ab455d99bc1572c55877f6ce5b 100644
+index 2f6afecca9b968c991e9c7f7cb50c8d571f731ec..ce4e2d26ee7d15eb43b12c39cd4e3de276180eed 100644
 --- a/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp
 +++ b/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp
 @@ -226,6 +226,29 @@ ARMEmitter::Register Arm64JITCore::EmbedderTranslate(ARMEmitter::Register Base,
@@ -296,10 +294,10 @@ index 84b56744f93d5d3d20e589cc658be52c370d369f..dbdd383a8abd12ab455d99bc1572c558
    }
  
 diff --git a/FEXCore/Source/Interface/Core/JIT/JIT.cpp b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
-index fd59ee0a28349eb0882d0c54f1d6a6572bc06770..826f637778f7964e500441ab952df140507f0f10 100644
+index b4de1fb9bc30ec54e0d52687d3699e27db02bbb1..bac34dca2f2406c4e930b6ae37f3c1d5b6350bd5 100644
 --- a/FEXCore/Source/Interface/Core/JIT/JIT.cpp
 +++ b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
-@@ -628,8 +628,11 @@ uint64_t Arm64JITCore::ExitFunctionLink(FEXCore::Core::CpuStateFrame* Frame, FEX
+@@ -616,8 +616,11 @@ uint64_t Arm64JITCore::ExitFunctionLink(FEXCore::Core::CpuStateFrame* Frame, FEX
      if (!HostCode) {
        // Hold a reference to the code buffer, to avoid linking unmapped code if compilation triggers a recreation.
        auto CodeBuffer = static_cast<Arm64JITCore*>(Thread->CPUBackend.get())->CurrentCodeBuffer;
@@ -312,7 +310,7 @@ index fd59ee0a28349eb0882d0c54f1d6a6572bc06770..826f637778f7964e500441ab952df140
          return HostCode;
        }
      }
-@@ -922,13 +925,17 @@ CodeBuffer::CodeBufferAllocation Arm64JITCore::AllocateCodeBufferInSharedCache(s
+@@ -916,13 +919,17 @@ CodeBuffer::CodeBufferAllocation Arm64JITCore::AllocateCodeBufferInSharedCache(s
  
      if (AllocatedInfo.BufferAllocationOffset == nullptr) {
        if (Size > CurrentCodeBuffer->UsableSize()) {
@@ -334,7 +332,7 @@ index fd59ee0a28349eb0882d0c54f1d6a6572bc06770..826f637778f7964e500441ab952df140
        CTX->ClearCodeCache(ThreadState);
        continue;
      }
-@@ -1276,6 +1283,13 @@ CPUBackend::CompiledCode Arm64JITCore::CompileCode(uint64_t Entry, uint64_t Size
+@@ -1270,6 +1277,13 @@ CPUBackend::CompiledCode Arm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Size
      LOGMAN_THROW_A_FMT(CodeData.Size % 16 == 0, "Needs to be 16B aligned!");
  
      auto AllocatedInfo = AllocateCodeBufferInSharedCache(CodeData.Size);
@@ -348,7 +346,7 @@ index fd59ee0a28349eb0882d0c54f1d6a6572bc06770..826f637778f7964e500441ab952df140
      // NOTE: 16-byte alignment of the new cursor offset must be preserved for block linking records
      LOGMAN_THROW_A_FMT((reinterpret_cast<uintptr_t>(AllocatedInfo.BufferAllocationOffset) % 16) == 0, "Allocated buffer wasn't 16B "
                                                                                                        "aligned?");
-@@ -1333,6 +1347,9 @@ CPUBackend::CompiledCode Arm64JITCore::LoadCachedCode(std::span<const uint8_t> H
+@@ -1327,6 +1341,9 @@ CPUBackend::CompiledCode Arm64JITCore::LoadCachedCode(std::span<const uint8_t> H
    // we stored it aligned, better still be?
    LOGMAN_THROW_A_FMT(HostBytes.size() % 16 == 0, "Needs to be 16B aligned!");
    auto AllocatedInfo = AllocateCodeBufferInSharedCache(HostBytes.size());
@@ -359,7 +357,7 @@ index fd59ee0a28349eb0882d0c54f1d6a6572bc06770..826f637778f7964e500441ab952df140
    FEXCore::Allocator::ScopedExecutableWrite ExecutableWriteScope;
    uint8_t* Dest = AllocatedInfo.BufferAllocationOffset;
 diff --git a/FEXCore/Source/Interface/Core/JIT/JITClass.h b/FEXCore/Source/Interface/Core/JIT/JITClass.h
-index b60cd56b6694e16a5fe315296f672b3a531ae51b..93f35559ba1cc306fe2ed2cfac9f232cd3b421be 100644
+index 30daac1c099512da29f1d486590b7d4e690befdb..44e6e650c8bb9209dafa65ac56517e07429b313a 100644
 --- a/FEXCore/Source/Interface/Core/JIT/JITClass.h
 +++ b/FEXCore/Source/Interface/Core/JIT/JITClass.h
 @@ -263,6 +263,7 @@ private:
@@ -504,10 +502,10 @@ index 4926d177802683fbaa9189e0382dba6c4f07a291..76557d56ba6e8a14e55968d0efb4a1e4
     * @brief Runs a thread until it exits through an embedder exit.
     *
 diff --git a/FEXCore/include/FEXCore/Core/CoreState.h b/FEXCore/include/FEXCore/Core/CoreState.h
-index 9cd4892e387e0631be032454172c31793fcf99df..0c6de260060f3a2084d69e7805415dde0028b196 100644
+index f18b28fb01a642d9b9cff9677b47ed5ad736b792..b35cdba853be89d0941335cf5518e08c4a28a907 100644
 --- a/FEXCore/include/FEXCore/Core/CoreState.h
 +++ b/FEXCore/include/FEXCore/Core/CoreState.h
-@@ -717,6 +717,11 @@ struct CpuStateFrame {
+@@ -757,6 +757,11 @@ struct CpuStateFrame {
      uint32_t CodeSizePerNode {};
      // Compiles on this thread that restarted for a larger buffer.
      uint32_t CodeBufferRestarts {};
