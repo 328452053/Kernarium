@@ -176,6 +176,8 @@ public final class ClipboardHost {
     var stateDeadline: Int64?
     var guestPaused = false
     var pausedSince: Int64?
+    /// The attempt in flight when the pause began, if there was one: its failure is not the guest's to give.
+    var attemptSpansPause = false
 
     // Connection.
     var epoch: UInt64 = 0
@@ -333,6 +335,7 @@ public final class ClipboardHost {
         // H2: the backoff timer, with the guest not paused.
         if link == .backoff, !connecting, !guestPaused, let nextAttempt, now >= nextAttempt {
             connecting = true
+            attemptSpansPause = false
             trace("H2")
             env.openLink()
             return true
@@ -405,6 +408,8 @@ public final class ClipboardHost {
             // What ran out before the pause ran out on a guest that could answer.
             runDue()
             pausedSince = env.now
+            // After runDue: a retry that was due at once began its attempt now.
+            attemptSpansPause = connecting
         } else if let since = pausedSince {
             let now = env.now
             // H15m, resumed: the MARK's wall-clock time passed during the pause.
@@ -512,9 +517,13 @@ public final class ClipboardHost {
         turn {
             guard link == .backoff, connecting else { return }
             connecting = false
-            // A failure during a pause says nothing of the guest: the delay stays, and the resume retries at once.
-            if !guestPaused { backoffDelay = min(backoffDelay * 2, Limits.lastBackoff) }
-            nextAttempt = env.now + backoffDelay
+            // A failure says nothing of the guest when it came during a pause, or ends an attempt that was in flight
+            // when one began: the delay stays. The first is retried at the resume; the second, which comes after it,
+            // at once.
+            let spanned = attemptSpansPause
+            attemptSpansPause = false
+            if !guestPaused, !spanned { backoffDelay = min(backoffDelay * 2, Limits.lastBackoff) }
+            nextAttempt = env.now + (spanned && !guestPaused ? 0 : backoffDelay)
             trace("H2 failed", backoffDelay)
         }
     }

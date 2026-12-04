@@ -144,6 +144,25 @@ struct ClipboardHostSuspendTests {
         #expect(kit.host.nextWake == kit.env.now + 2_000, "one doubling: the failure in the pause said nothing")
     }
 
+    @Test func anAttemptInFlightAcrossAShortSuspendThatFailsAfterTheResumeIsRetriedAtOnceWithoutALongerDelay() {
+        let kit = ClipboardKit(up: false)
+        kit.rig.boot()
+        kit.rig.wait(1_000)
+        kit.host.linkAttemptFailed()
+        kit.rig.wait(2_000)
+        #expect(kit.env.openLinkCalls == 2, "the second attempt, after the first delay of two")
+        // The suspend begins and ends while the attempt is out.
+        kit.host.setGuestPaused(true)
+        kit.rig.wait(100)
+        kit.host.setGuestPaused(false)
+        #expect(kit.env.openLinkCalls == 2, "the attempt is still in flight")
+        kit.host.linkAttemptFailed()
+        #expect(kit.env.openLinkCalls == 3, "its failure is not the guest's: the retry is made at once")
+        // The one after the resume counts: the delay was two and doubles to four.
+        kit.host.linkAttemptFailed()
+        #expect(kit.host.nextWake == kit.env.now + 4_000)
+    }
+
     // MARK: H4, H15e and H15r
 
     @Test func theHelloDeadlineStartsAgainAtTheResume() {
