@@ -265,10 +265,9 @@ void these_words_are_left_to_the_legacy_backend()
 		Word{0xf862'6c20U, "ldraa x0, [x1, #0]!"},
 		Word{0xf9c0'0000U, "load/store size 3, opc 3"},
 		Word{0xb9c0'0000U, "load/store size 2, opc 3"},
-		/* Authenticated branches and the BC.cond of FEAT_HBC. */
+		/* Authenticated branches. */
 		Word{0xd61f'0800U, "braaz x0"},
 		Word{0xd65f'0bffU, "retaa"},
-		Word{0x5400'0010U, "bc.eq ."},
 		Word{0xd69f'03e0U, "eret"},
 		/* Reserved floating-point encodings. */
 		Word{0x1ea0'2800U, "fadd with type 2"},
@@ -385,6 +384,10 @@ void a_unit_goes_on_past_conditional_branches_up_to_the_sixth()
 	require(length({add, cbz, add, tbnz, add, b_eq, add}) == 7);
 	require(length({add, b_al, add}) == 2);
 	require(length({add, b_nv, add}) == 2);
+	constexpr std::uint32_t hint = 0x10U;
+	require(length({add, b_eq | hint, add}) == 3);
+	require(length({add, b_al | hint, add}) == 2);
+	require(length({add, b_nv | hint, add}) == 2);
 	require(length({add, cbz, svc, add}) == 3);
 	require(length({cbz, add, cbz, svc, add}) == 4);
 	require(length({cbz, msr_fpcr, add}) == 2);
@@ -1014,16 +1017,31 @@ void conditional_branches_leave_by_the_exit_their_condition_picks()
 {
 	Runner runner;
 	constexpr std::uint32_t add = 0x9100'0400U;
-	/* add; add; b.eq +0x20 */
-	for (const bool equal : {true, false}) {
-		auto cpu = state();
-		cpu.nzcv = equal ? 0x4000'0000U : 0U;
-		const auto outcome = runner.run({add, add, 0x5400'0100U}, cpu);
-		require(outcome.event == Event::continued && outcome.retired == 3);
-		require(cpu.registers[0] == 0x1002);
-		require(cpu.pc == (equal ? unit_pc + 8 + 0x20 : unit_pc + 12));
-		require(cpu.nzcv == (equal ? 0x4000'0000U : 0U));
+	constexpr std::uint32_t b_eq = 0x5400'0100U;
+	constexpr std::uint32_t bc_eq = 0x5400'0110U;
+	for (const auto branch : {b_eq, bc_eq}) {
+		for (const bool equal : {true, false}) {
+			auto cpu = state();
+			cpu.nzcv = equal ? 0x4000'0000U : 0U;
+			const auto outcome = runner.run({add, add, branch}, cpu);
+			require(outcome.event == Event::continued && outcome.retired == 3);
+			require(cpu.registers[0] == 0x1002);
+			require(cpu.pc == (equal ? unit_pc + 8 + 0x20 : unit_pc + 12));
+			require(cpu.nzcv == (equal ? 0x4000'0000U : 0U));
+		}
 	}
+	/* The host code is independent of FEAT_HBC. */
+	const std::array plain_words{add, add, b_eq};
+	const std::array hinted_words{add, add, bc_eq};
+	v2::UnitBuilder plain{unit_pc, plain_words.size()};
+	v2::UnitBuilder hinted{unit_pc, hinted_words.size()};
+	v2::lower_unit(plain, plain_words);
+	v2::lower_unit(hinted, hinted_words);
+	require(plain.ok() && hinted.ok());
+	const auto plain_code = plain.words();
+	const auto hinted_code = hinted.words();
+	require(std::equal(plain_code.begin(), plain_code.end(),
+	                   hinted_code.begin(), hinted_code.end()));
 	/* cbz / cbnz / tbz / tbnz on a frame register and on xzr. */
 	struct Case {
 		std::uint32_t word;
@@ -1158,15 +1176,21 @@ void an_unlinked_unit_leaves_as_a_linked_one_does_with_nothing_to_patch()
 	}
 	/* A loop whose branch goes back to the unit's first word: a linked unit
 	 * runs it to the end, an unlinked one leaves at the first taken branch. */
-	for (const auto mode : {v2::UnitMode::linked, v2::UnitMode::unlinked}) {
-		auto cpu = state();
-		cpu.registers[0] = 5;
-		const auto outcome = runner.run({0xd100'0400U, 0xb5ff'ffe0U}, cpu, mode);
-		const bool linked = mode == v2::UnitMode::linked;
-		require(outcome.event == Event::continued);
-		require(outcome.retired == (linked ? 10U : 2U));
-		require(cpu.registers[0] == (linked ? 0U : 4U));
-		require(cpu.pc == (linked ? unit_pc + 8 : unit_pc));
+	const std::array loops{
+		std::vector{0xd100'0400U, 0xb5ff'ffe0U}, // SUB; CBNZ
+		std::vector{0xf100'0400U, 0x54ff'fff1U}, // SUBS; BC.NE
+	};
+	for (const auto &words : loops) {
+		for (const auto mode : {v2::UnitMode::linked, v2::UnitMode::unlinked}) {
+			auto cpu = state();
+			cpu.registers[0] = 5;
+			const auto outcome = runner.run(words, cpu, mode);
+			const bool linked = mode == v2::UnitMode::linked;
+			require(outcome.event == Event::continued);
+			require(outcome.retired == (linked ? 10U : 2U));
+			require(cpu.registers[0] == (linked ? 0U : 4U));
+			require(cpu.pc == (linked ? unit_pc + 8 : unit_pc));
+		}
 	}
 	/* The checks of an exit hold in an unlinked unit as in a linked one. */
 	for (const auto mode : {v2::UnitMode::linked, v2::UnitMode::unlinked}) {
