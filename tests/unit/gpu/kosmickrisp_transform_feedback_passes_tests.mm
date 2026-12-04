@@ -510,10 +510,9 @@ int main(int argc, char **argv)
             run_variant(context, "clear in pass", config, expect);
         }
 
-        /* A clear starts a multisampled pass before the pass has bound a
-         * pipeline, and a pipeline bound earlier says nothing about the
-         * attachment: the encoder takes the attachment's sample count. The
-         * first pass is the one where no pipeline was ever bound. */
+        /* A clear that comes first starts a multisampled pass before the
+         * chain has bound any pipeline: the encoder takes the attachment's
+         * sample count, not a default one. */
         if (selected("multisampled clear first")) {
             FeedbackChainConfig config = variant();
             config.samples = VK_SAMPLE_COUNT_4_BIT;
@@ -522,6 +521,9 @@ int main(int argc, char **argv)
             expect.blueBackground = true;
             run_variant(context, "multisampled clear first", config, expect);
         }
+        /* The same clear in the middle of the chain, after the pipelines of
+         * earlier passes: the encoder's sample count is the attachment's, not
+         * the last bound pipeline's. */
         if (selected("multisampled clear in pass")) {
             FeedbackChainConfig config = variant();
             config.samples = VK_SAMPLE_COUNT_4_BIT;
