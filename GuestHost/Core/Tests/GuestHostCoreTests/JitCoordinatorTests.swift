@@ -1,42 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 import Foundation
+import GuestHostCoreTestSupport
 import Testing
 
 @testable import GuestHostCore
 
 private let shape = JitShape(memoryMiB: 4096, processorCount: 6)
-
-/// The runtime's side as a test plays it.
-@MainActor
-private final class FakeDriver: JitDriver {
-    var attached = false
-    var fits = true
-    var answer = JitAnswer.ready
-    /// The preparation does not answer until `letGo`.
-    var holds = false
-    /// A runtime that answers that no debugger is attached has none; a test
-    /// may keep it attached to see what a start asks again.
-    var detaches = true
-    private(set) var asked: [(wanted: Bool, shape: JitShape)] = []
-    private var held: CheckedContinuation<Void, Never>?
-
-    func jitDebuggerAttached() -> Bool { attached }
-    func jitMemoryFits(_ shape: JitShape) -> Bool { fits }
-
-    func prepareJit(wanted: Bool, shape: JitShape) async -> JitAnswer {
-        asked.append((wanted, shape))
-        if holds { await withCheckedContinuation { held = $0 } }
-        if answer == .noDebugger, detaches { attached = false }
-        return answer
-    }
-
-    func letGo() {
-        holds = false
-        held?.resume()
-        held = nil
-    }
-}
 
 /// The application that owns the coordinator, as a test plays it.
 @MainActor
@@ -55,19 +25,6 @@ private final class FakeHost: JitCoordinatorHost {
     func jitAnnounceTimeout() { timeouts += 1 }
 }
 
-/// The wait's clock: each sleep moves it on, so seconds take no time.
-@MainActor
-private final class Clock {
-    var now: TimeInterval = 100
-    var step: TimeInterval = 1
-}
-
-/// Every sentence the coordinator says.
-@MainActor
-private final class Lines {
-    var all: [String] = []
-}
-
 /// A sleep that lasts until the test says so.
 @MainActor
 private final class SleepGate {
@@ -84,57 +41,34 @@ private final class SleepGate {
     }
 }
 
-/// A StikDebug that records what it was asked to open.
-@MainActor
-private final class FakeLink {
-    var installed = true
-    var opens = true
-    private(set) var opened: [URL] = []
-
-    var link: StikDebugLink {
-        StikDebugLink(
-            canOpen: { [self] in installed },
-            open: { [self] url in
-                opened.append(url)
-                return opens
-            },
-            bundleIdentifier: { "com.example.app" },
-            processIdentifier: { 4242 })
-    }
-}
-
 @MainActor
 private struct Rig {
     let coordinator: JitCoordinator
     let host: FakeHost
     let driver: FakeDriver
-    let clock: Clock
-    let lines: Lines
-    /// What the coordinator prints beside its start's sentence, whole.
-    let console: Lines
+    let clock: StepClock
+    let lines: RecordedLines
     let link: FakeLink
 
     init(
         available: Bool = true, policy: JitLaunchPolicy = .automatic, withDriver: Bool = true,
         step: TimeInterval = 1
     ) {
-        let lines = Lines()
-        let console = Lines()
+        let lines = RecordedLines()
         coordinator = JitCoordinator(
             status: JitStatus(available: available, policy: policy), logPrefix: "App", engineName: "interpreter",
             fallbackLine: { $0.fallbackWhenNotUsed.map { "Started without JIT: \($0)" } })
         host = FakeHost()
         driver = FakeDriver()
-        clock = Clock()
+        clock = StepClock()
         clock.step = step
-        link = FakeLink()
+        link = FakeLink(bundleIdentifier: "com.example.app")
         self.lines = lines
-        self.console = console
         host.driver = withDriver ? driver : nil
         coordinator.host = host
         coordinator.stikDebug = link.link
         coordinator.log = { lines.all.append($0) }
-        coordinator.console = { console.all.append($0) }
+        coordinator.console = { lines.console.append($0) }
         let clock = clock
         coordinator.waitClock = { clock.now }
         coordinator.waitSleep = { _ in
@@ -279,11 +213,11 @@ struct JitCoordinatorTests {
         #expect(await start.value == usesJit)
         #expect(!rig.coordinator.preparingJit)
         if usesJit {
-            #expect(rig.console.all == ["App: JIT prepared for 4096 MiB, 6 vCPUs", "App: JIT ready"])
+            #expect(rig.lines.console == ["App: JIT prepared for 4096 MiB, 6 vCPUs", "App: JIT ready"])
             #expect(rig.lines.all.isEmpty)
             #expect(rig.coordinator.lastStartFallback == nil)
         } else {
-            #expect(rig.console.all == ["App: JIT was not prepared (noDebugger)"])
+            #expect(rig.lines.console == ["App: JIT was not prepared (noDebugger)"])
             #expect(rig.lines.all == ["Started without JIT: noDebugger"])
             #expect(rig.coordinator.lastStartFallback == .noDebugger)
         }
@@ -360,7 +294,7 @@ struct JitCoordinatorTests {
     @Test func aTimedOutStartThatItsPreparationEndsFailedAfterSaysNothingAndWritesNothing() async {
         let rig = await timedOutThenEnded(.failed)
         #expect(rig.lines.all.isEmpty, "the start's own sentence is the application's to say once")
-        #expect(!rig.console.all.contains { $0.contains("JIT ready") })
+        #expect(!rig.lines.console.contains { $0.contains("JIT ready") })
         #expect(rig.coordinator.lastStartFallback == nil)
         #expect(!rig.coordinator.preparingJit)
         #expect(rig.driver.asked.count == 1)
@@ -373,20 +307,20 @@ struct JitCoordinatorTests {
         #expect(rig.driver.attached, "a debugger is attached at the re-read, which a stale start would ask")
         #expect(rig.driver.asked.count == 1, "an expired start never retries")
         #expect(rig.lines.all.isEmpty)
-        #expect(!rig.console.all.contains { $0.contains("JIT ready") })
+        #expect(!rig.lines.console.contains { $0.contains("JIT ready") })
         #expect(rig.coordinator.lastStartFallback == nil)
         #expect(!rig.coordinator.preparingJit, "an expired start does not set the boot screen's line again")
     }
 
     @Test func aTimedOutStartThatItsPreparationEndsReadyAfterDoesNotSayTheJitIsReady() async {
         let rig = await timedOutThenEnded(.ready)
-        #expect(!rig.console.all.contains { $0.contains("JIT ready") }, "\(rig.console.all)")
+        #expect(!rig.lines.console.contains { $0.contains("JIT ready") }, "\(rig.lines.console)")
         #expect(rig.lines.all.isEmpty)
         #expect(rig.coordinator.lastStartFallback == nil)
         // A later start finds the preparation and is the one that says it.
         let later = await rig.coordinator.startOnJit(shape, boundSeconds: 60)
         #expect(later == .jit)
-        #expect(rig.console.all.filter { $0 == "App: JIT ready" }.count == 1)
+        #expect(rig.lines.console.filter { $0 == "App: JIT ready" }.count == 1)
     }
 
     /// The answer comes while the start's watcher sleeps, as it does between
@@ -410,7 +344,7 @@ struct JitCoordinatorTests {
         gate.release()
         let result = await start.value
         #expect(result == (usesJit ? .jit : .timedOut), "answer at the deadline \(offset)")
-        #expect(rig.console.all.contains { $0.contains("JIT ready") } == usesJit)
+        #expect(rig.lines.console.contains { $0.contains("JIT ready") } == usesJit)
         #expect(rig.coordinator.lastStartFallback == nil)
         #expect(!rig.coordinator.preparingJit)
     }
@@ -464,7 +398,7 @@ struct JitCoordinatorTests {
         #expect(rig.driver.asked.isEmpty, "an expired start never asks the debugger")
         #expect(!rig.coordinator.preparingJit)
         #expect(rig.lines.all.isEmpty)
-        #expect(rig.console.all.isEmpty)
+        #expect(rig.lines.console.isEmpty)
         #expect(rig.coordinator.lastStartFallback == nil)
         #expect(rig.coordinator.status.region == .unprepared)
         // Nothing of it is left: the next start is the one that asks, and decides.

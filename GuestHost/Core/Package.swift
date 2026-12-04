@@ -3,25 +3,30 @@
 
 import PackageDescription
 
-// What Kernarium and Andarium decide the same way about a guest they host,
-// with no UIKit, SwiftUI or runtime dependency: `swift test` runs it on macOS,
-// and both applications import it. The rest of GuestHost is compiled into each
-// application and is not a package (GuestHost/README.md).
+// What Kernarium, Andarium and Deckarium share about hosting a guest, with
+// no UIKit, SwiftUI or runtime dependency. `swift test` runs it on macOS.
+// The rest of GuestHost is compiled into each application (GuestHost/README.md).
 let package = Package(
     name: "GuestHostCore",
     defaultLocalization: "en",
     platforms: [.macOS("27.0"), .iOS("26.0")],
     products: [
         .library(name: "GuestHostCore", targets: ["GuestHostCore"]),
+        .library(name: "GuestHostCoreTestSupport", targets: ["GuestHostCoreTestSupport"]),
     ],
     targets: [
         .target(
             name: "GuestHostCore",
             resources: [.process("Resources/Localizable.xcstrings")]
         ),
+        .target(
+            name: "GuestHostCoreTestSupport",
+            dependencies: ["GuestHostCore"],
+            path: "Tests/GuestHostCoreTestSupport"
+        ),
         .testTarget(
             name: "GuestHostCoreTests",
-            dependencies: ["GuestHostCore"]
+            dependencies: ["GuestHostCore", "GuestHostCoreTestSupport"]
         ),
     ]
 )
