@@ -19,13 +19,13 @@ protocol PortForwardingSource: AnyObject {
     func portForwardStates() -> [UUID: PortForwardState]
     /// One change to the forwards, settled within the runtime's own bound.
     func requestPortForward(_ request: PortForwardRequest) async -> PortForwardOutcome
-    /// The check at a return to the front: the runtime looks at every listener,
-    /// UDP socket and accepted connection it holds, rebuilds a failed listener
-    /// and ends a failed connection. Healthy ones are never touched. The list is
-    /// brought to the saved forwards first: a forward of the runtime that no
-    /// saved forward owns is removed, and one that is saved and missing is
-    /// added. Whether the runtime's worker made its pass: a check that did not
-    /// is no change to what the record holds.
+    /// The check at a boot's end and at a return to the front: the runtime looks
+    /// at every listener, UDP socket and accepted connection it holds, rebuilds
+    /// a failed listener and ends a failed connection. Healthy ones are never
+    /// touched. The list is brought to the saved forwards first: a forward of
+    /// the runtime that no saved forward owns is removed, and one that is saved
+    /// and missing is added. Whether the runtime's worker made its pass: a
+    /// check that did not is no change to what the record holds.
     @discardableResult
     func checkPortForwards() async -> Bool
 }

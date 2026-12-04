@@ -111,6 +111,15 @@ extension AppModel {
         refreshPortForwarding()
     }
 
+    /// Android finished booting, and the forwards were bound with the network: what
+    /// each does is read, and the runtime is asked to check, which brings its list
+    /// to the saved forwards and tries again a forward that is on and not served
+    /// (an in-place reboot keeps the record of one that was turned on and refused).
+    func portForwardingBootFinished() {
+        refreshPortForwarding()
+        sendPortForwardingCheck()
+    }
+
     private func sendPortForwardingCheck() {
         guard let source = portForwardingSource else { return }
         switch phase {

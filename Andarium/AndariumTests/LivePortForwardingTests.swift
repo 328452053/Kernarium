@@ -26,15 +26,21 @@ private nonisolated final class FakeForwardRuntime: @unchecked Sendable {
     private var held: [UInt16: UInt8] = [:]
     private var denied: Set<UInt16> = []
     private var forced: Int32?
-    private var rules: [(matches: Change, answer: Int32)] = []
+    private var rules: [(matches: Change, answer: Int32, commits: Bool)] = []
     private var log: [String] = []
     private var changeThreadsOnMain: [Bool] = []
     private var changeCount = 0
     /// The next change, once the runtime has committed it, waits here for its answer to be let go.
     private var changeGate: DispatchSemaphore?
     private var changeWaiting = false
+    /// Changes that reached the runtime while another change's answer was held.
+    private var overlapping = 0
+    /// The gate a change is waiting at now, and the one a check is waiting at.
+    private var changeWaitingAt: DispatchSemaphore?
+    private var checkWaitingAt: DispatchSemaphore?
     /// The next check waits here, and the one after it answers `forcedCheck`.
     private var checkGate: DispatchSemaphore?
+    private var checkWaiting = false
     private var forcedCheck: Int32?
 
     // MARK: What a test sets and reads
@@ -52,10 +58,14 @@ private nonisolated final class FakeForwardRuntime: @unchecked Sendable {
     typealias Change = @Sendable (PortForwardRuntimeRecord?, PortForwardRuntimeRecord?) -> Bool
     /// The next change that `matches` is answered `result`, once, in place of
     /// its own. A forced answer commits nothing: it is what the runtime says
-    /// when the run ended or its bound passed under the call.
-    func answer(_ result: Int32, whenChange matches: @escaping Change) {
-        lock.withLock { rules.append((matches, result)) }
+    /// when the run ended or its bound passed under the call. With `commits`
+    /// the change is made first and only its answer is replaced: the runtime
+    /// held the record changed when the bound passed.
+    func answer(_ result: Int32, whenChange matches: @escaping Change, commits: Bool = false) {
+        lock.withLock { rules.append((matches, result, commits)) }
     }
+    /// Any change.
+    static let anyChange: Change = { _, _ in true }
     /// A forward turned on: the record that is off, then on.
     static let aTurnOn: Change = { before, after in before?.enabled == false && after?.enabled == true }
     /// An off record removed.
@@ -72,6 +82,23 @@ private nonisolated final class FakeForwardRuntime: @unchecked Sendable {
         return { gate.signal() }
     }
     var aChangeIsHeld: Bool { lock.withLock { changeWaiting } }
+    /// The adapter keeps one change in flight: nothing reaches the runtime while an answer waits.
+    var changesWhileAnotherWasHeld: Int { lock.withLock { overlapping } }
+    /// An answer was set for a change and no change has met it yet.
+    var anAnswerIsArmed: Bool { lock.withLock { !rules.isEmpty || forced != nil } }
+    /// A hold is set and no change has met it yet.
+    var aChangeHoldIsSet: Bool { lock.withLock { changeGate != nil } }
+    var aCheckIsHeld: Bool { lock.withLock { checkWaiting } }
+    var aCheckHoldIsSet: Bool { lock.withLock { checkGate != nil } }
+    /// No hold that was set and not met stays to catch a later call.
+    func clearHolds() { lock.withLock { changeGate = nil; checkGate = nil } }
+    /// Lets go whatever is held now: a change's answer, a check's pass.
+    func releaseHeld() {
+        let gates = lock.withLock { [changeWaitingAt, checkWaitingAt] }
+        for gate in gates { gate?.signal() }
+    }
+    /// The answers that were set and not met are forgotten.
+    func clearAnswers() { lock.withLock { rules = []; forced = nil; forcedCheck = nil } }
 
     /// The next check waits until the returned call lets it go.
     func holdNextCheck() -> () -> Void {
@@ -184,13 +211,19 @@ private nonisolated final class FakeForwardRuntime: @unchecked Sendable {
         result: Int32, detail: PortForwardRuntimeStatus?
     ) {
         let answer = commit(before, after)
+        // The hand-over's changes are made on the main thread, which cannot wait here: a hold meets the next change of a request or a pass.
         let gate = lock.withLock { () -> DispatchSemaphore? in
-            defer { changeGate = nil }
-            if changeGate != nil { changeWaiting = true }
-            return changeGate
+            guard !Thread.isMainThread, let gate = changeGate else { return nil }
+            changeGate = nil
+            changeWaiting = true
+            changeWaitingAt = gate
+            return gate
         }
         gate?.wait()
-        lock.withLock { changeWaiting = false }
+        lock.withLock {
+            changeWaiting = false
+            changeWaitingAt = nil
+        }
         return answer
     }
 
@@ -199,6 +232,7 @@ private nonisolated final class FakeForwardRuntime: @unchecked Sendable {
     ) {
         lock.withLock {
             changeCount += 1
+            if changeWaiting { overlapping += 1 }
             changeThreadsOnMain.append(Thread.isMainThread)
             log.append("change")
             guard loaded else { return (-ENODEV, nil) }
@@ -206,35 +240,48 @@ private nonisolated final class FakeForwardRuntime: @unchecked Sendable {
                 forced = nil
                 return (result, nil)
             }
+            var replaced: Int32?
             if let index = rules.firstIndex(where: { $0.matches(before, after) }) {
-                return (rules.remove(at: index).answer, nil)
+                let rule = rules.remove(at: index)
+                if !rule.commits { return (rule.answer, nil) }
+                replaced = rule.answer
             }
-            let invalid = validate(before, after)
-            if invalid != 0 { return (invalid, after.map { PortForwardRuntimeStatus(record: $0, error: -invalid) }) }
-            guard let after else {
-                entries.removeAll { $0.record.id == before?.id }
-                return (0, nil)
-            }
-            var next = PortForwardRuntimeStatus(record: after)
-            if online && masterOn {
-                let revoke = before.map { $0.enabled && !after.enabled || $0.external && !after.external } ?? false
-                if revoke {
-                    // Committed before the worker can run; a narrowing binds at the next pass.
-                    if after.enabled { next.error = EAGAIN }
-                } else {
-                    let attempt = bound(next)
-                    let turningOn = before.map { !$0.enabled && after.enabled } ?? false
-                    if attempt.error != 0 && !turningOn { return (-attempt.error, attempt) }
-                    next = attempt
-                }
-            }
-            if let index = entries.firstIndex(where: { $0.record.id == after.id }) {
-                entries[index] = next
-            } else {
-                entries.append(next)
-            }
-            return (0, next)
+            let outcome = apply(before, after)
+            // A committed change answered by the bound: only its answer is the bound's.
+            if let replaced, outcome.result == 0 { return (replaced, nil) }
+            return outcome
         }
+    }
+
+    /// The runtime's own rules for one change, with the lock held.
+    private func apply(_ before: PortForwardRuntimeRecord?, _ after: PortForwardRuntimeRecord?) -> (
+        result: Int32, detail: PortForwardRuntimeStatus?
+    ) {
+        let invalid = validate(before, after)
+        if invalid != 0 { return (invalid, after.map { PortForwardRuntimeStatus(record: $0, error: -invalid) }) }
+        guard let after else {
+            entries.removeAll { $0.record.id == before?.id }
+            return (0, nil)
+        }
+        var next = PortForwardRuntimeStatus(record: after)
+        if online && masterOn {
+            let revoke = before.map { $0.enabled && !after.enabled || $0.external && !after.external } ?? false
+            if revoke {
+                // Committed before the worker can run; a narrowing binds at the next pass.
+                if after.enabled { next.error = EAGAIN }
+            } else {
+                let attempt = bound(next)
+                let turningOn = before.map { !$0.enabled && after.enabled } ?? false
+                if attempt.error != 0 && !turningOn { return (-attempt.error, attempt) }
+                next = attempt
+            }
+        }
+        if let index = entries.firstIndex(where: { $0.record.id == after.id }) {
+            entries[index] = next
+        } else {
+            entries.append(next)
+        }
+        return (0, next)
     }
 
     private func enable(_ on: Bool) -> Int32 {
@@ -266,10 +313,14 @@ private nonisolated final class FakeForwardRuntime: @unchecked Sendable {
         let (gate, answer) = lock.withLock { () -> (DispatchSemaphore?, Int32?) in
             log.append("check")
             defer { checkGate = nil }
+            checkWaiting = checkGate != nil
+            checkWaitingAt = checkGate
             return (checkGate, forcedCheck)
         }
         gate?.wait()
         return lock.withLock {
+            checkWaiting = false
+            checkWaitingAt = nil
             guard loaded else { return -ENODEV }
             if let answer {
                 forcedCheck = nil
@@ -306,9 +357,10 @@ struct LivePortForwardingTests {
     private struct Rig {
         let runtime = FakeForwardRuntime()
         let effects = DispatchQueue(label: "test.effects")
+        let requests = DispatchQueue(label: "test.requests", qos: .userInitiated)
         let forwarding: LivePortForwarding
         @MainActor init() {
-            forwarding = LivePortForwarding(calls: runtime.calls, effects: effects)
+            forwarding = LivePortForwarding(calls: runtime.calls, effects: effects, requests: requests)
         }
     }
 
@@ -935,6 +987,53 @@ struct LivePortForwardingTests {
         #expect(rig.runtime.status(ofHostPort: 2222)?.listening == true)
     }
 
+    @Test func aHandOverBehindACheckRunsBeforeADeleteSubmittedAfterItAndTheDeleteSticks() async throws {
+        let rig = Rig()
+        let (model, _) = running(rig, [web, ssh])
+        rig.runtime.setOnline(true)
+        // A check's worker pass is held, and a second check waits behind it, holding the turn.
+        let letGo = rig.runtime.holdNextCheck()
+        model.portForwardingBecameActive()
+        #expect(await eventually { rig.runtime.aCheckIsHeld })
+        model.portForwardingBecameActive()
+        try await Task.sleep(for: .milliseconds(50))
+        // The new run hands over its list, and the person deletes after that.
+        rig.runtime.setOnline(false)
+        model.handPortForwardsToRuntime()
+        let deleting = Task { await model.deletePortForward(web.id) }
+        try await Task.sleep(for: .milliseconds(50))
+        letGo()
+        #expect(await deleting.value)
+        await model.portForwardingCheck?.value
+        #expect(model.portForwards == [ssh], "Settings has no forward the person deleted")
+        #expect(rig.runtime.saved.map(port) == [2222], "the Delete acted on the installed list and nothing puts the forward back")
+
+        rig.runtime.setOnline(true)
+        await aCheck(model)
+        #expect(rig.runtime.saved.map(port) == [2222])
+        #expect(model.session.portForwarding.states[web.id] == nil)
+    }
+
+    @Test func anEnabledRuleWhoseTurnOnWasInterruptedListensWhenTheBootFinishesWithNoReturnToFront() async throws {
+        let rig = Rig()
+        let model = await aHandOverMeetingAHeldPort(rig) {
+            rig.runtime.answer(-ECANCELED, whenChange: FakeForwardRuntime.aTurnOn)
+        }
+        // The guest reboots in place: the network closes and opens, and the runtime's worker leaves the off record unbound.
+        theNetworkReopensWithThePortFree(rig)
+        model.refreshPortForwarding()
+        #expect(model.portForwards == [web])
+        #expect(rig.runtime.status(ofHostPort: 8080)?.record.enabled == false, "the rule is on, its record is off")
+        #expect(model.session.portForwarding.states[web.id] != .listening, "Settings shows the switch on and no listener")
+
+        let checks = rig.runtime.checks
+        model.finishBoot(.normal)
+        await model.portForwardingCheck?.value
+        #expect(rig.runtime.checks == checks + 1, "the boot's end asked for the check; nobody came back to the front")
+        #expect(rig.runtime.status(ofHostPort: 8080)?.listening == true)
+        #expect(model.session.portForwarding.states[web.id] == .listening, "and Settings reads it")
+    }
+
     @Test func aHandOverWithTheNetworkUpStillRefusesWhatTheListRefuses() {
         let rig = Rig()
         rig.runtime.setOnline(true)
@@ -988,6 +1087,19 @@ struct LivePortForwardingTests {
         #expect(rig.runtime.saved.first?.id == 99)
         #expect(rig.forwarding.portForwardStates().keys.contains(web.id) == false, "no screen row for what the book does not name")
         #expect(rig.forwarding.portForwardStates().keys.contains(ssh.id))
+    }
+
+    @Test func aDeleteOfAForwardTheBookDoesNotHoldRemovesTheRecordAnInterruptedHandOverLeft() async {
+        let rig = Rig()
+        rig.forwarding.setPortForwards([web, ssh], on: true)
+        // The next run's hand-over: the removal of the first old record is cancelled, and the port it holds refuses web.
+        rig.runtime.answer(-ECANCELED, whenChange: FakeForwardRuntime.anyChange)
+        rig.forwarding.setPortForwards([web, ssh], on: true)
+        #expect(rig.runtime.saved.map(port) == [8080, 2222])
+        #expect(rig.forwarding.portForwardStates().keys.contains(web.id) == false, "the book does not name web")
+        let gone = PortForwardRequest(change: .forward(before: web, after: nil))
+        #expect(await rig.forwarding.requestPortForward(gone) == .applied)
+        #expect(rig.runtime.saved.map(port) == [2222], "no record is left that no saved forward owns")
     }
 
     @Test func twoForwardsOfOneIdentityInstallTheFirstOnly() async {
@@ -1178,6 +1290,379 @@ struct LivePortForwardingTests {
             await forwarding.requestPortForward(PortForwardRequest(change: .forward(before: web, after: nil)))
                 == .applied)
         #expect(calls.states()?.map(\.record.hostPort) == [2222])
+    }
+
+    // MARK: Every ordering
+
+    /// What can happen to the adapter, in any order and with another still out.
+    private enum Happening: CaseIterable {
+        /// The new run hands over the saved list (its network is closed).
+        case handOver
+        /// The return check; `heldCheck` has the runtime's worker pass of it wait.
+        case check, heldCheck
+        /// The person's requests, on the first saved forward (or the first missing from the pool for `add`).
+        case add, delete, toggle, narrow
+        /// The next change the runtime meets is answered with the bound, which
+        /// committed nothing (`cancel`; `gateClose` for a turn-on that a closing
+        /// gate refused with its bind's error) or committed it (`commitTimeout`).
+        case gateClose, cancel, commitTimeout
+        /// The next change's answer waits; `release` lets go whatever waits.
+        case hold, release
+        /// The network opens or stops; another holder takes the port or lets it go.
+        case reopen, endOfRun, swapHolder
+    }
+
+    /// A saved forward, as the person's list and the reference model know it.
+    private struct Rule: Equatable, CustomStringConvertible {
+        var port: Int
+        var devicePort: Int
+        var on: Bool
+        var external: Bool
+        init(_ forward: PortForward) {
+            port = forward.androidPort
+            devicePort = forward.devicePort
+            on = forward.on
+            external = forward.otherDevices
+        }
+        var description: String { "\(port)>\(devicePort)\(on ? "" : " off")\(external ? " ext" : "")" }
+    }
+
+    private final class Flag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = false
+        func set() { lock.withLock { value = true } }
+        var isSet: Bool { lock.withLock { value } }
+    }
+
+    /// One run of the adapter under a sequence, with the reference model of what is saved.
+    @MainActor private final class Ordered {
+        let rig: Rig
+        let model: AppModel
+        let driver: StubDriver
+        /// The saved forwards, kept by replaying what the person asked and the runtime applied.
+        var reference: [Rule]
+        var submitted = 0
+        var completed = 0
+        /// The runtime answered a change as held that the application took for not decided: its list may differ until a check.
+        var disturbed = false
+        /// How many answers were set that make a change fail or leave it undecided.
+        var perturbations = 0
+        var holder = false
+        var problems: [String] = []
+        init(rig: Rig, model: AppModel, driver: StubDriver, reference: [Rule]) {
+            self.rig = rig
+            self.model = model
+            self.driver = driver
+            self.reference = reference
+        }
+    }
+
+    private func orderedRun() -> Ordered {
+        let rig = Rig()
+        let (model, driver) = running(rig, [web, ssh])
+        rig.runtime.setOnline(true)
+        return Ordered(rig: rig, model: model, driver: driver, reference: [Rule(web), Rule(ssh)])
+    }
+
+    /// Everything that can run has run, or waits for something that is held: the
+    /// runtime's calls, the requests' queue and the main actor's work are idle.
+    private func settle(_ run: Ordered) async {
+        func fingerprint() -> String {
+            let runtime = run.rig.runtime
+            let model = run.model
+            return "\(runtime.changes)/\(runtime.events.count)/\(runtime.aChangeIsHeld)/\(runtime.aCheckIsHeld)/"
+                + "\(run.completed)/\(model.portForwardingChecksOut)/\(model.portForwardingRequestOut)"
+        }
+        var last = fingerprint()
+        var stable = 0
+        var rounds = 0
+        while stable < 2, rounds < 400 {
+            rounds += 1
+            await Task.yield()
+            if run.rig.runtime.aChangeIsHeld || run.rig.runtime.aCheckIsHeld {
+                for _ in 0..<4 { await Task.yield() }
+            } else {
+                let done = Flag()
+                let requests = run.rig.requests
+                run.rig.effects.async { requests.async { done.set() } }
+                var spins = 0
+                while !done.isSet, spins < 300 {
+                    await Task.yield()
+                    spins += 1
+                }
+            }
+            let now = fingerprint()
+            if now == last { stable += 1 } else { stable = 0; last = now }
+        }
+    }
+
+    private func happen(_ event: Happening, _ run: Ordered) async {
+        let rig = run.rig
+        let model = run.model
+        switch event {
+        case .handOver:
+            rig.runtime.setOnline(false)
+            model.handPortForwardsToRuntime()
+        case .check:
+            model.portForwardingBecameActive()
+        case .heldCheck:
+            if !rig.runtime.aCheckHoldIsSet { _ = rig.runtime.holdNextCheck() }
+            model.portForwardingBecameActive()
+        case .add:
+            let wide = newForward(androidPort: 8080, devicePort: 8080, otherDevices: true)
+            let narrow = newForward(androidPort: 22, devicePort: 2222, otherDevices: false)
+            func port(_ before: [PortForward]) -> Int { before.contains { $0.androidPort == 8080 } ? 22 : 8080 }
+            // A forward that is on is refused as the runtime refuses it when another holder has its port.
+            request(
+                run, kind: "add",
+                possible: { before in !before.contains { $0.androidPort == port(before) } && !(run.holder && port(before) == 8080) }
+            ) { before in
+                _ = await model.addPortForward(port(before) == 22 ? narrow : wide)
+            }
+        case .delete:
+            request(run, kind: "delete", possible: { !$0.isEmpty }) { before in
+                if let first = before.first { _ = await model.deletePortForward(first.id) }
+            }
+        case .toggle:
+            request(run, kind: "toggle", possible: { !$0.isEmpty }) { before in
+                if let first = before.first { await model.setPortForward(first.id, on: !first.on) }
+            }
+        case .narrow:
+            request(run, kind: "narrow", possible: { $0.contains(where: \.otherDevices) }) { before in
+                if let wide = before.first(where: \.otherDevices) { _ = await model.narrowPortForward(wide.id) }
+            }
+        case .gateClose:
+            rig.runtime.answer(-EADDRINUSE, whenChange: FakeForwardRuntime.aTurnOn)
+            run.perturbations += 1
+            run.disturbed = run.disturbed || run.perturbations > 1
+        case .cancel:
+            rig.runtime.answer(-ECANCELED, whenChange: FakeForwardRuntime.anyChange)
+            run.perturbations += 1
+            // One interrupted change is made up for in the same pass; a second can leave a record for the next check.
+            run.disturbed = run.disturbed || run.perturbations > 1
+        case .commitTimeout:
+            rig.runtime.answer(-ETIMEDOUT, whenChange: FakeForwardRuntime.anyChange, commits: true)
+            run.perturbations += 1
+            run.disturbed = true
+        case .hold:
+            if !rig.runtime.aChangeHoldIsSet { _ = rig.runtime.holdNextChange() }
+        case .release:
+            rig.runtime.releaseHeld()
+        case .reopen:
+            rig.runtime.setOnline(true)
+        case .endOfRun:
+            rig.runtime.setOnline(false)
+        case .swapHolder:
+            if run.holder { rig.runtime.release(8080) } else { rig.runtime.hold(8080) }
+            run.holder.toggle()
+        }
+        await settle(run)
+    }
+
+    /// One request of the person, sent as the model sends it. What the saved
+    /// list shows afterwards must be exactly what the request asked, or nothing;
+    /// and when it could be asked, no answer was set to fail a change before or
+    /// during it, and no other request was out, it must have been done: the
+    /// runtime's records are never in a state that refuses the person's Delete.
+    private func request(
+        _ run: Ordered, kind: String, possible: @escaping ([PortForward]) -> Bool,
+        _ send: @escaping @MainActor ([PortForward]) async -> Void
+    ) {
+        run.submitted += 1
+        Task { @MainActor in
+            let before = run.model.portForwards
+            let plain = !run.rig.runtime.anAnswerIsArmed && !run.model.portForwardingRequestOut
+            let perturbations = run.perturbations
+            await send(before)
+            let after = run.model.portForwards
+            if plain, perturbations == run.perturbations, before == after, possible(before) {
+                run.problems.append("a \(kind) of \(before.map(Rule.init)) was not done though nothing was set to fail it")
+            }
+            if before != after {
+                var expected = before.map(Rule.init)
+                let now = after.map(Rule.init)
+                switch kind {
+                case "add": expected.append(contentsOf: now.filter { rule in !expected.contains { $0.port == rule.port } })
+                case "delete": expected.removeFirst()
+                case "toggle": expected[0].on.toggle()
+                case "narrow": if let index = expected.firstIndex(where: \.external) { expected[index].external = false }
+                default: break
+                }
+                if now != expected { run.problems.append("a \(kind) changed the saved list to \(now), not \(expected)") }
+                if before.map(Rule.init) != run.reference {
+                    run.problems.append("the reference \(run.reference) is not the list the \(kind) started from")
+                }
+                run.reference = now
+            }
+            run.completed += 1
+        }
+    }
+
+    /// The runtime's list against the saved forwards. Before a check only what
+    /// the application never lets stand; after one, the list equals the saved
+    /// forwards that are on and listen, and the screens say so.
+    private func compare(_ run: Ordered, afterCheck: Bool) -> [String] {
+        var found: [String] = []
+        let rules = run.reference
+        let records = run.rig.runtime.saved
+        let ports = records.map { Int($0.hostPort) }
+        if Set(ports).count != ports.count { found.append("two records on one port: \(ports)") }
+        if !run.disturbed || afterCheck {
+            for record in records {
+                guard let rule = rules.first(where: { $0.devicePort == Int(record.hostPort) }) else {
+                    found.append("a record on \(record.hostPort) that no saved forward owns")
+                    continue
+                }
+                if record.enabled && !rule.on { found.append("the record on \(record.hostPort) is on, the person's switch is off") }
+            }
+        }
+        if afterCheck {
+            for rule in rules {
+                guard let status = run.rig.runtime.status(ofHostPort: UInt16(rule.devicePort)) else {
+                    found.append("no record for the saved forward \(rule)")
+                    continue
+                }
+                let record = status.record
+                if record.guestPort != UInt16(rule.port) || record.enabled != rule.on || record.external != rule.external
+                    || record.protocols != PortForwardRuntimeRecord.tcp
+                {
+                    found.append("the record for \(rule) is \(record)")
+                }
+                if status.listening != rule.on { found.append("the forward \(rule) listens: \(status.listening)") }
+            }
+            if records.count != rules.count { found.append("\(records.count) records for \(rules.count) saved forwards") }
+            let shown = run.model.portForwards.map(Rule.init)
+            if shown != rules { found.append("Settings shows \(shown), the reference is \(rules)") }
+            for forward in run.model.portForwards where forward.on {
+                if run.model.session.portForwarding.states[forward.id] != .listening {
+                    found.append("the screen does not show \(Rule(forward)) listening")
+                }
+            }
+        }
+        return found
+    }
+
+    /// Lets everything go, then holds the invariants: after the sequence, after a
+    /// check, and after one more check.
+    private func finish(_ run: Ordered) async -> [String] {
+        let rig = run.rig
+        rig.runtime.clearAnswers()
+        rig.runtime.clearHolds()
+        for _ in 0..<6 {
+            rig.runtime.releaseHeld()
+            await settle(run)
+        }
+        rig.runtime.release(8080)
+        rig.runtime.setOnline(true)
+        await settle(run)
+        var found = run.problems
+        if rig.runtime.changesWhileAnotherWasHeld > 0 {
+            found.append("\(rig.runtime.changesWhileAnotherWasHeld) changes reached the runtime while another's answer was out")
+        }
+        if run.completed != run.submitted { found.append("\(run.submitted - run.completed) requests did not complete") }
+        found += compare(run, afterCheck: false).map { "after the sequence: " + $0 }
+        for round in ["a check", "one more check"] {
+            run.model.portForwardingBecameActive()
+            await settle(run)
+            let deadline = ContinuousClock.now + .seconds(1)
+            while run.model.portForwardingChecksOut > 0, ContinuousClock.now < deadline { await Task.yield() }
+            if run.model.portForwardingChecksOut > 0 { found.append("\(round) did not complete: the turn is not free") }
+            found += compare(run, afterCheck: true).map { "after \(round): " + $0 }
+            if found.count > 6 { break }
+        }
+        if run.model.portForwardingRequestOut || run.model.session.portForwarding.busy {
+            found.append("a request is still out")
+        }
+        return found
+    }
+
+    /// Every sequence of the alphabet up to `length`, shortest first, each on a
+    /// fresh adapter and model; sequences whose `release` has nothing before it
+    /// to let go are left out. Stops after `limit` sequences that fail.
+    private func everyOrdering(
+        alphabet: [Happening], length: Int, limit: Int = 8
+    ) async -> (count: Int, failures: [String], seconds: Double) {
+        let started = ContinuousClock.now
+        var count = 0
+        var failures: [(sequence: [Happening], found: [String])] = []
+        var failed = 0
+        search: for size in 1...length {
+            var digits = [Int](repeating: 0, count: size)
+            while true {
+                let sequence = digits.map { alphabet[$0] }
+                if Self.worthRunning(sequence) {
+                    count += 1
+                    let run = orderedRun()
+                    for event in sequence { await happen(event, run) }
+                    let found = await finish(run)
+                    if !found.isEmpty {
+                        failed += 1
+                        if failures.count < limit { failures.append((sequence, found)) }
+                        if failed >= limit * 3 { break search }
+                    }
+                }
+                var position = size - 1
+                while position >= 0 {
+                    digits[position] += 1
+                    if digits[position] < alphabet.count { break }
+                    digits[position] = 0
+                    position -= 1
+                }
+                if position < 0 { break }
+            }
+        }
+        let elapsed = ContinuousClock.now - started
+        let seconds = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
+        let text = failures.map { "[\($0.sequence.map { "\($0)" }.joined(separator: ", "))]: \($0.found.prefix(3).joined(separator: "; "))" }
+        return (count, text + (failed > failures.count ? ["... and \(failed - failures.count)+ more sequences fail"] : []), seconds)
+    }
+
+    /// A `release` with nothing set before it is the same run as one without.
+    private nonisolated static func worthRunning(_ sequence: [Happening]) -> Bool {
+        var sets = 0
+        for event in sequence {
+            switch event {
+            case .hold, .heldCheck: sets += 1
+            case .release: if sets == 0 { return false }
+            default: break
+            }
+        }
+        return true
+    }
+
+    /// Every sequence of up to three of all fifteen happenings.
+    @Test func noOrderingOfThreeHappeningsLeavesTheRuntimeAndTheSavedForwardsApart() async {
+        let alphabet = Happening.allCases
+        let result = await everyOrdering(alphabet: alphabet, length: 3)
+        print("Andarium: orderings: \(result.count) sequences of up to 3 over \(alphabet.count) happenings in \(result.seconds) s")
+        for failure in result.failures { print("Andarium: ordering fails: \(failure)") }
+        #expect(result.failures.isEmpty, "\(result.failures.joined(separator: "\n"))")
+    }
+
+    /// Every sequence of up to four of the happenings that order the turn: the
+    /// hand-over, the checks, the requests, an answer that waits or is
+    /// interrupted, and the network.
+    @Test func noOrderingOfFourOperationsLeavesTheRuntimeAndTheSavedForwardsApart() async {
+        let alphabet: [Happening] = [
+            .handOver, .check, .heldCheck, .add, .delete, .toggle, .hold, .release, .cancel, .reopen,
+        ]
+        let result = await everyOrdering(alphabet: alphabet, length: 4)
+        print("Andarium: orderings: \(result.count) sequences of up to 4 over \(alphabet.count) happenings in \(result.seconds) s")
+        for failure in result.failures { print("Andarium: ordering fails: \(failure)") }
+        #expect(result.failures.isEmpty, "\(result.failures.joined(separator: "\n"))")
+    }
+
+    /// Every sequence of up to five of the happenings that can leave the turn
+    /// held by a pass that waits for its answer while a hand-over, a check or a
+    /// request is asked: an interrupted change, a held one, the checks and the
+    /// hand-over. The model itself holds a hand-over back behind a request, so
+    /// the adapter's own queue is reached only through a check.
+    @Test func noOrderingOfFiveTurnHappeningsLeavesTheRuntimeAndTheSavedForwardsApart() async {
+        let alphabet: [Happening] = [.handOver, .check, .hold, .release, .cancel]
+        let result = await everyOrdering(alphabet: alphabet, length: 5)
+        print("Andarium: orderings: \(result.count) sequences of up to 5 over \(alphabet.count) happenings in \(result.seconds) s")
+        for failure in result.failures { print("Andarium: ordering fails: \(failure)") }
+        #expect(result.failures.isEmpty, "\(result.failures.joined(separator: "\n"))")
     }
 
     // MARK: Where the entry is offered

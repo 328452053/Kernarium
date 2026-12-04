@@ -2816,7 +2816,7 @@ final class AppModel {
         // and the app list is brought up to date once the guest has settled.
         androidAppsBootFinished(recovery: kind == .recovery)
         // The forwards bound with the network: what each does is read now.
-        refreshPortForwarding()
+        portForwardingBootFinished()
     }
 
     func powerOff() {

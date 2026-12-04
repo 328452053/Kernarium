@@ -88,6 +88,12 @@ nonisolated private func withOptionalPointer<Value, Result>(
 /// (`desired`): the hand-over and every change the runtime applied make it so,
 /// and each check brings the list back to it by what the runtime holds, whatever
 /// ordering of interrupted calls left it otherwise (`reconcile`).
+///
+/// One discipline orders every path that reads or changes the runtime's list or
+/// `desired`: a hand-over, a request and a check's pass each hold the one turn,
+/// from the start to the update of `desired` and the book, and the turns come
+/// in the order asked. `portForwardStates()` only reads, and the check's
+/// worker pass (`checkPortForwards`) changes no record.
 @MainActor
 final class LivePortForwarding: PortForwardingSource {
     private let calls: PortForwardingCalls
@@ -99,18 +105,26 @@ final class LivePortForwarding: PortForwardingSource {
     private let effects: DispatchQueue
     private var book = PortForwardRuntimeBook()
     /// The forwards and the switch the model handed over, until the runtime is
-    /// loaded and holds them.
+    /// loaded and holds them: a hand-over that found no runtime to answer.
     private var handed: (forwards: [PortForward], on: Bool)?
     /// The forwards the runtime is to hold, as saved: what the hand-over
     /// accepted into the list and every change the runtime applied since. A
     /// forward of it the runtime does not hold, or holds otherwise, is made so
     /// by the next check; a forward of the runtime that is not in it is removed.
     private var desired: [PortForward] = []
-    /// A request or a check's pass is under way, from its start to its update of
-    /// `desired` and the book: one at a time, in the order asked, so that none
-    /// acts on what another has read. A hand-over goes in only when none is out.
+    /// A hand-over, a request or a check's pass is under way, from its start to
+    /// its update of `desired` and the book: one at a time, in the order asked,
+    /// so that none acts on what another has read, and one asked after a
+    /// hand-over acts on the list it installed.
     private var turnTaken = false
-    private var turnsWaiting: [CheckedContinuation<Void, Never>] = []
+    private var turnsWaiting: [Turn] = []
+
+    private enum Turn {
+        /// A request or a check, waiting to go on.
+        case task(CheckedContinuation<Void, Never>)
+        /// A hand-over, which runs when its turn comes: it waits for no answer.
+        case handOver((forwards: [PortForward], on: Bool))
+    }
 
     init(
         calls: PortForwardingCalls = .loader, effects: DispatchQueue,
@@ -123,43 +137,64 @@ final class LivePortForwarding: PortForwardingSource {
 
     private func takeTurn() async {
         if turnTaken {
-            await withCheckedContinuation { turnsWaiting.append($0) }
+            await withCheckedContinuation { turnsWaiting.append(.task($0)) }
         } else {
             turnTaken = true
         }
     }
 
+    /// Passes the turn on: a hand-over that is next runs here, and a request or
+    /// a check that is next goes on holding it.
     private func endTurn() {
-        if turnsWaiting.isEmpty {
-            turnTaken = false
-            if handed != nil { install() }
-        } else {
-            turnsWaiting.removeFirst().resume()
+        while !turnsWaiting.isEmpty {
+            switch turnsWaiting.removeFirst() {
+            case .task(let waiting):
+                waiting.resume()
+                return
+            case .handOver(let list):
+                install(list)
+            }
         }
+        turnTaken = false
     }
 
     // MARK: A run starts
 
     /// The model's hand-over as a run starts. The runtime may not be loaded yet;
-    /// it is then handed over when it is (`runtimeLoaded`).
+    /// it is then handed over when it is (`runtimeLoaded`). It takes its place
+    /// among the requests and checks that are out, and goes in when its turn
+    /// comes.
     func setPortForwards(_ forwards: [PortForward], on: Bool) {
-        handed = (forwards, on)
-        install()
+        handOver((forwards, on))
     }
 
     /// The runtime is loaded and no run has started: what was handed over goes in.
     func runtimeLoaded() {
-        install()
+        guard let handed else { return }
+        handOver(handed)
+    }
+
+    private func handOver(_ list: (forwards: [PortForward], on: Bool)) {
+        guard turnTaken else {
+            turnTaken = true
+            install(list)
+            endTurn()
+            return
+        }
+        turnsWaiting.append(.handOver(list))
     }
 
     /// Makes the runtime's list the forwards that were handed over, whatever
     /// an earlier run of the process left in it, then the switch for all. The
     /// runtime has no network yet, so this binds nothing: the list is installed
-    /// with the network. A hand-over that waited for a request may find the
-    /// network up (`Held.add`); what the runtime did not accept or decide is
-    /// made so by the next check (`reconcile`).
-    private func install() {
-        guard let handed, !turnTaken, let held = calls.states() else { return }
+    /// with the network. A hand-over that waited for a request or a check may
+    /// find the network up (`Held.add`); what the runtime did not accept or
+    /// decide is made so by the next check (`reconcile`). With the turn taken.
+    private func install(_ handed: (forwards: [PortForward], on: Bool)) {
+        guard let held = calls.states() else {
+            self.handed = handed
+            return
+        }
         var notRemoved = 0
         for status in held where calls.change(status.record, nil).result != 0 { notRemoved += 1 }
         book.releaseAll()
@@ -202,8 +237,8 @@ final class LivePortForwarding: PortForwardingSource {
     /// forward the runtime does not hold is added, and one it holds otherwise
     /// (an add that was not decided, a turn-on that did not commit) is made as
     /// saved. A forward the runtime still refuses is tried again by the next
-    /// pass. It runs with the turn taken, and not while a hand-over waits: that
-    /// one makes the list anew.
+    /// pass. It runs with the turn taken, and not while a hand-over waits for the
+    /// runtime to be loaded: that one makes the list anew.
     private func reconcile() async {
         guard handed == nil else { return }
         let wants = desired.compactMap { forward -> (forward: UUID, record: PortForwardRuntimeRecord)? in
@@ -259,30 +294,30 @@ final class LivePortForwarding: PortForwardingSource {
         // The change is made on the record the runtime holds for the forward:
         // that is what it compares with, and after an interrupted call it may
         // not be the saved one.
-        var old: PortForwardRuntimeRecord?
-        if let before, let number = book.id(of: before.id) {
-            if let held = calls.states() {
-                old = held.first { $0.record.id == number }?.record
-            } else {
-                old = PortForwardRuntimeRecord(before, id: number)
-                if old == nil { return .refused(.other(target.transport)) }
+        var old = heldRecord(of: before)
+        // A forward the book does not name (the hand-over did not accept it, or
+        // a record of an earlier run that would not go is in its way): the list
+        // is first brought to the saved forwards, so that the change acts on the
+        // record the runtime then holds for it and none that nobody owns is left.
+        // Deleting it has nothing to close: it only leaves the saved forwards,
+        // and the pass takes out what was in its way.
+        if let before, old == nil {
+            if after == nil {
+                book.release(before.id)
+                desired.removeAll { $0.id == before.id }
+                await reconcile()
+                return .applied
             }
-        }
-        // A forward the runtime does not hold (it did not accept it when the
-        // run began, or has lost it) is added by the change that first concerns
-        // it; deleting it has nothing to close.
-        if let before, old == nil, after == nil {
-            book.release(before.id)
-            desired.removeAll { $0.id == before.id }
-            return .applied
+            await reconcile()
+            old = heldRecord(of: before)
         }
         let id = old?.id ?? book.allocate()
         let new = after.flatMap { PortForwardRuntimeRecord($0, id: id) }
         // A port the runtime cannot hold is refused as the runtime would.
         if after != nil && new == nil { return .refused(.other(target.transport)) }
         let calls = calls
-        let heldRecord = old
-        let answer = await waiting { calls.change(heldRecord, new) }
+        let current = old
+        let answer = await waiting { calls.change(current, new) }
         let outcome = PortForwardRuntimeAnswer.outcome(
             result: answer.result, detail: answer.detail, transport: target.transport)
         guard outcome == .applied else { return outcome }
@@ -298,12 +333,19 @@ final class LivePortForwarding: PortForwardingSource {
         return .applied
     }
 
+    /// The record the runtime holds for a forward the book names, as it holds it.
+    private func heldRecord(of forward: PortForward?) -> PortForwardRuntimeRecord? {
+        guard let forward, let number = book.id(of: forward.id) else { return nil }
+        guard let held = calls.states() else { return PortForwardRuntimeRecord(forward, id: number) }
+        return held.first { $0.record.id == number }?.record
+    }
+
     // MARK: The return check
 
     /// The list is brought to the saved forwards, then the runtime checks its
-    /// listeners. The model asks at each return to the front, whenever the list
-    /// or a forward's page appears, and after a change that leaves a forward
-    /// that is on not listening.
+    /// listeners. The model asks when a boot finishes, at each return to the
+    /// front, whenever the list or a forward's page appears, and after a change
+    /// that leaves a forward that is on not listening.
     func checkPortForwards() async -> Bool {
         await takeTurn()
         await reconcile()
