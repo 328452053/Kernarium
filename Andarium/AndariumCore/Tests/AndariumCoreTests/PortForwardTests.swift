@@ -489,8 +489,17 @@ struct PortForwardSummaryTests {
         let summary = PortForwardSummary(forwards: some, allOn: true, states: states)
         #expect(summary.value == .notWorking(1))
         #expect(summary.audience == .openToOthers(1))
+    }
+
+    @Test func aForwardWhoseOnlyUdpRepliesAreRefusedIsNotWorkingButStillOpenToOthers() {
+        let some = forwards([(true, true), (true, true), (false, true)])
+        var states = listening(some)
+        states[some[1].id] = .failed(.inUse(.tcp))
         states[some[0].id] = .failed(.repliesBlocked)
-        #expect(PortForwardSummary(forwards: some, allOn: true, states: states).value == .notWorking(2))
+        let summary = PortForwardSummary(forwards: some, allOn: true, states: states)
+        #expect(summary.value == .notWorking(2), "line 1 keeps \"not working\"")
+        #expect(summary.audience == .openToOthers(1), "it is bound for other devices: TCP and the datagrams that arrive work")
+        states[some[0].id] = .failed(.waitingForResume)
         #expect(PortForwardSummary(forwards: some, allOn: true, states: states).audience == .thisDeviceOnly)
     }
 

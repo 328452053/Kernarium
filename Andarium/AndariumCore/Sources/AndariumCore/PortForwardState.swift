@@ -101,7 +101,15 @@ public struct PortForwardSummary: Equatable, Sendable {
         }
         let broken = on.filter(failing).count
         value = broken > 0 ? .notWorking(broken) : .on(on.count)
-        let open = on.filter { $0.otherDevices && states[$0.id] == .listening }.count
+        // Bound for other devices: listening, or listening with only its UDP replies refused.
+        func boundForOthers(_ forward: PortForward) -> Bool {
+            guard forward.otherDevices else { return false }
+            switch states[forward.id] ?? .notServed {
+            case .listening, .failed(.repliesBlocked): return true
+            default: return false
+            }
+        }
+        let open = on.filter(boundForOthers).count
         audience = open > 0 ? .openToOthers(open) : .thisDeviceOnly
     }
 }
