@@ -1185,7 +1185,12 @@ void the_legacy_probe_tells_a_rejected_word_from_a_translated_one()
 		 host.has(ArmFeature::dit)) ||
 		(word & 0xffff'f0ffU) == 0xd503'40dfU ||
 		(word & 0xffff'f0ffU) == 0xd503'40ffU;
-	return counters_dit_and_masks ||
+	const auto crm = (word >> 8) & 15U;
+	const bool sme_controls = arm64::implements_sme(host) &&
+		(system == 0xd53b'4240U || system == 0xd51b'4240U ||
+		 system == 0xd53b'd0a0U || system == 0xd51b'd0a0U ||
+		 ((word & 0xffff'f0ffU) == 0xd503'407fU && crm >= 2U && crm <= 7U));
+	return counters_dit_and_masks || sme_controls ||
 	       (word & 0xffff'f01fU) == 0xd503'201fU ||  // hint
 	       (word & 0xffff'f0ffU) == 0xd503'309fU ||  // dsb
 	       (word & 0xffff'f0ffU) == 0xd503'30bfU ||  // dmb
@@ -1241,6 +1246,10 @@ void the_system_lowering_decision_is_the_legacy_backends()
 	      /* The counters, DIT and the interrupt masks. */
 	      0xd53b'e000U, 0xd53b'e0c0U, 0xd53b'42a0U, 0xd51b'42a0U, 0xd503'415fU,
 	      0xd503'42dfU, 0xd503'42ffU,
+	      /* SME control and guest thread state. */
+	      0xd53b'4240U, 0xd51b'4240U, 0xd53b'd0a0U, 0xd51b'd0a0U,
+	      0xd503'407fU, 0xd503'437fU, 0xd503'457fU, 0xd503'477fU,
+	      0xd503'487fU,
 	      /* SVC, BRK and their neighbours in the exception class. */
 	      0xd400'0001U, 0xd420'0000U, 0xd400'0002U, 0xd400'0003U, 0xd440'0000U,
 	      0xd4a0'0001U})
