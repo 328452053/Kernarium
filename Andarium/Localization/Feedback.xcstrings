@@ -3487,7 +3487,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Sin el informe, es poco probable que podamos solucionar el problema. Puedes omitirlo si vas a enviar una sugerencia o pregunta, o si prefieres no compartirlo."
+            "value": "Sin un informe de errores, es muy probable que un problema no se solucione. Puedes omitirlo si vas a enviar una sugerencia o una pregunta, o si prefieres no compartirlo."
           }
         },
         "ja" : {
