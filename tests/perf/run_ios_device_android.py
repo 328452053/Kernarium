@@ -86,7 +86,7 @@ class Plan:
 
 
 def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--device", required=True,
                         help="the device's UDID (devicectl and iproxy "
                         "both take it)")
@@ -758,6 +758,9 @@ class Run:
     aot_reported: bool = False
     # The console of the run, held open from its launch to the end.
     console: ios_device.Console | None = None
+    # Whether the artifact directory exists: it is made once the report count
+    # passed, and a run refused before that leaves nothing.
+    created: bool = False
 
     @property
     def serves_jit(self) -> bool:
@@ -774,6 +777,8 @@ class Run:
         options, plan = self.options, self.plan
         self.check_unlocked()
         ios_device_reports.preflight(options, [andarium.APPLICATION])
+        self.artifact.mkdir(parents=True, exist_ok=False)
+        self.created = True
         self.redact = ios_device.device_redactor(options.device)
         if options.app is not None:
             app = options.app.resolve()
@@ -933,6 +938,8 @@ class Run:
         redact = self.redact or ios_device.device_pattern(self.options.device)
         self.summary["problems"] = self.problems
         self.summary["status"] = "failed" if self.problems else "ok"
+        if not self.created:
+            return
         record = redact_summary(self.summary, redact)
         (self.artifact / "summary.json").write_text(
             json.dumps(record, indent=2, sort_keys=True) + "\n",
@@ -968,15 +975,17 @@ def main(argv: list[str] | None = None) -> int:
             else andarium.host_port_from_slot(os.environ)
         )
         settings = run_settings(options, host_port)
-        artifact.mkdir(parents=True, exist_ok=False)
     except (andarium.AndariumError, OSError, ValueError, KeyError) as error:
         print(f"run_ios_device_android.py: {error}", file=sys.stderr)
         return 1
     summary["host_port"] = host_port
     run = Run(options, plan, adb_program, iproxy_program,
               host_port, settings, artifact, summary)
+    refusal: ios_device_reports.ReportsShort | None = None
     try:
         run.execute()
+    except ios_device_reports.ReportsShort as short:
+        refusal = short
     except (ios_device.DeviceError, subprocess.SubprocessError,
             OSError) as error:
         run.problems.append(str(error))
@@ -986,11 +995,23 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         run.write_summary()
     redact = run.redact or ios_device.device_pattern(options.device)
+    if refusal is not None:
+        print("run_ios_device_android.py: "
+              f"{redact_text(ios_device_reports.refusal_line(refusal), redact)}",
+              file=sys.stderr)
+        return ios_device_reports.EXIT_REPORTS_SHORT
     for problem in run.problems:
         print(f"run_ios_device_android.py: {redact_text(problem, redact)}", file=sys.stderr)
-    print(f"Android run {summary['status']}, runtime returned "
-          f"{summary['runtime_result']}; console: {artifact / 'console.log'}",
-          flush=True)
+    if not run.created:
+        print(f"Android run {summary['status']}; no summary was written: the run "
+              "ended before the report count passed, so no artifact directory "
+              "was made", flush=True)
+    else:
+        console = artifact / "console.log"
+        shown = (f"console: {console}" if console.exists()
+                 else "no console log was written")
+        print(f"Android run {summary['status']}, runtime returned "
+              f"{summary['runtime_result']}; {shown}", flush=True)
     return 1 if run.problems else 0
 
 

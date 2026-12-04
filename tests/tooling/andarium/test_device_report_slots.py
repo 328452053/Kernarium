@@ -5,12 +5,16 @@
 iOS keeps a capped number of reports per kind and drops the next one when a
 kind is full, so a process kill during a run can leave no evidence. The shared
 preflight (tests/integration/support/ios_device_reports.py) counts the
-JetsamEvent reports and the crash reports of the processes under test and,
-when a kind is short, copies the whole store off the device, checks the copy,
-and only then empties the store. These tests run it against fake stores and
-against the fake devicectl and idevicecrashreport of fake_device_tools.py, and
-check by source structure that every device runner calls it before it touches
-the device. Report names here are invented, and no report has contents.
+JetsamEvent reports and the crash reports of the processes under test. By
+default it only counts: a short kind refuses the run and nothing is moved or
+removed, and --leave-device-reports runs anyway. Only an explicit
+--move-device-reports copies the whole store off the device when a kind is
+short, checks the copy, and only then empties the store. These tests run it
+against fake stores and against the fake devicectl and idevicecrashreport of
+fake_device_tools.py, and check by source structure that every device runner
+calls it before it touches the device. Report names here are invented, and no
+report has contents. The move rows need a TMPDIR that is not inside a Git
+checkout: the move refuses a destination inside one.
 """
 
 from __future__ import annotations
@@ -20,12 +24,14 @@ __import__("sys").dont_write_bytecode = True
 import argparse
 import ast
 import contextlib
+import importlib.util
 import io
 import json
 import os
 import pathlib
 import re
 import stat
+import subprocess
 import sys
 import tempfile
 import traceback
@@ -35,8 +41,28 @@ from unittest import mock
 REPOSITORY = pathlib.Path(__file__).resolve().parents[3]
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "support"))
+sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "gpu"))
+sys.path.insert(0, str(REPOSITORY / "tests" / "perf"))
 import ios_device  # noqa: E402
 import ios_device_reports as reports  # noqa: E402
+import ios_jit_debugger as debugger  # noqa: E402
+import run_ios_device_android as android_runner  # noqa: E402
+import run_ios_device_discard_bench as discard_bench  # noqa: E402
+import run_ios_device_vk_cts as vk_cts  # noqa: E402
+import run_ios_device_workload as workload  # noqa: E402
+
+
+def load_script(name: str, relative: str):
+    """A script whose file name is no module name."""
+    spec = importlib.util.spec_from_file_location(name, REPOSITORY / relative)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+audio_interrupter = load_script(
+    "audio_interrupter_under_test", "Kernarium/scripts/audio-interrupter.py")
 
 DEVICE = "fake-device"
 UDID = "0000AAAA-0123456789ABCDEF"
@@ -277,6 +303,9 @@ class CountingTests(unittest.TestCase):
 class SlotTests(Scratch):
     def ensure(self, store: FakeStore, destination: str = "moved",
                **keywords) -> reports.ReportSlots:
+        # The moving path is the one most of these tests exercise; leaving
+        # and the counting default are their own tests below.
+        keywords.setdefault("move", not keywords.get("leave"))
         return reports.ensure_report_slots(
             store, PROCESSES, self.root / destination, emit=self.lines.append,
             **keywords)
@@ -396,7 +425,8 @@ class SlotTests(Scratch):
             on_resolve=lambda: self.swap_for_link(parent, elsewhere))
         with self.assertRaisesRegex(ios_device.DeviceError, "symlink"):
             reports.ensure_report_slots(
-                store, PROCESSES, parent / "run", emit=self.lines.append)
+                store, PROCESSES, parent / "run", emit=self.lines.append,
+                move=True)
         self.assertEqual(store.calls, ["listing", "resolve", "require"])
         self.assertEqual(list(elsewhere.iterdir()), [])
         self.assertEqual(len(store.held), 25)
@@ -420,7 +450,7 @@ class SlotTests(Scratch):
                 ):
                     reports.ensure_report_slots(
                         store, PROCESSES, parent / "run",
-                        emit=self.lines.append)
+                        emit=self.lines.append, move=True)
                 self.assertNotIn("remove", store.calls)
                 self.assertEqual(len(store.held), 25)
 
@@ -441,7 +471,7 @@ class SlotTests(Scratch):
                     ):
                         reports.ensure_report_slots(
                             store, PROCESSES, destination,
-                            emit=self.lines.append)
+                            emit=self.lines.append, move=True)
                 self.assertEqual(store.calls, [])
                 self.assertEqual(list(real.iterdir()), [])
 
@@ -509,14 +539,105 @@ class SlotTests(Scratch):
         with self.assertRaises(ios_device.DeviceError) as caught:
             reports.ensure_report_slots(
                 FakeStore(names, removes=False), PROCESSES,
-                self.root / "second", emit=self.lines.append)
+                self.root / "second", emit=self.lines.append, move=True)
         for text in (*self.lines, str(caught.exception)):
             self.assertNotRegex(text, r"\d{4}-\d{2}-\d{2}")
             self.assertNotIn(".ips", text)
 
 
+class CountOnlyTests(Scratch):
+    """The default: count the store, never move or remove anything."""
+
+    def ensure(self, store: FakeStore, **keywords) -> reports.ReportSlots:
+        # A destination is passed on purpose: only a move may use it.
+        return reports.ensure_report_slots(
+            store, PROCESSES, self.root / "moved", emit=self.lines.append,
+            **keywords)
+
+    def test_a_short_kind_refuses_and_nothing_is_moved(self) -> None:
+        names = invent("JetsamEvent", 25) + invent("Kernarium", 4)
+        store = FakeStore(names)
+        with self.assertRaises(reports.ReportsShort) as caught:
+            self.ensure(store)
+        self.assertIsInstance(caught.exception, ios_device.DeviceError)
+        self.assertEqual(store.calls, ["listing"])
+        self.assertEqual(len(store.held), 29)
+        self.assertFalse((self.root / "moved").exists())
+        self.assertEqual(caught.exception.slots.short, ["JetsamEvent"])
+        self.assertTrue(caught.exception.slots.refused)
+        self.assertIn("refused, nothing moved, short: JetsamEvent", self.lines[0])
+        self.assertIn("JetsamEvent 25 -> 25", self.lines[0])
+        self.assertIn("--leave-device-reports", str(caught.exception))
+        self.assertIn("--move-device-reports", str(caught.exception))
+
+    def test_exactly_five_free_slots_passes_and_four_refuses_per_kind(self) -> None:
+        enough = reports.REPORT_CAP - reports.FREE_SLOTS
+        for kind in ("JetsamEvent", "Kernarium", "Andarium"):
+            with self.subTest(kind=kind, held=enough):
+                store = FakeStore(invent(kind, enough))
+                slots = self.ensure(store)
+                self.assertEqual(slots.short, [])
+                self.assertFalse(slots.refused)
+                self.assertEqual(store.calls, ["listing"])
+                self.assertIn("nothing to move", self.lines[-1])
+            with self.subTest(kind=kind, held=enough + 1):
+                store = FakeStore(invent(kind, enough + 1))
+                with self.assertRaises(reports.ReportsShort):
+                    self.ensure(store)
+                self.assertEqual(store.calls, ["listing"])
+                self.assertEqual(len(store.held), enough + 1)
+
+    def test_the_destination_is_neither_made_nor_judged(self) -> None:
+        store = FakeStore(invent("JetsamEvent", 25))
+        with self.assertRaises(reports.ReportsShort):
+            reports.ensure_report_slots(
+                store, PROCESSES, REPOSITORY / ".build" / "x",
+                emit=self.lines.append)
+        with self.assertRaises(reports.ReportsShort):
+            reports.ensure_report_slots(
+                store, PROCESSES, None, emit=self.lines.append)
+        self.assertEqual(store.calls, ["listing", "listing"])
+
+    def test_leaving_runs_on_a_short_store_and_moving_is_its_own_flag(self) -> None:
+        store = FakeStore(invent("JetsamEvent", 25))
+        slots = self.ensure(store, leave=True)
+        self.assertEqual(slots.short, ["JetsamEvent"])
+        self.assertFalse(slots.refused)
+        self.assertEqual(store.calls, ["listing"])
+        slots = self.ensure(store, move=True)
+        self.assertEqual(slots.moved, 25)
+        self.assertEqual(store.held, [])
+        self.assertIn("moved the whole store", self.lines[-1])
+
+    def test_leaving_and_moving_exclude_each_other(self) -> None:
+        store = FakeStore(invent("JetsamEvent", 25))
+        with self.assertRaisesRegex(ios_device.DeviceError, "exclude each other"):
+            self.ensure(store, leave=True, move=True)
+        self.assertEqual(store.calls, [])
+
+    def test_files_that_cannot_be_counted_refuse_without_a_manual_clean_up(self) -> None:
+        store = FakeStore(["Kernarium-2026-01-01.ips"])
+        with self.assertRaises(ios_device.DeviceError) as caught:
+            self.ensure(store)
+        self.assertNotIsInstance(caught.exception, reports.ReportsShort)
+        self.assertNotIn("idevicecrashreport", str(caught.exception))
+        self.assertIn("--leave-device-reports", str(caught.exception))
+        self.assertEqual(store.calls, ["listing"])
+
+    def test_the_real_tools_are_never_asked_to_copy_or_remove(self) -> None:
+        tools = FakeTools(self.root, invent("JetsamEvent", 25))
+        with tools.environment(), self.assertRaises(reports.ReportsShort):
+            reports.ensure_report_slots(
+                reports.DeviceStore(DEVICE), PROCESSES, self.root / "moved",
+                emit=self.lines.append)
+        self.assertEqual(tools.steps(), ["devicectl device info files"])
+        self.assertEqual(len(tools.held()), 25)
+        self.assertFalse((self.root / "moved").exists())
+
+
 class DestinationTests(Scratch):
     def ensure(self, destination: pathlib.Path, **keywords) -> None:
+        keywords.setdefault("move", True)
         reports.ensure_report_slots(
             FakeStore([]), PROCESSES, destination, emit=self.lines.append,
             **keywords)
@@ -573,15 +694,23 @@ class DestinationTests(Scratch):
     def test_a_plain_directory_outside_the_checkout_is_accepted(self) -> None:
         self.ensure(self.root / "reports")
 
-    def test_leaving_the_reports_needs_no_directory(self) -> None:
-        for keywords in ({"leave": True}, {"dry_run": True}):
+    def test_only_a_move_needs_a_directory(self) -> None:
+        for keywords in ({"leave": True}, {"dry_run": True}, {}):
             with self.subTest(**keywords):
                 reports.ensure_report_slots(
                     FakeStore([]), PROCESSES, None, emit=lambda line: None,
                     **keywords)
         with self.assertRaisesRegex(ios_device.DeviceError, "no directory"):
             reports.ensure_report_slots(
-                FakeStore([]), PROCESSES, None, emit=lambda line: None)
+                FakeStore([]), PROCESSES, None, emit=lambda line: None,
+                move=True)
+
+    def test_a_count_that_moves_nothing_does_not_judge_the_directory(self) -> None:
+        for keywords in ({}, {"leave": True}):
+            with self.subTest(**keywords):
+                reports.ensure_report_slots(
+                    FakeStore([]), PROCESSES, REPOSITORY / ".build" / "x",
+                    emit=lambda line: None, **keywords)
 
     def test_the_default_is_a_new_per_user_folder_outside_the_checkout(self) -> None:
         home = self.root / "home"
@@ -639,7 +768,7 @@ class DeviceStoreTests(Scratch):
         with tools.environment(**environment):
             reports.ensure_report_slots(
                 reports.DeviceStore(DEVICE), PROCESSES, self.root / "moved",
-                emit=self.lines.append)
+                emit=self.lines.append, move=True)
 
     def test_the_listing_is_read_in_memory_at_any_depth(self) -> None:
         tools = FakeTools(self.root, invent("JetsamEvent", 3)
@@ -742,7 +871,7 @@ class DeviceStoreTests(Scratch):
         with tools.environment(FAKE_REPORT_COPY=mode):
             reports.ensure_report_slots(
                 reports.DeviceStore(DEVICE), PROCESSES, root / "moved",
-                emit=lambda line: None)
+                emit=lambda line: None, move=True)
 
     def test_a_parent_swapped_while_copying_fails_the_checks_before_a_removal(
         self
@@ -769,7 +898,7 @@ class DeviceStoreTests(Scratch):
                     r"25 of 25 copied reports are missing.*nothing was removed"):
             reports.ensure_report_slots(
                 reports.DeviceStore(DEVICE), PROCESSES, parent / "run",
-                emit=self.lines.append)
+                emit=self.lines.append, move=True)
         self.assertEqual(len(list((elsewhere / "run" / "copy").iterdir())), 25)
         self.assertNotIn("idevicecrashreport", tools.steps())
         self.assertEqual(len(tools.held()), 25)
@@ -802,7 +931,7 @@ class DeviceStoreTests(Scratch):
                     def preflight() -> reports.ReportSlots:
                         return reports.ensure_report_slots(
                             reports.DeviceStore(DEVICE), PROCESSES,
-                            root / "moved", emit=lambda line: None)
+                            root / "moved", emit=lambda line: None, move=True)
                     if short:
                         with self.assertRaisesRegex(
                             ios_device.DeviceError,
@@ -826,7 +955,7 @@ class DeviceStoreTests(Scratch):
 
 class PreflightTests(Scratch):
     def options(self, *arguments: str) -> argparse.Namespace:
-        parser = argparse.ArgumentParser()
+        parser = argparse.ArgumentParser(allow_abbrev=False)
         parser.add_argument("--device")
         reports.add_arguments(parser)
         return parser.parse_args(["--device", DEVICE, *arguments])
@@ -842,7 +971,8 @@ class PreflightTests(Scratch):
 
     def test_reports_go_to_a_new_folder_in_the_per_user_logs(self) -> None:
         tools = FakeTools(self.root, invent("JetsamEvent", 22))
-        text = self.run_preflight(tools, self.options(), [ios_device.Application(
+        text = self.run_preflight(
+            tools, self.options("--move-device-reports"), [ios_device.Application(
             "com.example.Orchid", ("ORCHID_",), re.compile("(x)"), "Orchid")])
         (folder,) = (self.root / "home" / "Library" / "Logs" / "Kernarium"
                      / "device-reports").iterdir()
@@ -854,7 +984,8 @@ class PreflightTests(Scratch):
     def test_the_flag_names_the_folder_and_the_environment_is_its_default(self) -> None:
         named = self.root / "elsewhere"
         tools = FakeTools(self.root, invent("JetsamEvent", 22))
-        self.run_preflight(tools, self.options("--device-reports-dir", str(named)))
+        self.run_preflight(tools, self.options(
+            "--move-device-reports", "--device-reports-dir", str(named)))
         self.assertEqual(len(list((named / "copy").iterdir())), 22)
         with mock.patch.dict(os.environ, {reports.DIRECTORY_VARIABLE: "/x/y"}):
             self.assertEqual(self.options().device_reports_dir, pathlib.Path("/x/y"))
@@ -864,6 +995,41 @@ class PreflightTests(Scratch):
         with mock.patch.dict(os.environ):
             os.environ.pop(reports.DIRECTORY_VARIABLE, None)
             self.assertIsNone(self.options().device_reports_dir)
+
+    def test_by_default_a_short_store_refuses_and_keeps_every_report(self) -> None:
+        tools = FakeTools(self.root, invent("JetsamEvent", 25))
+        with self.assertRaises(reports.ReportsShort):
+            self.run_preflight(tools, self.options())
+        self.assertEqual(tools.steps(), ["devicectl device info files"])
+        self.assertEqual(len(tools.held()), 25)
+        self.assertFalse((self.root / "home" / "Library").exists())
+        # Exactly five free slots is enough.
+        (self.root / "second").mkdir()
+        tools = FakeTools(self.root / "second", invent("JetsamEvent", 20))
+        self.assertIn("nothing to move", self.run_preflight(tools, self.options()))
+        self.assertEqual(len(tools.held()), 20)
+
+    def test_options_built_without_the_move_flag_only_count(self) -> None:
+        # A caller that assembles its own namespace (older runners did) must
+        # never reach the mover.
+        options = self.options()
+        del options.move_device_reports
+        tools = FakeTools(self.root, invent("JetsamEvent", 25))
+        with self.assertRaises(reports.ReportsShort):
+            self.run_preflight(tools, options)
+        self.assertEqual(len(tools.held()), 25)
+
+    def test_the_two_modes_are_options_that_exclude_each_other(self) -> None:
+        self.assertFalse(self.options().leave_device_reports)
+        self.assertFalse(self.options().move_device_reports)
+        self.assertTrue(self.options("--move-device-reports").move_device_reports)
+        self.assertFalse(
+            self.options("--move-device-reports").leave_device_reports)
+        with contextlib.redirect_stderr(io.StringIO()) as errors, \
+                self.assertRaises(SystemExit) as caught:
+            self.options("--leave-device-reports", "--move-device-reports")
+        self.assertEqual(caught.exception.code, 2)
+        self.assertIn("not allowed with", errors.getvalue())
 
     def test_the_opt_out_leaves_every_report_in_place(self) -> None:
         tools = FakeTools(self.root, invent("JetsamEvent", 25))
@@ -892,16 +1058,59 @@ class CommandLineTests(Scratch):
             return reports.main(["--device", DEVICE, *arguments]), output.getvalue()
 
     def test_a_successful_move_exits_0(self) -> None:
-        status, text = self.run_main(FakeStore(invent("JetsamEvent", 25)))
+        status, text = self.run_main(
+            FakeStore(invent("JetsamEvent", 25)), "--move-device-reports")
         self.assertEqual(status, 0)
         self.assertIn("JetsamEvent 25 -> 0", text)
 
-    def test_what_is_found_short_without_a_move_exits_3(self) -> None:
+    def test_a_short_store_refused_by_default_exits_short_and_moves_nothing(self) -> None:
+        store = FakeStore(invent("JetsamEvent", 25))
+        status, text = self.run_main(store)
+        self.assertEqual(status, reports.EXIT_REPORTS_SHORT)
+        self.assertIn(f"(exit status {reports.EXIT_REPORTS_SHORT})", text)
+        self.assertEqual(store.calls, ["listing"])
+        self.assertEqual(len(store.held), 25)
+        self.assertIn("refused, nothing moved", text)
+        self.assertIn("--move-device-reports", text)
+        status, _ = self.run_main(FakeStore(invent("JetsamEvent", 20)))
+        self.assertEqual(status, 0)
+
+    def test_the_message_counts_the_free_slots_and_states_the_risk_conditionally(self) -> None:
+        # With 21 held there are four free slots: a kill still leaves a report
+        # until they are used, so the message may not say that it would not.
+        status, text = self.run_main(FakeStore(
+            invent("JetsamEvent", 21) + invent("Kernarium", 25)))
+        self.assertEqual(status, reports.EXIT_REPORTS_SHORT)
+        self.assertIn("JetsamEvent 4 free", text)
+        self.assertIn("Kernarium crash 0 free", text)
+        self.assertNotIn("would leave no report", text)
+        self.assertIn("may leave none", text)
+        self.assertIn("nothing was moved", text)
+
+    def test_a_parser_that_accepts_abbreviations_cannot_take_the_options(self) -> None:
+        # `--m` would select --move-device-reports on such a parser.
+        with self.assertRaisesRegex(ValueError, "allow_abbrev=False"):
+            reports.add_arguments(argparse.ArgumentParser())
+        parser = argparse.ArgumentParser(allow_abbrev=False)
+        reports.add_arguments(parser)
+        with contextlib.redirect_stderr(io.StringIO()), \
+                self.assertRaises(SystemExit) as refused:
+            parser.parse_args(["--m"])
+        self.assertEqual(refused.exception.code, 2)
+
+    def test_the_two_modes_exclude_each_other_on_the_command_line(self) -> None:
+        output = io.StringIO()
+        with contextlib.redirect_stderr(output), self.assertRaises(SystemExit):
+            reports.main(["--device", DEVICE, "--leave-device-reports",
+                          "--move-device-reports"])
+        self.assertIn("not allowed with", output.getvalue())
+
+    def test_what_is_found_short_without_a_move_exits_short(self) -> None:
         for arguments in (("--dry-run",), ("--leave-device-reports",)):
             with self.subTest(arguments):
                 status, _ = self.run_main(
                     FakeStore(invent("Kernarium", 25)), *arguments)
-                self.assertEqual(status, 3)
+                self.assertEqual(status, reports.EXIT_REPORTS_SHORT)
                 status, _ = self.run_main(
                     FakeStore(invent("Kernarium", 3)), *arguments)
                 self.assertEqual(status, 0)
@@ -914,7 +1123,8 @@ class CommandLineTests(Scratch):
 
     def test_a_failure_exits_1_and_repeats_no_name(self) -> None:
         status, text = self.run_main(
-            FakeStore(invent("JetsamEvent", 25), removes=False))
+            FakeStore(invent("JetsamEvent", 25), removes=False),
+            "--move-device-reports")
         self.assertEqual(status, 1)
         self.assertIn("still short", text)
         status, text = self.run_main(FakeStore(["Kernarium-2026-01-01.ips"]))
@@ -931,6 +1141,175 @@ class CommandLineTests(Scratch):
         self.assertEqual(status, 1)
         self.assertIn("devicectl exited 1", output.getvalue())
         self.assertNotIn("Leaky", output.getvalue())
+
+
+class Reached(Exception):
+    """The run got past the report count."""
+
+
+class ToolBoundaryTests(Scratch):
+    """What every tool that counts does at its own command line: it takes no
+    abbreviated option, and it ends with the one status for a short store,
+    with the refusal line that says so and nothing written."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.home = self.root / "home"
+        self.home.mkdir()
+        self.artifacts = self.root / "artifacts"
+        self.script = self.root / "script.sh"
+        self.script.write_text("#!/bin/sh\n")
+        self.app = self.root / "Kernarium.app"
+        self.app.mkdir()
+        self.log = self.root / "log"
+        self.campaign = next(iter(vk_cts.vulkan.apple_campaigns()))
+
+    def tools(self) -> dict:
+        """Each tool's entry, run with the extra options a test gives it."""
+        def argv(*words: str):
+            return mock.patch.object(sys, "argv", ["tool", *words])
+
+        def standalone(extra):
+            return reports.main(["--device", DEVICE, *extra])
+
+        def android(extra):
+            return android_runner.main([
+                "--device", DEVICE, "--script", str(self.script),
+                "--artifact-root", str(self.artifacts), *extra])
+
+        def run_workload(extra):
+            return workload.main([
+                "--device", DEVICE, "--script", str(self.script),
+                "--artifact-root", str(self.artifacts), *extra])
+
+        def bench(extra):
+            with argv("--device", DEVICE, "--app", str(self.app),
+                      "--artifact-root", str(self.artifacts), *extra), \
+                    mock.patch.object(
+                        discard_bench.kernarium, "require_automation_app"):
+                return discard_bench.main()
+
+        def vulkan(extra):
+            with mock.patch.object(vk_cts.sys, "platform", "darwin"):
+                return vk_cts.main([
+                    "--device", DEVICE, "--campaign", self.campaign,
+                    "--artifact-root", str(self.artifacts), *extra])
+
+        def jit_debugger(extra):
+            return debugger.main([
+                "--device", DEVICE, "--bundle-id", "com.example.Orchid",
+                "--process-name", "Orchid", "--log", str(self.log), *extra])
+
+        def audio(extra):
+            with argv("--device", DEVICE, *extra, "launch"):
+                return audio_interrupter.main()
+        return {
+            "ios_device_reports.py": standalone,
+            "run_ios_device_android.py": android,
+            "run_ios_device_workload.py": run_workload,
+            "run_ios_device_discard_bench.py": bench,
+            "run_ios_device_vk_cts.py": vulkan,
+            "ios_jit_debugger.py": jit_debugger,
+            "audio-interrupter.py": audio,
+        }
+
+    def call(self, function, extra=()) -> tuple[object, str]:
+        output = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(output), \
+                    contextlib.redirect_stderr(output):
+                status = function(list(extra))
+        except SystemExit as stop:
+            status = stop.code
+        return status, output.getvalue()
+
+    def test_no_tool_takes_an_abbreviated_option_before_it_counts_or_runs_anything(
+        self
+    ) -> None:
+        # `--m` and its longer prefixes would otherwise select
+        # --move-device-reports, which empties the device's report store.
+        for name, function in self.tools().items():
+            for abbreviation in ("--m", "--mo", "--move", "--move-device",
+                                 "--leave", "--device-reports-d"):
+                with self.subTest(tool=name, option=abbreviation), \
+                        mock.patch.object(reports, "preflight") as count, \
+                        mock.patch.object(reports, "DeviceStore") as store, \
+                        mock.patch.object(subprocess, "run") as run, \
+                        mock.patch.object(subprocess, "Popen") as popen:
+                    status, text = self.call(function, [abbreviation])
+                    self.assertEqual(status, 2, text)
+                    self.assertIn("unrecognized arguments", text)
+                    count.assert_not_called()
+                    store.assert_not_called()
+                    run.assert_not_called()
+                    popen.assert_not_called()
+
+    def test_every_tool_ends_with_the_short_status_and_says_so(self) -> None:
+        for name, function in self.tools().items():
+            if name == "run_ios_device_android.py":
+                continue    # test_android_runner.py runs it through its fakes
+            with self.subTest(tool=name):
+                directory = self.root / name
+                directory.mkdir()
+                self.artifacts = directory / "artifacts"
+                self.log = directory / "log"
+                tools = FakeTools(directory, invent("JetsamEvent", 25))
+                with tools.environment(HOME=str(self.home)):
+                    status, text = self.call(function)
+                self.assertEqual(status, reports.EXIT_REPORTS_SHORT, text)
+                self.assertIn("short of 5 free slots", text)
+                self.assertIn(f"(exit status {reports.EXIT_REPORTS_SHORT})", text)
+                self.assertNotIn("Traceback", text)
+                self.assertEqual(len(tools.held()), 25)
+                self.assertTrue(all(step.startswith("devicectl device info")
+                                    for step in tools.steps()), tools.steps())
+                # Nothing was written: no artifact directory, no log.
+                self.assertFalse(self.artifacts.exists())
+                self.assertFalse(self.log.exists())
+
+    def test_the_status_is_named_once_and_no_tool_defines_a_number_of_its_own(self) -> None:
+        for relative in RUNNERS:
+            with self.subTest(runner=relative):
+                text = (REPOSITORY / relative).read_text(encoding="utf-8")
+                self.assertIn("EXIT_REPORTS_SHORT", text)
+                self.assertIsNone(re.search(r"^EXIT_REPORTS_SHORT\s*=", text, re.M))
+        self.assertEqual(reports.EXIT_REPORTS_SHORT, 10)
+
+    def test_a_refused_run_can_be_run_again_as_it_was(self) -> None:
+        # What a run writes before the count would refuse the same command
+        # the next time (an artifact directory that must not exist yet): the
+        # count comes first, and the same arguments reach it again.
+        stops = {
+            "run_ios_device_workload.py": (workload, "build_payload"),
+            "run_ios_device_discard_bench.py": (
+                discard_bench.ios_device, "install_app"),
+            "run_ios_device_vk_cts.py": (vk_cts, "stage_payload"),
+            "ios_jit_debugger.py": (debugger, "application_pids"),
+        }
+        for name, (module, attribute) in stops.items():
+            function = self.tools()[name]
+            with self.subTest(tool=name):
+                self.artifacts = self.root / name / "artifacts"
+                self.log = self.root / name / "log"
+                counts: list[int] = []
+
+                def count(options, applications, **keywords):
+                    counts.append(1)
+                    if len(counts) == 1:
+                        raise reports.ReportsShort(
+                            "short", reports.ReportSlots({}, {}))
+                with mock.patch.object(reports, "preflight", count), \
+                        mock.patch.object(
+                            ios_device, "device_redactor", return_value=None), \
+                        mock.patch.object(
+                            module, attribute, side_effect=Reached):
+                    status, text = self.call(function)
+                    self.assertEqual(status, reports.EXIT_REPORTS_SHORT, text)
+                    self.assertFalse(self.artifacts.exists())
+                    self.assertFalse(self.log.exists())
+                    with self.assertRaises(Reached):
+                        function([])
+                self.assertEqual(len(counts), 2)
 
 
 # --- every device runner calls the preflight ------------------------------
