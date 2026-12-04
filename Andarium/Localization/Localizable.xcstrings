@@ -12757,7 +12757,7 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Puerto en este dispositivo"
+            "value" : "Puerto local"
           }
         },
         "ja" : {
