@@ -2011,7 +2011,7 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Añadir reenvío de puertos"
+            "value" : "Añadir reenvío"
           }
         },
         "ja" : {
@@ -6502,7 +6502,7 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Eliminar reenvío de puertos"
+            "value" : "Eliminar reenvío"
           }
         },
         "ja" : {
