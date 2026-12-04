@@ -2795,7 +2795,8 @@ class Watch:
         wall = self.clock.time()
         self.alive.touch()
         self.turn_written = wall
-        self.record.update(alive_at=wall, turn_at=wall)
+        self.record.update(alive_at=wall, turn_at=wall,
+                           **self.recovered_end(self.observer.nonce))
 
     def turn(self):
         """The watch is alive: its loop turned, or a wait inside a
@@ -3284,7 +3285,7 @@ class Watch:
         return last_end
 
     def recovered_end(self, nonce):
-        if (self.record.data.get("last_end_host") == nonce
+        if (nonce and self.record.data.get("last_end_host") == nonce
                 and "signal" not in (self.record.data.get("last_end") or {})):
             return {"last_end_host": None, "last_end": None}
         return {}
@@ -3336,8 +3337,8 @@ class Watch:
             if self.stop.is_set():
                 return self.stopped()
         if why:
-            if why == HEARTBEAT_ADVANCED and verdict.get("nonce"):
-                recovered = self.recovered_end(verdict["nonce"])
+            if why == HEARTBEAT_ADVANCED:
+                recovered = self.recovered_end(verdict.get("nonce"))
                 if recovered:
                     self.record.update(**recovered)
             self.say(f"not replacing it: {why}; looking again")

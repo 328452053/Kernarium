@@ -4768,6 +4768,39 @@ class EndEvidenceTests(unittest.TestCase):
         self.assertEqual(end["heartbeat_time"], self.heartbeat["time"])
         self.assertEqual(end["thermal"], 3)
 
+    def test_ordinary_progress_after_an_unreadable_recheck_refreshes_the_next_end(self):
+        self.heartbeat.update(time=10000, thermal=0)
+        watch, bundle = self.fixture("", exited=False)
+        observer = watch.observer
+        observer.on_progress = watch.progress
+        watch.adopt()
+        with (mock.patch.object(automation, "WATCH_RUNNER_WAIT", automation.WATCH_POLL),
+              mock.patch.object(automation, "host_state", side_effect=[self.heartbeat, None])):
+            self.assertIs(watch.replace(self.REASON), automation.AGAIN)
+        self.assertEqual(watch.record.data["last_end"]["heartbeat_time"], 10000)
+        self.assertEqual(watch.record.data["last_end"]["thermal"], 0)
+
+        with (mock.patch.object(automation, "recorded_supervisor", return_value=None),
+              mock.patch.object(automation, "host_state") as read):
+            for beat in (10001, 10002, 10003):
+                self.clock.advance(automation.WATCH_PULL_EVERY)
+                read.return_value = dict(self.heartbeat, time=beat, thermal=3)
+                self.assertIsNone(observer.check())
+                if beat == 10001:
+                    self.assertEqual(watch.record.data["last_end"]["heartbeat_time"], 10000)
+            self.assertTrue(watch.adopted)
+            self.assertFalse(observer.switched)
+
+            with observer.scan.path.open("a") as log:
+                log.write(self.TIMEOUT + self.EXIT)
+            for _ in range(automation.WATCH_DEAD_PULLS):
+                self.clock.advance(automation.WATCH_GONE_AGE)
+                reason = observer.check()
+            self.assertIsNotNone(reason)
+            code, end, _ = self.replace(watch, bundle)
+        self.assertEqual(code, automation.EXIT_NEEDS_APPROVAL)
+        self.assertEqual((end["heartbeat_time"], end["thermal"]), (10003, 3))
+
     def test_an_unconfirmed_verdict_leaves_the_previous_end(self):
         watch, _ = self.fixture(self.TIMEOUT)
         watch.record.update(last_end={"reason": "an earlier end"})
