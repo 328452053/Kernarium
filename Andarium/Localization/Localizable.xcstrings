@@ -15371,6 +15371,12 @@
             "value" : "A phone number, or a name of up to %lld letters A–Z, digits, spaces and common symbols. Some symbols, such as €, count as two."
           }
         },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Un número de teléfono o un nombre de hasta %lld caracteres con letras A–Z, dígitos, espacios y símbolos comunes. Algunos símbolos, como €, cuentan como dos."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -15397,6 +15403,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Shorten the name, or use only letters A–Z, digits, spaces and common symbols."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Acorta el nombre o usa solo letras A–Z, dígitos, espacios y símbolos comunes."
           }
         },
         "ja" : {
