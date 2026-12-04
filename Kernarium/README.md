@@ -318,7 +318,9 @@ Xcode or `scripts/run-ios-simulator-tests.sh`
 
 The iPad automation watch gives a pending runner relaunch time to report its
 outcome and keeps the host if its heartbeat resumes. Its status reports the
-automation host's thermal state when the heartbeat supplies it.
+automation host's thermal state and records the last heartbeat and available
+runner diagnostics when a host ends. The last heartbeat cannot show a thermal
+change at kill time.
 
 Script options live in each script's `--help` or header. Two non-obvious rules:
 `package-ios-frameworks.sh` overwrites one shared output directory, so re-run

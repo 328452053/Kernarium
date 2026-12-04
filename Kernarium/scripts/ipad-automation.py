@@ -227,6 +227,7 @@ reports-short and ends with it, starting nothing again.
 
 import argparse
 import contextlib
+import datetime
 import errno
 import faulthandler
 import fcntl
@@ -430,10 +431,19 @@ CORE_DEVICE_DOMAIN = "Domain: com.apple.dt.CoreDeviceError"
 CONNECTION_LOST_CODE = "3"
 # The time at the start of a line xcodebuild or the runner prints.
 LOG_TIME = re.compile(r"^\d{4}-\d\d-\d\d (\d\d:\d\d:\d\d)\.\d+")
+RUNNER_LOG_LINE = re.compile(
+    r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+(?:[+-]\d{4})?) "
+    r"KernariumAutomation-Runner\[(\d+):\d+\]")
+TEST_START_TIME = re.compile(
+    r"Start Test at (\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d"
+    r"(?:\.\d+)?(?: ?(?:[+-]\d\d:?\d\d|Z))?)")
+TEST_ELAPSED = re.compile(r"^\s*t =\s*(\d+(?:\.\d+)?)s\s")
+RUNNER_CRASH = re.compile(r"Test crashed with signal ([a-z]+)\.")
 # Why a verdict no longer stands when the watch checks it under the launch
 # lock; these two are gaps in what the watch has seen of the host.
 UNREADABLE_NOW = "the heartbeat cannot be read now"
 OTHER_HOST_NOW = "the heartbeat is another host's now"
+HEARTBEAT_ADVANCED = "the heartbeat advanced"
 # The watch record's states: the first three while the watch runs, the others
 # when it has ended.
 WATCHING, RESTARTING, STARTING = "watching", "restarting", "starting"
@@ -481,6 +491,7 @@ BUNDLE_PROCESSES = {"com.imxieyi.Kernarium": "Kernarium",
                     "com.imxieyi.andarium": "Andarium"}
 # The host operations that start an application on the device.
 STARTING_COMMANDS = ("launch", "activate")
+APPROVAL_GUARDED_COMMANDS = (*STARTING_COMMANDS, "tap")
 
 # XCTest types a key from the character it produces. On a device it delivers
 # nothing for the characters of XCUIKeyboardKey.return ("\r"), .delete
@@ -514,6 +525,11 @@ ORIENTATIONS = ("portrait", "portraitUpsideDown", "landscapeLeft", "landscapeRig
 
 class NoHost(Exception):
     pass
+
+
+class ApprovalRequired(Exception):
+    def __init__(self, reason):
+        super().__init__(f"{reason}: stop and report; the owner restarts the host")
 
 
 def log(message):
@@ -1230,6 +1246,12 @@ def forget_approval_failure(options):
             state=STOPPED, detail="cleared by a `start` that served")
 
 
+def require_command_approval(options):
+    if (ApprovalLatch(options).read()
+            or read_watch_record(options).get("state") == NEEDS_APPROVAL):
+        raise ApprovalRequired("automation host needs approval")
+
+
 def watch_summary(options):
     """What `status` says of the watch."""
     pid = watcher_pid(options)
@@ -1258,6 +1280,10 @@ def watch_summary(options):
         for key in ("detail", "restarts", "last_end", "last_stuck"):
             if record.get(key) not in (None, ""):
                 summary[key] = record[key]
+        if "last_end" in summary:
+            summary["last_end_thermal_note"] = (
+                "The last heartbeat cannot show a thermal change at kill time.")
+            summary["last_runner_time_note"] = "Time of the last XCTest activity."
         if record.get("reexecs"):
             summary["reexecs"] = record["reexecs"]
         if record.get("since"):
@@ -1520,7 +1546,13 @@ def send(options, command, timeout, clock=None):
     the sender is told the host is gone (status 3), as for any dead host.
     Every reply is recorded as the host's last answer (see `record_answer`)."""
     clock = clock or CLOCK
+    guarded = (command["op"] in APPROVAL_GUARDED_COMMANDS
+               or options.command in APPROVAL_GUARDED_COMMANDS)
+    if guarded:
+        require_command_approval(options)
     wait_for_replacement(options, clock)
+    if guarded:
+        require_command_approval(options)
     ident = f"{time.time_ns():020d}-{uuid.uuid4().hex[:8]}"
     command = dict(command, bundle=command.get("bundle") or options.bundle)
     deadline = clock.monotonic() + timeout + 30
@@ -1530,6 +1562,8 @@ def send(options, command, timeout, clock=None):
 
     sent_to = host_state(options, remaining())
     host = sent_to.get("nonce") if sent_to else None
+    if guarded and host is None:
+        raise NoHost("the host's heartbeat cannot be read; nothing was sent")
     with Inflight(options, ident, timeout + 30), \
             tempfile.TemporaryDirectory() as scratch:
         scratch = pathlib.Path(scratch)
@@ -1537,7 +1571,27 @@ def send(options, command, timeout, clock=None):
         marker = scratch / f"{ident}.ready"
         body.write_text(json.dumps(command))
         marker.write_text("")
-        push(options, [body, marker], f"{CHANNEL}/inbox")
+        if guarded:
+            # Serialize publication with a watch replacement or an owner start.
+            try:
+                with LaunchLock(options, lambda: clock.monotonic() >= deadline):
+                    require_command_approval(options)
+                    if clock.monotonic() >= deadline:
+                        raise NoHost("the command's deadline passed before publication")
+                    record = local_record(options)
+                    watch = read_watch_record(options)
+                    if (record.get("nonce") not in (None, host)
+                            and not serving_adopted_host(record, watch, sent_to)):
+                        raise ApprovalRequired("the recorded host has yet to serve")
+                    pending = watch.get("pending")
+                    if isinstance(pending, dict) and pending.get("nonce") == host:
+                        raise NoHost("the watch has not confirmed its replacement serves; "
+                                     "nothing was sent")
+                    push(options, [body, marker], f"{CHANNEL}/inbox", remaining())
+            except LaunchRefused as error:
+                raise NoHost(str(error)) from error
+        else:
+            push(options, [body, marker], f"{CHANNEL}/inbox")
         result = scratch / "result.json"
         next_check = clock.monotonic() + SEND_LIVENESS_EVERY
         while clock.monotonic() < deadline:
@@ -1592,6 +1646,11 @@ def command_status(options):
         summary["xcodebuild_log"] = record.get("log")
         summary["result_bundle"] = record.get("result_bundle")
         summary["supervisor_running"] = recorded_supervisor(record) is not None
+        summary["serving_recorded_host"] = (
+            summary["serving"] and state.get("nonce") == record.get("nonce")
+            and bool(record.get("nonce")))
+        summary["serving_adopted_host"] = serving_adopted_host(
+            record, read_watch_record(options), state)
     summary["watch"] = watch_summary(options)
     print(json.dumps(summary, indent=2))
     return 0 if reason is None else EXIT_NO_HOST
@@ -1886,6 +1945,15 @@ def host_unsettled(record, default_wait):
     return time.time() < record.get("started", 0) + wait + WATCH_RUNNER_WAIT
 
 
+def serving_adopted_host(record, watch, heartbeat):
+    """A watch can follow a host started from another state directory."""
+    return (watch.get("state") == WATCHING and bool(watch.get("host"))
+            and liveness(heartbeat) is None
+            and heartbeat.get("nonce") == watch["host"]
+            and record.get("nonce") != watch["host"]
+            and not host_unsettled(record, 240))
+
+
 def launch_conflict(options):
     """Why `start` must not launch a host now, or None."""
     if watcher_pid(options) is not None:
@@ -2164,6 +2232,10 @@ class LogScan:
         # When each runner came up ("HH:MM:SS", or "" when the line has no
         # time), in order.
         self.runner_times = []
+        self.first_runner_pid = None
+        self.runner_log_time = None
+        self.test_start_time = None
+        self.test_activity_time = None
         # What the log shows of each runner after the first, in order:
         # "pending" (it came up and nothing more), "restarted" (xcodebuild's
         # restart notice), "initialized" (and the totals of a run of no tests)
@@ -2172,6 +2244,7 @@ class LogScan:
         # The first runner's test that serves started: it initialized.
         self.test_started = False
         self.approval_failure = None
+        self.relaunch_approval_cause = None
         # What the approval failure says went wrong, for the record.
         self.approval_cause = None
         self.init_failure = None
@@ -2220,6 +2293,13 @@ class LogScan:
 
     def take(self, line):
         self.take_launch_error(line)
+        runner = RUNNER_LOG_LINE.match(line)
+        if runner and self.runner_up == 0:
+            self.first_runner_pid = runner[2]
+        if runner and runner[2] == self.first_runner_pid:
+            self.runner_log_time = runner[1]
+        if self.test_started and self.runner_up == 1:
+            self.take_test_activity(line)
         if line.endswith(RUNNER_UP_LINE):
             self.runner_up += 1
             stamp = LOG_TIME.match(line)
@@ -2251,6 +2331,8 @@ class LogScan:
                 else:
                     self.approval_cause = ("the approval prompt was not "
                                            "answered in time")
+                if self.relaunches and (not cancelled or cancelled.group(1) == "4"):
+                    self.relaunch_approval_cause = self.approval_cause
             else:
                 self.init_failure = failure
         if line.startswith(EXIT_STATUS_LINE):
@@ -2258,9 +2340,61 @@ class LogScan:
         elif line.startswith("ipad-automation:"):
             self.note = line[:200]
 
+    def take_test_activity(self, line):
+        # XCTest omits the PID and the wall time on its serving test's t= lines.
+        anchor = TEST_START_TIME.search(line) if self.test_start_time is None else None
+        elapsed = TEST_ELAPSED.match(line)
+        try:
+            if anchor:
+                self.test_start_time = datetime.datetime.fromisoformat(
+                    anchor[1].replace(" +", "+").replace(" -", "-"))
+            if self.test_start_time is not None and elapsed:
+                when = self.test_start_time + datetime.timedelta(seconds=float(elapsed[1]))
+                self.test_activity_time = when.isoformat(sep=" ", timespec="milliseconds")
+        except (ValueError, OverflowError):
+            pass
+
+    @property
+    def last_runner_time(self):
+        return self.test_activity_time or self.runner_log_time
+
     def lost_connection_text(self):
         return (f"the device connection was lost at {self.connection_lost} "
                 f"(CoreDevice error {CONNECTION_LOST_CODE})")
+
+    def runner_signal(self, result_bundle=None):
+        """Reads XCTest's failure summary for the serving test after the
+        run ends. xcodebuild's own exit status says nothing about that signal."""
+        if not self.path:
+            return None
+        # launch_host gives the log and result bundle the same stem.
+        bundle = (pathlib.Path(result_bundle) if result_bundle else
+                  pathlib.Path(self.path).with_suffix(".xcresult"))
+        if not bundle.is_dir():
+            return None
+        try:
+            result = subprocess.run(
+                ["xcrun", "xcresulttool", "get", "test-results", "summary",
+                 "--path", str(bundle)],
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL, timeout=5, check=True)
+            summary = json.loads(result.stdout)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return None
+        failures = summary.get("testFailures") if isinstance(summary, dict) else None
+        if not isinstance(failures, list):
+            return None
+        for failure in failures:
+            if (isinstance(failure, dict)
+                    and (f"{failure.get('targetName')}/"
+                         f"{failure.get('testIdentifierString')}") == TEST + "()"
+                    and isinstance(failure.get("failureText"), str)):
+                match = RUNNER_CRASH.fullmatch(failure["failureText"])
+                if match:
+                    name = "SIG" + match[1].upper()
+                    if name in signal.Signals.__members__:
+                        return name
+        return None
 
     def describe(self):
         """Why the host's run ended, as far as its log says."""
@@ -2661,7 +2795,8 @@ class Watch:
         wall = self.clock.time()
         self.alive.touch()
         self.turn_written = wall
-        self.record.update(alive_at=wall, turn_at=wall)
+        self.record.update(alive_at=wall, turn_at=wall,
+                           **self.recovered_end(self.observer.nonce))
 
     def turn(self):
         """The watch is alive: its loop turned, or a wait inside a
@@ -2807,8 +2942,15 @@ class Watch:
         scan = LogScan(record.get("log"))
         scan.read()
         if scan.approval_failure:
-            self.latch.set("observed", record["nonce"], record.get("log"),
-                           scan.describe())
+            try:
+                with LaunchLock(self.options, self.waiting):
+                    if local_record(self.options).get("nonce") == record["nonce"]:
+                        self.latch.set("observed", record["nonce"], record.get("log"),
+                                       scan.describe())
+            except LaunchRefused:
+                # A launch owns the transition. Its outcome is checked when
+                # the observer can identify the current host.
+                return
 
     def adopt(self):
         """The host the observer follows serves (its beat advanced): it is
@@ -2837,7 +2979,7 @@ class Watch:
         self.turn_written = now
         self.record.update(state=WATCHING, detail="adopted a serving host",
                            host=nonce, pending=None, alive_at=now,
-                           turn_at=now, **counted)
+                           turn_at=now, **counted, **self.recovered_end(nonce))
 
     def note_pending(self, nonce, log_path, replacement):
         """Recorded before the host starts: a watch that ends in between
@@ -2873,7 +3015,9 @@ class Watch:
             if not state.get("finished"):
                 return "the host does not say it finished now"
         elif state.get("time", 0) != verdict["beat"]:
-            return "the heartbeat advanced"
+            return HEARTBEAT_ADVANCED
+        verdict["last_heartbeat"] = {"thermal": state.get("thermal"),
+                                     "heartbeat_time": state.get("time")}
         return None
 
     def approval_scans(self, verdict):
@@ -2932,8 +3076,7 @@ class Watch:
         options = self.options
         verdict = dict(self.observer.verdict or {})
         self.say(f"the host stopped serving: {reason}")
-        self.record.update(state=RESTARTING, detail=reason,
-                           last_end={"reason": reason, "time": self.clock.time()})
+        self.record.update(state=RESTARTING, detail=reason)
         detail = ""
         expected = None
         # The hosts this watch ended: what the device's heartbeat may name
@@ -3130,6 +3273,39 @@ class Watch:
                 return self.give_up(CANNOT_START, str(refusal), EXIT_WATCH_GAVE_UP)
             return ("retry", str(refusal))
 
+    def record_host_end(self, verdict):
+        nonce = verdict["nonce"]
+        last_end = self.record.data.get("last_end")
+        if self.record.data.get("last_end_host") == nonce and last_end:
+            return last_end
+        last_end = {"reason": reason_of(verdict), "time": self.clock.time(),
+                    "time_clock": "Mac wall clock", **verdict["last_heartbeat"],
+                    "heartbeat_time_clock": "device wall clock"}
+        self.record.update(last_end_host=nonce, last_end=last_end)
+        return last_end
+
+    def recovered_end(self, nonce):
+        if (nonce and self.record.data.get("last_end_host") == nonce
+                and "signal" not in (self.record.data.get("last_end") or {})):
+            return {"last_end_host": None, "last_end": None}
+        return {}
+
+    def enrich_host_end(self, last_end, scan, end_signal):
+        fields = dict(last_end)
+        fields["signal"] = end_signal or fields.get("signal")
+        fields.setdefault("last_runner_time", None)
+        if scan.last_runner_time:
+            fields.update(last_runner_time=scan.last_runner_time,
+                          last_runner_time_clock="XCTest log wall clock")
+        if scan.connection_lost:
+            fields["classification"] = "device connection lost"
+            fields.pop("approval_cause", None)
+        elif end_signal == "SIGKILL" and scan.relaunch_approval_cause:
+            fields["classification"] = "runner killed, relaunch needed approval"
+            fields["approval_cause"] = scan.relaunch_approval_cause
+        if fields != last_end:
+            self.record.update(last_end=fields)
+
     def transition(self, verdict):
         """Under the launch lock: retires the dead host and makes the first
         start; what `start_attempt` returns, or what `replace` returns."""
@@ -3146,13 +3322,25 @@ class Watch:
         why = (self.recheck(verdict, timeout=WATCH_READ_WAIT)
                if checked_runner is not None else self.recheck(verdict))
         if not why:
+            last_end = self.record_host_end(verdict)
+            record = local_record(options)
+            bundle = (record.get("result_bundle")
+                      if record.get("nonce") == verdict["nonce"] else None)
             if self.latch.read():
+                scan.read()
+                if scan.exit_status:
+                    with self.quiet(WATCH_END_QUIET):
+                        self.enrich_host_end(last_end, scan, scan.runner_signal(bundle))
                 return self.refuse_after_approval_failure()
             scans = self.approval_scans(verdict)
             why, risk = self.settle_relaunch(verdict, scans, checked_runner)
             if self.stop.is_set():
                 return self.stopped()
         if why:
+            if why == HEARTBEAT_ADVANCED:
+                recovered = self.recovered_end(verdict.get("nonce"))
+                if recovered:
+                    self.record.update(**recovered)
             self.say(f"not replacing it: {why}; looking again")
             observer.reset(forget=why in (UNREADABLE_NOW, OTHER_HOST_NOW))
             return AGAIN
@@ -3169,10 +3357,12 @@ class Watch:
         remainder = []
         with self.quiet(WATCH_END_QUIET):
             status = self.end_all(verdict, remainder)
+            end_signal = scan.runner_signal(bundle) if status == ENDED else None
         # What the ended processes printed last counts.
         after = self.approval_risk(scans)
         if after and (not risk or after[0] != risk[0]):
             self.latch.set(after[0], after[1], after[3], after[2])
+        self.enrich_host_end(last_end, scan, end_signal)
         if status != ENDED:
             pids = ", ".join(f"{pid} ({command[:120]})" for pid, command in remainder)
             return self.give_up(
@@ -3334,19 +3524,21 @@ class Watch:
         up, or whose test started, is no risk; one of those that ended with the
         device's connection lost or unreadable ("unreadable": a read of its
         heartbeat failed while it started) is told so as ("retry", why)."""
-        scan.read()
-        scans = [(launch.nonce, scan, False)]
-        risk = self.approval_risk(scans)
-        if risk:
-            self.latch.set(risk[0], risk[1], launch.log_path, risk[2])
         remainder = []
-        with self.quiet(WATCH_END_QUIET):
-            status = end_host(local_record(self.options), launch.process,
-                              remainder=remainder,
-                              directory=state_dir(self.options))
-        after = self.approval_risk(scans)
-        if after and (not risk or after[0] != risk[0]):
-            self.latch.set(after[0], after[1], launch.log_path, after[2])
+        # A sender checks the latch and publishes under the same lock. Keep
+        # it held through both the initial and the final scan of the launch.
+        with LaunchLock(self.options, self.turn):
+            scans = [(launch.nonce, scan, False)]
+            risk = self.approval_risk(scans)
+            if risk:
+                self.latch.set(risk[0], risk[1], launch.log_path, risk[2])
+            with self.quiet(WATCH_END_QUIET):
+                status = end_host(local_record(self.options), launch.process,
+                                  remainder=remainder,
+                                  directory=state_dir(self.options))
+            after = self.approval_risk(scans)
+            if after and (not risk or after[0] != risk[0]):
+                self.latch.set(after[0], after[1], launch.log_path, after[2])
         if status != ENDED:
             pids = ", ".join(f"{pid} ({command[:120]})" for pid, command in remainder)
             return ("remainder", f"what is left of the host that was starting is "
@@ -4004,6 +4196,8 @@ def activation_keeps_phone_silent(options):
 
 def run_op(options):
     op = options.command
+    if op in APPROVAL_GUARDED_COMMANDS:
+        require_command_approval(options)
     try:
         command = build_command(options)
     except ValueError as error:
@@ -4205,6 +4399,9 @@ def main(argv):
     except NoHost as error:
         log(str(error))
         return EXIT_NO_HOST
+    except ApprovalRequired as error:
+        log(str(error))
+        return EXIT_NEEDS_APPROVAL
 
 
 if __name__ == "__main__":
