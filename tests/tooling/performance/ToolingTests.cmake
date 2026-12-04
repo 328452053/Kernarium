@@ -33,6 +33,14 @@ uml_add_tooling_test(
     TIMEOUT 30)
 
 uml_add_tooling_test(
+    NAME x86-guest-sample-symbolization
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/performance/symbolize_x86_guest_samples_tests.py
+    WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+    LABELS performance
+    TIMEOUT 60)
+
+uml_add_tooling_test(
     NAME gadget-cache-census-analysis
     COMMAND ${Python3_EXECUTABLE} -B
         ${PROJECT_SOURCE_DIR}/tests/tooling/performance/gadget_cache_census_tests.py

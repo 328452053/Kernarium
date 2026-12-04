@@ -27,8 +27,9 @@ A guest learns CPU features from EL0 `MRS` identification registers and
 [`darwin/cpu/arm64/id_registers.hpp`](../darwin/cpu/arm64/id_registers.hpp) and
 pinned by `arm64-advertised-features`. Host-dependent controls (`FEAT_AFP`,
 `FEAT_RPRES`, `FEAT_ECV`, `FEAT_JSCVT`) are advertised only where the host
-implements them (`darwin/cpu/arm64/floating_controls.hpp`); `FEAT_CSSC` and
-`FEAT_MOPS` (option B, `darwin/cpu/arm64/detail/memory_copy_set.hpp`) are
+implements them (`darwin/cpu/arm64/floating_controls.hpp`); `FEAT_CSSC`,
+`FEAT_MOPS` (option B, `darwin/cpu/arm64/detail/memory_copy_set.hpp`) and
+`FEAT_HBC` (`BC.cond` is `B.cond` in both engines; its hint has no effect) are
 always advertised. Physical counters (`CNTPCT_EL0`, `CNTPCTSS_EL0`) are
 UNDEFINED everywhere. Both engines always advertise `FEAT_HBC` and
 execute `BC.cond` as `B.cond`.

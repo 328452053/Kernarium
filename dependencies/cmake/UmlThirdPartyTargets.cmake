@@ -33,6 +33,36 @@ function(_uml_import_static_dependency name archive)
     endif()
 endfunction()
 
+# _uml_import_fexcore_targets(<lib dir> <include dir>)
+# Imports FEXCore and the libraries it is built with, from a prefix that holds
+# UML::ThirdPartyCephes128: the macOS prefix, and the iOS device x86 prefix.
+# FEXCore's public headers change layout with the definitions below, which the
+# prefix compiled it with. The embedder installs FEXCore's executable-memory
+# hooks; libJemallocDummy supplies FEXCore's allocator entry points over the C
+# library's.
+function(_uml_import_fexcore_targets lib include)
+    _uml_import_static_dependency(fmt "${lib}/libfmt.a"
+        ALIAS UML::ThirdPartyFmt
+        INCLUDES "${include}")
+
+    _uml_import_static_dependency(xxhash "${lib}/libxxhash.a"
+        ALIAS UML::ThirdPartyXxHash
+        INCLUDES "${include}")
+
+    _uml_import_static_dependency(fexcore "${lib}/libFEXCore.a"
+        ALIAS UML::ThirdPartyFEXCore
+        INCLUDES "${include}"
+        DEFINITIONS
+            ARCHITECTURE_arm64=1
+            FEX_DISABLE_TELEMETRY=1
+        LINKS
+            "${lib}/libFEXCore_Base.a"
+            "${lib}/libJemallocDummy.a"
+            UML::ThirdPartyFmt
+            UML::ThirdPartyXxHash
+            UML::ThirdPartyCephes128)
+endfunction()
+
 function(uml_define_third_party_targets prefix)
     uml_find_sdk_library(_uml_sdk_math m)
     uml_find_sdk_library(_uml_sdk_resolver resolv)
@@ -112,28 +142,5 @@ function(uml_define_third_party_targets prefix)
         INCLUDES "${_include}"
         LINKS UML::ThirdPartySoftFloat)
 
-    _uml_import_static_dependency(fmt "${_lib}/libfmt.a"
-        ALIAS UML::ThirdPartyFmt
-        INCLUDES "${_include}")
-
-    _uml_import_static_dependency(xxhash "${_lib}/libxxhash.a"
-        ALIAS UML::ThirdPartyXxHash
-        INCLUDES "${_include}")
-
-    # FEXCore for the macOS-only x86-64 JIT. Its public headers change layout
-    # with these definitions, which the prefix compiled it with. The embedder
-    # installs FEXCore's executable-memory hooks; libJemallocDummy supplies
-    # FEXCore's allocator entry points over the C library's.
-    _uml_import_static_dependency(fexcore "${_lib}/libFEXCore.a"
-        ALIAS UML::ThirdPartyFEXCore
-        INCLUDES "${_include}"
-        DEFINITIONS
-            ARCHITECTURE_arm64=1
-            FEX_DISABLE_TELEMETRY=1
-        LINKS
-            "${_lib}/libFEXCore_Base.a"
-            "${_lib}/libJemallocDummy.a"
-            UML::ThirdPartyFmt
-            UML::ThirdPartyXxHash
-            UML::ThirdPartyCephes128)
+    _uml_import_fexcore_targets("${_lib}" "${_include}")
 endfunction()

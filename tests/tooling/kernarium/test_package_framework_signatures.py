@@ -37,13 +37,19 @@ COPIED = (
     "scripts/check-host-name.py",
     "scripts/check-no-aot-diagnostics.py",
     "scripts/check-no-fexcore.py",
+    "scripts/check-no-x86-engine.py",
     "scripts/check-privacy-manifests.py",
+    "scripts/check-runtime-api-version.py",
     "scripts/check-software-renderer.py",
+    "scripts/ios_runtime_framework.py",
     "Andarium/scripts/check-release-archive.py",
 )
 HEADERS = ("darwin/platform/host_battery.hpp", "darwin/platform/video_encoder.hpp",
            "darwin/platform/video_decoder.hpp")
 RUNTIME = "KRuntime_Android_6_18_4K"
+# The runtime API version of the fixture's header, of the stamp its runtime carries and of the bundle
+# version of every fixture framework (scripts/check-runtime-api-version.py reads all three).
+API_VERSION = 1
 AOT = "UmlArm64Aot"
 # The setting a Simulator runtime's host code names and a device runtime's must not.
 AUDIO_SETTING = "KERNARIUM_AUDIO_OUTPUT"
@@ -130,6 +136,9 @@ class Fixture:
         for header in HEADERS:
             (self.checkout / header).parent.mkdir(parents=True, exist_ok=True)
             (self.checkout / header).write_text("// fixture header\n")
+        runtime_header = self.checkout / "Kernarium/Runtime/KernariumRuntime.h"
+        runtime_header.parent.mkdir(parents=True, exist_ok=True)
+        runtime_header.write_text(f"#define KERNARIUM_RUNTIME_API_VERSION {API_VERSION}U\n")
         # The GPU prefixes' verification and the encoder archive's build are other tools' work.
         verifier = self.checkout / "dependencies/build-apple-gpu.sh"
         verifier.write_text("#!/bin/sh\nexit 0\n")
@@ -180,7 +189,8 @@ class Fixture:
                      "-install_name", f"@rpath/{name}.framework/{name}", *flags)
         (bundle / "Info.plist").write_bytes(plistlib.dumps({
             "CFBundleIdentifier": f"test.{name}", "CFBundleExecutable": name, "CFBundleName": name,
-            "CFBundlePackageType": "FMWK", "CFBundleShortVersionString": "1.0", "CFBundleVersion": "1",
+            "CFBundlePackageType": "FMWK", "CFBundleShortVersionString": "1.0",
+            "CFBundleVersion": str(API_VERSION),
             "MinimumOSVersion": "17.0",
         }))
         return bundle
@@ -238,6 +248,7 @@ class Fixture:
             "extern int uml_aot_entry(void);\n"
             f"{declarations}"
             "__attribute__((used)) static int __uml_kernel_symbols = 1;\n"
+            f'__attribute__((used)) const char runtime_api_stamp[] = "kernarium-runtime-api-version={API_VERSION}U";\n'
             f"{setting}int runtime(void) {{ return {calls}; }}\n",
             "-Wl,-rpath,@loader_path/..", "-x", "none", aot / AOT, *loaded)
         self.make_symbols(runtime, runtime_directory / f"{RUNTIME}.framework.dSYM")

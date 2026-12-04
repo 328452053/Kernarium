@@ -3,7 +3,10 @@
 
 #if DARWIN_UML_X86_64_JIT
 
+#include "runtime/execution_engine.hpp"
 #include "cpu/x86_64/jit/fex_engine.hpp"
+#include "cpu/x86_64/jit/jit_cache_geometry.hpp"
+#include "cpu/x86_64/jit/jit_memory_preparation.hpp"
 #include "platform/apple/host_features.hpp"
 #include "runtime/x86_jit_sync.hpp"
 #include "runtime/x86_runtime_support.hpp"
@@ -26,13 +29,105 @@ void X86JitEngineDeleter::operator()(
 	x86_64::jit::FexEngine *engine) const noexcept
 {
 	delete engine;
+	/* The place the engine held in the region's capacity. */
+	x86_64::jit::release_jit_executor();
 }
 
 bool x86_jit_available() noexcept
 {
-	static const bool available = x86_64::jit::fex_engine_available(
+	/* Only what the host is stays decided: the executable memory (and, on
+	 * an iOS device, the budget its engines' sizes come from) appears when
+	 * a debugger prepares it, so a question asked before that must not be
+	 * the answer for the rest of the process. */
+	static const bool host_supported = x86_64::jit::fex_engine_host_supported(
 		::uml::platform::apple::probed_host_capabilities());
-	return available;
+	return host_supported && x86_64::jit::jit_memory_ready();
+}
+
+bool x86_jit_available_on(
+	const ::uml::platform::HostCapabilities &host) noexcept
+{
+	return x86_64::jit::fex_engine_host_supported(host) &&
+		x86_64::jit::jit_memory_ready();
+}
+
+#if DARWIN_UML_X86_64_USERSPACE_ONLY
+std::size_t x86_jit_preparation_region_bytes(std::size_t budget,
+	unsigned executors, std::size_t per_executor_bytes) noexcept
+{
+	return x86_64::jit::jit_memory_region_bytes(
+		budget, executors, per_executor_bytes);
+}
+#endif
+
+::uml::cpu::JitMemoryStatus x86_jit_prepare_memory(std::size_t total_bytes,
+	unsigned executors, std::size_t per_executor_bytes) noexcept
+{
+	return x86_jit_prepare_memory_on(
+		::uml::platform::apple::probed_host_capabilities(), total_bytes,
+		executors, per_executor_bytes);
+}
+
+::uml::cpu::JitMemoryStatus x86_jit_prepare_memory_on(
+	const ::uml::platform::HostCapabilities &host, std::size_t total_bytes,
+	unsigned executors, std::size_t per_executor_bytes) noexcept
+{
+	/* Before a region is blessed: a host the engine cannot run on has no use
+	 * for one, and a preparation that answered ready for it would be a JIT
+	 * the run then refuses. */
+	if (!x86_64::jit::fex_engine_host_supported(host))
+		return ::uml::cpu::JitMemoryStatus::unsupported;
+	return x86_64::jit::prepare_jit_memory(
+		total_bytes, executors, per_executor_bytes);
+}
+
+bool x86_jit_memory_prepared_for(std::size_t total_bytes, unsigned executors,
+	std::size_t per_executor_bytes) noexcept
+{
+	return x86_jit_memory_prepared_for_on(
+		::uml::platform::apple::probed_host_capabilities(), total_bytes,
+		executors, per_executor_bytes);
+}
+
+bool x86_jit_memory_prepared_for_on(
+	const ::uml::platform::HostCapabilities &host, std::size_t total_bytes,
+	unsigned executors, std::size_t per_executor_bytes) noexcept
+{
+	return x86_64::jit::fex_engine_host_supported(host) &&
+		x86_64::jit::jit_memory_prepared_for(
+			total_bytes, executors, per_executor_bytes);
+}
+
+bool x86_jit_set_cache_budget(std::size_t total_bytes, unsigned executors,
+	std::size_t per_executor_bytes) noexcept
+{
+	return x86_64::jit::set_jit_cache_budget(
+		total_bytes, executors, per_executor_bytes);
+}
+
+X86JitEngineStatus x86_jit_ensure_engine(X86JitEngine &engine) noexcept
+{
+	if (engine)
+		return X86JitEngineStatus::ready;
+	if (!x86_jit_available())
+		return X86JitEngineStatus::unavailable;
+	/* An iOS device's engines share one region that was prepared for the
+	 * budget's executors, so a vCPU beyond them has no room. */
+	if (!x86_64::jit::acquire_jit_executor())
+		return X86JitEngineStatus::no_room;
+	/* The sizes of a debugger-prepared region's engines are its budget's
+	 * geometry; the macOS engine keeps FEXCore's own. */
+	x86_64::jit::FexEngineOptions options;
+	if (const auto geometry = x86_64::jit::published_jit_cache_geometry())
+		options = x86_64::jit::engine_options_for(*geometry);
+	options.generation_live = &x86_generation_live;
+	engine.reset(new (std::nothrow) x86_64::jit::FexEngine(
+		::uml::platform::apple::probed_host_capabilities(), options));
+	if (!engine) {
+		x86_64::jit::release_jit_executor();
+		return X86JitEngineStatus::out_of_memory;
+	}
+	return X86JitEngineStatus::ready;
 }
 
 X86RunResult run_x86_jit(x86_64::CpuState &cpu, StaticGuestMemory &memory,
@@ -43,17 +138,20 @@ X86RunResult run_x86_jit(x86_64::CpuState &cpu, StaticGuestMemory &memory,
 	X86RunResult run{};
 	auto &result = run.execution;
 	result.reason = ::uml::cpu::ExitReason::fatal;
-	if (!x86_jit_available()) {
+	switch (x86_jit_ensure_engine(engine)) {
+	case X86JitEngineStatus::ready:
+		break;
+	case X86JitEngineStatus::unavailable:
 		std::fputs("Darwin x86 runtime: this host cannot run the "
 			"x86-64 JIT\n", stderr);
 		return run;
-	}
-	if (!engine) {
-		engine.reset(new (std::nothrow) x86_64::jit::FexEngine(
-			::uml::platform::apple::probed_host_capabilities(),
-			{.generation_live = &x86_generation_live}));
-		if (!engine)
-			return run;
+	case X86JitEngineStatus::no_room:
+		std::fputs("Darwin x86 runtime: the executable memory the "
+			"x86-64 JIT was prepared with holds no more engines\n",
+			stderr);
+		return run;
+	case X86JitEngineStatus::out_of_memory:
+		return run;
 	}
 	X86StaticExecutionScope execution{generation, cpu.rip};
 	if (!execution.entered())

@@ -6,6 +6,7 @@ from __future__ import annotations
 __import__("sys").dont_write_bytecode = True
 
 from contextlib import contextmanager
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -803,6 +804,8 @@ class GuestRuntimeImporterTests(unittest.TestCase):
                     "artifact": importer.ARTIFACT,
                     "architecture": {"debian": "amd64"},
                     "mesa": {"portability_driver": False, "files": []},
+                    "protocol": {"base_commit": "c" * 40},
+                    "vulkan_headers": {"base_commit": "a" * 40, "base_tree": "b" * 40},
                     "vulkan_loader": {
                         "runtime": {
                             "path": "/usr/lib/x86_64-linux-gnu/libvulkan_virtio.so",
@@ -844,6 +847,33 @@ class GuestRuntimeImporterTests(unittest.TestCase):
             receipt.write_text(json.dumps(value), encoding="utf-8")
             with self.assertRaisesRegex(importer.RuntimeImportError, "portability driver"):
                 importer.install(source, receipt, target, "amd64")
+
+    def test_the_installed_record_names_the_headers_the_receipt_names(self) -> None:
+        """The headers the runtime was built against are part of what the image records, not only the loader's."""
+        with tempfile.TemporaryDirectory() as temporary:
+            source, receipt, target = self.fixture(Path(temporary))
+            value = json.loads(receipt.read_text(encoding="utf-8"))
+            value["vulkan_loader"]["runtime"]["sha256"] = hashlib.sha256(b"driver").hexdigest()
+            receipt.write_text(json.dumps(value), encoding="utf-8")
+            done = subprocess.CompletedProcess([], 0, stdout="")
+            with patch.object(importer.subprocess, "run", return_value=done):
+                importer.install(source, receipt, target, "amd64")
+            recorded = json.loads((target / importer.METADATA.lstrip("/")).read_text(encoding="utf-8"))
+        self.assertEqual(recorded["vulkan_headers"], value["vulkan_headers"])
+
+    def test_rejects_a_receipt_that_names_no_headers(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            source, receipt, target = self.fixture(Path(temporary))
+            value = json.loads(receipt.read_text(encoding="utf-8"))
+            for broken in (None, [], "headers"):
+                with self.subTest(broken=broken):
+                    value.pop("vulkan_headers", None)
+                    if broken is not None:
+                        value["vulkan_headers"] = broken
+                    receipt.write_text(json.dumps(value), encoding="utf-8")
+                    with self.assertRaisesRegex(importer.RuntimeImportError, "names no Vulkan headers"):
+                        importer.install(source, receipt, target, "amd64")
+                    self.assertEqual(list(target.rglob("*")), [])
 
     def test_rejects_an_unnormalized_guest_path(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

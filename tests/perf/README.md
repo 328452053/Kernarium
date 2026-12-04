@@ -74,6 +74,15 @@ workloads through `run_ios_device_android.py`
 - **Guest code sampling.** Every arm64 gadgets build samples translated code
   into `DARWIN_UML_GUEST_SAMPLES` (`PATH` or `PATH:HZ`, `--execution-engine=gadgets`);
   `symbolize_guest_samples.py` resolves blocks against guest ELF files.
+- **x86-64 guest code sampling.** The x86-64 gadget engine samples the same
+  way (`DARWIN_UML_X86_GUEST_SAMPLES`, `PATH` or `PATH:HZ`), and the x86-64 JIT
+  records the entry blocks it compiles (`DARWIN_UML_X86_JIT_CODE_MAP`, a file).
+  Neither names a file of the guest: code is known by the content digest of its
+  4 KiB pages. `symbolize_x86_guest_samples.py` finds those pages in the ELF
+  and PE files of an image tree or data-disk directory and ranks the files by
+  share of samples (a JIT run, by compiled entry blocks); it checks every input
+  before using it and reports a malformed one as an error line and a non-zero
+  exit.
 
 ## Cache census
 

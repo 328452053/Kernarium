@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 import AndariumCore
+import GuestHostCore
 import MachO
 import UIKit
 
@@ -9,7 +10,7 @@ extension StikDebugLink {
     /// `LSApplicationQueriesSchemes` (Config/Info.plist), which is the
     /// installed application's own file, so a process that another
     /// application hosts skips the query (`making`).
-    static var live: StikDebugLink {
+    static var andariumLive: StikDebugLink {
         .making(
             executablePath: ProcessExecutable.path(), mainBundlePath: Bundle.main.bundlePath,
             mainBundleIdentifier: { Bundle.main.bundleIdentifier },

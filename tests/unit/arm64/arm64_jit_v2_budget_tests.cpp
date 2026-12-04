@@ -8,6 +8,7 @@
  * once, so each case is a process: "window" (the default) and "floor" name the
  * budget.
  */
+#include "arm64_jit_budget_fixture.hpp"
 #include "arm64_jit_v2_rows.hpp"
 
 namespace {
@@ -80,7 +81,9 @@ int main(int argc, char **argv)
 	const bool floor = argc > 1 && std::strcmp(argv[1], "floor") == 0;
 	const bool window = !floor && (argc == 1 || std::strcmp(argv[1], "window") == 0);
 	require(window || floor);
-	require(arm64::set_jit_cache_budget(window ? window_budget : floor_budget, 1));
+	const auto budget = uml::testing::jit_budget_for_aot_fixture(
+		window ? window_budget : floor_budget, 1);
+	require(arm64::set_jit_cache_budget(budget, 1));
 	require(jit_available() == 1);
 	std::signal(SIGABRT, &report_row);
 	if (window)

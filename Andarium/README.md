@@ -152,7 +152,9 @@ actions, two gates run:
   banner), Magisk root files, AOT framework (`--aot`), and Acknowledgements
   digest (`--acknowledgements`) match the archived commit and staged/packaged
   outputs; unsigned proofs and dirty inputs fail, and pending input changes
-  require an explicit `PENDING_INPUTS_DECISION`.
+  require an explicit `PENDING_INPUTS_DECISION`. The same phase fails an
+  archive that carries FEXCore or the x86-64 gadget engine in any binary
+  (`scripts/check-no-fexcore.py`, `scripts/check-no-x86-engine.py`).
 - [`scripts/check-release-archive.py`](scripts/check-release-archive.py)
   rejects invalid or placeholder X handles, feedback receivers (including RFC
   2606/6761 domains), or update hosts; private host paths or debug maps in

@@ -1,0 +1,399 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/* The x86-64 JIT's cache geometry and the preparation of the executable
+ * memory it needs on an iOS device: what one whole-process budget gives every
+ * engine, each named limit holding at its edges, the budget published once,
+ * the engines admitted to the region's capacity, and the region a debugger
+ * prepares sized from the geometry. The same source runs on the macOS route,
+ * where there is no region and nothing is published, and (UML_X86_JIT_REGION)
+ * on the owner's region route, which a host test reaches without a debugger
+ * and which takes the process's one region from the test. */
+#include "cpu/jit_memory/executable_memory.hpp"
+#include "cpu/x86_64/jit/fex_engine.hpp"
+#include "cpu/x86_64/jit/jit_cache_geometry.hpp"
+#include "cpu/x86_64/jit/jit_memory_preparation.hpp"
+#include "platform/apple/host_features.hpp"
+#include "runtime/guest_memory_budget.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <string>
+
+namespace {
+
+namespace jit = uml::cpu::x86_64::jit;
+namespace owner = uml::cpu::jit_memory;
+namespace budget = uml::runtime::guest_memory;
+
+constexpr std::size_t kib = 1024;
+constexpr std::size_t mib = kib * kib;
+
+int failures;
+
+void expect(bool condition, const std::string &what)
+{
+	if (condition)
+		return;
+	std::printf("FAIL %s\n", what.c_str());
+	++failures;
+}
+
+/* What every valid geometry holds, whatever budget it came from. */
+void expect_well_formed(const jit::JitCacheGeometry &geometry, std::size_t total,
+	unsigned executors, std::size_t cap, const std::string &what)
+{
+	expect(geometry.valid(), what + ": valid");
+	expect(geometry.executors == executors, what + ": executors");
+	expect(geometry.spaces_per_executor == jit::maximum_spaces_per_executor ||
+			geometry.spaces_per_executor == jit::maximum_spaces_per_executor / 2,
+		what + ": spaces");
+	expect(geometry.spaces_per_executor >= jit::minimum_spaces_per_executor &&
+			geometry.spaces_per_executor <= jit::maximum_spaces_per_executor,
+		what + ": spaces within the limits");
+	expect(geometry.code_buffer_bytes >= jit::minimum_code_buffer_bytes &&
+			geometry.code_buffer_bytes <= jit::maximum_code_buffer_bytes &&
+			geometry.code_buffer_bytes % jit::executable_granule_bytes == 0,
+		what + ": buffer is whole granules within the limits");
+	expect(geometry.lookup_l1_entries >= jit::minimum_lookup_l1_entries &&
+			geometry.lookup_l1_entries <= jit::maximum_lookup_l1_entries &&
+			(geometry.lookup_l1_entries & (geometry.lookup_l1_entries - 1)) == 0,
+		what + ": the first level is a power of two within the limits");
+	expect(geometry.lookup_l1_entries ==
+			jit::lookup_l1_entries_for(geometry.code_buffer_bytes),
+		what + ": the first level follows the buffer");
+	const auto each = std::min(cap, total / executors);
+	expect(geometry.retained_bytes_per_space() * geometry.spaces_per_executor <= each,
+		what + ": an engine's contexts fit its share");
+	expect(geometry.total_bytes() <= total,
+		what + ": the geometry charges no more than the budget");
+	expect(geometry.executable_bytes() <= geometry.total_bytes(),
+		what + ": the region is part of what is charged");
+	expect(geometry.executable_bytes() % jit::executable_granule_bytes == 0 &&
+			geometry.executable_bytes() ==
+				executors * geometry.spaces_per_executor *
+					geometry.executable_bytes_per_space(),
+		what + ": the region is every context's blocks in whole granules");
+	/* The buffer is the largest the share holds: one more granule would not
+	 * fit, unless the buffer is at its limit. */
+	if (geometry.code_buffer_bytes < jit::maximum_code_buffer_bytes) {
+		auto larger = geometry;
+		larger.code_buffer_bytes += jit::executable_granule_bytes;
+		larger.lookup_l1_entries =
+			jit::lookup_l1_entries_for(larger.code_buffer_bytes);
+		expect(larger.retained_bytes_per_space() *
+					geometry.spaces_per_executor > each,
+			what + ": a larger buffer would not fit");
+	}
+}
+
+void the_geometry_of_a_budget_obeys_every_named_limit()
+{
+	const std::size_t caps[] = {jit::default_cache_budget_per_executor,
+		64 * mib, 8 * mib};
+	for (const auto cap : caps)
+		for (unsigned executors = 1; executors <= jit::maximum_executors;
+		     executors += executors < 8 ? 1 : 7)
+			for (std::size_t total = 8 * mib; total <= 2048 * mib;
+			     total += total < 64 * mib ? 8 * mib : 56 * mib) {
+				const auto geometry =
+					jit::derive_jit_cache_geometry(total, executors, cap);
+				const auto what = std::to_string(total / mib) + " MiB over " +
+					std::to_string(executors) + " capped at " +
+					std::to_string(cap / mib);
+				if (geometry.valid())
+					expect_well_formed(geometry, total, executors, cap, what);
+				else
+					expect(geometry == jit::JitCacheGeometry{},
+						what + ": an invalid geometry is empty");
+			}
+}
+
+/* A budget that leaves an engine less than the fewest contexts of the least
+ * buffers has no geometry, and one more byte per engine gives one. */
+void a_budget_below_the_least_geometry_has_none()
+{
+	const auto least = [](unsigned executors) {
+		/* The least budget that has a geometry: found by search, since the
+		 * answer is a function of the limits alone. */
+		std::size_t low = 0;
+		std::size_t high = 4096 * mib;
+		while (low + 1 < high) {
+			const auto middle = low + (high - low) / 2;
+			if (jit::derive_jit_cache_geometry(middle, executors).valid())
+				high = middle;
+			else
+				low = middle;
+		}
+		return high;
+	};
+	for (const unsigned executors : {1U, 2U, 6U, 8U, 64U}) {
+		const auto smallest = least(executors);
+		expect(jit::derive_jit_cache_geometry(smallest, executors).valid(),
+			"the least budget has a geometry");
+		expect(!jit::derive_jit_cache_geometry(smallest - 1, executors).valid(),
+			"a byte under the least budget has none");
+		const auto geometry = jit::derive_jit_cache_geometry(smallest, executors);
+		expect(geometry.spaces_per_executor == jit::minimum_spaces_per_executor &&
+				geometry.code_buffer_bytes == jit::minimum_code_buffer_bytes,
+			"the least budget is the fewest spaces of the least buffers");
+	}
+	expect(!jit::derive_jit_cache_geometry(0, 4).valid() &&
+			!jit::derive_jit_cache_geometry(512 * mib, 0).valid() &&
+			!jit::derive_jit_cache_geometry(512 * mib, 4, 0).valid() &&
+			!jit::derive_jit_cache_geometry(
+				512 * mib, jit::maximum_executors + 1).valid(),
+		"an invalid pair has a geometry");
+	expect(jit::jit_memory_region_bytes(0, 4) == 0 &&
+			jit::jit_memory_region_bytes(512 * mib, 0) == 0,
+		"an invalid pair has a region");
+}
+
+void more_budget_never_makes_a_smaller_buffer_or_fewer_spaces()
+{
+	for (const unsigned executors : {1U, 2U, 4U, 6U, 8U}) {
+		std::size_t buffer = 0;
+		std::size_t spaces = 0;
+		for (std::size_t total = 16 * mib; total <= 1024 * mib; total += 8 * mib) {
+			const auto geometry = jit::derive_jit_cache_geometry(total, executors);
+			if (!geometry.valid())
+				continue;
+			/* Halving the spaces to give each a larger buffer is the one
+			 * step down in the count, and it is a step up in the buffer. */
+			expect(geometry.spaces_per_executor >= spaces ||
+					geometry.code_buffer_bytes >= buffer,
+				"a larger budget took away both");
+			if (geometry.spaces_per_executor == spaces)
+				expect(geometry.code_buffer_bytes >= buffer,
+					"a larger budget shrank the buffer");
+			buffer = geometry.code_buffer_bytes;
+			spaces = geometry.spaces_per_executor;
+		}
+	}
+}
+
+/* The private per-executor cap bounds an engine whatever the budget, and the
+ * buffer's own limit bounds a buffer: a budget far past both stops growing. */
+void the_per_executor_cap_and_the_buffer_limit_stop_a_large_budget()
+{
+	const auto capped = jit::derive_jit_cache_geometry(
+		4096 * mib, 2, 64 * mib);
+	const auto bigger = jit::derive_jit_cache_geometry(
+		8192 * mib, 2, 64 * mib);
+	expect(capped == bigger, "a budget beyond the executors' caps changed a geometry");
+	expect(capped.total_bytes() <= 2 * 64 * mib,
+		"the executors' caps were exceeded");
+	const auto huge = jit::derive_jit_cache_geometry(
+		4096 * mib, 1, jit::default_cache_budget_per_executor);
+	expect(huge.code_buffer_bytes == jit::maximum_code_buffer_bytes,
+		"a buffer passed its limit");
+	expect(huge.spaces_per_executor == jit::maximum_spaces_per_executor,
+		"a large budget took more spaces than the limit");
+	expect(huge.total_bytes() <= jit::default_cache_budget_per_executor,
+		"the default per-executor cap was exceeded");
+}
+
+/* The device classes of the memory table (runtime/guest_memory_budget.hpp)
+ * under the named step: the region each needs fits the budget the class
+ * gives, so the memory a launch counts is the memory it prepares. */
+struct Device {
+	std::uint32_t limit_mib;
+	unsigned vcpus;
+	std::size_t spaces;
+	std::size_t buffer_kib;
+	std::size_t region_kib;
+};
+
+constexpr Device devices[] = {
+	{2867, 6, 4, 7616, 6 * 4 * 7648},
+	{4096, 6, 4, 7616, 6 * 4 * 7648},
+	{4608, 6, 4, 7616, 6 * 4 * 7648},
+	{5632, 6, 4, 11408, 6 * 4 * 11440},
+	{6144, 8, 4, 9040, 8 * 4 * 9072},
+	{8192, 6, 4, 15376, 6 * 4 * 15408},
+	{12288, 8, 4, 12032, 8 * 4 * 12064},
+};
+
+void every_device_class_has_a_geometry_inside_its_budget()
+{
+	for (const auto &device : devices) {
+		const std::uint64_t limit = std::uint64_t{device.limit_mib} * mib;
+		const auto set = budget::x86_launch_memory_set(limit);
+		const auto guest = budget::default_guest_memory(
+			limit, device.vcpus, set).mib;
+		const auto total = budget::x86_jit_cache_budget(
+			std::size_t{guest} * mib, static_cast<std::size_t>(limit),
+			device.vcpus);
+		const auto geometry =
+			jit::derive_jit_cache_geometry(total, device.vcpus);
+		const auto what = std::to_string(device.limit_mib) + " MiB";
+		expect_well_formed(geometry, total, device.vcpus,
+			jit::default_cache_budget_per_executor, what);
+		expect(geometry.spaces_per_executor == device.spaces, what + ": spaces");
+		expect(geometry.code_buffer_bytes == device.buffer_kib * kib,
+			what + ": buffer");
+		expect(geometry.executable_bytes() == device.region_kib * kib,
+			what + ": region");
+		expect(geometry.executable_bytes() < total,
+			what + ": the region is under the whole budget");
+		/* What FEXCore is given is the geometry's: the engine's first
+		 * level and the pages its spaces may count are the figures the
+		 * budget charged for, whatever the route's default would be. */
+		const jit::FexEngine engine{
+			uml::platform::apple::probed_host_capabilities(),
+			jit::engine_options_for(geometry)};
+		expect(engine.lookup_l1_entries() == geometry.lookup_l1_entries &&
+				geometry.lookup_l1_entries < 64 * kib,
+			what + ": the first level FEXCore is given");
+		expect(engine.maximum_tracked_pages() ==
+				jit::maximum_tracked_pages_for(geometry.code_buffer_bytes),
+			what + ": the pages a space may count");
+		/* The step is the part of the budget the larger device gains. */
+		if (device.limit_mib >= 5632)
+			expect(geometry.executable_bytes() >
+					jit::derive_jit_cache_geometry(
+						total - 128 * mib, device.vcpus).executable_bytes(),
+				what + ": the step did not reach the region");
+	}
+}
+
+void the_published_options_are_the_geometrys()
+{
+	const auto geometry = jit::derive_jit_cache_geometry(272 * mib, 6);
+	const auto options = jit::engine_options_for(geometry);
+	expect(options.code_buffer_bytes == geometry.code_buffer_bytes &&
+			options.lookup_l1_entries == geometry.lookup_l1_entries &&
+			options.maximum_spaces == geometry.spaces_per_executor &&
+			options.generation_live == nullptr,
+		"the engine's options are not the geometry");
+}
+
+#if !UML_X86_JIT_REGION
+
+/* Where the region route does not exist the process's engines keep FEXCore's
+ * own sizes: nothing is prepared or published, every engine is admitted and
+ * the JIT memory is whatever the owner answers. */
+void a_process_without_the_route_publishes_nothing()
+{
+	expect(!owner::debugger_route(), "this variant has the route");
+	expect(jit::prepare_jit_memory(272 * mib, 6) ==
+			jit::JitMemoryStatus::unsupported,
+		"a host without the route prepared JIT memory");
+	expect(jit::set_jit_cache_budget(272 * mib, 6) &&
+			jit::set_jit_cache_budget(64 * mib, 2),
+		"a host without the route refused a budget");
+	expect(!jit::set_jit_cache_budget(0, 2) && !jit::set_jit_cache_budget(64 * mib, 0),
+		"a host without the route took an invalid budget");
+	expect(jit::jit_cache_budget_publishable(64 * mib, 2) &&
+			!jit::jit_cache_budget_publishable(64 * mib, 0),
+		"publishable, without the route");
+	expect(!jit::published_jit_cache_geometry().has_value(),
+		"a host without the route published a geometry");
+	expect(!jit::jit_memory_prepared_for(272 * mib, 6),
+		"a host without the route is prepared");
+	for (unsigned engine = 0; engine < 100; ++engine)
+		expect(jit::acquire_jit_executor(), "an engine was refused");
+	for (unsigned engine = 0; engine < 100; ++engine)
+		jit::release_jit_executor();
+	/* The macOS window is JIT memory as soon as it can be mapped. */
+	expect(jit::jit_memory_ready() == owner::available(),
+		"readiness is the owner's on the macOS route");
+	const auto &host = uml::platform::apple::probed_host_capabilities();
+	expect(jit::fex_engine_available(host) ==
+			(jit::fex_engine_host_supported(host) && owner::available()),
+		"availability is the host's and the memory's");
+}
+
+#else
+
+/* One process, one region, prepared once and never taken back: everything
+ * below runs in this order. */
+void the_region_route_publishes_prepares_and_admits()
+{
+	expect(owner::debugger_route(), "this variant has no route");
+	const auto &host = uml::platform::apple::probed_host_capabilities();
+	constexpr std::size_t total = 16 * mib;
+	constexpr unsigned executors = 1;
+	const auto geometry = jit::derive_jit_cache_geometry(total, executors);
+	expect(geometry.valid(), "the test's budget has no geometry");
+
+	/* Nothing prepared, nothing published. */
+	expect(!owner::available() && !jit::jit_memory_ready() &&
+			!jit::fex_engine_available(host),
+		"a process with no region is ready");
+	expect(!jit::published_jit_cache_geometry().has_value(),
+		"a geometry was published before a budget was set");
+	expect(!jit::acquire_jit_executor(),
+		"an engine was admitted before a budget was published");
+	expect(!jit::jit_memory_prepared_for(total, executors),
+		"an unprepared process answered yes");
+	expect(jit::jit_cache_budget_publishable(total, executors) &&
+			!jit::jit_cache_budget_publishable(0, executors) &&
+			!jit::jit_cache_budget_publishable(total, 0) &&
+			!jit::jit_cache_budget_publishable(
+				total, jit::maximum_executors + 1) &&
+			!jit::jit_cache_budget_publishable(2 * mib, 8),
+		"publishable, before anything is published");
+	expect(!jit::set_jit_cache_budget(0, executors) &&
+			!jit::set_jit_cache_budget(2 * mib, 8),
+		"an invalid budget was published");
+	expect(!jit::published_jit_cache_geometry().has_value(),
+		"an invalid budget published a geometry");
+
+	/* A region that is smaller than the budget needs: the owner prepares it
+	 * for the first request and cannot grow it. The region is ready, and the
+	 * process is not: the engines' sizes come from a published budget, and
+	 * none is. */
+	expect(owner::prepare_debugger_region(geometry.executable_bytes() / 2) ==
+			owner::RegionStatus::ready,
+		"the owner's region was not prepared");
+	expect(owner::available() && jit::fex_engine_available(host) ==
+			jit::fex_engine_host_supported(host),
+		"the owner is not ready with its region");
+	expect(!jit::jit_memory_ready(),
+		"a region with no published budget is ready for an engine");
+	/* A budget published on its own over a region too small for it is not a
+	 * prepared process: the sizes and the admission of the engines wait for
+	 * the commit of the budget with its region. */
+	expect(jit::set_jit_cache_budget(total, executors),
+		"the budget was not published");
+	expect(!jit::jit_memory_ready() &&
+			!jit::published_jit_cache_geometry().has_value() &&
+			!jit::acquire_jit_executor() &&
+			!jit::jit_memory_prepared_for(total, executors),
+		"a budget over a region too small for it is ready");
+	expect(jit::prepare_jit_memory(total, executors) ==
+			jit::JitMemoryStatus::failed,
+		"a region smaller than the budget needs served it");
+	expect(!jit::jit_memory_ready() &&
+			!jit::published_jit_cache_geometry().has_value() &&
+			!jit::jit_memory_prepared_for(total, executors),
+		"a refused preparation left something behind");
+	expect(jit::prepare_jit_memory(0, executors) ==
+			jit::JitMemoryStatus::failed,
+		"an invalid budget was prepared for");
+}
+
+#endif
+
+} // namespace
+
+int main()
+{
+	the_geometry_of_a_budget_obeys_every_named_limit();
+	a_budget_below_the_least_geometry_has_none();
+	more_budget_never_makes_a_smaller_buffer_or_fewer_spaces();
+	the_per_executor_cap_and_the_buffer_limit_stop_a_large_budget();
+	every_device_class_has_a_geometry_inside_its_budget();
+	the_published_options_are_the_geometrys();
+#if UML_X86_JIT_REGION
+	the_region_route_publishes_prepares_and_admits();
+#else
+	a_process_without_the_route_publishes_nothing();
+#endif
+	if (failures != 0) {
+		std::printf("%d failures\n", failures);
+		return 1;
+	}
+	std::puts("x86-64 JIT geometry: ok");
+	return 0;
+}

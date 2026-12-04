@@ -1,22 +1,36 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 
-# uml_add_x86_64_test_binary(<target> <source> [GADGETS] [JIT] [RUNNER]
-#     [LIBRARIES <libraries>...] [DEFINITIONS <definitions>...]
-#     [DEPENDS <targets>...])
+# uml_add_x86_64_test_binary(<target> <source> [GADGETS] [JIT] [REGION]
+#     [UNPREPARED] [RUNNER] [LIBRARIES <libraries>...]
+#     [DEFINITIONS <definitions>...] [DEPENDS <targets>...])
 #
 # Builds <target> from <source> on the x86 shared target, with the gadget
 # engine for GADGETS and the FEXCore JIT for JIT, then any LIBRARIES. A RUNNER
 # lands in bin/ for the tooling tests and, with JIT, sees the arm64 tests'
-# register oracle, which checks FEXCore's emitted code.
+# register oracle, which checks FEXCore's emitted code. REGION, with JIT, takes
+# the executable memory from the owner's region route, as an iOS device does,
+# in place of its macOS window: the binary prepares one region before main
+# (jit_region_prepare.cpp), whose executable mapping is read-execute for good
+# and is written only through its alias. UNPREPARED, with REGION, leaves the
+# preparation to the test, which makes the process's one region itself.
 function(uml_add_x86_64_test_binary TARGET SOURCE)
-    cmake_parse_arguments(PARSE_ARGV 2 _x86 "GADGETS;JIT;RUNNER" ""
+    cmake_parse_arguments(PARSE_ARGV 2 _x86 "GADGETS;JIT;REGION;UNPREPARED;RUNNER" ""
         "LIBRARIES;DEFINITIONS;DEPENDS")
     add_executable(${TARGET} ${SOURCE})
     target_link_libraries(${TARGET} PRIVATE uml_x86_64_target)
     if(_x86_GADGETS)
         target_link_libraries(${TARGET} PRIVATE uml_x86_64_gadgets)
     endif()
-    if(_x86_JIT)
+    if(_x86_REGION AND NOT _x86_JIT)
+        message(FATAL_ERROR "${TARGET}: REGION needs JIT")
+    endif()
+    if(_x86_JIT AND _x86_REGION)
+        target_link_libraries(${TARGET} PRIVATE uml_x86_64_jit
+            uml_cpu_executable_memory_region_test UML::ThirdPartyFEXCore)
+        if(NOT _x86_UNPREPARED)
+            target_sources(${TARGET} PRIVATE jit_region_prepare.cpp)
+        endif()
+    elseif(_x86_JIT)
         target_link_libraries(${TARGET} PRIVATE uml_x86_64_jit
             uml_cpu_executable_memory UML::ThirdPartyFEXCore)
     endif()
@@ -109,6 +123,36 @@ uml_add_unit_test(
     NAME x86-64-gadget-alias
     COMMAND uml_x86_64_gadget_alias_tests
     LABELS cpu;x86-64)
+
+# The guest code sampler as the product has it: off unless its variable is
+# set, and the sample of a known loop and the page it ran from.
+uml_add_x86_64_test_binary(uml_x86_64_gadget_sampler_tests
+    x86_64_gadget_sampler_tests.cpp GADGETS)
+uml_add_unit_test(
+    NAME x86-64-guest-sampler-off
+    COMMAND uml_x86_64_gadget_sampler_tests off
+    LABELS cpu;x86-64)
+uml_add_unit_test(
+    NAME x86-64-guest-sampler-samples
+    COMMAND uml_x86_64_gadget_sampler_tests on
+    LABELS cpu;x86-64)
+
+# The sampler's own logic, on the build of it that has test controls
+# (uml_x86_64_guest_sampler_test_variant): the run a stopped carrier is in,
+# what a sample is tagged with, the profile file, and the bounds of its
+# tables. The variant is linked alone, never beside the product sampler.
+uml_add_x86_64_test_binary(uml_x86_64_guest_sampler_core_tests
+    x86_64_guest_sampler_core_tests.cpp
+    LIBRARIES uml_x86_64_guest_sampler_test_variant)
+foreach(_uml_sampler_mode IN ITEMS digest settings bounded worker-start dump
+        order attribution content retranslation history observers
+        protection tables carriers)
+    uml_add_unit_test(
+        NAME x86-64-guest-sampler-${_uml_sampler_mode}
+        COMMAND uml_x86_64_guest_sampler_core_tests ${_uml_sampler_mode}
+        LABELS cpu;x86-64)
+endforeach()
+unset(_uml_sampler_mode)
 
 # The cache's handling of destroyed address-space generations alone, cheap
 # enough for the sanitizer trees.
@@ -207,18 +251,45 @@ uml_add_unit_test(
     COMMAND uml_x86_64_fex_asm_runner --retirement
     LABELS cpu;x86-64)
 
-# The same corpus through the macOS-only x86-64 JIT. The engine does not yet
-# implement every instruction class the gadget engine does; each record it
-# fails names its known class in the exclusion list, and a record that starts
-# passing fails the run until its row is removed.
+# The same corpus through the x86-64 JIT. The engine does not yet implement
+# every instruction class the gadget engine does; each record it fails names
+# its known class in the exclusion list, and a record that starts passing
+# fails the run until its row is removed.
+#
+# Every JIT row runs on two routes to executable memory. The ordinary route is
+# macOS's: a MAP_JIT window, written inside the thread's write window. The
+# `-region` rows (target suffix `_region`) take their memory from the owner's
+# region route, as an iOS device does once a debugger has blessed one region:
+# it stays read-execute, a write to its executable address, a protection
+# change of it or an access past it stops the test, and every write goes
+# through the alias.
 if(TARGET uml_x86_64_jit)
     set(_exclusions "${CMAKE_CURRENT_SOURCE_DIR}/jit_corpus_exclusions.tsv")
-    uml_add_x86_64_test_binary(uml_x86_64_fex_asm_jit_runner fex_asm_runner.cpp
-        JIT RUNNER DEFINITIONS UML_FEX_ASM_JIT=1
+    foreach(_route IN ITEMS ordinary region)
+    if(_route STREQUAL "region")
+        set(_t "_region")
+        set(_n "-region")
+        set(_region REGION)
+        set(_prepared_by_test REGION UNPREPARED)
+        set(_route_define UML_X86_JIT_REGION=1)
+        # The scan reads each buffer once, so no buffer may start over under
+        # it: the region route's engines have a small buffer by default, and
+        # eight address spaces of this size still fit its region.
+        set(_scan_buffer --code-buffer-bytes 7340032)
+    else()
+        set(_t "")
+        set(_n "")
+        set(_region "")
+        set(_prepared_by_test "")
+        set(_route_define UML_X86_JIT_REGION=0)
+        set(_scan_buffer "")
+    endif()
+    uml_add_x86_64_test_binary(uml_x86_64_fex_asm_jit_runner${_t} fex_asm_runner.cpp
+        JIT ${_region} RUNNER DEFINITIONS UML_FEX_ASM_JIT=1
         DEPENDS uml_x86_64_instruction_corpus)
     uml_add_unit_test(
-        NAME x86-64-jit-instruction-corpus
-        COMMAND uml_x86_64_fex_asm_jit_runner --exclusions "${_exclusions}"
+        NAME x86-64-jit-instruction-corpus${_n}
+        COMMAND uml_x86_64_fex_asm_jit_runner${_t} --exclusions "${_exclusions}"
             "${_corpus}"
         LABELS cpu;x86-64
         TIMEOUT 300)
@@ -226,134 +297,282 @@ if(TARGET uml_x86_64_jit)
     # unit past the first buffer's baseline outgrows it and restarts with a
     # larger one, with the same results.
     uml_add_unit_test(
-        NAME x86-64-jit-code-buffer-growth
-        COMMAND uml_x86_64_fex_asm_jit_runner --exclusions "${_exclusions}"
+        NAME x86-64-jit-code-buffer-growth${_n}
+        COMMAND uml_x86_64_fex_asm_jit_runner${_t} --exclusions "${_exclusions}"
             --code-size-per-node 1 --require-growth "${_corpus}"
+        LABELS cpu;x86-64
+        TIMEOUT 300)
+    # The same run from a fixed code buffer small enough that it fills over and
+    # over: each time it fills, the whole cache starts over inside the same
+    # buffer, as the one executable region of a device requires, with the same
+    # results. The run fails unless the buffer wrapped at least fifty times.
+    uml_add_unit_test(
+        NAME x86-64-jit-code-buffer-wrap${_n}
+        COMMAND uml_x86_64_fex_asm_jit_runner${_t} --exclusions "${_exclusions}"
+            --code-buffer-bytes 262144 --require-wraps 50 "${_corpus}"
+        LABELS cpu;x86-64
+        TIMEOUT 300)
+    # And from a buffer so small that some units do not fit it empty: the
+    # engine compiles each from fewer of its instructions, with the same
+    # results.
+    uml_add_unit_test(
+        NAME x86-64-jit-code-buffer-split${_n}
+        COMMAND uml_x86_64_fex_asm_jit_runner${_t} --exclusions "${_exclusions}"
+            --code-buffer-bytes 65536 --require-splits 20 "${_corpus}"
         LABELS cpu;x86-64
         TIMEOUT 300)
     # No block FEXCore emits for the corpus names x18, which Darwin clears
     # when it interrupts a thread.
     uml_add_unit_test(
-        NAME x86-64-jit-emitted-registers
-        COMMAND uml_x86_64_fex_asm_jit_runner --exclusions "${_exclusions}"
-            --emitted-registers "${_corpus}"
+        NAME x86-64-jit-emitted-registers${_n}
+        COMMAND uml_x86_64_fex_asm_jit_runner${_t} --exclusions "${_exclusions}"
+            --emitted-registers ${_scan_buffer} "${_corpus}"
         LABELS cpu;x86-64
         TIMEOUT 300)
     # XE's differential harness through the JIT, against the gadget engine's
     # oracle under every MXCSR rounding, DAZ and FTZ setting, with #XM for a
     # denormal operand, and against the gadget engine under MXCSRs that
     # unmask other exceptions.
-    uml_add_x86_64_test_binary(uml_x86_64_sse_exactness_jit_tests
-        x86_64_sse_exactness_tests.cpp GADGETS JIT
+    uml_add_x86_64_test_binary(uml_x86_64_sse_exactness_jit_tests${_t}
+        x86_64_sse_exactness_tests.cpp GADGETS JIT ${_region}
         DEFINITIONS UML_SSE_EXACTNESS_JIT=1 UML_X86_64_SSE_LOOP_JIT=1)
     uml_add_unit_test(
-        NAME x86-64-jit-sse-exactness
-        COMMAND uml_x86_64_sse_exactness_jit_tests
+        NAME x86-64-jit-sse-exactness${_n}
+        COMMAND uml_x86_64_sse_exactness_jit_tests${_t}
         LABELS cpu;x86-64)
     # The masked flags through the JIT.
-    uml_add_x86_64_test_binary(uml_x86_64_masked_flags_jit_tests
-        x86_64_masked_flags_tests.cpp GADGETS JIT
+    uml_add_x86_64_test_binary(uml_x86_64_masked_flags_jit_tests${_t}
+        x86_64_masked_flags_tests.cpp GADGETS JIT ${_region}
         DEFINITIONS UML_X86_64_SSE_LOOP_JIT=1 DEPENDS uml_x86_64_masked_flags)
     uml_add_unit_test(
-        NAME x86-64-jit-masked-flags
-        COMMAND uml_x86_64_masked_flags_jit_tests "${UML_X86_64_MASKED_FLAGS}"
+        NAME x86-64-jit-masked-flags${_n}
+        COMMAND uml_x86_64_masked_flags_jit_tests${_t} "${UML_X86_64_MASKED_FLAGS}"
         LABELS cpu;x86-64)
     uml_add_unit_test(
-        NAME x86-64-jit-retirement
-        COMMAND uml_x86_64_fex_asm_jit_runner --retirement
+        NAME x86-64-jit-retirement${_n}
+        COMMAND uml_x86_64_fex_asm_jit_runner${_t} --retirement
         LABELS cpu;x86-64)
     # Tiered execution: the corpus and the retirement counts again from every
     # handover of the gadget engine to the JIT, at every instruction boundary
     # of a short case and a ladder of them in a long one, which must end as
     # either engine alone does.
-    uml_add_x86_64_test_binary(uml_x86_64_fex_asm_switch_runner
-        fex_asm_runner.cpp GADGETS JIT RUNNER
+    uml_add_x86_64_test_binary(uml_x86_64_fex_asm_switch_runner${_t}
+        fex_asm_runner.cpp GADGETS JIT ${_region} RUNNER
         DEFINITIONS UML_FEX_ASM_JIT=1 UML_FEX_ASM_SWITCH=1
         DEPENDS uml_x86_64_instruction_corpus)
     uml_add_unit_test(
-        NAME x86-64-tier-switch-corpus
-        COMMAND uml_x86_64_fex_asm_switch_runner
+        NAME x86-64-tier-switch-corpus${_n}
+        COMMAND uml_x86_64_fex_asm_switch_runner${_t}
             --exclusions "${CMAKE_CURRENT_SOURCE_DIR}/tier_switch_exclusions.tsv"
             --switch-sweep "${_corpus}"
         LABELS cpu;x86-64
         TIMEOUT 1800)
     uml_add_unit_test(
-        NAME x86-64-tier-switch-retirement
-        COMMAND uml_x86_64_fex_asm_switch_runner --switch-sweep --retirement
+        NAME x86-64-tier-switch-retirement${_n}
+        COMMAND uml_x86_64_fex_asm_switch_runner${_t} --switch-sweep --retirement
         LABELS cpu;x86-64)
     # Message passing between two engines on two host threads: a space that
     # orders stores never shows the flag without the data, and one that
     # does not shows it, so the check would see the order go missing.
-    uml_add_x86_64_test_binary(uml_x86_64_jit_store_order_tests
-        x86_64_jit_store_order_tests.cpp JIT)
+    uml_add_x86_64_test_binary(uml_x86_64_jit_store_order_tests${_t}
+        x86_64_jit_store_order_tests.cpp JIT ${_region})
     uml_add_unit_test(
-        NAME x86-64-jit-store-order
-        COMMAND uml_x86_64_jit_store_order_tests
+        NAME x86-64-jit-store-order${_n}
+        COMMAND uml_x86_64_jit_store_order_tests${_t}
         LABELS cpu;x86-64
         PROCESSORS 2
         TIMEOUT 300)
     # An engine makes a gone address space's space over for the next one,
     # which must translate the new bytes, and a destroyed engine leaves no
     # FEXCore mapping behind.
-    uml_add_x86_64_test_binary(uml_x86_64_jit_space_tests
-        x86_64_jit_space_tests.cpp JIT)
+    uml_add_x86_64_test_binary(uml_x86_64_jit_space_tests${_t}
+        x86_64_jit_space_tests.cpp JIT ${_region})
     uml_add_unit_test(
-        NAME x86-64-jit-space-recycling
-        COMMAND uml_x86_64_jit_space_tests
+        NAME x86-64-jit-space-recycling${_n}
+        COMMAND uml_x86_64_jit_space_tests${_t}
+        LABELS cpu;x86-64
+        TIMEOUT 300)
+    # What the JIT's code map holds: each compiled block under the content
+    # digest of its page, written by FEXCore's own writer.
+    uml_add_x86_64_test_binary(uml_x86_64_jit_code_map_tests${_t}
+        x86_64_jit_code_map_tests.cpp JIT ${_region})
+    uml_add_unit_test(
+        NAME x86-64-jit-code-map${_n}
+        COMMAND uml_x86_64_jit_code_map_tests${_t}
         LABELS cpu;x86-64
         TIMEOUT 300)
     # x86's protocol for code another processor changes: a store into
     # translated code publishes after it lands, and CPUID and IRET end the
     # run so the runtime hands over the changes before the code after them.
-    uml_add_x86_64_test_binary(uml_x86_64_jit_code_change_tests
-        x86_64_jit_code_change_tests.cpp JIT)
+    uml_add_x86_64_test_binary(uml_x86_64_jit_code_change_tests${_t}
+        x86_64_jit_code_change_tests.cpp JIT ${_region})
     uml_add_unit_test(
-        NAME x86-64-jit-code-change
-        COMMAND uml_x86_64_jit_code_change_tests
+        NAME x86-64-jit-code-change${_n}
+        COMMAND uml_x86_64_jit_code_change_tests${_t}
         LABELS cpu;x86-64
         TIMEOUT 300)
     # The JIT over a frame that more than one address maps, on the real static
     # MMU: a store through another address reaches the compiled code, the
     # running unit leaves before such a store, and a failed registration
     # reports a fetch fault the kernel resolves.
-    uml_add_x86_64_test_binary(uml_x86_64_jit_alias_tests
-        x86_64_jit_alias_tests.cpp JIT
+    uml_add_x86_64_test_binary(uml_x86_64_jit_alias_tests${_t}
+        x86_64_jit_alias_tests.cpp JIT ${_region}
         LIBRARIES UML::MemoryTestComponent UML::BridgeAbi)
-    target_include_directories(uml_x86_64_jit_alias_tests PRIVATE
+    target_include_directories(uml_x86_64_jit_alias_tests${_t} PRIVATE
         ${PROJECT_SOURCE_DIR}/darwin/memory
         ${PROJECT_SOURCE_DIR}/darwin/memory/mmu)
     uml_add_unit_test(
-        NAME x86-64-jit-alias
-        COMMAND uml_x86_64_jit_alias_tests
+        NAME x86-64-jit-alias${_n}
+        COMMAND uml_x86_64_jit_alias_tests${_t}
+        LABELS cpu;x86-64
+        TIMEOUT 300)
+    # The lookup cache's first level grows under indirect branches that keep
+    # missing it, and a branch to guest address 0 afterwards is the guest's
+    # fault.
+    uml_add_x86_64_test_binary(uml_x86_64_jit_lookup_tests${_t}
+        x86_64_jit_lookup_tests.cpp JIT ${_region})
+    uml_add_unit_test(
+        NAME x86-64-jit-lookup${_n}
+        COMMAND uml_x86_64_jit_lookup_tests${_t}
+        LABELS cpu;x86-64
+        TIMEOUT 300)
+    # A unit of megabytes of host code: its cold paths, further from their
+    # users than a short address reaches, return to the right place after the
+    # unit moves into the code buffer, and a fixed buffer too small for it
+    # runs it as shorter units.
+    uml_add_x86_64_test_binary(uml_x86_64_jit_large_unit_tests${_t}
+        x86_64_jit_large_unit_tests.cpp JIT ${_region})
+    uml_add_unit_test(
+        NAME x86-64-jit-large-unit${_n}
+        COMMAND uml_x86_64_jit_large_unit_tests${_t}
+        LABELS cpu;x86-64
+        TIMEOUT 300)
+    # The sizes a host sets for the code buffer and the lookup cache are
+    # checked in a release build, and a bad one stops the process with a
+    # message.
+    uml_add_x86_64_test_binary(uml_x86_64_jit_host_size_tests${_t}
+        x86_64_jit_host_size_tests.cpp JIT ${_region})
+    uml_add_unit_test(
+        NAME x86-64-jit-host-sizes${_n}
+        COMMAND uml_x86_64_jit_host_size_tests${_t}
         LABELS cpu;x86-64
         TIMEOUT 300)
     # What a vCPU hands the JIT before each run: the stuck participants are
     # settled first, before either early return.
-    uml_add_x86_64_test_binary(uml_x86_64_jit_sync_tests
-        x86_64_jit_sync_tests.cpp JIT
+    uml_add_x86_64_test_binary(uml_x86_64_jit_sync_tests${_t}
+        x86_64_jit_sync_tests.cpp JIT ${_region}
         LIBRARIES UML::MemoryTestComponent UML::BridgeAbi)
-    target_include_directories(uml_x86_64_jit_sync_tests PRIVATE
+    target_include_directories(uml_x86_64_jit_sync_tests${_t} PRIVATE
         ${PROJECT_SOURCE_DIR}/darwin/memory
         ${PROJECT_SOURCE_DIR}/darwin/memory/mmu)
     uml_add_unit_test(
-        NAME x86-64-jit-sync
-        COMMAND uml_x86_64_jit_sync_tests
+        NAME x86-64-jit-sync${_n}
+        COMMAND uml_x86_64_jit_sync_tests${_t}
         LABELS cpu;x86-64)
     # CPUID through the JIT answers every leaf and subleaf as cpuid.hpp does,
     # AVX-VNNI's included.
-    uml_add_x86_64_test_binary(uml_x86_64_jit_cpuid_tests
-        x86_64_jit_cpuid_tests.cpp JIT)
+    uml_add_x86_64_test_binary(uml_x86_64_jit_cpuid_tests${_t}
+        x86_64_jit_cpuid_tests.cpp JIT ${_region})
     uml_add_unit_test(
-        NAME x86-64-jit-cpuid
-        COMMAND uml_x86_64_jit_cpuid_tests
+        NAME x86-64-jit-cpuid${_n}
+        COMMAND uml_x86_64_jit_cpuid_tests${_t}
         LABELS cpu;x86-64
         TIMEOUT 300)
     # VPDPBUSD and its relatives under every lowering the host can run.
-    uml_add_x86_64_test_binary(uml_x86_64_jit_vnni_tests
-        x86_64_jit_vnni_tests.cpp JIT)
+    uml_add_x86_64_test_binary(uml_x86_64_jit_vnni_tests${_t}
+        x86_64_jit_vnni_tests.cpp JIT ${_region})
     uml_add_unit_test(
-        NAME x86-64-jit-vnni
-        COMMAND uml_x86_64_jit_vnni_tests
+        NAME x86-64-jit-vnni${_n}
+        COMMAND uml_x86_64_jit_vnni_tests${_t}
         LABELS cpu;x86-64
         TIMEOUT 300)
+    # What one whole-process budget gives every engine on an iOS device, each
+    # named limit at its edges, the budget published once and the engines
+    # admitted to the region's capacity. The region variant takes the
+    # process's one region from the test.
+    uml_add_x86_64_test_binary(uml_x86_64_jit_geometry_tests${_t}
+        x86_64_jit_geometry_tests.cpp JIT ${_prepared_by_test}
+        DEFINITIONS ${_route_define})
+    uml_add_unit_test(
+        NAME x86-64-jit-geometry${_n}
+        COMMAND uml_x86_64_jit_geometry_tests${_t}
+        LABELS cpu;x86-64)
+    # The preparation of the executable memory as one step, over a registry
+    # and a region the test steers: a second preparation that asks while the
+    # first wires its region, a debugger that is not there, and what a commit
+    # holds. It touches neither the process's registry nor its region, so one
+    # route runs it.
+    if(_route STREQUAL "ordinary")
+        uml_add_x86_64_test_binary(uml_x86_64_jit_preparation_tests
+            x86_64_jit_preparation_tests.cpp JIT)
+        uml_add_unit_test(
+            NAME x86-64-jit-preparation
+            COMMAND uml_x86_64_jit_preparation_tests
+            LABELS cpu;x86-64)
+    endif()
+    # The runtime's seam to the JIT and the context that dispatches to it
+    # (the runtime's test variant, built with the x86-64 product's macros: the
+    # unit builds define them off), on the region route with the region left to
+    # the test.
+    if(_route STREQUAL "region")
+        uml_add_x86_64_test_binary(uml_x86_64_jit_seam_tests
+            x86_64_jit_seam_tests.cpp JIT REGION UNPREPARED
+            LIBRARIES UML::MemoryTestComponent UML::BridgeAbi
+            UML::RuntimeContract UML::Descriptor UML::RunRouting
+            UML::HostEnvironment UML::MemoryHeap uml_cpu_engine_factory
+            uml_static_guest_memory)
+        target_sources(uml_x86_64_jit_seam_tests PRIVATE
+            $<TARGET_OBJECTS:uml_runtime_x86_jit_test_variant>)
+        target_compile_options(uml_x86_64_jit_seam_tests PRIVATE
+            -UDARWIN_UML_X86_64_JIT -DDARWIN_UML_X86_64_JIT=1
+            -UDARWIN_UML_X86_64_USERSPACE_ONLY
+            -DDARWIN_UML_X86_64_USERSPACE_ONLY=1)
+        target_include_directories(uml_x86_64_jit_seam_tests PRIVATE
+            ${PROJECT_SOURCE_DIR}/darwin/memory
+            ${PROJECT_SOURCE_DIR}/darwin/memory/mmu)
+        uml_add_unit_test(
+            NAME x86-64-jit-seam
+            COMMAND uml_x86_64_jit_seam_tests
+            LABELS cpu;x86-64)
+        # The end of an engine through the seam's deleter under Guard Malloc,
+        # run directly because a protected launcher drops the variable.
+        if(EXISTS /usr/lib/libgmalloc.dylib)
+            uml_add_unit_test(
+                NAME x86-64-jit-seam-guard-malloc
+                COMMAND uml_x86_64_jit_seam_tests
+                LABELS cpu;x86-64
+                TIMEOUT 300)
+            set_property(TEST x86-64-jit-seam-guard-malloc APPEND
+                PROPERTY ENVIRONMENT
+                "DYLD_INSERT_LIBRARIES=/usr/lib/libgmalloc.dylib")
+        endif()
+    endif()
+    # The pages an engine writes through the alias and the blocks it keeps for
+    # its next context. The region variant prepares a region from a budget and
+    # runs engines past every figure of its geometry: more address spaces than
+    # contexts, more code than a buffer holds, more blocks than the first level
+    # of the lookup cache has entries.
+    uml_add_x86_64_test_binary(uml_x86_64_jit_code_memory_tests${_t}
+        x86_64_jit_code_memory_tests.cpp JIT ${_prepared_by_test}
+        DEFINITIONS ${_route_define})
+    uml_add_unit_test(
+        NAME x86-64-jit-code-memory${_n}
+        COMMAND uml_x86_64_jit_code_memory_tests${_t}
+        LABELS cpu;x86-64
+        TIMEOUT 300)
+    # The same binary under Guard Malloc, which a region engine's end must
+    # survive: the pages it wrote are given back as its blocks go, and nothing
+    # of it is read after it is freed. The binary runs directly, since a
+    # protected launcher such as nice drops DYLD_INSERT_LIBRARIES.
+    if(_n STREQUAL "-region" AND EXISTS /usr/lib/libgmalloc.dylib)
+        uml_add_unit_test(
+            NAME x86-64-jit-code-memory-region-guard-malloc
+            COMMAND uml_x86_64_jit_code_memory_tests${_t}
+            LABELS cpu;x86-64
+            TIMEOUT 300)
+        set_property(TEST x86-64-jit-code-memory-region-guard-malloc APPEND
+            PROPERTY ENVIRONMENT
+            "DYLD_INSERT_LIBRARIES=/usr/lib/libgmalloc.dylib")
+    endif()
+    endforeach()
 endif()
