@@ -232,6 +232,7 @@ if(UML_AOT_SOURCE STREQUAL "image")
             VERBATIM)
         list(APPEND _uml_aot_generated_args
             --generated "/aot-test/libaotfixture.so=${_uml_aot_fixture}"
+            --i8mm-dispatched "/aot-test/libaotfixture.so"
             --generated "/aot-test/boot-fixture.oat=${_uml_aot_oat_fixture}")
         list(APPEND _uml_aot_generated_files ${_uml_aot_fixture}
             ${_uml_aot_oat_fixture})
@@ -257,6 +258,7 @@ if(UML_AOT_SOURCE STREQUAL "image")
         OUTPUT ${_uml_aot_blob} ${_uml_aot_manifest}
             ${_uml_aot_dir}/functions.txt ${_uml_aot_dir}/libraries.txt
             ${_uml_aot_dir}/steps.txt ${_uml_aot_dir}/sites.txt
+            ${_uml_aot_dir}/i8mm_sites.txt ${_uml_aot_dir}/i8mm_excluded.txt
             ${_uml_aot_dir}/licences.json
         COMMAND ${Python3_EXECUTABLE} -B ${_uml_aot_tools}/rewrite.py
             --root ${_uml_aot_image_dir}/root
@@ -383,6 +385,8 @@ if(UML_AOT_SOURCE STREQUAL "image")
         "${_uml_aot_dir}/libraries.txt")
     set_property(GLOBAL PROPERTY UML_AOT_SITES "${_uml_aot_dir}/sites.txt")
     set_property(GLOBAL PROPERTY UML_AOT_STEPS "${_uml_aot_dir}/steps.txt")
+    set_property(GLOBAL PROPERTY UML_AOT_I8MM_SITES "${_uml_aot_dir}/i8mm_sites.txt")
+    set_property(GLOBAL PROPERTY UML_AOT_I8MM_EXCLUDED "${_uml_aot_dir}/i8mm_excluded.txt")
     set_property(GLOBAL PROPERTY UML_AOT_BOOT_CODE "${UML_AOT_BOOT_CODE}")
 endif()
 

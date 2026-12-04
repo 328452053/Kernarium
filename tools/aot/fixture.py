@@ -28,7 +28,7 @@ import sys
 PAGE = 4096
 STT_OBJECT, STT_FUNC = 1, 2
 TEXT = 0x1000
-TEXT_PAGES = 7
+TEXT_PAGES = 8
 EH_FRAME = TEXT + TEXT_PAGES * PAGE
 
 
@@ -1071,6 +1071,63 @@ COUNT_CODE = {COUNT_PAIR: LDR_X1_0, COUNT_PAIR + 4: LDR_X1_8,
 COUNT_FUNCTIONS = ((COUNT_PAIR, 12), (COUNT_ALTERNATING, 16),
                    (COUNT_UNTAGGED_FIRST, 12))
 
+# The unsized entry reaches a computed destination that lacks independent
+# evidence. The inline table and the CFI target's literal look like code.
+COVER_STUB, COVER_CALLER = 0x6800, 0x6810
+COVER_EXPORTED, COVER_TABLE, COVER_INDIRECT = 0x6840, 0x6848, 0x6858
+COVER_CFI, COVER_DIRECT, COVER_UNKNOWN, COVER_LITERAL = (
+    0x6860, 0x6870, 0x6880, 0x68a0)
+COVER_UNDEFINED = 0x6890
+COVER_LITERAL_ENTRY = 0x68b0
+COVER_LITERAL_BRANCH = COVER_LITERAL_ENTRY + 4
+COVER_LITERAL_TARGET = COVER_LITERAL_ENTRY + 8
+COVER_END = 0x68d0
+COVER_FOREIGN = 0x68e0
+COVER_OBJECT = 0x6900
+COVER_CONFLICT_LOAD, COVER_CONFLICT_WORD = 0x6920, 0x6924
+COVER_CODE = {
+    COVER_STUB: 0xd503245f,
+    COVER_STUB + 4: b(COVER_STUB + 4, COVER_CFI),
+    COVER_CALLER: b(COVER_CALLER, COVER_DIRECT),
+    COVER_EXPORTED: 0x100000c9,      # adr x9, COVER_INDIRECT
+    COVER_EXPORTED + 4: 0xd61f0120,  # br x9
+    COVER_TABLE: NOP,
+    COVER_TABLE + 4: NOP,
+    COVER_INDIRECT: 0x91002400,      # add x0, x0, #9
+    COVER_INDIRECT + 4: SVC,
+    COVER_CFI: 0x18000208,           # ldr w8, COVER_LITERAL
+    COVER_CFI + 4: 0x91000c00,       # add x0, x0, #3
+    COVER_CFI + 8: SVC,
+    COVER_DIRECT: 0x91001400,        # add x0, x0, #5
+    COVER_DIRECT + 4: SVC,
+    COVER_UNKNOWN: 0xffffffff,
+    COVER_UNDEFINED: 0,
+    COVER_UNDEFINED + 4: NOP,
+    COVER_LITERAL: NOP,
+    COVER_LITERAL_ENTRY: 0x18000020,  # ldr w0, COVER_LITERAL_BRANCH
+    COVER_LITERAL_BRANCH: b(COVER_LITERAL_BRANCH, COVER_LITERAL_TARGET),
+    COVER_LITERAL_TARGET: RET,
+    COVER_END: NOP,
+    COVER_END + 4: RET,
+    COVER_FOREIGN: RET,
+    COVER_OBJECT: RET,
+}
+
+# The existing fixed-address scenarios can map only the preceding pages on
+# hosts without I8MM. The differential uses the whole ELF and its exclusions.
+I8MM_AT = TEXT + 7 * PAGE + 0x10
+I8MM_WORDS = (
+    0x0f00f000,  # sudot by element
+    0x4f80f000,  # usdot by element
+    0x4e809c00,  # usdot by vector
+    0x4e80a400,  # smmla
+    0x6e80a400,  # ummla
+    0x4e80ac00,  # usmmla
+    0x4f40f000,  # bfdot by element
+    0x0e80a400,  # unallocated Q=0 SMMLA
+    SVC,
+)
+
 
 def eh_frame() -> bytes:
     # CIE: version 1, "zR", code alignment 4, data alignment -8, return
@@ -1089,7 +1146,7 @@ def eh_frame() -> bytes:
                         ((LASTWORD_AT, 16),) + SVC_FUNCTIONS +
                         ((SHA512_AT, 4 * len(SHA512_WORDS)),) +
                         COUNT_FUNCTIONS + BOUND_FUNCTIONS +
-                        CYCLE_FUNCTIONS):
+                        CYCLE_FUNCTIONS + ((COVER_CALLER, 4),)):
         position = len(out)
         field = EH_FRAME + position + 8
         body = struct.pack("<Iii", position + 4, start - field, size)
@@ -1100,7 +1157,7 @@ def eh_frame() -> bytes:
     return bytes(out)
 
 
-def build() -> bytes:
+def build(*, coverage_conflict: bool = False) -> bytes:
     text = bytearray(PAGE * TEXT_PAGES)
     for offset in range(0, len(text), 4):
         struct.pack_into("<I", text, offset, BRK)
@@ -1147,10 +1204,16 @@ def build() -> bytes:
     if CROSS_AT + len(cross_rows()) * CROSS_STEP > SVC_EDGE:
         raise ValueError("the page-crossing rows run into the system calls")
     for address, word in {**SVC_CODE, **COUNT_CODE, **BOUND_CODE,
-                          **CYCLE_CODE}.items():
+                          **CYCLE_CODE, **COVER_CODE}.items():
         struct.pack_into("<I", text, address - TEXT, word)
+    if coverage_conflict:
+        struct.pack_into("<II", text, COVER_CONFLICT_LOAD - TEXT,
+                         0x18000020, RET)
     for index, word in enumerate(SHA512_WORDS):
         struct.pack_into("<I", text, SHA512_AT - TEXT + 4 * index, word)
+    struct.pack_into("<I", text, I8MM_AT - TEXT - 4, RET)
+    for index, word in enumerate(I8MM_WORDS):
+        struct.pack_into("<I", text, I8MM_AT - TEXT + 4 * index, word)
     for index, word in enumerate(PLT_CODE):
         struct.pack_into("<I", text, PLT - TEXT + 4 * index, word)
         struct.pack_into("<I", text, IPLT - TEXT + 4 * index, word)
@@ -1174,6 +1237,26 @@ def build() -> bytes:
             ("no_size", STT_FUNC, 1, SYMBOLS_NO_RANGE[0], 0),
             ("object", STT_OBJECT, 1, SYMBOLS_NO_RANGE[1], 0x20),
             ("misaligned", STT_FUNC, 1, SYMBOLS_NO_RANGE[2], 0x10),
+            ("block_i8mm", STT_FUNC, 1, I8MM_AT, 4 * len(I8MM_WORDS)),
+            ("exported", 0x10 | STT_FUNC, 1, COVER_EXPORTED, 0),
+            # These two instructions are described by a non-word-sized
+            # symbol, so only the checked stub pattern establishes an entry.
+            ("hidden.cfi_jt", STT_FUNC, 1, COVER_STUB, 10),
+            ("unclassified", STT_FUNC, 1, COVER_UNKNOWN, 0),
+            ("undefined_word", STT_FUNC, 1, COVER_UNDEFINED, 0),
+            ("$d.cover", 0, 1, COVER_TABLE, 0),
+            ("$x.foreign", 0, 3, COVER_TABLE + 4, 0),
+            ("$x.cover", 0, 1, COVER_INDIRECT, 0),
+            ("table_alias", STT_FUNC, 1, COVER_TABLE + 4, 0),
+            ("literal_entry", STT_FUNC, 1, COVER_LITERAL_ENTRY, 0),
+            ("sized_end", STT_FUNC, 1, COVER_END, 4),
+            ("foreign", STT_FUNC, 3, COVER_FOREIGN, 0),
+            ("object_alias", STT_FUNC, 1, COVER_OBJECT, 0),
+            ("text_object", STT_OBJECT, 1, COVER_OBJECT, 8),
+            *((
+                ("conflict_load", STT_FUNC, 1, COVER_CONFLICT_LOAD, 0),
+                ("conflict_literal", STT_FUNC, 1, COVER_CONFLICT_WORD, 0),
+            ) if coverage_conflict else ()),
             ("undefined", STT_FUNC, 0, 0, 0x10)):
         symbols.append(struct.pack("<IBBHQQ", len(symbol_names), kind, 0,
                                    shndx, value, size))
