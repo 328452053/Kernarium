@@ -4132,7 +4132,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "剪貼簿"
+            "value" : "剪貼板"
           }
         }
       }
@@ -4253,19 +4253,19 @@
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Androidとこのデバイスの間でテキストをコピー＆ペーストします。"
+            "value" : "Androidとこのデバイスの間でテキストをコピー＆ペーストできます。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在Android和此设备之间拷贝与粘贴文本。"
+            "value" : "在Android与此设备之间拷贝和粘贴文本。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在Android和此裝置之間拷貝與貼上文字。"
+            "value" : "在Android與此裝置之間拷貝和貼上文字。"
           }
         }
       }
