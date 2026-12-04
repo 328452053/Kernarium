@@ -361,9 +361,10 @@ struct PortForwardingModelTests {
             return states
         }
         func requestPortForward(_ request: PortForwardRequest) async -> PortForwardOutcome { .applied }
-        func checkPortForwards() async {
+        func checkPortForwards() async -> Bool {
             events.append("check")
             states = afterCheck
+            return true
         }
     }
 
@@ -437,7 +438,7 @@ struct PortForwardingModelTests {
         }
         func portForwardStates() -> [UUID: PortForwardState] { [:] }
         func requestPortForward(_ request: PortForwardRequest) async -> PortForwardOutcome { .applied }
-        func checkPortForwards() async {}
+        func checkPortForwards() async -> Bool { true }
     }
 
     @Test func aStartHandsTheRuntimeTheStoredForwardsBeforeTheRunBegins() throws {

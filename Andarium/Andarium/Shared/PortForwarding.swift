@@ -21,8 +21,11 @@ protocol PortForwardingSource: AnyObject {
     func requestPortForward(_ request: PortForwardRequest) async -> PortForwardOutcome
     /// The check at a return to the front: the runtime looks at every listener,
     /// UDP socket and accepted connection it holds, rebuilds a failed listener
-    /// and ends a failed connection. Healthy ones are never touched.
-    func checkPortForwards() async
+    /// and ends a failed connection. Healthy ones are never touched. Whether
+    /// the runtime's worker made its pass: a check that did not is no change
+    /// to what the record holds.
+    @discardableResult
+    func checkPortForwards() async -> Bool
 }
 
 /// What the session knows of port forwarding. It lasts for one run.

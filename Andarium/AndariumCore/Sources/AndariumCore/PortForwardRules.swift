@@ -106,6 +106,11 @@ public enum PortForwardRecord {
                 log.notice("dropped a stored port forward at \(index, privacy: .public): unreadable")
                 continue
             }
+            // A forward is its `id`: a damaged record that holds one twice keeps the first valid entry.
+            if kept.contains(where: { $0.id == entry.id }) {
+                log.notice("dropped a stored port forward at \(index, privacy: .public): duplicate identity")
+                continue
+            }
             if let reason = PortForwardRules.refusal(of: entry, among: kept, isNew: true) {
                 log.notice("dropped a stored port forward at \(index, privacy: .public): \(reason.code, privacy: .public)")
                 continue

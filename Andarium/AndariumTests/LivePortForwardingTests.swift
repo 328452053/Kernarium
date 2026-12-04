@@ -13,7 +13,9 @@ import Testing
 /// recorded and settled with no bind, an online one binds first and a refused
 /// bind leaves the list as it was, except for a forward turned on, which is
 /// committed with its reason; a narrowing is committed before its loopback
-/// bind, which a check makes.
+/// bind. The worker binds every pending forward at its next pass (`workerPass`)
+/// with no check; a check waits for that pass and retries every failed bind
+/// that may be tried again. A number is never zero.
 private nonisolated final class FakeForwardRuntime: @unchecked Sendable {
     private let lock = NSLock()
     private var entries: [PortForwardRuntimeStatus] = []
@@ -27,6 +29,12 @@ private nonisolated final class FakeForwardRuntime: @unchecked Sendable {
     private var log: [String] = []
     private var changeThreadsOnMain: [Bool] = []
     private var changeCount = 0
+    /// The next change, once the runtime has committed it, waits here for its answer to be let go.
+    private var changeGate: DispatchSemaphore?
+    private var changeWaiting = false
+    /// The next check waits here, and the one after it answers `forcedCheck`.
+    private var checkGate: DispatchSemaphore?
+    private var forcedCheck: Int32?
 
     // MARK: What a test sets and reads
 
@@ -34,10 +42,38 @@ private nonisolated final class FakeForwardRuntime: @unchecked Sendable {
     func hold(_ port: UInt16, protocols: UInt8 = PortForwardRuntimeRecord.tcp) {
         lock.withLock { held[port] = protocols }
     }
+    /// Another app lets the port go.
+    func release(_ port: UInt16) { lock.withLock { held[port] = nil } }
     func deny(_ port: UInt16) { lock.withLock { _ = denied.insert(port) } }
     func setWaitingForResume(_ value: Bool) { lock.withLock { waiting = value } }
     /// The answer of the next change, in place of its own.
     func force(_ result: Int32) { lock.withLock { forced = result } }
+    /// The answer of the next check, in place of its own (no pass is made).
+    func forceCheck(_ result: Int32) { lock.withLock { forcedCheck = result } }
+
+    /// The next change is committed and its answer is held until the returned
+    /// call lets it go: the time between the runtime's commit and the
+    /// application's save.
+    func holdNextChange() -> () -> Void {
+        let gate = DispatchSemaphore(value: 0)
+        lock.withLock { changeGate = gate }
+        return { gate.signal() }
+    }
+    var aChangeIsHeld: Bool { lock.withLock { changeWaiting } }
+
+    /// The next check waits until the returned call lets it go.
+    func holdNextCheck() -> () -> Void {
+        let gate = DispatchSemaphore(value: 0)
+        lock.withLock { checkGate = gate }
+        return { gate.signal() }
+    }
+
+    /// The worker's next pass: every pending bind is made, with no check.
+    func workerPass() {
+        lock.withLock {
+            for index in entries.indices where entries[index].isSettling { entries[index] = bound(entries[index]) }
+        }
+    }
 
     /// The network opens: the saved forwards that are on are bound.
     func setOnline(_ value: Bool) {
@@ -62,6 +98,10 @@ private nonisolated final class FakeForwardRuntime: @unchecked Sendable {
     /// The last change was not made on the main thread: the hand-over's changes are made there (they wait for nothing), a request's are not.
     var lastChangeRanOffTheMainThread: Bool { lock.withLock { changeThreadsOnMain.last == false } }
     func note(_ event: String) { lock.withLock { log.append(event) } }
+    /// What the runtime says of the forward with this number.
+    func status(ofHostPort port: UInt16) -> PortForwardRuntimeStatus? {
+        lock.withLock { entries.first { $0.record.hostPort == port } }
+    }
 
     // MARK: The calls
 
@@ -102,6 +142,7 @@ private nonisolated final class FakeForwardRuntime: @unchecked Sendable {
 
     private func validate(_ before: PortForwardRuntimeRecord?, _ after: PortForwardRuntimeRecord?) -> Int32 {
         if before == nil && after == nil { return -EINVAL }
+        if before?.id == 0 || after?.id == 0 { return -EINVAL }
         if let before, let after, before.id != after.id { return -EINVAL }
         if let after, after.hostPort == 0 || after.guestPort == 0 || after.protocols == 0 || after.protocols > 3
             || (after.hostPort == 5555 && after.protocols & PortForwardRuntimeRecord.tcp != 0)
@@ -125,6 +166,20 @@ private nonisolated final class FakeForwardRuntime: @unchecked Sendable {
     }
 
     private func change(_ before: PortForwardRuntimeRecord?, _ after: PortForwardRuntimeRecord?) -> (
+        result: Int32, detail: PortForwardRuntimeStatus?
+    ) {
+        let answer = commit(before, after)
+        let gate = lock.withLock { () -> DispatchSemaphore? in
+            defer { changeGate = nil }
+            if changeGate != nil { changeWaiting = true }
+            return changeGate
+        }
+        gate?.wait()
+        lock.withLock { changeWaiting = false }
+        return answer
+    }
+
+    private func commit(_ before: PortForwardRuntimeRecord?, _ after: PortForwardRuntimeRecord?) -> (
         result: Int32, detail: PortForwardRuntimeStatus?
     ) {
         lock.withLock {
@@ -190,10 +245,24 @@ private nonisolated final class FakeForwardRuntime: @unchecked Sendable {
     }
 
     private func check() -> Int32 {
-        lock.withLock {
+        let (gate, answer) = lock.withLock { () -> (DispatchSemaphore?, Int32?) in
             log.append("check")
+            defer { checkGate = nil }
+            return (checkGate, forcedCheck)
+        }
+        gate?.wait()
+        return lock.withLock {
             guard loaded else { return -ENODEV }
-            for index in entries.indices where entries[index].isSettling { entries[index] = bound(entries[index]) }
+            if let answer {
+                forcedCheck = nil
+                return answer
+            }
+            // The pass, then every bind that failed and may be tried again.
+            guard online && masterOn else { return 0 }
+            for index in entries.indices
+            where entries[index].record.enabled && !entries[index].listening && !entries[index].waitingForResume {
+                entries[index] = bound(entries[index])
+            }
             return 0
         }
     }
@@ -482,6 +551,269 @@ struct LivePortForwardingTests {
         #expect(rig.runtime.events.filter { $0 != "change" && !$0.hasPrefix("enable") } == ["resume", "check"])
     }
 
+    // MARK: A change in flight across a restart or a power off
+
+    private func eventually(_ condition: () -> Bool) async -> Bool {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while !condition(), ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(10)) }
+        return condition()
+    }
+
+    private func newForward(androidPort: Int, devicePort: Int, otherDevices: Bool) -> PortForwardDraft {
+        var draft = PortForwardDraft()
+        draft.name = "Echo"
+        draft.androidPortText = String(androidPort)
+        draft.devicePortText = String(devicePort)
+        draft.otherDevices = otherDevices
+        return draft
+    }
+
+    @Test func anAddAnsweredAfterAnInPlaceRestartIsSavedAndNothingElseGoesOutMeanwhile() async throws {
+        let rig = Rig()
+        let (model, driver) = running(rig, [web])
+        rig.runtime.setOnline(true)
+        let letGo = rig.runtime.holdNextChange()
+        let adding = Task { await model.addPortForward(newForward(androidPort: 7, devicePort: 7007, otherDevices: true)) }
+        #expect(await eventually { rig.runtime.aChangeIsHeld })
+
+        // Android's Restart replaces the session; the runtime's request is still out.
+        model.restart()
+        #expect(model.session.portForwarding.busy, "the restart does not end the request")
+        let changes = rig.runtime.changes
+        await model.setPortForward(web.id, on: false)
+        #expect(await model.deletePortForward(web.id) == false)
+        #expect(rig.runtime.changes == changes, "nothing else is sent while the answer is out")
+
+        letGo()
+        #expect(await adding.value == .applied)
+        let added = try #require(model.portForwards.first { $0.devicePort == 7007 })
+        #expect(added.otherDevices, "saved as the runtime holds it, though the session was replaced")
+        #expect(driver.savedGuest?.portForwards.contains { $0.devicePort == 7007 } == true, "written, not only held")
+        #expect(!model.session.portForwarding.busy)
+        #expect(rig.runtime.saved.map(port) == [8080, 7007])
+        model.refreshPortForwarding()
+        #expect(model.session.portForwarding.states[added.id] == .listening, "the next boot's screen shows it")
+        // The guard is released: the next change goes out.
+        await model.setPortForward(web.id, on: false)
+        #expect(model.portForward(web.id)?.on == false)
+    }
+
+    @Test func aWideningAnsweredAfterAnInPlaceRestartIsSaved() async {
+        let rig = Rig()
+        let (model, driver) = running(rig, [ssh])
+        rig.runtime.setOnline(true)
+        let letGo = rig.runtime.holdNextChange()
+        let wider = draft(ssh) { $0.otherDevices = true }
+        let widening = Task { await model.applyPortForward(wider, to: ssh) }
+        #expect(await eventually { rig.runtime.aChangeIsHeld })
+        model.restart()
+        letGo()
+        #expect(await widening.value == .applied)
+        #expect(model.portForward(ssh.id)?.otherDevices == true)
+        #expect(driver.savedGuest?.portForwards.first?.otherDevices == true)
+        #expect(rig.runtime.saved.first?.external == true, "the runtime and the record agree")
+    }
+
+    @Test func aDeleteAnsweredAfterAPowerOffAndAStartIsSavedBeforeTheNextHandOver() async {
+        let rig = Rig()
+        let (model, _) = running(rig, [web, ssh])
+        rig.runtime.setOnline(true)
+        let letGo = rig.runtime.holdNextChange()
+        let deleting = Task { await model.deletePortForward(web.id) }
+        #expect(await eventually { rig.runtime.aChangeIsHeld })
+        #expect(rig.runtime.saved.map(port) == [2222], "the runtime has committed the Delete")
+
+        model.runEnded(RunEnd(result: 0), uptimeSeconds: 60)
+        rig.runtime.setOnline(false)
+        model.phase = .running(.normal)
+        model.handPortForwardsToRuntime()
+        #expect(rig.runtime.enables == [true], "the new hand-over waits for the answer that is out")
+        #expect(rig.runtime.saved.map(port) == [2222])
+
+        letGo()
+        #expect(await deleting.value)
+        #expect(model.portForwards == [ssh], "the Delete is saved")
+        #expect(rig.runtime.enables == [true, true], "and then the saved list is handed over")
+        #expect(rig.runtime.saved.map(port) == [2222])
+        rig.runtime.setOnline(true)
+        model.refreshPortForwarding()
+        #expect(model.session.portForwarding.states[ssh.id] == .listening)
+        #expect(await model.deletePortForward(ssh.id), "a Delete after the hand-over reaches the number it made")
+        #expect(rig.runtime.saved.isEmpty)
+    }
+
+    @Test func aHandOverWaitsForARequestThatIsOutSoAnAnswerNeverTouchesTheNewBook() async {
+        let rig = Rig()
+        let forwarding = rig.forwarding
+        forwarding.setPortForwards([web, ssh], on: true)
+        rig.runtime.setOnline(true)
+        let letGo = rig.runtime.holdNextChange()
+        let gone = PortForwardRequest(change: .forward(before: web, after: nil))
+        let deleting = Task { await forwarding.requestPortForward(gone) }
+        #expect(await eventually { rig.runtime.aChangeIsHeld })
+
+        // The next run's hand-over, from a list that does not know the Delete yet.
+        forwarding.setPortForwards([web, ssh], on: true)
+        #expect(rig.runtime.saved.map(port) == [2222], "nothing is installed over the answer that is out")
+
+        letGo()
+        #expect(await deleting.value == .applied)
+        #expect(rig.runtime.saved.map(port) == [8080, 2222], "installed once the answer is in, with numbers of its own")
+        #expect(await forwarding.requestPortForward(gone) == .applied)
+        #expect(rig.runtime.saved.map(port) == [2222], "the second Delete removes the record the hand-over made")
+        #expect(forwarding.portForwardStates().keys.contains(web.id) == false)
+    }
+
+    @Test func aSecondHandOverOnTheSameAdapterContinuesTheNumbersAndRequestsStillWork() async {
+        let rig = Rig()
+        rig.forwarding.setPortForwards([web], on: true)
+        let first = rig.runtime.saved.map(\.id).max() ?? 0
+        rig.forwarding.setPortForwards([web, ssh], on: true)
+        #expect(rig.runtime.saved.map(port) == [8080, 2222])
+        #expect(rig.runtime.saved.allSatisfy { $0.id > first }, "a number is never used twice")
+        let gone = PortForwardRequest(change: .forward(before: ssh, after: nil))
+        #expect(await rig.forwarding.requestPortForward(gone) == .applied)
+        #expect(rig.runtime.saved.map(port) == [8080])
+    }
+
+    @Test func aHandOverWhoseDeleteFailsLeavesTheOldForwardAndAddsWhatItCan() {
+        let rig = Rig()
+        rig.runtime.seed(
+            PortForwardRuntimeRecord(id: 99, hostPort: 8080, guestPort: 1, protocols: 1, enabled: true, external: true))
+        rig.runtime.force(-EIO)
+        rig.forwarding.setPortForwards([web, ssh], on: true)
+        #expect(rig.runtime.saved.map(port) == [8080, 2222], "the record that would not go stays; the port it holds refuses the first")
+        #expect(rig.runtime.saved.first?.id == 99)
+        #expect(rig.forwarding.portForwardStates().keys.contains(web.id) == false, "no screen row for what the book does not name")
+        #expect(rig.forwarding.portForwardStates().keys.contains(ssh.id))
+    }
+
+    @Test func twoForwardsOfOneIdentityInstallTheFirstOnly() async {
+        let rig = Rig()
+        let twin = PortForward(id: web.id, name: "Twin", transport: .tcp, androidPort: 81, devicePort: 8081)
+        rig.forwarding.setPortForwards([web, twin, ssh], on: true)
+        #expect(rig.runtime.saved.map(port) == [8080, 2222], "the second of the identity is not installed")
+        let gone = PortForwardRequest(change: .forward(before: web, after: nil))
+        #expect(await rig.forwarding.requestPortForward(gone) == .applied)
+        #expect(rig.runtime.saved.map(port) == [2222], "the Delete reaches the one that was installed")
+    }
+
+    // MARK: What a worker pass and a check do
+
+    @Test func aNarrowingIsBoundByTheWorkersNextPassWithNoCheck() async {
+        let rig = Rig()
+        _ = running(rig, [web])
+        rig.runtime.setOnline(true)
+        let narrower = web.with(otherDevices: false)
+        let request = PortForwardRequest(change: .forward(before: web, after: narrower))
+        #expect(await rig.forwarding.requestPortForward(request) == .applied)
+        #expect(rig.forwarding.portForwardStates()[web.id] == .notServed, "committed, its loopback bind not yet made")
+        rig.runtime.workerPass()
+        #expect(rig.forwarding.portForwardStates()[web.id] == .listening)
+        #expect(rig.runtime.checks == 0, "the pass bound it: the check only waits for it")
+    }
+
+    @Test func aFailedBindIsTriedAgainByACheckOnceThePortIsFree() async {
+        let rig = Rig()
+        let (model, _) = running(rig, [web])
+        rig.runtime.hold(8080)
+        rig.runtime.setOnline(true)
+        model.refreshPortForwarding()
+        #expect(model.session.portForwarding.states[web.id] == .failed(.inUse(.tcp)))
+        rig.runtime.release(8080)
+        rig.runtime.workerPass()
+        model.refreshPortForwarding()
+        #expect(model.session.portForwarding.states[web.id] == .failed(.inUse(.tcp)), "a pass does not retry a failed bind")
+        model.portForwardingBecameActive()
+        await model.portForwardingCheck?.value
+        #expect(model.session.portForwarding.states[web.id] == .listening, "a check does")
+    }
+
+    @Test func theRuntimeRefusesNumberZeroAndTheAdapterNeverSendsIt() {
+        let rig = Rig()
+        let zero = PortForwardRuntimeRecord(id: 0, hostPort: 8080, guestPort: 80, protocols: 1, enabled: true, external: false)
+        #expect(rig.runtime.calls.change(nil, zero).result == -EINVAL)
+        #expect(rig.runtime.calls.change(zero, nil).result == -EINVAL)
+        rig.forwarding.setPortForwards([web, ssh, game], on: true)
+        #expect(rig.runtime.saved.count == 3 && rig.runtime.saved.allSatisfy { $0.id != 0 })
+    }
+
+    // MARK: A check that does not complete
+
+    @Test func aNarrowingIsSavedBeforeItsFollowUpCheckIsAnswered() async {
+        let rig = Rig()
+        let (model, driver) = running(rig, [web])
+        rig.runtime.setOnline(true)
+        model.refreshPortForwarding()
+        #expect(model.session.portForwarding.states[web.id] == .listening)
+        let letGo = rig.runtime.holdNextCheck()
+        let narrowing = Task { await model.narrowPortForward(web.id) }
+        #expect(await eventually { rig.runtime.checks == 1 })
+
+        // The check is out and the narrower record is already written: a relaunch now opens loopback only.
+        #expect(model.portForward(web.id)?.otherDevices == false)
+        #expect(driver.savedGuest?.portForwards.first?.otherDevices == false)
+        let relaunch = Rig()
+        _ = running(relaunch, driver.savedGuest?.portForwards ?? [])
+        #expect(relaunch.runtime.saved.first?.external == false)
+
+        letGo()
+        #expect(await narrowing.value == .applied)
+        #expect(model.session.portForwarding.states[web.id] == .listening)
+    }
+
+    @Test func aNarrowingStaysSavedWhenItsCheckDoesNotComplete() async {
+        let rig = Rig()
+        let (model, driver) = running(rig, [web])
+        rig.runtime.setOnline(true)
+        rig.runtime.forceCheck(-ETIMEDOUT)
+        #expect(await model.narrowPortForward(web.id) == .applied)
+        #expect(model.portForward(web.id)?.otherDevices == false)
+        #expect(driver.savedGuest?.portForwards.first?.otherDevices == false)
+        #expect(model.alert == nil, "the check's failure is in the log, not on the screen")
+        #expect(model.session.portForwarding.states[web.id] == .notServed, "what the states say, until a check mends it")
+        model.portForwardingPageAppeared()
+        await model.portForwardingCheck?.value
+        #expect(model.session.portForwarding.states[web.id] == .listening)
+    }
+
+    @Test func aReturnCheckThatDoesNotCompleteChangesNothingOnTheScreen() async {
+        let rig = Rig()
+        let (model, _) = running(rig, [web])
+        rig.runtime.setOnline(true)
+        model.refreshPortForwarding()
+        rig.runtime.forceCheck(-ETIMEDOUT)
+        model.portForwardingBecameActive()
+        await model.portForwardingCheck?.value
+        #expect(rig.runtime.checks == 1)
+        #expect(model.session.portForwarding.states[web.id] == .listening)
+        #expect(model.alert == nil)
+    }
+
+    @Test func aHeldCheckDoesNotBlockLaterPauseWorkAndPageAppearancesDoNotStackChecks() async {
+        let rig = Rig()
+        let (model, _) = running(rig, [web])
+        let runtime = rig.runtime
+        runtime.setOnline(true)
+        let letGo = runtime.holdNextCheck()
+        model.portForwardingBecameActive()
+        #expect(await eventually { runtime.checks == 1 })
+
+        // A pause's marker queued behind the check on the effects queue: it must not wait for the runtime's worker.
+        rig.effects.async { runtime.note("marker") }
+        #expect(await eventually { runtime.events.contains("marker") }, "the pause queue is not behind the check")
+        model.portForwardingPageAppeared()
+        model.portForwardingPageAppeared()
+        model.portForwardingPageAppeared()
+        #expect(runtime.checks == 1, "page appearances do not stack checks")
+
+        letGo()
+        #expect(await eventually { model.portForwardingChecksOut == 0 })
+        model.portForwardingPageAppeared()
+        #expect(await eventually { runtime.checks == 2 })
+        await model.portForwardingCheck?.value
+    }
+
     // MARK: The real runtime, offline
 
     /// The loader's calls and the adapter over them on the runtime this process
@@ -512,6 +844,9 @@ struct LivePortForwardingTests {
         other.protocols = 2
         other.hostPort = 18081
         #expect(calls.change(nil, other).result == -EADDRINUSE, "one UDP forward per port in Android")
+        var zero = record
+        zero.id = 0
+        #expect(calls.change(nil, zero).result == -EINVAL, "a number is never zero")
         var stale = record
         stale.enabled = false
         #expect(calls.change(stale, record).result == -ESTALE, "the stored values must match")

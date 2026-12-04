@@ -77,9 +77,15 @@ extension AppModel {
     }
 
     /// Hands the runtime the guest's forwards as a run starts, and reads what
-    /// they do (nothing yet, with the network not open).
+    /// they do (nothing yet, with the network not open). A change still out
+    /// from before comes first: its answer is saved, and then the list goes in.
     func handPortForwardsToRuntime() {
         guard let source = portForwardingSource, let guest else { return }
+        guard !portForwardingRequestOut else {
+            portForwardingHandOverWaits = true
+            return
+        }
+        portForwardingHandOverWaits = false
         source.setPortForwards(guest.portForwards, on: guest.portForwardingOn)
         refreshPortForwarding()
     }
@@ -96,7 +102,8 @@ extension AppModel {
     /// does not listen again, before they are read once more.
     func portForwardingPageAppeared() {
         refreshPortForwarding()
-        sendPortForwardingCheck()
+        // A check that is out will read them: appearances do not stack checks.
+        if portForwardingChecksOut == 0 { sendPortForwardingCheck() }
     }
 
     /// The Settings row appeared: it reads the states again; Settings only reads.
@@ -111,36 +118,63 @@ extension AppModel {
         case .home, .failed: return
         }
         let state = session.portForwarding
+        portForwardingChecksOut += 1
         portForwardingCheck = Task { [weak self] in
-            await source.checkPortForwards()
-            guard let self, self.session.portForwarding === state else { return }
+            let done = await source.checkPortForwards()
+            guard let self else { return }
+            self.portForwardingChecksOut -= 1
+            if !done { Self.reportFailedCheck() }
+            guard self.session.portForwarding === state else { return }
             self.refreshPortForwarding()
         }
+    }
+
+    /// A check the runtime's worker did not answer in its bound leaves what the
+    /// states say as they are: no screen word fits it, so it is in the log.
+    private static func reportFailedCheck() {
+        print("Andarium: port forwarding check not completed")
     }
 
     // MARK: Requests
 
     /// Sends one change to the runtime, and, when it is applied, saves the
-    /// record `update` makes. Nil when nothing was sent: a request is out, the
-    /// run has no source, or the run ended meanwhile (the runtime discards the
-    /// outcome of a run that is over, and so does the record). The states are
-    /// read afterwards, whatever the outcome, so the screens show the
-    /// runtime's own list.
+    /// record `update` makes. Nil when nothing was sent: a request is out (also
+    /// one that a restart or a power off left behind), the run has no source, or
+    /// the guest is gone. An applied change is saved whatever became of the
+    /// session that sent it: the runtime holds it for the run, across Android's
+    /// restart, and the screen shows the record. The states are read afterwards,
+    /// whatever the outcome, so the screens show the runtime's own list; a forward
+    /// that is on and not yet listening after an applied change (a narrowing waits
+    /// for its loopback bind) is checked once, after the record is saved.
     private func sendPortForward(
         _ change: PortForwardRequest.Change, saving update: (inout Guest) -> Void
     ) async -> PortForwardOutcome? {
         guard let source = portForwardingSource, guest != nil else { return nil }
+        guard !portForwardingRequestOut else { return nil }
+        portForwardingRequestOut = true
         let state = session.portForwarding
-        guard !state.busy else { return nil }
         state.busy = true
+        defer {
+            portForwardingRequestOut = false
+            state.busy = false
+            session.portForwarding.busy = false
+            if portForwardingHandOverWaits { handPortForwardsToRuntime() }
+        }
         let outcome = await source.requestPortForward(PortForwardRequest(change: change))
-        state.busy = false
-        guard session.portForwarding === state, guest != nil else { return nil }
+        guard guest != nil else { return nil }
         if outcome == .applied {
             update(&guest!)
             persistNow()
         }
+        // The page's state is the session's: a session that was replaced reads at its boot.
+        guard session.portForwarding === state else { return outcome }
         refreshPortForwarding()
+        if outcome == .applied, case .forward(_, let after?) = change, after.on,
+            state.states[after.id] != .listening
+        {
+            if await source.checkPortForwards() == false { Self.reportFailedCheck() }
+            if session.portForwarding === state { refreshPortForwarding() }
+        }
         return outcome
     }
 
@@ -164,7 +198,7 @@ extension AppModel {
         }
         if after == stored { return .applied }
         if draft.isNameOnly(stored) {
-            guard !session.portForwarding.busy else { return nil }
+            guard !portForwardingRequestOut else { return nil }
             store(after, in: &guest!)
             persistNow()
             return .applied

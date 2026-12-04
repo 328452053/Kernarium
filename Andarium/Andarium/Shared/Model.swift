@@ -2624,6 +2624,19 @@ final class AppModel {
     /// The runtime's check at the latest return to the front, which a test waits for.
     @ObservationIgnored
     var portForwardingCheck: Task<Void, Never>?
+    /// Checks sent to the runtime that have not come back: a list or a page
+    /// that appears while one is out does not send another.
+    @ObservationIgnored
+    var portForwardingChecksOut = 0
+    /// A change was sent to the runtime and its answer has not been saved. It
+    /// lasts across the session that sent it: Android's restart and a power off
+    /// replace the session, not the runtime's request.
+    @ObservationIgnored
+    var portForwardingRequestOut = false
+    /// A run started while a request was out: the forwards are handed over once
+    /// that request's answer is saved, so the runtime holds the saved list.
+    @ObservationIgnored
+    var portForwardingHandOverWaits = false
     /// The iPad-app host a test plays in place of this process's
     /// (`padAppHost`).
     @ObservationIgnored
@@ -2827,6 +2840,7 @@ final class AppModel {
             let showStats = session.showStats
             session = SessionState()
             session.showStats = showStats
+            session.portForwarding.busy = portForwardingRequestOut
         }
         lifecycle.phase = end.phase
         lifecycle.grewFromGiB = nil
@@ -2866,6 +2880,7 @@ final class AppModel {
         let showStats = session.showStats
         session = SessionState()
         session.showStats = showStats
+        session.portForwarding.busy = portForwardingRequestOut
         statisticsMeter = StatsMeter()
         bootTracker = BootTracker()
         rootAppInstalling = false

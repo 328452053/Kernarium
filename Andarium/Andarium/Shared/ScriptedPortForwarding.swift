@@ -63,8 +63,9 @@ final class ScriptedPortForwarding: PortForwardingSource {
         return states
     }
 
-    func checkPortForwards() async {
+    func checkPortForwards() async -> Bool {
         checks += 1
+        return true
     }
 
     func requestPortForward(_ request: PortForwardRequest) async -> PortForwardOutcome {

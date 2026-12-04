@@ -142,6 +142,27 @@ struct PortForwardRecordTests {
         #expect(decoded.portForwards.map(\.transport) == [.tcp, .udp, .udp, .tcp])
     }
 
+    @Test func twoEntriesOfOneIdentityKeepTheFirstValidOne() throws {
+        let id = "6B3F1D2C-0000-4000-8000-0000000000A1"
+        let list = [
+            #"{"id":"\#(id)","protocol":"tcp","androidPort":80,"devicePort":8080}"#,
+            #"{"id":"\#(id)","protocol":"tcp","androidPort":81,"devicePort":8081}"#,
+            #"{"id":"\#(id)","protocol":"tcp","androidPort":82,"devicePort":8082}"#,
+            entry(9090),
+        ]
+        let decoded = try guest(#","portForwards":[\#(list.joined(separator: ","))],"portForwardingOn":true"#)
+        #expect(decoded.portForwards.map(\.devicePort) == [8080, 9090])
+        #expect(Set(decoded.portForwards.map(\.id)).count == 2)
+
+        // An entry that is not valid holds no identity: the first valid one is kept.
+        let invalidFirst = [
+            #"{"id":"\#(id)","protocol":"tcp","androidPort":0,"devicePort":8080}"#,
+            #"{"id":"\#(id)","protocol":"tcp","androidPort":81,"devicePort":8081}"#,
+        ]
+        let later = try guest(#","portForwards":[\#(invalidFirst.joined(separator: ","))],"portForwardingOn":true"#)
+        #expect(later.portForwards.map(\.devicePort) == [8081])
+    }
+
     @Test func theSeventeenthAndLaterAreDropped() throws {
         let list = (1...20).map { entry(7000 + $0) }.joined(separator: ",")
         let decoded = try guest(#","portForwards":[\#(list)],"portForwardingOn":true"#)

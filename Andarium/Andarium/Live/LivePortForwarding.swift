@@ -8,8 +8,9 @@ import Foundation
 nonisolated struct PortForwardingCalls: Sendable {
     /// One saved record changes on a zero result: a nil `before` adds one and a
     /// nil `after` deletes it. `detail` is what the runtime says of the forward
-    /// when it says anything. May wait for the runtime's worker, up to its own
-    /// bound, so it is never called on the main actor.
+    /// when it says anything. With a network it waits for the runtime's worker,
+    /// up to its own bound, so a request never calls it on the main actor; the
+    /// hand-over does, before the network exists, where it waits for nothing.
     var change: @Sendable (PortForwardRuntimeRecord?, PortForwardRuntimeRecord?) -> (
         result: Int32, detail: PortForwardRuntimeStatus?
     )
@@ -18,6 +19,7 @@ nonisolated struct PortForwardingCalls: Sendable {
     /// The saved forwards and what each does; nil when no runtime is loaded to answer.
     var states: @Sendable () -> [PortForwardRuntimeStatus]?
     /// The check of the runtime's listeners, UDP sockets and accepted connections.
+    /// Zero when the worker made its pass; it waits for it, up to the runtime's bound.
     var check: @Sendable () -> Int32
 }
 
@@ -89,6 +91,10 @@ final class LivePortForwarding: PortForwardingSource {
     /// The forwards and the switch the model handed over, until the runtime is
     /// loaded and holds them.
     private var handed: (forwards: [PortForward], on: Bool)?
+    /// Requests whose answer from the runtime has not come back. A hand-over
+    /// goes in only when none is out, so that an answer never lands in the
+    /// book of a later hand-over.
+    private var requestsOut = 0
 
     init(
         calls: PortForwardingCalls = .loader, effects: DispatchQueue,
@@ -118,11 +124,17 @@ final class LivePortForwarding: PortForwardingSource {
     /// runtime has no network yet, so this binds nothing: the list is installed
     /// with the network.
     private func install() {
-        guard let handed, let held = calls.states() else { return }
-        for status in held { _ = calls.change(status.record, nil) }
+        guard let handed, requestsOut == 0, let held = calls.states() else { return }
+        var notRemoved = 0
+        for status in held where calls.change(status.record, nil).result != 0 { notRemoved += 1 }
         book.releaseAll()
         var refused = 0
         for forward in handed.forwards.prefix(PortForwardLimits.maximumForwards) {
+            // A forward is its identity: a second entry that carries one is not installed.
+            guard book.id(of: forward.id) == nil else {
+                refused += 1
+                continue
+            }
             let id = book.allocate()
             guard let record = PortForwardRuntimeRecord(forward, id: id), calls.change(nil, record).result == 0 else {
                 refused += 1
@@ -132,7 +144,9 @@ final class LivePortForwarding: PortForwardingSource {
         }
         _ = calls.enable(handed.on)
         self.handed = nil
-        print("Andarium: port forwarding handed over (\(handed.forwards.count) forwards, \(refused) not accepted)")
+        print(
+            "Andarium: port forwarding handed over (\(handed.forwards.count) forwards, \(refused) not accepted, "
+                + "\(notRemoved) of the runtime's not removed)")
     }
 
     // MARK: Reading
@@ -148,6 +162,11 @@ final class LivePortForwarding: PortForwardingSource {
     // MARK: Requests
 
     func requestPortForward(_ request: PortForwardRequest) async -> PortForwardOutcome {
+        requestsOut += 1
+        defer {
+            requestsOut -= 1
+            if requestsOut == 0, handed != nil { install() }
+        }
         switch request.change {
         case .all(let on):
             let calls = calls
@@ -180,20 +199,22 @@ final class LivePortForwarding: PortForwardingSource {
         } else if let before {
             book.release(before.id)
         }
-        // A narrowing is committed before the runtime's loopback bind. One check
-        // lets the worker make the bind, so the states read next are its result.
-        if answer.detail?.isSettling == true { _ = await waiting { calls.check() } }
+        // A committed change is applied whatever follows it: a narrowing waits for
+        // its loopback bind, which the model asks for after it has saved the record.
         return .applied
     }
 
     // MARK: The return check
 
-    func checkPortForwards() async {
+    func checkPortForwards() async -> Bool {
         let calls = calls
-        await withCheckedContinuation { continuation in
+        let requests = requests
+        return await withCheckedContinuation { continuation in
+            // The pause's queue only orders the check after a resume that is still
+            // in flight; the check waits on the requests' queue, so a quiesce or a
+            // settle behind it never waits for the runtime's worker.
             effects.async {
-                _ = calls.check()
-                continuation.resume()
+                requests.async { continuation.resume(returning: calls.check() == 0) }
             }
         }
     }

@@ -451,9 +451,8 @@ authorized via `android_adb_public_key`.
   `AppModel+PortForwarding` saves only what the runtime reports applied. A
   runtime carries the feature by supplying `RuntimeDriver.portForwarding`
   (`PortForwardingSource`); without it Settings has no entry. `LiveRuntime`
-  supplies `LivePortForwarding` over runtime API 59: it makes the runtime's list
-  the guest's forwards as the runtime loads, before the network exists, and
-  numbers them for the runtime. The Simulator preview and Debug tests play
+  supplies `LivePortForwarding` over runtime API 59, which keeps the runtime's
+  list the guest's forwards. The Simulator preview and Debug tests play
   `ScriptedPortForwarding` instead. UDP replies to other devices need Local
   Network.
 - **Privacy.** Required-reason APIs added by these operations are DiskSpace
