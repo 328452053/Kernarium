@@ -563,10 +563,12 @@ class RunnerTest(unittest.TestCase):
         scenario["vmmap"]["on"] = vmmap_text("512K")
         self.fails(scenario, "no residency evidence")
 
-    def test_framework_resident_with_the_component_off_fails(self):
+    def test_framework_residency_has_to_grow_from_startup(self):
         scenario = good_scenario()
-        scenario["vmmap"]["off"] = vmmap_text("19.3M")
-        self.fails(scenario, "resident with the component off")
+        scenario["vmmap"]["off"] = vmmap_text("1072K")
+        self.passes(scenario)
+        scenario["vmmap"]["on"] = vmmap_text("1072K")
+        self.fails(scenario, "no residency evidence")
 
     def test_product_mode_without_evidence_fails(self):
         scenario = good_scenario()

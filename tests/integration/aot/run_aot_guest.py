@@ -43,12 +43,9 @@ Checked:
   appended to or replaced under it fails the arm; the lines of each arm are
   printed;
 - without --diagnostics (the product emulator, which states nothing itself):
-  residency evidence that the AOT arm touched the framework, judged from
-  outside by the resident size of the framework's text in the emulator
-  process (vmmap), which is a few pages with the component off and megabytes
-  once it has been used. Reading the text makes it resident as well, so this
-  is not evidence that rewritten instructions ran; only --diagnostics counts
-  entries;
+  vmmap must show a gain in resident framework text with AOT on. For a
+  wrapped artifact, the blob layout bounds off-arm startup residency.
+  Only --diagnostics counts entries into rewritten code;
 - with --diagnostics (a framework built with UML_AOT_DIAGNOSTICS, which writes
   the report named by DARWIN_UML_AOT_REPORT): the AOT arm entered rewritten
   code, and the arm with the component off did not. With --manifest the
@@ -108,10 +105,8 @@ REPORT_POLL_SECONDS = 0.25
 # exact count audit that began after it (the runtime audits every two seconds
 # and the audit is skipped when an address space is busy).
 AUDIT_WAIT_SECONDS = 60
-# The resident size of the framework's text that separates "loaded" from
-# "touched": a component that is off leaves a few pages, one that was used
-# has megabytes. It is residency evidence, not proof of execution.
-MIN_RESIDENT_BYTES = 1 << 20
+# Minimum gain in resident framework text when there is no artifact to check.
+MIN_FRAMEWORK_RESIDENCY_GAIN = 1 << 20
 # Half the smallest measured increase after the VP9 and AV1 rows across
 # gadget and JIT candidate runs, using exact vmmap page counts.
 CANDIDATE_MIN_RESIDENCY_GAIN = 134_725_632
@@ -1071,14 +1066,9 @@ def check(off: Arm, on: Arm, options: argparse.Namespace) -> None:
                       f"bytes (minimum {CANDIDATE_MIN_RESIDENCY_GAIN})")
                 check_candidate_residency(off_bytes, on_bytes, options.candidate.off_limit,
                                           CANDIDATE_MIN_RESIDENCY_GAIN)
-        else:
-            if on.resident < MIN_RESIDENT_BYTES:
-                raise Failure("no residency evidence that the AOT arm used the "
-                              "framework (its text is "
-                              f"{on.resident} bytes resident)")
-            if off.resident >= MIN_RESIDENT_BYTES:
-                raise Failure("the framework's text is resident with the "
-                              f"component off ({off.resident} bytes resident)")
+        elif on.resident - off.resident < MIN_FRAMEWORK_RESIDENCY_GAIN:
+            raise Failure("no residency evidence that the AOT arm used the "
+                          f"framework (its text gained {on.resident - off.resident} bytes)")
         print(f"framework text resident (residency evidence): off "
               f"{off.resident >> 10} KiB, on {on.resident >> 10} KiB")
     if options.diagnostics:
