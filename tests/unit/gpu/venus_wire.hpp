@@ -65,7 +65,7 @@ enum Cmd : std::uint32_t {
     cmdEndRenderPass = 135, bindBufferMemory2 = 138, bindImageMemory2 = 139,
     getImageMemoryRequirements2 = 144, getBufferMemoryRequirements2 = 145,
     enumerateInstanceVersion = 137, getDeviceQueue2 = 155,
-    cmdBeginRenderPass2 = 168, queueSubmit2 = 206,
+    cmdBeginRenderPass2 = 168, queueSubmit2 = 206, cmdSetDepthClampEnableEXT = 257,
     setReplyCommandStream = 178, getImageDrmFormatModifierProperties = 187,
     importSemaphoreResource = 246, copyImageToImage = 295, transitionImageLayout = 296,
     copyImageToMemory = 297, copyMemoryToImage = 298,

@@ -10,11 +10,13 @@
 // keep running.
 //
 // The same holds for a command the device does not expose. The driver leaves
-// the entry points of a version the instance did not ask for NULL, and the
+// the entry points of an extension the device did not enable NULL, and the
 // renderer used to call through NULL when a guest sent such a command. A
 // command a guest really sends on a host that lacks it, such as
 // vkGetImageDrmFormatModifierPropertiesEXT on an Apple host, is answered
-// with VK_ERROR_EXTENSION_NOT_PRESENT and the context stays live.
+// with VK_ERROR_EXTENSION_NOT_PRESENT and the context stays live. The host
+// instance is created at the host library's own version, so a command that
+// became core in a version above the one the guest asked for is exposed.
 //
 // This test drives the real vkr renderer in-process against the real host
 // Vulkan driver and submits a hand-encoded Venus command stream. The guest
@@ -26,14 +28,16 @@
 //    (the controls);
 //  - a render pass begun after the attachment's view or its image was
 //    destroyed marks the context lost and does not crash the host; and
-//  - vkCmdBeginRenderPass2 sent to a Vulkan 1.1 device, where it is not core
-//    and no extension enabled it, marks the context lost and does not crash
+//  - vkCmdBeginRenderPass2 on a guest instance that asked for Vulkan 1.1 is
+//    exposed too and leaves the context live;
+//  - an extension command whose extension the device did not enable,
+//    vkCmdSetDepthClampEnableEXT, marks the context lost and does not crash
 //    the host; and
 //  - vkGetImageDrmFormatModifierPropertiesEXT, which the host answers itself,
 //    gets its reply with the extension-not-present result and a live context.
 //
-// On a renderer without the defensive checks the view case and the 1.1 case
-// crash this process, which fails the test.
+// On a renderer without the defensive checks the view case and the extension
+// case crash this process, which fails the test.
 
 #include "require.hpp"
 #include "venus_wire.hpp"
@@ -161,6 +165,8 @@ enum class Scenario {
     destroyView,
     destroyViewBegin2,
     destroyImage,
+    // Not a render pass: a command of an extension the device did not enable.
+    unexposedExtension,
 };
 
 [[nodiscard]] constexpr bool usesBegin2(Scenario scenario)
@@ -196,6 +202,7 @@ void encodeRecord(Stream& s, Scenario scenario)
         break;
     case Scenario::intact:
     case Scenario::intactBegin2:
+    case Scenario::unexposedExtension:
         break;
     }
 
@@ -205,7 +212,10 @@ void encodeRecord(Stream& s, Scenario scenario)
     s.u32(VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO); s.u64(0);
     s.u32(0); s.ptr(false);
 
-    if (usesBegin2(scenario)) {
+    if (scenario == Scenario::unexposedExtension) {
+        s.command(cmdSetDepthClampEnableEXT);
+        s.u64(cmdBufId); s.u32(VK_TRUE);
+    } else if (usesBegin2(scenario)) {
         s.command(cmdBeginRenderPass2);
         s.u64(cmdBufId);
         encodeRenderPassBeginInfo(s);
@@ -219,18 +229,25 @@ void encodeRecord(Stream& s, Scenario scenario)
         s.u32(VK_SUBPASS_CONTENTS_INLINE);
     }
 
-    s.command(cmdEndRenderPass);
-    s.u64(cmdBufId);
+    if (scenario != Scenario::unexposedExtension) {
+        s.command(cmdEndRenderPass);
+        s.u64(cmdBufId);
+    }
 
     s.command(endCommandBuffer);
     s.u64(cmdBufId);
 }
 
 // The renderer says why it refuses a command; the log makes a failure here
-// read as one.
+// read as one. A command the device does not expose has a message of its own,
+// which tells a context lost for that reason from one lost on a bad stream.
+bool missingEntryLogged = false;
+
 void logRenderer(int, const char* message, void*)
 {
     std::fprintf(stderr, "  renderer: %s", message);
+    if (std::strstr(message, "does not expose") != nullptr)
+        missingEntryLogged = true;
 }
 void retireFence(std::uint32_t, std::uint32_t, std::uint64_t) {}
 void contextFatal(std::uint32_t) {}
@@ -363,8 +380,7 @@ constexpr QueryCase queryCases[] = {
 struct Case {
     const char* name;
     Scenario scenario;
-    // The Vulkan version the guest's instance asks for. vkCmdBeginRenderPass2
-    // is core from 1.2.
+    // The Vulkan version the guest's instance asks for.
     std::uint32_t apiVersion;
     // Whether the context stays live. Every case that is not a control must
     // lose it.
@@ -395,13 +411,20 @@ constexpr Case cases[] = {
     {"destroyed-image", Scenario::destroyImage, VK_API_VERSION_1_2, false,
         "a render pass whose attachment image was destroyed did not lose the "
         "context"},
-    // A command the device does not expose. The control shows the 1.1 device
-    // records a render pass through the command it does expose.
+    // The host instance does not follow the guest's version, so a guest that
+    // asked for Vulkan 1.1 still reaches the core commands of the later
+    // versions the host library has.
     {"api-1.1-intact", Scenario::intact, VK_API_VERSION_1_1, true,
-        "recording a render pass on a Vulkan 1.1 device lost the context"},
-    {"api-1.1-begin2", Scenario::intactBegin2, VK_API_VERSION_1_1, false,
-        "vkCmdBeginRenderPass2 on a Vulkan 1.1 device did not lose the "
-        "context"},
+        "recording a render pass on a Vulkan 1.1 instance lost the context"},
+    {"api-1.1-begin2", Scenario::intactBegin2, VK_API_VERSION_1_1, true,
+        "vkCmdBeginRenderPass2 on a Vulkan 1.1 instance lost the context"},
+    // A command the device does not expose: the extension that carries it was
+    // not enabled. The renderer must mark the context lost rather than call
+    // the NULL entry point.
+    {"unexposed-extension-command", Scenario::unexposedExtension,
+        VK_API_VERSION_1_3, false,
+        "a command of an extension the device did not enable did not lose "
+        "the context"},
 };
 
 } // namespace
@@ -425,8 +448,13 @@ int main(int argc, char** argv)
             continue;
         ran = true;
         std::fprintf(stderr, "render pass case: %s\n", c.name);
+        missingEntryLogged = false;
         require(runContext(ctxId++, c.scenario, c.apiVersion) == c.live,
             c.failure);
+        require(missingEntryLogged ==
+                (c.scenario == Scenario::unexposedExtension),
+            "the renderer did not say the command is one the device does not "
+            "expose, or said so for a command it exposes");
     }
     for (const QueryCase& q : queryCases) {
         if (argc > 1 && std::strcmp(argv[1], q.name) != 0)
