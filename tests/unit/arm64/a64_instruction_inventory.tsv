@@ -34,7 +34,7 @@ BASE-0032	Base	AUTIBSPPCR	shared-base-data-processing	register-width+operand-for
 BASE-0033	Base	AXFLAG	shared-base-data-processing	register-width+operand-form+register-alias+flags+reserved	flag_m2	verified
 BASE-0034	Base	B	shared-base-control-system	condition+target-form+register-alias+architectural-state+reserved	baseline	verified
 BASE-0035	Base	B.cond	shared-base-control-system	condition+target-form+register-alias+architectural-state+reserved	baseline	verified
-BASE-0036	Base	BC.cond	shared-base-control-system	condition+target-form+register-alias+architectural-state+reserved	hbc	absent
+BASE-0036	Base	BC.cond	shared-base-control-system	condition+target-form+register-alias+architectural-state+reserved	hbc	verified
 BASE-0037	Base	BFC	shared-base-data-processing	register-width+operand-form+register-alias+flags+reserved	asmv8p2	verified
 BASE-0038	Base	BFI	shared-base-data-processing	register-width+operand-form+register-alias+flags+reserved	baseline	verified
 BASE-0039	Base	BFM	shared-base-data-processing	register-width+operand-form+register-alias+flags+reserved	baseline	verified

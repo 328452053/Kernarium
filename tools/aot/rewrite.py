@@ -654,7 +654,7 @@ def i8mm_entry_predecessors(elf: elf64.Elf, native: set[int],
     for index, (word,) in enumerate(words):
         if word & 0x7c000000 == 0x14000000:
             displacement = sext(word & 0x3ffffff, 26)
-        elif (word & 0xff000010 == 0x54000000 or
+        elif (word & 0xff000000 == 0x54000000 or
               word & 0x7e000000 == 0x34000000):
             displacement = sext((word >> 5) & 0x7ffff, 19)
         elif word & 0x7e000000 == 0x36000000:
@@ -804,7 +804,7 @@ class Library:
         if cls == "branch_imm":
             target = offset + sext(word & 0x3ffffff, 26) * 4
             return ("call" if mnemonic == "BL" else "jump"), target
-        if cls == "condbranch" and mnemonic == "B":
+        if cls == "condbranch" and mnemonic in ("B", "BC"):
             return "cond", offset + sext((word >> 5) & 0x7ffff, 19) * 4
         if cls == "compbranch":
             return "cond", offset + sext((word >> 5) & 0x7ffff, 19) * 4
@@ -1545,7 +1545,8 @@ class Library:
             self.i8mm_stepped.append(offset)
         if cls == "branch_imm":
             return self._branch_imm(offset, word, mnemonic == "BL")
-        if cls == "condbranch" and mnemonic == "B":
+        if cls == "condbranch" and mnemonic in ("B", "BC"):
+            # Emit baseline B.cond for either guest mnemonic.
             target = offset + sext((word >> 5) & 0x7ffff, 19) * 4
             return self._cond_branch(offset, "bcond", word & 15, target)
         if cls == "compbranch":
