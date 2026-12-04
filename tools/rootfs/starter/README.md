@@ -25,17 +25,20 @@ tool enlarged the partition.
 
 ## Building
 
-Run natively on arm64 Linux with `sudo`, Buildroot prerequisites, `debootstrap`,
-`e2fsprogs`, GPT fdisk, and `qemu-user` for armhf (no fakeroot path; containers
-must allow device-node creation and `proc`/`sysfs` mounts):
+Run natively on arm64 Linux with the Buildroot prerequisites. Disk products
+require `sudo`, `debootstrap`, `e2fsprogs`, GPT fdisk, and `qemu-user` for
+armhf. Containers building disks must allow device-node creation and
+`proc`/`sysfs` mounts.
 
 ```sh
 tools/rootfs/starter/build-all.sh \
   --work /path/to/work --output /path/to/release
 ```
 
-`--product NAME` (repeatable) builds selected products; `build-all.sh` pins
-inputs, runs the 4 KiB ELF audit (`audit-elf.py`), and writes
+`--product NAME` (repeatable) builds selected products. A selection containing
+only boot bases runs unprivileged. Buildroot cross-compiles the x86-64 base
+on the same arm64 host. `build-all.sh` pins inputs, runs the 4 KiB ELF audit
+(`audit-elf.py`), and writes
 `release-manifest.json` and package inventories outside the source tree. For
 armhf, only `debootstrap`'s second stage runs ARM code, offline under
 `armhf-run.sh` (`qemu-user` without host `binfmt_misc`).

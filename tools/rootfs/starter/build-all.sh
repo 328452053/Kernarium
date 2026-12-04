@@ -37,9 +37,10 @@ usage()
 Usage: tools/rootfs/starter/build-all.sh --work PATH --output PATH [--jobs N]
        [--product NAME]...
 
-Run as an ordinary user with passwordless sudo on native arm64 Linux. PATHs
-must be absolute and distinct outside the source tree. The output path must
-not exist; the completed release directory is published atomically.
+Run as an ordinary user on native arm64 Linux. Disk products require
+passwordless sudo. PATHs must be absolute and distinct outside the source
+tree. The output path must not exist; the completed release directory is
+published atomically.
 
 --product builds only the named products, each at most once; by default the
 release holds every product but the armhf one:
@@ -112,8 +113,18 @@ wants()
 	return 1
 }
 
-producer_require_host aarch64 chroot cpio curl debootstrap e2fsck gzip make \
-	mkfs.ext4 python3 resize2fs sgdisk sha256sum sudo tar
+set --
+case ${products# } in
+boot-base-aarch64|boot-base-x86_64|\
+"boot-base-aarch64 boot-base-x86_64"|"boot-base-x86_64 boot-base-aarch64")
+	set -- --unprivileged
+	producer_require_host "$@" aarch64 cpio curl gzip make python3 sha256sum tar
+	;;
+*)
+	producer_require_host aarch64 chroot cpio curl debootstrap e2fsck gzip make \
+		mkfs.ext4 python3 resize2fs sgdisk sha256sum sudo tar
+	;;
+esac
 if wants debian-13-minimal-armhf; then
 	sudo -n -- sh "$SCRIPT_DIR/armhf-run.sh" --check
 fi
@@ -134,7 +145,7 @@ esac
 producer_require_absent "output directory" "$final_output_dir"
 chroot_proc=
 producer_exit_hook=unmount_chroot_proc
-producer_stage "$output_parent" "$output_name"
+producer_stage "$output_parent" "$output_name" "$@"
 output_dir=$staging_dir
 
 sources_dir=$work_dir/sources

@@ -190,6 +190,10 @@ producer_require_host x86_64'
 export STUB_MACHINE=aarch64
 producer_require_host aarch64 cat sh'
 	grep -qx 'sudo -n true' "$LOG" || fail "$shell: sudo was not probed with -n"
+	expect_success "an unprivileged host check" '
+export STUB_SUDO_FAILS=1
+producer_require_host --unprivileged x86_64 cat sh'
+	[ ! -s "$LOG" ] || fail "$shell: unprivileged host check called sudo"
 
 	# The root-file writer installs its input with the mode, creates the
 	# parents, removes its temporary file and keeps the caller's variables.
@@ -246,6 +250,16 @@ producer_run_captured sh -c "echo failed; exit 3" || printf "%s\n" "$?"'
 		fail "$shell: a captured command failed ($status) or lost its status"
 	[ "$(tail -c 16 "$P/captured-log")" = "$(printf 'captured\nfailed')" ] ||
 		fail "$shell: a captured command's output did not reach standard error"
+
+	mkdir "$P/unprivileged"
+	run_fixture '
+export STUB_SUDO_FAILS=1
+producer_stage "$P/unprivileged" release --unprivileged
+printf artifact > "$staging_dir/file"
+exit 7'
+	[ "$status" -eq 7 ] && [ -z "$(ls -A "$P/unprivileged")" ] ||
+		fail "$shell: unprivileged cleanup failed ($status)"
+	[ ! -s "$LOG" ] || fail "$shell: unprivileged cleanup called sudo"
 
 	# Publication renames onto an absent name and fails when a concurrent
 	# run took the name first, leaving that run's output alone.
