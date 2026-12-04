@@ -3174,13 +3174,10 @@ void runtimeResume(void)
     std::lock_guard lock(emulatorLifecycleMutex);
     const int result = activeEmulator == nullptr ? 0 :
         uml_emulator_resume(activeEmulator);
-    if (KERNARIUM_RUNTIME_ANDROID_GUEST) {
-        confirmForwardResume(result);
-        if (result != 0)
-            return;
-    }
-    /* After the library has restored what it hibernated. */
-    lifecycle.resume();
+    kernarium::restart::resumeAfterWake(lifecycle, result, [](int wakeResult) {
+        if (KERNARIUM_RUNTIME_ANDROID_GUEST)
+            confirmForwardResume(wakeResult);
+    });
 }
 
 uml_port_forward providerForward(const kernarium_runtime_port_forward* forward)

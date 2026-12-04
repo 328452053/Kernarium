@@ -12,6 +12,7 @@
 #include "watchdog.hpp"
 
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -380,6 +381,27 @@ void aHandBackRetryReassertsForwardEligibility()
                 "the hand-back retry did not restore the correct forward gate");
         require(!listening, "forwards stayed open after the successful retry ended");
     }
+}
+
+void anUnconfirmedWakeStillReleasesTheLifecycle()
+{
+    Lifecycle lifecycle;
+    lifecycle.quiesce();
+    kernarium::PortForwardGate gate;
+    const auto publish = [](bool, bool) { return 0; };
+    (void)gate.setBootEligible(true, publish);
+    (void)gate.pause(publish);
+
+    int confirmed = 0;
+    kernarium::restart::resumeAfterWake(lifecycle, -ETIMEDOUT, [&](int result) {
+        confirmed = result;
+        gate.resume(result, publish);
+    });
+    require(confirmed == -ETIMEDOUT, "forward confirmation missed the wake failure");
+    require(!gate.open() && gate.waitingForResume(),
+            "an unconfirmed wake allowed forwarding");
+    require(!lifecycle.quiesced() && !lifecycle.held(),
+            "an unconfirmed wake left the application lifecycle held");
 }
 
 void theFirstBootIsNeverRetried()
@@ -965,6 +987,8 @@ const uml::testing::NamedTest tests[] {
         aRefusedHandBackIsRetriedThreeTimesFiveHundredMillisecondsApart},
     {"a-hand-back-retry-reasserts-forward-eligibility",
         aHandBackRetryReassertsForwardEligibility},
+    {"an-unconfirmed-wake-still-releases-the-lifecycle",
+        anUnconfirmedWakeStillReleasesTheLifecycle},
     {"the-first-boot-is-never-retried", theFirstBootIsNeverRetried},
     {"a-stop-at-any-step-of-a-restart",
         aStopThatArrivesAtAnyStepOfARestartEndsTheLaunchCleanly},

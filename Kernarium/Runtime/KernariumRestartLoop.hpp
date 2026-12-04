@@ -162,6 +162,14 @@ private:
     std::function<bool()> gpuHeld_;
 };
 
+/* A wake reply decides whether forwards may reopen. The application has
+ * resumed even when the guest has yet to confirm its wake. */
+inline void resumeAfterWake(Lifecycle& lifecycle, int result, auto&& confirmForwardResume)
+{
+    confirmForwardResume(result);
+    lifecycle.resume();
+}
+
 class Machine {
 public:
     virtual ~Machine() = default;
