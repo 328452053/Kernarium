@@ -301,7 +301,7 @@ GLIB_IMAGE="$TEMP_ROOT/glib-image"
 DESTDIR="$GLIB_IMAGE" "$MESON" install -C "$BUILDS/glib"
 merge_neutral_image "$GLIB_IMAGE" "$STAGE" "$STAGE"
 
-printf '%s\n' "building libslirp 4.9.7 for $PLATFORM"
+printf '%s\n' "building libslirp 4.9.8 for $PLATFORM"
 meson_setup "$BUILDS/libslirp" "$SOURCE_ROOT/libslirp" \
 	--prefix "$STAGE" --libdir=lib --buildtype=release \
 	--default-library=static --wrap-mode=nofallback \

@@ -23,7 +23,7 @@ libiconv|1.19.1
 proxy-libintl|0.5
 glib|2.90.1
 gvdb|2b42fc7
-libslirp|4.9.7
+libslirp|4.9.8
 libvncserver|0.9.15
 fex|FEX-2610
 fmt|12.2.1
@@ -422,7 +422,7 @@ private_env env DESTDIR="$GLIB_IMAGE" CMAKE="$MESON_CMAKE_BLOCKER" \
 	"$MESON" install -C "$BUILDS/glib"
 merge_neutral_image "$GLIB_IMAGE" "$STAGE" "$PREFIX"
 
-printf '%s\n' "building libslirp 4.9.7"
+printf '%s\n' "building libslirp 4.9.8"
 # libslirp's project-level static option selects a non-installed helper target.
 # Let Meson's default-library setting make the installable library target static.
 require_private_pkg_config glib-2.0
