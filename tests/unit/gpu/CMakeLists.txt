@@ -288,6 +288,20 @@ if(TARGET uml_gpu_service)
         LIBRARIES ${_uml_host_gl_libraries}
         VULKAN UNIT_DIRECTORY TIMEOUT 120)
 
+    # A guest enables the features of a core version newer than the instance it
+    # created and sends their commands, so the renderer creates the host instance
+    # at the version the host library supports. A guest that enabled
+    # synchronization2 through the Vulkan 1.3 features on a 1.1 instance must
+    # have vkQueueSubmit2 answered, not end its context, and what a guest reads
+    # of the versions must not depend on the instance it created.
+    uml_add_gpu_unit_test(gpu-venus-core-command-version
+        uml_gpu_venus_core_command_version_tests
+        venus_core_command_version_tests.cpp
+        LIBRARIES ${_uml_host_gl_libraries}
+        VULKAN UNIT_DIRECTORY TIMEOUT 240)
+    set_tests_properties(gpu-venus-core-command-version PROPERTIES
+        SKIP_RETURN_CODE 77)
+
     # The renderer serves no VK_KHR_pipeline_binary, which imports a binary under
     # a key and data the guest names and builds a pipeline from it: it does not
     # offer the extension, and every command of it, and every pipeline creation

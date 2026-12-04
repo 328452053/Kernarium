@@ -126,7 +126,11 @@ iOS device, on lavapipe in the iOS Simulator
 resources and the vhost-user shared-memory aperture. Over KosmicKrisp, Venus
 exposes the driver's real capabilities with no forced versions, injected
 extensions, CPU shader/rasterization fallbacks or steady-state readbacks;
-unsupported features are reported unsupported. Conformance is asserted only by receipt-bound
+unsupported features are reported unsupported. The renderer creates the host
+instance at the host library's version whatever instance version the guest
+application asked for, so the commands of a core version whose features the
+application enables are served; the versions and properties a guest reads do
+not depend on it. Conformance is asserted only by receipt-bound
 guest CTS campaigns ([`testing.md`](testing.md#graphics-conformance-campaigns)).
 
 ### Guest memory boundary
