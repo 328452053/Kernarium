@@ -450,8 +450,12 @@ authorized via `android_adb_public_key`.
   `portForwards` and `portForwardingOn` (the switch for all) hold them, and
   `AppModel+PortForwarding` saves only what the runtime reports applied. A
   runtime carries the feature by supplying `RuntimeDriver.portForwarding`
-  (`PortForwardingSource`); without it Settings has no entry. UDP replies to
-  other devices need Local Network.
+  (`PortForwardingSource`); without it Settings has no entry. `LiveRuntime`
+  supplies `LivePortForwarding` over runtime API 59: it makes the runtime's list
+  the guest's forwards as the runtime loads, before the network exists, and
+  numbers them for the runtime. The Simulator preview and Debug tests play
+  `ScriptedPortForwarding` instead. UDP replies to other devices need Local
+  Network.
 - **Privacy.** Required-reason APIs added by these operations are DiskSpace
   (`E174.1`) and FileTimestamp (`3B52.1` on import, `C617.1` on export).
 
