@@ -28,6 +28,7 @@ import asm as A  # noqa: E402
 import elf64  # noqa: E402
 import fixture  # noqa: E402
 import rewrite  # noqa: E402
+from test_aot_i8mm import I8MMTests as I8MMTests  # noqa: E402
 
 # The release the blobs are built for: the header carries both digests.
 RELEASE = {"manifest_sha256": "ab" * 32, "system_sha256": "cd" * 32}
@@ -1016,6 +1017,105 @@ class FixtureTests(unittest.TestCase):
         self.assertIn((fixture.SYMBOL_ONLY,
                        fixture.SYMBOL_ONLY + 4 * len(fixture.SYMBOL_CODE)),
                       functions)
+
+    def test_unsized_starts_have_evidence(self) -> None:
+        old = {at for f in self.elf.functions() for at in range(f.start, f.end, 4)}
+        for start in (fixture.COVER_EXPORTED, fixture.COVER_CFI,
+                      fixture.COVER_DIRECT):
+            self.assertNotIn(start, old)
+            self.assertIn(start, self.library.covered)
+            self.assertIn(start + 4, self.library.covered)
+
+    def test_unsized_text_exclusions_are_reported(self) -> None:
+        with tempfile.TemporaryDirectory() as scratch:
+            path = pathlib.Path(scratch) / "fixture.so"
+            path.write_bytes(self.elf.data)
+            unit = rewrite.build_unit((0, "/test/fixture.so", str(path), False))
+            _, manifest = rewrite.build_blob(
+                [unit], self.library.layout, "fixture", False,
+                manifest_sha256="00" * 32, system_sha256="00" * 32)
+        coverage = manifest["libraries"][0]["text_coverage"]
+        for at, reason in ((fixture.COVER_TABLE, "data"),
+                           (fixture.COVER_TABLE + 4, "data"),
+                           (fixture.COVER_LITERAL, "data"),
+                           (fixture.COVER_UNKNOWN, "unclassified-instruction"),
+                           (fixture.COVER_UNDEFINED, "unclassified-instruction")):
+            self.assertNotIn(at, self.library.covered)
+            self.assertEqual([row["reason"] for row in coverage["omitted"]
+                              if row["start"] <= at < row["end"]], [reason])
+        self.assertNotIn(fixture.COVER_UNDEFINED + 4, self.library.covered)
+        self.assertNotIn(fixture.COVER_INDIRECT, self.library.covered)
+        self.assertGreater(coverage["omitted_totals"]["no-proven-entry"]["count"], 0)
+        self.assertTrue(all(row["end"] - row["start"] >= 64
+                            for row in coverage["omitted"]
+                            if row["reason"] == "no-proven-entry"))
+        baseline = sum(f.end - f.start for f in self.elf.functions())
+        self.assertEqual(coverage["baseline_bytes"], baseline)
+        self.assertEqual(coverage["added_bytes"],
+                         4 * len(self.library.covered) - baseline)
+
+    def rewrite_words(self, offset: int, *words: int):
+        image = bytearray(self.elf.data)
+        struct.pack_into(f"<{len(words)}I", image, offset, *words)
+        return rewrite.Library(0, "/test/fixture.so", elf64.Elf(image),
+                               a64decode.Decoder(), self.library.layout)
+
+    def test_uncovered_cfi_stub_requires_the_verified_pattern(self) -> None:
+        self.assertFalse(any(f.start <= fixture.COVER_STUB < f.end
+                             for f in self.elf.functions()))
+        self.assertIn(fixture.COVER_CFI, self.library.covered)
+        changed = self.rewrite_words(fixture.COVER_STUB, NOP)
+        self.assertNotIn(fixture.COVER_CFI, changed.covered)
+
+    def test_literal_branch_has_no_entry_and_does_not_seed_its_target(self) -> None:
+        unit = self.library.build(
+            [1] * ((self.library.table_end - self.library.table_base) // 4096))
+        for at in (fixture.COVER_LITERAL_BRANCH, fixture.COVER_LITERAL_TARGET):
+            number = (at - self.library.table_base) // 4
+            group, index = divmod(number, rewrite.GROUP_WORDS)
+            self.assertEqual(unit["unit"][unit["table_at"] +
+                             group * rewrite.GROUP_RECORD + index], 0)
+
+    def test_sized_function_does_not_extend_by_fallthrough(self) -> None:
+        self.assertIn(fixture.COVER_END, self.library.covered)
+        self.assertNotIn(fixture.COVER_END + 4, self.library.covered)
+
+    def test_late_literal_conflict_discards_inferred_entries(self) -> None:
+        elf = elf64.Elf(fixture.build(coverage_conflict=True))
+        library = rewrite.Library(0, "/test/fixture.so", elf,
+                                  a64decode.Decoder(), self.library.layout)
+        self.assertEqual(library.text_coverage["added_bytes"], 0)
+        self.assertIn("conflicting-literal-reachability",
+                      library.text_coverage["omitted_totals"])
+
+    def test_constant_conditions_follow_only_the_possible_successor(self) -> None:
+        at = fixture.COVER_LITERAL_ENTRY
+        target = at + 8
+        tbranch = 0x3600001f | (((target - at) // 4) << 5)
+        for word, taken, fall in (
+                (fixture.b_cond(14, at, target), True, False),
+                (fixture.b_cond(15, at, target), True, False),
+                (fixture.cbz(31, at, target), True, False),
+                (fixture.cbz(31, at, target) | 1 << 24, False, True),
+                (tbranch, True, False), (tbranch | 1 << 24, False, True),
+                (fixture.b_cond(0, at, target), True, True)):
+            with self.subTest(word=hex(word)):
+                changed = self.rewrite_words(at, word, fixture.RET, fixture.RET)
+                self.assertEqual(at + 4 in changed.covered, fall)
+                self.assertEqual(target in changed.covered, taken)
+
+    def test_reserved_words_never_seed_the_following_word(self) -> None:
+        at = fixture.COVER_LITERAL_ENTRY
+        for word in (0x9b400000, 0x0c400c00):
+            with self.subTest(word=hex(word)):
+                changed = self.rewrite_words(at, word, fixture.RET)
+                self.assertNotIn(at, changed.covered)
+                self.assertNotIn(at + 4, changed.covered)
+
+    def test_symbols_require_text_membership_and_objects_win_over_aliases(self) -> None:
+        self.assertNotIn(fixture.COVER_FOREIGN, self.library.covered)
+        self.assertNotIn(fixture.COVER_OBJECT, self.library.covered)
+        self.assertNotIn(fixture.COVER_TABLE + 4, self.library.covered)
 
     def test_symbols_that_name_no_range_or_one_already_given_add_nothing(
             self) -> None:
