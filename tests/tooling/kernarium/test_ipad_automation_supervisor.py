@@ -31,7 +31,7 @@ from unittest import mock
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from automation_fakes import FakeDevice  # noqa: E402
+from automation_fakes import FakeDevice, guard_device_tools  # noqa: E402
 
 
 SCRIPT = Path(__file__).resolve().parents[3] / "Kernarium/scripts/ipad-automation.py"
@@ -42,6 +42,16 @@ SPEC.loader.exec_module(automation)
 
 DEVICE = "00000000-0000000000000000"
 NONCE = "0123456789abcdef0123456789abcdef"
+FAILED_ENABLE_PROBE = """
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("ipad_automation", sys.argv[1])
+automation = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(automation)
+def fail(*args):
+    raise ValueError("synthetic timing error")
+automation.record_automation_enable = fail
+raise SystemExit(automation.main(sys.argv[2:]))
+"""
 
 
 def no_host_send(options, command, timeout):
@@ -173,16 +183,18 @@ class LostConnectionTests(unittest.TestCase):
                 process.kill()
             process.wait(timeout=30)
 
-    def supervise(self, named: bool) -> tuple[subprocess.Popen, str, Path]:
+    def supervise(self, named: bool, fail_timing=False) -> tuple[subprocess.Popen, str, Path]:
         """A supervisor started the way `start` starts one, with its output in
         the host log (named to it with `--log` when `named`); returns it, its
         nonce and the log."""
         nonce = uuid.uuid4().hex
         log = self.directory / f"host-{nonce}.log"
         run = next((self.device.derived / "Build/Products").glob("*.xctestrun"))
+        automation.write_json(self.directory / "host.json", {"nonce": nonce, "log": str(log)})
+        wrapper = ["-c", FAILED_ENABLE_PROBE] if fail_timing else []
         with open(log, "w") as output:
             process = subprocess.Popen(
-                [sys.executable, str(SCRIPT), "--device", self.device.udid,
+                [sys.executable, *wrapper, str(SCRIPT), "--device", self.device.udid,
                  "--state-dir", str(self.device.state_dir), "_supervise",
                  "--xctestrun", str(run),
                  "--result-bundle", str(self.directory / f"host-{nonce}.xcresult"),
@@ -221,6 +233,34 @@ class LostConnectionTests(unittest.TestCase):
             self.device.cleanup()
         self.assertFalse(self.device.alive(pid))
         self.assertFalse(self.device.root.exists())
+
+    def test_census_timeout_still_ends_the_known_supervisor_and_children(self):
+        self.device.scenarios([{"kind": "serve", "child": True}])
+        process, _, _ = self.supervise(named=True)
+        invoked = self.device.invocations()[0]
+        timeout = subprocess.TimeoutExpired(["ps"], 5)
+        with (mock.patch.object(self.device, "live_processes", side_effect=timeout) as census,
+              self.assertRaises(subprocess.TimeoutExpired)):
+            self.device.cleanup()
+        census.assert_called_once()
+        self.assertEqual(process.wait(timeout=10), -signal.SIGKILL)
+        for pid in (invoked["pid"], invoked["child"]):
+            self.device.wait(lambda: not self.device.alive(pid), 10, "fake child exited")
+
+    def test_imported_fixture_denies_the_outer_device_tool(self):
+        outer = self.directory / "outer"
+        outer.mkdir()
+        tool = outer / "devicectl"
+        tool.write_text("#!/bin/sh\nexit 42\n")
+        tool.chmod(0o755)
+        with mock.patch.dict(os.environ, PATH=f"{outer}{os.pathsep}{os.environ['PATH']}"):
+            fixture = FakeDevice()
+        self.addCleanup(fixture.cleanup)
+        result = subprocess.run(["devicectl"], env=fixture.environment,
+                                stdin=subprocess.DEVNULL, timeout=10)
+        self.assertEqual(result.returncode, 125)
+        with self.assertRaisesRegex(AssertionError, "unmocked device tools: devicectl"):
+            fixture.cleanup()
 
     def test_xcodebuild_is_ended_before_it_starts_the_runner_again(self) -> None:
         # Rule: with its log named, the supervisor ends xcodebuild (SIGTERM) as
@@ -269,6 +309,29 @@ class LostConnectionTests(unittest.TestCase):
         self.assertIn("ipad-automation: xcodebuild exited with status 65", text)
         self.assertNotIn("ending xcodebuild", text)
 
+    def test_invalid_enable_banner_keeps_xcodebuild_managed_and_records_unknown(self):
+        self.device.scenarios([{"kind": "serve", "enable_duration": 0.01,
+                                "enable_banner": "2030-02-30 13:01:04.325123+0900"}])
+        process, nonce, log = self.supervise(named=True)
+        timing = self.directory / "automation-enable.json"
+        self.device.wait(timing.exists, 10, "the invalid timing is recorded")
+        self.assertEqual(automation.read_json(timing)["classification"], "unknown")
+        self.assertIsNone(process.poll())
+        self.device.control(nonce, "die")
+        self.assertEqual(process.wait(timeout=30), 1)
+        self.assertIn("ipad-automation: xcodebuild exited with status 1", log.read_text())
+
+    def test_enable_probe_exception_cannot_end_supervision(self):
+        self.device.scenarios([{"kind": "serve", "enable_duration": 0.01}])
+        process, nonce, log = self.supervise(named=True, fail_timing=True)
+        self.device.wait(lambda: "could not record inferred automation enable timing"
+                         in log.read_text(), 10, "supervisor handled the timing exception")
+        self.assertIsNone(process.poll())
+        self.device.control(nonce, "die")
+        self.assertEqual(process.wait(timeout=30), 1)
+        self.assertIn("ipad-automation: xcodebuild exited with status 1", log.read_text())
+
 
 if __name__ == "__main__":
-    unittest.main()
+    with guard_device_tools():
+        unittest.main()
