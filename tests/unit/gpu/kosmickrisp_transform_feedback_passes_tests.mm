@@ -512,7 +512,8 @@ int main(int argc, char **argv)
 
         /* A clear that comes first starts a multisampled pass before the
          * chain has bound any pipeline: the encoder takes the attachment's
-         * sample count, not a default one. */
+         * sample count, not a default one, and not the bound pipeline's,
+         * which is zero while none is bound. */
         if (selected("multisampled clear first")) {
             FeedbackChainConfig config = variant();
             config.samples = VK_SAMPLE_COUNT_4_BIT;
