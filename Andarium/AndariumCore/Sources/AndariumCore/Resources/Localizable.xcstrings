@@ -80,6 +80,12 @@
     "A file of the virtual machine was not removed." : {
       "comment" : "Text of a refused removal of a file of the virtual machine: a programming error, never expected to be shown.",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se eliminó un archivo de la máquina virtual."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -822,6 +828,12 @@
     "Erase Virtual Machine" : {
       "comment" : "Destructive button of that alert: it erases the virtual machine.",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Borrar máquina virtual"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1337,6 +1349,12 @@
     "Not Now" : {
       "comment" : "Button that closes the alert and changes nothing.",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ahora no"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1418,6 +1436,12 @@
     "Repair" : {
       "comment" : "Button of that alert: it keeps the data and writes new settings.",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reparar"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1441,6 +1465,12 @@
     "Repairing virtual machine" : {
       "comment" : "Title of the busy overlay while Repair writes new settings.",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reparando la máquina virtual"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1556,6 +1586,12 @@
     "The virtual machine could not be repaired" : {
       "comment" : "Title of the alert when Repair fails.",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo reparar la máquina virtual"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1637,6 +1673,12 @@
     "The virtual machine's data is here, but its settings are missing. Repair keeps the data and writes new settings." : {
       "comment" : "Body of that alert. Repair is the name of its first button.",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los datos de la máquina virtual están aquí, pero falta su configuración. Reparar conserva los datos y escribe una configuración nueva."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1660,6 +1702,12 @@
     "The virtual machine's files can't be read as they are, so new settings were not written. Nothing was changed." : {
       "comment" : "Body of the alert when Repair cannot read the virtual machine's files as they are. Nothing was changed.",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los archivos de la máquina virtual no se pueden leer tal como están, así que no se escribió una configuración nueva. No se cambió nada."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1683,6 +1731,12 @@
     "The virtual machine's folder can't be read right now. Nothing was changed." : {
       "comment" : "Body of that alert. Nothing was changed.",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La carpeta de la máquina virtual no se puede leer en este momento. No se cambió nada."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2050,6 +2104,12 @@
     "This virtual machine was made by an earlier version and can't be started by this one. Erase it to set up a new one, or copy it off first with the Files app." : {
       "comment" : "Body of that alert. Files is the name of Apple's app; it is how the person copies the virtual machine out.",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esta máquina virtual se creó con una versión anterior y esta versión no puede iniciarla. Bórrala para configurar una nueva o cópiala antes con la app Archivos."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2073,6 +2133,12 @@
     "This virtual machine's settings are already here." : {
       "comment" : "Body of the alert when Repair finds the settings already there.",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La configuración de esta máquina virtual ya existe."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2096,6 +2162,12 @@
     "Try Again" : {
       "comment" : "Button of that alert: it reads the folder again.",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reintentar"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2177,6 +2249,12 @@
     "Virtual Machine Folder Unreadable" : {
       "comment" : "Title of the alert at Set Up when the virtual machine's folder cannot be read.",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se puede leer la carpeta de la máquina virtual"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2200,6 +2278,12 @@
     "Virtual Machine from an Earlier Version" : {
       "comment" : "Title of the alert at Set Up when the folder holds a virtual machine made by the first release.",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Máquina virtual de una versión anterior"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2251,6 +2335,12 @@
     "Virtual Machine Settings Missing" : {
       "comment" : "Title of the alert at Set Up when the virtual machine's data is in its folder and its settings are missing.",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Falta la configuración de la máquina virtual"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2331,6 +2421,12 @@
     "Writing new settings for the virtual machine's data." : {
       "comment" : "Detail line of the busy overlay while Repair writes new settings.",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Escribiendo una configuración nueva para los datos de la máquina virtual."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
