@@ -587,6 +587,7 @@ int main(int argc, char *argv[], char *envp[])
 		if (uml::app::has_argument(argc, argv, "--help"))
 			print_usage();
 		auto options = parse_options(argc, argv);
+		bool normal_boot = false;
 		uml::app::LaunchConfiguration configuration{
 			.rootfs_path = nullptr,
 			.default_guest_memory = android_default_guest_memory,
@@ -594,6 +595,7 @@ int main(int argc, char *argv[], char *envp[])
 			.input_mode = uml::app::DisplayInput::touchscreen,
 			.console_reports_boot_completion = true,
 			.states_aot_release = true,
+			.normal_android_boot = [&normal_boot] { return normal_boot; },
 		};
 		if (!information_only) {
 			if (options.release.empty() || options.data_disk.empty())
@@ -636,6 +638,7 @@ int main(int argc, char *argv[], char *envp[])
 				say_bootloader_consumed();
 			const auto boot =
 				storage.selectBoot(options.boot_mode, options.root);
+			normal_boot = boot.kind() != uml::android::RamdiskKind::recovery;
 			const auto host_arguments = options.forwarded;
 			options.forwarded =
 				boot_command_line(
@@ -647,9 +650,10 @@ int main(int argc, char *argv[], char *envp[])
 			configuration.restart_command_line =
 				[host_arguments, storage, serial,
 				 dots_per_inch = options.dots_per_inch,
-				 root = options.root,
+				 root = options.root, &normal_boot,
 				 display_edges = options.display_edges] {
 					const auto next = storage.selectRestartBoot(root);
+					normal_boot = next.boot.kind() != uml::android::RamdiskKind::recovery;
 					if (next.bootloaderConsumed)
 						say_bootloader_consumed();
 					/* A restart is never a safe start. */

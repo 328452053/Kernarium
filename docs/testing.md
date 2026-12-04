@@ -465,7 +465,10 @@ the Linux kernel cannot boot Android's init). `tests/integration/android/CMakeLi
 owns all cache variables, `ctest -N -L android` lists the suites, and each
 `run_android_*.py` docstring and `--help` owns its checks and options (and
 matching `android17-*` tooling tests run without a guest; JVM tooling tests and
-`run_android_orientation.py` skip or require a JDK). Note:
+`run_android_orientation.py` skip or require a JDK).
+
+The `macos-android17` preset with `UML_BUILD_INTEGRATION_TESTS=ON` registers
+the Android suites without the Linux launcher or its rootfs.
 
 - The macOS launcher keeps ADB authorization off; runtime ADB key authorization
   is tested by `AndariumTests/AdbOverVsockTests`.

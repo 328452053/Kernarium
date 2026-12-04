@@ -369,6 +369,14 @@ void kernarium_runtime_loader_cancel_touch(uint32_t slot);
  * does (runtime API 58); it does nothing when no runtime is loaded. */
 void kernarium_runtime_loader_send_stylus(
     const kernarium_runtime_stylus_sample* sample);
+int kernarium_runtime_loader_set_port_forwards(
+    const kernarium_runtime_port_forward* _Nullable before,
+    const kernarium_runtime_port_forward* _Nullable after,
+    kernarium_runtime_port_forward_state* _Nullable detail);
+int kernarium_runtime_loader_enable_port_forwarding(int enabled);
+int kernarium_runtime_loader_port_forward_states(
+    kernarium_runtime_port_forward_state* _Nullable states, size_t capacity);
+int kernarium_runtime_loader_check_port_forwards(void);
 void kernarium_runtime_loader_send_key(uint16_t code, int pressed);
 void kernarium_runtime_loader_set_console_output_handler(
     KernariumConsoleOutputHandler _Nullable handler);

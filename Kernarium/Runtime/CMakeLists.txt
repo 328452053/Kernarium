@@ -70,6 +70,7 @@ add_library(KernariumRuntime SHARED
     KernariumIdentity.hpp
     KernariumKeyWake.hpp
     KernariumMemoryPressure.hpp
+    KernariumPortForwardGate.hpp
     KernariumRestartLoop.hpp
     KernariumStylus.hpp
     KernariumVcpuQos.hpp

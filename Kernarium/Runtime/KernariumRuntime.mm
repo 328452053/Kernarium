@@ -19,6 +19,7 @@
 #endif
 #include "KernariumKeyWake.hpp"
 #include "KernariumMemoryPressure.hpp"
+#include "KernariumPortForwardGate.hpp"
 #include "KernariumLocation.hpp"
 #include "KernariumRestartLoop.hpp"
 #include "KernariumSettle.hpp"
@@ -600,17 +601,78 @@ private:
 struct PublishedNetwork final {
     std::atomic<void*> context {nullptr};
     std::atomic<int> readers {0};
+    std::mutex forwardsMutex;
+    std::array<uml_port_forward_state, UML_PORT_FORWARD_LIMIT> saved {};
+    bool forwardingEnabled {true};
+    kernarium::PortForwardGate forwardGate;
 };
 PublishedNetwork publishedNetwork;
 
+class NetworkRead final {
+public:
+    NetworkRead() noexcept
+    {
+        publishedNetwork.readers.fetch_add(1, std::memory_order_seq_cst);
+        context = publishedNetwork.context.load(std::memory_order_seq_cst);
+    }
+
+    ~NetworkRead()
+    {
+        publishedNetwork.readers.fetch_sub(1, std::memory_order_release);
+    }
+
+    NetworkRead(const NetworkRead&) = delete;
+    NetworkRead& operator=(const NetworkRead&) = delete;
+    void* context {};
+};
+
+auto forwardGatePublisher(void* context)
+{
+    return [context](bool open, bool retainConnections) {
+        return uml_slirp_net_begin_port_forward_gate(context, open, retainConnections);
+    };
+}
+
+#if KERNARIUM_RUNTIME_ANDROID_GUEST
+void setForwardBootEligible(bool eligible)
+{
+    const NetworkRead network;
+    uint64_t revision = 0;
+    {
+        std::lock_guard lock(publishedNetwork.forwardsMutex);
+        revision = publishedNetwork.forwardGate.setBootEligible(
+            eligible, forwardGatePublisher(network.context));
+    }
+    if (revision != 0)
+        (void)uml_slirp_net_wait_port_forward_gate(network.context, revision);
+}
+#endif
+
+void pauseForwarding()
+{
+    const NetworkRead network;
+    uint64_t revision = 0;
+    {
+        std::lock_guard lock(publishedNetwork.forwardsMutex);
+        revision = publishedNetwork.forwardGate.pause(forwardGatePublisher(network.context));
+    }
+    if (revision != 0)
+        (void)uml_slirp_net_wait_port_forward_gate(network.context, revision);
+}
+
+void confirmForwardResume(int result)
+{
+    const NetworkRead network;
+    std::lock_guard lock(publishedNetwork.forwardsMutex);
+    publishedNetwork.forwardGate.resume(result, forwardGatePublisher(network.context));
+}
+
 bool readPublishedNetwork(uml::runtime::SessionNetworkCounts& counts) noexcept
 {
-    publishedNetwork.readers.fetch_add(1, std::memory_order_seq_cst);
+    const NetworkRead network;
     uml_slirp_net_counters read {};
-    void* context = publishedNetwork.context.load(std::memory_order_seq_cst);
-    const bool ok = context != nullptr &&
-        uml_slirp_net_read_counters(context, &read) == 0;
-    publishedNetwork.readers.fetch_sub(1, std::memory_order_release);
+    const bool ok = network.context != nullptr &&
+        uml_slirp_net_read_counters(network.context, &read) == 0;
     if (!ok)
         return false;
     counts = {
@@ -634,13 +696,27 @@ public:
     explicit PublishNetworkCounts(const AppNetwork& network) noexcept
     {
         uml::runtime::set_network_counts_reader(&readPublishedNetwork);
+        std::lock_guard lock(publishedNetwork.forwardsMutex);
+        for (const auto& state : publishedNetwork.saved) {
+            if (state.forward.id != 0)
+                (void)uml_slirp_net_change_port_forward(
+                    network.context(), nullptr, &state.forward, nullptr);
+        }
+        (void)uml_slirp_net_enable_port_forwards(
+            network.context(), publishedNetwork.forwardingEnabled);
         publishedNetwork.context.store(
             network.context(), std::memory_order_seq_cst);
     }
 
     ~PublishNetworkCounts()
     {
-        publishedNetwork.context.store(nullptr, std::memory_order_seq_cst);
+        {
+            std::lock_guard lock(publishedNetwork.forwardsMutex);
+            for (auto& state : publishedNetwork.saved)
+                state.listening = 0;
+            publishedNetwork.context.store(nullptr, std::memory_order_seq_cst);
+            publishedNetwork.forwardGate.unpublish();
+        }
         while (publishedNetwork.readers.load(std::memory_order_seq_cst) != 0)
             std::this_thread::yield();
     }
@@ -1823,6 +1899,14 @@ public:
             return false;
         }
     }
+
+#if KERNARIUM_RUNTIME_ANDROID_GUEST
+    void setRunAttemptActive(bool active) override
+    {
+        setForwardBootEligible(
+            active && androidBoot_.kind() != uml::android::RamdiskKind::recovery);
+    }
+#endif
 
     int enter() override
     {
@@ -3058,6 +3142,8 @@ int quiesceGuest(bool resident, kernarium_runtime_settle* settle)
 {
     if (!kernarium::settle::usable(settle))
         return -EINVAL;
+    if (KERNARIUM_RUNTIME_ANDROID_GUEST)
+        pauseForwarding();
     /* A guest that restarts between the quiesce and the resume waits for the
      * resume before it boots: the library's quiesce of an idle handle only
      * flushes, and a guest booted behind it would run while the application
@@ -3085,13 +3171,184 @@ int runtimeQuiesceResident(kernarium_runtime_settle* settle)
 
 void runtimeResume(void)
 {
-    {
-        std::lock_guard lock(emulatorLifecycleMutex);
-        if (activeEmulator != nullptr)
-            uml_emulator_resume(activeEmulator);
+    std::lock_guard lock(emulatorLifecycleMutex);
+    const int result = activeEmulator == nullptr ? 0 :
+        uml_emulator_resume(activeEmulator);
+    kernarium::restart::resumeAfterWake(lifecycle, result, [](int wakeResult) {
+        if (KERNARIUM_RUNTIME_ANDROID_GUEST)
+            confirmForwardResume(wakeResult);
+    });
+}
+
+uml_port_forward providerForward(const kernarium_runtime_port_forward* forward)
+{
+    if (forward == nullptr)
+        return {};
+    return {forward->id, forward->host_port, forward->guest_port,
+        forward->protocols, forward->enabled, forward->external};
+}
+
+kernarium_runtime_port_forward_state runtimeForwardState(
+    const uml_port_forward_state& state, bool waitingForResume)
+{
+    const auto& forward = state.forward;
+    return {
+        .forward = {forward.id, forward.host_port, forward.guest_port,
+            forward.protocols, forward.enabled, forward.external},
+        .error = waitingForResume ? EAGAIN : state.error,
+        .failed_protocol = state.failed_protocol,
+        .listening = waitingForResume ? uint8_t{0} : state.listening,
+        .waiting_for_resume = static_cast<uint8_t>(waitingForResume),
+    };
+}
+
+int storeOfflineForward(const uml_port_forward& before, const uml_port_forward& after)
+{
+    auto& saved = publishedNetwork.saved;
+    auto slot = std::ranges::find_if(saved, [&](const auto& entry) {
+        return entry.forward.id == before.id;
+    });
+    if (slot == saved.end())
+        return before.id == 0 ? -ENOSPC : -ESTALE;
+    if (before.id != 0) {
+        const auto& current = slot->forward;
+        if (current.host_port != before.host_port || current.guest_port != before.guest_port ||
+            current.protocols != before.protocols || current.enabled != before.enabled ||
+            current.external != before.external)
+            return -ESTALE;
     }
-    /* After the library has restored what it hibernated. */
-    lifecycle.resume();
+    if (after.id != 0) {
+        if ((before.id != 0 && before.id != after.id) || after.host_port == 0 ||
+            after.guest_port == 0 || after.protocols == 0 ||
+            (after.protocols & ~(UML_PORT_FORWARD_TCP | UML_PORT_FORWARD_UDP)) != 0 ||
+            after.enabled > 1 || after.external > 1 ||
+            (after.host_port == 5555 && (after.protocols & UML_PORT_FORWARD_TCP)))
+            return -EINVAL;
+        for (const auto& entry : saved) {
+            const auto& current = entry.forward;
+            if (current.id == 0 || current.id == before.id)
+                continue;
+            if (current.id == after.id)
+                return -EEXIST;
+            if ((current.protocols & after.protocols) != 0 &&
+                (current.host_port == after.host_port ||
+                    ((current.protocols & after.protocols & UML_PORT_FORWARD_UDP) != 0 &&
+                        current.guest_port == after.guest_port)))
+                return -EADDRINUSE;
+        }
+    }
+    *slot = {.forward = after};
+    return 0;
+}
+
+int runtimeSetPortForwards(const kernarium_runtime_port_forward* before,
+    const kernarium_runtime_port_forward* after,
+    kernarium_runtime_port_forward_state* detail)
+{
+    if (!KERNARIUM_RUNTIME_ANDROID_GUEST)
+        return -ENOTSUP;
+    if ((before == nullptr && after == nullptr) ||
+        (before != nullptr && before->id == 0) || (after != nullptr && after->id == 0))
+        return -EINVAL;
+    const auto old = providerForward(before);
+    const auto wanted = providerForward(after);
+#if KERNARIUM_AUTOMATION_ADB_AUTH
+    const char* auth = std::getenv(kernarium::adb::requestVariable.data());
+    const bool disabling = before != nullptr && old.enabled && !wanted.enabled;
+    if (!disabling && !kernarium::adb::permitsAppForward(auth, wanted.external,
+                          (wanted.protocols & UML_PORT_FORWARD_TCP) != 0, wanted.guest_port)) {
+        if (detail != nullptr)
+            *detail = runtimeForwardState(
+                {.forward = wanted, .error = EACCES, .failed_protocol = UML_PORT_FORWARD_TCP},
+                false);
+        return -EACCES;
+    }
+#endif
+    std::unique_lock lock(publishedNetwork.forwardsMutex);
+    const NetworkRead network;
+    if (network.context == nullptr) {
+        const int result = storeOfflineForward(old, wanted);
+        if (detail != nullptr)
+            *detail = runtimeForwardState({.forward = wanted, .error = -result}, false);
+        return result;
+    }
+    lock.unlock();
+    uml_port_forward_state status {.forward = wanted};
+    const int result = uml_slirp_net_change_port_forward(
+        network.context, before != nullptr ? &old : nullptr,
+        after != nullptr ? &wanted : nullptr, &status);
+    lock.lock();
+    if (publishedNetwork.context.load(std::memory_order_seq_cst) != network.context)
+        return -ECANCELED;
+    if (result == 0) {
+        publishedNetwork.saved.fill({});
+        (void)uml_slirp_net_port_forward_states(network.context,
+            publishedNetwork.saved.data(), publishedNetwork.saved.size(), nullptr);
+    } else if (status.error == 0) {
+        status.error = -result;
+    }
+    if (detail != nullptr)
+        *detail = runtimeForwardState(status,
+            wanted.enabled && publishedNetwork.forwardGate.waitingForResume());
+    return result;
+}
+
+int runtimeEnablePortForwarding(int enabled)
+{
+    if (!KERNARIUM_RUNTIME_ANDROID_GUEST)
+        return -ENOTSUP;
+    std::unique_lock lock(publishedNetwork.forwardsMutex);
+    const NetworkRead network;
+    if (network.context == nullptr) {
+        publishedNetwork.forwardingEnabled = enabled != 0;
+        return 0;
+    }
+    lock.unlock();
+    const int result = uml_slirp_net_enable_port_forwards(network.context, enabled);
+    lock.lock();
+    if (publishedNetwork.context.load(std::memory_order_seq_cst) != network.context)
+        return -ECANCELED;
+    if (result == 0) {
+        int masterEnabled = 0;
+        (void)uml_slirp_net_port_forward_states(network.context, nullptr, 0, &masterEnabled);
+        publishedNetwork.forwardingEnabled = masterEnabled != 0;
+    }
+    return result;
+}
+
+int runtimePortForwardStates(kernarium_runtime_port_forward_state* states, size_t capacity)
+{
+    if (!KERNARIUM_RUNTIME_ANDROID_GUEST)
+        return -ENOTSUP;
+    if (states == nullptr && capacity != 0)
+        return -EINVAL;
+    std::lock_guard lock(publishedNetwork.forwardsMutex);
+    const NetworkRead network;
+    auto snapshot = publishedNetwork.saved;
+    int masterEnabled = publishedNetwork.forwardingEnabled;
+    if (network.context != nullptr) {
+        snapshot.fill({});
+        (void)uml_slirp_net_port_forward_states(
+            network.context, snapshot.data(), snapshot.size(), &masterEnabled);
+    }
+    size_t count = 0;
+    for (const auto& state : snapshot) {
+        if (state.forward.id == 0)
+            continue;
+        if (count < capacity)
+            states[count] = runtimeForwardState(state, state.forward.enabled &&
+                masterEnabled != 0 && publishedNetwork.forwardGate.waitingForResume());
+        ++count;
+    }
+    return static_cast<int>(count);
+}
+
+int runtimeCheckPortForwards()
+{
+    if (!KERNARIUM_RUNTIME_ANDROID_GUEST)
+        return -ENOTSUP;
+    const NetworkRead network;
+    return network.context == nullptr ? 0 : uml_slirp_net_check_port_forwards(network.context);
 }
 
 int runtimeSetMicrophone(int enabled)
@@ -3948,6 +4205,10 @@ const kernarium_runtime_api runtimeApi {
     .set_audio_cushion = runtimeSetAudioCushion,
     .audio_cushion_command = runtimeAudioCushionCommand,
     .send_stylus = runtimeSendStylus,
+    .set_port_forwards = runtimeSetPortForwards,
+    .enable_port_forwarding = runtimeEnablePortForwarding,
+    .port_forward_states = runtimePortForwardStates,
+    .check_port_forwards = runtimeCheckPortForwards,
 };
 
 } // namespace

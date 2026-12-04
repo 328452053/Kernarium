@@ -416,6 +416,10 @@ two-second dirty-page expiry and flusher period
 (`darwin/device/block/guest_writeback.hpp`); an abrupt end of the application
 then loses only the newest writes, not half a minute of them.
 
+Resume reports success after an accepted wake or when no wake was owed.
+Android app forwards close before quiescence and reopen after a successful
+resume.
+
 Before driver teardown, the kernel reports power-off, halt or restart via
 `darwin_uml_guest_shutdown()`. A kernel panic remaps kernel stack frames into
 `__TEXT,__uml_elf` (`runtime/kernel_crash_frames`) for dSYM symbolization and

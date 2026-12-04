@@ -498,7 +498,11 @@ __attribute__((constructor)) void isolateGuestTimerFromApplicationThreads()
         api->read_gpu_waiters == nullptr ||
         api->set_audio_cushion == nullptr ||
         api->audio_cushion_command == nullptr ||
-        api->send_stylus == nullptr) {
+        api->send_stylus == nullptr ||
+        api->set_port_forwards == nullptr ||
+        api->enable_port_forwarding == nullptr ||
+        api->port_forward_states == nullptr ||
+        api->check_port_forwards == nullptr) {
         std::fputs("Kernarium: runtime API validation failed\n", stderr);
         return false;
     }
@@ -1130,6 +1134,34 @@ extern "C" void kernarium_runtime_loader_send_stylus(
     const kernarium_runtime_api* runtime = api();
     if (runtime != nullptr)
         runtime->send_stylus(sample);
+}
+
+extern "C" int kernarium_runtime_loader_set_port_forwards(
+    const kernarium_runtime_port_forward* before,
+    const kernarium_runtime_port_forward* after,
+    kernarium_runtime_port_forward_state* detail)
+{
+    const auto* runtime = api();
+    return runtime != nullptr ? runtime->set_port_forwards(before, after, detail) : -ENODEV;
+}
+
+extern "C" int kernarium_runtime_loader_enable_port_forwarding(int enabled)
+{
+    const auto* runtime = api();
+    return runtime != nullptr ? runtime->enable_port_forwarding(enabled) : -ENODEV;
+}
+
+extern "C" int kernarium_runtime_loader_port_forward_states(
+    kernarium_runtime_port_forward_state* states, size_t capacity)
+{
+    const auto* runtime = api();
+    return runtime != nullptr ? runtime->port_forward_states(states, capacity) : -ENODEV;
+}
+
+extern "C" int kernarium_runtime_loader_check_port_forwards(void)
+{
+    const auto* runtime = api();
+    return runtime != nullptr ? runtime->check_port_forwards() : -ENODEV;
 }
 
 extern "C" void kernarium_runtime_loader_send_key(uint16_t code, int pressed)
