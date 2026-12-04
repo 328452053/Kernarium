@@ -265,7 +265,9 @@ struct WhatsNewTests {
     /// no-break space would pull the last character of a name onto the next
     /// line with its dot.
     @Test func theSeparatorIsNoBreakWhereALanguageBreaksAtSpaces() {
-        #expect(WhatsNewRibbon.separator(inLanguage: "en") == "\u{00A0}\u{00B7} ")
+        for language in ["en", "es"] {
+            #expect(WhatsNewRibbon.separator(inLanguage: language) == "\u{00A0}\u{00B7} ", "\(language)")
+        }
         for language in ["zh-Hans", "zh-Hant", "ja", "zh-Hant-TW"] {
             #expect(WhatsNewRibbon.separator(inLanguage: language) == " \u{00B7} ", "\(language)")
         }

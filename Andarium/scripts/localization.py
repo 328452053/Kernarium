@@ -3,8 +3,8 @@
 """The String Catalogs of Andarium: check them, and bring them up to date with the code.
 
 Andarium is localized in Simplified Chinese (zh-Hans), Traditional Chinese
-(zh-Hant) and Japanese (ja). English is the development language and its
-text is the key. The strings live in:
+(zh-Hant), Japanese (ja) and Spanish as spoken in Spain (es, the informal tú).
+English is the development language and its text is the key. The strings live in:
 
   Andarium/Localization/Localizable.xcstrings   the application's screens
   Andarium/Localization/InfoPlist.xcstrings     the permission explanations
@@ -27,11 +27,15 @@ stale key; a format specifier or plural category that does not fit the source
 or the language; an unescaped `%` (in the What's New table, whose notes are
 shown as written, an escaped one instead); a Google name, but for the notice that
 Android has no Google apps, which names Google and Google Play services (below);
-a leaf (a plural form and an Info.plist value included) left as one of the
+the feedback line "That's on purpose. Why", which in every language is the first
+words and then the table's own "Why" (the code colours that word); a language the
+project does not list, so that its catalogs are never read; a leaf (a plural form and an Info.plist value included) left as one of the
 English forms of its key, or
 different from one only in case, without the key being on the list in
 Localization/english-only.json; a word the glossary retired (the guest is
-虚拟机 and 虛擬機器, never 客户机 or 客體; Chinese says 你, never 您); a space
+虚拟机 and 虛擬機器, never 客户机 or 客體; Chinese says 你, never 您; Spanish says
+ordenador, never computador or computadora, tú, never usted, and never calls the
+guest invitado or huésped); a space
 between Chinese or Japanese text and a Latin word or number (iOS writes none);
 a half-width question mark, exclamation mark or comma after Chinese or
 Japanese text; an Info.plist permission text, or a note of either What's New
@@ -79,14 +83,19 @@ import subprocess
 import sys
 import tempfile
 
+# The languages of an application's catalogs, besides English: each application has its own set. The default is the
+# set of every application of the repository; Andarium adds Spanish, and `check` holds its catalogs to that set.
 LANGUAGES = ("ja", "zh-Hans", "zh-Hant")
+ANDARIUM_LANGUAGES = LANGUAGES + ("es",)
 SOURCE_LANGUAGE = "en"
-# The plural categories of each language (CLDR): Japanese and Chinese have only "other".
+# The plural categories of each language (CLDR) the catalogs use: Japanese and Chinese have only "other"; Spanish
+# writes "one" and "other" (its "many", for millions, is not used).
 PLURAL_CATEGORIES = {
     "en": {"one", "other"},
     "ja": {"other"},
     "zh-Hans": {"other"},
     "zh-Hant": {"other"},
+    "es": {"one", "other"},
 }
 
 CORE_CATALOG = "Andarium/AndariumCore/Sources/AndariumCore/Resources/Localizable.xcstrings"
@@ -111,6 +120,13 @@ PROJECT = "Andarium/Andarium.xcodeproj/project.xcproj"
 UNFORMATTED_TABLES = ("WhatsNew",)
 # The target of the application: its settings name the permission texts.
 APPLICATION_TARGET = "Andarium"
+
+# The feedback line that collapses the no-Google-apps note: its first words and then the word that opens the answer,
+# which the code colours. The line must be those two texts, in this order, in every language.
+WHY_CUE_CATALOG = "Feedback"
+WHY_CUE_LINE = "That\u2019s on purpose. Why"
+WHY_CUE_FIRST_WORDS = "That\u2019s on purpose."
+WHY_CUE_WORD = "Why"
 
 # The tables of the features that are compiled in only where the build names their value, and how a development
 # build names it.
@@ -169,11 +185,13 @@ def names_google(text: str, notice: bool) -> bool:
     return bool(GOOGLE_NAMES.search(text))
 
 
-# Words the glossary retired, by language, and the person's pronoun: the app says 你, as iOS does.
+# Words the glossary retired, by language, and the person's pronoun: the app says 你 and tú, as iOS does. Spanish is
+# the Spanish of Spain: ordenador, not the Latin American computador or computadora.
 RETIRED_TERMS = {
     "zh-Hans": ("客户机", "您"),
     "zh-Hant": ("客體", "您"),
     "ja": ("ゲスト",),
+    "es": ("computador", "invitado", "huésped", "usted"),
 }
 # What an Info.plist catalog may also hold: the names of the application, which no language translates.
 INFO_PLIST_NAMES = ("CFBundleName", "CFBundleDisplayName")
@@ -316,8 +334,9 @@ def check_value(tag: str, language: str, key: str, source: str, forms: list[str]
             break
 
 
-def check_catalog(name: str, path: pathlib.Path, english_only: dict, problems: Problems) -> set[str]:
-    """One catalog's rules; the keys it holds."""
+def check_catalog(name: str, path: pathlib.Path, english_only: dict, problems: Problems,
+                  languages: tuple[str, ...] = LANGUAGES) -> set[str]:
+    """One catalog's rules, for the languages of its application; the keys it holds."""
     where = path.name if name == "Localizable" else f"{name} ({path.name})"
     try:
         catalog = read_json(path)
@@ -360,7 +379,7 @@ def check_catalog(name: str, path: pathlib.Path, english_only: dict, problems: P
                     problems.add(f"{label} (en{place})", problem)
         source = source_text(key, english)
         forms = english_forms(key, english)
-        for language in LANGUAGES:
+        for language in languages:
             localization = localizations.get(language)
             if localization is None:
                 problems.add(label, f"has no {language} translation")
@@ -383,7 +402,51 @@ def check_catalog(name: str, path: pathlib.Path, english_only: dict, problems: P
                 problems.add(f"{label} ({language})", "has plural variations without 'other'")
     for key in sorted(allowed_identical - used_identical - keys):
         problems.add(where, f"the list in {ENGLISH_ONLY} names {key!r}, which is not a key of this catalog")
+    if name == WHY_CUE_CATALOG:
+        check_why_cue(where, catalog.get("strings", {}), languages, problems)
     return keys
+
+
+def language_value(strings: dict, key: str, language: str) -> str | None:
+    """The text of a key's plain string unit in a language; English is the key itself unless it has a value of its own."""
+    entry = strings.get(key)
+    if entry is None:
+        return None
+    localization = entry.get("localizations", {}).get(language)
+    if localization is None:
+        return key if language == SOURCE_LANGUAGE else None
+    return localization.get("stringUnit", {}).get("value")
+
+
+def check_why_cue(where: str, strings: dict, languages: tuple[str, ...], problems: Problems) -> None:
+    """The feedback line is the first words and the "Why" of the table, in every language: the code colours the last
+    word, so a line that ends otherwise colours something else (or nothing)."""
+    if WHY_CUE_LINE not in strings:
+        return
+    for language in (SOURCE_LANGUAGE, *languages):
+        line = language_value(strings, WHY_CUE_LINE, language)
+        first = language_value(strings, WHY_CUE_FIRST_WORDS, language)
+        word = language_value(strings, WHY_CUE_WORD, language)
+        label = f"{where}: {WHY_CUE_LINE!r} ({language})"
+        if line is None or first is None or word is None:
+            problems.add(label, f"needs {WHY_CUE_FIRST_WORDS!r} and {WHY_CUE_WORD!r} in the same language to be checked")
+        elif not (line.startswith(first) and line.endswith(word)):
+            problems.add(label, f"is not its first words {first!r} and its {WHY_CUE_WORD!r} {word!r}: {line!r}")
+
+
+def check_project_languages(root: pathlib.Path, problems: Problems) -> None:
+    """The project lists every language of Andarium; a catalog of a language it does not list is never read."""
+    path = root / PROJECT
+    if not path.is_file():
+        return
+    match = re.search(r'"localizations":\s*\{[^}]*?"supported":\s*\[(?P<items>[^\]]*)\]', path.read_text(encoding="utf-8"))
+    if match is None:
+        problems.add(PROJECT, 'has no "localizations" with a "supported" list')
+        return
+    listed = set(re.findall(r'"([^"]+)"', match["items"]))
+    for language in ANDARIUM_LANGUAGES:  # the development language, English, is named by "development"
+        if language not in listed:
+            problems.add(PROJECT, f"does not list {language} among its supported localizations; its catalogs are never read")
 
 
 def check_english_only(root: pathlib.Path, problems: Problems) -> dict:
@@ -496,7 +559,8 @@ def check(root: pathlib.Path) -> list[str]:
         if not path.is_file():
             problems.add(relative, "is missing")
             continue
-        all_keys[name] = check_catalog(name, path, english_only, problems)
+        all_keys[name] = check_catalog(name, path, english_only, problems, ANDARIUM_LANGUAGES)
+    check_project_languages(root, problems)
     check_info_plist(root, all_keys.get("InfoPlist", set()), problems)
     check_whats_new(root, all_keys.get("WhatsNew", set()), problems)
     check_english_texts(root, english_only, all_keys, problems)

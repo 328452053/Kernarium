@@ -486,13 +486,19 @@ embedded) and their digest is verified at archive time.
 
 ## Languages
 
-Supported in English, Simplified Chinese, Traditional Chinese (Taiwan) and
-Japanese via String Catalogs (`Localization/`, `AndariumCore`, and conditional
-`JIT`, `Feedback`, `FollowX` tables excluded when their feature is absent).
-Terminology rules: "virtual machine" = 虚拟机 / 虛擬機器 / 仮想マシン;
-Simplified Chinese uses 存储空间 for guest storage (keeping Apple's 储存空间
-for iOS Settings), uses 你, omits spaces around Latin text, and keeps spaces
-before numeric units; logs, bug reports and technical identifiers stay English.
+Supported in English, Simplified Chinese, Traditional Chinese (Taiwan),
+Japanese and Spanish (Spain) via String Catalogs (`Localization/`,
+`AndariumCore`, and conditional `JIT`, `Feedback`, `FollowX` tables excluded
+when their feature is absent). The language set belongs to the application:
+`scripts/localization.py` holds Andarium's catalogs to these five, and another
+application's catalogs keep their own.
+Terminology rules: "virtual machine" = 虚拟机 / 虛擬機器 / 仮想マシン /
+máquina virtual; Simplified Chinese uses 存储空间 for guest storage (keeping
+Apple's 储存空间 for iOS Settings), uses 你, omits spaces around Latin text, and
+keeps spaces before numeric units; Spanish uses the informal tú and says ordenador
+and instantánea (snapshot); Apple's capability names (Increased Memory Limit,
+Extended Virtual Addressing), the unit "dpi" and the label "Root" stay English
+in every language; logs, bug reports and technical identifiers stay English.
 Cards/alerts pass `String.keepingTogether` (`LineBreaksTests`).
 
 Validation gate: `scripts/localization.py check` and, after building `Andarium`
