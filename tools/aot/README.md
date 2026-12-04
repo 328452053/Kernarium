@@ -18,6 +18,12 @@ layout at build time.
 
 - Every instruction `rewrite.py` does not inline falls back to the engine, so
   it never refuses for correctness; a library it refuses is left to the engine.
+- Unsized assembly in ELF text can gain entries through defined function
+  symbols, verified CFI stubs, or direct edges from known code. The rewriter
+  follows instruction flow and treats the word after a call as code, while
+  respecting data mappings and literal loads.
+  The manifest records omitted text ranges and reasons. Indirect targets
+  without entries run in the engine.
 - Paths in `--library` resolve strictly inside the unpacked image root; a path
   listed twice or two paths with identical bytes are refused because units bind
   by page content.
