@@ -1320,7 +1320,9 @@ public:
 				return false;
 			}
 		} else if (!prepared_.net_forwards.empty() || !prepared_.app_forwards.empty()) {
-			std::fputs("--net-forward requires the user network\n", stderr);
+			std::fputs(prepared_.net_forwards.empty() ?
+				"--app-net-forward requires the user network\n" :
+				"--net-forward requires the user network\n", stderr);
 			return false;
 		} else if (prepared_.net_mac) {
 			std::fputs("--net-mac requires the user network\n", stderr);
