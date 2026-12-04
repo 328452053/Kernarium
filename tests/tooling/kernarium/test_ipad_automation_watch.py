@@ -4330,6 +4330,9 @@ class LostConnectionTests(WatchTestCase):
         self.assertIsNone(automation.ApprovalLatch(self.options("status")).read())
         self.assertIn("the device connection was lost",
                       self.record()["last_end"]["reason"])
+        self.assertEqual(self.record()["last_end"]["classification"],
+                         "device connection lost")
+        self.assertIsNone(self.record()["last_end"]["signal"])
         self.assertTrue(any("started no runner again" in message
                             for message in self.messages), self.messages)
         self.assertTrue(self.device.serving(second))
@@ -4359,6 +4362,71 @@ class RecordTests(WatchTestCase):
                             "Code=-4 \"UI canceled by system.\"")),
         ("timeout", ("the approval prompt was not answered in time",
                      "Timed out while enabling automation mode")))
+
+    def test_killed_runner_and_relaunch_timeout_are_recorded(self) -> None:
+        # Reconstructed from the Xcode action log, diagnostics and test
+        # summary. Process IDs and wall times are synthetic. The first runner
+        # stopped during a test, and the second failed to initialize.
+        runner_line = "2030-01-02 12:00:03.964000+0000"
+        host_log = (
+            "2030-01-02 12:00:00.000000+0000 "
+            "KernariumAutomation-Runner[111:222] [Default] Running tests...\n"
+            + automation.TEST_STARTED_LINE + "\n"
+            + f"{runner_line} KernariumAutomation-Runner[111:222] "
+              "[Default] No matches found\n"
+            "2030-01-02 12:00:05.402000+0000 "
+            "KernariumAutomation-Runner[333:444] [Default] Running tests...\n"
+            "2030-01-02 12:01:05.438000+0000 "
+            "KernariumAutomation-Runner[333:444] [Default] "
+            "Failed to initialize for UI testing: Timed out while enabling automation mode.\n"
+            "ipad-automation: xcodebuild exited with status 65\n"
+        )
+        failures = [
+            {"targetName": "KernariumAutomation",
+             "testIdentifierString": "KernariumAutomation encountered an error",
+             "failureText": "The test runner failed to initialize for UI testing. "
+                            "Timed out while enabling automation mode."},
+            {"targetName": "KernariumAutomation",
+             "testIdentifierString": "AutomationHost/testServe()",
+             "failureText": "Test crashed with signal kill."},
+        ]
+        options = self.options("watch")
+        directory = automation.state_dir(options)
+        log_path = directory / "host-example.log"
+        bundle = log_path.with_suffix(".xcresult")
+        bundle.mkdir()
+        log_path.write_text(host_log)
+        clock = ManualClock()
+        watch = automation.Watch(options, clock=clock)
+        heartbeat = {"nonce": "example", "thermal": 2, "time": clock.time() - 65}
+        scan = automation.LogScan(log_path)
+        watch.observer = automation.HostObserver(options, "example", heartbeat,
+                                                 scan=scan, clock=clock)
+        reason = "the supervisor ended and the heartbeat did not advance"
+        watch.observer.verdict = {"nonce": "example", "record_nonce": None,
+                                  "beat": heartbeat["time"], "reason": reason}
+
+        def xcresult(command, **kwargs):
+            self.assertEqual(command, [
+                "xcrun", "xcresulttool", "get", "test-results", "summary",
+                "--path", str(bundle)])
+            self.assertGreater(kwargs["timeout"], 0)
+            return subprocess.CompletedProcess(
+                command, 0, stdout=json.dumps({"testFailures": failures}).encode())
+
+        with (mock.patch.object(automation, "host_state", return_value=heartbeat),
+              mock.patch.object(watch, "end_all", return_value=automation.ENDED),
+              mock.patch.object(watch, "start_attempt") as start,
+              mock.patch.object(automation.subprocess, "run", side_effect=xcresult)):
+            self.assertEqual(watch.replace(reason), automation.EXIT_NEEDS_APPROVAL)
+            start.assert_not_called()
+        self.assertEqual(self.record()["state"], automation.NEEDS_APPROVAL)
+        self.assertEqual(self.record()["last_end"], {
+            "reason": reason, "time": clock.time(),
+            "thermal": 2, "heartbeat_time": heartbeat["time"],
+            "signal": "SIGKILL", "last_runner_time": runner_line,
+            "classification": "runner killed, relaunch needed approval",
+        })
 
     def test_the_record_says_why_the_owner_is_needed(self) -> None:
         # Rule: the record `status` shows names the cause: a runner xcodebuild

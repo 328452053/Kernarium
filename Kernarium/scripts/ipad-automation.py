@@ -430,6 +430,10 @@ CORE_DEVICE_DOMAIN = "Domain: com.apple.dt.CoreDeviceError"
 CONNECTION_LOST_CODE = "3"
 # The time at the start of a line xcodebuild or the runner prints.
 LOG_TIME = re.compile(r"^\d{4}-\d\d-\d\d (\d\d:\d\d:\d\d)\.\d+")
+RUNNER_LOG_LINE = re.compile(
+    r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+(?:[+-]\d{4})?) "
+    r"KernariumAutomation-Runner\[(\d+):\d+\]")
+RUNNER_CRASH = re.compile(r"Test crashed with signal ([a-z]+)\.")
 # Why a verdict no longer stands when the watch checks it under the launch
 # lock; these two are gaps in what the watch has seen of the host.
 UNREADABLE_NOW = "the heartbeat cannot be read now"
@@ -2164,6 +2168,8 @@ class LogScan:
         # When each runner came up ("HH:MM:SS", or "" when the line has no
         # time), in order.
         self.runner_times = []
+        self.first_runner_pid = None
+        self.last_runner_time = None
         # What the log shows of each runner after the first, in order:
         # "pending" (it came up and nothing more), "restarted" (xcodebuild's
         # restart notice), "initialized" (and the totals of a run of no tests)
@@ -2172,6 +2178,7 @@ class LogScan:
         # The first runner's test that serves started: it initialized.
         self.test_started = False
         self.approval_failure = None
+        self.relaunch_approval_timeout = False
         # What the approval failure says went wrong, for the record.
         self.approval_cause = None
         self.init_failure = None
@@ -2220,6 +2227,11 @@ class LogScan:
 
     def take(self, line):
         self.take_launch_error(line)
+        runner = RUNNER_LOG_LINE.match(line)
+        if runner and self.runner_up == 0:
+            self.first_runner_pid = runner[2]
+        if runner and runner[2] == self.first_runner_pid:
+            self.last_runner_time = runner[1]
         if line.endswith(RUNNER_UP_LINE):
             self.runner_up += 1
             stamp = LOG_TIME.match(line)
@@ -2237,6 +2249,8 @@ class LogScan:
         if INIT_FAILURE_LINE in line:
             if self.relaunches:
                 self.relaunches[-1] = "failed"
+                if APPROVAL_TIMEOUT_LINE in line:
+                    self.relaunch_approval_timeout = True
             failure = line[line.index(INIT_FAILURE_LINE):][:160]
             cancelled = AUTHENTICATION_CANCELLED.search(line)
             if APPROVAL_TIMEOUT_LINE in line or cancelled:
@@ -2261,6 +2275,39 @@ class LogScan:
     def lost_connection_text(self):
         return (f"the device connection was lost at {self.connection_lost} "
                 f"(CoreDevice error {CONNECTION_LOST_CODE})")
+
+    def runner_signal(self):
+        """Reads XCTest's failure summary for the serving test after the
+        run ends. xcodebuild's own exit status says nothing about that signal."""
+        if not self.path:
+            return None
+        # launch_host gives the log and result bundle the same stem.
+        bundle = pathlib.Path(self.path).with_suffix(".xcresult")
+        if not bundle.is_dir():
+            return None
+        try:
+            result = subprocess.run(
+                ["xcrun", "xcresulttool", "get", "test-results", "summary",
+                 "--path", str(bundle)],
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL, timeout=5, check=True)
+            summary = json.loads(result.stdout)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return None
+        failures = summary.get("testFailures") if isinstance(summary, dict) else None
+        if not isinstance(failures, list):
+            return None
+        for failure in failures:
+            if (isinstance(failure, dict)
+                    and (f"{failure.get('targetName')}/"
+                         f"{failure.get('testIdentifierString')}") == TEST + "()"
+                    and isinstance(failure.get("failureText"), str)):
+                match = RUNNER_CRASH.fullmatch(failure["failureText"])
+                if match:
+                    name = "SIG" + match[1].upper()
+                    if name in signal.Signals.__members__:
+                        return name
+        return None
 
     def describe(self):
         """Why the host's run ended, as far as its log says."""
@@ -2874,6 +2921,8 @@ class Watch:
                 return "the host does not say it finished now"
         elif state.get("time", 0) != verdict["beat"]:
             return "the heartbeat advanced"
+        verdict["last_heartbeat"] = {"thermal": state.get("thermal"),
+                                     "heartbeat_time": state.get("time")}
         return None
 
     def approval_scans(self, verdict):
@@ -2932,8 +2981,8 @@ class Watch:
         options = self.options
         verdict = dict(self.observer.verdict or {})
         self.say(f"the host stopped serving: {reason}")
-        self.record.update(state=RESTARTING, detail=reason,
-                           last_end={"reason": reason, "time": self.clock.time()})
+        self.record.update(state=RESTARTING, detail=reason)
+        ended_at = self.clock.time()
         detail = ""
         expected = None
         # The hosts this watch ended: what the device's heartbeat may name
@@ -2943,7 +2992,7 @@ class Watch:
             self.turn()
             try:
                 with LaunchLock(options, self.waiting):
-                    step = (self.transition(verdict) if number == 1
+                    step = (self.transition(verdict, ended_at) if number == 1
                             else self.restart(expected, retired))
             except LaunchRefused as refusal:
                 if refusal.cancelled:
@@ -3130,7 +3179,7 @@ class Watch:
                 return self.give_up(CANNOT_START, str(refusal), EXIT_WATCH_GAVE_UP)
             return ("retry", str(refusal))
 
-    def transition(self, verdict):
+    def transition(self, verdict, ended_at):
         """Under the launch lock: retires the dead host and makes the first
         start; what `start_attempt` returns, or what `replace` returns."""
         options = self.options
@@ -3169,10 +3218,19 @@ class Watch:
         remainder = []
         with self.quiet(WATCH_END_QUIET):
             status = self.end_all(verdict, remainder)
+            end_signal = scan.runner_signal() if status == ENDED else None
         # What the ended processes printed last counts.
         after = self.approval_risk(scans)
         if after and (not risk or after[0] != risk[0]):
             self.latch.set(after[0], after[1], after[3], after[2])
+        last_end = {"reason": reason_of(verdict), "time": ended_at,
+                    **verdict["last_heartbeat"],
+                    "signal": end_signal, "last_runner_time": scan.last_runner_time}
+        if scan.connection_lost:
+            last_end["classification"] = "device connection lost"
+        elif end_signal == "SIGKILL" and scan.relaunch_approval_timeout:
+            last_end["classification"] = "runner killed, relaunch needed approval"
+        self.record.update(last_end=last_end)
         if status != ENDED:
             pids = ", ".join(f"{pid} ({command[:120]})" for pid, command in remainder)
             return self.give_up(
