@@ -101,6 +101,13 @@ uml_add_unit_test(NAME kernarium-adb-authorization
     COMMAND uml_kernarium_adb_authorization_tests
     LABELS kernarium)
 
+add_executable(uml_kernarium_port_forward_gate_tests port_forward_gate_tests.cpp)
+target_include_directories(uml_kernarium_port_forward_gate_tests PRIVATE
+    ${PROJECT_SOURCE_DIR}/Kernarium/Runtime)
+uml_add_unit_test(NAME kernarium-port-forward-gate
+    COMMAND uml_kernarium_port_forward_gate_tests
+    LABELS kernarium)
+
 # The kernel arguments that carry an Android guest's adb key and the request
 # that adbd not listen on TCP, and the limit on the whole kernel command line.
 add_executable(uml_kernarium_adb_channel_tests adb_channel_tests.cpp)

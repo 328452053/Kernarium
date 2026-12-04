@@ -57,6 +57,13 @@ public struct Guest: Equatable, Codable, Sendable {
     /// What Android does when Andarium leaves the foreground. Keeps media
     /// playing for a new guest and for one stored before the choice existed.
     public var background: BackgroundMode
+    /// The forwards from a port on this device into a port in Android
+    /// (`PortForward`), at most 16 and in the order the person made them.
+    public var portForwards: [PortForward]
+    /// The switch for all of them. On for a new guest and for one stored before
+    /// the feature existed; a record that has the list and not the switch reads
+    /// off (`PortForwardRecord`).
+    public var portForwardingOn: Bool
 
     // Measured when the guest is loaded; never stored.
 
@@ -66,6 +73,7 @@ public struct Guest: Equatable, Codable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case cores, memoryMiB, capacityGiB, pendingCapacityGiB, microphone
         case includeInBackups, location, haptics, camera, root, background, bluetooth, clipboard
+        case portForwards, portForwardingOn
     }
 
     public init(
@@ -73,7 +81,7 @@ public struct Guest: Equatable, Codable, Sendable {
         microphone: Bool = false, includeInBackups: Bool = false,
         location: Bool = false, haptics: Bool = true, camera: Bool = false, root: RootState = RootState(),
         background: BackgroundMode = .default, bluetooth: Bool = false, clipboard: Bool = false,
-        usedBytes: UInt64 = 0
+        portForwards: [PortForward] = [], portForwardingOn: Bool = true, usedBytes: UInt64 = 0
     ) {
         self.cores = cores
         self.memoryMiB = memoryMiB
@@ -88,6 +96,8 @@ public struct Guest: Equatable, Codable, Sendable {
         self.root = root
         self.includeInBackups = includeInBackups
         self.background = background
+        self.portForwards = portForwards
+        self.portForwardingOn = portForwardingOn
         self.usedBytes = usedBytes
     }
 
@@ -109,6 +119,15 @@ public struct Guest: Equatable, Codable, Sendable {
         // know, is no choice: the guest takes the default rather than fail to
         // load.
         background = (try? values.decodeIfPresent(BackgroundMode.self, forKey: .background)) ?? .default
+        // The forwards are read entry by entry and the switch for all by its own
+        // rule: neither key can fail the guest's load (`PortForwardRecord`).
+        let entries = (try? values.decodeIfPresent([PortForwardRecord.Entry].self, forKey: .portForwards)) ?? nil
+        var switchValue: Bool?
+        if values.contains(.portForwardingOn) {
+            switchValue = (try? values.decode(Bool.self, forKey: .portForwardingOn)) ?? false
+        }
+        (portForwards, portForwardingOn) = PortForwardRecord.resolve(
+            entries: (entries ?? []).map(\.forward), listKeyPresent: values.contains(.portForwards), switchValue: switchValue)
     }
 
     public var usedGiB: Double { Double(usedBytes) / Double(Limits.bytesPerGiB) }

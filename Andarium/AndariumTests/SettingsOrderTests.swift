@@ -26,11 +26,12 @@ struct SettingsOrderTests {
         case stats = "CPU"
         case performance = "When hot"
         case developer = "ADB over network"
+        case portForwarding = "Port forwarding"
         case diagnostics = "Create bug report"
     }
 
     private func model(
-        capabilities: Capabilities = .device, browser: Bool = true, mode: StartMode = .normal
+        capabilities: Capabilities = .device, browser: Bool = true, mode: StartMode = .normal, portForwarding: Bool = false
     ) -> AppModel {
         let model = AppModel(
             guest: Guest.fresh(on: host), host: host,
@@ -38,6 +39,7 @@ struct SettingsOrderTests {
             capabilities: capabilities, createRequirementBytes: 1
         )
         model.driver = StubDriver(plan: .normal)
+        if portForwarding { model.scriptedPortForwarding = ScriptedPortForwarding() }
         model.refreshPlan()
         if browser {
             model.fileBrowser = FileBrowserModel(backend: FileBrowserModelTests.ScriptedBackend(), center: NotificationCenter())
@@ -144,6 +146,22 @@ struct SettingsOrderTests {
         neither.apkInstall = false
         neither.guestFiles = false
         #expect(try await rows(of: model(capabilities: neither)) == [.stats, .performance, .developer, .diagnostics])
+    }
+
+    /// Port forwarding is the first row of the developer options' second group,
+    /// below ADB over network and above the diagnostics, and only where the
+    /// run's runtime carries it.
+    @Test func thePortForwardingEntryStandsBelowAdbOverNetworkWhereTheRuntimeCarriesIt() async throws {
+        let offered = try await rows(of: model(portForwarding: true))
+        #expect(
+            offered == [.install, .files, .stats, .performance, .developer, .portForwarding, .diagnostics], "Settings draws \(offered)")
+        let none = try await rows(of: model())
+        #expect(!none.contains(.portForwarding), "a runtime without port forwarding is offered none: \(none)")
+        // Without ADB over network the group still opens with the entry, under its own header.
+        var noAdb = Capabilities.device
+        noAdb.adbOverNetwork = false
+        let alone = try await rows(of: model(capabilities: noAdb, portForwarding: true))
+        #expect(alone.contains(.portForwarding) && !alone.contains(.developer), "Settings draws \(alone)")
     }
 
     /// ADB over network, on, shows the command for an app on the device itself

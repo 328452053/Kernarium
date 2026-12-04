@@ -488,16 +488,41 @@ void stylusTests()
     selectedApi.store(nullptr);
 }
 
+void forwardCheckTests()
+{
+    static unsigned checks;
+    static unsigned resumes;
+    kernarium_runtime_api api {};
+    api.check_port_forwards = [] {
+        ++checks;
+        return -EIO;
+    };
+    api.resume = [] { ++resumes; };
+    selectedApi.store(nullptr);
+    check(kernarium_runtime_loader_check_port_forwards() == -ENODEV,
+        "an unloaded runtime accepted a forward check");
+    selectedApi.store(&api);
+    check(kernarium_runtime_loader_check_port_forwards() == -EIO &&
+            checks == 1 && resumes == 0,
+        "a return without a pause must send one check and report its result");
+    kernarium_runtime_loader_resume();
+    check(kernarium_runtime_loader_check_port_forwards() == -EIO &&
+            checks == 2 && resumes == 1,
+        "a return after resume must send one check and report its result");
+    selectedApi.store(nullptr);
+}
+
 /* The loader takes the table of its own version and refuses one of any other,
  * a table too short for the entries it reads, and one that lacks an entry
- * added since version 39. Versions 49, 50, 51, 52, 53, 54, 55, 56, 57 and 58 are
+ * added since version 39. Versions 49, 50, 51, 52, 53, 54, 55, 56, 57, 58 and 59 are
  * refused by name: 49 reads every nonzero use_jit as a JIT request, 50 is
  * another table's number, 51 has no hold that waits for quiet, 52 no way to
  * tell the guest the screen's shape, 53 no way to raise the vCPU threads'
  * quality of service, 54 no way to say that the media session is paused, 55 no
  * way to read the processes that wait on a held GPU, 56 no media cushion,
  * 57 no stylus, 58 no clipboard bit, 59 no x86-64 flavor, 60 no image
- * boot request and 61 no memory planning setter. */
+ * boot request, 61 no memory planning setter and 62 no port-forward
+ * requests. */
 void tableTests()
 {
     kernarium_runtime_api api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
@@ -524,7 +549,7 @@ void tableTests()
 
     api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
     api.struct_size = offsetof(kernarium_runtime_api, set_memory_planning_limit);
-    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a table without the last entry was taken");
+    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a table without the memory planning entry was taken");
 
     api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
     api.struct_size = offsetof(kernarium_runtime_api, send_stylus);
@@ -637,6 +662,14 @@ void tableTests()
     check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX),
         "a full-size table without set_memory_planning_limit was taken");
     api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.struct_size = offsetof(kernarium_runtime_api, check_port_forwards);
+    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX),
+        "a table truncated before the forward check was taken");
+    api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.check_port_forwards = nullptr;
+    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX),
+        "a full-size table without a forward check was taken");
+    api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
     check(validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "the table with every entry was refused");
 
     jitQueryTests();
@@ -646,6 +679,7 @@ void tableTests()
     gpuWaitersTests();
     audioCushionTests();
     stylusTests();
+    forwardCheckTests();
 
     std::puts("loader table: ok");
     std::fflush(stdout);
