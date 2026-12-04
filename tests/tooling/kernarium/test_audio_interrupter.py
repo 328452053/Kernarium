@@ -114,6 +114,21 @@ class ScriptTests(unittest.TestCase):
             self.assertEqual(done.returncode, 0, done.stderr)
             self.assertTrue(done.stdout.startswith("+ "), done.stdout)
 
+    def test_a_childs_status_is_forwarded_but_never_reads_as_the_report_refusal(self) -> None:
+        reports = interrupter.ios_device_reports
+        for child, expected in ((0, 0), (1, 1), (7, 7), (reports.EXIT_REPORTS_SHORT, 1)):
+            with mock.patch.object(
+                    subprocess, "run",
+                    return_value=subprocess.CompletedProcess([], child)) as ran:
+                self.assertEqual(interrupter.run(["devicectl"], False), expected, child)
+            ran.assert_called_once()
+        arguments = launch_arguments()
+        with mock.patch.object(interrupter, "check_report_slots"), \
+                mock.patch.object(subprocess, "run",
+                                  return_value=subprocess.CompletedProcess(
+                                      [], reports.EXIT_REPORTS_SHORT)):
+            self.assertEqual(interrupter.do_launch(arguments), 1)
+
     def test_a_command_that_needs_a_device_says_so(self) -> None:
         done = subprocess.run(
             [sys.executable, "-B", "-I", str(SCRIPT), "--dry-run", "launch"],

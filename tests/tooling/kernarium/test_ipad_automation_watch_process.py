@@ -343,6 +343,28 @@ class LaunchdJobTests(ProcessTestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         return plistlib.loads(done.stdout.encode())
 
+    def test_the_job_keeps_the_report_mode_it_was_given(self) -> None:
+        # The default only counts and refuses a short store; the job carries
+        # moving as an explicit option, and the two options exclude each other.
+        def arguments(*mode: str):
+            done = self.run_script(
+                "watch", "--hours", "5", "--wait", "100", "--max-restarts", "3",
+                "--device-reports-dir", str(self.device.reports), *mode,
+                "--print-launchd-job", LABEL)
+            return done, (plistlib.loads(done.stdout.encode())["ProgramArguments"]
+                          if done.returncode == 0 else [])
+        done, counting = arguments()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertNotIn("--leave-device-reports", counting)
+        self.assertNotIn("--move-device-reports", counting)
+        done, moving = arguments("--move-device-reports")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("--move-device-reports", moving)
+        self.assertNotIn("--leave-device-reports", moving)
+        done, _ = arguments("--leave-device-reports", "--move-device-reports")
+        self.assertEqual(done.returncode, 2)
+        self.assertFalse(self.device.state_dir.exists())
+
     def test_the_job_description_stands_on_its_own(self) -> None:
         # Rule: a job manager's job has no login shell, so the interpreter, the
         # script, the state directory, the derived data and a PATH with the

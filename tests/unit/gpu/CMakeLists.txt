@@ -780,7 +780,7 @@ if(TARGET uml_gpu_service)
         gpu-host-gl-device-memory-budget gpu-host-gl-allocation-burst
         gpu-host-gl-surface-and-command-storage
         gpu-host-gl-reclaim-retry gpu-host-imported-memory
-        gpu-host-gl-shm-export-refusal
+        gpu-host-gl-shm-export-refusal gpu-host-gl-refused-blob
         gpu-host-gl-refusal-retry-draw gpu-host-gl-refusal-retry-sustained
         gpu-host-gl-refusal-retry-upload gpu-host-gl-refusal-retry-buffer
         gpu-host-gl-refusal-retry-persist gpu-host-gl-refusal-retry-cycle

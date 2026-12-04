@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Free the diagnostic-report slots of a device before a run uses it.
+"""Count the diagnostic-report slots of a device before a run uses it.
 
 iOS keeps a capped number of diagnostic reports per report name: the
 ``JetsamEvent`` reports of every process kill, and the crash reports of each
@@ -8,13 +8,17 @@ process (``<Process>-<date>.ips``) are separate sets. A full set drops the
 next report instead of replacing an old one, so an application kill during a
 run leaves no evidence. Every device runner therefore calls ``preflight``
 before it installs, launches or activates anything: it counts the reports of
-the kinds a run needs, and when fewer than ``FREE_SLOTS`` of ``REPORT_CAP``
-slots are free for a kind, it moves the whole report store off the device and
-counts again, failing the run if the slots are still short.
+the kinds a run needs. When fewer than ``FREE_SLOTS`` of ``REPORT_CAP`` slots
+are free for a kind, the run is refused and nothing is moved or removed:
+``--leave-device-reports`` runs anyway with the store as it is (a kill during
+the run may then leave no report), and ``--move-device-reports`` is the
+explicit opt-in that moves the whole report store off the device and counts
+again, failing the run if the slots are still short.
 
 ``devicectl`` lists and copies the ``systemCrashLogs`` domain but has no
 command that removes a file, and ``idevicecrashreport`` (libimobiledevice)
-removes without checking that its own copy was written, so a move has three
+removes without checking that its own copy was written, so a move (only with
+``--move-device-reports``; the mover is a libimobiledevice client) has three
 steps:
 
 1. ``devicectl`` copies every report listed at the start into a fresh private
@@ -29,7 +33,8 @@ steps:
    file cannot be counted.
 
 The mover needs the hardware UDID, which ``devicectl`` resolves from whatever
-the caller named the device, and it is only needed when a kind is short.
+the caller named the device, and it is only needed when a kind is short and a
+move was asked for.
 
 Reports are the device owner's data, so they live outside every checkout, in
 a per-user folder by default. Each run creates its own report directory: one
@@ -42,11 +47,14 @@ The cap is an observation, not a documented value: a device's store held
 exactly that many reports of several kinds and none above it, and its newest
 ``JetsamEvent`` was older than a process kill whose report was missing.
 
-  ios_device_reports.py --device DEVICE [--dry-run] [--leave-device-reports]
+  ios_device_reports.py --device DEVICE [--dry-run | --leave-device-reports |
+                                         --move-device-reports]
 
 checks a device on its own. Its exit status is 0 when every kind has its free
-slots after any move, 3 when a kind is short (a dry run and the opt-out never
-move anything, so they report the state as found), and 1 on a failure.
+slots after any move, ``EXIT_REPORTS_SHORT`` when a kind is short and nothing
+was moved, and 1 on a failure. Every tool that calls ``preflight`` ends with
+``EXIT_REPORTS_SHORT`` and says so in its refusal line when that refusal is
+what stopped it.
 """
 
 from __future__ import annotations
@@ -76,6 +84,10 @@ REPOSITORY = pathlib.Path(__file__).resolve().parents[3]
 REPORT_CAP = 25
 # A run starts only with this many free slots in each kind it needs.
 FREE_SLOTS = 5
+# The exit status of every tool that refuses to run, or reports, because a kind
+# is short of free slots and nothing was moved. It is not 1 (a failure), 2
+# (argparse), 3-9 (ipad-automation.py's own), or a signal's.
+EXIT_REPORTS_SHORT = 10
 JETSAM = "JetsamEvent"
 CRASH_LOG_DOMAIN = "systemCrashLogs"
 MOVE_TOOL = "idevicecrashreport"
@@ -104,6 +116,15 @@ class ListedFile:
 
     path: str
     size: int
+
+
+class ReportsShort(DeviceError):
+    """A kind has fewer than ``FREE_SLOTS`` free slots and no move was asked
+    for: nothing was moved or removed. ``slots`` is the count as found."""
+
+    def __init__(self, message: str, slots: "ReportSlots") -> None:
+        super().__init__(message)
+        self.slots = slots
 
 
 def not_understood(reason: str) -> DeviceError:
@@ -541,7 +562,7 @@ class DeviceStore:
             raise DeviceError(
                 f"{MOVE_TOOL} is not on PATH and the device's report store "
                 "is short of free slots; install libimobiledevice (it "
-                f"provides {MOVE_TOOL}) or empty the store by hand"
+                f"provides {MOVE_TOOL}) or run with --leave-device-reports"
             )
 
     def remove_all(self, udid: str, directory: ReportDirectory) -> None:
@@ -575,6 +596,7 @@ class ReportSlots:
     moved: int = 0
     dry_run: bool = False
     left: bool = False
+    refused: bool = False
     failed: bool = False
     counted: bool = True
 
@@ -599,6 +621,9 @@ def summary_line(slots: ReportSlots) -> str:
     elif slots.left:
         outcome = "left in place, short: " + ", ".join(
             label(name) for name in slots.short)
+    elif slots.refused:
+        outcome = "refused, nothing moved, short: " + ", ".join(
+            label(name) for name in slots.short)
     elif slots.failed:
         outcome = "could not move them"
     else:
@@ -616,20 +641,27 @@ def ensure_report_slots(
     destination: pathlib.Path | None,
     *,
     leave: bool = False,
+    move: bool = False,
     dry_run: bool = False,
     emit: Callable[[str], None] = lambda line: print(line, flush=True),
 ) -> ReportSlots:
     """At least ``FREE_SLOTS`` free slots of ``JetsamEvent`` and of each
     process's crash reports, or an error.
 
-    ``destination`` is where a move puts the reports; only a dry run or
-    ``leave`` may omit it. ``leave`` only counts and reports: a caller that
-    needs the old reports on the device accepts a short store and a listing
-    that cannot be read. ``dry_run`` also moves nothing but reports what it
-    would move."""
-    if destination is None and not (leave or dry_run):
+    The store is only counted unless ``move`` asks for more: a short kind then
+    raises ``ReportsShort`` and nothing is moved or removed. ``move`` moves the
+    whole store to ``destination`` when a kind is short (the mover is a
+    libimobiledevice client, an explicit opt-in); only a dry run, ``leave`` or
+    the counting default may omit the destination. ``leave`` only counts and
+    reports: a caller that needs the old reports on the device accepts a short
+    store and a listing that cannot be read. ``dry_run`` also moves nothing but
+    reports what a move would do."""
+    if leave and move:
+        raise DeviceError("--leave-device-reports and --move-device-reports "
+                          "exclude each other")
+    if move and destination is None and not dry_run:
         raise DeviceError("no directory was named for moved reports")
-    if destination is not None and not leave:
+    if destination is not None and (move or dry_run) and not leave:
         destination = validate_destination(destination)
     try:
         files = store.listing()
@@ -644,14 +676,26 @@ def ensure_report_slots(
     if unparsed and not leave:
         raise DeviceError(
             f"{unparsed} files on the device are named for a process under "
-            "test but cannot be counted as reports; empty the store by hand "
-            f"with {MOVE_TOOL} -u <udid> <directory>"
+            "test but cannot be counted as reports, so the free slots are "
+            "unknown; --leave-device-reports runs without counting them"
         )
     slots = ReportSlots(dict(before), dict(before), short_kinds(before),
                         held=len(files), dry_run=dry_run, left=leave)
     if not slots.short or leave or dry_run:
         emit(summary_line(slots))
         return slots
+    if not move:
+        slots.refused = True
+        emit(summary_line(slots))
+        free = ", ".join(
+            f"{label(name)} {max(REPORT_CAP - slots.before[name], 0)} free"
+            for name in slots.short)
+        raise ReportsShort(
+            f"the device's report store is short of {FREE_SLOTS} free slots "
+            f"({free}): a report past a kind's free slots is dropped, so a "
+            "process kill during the run may leave none; nothing was moved. "
+            "--leave-device-reports runs with the store as it is, and "
+            f"--move-device-reports empties it first with {MOVE_TOOL}", slots)
     assert destination is not None
     slots.destination = destination
     try:
@@ -676,8 +720,7 @@ def ensure_report_slots(
         raise DeviceError(
             "files on the device are named for a process under test but "
             "cannot be counted as reports after the move, so its free slots "
-            f"are unknown; empty the store by hand with {MOVE_TOOL} -u "
-            "<udid> <directory>"
+            "are unknown; --leave-device-reports runs without counting them"
         )
     slots.after = count_reports(left, processes)
     slots.moved = max(len(files) - len(remaining), 0)
@@ -692,22 +735,45 @@ def ensure_report_slots(
     return slots
 
 
+def refusal_line(message: object) -> str:
+    """The line a tool prints for a refusal for want of free slots: the
+    message and the exit status the tool ends with."""
+    return f"{message} (exit status {EXIT_REPORTS_SHORT})"
+
+
 def add_arguments(parser: argparse.ArgumentParser) -> None:
-    """The two options every device runner takes."""
+    """The options every device runner takes.
+
+    The parser must not accept abbreviated long options: ``--m`` would
+    otherwise select ``--move-device-reports``, which empties the device's
+    report store, and nothing in a command line shows that."""
+    if parser.allow_abbrev:
+        raise ValueError(
+            "a parser with the device-report options needs "
+            "allow_abbrev=False: --m would select --move-device-reports")
     group = parser.add_argument_group("diagnostic reports")
     group.add_argument(
         "--device-reports-dir", type=pathlib.Path, metavar="DIR",
         default=pathlib.Path(os.environ[DIRECTORY_VARIABLE])
         if os.environ.get(DIRECTORY_VARIABLE) else None,
-        help="a directory that does not exist yet, outside every checkout "
-             "and with no symlink in its path, for the reports moved off the "
-             f"device (default: ${DIRECTORY_VARIABLE}, else a per-user "
-             "folder)",
+        help="with --move-device-reports: a directory that does not exist "
+             "yet, outside every checkout and with no symlink in its path, "
+             f"for the reports moved off the device (default: "
+             f"${DIRECTORY_VARIABLE}, else a per-user folder)",
     )
-    group.add_argument(
+    # One mode at a time; the default counts and refuses a short store.
+    modes = group.add_mutually_exclusive_group()
+    modes.add_argument(
         "--leave-device-reports", action="store_true",
         help="count the device's reports but never move any, and run even "
-             f"when a kind has fewer than {FREE_SLOTS} free slots",
+             f"when a kind has fewer than {FREE_SLOTS} free slots (the "
+             "default counts too, but refuses to run then)",
+    )
+    modes.add_argument(
+        "--move-device-reports", action="store_true",
+        help="when a kind has fewer than "
+             f"{FREE_SLOTS} free slots, move the whole report store off the "
+             f"device first (a {MOVE_TOOL} run, libimobiledevice)",
     )
 
 
@@ -730,22 +796,27 @@ def preflight(
     """The check every device runner makes before it installs, launches or
     activates anything.
 
-    ``options`` carries ``device`` and the two ``add_arguments`` options."""
+    ``options`` carries ``device`` and the ``add_arguments`` options; a
+    namespace built without ``move_device_reports`` counts only."""
     return ensure_report_slots(
         DeviceStore(options.device),
         report_processes(applications, extra_processes),
         options.device_reports_dir or default_destination(),
         leave=options.leave_device_reports,
+        move=getattr(options, "move_device_reports", False),
         emit=emit,
     )
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Count a device's diagnostic reports and free the slots "
-                    "a run needs. Exit status: 0 every kind has its free "
-                    "slots, 3 a kind is short (a dry run and the opt-out "
-                    "move nothing), 1 a failure.")
+        allow_abbrev=False,
+        description="Count a device's diagnostic reports against the free "
+                    "slots a run needs; with --move-device-reports, free "
+                    "them by moving the store. Exit status: 0 every kind has "
+                    f"its free slots, {EXIT_REPORTS_SHORT} a kind is short "
+                    "and nothing was moved (only --move-device-reports moves "
+                    "anything), 1 a failure.")
     parser.add_argument("--device", required=True,
                         help="a devicectl identifier (any name or UDID)")
     parser.add_argument(
@@ -753,7 +824,8 @@ def main(argv: list[str] | None = None) -> int:
         help="a process whose crash reports a run needs slots for "
              f"(repeatable; default: {', '.join(APPLICATION_PROCESSES)})")
     parser.add_argument("--dry-run", action="store_true",
-                        help="count and report, moving nothing")
+                        help="count and report what a move would do, moving "
+                             "nothing")
     add_arguments(parser)
     options = parser.parse_args(argv)
     try:
@@ -762,14 +834,18 @@ def main(argv: list[str] | None = None) -> int:
             options.process or list(APPLICATION_PROCESSES),
             options.device_reports_dir or default_destination(),
             leave=options.leave_device_reports,
+            move=options.move_device_reports,
             dry_run=options.dry_run,
         )
+    except ReportsShort as error:
+        print(f"ios_device_reports.py: {refusal_line(error)}", file=sys.stderr)
+        return EXIT_REPORTS_SHORT
     except DeviceError as error:
         print(f"ios_device_reports.py: {error}", file=sys.stderr)
         return 1
     if not slots.counted:
         return 1
-    return 3 if slots.short_after else 0
+    return EXIT_REPORTS_SHORT if slots.short_after else 0
 
 
 if __name__ == "__main__":
