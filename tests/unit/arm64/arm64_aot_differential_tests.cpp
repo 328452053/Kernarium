@@ -4989,7 +4989,10 @@ void i8mm_runs_without_steps(const LibraryImage &image)
 	require(want.last == EngineEvent::illegal_instruction);
 	require(same(want, have, c));
 	const auto stats = aot::stats();
-	require(stats.enters == 1 && stats.steps == 2);
+	/* Each step exit ends one entry, and the two stepped words follow each
+	 * other at +24 and +28: the second entry lands on +28 and leaves at
+	 * once. */
+	require(stats.enters == 2 && stats.steps == 2);
 	std::fprintf(stderr, "I8MM fixture: six native words and two neighbour steps agreed\n");
 }
 
