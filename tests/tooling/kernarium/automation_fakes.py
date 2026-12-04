@@ -84,6 +84,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import contextmanager
 
 # The block xcodebuild prints when the connection to the device is lost, as its
 # log shows it (the launch report ids, the pointers and the device are left
@@ -178,6 +179,7 @@ sys.exit(1)
 '''
 
 XCODEBUILD = r'''#!@PYTHON@
+import datetime
 import fcntl
 import json
 import os
@@ -210,8 +212,9 @@ def say(text):
     print(text, flush=True)
 
 
-def runner_up():
-    stamp = time.strftime("%Y-%m-%d %H:%M:%S") + ".123456+0900"
+def runner_up(when=None, stamp=None):
+    stamp = stamp or datetime.datetime.fromtimestamp(when or time.time()).astimezone().strftime(
+        "%Y-%m-%d %H:%M:%S.%f%z")
     say(f"{stamp} KernariumAutomation-Runner[1:2] [Default] Running tests...")
 
 
@@ -346,7 +349,8 @@ if kind == "exit":
     sys.exit(scenario.get("status", 70))
 if kind == "no-runner":
     time.sleep(3600)
-runner_up()
+enable_started = time.time()
+runner_up(enable_started, scenario.get("enable_banner"))
 if kind == "up-silent":
     time.sleep(3600)
 if kind == "lost-during-start":
@@ -371,6 +375,9 @@ for name in os.listdir(os.path.join(channel, "inbox")):
 while scenario.get("hold") and action() != "go":
     time.sleep(0.05)
 say("Test Case '-[KernariumAutomation.AutomationHost testServe]' started.")
+if "enable_duration" in scenario:
+    enabled = datetime.datetime.fromtimestamp(enable_started + scenario["enable_duration"])
+    say(f"    t = 0.00s Start Test at {enabled.isoformat(sep=' ', timespec='milliseconds')}")
 started = time.time()
 served = [0]
 busy = None
@@ -478,6 +485,40 @@ GOOD_SETTINGS = {
     "UserAttachmentLifetime": "keepNever",
 }
 
+GUARDED_TOOLS = ("xcrun", "devicectl", "xcodebuild", "caffeinate", "idevicecrashreport")
+
+
+def populate_tool_guard(directory, original):
+    violations = directory / "violations"
+    for name in GUARDED_TOOLS:
+        tool = directory / name
+        tool.write_text(f"#!{sys.executable}\n"
+                        f"with open({str(violations)!r}, 'a') as log:\n"
+                        f"    print({name!r}, file=log)\n"
+                        "raise SystemExit(125)\n")
+        tool.chmod(0o755)
+    for name in ("ps", "plutil"):
+        system_tool = shutil.which(name, path=original)
+        if system_tool is not None:
+            (directory / name).symlink_to(system_tool)
+    return violations
+
+
+@contextmanager
+def guard_device_tools():
+    """Give fixture processes a PATH with no system device-tool fallback."""
+    original = os.environ["PATH"]
+    with tempfile.TemporaryDirectory(prefix="automation-tool-guard-") as scratch:
+        guard = Path(scratch)
+        violations = populate_tool_guard(guard, original)
+        os.environ["PATH"] = str(guard)
+        try:
+            yield
+        finally:
+            os.environ["PATH"] = original
+            if violations.exists():
+                raise AssertionError("unmocked device tools: " + violations.read_text())
+
 
 class FakeDevice:
     """The files, scripts and environment of one fake device."""
@@ -500,17 +541,24 @@ class FakeDevice:
         self.reports = self.root / "reports"
         self.channel = self.root / "container/Documents/automation"
         self.bin.mkdir()
+        self.violations = populate_tool_guard(self.bin, os.environ["PATH"])
+        registry = self.root / "processes"
+        registry.mkdir()
         for name, template in (("xcrun", XCRUN), ("xcodebuild", XCODEBUILD),
                                ("caffeinate", CAFFEINATE), ("host-helper", HOST_HELPER)):
             path = self.bin / name
+            if name != "xcrun":
+                # The census can time out before the fake emits its usual log.
+                header, _, body = template.partition("\n")
+                template = (header + "\nimport os\n"
+                            f"with open(os.path.join({str(registry)!r}, str(os.getpid())), 'w') as pidfile:\n"
+                            "    print(os.getpgrp(), file=pidfile)\n" + body)
             path.write_text(template.replace("@PYTHON@", sys.executable)
                             .replace("@LOST_BLOCK@", repr(LOST_BLOCK))
                             .replace("@LAUNCH_FAILED_BLOCK@",
                                      repr(LAUNCH_FAILED_BLOCK)))
             path.chmod(0o755)
-        self.environment = dict(
-            os.environ, FAKE_ROOT=str(self.root),
-            PATH=f"{self.bin}{os.pathsep}{os.environ['PATH']}")
+        self.environment = dict(os.environ, FAKE_ROOT=str(self.root), PATH=str(self.bin))
         products = self.derived / "Build/Products"
         products.mkdir(parents=True)
         target = {"TestBundlePath": "__TESTHOST__/PlugIns/Host.xctest",
@@ -605,7 +653,7 @@ class FakeDevice:
         owned = set()
         for row in rows:
             fields = row.split(None, 4)
-            if len(fields) != 5:
+            if len(fields) != 5 or not all(value.isdecimal() for value in fields[:3]):
                 continue
             pid, parent, group, state, command = fields
             if state.startswith("Z"):
@@ -624,7 +672,54 @@ class FakeDevice:
                 if (pid in owned or group in groups or parent in owned
                     or known.get(pid) == command)}
 
+    def end_known_processes(self):
+        """End registered fixture processes even if the full census failed."""
+        known = {}
+        for path in (self.root / "processes").glob("*"):
+            try:
+                known[int(path.name)] = int(path.read_text())
+            except (OSError, ValueError):
+                continue
+        try:
+            invocations = self.invocations()
+        except (OSError, ValueError):
+            invocations = []
+        for invocation in invocations:
+            group = invocation.get("ppid")
+            for pid in (group, invocation.get("pid"), invocation.get("child")):
+                if isinstance(pid, int):
+                    known[pid] = group
+        for path in self.root.rglob("supervisor-*.json"):
+            try:
+                record = json.loads(path.read_text())
+                pid = record.get("pid")
+                nonce = record.get("nonce")
+            except (OSError, ValueError, AttributeError):
+                continue
+            if isinstance(pid, int) and path.name == f"supervisor-{nonce}.json":
+                known[pid] = pid
+        for pid, group in known.items():
+            if pid <= 1 or pid == os.getpid():
+                continue
+            try:
+                if os.getpgid(pid) == group:
+                    os.kill(pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+
     def cleanup(self) -> None:
+        try:
+            self.census_cleanup()
+        except (OSError, subprocess.SubprocessError, AssertionError):
+            self.end_known_processes()
+            raise
+        if self.root.exists():
+            violations = self.violations.read_text() if self.violations.exists() else ""
+            shutil.rmtree(self.root)
+            if violations:
+                raise AssertionError("unmocked device tools: " + violations)
+
+    def census_cleanup(self):
         groups: set[int] = set()
         signalled: dict[int, str] = {}
         deadline = time.monotonic() + 5
@@ -643,5 +738,3 @@ class FakeDevice:
         if running:
             remaining = ", ".join(f"{pid} ({command})" for pid, command in running.items())
             raise AssertionError(f"fake device cleanup found live processes: {remaining}")
-        if self.root.exists():
-            shutil.rmtree(self.root)
