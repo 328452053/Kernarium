@@ -64,10 +64,11 @@ appends them, so the steps run in this order, followed by one `--repack` and
 4. `floating-trap-native-corpus.py`
 5. `sm0-vl-corpus.py`
 6. `tbi-memory-corpus.py`
-7. `retire-16k-corpus.py` (skip when repacking an already-retired dump)
-8. `lowered-words-corpus.py`
-9. `fp-environment-corpus.py`
-10. `invalid-encoding-corpus.py` (always last)
+7. `bc-cond-corpus.py`
+8. `retire-16k-corpus.py` (skip when repacking an already-retired dump)
+9. `lowered-words-corpus.py`
+10. `fp-environment-corpus.py`
+11. `invalid-encoding-corpus.py` (always last)
 
 The other record scripts (`indirect-polymorphic-corpus.py`,
 `control-target-corpus.py`, `ordered-inline-corpus.py`,
@@ -101,6 +102,15 @@ family (`sm0-vl-corpus.py`, `darwin/cpu/arm64/detail/sm0_vector_length.hpp`).
 No case pins `FPCR.AH` tininess for `FADD`, `FMUL`, `FDIV`, `FSQRT`, `FMADD`, or
 vector `FMLA`: on a `FEAT_AFP` host both engines run them natively under the
 guest `FPCR`, so a native oracle run on such a host covers them.
+
+## BC.cond cases
+
+Both engines execute BC.cond as B.cond on every host. The
+[`bc-cond-corpus.py`](../../../../tools/arm64-tests/bc-cond-corpus.py)
+generator derives the `arm64-bc-cond` record from the architecture's
+condition and flag semantics. The absent-feature rewriter drops the
+producer's native FEAT_HBC cases. `arm64-instruction-corpus-bc-cond`
+verifies the replacement record.
 
 ## Invalid-encoding bits
 

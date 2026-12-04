@@ -69,6 +69,7 @@ HWCAP2_SME2 = 1 << 37
 HWCAP2_SME_I16I32 = 1 << 39
 HWCAP2_SME_BI32I32 = 1 << 40
 HWCAP2_MOPS = 1 << 43
+HWCAP2_HBC = 1 << 44
 OPTIONAL_HWCAPS = (
     ("hw.optional.arm.FEAT_AES", HWCAP_AES, "aes"),
     ("hw.optional.arm.FEAT_PMULL", HWCAP_PMULL, "pmull"),
@@ -140,7 +141,7 @@ HWCAP2_NAMES = (
     "smef8f32", "smesf8fma", "smesf8dp4", "smesf8dp2", "poe",
 )
 # Advertised on every host.
-REQUIRED_HWCAPS2 = HWCAP2_CSSC | HWCAP2_MOPS
+REQUIRED_HWCAPS2 = HWCAP2_CSSC | HWCAP2_MOPS | HWCAP2_HBC
 # The virtual CPU's SME profile (darwin/cpu/arm64/sme_profile.hpp and the
 # ID_AA64SMFR0_EL1 it reports): SME with its base widths, F64F64 and I16I64
 # on a host that has those three, and SME2 with I16I32 and BI32I32 where
