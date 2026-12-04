@@ -551,11 +551,19 @@ void lower_streaming_data(UnitBuilder &unit, const jit::StreamingWord &plan) noe
 {
 	Substitution registers{unit};
 	auto word = plan.word;
+	/* Scalar INC/DEC, the saturating count forms, and CLASTA/CLASTB
+	 * read Rd implicitly. Length adds have a separate source field. */
+	const bool reads_destination =
+		(word & 0xff30'f800U) == 0x0430'e000U || // INC/DEC B/H/W/D
+		(word & 0xff20'f000U) == 0x0420'f000U || // SQ/UQ INC/DEC B/H/W/D
+		(word & 0xff38'f000U) == 0x2528'8000U || // (SQ/UQ) INCP/DECP
+		(word & 0xff3e'e000U) == 0x0530'a000U;   // CLASTA/CLASTB
 	for (unsigned i = 0; i < plan.gpr_count; ++i) {
 		const auto &reg = plan.gprs[i];
 		const auto role = reg.stack_pointer ? Role::stack : Role::zero;
-		const auto host = reg.destination ? registers.destination(role, reg.guest, false)
-						  : registers.source(role, reg.guest);
+		const auto host = reg.destination
+			? registers.destination(role, reg.guest, reads_destination)
+			: registers.source(role, reg.guest);
 		word = with_field(word, reg.low, host);
 	}
 	/* A slice names W12-W15, which already hold the matching guest GPRs. */

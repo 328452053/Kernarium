@@ -2359,7 +2359,7 @@ private:
         ((entry.svcr & arm64::svcr_sm) == 0U &&
          arm64::implements_sme(engines.host()) &&
          arm64::detail::sm0_family_word(program.entry_word)) ||
-        (record.producer == "arm64-sme-native" &&
+        ((record.producer == "arm64-sme-native" || record.producer == "arm64-sme-gpr") &&
          (entry.svcr & arm64::svcr_sm) != 0U &&
          test_case.event != Event::illegal_instruction);
     const bool entry_lowers = lowers(program.entry_word) || requires_v2_entry;
