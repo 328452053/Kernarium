@@ -335,6 +335,10 @@ class AndroidRunnerTests(unittest.TestCase):
         self.assertEqual(outcome.tool("launch"), [])
         self.assertEqual([path.name for path in outcome.artifacts.glob("*/*")],
                          ["summary.json"])
+        # The summary exists and there is no console log: the closing line names
+        # no console.
+        self.assertNotIn("console:", outcome.out)
+        self.assertIn("no console log was written", outcome.out)
 
     def test_run_artifacts_omit_device_identifiers_and_display_names(self) -> None:
         hardware = "-".join(("1234ABCD", "1011121314151617"))
@@ -428,6 +432,9 @@ class AndroidRunnerTests(unittest.TestCase):
         self.assertEqual(outcome.status, 0, outcome.err)
         self.assert_only_allowed_devicectl(outcome)
         self.assert_container_untouched(outcome)
+        # The closing line names the console log, and it is there.
+        (console,) = outcome.artifacts.glob("*/console.log")
+        self.assertIn(f"console: {console.resolve()}", outcome.out)
 
         (launch,) = outcome.tool("launch")
         port = outcome.host_port
@@ -1004,6 +1011,12 @@ class AndroidRunnerTests(unittest.TestCase):
         self.assertIn("passcode-locked", outcome.err)
         self.assertEqual(outcome.devicectl("device", "install", "app"), [])
         self.assertEqual(outcome.tool("launch"), [])
+        # It ended before the count: no directory was made, and the closing line
+        # says so instead of naming a console log that is not there.
+        self.assertFalse(outcome.artifacts.exists())
+        self.assertIn("no summary was written", outcome.out)
+        self.assertNotIn("console:", outcome.out)
+        self.assertNotIn("runtime returned", outcome.out)
 
     def test_a_bad_input_costs_no_boot(self) -> None:
         for arguments, message in (

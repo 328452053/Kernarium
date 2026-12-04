@@ -1002,9 +1002,16 @@ def main(argv: list[str] | None = None) -> int:
         return ios_device_reports.EXIT_REPORTS_SHORT
     for problem in run.problems:
         print(f"run_ios_device_android.py: {redact_text(problem, redact)}", file=sys.stderr)
-    print(f"Android run {summary['status']}, runtime returned "
-          f"{summary['runtime_result']}; console: {artifact / 'console.log'}",
-          flush=True)
+    if not run.created:
+        print(f"Android run {summary['status']}; no summary was written: the run "
+              "ended before the report count passed, so no artifact directory "
+              "was made", flush=True)
+    else:
+        console = artifact / "console.log"
+        shown = (f"console: {console}" if console.exists()
+                 else "no console log was written")
+        print(f"Android run {summary['status']}, runtime returned "
+              f"{summary['runtime_result']}; {shown}", flush=True)
     return 1 if run.problems else 0
 
 
