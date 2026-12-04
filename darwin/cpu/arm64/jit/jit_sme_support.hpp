@@ -4,7 +4,6 @@
 #include "cpu/arm64/detail/instruction_primitives.hpp"
 #include "cpu/arm64/detail/sme_decode.hpp"
 #include "cpu/arm64/sme_profile.hpp"
-#include "cpu/arm64/jit/jit_runtime_contract.hpp"
 
 #include <algorithm>
 #include <array>
@@ -373,7 +372,7 @@ static_assert(sme_word_reserved(*detail::find_sme_encoding(0x05c0'07e0U),
 /* An FP&SIMD data-processing word, or a load or store of SIMD&FP
  * registers (load/store class with V set). */
 [[nodiscard]] constexpr bool fp_simd_word(std::uint32_t instruction) noexcept {
-  return floating_or_vector_primary_class(instruction) ||
+  return detail::floating_or_vector_primary_class(instruction) ||
          (instruction & 0x0e00'0000U) == 0x0c00'0000U;
 }
 
@@ -522,7 +521,7 @@ plan_streaming_fp_simd(std::uint32_t instruction) {
   /* The SIMD&FP loads and stores wait for the memory forms. */
   if (detail::classify_fp_simd_streaming(instruction) !=
           detail::FpSimdStreaming::fp ||
-      !floating_or_vector_primary_class(instruction))
+      !detail::floating_or_vector_primary_class(instruction))
     return std::nullopt;
   StreamingWord plan{.word = instruction};
   /* Which way a general register goes, if one does: Rd or Rn, where 31
