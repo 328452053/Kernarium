@@ -24,6 +24,7 @@ __import__("sys").dont_write_bytecode = True
 
 import argparse
 import contextlib
+import errno
 import json
 import pathlib
 import socket
@@ -262,18 +263,29 @@ def main() -> int:
         targets = targets_for(loopback, lan)
         script = GUEST_SCRIPT.replace("%MARKER%", RESULT_MARKER).replace(
             "%PROMPT%", repr(PROMPT_SECONDS))
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as reservation:
+            reservation.bind(("127.0.0.1", 0))
+            forward_port = reservation.getsockname()[1]
         with Guest(
             arguments.emulator.resolve(),
             arguments.rootfs.resolve(),
             "1024M",
             "tmpfs",
-            ("ncpus=2",),
+            ("ncpus=2", "--audio-output=null", f"--net-forward=udp:127.0.0.1:{forward_port}-7001"),
             init_shell=True,
             payloads={SCRIPT_PATH: GuestFile(script.encode())},
         ) as guest:
             guest.boot_to_shell(180)
             start_guest_dhcp_client(guest)
             verify_slirp_lease(*wait_for_slirp_lease(guest))
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+                try:
+                    probe.bind(("127.0.0.1", forward_port))
+                except OSError as error:
+                    if error.errno != errno.EADDRINUSE:
+                        raise
+                else:
+                    raise RuntimeError("the UDP forward was not installed")
             output = guest.check_command(
                 f"python3 {SCRIPT_PATH} '{json.dumps(targets)}'", 120)
         marker = output.rfind(RESULT_MARKER)

@@ -1087,7 +1087,7 @@ public:
 		return static_cast<int>(result.failed);
 	}
 
-	void resume() noexcept
+	[[nodiscard]] int resume() noexcept
 	{
 		/* A hibernation still writing leaves what it has not reached in the
 		 * process. */
@@ -1097,19 +1097,25 @@ public:
 		 * woken. A restore that fails ends the process and does not
 		 * return; where the end is replaced, nothing is woken either. */
 		if (!bring_back_guest_locked())
-			return;
+			return -UML_EMULATOR_RUNTIME_ERROR;
 		participant_hold_.end();
-		const auto suspension = std::exchange(guest_suspension_,
-			::uml::device::GuestSuspension::none);
 		::uml::runtime::note_host_wake();
 		/* The host may have changed its thermal state or power mode while
 		 * the process was suspended, and the system's notice with it: the
 		 * stall watch reads them once. */
 		::uml::runtime::request_host_state_reading();
-		::uml::device::resume_guest(suspension);
+		const auto wake = ::uml::device::resume_guest(guest_suspension_);
+		if (wake != ::uml::device::GuestRequest::done) {
+			/* Host resources are already restored. Keep only the obligation
+			 * to confirm the wake, never treat this as known asleep again. */
+			guest_suspension_ = ::uml::device::GuestSuspension::unconfirmed;
+			return guest_request_result(wake);
+		}
+		guest_suspension_ = ::uml::device::GuestSuspension::none;
 		/* What was wanted while the guest slept, and a change that did not
 		 * go through before: one that fails stays owed. */
 		(void)apply_trimming(true);
+		return UML_EMULATOR_OK;
 	}
 
 	/* The guest's periodic trimmer runs while the application wants it or
@@ -1334,6 +1340,12 @@ public:
 		return ::uml::runtime::current_context() == &runtime_;
 	}
 
+	[[nodiscard]] bool guest_boot_completed() const noexcept
+	{
+		return boot_signal_ready_.load(std::memory_order_acquire) &&
+			guest_running() && ::uml::runtime::console_boot_completed();
+	}
+
 	[[nodiscard]] ::uml::runtime::ExecutionEngine
 	execution_engine() const noexcept
 	{
@@ -1550,9 +1562,11 @@ private:
 		explicit RunEndRecorder(Emulator &emulator) noexcept
 			: emulator_{emulator}
 		{
+			emulator_.boot_signal_ready_.store(true, std::memory_order_release);
 		}
 		~RunEndRecorder()
 		{
+			emulator_.boot_signal_ready_.store(false, std::memory_order_release);
 			{
 				const LifecycleLock lock{emulator_};
 				(void)::uml::runtime::release_guest_file_locks(true);
@@ -1857,6 +1871,7 @@ private:
 	/* Set where a run is refused for want of memory before its kernel starts,
 	 * and cleared when the next run of the handle begins. */
 	std::atomic_bool start_refused_for_memory_{false};
+	std::atomic_bool boot_signal_ready_{false};
 
 	/* The result of a run refused for want of memory before its kernel
 	 * started, with the mark that says so: the same number also comes from a
@@ -1892,6 +1907,11 @@ bool start_refused_for_memory(const uml_emulator *emulator) noexcept
 {
 	return emulator != nullptr &&
 		emulator->implementation.start_refused_for_memory();
+}
+
+bool guest_boot_completed(const uml_emulator *emulator) noexcept
+{
+	return emulator != nullptr && emulator->implementation.guest_boot_completed();
 }
 
 } // namespace uml::emulator
@@ -2097,10 +2117,11 @@ extern "C" int uml_emulator_quiesce_resident(uml_emulator *emulator,
 	return failed;
 }
 
-extern "C" void uml_emulator_resume(uml_emulator *emulator)
+extern "C" int uml_emulator_resume(uml_emulator *emulator)
 {
-	if (emulator != nullptr)
-		emulator->implementation.resume();
+	if (emulator == nullptr)
+		return -UML_EMULATOR_INVALID_ARGUMENT;
+	return emulator->implementation.resume();
 }
 
 extern "C" void uml_emulator_wake(uml_emulator *emulator)

@@ -458,9 +458,21 @@ authorized via `android_adb_public_key`.
   and trigger MediaStore indexing, with `PartialFileSweep` cleaning interrupted
   partials on later boots; transfers stop on backgrounding.
 - **ADB over network.** Off on every launch, never persisted, requires guest
-  USB debugging and iOS Local Network permission. `AdbNetworkBridge` relays up
+  USB debugging; it neither requests nor checks the iOS Local Network
+  permission (its listener is a plain socket). `AdbNetworkBridge` relays up
   to 8 raw IPv4 TCP 5555 connections (including `127.0.0.1`, not `::1`) to
   fresh vsock streams while foregrounded; guest `adbd` handles authentication.
+- **Port forwarding.** Settings > Developer > Port forwarding keeps up to 16
+  forwards from a TCP, UDP or TCP and UDP port on this device to a port in
+  Android, each optionally open to other devices. The guest record's
+  `portForwards` and `portForwardingOn` (the switch for all) hold them, and
+  `AppModel+PortForwarding` saves only what the runtime reports applied. A
+  runtime carries the feature by supplying `RuntimeDriver.portForwarding`
+  (`PortForwardingSource`); without it Settings has no entry. `LiveRuntime`
+  supplies `LivePortForwarding` over runtime API 63, which keeps the runtime's
+  list the guest's forwards. The Simulator preview and Debug tests play
+  `ScriptedPortForwarding` instead. UDP replies to other devices need Local
+  Network.
 - **Privacy.** Required-reason APIs added by these operations are DiskSpace
   (`E174.1`) and FileTimestamp (`3B52.1` on import, `C617.1` on export).
 
