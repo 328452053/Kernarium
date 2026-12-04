@@ -4,7 +4,7 @@
 name	version	products	repository	commit	source_paths	patch_series
 zlib	1.4	macos	https://github.com/madler/zlib.git	99623ef7097352da7993ba614161fd6a311e046e	.	-
 pcre2	10.49	macos,ios-network	https://github.com/PCRE2Project/pcre2.git	6f9d7c1373262c541324a16a358785b33ef116cf	.	-
-libffi	3.8.0	macos,ios-network	https://github.com/libffi/libffi.git	12ffd1f9dc56fcea79d2f742f424301ae668d663	.	-
+libffi	3.8.2	macos,ios-network	https://github.com/libffi/libffi.git	ddd2fe13ee32da9b41fbcc68e03bf2854b25d1c5	.	-
 gnulib	2026-10-31	macos	https://git.savannah.gnu.org/git/gnulib.git	47c971766949d2fa1faeb7a4e2287e5e6a213b95	.	-
 libiconv	1.19.1	macos	https://git.savannah.gnu.org/git/libiconv.git	baaba39736e3b498e1597bf0e5e899b1f753fb01	.	-
 proxy-libintl	0.5	macos,ios-network	https://github.com/frida/proxy-libintl.git	33934de09af6a6627eb44e310a8079df009abdbb	.	-

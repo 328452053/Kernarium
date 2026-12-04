@@ -17,7 +17,7 @@ DEPLOYMENT_TARGET=27.0
 CHECK_MANIFEST_ONLY=0
 BUILD_RECIPES='zlib|1.4
 pcre2|10.49
-libffi|3.8.0
+libffi|3.8.2
 gnulib|2026-10-31
 libiconv|1.19.1
 proxy-libintl|0.5
@@ -352,7 +352,7 @@ cmake_setup "$SOURCES/pcre2" "$BUILDS/pcre2" \
 	-DPCRE2_SUPPORT_LIBEDIT=OFF
 cmake_build_install "$BUILDS/pcre2"
 
-printf '%s\n' "building libffi 3.8.0"
+printf '%s\n' "building libffi 3.8.2"
 (
 	CDPATH= cd -- "$SOURCES/libffi"
 	private_env ./autogen.sh

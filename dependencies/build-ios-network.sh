@@ -220,7 +220,7 @@ printf '%s\n' "building PCRE2 10.49 for $PLATFORM"
 "$CMAKE" --build "$BUILDS/pcre2" --parallel "$JOBS"
 "$CMAKE" --install "$BUILDS/pcre2"
 
-printf '%s\n' "building libffi 3.8.0 for $PLATFORM"
+printf '%s\n' "building libffi 3.8.2 for $PLATFORM"
 (
 	CDPATH= cd -- "$LIBFFI_SOURCE"
 	./autogen.sh
