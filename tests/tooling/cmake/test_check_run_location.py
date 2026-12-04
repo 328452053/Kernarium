@@ -70,14 +70,23 @@ def without_trailing_commas(text: str) -> str:
     return "".join(out)
 
 
-def first_phase_of_andarium() -> tuple[str, str, str]:
-    """The name, shell and script of the Andarium target's first build phase."""
-    project = json.loads(without_trailing_commas(
-        (REPOSITORY / "Andarium/Andarium.xcodeproj/project.xcproj").read_text(encoding="utf-8")))
-    target = next(target for target in project["targets"] if target["name"] == "Andarium")
+def first_phase_of_xcproj(project_path: str, name: str) -> tuple[str, str, str]:
+    """The name, shell and script of an Xcode JSON project's target's first build phase."""
+    project = json.loads(without_trailing_commas((REPOSITORY / project_path).read_text(encoding="utf-8")))
+    target = next(target for target in project["targets"] if target["name"] == name)
     phase = target["build-phases"][0]
     script = phase["script"]
     return phase.get("name", ""), phase.get("shell", ""), "\n".join(script) if isinstance(script, list) else script
+
+
+def first_phase_of_andarium() -> tuple[str, str, str]:
+    """The name, shell and script of the Andarium target's first build phase."""
+    return first_phase_of_xcproj("Andarium/Andarium.xcodeproj/project.xcproj", "Andarium")
+
+
+def first_phase_of_deckarium() -> tuple[str, str, str]:
+    """The name, shell and script of the Deckarium target's first build phase."""
+    return first_phase_of_xcproj("Deckarium/Deckarium.xcodeproj/project.xcproj", "Deckarium")
 
 
 def first_phase_of_kernarium() -> tuple[str, str, str]:
@@ -130,6 +139,7 @@ class ProjectPhaseTests(unittest.TestCase):
 
     PROJECTS = (
         ("Andarium", "Andarium", first_phase_of_andarium),
+        ("Deckarium", "Deckarium", first_phase_of_deckarium),
         ("Kernarium", "Kernarium", first_phase_of_kernarium),
     )
 

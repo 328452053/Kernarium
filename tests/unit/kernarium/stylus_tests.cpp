@@ -70,15 +70,11 @@ void aRequestThatEndsBeforeTheWordNeverStatesIt()
     require(!requested(boot));
 }
 
-void theWordIsTheLastMemberAndTheApiIsTheOneThatAddedIt()
+void theWordPrecedesTheImageFieldsAndTheApiIsTheOneThatAddedIt()
 {
-    /* Nothing may follow the word unnoticed: a request that ends before a
-     * later field would state it too. */
-    require(bootSizeBeforeStylus + sizeof(std::uint32_t) <=
-            sizeof(kernarium_runtime_boot));
-    require(bootSizeBeforeStylus + sizeof(std::uint32_t) +
-                    alignof(kernarium_runtime_boot) >
-                sizeof(kernarium_runtime_boot));
+    const auto end = bootSizeBeforeStylus + sizeof(std::uint32_t);
+    const auto next = offsetof(kernarium_runtime_boot, image_path);
+    require(end <= next && next - end < alignof(void*));
     require(KERNARIUM_RUNTIME_API_VERSION >= 58U);
 }
 
@@ -239,7 +235,7 @@ int main()
         {"a-request-that-ends-before-the-word-never-states-it",
          aRequestThatEndsBeforeTheWordNeverStatesIt},
         {"the-word-is-the-last-member-and-the-api-is-the-one-that-added-it",
-         theWordIsTheLastMemberAndTheApiIsTheOneThatAddedIt},
+         theWordPrecedesTheImageFieldsAndTheApiIsTheOneThatAddedIt},
         {"a-samples-flags-are-the-encoders-booleans",
          aSamplesFlagsAreTheEncodersBooleans},
         {"the-values-cross-unchanged", theValuesCrossUnchanged},

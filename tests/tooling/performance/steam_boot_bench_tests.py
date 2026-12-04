@@ -15,6 +15,7 @@ from __future__ import annotations
 __import__("sys").dont_write_bytecode = True
 
 import argparse
+import calendar
 import contextlib
 import importlib.util
 import io
@@ -23,6 +24,7 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+import time
 
 
 HARNESS = (
@@ -54,6 +56,7 @@ def options(output_dir: pathlib.Path, **overrides) -> argparse.Namespace:
         "poll_seconds": 2.0,
         "keep_disks": False,
         "discard_failed_disks": False,
+        "host_audio": False,
     }
     settings.update(overrides)
     return argparse.Namespace(**settings)
@@ -248,6 +251,8 @@ IFS= read -r line
 printf '%s\\n# ' "$line"
 exec /bin/sh
 """
+OFFLINE = ("#!/bin/sh\nprintf 'Steam needs to be online to update. "
+           "Check your connection and restart.\\n'\nexit 1\n")
 PANIC = "#!/bin/sh\nprintf 'Kernel panic - not syncing: test\\n'\nexit 1\n"
 FLAKE = "#!/bin/sh\nprintf 'VFS: Cannot open root device\\n'\nexit 1\n"
 
@@ -281,6 +286,7 @@ def check_console(harness) -> list[str]:
 
     for script, expected, message in (
         (PANIC, RuntimeError, "guest reported 'Kernel panic'"),
+        (OFFLINE, RuntimeError, "guest reported 'Steam needs to be online'"),
         (FLAKE, harness.BootFlake, "VFS: Cannot open root device"),
     ):
         with tempfile.TemporaryDirectory() as name:
@@ -300,6 +306,54 @@ def check_console(harness) -> list[str]:
     return failures
 
 
+def check_update_failure(harness) -> list[str]:
+    """A client that cannot update fails the boot, from this boot's own log lines."""
+    failures: list[str] = []
+    if harness.FAILURE_PATTERN.search(harness.BOOTSTRAP_UPDATE_LINES + harness.BOOTSTRAP_LOG):
+        failures.append("the bootstrap-log command would fail its own boot through the console echo")
+    log = ("[2026-11-26 10:00:00] Steam needs to be online to update.\n"
+           "[2026-11-26 10:05:00] Steam needs to be online to update.\n")
+    # Realtime zero of the guest clock is 10:02:00 UTC: the first line is an
+    # earlier boot's, which the retained data disk still holds.
+    shift = -calendar.timegm((2026, 11, 26, 10, 2, 0))
+    phases = harness.bootstrap_phases(log, shift, 0)
+    if phases.get("steam_needs_online") != 180.0:
+        failures.append(f"needs-online phases were {phases!r}")
+    if "steam_needs_online" in harness.bootstrap_phases(log.splitlines()[0], shift, 0):
+        failures.append("a line from an earlier boot failed this boot")
+    return failures
+
+
+def check_audio_output(harness) -> list[str]:
+    """The guest is silent on the host unless the host's output is asked for."""
+    failures: list[str] = []
+    for host_audio, expected in ((False, ["--audio", "--audio-output=null"]), (True, ["--audio"])):
+        with tempfile.TemporaryDirectory() as name:
+            directory = pathlib.Path(name)
+            emulator = directory / "emulator"
+            emulator.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$@\" > '{directory}/argv'\nexit 0\n")
+            emulator.chmod(0o755)
+            guest = harness.SteamGuest(
+                emulator, pathlib.Path("/dev/null"), directory / "userdata.img", "8G", 4, "gadgets",
+                "/usr/local/libexec/kernarium-init", [], directory / "boot.log", host_audio=host_audio)
+            try:
+                for _ in range(100):
+                    if (directory / "argv").is_file():
+                        break
+                    time.sleep(0.1)
+            finally:
+                guest.close()
+            argv = (directory / "argv").read_text().split() if (directory / "argv").is_file() else []
+            audio = [argument for argument in argv if argument.startswith("--audio")]
+            if audio != expected:
+                failures.append(f"host_audio={host_audio} gave {audio}, expected {expected}")
+    parsed = subprocess.run((sys.executable, "-B", str(HARNESS), "--help"), check=False,
+                            capture_output=True, text=True).stdout
+    if "--host-audio" not in parsed:
+        failures.append("--host-audio is not an option")
+    return failures
+
+
 def main() -> int:
     harness = load_harness()
     failures: list[str] = []
@@ -309,12 +363,14 @@ def main() -> int:
     failures += check_summarize()
     failures += check_cpus(harness)
     failures += check_console(harness)
+    failures += check_update_failure(harness)
+    failures += check_audio_output(harness)
     if failures:
         for failure in failures:
             print(f"steam boot bench: {failure}", file=sys.stderr)
         return 1
     print("steam boot bench contract passed "
-          "(cleanup, counterbalancing, dry run, summarize, vCPUs, console)")
+          "(cleanup, counterbalancing, dry run, summarize, vCPUs, console, update failure, audio output)")
     return 0
 
 

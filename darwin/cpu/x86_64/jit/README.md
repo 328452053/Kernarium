@@ -1,9 +1,10 @@
 # x86-64 JIT engine
 
 `fex_engine.cpp` runs x86-64 userspace (long64 and compat32) through embedded
-FEXCore behind the static MMU. It is macOS-only
-([architecture](../../../../docs/architecture.md#cpu-execution-and-scheduling))
-and comes from the pinned FEX dependency and patch series
+FEXCore behind the static MMU. It is in two products, the macOS x86-64 product
+and the iOS device build of the `KRuntime_X86_64_*` Kernarium runtime, and in no
+other ([architecture](../../../../docs/architecture.md#cpu-execution-and-scheduling)
+records the audit). It comes from the pinned FEX dependency and patch series
 (`dependencies/patches/fex/`).
 
 ## Ownership
@@ -25,8 +26,9 @@ capped (`fex_engine.cpp`) so unbalanced calls cannot leave the call-return stack
 
 On the macOS x86-64 product, `--execution-engine jit` selects the JIT (gadgets
 are default) and fails if the build or host lacks writable JIT memory,
-`FEAT_LSE` or `FEAT_LSE2`. The arm64 product builds the engine only for unit
-tests.
+`FEAT_LSE` or `FEAT_LSE2`. On an iOS device the JIT memory is the
+debugger-prepared region, so the JIT is available only once a debugger has
+prepared it. The arm64 product builds the engine only for unit tests.
 
 ## Tiered execution
 
@@ -60,6 +62,18 @@ lists the handover exclusion; x86 guest runners accept `UML_TEST_JIT_TIER=N`.
   raises `#UD`.
 - Without guard-page signal handlers, FEXCore code buffers check bounds and
   restart compilation at twice the size on overrun.
+- FEXCore writes executable memory only through the owner's `writable_alias`,
+  so the engine runs on the owner's region route, where one blessed region
+  stays read-execute for good. The `-region` variant of every `x86-64-jit-*`
+  and `x86-64-tier-switch-*` test links the region test owner and prepares one
+  region before `main`.
+- `FexEngineOptions::code_buffer_bytes` fixes the size of every code buffer:
+  it never grows, a compile that finds it full drops the space's translations
+  and starts the buffer over in place, a unit too large for the empty buffer is
+  compiled again from fewer instructions, and only an instruction that does not
+  fit stops the process (`x86-64-jit-code-buffer-wrap`,
+  `x86-64-jit-code-buffer-split`, `x86-64-jit-large-unit`). A fixed buffer is
+  one thread's: a second thread on a context is refused.
 
 ## State at every exit
 
@@ -97,6 +111,15 @@ the address space shared (`DARWIN_UML_DISPATCH_MM_SHARED`,
 elsewhere; `MFENCE`, `LOCK` and `XCHG` stay full barriers in both. No switch
 overrides the mark; `UML_X86_MM_SHARED_LOG` logs mark transitions and
 `x86-64-jit-store-order` pins cross-thread ordering.
+
+## Code map
+
+`DARWIN_UML_X86_JIT_CODE_MAP` (or `FexEngineOptions::code_map_path`) names a
+file to which every context appends each compiled block as the content digest
+of its entry's page and the entry's offset
+([`code_page_digest.hpp`](../code_page_digest.hpp)).
+[`tests/perf/symbolize_x86_guest_samples.py`](../../../../tests/perf/symbolize_x86_guest_samples.py)
+places the entries in the files of an image by that digest.
 
 ## Build and test
 

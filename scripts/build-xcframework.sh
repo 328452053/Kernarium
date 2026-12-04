@@ -99,10 +99,15 @@ verify_archive()
 	' "$audit_dir/global-symbols.txt" ||
 		fail "$platform archive does not carry every first-party object it references"
 
-	# The x86-64 JIT and the FEXCore it embeds are macOS-only.
+	# The x86-64 JIT and the FEXCore it embeds are in macOS and in the
+	# iOS device x86_64 runtime alone: no iOS UMLEmulator archive carries
+	# them.
 	if [ "$platform" != macos ]; then
 		python3 -B "$project_root/scripts/check-no-fexcore.py" "$archive" ||
 			fail "$platform archive carries FEXCore"
+		# The x86-64 gadget engine is the iOS x86_64 runtime's alone.
+		python3 -B "$project_root/scripts/check-no-x86-engine.py" "$archive" ||
+			fail "$platform archive carries the x86-64 engine"
 	fi
 
 	# The AOT runtime's diagnostics build is for tests only.

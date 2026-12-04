@@ -21,7 +21,18 @@ display, input, microphone permission, shader-cache bounds) lives in
 
 Kernarium embeds `6.18`-series 4 KiB-page runtime frameworks for Linux
 (`KRuntime_6_18_4K`) and Android (`KRuntime_Android_6_18_4K`), linking none at
-launch and loading exactly one for the process lifetime. Framework names remain
+launch and loading exactly one for the process lifetime. A third,
+`KRuntime_X86_64_6_18_4K` (guest flavour `KERNARIUM_RUNTIME_GUEST_LINUX_X86_64`,
+runtime API 60), is the x86_64 kernel slice for an application that runs x86-64
+userspace; Kernarium and Andarium do not embed it. It boots as the Linux runtime
+does, from the x86_64 boot base and an image of x86-64 userspace, or by the
+[image boot](#image-boot); it has the hardware keyboard, mouse and pointer; and
+it executes the gadget engine and, on the device once a debugger has prepared
+the executable-memory region, the x86-64 JIT. Its device slice alone carries
+FEXCore, its Simulator slice only the numeric libraries the engine takes from
+FEX, and no other framework carries FEXCore or the x86-64 engine
+(`scripts/check-no-fexcore.py`, `scripts/check-no-x86-engine.py`).
+`package-ios-frameworks.sh --runtimes x86_64` packages it. Framework names remain
 stable across patch releases and kernel commits, and each carries its kernel
 ELF in signed Mach-O `__TEXT`
 ([architecture](../docs/architecture.md#memory-and-executable-code)). Packaging
@@ -94,6 +105,36 @@ Phrog, and postmarketOS under
 [`tools/rootfs/desktop`](../tools/rootfs/desktop/README.md); `rootfs.erofs`
 uses its own defaults).
 
+### Image boot
+
+A request names exactly one of three shapes by the paths it fills in, and a
+request of two, of none, or of a shape the loaded runtime does not boot fails
+the run with a line that says which: the Linux shape above (`rootfs_path`,
+`overlay_path`), the Android shape (`android_release_path`,
+`android_data_disk_path`), and the image shape (`image_path`, `image_init`,
+`data_disk_path`, `data_gib`, `seed_path`; runtime API 61), which either Linux
+runtime boots. An image boot is for an image that brings its own init and its
+own persistent storage: the guest has no boot ramdisk and no overlay of the
+runtime's, its kernel mounts the EROFS image read-only as the root and runs
+`image_init`, and it has exactly three block devices in order: the image
+(`ubda`), the data disk (`ubdb`) and an optional read-only seed image (`ubdc`).
+The runtime passes no policy argument; what the image does at boot is its own.
+
+The runtime creates a data disk that is absent as a sparse GPT of `data_gib`
+GiB, grows one that exists when `data_gib` is larger, keeps it when it is not,
+and never shrinks, formats or rewrites one; a disk with another table, or one a
+guest still holds, fails the start
+([block devices](../darwin/device/block/README.md#sparse-gpt-disks-and-the-image-data-disk)
+own the layout). Growing the filesystem, formatting and seeding it are the
+image's own init's. The application owns where the files are, which capacity to
+ask for and the notice to show when a start fails; the image, the seed and the
+data disk are different files, and none is the session record. A clean image
+power-off releases the guest so the application can start it again.
+
+An application can set a memory planning limit before JIT preparation and
+boot. The runtime uses it for the execution-engine caches and GPU budget.
+Memory diagnostics still report the system's limit.
+
 ## Automation runs
 
 Release runtimes accept no host payload and carry no test harness;
@@ -164,9 +205,10 @@ Kernarium attaches:
   ([orientation](../darwin/device/camera/README.md#orientation));
   `KERNARIUM_CAMERA_SOURCE` selects synthetic, `host:back` (blocks front opens
   while keeping the layout), or no cameras for any other value;
-- Android-only pluggable hardware keyboard, mouse and pointer
-  ([`darwin/device/input`](../darwin/device/input/README.md)); Linux runtimes
-  answer `-ENODEV` and Kernarium uses none of them;
+- Pluggable hardware keyboard, mouse and pointer for the Android and the
+  x86-64 Linux runtime
+  ([`darwin/device/input`](../darwin/device/input/README.md)); the arm64 Linux
+  runtime answers `-ENODEV` and Kernarium uses none of them;
 - Virtio-GPU Metal framebuffer and `ttyS0` mirrored to a terminal view.
 
 Point mode maps safe-area points at 160 DPI; Retina multiplies geometry and DPI

@@ -189,10 +189,15 @@ if [ "$SKIP_BUILD" -eq 0 ]; then
 		-derivedDataPath "$DERIVED_DATA" \
 		-jobs "$JOBS" \
 		build
-	# The x86-64 JIT and the FEXCore it embeds are macOS-only.
+	# The x86-64 JIT and the FEXCore it embeds are in macOS and in the
+	# iOS device x86_64 runtime alone: no Kernarium product carries them.
 	python3 -B "$ROOT_DIR/scripts/check-no-fexcore.py" \
 		"$DERIVED_DATA/Build/Products" ||
 		fail "a built Kernarium product carries FEXCore"
+	# The x86-64 gadget engine is the iOS x86_64 runtime's alone.
+	python3 -B "$ROOT_DIR/scripts/check-no-x86-engine.py" \
+		"$DERIVED_DATA/Build/Products" ||
+		fail "a built Kernarium product carries the x86-64 engine"
 	# The AOT runtime's diagnostics build is for tests only.
 	python3 -B "$ROOT_DIR/scripts/check-no-aot-diagnostics.py" \
 		"$DERIVED_DATA/Build/Products" ||

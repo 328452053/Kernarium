@@ -86,6 +86,27 @@ uml_add_tooling_test(
     LABELS x86-64
     TIMEOUT 120)
 
+# Test-only hooks stay out of production targets: the product object of the
+# guest sampler defines the executor's five hooks and nothing of the sampler,
+# and, where the unit tree builds it, the test variant of the same source
+# defines the controls that the product lacks.
+if(TARGET uml_x86_64_gadgets AND CMAKE_NM)
+    set(_uml_sampler_variant_object)
+    if(TARGET uml_x86_64_guest_sampler_test_variant)
+        set(_uml_sampler_variant_object --variant
+            "$<FILTER:$<TARGET_OBJECTS:uml_x86_64_guest_sampler_test_variant>,INCLUDE,/guest_sampler[.]cpp[.]o$>")
+    endif()
+    uml_add_tooling_test(
+        NAME x86-64-guest-sampler-exports
+        COMMAND ${Python3_EXECUTABLE} -B
+            ${PROJECT_SOURCE_DIR}/tests/tooling/x86_64/test_guest_sampler_exports.py
+            --nm ${CMAKE_NM} --product
+            "$<FILTER:$<TARGET_OBJECTS:uml_x86_64_gadgets>,INCLUDE,/guest_sampler[.]cpp[.]o$>"
+            ${_uml_sampler_variant_object}
+        LABELS cpu;x86-64
+        TIMEOUT 120)
+endif()
+
 # x22 holds the run's software-TLB base (`_tlb` in
 # darwin/cpu/x86_64/gadgets/engine/common.inc), so no other source of the
 # x86-64 gadget engine names it, and where the engine object is built, no

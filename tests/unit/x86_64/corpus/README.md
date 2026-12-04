@@ -8,7 +8,7 @@ hash; the pack is never committed. The
 [source contract](../../../../tools/instruction-corpus/README.md) owns the
 table format.
 
-The same pack runs through the macOS-only x86-64 JIT
+The same pack runs through the x86-64 JIT on macOS
 (`x86-64-jit-instruction-corpus`, `x86-64-jit-code-buffer-growth`,
 `x86-64-jit-emitted-registers`) against `../jit_corpus_exclusions.tsv`, and
 through the tiered engine (`x86-64-tier-switch-corpus`) against
