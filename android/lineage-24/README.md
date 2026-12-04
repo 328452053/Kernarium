@@ -281,6 +281,8 @@ Payload version 2 includes a read-only sender-name capability query. A host
 uses the legacy sender rules until the running service declares GSM 7-bit
 names. Such names use the default alphabet and its extension table and fit
 11 septets. Version 2 delivery and retry requests also work with earlier hosts.
+The delivered PDU preserves the sender name in its originating address, and
+Android applies its e-mail gateway rule to short senders as on a phone.
 The `android17-sms-service` tooling test exercises this contract.
 
 `KernariumSms` persists each host message ID in device-protected storage before
