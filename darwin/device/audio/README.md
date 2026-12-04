@@ -82,10 +82,13 @@ host-buffered playback cushion ahead of the guest on deep-buffer streams
   ahead until heard sound catches up).
 - Leaving `media` for `front` (or setting depth 0) drains the cushion smoothly
   at half real time without a clock jump.
-- `hold` pauses playback while preserving the cushion and guest ring (surviving
-  guest stream teardown for up to `MediaCushion::heldReleaseBound` so a
-  matching restart continues seamlessly); `resume` continues; `flush` drops
-  buffered ahead audio.
+- `hold` pauses playback while preserving the cushion and guest ring. When
+  the guest tears down its stream during a hold, a matching restart can adopt
+  the ahead sound for up to `MediaCushion::heldReleaseBound`. Behind the
+  screen, a hold applied after a deferred release or a hold that keeps only
+  the ring after a deferred stop drains the cushion allows a matching
+  restart without arming an expiry. `resume` continues playback and
+  `flush` drops buffered ahead audio.
 
 ## Activity
 

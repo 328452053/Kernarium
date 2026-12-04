@@ -136,7 +136,10 @@ def run(command: list[str], dry_run: bool, environment: dict[str, str] | None = 
         return 0
     env = dict(os.environ)
     env.update(environment or {})
-    return subprocess.run(command, stdin=subprocess.DEVNULL, env=env, check=False).returncode
+    code = subprocess.run(command, stdin=subprocess.DEVNULL, env=env, check=False).returncode
+    # A child's own 10 is a failure here: only the report count ends with
+    # EXIT_REPORTS_SHORT.
+    return 1 if code == ios_device_reports.EXIT_REPORTS_SHORT else code
 
 
 def require_device(args: argparse.Namespace) -> None:
@@ -145,11 +148,15 @@ def require_device(args: argparse.Namespace) -> None:
 
 
 def check_report_slots(args: argparse.Namespace) -> None:
-    """Free the device's diagnostic-report slots before touching the device."""
+    """Count the device's diagnostic-report slots before touching the device."""
     if args.dry_run:
         return
     try:
         ios_device_reports.preflight(args, [], extra_processes=PROCESSES)
+    except ios_device_reports.ReportsShort as error:
+        print(f"audio-interrupter.py {args.command}: "
+              f"{ios_device_reports.refusal_line(error)}", file=sys.stderr)
+        raise SystemExit(ios_device_reports.EXIT_REPORTS_SHORT)
     except ios_device_reports.DeviceError as error:
         raise SystemExit(f"audio-interrupter.py {args.command}: {error}")
 
@@ -209,7 +216,9 @@ def do_terminate(args: argparse.Namespace) -> int:
 
 
 def parser() -> argparse.ArgumentParser:
-    root = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    root = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
+        allow_abbrev=False)
     root.add_argument("--device", help="device identifier, UDID or name")
     root.add_argument("--dry-run", action="store_true", help="print the commands without running them")
     ios_device_reports.add_arguments(root)

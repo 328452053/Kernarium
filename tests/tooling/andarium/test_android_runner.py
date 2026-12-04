@@ -214,13 +214,35 @@ class AndroidRunnerTests(unittest.TestCase):
         (self.scratch.state / "crash-logs.txt").write_text(
             "\n".join(names) + "\n")
 
-    def test_a_short_report_store_is_moved_before_anything_is_installed(
+    def test_a_short_report_store_stops_the_run_and_moves_nothing(self) -> None:
+        # The default only counts: the owner of the device's reports decides
+        # about moving them, so a run that finds the store short refuses.
+        self.hold_reports(23)
+        outcome = self.run_android(
+            "--app", str(self.scratch.app(automation=True)),
+            "--script", str(self.scratch.script))
+        self.assertEqual(outcome.status, runner.ios_device_reports.EXIT_REPORTS_SHORT)
+        self.assertIn("short of 5 free slots (JetsamEvent 2 free)", outcome.err)
+        self.assertIn("nothing was moved", outcome.err)
+        self.assertIn("(exit status 10)", outcome.err)
+        self.assertNotIn("Traceback", outcome.err)
+        # Nothing was written before the count: no artifact directory.
+        self.assertFalse(outcome.artifacts.exists())
+        self.assertEqual(outcome.tool("idevicecrashreport"), [])
+        self.assertEqual(outcome.devicectl("device", "copy"), [])
+        self.assertEqual(outcome.devicectl("device", "install"), [])
+        self.assertEqual(outcome.tool("launch"), [])
+        self.assertEqual(outcome.tool("adb"), [])
+        self.assertEqual(
+            len((self.scratch.state / "crash-logs.txt").read_text().split()), 23)
+
+    def test_a_short_report_store_is_moved_before_anything_is_installed_when_asked(
         self
     ) -> None:
         self.hold_reports(23)
         outcome = self.run_android(
             "--app", str(self.scratch.app(automation=True)),
-            "--script", str(self.scratch.script))
+            "--script", str(self.scratch.script), "--move-device-reports")
         self.assertEqual(outcome.status, 0, outcome.err)
         self.assert_only_allowed_devicectl(outcome)
         steps = [
@@ -246,7 +268,7 @@ class AndroidRunnerTests(unittest.TestCase):
         self.hold_reports(25)
         outcome = self.run_android(
             "--app", str(self.scratch.app(automation=True)),
-            "--script", str(self.scratch.script),
+            "--script", str(self.scratch.script), "--move-device-reports",
             environment={"FAKE_REPORT_MOVE": "keep"})
         self.assertEqual(outcome.status, 1)
         self.assertIn("still short of 5 free slots", outcome.err)
@@ -313,6 +335,10 @@ class AndroidRunnerTests(unittest.TestCase):
         self.assertEqual(outcome.tool("launch"), [])
         self.assertEqual([path.name for path in outcome.artifacts.glob("*/*")],
                          ["summary.json"])
+        # The summary exists and there is no console log: the closing line names
+        # no console.
+        self.assertNotIn("console:", outcome.out)
+        self.assertIn("no console log was written", outcome.out)
 
     def test_run_artifacts_omit_device_identifiers_and_display_names(self) -> None:
         hardware = "-".join(("1234ABCD", "1011121314151617"))
@@ -406,6 +432,9 @@ class AndroidRunnerTests(unittest.TestCase):
         self.assertEqual(outcome.status, 0, outcome.err)
         self.assert_only_allowed_devicectl(outcome)
         self.assert_container_untouched(outcome)
+        # The closing line names the console log, and it is there.
+        (console,) = outcome.artifacts.glob("*/console.log")
+        self.assertIn(f"console: {console.resolve()}", outcome.out)
 
         (launch,) = outcome.tool("launch")
         port = outcome.host_port
@@ -982,6 +1011,12 @@ class AndroidRunnerTests(unittest.TestCase):
         self.assertIn("passcode-locked", outcome.err)
         self.assertEqual(outcome.devicectl("device", "install", "app"), [])
         self.assertEqual(outcome.tool("launch"), [])
+        # It ended before the count: no directory was made, and the closing line
+        # says so instead of naming a console log that is not there.
+        self.assertFalse(outcome.artifacts.exists())
+        self.assertIn("no summary was written", outcome.out)
+        self.assertNotIn("console:", outcome.out)
+        self.assertNotIn("runtime returned", outcome.out)
 
     def test_a_bad_input_costs_no_boot(self) -> None:
         for arguments, message in (

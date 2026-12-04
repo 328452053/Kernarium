@@ -172,6 +172,7 @@ struct AppEntry {
         "home-bluetooth-restricted": "capabilities", "home-bluetooth-unavailable": "capabilities",
         "home-bluetooth-alert": "capabilities", "home-bluetooth-restricted-alert": "capabilities",
         "home-bluetooth-not-offered": "capabilities",
+        "home-clipboard": "capabilities", "home-clipboard-on": "capabilities",
         "home-backup": "backup",
         "home-jit-off": "performance", "home-jit-preparing": "performance", "home-jit-active": "performance",
         "home-jit-reopen": "performance", "home-jit-failed": "performance",
@@ -191,6 +192,7 @@ struct AppEntry {
         "settings-text-message": "developer", "settings-port-forwarding": "developer",
         "settings-adb": "developer", "settings-adb-no-address": "developer", "settings-adb-off": "developer",
         "settings-accessibility": "accessibility",
+        "settings-clipboard": "clipboard",
         "settings-performance": "stats", "settings-performance-menu": "stats", "settings-performance-off": "stats",
         "settings-performance-hot": "stats", "settings-performance-hot-off": "stats",
         "settings-performance-120": "stats",
@@ -292,6 +294,9 @@ struct AppEntry {
         model.bluetoothLE = bluetoothLE
         model.bluetoothReleaseOffers = BluetoothFeature.offered(byRelease: screen != "home-bluetooth-not-offered")
         model.bluetoothAccess = .notDetermined
+        // The mock release names the clipboard only on the screens of its row and of its Paste control.
+        model.clipboardOffered = ["home-clipboard", "home-clipboard-on", "settings-clipboard"].contains(screen)
+        if screen == "settings-clipboard" { model.clipboardPaste = PreviewClipboardPasting() }
         if voiceOver {
             model.voiceOverRunning = { true }
             // The Simulator's VoiceOver is off and reports no end of a sentence.
@@ -443,6 +448,8 @@ struct AppEntry {
             model.bluetoothAccess = .restricted
         case "home-bluetooth-unavailable":
             model.bluetoothAccess = .unavailable
+        case "home-clipboard-on":
+            model.guest?.clipboard = true
         case "busy-create":
             model.busy = BusyState(title: String(localized: "Creating virtual machine"), detail: String(localized: "Setting up Andarium with \(Formats.size(gib: 16))."), progress: 0.42)
         case "busy-erase":
@@ -549,7 +556,7 @@ struct AppEntry {
             model.previewTextMessage(screen)
         case "settings", "settings-medium", "settings-adb-off", "settings-adb-no-address", "settings-adb", "settings-stats",
              "settings-side-keys", "settings-feedback",
-             "settings-text-message", "settings-accessibility",
+             "settings-text-message", "settings-accessibility", "settings-clipboard",
              "settings-performance", "settings-performance-menu", "settings-performance-off",
              "settings-performance-hot", "settings-performance-hot-off", "settings-performance-120",
              "settings-background-pause", "settings-background-media", "settings-background-picture",
