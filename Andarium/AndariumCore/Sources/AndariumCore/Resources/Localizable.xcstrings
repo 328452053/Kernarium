@@ -957,19 +957,8 @@
         }
       }
     },
-    "Increased Memory Limit" : {
-      "comment" : "The name of the memory capability as it appears in the visible installation notice.",
-      "localizations" : {
-        "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "el permiso de memoria ampliada"
-          }
-        }
-      }
-    },
     "Installed without %@" : {
-      "comment" : "The title of Home's notice that this copy of Andarium was installed without one of the two capabilities its memory needs. The argument is the displayed name of the missing capability.",
+      "comment" : "The title of Home's notice that this copy of Andarium was installed without one of the two capabilities its memory needs. The argument is Apple's English name of the capability, kept in every language.",
       "localizations" : {
         "es" : {
           "stringUnit": {

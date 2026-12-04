@@ -1196,7 +1196,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Inicio ahora avisa si Andarium se instaló sin el permiso de memoria ampliada"
+            "value": "Inicio ahora avisa si Andarium se instaló sin la capacidad Increased Memory Limit"
           }
         },
         "ja" : {

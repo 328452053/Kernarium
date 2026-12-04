@@ -818,7 +818,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "%lld ppp"
+            "value": "%lld dpi"
           }
         },
         "ja" : {
@@ -12788,7 +12788,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Acceso root"
+            "value": "Root"
           }
         },
         "ja" : {
@@ -14749,7 +14749,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "El inicio con acceso root quedó incompleto. Puedes volver a activarlo en Acceso root."
+            "value": "El inicio con acceso root quedó incompleto. Puedes volver a activarlo en Root."
           }
         },
         "ja" : {
