@@ -8,8 +8,8 @@ libffi	3.8.0	macos,ios-network	https://github.com/libffi/libffi.git	12ffd1f9dc56
 gnulib	2026-10-31	macos	https://git.savannah.gnu.org/git/gnulib.git	47c971766949d2fa1faeb7a4e2287e5e6a213b95	.	-
 libiconv	1.19.1	macos	https://git.savannah.gnu.org/git/libiconv.git	baaba39736e3b498e1597bf0e5e899b1f753fb01	.	-
 proxy-libintl	0.5	macos,ios-network	https://github.com/frida/proxy-libintl.git	33934de09af6a6627eb44e310a8079df009abdbb	.	-
-glib	2.90.1	macos	https://gitlab.gnome.org/GNOME/glib.git	e05063ccc6c8f222465a1080927f4c14349f3de6	.	-
-glib-ios	2.90.1	ios-network	https://gitlab.gnome.org/GNOME/glib.git	e05063ccc6c8f222465a1080927f4c14349f3de6	.	patches/glib-ios/series.tsv
+glib	2.90.2	macos	https://gitlab.gnome.org/GNOME/glib.git	ba72ed0b188741619bfc2ae0a022230981ab2cff	.	-
+glib-ios	2.90.2	ios-network	https://gitlab.gnome.org/GNOME/glib.git	ba72ed0b188741619bfc2ae0a022230981ab2cff	.	patches/glib-ios/series.tsv
 gvdb	2b42fc7	macos,ios-network	https://gitlab.gnome.org/GNOME/gvdb.git	2b42fc75f09dbe1cd1057580b5782b08f2dcb400	.	-
 libslirp	4.9.8	macos,ios-network	https://gitlab.freedesktop.org/slirp/libslirp.git	73e7e5f592966de8cda3479869328c3dd7a13ef8	.	patches/libslirp/series.tsv
 libvncserver	0.9.15	macos	https://github.com/LibVNC/libvncserver.git	9b54b1ec32731bd23158ca014dc18014db4194c3	.	-

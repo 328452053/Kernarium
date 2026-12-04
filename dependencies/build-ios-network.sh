@@ -286,7 +286,7 @@ meson_setup()
 # directories in from its prefix, so it is configured with the neutral one and
 # installed into an image that is merged into the stage. The libraries that
 # are linked into the runtime hold no path of this build.
-printf '%s\n' "building GLib 2.90.1 for $PLATFORM"
+printf '%s\n' "building GLib 2.90.2 for $PLATFORM"
 meson_setup "$BUILDS/glib" "$GLIB_SOURCE" \
 	--prefix "$NO_HOST_PREFIX" --libdir=lib --buildtype=release \
 	--default-library=static --wrap-mode=nodownload \
