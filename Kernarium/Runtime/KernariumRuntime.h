@@ -14,8 +14,11 @@
  * read_gpu_waiters at the end of the table; 57 adds set_audio_cushion and
  * audio_cushion_command at the end of the table; 58 adds stylus to the boot
  * request and send_stylus at the end of the table; 59 adds
- * KERNARIUM_RUNTIME_ANDROID_HOST_CLIPBOARD to the Android host options. */
-#define KERNARIUM_RUNTIME_API_VERSION 59U
+ * KERNARIUM_RUNTIME_ANDROID_HOST_CLIPBOARD to the Android host options;
+ * 60 adds the x86-64 guest flavour; 61 adds the image boot request's
+ * fields to the boot request; 62 adds set_memory_planning_limit at the
+ * end of the table; 63 adds port forwarding. */
+#define KERNARIUM_RUNTIME_API_VERSION 63U
 
 #if defined(__OBJC__)
 @class MTKView;
@@ -29,10 +32,16 @@ extern "C" {
 #endif
 
 /* What the framework's embedded kernel boots. One framework carries exactly
- * one flavour, because the kernel ELF is fixed in its signed carrier. */
+ * one flavour, because the kernel ELF is fixed in its signed carrier.
+ *
+ * KERNARIUM_RUNTIME_GUEST_LINUX_X86_64 (runtime API 60) is a Linux guest whose
+ * userspace is x86-64, run on the gadget engine. It boots as a Linux guest
+ * does, from rootfs_path and overlay_path, and its framework is named
+ * KRuntime_X86_64_*. */
 enum {
     KERNARIUM_RUNTIME_GUEST_LINUX = 0,
     KERNARIUM_RUNTIME_GUEST_ANDROID = 1,
+    KERNARIUM_RUNTIME_GUEST_LINUX_X86_64 = 2,
 };
 
 /* The send_touch coordinates are absolute positions in the guest's
@@ -125,8 +134,39 @@ enum {
     KERNARIUM_RUNTIME_ANDROID_CAMERA_LIVE = 1,
 };
 
-/* A boot request. Linux guests supply rootfs_path and overlay_path. Android
- * guests supply the release directory (guest/system.img, the read-only system
+/* A boot request names exactly one of three shapes, by the paths it fills in.
+ * A Linux runtime (either Linux flavour) takes the Linux shape or the image
+ * shape; an Android runtime takes the Android shape. A request that fills in
+ * fields of two shapes, of a shape its runtime does not boot, or of none, fails
+ * the run with -UML_EMULATOR_INVALID_ARGUMENT and a line on stderr that says
+ * which.
+ *
+ * Linux guests supply rootfs_path and overlay_path; the overlay is a
+ * disposable disk, which the generic boot formats whole and mounts as the
+ * guest's writable layer, so a disk that must persist is never passed there
+ * (the image shape below has a data disk of its own).
+ *
+ * Image guests (runtime API 61) supply image_path, an EROFS image that the
+ * guest mounts read-only as its root, and data_disk_path, the guest's
+ * persistent disk. The guest boots the image's own init, image_init (an
+ * absolute path inside the image, or null for the kernel's own search), with no
+ * boot ramdisk and no writable layer of the runtime's. The guest has exactly
+ * these block devices, in this order: the image (ubda), the data disk (ubdb)
+ * and, when seed_path is not null, a further read-only image (ubdc). The
+ * runtime creates a data disk that is absent as a sparse GPT disk of data_gib
+ * GiB (32 when that is 0) holding one `kernarium-data` partition and the
+ * marker that tells the image's init to format it, grows one that exists to
+ * data_gib GiB when that is larger (a smaller value keeps the disk as it is),
+ * and never shrinks, formats or otherwise rewrites one. A disk whose table is
+ * not that layout fails the run, and so does a data_gib that is not 0 and lies
+ * outside 16 through 2048, a missing or unusable image or seed, a path the
+ * kernel command line cannot carry, and a session_record_path that is the
+ * image, the seed or the data disk. The runtime reads these fields only from a
+ * request whose struct_size covers them. It writes the data disk's partition
+ * table and nothing else: the filesystem, its growth into a grown partition and
+ * the seeding of it are the image's own init's.
+ *
+ * Android guests supply the release directory (guest/system.img, the read-only system
  * disk; guest/partition-layout.json; boot/kernel-command-line.txt), the path of
  * the instance's writable data disk, and the desired boot mode. The runtime
  * creates a data disk that is absent, sized android_data_gib GiB or the
@@ -305,6 +345,11 @@ typedef struct kernarium_runtime_boot {
     uint32_t android_safe_mode;
     const char* android_display_edges;
     uint32_t stylus;
+    const char* image_path;
+    const char* image_init;
+    const char* data_disk_path;
+    uint32_t data_gib;
+    const char* seed_path;
 } kernarium_runtime_boot;
 
 /* The value of kernarium_runtime_boot.use_jit. */
@@ -353,6 +398,9 @@ typedef int (*kernarium_runtime_run_function)(
     const kernarium_runtime_boot* boot);
 
 enum {
+    /* An x86-64 image run left the process's guest claimed. Reopen the app
+     * before starting again. The runtime logs the run's original status. */
+    KERNARIUM_RUNTIME_RESULT_IMAGE_GUEST_SPENT = -102,
     /* The host could not give the guest what its size needs, the address space
      * for its kernel window and heap or the memory limit for its RAM, and
      * nothing was started: the run ended before its kernel began. The size can
@@ -1569,6 +1617,44 @@ typedef void (*kernarium_runtime_send_stylus_function)(
 typedef int (*kernarium_runtime_set_android_display_edges_function)(
     const char* value);
 
+enum {
+    KERNARIUM_RUNTIME_PORT_FORWARD_TCP = 1,
+    KERNARIUM_RUNTIME_PORT_FORWARD_UDP = 2,
+    KERNARIUM_RUNTIME_PORT_FORWARD_LIMIT = 16,
+};
+
+typedef struct kernarium_runtime_port_forward {
+    uint64_t id;
+    uint16_t host_port;
+    uint16_t guest_port;
+    uint8_t protocols;
+    uint8_t enabled;
+    uint8_t external;
+} kernarium_runtime_port_forward;
+
+typedef struct kernarium_runtime_port_forward_state {
+    kernarium_runtime_port_forward forward;
+    /* A positive errno, or zero. EHOSTUNREACH on a listening UDP forward
+     * describes a refused reply. EAGAIN after a failed resume indicates
+     * the gate is waiting for a confirmed wake. */
+    int error;
+    uint8_t failed_protocol;
+    uint8_t listening;
+    uint8_t waiting_for_resume;
+} kernarium_runtime_port_forward_state;
+
+/* One saved record changes on a zero result. Null before adds a record.
+ * Null after deletes it. A revocation commits before the worker closes the
+ * sockets, so it stays committed even if its replacement fails to bind. */
+typedef int (*kernarium_runtime_set_port_forwards_function)(
+    const kernarium_runtime_port_forward* before,
+    const kernarium_runtime_port_forward* after,
+    kernarium_runtime_port_forward_state* detail);
+typedef int (*kernarium_runtime_enable_port_forwarding_function)(int enabled);
+typedef int (*kernarium_runtime_port_forward_states_function)(
+    kernarium_runtime_port_forward_state* states, size_t capacity);
+typedef int (*kernarium_runtime_check_port_forwards_function)(void);
+
 /* The application resolves only this versioned getter after loading exactly
  * one runtime framework. The table is immutable and remains valid until
  * process exit. The selected framework owns one host runtime and its
@@ -1635,6 +1721,14 @@ typedef struct kernarium_runtime_api {
     kernarium_runtime_set_audio_cushion_function set_audio_cushion;
     kernarium_runtime_audio_cushion_command_function audio_cushion_command;
     kernarium_runtime_send_stylus_function send_stylus;
+    /* Runtime API 62. Call before JIT preparation and a run. The limit in
+     * bytes is used by the runtime's cache and GPU plans. Zero selects the
+     * host's ordinary limit. A caller keeps its choice until the run ends. */
+    void (*set_memory_planning_limit)(uint64_t bytes);
+    kernarium_runtime_set_port_forwards_function set_port_forwards;
+    kernarium_runtime_enable_port_forwarding_function enable_port_forwarding;
+    kernarium_runtime_port_forward_states_function port_forward_states;
+    kernarium_runtime_check_port_forwards_function check_port_forwards;
 } kernarium_runtime_api;
 
 #if defined(__GNUC__)

@@ -3,26 +3,7 @@
 import AndariumCore
 import Foundation
 
-/// How Andarium reaches StikDebug for Home's "Turn on JIT": whether it can be
-/// opened, opening it with the call (`StikDebugRequest`), and the two facts the
-/// call names about this process. The application gives the system's
-/// (`Live/StikDebugLive.swift`); a test gives its own, so that nothing opens
-/// another application.
-struct StikDebugLink {
-    /// StikDebug is installed and can be opened (`canOpenURL`), or may be: in
-    /// a process that another application hosts (`HostedRun`) the system
-    /// answers for the host's own Info.plist, which no query can pass, so the
-    /// call is offered and the system says whether it was opened.
-    var canOpen: @MainActor () -> Bool
-    /// Opens the call; false when the system did not open it.
-    var open: @MainActor (URL) async -> Bool
-    /// The bundle identifier of the application this process is, read when
-    /// the call is made: a sideloading tool signs a copy under another one,
-    /// and in a hosted process it is the host's, the application that is
-    /// actually running and that StikDebug returns to.
-    var bundleIdentifier: @MainActor () -> String?
-    var processIdentifier: @MainActor () -> Int32
-}
+import GuestHostCore
 
 extension StikDebugLink {
     /// The link for a process whose executable is at `executablePath`, with

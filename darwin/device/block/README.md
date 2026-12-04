@@ -34,11 +34,28 @@ otherwise (a smaller request keeps the disk and reports its capacity).
 
 - A data disk is a sparse file containing only partition tables; the guest
   formats `metadata` and `userdata` and grows its filesystem on boot.
-- Creation builds beside the path and links into place without overwriting.
-  Growth uses an APFS clone renamed over the disk where clones are supported
-  (in-place otherwise) and is refused while locked by a running guest.
+- Creation builds beside the path under a name of its own and links into place
+  without overwriting; no file the call did not make is removed. Growth uses an
+  APFS clone renamed over the disk and is refused while locked by a running
+  guest. Only a volume that reports it cannot clone grows in place; any other
+  failure to clone fails the grow with the disk untouched. A link is never
+  followed.
 - While running, a full host volume holds guest disk I/O until space returns
   ([kernel contract](../../../kernel/common/README.md#block-devices-and-filesystems)).
+
+## Sparse GPT disks and the image data disk
+
+`sparse_gpt_disk.hpp` is the one writer of a guest's persistent disk: create,
+grow, validate and prepare a sparse GPT file of whole GiB, parametrised by what
+the disk is. The Android data disk above is one such value; the data disk of an
+image boot (`image_data_disk.hpp`, `UML::ImageBoot`) is the other.
+
+An image data disk is one `kernarium-data` partition with the marker that tells
+the guest's init to format it. The host never formats or rewrites such a disk:
+one that is not exactly this layout is an error, a larger request grows the
+disk and its partition, and a smaller one keeps the disk as it is. It is
+byte-compatible with the disks `tools/rootfs/steam-x86_64/boot.py` makes
+(`tests/unit/block/data-disk-golden`).
 
 ## Installation identity
 

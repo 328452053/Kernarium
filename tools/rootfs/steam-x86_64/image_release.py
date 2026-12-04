@@ -1,0 +1,558 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""The Deckarium image release: its manifest, descriptor and verifier.
+
+A release is a directory: `release-manifest.json` and the files it declares,
+the system image, the disk policy, the inventories and the receipt of the audit
+of the sealed image. The manifest records a candidate and the digest of every
+payload. The accepted descriptor (`metadata/accepted-release.env`) names the one
+release a build of the application may carry, by the digests of its manifest, its
+image and the installer it carries, and the Git object IDs of the paths that
+decide them: committing it is the acceptance. Publishing, accepting, staging and
+the archive check all read a release through this module.
+"""
+
+from __future__ import annotations
+
+__import__("sys").dont_write_bytecode = True
+
+import hashlib
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import stat
+import sys
+
+HERE = Path(__file__).resolve().parent
+REPOSITORY = HERE.parents[2] if len(HERE.parents) > 2 else HERE
+for _tools in ("kernel/common/artifacts", "android/lineage-24/tools"):
+    if str(REPOSITORY / _tools) not in sys.path:
+        sys.path.insert(0, str(REPOSITORY / _tools))
+import android_image  # noqa: E402
+import contract_checks  # noqa: E402
+import release_inputs  # noqa: E402
+
+_CHECKS = contract_checks.ContractChecks("Deckarium image release")
+error = _CHECKS.error
+fail = _CHECKS.fail
+require_exact_keys = _CHECKS.require_exact_keys
+require_string = _CHECKS.require_string
+require_integer = _CHECKS.require_integer
+require_hex = _CHECKS.require_hex
+safe_relative = _CHECKS.safe_relative
+parse_assignments = contract_checks.parse_assignments
+
+PRODUCER = "tools/rootfs/steam-x86_64"
+METADATA = f"{PRODUCER}/metadata"
+DESCRIPTOR = f"{METADATA}/accepted-release.env"
+INPUT_LIST = f"{METADATA}/input-paths.tsv"
+DISK_POLICY = f"{METADATA}/disk-policy.json"
+LOCK = f"{PRODUCER}/sources.json"
+KERNEL_DESCRIPTOR = "kernel/mainline-6.18/slices/x86_64/artifacts/accepted-4k.env"
+SCHEMA_VERSION = 3
+PRODUCT_FAMILY = "deckarium-debian13-x86_64-4k"
+DIRECTORY_PREFIX = "deckarium-debian13-x86_64-4k-"
+MANIFEST = "release-manifest.json"
+RELEASE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+MAX_MANIFEST = 1 << 20
+VARIANTS = {
+    "zstd3-1m": (3, 1 << 20),
+    "zstd15-64k": (15, 1 << 16),
+    "zstd15-16k": (15, 1 << 14),
+}
+LABELS = {"guest/system.erofs": "uml-steam-x86"}
+PAYLOADS = {
+    "guest/system.erofs": ("system-image", "erofs"),
+    "guest/disk-policy.json": ("disk-policy", "json"),
+    "inventory/packages.tsv": ("package-inventory", "tsv"),
+    "inventory/binaries.tsv": ("binary-inventory", "tsv"),
+    "inventory/licences.tsv": ("licence-inventory", "tsv"),
+    "inventory/provenance.json": ("provenance", "json"),
+    "inventory/image-audit.json": ("image-audit", "json"),
+}
+IMAGES = ("guest/system.erofs",)
+# What an application carries of a release: the manifest, the image, the disk
+# policy the host reads, and the licence inventory its acknowledgements list.
+STAGED_FILES = (MANIFEST, *IMAGES, "guest/disk-policy.json", "inventory/licences.tsv")
+
+TOP_LEVEL_KEYS = {
+    "schema_version", "release_id", "directory_name", "product_family", "acceptance",
+    "published_at_utc", "kernel", "image", "installer", "source", "outer", "producer", "inventory",
+}
+KERNEL_KEYS = {"slice", "family", "release_id", "release", "page_size", "abi_version",
+               "abi_fingerprint", "final_tree"}
+IMAGE_KEYS = {"compression", "data_layout", "system"}
+COMPRESSION_KEYS = {"algorithm", "level", "cluster_bytes", "variant"}
+FILE_KEYS = {"sha256", "size"}
+INSTALLER_KEYS = {"manifest", "manifest_version", "package", "package_sha256", "member", "member_size",
+                  "member_sha256"}
+SOURCE_KEYS = {"debian_snapshot", "debian_security_snapshot", "lock_sha256", "guest_graphics"}
+GRAPHICS_KEYS = {"sources_sha256", "mesa_release", "mesa_patched_tree", "receipt_sha256"}
+OUTER_KEYS = {"revision", "dirty", "input_trees"}
+PRODUCER_KEYS = {"entry_point", "builder", "options"}
+BUILDER_KEYS = {"os", "architecture", "mkfs_erofs", "mmdebstrap"}
+INVENTORY_KEYS = {"path", "role", "format", "size", "sha256"}
+AUDIT_KEYS = {"schema", "image", "audit", "inventory", "extractor"}
+AUDIT_IMAGE_KEYS = {"sha256", "size"}
+AUDIT_SCRIPT_KEYS = {"script_sha256", "lock_sha256"}
+AUDIT_INVENTORY_KEYS = {"sha256", "binaries"}
+AUDIT_SCHEMA = 1
+MINIMUM_INODES = 1000
+# The image's own superblock must account for the whole file: a header alone is no image.
+EROFS_BLOCKS_OFFSET = 1024 + 36
+EROFS_INODES_OFFSET = 1024 + 16
+EROFS_META_BLKADDR_OFFSET = 1024 + 40
+# An inode is at least 32 bytes (the compact form) and the inode table lies inside the file.
+EROFS_INODE_BYTES = 32
+
+PREFIX = "DECKARIUM_IMAGE_ACCEPTED_"
+ACCEPTANCE_FIELDS = (
+    ("SCHEMA", True), ("RELEASE_ID", False), ("DIRECTORY_NAME", False), ("PRODUCT_FAMILY", False),
+    ("MANIFEST_SHA256", False), ("SYSTEM_SHA256", False), ("INSTALLER_SHA256", False), ("DATA_LAYOUT", True),
+    ("KERNEL_RELEASE_ID", False), ("KERNEL_FINAL_TREE", False), ("OUTER_REVISION", False),
+    ("PAGE_SIZE", True), ("INPUT_TREES", False),
+)
+ACCEPTANCE_KEYS = {PREFIX + key for key, _ in ACCEPTANCE_FIELDS}
+
+
+def sha256_file(path: Path) -> str:
+    return contract_checks.sha256_path(path)
+
+
+def read_manifest_bytes(path: Path) -> bytes:
+    if not path.is_file() or path.is_symlink():
+        fail(f"{path.name} is missing or unsafe")
+    data = path.read_bytes()
+    if len(data) > MAX_MANIFEST:
+        fail(f"{path.name} is larger than {MAX_MANIFEST} bytes")
+    return data
+
+
+class Manifest(dict):
+    """A validated release manifest and the SHA-256 of the exact bytes it was parsed from.
+
+    The file is read once: the descriptor binds this digest, so it is the digest of the
+    manifest that was checked, not of whatever the path holds when it is read again.
+    """
+
+    sha256: str
+
+
+def load_manifest(release_root: Path) -> Manifest:
+    data = read_manifest_bytes(release_root / MANIFEST)
+    manifest = Manifest(validate_manifest(contract_checks.parse_json_object(data, "the release manifest", error)))
+    manifest.sha256 = hashlib.sha256(data).hexdigest()
+    return manifest
+
+
+def file_record(value: object, label: str) -> None:
+    record = require_exact_keys(value, FILE_KEYS, label)
+    require_hex(record["sha256"], 64, f"{label} SHA-256")
+    require_integer(record["size"], f"{label} size", minimum=1)
+
+
+def validate_manifest(value: object) -> dict:
+    manifest = require_exact_keys(value, TOP_LEVEL_KEYS, "release manifest")
+    if manifest["schema_version"] != SCHEMA_VERSION or isinstance(manifest["schema_version"], bool):
+        fail("release manifest schema version is unsupported")
+    release_id = require_string(manifest["release_id"], "release ID")
+    if RELEASE_ID_RE.fullmatch(release_id) is None:
+        fail("release ID has an unsafe format")
+    if manifest["directory_name"] != DIRECTORY_PREFIX + release_id:
+        fail("release directory name does not match the release ID")
+    if manifest["product_family"] != PRODUCT_FAMILY:
+        fail("release product family is not the Deckarium Debian 13 x86-64 4 KiB image")
+    if manifest["acceptance"] != "candidate":
+        fail("the manifest records a candidate; only the committed descriptor accepts a release")
+    require_string(manifest["published_at_utc"], "publication timestamp")
+
+    kernel = require_exact_keys(manifest["kernel"], KERNEL_KEYS, "kernel")
+    if kernel["slice"] != "x86_64" or kernel["family"] != "mainline-6.18":
+        fail("kernel is not the mainline-6.18 x86_64 slice")
+    for key in ("release_id", "release"):
+        require_string(kernel[key], f"kernel.{key}")
+    require_hex(kernel["final_tree"], 40, "kernel final tree")
+    if require_integer(kernel["page_size"], "kernel page size") != 4096:
+        fail("kernel page size is not 4096")
+    require_integer(kernel["abi_version"], "kernel ABI version", minimum=1)
+    if re.fullmatch(r"0x[0-9a-f]{16}", require_string(kernel["abi_fingerprint"], "ABI fingerprint")) is None:
+        fail("kernel ABI fingerprint has an unsafe format")
+
+    image = require_exact_keys(manifest["image"], IMAGE_KEYS, "image")
+    compression = require_exact_keys(image["compression"], COMPRESSION_KEYS, "image.compression")
+    variant = compression["variant"]
+    if variant not in VARIANTS or compression["algorithm"] != "zstd":
+        fail("image compression is not one of the produced variants")
+    if (compression["level"], compression["cluster_bytes"]) != VARIANTS[variant]:
+        fail("image compression parameters differ from the variant's")
+    require_integer(image["data_layout"], "data layout", minimum=1)
+    file_record(image["system"], "image.system")
+
+    installer = require_exact_keys(manifest["installer"], INSTALLER_KEYS, "installer")
+    for key in ("manifest", "manifest_version", "package"):
+        require_string(installer[key], f"installer.{key}")
+    if installer["member"] != "steamrt64/steam":
+        fail("installer is not Valve's native client binary")
+    require_integer(installer["member_size"], "installer size", minimum=1)
+    for key in ("package_sha256", "member_sha256"):
+        require_hex(installer[key], 64, f"installer.{key}")
+
+    source = require_exact_keys(manifest["source"], SOURCE_KEYS, "source")
+    for key in ("debian_snapshot", "debian_security_snapshot"):
+        if re.fullmatch(r"[0-9]{8}T[0-9]{6}Z", require_string(source[key], f"source.{key}")) is None:
+            fail(f"source.{key} is not a snapshot timestamp")
+    require_hex(source["lock_sha256"], 64, "source lock SHA-256")
+    graphics = require_exact_keys(source["guest_graphics"], GRAPHICS_KEYS, "source.guest_graphics")
+    require_hex(graphics["sources_sha256"], 64, "graphics sources SHA-256")
+    require_hex(graphics["receipt_sha256"], 64, "graphics receipt SHA-256")
+    require_hex(graphics["mesa_patched_tree"], 40, "Mesa patched tree")
+    require_string(graphics["mesa_release"], "Mesa release")
+
+    outer = require_exact_keys(manifest["outer"], OUTER_KEYS, "outer")
+    require_hex(outer["revision"], 40, "outer revision")
+    if outer["dirty"] is not False:
+        fail("accepted release records a dirty outer project")
+    validate_input_trees(outer["input_trees"])
+
+    producer = require_exact_keys(manifest["producer"], PRODUCER_KEYS, "producer")
+    if producer["entry_point"] != f"{PRODUCER}/build.sh":
+        fail("release records an unexpected producer entry point")
+    builder = require_exact_keys(producer["builder"], BUILDER_KEYS, "producer.builder")
+    for key in BUILDER_KEYS:
+        text = require_string(builder[key], f"producer.builder.{key}")
+        if re.search(r"(^|[ (])/[^ )]+", text):
+            fail(f"producer.builder.{key} stores an absolute filesystem path")
+    if builder["architecture"] != "x86_64":
+        fail("release was not produced on an x86_64 builder")
+    options = producer["options"]
+    if not isinstance(options, list) or not all(isinstance(option, str) and option for option in options):
+        fail("producer options must be a list of strings")
+
+    inventory = manifest["inventory"]
+    if not isinstance(inventory, list):
+        fail("release inventory must be an array")
+    seen: list[str] = []
+    for index, raw in enumerate(inventory):
+        entry = require_exact_keys(raw, INVENTORY_KEYS, f"inventory entry {index}")
+        path = safe_relative(entry["path"], f"inventory entry {index} path")
+        if path not in PAYLOADS:
+            fail(f"undeclared release payload: {path}")
+        if (entry["role"], entry["format"]) != PAYLOADS[path]:
+            fail(f"inventory role or format differs for {path}")
+        require_integer(entry["size"], f"inventory size for {path}", minimum=1)
+        require_hex(entry["sha256"], 64, f"inventory SHA-256 for {path}")
+        seen.append(path)
+    if seen != sorted(PAYLOADS):
+        fail("release inventory differs from its fixed contract")
+    return manifest
+
+
+def validate_input_trees(trees: object) -> None:
+    if not isinstance(trees, dict) or not trees:
+        fail("outer.input_trees must be a nonempty object")
+    for path, object_id in trees.items():
+        if (not isinstance(path, str) or not release_inputs.normalized(path)
+                or not isinstance(object_id, str) or release_inputs.OBJECT_ID_RE.fullmatch(object_id) is None):
+            fail(f"outer.input_trees has a malformed entry: {path!r}")
+
+
+# ------------------------------------------------------------ tracked tree --
+
+
+def tracked_identity(repository: Path, *, kernel_descriptor: Path | None = None) -> dict[str, dict]:
+    """The manifest fields the tracked tree determines (the publisher adds the rest)."""
+    try:
+        trees = release_inputs.object_ids(
+            repository, release_inputs.input_paths(repository / INPUT_LIST))
+    except release_inputs.InputError as failure:
+        fail(f"cannot record the release input trees: {failure}")
+    policy = json.loads((repository / DISK_POLICY).read_text(encoding="utf-8"))
+    kernel = parse_assignments(kernel_descriptor or repository / KERNEL_DESCRIPTOR, error)
+
+    def kernel_field(name: str) -> str:
+        key = f"UML_KERNEL_ARTIFACT_{name}"
+        if key not in kernel:
+            fail(f"the kernel descriptor is missing {key}")
+        return kernel[key]
+
+    if kernel_descriptor is not None:
+        if (kernel_field("FAMILY"), kernel_field("SLICE"), kernel_field("PAGE_SIZE")) != (
+                "mainline-6.18", "x86_64", "4096"):
+            fail("the kernel candidate descriptor must describe the mainline x86_64 4 KiB slice")
+    return {
+        "image": {"data_layout": policy["data_layout"]},
+        "source": {"lock_sha256": sha256_file(repository / LOCK)},
+        "kernel": {
+            "release_id": kernel_field("RELEASE_ID"),
+            "release": kernel_field("RELEASE"),
+            "final_tree": kernel_field("FINAL_TREE"),
+            "abi_version": int(kernel_field("ABI_VERSION")),
+            "abi_fingerprint": kernel_field("ABI_FINGERPRINT"),
+        },
+        "outer": {"input_trees": trees},
+    }
+
+
+def verify_tracked_identity(manifest: dict, repository: Path, release_root: Path | None = None, *,
+                            kernel_descriptor: Path | None = None) -> None:
+    for section, expected in tracked_identity(repository, kernel_descriptor=kernel_descriptor).items():
+        for key, value in expected.items():
+            if manifest[section][key] != value:
+                fail(f"release {section} identity differs from tracked {key}")
+    # The installer and the snapshots are the lock's, field by field.
+    lock = json.loads((repository / LOCK).read_text(encoding="utf-8"))
+    for key in INSTALLER_KEYS:
+        if manifest["installer"][key] != lock[f"steam_installer_{key}"]:
+            fail(f"release installer differs from the lock: {key}")
+    for key in ("debian_snapshot", "debian_security_snapshot"):
+        if manifest["source"][key] != lock[key]:
+            fail(f"release source differs from the lock: {key}")
+    if manifest["source"]["guest_graphics"]["sources_sha256"] != lock["guest_graphics_sources_sha256"]:
+        fail("release graphics sources differ from the lock")
+    if release_root is not None and (
+            (release_root / "guest/disk-policy.json").read_bytes() != (repository / DISK_POLICY).read_bytes()):
+        fail("the released disk policy is not the tracked disk policy")
+
+
+# -------------------------------------------------------------- acceptance --
+
+
+def acceptance_values(manifest: dict, manifest_sha256: str) -> dict[str, str]:
+    """The descriptor's values: `manifest_sha256` is the digest of the manifest file, which binds every field."""
+    return {PREFIX + key: value for key, value in {
+        "SCHEMA": str(manifest["schema_version"]),
+        "RELEASE_ID": manifest["release_id"],
+        "DIRECTORY_NAME": manifest["directory_name"],
+        "PRODUCT_FAMILY": manifest["product_family"],
+        "MANIFEST_SHA256": manifest_sha256,
+        "SYSTEM_SHA256": manifest["image"]["system"]["sha256"],
+        "INSTALLER_SHA256": manifest["installer"]["member_sha256"],
+        "DATA_LAYOUT": str(manifest["image"]["data_layout"]),
+        "KERNEL_RELEASE_ID": manifest["kernel"]["release_id"],
+        "KERNEL_FINAL_TREE": manifest["kernel"]["final_tree"],
+        "OUTER_REVISION": manifest["outer"]["revision"],
+        "PAGE_SIZE": str(manifest["kernel"]["page_size"]),
+        "INPUT_TREES": release_inputs.render_trees(manifest["outer"]["input_trees"]),
+    }.items()}
+
+
+def render_acceptance(manifest: dict, manifest_sha256: str) -> str:
+    """The accepted-release.env text that selects a release."""
+    values = acceptance_values(manifest, manifest_sha256)
+    lines = ["# SPDX-License-Identifier: GPL-2.0-or-later",
+             "# Reviewed static Deckarium Debian 13 x86-64 4 KiB image release identity."]
+    for key, numeric in ACCEPTANCE_FIELDS:
+        value = values[PREFIX + key]
+        lines.append(f"{PREFIX}{key}={value}" if numeric else f"{PREFIX}{key}='{value}'")
+    return "\n".join(lines) + "\n"
+
+
+def render_no_release() -> str:
+    """The descriptor of a tree that has accepted no image release."""
+    return ("# SPDX-License-Identifier: GPL-2.0-or-later\n"
+            "# No Deckarium image release is accepted yet. `accept-release.py --print-acceptance`\n"
+            "# prints the text that replaces this file once the owner accepts a release.\n"
+            f"{PREFIX}SCHEMA={SCHEMA_VERSION}\n"
+            f"{PREFIX}RELEASE_ID=''\n")
+
+
+def read_acceptance(path: Path) -> dict[str, str] | None:
+    """The descriptor's values, or None when it records that nothing is accepted."""
+    values = parse_assignments(path, error)
+    if values.get(PREFIX + "SCHEMA") != str(SCHEMA_VERSION):
+        fail("accepted descriptor has an unsupported schema")
+    if values.get(PREFIX + "RELEASE_ID") == "":
+        if set(values) != {PREFIX + "SCHEMA", PREFIX + "RELEASE_ID"}:
+            fail("accepted descriptor names no release but carries other fields")
+        return None
+    if set(values) != ACCEPTANCE_KEYS:
+        fail("accepted descriptor keys differ from the fixed contract")
+    return values
+
+
+def verify_acceptance(manifest: dict, descriptor: dict[str, str], manifest_sha256: str) -> None:
+    for key, value in acceptance_values(manifest, manifest_sha256).items():
+        if descriptor.get(key) != value:
+            fail(f"release differs from accepted descriptor field {key}")
+
+
+# ---------------------------------------------------------------- the files --
+
+
+def verify_inventory(release_root: Path, manifest: dict) -> dict[str, str]:
+    """Check the files against the manifest's sizes and digests; return each payload's digest."""
+    expected_files = set(PAYLOADS) | {MANIFEST}
+    expected_dirs = {"."} | {str(parent) for relative in expected_files
+                             for parent in PurePosixPath(relative).parents if str(parent) != "."}
+    actual_files: set[str] = set()
+    actual_dirs: set[str] = {"."}
+    for root, directories, files in os.walk(release_root, topdown=True, followlinks=False):
+        base = Path(root).relative_to(release_root)
+        for name in directories:
+            if not stat.S_ISDIR((Path(root) / name).lstat().st_mode):
+                fail(f"unsafe release directory: {(base / name).as_posix()}")
+            actual_dirs.add((base / name).as_posix())
+        for name in files:
+            if not stat.S_ISREG((Path(root) / name).lstat().st_mode):
+                fail(f"unsafe release payload: {(base / name).as_posix()}")
+            actual_files.add((base / name).as_posix())
+    if actual_files != expected_files:
+        fail("release file set differs from its manifest "
+             f"(missing={sorted(expected_files - actual_files)}, extra={sorted(actual_files - expected_files)})")
+    if actual_dirs != expected_dirs:
+        fail("release directory set differs from its manifest")
+    digests = {}
+    for entry in manifest["inventory"]:
+        path = release_root / entry["path"]
+        if path.stat().st_size != entry["size"]:
+            fail(f"release payload size differs for {entry['path']}")
+        digests[entry["path"]] = sha256_file(path)
+        if digests[entry["path"]] != entry["sha256"]:
+            fail(f"release payload digest differs for {entry['path']}")
+    return digests
+
+
+def check_image(release_root: Path, manifest: dict, relative: str, label: str, digest: str | None = None) -> None:
+    record = manifest["image"]["system"]
+    path = release_root / relative
+    if path.stat().st_size != record["size"] or (digest or sha256_file(path)) != record["sha256"]:
+        fail(f"{label} does not match the digest in the manifest")
+    with path.open("rb") as stream:
+        prefix = stream.read(1152)
+    superblock = android_image.erofs_superblock(prefix, label, error)
+    if superblock.block_size_bits != 12:
+        fail(f"{label} is not on 4 KiB blocks")
+    # The superblock accounts for every block of the file and for more than a root directory.
+    blocks = int.from_bytes(prefix[EROFS_BLOCKS_OFFSET:EROFS_BLOCKS_OFFSET + 4], "little")
+    inodes = int.from_bytes(prefix[EROFS_INODES_OFFSET:EROFS_INODES_OFFSET + 8], "little")
+    if blocks << superblock.block_size_bits != record["size"]:
+        fail(f"{label}'s superblock does not account for the whole file")
+    if inodes < MINIMUM_INODES:
+        fail(f"{label} holds {inodes} inodes: a Debian system image holds far more")
+    first_block = int.from_bytes(prefix[EROFS_META_BLKADDR_OFFSET:EROFS_META_BLKADDR_OFFSET + 4], "little")
+    if (first_block << superblock.block_size_bits) + inodes * EROFS_INODE_BYTES > record["size"]:
+        fail(f"{label} claims {inodes} inodes that its {record['size']} bytes cannot hold")
+    if not superblock.compression_algorithms & (1 << android_image.EROFS_ALGORITHM_ZSTD):
+        fail(f"{label} is not compressed with zstd")
+    found = prefix[1024 + 64:1024 + 80].split(b"\0", 1)[0].decode("ascii", "replace")
+    if found != LABELS[relative]:
+        fail(f"{label} carries the volume label {found!r}, not {LABELS[relative]!r}")
+
+
+def read_audit(release_root: Path) -> dict:
+    """The receipt of the audit of the sealed image, as the release carries it."""
+    return parse_audit(contract_checks.parse_json_object(
+        read_manifest_bytes(release_root / "inventory/image-audit.json"), "the image audit receipt", error))
+
+
+def parse_audit(receipt: dict) -> dict:
+    """The receipt of an audit of a sealed image, checked for its shape."""
+    require_exact_keys(receipt, AUDIT_KEYS, "image audit receipt")
+    if receipt["schema"] != AUDIT_SCHEMA or isinstance(receipt["schema"], bool):
+        fail("the image audit receipt has an unsupported schema")
+    file_record(require_exact_keys(receipt["image"], AUDIT_IMAGE_KEYS, "audit.image"), "audit.image")
+    script = require_exact_keys(receipt["audit"], AUDIT_SCRIPT_KEYS, "audit.audit")
+    for key in AUDIT_SCRIPT_KEYS:
+        require_hex(script[key], 64, f"audit.audit.{key}")
+    inventory = require_exact_keys(receipt["inventory"], AUDIT_INVENTORY_KEYS, "audit.inventory")
+    require_hex(inventory["sha256"], 64, "audit.inventory.sha256")
+    require_integer(inventory["binaries"], "audit binaries", minimum=1)
+    require_string(receipt["extractor"], "audit extractor")
+    return receipt
+
+
+def verify_audit(release_root: Path, manifest: dict, digests: dict[str, str],
+                 repository: Path | None) -> None:
+    """The audit that vouches for the image saw exactly these bytes and produced this inventory.
+
+    Against the tracked tree (`repository`), it also ran this commit's audit script on this commit's lock.
+    """
+    receipt = read_audit(release_root)
+    system = manifest["image"]["system"]
+    if receipt["image"] != {"sha256": system["sha256"], "size": system["size"]}:
+        fail("the image audit receipt names another image than the manifest's")
+    if receipt["inventory"]["sha256"] != digests["inventory/binaries.tsv"]:
+        fail("the image audit receipt names another binary inventory than the release's")
+    if repository is not None:
+        if receipt["audit"]["script_sha256"] != sha256_file(repository / PRODUCER / "verify-image.py"):
+            fail("the image was audited by another audit script than this commit's")
+        if receipt["audit"]["lock_sha256"] != sha256_file(repository / LOCK):
+            fail("the image was audited against another lock than this commit's")
+
+
+def verify_semantics(release_root: Path, manifest: dict, digests: dict[str, str] | None = None,
+                     repository: Path | None = None) -> None:
+    digests = digests or {entry["path"]: sha256_file(release_root / entry["path"]) for entry in manifest["inventory"]}
+    check_image(release_root, manifest, "guest/system.erofs", "the system image", digests["guest/system.erofs"])
+    verify_audit(release_root, manifest, digests, repository)
+    policy = json.loads((release_root / "guest/disk-policy.json").read_text(encoding="utf-8"))
+    if policy.get("data_layout") != manifest["image"]["data_layout"]:
+        fail("the disk policy's data layout differs from the manifest's")
+    provenance = json.loads((release_root / "inventory/provenance.json").read_text(encoding="utf-8"))
+    carried = provenance.get("steam_installer", {})
+    if carried.get("member_sha256") != manifest["installer"]["member_sha256"]:
+        fail("the provenance records another installer than the manifest")
+    if provenance.get("steam_installer_manifest_version") != manifest["installer"]["manifest_version"]:
+        fail("the provenance names another installer manifest version than the manifest")
+
+
+def verify_release(release_root: Path, repository: Path, *, descriptor: Path | None = None,
+                   kernel_descriptor: Path | None = None,
+                   semantic: bool = True) -> Manifest:
+    """Check a release against the tracked tree, or against an accepted descriptor.
+
+    The manifest returned carries the digest of the bytes that were checked."""
+    if descriptor is not None and kernel_descriptor is not None:
+        fail("a release acceptance already records the kernel identity")
+    if not release_root.is_absolute():
+        fail("release source must be an absolute local path")
+    if not release_root.is_dir() or release_root.is_symlink():
+        fail("release source must be a regular local directory")
+    manifest = load_manifest(release_root)
+    if release_root.name != manifest["directory_name"]:
+        fail("release directory basename differs from its manifest")
+    digests = verify_inventory(release_root, manifest)
+    if descriptor is None:
+        verify_tracked_identity(manifest, repository, release_root, kernel_descriptor=kernel_descriptor)
+    else:
+        values = read_acceptance(descriptor)
+        if values is None:
+            fail("no release is accepted: the descriptor names none")
+        verify_acceptance(manifest, values, manifest.sha256)
+    if semantic:
+        verify_semantics(release_root, manifest, digests, repository if descriptor is None else None)
+    return manifest
+
+
+def verify_staged(staged: Path, release_root: Path | None = None) -> dict:
+    """Check what an application carries of a release: the files, the manifest and the images.
+
+    With the release the files were copied from, every staged file is also that
+    release's own, byte for byte.
+    """
+    for directory in (staged, staged / "guest", staged / "inventory"):
+        if directory.is_symlink() or not directory.is_dir():
+            fail(f"the staged system has no real directory {directory.relative_to(staged) or '.'}")
+    found = sorted(path.relative_to(staged).as_posix() for path in staged.rglob("*"))
+    wanted = sorted({*STAGED_FILES, "guest", "inventory"})
+    if found != wanted:
+        fail(f"the staged system's files differ from {sorted(STAGED_FILES)}: {found}")
+    for relative in STAGED_FILES:
+        if not (staged / relative).is_file() or (staged / relative).is_symlink():
+            fail(f"the staged {relative} is not a regular file")
+    manifest = load_manifest(staged)
+    entries = {entry["path"]: entry for entry in manifest["inventory"]}
+    digests = {}
+    for relative in STAGED_FILES[1:]:
+        if (staged / relative).stat().st_size != entries[relative]["size"]:
+            fail(f"the staged {relative} differs in size from the manifest's")
+        digests[relative] = sha256_file(staged / relative)
+        if digests[relative] != entries[relative]["sha256"]:
+            fail(f"the staged {relative} differs in digest from the manifest's")
+    check_image(staged, manifest, "guest/system.erofs", "the system image", digests["guest/system.erofs"])
+    if release_root is not None:
+        for relative in STAGED_FILES:
+            if (staged / relative).read_bytes() != (release_root / relative).read_bytes():
+                fail(f"the staged {relative} is not the release's")
+    return manifest

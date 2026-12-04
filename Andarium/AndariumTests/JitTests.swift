@@ -3,6 +3,7 @@
 import AndariumCore
 import AndariumCoreTestSupport
 import Foundation
+import GuestHostCore
 import Testing
 @testable import Andarium
 
@@ -92,17 +93,6 @@ struct JitAnswerTests {
         #expect(JitAnswer(runtimeValue: -1) == .failed)
     }
 
-    /// The benchmark tooling reads the line a run that required the JIT logs
-    /// (`tests/perf/run_ios_device_android.py`).
-    @Test func onlyAFallBackHasALogLine() {
-        #expect(JitAnswer.ready.fallbackLog == nil)
-        #expect(JitAnswer.disabled.fallbackLog == "Started without JIT: the launch keeps the gadget engine.")
-        #expect(JitAnswer.noDebugger.fallbackLog == "Started without JIT: StikDebug is not connected.")
-        #expect(JitAnswer.failed.fallbackLog == "Started without JIT: StikDebug could not prepare it.")
-        for answer in [JitAnswer.otherSettings, .unsupported] {
-            #expect(answer.fallbackLog?.hasPrefix("Started without JIT: ") == true)
-        }
-    }
 }
 
 /// Which hosts offer the JIT at all: an iPhone or an iPad device. The
@@ -422,10 +412,6 @@ struct JitStatusTests {
         #expect(status.fallbackWhenNotUsed == .failed)
         status.region = .unprepared
         #expect(status.fallbackWhenNotUsed == .noDebugger)
-        // Every reason is a line the benchmark tooling can read.
-        for reason in [JitAnswer.otherSettings, .failed, .noDebugger] {
-            #expect(reason.fallbackLog?.hasPrefix("Started without JIT: ") == true)
-        }
     }
 
     @Test func onlyALaunchThatRequiresTheJitLogsAFallBack() {
@@ -1556,7 +1542,7 @@ private final class StikDebugStandIn {
             processIdentifier: { self.processIdentifier })
     }
 
-    /// The link `StikDebugLink.live` makes for a process whose executable and
+    /// The link `StikDebugLink.andariumLive` makes for a process whose executable and
     /// main bundle are at these paths, over this stand-in for the system.
     func link(executablePath: String?, mainBundlePath: String?) -> StikDebugLink {
         .making(

@@ -26,6 +26,15 @@
 
 namespace uml::runtime {
 
+namespace {
+
+/* Whether the JIT of this build is the x86-64 one, which takes its own
+ * budget and executable memory (x86_jit_runtime.hpp). */
+constexpr bool x86_64_jit_product =
+	DARWIN_UML_X86_64_USERSPACE_ONLY != 0 && DARWIN_UML_X86_64_JIT != 0;
+
+} // namespace
+
 struct ThreadStateStore final {
 	struct State final {
 		std::uint64_t registration{};
@@ -325,7 +334,9 @@ bool execution_engine_available(ExecutionEngine engine) noexcept
 		engine = resolve_automatic();
 #if DARWIN_UML_X86_64_USERSPACE_ONLY
 	/* The x86-64 product runs no arm64 userspace, so the JIT it selects is
-	 * the x86-64 one, which only its macOS build carries. */
+	 * the x86-64 one, which only a build with DARWIN_UML_X86_64_JIT
+	 * carries and which an iOS device has only once a debugger prepared
+	 * its executable memory. */
 	if (engine == ExecutionEngine::jit) {
 #if DARWIN_UML_X86_64_JIT
 		return x86_jit_available();
@@ -531,8 +542,14 @@ bool provide_memory_domain(std::uint64_t &domain) noexcept
 bool set_translation_cache_budget(std::size_t total_bytes,
 	unsigned executors, std::size_t per_executor_bytes) noexcept
 {
+#if DARWIN_UML_X86_64_USERSPACE_ONLY && DARWIN_UML_X86_64_JIT
+	/* The JIT of this product is the x86-64 one: the budget is its own. */
+	return x86_jit_set_cache_budget(
+		total_bytes, executors, per_executor_bytes);
+#else
 	return ::uml::cpu::set_translation_cache_budget(
 		total_bytes, executors, per_executor_bytes);
+#endif
 }
 
 bool aot_in_build() noexcept
@@ -585,22 +602,34 @@ std::size_t gadget_cache_budget_for(std::size_t guest_memory_bytes,
 		return bytes;
 	return guest_memory::gadget_cache_budget(guest_memory_bytes,
 		static_cast<std::size_t>(
-			::uml::platform::process_memory_limit_bytes()),
+			::uml::platform::memory_planning_limit_bytes()),
 		executors);
 }
 
 std::size_t jit_cache_budget_for(std::size_t guest_memory_bytes,
 	unsigned executors) noexcept
 {
-	return gadget_cache_budget_for(guest_memory_bytes, 0, executors);
+	return guest_memory::jit_cache_budget(guest_memory_bytes,
+		static_cast<std::size_t>(
+			::uml::platform::memory_planning_limit_bytes()),
+		executors, x86_64_jit_product);
 }
 
 JitMemoryStatus prepare_jit_memory(std::size_t guest_memory_bytes,
 	unsigned executors, std::size_t per_executor_bytes) noexcept
 {
+	/* Before any executable memory is prepared: a build with no JIT for its
+	 * guest reports it, and a boot that asks for one runs on gadgets. */
+	if (!guest_jit_engine_built(DARWIN_UML_X86_64_USERSPACE_ONLY != 0,
+			DARWIN_UML_X86_64_JIT != 0))
+		return JitMemoryStatus::unsupported;
+	const auto budget = jit_cache_budget_for(guest_memory_bytes, executors);
+#if DARWIN_UML_X86_64_USERSPACE_ONLY && DARWIN_UML_X86_64_JIT
+	return x86_jit_prepare_memory(budget, executors, per_executor_bytes);
+#else
 	return ::uml::cpu::prepare_jit_memory(
-		jit_cache_budget_for(guest_memory_bytes, executors), executors,
-		per_executor_bytes);
+		budget, executors, per_executor_bytes);
+#endif
 }
 
 bool jit_memory_prepared_for(std::size_t guest_memory_bytes,
@@ -608,12 +637,16 @@ bool jit_memory_prepared_for(std::size_t guest_memory_bytes,
 {
 	/* A question that changes nothing: the limit is read without the
 	 * diagnostic a malformed variable prints once. */
-	const auto budget = guest_memory::gadget_cache_budget(guest_memory_bytes,
+	const auto budget = guest_memory::jit_cache_budget(guest_memory_bytes,
 		static_cast<std::size_t>(
-			::uml::platform::quiet_process_memory_limit_bytes()),
-		executors);
+			::uml::platform::memory_planning_limit_bytes(true)),
+		executors, x86_64_jit_product);
+#if DARWIN_UML_X86_64_USERSPACE_ONLY && DARWIN_UML_X86_64_JIT
+	return x86_jit_memory_prepared_for(budget, executors, per_executor_bytes);
+#else
 	return ::uml::cpu::jit_memory_prepared_for(
 		budget, executors, per_executor_bytes);
+#endif
 }
 
 bool jit_debugger_attached() noexcept

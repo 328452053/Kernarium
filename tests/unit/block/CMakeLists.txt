@@ -59,3 +59,14 @@ uml_add_unit_test(NAME android-release-identity
     COMMAND uml_android_release_identity_tests ${_uml_android_fixture_dir}
         ${PROJECT_SOURCE_DIR}/tests/support/android/release_identity_cases.txt
     LABELS android;device)
+
+# The data disk of an image boot, which the runtime makes: its tables against
+# the golden files that tools/rootfs/steam-x86_64/boot.py's writer made (the
+# tooling test rootfs-steam-data-disk-golden keeps them true), its marker,
+# validation, growth, and the Android disk's writer it shares.
+add_executable(uml_image_data_disk_tests image_data_disk_tests.cpp)
+target_link_libraries(uml_image_data_disk_tests PRIVATE UML::ImageBoot)
+uml_add_unit_test(NAME image-data-disk
+    COMMAND uml_image_data_disk_tests
+        ${CMAKE_CURRENT_SOURCE_DIR}/data-disk-golden
+    LABELS device;block)

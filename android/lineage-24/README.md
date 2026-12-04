@@ -335,6 +335,7 @@ across Virtio sound's two playback substreams (`p0005`; `p0028` sets initial
 AAudio callback capacity to two bursts and grows on underrun; timestamp and
 real-time capture pacing details live in `p0005` and
 [`../../darwin/device/audio/README.md`](../../darwin/device/audio/README.md)).
+The primary playback PCM stays running when its ring empties.
 Virtio battery reports host level and charging state (5% steps on iOS).
 `ro.lockscreen.disable.default` disables the swipe lock screen on a fresh
 `/data` for user 0 only.

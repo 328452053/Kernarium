@@ -106,17 +106,23 @@ if(_uml_need_emulator_test_variant)
         ${CMAKE_CURRENT_SOURCE_DIR}/src)
 endif()
 
-install(TARGETS uml_emulator
-    ARCHIVE DESTINATION lib
-    PUBLIC_HEADER DESTINATION include/uml)
+# The archive links into the iOS x86_64 runtime framework and is no product of
+# its own: that runtime's tree installs neither it nor a package that would
+# hand its gadget engine to an installed consumer (the File API audit holds
+# the tree to it).
+if(NOT (UML_BUILD_X86_64_GUEST AND NOT UML_TARGET_MACOS))
+    install(TARGETS uml_emulator
+        ARCHIVE DESTINATION lib
+        PUBLIC_HEADER DESTINATION include/uml)
 
-# A static C API implemented in C++ and Objective-C++ must carry its runtime
-# link requirements to installed C consumers. Keep this small config
-# relocatable and describe the exact platform/profile represented by the
-# archive beside it.
-configure_file(
-    ${CMAKE_CURRENT_SOURCE_DIR}/UMLEmulatorConfig.cmake.in
-    ${CMAKE_CURRENT_BINARY_DIR}/UMLEmulatorConfig.cmake
-    @ONLY NEWLINE_STYLE UNIX)
-install(FILES ${CMAKE_CURRENT_BINARY_DIR}/UMLEmulatorConfig.cmake
-    DESTINATION lib/cmake/UMLEmulator)
+    # A static C API implemented in C++ and Objective-C++ must carry its
+    # runtime link requirements to installed C consumers. Keep this small
+    # config relocatable and describe the exact platform/profile represented
+    # by the archive beside it.
+    configure_file(
+        ${CMAKE_CURRENT_SOURCE_DIR}/UMLEmulatorConfig.cmake.in
+        ${CMAKE_CURRENT_BINARY_DIR}/UMLEmulatorConfig.cmake
+        @ONLY NEWLINE_STYLE UNIX)
+    install(FILES ${CMAKE_CURRENT_BINARY_DIR}/UMLEmulatorConfig.cmake
+        DESTINATION lib/cmake/UMLEmulator)
+endif()

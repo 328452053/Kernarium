@@ -21,20 +21,33 @@ under [`platforms/`](platforms).
 | `macos` | `build.sh` |
 | `apple-gpu-vulkan-experiment` | `build-apple-gpu.sh --platform macos\|ios\|ios-simulator` |
 | `ios-network` | `build-ios-network.sh --platform ios\|ios-simulator` |
+| `ios-x86` | `build-ios-x86.sh --platform ios-simulator` |
+| `ios-x86-device` | `build-ios-x86.sh --platform ios` |
 | `kernel-host-tools` | `build-kernel-host-tools.sh`, after `prepare.sh --archive-manifest kernel-host-tools/archives.tsv` |
 | `x86-conformance` | none: prepared only |
 | `andarium-accessibility` | none: prepared only |
 
-- `macos`: static macOS host libraries, including FEXCore (macOS-only x86-64
-  JIT; no iOS product names it) and libslirp
-  ([user-network contract](../darwin/README.md)). On Apple, FEXCore reaches
-  executable memory only through embedder hooks, and prefix verification rejects
-  a FEXCore archive that toggles JIT write protection itself.
+- `macos`: static macOS host libraries, including FEXCore (the x86-64 JIT) and
+  libslirp ([user-network contract](../darwin/README.md)). On Apple, FEXCore
+  reaches executable memory only through embedder hooks and writes it only
+  through their writable alias, and prefix verification rejects a FEXCore
+  archive that toggles JIT write protection itself.
 - `apple-gpu-vulkan-experiment`: Mesa (KosmicKrisp + Zink), virglrenderer, and
   libepoxy for macOS and iOS device, or the CPU software variant (llvmpipe and
   lavapipe) for the iOS Simulator ([`../docs/graphics.md`](../docs/graphics.md#ios-simulator-software-renderer)).
   Prefixes must carry matching dSYMs under `dSYMs/` before archiving an iOS app.
 - `ios-network`: iOS GLib/libslirp network closure.
+- `ios-x86`, `ios-x86-device`: what the `KRuntime_X86_64` frameworks import
+  ([`cmake/IosX86Dependencies.cmake`](cmake/IosX86Dependencies.cmake)),
+  built from FEX's `External` directory for the iOS Simulator and the iOS
+  device: SoftFloat 3e and the 128-bit Cephes functions for the gadget engine,
+  and, in the device prefix alone, FEXCore (with its libraries and notices) for
+  the JIT. Only the device framework links FEXCore. A prefix is current while
+  its product's rows and the patched FEX tree are unchanged; its receipt binds
+  every installed header, licence file and archive symbol set by digest
+  ([`bind-ios-x86-digests.sh`](bind-ios-x86-digests.sh) rewrites the digest
+  rows), and verification refuses a device archive that imports a
+  `pthread_jit_write_*` function.
 - `kernel-host-tools`: build-host pahole and static libelf for kernel BTF.
 - `andarium-accessibility`: TalkBack, eSpeak NG, and libsonic topic checkouts
   built by the [Android producer](../android/lineage-24/README.md#accessibility);
@@ -129,6 +142,22 @@ Mesa); regenerate the guest segment first with
 `tools/rootfs/vulkan/rebase-patches.sh --head GUEST_END`. Changing a consumed
 manifest row, build recipe, or resulting tree invalidates the installed prefix;
 a series edit that keeps the same tree does not.
+
+### libslirp host forwards
+
+For IPv4 host forwards, removing a listener retires its saved bind identity
+and leaves accepted TCP flows available to the caller. The caller can reset
+those flows by host port or check each descriptor on return to the foreground.
+Libslirp admits up to 64 accepted TCP flows per instance, excluding flows
+in TIME_WAIT. An IPv4 UDP bind stages the listener. The caller commits it on the driver thread to release
+ordinary UDP sockets for the forward's guest endpoint. A UDP forward can
+reply to its 64 most recently active peers for 240 seconds after each peer's
+last datagram. Its peer table and reply status belong to the bound socket.
+
+The `slirp-host-forward-*` hosted tooling tests use a macOS configuration with
+the network provider enabled and drive libslirp directly. The provider's
+[host isolation contract](../darwin/README.md#user-network) applies before
+guest traffic reaches libslirp.
 
 ## Host prerequisites
 

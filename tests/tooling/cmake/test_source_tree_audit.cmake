@@ -90,6 +90,8 @@ file(WRITE "${TEST_ROOT}/Andarium/Fixture.xcodeproj/project.xcproj"
     "}\n")
 file(WRITE "${TEST_ROOT}/Kernarium/Fixture.xcodeproj/project.xcproj"
     "{ \"files\": [ { \"path\": \"../${FIXTURE_TREE}/platform/apple/converted.mm\" } ] }\n")
+file(WRITE "${TEST_ROOT}/Deckarium/Fixture.xcodeproj/project.xcproj"
+    "{ \"files\": [ { \"path\": \"../${FIXTURE_TREE}/platform/apple/deckarium.mm\" } ] }\n")
 uml_audit_build_files("${TEST_ROOT}" FOREIGN_SOURCE_VIOLATIONS)
 if(NOT FOREIGN_SOURCE_VIOLATIONS MATCHES
    "fixture/CMakeLists.txt: compiles ${FIXTURE_TREE}/device/fixture/fixture_device\\.cpp")
@@ -115,6 +117,11 @@ if(NOT FOREIGN_SOURCE_VIOLATIONS MATCHES
    "Kernarium/Fixture.xcodeproj/project.xcproj: an Xcode target compiles \\.\\./${FIXTURE_TREE}/platform/apple/converted\\.mm")
     message(FATAL_ERROR "source audit ignored a converted Kernarium JSON project")
 endif()
+if(NOT FOREIGN_SOURCE_VIOLATIONS MATCHES
+   "Deckarium/Fixture.xcodeproj/project.xcproj: an Xcode target compiles \\.\\./${FIXTURE_TREE}/platform/apple/deckarium\\.mm")
+    message(FATAL_ERROR "source audit ignored Deckarium's JSON project")
+endif()
+file(REMOVE "${TEST_ROOT}/Deckarium/Fixture.xcodeproj/project.xcproj")
 file(WRITE "${TEST_ROOT}/tests/unit/fixture/CMakeLists.txt"
     "add_executable(fixture_tests fixture_tests.cpp)\n"
     "target_include_directories(fixture_tests PRIVATE\n"
@@ -164,10 +171,12 @@ set(ACCEPTED)
 # sources outside the first-party scopes are not this rule's concern.
 uml_write_audit_fixture(Andarium/fixture/andarium_stray.c "int fixture;")
 uml_write_audit_fixture(GuestHost/fixture/guesthost_stray.c "int fixture;")
+uml_write_audit_fixture(Deckarium/fixture/deckarium_stray.c "int fixture;")
 uml_write_audit_fixture(external/fixture/vendored_stray.c "int fixture;")
 list(APPEND REJECTED
     "andarium_stray\\.c: project C source is not allowed"
-    "guesthost_stray\\.c: project C source is not allowed")
+    "guesthost_stray\\.c: project C source is not allowed"
+    "deckarium_stray\\.c: project C source is not allowed")
 list(APPEND ACCEPTED "vendored_stray\\.c: project C source")
 
 uml_write_audit_fixture(darwin/cpu/fixture/cpu_layer.cpp
@@ -292,7 +301,7 @@ list(APPEND ACCEPTED
 
 # The x86-64 JIT includes the shared x86 code and neither gadget engine, no
 # gadget engine or shared x86 source includes it, and outside the engine only
-# the macOS runtime seam does.
+# the runtime seam does.
 uml_write_audit_fixture(darwin/cpu/x86_64/jit/x86_jit_gadget_fixture.cpp
     "#include \"cpu/x86_64/gadgets/fixture.hpp\"")
 uml_write_audit_fixture(darwin/cpu/x86_64/jit/x86_jit_shared_fixture.cpp
@@ -308,12 +317,12 @@ uml_write_audit_fixture(darwin/runtime/runtime_x86_jit_fixture.cpp
 list(APPEND REJECTED
     "x86_jit_gadget_fixture\\.cpp: CPU source includes an engine implementation"
     "x86_gadget_x86_jit_fixture\\.cpp: CPU source includes an engine implementation"
-    "x86_gadget_x86_jit_fixture\\.cpp: only the macOS runtime seam"
+    "x86_gadget_x86_jit_fixture\\.cpp: only the runtime seam"
     "x86_shared_jit_fixture\\.cpp: CPU source includes an engine implementation"
-    "runtime_x86_jit_fixture\\.cpp: only the macOS runtime seam")
+    "runtime_x86_jit_fixture\\.cpp: only the runtime seam")
 list(APPEND ACCEPTED
     "x86_jit_shared_fixture\\.cpp: CPU source includes"
-    "x86_jit_runtime\\.cpp: only the macOS runtime seam")
+    "x86_jit_runtime\\.cpp: only the runtime seam")
 
 uml_write_audit_fixture(darwin/cpu/arm64/gadgets/gadget_owner.cpp
     "#include \"cpu/jit_memory/executable_memory.hpp\"")
@@ -387,6 +396,8 @@ uml_write_audit_fixture(Andarium/fixture/AndariumSuite.cmake
     "add_test(NAME fixture COMMAND fixture)")
 uml_write_audit_fixture(GuestHost/fixture/GuestHostSuite.cmake
     "add_test(NAME fixture COMMAND fixture)")
+uml_write_audit_fixture(Deckarium/fixture/DeckariumSuite.cmake
+    "add_test(NAME fixture COMMAND fixture)")
 uml_write_audit_fixture(Andarium/fixture/AndariumCommented.cmake
     "# add_test(NAME fixture COMMAND fixture)")
 uml_write_audit_fixture(Andarium/fixture/AndariumOwner.cmake
@@ -400,6 +411,7 @@ uml_write_audit_fixture(GuestHost/fixture/GuestHostDefinition.cmake
 list(APPEND REJECTED
     "AndariumSuite\\.cmake: raw add_test bypasses"
     "GuestHostSuite\\.cmake: raw add_test bypasses"
+    "DeckariumSuite\\.cmake: raw add_test bypasses"
     "AndariumOwner\\.cmake: compiles ${FIXTURE_TREE}/fixture/andarium_owned\\.cpp"
     "GuestHostOwner\\.cmake: compiles ${FIXTURE_TREE}/fixture/guesthost_owned\\.cpp"
     "AndariumDefinition\\.cmake: a compile definition names"
@@ -482,13 +494,15 @@ uml_write_audit_fixture(tools/fixture/cd_in_python.py
 uml_write_audit_fixture(Andarium/fixture/andarium_cd.sh "cd \"\$work\"")
 uml_write_audit_fixture(GuestHost/fixture/guesthost_cd.sh
     "(cd \"\$source\" && make)")
+uml_write_audit_fixture(Deckarium/fixture/deckarium_cd.sh "cd \"\$work\"")
 uml_write_audit_fixture(Andarium/fixture/andarium_cleared_cd.sh
     "root=\$(CDPATH= cd -- \"\$root\" && pwd -P)")
 uml_write_audit_fixture(GuestHost/fixture/guesthost_absolute_cd.sh
     "cd /usr/src/ltp")
 list(APPEND REJECTED
     "andarium_cd\\.sh:2: cd \".work\" needs CDPATH= cd --"
-    "guesthost_cd\\.sh:2: cd \".source\" needs CDPATH= cd --")
+    "guesthost_cd\\.sh:2: cd \".source\" needs CDPATH= cd --"
+    "deckarium_cd\\.sh:2: cd \".work\" needs CDPATH= cd --")
 list(APPEND ACCEPTED
     "andarium_cleared_cd\\.sh:"
     "guesthost_absolute_cd\\.sh:")

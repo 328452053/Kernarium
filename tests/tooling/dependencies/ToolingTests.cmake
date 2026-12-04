@@ -60,6 +60,28 @@ uml_add_tooling_test(
     LABELS dependency
     TIMEOUT 120)
 
+# A builder compiles the tree its verification accepted, not a working
+# directory with edits Git status cannot see.
+uml_add_tooling_test(
+    NAME dependency-stage-source-tree
+    COMMAND ${PROJECT_SOURCE_DIR}/tests/tooling/dependencies/test_stage_source_tree.sh
+    LABELS dependency
+    TIMEOUT 120)
+
+uml_add_tooling_test(
+    NAME dependency-ios-x86-builder
+    COMMAND ${PROJECT_SOURCE_DIR}/tests/tooling/dependencies/test_build_ios_x86.sh
+    LABELS dependency
+    TIMEOUT 300)
+set_tests_properties(dependency-ios-x86-builder PROPERTIES
+    SKIP_RETURN_CODE 77)
+
+uml_add_tooling_test(
+    NAME dependency-ios-x86-prefix-verifier
+    COMMAND ${PROJECT_SOURCE_DIR}/tests/tooling/dependencies/test_verify_ios_x86_prefix.sh
+    LABELS dependency
+    TIMEOUT 120)
+
 uml_add_tooling_test(
     NAME dependency-kernel-host-tools-prefix-verifier
     COMMAND ${PROJECT_SOURCE_DIR}/tests/tooling/dependencies/test_verify_kernel_host_tools_prefix.sh

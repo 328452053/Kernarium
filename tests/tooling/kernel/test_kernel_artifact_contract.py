@@ -214,7 +214,7 @@ SHT_SYMTAB = 2
 PROGRAM_HEADERS = (64, 120, 176)
 
 
-def kernel_elf(imports: list[str]) -> bytearray:
+def kernel_elf(imports: list[str], *, with_btf: bool = False) -> bytearray:
     """Return an AArch64 ET_DYN kernel image that imports these names.
 
     Its loads align to the 16 KiB Darwin host page.
@@ -229,15 +229,20 @@ def kernel_elf(imports: list[str]) -> bytearray:
         symbols += struct.pack("<IBBHQQ", len(names), 0x10, 0, section, 0, 0)
         names += name.encode("ascii") + b"\0"
     section_names = b"\0.symtab\0.strtab\0.shstrtab\0"
+    btf_name = len(section_names)
+    if with_btf:
+        section_names += b".BTF\0"
     symtab = 64 + 56 * len(PROGRAM_HEADERS)
     strtab = symtab + len(symbols)
     shstrtab = strtab + len(names)
     section_table = shstrtab + len(section_names)
-    image = bytearray(section_table + 64 * 4)
+    section_count = 5 if with_btf else 4
+    btf_offset = section_table + 64 * section_count
+    image = bytearray(btf_offset + int(with_btf))
     image[:7] = b"\x7fELF\x02\x01\x01"
     struct.pack_into(
         "<HHIQQQIHHHHHH", image, 16,
-        3, 183, 1, 0, 64, section_table, 0, 64, 56, len(PROGRAM_HEADERS), 64, 4, 3,
+        3, 183, 1, 0, 64, section_table, 0, 64, 56, len(PROGRAM_HEADERS), 64, section_count, 3,
     )
     for offset, (kind, flags, address, size, alignment) in zip(
         PROGRAM_HEADERS,
@@ -264,6 +269,9 @@ def kernel_elf(imports: list[str]) -> bytearray:
             "<IIQQQQIIQQ", image, section_table + 64 * index,
             name, kind, 0, 0, offset, size, link, 0, 1, entry_size,
         )
+    if with_btf:
+        struct.pack_into("<IIQQQQIIQQ", image, section_table + 64 * 4,
+                         btf_name, 1, 2, 0, btf_offset, 1, 0, 0, 1, 0)
     return image
 
 

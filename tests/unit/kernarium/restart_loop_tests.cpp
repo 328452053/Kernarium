@@ -5,12 +5,14 @@
  * stop flag, the hold on the next boot, the loop guard (the early window and
  * the boots that never finished) and the runtime's restart events.
  */
+#include "KernariumPortForwardGate.hpp"
 #include "KernariumRestartLoop.hpp"
 #include "named_tests.hpp"
 #include "require.hpp"
 #include "watchdog.hpp"
 
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -80,6 +82,7 @@ public:
     bool runWaitsForBooted {};
     /* Runs after the call is recorded; a test uses it to act at a moment. */
     std::function<void(FakeMachine&, const std::string&)> onCall;
+    std::function<void(bool)> onRunAttempt;
 
     [[nodiscard]] std::vector<std::string> calls() const
     {
@@ -118,6 +121,12 @@ public:
         restarts_ = restarts;
         entered_.store(false);
         return static_cast<int>(restarts) != failStart;
+    }
+
+    void setRunAttemptActive(bool active) override
+    {
+        if (onRunAttempt)
+            onRunAttempt(active);
     }
 
     int enter() override
@@ -331,6 +340,68 @@ void aRefusedHandBackIsRetriedThreeTimesFiveHundredMillisecondsApart()
     require(contains(hopeless.said(),
                 "unable to boot the restarted guest: -4"),
             "the refusal was not reported");
+}
+
+void aHandBackRetryReassertsForwardEligibility()
+{
+    enum class Restart { normal, recovery, paused };
+    for (const auto restarted : {Restart::normal, Restart::recovery, Restart::paused}) {
+        FakeMachine machine;
+        machine.script = {restarts(restarted == Restart::recovery ? "recovery" : ""),
+                          powersOff()};
+        machine.refusals = 1;
+        kernarium::PortForwardGate gate;
+        bool recovery = false;
+        bool listening = false;
+        const auto publish = [&](bool open, bool) {
+            listening = open;
+            return 0;
+        };
+        machine.onRunAttempt = [&](bool active) {
+            (void)gate.setBootEligible(active && !recovery, publish);
+        };
+        std::vector<bool> listeningOnEntry;
+        machine.onCall = [&](FakeMachine&, const std::string& call) {
+            if (call == "start 1")
+                recovery = restarted == Restart::recovery;
+            if (call == "pause 500") {
+                require(!listening, "forwards stayed open between run attempts");
+                if (restarted == Restart::paused)
+                    (void)gate.pause(publish);
+            }
+            if (call == "enter")
+                listeningOnEntry.push_back(listening);
+        };
+        require(kernarium::restart::run(machine, quickly) == 0,
+                "a hand-back refusal followed by a successful retry failed");
+        require(machine.count("start 1") == 1U && machine.count("pause 500") == 1U,
+                "the retry must reuse the prepared boot");
+        require((listeningOnEntry == std::vector<bool>{
+                    true, restarted != Restart::recovery, restarted == Restart::normal}),
+                "the hand-back retry did not restore the correct forward gate");
+        require(!listening, "forwards stayed open after the successful retry ended");
+    }
+}
+
+void anUnconfirmedWakeStillReleasesTheLifecycle()
+{
+    Lifecycle lifecycle;
+    lifecycle.quiesce();
+    kernarium::PortForwardGate gate;
+    const auto publish = [](bool, bool) { return 0; };
+    (void)gate.setBootEligible(true, publish);
+    (void)gate.pause(publish);
+
+    int confirmed = 0;
+    kernarium::restart::resumeAfterWake(lifecycle, -ETIMEDOUT, [&](int result) {
+        confirmed = result;
+        gate.resume(result, publish);
+    });
+    require(confirmed == -ETIMEDOUT, "forward confirmation missed the wake failure");
+    require(!gate.open() && gate.waitingForResume(),
+            "an unconfirmed wake allowed forwarding");
+    require(!lifecycle.quiesced() && !lifecycle.held(),
+            "an unconfirmed wake left the application lifecycle held");
 }
 
 void theFirstBootIsNeverRetried()
@@ -914,6 +985,10 @@ const uml::testing::NamedTest tests[] {
         theRestartCommandIsLoggedSanitized},
     {"a-refused-hand-back-is-retried",
         aRefusedHandBackIsRetriedThreeTimesFiveHundredMillisecondsApart},
+    {"a-hand-back-retry-reasserts-forward-eligibility",
+        aHandBackRetryReassertsForwardEligibility},
+    {"an-unconfirmed-wake-still-releases-the-lifecycle",
+        anUnconfirmedWakeStillReleasesTheLifecycle},
     {"the-first-boot-is-never-retried", theFirstBootIsNeverRetried},
     {"a-stop-at-any-step-of-a-restart",
         aStopThatArrivesAtAnyStepOfARestartEndsTheLaunchCleanly},

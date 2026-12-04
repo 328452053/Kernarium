@@ -374,6 +374,8 @@ __attribute__((constructor)) void isolateGuestTimerFromApplicationThreads()
         return @"KRuntime_";
     case KERNARIUM_RUNTIME_GUEST_ANDROID:
         return @"KRuntime_Android_";
+    case KERNARIUM_RUNTIME_GUEST_LINUX_X86_64:
+        return @"KRuntime_X86_64_";
     default:
         return nil;
     }
@@ -498,7 +500,12 @@ __attribute__((constructor)) void isolateGuestTimerFromApplicationThreads()
         api->read_gpu_waiters == nullptr ||
         api->set_audio_cushion == nullptr ||
         api->audio_cushion_command == nullptr ||
-        api->send_stylus == nullptr) {
+        api->send_stylus == nullptr ||
+        api->set_memory_planning_limit == nullptr ||
+        api->set_port_forwards == nullptr ||
+        api->enable_port_forwarding == nullptr ||
+        api->port_forward_states == nullptr ||
+        api->check_port_forwards == nullptr) {
         std::fputs("Kernarium: runtime API validation failed\n", stderr);
         return false;
     }
@@ -872,13 +879,29 @@ const uml::platform::ProcessEntitlementReading& processEntitlements()
 extern "C" kernarium_launch_memory_set
 kernarium_runtime_loader_launch_memory_set(void)
 {
+    return kernarium_runtime_loader_launch_memory_set_for_limit(
+        uml::platform::os_memory_limit_bytes());
+}
+
+extern "C" kernarium_launch_memory_set
+kernarium_runtime_loader_launch_memory_set_for_limit(uint64_t limitBytes)
+{
     namespace budget = uml::runtime::guest_memory;
     static_assert(
         budget::launch_memory_set.application % budget::mebibyte == 0 &&
             budget::launch_memory_set.engine_rest % budget::mebibyte == 0 &&
             budget::launch_memory_set.headroom % budget::mebibyte == 0,
         "the launch set is whole mebibytes");
-    return launchMemorySet(budget::launch_memory_set);
+    /* The x86-64 runtime carries a JIT whose code cache takes a step beyond
+     * the gadget cache's budget under a memory limit. The set an application
+     * takes from here goes into the runtime's boot (the GPU plan) and into the
+     * default and conservative sizes, so it is answered for the runtime the
+     * application has selected, and the application never works the step out
+     * for itself. The Simulator and a Mac state no limit, which has no step. */
+    const bool x86Runtime = api() != nullptr &&
+        selectedFlavor == KERNARIUM_RUNTIME_GUEST_LINUX_X86_64;
+    return launchMemorySet(
+        budget::runtime_launch_memory_set(x86Runtime, limitBytes));
 }
 
 extern "C" kernarium_launch_memory_set
@@ -1132,6 +1155,34 @@ extern "C" void kernarium_runtime_loader_send_stylus(
         runtime->send_stylus(sample);
 }
 
+extern "C" int kernarium_runtime_loader_set_port_forwards(
+    const kernarium_runtime_port_forward* before,
+    const kernarium_runtime_port_forward* after,
+    kernarium_runtime_port_forward_state* detail)
+{
+    const auto* runtime = api();
+    return runtime != nullptr ? runtime->set_port_forwards(before, after, detail) : -ENODEV;
+}
+
+extern "C" int kernarium_runtime_loader_enable_port_forwarding(int enabled)
+{
+    const auto* runtime = api();
+    return runtime != nullptr ? runtime->enable_port_forwarding(enabled) : -ENODEV;
+}
+
+extern "C" int kernarium_runtime_loader_port_forward_states(
+    kernarium_runtime_port_forward_state* states, size_t capacity)
+{
+    const auto* runtime = api();
+    return runtime != nullptr ? runtime->port_forward_states(states, capacity) : -ENODEV;
+}
+
+extern "C" int kernarium_runtime_loader_check_port_forwards(void)
+{
+    const auto* runtime = api();
+    return runtime != nullptr ? runtime->check_port_forwards() : -ENODEV;
+}
+
 extern "C" void kernarium_runtime_loader_send_key(uint16_t code, int pressed)
 {
     const kernarium_runtime_api* runtime = api();
@@ -1351,6 +1402,17 @@ extern "C" int kernarium_runtime_loader_prepare_jit(
     return runtime == nullptr
         ? KERNARIUM_RUNTIME_JIT_UNSUPPORTED
         : runtime->prepare_jit(enable, guestMemoryMiB, guestProcessorCount);
+}
+
+extern "C" void kernarium_runtime_loader_set_memory_planning_limit(uint64_t bytes)
+{
+    if (const auto* runtime = api())
+        runtime->set_memory_planning_limit(bytes);
+}
+
+extern "C" uint64_t kernarium_runtime_loader_live_memory_limit(void)
+{
+    return uml::platform::os_memory_limit_bytes();
 }
 
 extern "C" int kernarium_runtime_loader_jit_matches_prepared(

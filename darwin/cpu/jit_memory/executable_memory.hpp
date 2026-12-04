@@ -66,7 +66,8 @@ void set_writable(bool writable);
 [[nodiscard]] void *writable_alias(void *executable) noexcept;
 
 /* Makes size bytes of instructions written at code visible to instruction
- * fetch. Call it after closing the write window.
+ * fetch. Call it once they are written, with the write window open or closed:
+ * the publication is the same either way, and a region has no window.
  */
 void invalidate_instruction_cache(void *code, std::size_t size);
 

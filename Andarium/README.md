@@ -152,7 +152,9 @@ actions, two gates run:
   banner), Magisk root files, AOT framework (`--aot`), and Acknowledgements
   digest (`--acknowledgements`) match the archived commit and staged/packaged
   outputs; unsigned proofs and dirty inputs fail, and pending input changes
-  require an explicit `PENDING_INPUTS_DECISION`.
+  require an explicit `PENDING_INPUTS_DECISION`. The same phase fails an
+  archive that carries FEXCore or the x86-64 gadget engine in any binary
+  (`scripts/check-no-fexcore.py`, `scripts/check-no-x86-engine.py`).
 - [`scripts/check-release-archive.py`](scripts/check-release-archive.py)
   rejects invalid or placeholder X handles, feedback receivers (including RFC
   2606/6761 domains), or update hosts; private host paths or debug maps in
@@ -456,9 +458,21 @@ authorized via `android_adb_public_key`.
   and trigger MediaStore indexing, with `PartialFileSweep` cleaning interrupted
   partials on later boots; transfers stop on backgrounding.
 - **ADB over network.** Off on every launch, never persisted, requires guest
-  USB debugging and iOS Local Network permission. `AdbNetworkBridge` relays up
+  USB debugging; it neither requests nor checks the iOS Local Network
+  permission (its listener is a plain socket). `AdbNetworkBridge` relays up
   to 8 raw IPv4 TCP 5555 connections (including `127.0.0.1`, not `::1`) to
   fresh vsock streams while foregrounded; guest `adbd` handles authentication.
+- **Port forwarding.** Settings > Developer > Port forwarding keeps up to 16
+  forwards from a TCP, UDP or TCP and UDP port on this device to a port in
+  Android, each optionally open to other devices. The guest record's
+  `portForwards` and `portForwardingOn` (the switch for all) hold them, and
+  `AppModel+PortForwarding` saves only what the runtime reports applied. A
+  runtime carries the feature by supplying `RuntimeDriver.portForwarding`
+  (`PortForwardingSource`); without it Settings has no entry. `LiveRuntime`
+  supplies `LivePortForwarding` over runtime API 63, which keeps the runtime's
+  list the guest's forwards. The Simulator preview and Debug tests play
+  `ScriptedPortForwarding` instead. UDP replies to other devices need Local
+  Network.
 - **Privacy.** Required-reason APIs added by these operations are DiskSpace
   (`E174.1`) and FileTimestamp (`3B52.1` on import, `C617.1` on export).
 
@@ -486,13 +500,23 @@ embedded) and their digest is verified at archive time.
 
 ## Languages
 
-Supported in English, Simplified Chinese, Traditional Chinese (Taiwan) and
-Japanese via String Catalogs (`Localization/`, `AndariumCore`, and conditional
-`JIT`, `Feedback`, `FollowX` tables excluded when their feature is absent).
-Terminology rules: "virtual machine" = 虚拟机 / 虛擬機器 / 仮想マシン;
-Simplified Chinese uses 存储空间 for guest storage (keeping Apple's 储存空间
-for iOS Settings), uses 你, omits spaces around Latin text, and keeps spaces
-before numeric units; logs, bug reports and technical identifiers stay English.
+Supported in English, Simplified Chinese, Traditional Chinese (Taiwan),
+Japanese and Spanish (Spain) via String Catalogs (`Localization/`,
+`AndariumCore`, and conditional `JIT`, `Feedback`, `FollowX` tables excluded
+when their feature is absent). The language set belongs to the application:
+`scripts/localization.py` holds Andarium's catalogs and project to these five
+(a sixth language, or a catalog the script does not list, fails the check), and
+another application's catalogs keep their own; the shared GuestHostCore catalog
+follows Andarium's five.
+Terminology rules: "virtual machine" = 虚拟机 / 虛擬機器 / 仮想マシン /
+máquina virtual; Simplified Chinese uses 存储空间 for guest storage (keeping
+Apple's 储存空间 for iOS Settings), uses 你, omits spaces around Latin text, and
+keeps spaces before numeric units; Spanish uses the informal tú and says ordenador
+and instantánea (snapshot); Apple's capability names (Increased Memory Limit,
+Extended Virtual Addressing), the unit "dpi" and the label "Root" stay English
+in every language (`required` in `Localization/english-only.json`; the check
+fails a value that translates them, or holds one only inside a longer word);
+logs, bug reports and technical identifiers stay English.
 Cards/alerts pass `String.keepingTogether` (`LineBreaksTests`).
 
 Validation gate: `scripts/localization.py check` and, after building `Andarium`

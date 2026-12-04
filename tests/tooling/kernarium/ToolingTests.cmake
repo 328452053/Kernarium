@@ -70,10 +70,9 @@ uml_add_tooling_test(
     TIMEOUT 30)
 
 # `watch` keeps the host serving: it adopts a serving host and replaces one that
-# is shown to be dead, and where it cannot tell (a heartbeat it cannot read, an
-# approval the device may have asked for, what is left of the old host) it
-# replaces nothing and ends with a status of its own. The tests run the real
-# script and its supervisor against fake `xcrun`, `xcodebuild` and
+# is shown to be dead. It waits for a serving host after an approval failure
+# and ends if it cannot observe the host or establish that it is gone.
+# The tests run the script and its supervisor against fake `xcrun`, `xcodebuild` and
 # `caffeinate` executables in a scratch folder.
 #
 # Both are pinned by real waits, so each file runs as several shards that CTest

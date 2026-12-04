@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#include "arm64_jit_budget_fixture.hpp"
 #include "cpu/arm64/jit/jit_cache.hpp"
 #include "cpu/arm64/jit/jit_cache_geometry.hpp"
 #include "cpu/arm64/jit/jit_arena.hpp"
@@ -31,6 +32,7 @@ constexpr std::size_t mib = std::size_t{1024} * 1024U;
 constexpr std::size_t gib = mib * 1024U;
 
 using uml::testing::require;
+using uml::testing::jit_budget_for_aot_fixture;
 
 void geometry_respects_every_supported_executor_count()
 {
@@ -692,8 +694,9 @@ void the_v2_geometry_keeps_the_total_and_leaves_the_legacy_geometry_alone()
 	/* The legacy geometry of a budget is what it was: the v2 geometry is its
 	 * own function of it, and the derivation changed nothing. */
 	{
+		const auto total = jit_budget_for_aot_fixture(2U * gib, 8);
 		const auto pinned = arm64::derive_jit_cache_geometry(
-			2U * gib, 8, 256U * mib);
+			total, 8, 256U * mib);
 		require(pinned.arena_bytes == 175744U * 1024U &&
 				pinned.block_links == 449904U,
 			"the legacy geometry of 2 GiB over 8 executors changed");
@@ -849,7 +852,8 @@ void the_budgets_that_fund_v2_are_pinned_in_bytes()
 			      sizeof(v2::MemSite) == 24U,
 		      "the pinned budgets depend on these sizes");
 	const auto funded = [](std::size_t total) {
-		const auto legacy = arm64::derive_jit_cache_geometry(total, 1, 256U * mib);
+		const auto legacy = arm64::derive_jit_cache_geometry(
+			jit_budget_for_aot_fixture(total, 1), 1, 256U * mib);
 		return legacy.valid() &&
 		       arm64::rebalance_jit_cache_geometry_for_v2(legacy).valid();
 	};
@@ -1009,8 +1013,10 @@ void the_phone_geometry_is_pinned_per_executor_count()
 	}};
 	for (const auto *table : {&whole, &per_count}) {
 		for (const auto &row : *table) {
-			const auto legacy = arm64::derive_jit_cache_geometry(
+			const auto total = jit_budget_for_aot_fixture(
 				row.total_mib * mib, row.executors);
+			const auto legacy = arm64::derive_jit_cache_geometry(
+				total, row.executors);
 			require(legacy.total_bytes() == row.legacy_total &&
 					legacy.executable_bytes() == row.legacy_executable,
 				"the legacy geometry of a phone budget moved");

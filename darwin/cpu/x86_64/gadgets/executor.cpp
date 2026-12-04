@@ -10,6 +10,7 @@
 #include "cpu/x86_64/code_page_registry.hpp"
 #include "cpu/x86_64/registration_memo.hpp"
 
+#include "guest_sampler.hpp"
 #include "native_entry.hpp"
 #include "native_symbols.hpp"
 #include "program_cache_index.hpp"
@@ -2296,6 +2297,8 @@ struct Executor::Storage final {
 		/* The cache let go of its address spaces before the executor
 		 * stops being one a reclaimer waits for. */
 		release_announcement(announcement);
+		if (sampling != nullptr)
+			diagnostics::guest_sampling_unregister(*sampling);
 	}
 	Storage(const Storage &) = delete;
 	Storage &operator=(const Storage &) = delete;
@@ -2324,10 +2327,17 @@ struct Executor::Storage final {
 	bool cache_ready{};
 	unsigned checked{};
 	std::vector<std::uintptr_t> checked_stream;
+	/* Null unless DARWIN_UML_X86_GUEST_SAMPLES is set (guest_sampler.hpp).
+	 * The runs it publishes, innermost last, live here for the length of
+	 * their native-run brackets. */
+	diagnostics::GuestSamplingSlot *sampling{};
+	std::array<diagnostics::SampledRun, 4> sampled_runs{};
+	std::size_t sampled_depth{};
 };
 
 Executor::Executor() : storage_{std::make_unique<Storage>()}
 {
+	storage_->sampling = diagnostics::guest_sampling_register();
 	storage_->programs.set_write_translations(storage_->entries.data());
 	storage_->registries.participant.write_translations =
 		storage_->entries.data();
@@ -2501,16 +2511,35 @@ CodePageRegistry *Executor::code_page_registry() const noexcept
 	return storage_->registries.current.get();
 }
 
-void Executor::enter_engine() noexcept
+void Executor::enter_engine(const NativeExecutionContext *context,
+	const CpuState *cpu) noexcept
 {
 	storage_->registries.participant.engine_epoch.fetch_add(
 		1, std::memory_order_seq_cst);
+	if (storage_->sampling != nullptr) [[unlikely]] {
+		auto &storage = *storage_;
+		if (storage.sampled_depth < storage.sampled_runs.size()) {
+			auto &run = storage.sampled_runs[storage.sampled_depth];
+			run = {context, cpu, storage.generation};
+			diagnostics::guest_sampling_enter(*storage.sampling, run);
+		}
+		++storage.sampled_depth;
+	}
 }
 
 void Executor::leave_engine() noexcept
 {
 	storage_->registries.participant.engine_epoch.fetch_add(
 		1, std::memory_order_release);
+	if (storage_->sampling != nullptr) [[unlikely]] {
+		auto &storage = *storage_;
+		if (storage.sampled_depth != 0)
+			--storage.sampled_depth;
+		const auto held = std::min(
+			storage.sampled_depth, storage.sampled_runs.size());
+		diagnostics::guest_sampling_leave(*storage.sampling,
+			held != 0 ? &storage.sampled_runs[held - 1] : nullptr);
+	}
 }
 
 void Executor::check_exceptions(unsigned checked) noexcept
@@ -2652,9 +2681,19 @@ ProgramSelection Executor::select_program(
 		};
 	}
 
+	/* What the guest sampler learns of each translation: its pages' content
+	 * and the bytes the translation covers. */
+	const auto note_translation = [&](const Program &program) noexcept {
+		if (storage_->sampling != nullptr) [[unlikely]]
+			diagnostics::guest_sampling_translated(
+				{storage_->generation, program.address(),
+					program.byte_count()},
+				memory, storage_->execution_context);
+	};
 	const auto use_transient = [&]() noexcept {
 		storage_->programs.cancel_selection();
 		storage_->transient_program.emplace(std::move(built.program));
+		note_translation(*storage_->transient_program);
 		return ProgramSelection{
 			.status = BuildStatus::built,
 			.program = &*storage_->transient_program,
@@ -2710,6 +2749,7 @@ ProgramSelection Executor::select_program(
 			return use_transient();
 		if (!hold.settled())
 			++storage_->diagnostics.unheld_runnable;
+		note_translation(*stored);
 		return {
 			.status = BuildStatus::built,
 			.program = stored,

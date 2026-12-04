@@ -94,6 +94,9 @@ final class LiveRuntime: RuntimeDriver {
     /// The effects of the pause, on the one serial queue of the runtime calls
     /// that wait: a stop is delivered on it too.
     let pauseEffects: LivePauseEffects
+    /// Port forwarding on this runtime: the runtime's calls and state reads,
+    /// with the return check on the pause's own queue.
+    let livePortForwarding: LivePortForwarding
     /// What the policy reads of the run and of the person's choice, which it
     /// is made before this exists.
     private let mediaSettings: LiveMediaSettings
@@ -412,6 +415,7 @@ final class LiveRuntime: RuntimeDriver {
         let bound = GuestGPUHoldBound()
         let effects = LivePauseEffects(bound: bound)
         pauseEffects = effects
+        livePortForwarding = LivePortForwarding(effects: effects.queue)
         let settings = LiveMediaSettings()
         mediaSettings = settings
         let background = LiveBackground()
@@ -832,6 +836,9 @@ final class LiveRuntime: RuntimeDriver {
             end(startFailure: "the runtime could not be loaded")
             return
         }
+        // The runtime is loaded and has no network yet: it holds the forwards
+        // the start handed over before the network is made.
+        livePortForwarding.runtimeLoaded()
         // The runtime refuses a size this host does not admit, and the
         // settings never offer one, so this is a safety net: say why rather
         // than end on the runtime's bare result.
@@ -1312,6 +1319,8 @@ final class LiveRuntime: RuntimeDriver {
     var rootApkURL: URL? { rootRelease?.apkURL(in: storage.releaseDirectory) }
 
     var guestShell: (any GuestShell)? { AdbGuestShell(operations: operations) }
+
+    var portForwarding: (any PortForwardingSource)? { livePortForwarding }
 
     /// The records of this process's runs, where the runtime writes them.
     private lazy var runRecord: RunRecord? = {

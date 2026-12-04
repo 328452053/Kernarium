@@ -126,14 +126,17 @@ elseif(UML_AOT_IMAGE OR UML_AOT_ARTIFACT)
         set(UML_AOT_SOURCE artifact)
         set(UML_AOT_ARTIFACT_DIR "${UML_AOT_ARTIFACT}")
     endif()
-elseif(UML_TARGET_MACOS OR UML_KERNEL_PRODUCT STREQUAL "android-17")
+elseif((UML_TARGET_MACOS AND
+        (UML_BUILD_KERNEL_RUNNER OR UML_BUILD_UNIT_TESTS OR UML_AOT_MODE STREQUAL "ON")) OR
+       UML_KERNEL_PRODUCT STREQUAL "android-17")
     # The accepted artifact: the descriptor names the release it was built
     # from, and it is installed beside the accepted release. An iOS runtime
     # of the Linux product has no Android library to rewrite and takes none.
     # An iOS device runtime, the one an archive of Andarium's Release
     # configuration embeds, takes it only when the descriptor says so
     # (LINEAGE24_ACCEPTED_AOT_ARCHIVES); macOS and the Simulator take every
-    # accepted artifact (cmake/UmlAotArchives.cmake).
+    # accepted artifact (cmake/UmlAotArchives.cmake). The neutral macOS
+    # static package has no kernel entry and no AOT framework to embed.
     include(UmlAotArchives)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
         "${PROJECT_SOURCE_DIR}/android/lineage-24/metadata/accepted-aot.env"
@@ -796,7 +799,7 @@ if(TARGET uml_x86_64_gadgets)
         $<TARGET_OBJECTS:uml_x86_64_target>
         $<TARGET_OBJECTS:uml_x86_64_gadgets>)
 endif()
-# The x86-64 product's runtime seam dispatches to the macOS-only x86-64 JIT;
+# The x86-64 product's runtime seam dispatches to the x86-64 JIT;
 # the executable-memory owner it allocates through is already above.
 if(UML_X86_64_JIT_RUNTIME)
     target_link_libraries(uml_cpu_engine_objects INTERFACE

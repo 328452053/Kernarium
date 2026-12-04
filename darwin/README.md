@@ -42,7 +42,10 @@ separate x86_64-userspace kernel (`cmake --preset macos-x86_64`, defaulting to
 `cgroup.memory=nokmem`), and the Android composition, all with 4 KiB guest
 pages. Launcher `mem=` and `ncpus=` defaults live in `app/macos` (`ncpus=`
 follows the [applications' vCPU limit](../docs/architecture.md#memory-and-executable-code));
-explicit kernel arguments override them.
+explicit kernel arguments override them. The same x86_64 slice is the iOS
+device and Simulator `KRuntime_X86_64_6_18_4K` runtime, which runs the gadget
+engine and, on the device alone, the x86-64 JIT
+([Kernarium](../Kernarium/README.md#runtimes-and-runs)).
 
 Each macOS executable embeds an `Info.plist` (`app/macos/Info.plist.in`) naming
 its bundle identifier for the [Metal shader cache](../docs/graphics.md#metal-shader-cache).
@@ -111,6 +114,10 @@ maintained libslirp series ([`../dependencies/README.md`](../dependencies/README
   the guest NIC, filesystem socket paths clean up on exit, guest MAC is
   configurable (`--net-mac`, `uml_slirp_net_set_mac`) and reflected in
   ARP/DHCP/DNS, and transmits into a full ring wait briefly (`provider.hpp`).
+  Android app forwards are reconciled by the SLiRP worker and gated by the
+  guest lifecycle. Closing the gate for a pause keeps accepted TCP flows.
+  The macOS Android launcher can submit a loopback TCP forward after boot
+  with `--app-net-forward`.
 - **DNS and path changes:** the provider answers guest DNS via the host system
   resolver with SLiRP's DNS proxy off (avoiding Local Network prompts for
   router queries; negative lookups return `SERVFAIL` while the host has no
