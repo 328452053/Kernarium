@@ -2282,7 +2282,7 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Andarium incluye código máquina traducido a partir de las bibliotecas del sistema Android que ejecuta, para que se carguen y funcionen más rápido. El código traducido deriva de las bibliotecas originales y conserva sus licencias: Apache License 2.0 para Android Open Source Project y LineageOS, y BSD, MIT, zlib y otras licencias de las bibliotecas incluidas. Consulta todos los avisos aplicables en Bibliotecas del sistema traducidas."
+            "value" : "Andarium incluye código máquina traducido a partir de las bibliotecas del sistema Android que ejecuta, para que se inicien y funcionen más rápido. El código traducido deriva de las bibliotecas originales y permanece bajo sus licencias: Apache License 2.0 para Android Open Source Project y LineageOS, y las licencias BSD, MIT, zlib y otras de las bibliotecas que incluyen. Todos los avisos que se aplican a una biblioteca traducida figuran en Bibliotecas del sistema traducidas."
           }
         },
         "ja" : {

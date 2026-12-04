@@ -341,7 +341,7 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Android tiene menos memoria e iOS puede cerrar Andarium más a menudo. Una cuenta de Apple gratuita basta."
+            "value" : "Android tiene menos memoria e iOS puede cerrar Andarium más a menudo. Se conserva con una cuenta gratuita."
           }
         },
         "ja" : {
@@ -2107,7 +2107,7 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Esta máquina virtual se creó con una versión anterior y esta versión no puede iniciarla. Bórrala para configurar una nueva o cópiala antes con la app Archivos."
+            "value" : "Esta máquina virtual se creó con una versión anterior y esta versión no puede iniciarla. Bórrala para configurar una nueva o cópiala antes a otro lugar con la app Archivos."
           }
         },
         "ja" : {

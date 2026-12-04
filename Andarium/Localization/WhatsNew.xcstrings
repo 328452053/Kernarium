@@ -1573,7 +1573,7 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "En un iPhone o iPad con ProMotion, Android puede funcionar a 120 Hz para ofrecer más fluidez a costa de un mayor consumo de batería. Está desactivado hasta que lo actives en Inicio › Rendimiento."
+            "value" : "En un iPhone o iPad con ProMotion, Android puede funcionar a 120 Hz para ofrecer más fluidez a costa de un mayor consumo de batería. Esta función está desactivada hasta que la actives en Inicio › Rendimiento."
           }
         },
         "ja" : {
@@ -1979,7 +1979,7 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Comparte la ubicación de este dispositivo con la máquina virtual. Está desactivada de forma predeterminada. Puedes activarla en Inicio › Funciones."
+            "value" : "Comparte la ubicación de este dispositivo con la máquina virtual. Esta función está desactivada hasta que la actives en Inicio › Funciones."
           }
         },
         "ja" : {
@@ -2211,7 +2211,7 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Usa las cámaras de este dispositivo en la máquina virtual. Está desactivada hasta que la actives en Inicio › Funciones."
+            "value" : "Usa las cámaras de este dispositivo en la máquina virtual. Esta función está desactivada hasta que la actives en Inicio › Funciones."
           }
         },
         "ja" : {
