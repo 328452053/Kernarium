@@ -15,11 +15,11 @@ option independently of other drivers’ BVH needs.
 ---
  meson.build                                   | 15 +++++++-
  meson.options                                 |  7 ++++
- .../lavapipe/lvp_acceleration_structure.c     | 26 +++++++++++++
+ .../lavapipe/lvp_acceleration_structure.c     | 21 ++++++++++
  src/gallium/frontends/lavapipe/lvp_device.c   | 38 +++++++++++--------
  src/gallium/frontends/lavapipe/lvp_formats.c  |  2 +
  src/gallium/frontends/lavapipe/meson.build    |  4 ++
- 6 files changed, 74 insertions(+), 18 deletions(-)
+ 6 files changed, 69 insertions(+), 18 deletions(-)
 
 diff --git a/meson.build b/meson.build
 index 6c01167c4ec5ccc9ba0975e0f898bcab3eac8348..dac59dd9754efe7f16daa15148ae341e32bcc6d4 100644
@@ -74,7 +74,7 @@ index e5bed502e346a8ffcd3d20b90cadb223e792a43f..dc0f03cc75d1e6b022e56ae185a12217
  # On those systems, zink with Turnip should be used instead.
  # WSL is only supported for the replay tool.
 diff --git a/src/gallium/frontends/lavapipe/lvp_acceleration_structure.c b/src/gallium/frontends/lavapipe/lvp_acceleration_structure.c
-index cde55b0e107dbc442a3f73c2d5aada2c1c46f833..1edf2d50f53db847cf0633a0fbdb837ce1bf308c 100644
+index cde55b0e107dbc442a3f73c2d5aada2c1c46f833..3edf257a7c8ad17652874a035afbca6ce52e9c0f 100644
 --- a/src/gallium/frontends/lavapipe/lvp_acceleration_structure.c
 +++ b/src/gallium/frontends/lavapipe/lvp_acceleration_structure.c
 @@ -7,6 +7,7 @@
@@ -85,7 +85,7 @@ index cde55b0e107dbc442a3f73c2d5aada2c1c46f833..1edf2d50f53db847cf0633a0fbdb837c
  #include "bvh/vk_bvh_defines.h"
  
  static uint32_t
-@@ -643,3 +644,28 @@ lvp_CmdBuildAccelerationStructuresKHR(VkCommandBuffer commandBuffer, uint32_t in
+@@ -643,3 +644,23 @@ lvp_CmdBuildAccelerationStructuresKHR(VkCommandBuffer commandBuffer, uint32_t in
  
     lvp_enqueue_restore_state(commandBuffer);
  }
@@ -98,11 +98,6 @@ index cde55b0e107dbc442a3f73c2d5aada2c1c46f833..1edf2d50f53db847cf0633a0fbdb837c
 +lvp_device_init_accel_struct_state(struct lvp_device *device)
 +{
 +   return VK_SUCCESS;
-+}
-+
-+void
-+lvp_device_finish_accel_struct_state(struct lvp_device *device)
-+{
 +}
 +
 +void
