@@ -3,6 +3,24 @@
   "strings" : {
     "%lld vCPUs" : {
       "localizations" : {
+        "es" : {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld vCPU"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld vCPU"
+                }
+              }
+            }
+          }
+        },
         "en" : {
           "variations" : {
             "plural" : {
@@ -84,6 +102,12 @@
     },
     "Above %@, games may run out of graphics memory." : {
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Por encima de %@, los juegos pueden quedarse sin memoria gráfica."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -107,6 +131,12 @@
     "Andarium crashed" : {
       "comment" : "Title of Home's card after Andarium itself crashed while Android was running.",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Andarium se cerró inesperadamente"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -130,6 +160,12 @@
     "Andarium ended while Android was running." : {
       "comment" : "Home's card after Andarium ended while Android was running, with no known cause.",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Andarium se cerró mientras Android estaba en ejecución."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -153,6 +189,12 @@
     "Andarium stopped on an error of its own while Android was running." : {
       "comment" : "Home's card after Andarium itself crashed while Android was running.",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Andarium se detuvo debido a un error propio mientras Android estaba en ejecución."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -176,6 +218,12 @@
     "Andarium stopped unexpectedly" : {
       "comment" : "Title of Home's card after Andarium ended while Android was running, with no known cause.",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Andarium se cerró inesperadamente"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -198,6 +246,12 @@
     },
     "Android can’t install an app from a single .apk file of %@ or more." : {
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Android no puede instalar una aplicación de un solo archivo .apk de %@ o más."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -220,6 +274,12 @@
     },
     "Android can’t install an app with a part of %@ or more." : {
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Android no puede instalar una aplicación con una parte de %@ o más."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -243,6 +303,12 @@
     "Android could not resume" : {
       "comment" : "Title of Home's card after a start that could not bring back the memory Android saved when it was paused.",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo reanudar Android"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -266,6 +332,12 @@
     "Android gets less memory, and iOS may close Andarium more often. A free Apple Account can keep this capability." : {
       "comment" : "The text of Home's notice that this copy of Andarium was installed without Increased Memory Limit. \"this capability\" is the capability named in the title.",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Android dispone de menos memoria e iOS puede cerrar Andarium con más frecuencia. Puedes conservar esta capacidad con una cuenta de Apple gratuita."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -289,6 +361,12 @@
     "Android kept to the safe area" : {
       "comment" : "Title of the session notice: Android did not take the whole screen of the device and kept to the area the system keeps safe. Android is the virtual machine's system.",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Android se mantuvo dentro del área segura"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -312,6 +390,12 @@
     "Android may be partly covered" : {
       "comment" : "Title of the session notice for the option that extends Android to the bottom of the screen: Android could not be told where the screen's corners and the bar at the bottom are, so some of its content may sit under them. Android is the virtual machine's system.",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Android puede estar parcialmente cubierto"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -334,6 +418,12 @@
     },
     "Android needs %@ free and has %@. Free some up in Android, or add storage with Resize." : {
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Android necesita %@ de espacio libre y tiene %@ disponibles. Libera espacio en Android o amplía el almacenamiento con Cambiar tamaño."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -356,6 +446,12 @@
     },
     "Android ran out of graphics memory" : {
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Android se quedó sin memoria gráfica"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -379,6 +475,12 @@
     "Android stopped" : {
       "comment" : "Title of Home's card after Android's kernel ended the session by itself, or after a stop with no known cause.",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Android se detuvo"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -402,6 +504,12 @@
     "Android stopped on a kernel error." : {
       "comment" : "Home's card after Android's kernel stopped on an error of its own.",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Android se detuvo por un error del núcleo."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -425,6 +533,12 @@
     "Android stopped unexpectedly." : {
       "comment" : "Home's card after a stop with no known cause.",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Android se detuvo inesperadamente."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -448,6 +562,12 @@
     "Android stopped with a kernel panic." : {
       "comment" : "Home's card after a kernel panic that left no message.",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Android se detuvo por un fallo crítico del núcleo."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -471,6 +591,12 @@
     "Android stopped with a kernel panic: %@." : {
       "comment" : "Home's card after a kernel panic. The argument is the kernel's own message, in English, which stays as it is.",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Android se detuvo por un fallo crítico del núcleo: %@."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -494,6 +620,12 @@
     "Android used almost all the memory iOS allows. A smaller size is safer." : {
       "comment" : "Home's card after iOS ended Andarium because the memory it used came near the limit.",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Android usó casi toda la memoria que permite iOS. Asignarle menos memoria es más seguro."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -517,6 +649,12 @@
     "Android’s kernel crashed" : {
       "comment" : "Title of Home's card after Android's kernel stopped on an error of its own.",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fallo inesperado del núcleo de Android"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -540,6 +678,12 @@
     "Android’s kernel ended Andarium." : {
       "comment" : "Home's card after Android's kernel ended the session by itself.",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El núcleo de Android cerró Andarium."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -563,6 +707,12 @@
     "Android’s kernel panicked" : {
       "comment" : "Title of Home's card after Android's kernel panicked, the Linux kernel's own fatal error.",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fallo crítico del núcleo de Android"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -586,6 +736,12 @@
     "Android’s memory could not be restored, so it starts again from boot." : {
       "comment" : "Home's card after a start that could not bring back the memory Android saved when it was paused.",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo restaurar la memoria de Android, así que Android volverá a iniciarse."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -609,6 +765,12 @@
     "arm64, %lld KiB pages" : {
       "comment" : "The architecture row of the Info sheet: the CPU architecture, then the size of a memory page, as in arm64, 4 KiB pages.",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "arm64, páginas de %lld KiB"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -631,6 +793,12 @@
     },
     "Dismiss" : {
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cerrar"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -677,6 +845,12 @@
     "Found in Settings while the virtual machine runs" : {
       "comment" : "Where a feature is found: in the Settings sheet that opens while the virtual machine runs.",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Disponible en Configuración mientras se ejecuta la máquina virtual"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -699,6 +873,12 @@
     },
     "Frame rate lowered while this device is hot" : {
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se redujo la frecuencia de fotogramas por la temperatura del dispositivo"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -722,6 +902,12 @@
     "How to fix" : {
       "comment" : "The button of Home's notice about a missing capability; it opens the project's notes on sideloading.",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cómo solucionarlo"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -745,6 +931,12 @@
     "If an app looks broken, swipe it away in Recents and open it again." : {
       "comment" : "Recents is Android's list of recent apps inside the virtual machine; use the virtual machine's own name for it.",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Si una app se muestra mal, ciérrala desde la vista de apps recientes de Android y vuelve a abrirla."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -765,9 +957,26 @@
         }
       }
     },
-    "Installed without %@" : {
-      "comment" : "The title of Home's notice that this copy of Andarium was installed without one of the two capabilities its memory needs. The argument is Apple's English name of the capability, kept in every language.",
+    "Increased Memory Limit" : {
+      "comment" : "The name of the memory capability as it appears in the visible installation notice.",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "el permiso de memoria ampliada"
+          }
+        }
+      }
+    },
+    "Installed without %@" : {
+      "comment" : "The title of Home's notice that this copy of Andarium was installed without one of the two capabilities its memory needs. The argument is the displayed name of the missing capability.",
+      "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Instalado sin %@"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -791,6 +1000,12 @@
     "iOS ended Andarium" : {
       "comment" : "Title of Home's card after iOS ended Andarium because the memory it used came near the limit.",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "iOS cerró Andarium"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -813,6 +1028,12 @@
     },
     "iOS is likely to close Andarium above %@." : {
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Es probable que iOS cierre Andarium por encima de %@."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -836,6 +1057,12 @@
     "iOS may close Andarium. Lower memory to %@ or less with Edit under Virtual machine." : {
       "comment" : "The argument is the safer size. Edit and Virtual machine are labels on Home.",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "iOS puede cerrar Andarium. Reduce la memoria a %@ o menos en Máquina virtual › Editar."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -859,6 +1086,12 @@
     "it could not start (%@)" : {
       "comment" : "A clause of the line the end screen offers to copy, after \"Virtual machine ended:\". %@ is the reason, in English.",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "no podía empezar (%@)"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -881,6 +1114,12 @@
     },
     "it could not start (this device could not give it %@ of memory)" : {
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "no podía empezar (este dispositivo no podía darle %@ de memoria)"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -904,6 +1143,12 @@
     "It couldn’t take the whole screen this time. Restart Android to try again." : {
       "comment" : "The sentence of the session notice that Android kept to the safe area: the whole-screen option could not be applied in this run.",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esta vez, Android no pudo ocupar toda la pantalla. Reinícialo y vuelve a intentarlo."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -926,6 +1171,12 @@
     },
     "It last ran with a newer Andarium. Install a newer version, or erase the virtual machine to start over." : {
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La última vez, la máquina virtual se ejecutó con una versión más reciente de Andarium. Instala una versión más reciente o borra la máquina virtual para empezar de nuevo."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -949,6 +1200,12 @@
     "it was stopped from the boot screen" : {
       "comment" : "A clause of the line the end screen offers to copy, after \"Virtual machine ended:\".",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "se detuvo de la pantalla de arranque"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -971,6 +1228,12 @@
     },
     "Its data needs a newer Andarium. Erase the virtual machine to start over with this one." : {
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los datos requieren una versión más reciente de Andarium. Borra la máquina virtual para empezar de nuevo con esta versión."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -993,6 +1256,12 @@
     },
     "Its files don’t match this app version. Erase the virtual machine to start over." : {
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los archivos de la máquina virtual no coinciden con esta versión de Andarium. Borra la máquina virtual para empezar de nuevo."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1016,6 +1285,12 @@
     "list.join" : {
       "comment" : "Joins two parts of a spoken list: a comma and a space in English, the language's own comma in Chinese and Japanese.",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@, %2$@"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1044,6 +1319,12 @@
     },
     "Needs an A14 chip or later" : {
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Requiere un chip A14 o posterior"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1090,6 +1371,12 @@
     "Opens the sideloading notes on GitHub." : {
       "comment" : "The VoiceOver hint of the How to fix button.",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abre en GitHub la guía de instalación fuera de la App Store."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1113,6 +1400,12 @@
     "Parts may sit under the corners or the bottom bar. Restart Android to try again." : {
       "comment" : "The sentence of the session notice that Android may be partly covered: Android could not be told the screen's corners and the bar at the bottom in this run.",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Las esquinas o la barra inferior pueden tapar parte de la pantalla de Android. Reinicia Android y vuelve a intentarlo."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1182,6 +1475,12 @@
     "runtime result %lld" : {
       "comment" : "A clause of the line the end screen offers to copy, after \"Virtual machine ended:\". %lld is the number the runtime returned.",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "resultado del entorno de ejecución %lld"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1205,6 +1504,12 @@
     "sentence.join" : {
       "comment" : "Joins two whole sentences: a space in English, none in Chinese and Japanese.",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ %2$@"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1233,6 +1538,12 @@
     },
     "The virtual machine cannot start from %@: its name has a space, comma, colon or quotation mark." : {
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La máquina virtual no puede iniciarse desde %@: el nombre contiene un espacio, una coma, dos puntos o comillas."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1279,6 +1590,12 @@
     "the virtual machine kept restarting" : {
       "comment" : "A clause of the line the end screen offers to copy, after \"Virtual machine ended:\".",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "la máquina virtual se mantuvo reiniciando"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1302,6 +1619,12 @@
     "The virtual machine needs Metal 4, which this %@ doesn’t have." : {
       "comment" : "%@ is the device name: iPhone, iPad or Mac.",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La máquina virtual necesita Metal 4, que este %@ no tiene."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1393,6 +1716,12 @@
     },
     "There is not enough free storage to set up the virtual machine." : {
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No hay suficiente espacio libre para configurar la máquina virtual."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1416,6 +1745,12 @@
     "There isn’t enough free space on this %@ to install this app (%@ needed, %@ available). Free up space in Settings › General › %@ Storage and try again." : {
       "comment" : "The first argument is the device name, the second the size the install needs, the third the size available and the fourth the device name again; the English reads them in another order.",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La instalación requiere %2$@ libres. Este %1$@ tiene %3$@ disponibles. Libera espacio en Ajustes › General › Almacenamiento de %4$@."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1444,6 +1779,12 @@
     },
     "There’s no app in this file. Choose an .apk, .apks, .xapk or .apkm file." : {
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este archivo no contiene una aplicación. Elige un archivo .apk, .apks, .xapk o .apkm."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1466,6 +1807,12 @@
     },
     "This app isn’t made for ARM processors. Choose an ARM version of it." : {
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esta versión de la aplicación no es compatible con procesadores ARM. Elige una versión para ARM."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1488,6 +1835,12 @@
     },
     "This bundle is only for publishing. Choose an .apk, .apks, .xapk or .apkm file." : {
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este paquete solo sirve para publicar la aplicación. Elige un archivo .apk, .apks, .xapk o .apkm."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1510,6 +1863,12 @@
     },
     "This copy of Andarium does not carry a system." : {
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esta copia de Andarium no incluye una imagen del sistema."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1533,6 +1892,12 @@
     "This device has no room for the virtual machine without it. Enabling it needs a paid Apple Developer account." : {
       "comment" : "The text of Home's notice that this copy of Andarium was installed without Extended Virtual Addressing, shown only where the device's address space holds no virtual machine at all. \"it\" is the capability named in the title.",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sin esta capacidad, el dispositivo no puede asignar el espacio de direcciones que necesita la máquina virtual. Para activarla, necesitas una cuenta de pago del Apple Developer Program."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1555,6 +1920,12 @@
     },
     "This file is damaged or encrypted. Download it again or choose another." : {
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este archivo está dañado o cifrado. Descárgalo de nuevo o elige otro."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1577,6 +1948,12 @@
     },
     "This file is damaged or its parts don’t match. Download it again or choose another." : {
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El archivo está dañado o sus componentes no coinciden. Descárgalo de nuevo o elige otro."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1599,6 +1976,12 @@
     },
     "This file is encrypted. Choose one that isn’t." : {
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este archivo está cifrado. Elige uno sin cifrar."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1621,6 +2004,12 @@
     },
     "This isn’t an app. Choose a file that ends in .apk, .apks, .xapk or .apkm." : {
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este archivo no es una aplicación. Elige uno con extensión .apk, .apks, .xapk o .apkm."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1643,6 +2032,12 @@
     },
     "This virtual machine cannot start" : {
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se puede iniciar esta máquina virtual"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1735,6 +2130,12 @@
     "Virtual machine ended: %@" : {
       "comment" : "The line of the report the end screen offers to copy that says why the run ended. %@ is a clause such as \"it was stopped from the boot screen\".",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Máquina virtual terminada: %@"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1758,6 +2159,12 @@
     "Virtual machine ended: %@ after %@" : {
       "comment" : "The same line when the run's length is known. %1$@ is the clause, %2$@ the time the run lasted, such as 3:17.",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Máquina virtual terminada: %@ después de %@"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1826,6 +2233,12 @@
     },
     "Virtual machine memory is high" : {
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La máquina virtual tiene demasiada memoria asignada"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1872,6 +2285,12 @@
     "VRAM" : {
       "comment" : "Graphics memory of the virtual machine (video RAM).",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "VRAM"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1894,6 +2313,12 @@
     },
     "VRAM is graphics memory, separate from the virtual machine’s RAM." : {
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "VRAM es memoria gráfica, separada de la memoria RAM de la máquina virtual."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",

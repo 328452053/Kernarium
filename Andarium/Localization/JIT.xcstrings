@@ -4,6 +4,12 @@
     "Close Andarium, then open it from StikDebug with the universal script." : {
       "comment" : "Under JIT is off on Home: a debugger was attached but JIT could not be prepared. StikDebug is another project's name, and \"universal script\" is the name StikDebug gives its script: keep both in English in every language.",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cierra Andarium y vuelve a abrirlo desde StikDebug con el «universal script»."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -27,6 +33,12 @@
     "JIT is experimental: faster at heavy work, but apps may start more slowly. 32-bit apps run much slower with JIT." : {
       "comment" : "The note beneath the JIT status on Home, in the footer style, shown in every state of the status: JIT is experimental; it is faster at heavy work, but apps may start more slowly with it, and 32-bit apps run much slower with it. JIT is a name and stays as it is.",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "JIT es experimental. Acelera las tareas exigentes, aunque las apps pueden tardar más en abrirse. Las apps de 32 bits funcionan mucho más lento con JIT."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -50,6 +62,12 @@
     "JIT is off" : {
       "comment" : "Home's JIT status: the next start runs without JIT. JIT is a name and stays as it is.",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "JIT está desactivado"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -73,6 +91,12 @@
     "JIT is on" : {
       "comment" : "Home's JIT status: the next start runs on JIT. JIT is a name and stays as it is.",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "JIT está activado"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -96,6 +120,12 @@
     "Opens the JIT notes on GitHub." : {
       "comment" : "VoiceOver hint of Home's JIT status while JIT is off: the row opens the project's wiki page about JIT. JIT and GitHub are names.",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abre las notas JIT en GitHub."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -119,6 +149,12 @@
     "Preparing JIT" : {
       "comment" : "Home's JIT status, and the detail of the system step on the boot screen, while StikDebug prepares JIT. JIT is a name and stays as it is.",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preparación de JIT"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -142,6 +178,12 @@
     "StikDebug did not respond. Try again." : {
       "comment" : "Under JIT is off on Home, after Turn on JIT got no answer from StikDebug in time or StikDebug could not be opened. StikDebug is another project's name and stays as it is.",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "StikDebug no respondió. Inténtalo de nuevo."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -165,6 +207,12 @@
     "The CPU or memory changed. Close Andarium, then open it from StikDebug." : {
       "comment" : "Under JIT is off on Home: the virtual machine's CPU or memory changed after JIT was prepared, and only a new Andarium process can prepare it again. JIT and StikDebug are names and stay as they are.",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cambió la configuración de CPU o memoria. Cierra Andarium y vuelve a abrirlo desde StikDebug."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -188,6 +236,12 @@
     "To use JIT, open Andarium from StikDebug." : {
       "comment" : "Under JIT is off on Home: no debugger is attached. Opening Andarium from StikDebug works whether or not Andarium is already open. JIT and StikDebug are names and stay as they are.",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Para usar JIT, abre Andarium desde StikDebug."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -211,6 +265,12 @@
     "Turn on JIT" : {
       "comment" : "The button under JIT is off on Home that opens StikDebug, which then turns JIT on for Andarium. JIT and StikDebug are names and stay as they are.",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Activar JIT"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -234,6 +294,12 @@
     "Waiting for StikDebug" : {
       "comment" : "Home's JIT status after the person tapped Turn on JIT, while StikDebug is opened and attaches. StikDebug is another project's name and stays as it is.",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esperando a StikDebug"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",

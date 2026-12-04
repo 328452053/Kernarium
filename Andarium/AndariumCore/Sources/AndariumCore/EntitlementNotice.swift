@@ -39,9 +39,10 @@ public enum EntitlementNotice: Equatable, Sendable {
     public var title: String {
         switch self {
         case .increasedMemoryLimit:
-            String(localized: "Installed without \(MemoryCapability.increasedMemoryLimit.name)", bundle: .module)
+            let permission = String(localized: "Increased Memory Limit", bundle: .module)
+            return String(localized: "Installed without \(permission)", bundle: .module)
         case .extendedVirtualAddressing:
-            String(localized: "Installed without \(MemoryCapability.extendedVirtualAddressing.name)", bundle: .module)
+            return String(localized: "Installed without \(MemoryCapability.extendedVirtualAddressing.name)", bundle: .module)
         }
     }
 

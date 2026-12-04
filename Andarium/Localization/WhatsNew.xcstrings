@@ -4,6 +4,12 @@
     "120 Hz" : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "120 Hz"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -27,6 +33,12 @@
     "A camera recording now ends and is saved when you leave Andarium" : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Al salir de Andarium, la grabación de la cámara se detiene y se guarda"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -50,6 +62,12 @@
     "A terminal app on this device can now connect to ADB over network" : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Una app de terminal en este dispositivo ya puede conectarse mediante ADB por red"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -73,6 +91,12 @@
     "AOT" : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AOT"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -96,6 +120,12 @@
     "Add to Home Screen" : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Añadir a la pantalla de inicio"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -119,6 +149,12 @@
     "Andarium now works with VoiceOver. To hear Android’s screen, turn on TalkBack, Android’s screen reader, under Accessibility." : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Andarium ya es compatible con VoiceOver. Para escuchar lo que aparece en la pantalla de Android, activa TalkBack, el lector de pantalla de Android, en Accesibilidad."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -142,6 +178,12 @@
     "Android can now receive a text message that you write. Choose Send text message… in Settings while Android is running, and it arrives as an incoming text." : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Android ya puede recibir los mensajes de texto que escribas. Mientras Android está en ejecución, elige Enviar mensaje de texto… en Configuración. El mensaje aparecerá como recibido en Android."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -165,6 +207,12 @@
     "Android now fills the whole screen by default. Choose how much under Screen area on Home." : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Android ocupa toda la pantalla de forma predeterminada. Puedes ajustar el área en Inicio › Área de pantalla."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -188,6 +236,12 @@
     "Android now lowers the frame rate only when this device is very hot. To keep it even then, set When hot to Full frame rate under Performance." : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Android reduce la frecuencia de fotogramas solo cuando el dispositivo se calienta demasiado. Para mantenerla en ese caso, ve a Rendimiento › Si aumenta la temperatura y elige Sin límite térmico."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -211,6 +265,12 @@
     "Android starts faster" : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Android se inicia más rápido"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -234,6 +294,12 @@
     "Android’s system libraries now run from code translated ahead of time, so Android runs faster." : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Las bibliotecas del sistema Android usan código traducido de antemano para que Android funcione más rápido."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -257,6 +323,12 @@
     "Apps you allow in Magisk can now run as root. Turn on Root access on Home, and the next start installs the official Magisk app." : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Las apps que autorices en Magisk ya pueden ejecutarse como root. Activa Acceso root en Inicio para instalar la app oficial de Magisk en el siguiente arranque."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -280,6 +352,12 @@
     "Browse the virtual machine’s internal storage, and import or export files and folders." : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Explora el almacenamiento interno de la máquina virtual e importa o exporta archivos y carpetas."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -303,6 +381,12 @@
     "Camera" : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cámara"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -326,6 +410,12 @@
     "Email the developer from the Info menu on Home, or from Settings while the virtual machine runs, with screenshots and a bug report if you like." : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Escribe al desarrollador desde Información en Inicio o desde Configuración mientras se ejecuta la máquina virtual. Puedes adjuntar capturas y un informe de errores."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -349,6 +439,12 @@
     "File browser" : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Explorador de archivos"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -372,6 +468,12 @@
     "Fixed 3D graphics failing to start in apps that run PC programs" : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se corrigió el inicio de los gráficos 3D en aplicaciones que ejecutan programas de PC"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -395,6 +497,12 @@
     "Fixed Andarium quitting when installing a very large APK" : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se corrigió un cierre de Andarium al instalar un APK muy grande"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -418,6 +526,12 @@
     "Fixed Android failing to start on some devices with iOS 26" : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se corrigió un problema de arranque de Android en algunos dispositivos con iOS 26"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -441,6 +555,12 @@
     "Fixed Android losing the location while this device stays still" : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se corrigió la pérdida de ubicación en Android cuando el dispositivo permanecía inmóvil"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -464,6 +584,12 @@
     "Fixed a crash when a network connection closes suddenly" : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se corrigió un cierre inesperado al interrumpirse una conexión de red"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -487,6 +613,12 @@
     "Fixed a crash when returning to Andarium from the background" : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se corrigió un cierre inesperado al volver a Andarium desde segundo plano"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -510,6 +642,12 @@
     "Fixed a crash when using the gyroscope" : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se corrigió un cierre inesperado al usar el giroscopio"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -533,6 +671,12 @@
     "Fixed apps failing to reach servers for a while after the network returns" : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se corrigió un problema que impedía temporalmente que las apps se conectaran a sus servidores al volver la red"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -556,6 +700,12 @@
     "Fixed apps installed with Install APK not appearing on Android’s home screen" : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se corrigió un problema que impedía que las apps instaladas con Instalar APK aparecieran en la pantalla de inicio de Android"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -579,6 +729,12 @@
     "Fixed connections hanging after this device moves from Wi-Fi to cellular data" : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se corrigió un problema que bloqueaba las conexiones al pasar de Wi-Fi a datos móviles"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -602,6 +758,12 @@
     "Fixed crashes in some 3D games and apps" : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se corrigieron cierres inesperados en algunos juegos y apps 3D"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -625,6 +787,12 @@
     "Fixed face scans failing in some apps that use the front camera" : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se corrigieron fallos de escaneo facial en algunas apps que usan la cámara frontal"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -648,6 +816,12 @@
     "Fixed high CPU use and heat after a network connection drops" : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se corrigieron el alto uso de CPU y el calentamiento tras perder la conexión de red"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -671,6 +845,12 @@
     "Fixed more crashes in 3D games and apps" : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se corrigieron más cierres inesperados en juegos y apps 3D"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -694,6 +874,12 @@
     "Fixed some 32-bit apps closing as soon as they open" : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se corrigió el cierre al abrir algunas apps de 32 bits"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -717,6 +903,12 @@
     "Fixed the camera preview freezing after you take a photo" : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se corrigió un bloqueo en la vista previa de la cámara al tomar una foto"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -740,6 +932,12 @@
     "Fixed the camera preview lagging behind in video mode" : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se corrigió el retraso de la vista previa de la cámara en modo de video"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -763,6 +961,12 @@
     "Fixed the start of a video recording having no sound" : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se corrigió la falta de sonido al principio de las grabaciones de video"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -786,6 +990,12 @@
     "Fixed the virtual machine crashing on many iPhones" : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se corrigió un cierre inesperado de la máquina virtual en muchos modelos de iPhone"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -809,6 +1019,12 @@
     "Fixed the virtual machine not starting with more than 4 GiB of RAM" : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se corrigió un problema que impedía iniciar la máquina virtual con más de 4 GiB de RAM"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -832,6 +1048,12 @@
     "Fixed the virtual machine’s Wi-Fi dropping briefly when you return to Andarium" : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se corrigió una interrupción breve del Wi-Fi de la máquina virtual al volver a Andarium"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -855,6 +1077,12 @@
     "Fixed the virtual machine’s Wi-Fi not reconnecting after it drops" : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se corrigió un problema que impedía que la máquina virtual volviera a conectarse al Wi-Fi"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -878,6 +1106,12 @@
     "Fixes and improvements" : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Correcciones y mejoras"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -901,6 +1135,12 @@
     "Frame rate when hot" : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Frecuencia de fotogramas a alta temperatura"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -924,6 +1164,12 @@
     "Haptics" : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vibración háptica"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -947,6 +1193,12 @@
     "Home now warns when Andarium was installed without the Increased Memory Limit capability" : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inicio ahora avisa si Andarium se instaló sin el permiso de memoria ampliada"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -970,6 +1222,12 @@
     "If an app built for an Android version before 4.0 crashes, turn on Old app compatibility for it. Android then runs that app more like older versions did." : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Si se cierra una app creada para una versión anterior a Android 4.0, activa Compatibilidad con apps antiguas para esa app. Android la ejecutará de forma parecida a las versiones anteriores."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -993,6 +1251,12 @@
     "Install older Android apps" : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Instalar aplicaciones Android más antiguas"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1016,6 +1280,12 @@
     "JIT" : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "JIT"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1039,6 +1309,12 @@
     "JIT now turns on by itself when StikDebug attaches: on iPhone and iPad, tap Turn on JIT in Performance on Home. JIT improves CPU performance by more than 100% while reducing host load by about 5%. 32-bit apps run much slower with JIT, so leave JIT off if you use them." : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "JIT se activa automáticamente cuando StikDebug se conecta. En iPhone y iPad, toca Activar JIT en Inicio › Rendimiento. JIT mejora el rendimiento de la CPU más de un 100 % y reduce la carga del dispositivo anfitrión cerca de un 5 %. Las apps de 32 bits funcionan mucho más lento con JIT, así que déjalo desactivado si las usas."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1062,6 +1338,12 @@
     "Keep media playing" : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mantener la reproducción"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1085,6 +1367,12 @@
     "Keyboard, mouse and controllers" : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Teclado, ratón y controladores"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1108,6 +1396,12 @@
     "Location" : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ubicación"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1131,6 +1425,12 @@
     "More fixes" : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Más correcciones"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1154,6 +1454,12 @@
     "More memory" : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Más memoria"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1177,6 +1483,12 @@
     "Music and podcasts now keep playing after you leave Andarium, with controls on the Lock Screen and in the Dynamic Island. It is the default choice under Background on Home." : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La música y los pódcast siguen reproduciéndose al salir de Andarium, con controles en la pantalla bloqueada y en la Dynamic Island. Es la opción predeterminada en Inicio › Segundo plano."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1200,6 +1512,12 @@
     "Old app compatibility" : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compatibilidad con apps antiguas"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1223,6 +1541,12 @@
     "On Home, choose the resolution of the virtual machine’s display, up to your screen’s native resolution." : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En Inicio puedes elegir la resolución de la máquina virtual hasta la resolución nativa de la pantalla."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1246,6 +1570,12 @@
     "On a ProMotion iPhone or iPad, Android can now run at 120 Hz for smoother motion, using more battery. It is off until you turn it on in Performance on Home." : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En un iPhone o iPad con ProMotion, Android puede funcionar a 120 Hz para ofrecer más fluidez a costa de un mayor consumo de batería. Actívalo en Inicio › Rendimiento."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1269,6 +1599,12 @@
     "On devices that allow it, the virtual machine’s RAM can now go above 4 GiB." : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En dispositivos compatibles, la RAM de la máquina virtual puede superar los 4 GiB."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1292,6 +1628,12 @@
     "On iPad, the whole app now turns with the device, even while the virtual machine runs." : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En iPad, toda la aplicación ahora gira con el dispositivo, incluso mientras la máquina virtual funciona."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1315,6 +1657,12 @@
     "On iPhone and iPad with iOS 27, put an Android app’s icon on the Home Screen, and open the app from there, from Shortcuts or with Siri." : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En iPhone y iPad con la versión 27 del sistema, puedes añadir el icono de una app de Android a la pantalla de inicio y abrirla desde allí, desde Atajos o con Siri."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1338,6 +1686,12 @@
     "On iPhone and iPad, Android can now keep running in a small window while you use other apps. Choose Picture in Picture under Background on Home." : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En iPhone y iPad, Android puede seguir funcionando en una ventana pequeña mientras usas otras apps. En Inicio › Segundo plano, elige Imagen dentro de imagen."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1361,6 +1715,12 @@
     "On iPhone, the virtual machine’s vibration now plays on the Taptic Engine. You can turn it off in Capabilities on Home." : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En el iPhone, la máquina virtual ahora usa el motor háptico para las vibraciones. Puedes desactivarlas en Inicio › Funciones."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1384,6 +1744,12 @@
     "Picture in Picture" : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Imagen dentro de imagen"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1407,6 +1773,12 @@
     "Reduced stutters and sound dropouts under load" : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Menos tirones y cortes de audio con carga alta"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1430,6 +1802,12 @@
     "Resolution" : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Resolución"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1453,6 +1831,12 @@
     "Root access" : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Acceso root"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1476,6 +1860,12 @@
     "Rotation on iPad" : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rotación en iPad"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1499,6 +1889,12 @@
     "Save the virtual machine’s data and restore it later, from Home." : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Guarda los datos de la máquina virtual y restáuralos más tarde desde Inicio."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1522,6 +1918,12 @@
     "Screen area" : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Área de pantalla"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1545,6 +1947,12 @@
     "Send feedback" : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enviar comentarios"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1568,6 +1976,12 @@
     "Share this device’s location with the virtual machine. It is off until you turn it on in Capabilities on Home." : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Comparte la ubicación de este dispositivo con la máquina virtual. Está desactivada de forma predeterminada. Puedes activarla en Inicio › Funciones."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1591,6 +2005,12 @@
     "Snapshots" : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Instantáneas"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1614,6 +2034,12 @@
     "Stability fixes" : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Correcciones de estabilidad"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1637,6 +2063,12 @@
     "Text messages" : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mensajes de texto"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1660,6 +2092,12 @@
     "The side keys now fade when idle, and Settings sets how much" : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los botones laterales se atenúan en reposo. Puedes ajustar la opacidad en Configuración."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1683,6 +2121,12 @@
     "Update notice" : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aviso de actualización"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1706,6 +2150,12 @@
     "Use Install APK to install an app built for a much older version of Android. Andarium warns you first that the app may not work properly." : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Usa Instalar APK para instalar una aplicación diseñada para una versión mucho más antigua de Android. Andarium te avisa antes de instalarla de que podría no funcionar correctamente."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1729,6 +2179,12 @@
     "Use a hardware keyboard and game controllers with the virtual machine, and on iPad a mouse or trackpad too." : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Usa un teclado físico y controles de videojuegos con la máquina virtual. En el iPad también puedes usar un ratón o un trackpad."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1752,6 +2208,12 @@
     "Use this device’s cameras in the virtual machine. It is off until you turn it on in Capabilities on Home." : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Usa las cámaras de este dispositivo en la máquina virtual. Actívalas en Inicio › Funciones."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1775,6 +2237,12 @@
     "VP9 videos now play with this device’s hardware decoder" : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los videos VP9 ahora usan el decodificador por hardware de este dispositivo"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1798,6 +2266,12 @@
     "VoiceOver and TalkBack" : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "VoiceOver y TalkBack"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1821,6 +2295,12 @@
     "When Android asks for the location while Location is off, a notice offers to turn it on" : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Si Android solicita la ubicación cuando esta función está desactivada, aparece un aviso para activarla"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1844,6 +2324,12 @@
     "When a newer version of Andarium is out, Home tells you and shows how to update. It checks once a day, and you can turn it off in Info." : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cuando hay una versión nueva de Andarium, Inicio te avisa y te muestra cómo actualizar. La búsqueda se realiza una vez al día y puedes desactivarla en Información."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1867,6 +2353,12 @@
     "With root on, Home can start Android in safe mode and reinstall the Magisk app" : {
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Con el acceso root activado, puedes iniciar Android en modo seguro y reinstalar la app de Magisk desde Inicio"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",

@@ -3,6 +3,12 @@
   "strings" : {
     "CFBundleDisplayName" : {
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Andarium"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -31,6 +37,12 @@
     },
     "CFBundleName" : {
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Andarium"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -59,6 +71,12 @@
     },
     "NSBluetoothAlwaysUsageDescription" : {
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Andarium solo usa Bluetooth cuando activas Bluetooth LE, para que las apps de la máquina virtual puedan usarlo."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -87,6 +105,12 @@
     },
     "NSCameraUsageDescription" : {
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Andarium solo usa la cámara al activarla, para que las apps de la máquina virtual puedan utilizarla."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -115,6 +139,12 @@
     },
     "NSLocalNetworkUsageDescription" : {
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Las apps de la máquina virtual pueden acceder a equipos de la red local, como impresoras, servidores multimedia y computadores. ADB por red también permite que un computador se conecte a Andarium. El acceso a Internet no depende de este permiso."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -143,6 +173,12 @@
     },
     "NSLocationWhenInUseUsageDescription" : {
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Andarium solo comparte la ubicación del dispositivo al activarla, para que las apps de la máquina virtual puedan utilizarla."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -171,6 +207,12 @@
     },
     "NSMicrophoneUsageDescription" : {
       "localizations" : {
+        "es" : {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Andarium solo usa el micrófono al activarlo, para que las apps de la máquina virtual puedan utilizarlo."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
