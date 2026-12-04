@@ -239,7 +239,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Android reduce la frecuencia de fotogramas solo cuando el dispositivo se calienta demasiado. Para mantenerla en ese caso, ve a Rendimiento › Si aumenta la temperatura y elige Sin limitar fotogramas."
+            "value": "Android reduce la frecuencia de fotogramas solo cuando el dispositivo se calienta demasiado. Para mantenerla en ese caso, ve a Rendimiento › Si se calienta y elige Sin limitar fps."
           }
         },
         "ja" : {

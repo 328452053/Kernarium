@@ -3043,7 +3043,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Android se quedó sin espacio. Libera espacio en Android o amplía el almacenamiento con Cambiar tamaño."
+            "value": "Android se quedó sin espacio. Libera espacio en Android o añade almacenamiento con Ampliar."
           }
         },
         "ja" : {
@@ -7510,7 +7510,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Sin limitar fotogramas"
+            "value": "Sin limitar fps"
           }
         },
         "ja" : {
@@ -9128,7 +9128,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Limitar fotogramas"
+            "value": "Limitar fps"
           }
         },
         "ja" : {
@@ -10548,7 +10548,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Todavía no hay una máquina virtual"
+            "value": "Aún no hay máquina virtual"
           }
         },
         "ja" : {
@@ -12442,7 +12442,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Cambiar tamaño"
+            "value": "Ampliar"
           }
         },
         "ja" : {
@@ -12470,7 +12470,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Cambiar tamaño del almacenamiento"
+            "value": "Ampliar almacenamiento"
           }
         },
         "ja" : {
@@ -19658,7 +19658,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Si aumenta la temperatura"
+            "value": "Si se calienta"
           }
         },
         "ja" : {

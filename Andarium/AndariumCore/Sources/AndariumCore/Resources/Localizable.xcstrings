@@ -341,7 +341,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Android dispone de menos memoria e iOS puede cerrar Andarium con más frecuencia. Puedes conservar esta capacidad con una cuenta de Apple gratuita."
+            "value": "Android tiene menos memoria e iOS puede cerrar Andarium más a menudo. Una cuenta de Apple gratuita basta."
           }
         },
         "ja" : {
@@ -427,7 +427,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Android necesita %@ de espacio libre y tiene %@ disponibles. Libera espacio en Android o amplía el almacenamiento con Cambiar tamaño."
+            "value": "Android necesita %@ de espacio libre y tiene %@ disponibles. Libera espacio en Android o añade almacenamiento con Ampliar."
           }
         },
         "ja" : {
