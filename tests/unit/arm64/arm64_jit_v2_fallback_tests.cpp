@@ -246,13 +246,9 @@ namespace sme = uml::emulator::tests::jit_sme;
 
 constexpr std::uint32_t add_x5_one = 0x9100'04a5U;
 
-/* A guest in an SME mode runs on the legacy backend from the default
- * configuration: v2 compiles and enters no unit, whatever the program, and
- * counts each dispatch it handed over; stepped, it runs no word of its own as
- * a unit either, while a guest outside the modes steps through units of one
- * word. The mode needs no SME hardware here: ZA alone never puts the host in
- * streaming mode. */
-void a_guest_in_an_sme_mode_is_run_by_the_legacy_backend()
+/* ZA alone keeps both the cached and stepped paths in v2. This
+ * requires no SME hardware because the guest stays outside streaming mode. */
+void za_only_executes_cached_and_stepped_units()
 {
 	constexpr std::uint64_t base = 0xd8'0000;
 	const auto host = sme::injected_sme_host();
@@ -292,23 +288,16 @@ void a_guest_in_an_sme_mode_is_run_by_the_legacy_backend()
 		require(event == Event::system_call);
 		require(cpu.registers[5] == 2 && executed == 3);
 		const auto diagnostics = executor.cache_validation_diagnostics();
-		if (mode == 0 && stepped) {
+		if (stepped) {
 			/* Each word is a unit of its own, none of them cached. */
 			require(diagnostics.v2_units == 0 &&
 				diagnostics.v2_single_units >= 2);
 			require(diagnostics.v2_handoffs_sme == 0);
-		} else if (mode == 0) {
-			/* SM=0, ZA=0: v2's own unit of the two adds. */
+		} else {
+			/* The two adds and SVC are one cached unit. */
 			require(diagnostics.v2_units == 1 &&
 				diagnostics.v2_dispatches >= 1);
 			require(diagnostics.v2_handoffs_sme == 0);
-		} else {
-			require(diagnostics.v2_units == 0 &&
-				diagnostics.v2_dispatches == 0 &&
-				diagnostics.v2_single_units == 0);
-			require(diagnostics.v2_handoffs_sme >= 1);
-			/* A step is translated one word at a time, uncounted. */
-			require(stepped || diagnostics.translations >= 1);
 		}
 	}
 }
@@ -326,7 +315,7 @@ int main(int argc, char **argv)
 	ROW(every_word_v2_does_not_lower_runs_on_the_legacy_backend);
 	ROW(the_default_executor_leaves_what_the_legacy_backend_leaves);
 	ROW(a_class_word_in_the_middle_of_a_program_leaves_one_legacy_dispatch);
-	ROW(a_guest_in_an_sme_mode_is_run_by_the_legacy_backend);
+	ROW(za_only_executes_cached_and_stepped_units);
 	if (rows_run == 0) {
 		std::fprintf(stderr, "no row matches \"%s\"\n", only_row);
 		return 1;

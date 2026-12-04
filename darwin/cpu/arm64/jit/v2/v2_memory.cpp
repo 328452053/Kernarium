@@ -810,7 +810,7 @@ void lower_memory(UnitBuilder &unit, std::uint32_t word,
 	site.index = static_cast<std::uint8_t>(index);
 	site.helper = form.structure ? Helper::structure
 		      : form.pair    ? Helper::pair
-				     : Helper::memory;
+				     : form.slow;
 	site.write = write;
 	site.sp_base = sp_base;
 	site.span = static_cast<std::uint16_t>(span);

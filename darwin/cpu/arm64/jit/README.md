@@ -155,7 +155,7 @@ never reach it, and neither does a guest in an SME mode.
 An executor compiles A64 into the units of `v2/` where it can, which is the
 default; `DARWIN_UML_A64_JIT_BACKEND=legacy` is a diagnostics switch that makes
 it use the legacy backend alone, and any word but `v2` does the same. Every word
-v2 does not lower and a guest in an SME mode run on the legacy backend, which
+v2 does not lower and a guest in streaming mode run on the legacy backend, which
 compiles a block from the PC that v2 hands over; so does AArch32. An executor
 whose budget cannot fund v2's tables beside the smallest code arena runs the
 legacy backend alone.
@@ -247,7 +247,7 @@ copy of the state that the executor commits or discards by the trap decision;
 the host's floating-point environment is restored after the unit, whatever it
 ended with, and the reservation is the real state's, reconciled at the commit.
 The legacy backend's single-instruction translation runs the word when v2 has no
-such unit: a guest in an SME mode, a word v2 does not lower, a unit with more
+such unit: a guest in streaming mode, a word v2 does not lower, a unit with more
 than one memory access, or a tracked unit that cannot be had.
 
 ## Software TLB
@@ -267,8 +267,13 @@ What is the JIT's own:
 
 - Every translation, link and indirect site is keyed by the guest's SVCR mode as
   well as its PC, so a block runs only in the mode it was translated for; mode 0
-  translations are unchanged. SM=0 translations run with the host's SME off and
-  hold no SVE or SME instruction.
+  translations share the non-streaming lowering with ZA-only translations.
+  SM=0 runs with the host's SME off. The v2 backend uses the 16-byte
+  non-streaming length for its VL arithmetic and Z spills, and two-byte
+  accesses for P spills. SVL arithmetic and ZA and ZT0 accesses use the
+  guest SME register file's streaming length. Writes to SVCR return to the
+  dispatcher after spilling the current vectors, so the next unit starts
+  in the new mode.
 - An SM=1 translation keeps the guest's Z, P, ZA and ZT0 in the identically
   numbered host registers: its external prologue enters streaming mode and
   fills them from the register file, and every epilogue and host helper call

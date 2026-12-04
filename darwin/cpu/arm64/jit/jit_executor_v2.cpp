@@ -129,7 +129,8 @@ std::uint64_t measured_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
   const bool tracked =
       (translation_key_mode(key) & translation_mode_tracked) != 0U;
   const auto mode = tracked ? v2::UnitMode::tracked : v2::UnitMode::linked;
-  auto length = v2::unit_length(fetched, tracked);
+  const auto sme_mode = translation_key_mode(key) & svcr_mask;
+  auto length = v2::unit_length(fetched, tracked, sme_mode);
   if (length == 0) {
 #if UML_JIT_MEASUREMENT
     if (!fetched.empty())
@@ -144,7 +145,7 @@ std::uint64_t measured_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
   /* The executor's own builder: its bytes are not on this frame. */
   auto &unit = v2_context_->unit;
   unit.reset(pc, length, tbi, mode);
-  v2::lower_unit(unit, fetched.first(length));
+  v2::lower_unit(unit, fetched.first(length), sme_mode);
   /* A unit the builder could not hold (its words, its fixups or the records
    * of its stubs ran out; a word that a lowering refuses is no such unit) is
    * lowered again from the first half of its words, and from the first half
@@ -156,11 +157,11 @@ std::uint64_t measured_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
 #if UML_JIT_RUNTIME_DIAGNOSTICS
     ++cache_validation_diagnostics_.v2_prefix_relowers;
 #endif
-    length = v2::unit_length(fetched.first(length / 2U), tracked);
+    length = v2::unit_length(fetched.first(length / 2U), tracked, sme_mode);
     if (length == 0U)
       break;
     unit.reset(pc, length, tbi, mode);
-    v2::lower_unit(unit, fetched.first(length));
+    v2::lower_unit(unit, fetched.first(length), sme_mode);
   }
   if (length == 0U || !unit.ok()) {
 #if UML_JIT_RUNTIME_DIAGNOSTICS
@@ -979,12 +980,12 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
     const CpuState &cpu, std::uint32_t instruction, std::uint8_t mode,
     bool tracked, CompiledBlock &block) {
   const std::array<std::uint32_t, 1> words{instruction};
-  if (v2::unit_length(words, tracked) != 1U)
+  if (v2::unit_length(words, tracked, mode & svcr_mask) != 1U)
     return false;
   auto &unit = v2_context_->unit;
   unit.reset(cpu.pc, 1U, (mode & translation_mode_tbi) != 0U,
              tracked ? v2::UnitMode::tracked : v2::UnitMode::unlinked);
-  v2::lower_unit(unit, words);
+  v2::lower_unit(unit, words, mode & svcr_mask);
   if (!unit.ok())
     return false;
   /* The arena holds only the unit about to run, as it holds the legacy
@@ -1020,8 +1021,8 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
 [[nodiscard]] std::optional<Event> JitExecutor::Implementation::run_v2_single(
     CpuState &cpu, std::uint32_t instruction, std::uint8_t mode,
     bool transaction, std::size_t &executed) {
-  /* A guest in an SME mode is the legacy backend's alone. */
-  if (!v2_ || (mode & svcr_mask) != 0U)
+  /* A streaming guest is the legacy backend's alone. */
+  if (!v2_ || (mode & svcr_sm) != 0U)
     return std::nullopt;
   CompiledBlock block;
   if (!place_v2_single(cpu, instruction, mode, false, block))

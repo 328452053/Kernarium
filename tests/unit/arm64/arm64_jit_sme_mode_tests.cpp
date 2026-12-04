@@ -7,6 +7,7 @@
  */
 #include "jit_test_support.hpp"
 #include "runtime_test_route.hpp"
+#include "cpu/arm64/detail/floating_exception.hpp"
 #include "cpu/arm64/jit/jit_executor.hpp"
 #include "cpu/arm64/jit/jit_runtime_contract.hpp"
 #include "cpu/arm64/jit/jit_test_api.hpp"
@@ -15,6 +16,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <vector>
 
 using namespace uml::emulator::tests;
@@ -91,10 +93,10 @@ struct SmeRun final {
   arm64::SmeRegisterFile registers{64};
   arm64::CpuState cpu{};
 
-  SmeRun()
+  explicit SmeRun(::uml::cpu::JitBackend backend = ::uml::cpu::JitBackend::legacy)
       : executor{arm64::JitExecutorOptions{
             .host_capabilities = sme_host(),
-            .jit_backend = ::uml::cpu::JitBackend::legacy}} {
+            .jit_backend = backend}} {
     cpu.bind_sme_registers(registers);
   }
 
@@ -216,6 +218,37 @@ void indirect_sites_train_only_their_mode() {
   run.executor.end_execution();
 }
 
+void za_only_fp_trap_runs_transactionally_in_v2() {
+  constexpr unsigned long generation = 9306;
+  constexpr std::uint64_t base = 0xd5'0000;
+  constexpr std::uint32_t fdiv_d0_d1_d2 = 0x1e62'1820U;
+  constexpr std::uint32_t divide_by_zero_enable = 1U << 9;
+  constexpr std::uint32_t divide_by_zero = 1U << 1;
+  JitBacking backing{1};
+  backing.put32(0, fdiv_d0_d1_d2);
+  JitMapping mapping{generation, base, backing, 1};
+  SmeRun run{::uml::cpu::JitBackend::v2};
+  require(run.executor.begin_execution(generation, base));
+  run.set_mode(arm64::svcr_za);
+  run.cpu.pc = base;
+  run.cpu.access_fp_state();
+  run.cpu.fpcr = divide_by_zero_enable;
+  const double one = 1.0;
+  std::memcpy(run.cpu.vectors[1].bytes.data(), &one, sizeof(one));
+  const auto original = run.cpu.vectors[0].bytes;
+  const auto original_fpsr = run.cpu.fpsr;
+  require(run.run(generation, Event::floating_point_trap) == 0);
+  require(run.cpu.pc == base && run.cpu.vectors[0].bytes == original);
+  require(run.cpu.fpsr == original_fpsr);
+  require(run.executor.floating_point_syndrome() ==
+          arm64::detail::floating_exception_syndrome(divide_by_zero));
+  require(run.cpu.svcr == arm64::svcr_za);
+  const auto counts = run.executor.cache_validation_diagnostics();
+  require(counts.v2_single_units == 1 && counts.v2_handoffs_sme == 0 &&
+          counts.v2_handoffs_trap == 0);
+  run.executor.end_execution();
+}
+
 } // namespace
 
 int main() {
@@ -228,5 +261,6 @@ int main() {
   links_stay_within_their_mode();
   indirect_fallback_restores_the_plain_target();
   indirect_sites_train_only_their_mode();
+  za_only_fp_trap_runs_transactionally_in_v2();
   return 0;
 }

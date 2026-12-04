@@ -3,6 +3,7 @@
 
 #include "cpu/arm64/cpu_state.hpp"
 #include "cpu/arm64/detail/floating_exception.hpp"
+#include "cpu/arm64/detail/instruction_primitives.hpp"
 #include "cpu/arm64/floating_controls.hpp"
 #include "cpu/arm64/id_registers.hpp"
 #include "cpu/arm64/jit/jit_reservation_life.hpp"
@@ -182,10 +183,35 @@ void commit(UnitBuilder &unit, unsigned guest) noexcept
 
 } // namespace
 
-std::optional<SystemForm> decode_system(std::uint32_t word) noexcept
+std::optional<SystemForm> decode_system(std::uint32_t word, std::uint8_t sme_mode) noexcept
 {
 	SystemForm form;
 	form.rt = static_cast<std::uint8_t>(word & 31U);
+	const auto system = word & 0xffff'ffe0U;
+	const auto field = (word >> 8) & 15U;
+	if (((word & 0xffff'f0ffU) == 0xd503'407fU &&
+	     field >= 2U && field <= 7U) ||
+	    system == 0xd53b'4240U || system == 0xd51b'4240U ||
+	    system == 0xd53b'd0a0U || system == 0xd51b'd0a0U) {
+		if (!implements_sme(::uml::cpu::host_capabilities()))
+			return std::nullopt;
+		switch (system) {
+		case 0xd53b'4240U:
+			form.kind = SystemForm::Kind::constant_read;
+			form.value = sme_mode & svcr_mask;
+			break;
+		case 0xd53b'd0a0U:
+			form.kind = SystemForm::Kind::tpidr2_read;
+			break;
+		case 0xd51b'd0a0U:
+			form.kind = SystemForm::Kind::tpidr2_write;
+			break;
+		default:
+			form.kind = SystemForm::Kind::svcr_write;
+			break;
+		}
+		return form;
+	}
 	/* UDF #imm16: the permanently undefined space. */
 	if ((word & 0xffff'0000U) == 0U) {
 		form.kind = Kind::undefined;
@@ -511,6 +537,46 @@ void lower_system(UnitBuilder &unit, std::uint32_t word, const SystemForm &form,
 		unit.emit(store_byte(31, t0, reservation_cleared));
 		unit.exit(ExitKind::semantic, index);
 		return;
+	case Kind::tpidr2_read:
+		if (rt != host_zero) {
+			load_cpu(unit);
+			unit.emit(encode::load_x(destination_register(rt), t0,
+						    offsetof(CpuState, tpidr2)));
+			commit(unit, rt);
+		}
+		return;
+	case Kind::tpidr2_write: {
+		const auto source = source_register(unit, rt);
+		load_cpu(unit);
+		unit.emit(encode::store_x(source, t0, offsetof(CpuState, tpidr2)));
+		return;
+	}
+	case Kind::svl_read:
+	case Kind::svl_add: {
+		const bool read = form.kind == Kind::svl_read;
+		if (read && rt == host_zero)
+			return;
+		const auto rn = (word >> 16) & 31U;
+		const auto source = read ? host_zero : rn == 31U ? host_guest_sp
+								: source_register(unit, rn);
+		const auto destination =
+			rt == 31U ? host_guest_sp : destination_register(rt);
+		const auto multiple = detail::sign_extend((word >> 5) & 63U, 6);
+		load_cpu(unit);
+		unit.emit(encode::load_w(t0, t0, offsetof(CpuState, sme_svl)));
+		if ((word & 0x0040'0000U) != 0U)
+			unit.emit(encode::ubfx(t0, t0, 3, 61));
+		unit.load_constant(t2, multiple);
+		// MADD Xd, SVL (or SVL / 8), signed multiple, Xn.
+		unit.emit(0x9b00'0000U | (t2 << 16) | (source << 10) |
+			  (t0 << 5) | destination);
+		if (rt == 31U)
+			unit.forget_sp();
+		else
+			commit(unit, rt);
+		return;
+	}
+	case Kind::svcr_write:
 	case Kind::code_synchronize: {
 		/* The unit leaves for the helper that publishes the code change
 		 * (v2_runtime.cpp), as the legacy backend's block ends at the
@@ -520,7 +586,8 @@ void lower_system(UnitBuilder &unit, std::uint32_t word, const SystemForm &form,
 		SiteRecord site;
 		site.instruction = word;
 		site.index = static_cast<std::uint8_t>(index);
-		site.helper = Helper::code_synchronize;
+		site.helper = form.kind == Kind::svcr_write ? Helper::sme_svcr
+							   : Helper::code_synchronize;
 		site.terminal_only = true;
 		unit.add_site(static_cast<std::uint16_t>(leave), no_word, site);
 		return;

@@ -52,6 +52,11 @@ struct SystemForm final {
 		code_barrier,
 		tpidr_read,
 		tpidr_write,
+		tpidr2_read,
+		tpidr2_write,
+		svcr_write,
+		svl_read,
+		svl_add,
 		/* A register that reads `value`. */
 		constant_read,
 		fpcr_read,
@@ -93,12 +98,14 @@ struct SystemForm final {
 	{
 		return kind == Kind::fpcr_write || kind == Kind::supervisor_call ||
 		       kind == Kind::breakpoint || kind == Kind::code_synchronize ||
-		       kind == Kind::clear_exclusive || kind == Kind::undefined;
+		       kind == Kind::clear_exclusive || kind == Kind::undefined ||
+		       kind == Kind::svcr_write;
 	}
 };
 
 /* The form of `word` when v2 lowers it. */
-[[nodiscard]] std::optional<SystemForm> decode_system(std::uint32_t word) noexcept;
+[[nodiscard]] std::optional<SystemForm> decode_system(
+	std::uint32_t word, std::uint8_t sme_mode = 0) noexcept;
 
 /* Lowers `word`, a word decode_system() accepted, as instruction `index`. */
 void lower_system(UnitBuilder &unit, std::uint32_t word, const SystemForm &form,

@@ -20,6 +20,7 @@
 #include "cpu/arm64/floating_controls.hpp"
 #include "cpu/arm64/gadgets/executor.hpp"
 #include "cpu/arm64/gadgets/sme_support.hpp"
+#include "cpu/arm64/detail/sm0_vector_length.hpp"
 #include "cpu/arm64/jit/jit_sme_support.hpp"
 #include "cpu/arm64/jit/jit_cache_geometry.hpp"
 #include "cpu/arm64/jit/jit_executor.hpp"
@@ -1177,15 +1178,15 @@ struct V2Counts final {
   std::uint64_t single_units{};
 
   /* Whether the handoffs these counts hold are the executor's design for a
-   * case entered in the state `entry`: an SME mode, which the executor
+   * case entered in the state `entry`: streaming mode, which the executor
    * counts on every dispatch, a cached one too. Anything else, a refused
    * unit, a zero-length handoff, a word of an enabled floating-point trap
    * that ran as the legacy backend's, and a hit on the legacy translation
    * that left behind, is v2 declining a word it should lower; a handoff the
    * entry state does not explain is not design. */
   [[nodiscard]] bool by_design(const arm64::CpuState &entry) const noexcept {
-    const bool sme = (entry.svcr & arm64::svcr_mask) != 0U;
-    return !unexplained_handoff() && handed_sme != 0U && sme;
+    const bool streaming = (entry.svcr & arm64::svcr_sm) != 0U;
+    return !unexplained_handoff() && handed_sme != 0U && streaming;
   }
   /* Whether any word went to the legacy backend for a reason that is no
    * mode of the guest: of a program whose every word lowers, that is v2
@@ -2341,6 +2342,24 @@ private:
      * implement it. */
     const auto &native = corpus_.native_sets[test_case.native];
 
+    /* The lowering classifier uses the same SME profile and entry mode
+     * as the executor. A mode write can change the mode of later words. */
+    const ::uml::cpu::HostCapabilitiesScope capabilities_scope{engines.host()};
+    auto entry = base_state(program.entry);
+    std::vector<std::byte> entry_sme;
+    if (record.svl != 0U)
+      entry_sme = sme_base_image(record.svl);
+    apply_sparse(entry, test_case.initial, record.svl, entry_sme);
+    const auto lowers = [&](std::uint32_t word) {
+      return arm64::jit::v2::lowers(word, entry.svcr);
+    };
+    /* The SM=0 family must enter v2 even if a change accidentally makes
+     * the lowering classifier decline one of the corpus's valid words. */
+    const bool entry_lowers = lowers(program.entry_word) ||
+        ((entry.svcr & arm64::svcr_sm) == 0U &&
+         arm64::implements_sme(engines.host()) &&
+         arm64::detail::sm0_family_word(program.entry_word));
+
     /* The v2 backend lowers a part of the A64 words (v2/v2_compiler.hpp):
      * its lane runs, with the lanes it is compared with, every case, and
      * counts the words by who runs them. */
@@ -2361,7 +2380,7 @@ private:
       }
     }
     for (const auto &word : program.words) {
-      const bool lowered = ::uml::cpu::arm64::jit::v2::lowers(word.word);
+      const bool lowered = lowers(word.word);
       lowered_words += lowered;
       /* The SIMD&FP data-processing class: op0 bits 27:25 are 111. */
       if ((word.word & 0x0e00'0000U) == 0x0e00'0000U)
@@ -2461,10 +2480,8 @@ private:
         }
       }
       if (!initial.has_value()) {
-        initial = base_state(program.entry);
-        if (record.svl != 0U)
-          initial_sme = sme_base_image(record.svl);
-        apply_sparse(*initial, test_case.initial, record.svl, initial_sme);
+        initial = entry;
+        initial_sme = std::move(entry_sme);
         streaming_view(*initial, initial_sme, record.svl);
         expected = *initial;
         expected_sme = initial_sme;
@@ -2487,7 +2504,7 @@ private:
       if (lane == Lane::jit_v2) {
         ++counts_.jit_v2;
         counts_.monitors_in_step += written_granule.has_value();
-        ++(::uml::cpu::arm64::jit::v2::lowers(program.entry_word)
+        ++(entry_lowers
                ? counts_.v2_entry_lowered
                : counts_.v2_entry_handed);
         counts_.v2_words_lowered += lowered_words;
@@ -2569,7 +2586,7 @@ private:
       if (lane == Lane::jit_v2) {
         const auto seen = engines.v2_counts().since(v2_before);
         counts_.v2_observed += seen;
-        if (::uml::cpu::arm64::jit::v2::lowers(program.entry_word)) {
+        if (entry_lowers) {
           if (seen.units_entered != 0U) {
             ++counts_.v2_entry_entered;
             /* A later word's unit excuses no handoff of a program that has

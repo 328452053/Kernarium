@@ -2,6 +2,8 @@
 #include "cpu/arm64/jit/v2/v2_compiler.hpp"
 
 #include "cpu/arm64/detail/instruction_primitives.hpp"
+#include "cpu/arm64/detail/sm0_vector_length.hpp"
+#include "cpu/arm64/jit/jit_sme_support.hpp"
 #include "cpu/arm64/jit/v2/v2_cssc.hpp"
 #include "cpu/arm64/jit/v2/v2_exclusive.hpp"
 #include "cpu/arm64/jit/v2/v2_fp.hpp"
@@ -52,6 +54,8 @@ enum class Kind : std::uint8_t {
 	branch_register,
 	branch_register_link,
 	memory,
+	sm0_spill,
+	sme_terminal,
 	fp_data,
 	/* A FEAT_CSSC word on a host without the extension (v2_cssc.hpp). */
 	cssc,
@@ -79,6 +83,7 @@ struct Decoded final {
 	SystemForm system{};
 	/* The word, for Kind::cssc. */
 	CsscForm cssc{};
+	std::uint32_t equivalent{};
 };
 
 [[nodiscard]] constexpr bool wide(std::uint32_t word) noexcept
@@ -92,10 +97,54 @@ struct Decoded final {
 }
 
 /* The decode of one word, or nothing when v2 does not lower it. */
-[[nodiscard]] std::optional<Decoded> decode(std::uint32_t word) noexcept
+[[nodiscard]] std::optional<Decoded> decode(std::uint32_t word, std::uint8_t sme_mode = 0) noexcept
 {
 	constexpr Role z = Role::zero;
 	constexpr Role s = Role::stack;
+	if (detail::sme_encoding_space(word)) {
+		const auto &host = ::uml::cpu::host_capabilities();
+		if ((sme_mode & svcr_sm) == 0U && implements_sme(host)) {
+			if (const auto equivalent = detail::sm0_vector_length_equivalent(word)) {
+				auto decoded = decode(*equivalent, sme_mode);
+				decoded->equivalent = *equivalent;
+				return decoded;
+			}
+			if (const auto spill = detail::sm0_spill_access(word)) {
+				const auto access = spill->predicate ? 0x7900'0000U
+								     : 0x3d80'0000U;
+				return Decoded{Kind::sm0_spill, {}, {
+					.load = !spill->store,
+					.vector = !spill->predicate,
+					.slow = Helper::sm0_spill,
+					.bytes = static_cast<std::uint8_t>(spill->bytes()),
+					.rt = static_cast<std::uint8_t>(
+						spill->predicate ? 31U : spill->transfer),
+					.rn = static_cast<std::uint8_t>(spill->base),
+					.displacement = spill->offset,
+					.access = access | (spill->store ? 0U : 0x0040'0000U),
+				}};
+			}
+			namespace forms = jit::sme_forms;
+			const auto *row = detail::decode_sme(
+				word, implemented_sme_features(host), host.sme_svl_bytes);
+			if (row != nullptr && jit::implements_sme_form(row->form) &&
+			    detail::sme_mode_permits(*row, false, (sme_mode & svcr_za) != 0U)) {
+				if (row->form == forms::rdsvl || row->form == forms::addsvl ||
+				    row->form == forms::addspl) {
+					const auto kind = row->form == forms::rdsvl
+								  ? SystemForm::Kind::svl_read
+								  : SystemForm::Kind::svl_add;
+					return Decoded{Kind::system, {}, {}, {},
+						       {kind, static_cast<std::uint8_t>(word & 31U)}};
+				}
+				return Decoded{Kind::sme_terminal, {}, {
+					.load = row->form != forms::str_za &&
+						row->form != forms::str_zt0,
+				}};
+			}
+		}
+		return std::nullopt;
+	}
 	/* ADR, ADRP. */
 	if ((word & 0x1f00'0000U) == 0x1000'0000U)
 		return Decoded{Kind::pc_relative, {.rd = z}};
@@ -295,7 +344,7 @@ struct Decoded final {
 	if (is_deferred_exclusive(word))
 		return Decoded{Kind::exclusive, {}};
 	/* Barriers and the system registers v2 lowers. */
-	if (const auto form = decode_system(word))
+	if (const auto form = decode_system(word, sme_mode))
 		return Decoded{form->ends_unit() ? Kind::system_end : Kind::system,
 			       {}, {}, {}, *form};
 	/* Integer loads and stores. */
@@ -310,7 +359,8 @@ struct Decoded final {
 [[nodiscard]] constexpr bool is_branch(Kind kind) noexcept
 {
 	return kind != Kind::data_processing && kind != Kind::pc_relative &&
-	       kind != Kind::memory && kind != Kind::fp_data &&
+	       kind != Kind::memory && kind != Kind::sm0_spill &&
+	       kind != Kind::fp_data &&
 	       kind != Kind::cssc && kind != Kind::system && kind != Kind::hint;
 }
 
@@ -531,6 +581,8 @@ void lower_branch(UnitBuilder &unit, std::uint32_t word, const Decoded &decoded,
 	case Kind::data_processing:
 	case Kind::pc_relative:
 	case Kind::memory:
+	case Kind::sm0_spill:
+	case Kind::sme_terminal:
 	case Kind::fp_data:
 	case Kind::cssc:
 	case Kind::system:
@@ -655,14 +707,15 @@ void lower_conditional(UnitBuilder &unit, std::uint32_t word,
 {
 	return ((word >> 25) & 7U) == 7U ||
 	       (((word >> 25) & 5U) == 4U && (word & (1U << 26)) != 0U) ||
-	       (word & 0xffdf'ffc0U) == 0xd51b'4400U;
+	       (word & 0xffdf'ffc0U) == 0xd51b'4400U ||
+	       ((word & 0x4000U) != 0U && detail::sm0_spill_word(word));
 }
 
 } // namespace
 
-bool lowers(std::uint32_t word) noexcept
+bool lowers(std::uint32_t word, std::uint8_t sme_mode) noexcept
 {
-	return decode(word).has_value();
+	return decode(word, sme_mode).has_value();
 }
 
 bool ends_unit(std::uint32_t word) noexcept
@@ -679,7 +732,7 @@ bool is_conditional_branch(std::uint32_t word) noexcept
 }
 
 std::size_t unit_length(std::span<const std::uint32_t> words,
-			bool tracked) noexcept
+			bool tracked, std::uint8_t sme_mode) noexcept
 {
 	/* A load-exclusive that begins an exclusive run is the unit of the run. */
 	if (const auto run = decode_exclusive_run(words, tracked))
@@ -687,7 +740,7 @@ std::size_t unit_length(std::span<const std::uint32_t> words,
 	std::size_t length = 0;
 	std::size_t conditionals = 0;
 	while (length < words.size() && length < maximum_unit_instructions) {
-		const auto decoded = decode(words[length]);
+		const auto decoded = decode(words[length], sme_mode);
 		if (!decoded)
 			break;
 		if (decoded->kind == Kind::mops_end) {
@@ -724,7 +777,7 @@ std::size_t unit_length(std::span<const std::uint32_t> words,
 }
 
 void lower_unit(UnitBuilder &unit,
-		std::span<const std::uint32_t> words) noexcept
+		std::span<const std::uint32_t> words, std::uint8_t sme_mode) noexcept
 {
 	if (words.size() != unit.length()) {
 		unit.fail();
@@ -749,15 +802,17 @@ void lower_unit(UnitBuilder &unit,
 		unit.begin_instruction(index);
 		if ((targets & (std::uint64_t{1} << index)) != 0)
 			unit.forget_sp();
-		const auto decoded = decode(words[index]);
+		const auto decoded = decode(words[index], sme_mode);
 		if (!decoded || ended) {
 			unit.fail();
 			return;
 		}
 		const auto last = index + 1 == words.size();
+		const auto word = decoded->equivalent != 0U
+					  ? decoded->equivalent : words[index];
 		switch (decoded->kind) {
 		case Kind::data_processing:
-			lower_data_processing(unit, words[index], decoded->shape);
+			lower_data_processing(unit, word, decoded->shape);
 			break;
 		case Kind::pc_relative:
 			lower_pc_relative(unit, words[index],
@@ -772,7 +827,7 @@ void lower_unit(UnitBuilder &unit,
 			while (available < maximum_run &&
 			       index + available < words.size() &&
 			       (targets & (std::uint64_t{1} << (index + available))) == 0) {
-				const auto next = decode(words[index + available]);
+				const auto next = decode(words[index + available], sme_mode);
 				if (!next || next->kind != Kind::memory)
 					break;
 				run[available] = {words[index + available], next->memory,
@@ -797,6 +852,25 @@ void lower_unit(UnitBuilder &unit,
 				continue;
 			}
 			lower_memory(unit, words[index], decoded->memory, index);
+			break;
+		}
+		case Kind::sm0_spill:
+			lower_memory(unit, words[index], decoded->memory, index);
+			break;
+		case Kind::sme_terminal: {
+			const auto leave = unit.emit_forward(encode::branch, FixupKind::branch26);
+			const SiteRecord site{
+				.instruction = words[index],
+				.index = static_cast<std::uint8_t>(index),
+				.helper = Helper::sme_memory,
+				.terminal_only = true,
+			};
+			unit.add_site(static_cast<std::uint16_t>(leave), no_word, site);
+			/* The helper publishes its own writes. Mark the store so that
+			 * the dispatch holds the publication while it runs. */
+			if (!decoded->memory.load)
+				unit.note_store(index);
+			ended = true;
 			break;
 		}
 		case Kind::fp_data:
@@ -848,7 +922,7 @@ void lower_unit(UnitBuilder &unit,
 			ended = true;
 			break;
 		}
-		if (writes_sp(words[index], *decoded))
+		if (writes_sp(word, *decoded))
 			unit.forget_sp();
 		++index;
 	}

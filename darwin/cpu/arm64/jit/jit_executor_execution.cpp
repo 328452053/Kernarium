@@ -113,9 +113,8 @@ template <bool Aot>
       return Event::pc_alignment;
     cpu.access_sme_state();
 #if UML_JIT_RUNTIME_DIAGNOSTICS
-    /* A v2 executor hands every dispatch in an SME mode to the legacy
-     * backend, a cached translation of it included. */
-    if (v2_)
+    /* Streaming dispatches still run on the legacy backend. */
+    if (v2_ && (cpu.svcr & svcr_sm) != 0U)
       ++cache_validation_diagnostics_.v2_handoffs_sme;
 #endif
     /* XNU resets FPSR on every kernel entry while a thread is in streaming
@@ -234,7 +233,7 @@ template <bool V2>
                           block_key, one_block, executed);
 #if UML_JIT_RUNTIME_DIAGNOSTICS
     /* A legacy block that an earlier handoff left in the cache. */
-    if (block != nullptr && guest_sme_mode(cpu) == 0U)
+    if (block != nullptr && (cpu.svcr & svcr_sm) == 0U)
       ++cache_validation_diagnostics_.v2_handoffs_cached;
 #endif
   }
@@ -262,7 +261,7 @@ template <bool V2>
     const auto fetched = std::span{instructions}.first(count);
     /* A v2 executor lowers what v2 does, and the legacy backend the rest. */
     if constexpr (V2) {
-      if (guest_sme_mode(cpu) == 0U) {
+      if ((mode & svcr_sm) == 0U) {
 #if UML_JIT_MEASUREMENT
         const auto compile_start = jit_measurement_ticks();
 #endif
@@ -575,7 +574,7 @@ void JitExecutor::Implementation::clear_tracked_store_cache() noexcept {
    * the legacy backend's, by the reason the cold path ran it. */
   const auto handed_off = [&] {
 #if UML_JIT_RUNTIME_DIAGNOSTICS
-    if (v2_ && guest_sme_mode(cpu) == 0U)
+    if (v2_ && (cpu.svcr & svcr_sm) == 0U)
       ++(single_step_ ? cache_validation_diagnostics_.v2_handoffs_step
                       : cache_validation_diagnostics_.v2_handoffs_trap);
 #endif
