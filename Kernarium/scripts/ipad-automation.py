@@ -3336,7 +3336,7 @@ class Watch:
             if self.stop.is_set():
                 return self.stopped()
         if why:
-            if why == HEARTBEAT_ADVANCED:
+            if why == HEARTBEAT_ADVANCED and verdict.get("nonce"):
                 recovered = self.recovered_end(verdict["nonce"])
                 if recovered:
                     self.record.update(**recovered)
