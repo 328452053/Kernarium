@@ -17,8 +17,8 @@
  * KERNARIUM_RUNTIME_ANDROID_HOST_CLIPBOARD to the Android host options;
  * 60 adds the x86-64 guest flavour; 61 adds the image boot request's
  * fields to the boot request; 62 adds set_memory_planning_limit at the
- * end of the table. */
-#define KERNARIUM_RUNTIME_API_VERSION 62U
+ * end of the table; 63 adds port forwarding. */
+#define KERNARIUM_RUNTIME_API_VERSION 63U
 
 #if defined(__OBJC__)
 @class MTKView;
@@ -1617,6 +1617,44 @@ typedef void (*kernarium_runtime_send_stylus_function)(
 typedef int (*kernarium_runtime_set_android_display_edges_function)(
     const char* value);
 
+enum {
+    KERNARIUM_RUNTIME_PORT_FORWARD_TCP = 1,
+    KERNARIUM_RUNTIME_PORT_FORWARD_UDP = 2,
+    KERNARIUM_RUNTIME_PORT_FORWARD_LIMIT = 16,
+};
+
+typedef struct kernarium_runtime_port_forward {
+    uint64_t id;
+    uint16_t host_port;
+    uint16_t guest_port;
+    uint8_t protocols;
+    uint8_t enabled;
+    uint8_t external;
+} kernarium_runtime_port_forward;
+
+typedef struct kernarium_runtime_port_forward_state {
+    kernarium_runtime_port_forward forward;
+    /* A positive errno, or zero. EHOSTUNREACH on a listening UDP forward
+     * describes a refused reply. EAGAIN after a failed resume indicates
+     * the gate is waiting for a confirmed wake. */
+    int error;
+    uint8_t failed_protocol;
+    uint8_t listening;
+    uint8_t waiting_for_resume;
+} kernarium_runtime_port_forward_state;
+
+/* One saved record changes on a zero result. Null before adds a record.
+ * Null after deletes it. A revocation commits before the worker closes the
+ * sockets, so it stays committed even if its replacement fails to bind. */
+typedef int (*kernarium_runtime_set_port_forwards_function)(
+    const kernarium_runtime_port_forward* before,
+    const kernarium_runtime_port_forward* after,
+    kernarium_runtime_port_forward_state* detail);
+typedef int (*kernarium_runtime_enable_port_forwarding_function)(int enabled);
+typedef int (*kernarium_runtime_port_forward_states_function)(
+    kernarium_runtime_port_forward_state* states, size_t capacity);
+typedef int (*kernarium_runtime_check_port_forwards_function)(void);
+
 /* The application resolves only this versioned getter after loading exactly
  * one runtime framework. The table is immutable and remains valid until
  * process exit. The selected framework owns one host runtime and its
@@ -1687,6 +1725,10 @@ typedef struct kernarium_runtime_api {
      * bytes is used by the runtime's cache and GPU plans. Zero selects the
      * host's ordinary limit. A caller keeps its choice until the run ends. */
     void (*set_memory_planning_limit)(uint64_t bytes);
+    kernarium_runtime_set_port_forwards_function set_port_forwards;
+    kernarium_runtime_enable_port_forwarding_function enable_port_forwarding;
+    kernarium_runtime_port_forward_states_function port_forward_states;
+    kernarium_runtime_check_port_forwards_function check_port_forwards;
 } kernarium_runtime_api;
 
 #if defined(__GNUC__)
