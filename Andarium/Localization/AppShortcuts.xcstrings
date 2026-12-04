@@ -3,21 +3,21 @@
   "strings" : {
     "Open ${target} in ${applicationName}" : {
       "localizations" : {
-        "es" : {
-          "stringSet": {
-            "state": "translated",
-            "values": [
-              "Abre ${target} en ${applicationName}",
-              "Abre una app de Android en ${applicationName}"
-            ]
-          }
-        },
         "en" : {
           "stringSet" : {
             "state" : "translated",
             "values" : [
               "Open ${target} in ${applicationName}",
               "Open an Android app in ${applicationName}"
+            ]
+          }
+        },
+        "es" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "Abre ${target} en ${applicationName}",
+              "Abre una app de Android en ${applicationName}"
             ]
           }
         },

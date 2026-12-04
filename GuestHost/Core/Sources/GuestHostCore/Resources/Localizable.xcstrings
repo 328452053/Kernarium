@@ -5,9 +5,9 @@
       "comment" : "The application's name, the offered version as \"1.1 (16)\", the installed version as \"1.0 (15)\".",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ya está disponible %@ %@. Tienes la versión %@."
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ya está disponible %@ %@. Tienes la versión %@."
           }
         },
         "ja" : {
@@ -33,9 +33,9 @@
     "Check for Updates" : {
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Buscar actualizaciones"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Buscar actualizaciones"
           }
         },
         "ja" : {
@@ -61,9 +61,9 @@
     "Checks once a day. Sends no account, identifier or usage data." : {
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Busca actualizaciones una vez al día. No envía datos de la cuenta, identificadores ni datos de uso."
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Busca actualizaciones una vez al día. No envía datos de la cuenta, identificadores ni datos de uso."
           }
         },
         "ja" : {
@@ -89,9 +89,9 @@
     "Done" : {
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "OK"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "OK"
           }
         },
         "ja" : {
@@ -117,9 +117,9 @@
     "Download App File" : {
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Descargar archivo de la app"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Descargar archivo de la app"
           }
         },
         "ja" : {
@@ -145,9 +145,9 @@
     "Download the app file." : {
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Descarga el archivo de la app."
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Descarga el archivo de la app."
           }
         },
         "ja" : {
@@ -173,9 +173,9 @@
     "Get Update" : {
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Obtener actualización"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Obtener actualización"
           }
         },
         "ja" : {
@@ -201,9 +201,9 @@
     "How to update" : {
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Cómo actualizar"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cómo actualizar"
           }
         },
         "ja" : {
@@ -229,9 +229,9 @@
     "Install it with the same app or computer and the same Apple ID as before." : {
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Instálalo con la misma app o el mismo ordenador y la misma cuenta de Apple que usaste antes."
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Instálalo con la misma app o el mismo ordenador y la misma cuenta de Apple que usaste antes."
           }
         },
         "ja" : {
@@ -257,9 +257,9 @@
     "Installed" : {
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Versión instalada"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Versión instalada"
           }
         },
         "ja" : {
@@ -286,9 +286,9 @@
       "comment" : "VoiceOver's name for the close button of the update card.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Más tarde"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Más tarde"
           }
         },
         "ja" : {
@@ -314,9 +314,9 @@
     "Open Release Page" : {
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Abrir la página de la versión"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Abrir la página de la versión"
           }
         },
         "ja" : {
@@ -342,9 +342,9 @@
     "Released" : {
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Fecha de publicación"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fecha de publicación"
           }
         },
         "ja" : {
@@ -370,9 +370,9 @@
     "Requires" : {
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Requisitos"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Requisitos"
           }
         },
         "ja" : {
@@ -398,9 +398,9 @@
     "Size" : {
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Tamaño"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tamaño"
           }
         },
         "ja" : {
@@ -426,9 +426,9 @@
     "Skip This Version" : {
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Omitir esta versión"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Omitir esta versión"
           }
         },
         "ja" : {
@@ -454,9 +454,9 @@
     "Update Available" : {
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Actualización disponible"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Actualización disponible"
           }
         },
         "ja" : {
@@ -482,9 +482,9 @@
     "Update available" : {
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Actualización disponible"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Actualización disponible"
           }
         },
         "ja" : {
@@ -511,9 +511,9 @@
       "comment" : "%@ is the name of a sideloading app, AltStore or SideStore: a proper name.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Actualizar con %@"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Actualizar con %@"
           }
         },
         "ja" : {
@@ -539,9 +539,9 @@
     "Updates" : {
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Actualizaciones"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Actualizaciones"
           }
         },
         "ja" : {
@@ -567,9 +567,9 @@
     "Use the same Apple ID and app as before to keep your virtual machine." : {
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Usa la misma cuenta de Apple y la misma app que antes para conservar tu máquina virtual."
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Usa la misma cuenta de Apple y la misma app que antes para conservar tu máquina virtual."
           }
         },
         "ja" : {
@@ -596,9 +596,9 @@
       "comment" : "%@ is a version as \"1.1 (16)\".",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Versión %@"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Versión %@"
           }
         },
         "ja" : {
@@ -625,9 +625,9 @@
       "comment" : "%@ is the lowest iOS version, as \"26.0\".",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "iOS %@ o posterior"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iOS %@ o posterior"
           }
         },
         "ja" : {

@@ -5,9 +5,9 @@
       "comment" : "Where the thumb on the edge of a long text points, in bytes of the whole text, shown while it is held and read by VoiceOver: 126 KiB of 252 KiB. The placeholders are sizes.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@ de %@"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ de %@"
           }
         },
         "ja" : {
@@ -34,9 +34,9 @@
       "comment" : "What the files of a bug report make when they are unpacked, under its name on its first page: 653 KiB unpacked. The placeholder is a size.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@ descomprimidos"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ descomprimidos"
           }
         },
         "ja" : {
@@ -63,9 +63,9 @@
       "comment" : "The count and the total size of the attachments (2 attachments · 3.4 MiB), and of the entries of a bug report in the viewer.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@ · %@"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ · %@"
           }
         },
         "ja" : {
@@ -92,9 +92,9 @@
       "comment" : "The same line when the attachments are over 20 MiB: the count, the total size and the warning.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@ · %@. Algunos servicios de correo rechazan mensajes de más de 20 MiB."
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ · %@. Algunos servicios de correo rechazan mensajes de más de 20 MiB."
           }
         },
         "ja" : {
@@ -121,9 +121,9 @@
       "comment" : "The title of the alert when two or more chosen items could not be copied; the number is at least 2.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No se añadieron %lld elementos"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se añadieron %lld elementos"
           }
         },
         "ja" : {
@@ -150,9 +150,9 @@
       "comment" : "The message of the alert when Send finds that several attachments added earlier are gone or can no longer be read, and takes them out of the list. The number is at least 2.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Se quitaron %lld elementos de la lista. Revísala y vuelve a enviar el mensaje."
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se quitaron %lld elementos de la lista. Revísala y vuelve a enviar el mensaje."
           }
         },
         "ja" : {
@@ -179,9 +179,9 @@
       "comment" : "The count of attached files under the rows of the mail, and its VoiceOver reading. English agrees the noun with the number; Chinese and Japanese have one form.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "^[%lld archivo adjunto](inflect: true)"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "^[%lld archivo adjunto](inflect: true)"
           }
         },
         "ja" : {
@@ -208,9 +208,9 @@
       "comment" : "The count of the files of a bug report, in its row on the sheet and under its name on its first page, and its VoiceOver reading, and the count of the files in one of its folders, under the folder's name. English agrees the noun with the number; Chinese and Japanese have one form.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "^[%lld archivo](inflect: true)"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "^[%lld archivo](inflect: true)"
           }
         },
         "ja" : {
@@ -237,9 +237,9 @@
       "comment" : "The length of an attached video as VoiceOver reads it. English agrees the noun with the number; Chinese and Japanese have one form.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "^[%lld segundo](inflect: true)"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "^[%lld segundo](inflect: true)"
           }
         },
         "ja" : {
@@ -266,9 +266,9 @@
       "comment" : "A line of the alert when a chosen file could not be opened or read: it was moved or deleted, or its storage did not hand it over.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No se pudo leer un archivo. Comprueba que sigue en Archivos y que está descargado. Luego, inténtalo de nuevo."
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo leer un archivo. Comprueba que sigue en Archivos y que está descargado. Luego, inténtalo de nuevo."
           }
         },
         "ja" : {
@@ -295,9 +295,9 @@
       "comment" : "A line of the alert when a chosen item is a folder or a package (a folder that looks like one file). Files is the iOS app; Compress is its menu item.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No se puede adjuntar una carpeta ni un paquete. Comprímelo primero en Archivos."
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se puede adjuntar una carpeta ni un paquete. Comprímelo primero en Archivos."
           }
         },
         "ja" : {
@@ -324,9 +324,9 @@
       "comment" : "The label of the bar's button that opens a menu to add photos, videos or files. The menu items are Photos and Files.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Añadir"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Añadir"
           }
         },
         "ja" : {
@@ -353,9 +353,9 @@
       "comment" : "The text of that notice. The path is iOS's: Settings, Apps, Mail, Mail Accounts, each in iOS's own words for the language.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Añade una cuenta en Ajustes › Apps › Mail › Cuentas de Mail y vuelve a Andarium."
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Añade una cuenta en Ajustes › Apps › Mail › Cuentas de Mail y vuelve a Andarium."
           }
         },
         "ja" : {
@@ -382,9 +382,9 @@
       "comment" : "What VoiceOver says for the bar's Add button, which opens a menu with Photos and Files.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Añadir una foto o un archivo"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Añadir una foto o un archivo"
           }
         },
         "ja" : {
@@ -411,9 +411,9 @@
       "comment" : "What VoiceOver says for the Files item of the bar's Add menu.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Añadir archivos"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Añadir archivos"
           }
         },
         "ja" : {
@@ -440,9 +440,9 @@
       "comment" : "What VoiceOver says for the Photos item of the bar's Add menu.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Añadir fotos o vídeos"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Añadir fotos o vídeos"
           }
         },
         "ja" : {
@@ -469,9 +469,9 @@
       "comment" : "A line of the alert when a chosen file has no content.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Un archivo vacío no se puede adjuntar."
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Un archivo vacío no se puede adjuntar."
           }
         },
         "ja" : {
@@ -498,9 +498,9 @@
       "comment" : "The text of that alert.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Andarium no pudo abrir la ventana para redactar el correo."
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium no pudo abrir la ventana para redactar el correo."
           }
         },
         "ja" : {
@@ -527,9 +527,9 @@
       "comment" : "The title of the alert when a pick held only Android packages (.apk, and the bundles .apks, .xapk and .apkm): mail services reject a message that carries one, so none was attached. A line of the alert that lists several refusals says the same.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No se pueden enviar archivos APK por correo"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pueden enviar archivos APK por correo"
           }
         },
         "ja" : {
@@ -556,9 +556,9 @@
       "comment" : "What a file of the bug report is, under its name and size, when it is an archive stored inside the report and opens like a folder.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Archivo comprimido"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Archivo comprimido"
           }
         },
         "ja" : {
@@ -585,9 +585,9 @@
       "comment" : "What an archive of the bug report is that cannot be opened here (it is compressed inside the report, or inside another archive), under its name and size.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Archivo comprimido, no se muestra"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Archivo comprimido, no se muestra"
           }
         },
         "ja" : {
@@ -614,9 +614,9 @@
       "comment" : "What VoiceOver says for the Bug report button once a bug report is attached.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Adjuntado"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Adjuntado"
           }
         },
         "ja" : {
@@ -643,9 +643,9 @@
       "comment" : "The title of the alert when Send finds that one attachment added earlier is gone or can no longer be read, and takes it out of the list.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Archivo adjunto no disponible"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Archivo adjunto no disponible"
           }
         },
         "ja" : {
@@ -672,9 +672,9 @@
       "comment" : "The title of the alert when Send finds that several attachments added earlier are gone or can no longer be read, and takes them out of the list.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Adjuntos no disponibles"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Adjuntos no disponibles"
           }
         },
         "ja" : {
@@ -701,9 +701,9 @@
       "comment" : "The Android bug report, as the Create bug report row of Settings names it: a button of the bar, a row of the mail and a name for VoiceOver.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Informe de errores"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Informe de errores"
           }
         },
         "ja" : {
@@ -730,9 +730,9 @@
       "comment" : "The title of the alert when the finished bug report cannot be added to the mail; the system's reason follows.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No se adjuntó el informe de errores"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se adjuntó el informe de errores"
           }
         },
         "ja" : {
@@ -759,9 +759,9 @@
       "comment" : "The button at the top of the sheet that closes it; with something written it asks first.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Cancelar"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cancelar"
           }
         },
         "ja" : {
@@ -788,9 +788,9 @@
       "comment" : "The title of the alert when Send is tapped while the Problem line or the details are empty. Nothing opens; the message says which is missing.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No se puede enviar todavía"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se puede enviar todavía"
           }
         },
         "ja" : {
@@ -817,9 +817,9 @@
       "comment" : "The title of the card over the sheet while a file that cannot be used where it is kept (not yet downloaded from its cloud storage, say) is copied first.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Copiando el archivo"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copiando el archivo"
           }
         },
         "ja" : {
@@ -846,9 +846,9 @@
       "comment" : "The button of the card that asks for a bug report; the Create bug report row of Settings says the same.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Crear informe de errores"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Crear informe de errores"
           }
         },
         "ja" : {
@@ -875,9 +875,9 @@
       "comment" : "What a file of the bug report is that cannot be read from the archive (damaged or cut short), under its name and size.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Dañado, no se muestra"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dañado, no se muestra"
           }
         },
         "ja" : {
@@ -904,9 +904,9 @@
       "comment" : "The message of that alert when only the details, the large field under the Problem line, are empty.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Describe lo que hiciste y lo que pasó, y vuelve a enviar el mensaje."
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Describe lo que hiciste y lo que pasó, y vuelve a enviar el mensaje."
           }
         },
         "ja" : {
@@ -933,9 +933,9 @@
       "comment" : "VoiceOver name of the large text field that becomes the body of the mail.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Detalles"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Detalles"
           }
         },
         "ja" : {
@@ -962,9 +962,9 @@
       "comment" : "The destructive button of that alert.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Descartar"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Descartar"
           }
         },
         "ja" : {
@@ -991,9 +991,9 @@
       "comment" : "The question of the alert that Cancel shows once something is written or attached.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "¿Descartar estos comentarios?"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "¿Descartar estos comentarios?"
           }
         },
         "ja" : {
@@ -1020,9 +1020,9 @@
       "comment" : "VoiceOver name of the button that puts away the card that asks for a bug report.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Cerrar"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cerrar"
           }
         },
         "ja" : {
@@ -1049,9 +1049,9 @@
       "comment" : "VoiceOver name of the close button of the box at the top of Send feedback's mail (\"Missing Google apps?\"). It differs from \"Dismiss\", the card that asks for a bug report, so the two are told apart. Google stays in Latin letters in every language.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Cerrar el aviso sobre las apps de Google"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cerrar el aviso sobre las apps de Google"
           }
         },
         "ja" : {
@@ -1078,9 +1078,9 @@
       "comment" : "What a file of the bug report with no content is, under its name and size. It opens nothing.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Vacío"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vacío"
           }
         },
         "ja" : {
@@ -1107,9 +1107,9 @@
       "comment" : "What a file of the bug report that is encrypted is, under its name and size.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Cifrado, no se muestra"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cifrado, no se muestra"
           }
         },
         "ja" : {
@@ -1136,9 +1136,9 @@
       "comment" : "The title of the alert when the system's mail composer reports a failure; the system's own words follow.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No se enviaron los comentarios"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se enviaron los comentarios"
           }
         },
         "ja" : {
@@ -1165,9 +1165,9 @@
       "comment" : "The title of the confirmation that shows after the mail was sent.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Comentarios enviados"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Comentarios enviados"
           }
         },
         "ja" : {
@@ -1194,9 +1194,9 @@
       "comment" : "What VoiceOver says first for an attached file's row, before the file's name and size; the row itself shows the name.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Archivo"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Archivo"
           }
         },
         "ja" : {
@@ -1223,9 +1223,9 @@
       "comment" : "The item of the bar's Add menu that opens the Files app to add files to the mail; an Android package is refused there. The iOS app is named Files: 文件, 檔案, ファイル.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Archivos"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Archivos"
           }
         },
         "ja" : {
@@ -1252,9 +1252,9 @@
       "comment" : "The message of that alert when both the Problem line and the details are empty.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Completa el campo Problema, describe qué ocurrió y vuelve a enviar el mensaje."
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Completa el campo Problema, describe qué ocurrió y vuelve a enviar el mensaje."
           }
         },
         "ja" : {
@@ -1281,9 +1281,9 @@
       "comment" : "What the viewer says of an entry that is a folder of the archive, under its name.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Carpeta"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Carpeta"
           }
         },
         "ja" : {
@@ -1310,9 +1310,9 @@
       "comment" : "The card over the bar while the virtual machine runs.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Si encuentras un error, adjunta un informe de errores para que podamos ver qué ocurrió."
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Si encuentras un error, adjunta un informe de errores para que podamos ver qué ocurrió."
           }
         },
         "ja" : {
@@ -1339,9 +1339,9 @@
       "comment" : "The opened answer under \"Missing Google apps?\": why (Google licenses them only to makers of certified devices) and what to do. The same text as the boot screen's panel; Google stays in Latin letters in every language.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Google solo concede licencias para estas apps a los fabricantes de dispositivos certificados. Puedes instalar apps desde archivos. Muchas funcionan sin las apps de Google."
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Google solo concede licencias para estas apps a los fabricantes de dispositivos certificados. Puedes instalar apps desde archivos. Muchas funcionan sin las apps de Google."
           }
         },
         "ja" : {
@@ -1368,9 +1368,9 @@
       "comment" : "The button under the folded information block that closes it.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ocultar"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ocultar"
           }
         },
         "ja" : {
@@ -1397,9 +1397,9 @@
       "comment" : "What VoiceOver says for the Hide button: the block at the end of the mail names the app, the iPhone or iPad and the Android version.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ocultar detalles de la aplicación y el dispositivo"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ocultar detalles de la aplicación y el dispositivo"
           }
         },
         "ja" : {
@@ -1426,9 +1426,9 @@
       "comment" : "A sentence on the first page of an archive that is stored inside the bug report: where it is.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Dentro del informe de errores."
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dentro del informe de errores."
           }
         },
         "ja" : {
@@ -1455,9 +1455,9 @@
       "comment" : "The label of the menu in the sheet's header that names the tool Andarium was installed with (AltStore, SideStore and so on): it reads before the tool's name, as Installed with SideStore, and is the menu's VoiceOver name.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Instalado con"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Instalado con"
           }
         },
         "ja" : {
@@ -1484,9 +1484,9 @@
       "comment" : "The text of that alert. The %@ is iPhone or iPad.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No se pudo copiar el archivo. Comprueba el espacio libre en este %@ y vuelve a intentarlo."
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo copiar el archivo. Comprueba el espacio libre en este %@ y vuelve a intentarlo."
           }
         },
         "ja" : {
@@ -1513,9 +1513,9 @@
       "comment" : "The message of the alert when Send finds that one attachment (a file, the bug report, the screenshot or a photo) added earlier is gone or can no longer be read, and takes it out of the list.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Se quitó de la lista. Revísala y vuelve a enviar el mensaje."
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se quitó de la lista. Revísala y vuelve a enviar el mensaje."
           }
         },
         "ja" : {
@@ -1542,9 +1542,9 @@
       "comment" : "The other button of that alert: back to the sheet.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Seguir editando"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Seguir editando"
           }
         },
         "ja" : {
@@ -1571,9 +1571,9 @@
       "comment" : "The detail of the card shown while a picked file is copied before it is attached, a file the system has not downloaded, for one.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Los archivos grandes tardan un tiempo."
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Los archivos grandes tardan un tiempo."
           }
         },
         "ja" : {
@@ -1600,9 +1600,9 @@
       "comment" : "The title of the notice when no mail account is set up. The %@ is iPhone or iPad.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Mail no puede enviar correo desde este %@"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mail no puede enviar correo desde este %@"
           }
         },
         "ja" : {
@@ -1629,9 +1629,9 @@
       "comment" : "The text of that alert when the system gives no reason. Mail is the iOS app.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Mail no pudo enviar el mensaje."
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mail no pudo enviar el mensaje."
           }
         },
         "ja" : {
@@ -1658,9 +1658,9 @@
       "comment" : "The title of the alert when the system's mail composer cannot be shown.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No se pudo abrir Mail"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo abrir Mail"
           }
         },
         "ja" : {
@@ -1687,9 +1687,9 @@
       "comment" : "The text of that alert for one or more files, and the line of the longer alert for one or more packages. The details are the large field of the mail, where the link goes.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Los servicios de correo rechazan los archivos APK. Pega un enlace de descarga en Detalles."
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Los servicios de correo rechazan los archivos APK. Pega un enlace de descarga en Detalles."
           }
         },
         "ja" : {
@@ -1716,9 +1716,9 @@
       "comment" : "Step 2 of that way.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Haz que el problema vuelva a suceder."
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Haz que el problema vuelva a suceder."
           }
         },
         "ja" : {
@@ -1745,9 +1745,9 @@
       "comment" : "The question at the top of Send feedback's mail, in a tinted box: the one a person asks when the virtual machine's Android has no Google apps. Tapping it opens the answer in place.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "¿Faltan las apps de Google?"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "¿Faltan las apps de Google?"
           }
         },
         "ja" : {
@@ -1774,9 +1774,9 @@
       "comment" : "The row of that menu that names no tool, the one it starts on, and what the menu shows and VoiceOver reads while no tool is chosen.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Sin elegir"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sin elegir"
           }
         },
         "ja" : {
@@ -1803,9 +1803,9 @@
       "comment" : "What a file of the bug report is that is packed in a way this reader does not support, under its name and size.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Formato no compatible, no se muestra"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Formato no compatible, no se muestra"
           }
         },
         "ja" : {
@@ -1832,9 +1832,9 @@
       "comment" : "What a file of the bug report that is not text is, under its name and size, and what VoiceOver says. The row is dimmed and opens nothing; the file goes with the mail as it is.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No es texto, no se muestra"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No es texto, no se muestra"
           }
         },
         "ja" : {
@@ -1861,9 +1861,9 @@
       "comment" : "The button that closes an alert of the sheet.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "OK"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "OK"
           }
         },
         "ja" : {
@@ -1890,9 +1890,9 @@
       "comment" : "The title of the alert when one chosen photo or video could not be copied into the mail.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No se añadió un elemento"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se añadió un elemento"
           }
         },
         "ja" : {
@@ -1919,9 +1919,9 @@
       "comment" : "Under the count, when an archive holds more files than the viewer lists; the number is how many it lists.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Solo se muestran los primeros %lld archivos."
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Solo se muestran los primeros %lld archivos."
           }
         },
         "ja" : {
@@ -1948,9 +1948,9 @@
       "comment" : "What VoiceOver says for the dimmed Bug report and Screenshot buttons when no virtual machine runs.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Solo mientras se ejecuta la máquina virtual"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Solo mientras se ejecuta la máquina virtual"
           }
         },
         "ja" : {
@@ -1977,9 +1977,9 @@
       "comment" : "What VoiceOver says after the name of that menu: naming a tool is optional, and Send does not wait for it.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Opcional. Elige la herramienta con la que instalaste Andarium."
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Opcional. Elige la herramienta con la que instalaste Andarium."
           }
         },
         "ja" : {
@@ -2006,9 +2006,9 @@
       "comment" : "The last row of that menu, for a way of installing Andarium that is none of the tools listed. The tools' own names are never translated.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Otro"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Otro"
           }
         },
         "ja" : {
@@ -2035,9 +2035,9 @@
       "comment" : "The title of an attached photo, a row of the mail.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Foto"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Foto"
           }
         },
         "ja" : {
@@ -2064,9 +2064,9 @@
       "comment" : "The item of the bar's Add menu that opens the photo library to add photos or videos.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Fotos"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fotos"
           }
         },
         "ja" : {
@@ -2093,9 +2093,9 @@
       "comment" : "What a file of the bug report is, under its name and size, when it is a picture (the screenshot); also what VoiceOver says of the picture on its page.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Imagen"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Imagen"
           }
         },
         "ja" : {
@@ -2122,9 +2122,9 @@
       "comment" : "What a picture of the bug report that was refused (too large, or not a picture it can decode) is, under its name and size. The row is dimmed and opens nothing.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Imagen, no se muestra"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Imagen, no se muestra"
           }
         },
         "ja" : {
@@ -2151,9 +2151,9 @@
       "comment" : "What VoiceOver calls the thumb on the edge of a long text, which moves through the text; its value is the percentage and the place in bytes.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Posición"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Posición"
           }
         },
         "ja" : {
@@ -2180,9 +2180,9 @@
       "comment" : "The label of the first line of the mail, which becomes its subject: a short name for what went wrong. iOS's own feedback form says Problem.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Problema"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Problema"
           }
         },
         "ja" : {
@@ -2209,9 +2209,9 @@
       "comment" : "VoiceOver name of the button that takes the attached bug report out of the mail.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Quitar informe de errores"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quitar informe de errores"
           }
         },
         "ja" : {
@@ -2238,9 +2238,9 @@
       "comment" : "VoiceOver name of the button that takes a file out of the mail.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Quitar archivo"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quitar archivo"
           }
         },
         "ja" : {
@@ -2267,9 +2267,9 @@
       "comment" : "VoiceOver name of the button that takes a photo out of the mail.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Quitar foto"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quitar foto"
           }
         },
         "ja" : {
@@ -2296,9 +2296,9 @@
       "comment" : "VoiceOver name of the button that takes the screenshot out of the mail.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Quitar captura de pantalla"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quitar captura de pantalla"
           }
         },
         "ja" : {
@@ -2325,9 +2325,9 @@
       "comment" : "VoiceOver name of the button that takes the start log out of the mail.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Quitar registro de arranque"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quitar registro de arranque"
           }
         },
         "ja" : {
@@ -2354,9 +2354,9 @@
       "comment" : "VoiceOver name of the button that takes a video out of the mail.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Quitar vídeo"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quitar vídeo"
           }
         },
         "ja" : {
@@ -2383,9 +2383,9 @@
       "comment" : "The title of the card over the bar when the sheet was opened during a start (from the boot screen's notice): the virtual machine is starting, so there is nothing to start.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "¿Quieres informar de un arranque lento?"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "¿Quieres informar de un arranque lento?"
           }
         },
         "ja" : {
@@ -2412,9 +2412,9 @@
       "comment" : "The picture of the virtual machine's screen as it is now: a button of the bar, a row of the mail and a name for VoiceOver.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Captura de pantalla"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Captura de pantalla"
           }
         },
         "ja" : {
@@ -2441,9 +2441,9 @@
       "comment" : "The title of the alert when the screenshot fails.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No se tomó la captura de pantalla"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se tomó la captura de pantalla"
           }
         },
         "ja" : {
@@ -2470,9 +2470,9 @@
       "comment" : "The short form of the Send feedback button, where the bar is too narrow for the full name.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Enviar"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enviar"
           }
         },
         "ja" : {
@@ -2499,9 +2499,9 @@
       "comment" : "The name of the feature: the item in Home's toolbar menu, the title of the sheet, the button of its bar and the button's VoiceOver name. iOS's TestFlight says Send Feedback this way.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Enviar comentarios"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enviar comentarios"
           }
         },
         "ja" : {
@@ -2528,9 +2528,9 @@
       "comment" : "The row in the Settings of a running virtual machine that opens the sheet. The ellipsis marks a control that opens a prompt, as iOS writes it.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Enviar comentarios…"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enviar comentarios…"
           }
         },
         "ja" : {
@@ -2557,9 +2557,9 @@
       "comment" : "The title of the alert that Send shows when both fields are written, the virtual machine runs, and no bug report is attached.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "¿Enviar sin un informe de errores?"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "¿Enviar sin un informe de errores?"
           }
         },
         "ja" : {
@@ -2586,9 +2586,9 @@
       "comment" : "The button of that alert that opens the mail without a bug report. Its other button is Create bug report.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Enviar sin informe de errores"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enviar sin informe de errores"
           }
         },
         "ja" : {
@@ -2615,9 +2615,9 @@
       "comment" : "The button under the folded information block that opens it.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Mostrar"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mostrar"
           }
         },
         "ja" : {
@@ -2644,9 +2644,9 @@
       "comment" : "What VoiceOver says for the Show button of that block.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Mostrar detalles de la aplicación y el dispositivo"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mostrar detalles de la aplicación y el dispositivo"
           }
         },
         "ja" : {
@@ -2673,9 +2673,9 @@
       "comment" : "VoiceOver's hint on the collapsed line \"Missing Google apps? That’s on purpose. Why\": a tap opens the answer in place.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Muestra la respuesta"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Muestra la respuesta"
           }
         },
         "ja" : {
@@ -2702,9 +2702,9 @@
       "comment" : "VoiceOver hint of the start log's row, which opens its text.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Muestra el registro de arranque"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Muestra el registro de arranque"
           }
         },
         "ja" : {
@@ -2731,9 +2731,9 @@
       "comment" : "VoiceOver hint of the bug report's row, which opens the list of what the report holds.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Muestra el contenido del informe de errores"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Muestra el contenido del informe de errores"
           }
         },
         "ja" : {
@@ -2760,9 +2760,9 @@
       "comment" : "The name of the attached text file that holds what the virtual machine printed while starting, as a row of the mail and a name for VoiceOver.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Registro de arranque"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Registro de arranque"
           }
         },
         "ja" : {
@@ -2789,9 +2789,9 @@
       "comment" : "Step 1 of the way to a bug report from Home.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Inicia la máquina virtual."
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Inicia la máquina virtual."
           }
         },
         "ja" : {
@@ -2818,9 +2818,9 @@
       "comment" : "Step 3 of the way to a bug report, on the card shown from Home. The names are the ones of the side keys (Side keys, Settings, as the session's tip writes them) and of the row Send feedback… in Settings, without its ellipsis.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Toca los botones laterales, abre Configuración › Enviar comentarios y adjunta un informe de errores."
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Toca los botones laterales, abre Configuración › Enviar comentarios y adjunta un informe de errores."
           }
         },
         "ja" : {
@@ -2847,9 +2847,9 @@
       "comment" : "What a file of the bug report is, under its name and size, when it is text and opens as text.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Texto"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Texto"
           }
         },
         "ja" : {
@@ -2876,9 +2876,9 @@
       "comment" : "The text of that confirmation.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Gracias por ayudar a mejorar Andarium."
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gracias por ayudar a mejorar Andarium."
           }
         },
         "ja" : {
@@ -2905,9 +2905,9 @@
       "comment" : "The first words of the answer to the question above, as the headline of the opened answer: Android has no Google apps on purpose.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Eso es a propósito."
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eso es a propósito."
           }
         },
         "ja" : {
@@ -2934,9 +2934,9 @@
       "comment" : "The collapsed form of the answer under the question above: the first words and the word that opens the rest. The last word is the string \"Why\" of this table, which is shown in the accent colour; Chinese and Japanese write no space between the two.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Eso es a propósito. ¿Por qué?"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eso es a propósito. ¿Por qué?"
           }
         },
         "ja" : {
@@ -2963,9 +2963,9 @@
       "comment" : "Said in the viewer when the attached file cannot be opened.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No se pudo leer el archivo."
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo leer el archivo."
           }
         },
         "ja" : {
@@ -2992,9 +2992,9 @@
       "comment" : "The line under that title: a bug report and a screenshot wait for the start, and the start log is already attached as a row.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Se adjuntó el registro de arranque. Para crear un informe de errores o una captura, espera a que Android termine de iniciarse."
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se adjuntó el registro de arranque. Para crear un informe de errores o una captura, espera a que Android termine de iniciarse."
           }
         },
         "ja" : {
@@ -3021,9 +3021,9 @@
       "comment" : "The text of that alert when there is no picture to take.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "La pantalla de la máquina virtual no está disponible ahora mismo."
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La pantalla de la máquina virtual no está disponible ahora mismo."
           }
         },
         "ja" : {
@@ -3050,9 +3050,9 @@
       "comment" : "A line of the alert when a file could not be added for lack of room to copy it. The %@ is iPhone or iPad.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No hay suficiente espacio libre en este %@. Libera espacio y vuelve a intentarlo."
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No hay suficiente espacio libre en este %@. Libera espacio y vuelve a intentarlo."
           }
         },
         "ja" : {
@@ -3079,9 +3079,9 @@
       "comment" : "The text of that alert. The %@ is iPhone or iPad.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No se pudieron copiar los archivos. Comprueba el espacio libre en este %@ y vuelve a intentarlo."
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudieron copiar los archivos. Comprueba el espacio libre en este %@ y vuelve a intentarlo."
           }
         },
         "ja" : {
@@ -3108,9 +3108,9 @@
       "comment" : "Said in the viewer when the archive lists nothing.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Este archivo comprimido no contiene archivos."
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este archivo comprimido no contiene archivos."
           }
         },
         "ja" : {
@@ -3137,9 +3137,9 @@
       "comment" : "Said in the viewer when the attached archive has no readable directory.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No se puede leer este informe de errores. Puede estar dañado o incompleto."
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se puede leer este informe de errores. Puede estar dañado o incompleto."
           }
         },
         "ja" : {
@@ -3166,9 +3166,9 @@
       "comment" : "Said in the viewer for an archive of a kind it does not read (several disks, ZIP64).",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Este informe de errores no se puede mostrar aquí."
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este informe de errores no se puede mostrar aquí."
           }
         },
         "ja" : {
@@ -3195,9 +3195,9 @@
       "comment" : "Said in place of a window of text that could not be read, in the viewer and on the start log.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No se puede leer este archivo. Puede estar dañado o incompleto."
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se puede leer este archivo. Puede estar dañado o incompleto."
           }
         },
         "ja" : {
@@ -3224,9 +3224,9 @@
       "comment" : "Said on the page of a file that was not opened for a reason the file's row already gave.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Este archivo no se puede mostrar."
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este archivo no se puede mostrar."
           }
         },
         "ja" : {
@@ -3253,9 +3253,9 @@
       "comment" : "A sentence on the first page of the bug report: the file the mail carries is this one, whole, and nothing in it is changed or left out.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "El archivo se adjuntará al correo tal como está."
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El archivo se adjuntará al correo tal como está."
           }
         },
         "ja" : {
@@ -3282,9 +3282,9 @@
       "comment" : "What a file of the bug report is that is too large to be read here, under its name and size.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Demasiado grande, no se muestra"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Demasiado grande, no se muestra"
           }
         },
         "ja" : {
@@ -3311,9 +3311,9 @@
       "comment" : "The name of a file of the archive that has none, in the viewer's list and as its page's title.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Archivo sin nombre"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Archivo sin nombre"
           }
         },
         "ja" : {
@@ -3340,9 +3340,9 @@
       "comment" : "The title of an attached video, a row of the mail.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Vídeo"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vídeo"
           }
         },
         "ja" : {
@@ -3369,9 +3369,9 @@
       "comment" : "The hint in the empty body of the mail.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "¿Qué hiciste y qué pasó?"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "¿Qué hiciste y qué pasó?"
           }
         },
         "ja" : {
@@ -3398,9 +3398,9 @@
       "comment" : "The hint in the empty Problem line.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "¿Qué salió mal?"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "¿Qué salió mal?"
           }
         },
         "ja" : {
@@ -3427,9 +3427,9 @@
       "comment" : "The word that opens the answer to \"Missing Google apps?\"; it ends the string \"That’s on purpose. Why\".",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "¿Por qué?"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "¿Por qué?"
           }
         },
         "ja" : {
@@ -3456,9 +3456,9 @@
       "comment" : "The first line of the card over the bar when the sheet was opened from Home, where no virtual machine runs. It says what a bug report is worth; the three steps under it say how to get one.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Sin un informe de errores, es muy probable que un problema no se solucione."
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sin un informe de errores, es muy probable que un problema no se solucione."
           }
         },
         "ja" : {
@@ -3485,9 +3485,9 @@
       "comment" : "The message of that alert. It says what a bug report is worth, and when sending without one is right.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Sin un informe de errores, es muy probable que un problema no se solucione. Puedes omitirlo si vas a enviar una sugerencia o una pregunta, o si prefieres no compartirlo."
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sin un informe de errores, es muy probable que un problema no se solucione. Puedes omitirlo si vas a enviar una sugerencia o una pregunta, o si prefieres no compartirlo."
           }
         },
         "ja" : {
@@ -3514,9 +3514,9 @@
       "comment" : "The message of that alert when only the Problem line is empty. Problem is the label of that line.",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Describe el error en el campo Problema y vuelve a enviar el mensaje."
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Describe el error en el campo Problema y vuelve a enviar el mensaje."
           }
         },
         "ja" : {

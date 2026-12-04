@@ -5,9 +5,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "120 Hz"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "120 Hz"
           }
         },
         "ja" : {
@@ -34,9 +34,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Al salir de Andarium, la grabación de la cámara se detiene y se guarda"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Al salir de Andarium, la grabación de la cámara se detiene y se guarda"
           }
         },
         "ja" : {
@@ -63,9 +63,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Una app de terminal en este dispositivo ya puede conectarse mediante ADB por red"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Una app de terminal en este dispositivo ya puede conectarse mediante ADB por red"
           }
         },
         "ja" : {
@@ -92,9 +92,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "AOT"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AOT"
           }
         },
         "ja" : {
@@ -121,9 +121,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Añadir a la pantalla de inicio"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Añadir a la pantalla de inicio"
           }
         },
         "ja" : {
@@ -150,9 +150,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Andarium ya es compatible con VoiceOver. Para escuchar lo que aparece en la pantalla de Android, activa TalkBack, el lector de pantalla de Android, en Accesibilidad."
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium ya es compatible con VoiceOver. Para escuchar lo que aparece en la pantalla de Android, activa TalkBack, el lector de pantalla de Android, en Accesibilidad."
           }
         },
         "ja" : {
@@ -179,9 +179,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Android ya puede recibir los mensajes de texto que escribas. Mientras Android está en ejecución, elige Enviar mensaje de texto… en Configuración. El mensaje aparecerá como recibido en Android."
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android ya puede recibir los mensajes de texto que escribas. Mientras Android está en ejecución, elige Enviar mensaje de texto… en Configuración. El mensaje aparecerá como recibido en Android."
           }
         },
         "ja" : {
@@ -208,9 +208,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Android ocupa toda la pantalla de forma predeterminada. Puedes ajustar el área en Inicio › Área de pantalla."
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android ocupa toda la pantalla de forma predeterminada. Puedes ajustar el área en Inicio › Área de pantalla."
           }
         },
         "ja" : {
@@ -237,9 +237,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Android reduce la frecuencia de fotogramas solo cuando el dispositivo se calienta demasiado. Para mantenerla en ese caso, ve a Rendimiento › Si se calienta y elige Sin limitar fps."
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android reduce la frecuencia de fotogramas solo cuando el dispositivo se calienta demasiado. Para mantenerla en ese caso, ve a Rendimiento › Si se calienta y elige Sin limitar fps."
           }
         },
         "ja" : {
@@ -266,9 +266,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Android se inicia más rápido"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android se inicia más rápido"
           }
         },
         "ja" : {
@@ -295,9 +295,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Las bibliotecas del sistema Android usan código traducido de antemano para que Android funcione más rápido."
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Las bibliotecas del sistema Android usan código traducido de antemano para que Android funcione más rápido."
           }
         },
         "ja" : {
@@ -324,9 +324,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Las apps que autorices en Magisk ya pueden ejecutarse como root. Activa Acceso root en Inicio para instalar la app oficial de Magisk en el siguiente arranque."
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Las apps que autorices en Magisk ya pueden ejecutarse como root. Activa Acceso root en Inicio para instalar la app oficial de Magisk en el siguiente arranque."
           }
         },
         "ja" : {
@@ -353,9 +353,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Explora el almacenamiento interno de la máquina virtual e importa o exporta archivos y carpetas."
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Explora el almacenamiento interno de la máquina virtual e importa o exporta archivos y carpetas."
           }
         },
         "ja" : {
@@ -382,9 +382,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Cámara"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cámara"
           }
         },
         "ja" : {
@@ -411,9 +411,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Escribe al desarrollador desde Información en Inicio o desde Configuración mientras se ejecuta la máquina virtual. Puedes adjuntar capturas y un informe de errores."
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escribe al desarrollador desde Información en Inicio o desde Configuración mientras se ejecuta la máquina virtual. Puedes adjuntar capturas y un informe de errores."
           }
         },
         "ja" : {
@@ -440,9 +440,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Explorador de archivos"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Explorador de archivos"
           }
         },
         "ja" : {
@@ -469,9 +469,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Se corrigió un error que impedía iniciar los gráficos 3D en aplicaciones que ejecutan programas de PC"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se corrigió un error que impedía iniciar los gráficos 3D en aplicaciones que ejecutan programas de PC"
           }
         },
         "ja" : {
@@ -498,9 +498,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Se corrigió un cierre de Andarium al instalar un APK muy grande"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se corrigió un cierre de Andarium al instalar un APK muy grande"
           }
         },
         "ja" : {
@@ -527,9 +527,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Se corrigió un problema de arranque de Android en algunos dispositivos con iOS 26"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se corrigió un problema de arranque de Android en algunos dispositivos con iOS 26"
           }
         },
         "ja" : {
@@ -556,9 +556,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Se corrigió la pérdida de ubicación en Android cuando el dispositivo permanecía inmóvil"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se corrigió la pérdida de ubicación en Android cuando el dispositivo permanecía inmóvil"
           }
         },
         "ja" : {
@@ -585,9 +585,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Se corrigió un cierre inesperado al interrumpirse una conexión de red"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se corrigió un cierre inesperado al interrumpirse una conexión de red"
           }
         },
         "ja" : {
@@ -614,9 +614,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Se corrigió un cierre inesperado al volver a Andarium desde segundo plano"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se corrigió un cierre inesperado al volver a Andarium desde segundo plano"
           }
         },
         "ja" : {
@@ -643,9 +643,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Se corrigió un cierre inesperado al usar el giroscopio"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se corrigió un cierre inesperado al usar el giroscopio"
           }
         },
         "ja" : {
@@ -672,9 +672,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Se corrigió un problema que impedía temporalmente que las apps se conectaran a sus servidores al volver la red"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se corrigió un problema que impedía temporalmente que las apps se conectaran a sus servidores al volver la red"
           }
         },
         "ja" : {
@@ -701,9 +701,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Se corrigió un problema que impedía que las apps instaladas con Instalar APK aparecieran en la pantalla de inicio de Android"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se corrigió un problema que impedía que las apps instaladas con Instalar APK aparecieran en la pantalla de inicio de Android"
           }
         },
         "ja" : {
@@ -730,9 +730,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Se corrigió un problema que bloqueaba las conexiones al pasar de Wi-Fi a datos móviles"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se corrigió un problema que bloqueaba las conexiones al pasar de Wi-Fi a datos móviles"
           }
         },
         "ja" : {
@@ -759,9 +759,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Se corrigieron cierres inesperados en algunos juegos y apps 3D"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se corrigieron cierres inesperados en algunos juegos y apps 3D"
           }
         },
         "ja" : {
@@ -788,9 +788,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Se corrigieron fallos de escaneo facial en algunas apps que usan la cámara frontal"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se corrigieron fallos de escaneo facial en algunas apps que usan la cámara frontal"
           }
         },
         "ja" : {
@@ -817,9 +817,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Se corrigieron el alto uso de CPU y el calentamiento tras perder la conexión de red"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se corrigieron el alto uso de CPU y el calentamiento tras perder la conexión de red"
           }
         },
         "ja" : {
@@ -846,9 +846,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Se corrigieron más cierres inesperados en juegos y apps 3D"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se corrigieron más cierres inesperados en juegos y apps 3D"
           }
         },
         "ja" : {
@@ -875,9 +875,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Se corrigió el cierre al abrir algunas apps de 32 bits"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se corrigió el cierre al abrir algunas apps de 32 bits"
           }
         },
         "ja" : {
@@ -904,9 +904,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Se corrigió un bloqueo en la vista previa de la cámara al tomar una foto"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se corrigió un bloqueo en la vista previa de la cámara al tomar una foto"
           }
         },
         "ja" : {
@@ -933,9 +933,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Se corrigió el retraso de la vista previa de la cámara en modo de vídeo"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se corrigió el retraso de la vista previa de la cámara en modo de vídeo"
           }
         },
         "ja" : {
@@ -962,9 +962,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Se corrigió la falta de sonido al principio de las grabaciones de vídeo"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se corrigió la falta de sonido al principio de las grabaciones de vídeo"
           }
         },
         "ja" : {
@@ -991,9 +991,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Se corrigió un cierre inesperado de la máquina virtual en muchos modelos de iPhone"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se corrigió un cierre inesperado de la máquina virtual en muchos modelos de iPhone"
           }
         },
         "ja" : {
@@ -1020,9 +1020,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Se corrigió un problema que impedía iniciar la máquina virtual con más de 4 GiB de RAM"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se corrigió un problema que impedía iniciar la máquina virtual con más de 4 GiB de RAM"
           }
         },
         "ja" : {
@@ -1049,9 +1049,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Se corrigió una interrupción breve del Wi-Fi de la máquina virtual al volver a Andarium"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se corrigió una interrupción breve del Wi-Fi de la máquina virtual al volver a Andarium"
           }
         },
         "ja" : {
@@ -1078,9 +1078,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Se corrigió un problema que impedía que la máquina virtual volviera a conectarse al Wi-Fi"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se corrigió un problema que impedía que la máquina virtual volviera a conectarse al Wi-Fi"
           }
         },
         "ja" : {
@@ -1107,9 +1107,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Correcciones y mejoras"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Correcciones y mejoras"
           }
         },
         "ja" : {
@@ -1136,9 +1136,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Frecuencia de fotogramas a alta temperatura"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Frecuencia de fotogramas a alta temperatura"
           }
         },
         "ja" : {
@@ -1165,9 +1165,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Vibración háptica"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vibración háptica"
           }
         },
         "ja" : {
@@ -1194,9 +1194,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Inicio ahora avisa si Andarium se instaló sin la capacidad Increased Memory Limit"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Inicio ahora avisa si Andarium se instaló sin la capacidad Increased Memory Limit"
           }
         },
         "ja" : {
@@ -1223,9 +1223,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Si se cierra una app creada para una versión anterior a Android 4.0, activa Compatibilidad con apps antiguas para esa app. Android la ejecutará de forma parecida a las versiones anteriores."
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Si se cierra una app creada para una versión anterior a Android 4.0, activa Compatibilidad con apps antiguas para esa app. Android la ejecutará de forma parecida a las versiones anteriores."
           }
         },
         "ja" : {
@@ -1252,9 +1252,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Instalar aplicaciones Android más antiguas"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Instalar aplicaciones Android más antiguas"
           }
         },
         "ja" : {
@@ -1281,9 +1281,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "JIT"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT"
           }
         },
         "ja" : {
@@ -1310,9 +1310,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "JIT se activa automáticamente cuando StikDebug se conecta. En iPhone y iPad, toca Activar JIT en Inicio › Rendimiento. JIT mejora el rendimiento de la CPU más de un 100 % y reduce la carga del dispositivo anfitrión cerca de un 5 %. Las apps de 32 bits funcionan mucho más lento con JIT, así que déjalo desactivado si las usas."
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT se activa automáticamente cuando StikDebug se conecta. En iPhone y iPad, toca Activar JIT en Inicio › Rendimiento. JIT mejora el rendimiento de la CPU más de un 100 % y reduce la carga del dispositivo anfitrión cerca de un 5 %. Las apps de 32 bits funcionan mucho más lento con JIT, así que déjalo desactivado si las usas."
           }
         },
         "ja" : {
@@ -1339,9 +1339,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Mantener la reproducción"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mantener la reproducción"
           }
         },
         "ja" : {
@@ -1368,9 +1368,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Teclado, ratón y mandos"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Teclado, ratón y mandos"
           }
         },
         "ja" : {
@@ -1397,9 +1397,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ubicación"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ubicación"
           }
         },
         "ja" : {
@@ -1426,9 +1426,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Más correcciones"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Más correcciones"
           }
         },
         "ja" : {
@@ -1455,9 +1455,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Más memoria"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Más memoria"
           }
         },
         "ja" : {
@@ -1484,9 +1484,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "La música y los podcasts siguen reproduciéndose al salir de Andarium, con controles en la pantalla bloqueada y en la Dynamic Island. Es la opción predeterminada en Inicio › Segundo plano."
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La música y los podcasts siguen reproduciéndose al salir de Andarium, con controles en la pantalla bloqueada y en la Dynamic Island. Es la opción predeterminada en Inicio › Segundo plano."
           }
         },
         "ja" : {
@@ -1513,9 +1513,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Compatibilidad con apps antiguas"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Compatibilidad con apps antiguas"
           }
         },
         "ja" : {
@@ -1542,9 +1542,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "En Inicio puedes elegir la resolución de la máquina virtual hasta la resolución nativa de la pantalla."
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "En Inicio puedes elegir la resolución de la máquina virtual hasta la resolución nativa de la pantalla."
           }
         },
         "ja" : {
@@ -1571,9 +1571,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "En un iPhone o iPad con ProMotion, Android puede funcionar a 120 Hz para ofrecer más fluidez a costa de un mayor consumo de batería. Está desactivado hasta que lo actives en Inicio › Rendimiento."
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "En un iPhone o iPad con ProMotion, Android puede funcionar a 120 Hz para ofrecer más fluidez a costa de un mayor consumo de batería. Está desactivado hasta que lo actives en Inicio › Rendimiento."
           }
         },
         "ja" : {
@@ -1600,9 +1600,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "En dispositivos compatibles, la RAM de la máquina virtual puede superar los 4 GiB."
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "En dispositivos compatibles, la RAM de la máquina virtual puede superar los 4 GiB."
           }
         },
         "ja" : {
@@ -1629,9 +1629,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "En iPad, toda la aplicación ahora gira con el dispositivo, incluso mientras se ejecuta la máquina virtual."
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "En iPad, toda la aplicación ahora gira con el dispositivo, incluso mientras se ejecuta la máquina virtual."
           }
         },
         "ja" : {
@@ -1658,9 +1658,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "En iPhone y iPad con iOS 27, puedes añadir el icono de una app de Android a la pantalla de inicio y abrirla desde allí, desde Atajos o con Siri."
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "En iPhone y iPad con iOS 27, puedes añadir el icono de una app de Android a la pantalla de inicio y abrirla desde allí, desde Atajos o con Siri."
           }
         },
         "ja" : {
@@ -1687,9 +1687,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "En iPhone y iPad, Android puede seguir ejecutándose en una ventana pequeña mientras usas otras apps. En Inicio › Segundo plano, elige Imagen dentro de imagen."
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "En iPhone y iPad, Android puede seguir ejecutándose en una ventana pequeña mientras usas otras apps. En Inicio › Segundo plano, elige Imagen dentro de imagen."
           }
         },
         "ja" : {
@@ -1716,9 +1716,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "En iPhone, la vibración de la máquina virtual ahora se reproduce en el Taptic Engine. Puedes desactivarla en Inicio › Funciones."
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "En iPhone, la vibración de la máquina virtual ahora se reproduce en el Taptic Engine. Puedes desactivarla en Inicio › Funciones."
           }
         },
         "ja" : {
@@ -1745,9 +1745,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Imagen dentro de imagen"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Imagen dentro de imagen"
           }
         },
         "ja" : {
@@ -1774,9 +1774,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Menos tirones y cortes de audio con carga alta"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Menos tirones y cortes de audio con carga alta"
           }
         },
         "ja" : {
@@ -1803,9 +1803,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Resolución"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Resolución"
           }
         },
         "ja" : {
@@ -1832,9 +1832,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Acceso root"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Acceso root"
           }
         },
         "ja" : {
@@ -1861,9 +1861,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Rotación en iPad"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rotación en iPad"
           }
         },
         "ja" : {
@@ -1890,9 +1890,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Guarda los datos de la máquina virtual y restáuralos más tarde desde Inicio."
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Guarda los datos de la máquina virtual y restáuralos más tarde desde Inicio."
           }
         },
         "ja" : {
@@ -1919,9 +1919,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Área de pantalla"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Área de pantalla"
           }
         },
         "ja" : {
@@ -1948,9 +1948,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Enviar comentarios"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enviar comentarios"
           }
         },
         "ja" : {
@@ -1977,9 +1977,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Comparte la ubicación de este dispositivo con la máquina virtual. Está desactivada de forma predeterminada. Puedes activarla en Inicio › Funciones."
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Comparte la ubicación de este dispositivo con la máquina virtual. Está desactivada de forma predeterminada. Puedes activarla en Inicio › Funciones."
           }
         },
         "ja" : {
@@ -2006,9 +2006,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Instantáneas"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Instantáneas"
           }
         },
         "ja" : {
@@ -2035,9 +2035,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Correcciones de estabilidad"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Correcciones de estabilidad"
           }
         },
         "ja" : {
@@ -2064,9 +2064,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Mensajes de texto"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mensajes de texto"
           }
         },
         "ja" : {
@@ -2093,9 +2093,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Los botones laterales se atenúan en reposo. Puedes ajustar la opacidad en Configuración."
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Los botones laterales se atenúan en reposo. Puedes ajustar la opacidad en Configuración."
           }
         },
         "ja" : {
@@ -2122,9 +2122,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Aviso de actualización"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aviso de actualización"
           }
         },
         "ja" : {
@@ -2151,9 +2151,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Usa Instalar APK para instalar una aplicación diseñada para una versión mucho más antigua de Android. Andarium te avisa antes de instalarla de que podría no funcionar correctamente."
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Usa Instalar APK para instalar una aplicación diseñada para una versión mucho más antigua de Android. Andarium te avisa antes de instalarla de que podría no funcionar correctamente."
           }
         },
         "ja" : {
@@ -2180,9 +2180,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Usa un teclado físico y mandos de juego con la máquina virtual. En el iPad también puedes usar un ratón o un trackpad."
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Usa un teclado físico y mandos de juego con la máquina virtual. En el iPad también puedes usar un ratón o un trackpad."
           }
         },
         "ja" : {
@@ -2209,9 +2209,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Usa las cámaras de este dispositivo en la máquina virtual. Está desactivada hasta que la actives en Inicio › Funciones."
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Usa las cámaras de este dispositivo en la máquina virtual. Está desactivada hasta que la actives en Inicio › Funciones."
           }
         },
         "ja" : {
@@ -2238,9 +2238,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Los vídeos VP9 ahora usan el decodificador por hardware de este dispositivo"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Los vídeos VP9 ahora usan el decodificador por hardware de este dispositivo"
           }
         },
         "ja" : {
@@ -2267,9 +2267,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "VoiceOver y TalkBack"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "VoiceOver y TalkBack"
           }
         },
         "ja" : {
@@ -2296,9 +2296,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Si Android solicita la ubicación cuando esta función está desactivada, aparece un aviso para activarla"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Si Android solicita la ubicación cuando esta función está desactivada, aparece un aviso para activarla"
           }
         },
         "ja" : {
@@ -2325,9 +2325,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Cuando hay una versión nueva de Andarium, Inicio te avisa y te muestra cómo actualizar. La búsqueda se realiza una vez al día y puedes desactivarla en Información."
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cuando hay una versión nueva de Andarium, Inicio te avisa y te muestra cómo actualizar. La búsqueda se realiza una vez al día y puedes desactivarla en Información."
           }
         },
         "ja" : {
@@ -2354,9 +2354,9 @@
       "extractionState" : "manual",
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Con el acceso root activado, puedes iniciar Android en modo seguro y reinstalar la app de Magisk desde Inicio"
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Con el acceso root activado, puedes iniciar Android en modo seguro y reinstalar la app de Magisk desde Inicio"
           }
         },
         "ja" : {
