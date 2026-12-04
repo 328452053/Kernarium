@@ -25,12 +25,6 @@
 
 namespace uml::cpu::arm64 {
 
-namespace {
-
-
-
-} // namespace
-
 bool JitCompiler::emit_common_control_flow(std::uint32_t instruction, std::uint64_t pc,
                                 std::size_t resulting_count) {
     if ((instruction & 0x7c00'0000U) == 0x1400'0000U) {

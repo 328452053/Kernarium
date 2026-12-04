@@ -292,12 +292,10 @@ void za_only_executes_cached_and_stepped_units()
 			/* Each word is a unit of its own, none of them cached. */
 			require(diagnostics.v2_units == 0 &&
 				diagnostics.v2_single_units >= 2);
-			require(diagnostics.v2_handoffs_sme == 0);
 		} else {
 			/* The two adds and SVC are one cached unit. */
 			require(diagnostics.v2_units == 1 &&
 				diagnostics.v2_dispatches >= 1);
-			require(diagnostics.v2_handoffs_sme == 0);
 		}
 	}
 }

@@ -118,9 +118,6 @@ static_assert(register_fill(true, false, 11, 31, 31) == 0x8583'5d7fU);
 static_assert(register_fill(false, true, 16, 131, 3) == 0xe590'0e03U);
 static_assert(register_fill(true, true, 11, 143, 15) == 0x8591'1d6fU);
 
-/* The single field of a register operand numbered by one field. */
-
-
 } // namespace
 
 std::optional<JitCompiler::Action>

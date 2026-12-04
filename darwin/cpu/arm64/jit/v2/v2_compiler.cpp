@@ -137,7 +137,8 @@ struct Decoded final {
 		if (!streaming) {
 			if (const auto equivalent = detail::sm0_vector_length_equivalent(word)) {
 				auto decoded = decode(*equivalent, sme_mode);
-				decoded->equivalent = *equivalent;
+				if (decoded)
+					decoded->equivalent = *equivalent;
 				return decoded;
 			}
 			if (const auto spill = detail::sm0_spill_access(word)) {
@@ -155,7 +156,7 @@ struct Decoded final {
 					.access = access | (spill->store ? 0U : 0x0040'0000U),
 				}};
 			}
-			}
+		}
 		namespace forms = jit::sme_forms;
 		const auto *row = detail::decode_sme(
 			word, implemented_sme_features(host), host.sme_svl_bytes);

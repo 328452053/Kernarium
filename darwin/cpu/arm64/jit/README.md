@@ -252,9 +252,8 @@ word of a trap transaction (register-only floating point) runs on the isolated
 copy of the state that the executor commits or discards by the trap decision;
 the host's floating-point environment is restored after the unit, whatever it
 ended with, and the reservation is the real state's, reconciled at the commit.
-The legacy backend's single-instruction translation runs the word when v2 has no
-such unit: a guest in streaming mode, a word v2 does not lower, a unit with more
-than one memory access, or a tracked unit that cannot be had.
+The legacy backend's single-instruction translation runs a word v2 does not
+lower, a unit with more than one memory access, or an unfunded tracked unit.
 
 ## Software TLB
 
@@ -293,8 +292,9 @@ What is the JIT's own:
   lies in one guest page the TLB holds; a crossing, a TLB miss, a failed
   translation or a misaligned SP base takes a terminal helper that does the
   whole access. A predicated store under a held reservation uses that
-  helper to publish the granules touched by its active lanes. SME2, every other SVE and SME word, and AdvSIMD and the
-  FEAT_LSFE and FEAT_LSUI loads and stores in streaming mode are the
+  helper to publish the granules touched by its active lanes. SME2, every
+  other SVE and SME word, AdvSIMD and the FEAT_LSFE and FEAT_LSUI loads and
+  stores in streaming mode take the
   illegal-instruction exit.
 
 ## AArch32

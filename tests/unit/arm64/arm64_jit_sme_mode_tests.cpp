@@ -246,8 +246,7 @@ void za_only_fp_trap_runs_transactionally_in_v2() {
           arm64::detail::floating_exception_syndrome(divide_by_zero));
   require(run.cpu.svcr == arm64::svcr_za);
   const auto counts = run.executor.cache_validation_diagnostics();
-  require(counts.v2_single_units == 1 && counts.v2_handoffs_sme == 0 &&
-          counts.v2_handoffs_trap == 0);
+  require(counts.v2_single_units == 1 && counts.v2_handoffs_trap == 0);
   run.executor.end_execution();
 }
 
@@ -295,7 +294,6 @@ void v2_dispatches_both_vector_lengths_and_rejects_streaming_advsimd() {
   require(run.cpu.pc == base + 12U && run.cpu.registers[5] == 64);
   const auto counts = run.executor.cache_validation_diagnostics();
   require(counts.v2_dispatches == 6 && counts.v2_single_units == 1 &&
-          counts.v2_handoffs_sme == 0 &&
           counts.v2_handoffs_zero_length == 0);
   run.executor.end_execution();
   std::puts("native streaming mode sequence: VL 16, SVL 64, AdvSIMD ST1 illegal");
