@@ -383,6 +383,7 @@ cannot hold has focused tests whose headers say what they check
   interrupt), `arm64-instruction-corpus-invalid-encoding` (`-llvm` opt-in), the
   AArch32 corpus/decoder/semantics suites, and `guest-aarch32-engine-gadgets` /
   `-jit` gate instruction and engine contracts.
+  `arm64-instruction-corpus-bc-cond` checks the generated BC.cond record.
 - **Architecture archive freshness.** Configure with
   `-DUML_A64_ARCHITECTURE_ARCHIVE=<archive>` for
   `arm64-instruction-oracle-freshness` and `arm64-sme-encoding-table-freshness`,
