@@ -17,7 +17,8 @@ bounded wait, the debugger gate, and the coordinator that prepares the memory
 off the main thread and decides what a start does). Each application supplies
 its console prefix and engine name. Display text stays in each application.
 The core package also owns the project links and the shared Linux key codes.
-Shared xcconfigs live in `Config/` (`Signing.xcconfig`, `Update.xcconfig`).
+`GuestHostCoreTestSupport` supplies JIT fakes to GuestHostCoreTests and
+DeckariumTests. Shared xcconfigs live in `Config/` (`Signing.xcconfig`, `Update.xcconfig`).
 
 ## Update notice
 

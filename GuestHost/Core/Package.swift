@@ -12,15 +12,21 @@ let package = Package(
     platforms: [.macOS("27.0"), .iOS("26.0")],
     products: [
         .library(name: "GuestHostCore", targets: ["GuestHostCore"]),
+        .library(name: "GuestHostCoreTestSupport", targets: ["GuestHostCoreTestSupport"]),
     ],
     targets: [
         .target(
             name: "GuestHostCore",
             resources: [.process("Resources/Localizable.xcstrings")]
         ),
+        .target(
+            name: "GuestHostCoreTestSupport",
+            dependencies: ["GuestHostCore"],
+            path: "Tests/GuestHostCoreTestSupport"
+        ),
         .testTarget(
             name: "GuestHostCoreTests",
-            dependencies: ["GuestHostCore"]
+            dependencies: ["GuestHostCore", "GuestHostCoreTestSupport"]
         ),
     ]
 )
