@@ -169,6 +169,19 @@ NOP = 0xd503201f
 RET = 0xd65f03c0
 
 
+class ConsistentBranchTests(unittest.TestCase):
+    def test_hint_preserves_branch_target_budget_and_emitted_code(self) -> None:
+        for cond, target in [(0, 0x1010), (1, 0x1004), (15, 0x1008)]:
+            with self.subTest(cond=cond, target=target):
+                word = fixture.b_cond(cond, 0x1008, target)
+                plain = library_of([NOP, NOP, word, NOP, RET], [(0, 20)])
+                hinted = library_of([NOP, NOP, word | 0x10, NOP, RET], [(0, 20)])
+                self.assertIn(target, hinted.branch_targets)
+                self.assertEqual(hinted.charge, plain.charge)
+                self.assertEqual(unit_words(hinted), unit_words(plain))
+                self.assertEqual(hinted.stats.kinds["bcond"], 1)
+
+
 class AssemblerFarBranchTests(unittest.TestCase):
     def test_far_never_branch_is_a_branch_too(self) -> None:
         # B.NV (condition 15) is taken like B.AL: AArch64 treats both as

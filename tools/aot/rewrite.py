@@ -605,7 +605,7 @@ class Library:
         if cls == "branch_imm":
             target = offset + sext(word & 0x3ffffff, 26) * 4
             return ("call" if mnemonic == "BL" else "jump"), target
-        if cls == "condbranch" and mnemonic == "B":
+        if cls == "condbranch" and mnemonic in ("B", "BC"):
             return "cond", offset + sext((word >> 5) & 0x7ffff, 19) * 4
         if cls == "compbranch":
             return "cond", offset + sext((word >> 5) & 0x7ffff, 19) * 4
@@ -1175,7 +1175,8 @@ class Library:
             return self._step(offset, "reserved")
         if cls == "branch_imm":
             return self._branch_imm(offset, word, mnemonic == "BL")
-        if cls == "condbranch" and mnemonic == "B":
+        if cls == "condbranch" and mnemonic in ("B", "BC"):
+            # Emit baseline B.cond for either guest mnemonic.
             target = offset + sext((word >> 5) & 0x7ffff, 19) * 4
             return self._cond_branch(offset, "bcond", word & 15, target)
         if cls == "compbranch":
