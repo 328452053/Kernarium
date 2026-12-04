@@ -221,7 +221,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Andarium se cerró inesperadamente"
+            "value": "Andarium se detuvo inesperadamente"
           }
         },
         "ja" : {
@@ -249,7 +249,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Android no puede instalar una aplicación de un solo archivo .apk de %@ o más."
+            "value": "Android no puede instalar una aplicación desde un solo archivo .apk de %@ o más."
           }
         },
         "ja" : {
@@ -739,7 +739,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "No se pudo restaurar la memoria de Android, así que Android volverá a iniciarse."
+            "value": "No se pudo restaurar la memoria de Android, así que se iniciará de nuevo desde el arranque."
           }
         },
         "ja" : {
@@ -876,7 +876,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Se redujo la frecuencia de fotogramas por la temperatura del dispositivo"
+            "value": "Frecuencia de fotogramas reducida mientras el dispositivo está caliente"
           }
         },
         "ja" : {
@@ -1078,7 +1078,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "no podía empezar (%@)"
+            "value": "no se pudo iniciar (%@)"
           }
         },
         "ja" : {
@@ -1106,7 +1106,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "no podía empezar (este dispositivo no podía darle %@ de memoria)"
+            "value": "no se pudo iniciar (este dispositivo no pudo asignarle %@ de memoria)"
           }
         },
         "ja" : {
@@ -1192,7 +1192,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "se detuvo de la pantalla de arranque"
+            "value": "se detuvo desde la pantalla de arranque"
           }
         },
         "ja" : {
@@ -1582,7 +1582,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "la máquina virtual se mantuvo reiniciando"
+            "value": "la máquina virtual no dejaba de reiniciarse"
           }
         },
         "ja" : {
@@ -1737,7 +1737,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "La instalación requiere %2$@ libres. Este %1$@ tiene %3$@ disponibles. Libera espacio en Ajustes › General › Almacenamiento de %4$@."
+            "value": "La instalación requiere %2$@ libres. Este %1$@ tiene %3$@ disponibles. Libera espacio en Ajustes › General › Almacenamiento del %4$@."
           }
         },
         "en" : {
@@ -2122,7 +2122,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Máquina virtual terminada: %@"
+            "value": "La máquina virtual finalizó: %@"
           }
         },
         "ja" : {
@@ -2151,7 +2151,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Máquina virtual terminada: %@ después de %@"
+            "value": "La máquina virtual finalizó: %@ tras %@"
           }
         },
         "ja" : {

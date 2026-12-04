@@ -7,8 +7,8 @@
           "stringSet": {
             "state": "translated",
             "values": [
-              "Abrir ${target} en ${applicationName}",
-              "Abrir una app de Android en ${applicationName}"
+              "Abre ${target} en ${applicationName}",
+              "Abre una app de Android en ${applicationName}"
             ]
           }
         },

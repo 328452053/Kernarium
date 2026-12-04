@@ -91,7 +91,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "%@ exportado"
+            "value": "Exportación completada: %@"
           }
         },
         "ja" : {
@@ -148,7 +148,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "%@ importado"
+            "value": "Importación completada: %@"
           }
         },
         "ja" : {
@@ -317,7 +317,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "%@ sigue funcionando"
+            "value": "%@ sigue en ejecución"
           }
         },
         "ja" : {
@@ -431,7 +431,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "%@ listo"
+            "value": "%@ listos"
           }
         },
         "ja" : {
@@ -580,7 +580,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "%@ · sólo lectura"
+            "value": "%@ · solo lectura"
           }
         },
         "ja" : {
@@ -609,7 +609,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "%@, Compatibilidad con aplicaciones antiguas"
+            "value": "%@, Compatibilidad con apps antiguas"
           }
         },
         "ja" : {
@@ -978,7 +978,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Los nombres de %1$lld ya están en %2$@"
+            "value": "%1$lld nombres ya están en %2$@"
           }
         },
         "en" : {
@@ -1088,7 +1088,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "%1$lld de %2$lld no exportado"
+            "value": "%1$lld de %2$lld sin exportar"
           }
         },
         "en" : {
@@ -1122,7 +1122,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "%1$lld de %2$lld no importado"
+            "value": "%1$lld de %2$lld sin importar"
           }
         },
         "en" : {
@@ -1216,9 +1216,21 @@
     "%lld selected" : {
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%lld seleccionado"
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld seleccionado"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld seleccionados"
+                }
+              }
+            }
           }
         },
         "ja" : {
@@ -1244,9 +1256,21 @@
     "%lld selected · %@" : {
       "localizations" : {
         "es" : {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%1$lld seleccionado · %2$@"
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%1$lld seleccionado · %2$@"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%1$lld seleccionados · %2$@"
+                }
+              }
+            }
           }
         },
         "en" : {
@@ -1442,7 +1466,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Un archivo con ese nombre ya está ahí."
+            "value": "Ya existe un archivo con ese nombre."
           }
         },
         "ja" : {
@@ -1470,7 +1494,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Una carpeta con ese nombre ya está ahí."
+            "value": "Ya existe una carpeta con ese nombre."
           }
         },
         "ja" : {
@@ -1582,7 +1606,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Una versión más reciente de esta aplicación ya está instalada."
+            "value": "Ya hay instalada una versión más reciente de esta aplicación."
           }
         },
         "ja" : {
@@ -1919,7 +1943,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Añadir “%@” a la pantalla de inicio"
+            "value": "Añadir «%@» a la pantalla de inicio"
           }
         },
         "ja" : {
@@ -1947,7 +1971,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Se eliminarán todos sus datos y sus %lld instantáneas. Esta acción es irreversible."
+            "value": "Se eliminarán todos sus datos y sus %lld instantáneas. Esto no se puede deshacer."
           }
         },
         "ja" : {
@@ -1975,7 +1999,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Todos sus datos y su instantánea se eliminan. Esto no se puede deshacer."
+            "value": "Se eliminarán todos sus datos y su instantánea. Esto no se puede deshacer."
           }
         },
         "ja" : {
@@ -2003,7 +2027,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Todos sus datos se eliminan. Esto no se puede deshacer."
+            "value": "Se eliminarán todos sus datos. Esto no se puede deshacer."
           }
         },
         "ja" : {
@@ -2059,7 +2083,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Permitir acceso Bluetooth"
+            "value": "Permitir el acceso a Bluetooth"
           }
         },
         "ja" : {
@@ -2143,7 +2167,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Permitir acceso al micrófono"
+            "value": "Permitir el acceso al micrófono"
           }
         },
         "ja" : {
@@ -2258,7 +2282,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Andarium incluye código máquina generado a partir de las bibliotecas del sistema Android que ejecuta, para que se carguen y funcionen más rápido. El código generado deriva de las bibliotecas originales y conserva sus licencias: Apache License 2.0 para Android Open Source Project y LineageOS, y BSD, MIT, zlib y otras licencias de las bibliotecas incluidas. Consulta todos los avisos aplicables en Bibliotecas del sistema traducidas."
+            "value": "Andarium incluye código máquina traducido a partir de las bibliotecas del sistema Android que ejecuta, para que se carguen y funcionen más rápido. El código traducido deriva de las bibliotecas originales y conserva sus licencias: Apache License 2.0 para Android Open Source Project y LineageOS, y BSD, MIT, zlib y otras licencias de las bibliotecas incluidas. Consulta todos los avisos aplicables en Bibliotecas del sistema traducidas."
           }
         },
         "ja" : {
@@ -2538,7 +2562,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Aplicación de Android"
+            "value": "App de Android"
           }
         },
         "ja" : {
@@ -2566,7 +2590,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Aplicación Android"
+            "value": "App de Android"
           }
         },
         "ja" : {
@@ -2653,7 +2677,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Android solicitó tu ubicación. Activa la localización en Ajustes › Privacidad y seguridad."
+            "value": "Android solicitó tu ubicación. Activa Localización en Ajustes › Privacidad y seguridad."
           }
         },
         "ja" : {
@@ -2681,7 +2705,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Android pide autorización cuando se conecta un nuevo equipo o una nueva app. El ADB por red se desactiva al detener Android o desactivar la depuración USB."
+            "value": "Android pide autorización cuando se conecta un ordenador o una app nuevos. ADB por red se desactiva al detener Android o desactivar la depuración por USB."
           }
         },
         "ja" : {
@@ -2821,7 +2845,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Android no respondió. Mostrando la lista de %@."
+            "value": "Android no respondió. Se muestra la lista del %@."
           }
         },
         "ja" : {
@@ -2877,7 +2901,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Android no permite que esta carpeta sea abierta."
+            "value": "Android no permite abrir esta carpeta."
           }
         },
         "ja" : {
@@ -3075,7 +3099,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Android está en ejecución. Los botones laterales permiten volver, ir a Inicio y abrir Configuración."
+            "value": "Android está en ejecución. Los botones laterales en el borde de la pantalla tienen Atrás, Inicio y Configuración."
           }
         },
         "ja" : {
@@ -3187,7 +3211,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Android no está funcionando."
+            "value": "Android no está en ejecución."
           }
         },
         "ja" : {
@@ -3274,7 +3298,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Android alcanza cada borde de la pantalla."
+            "value": "Android llega a todos los bordes de la pantalla."
           }
         },
         "ja" : {
@@ -3586,7 +3610,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Android, LineageOS, Linux y los otros nombres y marcas aquí pertenecen a sus propietarios. Identifican el software integrado en Andarium y no implican ningún respaldo."
+            "value": "Android, LineageOS, Linux y los demás nombres y marcas que aparecen aquí pertenecen a sus respectivos propietarios. Identifican el software integrado en Andarium y no implican ningún respaldo."
           }
         },
         "ja" : {
@@ -3642,7 +3666,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "El lector de pantalla de Android puede."
+            "value": "El lector de pantalla de Android sí puede."
           }
         },
         "ja" : {
@@ -3895,7 +3919,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Otra operación de instantánea está en marcha."
+            "value": "Ya hay otra operación con instantáneas en curso."
           }
         },
         "ja" : {
@@ -3923,7 +3947,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Otra operación de instantánea está en marcha. Inténtalo de nuevo en un momento."
+            "value": "Ya hay otra operación con instantáneas en curso. Inténtalo de nuevo en un momento."
           }
         },
         "ja" : {
@@ -4036,7 +4060,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Aplicación sin instalar"
+            "value": "No se pudo instalar la aplicación"
           }
         },
         "ja" : {
@@ -4065,7 +4089,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Se aplica en el próximo arranque. Desactívalo aquí, sin usar la opción Desinstalar de Magisk."
+            "value": "Se aplica en el próximo inicio. Desactívalo aquí, sin usar la opción Desinstalar de Magisk."
           }
         },
         "ja" : {
@@ -4150,7 +4174,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Las apps y los archivos se incluyen en las copias de seguridad de iCloud y del computador."
+            "value": "Las apps y los archivos se incluyen en las copias de seguridad de iCloud y del ordenador."
           }
         },
         "ja" : {
@@ -4323,7 +4347,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Disponible cuando termina la transferencia de archivos"
+            "value": "Disponible cuando termine la transferencia de archivos"
           }
         },
         "ja" : {
@@ -4437,7 +4461,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "El Bluetooth está restringido"
+            "value": "Bluetooth está restringido"
           }
         },
         "ja" : {
@@ -4465,7 +4489,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Bluetooth está restringido en este dispositivo. Activar esto explica por qué."
+            "value": "Bluetooth está restringido en este dispositivo. Al activar esta opción verás por qué."
           }
         },
         "ja" : {
@@ -4522,7 +4546,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "No se pudo crear el informe de diagnóstico"
+            "value": "No se pudo crear el informe de errores"
           }
         },
         "ja" : {
@@ -4580,7 +4604,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Diseñada para versiones anteriores a Android 4.0"
+            "value": "Diseñadas para versiones anteriores a Android 4.0"
           }
         },
         "ja" : {
@@ -4664,7 +4688,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "La cámara está apagada"
+            "value": "La cámara está desactivada"
           }
         },
         "ja" : {
@@ -4720,7 +4744,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Cámara pausada mientras que otras aplicaciones están en pantalla"
+            "value": "Cámara en pausa mientras otras apps están en pantalla"
           }
         },
         "ja" : {
@@ -4860,7 +4884,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "No se puede abrir “%@”"
+            "value": "No se puede abrir «%@»"
           }
         },
         "ja" : {
@@ -5089,7 +5113,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Comprobando..."
+            "value": "Comprobando…"
           }
         },
         "ja" : {
@@ -5173,7 +5197,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Borrar selección"
+            "value": "Anular"
           }
         },
         "ja" : {
@@ -5201,7 +5225,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Borrar selección"
+            "value": "Anular selección"
           }
         },
         "ja" : {
@@ -5280,7 +5304,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Cerrar y reabrir Andarium para intentarlo de nuevo."
+            "value": "Cierra y vuelve a abrir Andarium para intentarlo de nuevo."
           }
         },
         "ja" : {
@@ -5521,7 +5545,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Copiando el informe..."
+            "value": "Copiando el informe…"
           }
         },
         "ja" : {
@@ -5712,7 +5736,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Contando archivos..."
+            "value": "Contando archivos…"
           }
         },
         "ja" : {
@@ -5854,7 +5878,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Crear informe de diagnóstico…"
+            "value": "Crear informe de errores…"
           }
         },
         "ja" : {
@@ -5882,7 +5906,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Creando informe de diagnóstico"
+            "value": "Creando informe de errores"
           }
         },
         "ja" : {
@@ -6190,7 +6214,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Eliminar todo lo almacenado por la máquina virtual."
+            "value": "Eliminando todo lo almacenado por la máquina virtual."
           }
         },
         "ja" : {
@@ -6246,7 +6270,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Eliminarlo libera %@."
+            "value": "Eliminarla libera %@."
           }
         },
         "ja" : {
@@ -6274,7 +6298,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Eliminarlo libera al menos %@."
+            "value": "Eliminarla libera al menos %@."
           }
         },
         "ja" : {
@@ -6527,7 +6551,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Listo"
+            "value": "OK"
           }
         },
         "ja" : {
@@ -6555,7 +6579,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "No abras"
+            "value": "No abrir"
           }
         },
         "ja" : {
@@ -6981,7 +7005,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Más rápido"
+            "value": "Más rápida"
           }
         },
         "ja" : {
@@ -7348,7 +7372,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Desde"
+            "value": "De"
           }
         },
         "ja" : {
@@ -7462,7 +7486,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Sin límite térmico"
+            "value": "Sin limitar fotogramas"
           }
         },
         "ja" : {
@@ -7548,7 +7572,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Google solo concede licencias para estas apps a los fabricantes de dispositivos certificados. Puedes instalar apps desde archivos APK. Muchas funcionan sin las apps de Google."
+            "value": "Google solo concede licencias para estas apps a los fabricantes de dispositivos certificados. Puedes instalar apps desde archivos. Muchas funcionan sin las apps de Google."
           }
         },
         "ja" : {
@@ -7747,7 +7771,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Mantén presionado para abrir el menú de apagado"
+            "value": "Mantén pulsado para abrir el menú de apagado"
           }
         },
         "ja" : {
@@ -7860,7 +7884,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Cómo las instantáneas usan el espacio"
+            "value": "Cómo usan el espacio las instantáneas"
           }
         },
         "ja" : {
@@ -7976,7 +8000,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Si la aplicación sigue buscando, intente de nuevo en la aplicación."
+            "value": "Si la aplicación sigue buscando, inténtalo de nuevo en la aplicación."
           }
         },
         "ja" : {
@@ -8088,7 +8112,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "En una aplicación en este dispositivo, ejecute:"
+            "value": "En una aplicación de este dispositivo, ejecuta:"
           }
         },
         "ja" : {
@@ -8315,7 +8339,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Instala aplicaciones, ADB, estadísticas y opciones"
+            "value": "Instalar apps, ADB, estadísticas y opciones"
           }
         },
         "ja" : {
@@ -8371,7 +8395,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Instalados"
+            "value": "Apps instaladas"
           }
         },
         "ja" : {
@@ -8626,7 +8650,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Puede ayudar a una aplicación que se bloquea, pero puede cambiar cómo se comporta. Puedes apagarla aquí."
+            "value": "Puede ayudar si una app se cierra inesperadamente, aunque puede cambiar su comportamiento. Puedes desactivar esta opción aquí."
           }
         },
         "ja" : {
@@ -8654,7 +8678,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Se abre tan pronto como Android ha comenzado."
+            "value": "Se abrirá en cuanto Android termine de iniciarse."
           }
         },
         "ja" : {
@@ -8767,7 +8791,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Su almacenamiento aún no está listo. Los archivos aparecen aquí en un momento."
+            "value": "Su almacenamiento aún no está listo. Los archivos aparecerán aquí en un momento."
           }
         },
         "ja" : {
@@ -8823,7 +8847,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Es de %@, más nuevo que el %@ de esta aplicación. Actualice Andarium para restaurarlo."
+            "value": "Es de %@, más reciente que la %@ de esta aplicación. Actualiza Andarium para restaurarla."
           }
         },
         "ja" : {
@@ -8851,7 +8875,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Es de un nuevo lanzamiento que el %@ de esta aplicación. Actualizar Andarium para restaurarlo."
+            "value": "Es de una versión más reciente que la %@ de esta aplicación. Actualiza Andarium para restaurarla."
           }
         },
         "ja" : {
@@ -8965,7 +8989,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Permite que un ordenador en su red, o una aplicación en este dispositivo, se conecte con adb."
+            "value": "Permite que un ordenador de tu red, o una aplicación de este dispositivo, se conecte con adb."
           }
         },
         "ja" : {
@@ -9278,7 +9302,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Los servicios de ubicación están desactivados"
+            "value": "Localización está desactivada"
           }
         },
         "ja" : {
@@ -9306,7 +9330,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Los servicios de localización están desactivados en este dispositivo. Toca esta opción para saber cómo activarlos."
+            "value": "Localización está desactivada en este dispositivo. Al activar esta opción verás cómo activarla."
           }
         },
         "ja" : {
@@ -9480,7 +9504,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Administrar"
+            "value": "Gestionar"
           }
         },
         "ja" : {
@@ -9509,7 +9533,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Administrar instantáneas"
+            "value": "Gestionar instantáneas"
           }
         },
         "ja" : {
@@ -9878,7 +9902,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "La música y los pódcast siguen reproduciéndose al salir. Las demás apps se pausan."
+            "value": "La música y los podcasts siguen reproduciéndose al salir. Las demás apps se pausan."
           }
         },
         "ja" : {
@@ -10189,7 +10213,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "No se ha instalado ninguna aplicación para Android antes de 4.0."
+            "value": "No hay instalada ninguna aplicación creada para versiones anteriores a Android 4.0."
           }
         },
         "ja" : {
@@ -10218,7 +10242,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Ninguna aplicación puede obtener root hasta que la aplicación Magisk esté instalada. Andarium intenta de nuevo al siguiente inicio."
+            "value": "Ninguna aplicación puede obtener root hasta que la aplicación Magisk esté instalada. Andarium volverá a intentarlo en el próximo inicio."
           }
         },
         "ja" : {
@@ -10388,7 +10412,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "No hay resultados para “%@”"
+            "value": "No hay resultados para «%@»"
           }
         },
         "ja" : {
@@ -10697,7 +10721,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "No exportados"
+            "value": "No exportado"
           }
         },
         "ja" : {
@@ -10754,7 +10778,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "No en Android"
+            "value": "No está en Android"
           }
         },
         "ja" : {
@@ -10782,7 +10806,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "No en esta imagen del sistema"
+            "value": "No está en esta imagen del sistema"
           }
         },
         "ja" : {
@@ -10838,7 +10862,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Ahora no."
+            "value": "Ahora no"
           }
         },
         "ja" : {
@@ -10894,7 +10918,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "No mientras la máquina virtual está empezando o funcionando."
+            "value": "No está disponible mientras la máquina virtual se inicia o está en ejecución."
           }
         },
         "ja" : {
@@ -10922,7 +10946,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "No mientras los archivos de la máquina virtual no coincidan con esta versión de la aplicación."
+            "value": "No está disponible mientras los archivos de la máquina virtual no coincidan con esta versión de la aplicación."
           }
         },
         "ja" : {
@@ -11065,7 +11089,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Encendida"
+            "value": "Activada"
           }
         },
         "ja" : {
@@ -11093,7 +11117,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "En un equipo conectado a la misma red, ejecuta:"
+            "value": "En un ordenador conectado a la misma red, ejecuta:"
           }
         },
         "ja" : {
@@ -11374,7 +11398,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Abrir Atajos"
+            "value": "Abre Atajos"
           }
         },
         "ja" : {
@@ -12337,7 +12361,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Reemplaza los datos actuales con esta instantánea."
+            "value": "Reemplaza los datos actuales por esta instantánea."
           }
         },
         "ja" : {
@@ -12647,7 +12671,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Restaurar..."
+            "value": "Restaurar…"
           }
         },
         "ja" : {
@@ -12703,7 +12727,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Restringida en este dispositivo"
+            "value": "Acceso restringido en este dispositivo"
           }
         },
         "ja" : {
@@ -13018,7 +13042,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Tiempo de pantalla o un perfil en este dispositivo no lo permite."
+            "value": "Tiempo de uso o un perfil de este dispositivo no lo permite."
           }
         },
         "ja" : {
@@ -13046,7 +13070,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Buscar aplicaciones Android"
+            "value": "Buscar apps de Android"
           }
         },
         "ja" : {
@@ -13215,7 +13239,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Enviar mensaje de texto..."
+            "value": "Enviar mensaje de texto…"
           }
         },
         "ja" : {
@@ -13243,7 +13267,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Enviando parte %lld de %lld..."
+            "value": "Enviando parte %lld de %lld…"
           }
         },
         "ja" : {
@@ -13271,7 +13295,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Enviando..."
+            "value": "Enviando…"
           }
         },
         "ja" : {
@@ -13355,7 +13379,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Configura la máquina por primera vez"
+            "value": "Configura la máquina virtual por primera vez"
           }
         },
         "ja" : {
@@ -13467,7 +13491,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Para configurar la máquina virtual se necesitan %@ libres. Este %@ tiene %@ disponibles. Libera espacio en Ajustes › General › Almacenamiento de %@."
+            "value": "Para configurar la máquina virtual se necesitan %@ libres. Este %@ tiene %@ disponibles. Libera espacio en Ajustes › General › Almacenamiento del %@."
           }
         },
         "ja" : {
@@ -13665,7 +13689,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Muestra lo que se selecciona"
+            "value": "Muestra lo que está seleccionado"
           }
         },
         "ja" : {
@@ -14351,7 +14375,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "El modo seguro inicia Android de nuevo con los módulos de Magisk desactivados."
+            "value": "Iniciar en modo seguro vuelve a intentarlo con los módulos de Magisk desactivados."
           }
         },
         "ja" : {
@@ -14636,7 +14660,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Para iniciar se necesitan %@ libres. Libera espacio en Ajustes › General › Almacenamiento de %@ o elimina instantáneas."
+            "value": "Para iniciar se necesitan %@ libres. Libera espacio en Ajustes › General › Almacenamiento del %@ o elimina instantáneas."
           }
         },
         "ja" : {
@@ -14664,7 +14688,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Para iniciar se necesitan %@ libres. Libera espacio en Ajustes › General › Almacenamiento de %@."
+            "value": "Para iniciar se necesitan %@ libres. Libera espacio en Ajustes › General › Almacenamiento del %@."
           }
         },
         "ja" : {
@@ -14692,7 +14716,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Se necesitan %@ libres para arrancar. Este %@ tiene %@ disponibles."
+            "value": "Para iniciar se necesitan %@ libres. Este %@ tiene %@ disponibles."
           }
         },
         "ja" : {
@@ -15091,7 +15115,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Se detuvo cuando Andarium dejó el primer plano."
+            "value": "Se detuvo cuando Andarium pasó a segundo plano."
           }
         },
         "ja" : {
@@ -15177,7 +15201,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "El almacenamiento solo se puede ampliar. El nuevo tamaño se aplica en el próximo arranque."
+            "value": "El almacenamiento solo se puede ampliar. El nuevo tamaño se aplica en el próximo inicio."
           }
         },
         "ja" : {
@@ -15552,7 +15576,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Se aplica en el próximo arranque."
+            "value": "Se aplica en el próximo inicio."
           }
         },
         "ja" : {
@@ -15608,7 +15632,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Pulsa Añadir a la pantalla de inicio"
+            "value": "Toca Añadir a la pantalla de inicio"
           }
         },
         "ja" : {
@@ -15804,7 +15828,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "La cámara está restringida en este dispositivo. Enciende esto explica por qué."
+            "value": "La cámara está restringida en este dispositivo. Al activar esta opción verás por qué."
           }
         },
         "ja" : {
@@ -15860,7 +15884,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Los datos vuelven a la instantánea de %@."
+            "value": "Los datos volvieron a la instantánea del %@."
           }
         },
         "ja" : {
@@ -15888,7 +15912,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Los datos vuelven a “%@” desde %@."
+            "value": "Los datos volvieron a «%@», del %@."
           }
         },
         "ja" : {
@@ -15944,7 +15968,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "El archivo cambió mientras estaba siendo copiado."
+            "value": "El archivo cambió mientras se copiaba."
           }
         },
         "ja" : {
@@ -16112,7 +16136,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "El icono aparece en su pantalla de inicio."
+            "value": "El icono aparece en tu pantalla de inicio."
           }
         },
         "ja" : {
@@ -16168,7 +16192,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "El último intento paró: %@"
+            "value": "El último intento se detuvo: %@"
           }
         },
         "ja" : {
@@ -16196,7 +16220,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "La ubicación está restringida en este dispositivo. Activar esto explica por qué."
+            "value": "La ubicación está restringida en este dispositivo. Al activar esta opción verás por qué."
           }
         },
         "ja" : {
@@ -16252,7 +16276,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "El mensaje no fue enviado. Android no lo recibió."
+            "value": "El mensaje no se envió. Android no lo recibió."
           }
         },
         "ja" : {
@@ -16506,7 +16530,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "La máquina virtual no puede tomar un archivo con este nombre."
+            "value": "La máquina virtual no puede aceptar un archivo con este nombre."
           }
         },
         "ja" : {
@@ -16758,7 +16782,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "La máquina virtual no pudo hacer el informe de errores."
+            "value": "La máquina virtual no pudo crear el informe de errores."
           }
         },
         "ja" : {
@@ -16787,7 +16811,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "La máquina virtual no aceptó el cambio. Prueba de nuevo."
+            "value": "La máquina virtual no aceptó el cambio. Inténtalo de nuevo."
           }
         },
         "ja" : {
@@ -16816,7 +16840,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "La máquina virtual no respondió. Prueba de nuevo."
+            "value": "La máquina virtual no respondió. Inténtalo de nuevo."
           }
         },
         "ja" : {
@@ -16844,7 +16868,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "La máquina virtual ya está haciendo un informe de errores."
+            "value": "La máquina virtual ya está creando un informe de errores."
           }
         },
         "ja" : {
@@ -16872,7 +16896,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "La máquina virtual está instalando la aplicación..."
+            "value": "La máquina virtual está instalando la aplicación…"
           }
         },
         "ja" : {
@@ -16900,7 +16924,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "La máquina virtual no está contestando todavía. Prueba de nuevo una vez que ha comenzado."
+            "value": "La máquina virtual todavía no responde. Inténtalo de nuevo cuando termine de iniciarse."
           }
         },
         "ja" : {
@@ -16928,7 +16952,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "La máquina virtual no está lista para instalar aplicaciones. Prueba de nuevo en un momento."
+            "value": "La máquina virtual no está lista para instalar aplicaciones. Inténtalo de nuevo en un momento."
           }
         },
         "ja" : {
@@ -16956,7 +16980,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "La máquina virtual aún no puede generar un informe de errores. Inténtalo en un momento."
+            "value": "La máquina virtual aún no puede crear un informe de errores. Inténtalo de nuevo en un momento."
           }
         },
         "ja" : {
@@ -16984,7 +17008,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "La máquina virtual no está lista para abrir sus archivos. Prueba de nuevo en un momento."
+            "value": "La máquina virtual no está lista para abrir sus archivos. Inténtalo de nuevo en un momento."
           }
         },
         "ja" : {
@@ -17012,7 +17036,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "La máquina virtual no está lista todavía. Prueba de nuevo en un momento."
+            "value": "La máquina virtual no está lista todavía. Inténtalo de nuevo en un momento."
           }
         },
         "ja" : {
@@ -17152,7 +17176,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "La máquina virtual dejó de responder mientras hacía el informe de errores."
+            "value": "La máquina virtual dejó de responder mientras creaba el informe de errores."
           }
         },
         "ja" : {
@@ -17292,7 +17316,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "La configuración de la máquina virtual no se puede leer: %@"
+            "value": "No se pudo leer la configuración de la máquina virtual: %@"
           }
         },
         "ja" : {
@@ -17376,7 +17400,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "No queda espacio en este %@. Libera espacio en Ajustes › General › Almacenamiento de %@."
+            "value": "No queda espacio en este %@. Libera espacio en Ajustes › General › Almacenamiento del %@."
           }
         },
         "ja" : {
@@ -17544,7 +17568,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Esta versión de la aplicación no puede restaurarlo: es de otra imagen del sistema."
+            "value": "Esta versión de la aplicación no puede restaurarla: es de otra imagen del sistema."
           }
         },
         "ja" : {
@@ -17572,7 +17596,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Esta versión de Andarium no puede usar el disco de %lld GiB de la máquina virtual. Solo se puede eliminar la máquina virtual."
+            "value": "Esta versión de Andarium no puede usar el disco de %lld GiB de esta instantánea. Solo se puede eliminar."
           }
         },
         "ja" : {
@@ -17684,7 +17708,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Esta copia de Andarium no lleva un sistema."
+            "value": "Esta copia de Andarium no incluye una imagen del sistema."
           }
         },
         "ja" : {
@@ -17826,7 +17850,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Este dispositivo tiene %@ de espacio libre. %@ está guardando lo que tiene que almacenar."
+            "value": "A este dispositivo le quedan %@ de espacio libre. %@ está guardando sus datos en el almacenamiento."
           }
         },
         "ja" : {
@@ -17968,7 +17992,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "La configuración del dispositivo, como Tiempo en pantalla o un perfil, impide que las apps usen Bluetooth. Andarium no puede compartirlo."
+            "value": "Los ajustes de este dispositivo, como Tiempo de uso o un perfil, impiden que las apps usen Bluetooth, por lo que Andarium no puede compartirlo."
           }
         },
         "ja" : {
@@ -17996,7 +18020,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Esto no es una aplicación Android que Andarium puede abrir."
+            "value": "Esta no es una aplicación de Android que Andarium pueda abrir."
           }
         },
         "ja" : {
@@ -18024,7 +18048,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Esta instantánea ya no está ahí."
+            "value": "Esta instantánea ya no existe."
           }
         },
         "ja" : {
@@ -18391,7 +18415,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Prueba de nuevo, o cierra y vuelve a abrir Andarium."
+            "value": "Inténtalo de nuevo o cierra y vuelve a abrir Andarium."
           }
         },
         "ja" : {
@@ -18764,7 +18788,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Activa el permiso de micrófono para Andarium en Ajustes."
+            "value": "Concede a Andarium acceso al micrófono en Ajustes."
           }
         },
         "ja" : {
@@ -18849,7 +18873,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Activa primero la depuración USB en las opciones de desarrollador de Android."
+            "value": "Activa primero la depuración por USB en las Opciones para desarrolladores de Android."
           }
         },
         "ja" : {
@@ -18877,7 +18901,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Actívalos en Ajustes › Privacidad y seguridad."
+            "value": "Actívala en Ajustes › Privacidad y seguridad."
           }
         },
         "ja" : {
@@ -19130,7 +19154,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Se actualizó a %@. El próximo arranque tardará un poco más en completar la actualización."
+            "value": "Se actualizó a %@. El próximo inicio tardará un poco más en completar la actualización."
           }
         },
         "ja" : {
@@ -19214,7 +19238,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Actualización de %@ a %@. Se mantienen las aplicaciones y los archivos."
+            "value": "Actualizando de %@ a %@. Se mantienen las aplicaciones y los archivos."
           }
         },
         "ja" : {
@@ -19242,7 +19266,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Actualización a %@. Se mantienen las aplicaciones y los archivos."
+            "value": "Actualizando a %@. Se mantienen las aplicaciones y los archivos."
           }
         },
         "ja" : {
@@ -19839,7 +19863,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "“%@” no se abrió"
+            "value": "«%@» no se abrió"
           }
         },
         "ja" : {
@@ -19867,7 +19891,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "“%1$@” ya está en %2$@"
+            "value": "«%1$@» ya está en %2$@"
           }
         },
         "en" : {
@@ -19902,7 +19926,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "“%@” está abierto y se cerrará ahora."
+            "value": "«%@» está abierta y se cerrará ahora."
           }
         },
         "ja" : {
@@ -19930,7 +19954,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "“%@” está esperando"
+            "value": "«%@» está esperando"
           }
         },
         "ja" : {
@@ -19958,7 +19982,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "“%@” está esperando espacio"
+            "value": "«%@» está esperando espacio"
           }
         },
         "ja" : {
@@ -19986,7 +20010,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "“%@” no está en Android"
+            "value": "«%@» no está en Android"
           }
         },
         "ja" : {

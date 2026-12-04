@@ -91,7 +91,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Listo"
+            "value": "OK"
           }
         },
         "ja" : {
@@ -175,7 +175,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Actualizar"
+            "value": "Obtener actualización"
           }
         },
         "ja" : {
@@ -231,7 +231,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Instálalo con la misma app o el mismo equipo y la misma cuenta de Apple que usaste antes."
+            "value": "Instálalo con la misma app o el mismo ordenador y la misma cuenta de Apple que usaste antes."
           }
         },
         "ja" : {
@@ -259,7 +259,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Instalados"
+            "value": "Versión instalada"
           }
         },
         "ja" : {
@@ -569,7 +569,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Usa la misma cuenta de Apple y la misma aplicación que antes para conservar tu máquina virtual."
+            "value": "Usa la misma cuenta de Apple y la misma app que antes para conservar tu máquina virtual."
           }
         },
         "ja" : {

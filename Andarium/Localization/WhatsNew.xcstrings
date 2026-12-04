@@ -239,7 +239,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Android reduce la frecuencia de fotogramas solo cuando el dispositivo se calienta demasiado. Para mantenerla en ese caso, ve a Rendimiento › Si aumenta la temperatura y elige Sin límite térmico."
+            "value": "Android reduce la frecuencia de fotogramas solo cuando el dispositivo se calienta demasiado. Para mantenerla en ese caso, ve a Rendimiento › Si aumenta la temperatura y elige Sin limitar fotogramas."
           }
         },
         "ja" : {
@@ -471,7 +471,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Se corrigió el inicio de los gráficos 3D en aplicaciones que ejecutan programas de PC"
+            "value": "Se corrigió un error que impedía iniciar los gráficos 3D en aplicaciones que ejecutan programas de PC"
           }
         },
         "ja" : {
@@ -935,7 +935,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Se corrigió el retraso de la vista previa de la cámara en modo de video"
+            "value": "Se corrigió el retraso de la vista previa de la cámara en modo de vídeo"
           }
         },
         "ja" : {
@@ -964,7 +964,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Se corrigió la falta de sonido al principio de las grabaciones de video"
+            "value": "Se corrigió la falta de sonido al principio de las grabaciones de vídeo"
           }
         },
         "ja" : {
@@ -1370,7 +1370,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Teclado, ratón y controladores"
+            "value": "Teclado, ratón y mandos"
           }
         },
         "ja" : {
@@ -1486,7 +1486,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "La música y los pódcast siguen reproduciéndose al salir de Andarium, con controles en la pantalla bloqueada y en la Dynamic Island. Es la opción predeterminada en Inicio › Segundo plano."
+            "value": "La música y los podcasts siguen reproduciéndose al salir de Andarium, con controles en la pantalla bloqueada y en la Dynamic Island. Es la opción predeterminada en Inicio › Segundo plano."
           }
         },
         "ja" : {
@@ -1573,7 +1573,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "En un iPhone o iPad con ProMotion, Android puede funcionar a 120 Hz para ofrecer más fluidez a costa de un mayor consumo de batería. Actívalo en Inicio › Rendimiento."
+            "value": "En un iPhone o iPad con ProMotion, Android puede funcionar a 120 Hz para ofrecer más fluidez a costa de un mayor consumo de batería. Está desactivado hasta que lo actives en Inicio › Rendimiento."
           }
         },
         "ja" : {
@@ -1631,7 +1631,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "En iPad, toda la aplicación ahora gira con el dispositivo, incluso mientras la máquina virtual funciona."
+            "value": "En iPad, toda la aplicación ahora gira con el dispositivo, incluso mientras se ejecuta la máquina virtual."
           }
         },
         "ja" : {
@@ -1660,7 +1660,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "En iPhone y iPad con la versión 27 del sistema, puedes añadir el icono de una app de Android a la pantalla de inicio y abrirla desde allí, desde Atajos o con Siri."
+            "value": "En iPhone y iPad con iOS 27, puedes añadir el icono de una app de Android a la pantalla de inicio y abrirla desde allí, desde Atajos o con Siri."
           }
         },
         "ja" : {
@@ -1689,7 +1689,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "En iPhone y iPad, Android puede seguir funcionando en una ventana pequeña mientras usas otras apps. En Inicio › Segundo plano, elige Imagen dentro de imagen."
+            "value": "En iPhone y iPad, Android puede seguir ejecutándose en una ventana pequeña mientras usas otras apps. En Inicio › Segundo plano, elige Imagen dentro de imagen."
           }
         },
         "ja" : {
@@ -1718,7 +1718,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "En el iPhone, la máquina virtual ahora usa el motor háptico para las vibraciones. Puedes desactivarlas en Inicio › Funciones."
+            "value": "En iPhone, la vibración de la máquina virtual ahora se reproduce en el Taptic Engine. Puedes desactivarla en Inicio › Funciones."
           }
         },
         "ja" : {
@@ -2182,7 +2182,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Usa un teclado físico y controles de videojuegos con la máquina virtual. En el iPad también puedes usar un ratón o un trackpad."
+            "value": "Usa un teclado físico y mandos de juego con la máquina virtual. En el iPad también puedes usar un ratón o un trackpad."
           }
         },
         "ja" : {
@@ -2211,7 +2211,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Usa las cámaras de este dispositivo en la máquina virtual. Actívalas en Inicio › Funciones."
+            "value": "Usa las cámaras de este dispositivo en la máquina virtual. Está desactivada hasta que la actives en Inicio › Funciones."
           }
         },
         "ja" : {
@@ -2240,7 +2240,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Los videos VP9 ahora usan el decodificador por hardware de este dispositivo"
+            "value": "Los vídeos VP9 ahora usan el decodificador por hardware de este dispositivo"
           }
         },
         "ja" : {

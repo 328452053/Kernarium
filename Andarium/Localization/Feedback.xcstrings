@@ -36,7 +36,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "%@ desempaquetado"
+            "value": "%@ descomprimidos"
           }
         },
         "ja" : {
@@ -297,7 +297,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Una carpeta o un paquete no se puede adjuntar. Comprime primero en Archivos."
+            "value": "No se puede adjuntar una carpeta ni un paquete. Comprímelo primero en Archivos."
           }
         },
         "ja" : {
@@ -442,7 +442,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Añadir fotos o videos"
+            "value": "Añadir fotos o vídeos"
           }
         },
         "ja" : {
@@ -529,7 +529,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Los archivos APK no pueden ser enviados por correo"
+            "value": "No se pueden enviar archivos APK por correo"
           }
         },
         "ja" : {
@@ -558,7 +558,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Archivo"
+            "value": "Archivo comprimido"
           }
         },
         "ja" : {
@@ -587,7 +587,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Archivo, no mostrado"
+            "value": "Archivo comprimido, no se muestra"
           }
         },
         "ja" : {
@@ -732,7 +732,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Informe de errores sin adjuntar"
+            "value": "No se adjuntó el informe de errores"
           }
         },
         "ja" : {
@@ -877,7 +877,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Dañado. No se puede mostrar."
+            "value": "Dañado, no se muestra"
           }
         },
         "ja" : {
@@ -906,7 +906,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Describe lo que hiciste y lo que pasó, luego envía de nuevo."
+            "value": "Describe lo que hiciste y lo que pasó, y vuelve a enviar el mensaje."
           }
         },
         "ja" : {
@@ -1109,7 +1109,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Cifrado, no mostrado"
+            "value": "Cifrado, no se muestra"
           }
         },
         "ja" : {
@@ -1138,7 +1138,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Comentarios sin enviar"
+            "value": "No se enviaron los comentarios"
           }
         },
         "ja" : {
@@ -1312,7 +1312,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Si encuentras un error, adjunta un informe para que podamos ver qué ocurrió."
+            "value": "Si encuentras un error, adjunta un informe de errores para que podamos ver qué ocurrió."
           }
         },
         "ja" : {
@@ -1341,7 +1341,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Google solo concede licencias para estas apps a los fabricantes de dispositivos certificados. Puedes instalar apps desde archivos APK. Muchas funcionan sin las apps de Google."
+            "value": "Google solo concede licencias para estas apps a los fabricantes de dispositivos certificados. Puedes instalar apps desde archivos. Muchas funcionan sin las apps de Google."
           }
         },
         "ja" : {
@@ -1515,7 +1515,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Se sacó de la lista. Revisa la lista, y luego envía de nuevo."
+            "value": "Se quitó de la lista. Revísala y vuelve a enviar el mensaje."
           }
         },
         "ja" : {
@@ -1602,7 +1602,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "No se puede enviar correo desde este %@"
+            "value": "Mail no puede enviar correo desde este %@"
           }
         },
         "ja" : {
@@ -1631,7 +1631,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "El correo no pudo enviar el mensaje."
+            "value": "Mail no pudo enviar el mensaje."
           }
         },
         "ja" : {
@@ -1660,7 +1660,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Correo no abierto"
+            "value": "No se pudo abrir Mail"
           }
         },
         "ja" : {
@@ -1776,7 +1776,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "No elegido"
+            "value": "Sin elegir"
           }
         },
         "ja" : {
@@ -1805,7 +1805,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Formato incompatible. No se puede mostrar."
+            "value": "Formato no compatible, no se muestra"
           }
         },
         "ja" : {
@@ -1834,7 +1834,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "El archivo no es de texto. No se puede mostrar."
+            "value": "No es texto, no se muestra"
           }
         },
         "ja" : {
@@ -2008,7 +2008,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Otros"
+            "value": "Otro"
           }
         },
         "ja" : {
@@ -2356,7 +2356,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Quitar video"
+            "value": "Quitar vídeo"
           }
         },
         "ja" : {
@@ -2414,7 +2414,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Captura"
+            "value": "Captura de pantalla"
           }
         },
         "ja" : {
@@ -2936,7 +2936,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Eso es a propósito."
+            "value": "Eso es a propósito. ¿Por qué?"
           }
         },
         "ja" : {
@@ -2994,7 +2994,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Se adjuntó el registro de arranque. Para generar un informe de errores o una captura, espera a que Android termine de iniciar."
+            "value": "Se adjuntó el registro de arranque. Para crear un informe de errores o una captura, espera a que Android termine de iniciarse."
           }
         },
         "ja" : {
@@ -3052,7 +3052,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "No hay suficiente espacio libre en este %@. Libera espacio, luego prueba de nuevo."
+            "value": "No hay suficiente espacio libre en este %@. Libera espacio y vuelve a intentarlo."
           }
         },
         "ja" : {
@@ -3110,7 +3110,7 @@
         "es" : {
           "stringUnit": {
             "state": "translated",
-            "value": "Este archivo no tiene archivos."
+            "value": "Este archivo comprimido no contiene archivos."
           }
         },
         "ja" : {
