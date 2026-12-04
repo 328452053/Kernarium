@@ -113,12 +113,12 @@ wants()
 	return 1
 }
 
-set --
+privilege_mode=
 case ${products# } in
 boot-base-aarch64|boot-base-x86_64|\
 "boot-base-aarch64 boot-base-x86_64"|"boot-base-x86_64 boot-base-aarch64")
-	set -- --unprivileged
-	producer_require_host "$@" aarch64 cpio curl gzip make python3 sha256sum tar
+	privilege_mode=--unprivileged
+	producer_require_host "$privilege_mode" aarch64 cpio curl gzip make python3 sha256sum tar
 	;;
 *)
 	producer_require_host aarch64 chroot cpio curl debootstrap e2fsck gzip make \
@@ -145,7 +145,7 @@ esac
 producer_require_absent "output directory" "$final_output_dir"
 chroot_proc=
 producer_exit_hook=unmount_chroot_proc
-producer_stage "$output_parent" "$output_name" "$@"
+producer_stage "$output_parent" "$output_name" "$privilege_mode"
 output_dir=$staging_dir
 
 sources_dir=$work_dir/sources
@@ -223,6 +223,10 @@ prepare_buildroot()
 		"$BUILDROOT_SHA256" "$buildroot_archive"
 	buildroot_source=$sources_dir/buildroot-$BUILDROOT_VERSION
 	[ -d "$buildroot_source" ] || tar -C "$sources_dir" -xf "$buildroot_archive"
+	buildroot_busybox_version=$(sed -n 's/^BUSYBOX_VERSION = //p' \
+		"$buildroot_source/package/busybox/busybox.mk")
+	[ "$buildroot_busybox_version" = "$BUSYBOX_VERSION" ] || \
+		fail "Buildroot BusyBox version '$buildroot_busybox_version' does not match $BUSYBOX_VERSION"
 	busybox_config=$builds_dir/busybox-minimal.config
 }
 
@@ -272,7 +276,7 @@ BR2_ARM64_PAGE_SIZE_16K=y' ;;
 	*) fail "unsupported boot base architecture: $architecture" ;;
 	esac
 	printf '%s\n' "==> Building the $architecture boot base archive"
-	buildroot_output=$builds_dir/buildroot-$architecture
+	buildroot_output=$builds_dir/buildroot-$BUILDROOT_VERSION-$architecture
 	mkdir -p -- "$buildroot_output"
 	if [ -d "$buildroot_output/build" ]; then
 		# A failed post-build may leave the generated target deliberately
@@ -298,6 +302,14 @@ BR2_ARM64_PAGE_SIZE_16K=y' ;;
 	make -C "$buildroot_source" O="$buildroot_output" \
 		BR2_DL_DIR="$sources_dir/downloads" \
 		BR2_DEFCONFIG="$generated_defconfig" defconfig
+	while IFS= read -r option; do
+		case "$option" in
+		BR2_*|'# BR2_'*' is not set')
+			grep -Fqx -- "$option" "$buildroot_output/.config" || \
+				fail "Buildroot rejected required option: $option"
+			;;
+		esac
+	done < "$generated_defconfig"
 	prepare_busybox_config
 	make -C "$buildroot_source" O="$buildroot_output" \
 		BR2_DL_DIR="$sources_dir/downloads" -j"$jobs"
