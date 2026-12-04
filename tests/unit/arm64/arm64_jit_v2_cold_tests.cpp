@@ -388,6 +388,32 @@ void svc_and_brk_end_the_unit_and_retire_as_the_design_states()
 	return profiles;
 }
 
+/* Each backend reads a live counter during its own run. */
+[[nodiscard]] Result run_gated_counter_word(const std::vector<std::uint32_t> &program,
+					   const arm64::CpuState &initial,
+					   unsigned rt)
+{
+	const auto run_counter = [&](JitBackend backend) {
+		Machine machine{next_generation++, program};
+		auto executor = make_executor(backend);
+		auto cpu = initial;
+		const auto before = host_counter();
+		auto result = run(executor, machine, cpu);
+		const auto after = host_counter();
+		const auto count = result.cpu.registers[rt];
+		require(count >= before && count <= after);
+		return result;
+	};
+
+	auto legacy = run_counter(JitBackend::legacy);
+	auto v2 = run_counter(JitBackend::v2);
+	/* The two counts have been checked against their respective intervals. */
+	legacy.cpu.registers[rt] = v2.cpu.registers[rt];
+	require_same(legacy, v2);
+	require(v2.event == Event::system_call && v2.executed == program.size());
+	return v2;
+}
+
 /* A word of an extension is lowered exactly where the host has the extension,
  * and where it does not both backends report the word as the guest's illegal
  * instruction (it is the legacy backend's to report). */
@@ -404,6 +430,8 @@ void a_word_of_an_extension_is_lowered_where_the_host_has_it_and_illegal_where_n
 		 * FlagM (ID_AA64ISAR0.TS is 2 only where FlagM is): both bits. */
 		bool with_flag_m{};
 	};
+	constexpr unsigned counter_rt = 5U;
+	constexpr std::uint32_t cntvctss_x5 = 0xd53b'e0c0U | counter_rt;
 	const Gated gated[] = {
 		{cfinv, ArmFeature::flag_m},
 		{xaflag, ArmFeature::flag_m2, false, false, true},
@@ -414,7 +442,7 @@ void a_word_of_an_extension_is_lowered_where_the_host_has_it_and_illegal_where_n
 		{0xd53b'42a0U | 5U, ArmFeature::dit},
 		{0xd51b'42a0U | 3U, ArmFeature::dit},
 		{0xd503'415fU, ArmFeature::dit},
-		{0xd53b'e0c0U | 5U, ArmFeature::ecv},
+		{cntvctss_x5, ArmFeature::ecv},
 		{0x1e7e'0065U, ArmFeature::jscvt},
 		{0x6e82'e420U, ArmFeature::fcma, true},
 		{0x6e82'c420U, ArmFeature::fcma, true},
@@ -437,14 +465,17 @@ void a_word_of_an_extension_is_lowered_where_the_host_has_it_and_illegal_where_n
 			require(v2::lowers(entry.word) == has);
 			if (!runnable)
 				continue;
-			auto cpu = initial_state();
-			const auto result = both({add_x0_one, entry.word, svc}, cpu);
+			const auto cpu = initial_state();
+			const std::vector<std::uint32_t> program{add_x0_one, entry.word, svc};
+			const auto result = has && entry.word == cntvctss_x5
+						    ? run_gated_counter_word(program, cpu, counter_rt)
+						    : both(program, cpu).v2;
 			if (has) {
-				require_v2_ran(result.v2, 3);
+				require_v2_ran(result, 3);
 			} else {
-				require(result.v2.event == Event::illegal_instruction);
-				require(result.v2.executed == 1U && result.v2.cpu.pc == code_base + 4U);
-				require(result.v2.v2_counts.zero_length >= 1);
+				require(result.event == Event::illegal_instruction);
+				require(result.executed == 1U && result.cpu.pc == code_base + 4U);
+				require(result.v2_counts.zero_length >= 1);
 			}
 		}
 	}
