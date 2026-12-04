@@ -69,11 +69,10 @@ def layout_blob(filler: int = 0) -> bytearray:
     tools/aot/rewrite.py lays one out: the header, the library records,
     ENTER, a unit for each library (its code, its entry table, its stored
     page hashes) and the page-digest hash. A group of each table names two
-    words of native code at the start of its unit. A nonzero `filler` fills
-    the first page of ENTER with it, which no check reads, to give two blobs
-    that differ."""
+    words of native code at the start of its unit. A nonzero `filler`
+    supplies the immediate in a synthetic ENTER word to vary the digest."""
     blob = bytearray(HASH_AT + 16 * HASH_SLOTS)
-    struct.pack_into("<8sIIIIIIII", blob, 0, R.BLOB_MAGIC, 3, 256, 2,
+    struct.pack_into("<8sIIIIIIII", blob, 0, R.BLOB_MAGIC, 4, 256, 2,
                      RECORDS_AT, ENTER_AT, HASH_AT, HASH_SLOTS, 0)
     for library in range(2):
         unit = unit_at(library)
@@ -100,5 +99,33 @@ def layout_blob(filler: int = 0) -> bytearray:
                          HASH_AT + 16 * (digest & (HASH_SLOTS - 1)), digest,
                          library, page)
     if filler:
-        blob[ENTER_AT:ENTER_AT + 4096] = bytes([filler]) * 4096
+        struct.pack_into("<I", blob, ENTER_AT, A.movz(0, filler))
     return blob
+
+
+def layout_i8mm_blob(route="direct"):
+    """An I8MM entry reached directly, after a charge, or through a row."""
+    import rewrite
+
+    blob = layout_blob()
+    name = sorted(rewrite.I8MM_DISPATCHED)[0]
+    blob[RECORDS_AT:RECORDS_AT + 96] = name.encode().ljust(96, b"\0")
+    unit = unit_at(0)
+    entry = unit + 32
+    if route == "row":
+        row = unit + HASHES_AT + 2 * R.BLOB_PAGE_HASH_BYTES
+        table = unit + TABLE_AT
+        struct.pack_into("<i", blob, table + 16, row - 4 - table)
+        struct.pack_into("<II", blob, row, b_word(row, entry),
+                         b_word(row + 4, entry + 4))
+    elif route in ("short", "relaxed"):
+        charge = (A.add_imm(24, 24, 1, sub=True),)
+        if route == "short":
+            charge += (0xb7f80098,)
+        else:
+            charge += (0xb6f80058, b_word(entry + 8, entry + 16))
+        struct.pack_into(f"<{len(charge)}I", blob, entry, *charge)
+        entry += 4 * len(charge)
+    struct.pack_into("<I", blob, entry, 0x4e80ac00)
+    return blob, {"libraries": [{"path": name, "i8mm": {
+        "native": [[0x1000, entry - unit]], "stepped": []}}]}

@@ -139,7 +139,11 @@ RefillResult refill(RuntimeContext *context, ::uml::memory::Tlb *tlb,
 		    std::uint64_t number, std::uint64_t address,
 		    std::uint64_t guest_sp) noexcept
 {
-	const auto *site = context->sites.find(number);
+	/* A stub of the one-instruction unit has its record in the context and
+	 * its label in the arena that unit was placed in. */
+	const bool single = number == single_site_number;
+	const auto *site = single ? &context->single_site
+				  : context->sites.find(number);
 	if (site == nullptr)
 		return {0, reinterpret_cast<std::uint64_t>(&unknown_site)};
 	const auto terminal = RefillResult{0, reinterpret_cast<std::uint64_t>(site)};
@@ -162,7 +166,8 @@ RefillResult refill(RuntimeContext *context, ::uml::memory::Tlb *tlb,
 						     : ::uml::memory::Access::read);
 	if (host == nullptr)
 		return terminal;
-	return {reinterpret_cast<std::uint64_t>(context->sites.base()) + site->resume,
+	const auto *base = single ? context->single_base : context->sites.base();
+	return {reinterpret_cast<std::uint64_t>(base) + site->resume,
 		reinterpret_cast<std::uint64_t>(host) - address};
 }
 
@@ -270,40 +275,76 @@ Installed install(jit::detail::ExecutableArena &arena,
 	return {code, InstallStatus::installed};
 }
 
+namespace {
+
+/* Whether the unit's whole emitted extent, placed at `code`, lies at offsets
+ * of 32 bits from `arena_base` (the offsets of its records' labels): the unit
+ * starts at or above it (below, the difference wraps) and ends within them. */
+[[nodiscard]] bool within_offsets(const UnitBuilder &unit, const void *code,
+				  const void *arena_base) noexcept
+{
+	const auto arena = reinterpret_cast<std::uint64_t>(arena_base);
+	const auto base = reinterpret_cast<std::uint64_t>(code);
+	const auto code_bytes = std::uint64_t{4} * unit.here();
+	return base >= arena &&
+	       base - arena <=
+		       std::numeric_limits<std::uint32_t>::max() - code_bytes;
+}
+
+/* The record of the stub `record` of `unit`, placed at `code` in the arena
+ * based at `arena_base` (within_offsets). */
+[[nodiscard]] MemSite site_record(const UnitBuilder &unit,
+				  const SiteRecord &record, const void *code,
+				  const void *arena_base) noexcept
+{
+	const auto arena = reinterpret_cast<std::uint64_t>(arena_base);
+	const auto base = reinterpret_cast<std::uint64_t>(code);
+	MemSite site;
+	site.pc = unit.pc() + 4U * std::uint64_t{record.index};
+	/* The fault and the helper leave without retiring the instruction. */
+	site.refund = static_cast<std::uint32_t>(unit.length()) - record.index;
+	site.instruction = record.instruction;
+	site.resume = record.terminal_only
+			      ? 0U
+			      : static_cast<std::uint32_t>(
+					base - arena +
+					4U * std::uint64_t{record.resume_word});
+	site.helper = record.helper;
+	site.write = record.write;
+	site.span = record.span;
+	site.align_log2 = static_cast<std::uint8_t>(std::countr_zero(record.align));
+	site.sp_base = record.sp_base;
+	site.run = record.run;
+	return site;
+}
+
+} // namespace
+
 bool register_sites(SiteTable &table, const UnitBuilder &unit,
 		    const void *code, std::uint32_t site_base) noexcept
 {
 	if (table.size() != site_base || table.base() == nullptr)
 		return false;
-	const auto arena = reinterpret_cast<std::uint64_t>(table.base());
-	const auto base = reinterpret_cast<std::uint64_t>(code);
-	/* The offsets are 32 bits from the arena's base: the unit starts at or
-	 * above it (below, the difference wraps) and its whole emitted extent,
-	 * not its guest length, ends within them. Nothing is added otherwise. */
-	const auto code_bytes = std::uint64_t{4} * unit.here();
-	if (base < arena ||
-	    base - arena > std::numeric_limits<std::uint32_t>::max() - code_bytes)
+	/* The offsets are 32 bits from the arena's base. Nothing is added
+	 * otherwise. */
+	if (!within_offsets(unit, code, table.base()))
 		return false;
-	for (const auto &record : unit.sites()) {
-		MemSite site;
-		site.pc = unit.pc() + 4U * std::uint64_t{record.index};
-		/* The fault and the helper leave without retiring the
-		 * instruction. */
-		site.refund = static_cast<std::uint32_t>(unit.length()) - record.index;
-		site.instruction = record.instruction;
-		site.resume = record.terminal_only
-				      ? 0U
-				      : static_cast<std::uint32_t>(
-						base - arena +
-						4U * std::uint64_t{record.resume_word});
-		site.helper = record.helper;
-		site.write = record.write;
-		site.span = record.span;
-		site.align_log2 = static_cast<std::uint8_t>(std::countr_zero(record.align));
-		site.sp_base = record.sp_base;
-		site.run = record.run;
-		table.add(site);
-	}
+	for (const auto &record : unit.sites())
+		table.add(site_record(unit, record, code, table.base()));
+	return true;
+}
+
+bool register_single_site(RuntimeContext &context, const UnitBuilder &unit,
+			  const void *code, const void *arena_base) noexcept
+{
+	if (arena_base == nullptr || unit.sites().size() > 1U ||
+	    !within_offsets(unit, code, arena_base))
+		return false;
+	context.single_site = unit.sites().empty()
+				      ? MemSite{}
+				      : site_record(unit, unit.sites()[0], code,
+						    arena_base);
+	context.single_base = arena_base;
 	return true;
 }
 

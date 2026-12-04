@@ -36,6 +36,8 @@ Store-exclusive cases may fail spuriously on host exclusives; the runner retries
 only an exact reservation-loss difference for the proven 4-word
 `LDXR/LDXP; STXR/STXP; CLREX; SVC` shape (up to 16 attempts;
 `arm64_exclusive_retry.hpp` owns the rule). Every other program runs once.
+The runner steps a reservation slot past nearby synthetic monitor versions
+at lane entry to keep pack expectations independent of host page placement.
 
 [`build-unit-corpus.py`](../../../../tools/arm64-tests/build-unit-corpus.py)
 (`encode_pack`, `STATE_FIELDS`, `OPTION_NAMES`, `EVENTS`) and
@@ -62,10 +64,10 @@ appends them, so the steps run in this order, followed by one `--repack` and
 4. `floating-trap-native-corpus.py`
 5. `sm0-vl-corpus.py`
 6. `tbi-memory-corpus.py`
-7. `retire-16k-corpus.py` (skip when repacking an already-retired dump)
-8. `lowered-words-corpus.py`
-9. `fp-environment-corpus.py`
-10. `bc-cond-corpus.py`
+7. `bc-cond-corpus.py`
+8. `retire-16k-corpus.py` (skip when repacking an already-retired dump)
+9. `lowered-words-corpus.py`
+10. `fp-environment-corpus.py`
 11. `invalid-encoding-corpus.py` (always last)
 
 The other record scripts (`indirect-polymorphic-corpus.py`,
@@ -103,10 +105,12 @@ guest `FPCR`, so a native oracle run on such a host covers them.
 
 ## BC.cond cases
 
-Both engines implement FEAT_HBC on every host and execute BC.cond with B.cond
-semantics. [`bc-cond-corpus.py`](../../../../tools/arm64-tests/bc-cond-corpus.py)
-authors the replacement record, which `arm64-instruction-corpus-bc-cond`
-re-derives.
+Both engines execute BC.cond as B.cond on every host. The
+[`bc-cond-corpus.py`](../../../../tools/arm64-tests/bc-cond-corpus.py)
+generator derives the `arm64-bc-cond` record from the architecture's
+condition and flag semantics. The absent-feature rewriter drops the
+producer's native FEAT_HBC cases. `arm64-instruction-corpus-bc-cond`
+verifies the replacement record.
 
 ## Invalid-encoding bits
 

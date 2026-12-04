@@ -868,7 +868,9 @@ def check_blob_release(report, app, blob):
         )
         return
     try:
-        _, _, named = release_artifact.parse_blob_header(blob[:release_artifact.BLOB_HEADER_BYTES])
+        magic, version, named = release_artifact.parse_blob_header(
+            blob[:release_artifact.BLOB_HEADER_BYTES])
+        release_artifact.check_blob_format(magic.decode("ascii", "replace"), version)
         # The identity the launcher states: the manifest's own digest, and for
         # a staged proof the staged-from manifest's as well.
         booted = runtime_release_identity.read_identity(app / PACKAGED_SYSTEM)

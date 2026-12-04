@@ -14,6 +14,7 @@ function(_uml_add_emulator_boundary TARGET TESTING)
     target_link_libraries(${TARGET} PRIVATE
         UML::ApiContract
         UML::DeviceGuestConsole
+        UML::DeviceGuestWriteback
         UML::DeviceUbdPath
         UML::GuestPageConfiguration
         UML::RuntimeContract)

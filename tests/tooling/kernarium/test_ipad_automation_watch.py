@@ -679,9 +679,9 @@ class FailureTests(WatchTestCase):
 
     def test_a_relaunched_runner_whose_outcome_comes_late_is_not_retired_unrecorded(self) -> None:
         # Rule (R1, sequence 1): the relaunched runner's approval outcome
-        # arrives long after the watch has decided (here 8 s after the runner
-        # came up, and the watch ends it in about a second). The watch records
-        # that the device may have been asked BEFORE it ends the runner, and
+        # arrives beyond the scaled runner wait (8 s after the runner came
+        # up). The watch records that the device may have been asked before
+        # it ends the runner, and
         # starts no second host that would put a second prompt up.
         self.device.scenarios([{"kind": "serve", "relaunch_after": 8}])
         first = self.watch_over_host()
@@ -1432,8 +1432,18 @@ class FastClock(ManualClock):
     """A clock whose waits cost no real time: for a watch that runs for hours
     of the policy's time in a moment of the test's."""
 
+    def __init__(self) -> None:
+        super().__init__()
+        self.wait_calls = 0
+
     def sleep(self, seconds: float) -> None:
         self.advance(seconds)
+
+    def wait(self, event: threading.Event, seconds: float) -> bool:
+        self.wait_calls += 1
+        if self.wait_calls > 1000:
+            raise RuntimeError("the code under test waits without a bound")
+        return super().wait(event, seconds)
 
 
 # The reads that VerdictBoundaryTests.setUp replaces, for the rows that want the
@@ -1525,6 +1535,242 @@ class VerdictBoundaryTests(unittest.TestCase):
         end.assert_not_called()
         launch.assert_not_called()
         self.assert_lock_free()
+
+    def append_log(self, *lines: str) -> None:
+        with self.log.open("a") as stream:
+            stream.write("\n".join(lines) + "\n")
+
+    def log_after(self, *lines: str, seconds: float, resumes=False) -> None:
+        began = self.clock.monotonic()
+
+        def publish(clock):
+            if clock.monotonic() - began >= seconds:
+                self.append_log(*lines)
+                if resumes:
+                    self.state["time"] += 1
+                clock.hooks.remove(publish)
+
+        self.clock.hooks.append(publish)
+
+    def pending_relaunch(self, *lines: str, after: float, resumes=False) -> float:
+        self.append_log(automation.RUNNER_UP_LINE)
+        if lines:
+            self.log_after(*lines, seconds=after, resumes=resumes)
+        return self.clock.monotonic()
+
+    def check_relaunch_left_alone(self, began: float, elapsed: float, result) -> None:
+        with mock.patch.object(self.watch, "end_all") as end, \
+                mock.patch.object(automation, "launch_host") as launch:
+            self.assertEqual(self.watch.replace(self.reason), result)
+        self.assertEqual(self.clock.monotonic() - began, elapsed)
+        self.assertIsNone(self.watch.latch.read())
+        end.assert_not_called()
+        launch.assert_not_called()
+        self.assert_lock_free()
+
+    def test_a_pending_relaunch_that_initializes_and_serves_is_kept(self) -> None:
+        began = self.pending_relaunch(automation.RESTART_LINE, automation.NO_TESTS_LINE,
+                                     after=60, resumes=True)
+        self.check_relaunch_left_alone(began, 60, automation.AGAIN)
+
+    def check_relaunch_refusal(self, began: float, elapsed: float, kind: str) -> None:
+        def cleanup(verdict, remainder):
+            self.assertEqual(self.clock.monotonic() - began, elapsed)
+            self.assertEqual(self.watch.latch.read()["kind"], kind)
+            return automation.ENDED
+
+        with mock.patch.object(self.watch, "end_all", side_effect=cleanup) as end, \
+                mock.patch.object(automation, "launch_host") as launch:
+            self.assertEqual(self.watch.replace(self.reason), automation.EXIT_NEEDS_APPROVAL)
+        end.assert_called_once()
+        launch.assert_not_called()
+        self.assertEqual(self.watch.latch.read()["kind"], kind)
+        self.assert_lock_free()
+
+    def test_a_pending_relaunch_that_fails_approval_is_recorded_as_observed(self) -> None:
+        began = self.pending_relaunch(PROMPT, after=60)
+        self.check_relaunch_refusal(began, 60, "observed")
+
+    def test_a_pending_relaunch_that_exits_stops_the_wait(self) -> None:
+        began = self.pending_relaunch(f"{automation.EXIT_STATUS_LINE} 65", after=12)
+        self.check_relaunch_refusal(began, 12, "possible")
+
+    def test_a_pending_relaunch_without_an_outcome_is_recorded_at_the_bound(self) -> None:
+        began = self.pending_relaunch(after=0)
+        self.check_relaunch_refusal(began, automation.WATCH_RUNNER_WAIT, "possible")
+
+    def test_a_relaunch_during_the_outcome_heartbeat_copy_gets_a_wait(self) -> None:
+        began = self.pending_relaunch(automation.RESTART_LINE, automation.NO_TESTS_LINE,
+                                     after=12)
+        self.log_after(PROMPT, seconds=24)
+
+        def copy(options, timeout=60):
+            if self.clock.monotonic() - began == 12:
+                self.append_log(automation.RUNNER_UP_LINE)
+            return dict(self.state)
+
+        with mock.patch.object(automation, "host_state", side_effect=copy):
+            self.check_relaunch_refusal(began, 24, "observed")
+
+    def test_a_partial_relaunch_line_completed_for_the_risk_scan_gets_a_wait(self) -> None:
+        with self.log.open("a") as stream:
+            stream.write(automation.RUNNER_UP_LINE)
+        scan = self.watch.observer.scan
+        scan.read()
+        self.assertEqual(scan.relaunches, [])
+        began = self.clock.monotonic()
+        self.log_after(PROMPT, seconds=12)
+        assess = self.watch.approval_risk
+        completed = False
+
+        def assess_completed_line(scans):
+            nonlocal completed
+            if not completed:
+                self.append_log("")
+                completed = True
+            return assess(scans)
+
+        with mock.patch.object(self.watch, "approval_risk", side_effect=assess_completed_line):
+            self.check_relaunch_refusal(began, 12, "observed")
+
+    def test_a_relaunch_late_in_the_first_wait_has_its_own_deadline(self) -> None:
+        began = self.pending_relaunch(automation.RUNNER_UP_LINE, after=88)
+        self.check_relaunch_refusal(began, 88 + automation.WATCH_RUNNER_WAIT, "possible")
+
+    def test_repeated_scans_of_the_same_runner_keep_the_deadline(self) -> None:
+        # The restart notice changes the outcome of the same runner.
+        began = self.pending_relaunch(automation.RESTART_LINE, after=40)
+        copies = []
+
+        def copy(options, timeout=60):
+            copies.append((self.clock.monotonic() - began, timeout))
+            return dict(self.state)
+
+        with mock.patch.object(automation, "host_state", side_effect=copy):
+            self.check_relaunch_refusal(began, automation.WATCH_RUNNER_WAIT, "possible")
+        self.assertEqual(copies[-2:], [(88, automation.WATCH_READ_WAIT),
+                                       (90, automation.WATCH_READ_WAIT)])
+
+    def test_slow_heartbeat_copies_allow_the_pending_relaunch_to_time_out(self) -> None:
+        for tenths in range(1, 41):
+            with self.subTest(cost=tenths / 10):
+                self.setUp()
+                began = self.pending_relaunch(after=0)
+
+                def copy(options, timeout=60):
+                    cost = tenths / 10
+                    self.clock.advance(min(cost, timeout))
+                    return dict(self.state) if cost <= timeout else None
+
+                def cleanup(verdict, remainder):
+                    self.assertEqual(self.watch.latch.read()["kind"], "possible")
+                    return automation.ENDED
+
+                with mock.patch.object(automation, "host_state", side_effect=copy), \
+                        mock.patch.object(self.watch, "end_all", side_effect=cleanup) as end, \
+                        mock.patch.object(automation, "launch_host") as launch:
+                    self.assertEqual(self.watch.replace(self.reason), automation.EXIT_NEEDS_APPROVAL)
+                elapsed = self.clock.monotonic() - began
+                self.assertGreaterEqual(elapsed, automation.WATCH_RUNNER_WAIT)
+                self.assertLessEqual(elapsed, automation.WATCH_RUNNER_WAIT
+                                     + 2 * automation.WATCH_READ_WAIT)
+                end.assert_called_once()
+                launch.assert_not_called()
+                self.assert_lock_free()
+
+    def test_one_unreadable_heartbeat_in_the_wait_is_no_news(self) -> None:
+        began = self.pending_relaunch(after=0)
+
+        def copy(options, timeout=60):
+            if self.clock.monotonic() - began == 40:
+                self.clock.advance(1.5)
+                return None
+            return dict(self.state)
+
+        with mock.patch.object(automation, "host_state", side_effect=copy):
+            self.check_relaunch_refusal(began, automation.WATCH_RUNNER_WAIT, "possible")
+
+    def test_a_heartbeat_that_advances_in_the_last_poll_keeps_the_host(self) -> None:
+        began = self.pending_relaunch(after=0)
+        copies = []
+
+        def copy(options, timeout=60):
+            elapsed = self.clock.monotonic() - began
+            state = dict(self.state)
+            if elapsed >= 89:
+                state["time"] += 1
+            copies.append((elapsed, state["time"], timeout))
+            return state
+
+        with mock.patch.object(automation, "host_state", side_effect=copy):
+            self.check_relaunch_left_alone(began, 90, automation.AGAIN)
+        self.assertEqual(copies[-2:], [(88, self.state["time"], automation.WATCH_READ_WAIT),
+                                       (90, self.state["time"] + 1, automation.WATCH_READ_WAIT)])
+
+    def test_an_unreadable_final_recheck_keeps_the_same_runner_window_spent(self) -> None:
+        began = self.pending_relaunch(after=0)
+        final_copies = []
+
+        def copy(options, timeout=60):
+            elapsed = self.clock.monotonic() - began
+            if timeout == automation.WATCH_READ_WAIT and elapsed >= automation.WATCH_RUNNER_WAIT:
+                final_copies.append(elapsed)
+                self.clock.advance(1)
+                if len(final_copies) < 3:
+                    return None
+            return dict(self.state)
+
+        def observe_again():
+            for _ in range(3):
+                self.clock.advance(3)
+                reason = self.watch.observer.check()
+            self.assertIsNotNone(reason)
+            self.reason = reason
+            return self.clock.monotonic()
+
+        with mock.patch.object(automation, "host_state", side_effect=copy):
+            self.check_relaunch_left_alone(began, 91, automation.AGAIN)
+            self.check_relaunch_left_alone(observe_again(), 1, automation.AGAIN)
+            self.check_relaunch_refusal(observe_again(), 1, "possible")
+        self.assertEqual(final_copies, [90, 100, 110])
+
+    def test_a_runner_seen_during_the_expiry_copy_gets_its_own_wait(self) -> None:
+        began = self.pending_relaunch(after=0)
+        self.log_after(PROMPT, seconds=101)
+
+        def copy(options, timeout=60):
+            if self.clock.monotonic() - began == 90:
+                self.clock.advance(1)
+                self.append_log(automation.RUNNER_UP_LINE)
+            return dict(self.state)
+
+        with mock.patch.object(automation, "host_state", side_effect=copy):
+            self.check_relaunch_refusal(began, 101, "observed")
+
+    def test_a_third_pending_relaunch_exhausts_the_follow_limit(self) -> None:
+        began = self.pending_relaunch(automation.RUNNER_UP_LINE, after=12)
+        self.log_after(automation.RUNNER_UP_LINE, seconds=24)
+        with mock.patch.object(self.watch, "say", wraps=self.watch.say) as say:
+            self.check_relaunch_refusal(began, 24, "possible")
+        waits = [message for (message,), _ in say.call_args_list
+                 if "waiting up to" in message]
+        self.assertEqual(len(waits), 2)
+
+    def test_a_new_runner_does_not_erase_earlier_approval_failure(self) -> None:
+        began = self.pending_relaunch(PROMPT, automation.RUNNER_UP_LINE, after=12)
+        self.check_relaunch_refusal(began, 12, "observed")
+
+    def test_a_heartbeat_that_resumes_during_a_silent_relaunch_ends_the_wait(self) -> None:
+        began = self.pending_relaunch(after=0)
+        self.clock.hooks.append(lambda clock: self.state.update(time=10001)
+                                if clock.monotonic() - began >= 2 else None)
+        self.check_relaunch_left_alone(began, 2, automation.AGAIN)
+
+    def test_a_stop_during_the_relaunch_wait_ends_and_starts_nothing(self) -> None:
+        began = self.pending_relaunch(after=0)
+        self.clock.hooks.append(lambda clock: self.watch.stop.set()
+                                if clock.monotonic() - began >= 10 else None)
+        self.check_relaunch_left_alone(began, 10, 0)
 
     def test_a_relaunch_is_latched_before_cleanup_even_if_cleanup_crashes(self) -> None:
         with self.log.open("a") as stream:
@@ -2341,6 +2587,97 @@ class VerdictBoundaryTests(unittest.TestCase):
         end.assert_not_called()
         launch.assert_not_called()
         self.assert_lock_free()
+
+    def test_a_host_that_follows_one_that_finished_is_adopted_without_a_stall(self) -> None:
+        # Rule (R3): the host the watch followed said it finished, and the
+        # device shows another host's heartbeat from then on, one that beats
+        # (the first host's replacement, started by a `start`). A read of the
+        # other host is a read that said nothing about the first, so its
+        # finished verdict is not given while those reads last: the verdict
+        # that dropped at every read also cleared the other host's candidate,
+        # and the watch never followed it, until it ended blind after
+        # WATCH_UNKNOWN_LIMIT. The watch follows the other host once its beat
+        # has advanced between two reads, and ends only on request.
+        first = dict(self.state, finished=True)
+        began = self.clock.monotonic()
+        limit = began + automation.WATCH_UNKNOWN_LIMIT + 600
+        reads = []
+
+        def device(*args, **kwargs):
+            reads.append(self.clock.monotonic())
+            if len(reads) == 1:
+                return dict(first)
+            return {"nonce": "other-launch", "started": 49_000.0,
+                    "time": 50_000.0 + self.clock.monotonic() - began,
+                    "deadline": 99_999.0, "finished": False}
+        watch = automation.Watch(self.options, clock=self.clock)
+        # (the bound of the probe stops a watch that does not end by itself)
+        self.clock.hooks.append(
+            lambda clock: watch.stop.set() if clock.monotonic() > limit else None)
+        with mock.patch.object(automation, "host_state", device), \
+                mock.patch.object(automation, "end_host") as end, \
+                mock.patch.object(automation, "launch_host") as launch:
+            result = watch.run()
+        self.assertEqual(result, 0)
+        self.assertGreater(self.clock.monotonic(), limit)
+        self.assertTrue(watch.adopted)
+        self.assertEqual(watch.observer.nonce, "other-launch")
+        self.assertEqual(watch.observer.blind_for(), 0)
+        end.assert_not_called()
+        launch.assert_not_called()
+        self.assert_lock_free()
+
+    def replacement_over(self, answers):
+        """The watch (its host's supervisor gone, the way a watch that follows
+        a host sees it) over a device whose reads are answered by
+        `answers(number)`: the state it shows, or None for a read that
+        fails. The reads are counted from 1, those of the launch lock's
+        recheck among them. The start it makes is refused for good, which ends
+        the watch at once: (the exit status, starts made, hosts ended)."""
+        first = dict(self.state, finished=True)
+        limit = self.clock.monotonic() + 2 * automation.WATCH_UNKNOWN_LIMIT
+        reads = [0]
+
+        def device(*args, **kwargs):
+            reads[0] += 1
+            shown = answers(reads[0], first)
+            return None if shown is None else dict(shown)
+        watch = automation.Watch(self.options, clock=self.clock)
+        # (the bound of the probe stops a watch that does not end by itself)
+        self.clock.hooks.append(
+            lambda clock: watch.stop.set() if clock.monotonic() > limit else None)
+        with mock.patch.object(automation, "host_state", device), \
+                mock.patch.object(watch, "end_all",
+                                  return_value=automation.ENDED) as ended, \
+                mock.patch.object(
+                    automation, "launch_host",
+                    side_effect=automation.LaunchRefused("synthetic", permanent=True)
+                ) as started:
+            result = watch.run()
+        self.assert_lock_free()
+        return result, started.call_count, ended.call_count
+
+    def test_a_host_that_finished_is_replaced_whatever_reads_failed_after_it(self) -> None:
+        # Rule (R3): the snapshot that says the host finished is a verdict
+        # while the reads after it fail: the read under the launch lock, which
+        # reaches the host once the failures pass, decides. Here the second
+        # and third reads fail and the fourth shows the host finished, which
+        # the recheck takes under the lock; the replacement follows, as it does
+        # for a host whose reads never fail, and the reads that fail from then
+        # on do not matter.
+        def answers(number, first):
+            return first if number in (1, 4) else None
+        self.assertEqual(self.replacement_over(answers),
+                         (automation.EXIT_WATCH_GAVE_UP, 1, 1))
+
+    def test_a_host_that_finished_is_replaced_when_reads_alternate_after_it(self) -> None:
+        # Rule (R3): the same, with reads that work and fail by turns from the
+        # fourth on: the read that works is the recheck's or the loop's, and
+        # either way the host that finished is retired, once.
+        def answers(number, first):
+            return first if number == 1 or (number >= 4 and number % 2 == 0) else None
+        self.assertEqual(self.replacement_over(answers),
+                         (automation.EXIT_WATCH_GAVE_UP, 1, 1))
 
     def test_an_approval_failure_in_the_last_launch_is_latched_without_a_heartbeat(self) -> None:
         # Rule (R1, the reviewer's final probe): the last launch's own log says
@@ -3339,16 +3676,17 @@ class CleanupTests(WatchTestCase):
         # nonce-bearing xcodebuild shows the group is the host's; that is held
         # through the call, so the helper is ended with SIGKILL, and the result
         # is ENDED only because the group was listed and is empty.
-        fake = self.device.bin / "xcodebuild"
-        source = fake.read_text()
-        needle = '    child = subprocess.Popen(["sleep", "3600"]).pid'
-        self.assertIn(needle, source)
-        helper = ("import signal,time,pathlib,sys; "
-                  "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
-                  "pathlib.Path(sys.argv[1]).write_text('ready'); time.sleep(120)")
-        fake.write_text(source.replace(
-            needle, "    child = subprocess.Popen([sys.executable, '-c', "
-            + repr(helper) + ", os.path.join(root, 'helper-ready')]).pid"))
+        helper = self.device.bin / "host-helper"
+        ready = self.device.root / "helper-ready"
+        helper.write_text(f"""#!{sys.executable}
+import signal
+import time
+from pathlib import Path
+
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+Path({str(ready)!r}).write_text("ready")
+time.sleep(120)
+""")
         self.device.scenarios([{"kind": "serve", "child": True}])
         host = self.start_host()
         helper_pid = self.device.invocations()[0]["child"]
@@ -4791,6 +5129,65 @@ class StopRaceTests(unittest.TestCase):
                 self.assertLessEqual(taken, automation.WATCH_STOP_BOUND)
                 self.assertLess(taken, automation.WATCH_END_WAIT)
 
+    def end_time_in_report(self, report_takes: float, stalled: bool, arrives: str) -> float:
+        """Seconds from a request to end to the exit of a watch whose loop has
+        not turned for WATCH_LOOP_STUCK: the watchdog's verdict is `stuck`, and
+        the request comes while its first report runs, as it begins or as it
+        ends. The report takes `report_takes` and does return unless `stalled`;
+        every other step (the notice, the record) never answers. The watch
+        leaves with status 0: it ended on request."""
+        clock = ManualClock()
+        stamp = automation.LoopStamp(clock)
+        arrived: list[float] = []
+        left: list[float] = []
+        codes: list[int] = []
+
+        class Stalling(automation.Restarter):
+            def bounded(inner, work, wait=None):
+                budget = automation.WATCH_DOG_WRITE_WAIT if wait is None else wait
+                first = inner.steps == 0
+                inner.steps += 1
+                if first and arrives == "begins":
+                    arrived.append(clock.monotonic())
+                    self.stop.set()
+                if first and not stalled:
+                    clock.advance(report_takes)
+                    result = True
+                else:
+                    clock.advance(budget)
+                    result = False
+                if first and arrives == "ends":
+                    arrived.append(clock.monotonic())
+                    self.stop.set()
+                return result
+        restarter = Stalling(
+            self.options, self.watch, clock=clock, stop=self.stop,
+            execute=lambda *what: self.calls.append(("exec", *what)),
+            leave=lambda code: (codes.append(code), left.append(clock.monotonic())))
+        restarter.steps = 0
+        clock.advance(automation.WATCH_LOOP_STUCK + 1)
+        verdict = automation.Watchdog(stamp, self.stop, restarter).verdict()
+        self.assertEqual(verdict[0], "stuck")
+        restarter(*verdict)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(codes, [0])
+        self.assertEqual(len(left), 1)
+        return left[0] - arrived[0]
+
+    def test_a_request_during_the_report_of_a_stuck_loop_ends_the_watch_within_the_bound(self) -> None:
+        # Rule: a request to end that comes while the watchdog makes its first
+        # report of a stuck loop (the log and the record stalled for ever) is
+        # met by the end that replaces the start again: the watch is gone
+        # within WATCH_STOP_BOUND of the request, whether it came as the
+        # report began or as it ended, and nothing was started.
+        for report_takes, stalled in ((0, True), (automation.WATCH_DOG_WRITE_WAIT - 0.01, False)):
+            for arrives in ("begins", "ends"):
+                with self.subTest(stalled=stalled, arrives=arrives):
+                    self.stop.clear()
+                    taken = self.end_time_in_report(report_takes, stalled, arrives)
+                    self.assertLessEqual(taken, automation.WATCH_STOP_BOUND)
+                    self.assertLess(taken, automation.WATCH_END_WAIT)
+
 
 class PromptSignalTests(unittest.TestCase):
     """The pieces of the watch that a stalled start or a signal depends on."""
@@ -4905,8 +5302,64 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(commands[1][1], "-ax")
 
 
+# The report of a stuck loop, made in a process whose log (stderr) is a pipe
+# that nobody reads and that has room for the notice lines and not for the
+# stacks of its many threads. The line printed to stdout is what the process
+# knows when the report is over.
+STACK_REPORTER = """
+import importlib.util, os, sys, threading
+spec = importlib.util.spec_from_file_location("ipad_automation", sys.argv[1])
+a = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(a)
+a.WATCH_DOG_WRITE_WAIT = 0.3
+ready, hold = threading.Barrier(41), threading.Event()
+def deep(depth):
+    if depth:
+        return deep(depth - 1)
+    ready.wait()
+    hold.wait(60)
+for _ in range(40):
+    threading.Thread(target=deep, args=(60,), daemon=True).start()
+ready.wait()
+restarter = a.Restarter(None, None, execute=lambda *what: None,
+                        leave=lambda code: None)
+restarter.report(700, "stuck")
+os.write(1, b"report over, silent=%d\\n" % restarter.silent)
+os._exit(0)
+"""
+
+
 class SafeLogTests(unittest.TestCase):
     """A log on the volume that is stuck does not hold back the watchdog."""
+
+    def test_the_stacks_of_a_stuck_loop_cannot_hold_the_whole_process(self) -> None:
+        # Rule: the stacks are written like any line of the log, which lets
+        # the other threads run while the write waits: a log that takes the
+        # notice and not the stacks leaves the watchdog its bounded step, and
+        # with it the end of the watch. (faulthandler's dump holds the whole
+        # process while its write waits.)
+        reader, writer = os.pipe()
+        self.addCleanup(os.close, reader)
+        os.set_blocking(writer, False)
+        try:
+            while True:
+                os.write(writer, b"x" * 4096)
+        except BlockingIOError:
+            pass
+        os.read(reader, 8192)  # room for the notice lines, not for the stacks
+        os.set_blocking(writer, True)
+        child = subprocess.Popen(
+            [sys.executable, "-c", STACK_REPORTER, str(SCRIPT)],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=writer)
+        os.close(writer)
+        try:
+            output, _ = child.communicate(timeout=20)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.communicate()
+            self.fail("the report of a stuck loop held the whole process while "
+                      "its log did not take the stacks")
+        self.assertEqual(output, b"report over, silent=1\n")
 
     def test_nothing_a_stalled_log_does_holds_back_the_end_or_the_start(self) -> None:
         # Rule: the notice, the stacks and the flush go to the log in a helper
@@ -5050,6 +5503,17 @@ class AnswerTests(WatchTestCase):
         with contextlib.redirect_stdout(shown):
             code = automation.command_status(self.options("status"))
         return code, json.loads(shown.getvalue())
+
+    def test_status_reports_thermal_state_with_or_without_the_field(self) -> None:
+        state = {"nonce": "synthetic", "time": time.time(), "deadline": time.time() + 60}
+        heartbeat = self.device.channel / "state.json"
+        heartbeat.parent.mkdir(parents=True)
+        for fields, expected in (({}, None), ({"thermal": 0}, 0), ({"thermal": 2}, 2)):
+            with self.subTest(fields=fields):
+                heartbeat.write_text(json.dumps(state | fields))
+                code, summary = self.status()
+                self.assertEqual(code, 0, summary)
+                self.assertEqual(summary["thermal"], expected)
 
     def follow(self, nonce: str, turned: float | None = None) -> None:
         """A running watch (it holds the lock) that follows `nonce`, whose

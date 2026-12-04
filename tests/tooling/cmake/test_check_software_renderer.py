@@ -75,6 +75,25 @@ def compile_object(root: Path, name: str, source: str) -> Path:
     return output
 
 
+def link_library(root: Path, name: str, install_name: str,
+                 *libraries: Path) -> Path:
+    """A dynamic library with the given install name that loads `libraries`."""
+    source = (f'extern "C" void *kernarium_{name}() {{ return nullptr; }}\n')
+    output = root / name
+    built = run([
+        "xcrun", "--sdk", "iphonesimulator", "clang++", "-std=c++20",
+        "-target", "arm64-apple-ios26.0-simulator", "-dynamiclib",
+        "-install_name", install_name, "-Wl,-all_load",
+        str(compile_object(root, f"{name}_object", source)),
+        *(part for library in libraries
+          for part in ("-Wl,-needed_library", str(library))),
+        "-o", str(output),
+    ])
+    if built.returncode != 0:
+        raise SystemExit(f"could not link {name}:\n{built.stdout}")
+    return output
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--checker", type=Path, required=True)
@@ -102,6 +121,20 @@ def main() -> int:
                            / "ios-arm64-simulator" / "MesaGallium.framework")
         slice_directory.mkdir(parents=True)
         shutil.copyfile(softpipe, slice_directory / "MesaGallium")
+        # A product that loads the Simulator's Vulkan driver, one that loads
+        # another library, and a string that only spells the driver's name.
+        driver = link_library(
+            root, "Lavapipe", "@rpath/Lavapipe.framework/Lavapipe")
+        other = link_library(
+            root, "KosmicKrisp", "@rpath/KosmicKrisp.framework/KosmicKrisp")
+        loads_driver = link_library(
+            root, "loads_driver", "@rpath/loads_driver", driver)
+        loads_other = link_library(
+            root, "loads_other", "@rpath/loads_other", other)
+        spelled = compile_object(root, "spelled", (
+            'extern "C" const char *kernarium_spelled() {\n'
+            '    return "@rpath/Lavapipe.framework/Lavapipe";\n'
+            '}\n'))
         empty = root / "Empty.xcframework"
         empty.mkdir()
         (empty / "Info.plist").write_text("", encoding="utf-8")
@@ -143,6 +176,17 @@ def main() -> int:
              "the software renderer is in 1 of 2 binaries"),
             ("bundle without binaries", "--absent", [empty], 1,
              "no Mach-O binary"),
+            ("vulkan driver loaded absent", "--absent", [loads_driver], 1,
+             "its load commands name @rpath/Lavapipe.framework/Lavapipe"),
+            ("vulkan driver itself absent", "--absent", [driver], 1,
+             "its load commands name @rpath/Lavapipe.framework/Lavapipe"),
+            ("other driver loaded absent", "--absent", [loads_other], 0,
+             "no software renderer in 1 binaries"),
+            ("vulkan driver spelled absent", "--absent", [spelled], 0,
+             "no software renderer in 1 binaries"),
+            ("vulkan driver loaded present", "--present",
+             [softpipe, loads_driver], 0,
+             "the software renderer is in 1 of 2 binaries"),
         )
         for label, mode, paths, expected, message in cases:
             checked = run([
@@ -157,7 +201,7 @@ def main() -> int:
 
     if failures:
         raise SystemExit("\n".join(failures))
-    print("the software-renderer check separated 17 cases")
+    print("the software-renderer check separated 22 cases")
     return 0
 
 

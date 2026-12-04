@@ -11,15 +11,18 @@ a real image is covered by the AOT differential and guest rows.
 __import__("sys").dont_write_bytecode = True
 
 import contextlib
+import gzip
 import io
 import json
 import os
 import pathlib
+import re
 import shutil
 import struct
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = pathlib.Path(__file__).resolve()
 sys.path.insert(0, str(HERE.parents[3] / "tools" / "aot"))
@@ -28,9 +31,11 @@ sys.path.insert(0, str(HERE.parents[1] / "support"))
 
 import asm as A  # noqa: E402
 import release_artifact as R  # noqa: E402
+import rewrite  # noqa: E402
+from test_aot_i8mm import BODY, GAP, STUB, test_elf as i8mm_elf  # noqa: E402
 from aot_blob import (  # noqa: E402
     ENTER_AT, HASH_AT, HASH_SLOTS, HASHES_AT, RECORD_FIELDS_AT, RECORDS_AT,
-    TABLE_AT, UNIT_BYTES, b_word, layout_blob, unit_at)
+    TABLE_AT, UNIT_BYTES, b_word, layout_blob, layout_i8mm_blob, unit_at)
 
 RELEASE_ID = "20261201-los24-r99"
 SYSTEM_SHA = "ab" * 32
@@ -47,7 +52,7 @@ def make_tree(root: pathlib.Path) -> pathlib.Path:
         path = root / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(f"input {index}\n")
-    (root / "tools/aot/rewrite.py").write_text("BLOB_VERSION = 3\n")
+    (root / "tools/aot/rewrite.py").write_text("BLOB_VERSION = 4\n")
     (root / "tools/aot/libraries.txt").write_text(
         "# libraries\nlibrary /system/lib64/libz.so\n"
         "library /apex/com.android.art/lib64/libart.so\n"
@@ -104,6 +109,116 @@ class BlobLayoutTests(unittest.TestCase):
     def test_a_blob_of_the_layout_is_accepted(self) -> None:
         R.check_blob_layout(bytes(layout_blob()))
 
+    def test_i8mm_entry_routes(self):
+        for route in ("direct", "short", "relaxed", "row"):
+            with self.subTest(route=route):
+                blob, manifest = layout_i8mm_blob(route)
+                R.check_blob_layout(blob, manifest)
+
+    def test_watched_unrecorded_words_are_refused(self):
+        for word in (0x4f40f000, 0x0e80a400, 0x6e80ac00, 0x6e40ec00,
+                     0x4fc0f000, 0x2e40fc00, 0x2ec0fc00, 0x0ea16800,
+                     0x1e634000, 0x44807800, 0x44a01800, 0x45009800,
+                     0x80800000, 0x4e809c00):
+            with self.subTest(word=hex(word)):
+                blob, manifest = layout_i8mm_blob()
+                struct.pack_into("<I", blob, unit_at(0) + 0x60, word)
+                with self.assertRaisesRegex(R.ArtifactError, "watched instruction"):
+                    R.check_blob_layout(blob, manifest)
+
+    def test_watched_words_are_refused_in_enter(self):
+        blob, manifest = layout_i8mm_blob()
+        struct.pack_into("<I", blob, ENTER_AT, 0x4e80ac00)
+        with self.assertRaisesRegex(R.ArtifactError, "watched instruction.*ENTER"):
+            R.check_blob_layout(blob, manifest)
+
+    def test_rows_only_branch_into_their_own_code(self):
+        unit = unit_at(0)
+        row = unit + HASHES_AT + 2 * R.BLOB_PAGE_HASH_BYTES
+        for word in (0x4e80ac00, 0x4f40f000, 0xd503201f,
+                     b_word(row + 4, unit + TABLE_AT),
+                     b_word(row + 4, unit_at(1))):
+            with self.subTest(word=hex(word)):
+                blob, manifest = layout_i8mm_blob("row")
+                struct.pack_into("<I", blob, row + 4, word)
+                with self.assertRaisesRegex(R.ArtifactError, "row word.*branch"):
+                    R.check_blob_layout(blob, manifest)
+
+    def test_an_ordinary_entry_cannot_point_to_a_zero_row_word(self):
+        blob, manifest = layout_i8mm_blob("row")
+        row = unit_at(0) + HASHES_AT + 2 * R.BLOB_PAGE_HASH_BYTES
+        struct.pack_into("<I", blob, row + 4, 0)
+        with self.assertRaisesRegex(R.ArtifactError, "points to a zero row word"):
+            R.check_blob_layout(blob, manifest)
+
+    def test_an_unreferenced_zero_row_word_is_allowed(self):
+        blob, manifest = layout_i8mm_blob("row")
+        unit = unit_at(0)
+        row = unit + HASHES_AT + 2 * R.BLOB_PAGE_HASH_BYTES
+        # Move the ordinary entry one slot forward, leaving a hole in the row.
+        blob[unit + TABLE_AT + 1] = 3
+        struct.pack_into("<II", blob, row + 4, 0, b_word(row + 8, unit + 36))
+        R.check_blob_layout(blob, manifest)
+
+    def test_recorded_native_word_and_entry_must_agree(self):
+        blob, manifest = layout_i8mm_blob()
+        metadata = manifest["libraries"][0]["i8mm"]
+        [pair] = metadata["native"]
+        at = unit_at(0) + pair[1]
+        struct.pack_into("<I", blob, at, 0xd503201f)
+        with self.assertRaisesRegex(R.ArtifactError, "has no native I8MM"):
+            R.check_blob_layout(blob, manifest)
+        struct.pack_into("<I", blob, at, 0x4e80ac00)
+        pair[0] += 4
+        with self.assertRaisesRegex(R.ArtifactError, "does not reach"):
+            R.check_blob_layout(blob, manifest)
+        pair[0] -= 4
+        metadata["native"].append([pair[0] + 4, pair[1]])
+        with self.assertRaisesRegex(R.ArtifactError, "not one-to-one"):
+            R.check_blob_layout(blob, manifest)
+
+    def test_native_words_are_refused_in_an_unlisted_unit(self):
+        blob, manifest = layout_i8mm_blob()
+        blob[RECORDS_AT:RECORDS_AT + 96] = b"/not-dispatched.so".ljust(96, b"\0")
+        manifest["libraries"][0]["path"] = "/not-dispatched.so"
+        with self.assertRaisesRegex(R.ArtifactError, "dispatched allow-list"):
+            R.check_blob_layout(blob, manifest)
+
+    def test_real_rewriter_and_source_i8mm_checks(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = pathlib.Path(scratch)
+            elf = root / "fixture.so"
+            original = i8mm_elf()
+            elf.write_bytes(original)
+            name = sorted(rewrite.I8MM_DISPATCHED)[0]
+            layout = rewrite.read_layout(rewrite.LAYOUT_HEADER)
+            unit = rewrite.build_unit((0, name, str(elf), False, False, False, True))
+            generated, manifest = rewrite.build_blob(
+                [unit], layout, RELEASE_ID, False,
+                manifest_sha256="00" * 32, system_sha256=SYSTEM_SHA)
+            source = lambda _: elf
+            R.check_blob_layout(generated, manifest, source)
+            records = R.BLOB_HEADER.unpack_from(generated)[4]
+            table_at = struct.unpack_from(
+                "<I", generated, records + R.BLOB_LIBRARY_FIELDS_AT + 16)[0]
+            for word in (0x4f40f000, 0x44807800):
+                modified = bytearray(generated)
+                struct.pack_into("<I", modified, table_at - 4, word)
+                with self.assertRaisesRegex(R.ArtifactError, "watched instruction"):
+                    R.check_blob_layout(modified, manifest, source)
+            changed = bytearray(original)
+            changed[BODY] ^= 1
+            elf.write_bytes(changed)
+            with self.assertRaisesRegex(R.ArtifactError, "differs from its copied word"):
+                R.check_blob_layout(generated, manifest, source)
+            elf.write_bytes(original.replace(b"BLOCK__I8MM", b"BLOCK_OTHER"))
+            with self.assertRaisesRegex(R.ArtifactError, "outside a sized _i8mm"):
+                R.check_blob_layout(generated, manifest, source)
+            elf.write_bytes(original)
+            manifest["libraries"][0]["i8mm"]["stepped"].remove(GAP)
+            with self.assertRaisesRegex(R.ArtifactError, "do not cover all source sites"):
+                R.check_blob_layout(generated, manifest, source)
+
     def test_the_constants_are_the_generators(self) -> None:
         import rewrite as W
         self.assertEqual((R.BLOB_LIBRARY_RECORD, R.BLOB_GROUP_WORDS,
@@ -112,6 +227,17 @@ class BlobLayoutTests(unittest.TestCase):
                           W.PAGE))
         self.assertEqual(R.BLOB_MAGIC, W.ENTRY_MAGIC)
         self.assertEqual(W.HEADER_SIZE, 256)
+
+    def test_the_legacy_format_matches_runtime_admission(self) -> None:
+        source = (R.repository_root() /
+                  "darwin/cpu/arm64/aot/aot_runtime.cpp").read_text()
+        magic = re.search(r"legacy_blob_magic\[8\]\s*=\s*\{([^}]+)\}", source)
+        version = re.search(r"legacy_blob_version\s*=\s*(\d+)\s*;", source)
+        self.assertIsNotNone(magic)
+        self.assertIsNotNone(version)
+        letters = re.findall(r"'(.)'", magic[1])
+        self.assertEqual("".join(letters).encode("ascii"), R.LEGACY_BLOB_MAGIC)
+        self.assertEqual(int(version[1]), R.LEGACY_BLOB_VERSION)
 
     def test_header_and_records_out_of_place_are_refused(self) -> None:
         def put(at, value):
@@ -330,6 +456,7 @@ class BlobLayoutTests(unittest.TestCase):
             row = unit + UNIT_BYTES - 64
             struct.pack_into("<i", blob, record + 16, row - 4 - record)
             blob[record + 2] = 3
+            struct.pack_into("<I", blob, row + 8, b_word(row + 8, unit + 80))
 
         blob = layout_blob()
         to_row(blob)
@@ -403,6 +530,20 @@ class ArtifactTests(unittest.TestCase):
 
     def test_verifies_against_its_release_and_tree(self) -> None:
         self.assertEqual(self.check(release=self.release)["schema"], 1)
+
+    def test_source_record_cannot_escape_the_image(self):
+        image = self.scratch / "image"
+        image.mkdir()
+        (self.scratch / "outside.so").write_bytes(i8mm_elf())
+        blobfile = self.artifact / "blob.bin"
+        blob = bytearray(blobfile.read_bytes())
+        blob[RECORDS_AT:RECORDS_AT + 96] = b"/../outside.so".ljust(96, b"\0")
+        blobfile.write_bytes(blob)
+        self.rewrite_description(lambda desc: desc["blob"].update(
+            sha256=R.sha256_file(blobfile)))
+        with mock.patch.object(R, "_extract_sources", return_value=(image, {})):
+            self.refuses("not a canonical regular file of the image",
+                         release=self.release, fsck_erofs=pathlib.Path("fsck.erofs"))
 
     def test_other_release_is_refused(self) -> None:
         other = make_release(self.scratch / "other", system_sha="cd" * 32)
@@ -485,12 +626,40 @@ class ArtifactTests(unittest.TestCase):
         self.check(generator=False)
 
     def test_changed_blob_version_is_refused(self) -> None:
-        (self.tree / "tools/aot/rewrite.py").write_text("BLOB_VERSION = 4\n")
+        (self.tree / "tools/aot/rewrite.py").write_text("BLOB_VERSION = 5\n")
         self.refuses("tools/aot/rewrite.py")
         self.rewrite_description(lambda d: d["generator"].update(
             {"tools/aot/rewrite.py": R.sha256_file(
                 self.tree / "tools/aot/rewrite.py")}))
         self.refuses("BLOB_VERSION")
+
+    def test_accepted_v3_can_keep_its_legacy_rewriter(self) -> None:
+        rewriter = self.tree / "tools/aot/rewrite.py"
+        rewriter.write_text("BLOB_VERSION = 3\n")
+        blob = self.artifact / "blob.bin"
+        data = bytearray(blob.read_bytes())
+        struct.pack_into("<8sI", data, 0, b"UMLAOT19", 3)
+        blob.write_bytes(data)
+        libraries, boot = R.library_list(self.tree)
+        description = R.write_description(
+            self.artifact, R.release_identity(self.release), libraries, boot,
+            self.tree)
+        descriptor = self.scratch / "accepted-aot.env"
+        text = R.render_accepted(
+            description, R.sha256_file(self.artifact / "artifact.json"))
+        descriptor.write_text(text)
+
+        rewriter.write_text("BLOB_VERSION = 4\n")
+        self.refuses("tools/aot/rewrite.py")
+        self.check(accepted=descriptor)
+        self.assertEqual(R.generator_changes(description, self.tree),
+                         ["tools/aot/rewrite.py"])
+        descriptor.write_text(text.replace(description["blob"]["sha256"],
+                                           "11" * 32))
+        self.refuses("ACCEPTED_AOT_BLOB_SHA256", accepted=descriptor)
+        descriptor.write_text(text)
+        (self.tree / "tools/aot/asm.py").write_text("changed\n")
+        self.refuses("tools/aot/asm.py", accepted=descriptor)
 
     def test_changed_library_list_is_refused(self) -> None:
         with open(self.tree / "tools/aot/libraries.txt", "a") as handle:
@@ -529,7 +698,7 @@ class ArtifactTests(unittest.TestCase):
         descriptor.write_text(text)
         self.check(accepted=descriptor)
         self.assertEqual(R.read_accepted(descriptor)[
-            "LINEAGE24_ACCEPTED_AOT_BLOB_VERSION"], "3")
+            "LINEAGE24_ACCEPTED_AOT_BLOB_VERSION"], "4")
         descriptor.write_text(text.replace(self.description["blob"]["sha256"],
                                            "11" * 32))
         self.refuses("ACCEPTED_AOT_BLOB_SHA256", accepted=descriptor)
@@ -611,7 +780,65 @@ class ArtifactTests(unittest.TestCase):
         self.assertGreater(len(libraries), 40)
         self.assertEqual(len(libraries), len(set(libraries)))
         self.assertEqual(boot, ["/system/framework/arm64/boot*.oat"])
-        self.assertEqual(R.blob_version(R.repository_root()), 3)
+        self.assertEqual(R.blob_version(R.repository_root()), 4)
+
+
+class QualificationTests(unittest.TestCase):
+    def test_describe_requires_the_release_generated_blob(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            work = pathlib.Path(scratch)
+            release = make_release(work / "release")
+            fsck = work / "fsck.erofs"
+            artifact = work / "artifact"
+            image = work / "image"
+            name = sorted(rewrite.I8MM_DISPATCHED)[0]
+            elf = image / name.lstrip("/")
+            elf.parent.mkdir(parents=True)
+            elf.write_bytes(i8mm_elf())
+            notice = image / "system/etc/NOTICE.xml.gz"
+            notice.parent.mkdir(parents=True)
+            with gzip.open(notice, "wt") as stream:
+                stream.write(f'<file-name contentId="1" lib="test">{name}</file-name>')
+
+            with mock.patch.object(R, "_extract_sources", return_value=(image, {})), \
+                    mock.patch.object(R, "library_list", return_value=([name], [])):
+                R.build(release, fsck, artifact, jobs=1)
+                for flags in ({}, {"release": release}):
+                    with self.assertRaisesRegex(R.ArtifactError,
+                                                "requires --release and --fsck-erofs"):
+                        R.describe(artifact, **flags)
+                descriptor = work / "accepted.env"
+                descriptor.write_text(R.describe(artifact, release=release,
+                                                 fsck_erofs=fsck, jobs=1))
+                R.verify(artifact, accepted=descriptor)
+
+                blobfile = artifact / "blob.bin"
+                original = blobfile.read_bytes()
+                identity = R.release_identity(release)
+                records = R.BLOB_HEADER.unpack_from(original)[4]
+                base, _, table, _, _, _, _, _, _, _, hashes = \
+                    R.BLOB_LIBRARY_FIELDS.unpack_from(
+                        original, records + R.BLOB_LIBRARY_FIELDS_AT)
+                group, native = divmod((BODY - base) // 4, R.BLOB_GROUP_WORDS)
+                stub_group, ordinary = divmod((STUB - base) // 4, R.BLOB_GROUP_WORDS)
+                self.assertEqual(group, stub_group)
+                record = table + group * R.BLOB_GROUP_RECORD
+                self.assertNotEqual(original[record + ordinary], 0)
+                self.assertNotEqual(original[record + ordinary], original[record + native])
+
+                for at, change in ((record + ordinary, original[record + native]),
+                                   (hashes, original[hashes] ^ 1)):
+                    with self.subTest(offset=at):
+                        modified = bytearray(original)
+                        modified[at] = change
+                        blobfile.write_bytes(modified)
+                        R.write_description(artifact, identity, [name], [],
+                                            R.repository_root())
+                        # Even the source-word check cannot see either change.
+                        R.verify(artifact, release=release, fsck_erofs=fsck)
+                        with self.assertRaisesRegex(R.ArtifactError, "regenerated"):
+                            R.describe(artifact, release=release,
+                                       fsck_erofs=fsck, jobs=1)
 
 
 if __name__ == "__main__":

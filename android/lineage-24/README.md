@@ -54,7 +54,26 @@ Cuttlefish hardware excluded in `overlay/lineage_andarium.mk`.
   `armeabi` via `zygote64_32`); daemons, HALs, recovery, ramdisks, and WebView
   renderers (`p0007`) stay 64-bit. The kernel runs 4 KiB pages for 4 KiB-aligned
   32-bit libraries, and `p0036` keeps 32-bit `getdents` (ARM 141) in the app
-  seccomp allowlist.
+  seccomp allowlist. The 32-bit zygote and the 32-bit WebView relro file start
+  only when a package needs the 32-bit ABI: `system_server` asks init by
+  property, waits without the zygote lock for a bounded time, preloads it before
+  its first connection is published, and gives it the settings it missed
+  (`p0007`, `p0037`). While the 32-bit zygote first starts, other app starts
+  wait for it.
+- **Compiler target.** The 64-bit native code and ART's compiler (boot image,
+  preopted code, the on-device compiler and the JIT) target ARMv8.2-A with LSE
+  atomics and the dot product, which the virtual CPU runs natively, and ask
+  for no pointer authentication, branch targets, memory tagging, SVE or
+  half-precision arithmetic (the engines run half precision natively only on
+  hosts that have it, and the AOT rewriter steps out on it). The ARMv8.2-A
+  target also admits LOR and DPB encodings, which the guest neither implements
+  nor advertises; compilers do not emit them on their own. The board names the
+  architecture variant, keeps CPU variant `cortex-a53` and names ART's feature
+  list (`overlay/BoardConfig.mk`; a `build/make` topic of route `p0002` reads
+  it); `build/build-aosp.sh` checks the list in the generated dexpreopt config
+  before anything compiles, and the target-files verifier checks the vendor
+  properties against the boot images' recorded features and the native code's
+  atomics. The 32-bit side is unchanged.
 - **Applications.** Stock LineageOS core apps (Settings, Trebuchet, Files,
   Package Installer, WebView, LatinIME, ThemePicker, Messaging, TalkBack,
   eSpeak NG, Aperture, Gallery, Music, Calendar, Calculator, PDF viewer,
@@ -266,6 +285,18 @@ be confirmed. The product ships Messaging and TelephonyProvider (`p0034` adds
 `android.hardware.telephony.messaging` + `config_sms_capable`, without
 `android.hardware.telephony`.
 
+### Clipboard
+
+The clipboard bridge starts when the boot argument
+`androidboot.kernarium.clipboard=1` is present. Releases with the relay's
+init service advertise the `clipboard` boot option. The framework monitor
+(`p0007`) bridges literal text and HTML for the eligible foreground full
+user and uses Android's clipboard propagation rules for profiles.
+
+The relay (`overlay/clipboard/`) pairs system_server with host CID 2 on
+vsock port 5562. The target-files verifier checks the startup condition,
+socket labels and SELinux grants. Rooted guests are outside the protection.
+
 ### Networking
 
 `eth0` is the host SLiRP management NIC (10.0.2.0/24; adb via host forward to
@@ -300,7 +331,8 @@ Virtio battery reports host level and charging state (5% steps on iOS).
 
 Host input exposes permanent Virtio-input identities (`1af4:0003` Hardware
 Keyboard, `1af4:0004` Mouse, `1af4:0005` Pointer, hot-plugged on demand, plus
-always-present `1af4:0002` side keys with a five-key layout; config in
+always-present `1af4:0002` side keys with a five-key layout, and `1af4:0006`
+Stylus (an Apple Pencil on iPads, absent on other hosts); config in
 `overlay/input/` and host contract in
 [`../../darwin/device/input/README.md`](../../darwin/device/input/README.md)).
 "Show on-screen keyboard" defaults to off (migrated once for older guests by
@@ -652,6 +684,9 @@ Andarium stages the accepted release via
 ([`../../Andarium/README.md`](../../Andarium/README.md#build)).
 
 ## Validation boundary
+
+The [overlay sepolicy checker](tools/check-overlay-sepolicy.py) enforces
+Android's vendor and ODM property namespaces before the policy build.
 
 Producer checks cover source/patch identity, target files, VINTF, SELinux,
 alignment, module exclusions, partition layout, ramdisks, and release

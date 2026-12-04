@@ -379,6 +379,10 @@ void kernarium_runtime_loader_send_touch(
 /* Withdraws the contact in `slot` instead of releasing it, as
  * kernarium_runtime_cancel_touch_function does. */
 void kernarium_runtime_loader_cancel_touch(uint32_t slot);
+/* Sends one sample of the stylus, as kernarium_runtime_send_stylus_function
+ * does (runtime API 58); it does nothing when no runtime is loaded. */
+void kernarium_runtime_loader_send_stylus(
+    const kernarium_runtime_stylus_sample* sample);
 void kernarium_runtime_loader_send_key(uint16_t code, int pressed);
 void kernarium_runtime_loader_set_console_output_handler(
     KernariumConsoleOutputHandler _Nullable handler);

@@ -3,7 +3,8 @@
  * What an executor of the v2 backend does at a budget that does not fund the
  * v2 tables (jit_cache_geometry.hpp): it runs the legacy backend, and gives
  * the same results; and at the smallest budget that does fund them it runs
- * v2 with the code arena at its floor. The budget is process-wide and set
+ * v2 with the code arena at its floor, single steps included. The budget is
+ * process-wide and set
  * once, so each case is a process: "window" (the default) and "floor" name the
  * budget.
  */
@@ -24,18 +25,22 @@ struct Outcome final {
 	std::uint64_t x0{};
 	Event event{};
 	std::uint64_t v2_dispatches{};
+	std::uint64_t single_units{};
+	std::size_t executed{};
 };
 
-[[nodiscard]] Outcome run_program(JitBackend backend)
+[[nodiscard]] Outcome run_program(JitBackend backend, bool stepped = false)
 {
 	std::vector<std::uint32_t> words{0x9100'0400U, 0x9100'0400U, svc};
 	Machine machine{next_generation++, words, data_pages, true, 1};
 	auto executor = make_executor(backend);
+	executor.set_single_step(stepped);
 	auto cpu = initial_state();
 	cpu.registers[0] = 0;
 	const auto result = run(executor, machine, cpu);
 	return {result.cpu.registers[0], result.event,
-		result.v2_counts.dispatches};
+		result.v2_counts.dispatches, result.v2_counts.single_units,
+		result.executed};
 }
 
 void a_budget_that_does_not_fund_v2_runs_the_legacy_backend()
@@ -45,6 +50,12 @@ void a_budget_that_does_not_fund_v2_runs_the_legacy_backend()
 	require(legacy.x0 == 2 && asked_for_v2.x0 == legacy.x0 &&
 		asked_for_v2.event == legacy.event);
 	require(asked_for_v2.v2_dispatches == 0);
+	/* Stepped, the words are the legacy backend's too. */
+	const auto legacy_stepped = run_program(JitBackend::legacy, true);
+	const auto stepped = run_program(JitBackend::v2, true);
+	require(stepped.x0 == 2 && stepped.event == legacy_stepped.event &&
+		stepped.executed == legacy_stepped.executed);
+	require(stepped.v2_dispatches == 0 && stepped.single_units == 0);
 }
 
 void the_smallest_budget_that_funds_v2_runs_it_with_the_arena_at_its_floor()
@@ -53,6 +64,13 @@ void the_smallest_budget_that_funds_v2_runs_it_with_the_arena_at_its_floor()
 	const auto v2 = run_program(JitBackend::v2);
 	require(legacy.x0 == 2 && v2.x0 == legacy.x0 && v2.event == legacy.event);
 	require(v2.v2_dispatches != 0);
+	/* Stepped, each word of the program (the system call too) is a unit of
+	 * its own. */
+	const auto legacy_stepped = run_program(JitBackend::legacy, true);
+	const auto stepped = run_program(JitBackend::v2, true);
+	require(stepped.x0 == 2 && stepped.event == legacy_stepped.event &&
+		stepped.executed == legacy_stepped.executed);
+	require(stepped.single_units == 3);
 }
 
 } // namespace

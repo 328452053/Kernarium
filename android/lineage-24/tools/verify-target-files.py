@@ -6,6 +6,7 @@ from __future__ import annotations
 __import__("sys").dont_write_bytecode = True
 
 import argparse
+import array
 import collections
 import functools
 import hashlib
@@ -198,15 +199,54 @@ ABI_LIST_PROPERTY_FILES = {
     "ODM/etc/build.prop": "odm",
 }
 # What only the vendor properties describe: the second zygote that starts the
-# 32-bit applications, the 64-bit compiler ART Service runs for both ISAs, and
-# the second architecture's variant for dex2oat and bionic.
+# 32-bit applications, the 64-bit compiler ART Service runs for both ISAs, the
+# 64-bit compiler's variant and features (the runtime's JIT reads them too: LSE
+# atomics and the dot product, no half-precision arithmetic; the board names
+# them), and the second architecture's variant and features for dex2oat and
+# bionic.
 VENDOR_MULTILIB_PROPERTIES = {
     "ro.zygote": "zygote64_32",
     "dalvik.vm.dex2oat64.enabled": "true",
+    "dalvik.vm.isa.arm64.variant": "cortex-a53",
+    "dalvik.vm.isa.arm64.features": "lse,dotprod",
     "ro.bionic.2nd_arch": "arm",
     "ro.bionic.2nd_cpu_variant": "cortex-a53",
     "dalvik.vm.isa.arm.variant": "cortex-a53",
+    "dalvik.vm.isa.arm.features": "default",
 }
+# The properties the runtime's compiler and ART Service read. No other property
+# file may give one a different value: the vendor partition's is the contract.
+COMPILER_PROPERTIES = frozenset(
+    key for key in VENDOR_MULTILIB_PROPERTIES if key.startswith("dalvik.vm.isa.")
+)
+# What the packaged code records about the compiler it came from, which the
+# vendor properties must agree with: the boot image's OAT header names the
+# instruction set and the feature set dex2oat compiled for, and one native
+# library built from source shows the target of the native compiler.
+BOOT_OAT_ARM64 = "SYSTEM/framework/arm64/boot.oat"
+BOOT_OAT_ARM = "SYSTEM/framework/arm/boot.oat"
+NATIVE_TARGET_LIBRARY = "SYSTEM/lib64/libhwui.so"
+OAT_MAGIC = b"oat\n"
+# OatHeader::kOatVersion (art/runtime/oat/oat.h) of the art revision that base-manifest.xml pins, which
+# its dex2oat writes after the magic: the r33 and proof boot images carry it. The fields read below
+# are at the offsets of this layout only, so another version is refused; a new art revision changes
+# the version and this constant together.
+OAT_VERSION = b"275\0"
+OAT_VERSION_OFFSET = 4
+# The magic, the version, the checksum, the instruction set and the feature bitmap.
+OAT_HEADER_SIZE = 20
+OAT_INSTRUCTION_SET_ARM64 = 2
+OAT_INSTRUCTION_SET_THUMB2 = 3
+OAT_INSTRUCTION_SET_OFFSET = 12
+# ART's feature bitmaps. The arm64 one is the Cortex-A53 variant's (bit 0, the
+# erratum workaround, and bit 1, CRC32) plus the features the vendor property
+# lists; the arm one is the 32-bit compiler's "default" for its variant.
+OAT_ARM64_VARIANT_FEATURES = 0x3
+OAT_ARM64_FEATURE_BITS = {"lse": 0x4, "fp16": 0x8, "dotprod": 0x10, "sve": 0x20}
+OAT_ARM_DEFAULT_FEATURES = 0x7
+BOOT_OAT_LIMIT = 64 << 20
+NATIVE_LIBRARY_LIMIT = 64 << 20
+PF_EXECUTE = 1
 
 
 # "Start in safe mode": the host passes androidboot.kernarium.safe_mode=1 on the first boot of a run
@@ -353,6 +393,8 @@ REQUIRED_ENTRIES = {
     "SYSTEM_EXT/bin/kernarium_sms_listener",
     "SYSTEM_EXT/bin/kernarium_sms_wake.sh",
     "SYSTEM_EXT/etc/init/kernarium_sms_listener.rc",
+    "SYSTEM_EXT/bin/kernarium_stream_relay",
+    "SYSTEM_EXT/etc/init/kernarium_clipboard.rc",
     # The application that draws the launcher applications' icons for kernarium_apps (overlay/app_icons).
     "SYSTEM_EXT/app/KernariumIcons/KernariumIcons.apk",
     # The display edges helper (overlay/edges) and the allowlist that grants it its one privileged permission.
@@ -377,6 +419,10 @@ REQUIRED_ENTRIES = {
     "SYSTEM/framework/arm/boot.oat",
     "SYSTEM/framework/arm/boot-framework.oat",
     "SYSTEM/etc/init/hw/init.zygote64_32.rc",
+    # The 64-bit code whose compiler the vendor properties describe: the boot
+    # image and one library built from source.
+    "SYSTEM/framework/arm64/boot.oat",
+    "SYSTEM/lib64/libhwui.so",
 }
 REQUIRED_PREOPT_APKS = {
     "PRODUCT/app/LatinIME/LatinIME.apk",
@@ -4718,6 +4764,15 @@ def check_kernel_policy(
     if not kernel_release or packaged_release != kernel_release:
         fail("packaged kernel release differs from the UML build")
 
+    check_selinux_policy(archive, infos, build_variant)
+
+
+def check_selinux_policy(
+    archive: zipfile.ZipFile,
+    infos: dict[str, zipfile.ZipInfo],
+    build_variant: str,
+) -> None:
+    """Check built policy and contexts, and check vendor and ODM init triggers when supplied."""
     vendor_policy = read_small(
         archive, infos["VENDOR/etc/selinux/vendor_sepolicy.cil"]
     )
@@ -6095,6 +6150,29 @@ SMS_LISTENER = "kernarium_sms_listener"
 SMS_WAKE = "kernarium_sms_wake"
 SMS_SOCKET_TYPE = "kernarium_sms_socket"
 SMS_APK = "SYSTEM_EXT/app/KernariumSms/KernariumSms.apk"
+CLIP_RELAY = "kernarium_stream_relay"
+CLIP_SERVICE = "kernarium_clipboard"
+CLIP_BINARY = "/system_ext/bin/kernarium_stream_relay"
+CLIP_SOCKET = "/dev/socket/kernarium_clipboard"
+CLIP_SOCKET_TYPE = "kernarium_clipboard_socket"
+CLIP_INIT_RC = "SYSTEM_EXT/etc/init/kernarium_clipboard.rc"
+CLIP_BOOT_PROP = "ro.boot.kernarium.clipboard"
+CLIP_VSOCK_REQUIRED = frozenset({"create", "bind", "listen", "accept", "read", "write", "shutdown", "getopt"})
+CLIP_VSOCK_ALLOWED = CLIP_VSOCK_REQUIRED | {"getattr", "setopt"}
+# The platform's aiseal_use(system_server) grant in system/sepolicy/private/system_server.te.
+CLIP_AISEAL_PLATFORM_VSOCK_GRANT = (b"system_server", b"aisealhostservice", frozenset({"read", "write", "getattr", "getopt"}))
+# Inherited character-device grants from system/sepolicy/private/domain.te.
+CLIP_PLATFORM_DOMAIN_DEVICES = {
+    **dict.fromkeys(
+        ("owntty_device", "null_device", "zero_device", "ptmx_device", "random_device"),
+        frozenset({"ioctl", "read", "write", "getattr", "lock", "append", "map", "open", "watch", "watch_reads"}),
+    ),
+    **dict.fromkeys(
+        ("ashmem_device", "ashmem_libcutils_device"),
+        frozenset({"ioctl", "read", "write", "getattr", "lock", "append", "map"}),
+    ),
+    "pmsg_device": frozenset({"write", "lock", "append", "map", "open"}),
+}
 SMS_INIT_RC = "SYSTEM_EXT/etc/init/kernarium_sms_listener.rc"
 SMS_WAKE_SCRIPT = "SYSTEM_EXT/bin/kernarium_sms_wake.sh"
 SMS_SOCKET_PATH = "/dev/socket/kernarium_sms"
@@ -6561,14 +6639,22 @@ def check_sms_control_properties(contexts: list[str], policies: tuple[bytes, ...
 class SmsRule(NamedTuple):
     """An allow rule as the text-message check reads it: the types its source and target stand for (a target of
     None is the rule's own domain), its permissions, the source and target as the policy writes them, and
-    whether it stands in the platform's policy."""
+    which partition policy contains it."""
 
     sources: frozenset[str]
     targets: frozenset[str] | None
     permissions: frozenset[str]
     source: bytes
     target: bytes
-    from_platform: bool
+    policy_index: int
+
+    @property
+    def from_platform(self) -> bool:
+        return self.policy_index == 0
+
+    @property
+    def from_vendor(self) -> bool:
+        return self.policy_index == 1
 
 
 def check_sms_policy(contexts: list[str], policies: tuple[bytes, ...], seapp_contexts: str,
@@ -6583,7 +6669,7 @@ def check_sms_policy(contexts: list[str], policies: tuple[bytes, ...], seapp_con
     holder's and the waker's domains, the handoff socket is the service's alone to connect to, and the control
     property that starts the waker is set by the holder and by init only; the package selects the service's domain and
     no other package does; and the shell cannot move adbd's own listener. Every grant counts, through
-    attributes and set expressions. The first policy is the platform's."""
+    attributes and set expressions. The policies start with platform and vendor, in that order."""
     sets = CilSets(policies)
     if not sets.members("appdomain") or not sets.members("coredomain"):
         fail("the policy lists no type for appdomain or coredomain: the check could not tell who runs applications")
@@ -6598,7 +6684,7 @@ def check_sms_policy(contexts: list[str], policies: tuple[bytes, ...], seapp_con
                 frozenset(permission.decode() for permission in permissions),
                 source,
                 target,
-                index == 0,
+                index,
             )
             for index, policy in enumerate(policies)
             for source, target, rule_class, permissions in cil_rules(policy, CIL_ALLOW_RULE)
@@ -6615,14 +6701,14 @@ def check_sms_policy(contexts: list[str], policies: tuple[bytes, ...], seapp_con
         return found
 
     creators = holders({"create", "bind", "listen"})
-    reviewed = VSOCK_SOCKET_TYPES | {SMS_LISTENER}
+    reviewed = VSOCK_SOCKET_TYPES | {SMS_LISTENER, CLIP_RELAY}
     if creators != reviewed:
         fail(
             "the types that may create, bind or listen on a vsock socket are not the reviewed ones "
             f"(unreviewed: {sorted(creators - reviewed)}; reviewed and missing: {sorted(reviewed - creators)})"
         )
     listeners = holders({"listen"})
-    reviewed_listeners = (VSOCK_SOCKET_TYPES - VSOCK_TYPES_WITHOUT_LISTEN) | {SMS_LISTENER}
+    reviewed_listeners = (VSOCK_SOCKET_TYPES - VSOCK_TYPES_WITHOUT_LISTEN) | {SMS_LISTENER, CLIP_RELAY}
     if listeners != reviewed_listeners:
         fail(
             "the types that may listen on a vsock socket are not the reviewed ones "
@@ -6759,6 +6845,119 @@ def check_sms_policy(contexts: list[str], policies: tuple[bytes, ...], seapp_con
         other = seapp_context_for(entries, "system", "platform", package)
         if other is None or other.get("domain") != "system_app":
             fail(f"seapp_contexts select {other} for {package}: it stays in system_app")
+    check_clipboard_policy(contexts, policies, sets, rules_of, file_contexts, build_variant)
+
+
+def check_clipboard_policy(contexts: list[str], policies: tuple[bytes, ...], sets: CilSets,
+                           rules_of: Callable[[str], list[SmsRule]], file_contexts: bytes,
+                           build_variant: str) -> None:
+    """SP11. Check effective socket grants, including grants through attributes."""
+    for path, label in ((CLIP_BINARY, CLIP_RELAY + "_exec"), (CLIP_SOCKET, CLIP_SOCKET_TYPE)):
+        if file_context_label(file_contexts, path) != f"u:object_r:{label}:s0":
+            fail(f"clipboard file contexts must label {path} as {label}")
+    if (CLIP_RELAY not in sets.members("coredomain")
+            or CLIP_RELAY not in sets.members("unconstrained_vsock_violators")
+            or CLIP_RELAY in sets.members("appdomain")):
+        fail("clipboard relay must be a plain core domain with direct vsock access")
+    if property_label(CLIP_BOOT_PROP, contexts) != "bootloader_prop":
+        fail("clipboard boot property lacks its platform-readable label")
+    for key in (f"ctl.{CLIP_SERVICE}", *(f"ctl.{action}${CLIP_SERVICE}" for action in
+                  ("start", "stop", "restart", "oneshot_on", "oneshot_off"))):
+        label = "ctl_kernarium_clipboard_prop"
+        if property_label(key, contexts) != label or not property_entry_is_exact(key, contexts):
+            fail(f"clipboard service control lacks its exact label for {key}")
+        for rule in rules_of("property_service"):
+            if rule.targets and label in rule.targets and "set" in rule.permissions and rule.sources - {"init"}:
+                fail(f"only init may control the clipboard relay through {key}")
+
+    required = set()
+    for rule in rules_of("vsock_socket"):
+        targets = rule.targets
+        if "system_server" in rule.sources and not (
+                rule.from_platform and rule.sources == {"system_server"}
+                and ((targets == {"priv_app_all_virtualizationmanager"}
+                      and rule.permissions <= {"getopt", "read", "write"})
+                     or (targets == {"aisealhostservice"}
+                         and (rule.source, rule.target, rule.permissions) == CLIP_AISEAL_PLATFORM_VSOCK_GRANT))):
+            fail("system_server holds an unexpected vsock right")
+        if CLIP_RELAY in rule.sources:
+            if (targets is not None and targets != {CLIP_RELAY}) or rule.permissions - CLIP_VSOCK_ALLOWED:
+                fail("clipboard relay holds unexpected vsock rights")
+            required.update(rule.permissions)
+        if targets and CLIP_RELAY in targets and rule.sources - {CLIP_RELAY} and not (
+                rule.from_platform and (rule.source, rule.target, rule.permissions) == SMS_PLATFORM_VSOCK_GRANT):
+            fail("another domain holds rights on the clipboard relay's vsock socket")
+    if CLIP_VSOCK_REQUIRED - required:
+        fail("clipboard relay lacks required vsock rights")
+    for object_class in ("sock_file", "unix_stream_socket"):
+        target, permissions = (CLIP_SOCKET_TYPE, {"write", "append"}) if object_class == "sock_file" else (
+            CLIP_RELAY, {"connectto"})
+        sources = set().union(*(rule.sources for rule in rules_of(object_class)
+                                if rule.targets and target in rule.targets and rule.permissions & permissions))
+        if sources != {"system_server"}:
+            fail(f"clipboard relay {object_class} client must be only system_server: {sorted(sources)}")
+
+    # Check the relay's framework, network and file grants, including inherited rights.
+    forbidden = SMS_HOLDER_FORBIDDEN_CLASSES | {"file"}
+    for object_class in forbidden:
+        for rule in rules_of(object_class):
+            if CLIP_RELAY not in rule.sources:
+                continue
+            if object_class == "file" and rule.targets == {CLIP_RELAY + "_exec"}:
+                continue  # init_daemon_domain's entry point
+            if (object_class == "file" and rule.from_vendor and rule.source == b"domain"
+                    and rule.target == b"vendor_camera_config" and rule.targets == {"vendor_camera_config"}
+                    and rule.permissions == {"read", "getattr", "map", "open"}):
+                continue  # Cuttlefish's domain-wide camera property read
+            if not rule.from_platform or object_class in SMS_DAEMON_NO_GRANT_CLASSES:
+                fail(f"clipboard relay holds a forbidden {object_class} grant")
+            reviewed = SMS_PLATFORM_DOMAIN_GRANTS.get(object_class)
+            if object_class == "binder" and build_variant != "user":
+                reviewed = {**(reviewed or {}), "su": SMS_DEBUGGABLE_SU_BINDER_RIGHTS}
+            if object_class == "chr_file":
+                device = rule.target.decode()
+                if (rule.source == b"domain" and rule.targets == {device}
+                        and rule.permissions == CLIP_PLATFORM_DOMAIN_DEVICES.get(device)):
+                    continue
+                reviewed = SMS_BINDER_DEVICES
+            if reviewed is not None and (rule.targets is None or any(
+                    rule.permissions - reviewed.get(target, frozenset()) for target in rule.targets)):
+                fail(f"clipboard relay holds an unreviewed {object_class} grant")
+
+
+def check_clipboard_init(payload: str) -> None:
+    """Section 3.6. Pin the listener profile, its socket and its only startup action."""
+    lines = [" ".join(line.split("#", 1)[0].split()) for line in payload.splitlines()]
+    lines = [line for line in lines if line]
+    expected = [
+        f"service {CLIP_SERVICE} {CLIP_BINARY} 5562 {CLIP_SERVICE} - 1 44 393264",
+        "class main",
+        "user nobody",
+        "group nobody",
+        "disabled",
+        f"socket {CLIP_SERVICE} stream 0660 system system u:r:{CLIP_RELAY}:s0",
+        f"on property:{CLIP_BOOT_PROP}=1",
+        f"start {CLIP_SERVICE}",
+    ]
+    if lines != expected:
+        fail("clipboard relay init service or boot trigger differs from the reviewed block")
+
+
+def check_clipboard_service_files(archive: zipfile.ZipFile, infos: dict[str, zipfile.ZipInfo]) -> None:
+    for name, info in infos.items():
+        if "/etc/init/" not in name or not name.endswith(".rc"):
+            continue
+        payload = read_small(archive, info).decode("utf-8", errors="strict")
+        if name == CLIP_INIT_RC:
+            check_clipboard_init(payload)
+            continue
+        for fields in init_commands(payload):
+            direct = fields[0] in {"start", "exec_start", "restart", "enable"} and fields[1:] == [CLIP_SERVICE]
+            control = (len(fields) == 3 and fields[0] == "setprop"
+                       and fields[1] in {"ctl.start", "ctl.restart", "ctl.interface_start"}
+                       and fields[2] == CLIP_SERVICE)
+            if CLIP_BINARY in fields or direct or control:
+                fail(f"{name} starts a second clipboard relay or bypasses its boot trigger")
 
 
 def check_sms_service_files(archive: zipfile.ZipFile, infos: dict[str, zipfile.ZipInfo]) -> None:
@@ -7033,19 +7232,38 @@ ADB_SECURE_PROPERTY = "ro.adb.secure"
 INCREMENTAL_PROPERTY = "ro.incremental.enable"
 
 
-def parse_properties(payload: str) -> dict[str, str]:
-    properties: dict[str, str] = {}
+def property_assignments(payload: str) -> list[tuple[str, str]]:
+    """Every assignment of a property file, as init reads one: blanks around a line, a key and a value
+    are dropped, a line that starts with # is a comment, and a line without = is nothing."""
+    assignments: list[tuple[str, str]] = []
     for line in payload.splitlines():
+        line = line.strip()
         key, separator, value = line.partition("=")
-        if separator and not key.startswith("#"):
-            properties[key] = value.strip()
-    return properties
+        if separator and not line.startswith("#"):
+            assignments.append((key.strip(), value.strip()))
+    return assignments
+
+
+def parse_properties(payload: str) -> dict[str, str]:
+    """The properties of a file by name, the last assignment of a name winning."""
+    return dict(property_assignments(payload))
 
 
 def check_property_file(archive: zipfile.ZipFile, info: zipfile.ZipInfo) -> None:
     if info.file_size > 1 << 20:
         fail(f"property file is unexpectedly large: {info.filename}")
     payload = archive.read(info).decode("utf-8", errors="strict")
+    # Every assignment counts, not only the one that wins: a file that ends with the pinned value
+    # still defines the property another way above it, and which definition a loader keeps depends on
+    # the order of the files.
+    for key, value in property_assignments(payload):
+        if key in COMPILER_PROPERTIES and value != VENDOR_MULTILIB_PROPERTIES[key]:
+            fail(
+                f"{info.filename} sets {key}={value!r}, not "
+                f"{VENDOR_MULTILIB_PROPERTIES[key]!r}: the compiler's variant and features are "
+                "the vendor partition's alone, and another property file would override or "
+                "contradict it"
+            )
     for key, value in parse_properties(payload).items():
         if key.startswith("ro.virtual_ab."):
             fail(f"Virtual A/B property is forbidden in {info.filename}: {key}")
@@ -7145,6 +7363,140 @@ def check_multilib_properties(
     )
     if system.get("ro.product.cpu.abi") != EXPECTED_ABIS["abi"]:
         fail(f"SYSTEM/build.prop lacks ro.product.cpu.abi=arm64-v8a: {system.get('ro.product.cpu.abi')!r}")
+
+
+def oat_header_features(name: str, payload: bytes) -> tuple[int, int]:
+    """The instruction set and the feature bitmap that the OAT header of an ART file records.
+
+    dex2oat writes the features it compiled for into the header (the key-value store of these
+    images keeps an empty command line). The header is where the ELF's oatdata symbol points."""
+    elf = android_image.elf_format(name, payload, error)
+    table = struct.unpack_from(elf.program_offset_format, payload, elf.section_offset_at)[0]
+    entry_size, count = struct.unpack_from("<HH", payload, elf.section_entry_at)
+    if (
+        not table
+        or not count
+        or entry_size < struct.calcsize(elf.section_header_format)
+        or table + entry_size * count > len(payload)
+    ):
+        fail(f"{name} has no readable section headers, so its OAT header cannot be found")
+    sections = [
+        struct.unpack_from(elf.section_header_format, payload, table + index * entry_size)
+        for index in range(count)
+    ]
+    symbol_size = struct.calcsize(elf.symbol_format)
+    for _, kind, _, _, offset, size, link, _, _, entry in sections:
+        if kind != android_image.SHT_DYNSYM:
+            continue
+        if link >= count or entry != symbol_size or size % symbol_size or offset + size > len(payload):
+            fail(f"{name} has a malformed dynamic symbol table")
+        _, _, _, _, string_offset, string_size, _, _, _, _ = sections[link]
+        if string_offset + string_size > len(payload):
+            fail(f"{name} has a dynamic string table outside the file")
+        strings = payload[string_offset : string_offset + string_size]
+        for position in range(offset, offset + size, symbol_size):
+            fields = struct.unpack_from(elf.symbol_format, payload, position)
+            if elf.elf_class == android_image.ELFCLASS32:
+                symbol, value, _, _, _, section = fields
+            else:
+                symbol, _, _, section, value, _ = fields
+            end = strings.find(b"\0", symbol)
+            if section == android_image.SHN_UNDEF or end < 0 or strings[symbol:end] != b"oatdata":
+                continue
+            for segment in android_image.program_headers(payload):
+                if (
+                    segment.kind == android_image.PT_LOAD
+                    and segment.address <= value < segment.address + segment.file_size
+                ):
+                    header = segment.offset + value - segment.address
+                    if header + OAT_HEADER_SIZE > min(segment.offset + segment.file_size, len(payload)):
+                        fail(f"{name}: the OAT header does not lie inside the file-backed part of its segment")
+                    if payload[header : header + 4] != OAT_MAGIC:
+                        fail(f"{name}: the oatdata symbol does not point at an OAT header")
+                    version = payload[header + OAT_VERSION_OFFSET : header + OAT_VERSION_OFFSET + 4]
+                    if version != OAT_VERSION:
+                        fail(
+                            f"{name}: the OAT version is {version!r}, not {OAT_VERSION!r}: the "
+                            "layout of the header the verifier reads is that version's"
+                        )
+                    return struct.unpack_from("<II", payload, header + OAT_INSTRUCTION_SET_OFFSET)
+    fail(f"{name} has no oatdata symbol: it is not an ART compiled file")
+
+
+def atomic_instruction_counts(name: str, payload: bytes) -> tuple[int, int]:
+    """The LSE atomic instructions and the load/store-exclusives among the instruction words of the
+    executable segments of an AArch64 ELF.
+
+    Compiled C++ takes its atomics from the target: with LSE the compiler emits compare-and-swap and
+    the atomic read-modify-write instructions, without it a load-exclusive and store-exclusive pair.
+    The masks are the encodings of CAS and CASP, of LD<op> (o3 = 0) and of SWP (o3 = 1, opc = 0), and
+    of LDXR, LDAXR, STXR, STLXR and the pair forms (CASP is tested first: its top bits are the
+    exclusive pair's). The rest of the atomic memory operation class is not LSE: LDAPR (FEAT_LRCPC)
+    and the 64-byte loads and stores (FEAT_LS64) have o3 = 1 and another opc, and load-acquire and
+    store-release are neither."""
+    elf = android_image.elf_format(name, payload, error)
+    android_image.check_aarch64_elf_header(name, payload, error)
+    program_offset, entry_size, entry_count = android_image.program_table(elf, payload)
+    atomics = exclusives = 0
+    for index in range(entry_count):
+        kind, flags, offset, _, _, file_size, _, _ = struct.unpack_from(
+            elf.program_header_format, payload, program_offset + index * entry_size
+        )
+        if kind != android_image.PT_LOAD or not flags & PF_EXECUTE:
+            continue
+        if offset + file_size > len(payload):
+            fail(f"{name} has an executable segment outside the file")
+        words = array.array("I")
+        words.frombytes(payload[offset : offset + file_size - file_size % 4])
+        if sys.byteorder != "little":
+            words.byteswap()
+        for word in words:
+            if word & 0xBFA07C00 == 0x08207C00:
+                atomics += 1  # CASP, which shares the exclusive pair's top bits
+            elif word & 0x3F800000 == 0x08000000:
+                exclusives += 1
+            elif (
+                word & 0x3F208C00 == 0x38200000  # LD<op>
+                or word & 0x3F20FC00 == 0x38208000  # SWP
+                or word & 0x3FA07C00 == 0x08A07C00  # CAS
+            ):
+                atomics += 1
+    return atomics, exclusives
+
+
+def check_compiler_targets(
+    archive: zipfile.ZipFile, infos: dict[str, zipfile.ZipInfo]
+) -> None:
+    """The vendor properties describe the compiler of the code the image packages.
+
+    The vendor partition and the system partition come from one build only when the code says so: a
+    current vendor partition beside an older boot image or native libraries would carry properties
+    that no code agrees with."""
+    features = VENDOR_MULTILIB_PROPERTIES["dalvik.vm.isa.arm64.features"].split(",")
+    arm64_bitmap = OAT_ARM64_VARIANT_FEATURES
+    for feature in features:
+        arm64_bitmap |= OAT_ARM64_FEATURE_BITS[feature]
+    for entry, instruction_set, bitmap, property_name in (
+        (BOOT_OAT_ARM64, OAT_INSTRUCTION_SET_ARM64, arm64_bitmap, "dalvik.vm.isa.arm64.features"),
+        (BOOT_OAT_ARM, OAT_INSTRUCTION_SET_THUMB2, OAT_ARM_DEFAULT_FEATURES, "dalvik.vm.isa.arm.features"),
+    ):
+        recorded = oat_header_features(entry, read_small(archive, infos[entry], BOOT_OAT_LIMIT))
+        if recorded != (instruction_set, bitmap):
+            fail(
+                f"{entry} was compiled for instruction set {recorded[0]} with the feature bitmap "
+                f"{recorded[1]:#x}, not {instruction_set} with {bitmap:#x}: the vendor property "
+                f"{property_name}={VENDOR_MULTILIB_PROPERTIES[property_name]} describes another "
+                "build's compiler"
+            )
+    atomics, exclusives = atomic_instruction_counts(
+        NATIVE_TARGET_LIBRARY, read_small(archive, infos[NATIVE_TARGET_LIBRARY], NATIVE_LIBRARY_LIMIT)
+    )
+    if atomics <= exclusives:
+        fail(
+            f"{NATIVE_TARGET_LIBRARY} has {atomics} LSE atomic instructions and {exclusives} "
+            "load/store-exclusives: the native code was not compiled for ARMv8.2-A, which the "
+            "image's compiler properties describe"
+        )
 
 
 def check_erofs_policy(
@@ -7853,6 +8205,7 @@ def main() -> None:
         check_gamepad_relay(archive, infos)
         check_edges_power_save(archive, infos)
         check_sms_service_files(archive, infos)
+        check_clipboard_service_files(archive, infos)
         check_cas_hal(archive, infos)
         check_wifi_hals(archive, infos)
         check_adbd_launch_properties(archive, infos)
@@ -7865,6 +8218,7 @@ def main() -> None:
         check_wifi_tracker_users(archive, infos)
         check_audio_policy(archive, infos)
         check_multilib_properties(archive, infos)
+        check_compiler_targets(archive, infos)
         check_video_encoders(archive, infos)
         check_mesa_gles_stack(archive, infos)
         check_boot_policy(archive, infos, build_variant)

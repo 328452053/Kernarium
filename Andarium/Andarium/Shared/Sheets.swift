@@ -46,6 +46,7 @@ struct NewGuestSheet: View {
             .background(Color(.systemGroupedBackground))
             .navigationTitle("New virtual machine")
             .navigationBarTitleDisplayMode(.inline)
+            .onAppear { model.refreshExistingStorage() }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel", role: .cancel) { dismiss() }

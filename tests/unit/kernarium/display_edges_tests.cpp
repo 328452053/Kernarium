@@ -332,14 +332,10 @@ void aRequestThatEndsBeforeTheFieldNeverStatesIt()
     require(requestedValue(boot, log.file()).empty() && log.text().empty(), "not read");
 }
 
-void theFieldIsFollowedOnlyByTheImageFieldsAndTheApiIsTheOneThatAddedIt()
+void theStylusWordFollowsTheFieldAndTheApiIsTheOneThatAddedIt()
 {
-    /* Nothing may follow the field unnoticed but the image request's members:
-     * the next member is the image request's first (image_boot_tests checks the
-     * rest), and a request that ends before a later field would state it too. */
-    require(bootSizeBeforeDisplayEdges + sizeof(void*) ==
-            offsetof(kernarium_runtime_boot, image_path),
-        "the image fields follow the field");
+    require(offsetof(kernarium_runtime_boot, stylus) == bootSizeBeforeDisplayEdges + sizeof(void*),
+        "the stylus word follows the field");
     require(KERNARIUM_RUNTIME_API_VERSION >= 53U, "the API that added it");
 }
 
@@ -479,8 +475,8 @@ int main(int argc, char* argv[])
          aStringWithNoEndIsReadNoFurtherThanOneByteOverTheLimit},
         {"a-request-that-ends-before-the-field-never-states-it",
          aRequestThatEndsBeforeTheFieldNeverStatesIt},
-        {"the-field-is-followed-only-by-the-image-fields-and-the-api-is-the-one-that-added-it",
-         theFieldIsFollowedOnlyByTheImageFieldsAndTheApiIsTheOneThatAddedIt},
+        {"the-field-is-followed-only-by-the-stylus-word-and-the-api-is-the-one-that-added-it",
+         theStylusWordFollowsTheFieldAndTheApiIsTheOneThatAddedIt},
         {"a-run-begins-with-its-requests-value", aRunBeginsWithItsRequestsValue},
         {"a-call-during-setup-leaves-the-first-boot-with-the-requests-value",
          aCallDuringSetupLeavesTheFirstBootWithTheRequestsValue},

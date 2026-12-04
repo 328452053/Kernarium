@@ -405,12 +405,13 @@ void a_unit_with_ordered_and_atomic_stores_is_tracked_while_a_reservation_is_hel
 	arm64::end_jit_reservation(holder);
 	require(tracked.v2.event == Event::system_call);
 	require(tracked.v2.executed == words.size());
-	require(tracked.v2.v2_counts.units == 1);
-	require(tracked.v2.v2_counts.tracked == 1);
+	require(tracked.v2.v2_counts.units == 2);
+	require(tracked.v2.v2_counts.tracked_units == 1);
+	require(tracked.v2.v2_counts.tracked == 0);
 	require(tracked.v2.v2_counts.tracked_single == 0);
-	require(tracked.v2.v2_counts.dispatches == 0);
+	require(tracked.v2.v2_counts.dispatches == 1);
 	const auto direct = both(words, cpu);
-	require(direct.v2.v2_counts.tracked == 0);
+	require(direct.v2.v2_counts.tracked_units == 0);
 	require(direct.v2.v2_counts.dispatches == 1);
 	require(direct.v2.data == tracked.v2.data);
 	Machine fresh{next_generation++, words};
@@ -449,7 +450,7 @@ void an_ordered_or_atomic_store_to_the_reserved_address_is_the_legacy_backends()
 		 * the reservation held. */
 		require(result.v2_counts.guest_instructions >= 3);
 		require(result.v2_counts.refused == 0);
-		require(result.v2_counts.tracked + result.v2_counts.tracked_single >= 1);
+		require(result.v2_counts.tracked_units >= 1);
 	}
 }
 

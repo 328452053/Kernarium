@@ -500,6 +500,7 @@ __attribute__((constructor)) void isolateGuestTimerFromApplicationThreads()
         api->read_gpu_waiters == nullptr ||
         api->set_audio_cushion == nullptr ||
         api->audio_cushion_command == nullptr ||
+        api->send_stylus == nullptr ||
         api->set_memory_planning_limit == nullptr) {
         std::fputs("Kernarium: runtime API validation failed\n", stderr);
         return false;
@@ -1140,6 +1141,14 @@ extern "C" void kernarium_runtime_loader_cancel_touch(uint32_t slot)
     const kernarium_runtime_api* runtime = api();
     if (runtime != nullptr)
         runtime->cancel_touch(slot);
+}
+
+extern "C" void kernarium_runtime_loader_send_stylus(
+    const kernarium_runtime_stylus_sample* sample)
+{
+    const kernarium_runtime_api* runtime = api();
+    if (runtime != nullptr)
+        runtime->send_stylus(sample);
 }
 
 extern "C" void kernarium_runtime_loader_send_key(uint16_t code, int pressed)

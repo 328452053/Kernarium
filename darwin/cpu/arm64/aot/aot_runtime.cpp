@@ -25,6 +25,7 @@
 #include "cpu/arm64/aot/aot_diagnostics.hpp"
 #include "memory/count_audit.hpp"
 
+#include <charconv>
 #include <chrono>
 #include <cstdio>
 #include <mutex>
@@ -68,13 +69,14 @@ static_assert(page_state_ring % host_page_bytes == 0 &&
  * A verdict names a physical-page record that is never reused, so an entry
  * can outlive the address space that filed it and never be answered wrongly. */
 VerdictTable g_verdicts;
-constexpr char blob_magic[8] = {'U', 'M', 'L', 'A', 'O', 'T', '1', '9'};
-/* The magic names the layout, and the word after it the version of that
- * layout: a change an older runtime would misread changes the magic, and an
- * addition it can ignore raises the version, which a runtime accepts at or
- * above the one it was built for (tools/aot/rewrite.py: BLOB_VERSION). */
+constexpr char blob_magic[8] = {'U', 'M', 'L', 'A', 'O', 'T', '2', '0'};
+constexpr char legacy_blob_magic[8] = {'U', 'M', 'L', 'A', 'O', 'T', '1', '9'};
+/* The magic changes when an old runtime cannot safely use the new blob.
+ * For the current magic the runtime accepts its version or newer
+ * (tools/aot/rewrite.py: BLOB_VERSION). */
 constexpr std::size_t header_version = 8;
-constexpr std::uint32_t blob_version = 3;
+constexpr std::uint32_t blob_version = 4;
+constexpr std::uint32_t legacy_blob_version = 3;
 /* The stored hash of a text page: SHA-256 (tools/aot/rewrite.py:
  * page_hashes). */
 constexpr std::size_t page_hash_size = CC_SHA256_DIGEST_LENGTH;
@@ -253,24 +255,30 @@ bool blob_layout_is_sound(const std::uint8_t *blob, std::size_t size) noexcept
 	return occupied < slots;
 }
 
-namespace {
-
-/* The blob runs SDOT and UDOT as the host's own instruction
- * (tools/aot/rewrite.py: DOT_CLASSES): a host without FEAT_DotProd would
- * fault on them, so the engine runs everything there. */
-[[nodiscard]] bool host_runs_blob() noexcept
+bool host_runs_blob(const std::uint8_t *blob, std::size_t size,
+	const ::uml::platform::HostCapabilities &host) noexcept
 {
-	return ::uml::platform::apple::probed_host_capabilities().has(
-		::uml::platform::ArmFeature::dotprod);
+	using ::uml::platform::ArmFeature;
+	if (size < header_bytes || !host.has(ArmFeature::dotprod))
+		return false;
+	const auto version = read_from<std::uint32_t>(blob, header_version);
+	const bool legacy = version == legacy_blob_version &&
+		std::memcmp(blob, legacy_blob_magic, sizeof(legacy_blob_magic)) == 0;
+	const bool current = version >= blob_version &&
+		std::memcmp(blob, blob_magic, sizeof(blob_magic)) == 0 &&
+		host.has(ArmFeature::sha512);
+	return (legacy || current) && blob_layout_is_sound(blob, size);
 }
+
+namespace {
 
 [[nodiscard]] const Directory &directory() noexcept
 {
 	static const Directory value = []() noexcept {
 		Directory d;
-		if (std::memcmp(uml_aot_blob, blob_magic, sizeof(blob_magic)) != 0)
-			return d;
-		if (read<std::uint32_t>(header_version) < blob_version)
+		if (!host_runs_blob(uml_aot_blob,
+			static_cast<std::size_t>(uml_aot_blob_end - uml_aot_blob),
+			::uml::platform::apple::probed_host_capabilities()))
 			return d;
 		d.libraries = read<std::uint32_t>(header_library_count);
 		d.records = read<std::uint32_t>(header_records);
@@ -278,12 +286,9 @@ namespace {
 		d.hash = read<std::uint32_t>(header_hash);
 		d.slots = read<std::uint32_t>(header_slots);
 		d.refused = read<std::uint32_t>(header_refused);
-		d.valid = blob_layout_is_sound(uml_aot_blob,
-			static_cast<std::size_t>(uml_aot_blob_end - uml_aot_blob)) &&
-			host_runs_blob();
-		if (d.valid)
-			for (std::uint32_t index = 0; index < d.libraries; ++index)
-				d.max_pages = std::max(d.max_pages, d.library(index).pages);
+		d.valid = true;
+		for (std::uint32_t index = 0; index < d.libraries; ++index)
+			d.max_pages = std::max(d.max_pages, d.library(index).pages);
 		return d;
 	}();
 	return value;
@@ -436,6 +441,14 @@ std::array<std::atomic<std::uint64_t>, step_slots> step_key{};
 std::array<std::atomic<std::uint64_t>, step_slots> step_count{};
 std::array<std::atomic<std::uint64_t>, diagnostics::library_slots>
 	library_enters{};
+/* Optional library-relative entry ranges used by the guest clip check.
+ * Published once before the reporter and vCPUs read the range table. */
+struct EntryWatch {
+	std::uint64_t library{}, low{}, high{};
+	std::atomic<std::uint64_t> enters{}, offset{};
+};
+std::array<EntryWatch, 32> entry_watches{};
+std::atomic<std::size_t> entry_watch_count{};
 std::array<std::atomic<std::uint64_t>, diagnostics::library_slots>
 	library_steps{};
 /* Pages of a library compared with their stored hash, and pages whose
@@ -785,6 +798,41 @@ void note_step(std::uint64_t key) noexcept
 	}
 }
 
+void configure_entry_watches() noexcept
+{
+	const char *cursor = std::getenv("DARWIN_UML_AOT_ENTRY_WATCH");
+	if (cursor == nullptr)
+		return;
+	const char *end = cursor + std::strlen(cursor);
+	std::size_t count = 0;
+	while (cursor != end) {
+		if (count == counters::entry_watches.size())
+			return;
+		auto &watch = counters::entry_watches[count++];
+		for (auto *field : {&watch.library, &watch.low, &watch.high}) {
+			const auto [next, error] = std::from_chars(cursor, end, *field);
+			if (error != std::errc{} || next == end || *next != ',')
+				return;
+			cursor = next + 1;
+		}
+		if (watch.library >= diagnostics::library_slots || watch.low >= watch.high)
+			return;
+	}
+	counters::entry_watch_count.store(count, std::memory_order_release);
+}
+
+void note_entry_watch(std::uint32_t library, std::uint64_t offset) noexcept
+{
+	const auto count = counters::entry_watch_count.load(std::memory_order_acquire);
+	for (std::size_t i = 0; i < count; ++i) {
+		auto &watch = counters::entry_watches[i];
+		if (watch.library == library && offset >= watch.low && offset < watch.high) {
+			watch.offset.store(offset, std::memory_order_relaxed);
+			watch.enters.fetch_add(1, std::memory_order_release);
+		}
+	}
+}
+
 /* One audit of the memory layer's executable-mapping counts: every record
  * holds exactly the executable guest-code words that name it, and no
  * departure found nothing to count out. A mismatch of an audit that held every
@@ -1030,6 +1078,13 @@ void write_report() noexcept
 				key & ((1ULL << 40) - 1), count);
 		}
 	}
+	const auto watched = counters::entry_watch_count.load(std::memory_order_acquire);
+	for (std::size_t i = 0; i < watched; ++i) {
+		const auto &watch = counters::entry_watches[i];
+		const auto enters = watch.enters.load(std::memory_order_acquire);
+		std::fprintf(file, "entry_watch %zu enters %llu offset %llu\n", i,
+			static_cast<unsigned long long>(enters), get(watch.offset));
+	}
 	if (std::fclose(file) != 0 || std::rename(part.c_str(), path) != 0)
 		(void)std::remove(part.c_str());
 }
@@ -1093,6 +1148,7 @@ void start_reporter() noexcept
 	if (std::getenv("DARWIN_UML_AOT_REPORT") == nullptr ||
 	    counters::reporter_started.exchange(true))
 		return;
+	configure_entry_watches();
 	try {
 		std::thread([] {
 			for (unsigned tick = 0;; ++tick) {
@@ -2652,6 +2708,7 @@ EnterResult enter(CpuState &cpu, ::uml::memory::Tlb &tlb, const Hit &hit,
 	if (hit.library < diagnostics::library_slots)
 		counters::library_enters[hit.library].fetch_add(
 			1, std::memory_order_relaxed);
+	note_entry_watch(hit.library, cpu.pc - hit.bias);
 #endif
 #if UML_AOT_DIAGNOSTICS
 	/* One entry in sixteen is timed by the thread's CPU time, which a

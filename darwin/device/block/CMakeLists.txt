@@ -8,6 +8,14 @@ uml_declare_architecture_target(uml_device_ubd_path device)
 target_include_directories(uml_device_ubd_path INTERFACE
     ${CMAKE_CURRENT_SOURCE_DIR})
 
+# How soon a guest kernel writes dirty pages to its disks, as the kernel
+# arguments every launch passes.
+add_library(uml_device_guest_writeback INTERFACE)
+add_library(UML::DeviceGuestWriteback ALIAS uml_device_guest_writeback)
+uml_declare_architecture_target(uml_device_guest_writeback device)
+target_include_directories(uml_device_guest_writeback INTERFACE
+    ${CMAKE_CURRENT_SOURCE_DIR})
+
 add_library(uml_android_boot STATIC
     android_boot.cpp
     android_data_disk.cpp

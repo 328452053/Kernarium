@@ -61,18 +61,24 @@ def run_tool(
     )
 
 
-def with_imports(payload: bytes, elf64: bool, imports: tuple[str, ...]) -> bytes:
+def with_imports(
+    payload: bytes, elf64: bool, imports: tuple[str, ...], defined: dict[str, int] | None = None
+) -> bytes:
     """Append a dynamic symbol table that imports the given functions, and the
-    section headers that name it, to a synthetic ELF."""
+    section headers that name it, to a synthetic ELF. A name in `defined` is a
+    symbol the ELF defines instead, at that address."""
     data = bytearray(payload)
     strings = bytearray(b"\0")
     symbols = bytearray(24 if elf64 else 16)
-    for name in imports:
+    defined = defined or {}
+    for name in (*imports, *defined):
         offset = len(strings)
         strings.extend(name.encode() + b"\0")
+        value = defined.get(name, 0)
+        section = 1 if name in defined else 0
         symbols.extend(
-            struct.pack("<IBBHQQ", offset, 0x12, 0, 0, 0, 0)
-            if elf64 else struct.pack("<IIIBBH", offset, 0, 0, 0x12, 0, 0)
+            struct.pack("<IBBHQQ", offset, 0x11 if section else 0x12, 0, section, value, 0)
+            if elf64 else struct.pack("<IIIBBH", offset, value, 0, 0x11 if section else 0x12, 0, section)
         )
     data.extend(b"\0" * (-len(data) % 8))
     string_offset = len(data)
@@ -227,6 +233,51 @@ def synthetic_arm_elf(
     if edit is not None:
         struct.pack_into(edit[0], payload, edit[1], edit[2])
     return with_imports(bytes(payload), False, imports) if imports is not None else bytes(payload)
+
+
+def synthetic_oat_elf(
+    elf64: bool, instruction_set: int, bitmap: int, *, version: bytes = b"275\0",
+    segment_ends_after_magic: bool = False, relocation: int = 0,
+) -> bytes:
+    """An ART compiled file: an ELF whose oatdata symbol points at an OAT header that records the
+    instruction set (2 is arm64, 3 is Thumb2) and the instruction-set feature bitmap.
+
+    The one load segment covers the whole file, at the address `relocation` (a file offset when it
+    is 0), or ends just after the header's magic."""
+    payload = bytearray(synthetic_aarch64_elf() if elf64 else synthetic_arm_elf())
+    payload.extend(b"\0" * (-len(payload) % 8))
+    header = len(payload)
+    payload.extend(b"oat\n" + version + struct.pack("<IIII", 0x12345678, instruction_set, bitmap, 1))
+    data = bytearray(with_imports(bytes(payload), elf64, (), {"oatdata": header + relocation}))
+    end = header + 4 if segment_ends_after_magic else len(data)
+    if elf64:
+        struct.pack_into("<Q", data, 80, relocation)
+        struct.pack_into("<QQ", data, 96, end, end)
+    else:
+        struct.pack_into("<I", data, 60, relocation)
+        struct.pack_into("<II", data, 68, end, end)
+    return bytes(data)
+
+
+# Instruction words of the atomics: LDADDAL, CASAL and CASP of LSE; LDXR, STXR and STLXP, the
+# load-exclusive and store-exclusive instructions an armv8-a compiler builds its atomics from; LDAR
+# and LDLAR, which are neither, and LDAPR, LDAPRB and LDAPRH of FEAT_LRCPC, which share the atomic
+# memory operations' encoding class and are no LSE atomics either.
+LSE_WORDS = (0xB8E00041, 0x88E0FC41, 0x4860FC82)
+SWAP_WORD = 0xB8E18062  # SWPAL w1, w2, [x3]
+EXCLUSIVE_WORDS = (0xC85F7C20, 0xC8007C41, 0xC8208861)
+ORDERED_WORDS = (0xC8DFFC20, 0xC8DF7C20)
+RCPC_WORDS = (0xF8BFC020, 0x38BFC020, 0x78BFC020)
+
+
+def synthetic_atomics_elf(words: tuple[int, ...]) -> bytes:
+    """An AArch64 ELF whose executable segment holds the given instruction words after its header."""
+    payload = bytearray(synthetic_aarch64_elf())
+    payload.extend(b"\0" * (-len(payload) % 8))
+    for word in words:
+        payload.extend(struct.pack("<I", word))
+    struct.pack_into("<QQ", payload, 96, len(payload), len(payload))
+    return bytes(payload)
 
 
 # The permission the braille keyboard used to request for a receiver guard nobody declared: it is
@@ -435,6 +486,18 @@ def load_tool(path: Path):
 
 
 _SMS_TOOL = None
+
+# The inherited rules in the platform CIL and one permission absent from each.
+CLIPBOARD_DEVICE_RULES = (
+    ("owntty_device", "ioctl read write getattr lock append map open watch watch_reads", "setattr"),
+    ("null_device", "ioctl read write getattr lock append map open watch watch_reads", "setattr"),
+    ("zero_device", "ioctl read write getattr lock append map open watch watch_reads", "setattr"),
+    ("ptmx_device", "ioctl read write getattr lock append map open watch watch_reads", "setattr"),
+    ("random_device", "ioctl read write getattr lock append map open watch watch_reads", "setattr"),
+    ("ashmem_device", "ioctl read write getattr lock append map", "open"),
+    ("ashmem_libcutils_device", "ioctl read write getattr lock append map", "open"),
+    ("pmsg_device", "write lock append map open", "read"),
+)
 
 
 def sms_policy_fixture(verifier: Path, variant: str | None, build_variant: str = "user") -> dict[str, str]:
@@ -654,6 +717,54 @@ def sms_policy_fixture(verifier: Path, variant: str | None, build_variant: str =
             ("/(system_ext|system/system_ext)/bin/kernarium_sms_wake\\.sh", "kernarium_sms_wake_exec"),
             ("/dev/socket/kernarium_sms", "kernarium_sms_socket"))
         if labels.get(variant or "") != label)
+    ext += (
+        "(typeattributeset domain (kernarium_stream_relay))\n"
+        "(typeattributeset coredomain (kernarium_stream_relay))\n"
+        "(typeattributeset unconstrained_vsock_violators (kernarium_stream_relay))\n"
+        "(typeattributeset property_type (ctl_kernarium_clipboard_prop))\n"
+        "(allow kernarium_stream_relay self (vsock_socket (create bind listen accept read write shutdown getopt)))\n"
+        "(allow system_server kernarium_clipboard_socket (sock_file (write)))\n"
+        "(allow system_server kernarium_stream_relay (unix_stream_socket (connectto)))\n"
+    )
+    if variant == "clipboard-shell-connect":
+        ext += "(allow shell kernarium_stream_relay (unix_stream_socket (connectto)))\n"
+    if variant == "clipboard-relay-binder":
+        ext += "(allow kernarium_stream_relay servicemanager (binder (call)))\n"
+    if variant == "clipboard-system-server-vsock":
+        ext += "(allow system_server kernarium_stream_relay (vsock_socket (getopt)))\n"
+    # Build 4 and accepted r34 compile the same platform aiseal_use(system_server) rule.
+    aiseal_permissions = "read write getattr getopt"
+    aiseal_rule = f"(allow system_server aisealhostservice (vsock_socket ({aiseal_permissions})))\n"
+    if variant == "clipboard-aiseal-widened":
+        plat += aiseal_rule.replace(aiseal_permissions, aiseal_permissions + " connect")
+    else:
+        plat += aiseal_rule
+    if variant == "clipboard-aiseal-repeated-outside-platform":
+        ext += aiseal_rule
+    for device, permissions, extra in CLIPBOARD_DEVICE_RULES:
+        source = "domain"
+        if variant == f"clipboard-{device}-widened":
+            permissions += f" {extra}"
+        if device == "null_device" and variant == "clipboard-device-other-source":
+            source = "coredomain"
+        rule = f"(allow {source} {device} (chr_file ({permissions})))\n"
+        plat += rule
+        if variant == f"clipboard-{device}-repeated-outside-platform":
+            ext += rule
+    camera_permissions = "read getattr map open"
+    if variant == "clipboard-vendor-camera-widened":
+        camera_permissions += " write"
+    camera_source = "coredomain" if variant == "clipboard-camera-other-source" else "domain"
+    camera_target = "vendor_file" if variant == "clipboard-camera-other-target" else "vendor_camera_config"
+    camera_rule = f"(allow {camera_source} {camera_target} (file ({camera_permissions})))\n"
+    vendor = camera_rule
+    if variant == "clipboard-camera-repeated-outside-vendor":
+        ext += camera_rule
+    sepolicy = verifier.parents[1] / "overlay/sepolicy/system_ext/private"
+    property_context += "\n".join(line for line in (sepolicy / "property_contexts").read_text().splitlines()
+                                   if "kernarium_clipboard" in line) + "\n"
+    file_context += "\n".join(line for line in (sepolicy / "file_contexts").read_text().splitlines()
+                              if "kernarium_stream_relay" in line or "kernarium_clipboard" in line) + "\n"
     # What each variant adds: one defect.
     if variant == "listener-through-attribute":
         ext += ("(typeattributeset base_typeattr_77 (untrusted_app))\n"
@@ -830,7 +941,7 @@ def sms_policy_fixture(verifier: Path, variant: str | None, build_variant: str =
         ext += "(allow kernarium_sms system_app_data_file (file (read)))\n"
     elif variant == "settings-in-the-domain":
         seapp_ext += "user=system seinfo=platform name=com.android.settings domain=kernarium_sms type=kernarium_sms_data_file\n"
-    return {"plat": plat, "ext": ext, "seapp_plat": seapp_plat, "seapp_ext": seapp_ext,
+    return {"plat": plat, "ext": ext, "vendor": vendor, "seapp_plat": seapp_plat, "seapp_ext": seapp_ext,
             "property_context": property_context, "file_context": file_context}
 
 
@@ -1109,6 +1220,12 @@ def sms_service_fixture(verifier: Path, variant: str | None) -> dict[str, bytes 
         "SYSTEM_EXT/bin/kernarium_sms_listener": synthetic_aarch64_elf(),
         "SYSTEM_EXT/bin/kernarium_sms_wake.sh": script.encode(),
         "SYSTEM_EXT/etc/init/kernarium_sms_listener.rc": rc.encode(),
+        "SYSTEM_EXT/bin/kernarium_stream_relay": synthetic_aarch64_elf(),
+        "SYSTEM_EXT/etc/init/kernarium_clipboard.rc":
+            (verifier.parents[1] / "overlay/clipboard/kernarium_clipboard.rc").read_bytes().replace(
+                b"on property:ro.boot.kernarium.clipboard=1", b"on boot")
+            if variant == "clipboard-starts-unconditionally" else
+            (verifier.parents[1] / "overlay/clipboard/kernarium_clipboard.rc").read_bytes(),
     }
 
 
@@ -2071,6 +2188,15 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                           vendor_abilist32: str = "armeabi-v7a,armeabi",
                           zygote: str = "zygote64_32",
                           dex2oat64: bool = True,
+                          arm64_features: str = "lse,dotprod",
+                          arm64_variant: str = "cortex-a53",
+                          arm_features: str = "default",
+                          arm64_oat_bitmap: int = 0x17,
+                          arm_oat_bitmap: int = 0x7,
+                          arm64_oat_options: dict[str, object] | None = None,
+                          arm_oat_options: dict[str, object] | None = None,
+                          native_words: tuple[int, ...] = (*LSE_WORDS, *ORDERED_WORDS),
+                          odm_properties: str = "",
                           arm_alignment: int = 4096,
                           arm_flags: int = 0x05000200,
                           arm_edit: tuple[str, int, int] | None = None,
@@ -2285,10 +2411,17 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                 for entry in (
                     "SYSTEM/bin/bootstrap/linker",
                     "SYSTEM/bin/boringssl_self_test32",
-                    "SYSTEM/framework/arm/boot.oat",
                     "SYSTEM/framework/arm/boot-framework.oat",
                 ):
                     archive.writestr(entry, synthetic_arm_elf())
+                # The code the compiler properties describe: the ART boot image of each ISA
+                # records the features it was compiled for, and the native code of the 64-bit
+                # side shows its target in the atomics it uses (hwui is built from source).
+                archive.writestr("SYSTEM/framework/arm/boot.oat",
+                                 synthetic_oat_elf(False, 3, arm_oat_bitmap, **(arm_oat_options or {})))
+                archive.writestr("SYSTEM/framework/arm64/boot.oat",
+                                 synthetic_oat_elf(True, 2, arm64_oat_bitmap, **(arm64_oat_options or {})))
+                archive.writestr("SYSTEM/lib64/libhwui.so", synthetic_atomics_elf(native_words))
                 archive.writestr(
                     "SYSTEM/etc/init/hw/init.zygote64_32.rc", "service zygote_secondary\n"
                 )
@@ -3387,6 +3520,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                     "(policycap open_perms)\n"
                     if missing_memfd_policy
                     else "(policycap memfd_class)\n"
+                    + sms_policy["vendor"]
                     + (
                         ""
                         if missing_spl_policy
@@ -4208,9 +4342,12 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                     "# Removed by post_process_props.py because overridden by "
                     "ro.zygote=zygote64_32\n#ro.zygote?=zygote32\n"
                     + ("dalvik.vm.dex2oat64.enabled=true\n" if dex2oat64 else "")
-                    + "ro.bionic.2nd_arch=arm\n"
+                    + f"dalvik.vm.isa.arm64.variant={arm64_variant}\n"
+                    f"dalvik.vm.isa.arm64.features={arm64_features}\n"
+                    "ro.bionic.2nd_arch=arm\n"
                     "ro.bionic.2nd_cpu_variant=cortex-a53\n"
                     "dalvik.vm.isa.arm.variant=cortex-a53\n"
+                    f"dalvik.vm.isa.arm.features={arm_features}\n"
                     # post_process_props.py comments out a denylisted vendor property; the
                     # product denylists the unreliable present fence of the inherited config.
                     "#ro.vendor.hwc.drm.present_fence_not_reliable=true\n"
@@ -4289,6 +4426,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                 archive.writestr(
                     "ODM/etc/build.prop",
                     abi_properties("odm", "armeabi-v7a,armeabi")
+                    + odm_properties
                     + "".join(
                         f"{name}={value}\n"
                         for name, value in soc_properties.items()
@@ -4709,6 +4847,44 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             ("no-32-bit-vendor-abi", {"vendor_abilist32": ""}),
             ("single-zygote", {"zygote": "zygote64"}),
             ("no-64-bit-compiler", {"dex2oat64": False}),
+            ("default-64-bit-features", {"arm64_features": "default"}),
+            ("half-precision-64-bit-features", {"arm64_features": "lse,fp16,dotprod"}),
+            ("wrong-64-bit-variant", {"arm64_variant": "cortex-a55"}),
+            ("non-default-32-bit-features", {"arm_features": "lse"}),
+            # Old code under the new vendor properties: the properties alone do not make the packaged code the
+            # compiler's output, so the boot images' recorded features and the native code's atomics must agree.
+            ("old-64-bit-boot-image-under-new-properties", {"arm64_oat_bitmap": 0x3}),
+            ("64-bit-boot-image-with-another-feature", {"arm64_oat_bitmap": 0x1f}),
+            ("32-bit-boot-image-with-another-features", {"arm_oat_bitmap": 0x3}),
+            ("old-native-code-under-new-properties",
+             {"native_words": (*EXCLUSIVE_WORDS, LSE_WORDS[0])}),
+            ("native-code-with-as-many-exclusives-as-atomics",
+             {"native_words": (LSE_WORDS[0], EXCLUSIVE_WORDS[0])}),
+            ("native-code-without-atomics", {"native_words": ORDERED_WORDS}),
+            # An RCpc load is no LSE atomic: a library built for armv8-a with LDAPR and no exclusives is old code.
+            ("native-code-with-acquire-loads-only", {"native_words": (*ORDERED_WORDS, *RCPC_WORDS)}),
+            # The header is read at the offsets of one OAT version, inside the file-backed part of its segment.
+            ("64-bit-boot-image-of-another-oat-version", {"arm64_oat_options": {"version": b"001\0"}}),
+            ("64-bit-boot-image-with-an-invalid-oat-version",
+             {"arm64_oat_options": {"version": b"\xff\xfe\xfd\xfc"}}),
+            ("32-bit-boot-image-of-another-oat-version", {"arm_oat_options": {"version": b"001\0"}}),
+            ("64-bit-boot-image-segment-ends-after-the-magic",
+             {"arm64_oat_options": {"segment_ends_after_magic": True}}),
+            ("32-bit-boot-image-segment-ends-after-the-magic",
+             {"arm_oat_options": {"segment_ends_after_magic": True}}),
+            ("odm-overrides-64-bit-features-with-blanks",
+             {"odm_properties": "dalvik.vm.isa.arm64.features = default\n"}),
+            ("odm-overrides-then-restates-the-pin",
+             {"odm_properties": "dalvik.vm.isa.arm64.features=default\ndalvik.vm.isa.arm64.features=lse,dotprod\n"}),
+            ("odm-overrides-64-bit-variant-on-an-indented-line",
+             {"odm_properties": "  dalvik.vm.isa.arm64.variant\t=\tcortex-a55  \n"}),
+            # The vendor partition alone defines the compiler's variant and features.
+            ("odm-overrides-64-bit-features",
+             {"odm_properties": "dalvik.vm.isa.arm64.features=default\n"}),
+            ("odm-overrides-64-bit-variant",
+             {"odm_properties": "dalvik.vm.isa.arm64.variant=cortex-a55\n"}),
+            ("odm-overrides-32-bit-features",
+             {"odm_properties": "dalvik.vm.isa.arm.features=div\n"}),
             ("missing-32-bit-runtime",
              {"entries": {"SYSTEM/bin/app_process32": None}}),
             ("missing-sgdisk",
@@ -6510,6 +6686,61 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             ("speaker-sources-spaced-cause", {"audio_output_variant": "speaker-sources-spaced"},
              "do not connect the primary and deep-buffer mixers"),
             ("no-64-bit-compiler-cause", {"dex2oat64": False}, "dalvik.vm.dex2oat64.enabled"),
+            ("default-64-bit-features-cause", {"arm64_features": "default"},
+             "dalvik.vm.isa.arm64.features"),
+            ("half-precision-64-bit-features-cause", {"arm64_features": "lse,fp16,dotprod"},
+             "dalvik.vm.isa.arm64.features"),
+            ("wrong-64-bit-variant-cause", {"arm64_variant": "cortex-a55"},
+             "dalvik.vm.isa.arm64.variant"),
+            ("non-default-32-bit-features-cause", {"arm_features": "lse"},
+             "dalvik.vm.isa.arm.features"),
+            ("old-64-bit-boot-image-under-new-properties-cause", {"arm64_oat_bitmap": 0x3},
+             "boot.oat was compiled for instruction set 2 with the feature bitmap 0x3, not 2 with 0x17"),
+            ("64-bit-boot-image-with-another-feature-cause", {"arm64_oat_bitmap": 0x1f},
+             "boot.oat was compiled for instruction set 2 with the feature bitmap 0x1f"),
+            ("32-bit-boot-image-with-another-features-cause", {"arm_oat_bitmap": 0x3},
+             "arm/boot.oat was compiled for instruction set 3 with the feature bitmap 0x3, not 3 with 0x7"),
+            ("old-native-code-under-new-properties-cause",
+             {"native_words": (*EXCLUSIVE_WORDS, LSE_WORDS[0])},
+             "has 1 LSE atomic instructions and 3 load/store-exclusives"),
+            ("native-code-with-as-many-exclusives-as-atomics-cause",
+             {"native_words": (LSE_WORDS[0], EXCLUSIVE_WORDS[0])},
+             "has 1 LSE atomic instructions and 1 load/store-exclusives"),
+            ("native-code-without-atomics-cause", {"native_words": ORDERED_WORDS},
+             "has 0 LSE atomic instructions and 0 load/store-exclusives"),
+            ("native-code-with-acquire-loads-only-cause", {"native_words": (*ORDERED_WORDS, *RCPC_WORDS)},
+             "has 0 LSE atomic instructions and 0 load/store-exclusives"),
+            ("64-bit-boot-image-of-another-oat-version-cause", {"arm64_oat_options": {"version": b"001\0"}},
+             "SYSTEM/framework/arm64/boot.oat: the OAT version is b'001"),
+            ("64-bit-boot-image-with-an-invalid-oat-version-cause",
+             {"arm64_oat_options": {"version": b"\xff\xfe\xfd\xfc"}},
+             "SYSTEM/framework/arm64/boot.oat: the OAT version is b'.xff"),
+            ("32-bit-boot-image-of-another-oat-version-cause", {"arm_oat_options": {"version": b"001\0"}},
+             "SYSTEM/framework/arm/boot.oat: the OAT version is b'001"),
+            ("64-bit-boot-image-segment-ends-after-the-magic-cause",
+             {"arm64_oat_options": {"segment_ends_after_magic": True}},
+             "SYSTEM/framework/arm64/boot.oat: the OAT header does not lie inside the file-backed part"),
+            ("32-bit-boot-image-segment-ends-after-the-magic-cause",
+             {"arm_oat_options": {"segment_ends_after_magic": True}},
+             "SYSTEM/framework/arm/boot.oat: the OAT header does not lie inside the file-backed part"),
+            ("odm-overrides-64-bit-features-with-blanks-cause",
+             {"odm_properties": "dalvik.vm.isa.arm64.features = default\n"},
+             "ODM/etc/build.prop sets dalvik.vm.isa.arm64.features='default'"),
+            ("odm-overrides-then-restates-the-pin-cause",
+             {"odm_properties": "dalvik.vm.isa.arm64.features=default\ndalvik.vm.isa.arm64.features=lse,dotprod\n"},
+             "ODM/etc/build.prop sets dalvik.vm.isa.arm64.features='default'"),
+            ("odm-overrides-64-bit-variant-on-an-indented-line-cause",
+             {"odm_properties": "  dalvik.vm.isa.arm64.variant\t=\tcortex-a55  \n"},
+             "ODM/etc/build.prop sets dalvik.vm.isa.arm64.variant='cortex-a55'"),
+            ("odm-overrides-64-bit-features-cause",
+             {"odm_properties": "dalvik.vm.isa.arm64.features=default\n"},
+             "ODM/etc/build.prop sets dalvik.vm.isa.arm64.features='default'"),
+            ("odm-overrides-64-bit-variant-cause",
+             {"odm_properties": "dalvik.vm.isa.arm64.variant=cortex-a55\n"},
+             "ODM/etc/build.prop sets dalvik.vm.isa.arm64.variant='cortex-a55'"),
+            ("odm-overrides-32-bit-features-cause",
+             {"odm_properties": "dalvik.vm.isa.arm.features=div\n"},
+             "ODM/etc/build.prop sets dalvik.vm.isa.arm.features='div'"),
             ("missing-32-bit-runtime-cause",
              {"entries": {"SYSTEM/bin/app_process32": None}}, "required entries are missing"),
             ("missing-sgdisk-cause",
@@ -7576,6 +7807,51 @@ def verify_target_files_fixtures(verifier: Path) -> None:
              "required entries are missing: .*SYSTEM_EXT/bin/kernarium_sms_listener"),
             ("sms-missing-waker-script", {"entries": {"SYSTEM_EXT/bin/kernarium_sms_wake.sh": None}},
              "required entries are missing: .*SYSTEM_EXT/bin/kernarium_sms_wake.sh"),
+            ("clipboard-shell-connect", {"sms_policy_variant": "clipboard-shell-connect"},
+             "clipboard relay unix_stream_socket client must be only system_server"),
+            ("clipboard-relay-binder", {"sms_policy_variant": "clipboard-relay-binder"},
+             "clipboard relay holds a forbidden binder grant"),
+            ("clipboard-system-server-vsock", {"sms_policy_variant": "clipboard-system-server-vsock"},
+             "system_server holds an unexpected vsock right"),
+            ("clipboard-aiseal-widened", {"sms_policy_variant": "clipboard-aiseal-widened"},
+             "system_server holds an unexpected vsock right"),
+            ("clipboard-aiseal-repeated-outside-platform",
+             {"sms_policy_variant": "clipboard-aiseal-repeated-outside-platform"},
+             "system_server holds an unexpected vsock right"),
+            *(
+                (f"clipboard-{device}-widened", {"sms_policy_variant": f"clipboard-{device}-widened"},
+                 "clipboard relay holds an unreviewed chr_file grant")
+                for device, _, _ in CLIPBOARD_DEVICE_RULES
+            ),
+            *(
+                (f"clipboard-{device}-repeated-outside-platform",
+                 {"sms_policy_variant": f"clipboard-{device}-repeated-outside-platform"},
+                 "clipboard relay holds a forbidden chr_file grant")
+                for device, _, _ in CLIPBOARD_DEVICE_RULES
+            ),
+            ("clipboard-device-other-source", {"sms_policy_variant": "clipboard-device-other-source"},
+             "clipboard relay holds an unreviewed chr_file grant"),
+            ("clipboard-camera-other-source", {"sms_policy_variant": "clipboard-camera-other-source"},
+             "clipboard relay holds a forbidden file grant"),
+            ("clipboard-camera-other-target", {"sms_policy_variant": "clipboard-camera-other-target"},
+             "clipboard relay holds a forbidden file grant"),
+            ("clipboard-vendor-camera-widened", {"sms_policy_variant": "clipboard-vendor-camera-widened"},
+             "clipboard relay holds a forbidden file grant"),
+            ("clipboard-camera-repeated-outside-vendor", {"sms_policy_variant": "clipboard-camera-repeated-outside-vendor"},
+             "clipboard relay holds a forbidden file grant"),
+            ("clipboard-exec-start-in-another-rc",
+             {"entries": {"SYSTEM_EXT/etc/init/clipboard-extra.rc":
+                          b'on boot\n    exec_start "kernarium_clipboard"\n'}},
+             "clipboard-extra.rc starts a second clipboard relay or bypasses its boot trigger"),
+            *(
+                (f"clipboard-{key}-in-another-rc",
+                 {"entries": {"SYSTEM_EXT/etc/init/clipboard-extra.rc":
+                              f'on boot\n    setprop {key} "kernarium_clipboard"\n'.encode()}},
+                 "clipboard-extra.rc starts a second clipboard relay or bypasses its boot trigger")
+                for key in ("ctl.start", "ctl.restart", "ctl.interface_start")
+            ),
+            ("clipboard-starts-unconditionally", {"sms_service_variant": "clipboard-starts-unconditionally"},
+             "clipboard relay init service or boot trigger differs"),
             ("sms-missing-init-script", {"entries": {"SYSTEM_EXT/etc/init/kernarium_sms_listener.rc": None}},
              "required entries are missing: .*SYSTEM_EXT/etc/init/kernarium_sms_listener.rc"),
             ("sms-rc-missing-holder", {"sms_service_variant": "rc-missing-holder"},
@@ -8386,6 +8662,18 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             # permission none compares) is no reason to refuse the policy: the checks decode what
             # they compare, when they compare it.
             ("oldapp-unrelated-non-utf8-rule", {}, b"(neverallow zz_unrelated foo (property_service (set \xff)))\n"),
+            # A swap is an LSE atomic by itself, and the boot images' segments may sit at other addresses than
+            # their file offsets, as ART's own do.
+            ("native-code-with-a-swap-only", {"native_words": (SWAP_WORD,)}, b""),
+            ("boot-images-with-relocated-segments", {"arm64_oat_options": {"relocation": 0x4000},
+                                                    "arm_oat_options": {"relocation": 0x2000}}, b""),
+            ("odm-repeats-the-vendor-compiler-properties-with-blanks", {"odm_properties":
+                " dalvik.vm.isa.arm64.variant = cortex-a53 \n\tdalvik.vm.isa.arm64.features\t=\tlse,dotprod\n"
+                "dalvik.vm.isa.arm.features =default\n"}, b""),
+            # Another partition may state the vendor's compiler properties with the vendor's own values.
+            ("odm-repeats-the-vendor-compiler-properties", {"odm_properties":
+                "dalvik.vm.isa.arm64.variant=cortex-a53\ndalvik.vm.isa.arm64.features=lse,dotprod\n"
+                "dalvik.vm.isa.arm.features=default\n"}, b""),
         ):
             fixture = root / f"good-{label}.zip"
             write_fixture(fixture, **options)
@@ -8939,6 +9227,217 @@ def verify_secondary_zygote_topic(android_root: Path) -> None:
     ):
         if edited == added or not secondary_zygote_preloader_problems(edited):
             fail(f"the secondary zygote preload check accepts {label}")
+
+
+def added_text(patch: Path) -> str:
+    """The added lines of a patch file, one per line, without their plus signs."""
+    return "\n".join(
+        line[1:] for line in patch.read_text().splitlines() if line.startswith("+") and not line.startswith("+++")
+    )
+
+
+#: Separates the added lines of a patch from the lines of the patched file that its hunks show, in one text.
+NEW_SIDE_MARK = "\n// ---- the lines of the patched file that the hunks show ----\n"
+
+
+def new_side_text(patch: Path) -> str:
+    """The patched file as the hunks of a patch show it: its context lines and its added lines, in order, so that
+    a statement of the file that the patch leaves as it was stays in its place among the added ones."""
+    return "\n".join(
+        line[1:] for line in patch.read_text().splitlines() if line[:1] in ("+", " ") and not line.startswith("+++")
+    )
+
+
+def java_method(text: str, signature: str) -> str:
+    """The text of the method that starts with signature, up to the brace that closes it at four spaces."""
+    start = text.find(signature)
+    if start < 0:
+        return ""
+    end = text.find("\n    }\n", start)
+    return text[start:end] if end >= 0 else ""
+
+
+def secondary_zygote_bring_up_problems(zygote: str) -> list[str]:
+    """What is wrong with how the first connection to the secondary zygote is made and published: the connection
+    is preloaded before it is published whoever claimed it and reports the preload as preloadDefault(String) does,
+    a failure of any command of the settings replay ends that session, and one time budget runs from the
+    connection to the publication: the connect, each read of the ABI query (the length and the bytes), the preload
+    and every reply take their timeout from the deadline just before they block."""
+    problems: list[str] = []
+    zygote, _, shown = zygote.partition(NEW_SIDE_MARK)
+    connect = java_method(zygote, "private boolean connectToSecondaryZygote(")
+    replay = java_method(zygote, "private void initializeSecondaryZygote(")
+    send = java_method(zygote, "private static void sendReplayedCommand(")
+    if not connect or not replay or not send or not shown:
+        return ["the topics lack the bring-up of the secondary zygote (connect, replay, send of one command)"]
+    # Preload before publication, for a launch as for the package preloader: the statement is not conditional.
+    preload = re.search(r"^\s*final boolean preloaded = preloadDefault\(state, timeLeftMs\(deadline\)\);", connect,
+                        re.M)
+    publish = connect.find("secondaryZygoteState = state;")
+    if not preload or publish < 0 or preload.start() > publish:
+        problems.append("the first connection is not preloaded, unconditionally, before it is published")
+    if not re.search(r"secondaryZygoteState = state;\s*\}\s*return preloaded;", connect):
+        problems.append("the claimant does not return what the preload reported, as preloadDefault(String) says")
+    if re.search(r"boolean preload\b", zygote):
+        problems.append("the bring-up takes a preload flag, so a launch that claims it skips the preload")
+    # No swallowed failure: the stock helpers catch an I/O failure and return, and a late reply is then read
+    # as the answer to the next command.
+    for helper in ("maybeSetApiDenylistExemptions(", "maybeSetHiddenApiAccessLogSampleRate(",
+                   "maybeSetHiddenApiAccessStatslogSampleRate(", "catch (IOException"):
+        if helper in replay or helper in send:
+            problems.append(f"the settings replay uses {helper}, which does not end the session on a failure")
+    if replay.count("sendReplayedCommand(") < 5 or "readInt()" not in send:
+        problems.append("the settings replay does not send each command and read its reply itself")
+    # One time budget from the connection to the publication. The connect gets the deadline itself, and the
+    # socket takes what is left of it before it connects and before the read of the length and of the bytes.
+    if not re.search(r"ZygoteState\.connect\(mZygoteSecondarySocketAddress,\s*mUsapPoolSecondarySocketAddress,"
+                     r"\s*deadline\);", connect):
+        problems.append("the connection and the ABI query are not given the deadline, but a time of their own")
+    if not re.search(r"getInputStream\(\);\s*zygoteSessionSocket\.setSoTimeout\(timeLeftMs\(deadline\)\);\s*\}"
+                     r"\s*zygoteSessionSocket\.connect\(zygoteSocketAddress\);", shown):
+        problems.append("the connect to the secondary zygote is not bounded by the time left")
+    if not re.search(r"socket\.setSoTimeout\(timeLeftMs\(deadline\)\);\s*\}\s*int numBytes = inputStream\.readInt\(\);",
+                     shown):
+        problems.append("the read of the length of the ABI list does not take its timeout from the deadline")
+    if not re.search(r"new byte\[numBytes\];\s*if \(deadline > 0\) \{\s*socket\.setSoTimeout\(timeLeftMs\(deadline\)\);"
+                     r"\s*\}\s*inputStream\.readFully\(bytes\);", shown):
+        problems.append("the read of the bytes of the ABI list does not take its timeout from the deadline")
+    if "Math.min(timeLeftMs(deadline), secondaryZygoteSettingsTimeoutMs())" not in send:
+        problems.append("a settings read gets a time of its own, not what is left of the one budget")
+    if "setSoTimeout(secondaryZygoteSettingsTimeoutMs())" in zygote:
+        problems.append("a socket timeout is set to a fresh settings timeout")
+    if not re.search(r"if \(SystemClock\.elapsedRealtime\(\) >= deadline\) \{\s*throw new IOException\([^;]*\);\s*\}"
+                     r"\s*secondaryZygoteState = state;", connect):
+        problems.append("the connection is published without looking at the deadline again")
+    return problems
+
+
+def on_demand_zygote_problems(zygote: str, webview: str, init: str, init_patch: str) -> list[str]:
+    """What is wrong with the added text of the topics that start the secondary zygote when a package needs
+    it: system_server asks init by property on every attempt and waits for the zygote without the zygote lock
+    for a bounded time, a zygote that connects late is given the settings it missed, the 32-bit WebView relro
+    file waits for the zygote, and init keeps starting the secondary zygote of the other configuration."""
+    required = {
+        "the request to init": (zygote, 'SystemProperties.set(SECONDARY_ZYGOTE_START_PROPERTY, "1")'),
+        "the wait that holds no lock": (zygote, "SystemClock.sleep(SECONDARY_ZYGOTE_POLL_MS)"),
+        "the one thread that brings the zygote up": (zygote, "claimed = !mSecondaryBusy;"),
+        "the bound of the wait": (zygote, "ZYGOTE_CONNECT_TIMEOUT_MS * Math.max(1, Build.HW_TIMEOUT_MULTIPLIER)"),
+        "the deadline of the connection and the query for the ABIs": (zygote, "LocalSocketAddress usapSocketAddress, long deadline)"),
+        "the connection that never waits for init under the lock": (
+            zygote, 'throw new IOException("The secondary zygote is not running");'),
+        "the settings replayed at the first connection": (zygote, "private void initializeSecondaryZygote("),
+        "the USAP pool setting acknowledged at the first connection": (
+            zygote, '"1\\n--usap-pool-enabled=" + mUsapPoolEnabled'),
+        "the boot_completed for a zygote that connects late": (zygote, "if (mBootCompleted) {"),
+        "the boot_completed that skips a zygote that is not connected": (
+            zygote, "!isOnDemandSecondaryZygoteAbsentLocked()"),
+        "the system_server that does not wait for a zygote nothing started": (
+            zygote, "!ZygoteProcess.isSecondaryZygoteOnDemand()"),
+        "the 32-bit relro file left out of a zygote that is held back": (
+            webview, "!ZygoteProcess.isSecondaryZygoteOnDemand()"),
+        "the relro file created when the zygote has started": (webview, "default int onSecondaryZygoteStarted("),
+        "the relro file made only for a zygote that is connected": (
+            webview, "Process.ZYGOTE_PROCESS.isSecondaryZygoteReady()"),
+        "the relro accounting of the late file": (webview, "mNumRelroCreationsStarted++;"),
+        "the relro file made once per provider": (webview, "key.equals(mSecondaryRelroProvider)"),
+        "the service told after the preload": (webview, "mWebViewUpdateService.onSecondaryZygoteStarted();"),
+        "the disabled service": (init, "disabled"),
+        "the start on request": (init, "on property:sys.zygote_secondary.start=1"),
+        "the start command on request": (init, "start zygote_secondary"),
+        "the request that is reset when the service stops": (
+            init, "on property:init.svc.zygote_secondary=stopped\n    setprop sys.zygote_secondary.start 0"),
+        "the property that tells system_server": (init, "setprop sys.zygote_secondary.on_demand 1"),
+        "the start for the configuration that needs it": (init, "on zygote-start && property:ro.zygote=zygote32_64"),
+        "the start of the other configuration's secondary zygote under its own condition": (
+            init_patch, "+on zygote-start && property:ro.zygote=zygote32_64\n     start zygote_secondary"),
+    }
+    problems = [f"the topics lack {what}" for what, (text, needle) in required.items() if needle not in text]
+    # Build's initializer calls Process.is64Bit() before it assigns HW_TIMEOUT_MULTIPLIER, and Process creates
+    # ZygoteProcess, so a static initializer here reads 0 and every wait ends at once.
+    if re.search(r"static\s+final\s+\w+\s+\w+\s*=[^;{}()]*Build\.HW_TIMEOUT_MULTIPLIER", zygote):
+        problems.append("a static initializer of ZygoteProcess reads Build.HW_TIMEOUT_MULTIPLIER while Build is "
+                        "still initializing, which is 0")
+    for name in ("sys.zygote_secondary.on_demand", "sys.zygote_secondary.start"):
+        if name not in zygote or name not in init:
+            problems.append(f"system_server and init do not both name {name}")
+    problems += secondary_zygote_bring_up_problems(zygote)
+    return problems
+
+
+def verify_on_demand_zygote_topics(android_root: Path) -> None:
+    """The secondary zygote of zygote64_32 starts when a package needs the 32-bit ABI."""
+    series = android_root / "patches/projects/p0007/series"
+    zygote_patches = sorted(series.glob("zygote-start-the-secondary-zygote-*.patch"))
+    webview_patches = sorted(series.glob("WebView-create-the-32-bit-relro-file-*.patch"))
+    init_patches = sorted((android_root / "patches/projects/p0037/series").glob("init-leave-the-secondary-zygote-*.patch"))
+    for name, found in (("zygote", zygote_patches), ("WebView", webview_patches), ("init", init_patches)):
+        if len(found) != 1:
+            fail(f"the on-demand secondary zygote has {len(found)} {name} patches, not one")
+    zygote, webview, init = (added_text(found[0]) for found in (zygote_patches, webview_patches, init_patches))
+    zygote += NEW_SIDE_MARK + new_side_text(zygote_patches[0])
+    init_patch = init_patches[0].read_text()
+    problems = on_demand_zygote_problems(zygote, webview, init, init_patch)
+    if problems:
+        fail("the on-demand secondary zygote: " + "; ".join(problems))
+    for label, edited in (
+        ("a zygote started without the request",
+         (zygote.replace('SystemProperties.set(SECONDARY_ZYGOTE_START_PROPERTY, "1")', ""), webview, init, init_patch)),
+        ("a late zygote that is not told boot completed",
+         (zygote.replace("if (mBootCompleted) {", "if (false) {"), webview, init, init_patch)),
+        ("a wait for init under the zygote lock",
+         (zygote.replace('throw new IOException("The secondary zygote is not running");', ""), webview, init,
+          init_patch)),
+        ("a late zygote whose USAP pool setting is not sent",
+         (zygote.replace("--usap-pool-enabled=", "--usap-pool-ignored="), webview, init, init_patch)),
+        ("a relro file for a zygote that is not connected",
+         (zygote, webview.replace("Process.ZYGOTE_PROCESS.isSecondaryZygoteReady()", "true"), init, init_patch)),
+        ("a relro file made twice for one provider",
+         (zygote, webview.replace("key.equals(mSecondaryRelroProvider)", "false"), init, init_patch)),
+        ("a timeout read in a static initializer",
+         (zygote + "\nprivate static final int WAIT_MS =\n        ZYGOTE_CONNECT_TIMEOUT_MS * Build.HW_TIMEOUT_MULTIPLIER;\n",
+          webview, init, init_patch)),
+        ("a first connection that is published before the preload",
+         (zygote.replace("final boolean preloaded = preloadDefault(state, timeLeftMs(deadline));",
+                         "final boolean preloaded = false;"), webview, init, init_patch)),
+        ("a preload that only the package preloader makes",
+         (zygote.replace("final boolean preloaded = preloadDefault(state, timeLeftMs(deadline));",
+                         "final boolean preloaded = preload && preloadDefault(state, timeLeftMs(deadline));"),
+          webview, init, init_patch)),
+        ("a claimant that says a preload was performed whatever the zygote answered",
+         (zygote.replace("return preloaded;", "return true;"), webview, init, init_patch)),
+        ("a settings replay that swallows a failed reply",
+         (zygote.replace("if (mHiddenApiAccessLogSampleRate != -1) {",
+                         "maybeSetHiddenApiAccessLogSampleRate(state);\n            if (mHiddenApiAccessLogSampleRate != -1) {"),
+          webview, init, init_patch)),
+        ("a settings read with a fresh timeout of its own",
+         (zygote.replace("Math.min(timeLeftMs(deadline), secondaryZygoteSettingsTimeoutMs())",
+                         "secondaryZygoteSettingsTimeoutMs()"), webview, init, init_patch)),
+        ("a preload with a time of its own",
+         (zygote.replace("preloadDefault(state, timeLeftMs(deadline));", "preloadDefault(state, 10000);"),
+          webview, init, init_patch)),
+        ("a connection and ABI query with a relative time of their own",
+         (zygote.replace("mUsapPoolSecondarySocketAddress, deadline);",
+                         "mUsapPoolSecondarySocketAddress, 10000L);"), webview, init, init_patch)),
+        ("a connect that is not bounded by the time left",
+         (re.sub(r"zygoteSessionSocket\.setSoTimeout\(timeLeftMs\(deadline\)\);(\s*\}\s*zygoteSessionSocket\.connect)",
+                 r"\1", zygote), webview, init, init_patch)),
+        ("a read of the length of the ABI list with no timeout from the deadline",
+         (re.sub(r"socket\.setSoTimeout\(timeLeftMs\(deadline\)\);(\s*\}\s*int numBytes)", r"\1", zygote),
+          webview, init, init_patch)),
+        ("a read of the bytes of the ABI list with the timeout of the length read",
+         (re.sub(r"(new byte\[numBytes\];\s*)if \(deadline > 0\) \{\s*socket\.setSoTimeout\(timeLeftMs\(deadline\)\);"
+                 r"\s*\}(\s*inputStream\.readFully)", r"\1\2", zygote), webview, init, init_patch)),
+        ("a connection published past the deadline",
+         (zygote.replace('throw new IOException("The secondary zygote was not ready in time");', ""),
+          webview, init, init_patch)),
+        ("a zygote that init starts at boot", (zygote, webview, init.replace("disabled", ""), init_patch)),
+        ("a request that init never resets",
+         (zygote, webview, init.replace("setprop sys.zygote_secondary.start 0", ""), init_patch)),
+        ("a secondary zygote that init no longer starts for zygote32_64",
+         (zygote, webview, init, init_patch.replace("+on zygote-start && property:ro.zygote=zygote32_64", "+on zygote-start"))),
+    ):
+        if edited == (zygote, webview, init, init_patch) or not on_demand_zygote_problems(*edited):
+            fail(f"the on-demand secondary zygote check accepts {label}")
 
 
 DECODE_DELAYS_HEADER = "components/include/v4l2_codec2/components/DecodeDelays.h"
@@ -10177,7 +10676,7 @@ def verify_default_wallpaper(android_root: Path) -> None:
 
 
 def verify_overlay_sepolicy(android_root: Path) -> None:
-    """The overlay's sepolicy sources keep core domains off vendor-owned properties."""
+    """The overlay checker enforces property ownership, namespaces, and init access."""
     tool = android_root / "tools/check-overlay-sepolicy.py"
     overlay = android_root / "overlay"
     subprocess.run([str(tool), "--overlay", str(overlay)], check=True)
@@ -10213,6 +10712,25 @@ def verify_overlay_sepolicy(android_root: Path) -> None:
         )
         if result.returncode == 0 or "system_server may be a core domain" not in result.stderr:
             fail("the overlay sepolicy check accepted an allow rule of a core domain")
+        bad.unlink()
+        (copy / "sepolicy/odm").mkdir(exist_ok=True)
+        for partition in ("vendor", "odm"):
+            contexts = copy / "sepolicy" / partition / "property_contexts"
+            good_contexts = contexts.read_text() if contexts.exists() else ""
+            for line, needle in (
+                ("ro.vendor.kernarium.probe u:object_r:kernarium_probe_prop:s0 exact bool",
+                 "context type kernarium_probe_prop must start with vendor_ or odm_"),
+                ("kernarium.probe u:object_r:odm_kernarium_probe_prop:s0 exact bool",
+                 "property name must start with one of"),
+            ):
+                contexts.write_text(f"{good_contexts}\n{line}\n")
+                result = subprocess.run(
+                    [str(tool), "--overlay", str(copy)], capture_output=True, text=True
+                )
+                if result.returncode != 1 or needle not in result.stderr:
+                    fail(f"the overlay sepolicy check did not reject {partition} property {line!r}: "
+                         f"{result.stderr!r}")
+            contexts.write_text(good_contexts)
         # A property that a product init trigger names must be readable by vendor_init.
         system_ext = copy / "sepolicy/system_ext/private"
         good = (system_ext / "adb_host_prop.te").read_text()
@@ -10220,7 +10738,6 @@ def verify_overlay_sepolicy(android_root: Path) -> None:
             (good.replace("system_public_prop(", "system_internal_prop("), "system_internal_prop"),
             (good.replace("get_prop(vendor_init, kernarium_adb_host_prop)", ""), "lacks get_prop(vendor_init"),
         ):
-            bad.unlink(missing_ok=True)
             (system_ext / "adb_host_prop.te").write_text(broken)
             result = subprocess.run(
                 [str(tool), "--overlay", str(copy)], capture_output=True, text=True
@@ -10385,6 +10902,188 @@ def verify_camerax_denylist_assertion(android_root: Path) -> None:
         if (result.returncode == 0) != accepted:
             fail(f"build-aosp.sh's CameraX denylist assertion answers {result.returncode} for the denylist "
                  f"{denylist!r}, not {'0' if accepted else '1'}: {result.stdout}{result.stderr}")
+
+
+def dex2oat_features_topic_problems(patch: str) -> list[str]:
+    """The build/make topic must let the board name the dex2oat features of each architecture.
+
+    The config.mk hunk is run as make, after the board's variables, with the helper it relies on."""
+    hunk = []
+    in_hunk = False
+    for line in patch.splitlines():
+        if line.startswith("@@"):
+            in_hunk = True
+        elif in_hunk and line[:1] in (" ", "+"):
+            hunk.append(line[1:])
+        elif in_hunk and line == "":
+            hunk.append("")
+    if not hunk:
+        return ["it has no hunk"]
+    make = shutil.which("make")
+    if make is None:
+        fail("make is not available to run the config.mk topic")
+    problems = []
+    for label, board, expected in (
+        ("a board that names nothing", [], ("default", "default")),
+        ("a board that names the 64-bit features", ["BOARD_DEX2OAT_TARGET_INSTRUCTION_SET_FEATURES := lse,dotprod"],
+         ("lse,dotprod", "default")),
+        ("a board that names the 32-bit features", ["BOARD_2ND_DEX2OAT_TARGET_INSTRUCTION_SET_FEATURES := a,b"],
+         ("default", "a,b")),
+        ("a board that names both", ["BOARD_DEX2OAT_TARGET_INSTRUCTION_SET_FEATURES := c",
+                                     "BOARD_2ND_DEX2OAT_TARGET_INSTRUCTION_SET_FEATURES := d,e"], ("c", "d,e")),
+    ):
+        text = "\n".join([
+            "first_non_empty_of_three = $(if $(1),$(1),$(if $(2),$(2),$(3)))",
+            "TARGET_ARCH := arm64", "TARGET_CPU_VARIANT := cortex-a53",
+            "TARGET_2ND_ARCH := arm", "TARGET_2ND_ARCH_VAR_PREFIX := 2ND_",
+            *board, *hunk,
+            "$(info 64=$(DEX2OAT_TARGET_INSTRUCTION_SET_FEATURES))",
+            "$(info 32=$(2ND_DEX2OAT_TARGET_INSTRUCTION_SET_FEATURES))",
+            "all:", ""])
+        with tempfile.TemporaryDirectory() as scratch:
+            makefile = Path(scratch) / "config.mk"
+            makefile.write_text(text)
+            result = subprocess.run([make, "-s", "-f", str(makefile)], capture_output=True, text=True, check=False,
+                                    cwd=scratch, env={"PATH": os.environ.get("PATH", "/usr/bin:/bin")})
+        values = tuple(line.partition("=")[2] for line in result.stdout.splitlines() if line[:3] in ("64=", "32="))
+        if result.returncode != 0 or values != expected:
+            problems.append(f"for {label} it gives {values or result.stderr.strip()!r}, not {expected!r}")
+    return problems
+
+
+def verify_compiler_target(android_root: Path) -> None:
+    """The 64-bit code targets LSE atomics and the dot product, and nothing that steps out of the engines.
+
+    The board names the architecture variant, pins the CPU variant (every ART variant with LSE also has
+    half-precision arithmetic) and names ART's features, which a build/make topic reads: a variable given
+    to m is an environment variable that config.mk overrides. build-aosp.sh checks the generated dexpreopt
+    config before anything compiles; the check is run on its own against fixture configs."""
+    board = (android_root / "overlay/BoardConfig.mk").read_text()
+    script = (android_root / "build/build-aosp.sh").read_text()
+    named = ("TARGET_ARCH_VARIANT := armv8-2a-dotprod\n", "TARGET_CPU_VARIANT := cortex-a53\n",
+             "BOARD_DEX2OAT_TARGET_INSTRUCTION_SET_FEATURES := lse,dotprod\n")
+    rest = board
+    for line in named:
+        if board.count(line) != 1:
+            fail(f"BoardConfig.mk does not contain {line.strip()!r} exactly once")
+        rest = rest.replace(line, "")
+    if re.search(r"^\s*(TARGET_ARCH_VARIANT|TARGET_CPU_VARIANT|(BOARD_(2ND_)?)?DEX2OAT_TARGET_\w+)\s*(\+|\?|:)?=",
+                 rest, re.MULTILINE):
+        fail("BoardConfig.mk assigns a variant or a compiler feature list in another way")
+    for needle in ("get_build_var TARGET_ARCH_VARIANT", "get_build_var TARGET_CPU_VARIANT",
+                   "ART_FEATURES=lse,dotprod\n"):
+        if needle not in script:
+            fail(f"build-aosp.sh does not contain {needle.strip()!r}")
+    # A variable on the command line of m is an environment variable: the build files override it.
+    builds = re.findall(r'^\s*m -j"\$JOBS"(.*)$', script, re.MULTILINE)
+    if not builds or any("=" in build for build in builds) or "ART_MAKE_VARIABLES" in script:
+        fail(f"build-aosp.sh hands a variable to the build: {builds}")
+    function = re.search(r"^verify_dexpreopt_config\(\)\n\{\n.*?\nPY\n\}\n", script, re.MULTILINE | re.DOTALL)
+    if function is None:
+        fail("build-aosp.sh has no verify_dexpreopt_config")
+    good = {
+        "DisablePreopt": False, "DisablePreoptBootImages": False,
+        "OnlyPreoptArtBootImage": False, "HasSystemOther": False,
+        "CpuVariant": {"arm64": "cortex-a53", "arm": "cortex-a53"},
+        "InstructionSetFeatures": {"arm64": "lse,dotprod", "arm": "default"},
+    }
+    cases = [("good", good, True)]
+    for label, key, value in (
+        ("default-features", "InstructionSetFeatures", {"arm64": "default", "arm": "default"}),
+        ("half-precision", "InstructionSetFeatures", {"arm64": "lse,dotprod,fp16", "arm": "default"}),
+        ("lse-only", "InstructionSetFeatures", {"arm64": "lse", "arm": "default"}),
+        ("arm-features-moved", "InstructionSetFeatures", {"arm64": "lse,dotprod", "arm": "lse"}),
+        ("no-features", "InstructionSetFeatures", None),
+        ("a55-variant", "CpuVariant", {"arm64": "cortex-a55", "arm": "cortex-a53"}),
+        ("arm-variant-moved", "CpuVariant", {"arm64": "cortex-a53", "arm": "cortex-a55"}),
+        ("preopt-off", "DisablePreopt", True),
+    ):
+        cases.append((label, {**good, key: value}, False))
+    with tempfile.TemporaryDirectory() as scratch:
+        for label, config, accepted in cases:
+            path = Path(scratch) / f"{label}.config"
+            path.write_text(json.dumps(config))
+            result = subprocess.run(
+                ["bash", "-c", 'fail() { echo "failed: $*"; exit 1; }\nART_FEATURES=lse,dotprod\n'
+                 + function.group(0) + f'verify_dexpreopt_config "{path}"\n'],
+                capture_output=True, text=True, check=False)
+            if (result.returncode == 0) != accepted:
+                fail(f"build-aosp.sh's dexpreopt check answers {result.returncode} for {label}, not "
+                     f"{'0' if accepted else 'non-zero'}: {result.stdout}{result.stderr}")
+    # The check stands before the package build: the script runs the analysis, checks the generated config
+    # and stops there when the config is wrong. The sequence runs here with a stand-in for m that only
+    # records its arguments; a copy of it without the check, with a check that cannot stop it and with the
+    # check after the package build must fail the same test.
+    sequence = re.search(r'^DEXPREOPT_CONFIG=.*?^\tsign_target_files_apks otatools\n', script,
+                         re.MULTILINE | re.DOTALL)
+    if sequence is None or script.count("set -euo pipefail\n") != 1:
+        fail("build-aosp.sh has no analysis followed by the package build, or does not stop on a failure")
+
+    def pre_build_problems(text: str) -> list[str]:
+        problems = []
+        for label, config, stops in (("a good config", good, False),
+                                     ("default features", {**good, "InstructionSetFeatures": {
+                                         "arm64": "default", "arm": "default"}}, True),
+                                     ("no config at all", None, True)):
+            with tempfile.TemporaryDirectory() as scratch:
+                out = Path(scratch)
+                (out / "soong").mkdir()
+                if config is not None:
+                    (out / "soong/dexpreopt-andarium.config").write_text(json.dumps(config))
+                result = subprocess.run(
+                    ["bash", "-c", 'set -euo pipefail\nfail() { echo "failed: $*"; exit 1; }\n'
+                     'm() { echo "$*" >>"$M_LOG"; }\nART_FEATURES=lse,dotprod\n' + function.group(0)
+                     + f'OUT_DIR_ABSOLUTE="$M_OUT"\nLINEAGE24_PRODUCT=andarium\nJOBS=3\n{text}'],
+                    capture_output=True, text=True, check=False,
+                    env={**os.environ, "M_LOG": str(out / "m.log"), "M_OUT": str(out)})
+                calls = (out / "m.log").read_text().splitlines() if (out / "m.log").exists() else []
+            packaged = any("target-files-package" in call for call in calls)
+            if not calls or calls[0] != "-j3 nothing":
+                problems.append(f"{label}: the first build is not the analysis: {calls}")
+            if stops and (result.returncode == 0 or packaged):
+                problems.append(f"{label}: the script went on to the package build or did not fail "
+                                f"({result.returncode}, {calls})")
+            if not stops and (result.returncode != 0 or not packaged):
+                problems.append(f"{label}: the script did not build ({result.returncode}, {calls}, "
+                                f"{result.stdout}{result.stderr})")
+        return problems
+
+    check = 'verify_dexpreopt_config "$DEXPREOPT_CONFIG"\n'
+    if pre_build_problems(sequence.group(0)) or check not in sequence.group(0):
+        fail("build-aosp.sh does not stop a default-features config before the package build: "
+             f"{pre_build_problems(sequence.group(0))}")
+    for label, edited in (
+        ("a script without the check", sequence.group(0).replace(check, "", 1)),
+        ("a check that cannot stop the script", sequence.group(0).replace(
+            check, 'verify_dexpreopt_config "$DEXPREOPT_CONFIG" || true\n', 1)),
+        ("a check after the package build", sequence.group(0).replace(check, "", 1) + check),
+    ):
+        if not pre_build_problems(edited):
+            fail(f"the pre-build check test accepts {label}")
+    # The topic that lets the board name the features: the last topic of the build/make route.
+    series = android_root / "patches/projects/p0002/series"
+    topics = [line.split("\t")[1] for line in (series / "series.tsv").read_text().splitlines()
+              if line.startswith("patch\t")]
+    name = "build-let-a-board-name-the-dex2oat-instruction-set-features.patch"
+    if topics.count(name) != 1:
+        fail(f"p0002 has {topics.count(name)} topics that let the board name the dex2oat features, not one")
+    patch = (series / name).read_text()
+    problems = dex2oat_features_topic_problems(patch)
+    if problems:
+        fail(f"{name}: " + "; ".join(problems))
+    for label, edited in (
+        ("a topic that ignores the board's 64-bit features",
+         patch.replace("+DEX2OAT_TARGET_INSTRUCTION_SET_FEATURES := $(BOARD_DEX2OAT_TARGET_INSTRUCTION_SET_FEATURES)",
+                       "+DEX2OAT_TARGET_INSTRUCTION_SET_FEATURES := default")),
+        ("a topic that gives the 32-bit side the 64-bit list",
+         patch.replace("BOARD_2ND_DEX2OAT_TARGET_INSTRUCTION_SET_FEATURES", "BOARD_DEX2OAT_TARGET_INSTRUCTION_SET_FEATURES")),
+        ("a topic that ignores the 32-bit features",
+         patch.replace("  $(BOARD_2ND_DEX2OAT_TARGET_INSTRUCTION_SET_FEATURES)", "  default")),
+        ("a topic that takes the list whatever it is",
+         patch.replace("+ifdef BOARD_DEX2OAT_TARGET_INSTRUCTION_SET_FEATURES\n", "+ifndef BOARD_DEX2OAT_TARGET_INSTRUCTION_SET_FEATURES\n")),
+    ):
+        if edited == patch or not dex2oat_features_topic_problems(edited):
+            fail(f"the dex2oat features topic check accepts {label}")
 
 
 def snapshot_tree(root: Path) -> dict[str, tuple[str, object]]:
@@ -10796,7 +11495,7 @@ def verify_stale_build_properties(android_root: Path) -> None:
         script.rfind('m -j"$JOBS" target-files-package\n'),
         script.find(guard + 'verify_build_number_properties "$OUT_DIR_ABSOLUTE" "$PRODUCT_OUT_ABSOLUTE" '
                     '"$BUILD_NUMBER_VALUE"\nfi\n'),
-        script.find('DEXPREOPT_CONFIG="'),
+        script.rfind('verify_dexpreopt_config "$DEXPREOPT_CONFIG"\n'),
     ]
     if -1 in positions or any(earlier >= later for earlier, later in zip(positions, positions[1:])):
         fail(f"build-aosp.sh does not remove the stale property files before its build and scan after it: {positions}")
@@ -11093,7 +11792,11 @@ def verify_safe_mode(android_root: Path) -> None:
             fail(f"{path.relative_to(android_root)} sets ro.sys.safemode, which only kernarium_safe_mode.rc may")
     # The manifest names the option the image takes through this file.
     common = load_tool(android_root / "tools/release_common.py")
-    if common.BOOT_OPTION_ENTRIES != {"safe_mode": verifier.SAFE_MODE_RC, "bluetooth": verifier.BLUETOOTH_BINARY}:
+    if common.BOOT_OPTION_ENTRIES != {
+            "safe_mode": verifier.SAFE_MODE_RC,
+            "bluetooth": verifier.BLUETOOTH_BINARY,
+            "clipboard": verifier.CLIP_INIT_RC,
+    }:
         fail("release_common names a boot option for another file than the verifier requires")
 
 
@@ -12438,10 +13141,12 @@ def main() -> None:
     verify_zram_fstab(android_root)
     verify_product_identity(android_root)
     verify_hardware_identity(android_root)
+    verify_compiler_target(android_root)
     verify_host_cpu_name(root, android_root)
     verify_pinner_overlay(android_root)
     verify_wifi_network(android_root)
     verify_secondary_zygote_topic(android_root)
+    verify_on_demand_zygote_topics(android_root)
     verify_decoder_output_delay_topic(android_root)
     verify_secure_element_topic(android_root)
     verify_reclaim_boot_apps(android_root)

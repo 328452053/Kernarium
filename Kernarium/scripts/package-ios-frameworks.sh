@@ -8,11 +8,12 @@
 # be named, and the XCFrameworks then carry both, so Xcode picks the slice for
 # its destination. The device stack renders with Mesa Zink on KosmicKrisp,
 # which requires Metal 4. The iOS Simulator exposes no Metal 4 device, so its
-# GPU stack is Mesa's CPU rasterizer with no Vulkan driver: the Simulator
-# slices carry no KosmicKrisp, and KosmicKrisp.xcframework has a device slice
-# alone. Only the Simulator's slices may carry the software renderer; the
-# device slices are checked for it. An iOS device build also runs on an Apple
-# silicon Mac in Designed for iPad mode when no device is attached.
+# GPU stack renders on the CPU, with Mesa's llvmpipe for GL and its lavapipe
+# for Vulkan: KosmicKrisp.xcframework has a device slice alone and
+# Lavapipe.xcframework a Simulator slice alone. Only the Simulator's slices
+# may carry the software renderer; the device slices are checked for it. An
+# iOS device build also runs on an Apple silicon Mac in Designed for iPad mode
+# when no device is attached.
 #
 # --automation packages the automation Linux runtimes, which boot host
 # payloads (Kernarium/README.md), in place of the release ones. The Linux
@@ -214,10 +215,11 @@ DEVICE_AOT="$ANDROID_RUNTIME_TREE/lib/$AOT_FRAMEWORK.framework"
 SIMULATOR_AOT="$SIMULATOR_ANDROID_RUNTIME_TREE/lib/$AOT_FRAMEWORK.framework"
 
 # Mesa supplies the host GL provider as MesaEGL and MesaGallium. The device
-# stack also has the Vulkan driver they render on, KosmicKrisp; the Simulator's
-# has none.
+# stack also has the Vulkan driver they render on, KosmicKrisp; the
+# Simulator's Vulkan driver is Lavapipe, which renders on the CPU.
 GL_FRAMEWORKS="MesaEGL MesaGallium"
 GPU_FRAMEWORKS="$GL_FRAMEWORKS KosmicKrisp"
+SIMULATOR_GPU_FRAMEWORKS="$GL_FRAMEWORKS Lavapipe"
 
 # Packaging is an independent trust boundary: revalidate the complete source,
 # contract, provenance, binary-platform, and provider-negative policy before
@@ -262,7 +264,7 @@ if has_sdk simulator; then
 		[ "$RUNTIMES" = android ] || [ -d "$SIMULATOR_RUNTIME_4K" ] ||
 			fail "missing framework slice: $SIMULATOR_RUNTIME_4K"
 	fi
-	for framework in $GL_FRAMEWORKS; do
+	for framework in $SIMULATOR_GPU_FRAMEWORKS; do
 		[ -d "$SIMULATOR_GPU/$framework.framework" ] ||
 			fail "missing framework slice: $SIMULATOR_GPU/$framework.framework"
 	done
@@ -442,6 +444,11 @@ if has_sdk device; then
 	create_xcframework KosmicKrisp "$DEVICE_GPU/KosmicKrisp.framework" "" \
 		"$DEVICE_GPU_PREFIX/dSYMs/KosmicKrisp.framework.dSYM" ""
 fi
+# Lavapipe is the Simulator's Vulkan driver, so it has a Simulator slice alone.
+if has_sdk simulator; then
+	create_xcframework Lavapipe "" "$SIMULATOR_GPU/Lavapipe.framework" \
+		"" "$SIMULATOR_GPU_PREFIX/dSYMs/Lavapipe.framework.dSYM"
+fi
 # install_privacy_manifest FRAMEWORK MANIFEST: the manifest goes into every
 # slice of the framework's XCFramework.
 PRIVACY_MANIFESTS="$ROOT_DIR/Kernarium/PrivacyManifests"
@@ -470,6 +477,9 @@ strip_debug_maps()
 strip_debug_maps $RUNTIME_FRAMEWORKS $GL_FRAMEWORKS $AOT_FRAMEWORKS
 if has_sdk device; then
 	strip_debug_maps KosmicKrisp
+fi
+if has_sdk simulator; then
+	strip_debug_maps Lavapipe
 fi
 # A runtime's dSYM names the kernel's functions at their place in the carrier
 # section (scripts/kernel-dsym-symbols.py), which is how a crash report
@@ -505,6 +515,9 @@ for framework in $GPU_FRAMEWORKS; do
 	[ ! -d "$STAGE/$framework.xcframework" ] ||
 		install_privacy_manifest "$framework" "$framework"
 done
+if has_sdk simulator; then
+	install_privacy_manifest Lavapipe Lavapipe
+fi
 # The two archives serve KernariumTests: each slice is the archive of the
 # runtime tree of its SDK, and an SDK that is not packaged leaves its slice out.
 # create_archive_xcframework NAME HEADER... -- DEVICE-ARCHIVE SIMULATOR-ARCHIVE
@@ -554,7 +567,7 @@ packaged_frameworks()
 		[ "$AOT_DEVICE" -eq 0 ] || printf '%s ' "$AOT_FRAMEWORK"
 		;;
 	*)
-		printf '%s ' $RUNTIME_FRAMEWORKS $GL_FRAMEWORKS
+		printf '%s ' $RUNTIME_FRAMEWORKS $SIMULATOR_GPU_FRAMEWORKS
 		[ "$AOT_SIMULATOR" -eq 0 ] || printf '%s ' "$AOT_FRAMEWORK"
 		;;
 	esac
@@ -603,7 +616,22 @@ done
 if has_sdk simulator; then
 	[ ! -e "$STAGE/KosmicKrisp.xcframework/ios-arm64-simulator" ] ||
 		fail "KosmicKrisp has a Simulator slice, which needs Metal 4"
+	# Each Simulator runtime loads the Simulator's Vulkan driver and no other.
+	for framework in $RUNTIME_FRAMEWORKS; do
+		binary="$STAGE/$framework.xcframework/ios-arm64-simulator/$framework.framework/$framework"
+		loads=$("$OTOOL" -L "$binary") ||
+			fail "could not read the load commands of $binary"
+		printf '%s\n' "$loads" |
+			LC_ALL=C grep -q '@rpath/Lavapipe.framework/Lavapipe' ||
+			fail "the Simulator slice of $framework does not load Lavapipe"
+		if printf '%s\n' "$loads" | LC_ALL=C grep -q 'KosmicKrisp.framework'; then
+			fail "the Simulator slice of $framework loads KosmicKrisp, which needs Metal 4"
+		fi
+	done
 fi
+# Lavapipe has no device slice, whatever SDKs this run packages.
+[ ! -e "$STAGE/Lavapipe.xcframework/ios-arm64" ] ||
+	fail "Lavapipe has a device slice"
 # The software renderer is the Simulator's alone: no device slice carries it,
 # and the Simulator's GL provider does.
 if has_sdk device; then

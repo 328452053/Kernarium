@@ -31,7 +31,8 @@ implements them (`darwin/cpu/arm64/floating_controls.hpp`); `FEAT_CSSC`,
 `FEAT_MOPS` (option B, `darwin/cpu/arm64/detail/memory_copy_set.hpp`) and
 `FEAT_HBC` (`BC.cond` is `B.cond` in both engines; its hint has no effect) are
 always advertised. Physical counters (`CNTPCT_EL0`, `CNTPCTSS_EL0`) are
-UNDEFINED everywhere.
+UNDEFINED everywhere. Both engines always advertise `FEAT_HBC` and
+execute `BC.cond` as `B.cond`.
 
 ## SVE and SME encodings
 

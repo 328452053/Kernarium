@@ -25,3 +25,6 @@ patch	CutoutSpecification-read-an-unparsable-specification-as-no-cutout.patch
 patch	Idmap2Service-sync-the-files-of-a-fabricated-overlay.patch
 patch	SystemConfig-read-Bluetooth-only-when-the-host-has-a-controller.patch
 patch	OverlayManagerService-take-the-display-edges-shape-the-host-states-a.patch
+patch	zygote-start-the-secondary-zygote-when-a-package-needs-it.patch
+patch	WebView-create-the-32-bit-relro-file-once-the-secondary-zygote-runs.patch
+patch	Clipboard-bridge-the-eligible-foreground-user-in-system_server.patch

@@ -143,8 +143,8 @@ Gadget streams, MMU backing and shadow mappings are non-executable data. Only
 publish RW-to-RX pages, toggle JIT write protection or flush instruction
 caches; arm64 JIT and FEXCore reach executable memory solely through it,
 enforced by target engine kinds and `architecture-audit`. The sole exception is
-Mesa llvmpipe's LLVM JIT in the iOS Simulator product (rejected in macOS and
-iOS device packaging). On macOS, JIT memory allocates from a near-image window.
+Mesa llvmpipe's LLVM JIT, under Mesa's OpenGL and its lavapipe Vulkan driver,
+in the iOS Simulator product (rejected in macOS and iOS device packaging). On macOS, JIT memory allocates from a near-image window.
 
 On physical iOS devices (`UML_IOS_DEBUGGER_JIT`), where `MAP_JIT` is
 unavailable without a debugger launch, `cpu/jit_memory/executable_memory.cpp`
@@ -365,8 +365,9 @@ publication; device providers are independent (only GPU depends on
 `UML_BUILD_GPU`). Disabled rings drop request buffers and reset devices with
 deferred requests unless the device opts to keep them
 (`keepsDeferredRequestsWhileDisabled()`: GPU, video, camera), delivering
-completions in order on re-enable; `GET_FEATURES` after teardown resets such
-devices and retires disabled rings. Synchronous backend-request waits use a
+completions in order on re-enable; a device whose ring resumes is told
+(`ringEnabledAgain()`: the stylus leads with its neutral report);
+`GET_FEATURES` after teardown resets such devices and retires disabled rings. Synchronous backend-request waits use a
 bounded poll budget (`backendAcknowledgementBound` in
 `device/vhost_user/vhost_user_server.hpp`); GPU queue-call notifications stay
 non-blocking so renderer timers keep running.
@@ -427,7 +428,11 @@ protocol details live in
 timed-out suspends are aborted, never hibernated, and woken on resume
 (mconsole `stop` halts only one vCPU and is never a fallback). Storage is
 reported confirmed in `uml_emulator_settle` only on an explicit guest reply in
-that call; applications never log "settled" otherwise.
+that call; applications never log "settled" otherwise. A guest's page cache is
+host process memory, so `prepare_emulator_options` gives every guest a
+two-second dirty-page expiry and flusher period
+(`darwin/device/block/guest_writeback.hpp`); an abrupt end of the application
+then loses only the newest writes, not half a minute of them.
 
 Before driver teardown, the kernel reports power-off, halt or restart via
 `darwin_uml_guest_shutdown()`. A kernel panic remaps kernel stack frames into

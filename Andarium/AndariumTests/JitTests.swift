@@ -1089,6 +1089,134 @@ struct StikDebugRequestTests {
     }
 }
 
+/// A host application's bundle on disk, as a container application keeps its
+/// own, and the path of the bundle it loads from its data. `remove()` deletes
+/// it.
+private struct HostBundle {
+    let directory: URL
+    /// The executable that the process was started from.
+    let executable: String
+    /// The bundle the hosted application reports as its main bundle.
+    let hostedBundle: String
+
+    init(identifier: String?) {
+        directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("andarium-host-\(UUID().uuidString)", isDirectory: true)
+        let bundle = directory.appendingPathComponent("Host.app", isDirectory: true)
+        try? FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
+        if let identifier,
+            let data = try? PropertyListSerialization.data(
+                fromPropertyList: ["CFBundleIdentifier": identifier], format: .binary, options: 0)
+        {
+            try? data.write(to: bundle.appendingPathComponent("Info.plist"))
+        }
+        executable = bundle.appendingPathComponent("Host").path
+        hostedBundle = directory.appendingPathComponent("Data/Documents/Applications/Andarium.app").path
+    }
+
+    func remove() {
+        try? FileManager.default.removeItem(at: directory)
+    }
+}
+
+/// An ordinary install: the executable is inside the bundle it reports.
+private let installedPaths: (executable: String?, mainBundle: String?) = (
+    "/var/containers/Bundle/Application/9F1C2D3E-0001/Andarium.app/Andarium",
+    "/var/containers/Bundle/Application/9F1C2D3E-0001/Andarium.app"
+)
+
+/// The link Andarium makes for its process, in an ordinary install and where
+/// another application hosts it: which of the system's answers it asks for,
+/// and the identifier the call names.
+@MainActor
+struct StikDebugHostedLinkTests {
+    private let ordinaryURL =
+        "stikdebug://enable-jit?bundle-id=com.imxieyi.andarium&pid=4242&script-name=universal.js"
+
+    /// The URL of the call the link would make.
+    private func call(_ link: StikDebugLink) -> String? {
+        link.bundleIdentifier().flatMap {
+            StikDebugRequest.url(bundleIdentifier: $0, processIdentifier: link.processIdentifier())
+        }?.absoluteString
+    }
+
+    @Test func anInstalledApplicationAsksTheSystemAndNamesItsOwnIdentifier() {
+        for installed in [true, false] {
+            let stik = StikDebugStandIn()
+            stik.installed = installed
+            let link = stik.link(executablePath: installedPaths.executable, mainBundlePath: installedPaths.mainBundle)
+            #expect(link.canOpen() == installed)
+            #expect(stik.canOpenCalls == 1)
+            #expect(call(link) == ordinaryURL)
+        }
+    }
+
+    /// Where either path is not read the process is taken for an ordinary
+    /// install, which is what it was before the paths were read at all.
+    @Test func aProcessWhosePathsAreNotReadIsAnInstalledApplication() {
+        for paths: (executable: String?, mainBundle: String?) in [
+            (nil, installedPaths.mainBundle), (installedPaths.executable, nil), (nil, nil),
+            ("relative/Andarium", installedPaths.mainBundle),
+        ] {
+            let stik = StikDebugStandIn()
+            stik.installed = false
+            let link = stik.link(executablePath: paths.executable, mainBundlePath: paths.mainBundle)
+            #expect(!link.canOpen(), "\(paths)")
+            #expect(stik.canOpenCalls == 1, "\(paths)")
+            #expect(call(link) == ordinaryURL, "\(paths)")
+        }
+    }
+
+    @Test func aHostedProcessIsOfferedWithoutTheQueryAndNamesTheHostsIdentifier() {
+        let host = HostBundle(identifier: "com.example.host.TEAM1")
+        defer { host.remove() }
+        // The system answers no for the host's Info.plist, which declares no
+        // scheme: the answer is not asked for.
+        let stik = StikDebugStandIn()
+        stik.installed = false
+        let link = stik.link(executablePath: host.executable, mainBundlePath: host.hostedBundle)
+        #expect(link.canOpen())
+        #expect(stik.canOpenCalls == 0)
+        #expect(
+            call(link) == "stikdebug://enable-jit?bundle-id=com.example.host.TEAM1&pid=4242&script-name=universal.js")
+    }
+
+    @Test func aHostWhoseIdentifierCannotBeReadLeavesTheCallWithTheProcessesOwn() {
+        let withoutPlist = HostBundle(identifier: nil)
+        defer { withoutPlist.remove() }
+        let stik = StikDebugStandIn()
+        stik.installed = false
+        let link = stik.link(executablePath: withoutPlist.executable, mainBundlePath: withoutPlist.hostedBundle)
+        #expect(link.canOpen())
+        #expect(stik.canOpenCalls == 0)
+        #expect(call(link) == ordinaryURL)
+        // An executable that is in no application at all.
+        let bare = stik.link(
+            executablePath: withoutPlist.directory.appendingPathComponent("tool").path,
+            mainBundlePath: withoutPlist.hostedBundle)
+        #expect(bare.canOpen())
+        #expect(call(bare) == ordinaryURL)
+    }
+
+    @Test func aHostedProcessWithNoIdentifierOfItsOwnEitherMakesNoCall() {
+        let stik = StikDebugStandIn()
+        stik.bundleIdentifier = nil
+        let withoutPlist = HostBundle(identifier: nil)
+        defer { withoutPlist.remove() }
+        let link = stik.link(executablePath: withoutPlist.executable, mainBundlePath: withoutPlist.hostedBundle)
+        #expect(call(link) == nil)
+    }
+
+    /// The test application is an ordinary install of itself: the paths the
+    /// application reads from the system are the same bundle's.
+    @Test func thisProcessIsNotHosted() throws {
+        let executable = try #require(ProcessExecutable.path())
+        #expect(executable.hasPrefix("/"))
+        #expect(!HostedRun.isHosted(executablePath: executable, mainBundlePath: Bundle.main.bundlePath))
+        #expect(!HostedRun.current)
+    }
+}
+
 /// Every step of the call that the status holds as one value, and where Home
 /// offers it.
 struct StikDebugCallStatusTests {
@@ -1424,13 +1552,29 @@ private final class StikDebugStandIn {
                 self.canOpenCalls += 1
                 return self.installed
             },
-            open: { url in
-                self.opened.append(url)
-                if self.hangs { return await withCheckedContinuation { self.answering = $0 } }
-                return self.opens
-            },
+            open: { await self.open($0) },
             bundleIdentifier: { self.bundleIdentifier },
             processIdentifier: { self.processIdentifier })
+    }
+
+    /// The link `StikDebugLink.andariumLive` makes for a process whose executable and
+    /// main bundle are at these paths, over this stand-in for the system.
+    func link(executablePath: String?, mainBundlePath: String?) -> StikDebugLink {
+        .making(
+            executablePath: executablePath, mainBundlePath: mainBundlePath,
+            mainBundleIdentifier: { self.bundleIdentifier },
+            canOpenURL: { _ in
+                self.canOpenCalls += 1
+                return self.installed
+            },
+            open: { await self.open($0) },
+            processIdentifier: { self.processIdentifier })
+    }
+
+    private func open(_ url: URL) async -> Bool {
+        opened.append(url)
+        if hangs { return await withCheckedContinuation { answering = $0 } }
+        return opens
     }
 
     /// The answer of a call that was left hanging.
@@ -1470,9 +1614,12 @@ struct StikDebugCallModelTests {
     }
 
     /// A device model with a guest and nothing attached, Home showing, and
-    /// StikDebug installed unless told otherwise.
+    /// StikDebug installed unless told otherwise. With `paths` the link is the
+    /// one the application makes for a process whose executable and main bundle
+    /// are there (hosted or not); without them it is the plain stand-in.
     private func rig(
-        policy: JitLaunchPolicy = .automatic, available: Bool = true, installed: Bool = true, attached: Bool = false
+        policy: JitLaunchPolicy = .automatic, available: Bool = true, installed: Bool = true, attached: Bool = false,
+        paths: (executable: String?, mainBundle: String?)? = nil
     ) -> Rig {
         let system = SystemInfo(
             version: "17", release: "r2", kernel: "Linux 6.18", architecture: "arm64, 4 KiB pages",
@@ -1486,7 +1633,8 @@ struct StikDebugCallModelTests {
         model.jit = JitStatus(available: available, policy: policy)
         let stik = StikDebugStandIn()
         stik.installed = installed
-        model.stikDebug = stik.link
+        model.stikDebug =
+            paths.map { stik.link(executablePath: $0.executable, mainBundlePath: $0.mainBundle) } ?? stik.link
         let pacer = WaitPacer()
         model.jitWaitClock = { pacer.now }
         model.jitWaitSleep = { await pacer.sleep($0) }
@@ -1633,6 +1781,80 @@ struct StikDebugCallModelTests {
         #expect(
             r.stik.opened.map(\.absoluteString)
                 == ["stikdebug://enable-jit?bundle-id=com.imxieyi.andarium.ABCDE12345&pid=91&script-name=universal.js"])
+    }
+
+    // MARK: Hosted by another application
+
+    @Test func inAHostedProcessTheControlIsOfferedAndTheCallNamesTheHost() async {
+        let host = HostBundle(identifier: "com.example.host.TEAM1")
+        defer { host.remove() }
+        let r = rig(installed: false, paths: (host.executable, host.hostedBundle))
+        // Offered with the system's answer no, and that answer never asked for.
+        #expect(r.model.jitTurnOnOffered)
+        #expect(r.stik.canOpenCalls == 0)
+
+        r.pacer.atSleep = { count in if count == 3 { r.driver.debuggerAttached = true } }
+        r.driver.holdsJit = true
+        r.model.turnOnJit()
+        #expect(r.model.jitStatus.state == .waiting)
+        await r.model.waitForStikDebugCall()
+        #expect(
+            r.stik.opened.map(\.absoluteString)
+                == ["stikdebug://enable-jit?bundle-id=com.example.host.TEAM1&pid=4242&script-name=universal.js"])
+        #expect(r.model.jitStatus.state == .preparing)
+        await settle()
+        r.driver.releaseJit()
+        await r.model.waitForJit()
+        #expect(r.model.jitStatus.state == .active)
+        #expect(r.stik.canOpenCalls == 0)
+    }
+
+    /// The system does not open the call (StikDebug is not installed, or the
+    /// host cannot open it): the same words and the control again as for any
+    /// call that was not opened.
+    @Test func aHostedCallThatTheSystemDidNotOpenIsATimeoutAndOffersTheControlAgain() async {
+        let host = HostBundle(identifier: "com.example.host.TEAM1")
+        defer { host.remove() }
+        let r = rig(installed: false, paths: (host.executable, host.hostedBundle))
+        r.stik.opens = false
+        #expect(r.model.jitTurnOnOffered)
+        r.model.turnOnJit()
+        #expect(r.model.jitStatus.state == .waiting)
+        await r.model.waitForStikDebugCall()
+        #expect(r.stik.opened.count == 1)
+        #expect(r.pacer.waits.isEmpty)
+        #expect(r.model.jitStatus.state == .timedOut)
+        #expect(r.model.jitStatus.state.look.step == "StikDebug did not respond. Try again.")
+        #expect(r.model.jitTurnOnOffered)
+        // Looking again does not take the control away: the query is not asked.
+        r.model.applicationActive = false
+        r.model.applicationActive = true
+        #expect(r.model.jitStatus.state == .timedOut)
+        #expect(r.model.jitTurnOnOffered)
+        #expect(r.stik.canOpenCalls == 0)
+        await settle()
+        #expect(r.pacer.waits.isEmpty)
+    }
+
+    @Test func aHostWhoseIdentifierCannotBeReadIsCalledWithTheProcessesOwn() async {
+        let host = HostBundle(identifier: nil)
+        defer { host.remove() }
+        let r = rig(installed: false, paths: (host.executable, host.hostedBundle))
+        #expect(r.model.jitTurnOnOffered)
+        r.model.turnOnJit()
+        await r.model.waitForStikDebugCall()
+        #expect(r.stik.opened == [ordinaryURL])
+    }
+
+    /// An ordinary install behaves as it did: the query decides, call for call.
+    @Test func anInstalledProcessKeepsTheQueryAndTheOrdinaryCall() async {
+        await expectNoCall(rig(installed: false, paths: installedPaths), "in an installed process without StikDebug")
+        let r = rig(paths: installedPaths)
+        #expect(r.model.jitTurnOnOffered)
+        #expect(r.stik.canOpenCalls == 1)
+        r.model.turnOnJit()
+        await r.model.waitForStikDebugCall()
+        #expect(r.stik.opened == [ordinaryURL])
     }
 
     // MARK: Where it is not offered

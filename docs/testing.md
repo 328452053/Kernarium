@@ -97,6 +97,7 @@ test's header holds the mechanics.
 | `dependency-kosmickrisp-spirv-regeneration` | `cmake --preset macos-tooling -DUML_KOSMICKRISP_SPIRV_BUILD_HOST=<host>` | prebuilt KosmicKrisp SPIR-V against a rebuild on the pinned Debian host |
 | `apple-ios-mac-vk-gl-cts` | `macos-integration` with `UML_IOS_MAC_CTS_ROOTFS`, `_ROOTFS_RECEIPT` and `_CAMPAIGN` | CTS campaign in the unmodified iOS device build on an Apple silicon Mac |
 | `apple-ios-device-vk-cts` | `macos-integration` with `UML_IOS_DEVICE_VK_CTS_DEVICE` and `_CAMPAIGN` | Vulkan CTS campaign on a connected iOS device |
+| `andarium-simulator-vulkan` | `macos-integration` with `UML_ANDARIUM_SIMULATOR_VULKAN_DEVICE` | Android's Vulkan presentation on lavapipe in Andarium's iOS Simulator build |
 | `guest-v4l2-decode`, `-gpu` | `UML_V4L2_PROBE_BINARY` | the [Virtio video decoder](../darwin/device/video/README.md) |
 | `guest-v4l2-encode` | `UML_V4L2_ENCODE_PROBE_BINARY` | the Virtio video encoder |
 | `guest-v4l2-mmap-capture` | `UML_V4L2_MMAP_CAPTURE_PROBE_BINARY` | blob-backed capture buffer allocation on an idle guest |
@@ -186,9 +187,9 @@ Kernarium runtime presets target arm64 Linux, Android, and x86-64 userspace on
 iOS device (`kernarium-ios-device*`) and Simulator (`kernarium-ios-simulator*`).
 The x86-64 runtime presets require the `ios-x86` dependency prefix.
 `Kernarium/scripts/package-ios-frameworks.sh --sdk device|simulator` packages
-slices for Xcode. Deckarium uses `--runtimes x86_64`. Pass
-`EXCLUDED_ARCHS=x86_64` for generic Simulator destinations. KosmicKrisp is
-device-only (`Kernarium/scripts/embed-device-framework.sh`). Signing comes from the ignored
+slices for Xcode. Deckarium uses `--runtimes x86_64`. Pass `EXCLUDED_ARCHS=x86_64` for generic Simulator
+destinations. KosmicKrisp is device-only and Lavapipe Simulator-only
+(`Kernarium/scripts/embed-device-framework.sh`). Signing comes from the ignored
 `GuestHost/Config/Signing.local.xcconfig` ([setup](../GuestHost/README.md#signing));
 Simulator builds work unsigned without it. Apple builds validate the accepted
 kernel bundle's ABI, page profile, product family, and `6.18` series without
@@ -388,11 +389,13 @@ cannot hold has focused tests whose headers say what they check
 - **Ahead-of-time code.** `arm64-aot-differential` and `arm64-aot-reporter`
   register only when configured with `UML_AOT_IMAGE`, `UML_AOT_FSCK_EROFS`, and
   `UML_AOT_DIAGNOSTICS`, which no checked-in preset sets (a local user preset
-  does); an ordinary `check-unit` does not test AOT differential execution. Opt-in `aot-guest-workloads` and
+  does); an ordinary `check-unit` does not test AOT differential execution.
+  Opt-in `aot-guest-workloads` and
   `aot-guest-workloads-jit` (`tests/integration/aot/run_aot_guest.py`) compare
   an Android guest with `DARWIN_UML_AOT=0` vs `1` across covered library
-  families, faults/patching, protobuf tombstones/debugger rows
-  (`debug_rows.py`), and multi-process sharing (`share_rows.py`). Execution
+  families, faults/patching, protobuf tombstones/debugger rows, multi-process
+  sharing, and VP9 and AV1 software decode. The rows register for an image
+  build or with an artifact and `UML_AOT_GUEST_RELEASE`. Execution
   evidence and exact page-mapping audits require a diagnostics build; product
   builds check `vmmap` text residency only, and packaging/unit audits
   (`arm64-aot-runtime-product`, `memory-product-carries-no-count-audit`,
@@ -406,6 +409,7 @@ cannot hold has focused tests whose headers say what they check
   interrupt), `arm64-instruction-corpus-invalid-encoding` (`-llvm` opt-in), the
   AArch32 corpus/decoder/semantics suites, and `guest-aarch32-engine-gadgets` /
   `-jit` gate instruction and engine contracts.
+  `arm64-instruction-corpus-bc-cond` checks the generated BC.cond record.
 - **Architecture archive freshness.** Configure with
   `-DUML_A64_ARCHITECTURE_ARCHIVE=<archive>` for
   `arm64-instruction-oracle-freshness` and `arm64-sme-encoding-table-freshness`,
@@ -437,9 +441,11 @@ Build-side contracts (`lineage24-*`, `android-partition-boot-selection`,
 Qualify a release candidate on its image across every engine that runs Android
 (Mac gadgets and JIT, iPad gadgets). A `SIGILL` anywhere is a blocker.
 
-- **Boot.** `boot_completed` with 64-bit and 32-bit ABI lists, secondary zygote
-  running without restarts, SELinux enforcing with no 32-bit denials, and no
-  package compiled on first boot.
+- **Boot.** `boot_completed` with 64-bit and 32-bit ABI lists, the secondary
+  zygote started once a 32-bit package exists (none runs at a boot without one;
+  `android-boot-home` installs one after the boot) and then running without
+  restarts, SELinux enforcing with no 32-bit denials, and no package compiled on
+  first boot.
 - **Applications.** 32-bit (`armeabi`-only, `armeabi-v7a`-only, dual-ABI with
   `--abi armeabi-v7a`) and Java-only apps select the expected ABI, draw via
   GLES/Vulkan, and leave no tombstone; a deliberate `SIGSEGV` produces a

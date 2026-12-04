@@ -28,6 +28,7 @@ import asm as A  # noqa: E402
 import elf64  # noqa: E402
 import fixture  # noqa: E402
 import rewrite  # noqa: E402
+from test_aot_i8mm import I8MMTests as I8MMTests  # noqa: E402
 
 # The release the blobs are built for: the header carries both digests.
 RELEASE = {"manifest_sha256": "ab" * 32, "system_sha256": "cd" * 32}
@@ -167,6 +168,19 @@ def unit_words(library: "rewrite.Library") -> list[int]:
 
 NOP = 0xd503201f
 RET = 0xd65f03c0
+
+
+class ConsistentBranchTests(unittest.TestCase):
+    def test_hint_preserves_branch_target_budget_and_emitted_code(self) -> None:
+        for cond, target in [(0, 0x1010), (1, 0x1004), (15, 0x1008)]:
+            with self.subTest(cond=cond, target=target):
+                word = fixture.b_cond(cond, 0x1008, target)
+                plain = library_of([NOP, NOP, word, NOP, RET], [(0, 20)])
+                hinted = library_of([NOP, NOP, word | 0x10, NOP, RET], [(0, 20)])
+                self.assertIn(target, hinted.branch_targets)
+                self.assertEqual(hinted.charge, plain.charge)
+                self.assertEqual(unit_words(hinted), unit_words(plain))
+                self.assertEqual(hinted.stats.kinds["bcond"], 1)
 
 
 class AssemblerFarBranchTests(unittest.TestCase):
@@ -443,6 +457,53 @@ class DotProductTests(unittest.TestCase):
                 unit_words(library)
                 self.assertEqual([offset for offset, _ in library.step_list],
                                  [0x1000])
+
+
+class Sha512Tests(unittest.TestCase):
+    def test_sha512_is_copied_and_only_sha512_is_removed_from_steps(
+            self) -> None:
+        forms = [
+            (0xce628020, "SHA512H", "cryptosha512_3"),
+            (0xce658483, "SHA512H2", "cryptosha512_3"),
+            (0xcec080e6, "SHA512SU0", "cryptosha512_2"),
+            (0xce6a8928, "SHA512SU1", "cryptosha512_3"),
+        ]
+        decoder = a64decode.Decoder()
+        for word, mnemonic, cls in forms:
+            with self.subTest(mnemonic):
+                encoding = decoder.decode(word)
+                self.assertEqual(encoding.mnemonic, mnemonic)
+                self.assertEqual(encoding.decode_class, cls)
+                self.assertEqual(encoding.feature, "FEAT_SHA512")
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "libaotfixture.so"
+            path.write_bytes(fixture.build())
+            unit = rewrite.build_unit((0, "/aot-test/libaotfixture.so",
+                                       str(path), False))
+        built = struct.unpack(f"<{len(unit['unit']) // 4}I", unit["unit"])
+        for word, _, _ in forms:
+            self.assertIn(word, built)
+        _, manifest = rewrite.build_blob(
+            [unit], rewrite.read_layout(rewrite.LAYOUT_HEADER),
+            "sha512-fixture", False, **RELEASE)
+        causes = manifest["libraries"][0]["steps_by_cause"]
+        self.assertFalse(any(cause.endswith(":FEAT_SHA512")
+                             for cause in causes), causes)
+
+    def test_other_features_in_the_same_classes_still_step(self) -> None:
+        # SM4E shares the two-register class. SM3PARTW1 and RAX1 share
+        # the three-register class.
+        words = [0xcec08420, 0xce62c020, 0xce608c00]
+        library = library_of([*words, RET], [(0, 16)])
+        built = unit_words(library)
+        self.assertEqual(library.step_list, [
+            (0x1000, "cryptosha512_2:SM4E:FEAT_SM4"),
+            (0x1004, "cryptosha512_3:SM3PARTW1:FEAT_SM3"),
+            (0x1008, "cryptosha512_3:RAX1:FEAT_SHA3"),
+        ])
+        for word in words:
+            self.assertNotIn(word, built)
 
 
 class ReservedWordTests(unittest.TestCase):
@@ -970,6 +1031,105 @@ class FixtureTests(unittest.TestCase):
                        fixture.SYMBOL_ONLY + 4 * len(fixture.SYMBOL_CODE)),
                       functions)
 
+    def test_unsized_starts_have_evidence(self) -> None:
+        old = {at for f in self.elf.functions() for at in range(f.start, f.end, 4)}
+        for start in (fixture.COVER_EXPORTED, fixture.COVER_CFI,
+                      fixture.COVER_DIRECT):
+            self.assertNotIn(start, old)
+            self.assertIn(start, self.library.covered)
+            self.assertIn(start + 4, self.library.covered)
+
+    def test_unsized_text_exclusions_are_reported(self) -> None:
+        with tempfile.TemporaryDirectory() as scratch:
+            path = pathlib.Path(scratch) / "fixture.so"
+            path.write_bytes(self.elf.data)
+            unit = rewrite.build_unit((0, "/test/fixture.so", str(path), False))
+            _, manifest = rewrite.build_blob(
+                [unit], self.library.layout, "fixture", False,
+                manifest_sha256="00" * 32, system_sha256="00" * 32)
+        coverage = manifest["libraries"][0]["text_coverage"]
+        for at, reason in ((fixture.COVER_TABLE, "data"),
+                           (fixture.COVER_TABLE + 4, "data"),
+                           (fixture.COVER_LITERAL, "data"),
+                           (fixture.COVER_UNKNOWN, "unclassified-instruction"),
+                           (fixture.COVER_UNDEFINED, "unclassified-instruction")):
+            self.assertNotIn(at, self.library.covered)
+            self.assertEqual([row["reason"] for row in coverage["omitted"]
+                              if row["start"] <= at < row["end"]], [reason])
+        self.assertNotIn(fixture.COVER_UNDEFINED + 4, self.library.covered)
+        self.assertNotIn(fixture.COVER_INDIRECT, self.library.covered)
+        self.assertGreater(coverage["omitted_totals"]["no-proven-entry"]["count"], 0)
+        self.assertTrue(all(row["end"] - row["start"] >= 64
+                            for row in coverage["omitted"]
+                            if row["reason"] == "no-proven-entry"))
+        baseline = sum(f.end - f.start for f in self.elf.functions())
+        self.assertEqual(coverage["baseline_bytes"], baseline)
+        self.assertEqual(coverage["added_bytes"],
+                         4 * len(self.library.covered) - baseline)
+
+    def rewrite_words(self, offset: int, *words: int):
+        image = bytearray(self.elf.data)
+        struct.pack_into(f"<{len(words)}I", image, offset, *words)
+        return rewrite.Library(0, "/test/fixture.so", elf64.Elf(image),
+                               a64decode.Decoder(), self.library.layout)
+
+    def test_uncovered_cfi_stub_requires_the_verified_pattern(self) -> None:
+        self.assertFalse(any(f.start <= fixture.COVER_STUB < f.end
+                             for f in self.elf.functions()))
+        self.assertIn(fixture.COVER_CFI, self.library.covered)
+        changed = self.rewrite_words(fixture.COVER_STUB, NOP)
+        self.assertNotIn(fixture.COVER_CFI, changed.covered)
+
+    def test_literal_branch_has_no_entry_and_does_not_seed_its_target(self) -> None:
+        unit = self.library.build(
+            [1] * ((self.library.table_end - self.library.table_base) // 4096))
+        for at in (fixture.COVER_LITERAL_BRANCH, fixture.COVER_LITERAL_TARGET):
+            number = (at - self.library.table_base) // 4
+            group, index = divmod(number, rewrite.GROUP_WORDS)
+            self.assertEqual(unit["unit"][unit["table_at"] +
+                             group * rewrite.GROUP_RECORD + index], 0)
+
+    def test_sized_function_does_not_extend_by_fallthrough(self) -> None:
+        self.assertIn(fixture.COVER_END, self.library.covered)
+        self.assertNotIn(fixture.COVER_END + 4, self.library.covered)
+
+    def test_late_literal_conflict_discards_inferred_entries(self) -> None:
+        elf = elf64.Elf(fixture.build(coverage_conflict=True))
+        library = rewrite.Library(0, "/test/fixture.so", elf,
+                                  a64decode.Decoder(), self.library.layout)
+        self.assertEqual(library.text_coverage["added_bytes"], 0)
+        self.assertIn("conflicting-literal-reachability",
+                      library.text_coverage["omitted_totals"])
+
+    def test_constant_conditions_follow_only_the_possible_successor(self) -> None:
+        at = fixture.COVER_LITERAL_ENTRY
+        target = at + 8
+        tbranch = 0x3600001f | (((target - at) // 4) << 5)
+        for word, taken, fall in (
+                (fixture.b_cond(14, at, target), True, False),
+                (fixture.b_cond(15, at, target), True, False),
+                (fixture.cbz(31, at, target), True, False),
+                (fixture.cbz(31, at, target) | 1 << 24, False, True),
+                (tbranch, True, False), (tbranch | 1 << 24, False, True),
+                (fixture.b_cond(0, at, target), True, True)):
+            with self.subTest(word=hex(word)):
+                changed = self.rewrite_words(at, word, fixture.RET, fixture.RET)
+                self.assertEqual(at + 4 in changed.covered, fall)
+                self.assertEqual(target in changed.covered, taken)
+
+    def test_reserved_words_never_seed_the_following_word(self) -> None:
+        at = fixture.COVER_LITERAL_ENTRY
+        for word in (0x9b400000, 0x0c400c00):
+            with self.subTest(word=hex(word)):
+                changed = self.rewrite_words(at, word, fixture.RET)
+                self.assertNotIn(at, changed.covered)
+                self.assertNotIn(at + 4, changed.covered)
+
+    def test_symbols_require_text_membership_and_objects_win_over_aliases(self) -> None:
+        self.assertNotIn(fixture.COVER_FOREIGN, self.library.covered)
+        self.assertNotIn(fixture.COVER_OBJECT, self.library.covered)
+        self.assertNotIn(fixture.COVER_TABLE + 4, self.library.covered)
+
     def test_symbols_that_name_no_range_or_one_already_given_add_nothing(
             self) -> None:
         functions = [(f.start, f.end) for f in self.elf.functions()]
@@ -1276,7 +1436,7 @@ class EntryTableTests(unittest.TestCase):
         self.assertEqual(census["table"], unit["table_region"])
         blob, manifest = rewrite.build_blob(
             [unit], self.layout, "entry-table-row", False, **RELEASE)
-        self.assertEqual(blob[:8], b"UMLAOT19")
+        self.assertEqual(blob[:8], b"UMLAOT20")
         self.assertEqual(struct.unpack_from("<I", blob, 8)[0],
                          rewrite.BLOB_VERSION)
         self.assertEqual(struct.unpack_from("<I", blob, 36)[0], 0)

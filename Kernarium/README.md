@@ -3,7 +3,7 @@
 Kernarium is the iOS application that runs one Linux or Android guest on the
 Darwin runtime. It targets iOS devices (also running on Apple silicon Macs in
 Designed for iPad mode from macOS 27.0 via `LSMinimumSystemVersion`) and the
-iOS Simulator, where the guest renders on the CPU for UI tests
+iOS Simulator, where the guest renders on the CPU, GL and Vulkan, for UI tests
 ([`graphics.md`](../docs/graphics.md#ios-simulator-software-renderer)). Build,
 launch, and test entry points are in
 [`testing.md`](../docs/testing.md#apple-builds-and-kernarium).
@@ -23,7 +23,7 @@ Kernarium embeds `6.18`-series 4 KiB-page runtime frameworks for Linux
 (`KRuntime_6_18_4K`) and Android (`KRuntime_Android_6_18_4K`), linking none at
 launch and loading exactly one for the process lifetime. A third,
 `KRuntime_X86_64_6_18_4K` (guest flavour `KERNARIUM_RUNTIME_GUEST_LINUX_X86_64`,
-runtime API 58), is the x86_64 kernel slice for an application that runs x86-64
+runtime API 59), is the x86_64 kernel slice for an application that runs x86-64
 userspace; Kernarium and Andarium do not embed it. It boots as the Linux runtime
 does, from the x86_64 boot base and an image of x86-64 userspace, or by the
 [image boot](#image-boot); it has the hardware keyboard, mouse and pointer; and
@@ -112,7 +112,7 @@ request of two, of none, or of a shape the loaded runtime does not boot fails
 the run with a line that says which: the Linux shape above (`rootfs_path`,
 `overlay_path`), the Android shape (`android_release_path`,
 `android_data_disk_path`), and the image shape (`image_path`, `image_init`,
-`data_disk_path`, `data_gib`, `seed_path`; runtime API 59), which either Linux
+`data_disk_path`, `data_gib`, `seed_path`; runtime API 60), which either Linux
 runtime boots. An image boot is for an image that brings its own init and its
 own persistent storage: the guest has no boot ramdisk and no overlay of the
 runtime's, its kernel mounts the EROFS image read-only as the root and runs
@@ -184,6 +184,10 @@ Kernarium attaches:
 
 - absolute touchscreen (0–32767 mapped to the guest's visible rectangle) and
   side-key evdev keyboard (Linux key codes 1–127 plus Back/Home);
+- on iPads (not the iPad app on a Mac or a Vision Pro), a stylus fed by the
+  Apple Pencil (`send_stylus`, runtime API 58;
+  [`darwin/device/input`](../darwin/device/input/README.md#stylus)), for
+  Android and Linux guests alike;
 - Virtio-Sound playback and capture (silent unless Microphone is enabled);
 - Android-only Virtio battery reflecting host battery;
 - SLiRP networking from the verified iOS prefix, recording DNS/DHCP/TCP counts
@@ -311,6 +315,10 @@ Xcode or `scripts/run-ios-simulator-tests.sh`
 ([`docs/testing.md`](../docs/testing.md#apple-builds-and-kernarium)).
 
 ## Scripts
+
+The iPad automation watch gives a pending runner relaunch time to report its
+outcome and keeps the host if its heartbeat resumes. Its status reports the
+automation host's thermal state when the heartbeat supplies it.
 
 Script options live in each script's `--help` or header. Two non-obvious rules:
 `package-ios-frameworks.sh` overwrites one shared output directory, so re-run

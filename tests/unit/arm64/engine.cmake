@@ -172,6 +172,22 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
         COMMAND uml_arm64_instruction_corpus_jit_v2_tests
             ${UML_ARM64_INSTRUCTION_CORPUS} --engine jit-v2
             --force-legacy-v2 --max-failures 3)
+    # The lane again with a reservation held on another virtual CPU, so that
+    # a unit with stores runs as the v2 tracked unit: its outcomes must equal
+    # the gadget and legacy lanes, and the runner fails if no tracked unit was
+    # entered.
+    uml_add_unit_test(NAME arm64-instruction-corpus-jit-v2-tracked
+        COMMAND uml_arm64_instruction_corpus_jit_v2_tests
+            ${UML_ARM64_INSTRUCTION_CORPUS} --engine jit-v2
+            --hold-reservation)
+    # Give MOPS copy cases synthetic monitors that collide with their stores
+    # at the slot's live version. Lane entry must step the slot past them.
+    # JIT copies must then advance the slot while preserving the stale monitor.
+    uml_add_unit_test(NAME arm64-instruction-corpus-jit-v2-monitor-in-step
+        COMMAND uml_arm64_instruction_corpus_jit_v2_tests
+            ${UML_ARM64_INSTRUCTION_CORPUS} --engine jit-v2
+            --hold-reservation --monitor-in-step
+            --record arm64-base-mops-copy)
 
     # A store-exclusive may fail without cause (a host interrupt ends the
     # monitor the engines use), and a corpus case that discards the status
@@ -322,6 +338,20 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
     uml_add_arm64_unit_test(jit_debugger_request NAME arm64-jit-debugger-request
         WITHOUT_HARNESS
         OBJECTS $<TARGET_OBJECTS:uml_cpu_executable_memory_region_test>)
+    # A preparation whose check faults leaves every thread's signal mask as it
+    # was, and a fault that is not the stub's own (on another thread, or on the
+    # checking thread before the stub runs) is not the check's. Each runs in
+    # its own process: a preparation spends the region, and the check's
+    # handlers stay in until it ends.
+    uml_add_arm64_unit_test(jit_debugger_fault_mask
+        NAME arm64-jit-debugger-fault-mask WITHOUT_HARNESS
+        OBJECTS $<TARGET_OBJECTS:uml_cpu_executable_memory_region_test>)
+    uml_add_arm64_unit_test(jit_debugger_fault_thread
+        NAME arm64-jit-debugger-fault-thread WITHOUT_HARNESS
+        OBJECTS $<TARGET_OBJECTS:uml_cpu_executable_memory_region_test>)
+    uml_add_arm64_unit_test(jit_debugger_fault_early
+        NAME arm64-jit-debugger-fault-early WITHOUT_HARNESS
+        OBJECTS $<TARGET_OBJECTS:uml_cpu_executable_memory_region_test>)
     # The size of that region from the JIT cache's geometry, and the
     # preparation seam on a host without the route.
     uml_add_arm64_unit_test(jit_memory_preparation
@@ -391,7 +421,8 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
             v2_cold
             v2_unfused
             v2_integer
-            v2_mops)
+            v2_mops
+            v2_tracked)
         set(_jit_test_objects ${UML_ARM64_RUNTIME_TEST_OBJECTS})
         if(JIT_TEST STREQUAL "cache_validation" OR
            JIT_TEST STREQUAL "a64_indirect_targets" OR
@@ -679,6 +710,12 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
         uml_add_unit_test(NAME arm64-aot-jit-exclusive
             COMMAND uml_arm64_aot_differential_tests --executor jit
                 --rows an_unfused_reservation,a_reservation_and_a_long_copy,a_cut_sequence,atomics_are_shared)
+        uml_add_unit_test(NAME arm64-aot-i8mm
+            COMMAND uml_arm64_aot_differential_tests
+                --rows i8mm_fixture_is_native,i8mm_runs_without_steps,i8mm_incomplete_trace_is_refused)
+        uml_add_unit_test(NAME arm64-aot-i8mm-jit
+            COMMAND uml_arm64_aot_differential_tests --executor jit
+                --rows i8mm_fixture_is_native,i8mm_runs_without_steps,i8mm_incomplete_trace_is_refused)
         # The diagnostics runtime's reporter thread, and a process that ends
         # through exit() while it runs.
         uml_add_arm64_unit_test(aot_reporter WITHOUT_HARNESS
@@ -689,6 +726,8 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
         get_property(_uml_aot_functions GLOBAL PROPERTY UML_AOT_FUNCTIONS)
         get_property(_uml_aot_sites GLOBAL PROPERTY UML_AOT_SITES)
         get_property(_uml_aot_steps GLOBAL PROPERTY UML_AOT_STEPS)
+        get_property(_uml_aot_i8mm_sites GLOBAL PROPERTY UML_AOT_I8MM_SITES)
+        get_property(_uml_aot_i8mm_excluded GLOBAL PROPERTY UML_AOT_I8MM_EXCLUDED)
         # The JIT host's row that fails every allocation of a call in turn.
         target_link_libraries(uml_arm64_aot_differential_tests PRIVATE
             uml_test_allocation_failure)
@@ -703,7 +742,9 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
             AOT_TEST_LIBRARIES="${_uml_aot_libraries}"
             AOT_TEST_FUNCTIONS="${_uml_aot_functions}"
             AOT_TEST_SITES="${_uml_aot_sites}"
-            AOT_TEST_STEPS="${_uml_aot_steps}")
+            AOT_TEST_STEPS="${_uml_aot_steps}"
+            AOT_TEST_I8MM_SITES="${_uml_aot_i8mm_sites}"
+            AOT_TEST_I8MM_EXCLUDED="${_uml_aot_i8mm_excluded}")
     endif()
     # The AArch32 gadget tests read the library-exit counters, which only the
     # semantic library's counting variant has.
@@ -768,6 +809,22 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
         UML_GADGET_SWEEP_STRESS=1)
     target_link_libraries(uml_arm64_gadget_shared_bound_tests PRIVATE
         uml_test_allocation_failure)
+
+    uml_add_arm64_unit_test(gadget_retirement WITHOUT_HARNESS
+        OBJECTS ${UML_ARM64_GADGET_STRESS_TEST_OBJECTS}
+        LABELS tsan TIMEOUT 60)
+    target_compile_definitions(uml_arm64_gadget_retirement_tests PRIVATE
+        UML_GADGET_SWEEP_STRESS=1
+        UML_GADGET_RESIDENT_GENERATIONS=${UML_GADGET_RESIDENT_GENERATIONS})
+    uml_add_unit_test(NAME arm64-gadget-retirement-locks
+        COMMAND uml_arm64_gadget_retirement_tests locks
+        LABELS tsan TIMEOUT 60)
+
+    foreach(SHAPE IN ITEMS overflow sparse duplicate)
+        uml_add_unit_test(NAME arm64-gadget-retirement-${SHAPE}
+            COMMAND uml_arm64_gadget_retirement_tests ${SHAPE}
+            LABELS tsan TIMEOUT 60)
+    endforeach()
 
     # Executors let go of the spaces of generations the MMU destroyed.
     uml_add_arm64_unit_test(gadget_dead_space WITHOUT_HARNESS

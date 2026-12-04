@@ -59,6 +59,29 @@
         }
       }
     },
+    "A file of the virtual machine was not removed." : {
+      "comment" : "Text of a refused removal of a file of the virtual machine: a programming error, never expected to be shown.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仮想マシンのファイルが削除されませんでした。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "虚拟机的一个文件未被移除。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "虛擬機器的一個檔案未被移除。"
+          }
+        }
+      }
+    },
     "Above %@, games may run out of graphics memory." : {
       "localizations" : {
         "ja" : {
@@ -628,6 +651,29 @@
         }
       }
     },
+    "Erase Virtual Machine" : {
+      "comment" : "Destructive button of that alert: it erases the virtual machine.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仮想マシンを消去"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "抹掉虚拟机"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "清除虛擬機器"
+          }
+        }
+      }
+    },
     "Found in Settings while the virtual machine runs" : {
       "comment" : "Where a feature is found: in the Settings sheet that opens while the virtual machine runs.",
       "localizations" : {
@@ -1018,6 +1064,29 @@
         }
       }
     },
+    "Not Now" : {
+      "comment" : "Button that closes the alert and changes nothing.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "今はしない"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "以后"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "稍後再說"
+          }
+        }
+      }
+    },
     "Opens the sideloading notes on GitHub." : {
       "comment" : "The VoiceOver hint of the How to fix button.",
       "localizations" : {
@@ -1060,6 +1129,52 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "部分內容可能被螢幕圓角或底部橫條遮住。請重新啟動Android後再試一次。"
+          }
+        }
+      }
+    },
+    "Repair" : {
+      "comment" : "Button of that alert: it keeps the data and writes new settings.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "修復"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "修复"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "修復"
+          }
+        }
+      }
+    },
+    "Repairing virtual machine" : {
+      "comment" : "Title of the busy overlay while Repair writes new settings.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仮想マシンを修復中"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在修复虚拟机"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在修復虛擬機器"
           }
         }
       }
@@ -1138,6 +1253,29 @@
         }
       }
     },
+    "The virtual machine could not be repaired" : {
+      "comment" : "Title of the alert when Repair fails.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仮想マシンを修復できませんでした"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法修复虚拟机"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法修復虛擬機器"
+          }
+        }
+      }
+    },
     "the virtual machine kept restarting" : {
       "comment" : "A clause of the line the end screen offers to copy, after \"Virtual machine ended:\".",
       "localizations" : {
@@ -1180,6 +1318,75 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "虛擬機器需要Metal 4，而此%@不支援。"
+          }
+        }
+      }
+    },
+    "The virtual machine's data is here, but its settings are missing. Repair keeps the data and writes new settings." : {
+      "comment" : "Body of that alert. Repair is the name of its first button.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仮想マシンのデータは残っていますが、設定が見つかりません。“修復”でデータを保持したまま新しい設定を書き込みます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "虚拟机的数据仍在，但缺少设置。“修复”会保留数据并写入新设置。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "虛擬機器的資料仍在，但缺少設定。「修復」會保留資料並寫入新設定。"
+          }
+        }
+      }
+    },
+    "The virtual machine's files can't be read as they are, so new settings were not written. Nothing was changed." : {
+      "comment" : "Body of the alert when Repair cannot read the virtual machine's files as they are. Nothing was changed.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仮想マシンのファイルはそのままでは読み取れないため、新しい設定は書き込まれませんでした。何も変更されていません。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法按现状读取虚拟机的文件，因此未写入新设置。未作任何更改。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法依現狀讀取虛擬機器的檔案，因此未寫入新設定。未進行任何變更。"
+          }
+        }
+      }
+    },
+    "The virtual machine's folder can't be read right now. Nothing was changed." : {
+      "comment" : "Body of that alert. Nothing was changed.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "現在、仮想マシンのフォルダを読み取れません。何も変更されていません。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "目前无法读取虚拟机的文件夹。未作任何更改。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "目前無法讀取虛擬機器的檔案夾。未進行任何變更。"
           }
         }
       }
@@ -1456,6 +1663,75 @@
         }
       }
     },
+    "This virtual machine was made by an earlier version and can't be started by this one. Erase it to set up a new one, or copy it off first with the Files app." : {
+      "comment" : "Body of that alert. Files is the name of Apple's app; it is how the person copies the virtual machine out.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この仮想マシンは以前のバージョンで作成されたため、このバージョンでは起動できません。消去して新しく設定するか、先に“ファイル”アプリで別の場所にコピーしてください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此虚拟机由较早版本创建，此版本无法启动。请将其抹掉以设置新虚拟机，或先使用“文件”App拷贝到其他位置。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此虛擬機器由較早版本建立，此版本無法啟動。請將其清除以設定新虛擬機器，或先使用「檔案」App拷貝到其他位置。"
+          }
+        }
+      }
+    },
+    "This virtual machine's settings are already here." : {
+      "comment" : "Body of the alert when Repair finds the settings already there.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この仮想マシンの設定はすでにあります。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此虚拟机的设置已存在。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此虛擬機器的設定已存在。"
+          }
+        }
+      }
+    },
+    "Try Again" : {
+      "comment" : "Button of that alert: it reads the folder again.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "再試行"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重试"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "再試一次"
+          }
+        }
+      }
+    },
     "Virtual machine ended: %@" : {
       "comment" : "The line of the report the end screen offers to copy that says why the run ended. %@ is a clause such as \"it was stopped from the boot screen\".",
       "localizations" : {
@@ -1502,6 +1778,52 @@
         }
       }
     },
+    "Virtual Machine Folder Unreadable" : {
+      "comment" : "Title of the alert at Set Up when the virtual machine's folder cannot be read.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仮想マシンのフォルダを読み取れません"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法读取虚拟机文件夹"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法讀取虛擬機器檔案夾"
+          }
+        }
+      }
+    },
+    "Virtual Machine from an Earlier Version" : {
+      "comment" : "Title of the alert at Set Up when the folder holds a virtual machine made by the first release.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "以前のバージョンの仮想マシン"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "较早版本的虚拟机"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "較早版本的虛擬機器"
+          }
+        }
+      }
+    },
     "Virtual machine memory is high" : {
       "localizations" : {
         "ja" : {
@@ -1520,6 +1842,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "虛擬機器記憶體偏高"
+          }
+        }
+      }
+    },
+    "Virtual Machine Settings Missing" : {
+      "comment" : "Title of the alert at Set Up when the virtual machine's data is in its folder and its settings are missing.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仮想マシンの設定が見つかりません"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "虚拟机设置缺失"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "虛擬機器設定缺失"
           }
         }
       }
@@ -1565,6 +1910,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "VRAM是繪圖記憶體，與虛擬機器的RAM各自獨立。"
+          }
+        }
+      }
+    },
+    "Writing new settings for the virtual machine's data." : {
+      "comment" : "Detail line of the busy overlay while Repair writes new settings.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仮想マシンのデータ用に新しい設定を書き込んでいます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在为虚拟机的数据写入新设置。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在為虛擬機器的資料寫入新設定。"
           }
         }
       }

@@ -254,8 +254,8 @@ struct Decoded final {
 		return Decoded{(word & 0x8000'0000U) != 0 ? Kind::branch_link
 							  : Kind::branch,
 			       {}};
-	/* B.cond; BC.cond (bit 4) is FEAT_HBC. */
-	if ((word & 0xff00'0010U) == 0x5400'0000U)
+	/* B.cond and BC.cond have the same condition and target. */
+	if ((word & 0xff00'0000U) == 0x5400'0000U)
 		return Decoded{Kind::branch_conditional, {}};
 	/* CBZ, CBNZ. */
 	if ((word & 0x7e00'0000U) == 0x3400'0000U)
@@ -325,7 +325,7 @@ struct Decoded final {
  * ends after it as it does after B. */
 [[nodiscard]] constexpr bool always_taken(std::uint32_t word) noexcept
 {
-	return (word & 0xff00'0010U) == 0x5400'0000U && (word & 14U) == 14U;
+	return (word & 0xff00'0000U) == 0x5400'0000U && (word & 14U) == 14U;
 }
 
 /* The conditional branches a unit takes: the unit ends after the last, so
@@ -549,7 +549,7 @@ void lower_branch(UnitBuilder &unit, std::uint32_t word, const Decoded &decoded,
 	std::uint32_t word, std::uint32_t index) noexcept
 {
 	std::int64_t displacement;
-	if ((word & 0xff00'0010U) == 0x5400'0000U ||
+	if ((word & 0xff00'0000U) == 0x5400'0000U ||
 	    (word & 0x7e00'0000U) == 0x3400'0000U)
 		displacement = detail::sign_extend((word >> 5) & 0x7ffffU, 19);
 	else if ((word & 0x7e00'0000U) == 0x3600'0000U)
@@ -594,7 +594,10 @@ void lower_conditional(UnitBuilder &unit, std::uint32_t word,
 			kind = FixupKind::test14;
 		}
 	}
-	if (const auto back = back_target(word, index)) {
+	/* An unlinked unit has no back-edge: a branch to an instruction of the
+	 * unit leaves for it, as any other taken branch. */
+	if (const auto back = unit.unlinked() ? std::nullopt
+					       : back_target(word, index)) {
 		/* The branch that takes the other side: B.cond with the opposite
 		 * condition, CBZ and CBNZ, TBZ and TBNZ differ in one bit. */
 		const auto inverse = decoded.kind == Kind::branch_conditional
@@ -675,10 +678,11 @@ bool is_conditional_branch(std::uint32_t word) noexcept
 	return decoded && is_conditional(decoded->kind);
 }
 
-std::size_t unit_length(std::span<const std::uint32_t> words) noexcept
+std::size_t unit_length(std::span<const std::uint32_t> words,
+			bool tracked) noexcept
 {
 	/* A load-exclusive that begins an exclusive run is the unit of the run. */
-	if (const auto run = decode_exclusive_run(words))
+	if (const auto run = decode_exclusive_run(words, tracked))
 		return run->length;
 	std::size_t length = 0;
 	std::size_t conditionals = 0;
@@ -730,13 +734,13 @@ void lower_unit(UnitBuilder &unit,
 	 * that may need it. */
 	if (std::any_of(words.begin(), words.end(), may_need_fp))
 		unit.reserve_entry_test();
-	if (const auto run = decode_exclusive_run(words);
+	if (const auto run = decode_exclusive_run(words, unit.tracking());
 	    run && run->length == words.size()) {
 		lower_exclusive_run(unit, words, *run);
 		unit.finish();
 		return;
 	}
-	const auto targets = back_edge_targets(words);
+	const auto targets = unit.unlinked() ? 0 : back_edge_targets(words);
 	bool ended = false;
 	/* The runs whose span may cross a page end, lowered after the last word. */
 	std::array<RunStraddle, maximum_unit_instructions / 2> straddles;
@@ -775,8 +779,13 @@ void lower_unit(UnitBuilder &unit,
 						  static_cast<std::uint32_t>(index + available)};
 				++available;
 			}
+			/* A tracked unit records each store at its own instruction's
+			 * index, which a run of stores behind one probe does not. */
 			const auto shared =
-				run_length(std::span<const RunMember>{run.data(), available});
+				unit.tracking() && !run[0].form.load
+					? std::size_t{1}
+					: run_length(std::span<const RunMember>{run.data(),
+										available});
 			if (shared >= 2) {
 				if (const auto straddle = lower_run(
 					    unit, std::span<const RunMember>{run.data(), shared}))
@@ -831,7 +840,8 @@ void lower_unit(UnitBuilder &unit,
 			lower_conditional(unit, words[index], *decoded, index, last);
 			/* The last conditional of a unit that is no back-edge has
 			 * left on both sides already. */
-			ended = last && !back_target(words[index], index);
+			ended = last && (unit.unlinked() ||
+					 !back_target(words[index], index));
 			break;
 		default:
 			lower_branch(unit, words[index], *decoded, index);

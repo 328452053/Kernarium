@@ -1,16 +1,22 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 
 function(uml_configure_gpu_component target)
+    cmake_parse_arguments(PARSE_ARGV 1 _gpu_component "" "SOFTWARE_RENDERER" "")
+    if(NOT DEFINED _gpu_component_SOFTWARE_RENDERER)
+        set(_gpu_component_SOFTWARE_RENDERER
+            $<BOOL:${UML_GPU_SOFTWARE_RENDERER}>)
+    endif()
     uml_declare_architecture_target(${target} device)
     target_include_directories(${target} PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}
         ${PROJECT_SOURCE_DIR}/darwin/device/vhost_user
         ${PROJECT_SOURCE_DIR}/kernel/common/gpu)
-    # Whether the host GL provider is a CPU rasterizer without Vulkan: the
-    # iOS Simulator's. The product's prefix decides it, so every component of
-    # one configuration, test variants included, agrees.
+    # Whether the host GL provider is a CPU rasterizer: the iOS Simulator's,
+    # whose Vulkan driver is lavapipe. The product's prefix decides it, so
+    # every component of one configuration agrees, except the one software
+    # test variant below.
     target_compile_definitions(${target} PRIVATE
-        UML_GPU_SOFTWARE_RENDERER=$<BOOL:${UML_GPU_SOFTWARE_RENDERER}>)
+        UML_GPU_SOFTWARE_RENDERER=${_gpu_component_SOFTWARE_RENDERER})
 endfunction()
 
 # Keep the renderer, display, protocol device, transport, and in-process
@@ -234,6 +240,22 @@ if(UML_BUILD_UNIT_TESTS)
         UML::GpuMemoryPressure
         UML::GpuReclaimWait)
     target_link_libraries(uml_gpu_protocol_device_test_variant PRIVATE
+        UML::PublishedFigures)
+
+    # The same device as the iOS Simulator compiles it, on a CPU renderer.
+    # Only uml_gpu_device_software_variant_tests links it.
+    add_library(uml_gpu_protocol_device_software_test_variant STATIC
+        deferred_fences.cpp
+        virtio_gpu_device.cpp)
+    uml_configure_gpu_component(uml_gpu_protocol_device_software_test_variant
+        SOFTWARE_RENDERER 1)
+    target_compile_definitions(uml_gpu_protocol_device_software_test_variant
+        PUBLIC UML_GPU_DEVICE_TESTING=1)
+    target_link_libraries(uml_gpu_protocol_device_software_test_variant PUBLIC
+        UML::GpuContextMemoryLedger
+        UML::GpuMemoryPressure
+        UML::GpuReclaimWait)
+    target_link_libraries(uml_gpu_protocol_device_software_test_variant PRIVATE
         UML::PublishedFigures)
 
     # The Virtio-GPU backend on the vhost-user transport with the device

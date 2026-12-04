@@ -20,9 +20,9 @@ guest Mesa -> Virtio-GPU/Virgl -> vhost-user -> virglrenderer
   prefix; no product links CGL, OpenGL.framework, EAGL, MoltenVK, a Vulkan
   loader, or ambient libepoxy/virglrenderer. macOS and iOS device build from
   the same sources (the device slice also runs on Apple silicon Macs in
-  Designed for iPad mode); iOS Simulator uses the
-  [software renderer](#ios-simulator-software-renderer) because KosmicKrisp
-  requires Metal 4. Destroying a GL context frees its Metal pipelines and MSL;
+  Designed for iPad mode). The iOS Simulator uses
+  [CPU renderers](#ios-simulator-software-renderer) because KosmicKrisp
+  requires Metal 4: llvmpipe for GL and lavapipe for Vulkan. Destroying a GL context frees its Metal pipelines and MSL;
   contexts share one Zink screen and shader cache.
 - **Presentation:** The GPU transport thread owns renderer lifecycle. Fenced
   Virgl submissions retire on host timeline cookies with bounded poll backoff
@@ -59,17 +59,23 @@ there on the CPU for UI tests only:
 ```text
 guest Mesa -> Virtio-GPU/Virgl -> vhost-user -> virglrenderer
     -> Mesa llvmpipe over surfaceless EGL -> readback -> UIKit
+guest Vulkan -> Venus -> virglrenderer -> lavapipe -> readback
 ```
 
-- The `ios-simulator-arm64` prefix holds libepoxy, virglrenderer without Venus,
-  and Mesa llvmpipe/softpipe ([dependencies](../dependencies/README.md)).
-- llvmpipe's LLVM JIT manages its own executable memory—the sole exception to
-  the [executable-memory rule](architecture.md), limited to this test-only
+- The `ios-simulator-arm64` prefix holds libepoxy, virglrenderer with Venus,
+  Mesa llvmpipe/softpipe and `Lavapipe.framework`
+  ([dependencies](../dependencies/README.md)).
+- llvmpipe's LLVM JIT, under Mesa's OpenGL and its lavapipe Vulkan driver,
+  manages its own executable memory—the sole exception to the
+  [executable-memory rule](architecture.md), limited to this test-only
   product.
-- Guests see Virgl with OpenGL ES 3.2, no Vulkan/Venus capset, no GPU budget
-  and readback presentation (`renderer=software`). `UML_GPU_SOFTWARE_RENDERER`
-  is derived solely from `ios-simulator`; the architecture audit, prefix
-  verifier and iOS packaging reject it elsewhere.
+- Guests see Virgl with OpenGL ES 3.2 and Venus on lavapipe, a virtual GPU
+  without ray tracing whose DRM format modifiers are linear only; there is no
+  GPU budget, and every scanout is a readback, a Vulkan one through its host
+  mapping (`renderer=software`). `UML_GPU_SOFTWARE_RENDERER` is derived solely
+  from `ios-simulator`, apart from one unit-test variant of the device that
+  only its test links; the architecture audit, prefix verifier and iOS
+  packaging reject it, and Lavapipe, elsewhere.
 
 ## Guest capability boundary
 
@@ -114,12 +120,13 @@ What the guest is told must match what the host can run:
 
 ## Vulkan
 
-Every GPU build except the iOS Simulator [software renderer](#ios-simulator-software-renderer)
-unconditionally advertises Vulkan via Venus over packaged KosmicKrisp, backed
-by blob resources and the vhost-user shared-memory aperture. Venus exposes
-KosmicKrisp's real capabilities with no forced versions, injected extensions,
-CPU shader/rasterization fallbacks or steady-state readbacks; unsupported
-features are reported unsupported. Conformance is asserted only by receipt-bound
+Every GPU build advertises Vulkan through Venus: on KosmicKrisp on macOS and
+iOS device, on lavapipe in the iOS Simulator
+([software renderer](#ios-simulator-software-renderer)). It is backed by blob
+resources and the vhost-user shared-memory aperture. Over KosmicKrisp, Venus
+exposes the driver's real capabilities with no forced versions, injected
+extensions, CPU shader/rasterization fallbacks or steady-state readbacks;
+unsupported features are reported unsupported. Conformance is asserted only by receipt-bound
 guest CTS campaigns ([`testing.md`](testing.md#graphics-conformance-campaigns)).
 
 ### Guest memory boundary

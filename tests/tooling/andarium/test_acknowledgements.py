@@ -73,7 +73,10 @@ class AcknowledgementsTests(unittest.TestCase):
                 document = copy.deepcopy(self.document)
                 for project in document["projects"]:
                     project["frameworks"] = [name for name in project["frameworks"] if name != framework]
-                found = self.problems(document)
+                # A framework only the Simulator embeds is covered by the generator's table.
+                table = {name: covering for name, covering in ack.SIMULATOR_ONLY_FRAMEWORKS.items()
+                         if name != framework}
+                found = ack.check_document(document, self.frameworks, self.components, table)
                 self.assertTrue(
                     any(f"framework {framework} has no acknowledgement" in line for line in found), found
                 )
@@ -125,6 +128,27 @@ class AcknowledgementsTests(unittest.TestCase):
         for expected in ("Android Open Source Project", "LineageOS", "Linux", "Mesa", "virglrenderer"):
             self.assertIn(expected, names)
 
+    def test_a_simulator_only_framework_is_covered_by_its_project_and_not_listed(self) -> None:
+        # The application embeds the Simulator's Vulkan driver, and the resource every product bundles
+        # does not name it.
+        self.assertIn("Lavapipe", self.frameworks)
+        self.assertEqual(ack.SIMULATOR_ONLY_FRAMEWORKS, {"Lavapipe": "mesa"})
+        self.assertNotIn("Lavapipe", ack.RESOURCE.read_text(encoding="utf-8"))
+        mesa = next(project for project in self.document["projects"] if project["id"] == "mesa")
+        self.assertEqual(mesa["frameworks"], ["MesaEGL", "MesaGallium", "KosmicKrisp"])
+        self.assertEqual(self.problems(self.document), [])
+
+    def test_a_simulator_only_framework_needs_its_entry_its_project_and_its_embedding(self) -> None:
+        def problems(frameworks, table):
+            return ack.check_document(self.document, frameworks, self.components, table)
+
+        self.assertEqual(problems(self.frameworks, {}), ["embedded framework Lavapipe has no acknowledgement"])
+        found = problems(self.frameworks, {"Lavapipe": "no-such-project"})
+        self.assertIn("Simulator-only framework Lavapipe: 'no-such-project' is not a project", found)
+        self.assertEqual(problems(self.frameworks - {"Lavapipe"}, ack.SIMULATOR_ONLY_FRAMEWORKS),
+                         ["acknowledged framework Lavapipe is not embedded"])
+        self.assertEqual(problems(self.frameworks - {"Lavapipe"}, {}), [])
+
     def test_the_command_line_check_passes(self) -> None:
         result = subprocess.run(
             [sys.executable, "-B", str(SCRIPT), "--coverage"],
@@ -148,7 +172,7 @@ class TranslatedLibrariesTests(unittest.TestCase):
         self.assertEqual(self.project["parent"], "android")
         self.assertEqual(self.project["requires_framework"], ack.AOT_FRAMEWORK)
         self.assertEqual(self.project["name"], ROW_TITLE)
-        self.assertEqual(len(self.project["texts"]), 44)
+        self.assertEqual(len(self.project["texts"]), 48)
         titles = [notice["title"] for notice in self.project["texts"]]
         self.assertTrue(all(title.strip() for title in titles))
         self.assertEqual(titles, sorted(titles, key=str.lower))

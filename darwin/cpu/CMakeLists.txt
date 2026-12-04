@@ -20,7 +20,9 @@ add_subdirectory(arm64/aarch32)
 set(UML_AOT_IMAGE "" CACHE PATH
     "An accepted Android release directory to generate the AOT framework from; empty builds without AOT")
 set(UML_AOT_FSCK_EROFS "" CACHE FILEPATH
-    "An fsck.erofs that decodes Zstandard, used to unpack UML_AOT_IMAGE")
+    "An fsck.erofs that decodes Zstandard, used to unpack an AOT release")
+set(UML_AOT_GUEST_RELEASE "" CACHE PATH
+    "The release the AOT guest tests boot and link against when wrapping an artifact")
 # What the rewriter translates is tools/aot/libraries.txt, which the release
 # artifact tool reads too. A build that names UML_AOT_LIBRARIES or
 # UML_AOT_BOOT_CODE measures another set; an empty UML_AOT_BOOT_CODE leaves
@@ -146,6 +148,9 @@ if(UML_AOT_MODE STREQUAL "ON" AND NOT UML_AOT_SOURCE)
         "accepted one installed below .build/android/aot), or UML_AOT_IMAGE, "
         "and a macOS product")
 endif()
+if(UML_AOT_GUEST_RELEASE AND (NOT UML_AOT_SOURCE STREQUAL "artifact" OR UML_AOT_IMAGE))
+    message(FATAL_ERROR "UML_AOT_GUEST_RELEASE requires an AOT artifact; UML_AOT_IMAGE supplies its own guest release")
+endif()
 if(UML_AOT_SOURCE STREQUAL "artifact")
     if(UML_AOT_DIAGNOSTICS)
         message(FATAL_ERROR
@@ -163,6 +168,9 @@ if(UML_AOT_SOURCE STREQUAL "artifact")
     if(UML_AOT_ARTIFACT_ACCEPTED)
         list(APPEND _uml_aot_verify_command
             --accepted "${UML_AOT_ARTIFACT_ACCEPTED}")
+    endif()
+    if(UML_AOT_GUEST_RELEASE)
+        list(APPEND _uml_aot_verify_command --release "${UML_AOT_GUEST_RELEASE}")
     endif()
     execute_process(COMMAND ${_uml_aot_verify_command}
         RESULT_VARIABLE _uml_aot_verify_status

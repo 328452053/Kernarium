@@ -450,15 +450,54 @@ void audioCushionTests()
     selectedApi.store(nullptr);
 }
 
+/* What the fake runtime was sent of the stylus. */
+struct FakeStylus {
+    int calls = 0;
+    std::uint32_t flags = 0;
+    double x = 0;
+} fakeStylus;
+
+void fakeSendStylus(const kernarium_runtime_stylus_sample* sample)
+{
+    ++fakeStylus.calls;
+    fakeStylus.flags = sample->flags;
+    fakeStylus.x = sample->x;
+}
+
+/* The loader's stylus call does nothing with no runtime, and with one hands the
+ * sample over as it is. */
+void stylusTests()
+{
+    selectedApi.store(nullptr);
+    fakeStylus = {};
+    kernarium_runtime_stylus_sample sample {};
+    sample.struct_size = sizeof(sample);
+    sample.flags = KERNARIUM_RUNTIME_STYLUS_IN_RANGE | KERNARIUM_RUNTIME_STYLUS_CONTACT;
+    sample.x = 1234.5;
+    kernarium_runtime_loader_send_stylus(&sample);
+    check(fakeStylus.calls == 0, "a stylus sample reached a runtime with none loaded");
+
+    static kernarium_runtime_api table;
+    table = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    table.send_stylus = fakeSendStylus;
+    selectedApi.store(&table);
+    kernarium_runtime_loader_send_stylus(&sample);
+    check(fakeStylus.calls == 1 && fakeStylus.x == 1234.5 &&
+            fakeStylus.flags == (KERNARIUM_RUNTIME_STYLUS_IN_RANGE | KERNARIUM_RUNTIME_STYLUS_CONTACT),
+        "the stylus sample did not reach the runtime as given");
+    selectedApi.store(nullptr);
+}
+
 /* The loader takes the table of its own version and refuses one of any other,
  * a table too short for the entries it reads, and one that lacks an entry
- * added since version 39. Versions 49 to 58 are refused by name: 49 reads
- * every nonzero use_jit as a JIT request, 50 is another table's number, 51 has
- * no hold that waits for quiet, 52 no way to tell the guest the screen's shape,
- * 53 no way to raise the vCPU threads' quality of service, 54 no way to say
- * that the media session is paused, 55 no way to read the processes that wait
- * on a held GPU, 56 no media cushion, 57 no x86-64 flavor and 58 no image boot
- * request. */
+ * added since version 39. Versions 49, 50, 51, 52, 53, 54, 55, 56 and 57 are
+ * refused by name: 49 reads every nonzero use_jit as a JIT request, 50 is
+ * another table's number, 51 has no hold that waits for quiet, 52 no way to
+ * tell the guest the screen's shape, 53 no way to raise the vCPU threads'
+ * quality of service, 54 no way to say that the media session is paused, 55 no
+ * way to read the processes that wait on a held GPU, 56 no media cushion,
+ * 57 no stylus, 58 no x86-64 flavor, 59 no image boot request and 60 no
+ * memory planning setter. */
 void tableTests()
 {
     kernarium_runtime_api api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
@@ -478,14 +517,22 @@ void tableTests()
     api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
 
     for (const uint32_t version : {39U, 40U, 41U, 42U, 43U, 44U, 45U, 46U, 47U, 48U, 49U, 50U, 51U, 52U, 53U, 54U,
-             55U, 56U, 57U, KERNARIUM_RUNTIME_API_VERSION - 1U, KERNARIUM_RUNTIME_API_VERSION + 1U}) {
+             55U, 56U, 57U, 58U, 59U, KERNARIUM_RUNTIME_API_VERSION - 1U, KERNARIUM_RUNTIME_API_VERSION + 1U}) {
         api = fullTable(version);
         check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a table of another version was taken");
     }
 
     api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
-    api.struct_size = offsetof(kernarium_runtime_api, audio_cushion_command);
+    api.struct_size = offsetof(kernarium_runtime_api, set_memory_planning_limit);
     check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a table without the last entry was taken");
+
+    api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.struct_size = offsetof(kernarium_runtime_api, send_stylus);
+    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a table without the stylus entry was taken");
+
+    api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.struct_size = offsetof(kernarium_runtime_api, audio_cushion_command);
+    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a table without the last two entries was taken");
 
     api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
     api.struct_size = offsetof(kernarium_runtime_api, set_audio_cushion);
@@ -581,6 +628,10 @@ void tableTests()
     check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX),
         "a full-size table without audio_cushion_command was taken");
     api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.send_stylus = nullptr;
+    check(api.struct_size == sizeof(api), "the table with no stylus is not of full size");
+    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a full-size table without send_stylus was taken");
+    api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
     api.set_memory_planning_limit = nullptr;
     check(api.struct_size == sizeof(api), "the table with no memory planning setter is not of full size");
     check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX),
@@ -594,6 +645,7 @@ void tableTests()
     backgroundQosTests();
     gpuWaitersTests();
     audioCushionTests();
+    stylusTests();
 
     std::puts("loader table: ok");
     std::fflush(stdout);

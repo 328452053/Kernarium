@@ -45,6 +45,9 @@
 #if UML_APP_GNSS_TEST_SOURCE
 #include "gnss/test_source.hpp"
 #endif
+#if UML_APP_INPUT_SCRIPT
+#include "input/virtio/script.hpp"
+#endif
 
 #include <algorithm>
 #include <array>
@@ -416,6 +419,12 @@ struct PreparedArguments {
 	 * input device. The hardware devices are the last devices, after the
 	 * camera. */
 	bool hardware_input {};
+	/* --input-script=PATH (a test launcher only): the scripted stylus and
+	 * touchscreen source of input/virtio/script.hpp. It adds the guest's
+	 * stylus after every other device, and a run starts when the test
+	 * creates PATH.start. It needs --hardware-input, whose touchscreen it
+	 * also feeds. */
+	std::string input_script;
 	CameraSource camera {CameraSource::none};
 	/* --camera-profile=: the synthetic camera is the source of `synthetic`
 	 * and, when this is given, of `blocked`. */
@@ -480,8 +489,8 @@ struct PreparedArguments {
 	{
 		return std::tie(gpu, gpu_budget, audio, audio_output,
 				audio_input_host, battery, gnss, location, video,
-				video_encoder, hardware_input, camera, camera_profile,
-				camera_layout_auto, camera_tier,
+				video_encoder, hardware_input, input_script, camera,
+				camera_profile, camera_layout_auto, camera_tier,
 				camera_calibration_directory, console_socket,
 				serial_socket, net_forwards, net_mac,
 				vsock_forwards) ==
@@ -489,7 +498,7 @@ struct PreparedArguments {
 				 other.audio_output, other.audio_input_host,
 				 other.battery, other.gnss, other.location,
 				 other.video, other.video_encoder,
-				 other.hardware_input, other.camera,
+				 other.hardware_input, other.input_script, other.camera,
 				 other.camera_profile, other.camera_layout_auto,
 				 other.camera_tier, other.camera_calibration_directory,
 				 other.console_socket, other.serial_socket,
@@ -661,6 +670,19 @@ PreparedArguments prepare_host_arguments(
 			prepared.video_encoder = true;
 		} else if (argument == "--hardware-input") {
 			prepared.hardware_input = true;
+#if UML_APP_INPUT_SCRIPT
+		} else if (valued("--input-script=")) {
+			if (value.empty())
+				throw std::invalid_argument(
+					"--input-script requires a path");
+			prepared.input_script = std::string(value);
+#else
+		} else if (
+			   argument == "--input-script" || valued("--input-script=")) {
+			throw std::invalid_argument(
+				"--input-script belongs to the test launchers; this "
+				"launcher has no scripted input");
+#endif
 		} else if (valued("--camera=")) {
 			if (value == "none")
 				prepared.camera = CameraSource::none;
@@ -866,6 +888,9 @@ PreparedArguments prepare_host_arguments(
 		throw std::invalid_argument(
 			"--hardware-input requires --gpu with a VNC or native "
 			"display");
+	if (!prepared.input_script.empty() && !prepared.hardware_input)
+		throw std::invalid_argument(
+			"--input-script requires --hardware-input");
 	if (prepared.camera_profile &&
 	    prepared.camera != CameraSource::synthetic &&
 	    prepared.camera != CameraSource::blocked)
@@ -1163,9 +1188,21 @@ struct BootServices final {
 	std::unique_ptr<uml::input::virtio::InProcessInputService>
 		hardware_pointer;
 	std::shared_ptr<uml::app::HardwareInputBridge> hardware_bridge;
+#if UML_APP_INPUT_SCRIPT
+	/* The scripted stylus (--input-script=), the last device of all, and the
+	 * script's targets it was given to. */
+	std::unique_ptr<uml::input::virtio::InProcessInputService> stylus;
+	std::shared_ptr<uml::input::virtio::script::Targets> input_targets;
+#endif
 
 	void stop() noexcept
 	{
+#if UML_APP_INPUT_SCRIPT
+		if (input_targets)
+			input_targets->detach();
+		if (stylus)
+			stylus->stop();
+#endif
 		if (hardware_bridge)
 			hardware_bridge->detach();
 		if (hardware_pointer)
@@ -1336,6 +1373,20 @@ public:
 		}
 		if (prepared_.hardware_input && !information_only_)
 			hardware_bridge_ = std::make_shared<uml::app::HardwareInputBridge>();
+#if UML_APP_INPUT_SCRIPT
+		if (!prepared_.input_script.empty() && !information_only_) {
+			input_script_targets_ =
+				std::make_shared<uml::input::virtio::script::Targets>();
+			input_script_driver_ = std::make_unique<
+				uml::input::virtio::script::Driver>(
+				prepared_.input_script, input_script_targets_,
+				[](std::string_view text) {
+					std::fprintf(stderr, "%.*s\n",
+						     static_cast<int>(text.size()),
+						     text.data());
+				});
+		}
+#endif
 		if (prepared_.gpu.enabled && !information_only_) {
 			if (has_virtio_device_argument(
 				prepared_.kernel, uml::gpu::protocol::virtioGpuDeviceId)) {
@@ -1701,8 +1752,41 @@ private:
 		if (prepared_.hardware_input && !information_only_ &&
 		    !start_hardware_input(kernel))
 			return false;
+#if UML_APP_INPUT_SCRIPT
+		/* The stylus is the very last device. */
+		if (!prepared_.input_script.empty() && !information_only_ &&
+		    !start_scripted_stylus(kernel))
+			return false;
+#endif
 		return true;
 	}
+
+#if UML_APP_INPUT_SCRIPT
+	/* Starts the guest's stylus and gives the script this boot's stylus and
+	 * touchscreen. A test launcher only (input/virtio/script.hpp). */
+	[[nodiscard]] bool start_scripted_stylus(std::vector<std::string> &kernel)
+	{
+		try {
+			services_.stylus = std::make_unique<
+				uml::input::virtio::InProcessInputService>(
+				uml::input::virtio::DeviceKind::stylus);
+			kernel.emplace_back(uml::gpu::virtioDeviceArgument(
+				services_.stylus->takeConnectionName(),
+				uml::input::virtio::protocol::deviceId));
+			input_script_targets_->attach(
+				services_.stylus->events(),
+				services_.touchscreen->events());
+			services_.input_targets = input_script_targets_;
+		} catch (const std::exception &error) {
+			std::fprintf(stderr, "Unable to start the stylus: %s\n",
+				error.what());
+			return false;
+		}
+		std::fputs("Input script: stylus offered, touchscreen fed\n",
+			   stderr);
+		return true;
+	}
+#endif
 
 	/* Starts the touchscreen and the side keys of a guest with hardware input,
 	 * as Andarium's runtime does after the battery. They are always plugged
@@ -2075,6 +2159,12 @@ private:
 		std::make_shared<uml::virtio::SharedMemoryRegions>()};
 	/* Before the GPU service, whose display thread calls it. */
 	std::shared_ptr<uml::app::HardwareInputBridge> hardware_bridge_;
+#if UML_APP_INPUT_SCRIPT
+	/* The scripted input of --input-script=: the targets belong to the
+	 * launch, and each boot attaches its devices to them. */
+	std::shared_ptr<uml::input::virtio::script::Targets> input_script_targets_;
+	std::unique_ptr<uml::input::virtio::script::Driver> input_script_driver_;
+#endif
 	std::unique_ptr<uml::gpu::InProcessGpuService> gpu_service_;
 	/* After the handle and the GPU service it reads, so it ends before them. */
 	std::unique_ptr<StatsSampler> stats_;

@@ -227,6 +227,29 @@ if(UML_ANDROID_VULKAN_SMOKE_RELEASE AND TARGET uml-darwin-android17)
         RESOURCE_GROUPS cpus:4)
 endif()
 
+# Andarium in the iOS Simulator (AndariumTests/SimulatorVulkanTests): Android
+# lists the guest's Vulkan driver over the Simulator's software Vulkan driver
+# and presents frames through it. The runner builds and tests with xcodebuild
+# in a Simulator device and needs the packaged Simulator Android runtime and a
+# staged system image, so it is opt-in: name the device.
+set(UML_ANDARIUM_SIMULATOR_VULKAN_DEVICE "" CACHE STRING
+    "Identifier of the iOS Simulator device that the andarium-simulator-vulkan test runs in")
+if(UML_ANDARIUM_SIMULATOR_VULKAN_DEVICE)
+    uml_add_integration_test(
+        NAME andarium-simulator-vulkan
+        COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/run_andarium_simulator_vulkan.py
+            --device ${UML_ANDARIUM_SIMULATOR_VULKAN_DEVICE}
+            --derived-data ${CMAKE_CURRENT_BINARY_DIR}/andarium-simulator-vulkan-derived
+        LABELS guest;boot;android
+        TIMEOUT 2700
+        PROCESSORS 4
+        RESOURCE_GROUPS cpus:4)
+    # One xcodebuild test run at a time on a host.
+    set_tests_properties(andarium-simulator-vulkan PROPERTIES
+        RESOURCE_LOCK xcodebuild-test)
+endif()
+
 # The image's 24-bit RGB hardware buffers (kernarium_ahb_rgb888): the host has
 # no 24-bit pixel format, so a buffer that only the GPU touches is backed with
 # the four-byte X format and is allocated, bound to textures and renderbuffers,
@@ -724,6 +747,26 @@ if(UML_ANDROID_GETDENTS_RELEASE AND TARGET uml-darwin-android17)
             --emulator $<TARGET_FILE:uml-darwin-android17>
         LABELS guest;boot;android
         TIMEOUT 3600
+        PROCESSORS 4
+        RESOURCE_GROUPS cpus:4)
+endif()
+
+# The 32-bit zygote on demand (routes p0007 and p0037 of android/lineage-24/patches): no 32-bit zygote
+# or 32-bit WebView relro process runs at a boot with no 32-bit package, the first 32-bit application
+# launches without a restart, and a boot with one installed starts the zygote. The release must be built
+# from this repository's route table, and it boots Android with the macOS launcher, so the test is
+# opt-in. The probe's native code is built with the host's clang++ and ld.lld (PATH).
+set(UML_ANDROID_BOOT_HOME_RELEASE "" CACHE PATH
+    "Installed Android release directory, built with routes p0007 and p0037, that the android-boot-home test boots")
+if(UML_ANDROID_BOOT_HOME_RELEASE AND TARGET uml-darwin-android17)
+    uml_add_integration_test(
+        NAME android-boot-home
+        COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/run_android_boot_home.py
+            --release ${UML_ANDROID_BOOT_HOME_RELEASE}
+            --emulator $<TARGET_FILE:uml-darwin-android17>
+        LABELS guest;boot;android
+        TIMEOUT 5400
         PROCESSORS 4
         RESOURCE_GROUPS cpus:4)
 endif()

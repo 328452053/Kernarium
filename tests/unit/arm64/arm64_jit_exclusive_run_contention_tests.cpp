@@ -31,7 +31,7 @@ using ::uml::cpu::JitBackend;
  * forced-semantic copy of the same words; a fifth thread stores to the
  * granule and its line around the lock word, outside the protocol, so that
  * host store-exclusives fail and retry; and another vCPU holds a software
- * reservation, so every block runs in its tracked variant. A lock row
+ * reservation, so every block runs as its tracked unit. A lock row
  * increments a counter under its lock with plain stores (a lost update is a
  * failed mutual exclusion); a counter row's final value is exact. Every row
  * runs under the legacy backend and under the v2 backend, whose fused run is
@@ -120,22 +120,26 @@ struct Stats final {
   std::uint64_t retried{};
   std::uint64_t failed_attempts{};
   std::uint64_t operations{};
-  /* What a v2 executor counted: the entries into a fused run, and the
-   * units it gave to the legacy backend as a tracked variant or a single
-   * instruction because a reservation was held. */
+  /* What a v2 executor counted: the entries into a fused run, the entries
+   * into a unit made for a held reservation (tracked units), and the units it
+   * gave to the legacy backend as a tracked variant or a single instruction
+   * because a reservation was held. */
   std::uint64_t fused_entries{};
+  std::uint64_t tracked_units{};
   std::uint64_t tracked_variants{};
 };
 
 /* What a v2 executor has counted so far. */
 struct V2Counts final {
   std::uint64_t fused_entries{};
+  std::uint64_t tracked_units{};
   std::uint64_t tracked_variants{};
 };
 
 [[nodiscard]] V2Counts snapshot_v2(const arm64::JitExecutor &executor) {
   const auto diagnostics = executor.cache_validation_diagnostics();
   return {diagnostics.v2_exclusive_run_entries,
+          diagnostics.v2_tracked_dispatches,
           diagnostics.v2_handoffs_tracked +
               diagnostics.v2_handoffs_tracked_single};
 }
@@ -147,6 +151,7 @@ void count_v2(const arm64::JitExecutor &executor, const V2Counts &warm,
               Stats &stats) {
   const auto now = snapshot_v2(executor);
   stats.fused_entries = now.fused_entries - warm.fused_entries;
+  stats.tracked_units = now.tracked_units - warm.tracked_units;
   stats.tracked_variants = now.tracked_variants - warm.tracked_variants;
 }
 
@@ -486,17 +491,19 @@ void run_workers(World &world, const Config &config,
 }
 
 /* Which way a native worker's units went under v2. The widest block
- * says nothing: a fused run and its tracked variant retire the same
+ * says nothing: a fused run and its tracked unit retire the same
  * instructions. While another vCPU holds a reservation every unit with a
- * store runs as the legacy tracked variant and none enters a fused run;
- * otherwise a native worker entered fused runs (a forced-semantic copy
- * has none, and may meet a reservation of its own now and then). */
+ * store runs as its tracked unit, the fused runs among them, and none goes to
+ * the legacy backend; otherwise a native worker entered fused runs and no
+ * tracked unit (a forced-semantic copy has none, and may meet a reservation
+ * of its own now and then). */
 void require_v2_path(const Config &config, bool forced, const Stats &stats) {
   if (backend_under_test != JitBackend::v2 || forced)
     return;
   if (config.holder) {
-    require(stats.fused_entries == 0U);
-    require(stats.tracked_variants > 0U);
+    require(stats.fused_entries > 0U);
+    require(stats.tracked_units > 0U);
+    require(stats.tracked_variants == 0U);
   } else {
     require(stats.fused_entries > 0U);
   }
@@ -752,7 +759,7 @@ constexpr std::array<Config, 5> configurations{{
     {false, false, false}, // all native
     {true, false, false},  // one worker forced semantic
     {false, true, false},  // a writer around the word
-    {false, false, true},  // a holder: the tracked variant
+    {false, false, true},  // a holder: the tracked unit
     {true, true, true},    // all of it
 }};
 

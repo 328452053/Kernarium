@@ -759,6 +759,10 @@ public:
     {
         if (!configured_ || !prepared_)
             return false;
+        // An adopted stream checks that the sink still runs. Keep its
+        // scheduled sound in place while the output is healthy.
+        if (running_ && !faulted_)
+            return true;
 #if TARGET_OS_IPHONE
         settleResumption();
 #endif

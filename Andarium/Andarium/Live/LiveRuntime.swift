@@ -134,6 +134,10 @@ final class LiveRuntime: RuntimeDriver {
     /// every start and at every restart of the guest inside the run
     /// (`GuestRunMark`).
     private(set) var runMark = GuestRunMark.random()
+    /// The run's one place for a sync after an install or an import, and the
+    /// run its requests must belong to (`GuestWriteBack`): told of each new
+    /// mark where `runMark` is renewed.
+    private let writeBackGate = GuestWriteBackGate()
     /// Whether the guest's storage may hold partial files that imports left,
     /// on disk beside the guest's other files: the sweep below is made only
     /// when it does.
@@ -154,6 +158,9 @@ final class LiveRuntime: RuntimeDriver {
     /// The guest's hardware keyboard and mouse: plugged while iOS has the
     /// hardware, and fed by the display's view (`GuestLayer`).
     let keyboardMouse: KeyboardMouse
+    /// The guest's stylus, on a device that can have an Apple Pencil: the
+    /// display's Pencil reaches it from boot, and nothing else does.
+    let stylus: GuestStylusState?
     /// The runtime reported that this run has started, so the keyboard and the
     /// mouse exist in it and can be plugged.
     private var inputRunReady = false
@@ -382,6 +389,9 @@ final class LiveRuntime: RuntimeDriver {
         self.keyboardMouse = keyboardMouse ?? KeyboardMouse.live(supportsMouse: model.host.supportsPointer) {
             [weak model] wanted in model?.pointerLockWanted = wanted
         }
+        stylus = model.host.hasStylusDevice ? GuestStylusState.forRuntime() : nil
+        // Nothing reaches the guest's stylus before a run is in front.
+        stylus?.isActive = false
         self.preferences = PreferenceKeeper(model: model)
         self.storage = storage
         partials = PartialSweepLedger(directory: storage.locations.directory)
@@ -422,7 +432,11 @@ final class LiveRuntime: RuntimeDriver {
         // A listener that was lost while the guest slept is opened again once
         // the guest is awake, which is later than the application's
         // activation.
-        pause.onGuestAwake = { [weak self] in self?.model?.reopenAdbListenerIfLost() }
+        pause.onGuestAwake = { [weak self] in
+            self?.model?.reopenAdbListenerIfLost()
+            // The guest's input runs again: the Pencil may begin.
+            self?.updateKeyboardMouse()
+        }
         // The boot screen counts a start by the guest's running time, not by
         // the wall clock: neither a span in the background nor a correction of
         // the date moves it.
@@ -503,6 +517,19 @@ final class LiveRuntime: RuntimeDriver {
             // The next guest is a new one: it boots with a key of its own.
             keyStore.delete()
             adbIdentity = nil
+        }
+    }
+
+    func setUpRefusal() -> SetUpRefusal? { storage.setUpRefusal() }
+
+    func repairSettings(_ guest: Guest) async throws -> Guest {
+        try await withGuestFiles {
+            storageBusy = true
+            defer {
+                snapshotRevision += 1
+                storageBusy = false
+            }
+            return try storage.repairSettings(guest)
         }
     }
 
@@ -886,6 +913,7 @@ final class LiveRuntime: RuntimeDriver {
         updateLocation()
         updateBluetooth()
         inputRunReady = false
+        stylus?.runBegan()
         updateKeyboardMouse()
         #if ANDARIUM_BLUETOOTH
         // iOS may have changed the access since Home read it: the start asks for what it allows at this moment.
@@ -897,6 +925,7 @@ final class LiveRuntime: RuntimeDriver {
         let hostFeatures = Self.hostFeatures(
             hapticsAvailable: hapticsAvailable, followsDeviceOrientation: model?.followsDeviceOrientation == true,
             compassAvailable: motion.compassAvailable, highRefresh: asksForHighRefresh, bluetooth: bluetoothRequested)
+        let stylusRequested = stylus != nil
         let cameraMode = cameraBootMode()
         let cameraPath = cameraDirectory.map { Self.prepareCalibrationDirectory($0) }?.path
         let bootMode: UInt32 = run.mode == .recovery ? 2 : 1
@@ -917,12 +946,13 @@ final class LiveRuntime: RuntimeDriver {
         bootTimeZone = timeZone
         let sessionRecordPath = sessionRecord?.path
         // What this start chose, and the engine it runs on (the JIT only when a
-        // debugger prepared its memory, which `extras.jit` says), beside the
-        // runtime's record of the session, for a bug report to say.
+        // debugger prepared its memory, which `extras.jit` says), and whether
+        // another application hosts the process, beside the runtime's record of
+        // the session, for a bug report to say.
         if let sessionRecord {
             StartRecord(
                 translatedLibraries: extras.translatedLibraries.word, engine: extras.engine.record,
-                processID: Int(getpid()), at: Date())
+                processID: Int(getpid()), at: Date(), hosted: HostedRun.current)
                 .write(to: sessionRecord.deletingLastPathComponent().appendingPathComponent(BugReportAttachments.startRecord))
         }
         print("Andarium: AOT \(extras.translatedLibraries.word.rawValue)")
@@ -963,7 +993,7 @@ final class LiveRuntime: RuntimeDriver {
                 processorCount: processorCount, adbKeyLine: adbKeyLine, timeZone: timeZone,
                 sessionRecordPath: sessionRecordPath, hostFeatures: hostFeatures, cameraMode: cameraMode,
                 cameraPath: cameraPath, extras: extras, rootBoot: rootBoot,
-                safeBoot: safeBoot, edgesValue: edgesTold?.value
+                safeBoot: safeBoot, edgesValue: edgesTold?.value, stylus: stylusRequested
             )
             stop.end()
             Task { @MainActor in self.finished(result: result) }
@@ -977,7 +1007,7 @@ final class LiveRuntime: RuntimeDriver {
         width: UInt32, height: UInt32, dotsPerInch: UInt32, memoryMiB: UInt32,
         processorCount: UInt32, adbKeyLine: String?, timeZone: String?, sessionRecordPath: String?,
         hostFeatures: UInt32, cameraMode: UInt32, cameraPath: String?, extras: StartExtras, rootBoot: Bool,
-        safeBoot: Bool, edgesValue: String?
+        safeBoot: Bool, edgesValue: String?, stylus: Bool
     ) -> Int32 {
         // The text lives until the run returns, which is as long as the runtime reads the request.
         let edgesText = edgesValue.flatMap { strdup($0) }
@@ -1025,6 +1055,8 @@ final class LiveRuntime: RuntimeDriver {
                                 // The engine this start runs on, stated either way: the JIT
                                 // once its memory is prepared, the gadgets otherwise.
                                 request.use_jit = extras.engine.statement
+                                // The guest's stylus, on a device that has an Apple Pencil.
+                                request.stylus = stylus ? 1 : 0
                                 // The release's Magisk-patched ramdisk, or its own.
                                 request.android_root = rootBoot ? 1 : 0
                                 // The run's first boot starts in Android's safe mode (API 47).
@@ -1154,7 +1186,14 @@ final class LiveRuntime: RuntimeDriver {
     var operations: AdbGuestOperations {
         AdbGuestOperations(
             identity: adbIdentity, clock: clock, device: model?.host.name ?? "device", hostFree: freeSpace,
-            run: runMark)
+            run: runMark, writeBack: GuestWriteBack(gate: writeBackGate, run: runMark))
+    }
+
+    /// The run has a new mark, which its write-back is told of as well: a
+    /// request made under the mark before this one is over (`GuestWriteBack`).
+    private func renewRunMark() {
+        runMark = GuestRunMark.random()
+        writeBackGate.begin(run: runMark)
     }
 
     /// A new run has its own mark, and a normal one sweeps the partial files
@@ -1164,7 +1203,7 @@ final class LiveRuntime: RuntimeDriver {
     /// be asked either.
     private func beginPartialSweep() {
         partialSweep?.runEnded()
-        runMark = GuestRunMark.random()
+        renewRunMark()
         guard normalRun, adbIdentity != nil else {
             partialSweep = nil
             return
@@ -1543,7 +1582,7 @@ final class LiveRuntime: RuntimeDriver {
         // the run so far are leftovers to the boot that follows. Only the
         // removal of a cut-off import's own partial file waits for that boot,
         // and it names its file.
-        runMark = GuestRunMark.random()
+        renewRunMark()
         partialSweep?.guestRestarting()
         audioHardening?.guestRestarting()
         spaceAlertOpen = false
@@ -1556,6 +1595,8 @@ final class LiveRuntime: RuntimeDriver {
         bluetooth.guestRestarted()
         #endif
         keyboardMouse.guestRestarted()
+        // The stylus of the guest that restarts is gone with it.
+        stylus?.release()
         updateThermal()
         updateGuestRotation()
         updateSpaceWatch()
@@ -1577,6 +1618,7 @@ final class LiveRuntime: RuntimeDriver {
         normalRun = false
         runActive = false
         inputRunReady = false
+        stylus?.release()
         shuttingDown = false
         spaceAlertOpen = false
         motion.stop()
@@ -1779,6 +1821,14 @@ final class LiveRuntime: RuntimeDriver {
         keyboardMouse.update(
             running: runActive && inputRunReady, foreground: active && !holdsGuestStill,
             overlaid: !(model?.guestHasKeys ?? true))
+        // The Pencil reaches the guest on the same terms, and only once the guest
+        // is awake: a resume that has not run yet leaves its input ring disabled,
+        // which discards a stroke drawn meanwhile. Going without them lets go of
+        // what it held.
+        stylus?.isActive = GuestStylusAdmission(
+            runIsLive: runActive && inputRunReady, applicationIsActive: active, guestIsAwake: pause.guestIsAwake,
+            heldElsewhere: holdsGuestStill || !(model?.guestHasKeys ?? true)
+        ).isOpen
     }
 
     /// A sheet, an alert, Settings or the share sheet over the guest takes the
@@ -2292,6 +2342,7 @@ final class LiveRuntime: RuntimeDriver {
                 print(ConsoleReport.application(active: false))
                 $0.active = false
                 $0.model?.applicationActive = false
+                $0.stylus?.release()
                 $0.motion.stop()
                 $0.updateGuestRotation()
                 $0.pause.willResignActive()
@@ -2299,6 +2350,7 @@ final class LiveRuntime: RuntimeDriver {
             (UIApplication.didEnterBackgroundNotification, {
                 // The output's state as it is now, which the edge decides by.
                 $0.media.audio?.sync()
+                $0.stylus?.release()
                 $0.pause.didEnterBackground()
                 $0.holdStartClock()
                 $0.updateSpaceWatch()
@@ -2344,6 +2396,8 @@ final class LiveRuntime: RuntimeDriver {
         edges.foreground()
         // A Picture in Picture window that is still up has done its work.
         pause.didBecomeActive()
+        // Whether the guest is awake is the pause's to say, after its edges.
+        updateKeyboardMouse()
         let free = freeSpace()
         model.host.freeStorageBytes = free
         // A guest paused for space waits for the person, who may have made

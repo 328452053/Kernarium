@@ -90,9 +90,12 @@ void lower_deferred_exclusive(UnitBuilder &unit, std::uint32_t word,
 			      std::uint32_t index) noexcept;
 
 /* The run at the front of `words`, when v2 lowers it: the words of a run the
- * judge accepts and whose registers the scratch registers hold. */
+ * judge accepts and whose registers the scratch registers hold. A tracked
+ * unit (`tracked`) records the range of the store only when the store-exclusive
+ * succeeded, which it reads from the status register, so a run whose status is
+ * the zero register is the deferred words' instead. */
 [[nodiscard]] std::optional<ExclusiveRun> decode_exclusive_run(
-	std::span<const std::uint32_t> words) noexcept;
+	std::span<const std::uint32_t> words, bool tracked = false) noexcept;
 
 /* Lowers the run `run`, which decode_exclusive_run() found at the front of
  * `words` (whose length is the run's). */

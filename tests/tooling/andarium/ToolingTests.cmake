@@ -100,12 +100,21 @@ uml_add_tooling_test(
 # archives; the fixtures build a repository, a staged system and an application
 # with a kernel carrying a banner and a configuration, and change one thing each.
 # An unsigned proof image, in the staged or the packaged system, stops the build
-# phase of an archive of Release and no other build's. The Acknowledgements
-# list must come from the notices of the accepted AOT artifact.
+# phase of an archive of Release and no other build's.
 uml_add_tooling_test(
     NAME andarium-embedded-artifacts
     COMMAND ${Python3_EXECUTABLE} -B
         ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_check_embedded_artifacts.py
+        CheckTests ConfigParityTests BuildPhaseTests
+    LABELS andarium;android;package
+    TIMEOUT 240)
+
+# The Acknowledgements list must come from the notices of the accepted AOT artifact.
+uml_add_tooling_test(
+    NAME andarium-embedded-artifacts-aot
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_check_embedded_artifacts.py
+        AotTests
     LABELS andarium;android;package
     TIMEOUT 240)
 
@@ -169,6 +178,17 @@ uml_add_tooling_test(
     LABELS andarium
     TIMEOUT 180)
 
+# AndariumCore's String Catalog against what its own code extracts: the check
+# of the application's catalogs that needs no Xcode build of the application.
+# The package builds in the build tree and is kept between runs.
+uml_add_tooling_test(
+    NAME andarium-core-localization-sync
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_core_localization_sync.py
+        --scratch ${CMAKE_BINARY_DIR}/andarium-core-localization
+    LABELS andarium
+    TIMEOUT 900)
+
 # Shortcuts offers "Open Android App", and its automatic shortcut, from iOS 27
 # only: before it the apps are no entities, so the action has nothing to ask
 # for. The declarations are @available(iOS 27.0, *) in the source, and the
@@ -181,3 +201,15 @@ uml_add_tooling_test(
         --root ${PROJECT_SOURCE_DIR}
     LABELS andarium
     TIMEOUT 60)
+
+# The Simulator Vulkan runner passes only on a result bundle that holds its
+# case as passed: xcodebuild succeeds on a skipped case, so a skipped, missing
+# or failed case, a refused image bind in the application's output and a run
+# past the time limit each fail.
+uml_add_tooling_test(
+    NAME andarium-simulator-vulkan-runner
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_simulator_vulkan_runner.py
+        --runner ${PROJECT_SOURCE_DIR}/tests/integration/android/run_andarium_simulator_vulkan.py
+    LABELS andarium;gpu
+    TIMEOUT 120)
