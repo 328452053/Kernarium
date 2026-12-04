@@ -237,7 +237,10 @@ private:
         // A period of the stream was left on the guest's ring until its START
         // (the transport offers it again when the device wakes it).
         bool awaitsStart {};
-        // A hold arriving after release keeps the tail without a deadline.
+        // The kept-tail console episode and its played completions.
+        bool keptSoundReported {};
+        std::uint16_t keptPeriodsPlayed {};
+        // A late keep can retain the tail without a deadline.
         ClockTime heldReleaseDeadline {ClockTime::max()};
         // The hub's flush generation this stream has acted on.
         std::uint64_t flushesSeen {};
@@ -274,6 +277,8 @@ private:
     // The guest's stream ended while the host held the media: its sound stays
     // for the Play.
     void keepHeldSound(PlaybackStream& stream, ClockTime deadline) noexcept;
+    static void reportKeptSoundEnd(PlaybackStream& stream, const char* reason,
+        std::size_t periods) noexcept;
     // Drops the cushion, and the sound the sink holds.
     void flushCushion(PlaybackStream& stream, ClockTime now);
     // Takes the sink's completions after it dropped what it held.
