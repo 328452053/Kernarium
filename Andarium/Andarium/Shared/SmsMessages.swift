@@ -24,7 +24,7 @@ nonisolated enum SmsMessages {
     static func senderHint(rules: GuestSms.SenderRules) -> String {
         if rules == .gsm7 {
             return String(localized: "sms.sender.gsm7.hint",
-                          defaultValue: "Enter a phone number or a name of up to \(GuestSms.maximumNameLength) characters, including punctuation.")
+                          defaultValue: "A phone number, or a name of up to \(GuestSms.maximumNameLength) letters A–Z, digits, spaces and common symbols. Some symbols, such as €, count as two.")
         }
         return String(localized: "A phone number, or a name of up to \(GuestSms.maximumNameLength) letters A\u{2013}Z, digits and spaces.")
     }
@@ -86,7 +86,7 @@ nonisolated enum SmsMessages {
     static func refusal(_ refusal: GuestSms.Refusal, text: String, rules: GuestSms.SenderRules) -> String {
         if rules == .gsm7, refusal == .senderCharacters || refusal == .senderLongName {
             return String(localized: "sms.sender.gsm7.refusal",
-                          defaultValue: "Try a shorter name with letters, digits, or common symbols such as a period.")
+                          defaultValue: "Shorten the name, or use only letters A–Z, digits, spaces and common symbols.")
         }
         return switch refusal {
         case .noSender: senderEmpty
