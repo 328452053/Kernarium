@@ -100,6 +100,9 @@ private nonisolated final class FakeForwardRuntime: @unchecked Sendable {
         lock.withLock { entries.append(PortForwardRuntimeStatus(record: record)) }
     }
 
+    /// The runtime loses the forward on this port (a record that was never held, or that a stop took).
+    func drop(_ port: UInt16) { lock.withLock { entries.removeAll { $0.record.hostPort == port } } }
+
     var saved: [PortForwardRuntimeRecord] { lock.withLock { entries.map(\.record) } }
     var events: [String] { lock.withLock { log } }
     var changes: Int { lock.withLock { changeCount } }
@@ -833,22 +836,103 @@ struct LivePortForwardingTests {
         #expect(rig.runtime.saved.isEmpty)
     }
 
-    @Test func anOffRecordThatTheHandOverCouldNotRemoveIsRemovedByTheNextCheck() async throws {
+    @Test func aTurnOnThatTheGateClosingUnderItsBindRefusesIsKeptOffForTheNextCheck() async throws {
         let rig = Rig()
         let model = await aHandOverMeetingAHeldPort(rig) {
-            // The runtime refuses the turn-on, and the end of the run comes under the removal of the off record.
-            rig.runtime.answer(-EINVAL, whenChange: FakeForwardRuntime.aTurnOn)
-            rig.runtime.answer(-ECANCELED, whenChange: FakeForwardRuntime.anOffRecordRemoved)
+            // The bind failed on the other holder, and the gate closed before the commit: the runtime answers the
+            // bind's error, which no answer of a refusal can be told from, and commits nothing.
+            rig.runtime.answer(-EADDRINUSE, whenChange: FakeForwardRuntime.aTurnOn)
         }
         #expect(model.portForwards == [web])
-        let left = try #require(rig.runtime.status(ofHostPort: 8080), "the off record is still in the runtime's list")
-        #expect(!left.record.enabled)
-        #expect(model.session.portForwarding.states[web.id] == nil, "the forward was refused: nothing tracks the record")
+        let kept = try #require(rig.runtime.status(ofHostPort: 8080), "the saved rule is still held, off")
+        #expect(!kept.record.enabled)
 
         theNetworkReopensWithThePortFree(rig)
         await aCheck(model)
-        #expect(rig.runtime.saved.isEmpty, "no record survives that nothing tracks")
+        #expect(rig.runtime.saved.filter { $0.hostPort == 8080 }.count == 1, "exactly one record")
+        #expect(rig.runtime.status(ofHostPort: 8080)?.listening == true)
+        #expect(model.session.portForwarding.states[web.id] == .listening)
         #expect(model.portForwards == [web], "Settings' saved rule is as it was")
+    }
+
+    @Test func aDeleteThatMeetsACheckWhoseTurnOnDidNotCommitLeavesNoRecordAfterTheNetworkReopens() async throws {
+        let rig = Rig()
+        let model = await aHandOverMeetingAHeldPort(rig) {
+            rig.runtime.answer(-ECANCELED, whenChange: FakeForwardRuntime.aTurnOn)
+        }
+        // The check's turn-on answers the bind's error and commits nothing; its answer is held, and the Delete comes.
+        rig.runtime.answer(-EADDRINUSE, whenChange: FakeForwardRuntime.aTurnOn)
+        let letGo = rig.runtime.holdNextChange()
+        model.portForwardingBecameActive()
+        #expect(await eventually { rig.runtime.aChangeIsHeld })
+        let deleting = Task { await model.deletePortForward(web.id) }
+        try await Task.sleep(for: .milliseconds(100))
+        letGo()
+        #expect(await deleting.value)
+        await model.portForwardingCheck?.value
+        #expect(model.portForwards.isEmpty)
+
+        theNetworkReopensWithThePortFree(rig)
+        await aCheck(model)
+        #expect(rig.runtime.saved.isEmpty, "nothing is left that serves a forward nobody saved")
+    }
+
+    @Test func aCheckThatStartsWhileADeleteIsOutDoesNotAddTheDeletedForwardBack() async throws {
+        let rig = Rig()
+        let (model, _) = running(rig, [web, ssh])
+        rig.runtime.setOnline(true)
+        let letGo = rig.runtime.holdNextChange()
+        let deleting = Task { await model.deletePortForward(web.id) }
+        #expect(await eventually { rig.runtime.aChangeIsHeld }, "the runtime has committed the Delete")
+        model.portForwardingBecameActive()
+        try await Task.sleep(for: .milliseconds(100))
+        letGo()
+        #expect(await deleting.value)
+        await model.portForwardingCheck?.value
+        #expect(rig.runtime.saved.map(port) == [2222], "the check read the list after the Delete was saved, not before")
+    }
+
+    @Test func aRuntimeForwardThatNoSavedRuleOwnsIsRemovedByOneCheck() async {
+        let rig = Rig()
+        let (model, _) = running(rig, [web, ssh])
+        rig.runtime.setOnline(true)
+        rig.runtime.seed(
+            PortForwardRuntimeRecord(id: 99, hostPort: 9090, guestPort: 9, protocols: 1, enabled: true, external: true))
+        rig.runtime.setOnline(true)
+        #expect(rig.runtime.status(ofHostPort: 9090)?.listening == true, "it serves, though no rule says so")
+        await aCheck(model)
+        #expect(rig.runtime.saved.map(port) == [8080, 2222])
+    }
+
+    @Test func anEnabledSavedRuleTheRuntimeDoesNotHoldListensAfterOneCheck() async {
+        let rig = Rig()
+        let (model, _) = running(rig, [web, ssh])
+        rig.runtime.setOnline(true)
+        rig.runtime.drop(8080)
+        #expect(rig.runtime.status(ofHostPort: 8080) == nil)
+        await aCheck(model)
+        #expect(rig.runtime.saved.filter { $0.hostPort == 8080 }.count == 1)
+        #expect(model.session.portForwarding.states[web.id] == .listening)
+        #expect(rig.runtime.status(ofHostPort: 2222)?.listening == true, "the other forward is not touched")
+    }
+
+    @Test func aRuleTheUserSwitchedOffStaysOffThroughChecks() async {
+        let rig = Rig()
+        let (model, _) = running(rig, [web, ssh])
+        rig.runtime.setOnline(true)
+        await model.setPortForward(web.id, on: false)
+        #expect(model.portForward(web.id)?.on == false)
+        await aCheck(model)
+        #expect(rig.runtime.status(ofHostPort: 8080)?.record.enabled == false)
+        #expect(rig.runtime.status(ofHostPort: 8080)?.listening == false)
+
+        // The runtime loses the record: the rule comes back off, not on.
+        rig.runtime.drop(8080)
+        await aCheck(model)
+        #expect(rig.runtime.status(ofHostPort: 8080)?.record.enabled == false)
+        #expect(rig.runtime.status(ofHostPort: 8080)?.listening == false)
+        #expect(model.session.portForwarding.states[web.id] != .listening)
+        #expect(rig.runtime.status(ofHostPort: 2222)?.listening == true)
     }
 
     @Test func aHandOverWithTheNetworkUpStillRefusesWhatTheListRefuses() {

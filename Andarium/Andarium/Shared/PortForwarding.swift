@@ -21,10 +21,11 @@ protocol PortForwardingSource: AnyObject {
     func requestPortForward(_ request: PortForwardRequest) async -> PortForwardOutcome
     /// The check at a return to the front: the runtime looks at every listener,
     /// UDP socket and accepted connection it holds, rebuilds a failed listener
-    /// and ends a failed connection. Healthy ones are never touched. A forward
-    /// the hand-over left undecided is finished first. Whether the runtime's
-    /// worker made its pass: a check that did not is no change to what the
-    /// record holds.
+    /// and ends a failed connection. Healthy ones are never touched. The list is
+    /// brought to the saved forwards first: a forward of the runtime that no
+    /// saved forward owns is removed, and one that is saved and missing is
+    /// added. Whether the runtime's worker made its pass: a check that did not
+    /// is no change to what the record holds.
     @discardableResult
     func checkPortForwards() async -> Bool
 }

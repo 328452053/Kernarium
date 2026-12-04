@@ -83,6 +83,11 @@ nonisolated private func withOptionalPointer<Value, Result>(
 /// all when a run starts, asks for every change, reads what each forward does
 /// and sends the return check. The runtime's forwards are numbered; the
 /// application's are found by their `UUID`, and the two are kept together here.
+///
+/// The runtime's list is meant to be the forwards the application has saved
+/// (`desired`): the hand-over and every change the runtime applied make it so,
+/// and each check brings the list back to it by what the runtime holds, whatever
+/// ordering of interrupted calls left it otherwise (`reconcile`).
 @MainActor
 final class LivePortForwarding: PortForwardingSource {
     private let calls: PortForwardingCalls
@@ -96,19 +101,16 @@ final class LivePortForwarding: PortForwardingSource {
     /// The forwards and the switch the model handed over, until the runtime is
     /// loaded and holds them.
     private var handed: (forwards: [PortForward], on: Bool)?
-    /// Requests whose answer from the runtime has not come back. A hand-over
-    /// goes in only when none is out, so that an answer never lands in the
-    /// book of a later hand-over.
-    private var requestsOut = 0
-    /// The forwards the runtime did not decide when the hand-over added them
-    /// (the run ended, or the worker did not answer in its bound), as the record
-    /// each is to be: the next check, or a request for the forward, finds what
-    /// the runtime holds of each and finishes the add.
-    private var undecided: [UUID: PortForwardRuntimeRecord] = [:]
-    /// Numbers of records the runtime still holds off that the hand-over meant
-    /// to remove (a refused forward's, whose delete did not go through), until
-    /// a check removes them.
-    private var leftOver: Set<UInt64> = []
+    /// The forwards the runtime is to hold, as saved: what the hand-over
+    /// accepted into the list and every change the runtime applied since. A
+    /// forward of it the runtime does not hold, or holds otherwise, is made so
+    /// by the next check; a forward of the runtime that is not in it is removed.
+    private var desired: [PortForward] = []
+    /// A request or a check's pass is under way, from its start to its update of
+    /// `desired` and the book: one at a time, in the order asked, so that none
+    /// acts on what another has read. A hand-over goes in only when none is out.
+    private var turnTaken = false
+    private var turnsWaiting: [CheckedContinuation<Void, Never>] = []
 
     init(
         calls: PortForwardingCalls = .loader, effects: DispatchQueue,
@@ -117,6 +119,23 @@ final class LivePortForwarding: PortForwardingSource {
         self.calls = calls
         self.effects = effects
         self.requests = requests
+    }
+
+    private func takeTurn() async {
+        if turnTaken {
+            await withCheckedContinuation { turnsWaiting.append($0) }
+        } else {
+            turnTaken = true
+        }
+    }
+
+    private func endTurn() {
+        if turnsWaiting.isEmpty {
+            turnTaken = false
+            if handed != nil { install() }
+        } else {
+            turnsWaiting.removeFirst().resume()
+        }
     }
 
     // MARK: A run starts
@@ -137,22 +156,23 @@ final class LivePortForwarding: PortForwardingSource {
     /// an earlier run of the process left in it, then the switch for all. The
     /// runtime has no network yet, so this binds nothing: the list is installed
     /// with the network. A hand-over that waited for a request may find the
-    /// network up (`Held.add`), and an add the runtime does not decide is
-    /// finished by the next check (`settleUndecided`).
+    /// network up (`Held.add`); what the runtime did not accept or decide is
+    /// made so by the next check (`reconcile`).
     private func install() {
-        guard let handed, requestsOut == 0, let held = calls.states() else { return }
+        guard let handed, !turnTaken, let held = calls.states() else { return }
         var notRemoved = 0
         for status in held where calls.change(status.record, nil).result != 0 { notRemoved += 1 }
         book.releaseAll()
-        undecided = [:]
-        leftOver = []
+        desired = []
         var refused = 0
+        var undecided = 0
         for forward in handed.forwards.prefix(PortForwardLimits.maximumForwards) {
             // A forward is its identity: a second entry that carries one is not installed.
-            guard book.id(of: forward.id) == nil else {
+            guard !desired.contains(where: { $0.id == forward.id }) else {
                 refused += 1
                 continue
             }
+            desired.append(forward)
             let id = book.allocate()
             guard let record = PortForwardRuntimeRecord(forward, id: id) else {
                 refused += 1
@@ -163,48 +183,49 @@ final class LivePortForwarding: PortForwardingSource {
                 book.bind(forward.id, to: id)
             case .undecided:
                 book.bind(forward.id, to: id)
-                undecided[forward.id] = record
-            case .refused(let left):
+                undecided += 1
+            case .refused:
                 refused += 1
-                if let left { leftOver.insert(left) }
             }
         }
         _ = calls.enable(handed.on)
         self.handed = nil
         print(
             "Andarium: port forwarding handed over (\(handed.forwards.count) forwards, \(refused) not accepted, "
-                + "\(undecided.count) to settle, \(notRemoved) of the runtime's not removed)")
+                + "\(undecided) to settle, \(notRemoved) of the runtime's not removed)")
     }
 
-    // MARK: Undecided adds
+    // MARK: The list against what is saved
 
-    /// Finishes what a hand-over left undecided, and removes what it left
-    /// behind: for each, the record the runtime holds is read first, then the
-    /// forward is added, turned on or forgotten as that record says. A forward
-    /// that stays undecided is found again by the next check.
-    private func settleUndecided() async {
-        guard !undecided.isEmpty || !leftOver.isEmpty else { return }
-        requestsOut += 1
-        defer {
-            requestsOut -= 1
-            if requestsOut == 0, handed != nil { install() }
+    /// One pass over what the runtime holds, read first, against `desired`: a
+    /// forward of the runtime that no saved forward owns is removed, a saved
+    /// forward the runtime does not hold is added, and one it holds otherwise
+    /// (an add that was not decided, a turn-on that did not commit) is made as
+    /// saved. A forward the runtime still refuses is tried again by the next
+    /// pass. It runs with the turn taken, and not while a hand-over waits: that
+    /// one makes the list anew.
+    private func reconcile() async {
+        guard handed == nil else { return }
+        let wants = desired.compactMap { forward -> (forward: UUID, record: PortForwardRuntimeRecord)? in
+            let id = book.id(of: forward.id) ?? book.allocate()
+            return PortForwardRuntimeRecord(forward, id: id).map { (forward.id, $0) }
         }
-        let forwards = undecided
-        let removing = leftOver
         let calls = calls
-        guard let answer = await waiting({ Held.settle(forwards, removing: removing, calls) }) else { return }
-        leftOver.subtract(removing)
-        leftOver.formUnion(answer.leftOver)
-        for (forward, held) in answer.decided where undecided[forward]?.id == forwards[forward]?.id {
-            switch held {
-            case .held:
-                undecided[forward] = nil
-            case .undecided:
-                break
-            case .refused:
-                undecided[forward] = nil
-                book.release(forward)
+        guard let decided = await waiting({ Held.reconcile(wants, calls) }) else { return }
+        for (forward, record) in wants {
+            switch decided[forward] {
+            case .refused?: book.release(forward)
+            case .some: book.bind(forward, to: record.id)
+            case nil: break
             }
+        }
+    }
+
+    private func remember(_ forward: PortForward) {
+        if let index = desired.firstIndex(where: { $0.id == forward.id }) {
+            desired[index] = forward
+        } else {
+            desired.append(forward)
         }
     }
 
@@ -221,11 +242,8 @@ final class LivePortForwarding: PortForwardingSource {
     // MARK: Requests
 
     func requestPortForward(_ request: PortForwardRequest) async -> PortForwardOutcome {
-        requestsOut += 1
-        defer {
-            requestsOut -= 1
-            if requestsOut == 0, handed != nil { install() }
-        }
+        await takeTurn()
+        defer { endTurn() }
         switch request.change {
         case .all(let on):
             let calls = calls
@@ -238,28 +256,42 @@ final class LivePortForwarding: PortForwardingSource {
 
     private func change(before: PortForward?, after: PortForward?) async -> PortForwardOutcome {
         guard let target = after ?? before else { return .refused(.other(.tcp)) }
-        // A forward whose add the runtime has not decided is held off, or not at
-        // all: it is settled first, so that the change is made on what is held.
-        if let before, undecided[before.id] != nil { await settleUndecided() }
+        // The change is made on the record the runtime holds for the forward:
+        // that is what it compares with, and after an interrupted call it may
+        // not be the saved one.
+        var old: PortForwardRuntimeRecord?
+        if let before, let number = book.id(of: before.id) {
+            if let held = calls.states() {
+                old = held.first { $0.record.id == number }?.record
+            } else {
+                old = PortForwardRuntimeRecord(before, id: number)
+                if old == nil { return .refused(.other(target.transport)) }
+            }
+        }
         // A forward the runtime does not hold (it did not accept it when the
-        // run began) is added by the change that first concerns it; deleting
-        // it has nothing to close.
-        let held = before.flatMap { book.id(of: $0.id) }
-        if before != nil, held == nil, after == nil { return .applied }
-        let id = held ?? book.allocate()
-        let old = held.flatMap { id in before.flatMap { PortForwardRuntimeRecord($0, id: id) } }
+        // run began, or has lost it) is added by the change that first concerns
+        // it; deleting it has nothing to close.
+        if let before, old == nil, after == nil {
+            book.release(before.id)
+            desired.removeAll { $0.id == before.id }
+            return .applied
+        }
+        let id = old?.id ?? book.allocate()
         let new = after.flatMap { PortForwardRuntimeRecord($0, id: id) }
         // A port the runtime cannot hold is refused as the runtime would.
-        if (held != nil && old == nil) || (after != nil && new == nil) { return .refused(.other(target.transport)) }
+        if after != nil && new == nil { return .refused(.other(target.transport)) }
         let calls = calls
-        let answer = await waiting { calls.change(old, new) }
+        let heldRecord = old
+        let answer = await waiting { calls.change(heldRecord, new) }
         let outcome = PortForwardRuntimeAnswer.outcome(
             result: answer.result, detail: answer.detail, transport: target.transport)
         guard outcome == .applied else { return outcome }
         if let after {
             book.bind(after.id, to: id)
+            remember(after)
         } else if let before {
             book.release(before.id)
+            desired.removeAll { $0.id == before.id }
         }
         // A committed change is applied whatever follows it: a narrowing waits for
         // its loopback bind, which the model asks for after it has saved the record.
@@ -268,8 +300,14 @@ final class LivePortForwarding: PortForwardingSource {
 
     // MARK: The return check
 
+    /// The list is brought to the saved forwards, then the runtime checks its
+    /// listeners. The model asks at each return to the front, whenever the list
+    /// or a forward's page appears, and after a change that leaves a forward
+    /// that is on not listening.
     func checkPortForwards() async -> Bool {
-        await settleUndecided()
+        await takeTurn()
+        await reconcile()
+        endTurn()
         let calls = calls
         let requests = requests
         return await withCheckedContinuation { continuation in
@@ -293,11 +331,12 @@ final class LivePortForwarding: PortForwardingSource {
 nonisolated private enum Held: Sendable {
     /// The runtime holds the forward as asked.
     case held
-    /// The runtime refused it. `left` is the number of an off record whose
-    /// delete the runtime did not accept either, which stays in its list.
-    case refused(left: UInt64?)
-    /// The end of the run or the runtime's bound came before the runtime
-    /// decided: it may hold the forward off, on or not at all. Never a refusal.
+    /// The runtime refused to hold it at all.
+    case refused
+    /// The runtime may hold it off, on or not at all: the end of the run or its
+    /// bound came before it decided, or a turn-on did not commit (also with a
+    /// bind's error, when the gate closed between the bind and the commit). The
+    /// record that is held stays, for the next pass to finish. Never a refusal.
     case undecided
 
     /// Adds one forward to the runtime's list. With the network up (a hand-over
@@ -311,50 +350,48 @@ nonisolated private enum Held: Sendable {
         let first = calls.change(nil, record).result
         if first == 0 { return .held }
         if interrupted(first) { return .undecided }
-        guard record.enabled else { return .refused(left: nil) }
+        guard record.enabled else { return .refused }
         var off = record
         off.enabled = false
         let added = calls.change(nil, off).result
         if interrupted(added) { return .undecided }
-        guard added == 0 else { return .refused(left: nil) }
-        return turnOn(off, to: record, calls)
+        guard added == 0 else { return .refused }
+        return change(off, to: record, calls)
     }
 
-    /// The off record the runtime holds, turned on. A refusal removes it.
-    private static func turnOn(
-        _ off: PortForwardRuntimeRecord, to record: PortForwardRuntimeRecord, _ calls: PortForwardingCalls
+    /// The record the runtime holds, made as saved.
+    private static func change(
+        _ current: PortForwardRuntimeRecord, to record: PortForwardRuntimeRecord, _ calls: PortForwardingCalls
     ) -> Held {
-        let result = calls.change(off, record).result
-        if result == 0 { return .held }
-        if interrupted(result) { return .undecided }
-        return .refused(left: calls.change(off, nil).result == 0 ? nil : record.id)
+        calls.change(current, record).result == 0 ? .held : .undecided
     }
 
-    /// What the runtime holds of each forward that was undecided, read first
-    /// and acted on: nothing held is added again, a record that is off is
-    /// turned on, one that is on is done. The records of `removing` that the
-    /// runtime still holds are removed. Nil when no runtime is loaded to say.
-    static func settle(
-        _ forwards: [UUID: PortForwardRuntimeRecord], removing: Set<UInt64>, _ calls: PortForwardingCalls
-    ) -> (decided: [UUID: Held], leftOver: Set<UInt64>)? {
+    /// What the runtime holds, read first, against the saved forwards: a record
+    /// no saved forward owns is removed (a removal that fails is found again by
+    /// the next pass), and each saved forward is added, made as saved or found
+    /// held. Nil when no runtime is loaded to say.
+    static func reconcile(
+        _ wants: [(forward: UUID, record: PortForwardRuntimeRecord)], _ calls: PortForwardingCalls
+    ) -> [UUID: Held]? {
         guard let states = calls.states() else { return nil }
-        let records = Dictionary(states.map { ($0.record.id, $0.record) }, uniquingKeysWith: { first, _ in first })
-        var leftOver: Set<UInt64> = []
-        for id in removing {
-            if let record = records[id], calls.change(record, nil).result != 0 { leftOver.insert(id) }
+        let wanted = Set(wants.map(\.record.id))
+        var records: [UInt64: PortForwardRuntimeRecord] = [:]
+        for status in states {
+            if wanted.contains(status.record.id) {
+                records[status.record.id] = status.record
+            } else {
+                _ = calls.change(status.record, nil)
+            }
         }
         var decided: [UUID: Held] = [:]
-        for (forward, record) in forwards {
-            let held: Held
+        for (forward, record) in wants {
             if let current = records[record.id] {
-                held = current == record ? .held : turnOn(current, to: record, calls)
+                decided[forward] = current == record ? .held : change(current, to: record, calls)
             } else {
-                held = add(record, calls)
+                decided[forward] = add(record, calls)
             }
-            if case .refused(let left?) = held { leftOver.insert(left) }
-            decided[forward] = held
         }
-        return (decided, leftOver)
+        return decided
     }
 
     /// The runtime's answer is "not decided": the same as an expired request.
