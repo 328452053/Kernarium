@@ -6,6 +6,7 @@
 #include "cpu/arm64/code_synchronization.hpp"
 #include "cpu/arm64/fp_environment.hpp"
 #include "cpu/arm64/jit/jit_semantic_memory.hpp"
+#include "cpu/arm64/jit/jit_sme_transition.hpp"
 #include "uml_darwin_guest.h"
 
 #include <algorithm>
@@ -249,7 +250,8 @@ std::uint64_t terminal(::uml::cpu::arm64::CpuState *cpu, ::uml::memory::Tlb *tlb
 } // namespace
 
 RuntimeContext::RuntimeContext(std::size_t site_capacity) noexcept
-	: entries{&refill, &terminal}, sites{site_capacity}
+	: entries{&refill, &terminal}, sme_enter{&uml_arm64_jit_sme_enter},
+	  sme_leave{&uml_arm64_jit_sme_leave}, sites{site_capacity}
 {
 }
 

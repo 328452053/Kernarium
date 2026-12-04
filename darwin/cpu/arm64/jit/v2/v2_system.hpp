@@ -109,6 +109,6 @@ struct SystemForm final {
 
 /* Lowers `word`, a word decode_system() accepted, as instruction `index`. */
 void lower_system(UnitBuilder &unit, std::uint32_t word, const SystemForm &form,
-		  std::uint32_t index) noexcept;
+		  std::uint32_t index, bool streaming = false) noexcept;
 
 } // namespace uml::cpu::arm64::jit::v2

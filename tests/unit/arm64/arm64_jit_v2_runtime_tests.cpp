@@ -9,6 +9,7 @@
 #include "jit_test_support.hpp"
 #include "cpu/arm64/fp_environment.hpp"
 #include "cpu/arm64/jit/jit_runtime_contract.hpp"
+#include "cpu/arm64/jit/jit_sme_transition.hpp"
 #include "cpu/arm64/jit/v2/v2_compiler.hpp"
 #include "cpu/arm64/jit/v2/v2_indirect.hpp"
 #include "cpu/arm64/jit/v2/v2_patch_table.hpp"
@@ -1093,6 +1094,118 @@ v2::RefillResult plain_refill(v2::RuntimeContext *context,
 			      std::uint64_t guest_sp) noexcept
 {
 	return serve(context, stub, address, guest_sp);
+}
+
+bool streaming_terminal;
+bool streaming_refill_saw_host_mode;
+
+v2::RefillResult streaming_proof_refill(v2::RuntimeContext *context,
+				       uml::memory::Tlb *tlb,
+				       std::uint64_t stub, std::uint64_t address,
+				       std::uint64_t guest_sp) noexcept
+{
+	streaming_refill_saw_host_mode =
+		arm64::host_streaming_state_clear(uml::cpu::host_capabilities());
+	if (!streaming_refill_saw_host_mode)
+		return {0, reinterpret_cast<std::uint64_t>(context->sites.find(stub))};
+	const auto result = clobbering_refill(context, tlb, stub, address, guest_sp);
+	asm volatile("msr fpcr, %0" :: "r"(refill_seen.fpcr));
+	/* The ABI does not preserve FPSR across a C++ call. The terminal
+	 * path still has to return its caller's flags. */
+	return streaming_terminal
+		       ? v2::RefillResult{0, reinterpret_cast<std::uint64_t>(
+					      context->sites.find(stub))}
+		       : result;
+}
+
+void streaming_pair_refill_restores_the_bridge_and_caller()
+{
+	const auto &host = uml::cpu::host_capabilities();
+	if (!arm64::implements_sme(host)) {
+		std::puts("streaming pair refill skipped: SME profile unavailable");
+		return;
+	}
+	constexpr std::uint32_t ldp_q0_q1_x2 = 0xad40'0440U;
+	constexpr std::uint32_t add_x17_x17_one = 0x9100'0631U;
+	constexpr std::uint32_t svc = 0xd400'0001U;
+	const std::array words{ldp_q0_q1_x2, add_x17_x17_one, svc};
+	constexpr std::array<std::uint64_t, 8> sentinels{
+		0x5eed'0008'0000'0008ULL, 0x5eed'0009'0000'0009ULL,
+		0x5eed'000a'0000'000aULL, 0x5eed'000b'0000'000bULL,
+		0x5eed'000c'0000'000cULL, 0x5eed'000d'0000'000dULL,
+		0x5eed'000e'0000'000eULL, 0x5eed'000f'0000'000fULL};
+	for (const auto terminal : {false, true}) {
+		Fixture fixture;
+		fixture.context.flags = UML_V2_FLAG_STREAMING |
+			(std::uint64_t{arm64::jit::jit_sme_host_mode(arm64::svcr_sm, false)}
+			 << UML_V2_STREAMING_MODE_SHIFT);
+		fixture.context.entries.refill = &streaming_proof_refill;
+		streaming_terminal = terminal;
+		streaming_refill_saw_host_mode = false;
+		refill_seen = {};
+
+		UnitBuilder unit{unit_pc, words.size()};
+		require(v2::unit_length(words, false, arm64::svcr_sm) == words.size());
+		v2::lower_unit(unit, words, arm64::svcr_sm);
+		require(unit.ok());
+		const auto installed = v2::install(fixture.arena, unit, 0);
+		require(installed.status == v2::InstallStatus::installed);
+		record_sites(fixture.context, unit, installed.code);
+
+		alignas(16) std::array<std::byte, 32> data{};
+		data.fill(std::byte{0x73});
+		refill_host_page = reinterpret_cast<std::uintptr_t>(data.data());
+		auto cpu = distinct_state();
+		auto file = arm64::SmeRegisterFile::for_host(host);
+		cpu.bind_sme_registers(file);
+		cpu.pc = unit_pc;
+		cpu.registers[2] = 0x6300'0000U;
+		cpu.nzcv = 0xa000'0000U;
+		cpu.svcr = arm64::svcr_sm;
+		const auto svl = file.svl();
+		std::memset(file.data(), 0, arm64::sme_storage_size(svl));
+		for (unsigned z = 0; z < 32; ++z)
+			std::memset(file.data() + arm64::sme_z_offset(svl, z), z + 1U, svl);
+		const auto before = cpu.registers;
+		const auto sp = cpu.sp;
+		std::array<std::uint64_t, 8> seen{};
+		std::uint64_t host_fpsr = 0;
+		std::uint64_t after = 0;
+		constexpr std::uint64_t fpsr = 0x10;
+		asm volatile("mrs %0, fpsr" : "=r"(host_fpsr));
+		asm volatile("msr fpsr, %0" :: "r"(fpsr));
+		const auto result = unpack(uml_v2_test_enter_between_d8_to_d15(
+			&cpu, fixture.tlb.get(), installed.code, v2::dispatch_budget,
+			v2::dispatch_budget, &fixture.context, sentinels.data(), seen.data()));
+		asm volatile("mrs %0, fpsr" : "=r"(after));
+		asm volatile("msr fpsr, %0" :: "r"(host_fpsr));
+		require(streaming_refill_saw_host_mode);
+		if (seen != sentinels || after != fpsr || refill_seen.fpsr != fpsr)
+			std::fprintf(stderr,
+				"streaming terminal=%d d8-d15=%s fpsr=%#llx refill=%#llx\n",
+				terminal, seen == sentinels ? "equal" : "changed",
+				static_cast<unsigned long long>(after),
+				static_cast<unsigned long long>(refill_seen.fpsr));
+		require(seen == sentinels && after == fpsr && refill_seen.fpsr == fpsr);
+		require(refill_seen.calls == 1 && refill_seen.address == before[2]);
+		require(result.event == (terminal ? Event::memory_fault : Event::system_call));
+		require(result.retired == (terminal ? 0U : words.size()));
+		require(cpu.pc == unit_pc + (terminal ? 0U : words.size() * 4U));
+		require(cpu.nzcv == 0xa000'0000U && cpu.sp == sp);
+		for (unsigned gpr = 0; gpr < before.size(); ++gpr)
+			require(cpu.registers[gpr] == before[gpr] + (!terminal && gpr == 17));
+		for (unsigned z = 0; z < 32; ++z) {
+			const auto *value = file.data() + arm64::sme_z_offset(svl, z);
+			for (unsigned offset = 0; offset < svl; ++offset) {
+				const auto expected = !terminal && z < 2
+					? (offset < 16 ? 0x73U : 0U) : z + 1U;
+				require(value[offset] == static_cast<std::byte>(expected));
+			}
+		}
+		require(arm64::host_streaming_state_clear(host));
+		std::printf("native streaming LDP Q: %s, SVL %u bytes\n",
+			    terminal ? "faulting terminal" : "inline resume", svl);
+	}
 }
 
 [[nodiscard]] constexpr std::uint32_t dup_2d(unsigned rd, unsigned rn)
@@ -2363,6 +2476,7 @@ int main(int argc, char **argv)
 	ROW(a_unit_that_does_not_reach_is_refused_and_stores_nothing);
 	ROW(a_unit_holding_the_guest_vectors_returns_the_callers_d8_to_d15);
 	ROW(the_bridge_keeps_what_the_refill_may_not_change);
+	ROW(streaming_pair_refill_restores_the_bridge_and_caller);
 	ROW(the_bridge_spills_the_vectors_only_for_a_unit_that_holds_them);
 	ROW(install_numbers_the_stubs_from_the_base_it_is_given);
 	ROW(a_stub_that_no_record_numbers_takes_the_fatal_exit);

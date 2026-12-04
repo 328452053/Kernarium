@@ -155,8 +155,8 @@ never reach it, and neither does a guest in an SME mode.
 An executor compiles A64 into the units of `v2/` where it can, which is the
 default; `DARWIN_UML_A64_JIT_BACKEND=legacy` is a diagnostics switch that makes
 it use the legacy backend alone, and any word but `v2` does the same. Every word
-v2 does not lower and a guest in streaming mode run on the legacy backend, which
-compiles a block from the PC that v2 hands over; so does AArch32. An executor
+v2 does not lower runs on the legacy backend, which compiles a block from the
+PC that v2 hands over. AArch32 uses its own compiler. An executor
 uses tiered v2 funding down to the minimum admitted budget. The smallest
 tier keeps its legacy blocks dispatch-only and uses transient compilation
 storage. The linked tiers fund the same direct-link density for both ISAs.
@@ -282,12 +282,15 @@ What is the JIT's own:
   fills them from the register file, and every epilogue and host helper call
   first leaves streaming mode and spills them. Helpers are terminal, so no SM=1
   code runs after one, and a TLB miss takes a streaming bridge that leaves and
-  re-enters around the walker. The transitions preserve NZCV, and SM=1 code
-  emits no AdvSIMD instruction of its own.
+  re-enters around the walker. The transitions preserve NZCV and the caller's
+  FP environment. In v2, streaming units test their own entry flag and keep
+  their FPSR in CpuState. A floating-point word retries on the saved inputs
+  when its host FPSR indicates a kernel interruption.
 - A load or store runs as the guest's own word when every byte it can span
   lies in one guest page the TLB holds; a crossing, a TLB miss, a failed
   translation or a misaligned SP base takes a terminal helper that does the
-  whole access. SME2, every other SVE and SME word, and AdvSIMD and the
+  whole access. A predicated store under a held reservation uses that
+  helper to publish the granules touched by its active lanes. SME2, every other SVE and SME word, and AdvSIMD and the
   FEAT_LSFE and FEAT_LSUI loads and stores in streaming mode are the
   illegal-instruction exit.
 

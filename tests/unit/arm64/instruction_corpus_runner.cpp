@@ -2355,10 +2355,14 @@ private:
     };
     /* The SM=0 family must enter v2 even if a change accidentally makes
      * the lowering classifier decline one of the corpus's valid words. */
-    const bool entry_lowers = lowers(program.entry_word) ||
+    const bool requires_v2_entry =
         ((entry.svcr & arm64::svcr_sm) == 0U &&
          arm64::implements_sme(engines.host()) &&
-         arm64::detail::sm0_family_word(program.entry_word));
+         arm64::detail::sm0_family_word(program.entry_word)) ||
+        (record.producer == "arm64-sme-native" &&
+         (entry.svcr & arm64::svcr_sm) != 0U &&
+         test_case.event != Event::illegal_instruction);
+    const bool entry_lowers = lowers(program.entry_word) || requires_v2_entry;
 
     /* The v2 backend lowers a part of the A64 words (v2/v2_compiler.hpp):
      * its lane runs, with the lanes it is compared with, every case, and
@@ -2591,7 +2595,7 @@ private:
             ++counts_.v2_entry_entered;
             /* A later word's unit excuses no handoff of a program that has
              * no word v2 declines by design. */
-            if (lowered_words == program.words.size() &&
+            if ((requires_v2_entry || lowered_words == program.words.size()) &&
                 seen.unexplained_handoff() && !failure.has_value()) {
               v2_not_run = true;
               failure = "v2 handed a word it lowers to the legacy backend "

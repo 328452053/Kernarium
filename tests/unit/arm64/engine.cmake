@@ -236,6 +236,11 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
             --assume-host-feature sme_f64f64
             --assume-host-feature sme_i16i64 --assume-sme-svl 64)
 
+    uml_add_unit_test(NAME arm64-instruction-corpus-sme-native-v2
+        COMMAND uml_arm64_instruction_corpus_jit_v2_tests
+            ${UML_ARM64_INSTRUCTION_CORPUS} --engine jit-v2
+            --record arm64-sme-native)
+
     # Neither the gadget region nor a JIT translation of the corpus names
     # x18, which Darwin clears when it interrupts a thread. The scan
     # translates through the JIT's test API.

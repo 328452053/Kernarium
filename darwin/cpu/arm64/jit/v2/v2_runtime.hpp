@@ -205,6 +205,8 @@ struct RuntimeContext final {
 	 * (UML_V2_CTX_STORES): the executor's array of one range for each
 	 * instruction of a unit, which it sets once. */
 	JitStoreRange *tracked_stores{};
+	void (*sme_enter)() noexcept;
+	void (*sme_leave)() noexcept;
 	SiteTable sites;
 	UnitBuilder unit;
 	/* The links between units, which the executor makes (null for a context
@@ -234,8 +236,8 @@ static_assert(offsetof(RuntimeContext, deferred_exclusive) +
 static_assert(UML_V2_CTX_PROBE_HITS + sizeof(std::uint32_t) ==
 	      offsetof(RuntimeContext, tracked_stores));
 static_assert(offsetof(RuntimeContext, tracked_stores) == UML_V2_CTX_STORES);
-static_assert(UML_V2_CTX_STORES + sizeof(JitStoreRange *) ==
-	      offsetof(RuntimeContext, sites));
+static_assert(offsetof(RuntimeContext, sme_enter) == UML_V2_CTX_SME_ENTER);
+static_assert(offsetof(RuntimeContext, sme_leave) == UML_V2_CTX_SME_LEAVE);
 
 /* The bytes of context that the cache budget has always charged an executor
  * of the v2 backend: what the context held when the budgets were derived.

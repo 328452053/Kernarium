@@ -2,6 +2,8 @@
 #include "cpu/arm64/jit/v2/v2_compiler.hpp"
 
 #include "cpu/arm64/detail/instruction_primitives.hpp"
+#include "cpu/arm64/detail/memory_copy_set.hpp"
+#include "cpu/arm64/detail/simd_floating_classes.hpp"
 #include "cpu/arm64/detail/sm0_vector_length.hpp"
 #include "cpu/arm64/jit/jit_sme_support.hpp"
 #include "cpu/arm64/jit/v2/v2_cssc.hpp"
@@ -9,6 +11,7 @@
 #include "cpu/arm64/jit/v2/v2_fp.hpp"
 #include "cpu/arm64/jit/v2/v2_memory.hpp"
 #include "cpu/arm64/jit/v2/v2_mops.hpp"
+#include "cpu/arm64/jit/v2/v2_probe.hpp"
 #include "cpu/arm64/jit/v2/v2_system.hpp"
 #include "cpu/host_capabilities.hpp"
 
@@ -56,6 +59,11 @@ enum class Kind : std::uint8_t {
 	memory,
 	sm0_spill,
 	sme_terminal,
+	streaming_data,
+	streaming_movprfx,
+	streaming_memory,
+	streaming_fp_memory,
+	illegal,
 	fp_data,
 	/* A FEAT_CSSC word on a host without the extension (v2_cssc.hpp). */
 	cssc,
@@ -84,6 +92,7 @@ struct Decoded final {
 	/* The word, for Kind::cssc. */
 	CsscForm cssc{};
 	std::uint32_t equivalent{};
+	const detail::SmeEncoding *sme_row{};
 };
 
 [[nodiscard]] constexpr bool wide(std::uint32_t word) noexcept
@@ -101,9 +110,31 @@ struct Decoded final {
 {
 	constexpr Role z = Role::zero;
 	constexpr Role s = Role::stack;
+	const bool streaming = (sme_mode & svcr_sm) != 0U;
+	if (streaming && jit::fp_simd_word(word) && !detail::decode_mops(word).recognized) {
+		if (detail::unallocated_simd_floating_class(word))
+			return Decoded{Kind::illegal, {}};
+		if ((word & 0x0a00'0000U) == 0x0800'0000U) {
+			if (detail::classify_fp_simd_streaming(word) != detail::FpSimdStreaming::fp)
+				return Decoded{Kind::illegal, {}};
+			if (const auto fp = jit::decode_streaming_fp_memory(word)) {
+				if (auto form = decode_memory(word)) {
+					form->slow = Helper::sme_memory;
+					return Decoded{Kind::streaming_fp_memory, {}, *form};
+				}
+				return Decoded{Kind::sme_terminal, {}, {.load = fp->load}};
+			}
+			return Decoded{Kind::illegal, {}};
+		}
+		if (jit::plan_streaming_fp_simd(word))
+			return Decoded{Kind::streaming_data, {}};
+		return Decoded{Kind::illegal, {}};
+	}
 	if (detail::sme_encoding_space(word)) {
 		const auto &host = ::uml::cpu::host_capabilities();
-		if ((sme_mode & svcr_sm) == 0U && implements_sme(host)) {
+		if (!implements_sme(host))
+			return std::nullopt;
+		if (!streaming) {
 			if (const auto equivalent = detail::sm0_vector_length_equivalent(word)) {
 				auto decoded = decode(*equivalent, sme_mode);
 				decoded->equivalent = *equivalent;
@@ -124,25 +155,41 @@ struct Decoded final {
 					.access = access | (spill->store ? 0U : 0x0040'0000U),
 				}};
 			}
-			namespace forms = jit::sme_forms;
-			const auto *row = detail::decode_sme(
-				word, implemented_sme_features(host), host.sme_svl_bytes);
-			if (row != nullptr && jit::implements_sme_form(row->form) &&
-			    detail::sme_mode_permits(*row, false, (sme_mode & svcr_za) != 0U)) {
-				if (row->form == forms::rdsvl || row->form == forms::addsvl ||
-				    row->form == forms::addspl) {
-					const auto kind = row->form == forms::rdsvl
-								  ? SystemForm::Kind::svl_read
-								  : SystemForm::Kind::svl_add;
-					return Decoded{Kind::system, {}, {}, {},
-						       {kind, static_cast<std::uint8_t>(word & 31U)}};
-				}
-				return Decoded{Kind::sme_terminal, {}, {
-					.load = row->form != forms::str_za &&
-						row->form != forms::str_zt0,
-				}};
 			}
+		namespace forms = jit::sme_forms;
+		const auto *row = detail::decode_sme(
+			word, implemented_sme_features(host), host.sme_svl_bytes);
+		if (row == nullptr || !jit::implements_sme_row(*row) ||
+		    !detail::sme_mode_permits(*row, streaming, (sme_mode & svcr_za) != 0U))
+			return std::nullopt;
+		if (row->form == forms::rdsvl || row->form == forms::addsvl ||
+		    row->form == forms::addspl) {
+			const auto kind = row->form == forms::rdsvl
+						  ? SystemForm::Kind::svl_read
+						  : SystemForm::Kind::svl_add;
+			return Decoded{Kind::system, {}, {}, {},
+				       {kind, static_cast<std::uint8_t>(word & 31U)}};
 		}
+		if (jit::implements_sme_form(row->form))
+			return Decoded{Kind::sme_terminal, {}, {
+				.load = row->form != forms::str_za &&
+					row->form != forms::str_zt0,
+			}};
+		if (!streaming)
+			return std::nullopt;
+		if (row->memory != 0U) {
+			const auto *memory = detail::sme_encoding_memory_of(*row);
+			if (memory->shape == detail::SmeMemoryShape::prefetch)
+				return Decoded{Kind::hint, {}};
+			return Decoded{.kind = Kind::streaming_memory, .shape = {},
+				       .sme_row = row};
+		}
+		if (row->form == forms::movprfx || row->form == forms::movprfx_predicated)
+			return Decoded{.kind = Kind::streaming_movprfx, .shape = {},
+				       .sme_row = row};
+		if (jit::plan_sme_row(*row, word))
+			return Decoded{.kind = Kind::streaming_data, .shape = {},
+				       .sme_row = row};
 		return std::nullopt;
 	}
 	/* ADR, ADRP. */
@@ -360,6 +407,8 @@ struct Decoded final {
 {
 	return kind != Kind::data_processing && kind != Kind::pc_relative &&
 	       kind != Kind::memory && kind != Kind::sm0_spill &&
+	       kind != Kind::streaming_data && kind != Kind::streaming_movprfx &&
+	       kind != Kind::streaming_memory && kind != Kind::streaming_fp_memory &&
 	       kind != Kind::fp_data &&
 	       kind != Kind::cssc && kind != Kind::system && kind != Kind::hint;
 }
@@ -482,6 +531,181 @@ void lower_data_processing(UnitBuilder &unit, std::uint32_t word,
 	registers.store(shape.rd, rd, host_rd);
 }
 
+void lower_sme_terminal(UnitBuilder &unit, std::uint32_t word,
+			std::uint32_t index, bool store) noexcept
+{
+	const auto leave = unit.emit_forward(encode::branch, FixupKind::branch26);
+	const SiteRecord site{
+		.instruction = word,
+		.index = static_cast<std::uint8_t>(index),
+		.helper = Helper::sme_memory,
+		.terminal_only = true,
+	};
+	unit.add_site(static_cast<std::uint16_t>(leave), no_word, site);
+	/* The helper publishes its own writes inside the dispatch publication. */
+	if (store)
+		unit.note_store(index);
+}
+
+void lower_streaming_data(UnitBuilder &unit, const jit::StreamingWord &plan) noexcept
+{
+	Substitution registers{unit};
+	auto word = plan.word;
+	for (unsigned i = 0; i < plan.gpr_count; ++i) {
+		const auto &reg = plan.gprs[i];
+		const auto role = reg.stack_pointer ? Role::stack : Role::zero;
+		const auto host = reg.destination ? registers.destination(role, reg.guest, false)
+						  : registers.source(role, reg.guest);
+		word = with_field(word, reg.low, host);
+	}
+	/* A slice names W12-W15, which already hold the matching guest GPRs. */
+	if (registers.overflowed()) {
+		unit.fail();
+		return;
+	}
+	const auto commit = [&] {
+		for (unsigned i = 0; i < plan.gpr_count; ++i) {
+			const auto &reg = plan.gprs[i];
+			if (reg.destination) {
+				const auto role = reg.stack_pointer ? Role::stack : Role::zero;
+				registers.store(role, reg.guest, (word >> reg.low) & 31U);
+				if (role == Role::stack && reg.guest == 31U)
+					unit.forget_sp();
+			}
+		}
+	};
+	if (!plan.raises) {
+		unit.emit(word);
+		commit();
+		return;
+	}
+	/* FP-raising words have at most one GPR operand, so scratch0 holds
+	 * any substituted operand and scratch1 and scratch2 are free. */
+	if (plan.gpr_count > 1U) {
+		unit.fail();
+		return;
+	}
+	using Saved = jit::StreamingWord::Saved;
+	const bool predicate = plan.saved == Saved::p;
+	const auto save_register = [&](bool load) {
+		unit.emit(encode::load_x(scratch2, 31, UML_V2_SLOT_CPU));
+		unit.emit(encode::load_x(scratch2, scratch2, offsetof(CpuState, sme_registers)));
+		/* Predicate storage starts at 32 * SVL. Its own scaled
+		 * immediate counts SVL / 8, so advance by 16 * SVL first. */
+		const unsigned offset = plan.saved_register + (predicate ? 128U : 0U);
+		if (predicate)
+			unit.emit(0x0420'5800U | (scratch2 << 16) | (16U << 5) | scratch2);
+		const auto op = (predicate ? 0xe580'0000U : 0xe580'4000U) ^
+				(load ? 0x6000'0000U : 0U);
+		unit.emit(op | ((offset >> 3) << 16) | ((offset & 7U) << 10) |
+			  (scratch2 << 5) | plan.saved_register);
+	};
+	if (plan.saved != Saved::none)
+		save_register(false);
+	if (plan.reads_flags) {
+		unit.emit(0xd53b'4200U | scratch1); // MRS NZCV
+		unit.emit(encode::store_x(scratch1, 31, UML_V2_SLOT_SPILL));
+	}
+	const auto retry = unit.here();
+	unit.emit(0xd51b'443fU); // MSR FPSR, XZR
+	unit.emit(word);
+	unit.emit(0xd53b'4420U | scratch1); // MRS FPSR
+	/* XNU resets FPSR while running SM=1. QC marks an interruption:
+	 * no FP-raising instruction in this path sets it itself. */
+	const auto done = unit.emit_forward(encode::test_bit_zero_w(scratch1, 27),
+					    FixupKind::test14);
+	if (plan.saved != Saved::none)
+		save_register(true);
+	if (plan.reads_flags) {
+		unit.emit(encode::load_x(scratch1, 31, UML_V2_SLOT_SPILL));
+		unit.emit(0xd51b'4200U | scratch1); // MSR NZCV
+	}
+	unit.branch_back(retry);
+	unit.bind_forward(done);
+	commit();
+	unit.emit(encode::load_x(scratch2, 31, UML_V2_SLOT_CPU));
+	unit.emit(encode::load_w(scratch0, scratch2, offsetof(CpuState, fpsr)));
+	unit.emit(0x2a00'0000U | (scratch1 << 16) | (scratch0 << 5) | scratch0); // ORR W
+	unit.emit(encode::store_w(scratch0, scratch2, offsetof(CpuState, fpsr)));
+}
+
+void lower_streaming_memory(UnitBuilder &unit, std::uint32_t word,
+			    const detail::SmeEncoding &row, std::uint32_t index) noexcept
+{
+	const auto &memory = *detail::sme_encoding_memory_of(row);
+	const auto *operands = detail::sme_encoding_operands_of(row);
+	const auto &base = operands[memory.base_operand];
+	const auto *offset = memory.index_operand == detail::sme_no_operand
+				     ? nullptr : &operands[memory.index_operand];
+	const bool store = memory.direction == detail::SmeMemoryDirection::store;
+	/* A predicate's active lanes determine the writes a peer reservation
+	 * sees. The helper publishes their ranges individually. */
+	if (store && unit.tracking()) {
+		lower_sme_terminal(unit, word, index, true);
+		return;
+	}
+	if (!jit::sme_operand_single_field(base, 5) ||
+	    (offset != nullptr && !jit::sme_operand_single_field(*offset, 5))) {
+		unit.fail();
+		return;
+	}
+	const auto svl = ::uml::cpu::host_capabilities().sme_svl_bytes;
+	const auto span = jit::sme_memory_span(memory, word, svl);
+	const auto rn = detail::sme_operand_number(base, word);
+	const bool sp_base = rn == 31U;
+	const auto sp_branch = sp_base && !unit.sp_proven()
+				       ? static_cast<std::uint16_t>(probe::emit_sp_check(unit))
+				       : no_word;
+	if (sp_base)
+		unit.prove_sp();
+	const auto base_reg = probe::address_register(unit, rn, scratch0);
+	if (memory.offset == detail::SmeAddressOffset::register_element) {
+		const auto rm = detail::sme_operand_number(*offset, word);
+		if (rm == 31U) {
+			probe::emit_address(unit, base_reg, 0);
+		} else {
+			const auto offset_reg = probe::address_register(unit, rm, scratch1);
+			unit.emit(encode::add_shifted(scratch0, base_reg, offset_reg,
+						      std::countr_zero(memory.msize / 8U)));
+			if (unit.tbi())
+				unit.emit(encode::ubfx(scratch0, scratch0, 0, 56));
+		}
+	} else {
+		const auto displacement = jit::sme_memory_offset(memory, word, svl, 0);
+		probe::emit_address(unit, base_reg, static_cast<std::int64_t>(displacement));
+	}
+	const auto miss = static_cast<std::uint16_t>(
+		probe::emit_probe(unit, store, static_cast<unsigned>(span), span == 1));
+	const auto resume = static_cast<std::uint16_t>(unit.here());
+	unit.emit(encode::add_shifted(scratch0, scratch0, scratch2, 0));
+	auto native = with_field(word, base.segments[0].low, scratch0);
+	for (unsigned i = 0; i < memory.immediate_segment_count; ++i) {
+		const auto &segment = memory.immediate[i];
+		native &= ~(((1U << segment.width) - 1U) << segment.low);
+	}
+	if (offset != nullptr) {
+		/* ZA slice uses XZR. SVE scalar-plus-scalar excludes that
+		 * encoding and instead gets a zeroed scratch register. */
+		const bool za = memory.shape == detail::SmeMemoryShape::za_slice;
+		if (!za)
+			unit.load_constant(scratch1, 0);
+		native = with_field(native, offset->segments[0].low, za ? 31U : scratch1);
+	}
+	unit.emit(native);
+	const SiteRecord site{
+		.resume_word = resume,
+		.instruction = word,
+		.index = static_cast<std::uint8_t>(index),
+		.helper = Helper::sme_memory,
+		.write = store,
+		.sp_base = sp_base,
+		.span = static_cast<std::uint16_t>(span),
+	};
+	unit.add_site(miss, sp_branch, site);
+	if (store)
+		unit.note_store(index);
+}
+
 /* A hint is a NOP, but for the four the legacy backend leaves to the host as
  * they are (YIELD, DGH, CSDB and CLRBHB), so the two backends run the same
  * host words for it. A prefetch (decode) is a NOP, whatever bits 11:5 of its
@@ -583,6 +807,11 @@ void lower_branch(UnitBuilder &unit, std::uint32_t word, const Decoded &decoded,
 	case Kind::memory:
 	case Kind::sm0_spill:
 	case Kind::sme_terminal:
+	case Kind::streaming_data:
+	case Kind::streaming_movprfx:
+	case Kind::streaming_memory:
+	case Kind::streaming_fp_memory:
+	case Kind::illegal:
 	case Kind::fp_data:
 	case Kind::cssc:
 	case Kind::system:
@@ -675,6 +904,7 @@ void lower_conditional(UnitBuilder &unit, std::uint32_t word,
 	switch (decoded.kind) {
 	case Kind::data_processing:
 		return decoded.shape.rd == Role::stack && (word & 31U) == 31U;
+	case Kind::streaming_fp_memory:
 	case Kind::memory: {
 		using Mode = MemoryForm::Mode;
 		return decoded.memory.rn == 31U &&
@@ -785,12 +1015,13 @@ void lower_unit(UnitBuilder &unit,
 	}
 	/* The test of the dispatch's FP setup follows the charge, in a unit
 	 * that may need it. */
-	if (std::any_of(words.begin(), words.end(), may_need_fp))
+	const bool streaming = (sme_mode & svcr_sm) != 0U;
+	if (streaming || std::any_of(words.begin(), words.end(), may_need_fp))
 		unit.reserve_entry_test();
 	if (const auto run = decode_exclusive_run(words, unit.tracking());
 	    run && run->length == words.size()) {
 		lower_exclusive_run(unit, words, *run);
-		unit.finish();
+		unit.finish(streaming);
 		return;
 	}
 	const auto targets = unit.unlinked() ? 0 : back_edge_targets(words);
@@ -857,22 +1088,39 @@ void lower_unit(UnitBuilder &unit,
 		case Kind::sm0_spill:
 			lower_memory(unit, words[index], decoded->memory, index);
 			break;
-		case Kind::sme_terminal: {
-			const auto leave = unit.emit_forward(encode::branch, FixupKind::branch26);
-			const SiteRecord site{
-				.instruction = words[index],
-				.index = static_cast<std::uint8_t>(index),
-				.helper = Helper::sme_memory,
-				.terminal_only = true,
-			};
-			unit.add_site(static_cast<std::uint16_t>(leave), no_word, site);
-			/* The helper publishes its own writes. Mark the store so that
-			 * the dispatch holds the publication while it runs. */
-			if (!decoded->memory.load)
-				unit.note_store(index);
+		case Kind::sme_terminal:
+			lower_sme_terminal(unit, word, index, !decoded->memory.load);
 			ended = true;
 			break;
+		case Kind::streaming_movprfx:
+			for (const auto native : jit::streaming_movprfx(
+				     word, decoded->sme_row->form == jit::sme_forms::movprfx_predicated))
+				if (native != 0U)
+					unit.emit(native);
+			break;
+		case Kind::streaming_data: {
+			const auto plan = decoded->sme_row
+						  ? jit::plan_sme_row(*decoded->sme_row, word)
+						  : jit::plan_streaming_fp_simd(word);
+			if (!plan) {
+				unit.fail();
+				return;
+			}
+			lower_streaming_data(unit, *plan);
+			break;
 		}
+		case Kind::streaming_fp_memory:
+			lower_memory(unit, word, decoded->memory, index);
+			break;
+		case Kind::streaming_memory:
+			lower_streaming_memory(unit, word, *decoded->sme_row, index);
+			/* A tracked streaming store leaves through the helper.
+			 * It can be followed in the unit by a branch that skips it. */
+			break;
+		case Kind::illegal:
+			unit.exit(ExitKind::illegal, index);
+			ended = true;
+			break;
 		case Kind::fp_data:
 			lower_fp(unit, words[index], decoded->fp);
 			break;
@@ -880,10 +1128,10 @@ void lower_unit(UnitBuilder &unit,
 			lower_cssc_emulated(unit, words[index], decoded->cssc);
 			break;
 		case Kind::system:
-			lower_system(unit, words[index], decoded->system, index);
+			lower_system(unit, words[index], decoded->system, index, streaming);
 			break;
 		case Kind::system_end:
-			lower_system(unit, words[index], decoded->system, index);
+			lower_system(unit, words[index], decoded->system, index, streaming);
 			ended = true;
 			break;
 		case Kind::mops_end: {
@@ -932,7 +1180,7 @@ void lower_unit(UnitBuilder &unit,
 			       unit.pc() + 4U * words.size());
 	for (std::size_t straddle = 0; straddle < straddle_count; ++straddle)
 		lower_straddle(unit, straddles[straddle], words);
-	unit.finish();
+	unit.finish(streaming);
 }
 
 } // namespace uml::cpu::arm64::jit::v2

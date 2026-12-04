@@ -52,8 +52,7 @@ struct MemoryForm final {
 	bool post_register{};
 	std::uint8_t span{};
 	/* An ordered or atomic access: `access` is the guest's word, `rm` its
-	 * Rs, `displacement` LDAPUR's and STLUR's offset, and `slow` the
-	 * helper the legacy backend assigns the word. */
+	 * Rs and `displacement` LDAPUR's and STLUR's offset. */
 	enum class Ordering : std::uint8_t {
 		none,
 		load,
@@ -62,6 +61,7 @@ struct MemoryForm final {
 		compare_swap,
 	};
 	Ordering ordering{Ordering::none};
+	/* The helper for an ordered access or a transfer of SME state. */
 	Helper slow{Helper::memory};
 	/* The bytes of each register the access transfers. */
 	std::uint8_t bytes{};

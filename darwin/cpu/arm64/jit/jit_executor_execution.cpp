@@ -107,11 +107,6 @@ template <bool Aot>
     if ((cpu.pc & (alignof(std::uint32_t) - 1U)) != 0U)
       return Event::pc_alignment;
     cpu.access_sme_state();
-#if UML_JIT_RUNTIME_DIAGNOSTICS
-    /* Streaming dispatches still run on the legacy backend. */
-    if (v2_ && (cpu.svcr & svcr_sm) != 0U)
-      ++cache_validation_diagnostics_.v2_handoffs_sme;
-#endif
     /* XNU resets FPSR on every kernel entry while a thread is in streaming
      * mode, so SM=1 code keeps the guest's FPCR and FPSR in CpuState and
      * never runs with the native environment active. */
@@ -228,7 +223,7 @@ template <bool V2>
                           block_key, one_block, executed);
 #if UML_JIT_RUNTIME_DIAGNOSTICS
     /* A legacy block that an earlier handoff left in the cache. */
-    if (block != nullptr && (cpu.svcr & svcr_sm) == 0U)
+    if (block != nullptr)
       ++cache_validation_diagnostics_.v2_handoffs_cached;
 #endif
   }
@@ -256,21 +251,19 @@ template <bool V2>
     const auto fetched = std::span{instructions}.first(count);
     /* A v2 executor lowers what v2 does, and the legacy backend the rest. */
     if constexpr (V2) {
-      if ((mode & svcr_sm) == 0U) {
 #if UML_JIT_MEASUREMENT
-        const auto compile_start = jit_measurement_ticks();
+      const auto compile_start = jit_measurement_ticks();
 #endif
-        auto *unit = compile_v2_block(generation, code_changes, key, cpu.pc,
-                                      fetched);
+      auto *unit = compile_v2_block(generation, code_changes, key, cpu.pc,
+                                    fetched);
 #if UML_JIT_MEASUREMENT
-        measurement_.compile_ticks_v2 += jit_measurement_ticks() - compile_start;
-        ++measurement_.compiles_v2;
-        measurement_.v2_declined += unit == nullptr;
+      measurement_.compile_ticks_v2 += jit_measurement_ticks() - compile_start;
+      ++measurement_.compiles_v2;
+      measurement_.v2_declined += unit == nullptr;
 #endif
-        if (unit != nullptr)
-          return run_v2_block(cpu, memory, cells, *unit, generation,
-                              code_changes, block_key, one_block, executed);
-      }
+      if (unit != nullptr)
+        return run_v2_block(cpu, memory, cells, *unit, generation,
+                            code_changes, block_key, one_block, executed);
     }
 #if UML_JIT_MEASUREMENT
     /* The legacy compile's own time, charged before anything runs. */
@@ -572,7 +565,7 @@ void JitExecutor::Implementation::clear_tracked_store_cache() noexcept {
    * the legacy backend's, by the reason the cold path ran it. */
   const auto handed_off = [&] {
 #if UML_JIT_RUNTIME_DIAGNOSTICS
-    if (v2_ && (cpu.svcr & svcr_sm) == 0U)
+    if (v2_)
       ++(single_step_ ? cache_validation_diagnostics_.v2_handoffs_step
                       : cache_validation_diagnostics_.v2_handoffs_trap);
 #endif

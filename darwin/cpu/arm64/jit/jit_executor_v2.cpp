@@ -10,6 +10,7 @@
 #include "jit_executor_internal.hpp"
 #include "jit_semantic_memory.hpp"
 #include "jit_semantic_reservation.hpp"
+#include "jit_sme_transition.hpp"
 
 #include "v2/v2_compiler.hpp"
 #include "v2/v2_exclusive.hpp"
@@ -651,6 +652,14 @@ void JitExecutor::Implementation::v2_note_exit(CpuState &cpu,
 void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
                                                       const CompiledBlock &block) {
   v2_context_->flags = 0;
+  if ((cpu.svcr & svcr_sm) != 0U) {
+    cpu.access_fp_state();
+    v2_context_->flags = UML_V2_FLAG_STREAMING |
+        (std::uint64_t{jit::jit_sme_host_mode(
+             cpu.svcr, sme_profile(host_capabilities_) == SmeProfile::sme2)}
+         << UML_V2_STREAMING_MODE_SHIFT);
+    return;
+  }
   if (block.accesses_fp_state) {
     v2_vectors_warm_ = v2_vector_window;
   } else if (v2_vectors_warm_ != 0U && cpu.fp_loaded) {
@@ -1021,8 +1030,7 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
 [[nodiscard]] std::optional<Event> JitExecutor::Implementation::run_v2_single(
     CpuState &cpu, std::uint32_t instruction, std::uint8_t mode,
     bool transaction, std::size_t &executed) {
-  /* A streaming guest is the legacy backend's alone. */
-  if (!v2_ || (mode & svcr_sm) != 0U)
+  if (!v2_)
     return std::nullopt;
   CompiledBlock block;
   if (!place_v2_single(cpu, instruction, mode, false, block))

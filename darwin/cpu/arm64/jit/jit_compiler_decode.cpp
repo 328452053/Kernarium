@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "jit_compiler.hpp"
+#include "jit_sme_support.hpp"
 #include "jit_reservation_life.hpp"
 
 #include "cpu/arm64/detail/bfloat_dot.hpp"
@@ -26,20 +27,7 @@ namespace uml::cpu::arm64 {
 
 namespace {
 
-/* An FP&SIMD data-processing word, or a load or store of SIMD&FP
- * registers (load/store class with V set). */
-[[nodiscard]] constexpr bool fp_simd_word(std::uint32_t instruction) noexcept {
-  return floating_or_vector_primary_class(instruction) ||
-         (instruction & 0x0e00'0000U) == 0x0c00'0000U;
-}
 
-static_assert(fp_simd_word(0x4ea1'1c20U));  // mov v0.16b, v1.16b
-static_assert(fp_simd_word(0x1e60'4020U));  // fmov d0, d1
-static_assert(fp_simd_word(0x3dc0'0020U));  // ldr q0, [x1]
-static_assert(fp_simd_word(0xad40'0440U));  // ldp q0, q1, [x2]
-static_assert(fp_simd_word(0x4c40'7020U));  // ld1 {v0.16b}, [x1]
-static_assert(!fp_simd_word(0xf940'0020U)); // ldr x0, [x1]
-static_assert(!fp_simd_word(0xd53b'4400U)); // mrs x0, fpcr
 
 } // namespace
 
@@ -108,13 +96,13 @@ JitCompiler::Action JitCompiler::emit_instruction(std::uint32_t instruction, std
      * FPSR stay legal (emit_system_register), and so do FEAT_MOPS's CPY
      * words, whose bit 26 only looks like a SIMD&FP load or store's.
      */
-    if (streaming_translation() && fp_simd_word(instruction) &&
+    if (streaming_translation() && jit::fp_simd_word(instruction) &&
         !arm64::detail::decode_mops(instruction).recognized) {
       if ((instruction & 0x0a00'0000U) == 0x0800'0000U)
         return emit_streaming_fp_memory(instruction, pc)
                    ? Action::keep_going
                    : Action::unsupported;
-      const auto plan = plan_streaming_fp_simd(instruction);
+      const auto plan = jit::plan_streaming_fp_simd(instruction);
       if (!plan)
         return Action::unsupported;
       emit_streaming_word(*plan);

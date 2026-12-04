@@ -333,7 +333,7 @@ std::optional<SystemForm> decode_system(std::uint32_t word, std::uint8_t sme_mod
 }
 
 void lower_system(UnitBuilder &unit, std::uint32_t word, const SystemForm &form,
-		  std::uint32_t index) noexcept
+		  std::uint32_t index, bool streaming) noexcept
 {
 	const unsigned rt = form.rt;
 	switch (form.kind) {
@@ -390,7 +390,8 @@ void lower_system(UnitBuilder &unit, std::uint32_t word, const SystemForm &form,
 		/* CpuState's FPCR is the guest's only once the context's lazily
 		 * restored floating-point image is loaded, which the dispatcher
 		 * does for a unit that holds a vector word. */
-		unit.note_vectors();
+		if (!streaming)
+			unit.note_vectors();
 		const auto destination = destination_register(rt);
 		load_cpu(unit);
 		unit.emit(encode::load_w(destination, t0, fpcr_offset));
@@ -412,7 +413,8 @@ void lower_system(UnitBuilder &unit, std::uint32_t word, const SystemForm &form,
 		unit.emit(encode::store_w(t1, t0, fpcr_offset));
 		mask_w(unit, t1, mask & ~detail::fpcr_exception_enable_mask);
 		unit.emit(msr_fpcr | t1);
-		unit.note_fp_environment();
+		if (!streaming)
+			unit.note_fp_environment();
 		unit.exit(ExitKind::semantic, index);
 		return;
 	}
@@ -420,10 +422,15 @@ void lower_system(UnitBuilder &unit, std::uint32_t word, const SystemForm &form,
 		if (rt == 31U)
 			return;
 		const auto destination = destination_register(rt);
-		unit.emit(mrs_fpsr | destination);
+		if (streaming) {
+			load_cpu(unit);
+			unit.emit(encode::load_w(destination, t0, fpsr_offset));
+		} else {
+			unit.emit(mrs_fpsr | destination);
+			unit.note_fp_environment();
+		}
 		mask_w(unit, destination, fpsr_writable_mask);
 		commit(unit, rt);
-		unit.note_fp_environment();
 		return;
 	}
 	case Kind::fpsr_write: {
@@ -432,8 +439,10 @@ void lower_system(UnitBuilder &unit, std::uint32_t word, const SystemForm &form,
 		load_cpu(unit);
 		mask_w(unit, t1, fpsr_writable_mask);
 		unit.emit(encode::store_w(t1, t0, fpsr_offset));
-		unit.emit(msr_fpsr | t1);
-		unit.note_fp_environment();
+		if (!streaming) {
+			unit.emit(msr_fpsr | t1);
+			unit.note_fp_environment();
+		}
 		return;
 	}
 	case Kind::nzcv_read: {
