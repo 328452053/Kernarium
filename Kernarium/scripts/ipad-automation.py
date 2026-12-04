@@ -312,10 +312,10 @@ WATCH_RUNNER_WAIT = 90
 WATCH_RELAUNCH_LIMIT = 2
 # Attempts to start a host that does not come to anything the device could
 # have been asked for: one that is refused before anything starts (the device
-# is not connected, the report store has no room) and one that ended with the
-# device's connection lost before its runner came up or after its test started;
-# and the pauses between them. After an attempt that ended, the watch first
-# waits up to WATCH_RECONNECT_WAIT for the device to answer again.
+# is not connected) and one that ended with the device's connection lost
+# before its runner came up or after its test started; and the pauses between
+# them. After an attempt that ended, the watch first waits up to
+# WATCH_RECONNECT_WAIT for the device to answer again.
 WATCH_ATTEMPTS = 4
 WATCH_BACKOFF = (5, 10, 20)
 WATCH_RECONNECT_WAIT = 180
@@ -1967,8 +1967,8 @@ def launch_host(options, cancelled=None, guard=None, record=None, locked=False,
             except ios_device_reports.ReportsShort as short:
                 raise LaunchRefused(str(short), reports_short=True) from None
         if not slots:
-            raise LaunchRefused("the device's report store has too few free slots "
-                                "or cannot be read")
+            raise LaunchRefused("the device's report store could not be counted, "
+                                "or the move that was asked for failed")
         if cancelled is not None and cancelled():
             raise LaunchRefused("the launch was cancelled before the host started",
                                 cancelled=True)

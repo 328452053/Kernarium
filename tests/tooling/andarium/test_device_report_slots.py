@@ -13,7 +13,8 @@ short, checks the copy, and only then empties the store. These tests run it
 against fake stores and against the fake devicectl and idevicecrashreport of
 fake_device_tools.py, and check by source structure that every device runner
 calls it before it touches the device. Report names here are invented, and no
-report has contents.
+report has contents. The move rows need a TMPDIR that is not inside a Git
+checkout: the move refuses a destination inside one.
 """
 
 from __future__ import annotations

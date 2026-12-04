@@ -517,8 +517,8 @@ class StartAndSuperviseTests(unittest.TestCase):
 
 
 class StartingCommandTests(unittest.TestCase):
-    """Every host operation that starts an application first makes room for
-    the reports of the application it names."""
+    """Every host operation that starts an application first counts the
+    report slots of the application it names."""
 
     def setUp(self) -> None:
         scratch = tempfile.TemporaryDirectory()
