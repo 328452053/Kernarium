@@ -318,13 +318,15 @@ Xcode or `scripts/run-ios-simulator-tests.sh`
 
 The iPad automation watch gives a pending runner relaunch time to report its
 outcome and keeps the host if its heartbeat resumes. Its status reports the
-automation host's thermal state, the last replacement, and the watch's script
-revision. When a host ends, the watch records its last heartbeat and available
+automation host's thermal state, the latest replacement that started and its
+outcome, and the watch's script revision. When a host ends, the watch records
+its last heartbeat and available
 runner diagnostics, including a Mac CoreDeviceService crash correlated with
 a lost connection. The last heartbeat cannot show a thermal change at kill
-time. After an approval failure, the watch waits for a manual
-start and resumes monitoring once the new host's heartbeat advances. Status
-reports the time since the last inferred human approval for that device.
+time. After an approval failure, the watch waits for a manual start without
+an idle-sleep assertion. A manual start reports success once the watch adopts
+its serving host. Status reports the time since the last inferred human
+approval for that device.
 
 Script options live in each script's `--help` or header. Two non-obvious rules:
 `package-ios-frameworks.sh` overwrites one shared output directory, so re-run

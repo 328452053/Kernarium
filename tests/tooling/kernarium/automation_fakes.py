@@ -212,8 +212,8 @@ def say(text):
     print(text, flush=True)
 
 
-def runner_up(when=None):
-    stamp = datetime.datetime.fromtimestamp(when or time.time()).astimezone().strftime(
+def runner_up(when=None, stamp=None):
+    stamp = stamp or datetime.datetime.fromtimestamp(when or time.time()).astimezone().strftime(
         "%Y-%m-%d %H:%M:%S.%f%z")
     say(f"{stamp} KernariumAutomation-Runner[1:2] [Default] Running tests...")
 
@@ -350,7 +350,7 @@ if kind == "exit":
 if kind == "no-runner":
     time.sleep(3600)
 enable_started = time.time()
-runner_up(enable_started)
+runner_up(enable_started, scenario.get("enable_banner"))
 if kind == "up-silent":
     time.sleep(3600)
 if kind == "lost-during-start":
@@ -485,12 +485,12 @@ GOOD_SETTINGS = {
     "UserAttachmentLifetime": "keepNever",
 }
 
-GUARDED_TOOLS = ("xcrun", "devicectl", "xcodebuild", "caffeinate")
+GUARDED_TOOLS = ("xcrun", "devicectl", "xcodebuild", "caffeinate", "idevicecrashreport")
 
 
 @contextmanager
 def guard_device_tools():
-    """Keep a failing tool ahead of the system PATH across fixture teardown."""
+    """Give fixture processes a PATH with no system device-tool fallback."""
     original = os.environ["PATH"]
     with tempfile.TemporaryDirectory(prefix="automation-tool-guard-") as scratch:
         guard = Path(scratch)
@@ -502,7 +502,11 @@ def guard_device_tools():
                             f"    print({name!r}, file=log)\n"
                             "raise SystemExit(125)\n")
             tool.chmod(0o755)
-        os.environ["PATH"] = f"{guard}{os.pathsep}{original}"
+        for name in ("ps", "plutil"):
+            system_tool = shutil.which(name, path=original)
+            if system_tool is not None:
+                (guard / name).symlink_to(system_tool)
+        os.environ["PATH"] = str(guard)
         try:
             yield
         finally:

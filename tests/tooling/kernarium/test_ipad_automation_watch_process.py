@@ -229,7 +229,15 @@ class WatchProcessTests(ProcessTestCase):
         third = self.spawn("watch", "--hours", "3", *self.reports())
         self.device.wait(lambda: self.watcher() == third.pid, 30,
                          "the next watch holds its lock")
-        self.wait_state("needs-approval")
+        def successor():
+            record = self.record()
+            if record.get("pid") == third.pid and record.get("state") == "needs-approval":
+                return record
+            return None
+
+        first = self.device.wait(successor, 30, "the successor publishes its parked state")
+        self.device.wait(lambda: (record := successor()) and record["turn_at"] > first["turn_at"],
+                         30, "the successor turns while parked")
         self.assertIsNone(third.poll())
         self.assertEqual(len(self.device.invocations()), 2)
 
@@ -337,6 +345,7 @@ class LostConnectionProcessTests(ProcessTestCase):
         self.assertEqual(code, 0)
         self.assertTrue(status["serving"])
         replacement = status["watch"]["last_replacement"]
+        self.assertEqual(replacement["outcome"], "serving")
         self.assertEqual(replacement["time"], record["restart_times"][-1])
         self.assertEqual(replacement["reason"], record["last_end"]["reason"])
         self.assertEqual(status["enable_automation"]["classification"], "no prompt inferred")
@@ -416,7 +425,7 @@ class LaunchdJobTests(ProcessTestCase):
                 tool = work / "rel-bin" / name
                 tool.write_text("#!/bin/sh\nexit 0\n")
                 tool.chmod(0o755)
-            environment = dict(os.environ, PATH="rel-bin:/usr/bin:/bin",
+            environment = dict(os.environ, PATH=f"rel-bin:{os.environ['PATH']}",
                                DEVELOPER_DIR="rel-developer")
             done = subprocess.run(
                 [sys.executable, str(SCRIPT), "--device", self.device.udid,
@@ -610,17 +619,17 @@ class LaunchdJobTests(ProcessTestCase):
         self.assertEqual(checked.returncode, 0, checked.stdout)
 
     def test_the_job_runs_without_the_shell_environment(self) -> None:
-        # Rule: the description is enough. Run exactly its arguments with
-        # exactly its environment (and the fake device's own variable): the
-        # watch adopts the serving host and ends on SIGTERM.
+        # Use the job's arguments without the login shell environment. Keep
+        # the test's tool guard in front of system fallback directories.
         started = self.run_script("start", "--hours", "3", "--wait", "60",
                                   *self.reports())
         self.assertEqual(started.returncode, 0, started.stderr)
         job = self.job()
         environment = dict(job["EnvironmentVariables"], FAKE_ROOT=str(self.device.root),
                            HOME=os.environ.get("HOME", "/"))
-        # The job names the fake tools' directory because that is where the
-        # tools were found when it was printed; nothing else comes from here.
+        safe_dirs = self.device.environment["PATH"].split(os.pathsep)
+        environment["PATH"] = os.pathsep.join(
+            part for part in environment["PATH"].split(os.pathsep) if part in safe_dirs)
         self.assertNotIn("PYTHONPATH", environment)
         output = tempfile.TemporaryFile()
         self.addCleanup(output.close)
