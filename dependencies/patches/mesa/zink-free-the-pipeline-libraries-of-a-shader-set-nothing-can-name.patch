@@ -1,25 +1,25 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Tue, 3 Nov 2026 20:27:30 +0900
+Date: Thu, 3 Dec 2026 21:17:51 +0900
 Subject: [PATCH] zink: free the pipeline libraries of a shader set nothing can
  name
 
 The screen keeps one library cache for every set of shaders programs are
-built from, and each shader of the set holds a reference to it. The first
-shader of the set that is freed takes the cache out of the screen's table,
-so no program can find it again, but the cache, with every pipeline
-library it built, lives until the last shader of the set is freed. An
-app's fragment shader that shares a vertex shader with the launcher or
-SystemUI therefore left its libraries behind with each launch, and in
-KosmicKrisp each library keeps its generated shader objects and
-serialized NIR.
+built from, and each shader of the set holds a reference to it. The
+first shader of the set that is freed takes the cache out of the
+screen's table, so no program can find it again, but the cache, with
+every pipeline library it built, lives until the last shader of the set
+is freed. An app's fragment shader that shares a vertex shader with the
+launcher or SystemUI therefore left its libraries behind with each
+launch, and in KosmicKrisp each library keeps its generated shader
+objects and serialized NIR.
 
 Count the programs that hold a cache, and free its libraries when it is
 out of the table and the last of those programs lets go, whichever comes
 second: the shader's free or the program's release. A library only
 serves to link pipelines, so freeing one that no program holds needs no
-wait for the GPU. A set whose shaders all live stays cached and keeps its
-libraries, so a relaunch still links from them.
+wait for the GPU. A set whose shaders all live stays cached and keeps
+its libraries, so a relaunch still links from them.
 ---
  src/gallium/drivers/zink/zink_compiler.c |  1 +
  src/gallium/drivers/zink/zink_program.c  | 56 ++++++++++++++++++++++--
@@ -28,10 +28,10 @@ libraries, so a relaunch still links from them.
  4 files changed, 64 insertions(+), 3 deletions(-)
 
 diff --git a/src/gallium/drivers/zink/zink_compiler.c b/src/gallium/drivers/zink/zink_compiler.c
-index 4b92781755ecd95b538be89843cb4d959e821fdd..f7396b077dec109e2ca8d1c711eccef7eda88555 100644
+index 4bb05a48b4df86d9411d558f7fe6fd0d75ed1d50..7ecd299ed59f6a72daf7884b293e02b69ae8f932 100644
 --- a/src/gallium/drivers/zink/zink_compiler.c
 +++ b/src/gallium/drivers/zink/zink_compiler.c
-@@ -5994,6 +5994,7 @@ zink_gfx_shader_free(struct zink_screen *screen, struct zink_shader *shader)
+@@ -6069,6 +6069,7 @@ zink_gfx_shader_free(struct zink_screen *screen, struct zink_shader *shader)
              _mesa_set_remove_key(&screen->pipeline_libs[idx], libs);
              simple_mtx_unlock(&screen->pipeline_libs_lock[idx]);
           }
@@ -151,10 +151,10 @@ index 9d7bf91f3d62af662fff1ab00ec4ead4b1b2ca9b..369e0776cda1e1788eac8015e8d75d9b
  
  void
 diff --git a/src/gallium/drivers/zink/zink_types.h b/src/gallium/drivers/zink/zink_types.h
-index c75722ef54053b8fcada835fe104be97f20d4562..e432c0059a6ece36150814cb56e51ffac0d1e97c 100644
+index 77720b665c6e2e8d5135d3cfc6b45987dd6bb84e..4a396e1be2bad79f81f4df19f4a53d38f8647f41 100644
 --- a/src/gallium/drivers/zink/zink_types.h
 +++ b/src/gallium/drivers/zink/zink_types.h
-@@ -1105,10 +1105,16 @@ struct zink_gfx_pipeline_cache_entry {
+@@ -1162,10 +1162,16 @@ struct zink_gfx_pipeline_cache_entry {
     };
  };
  

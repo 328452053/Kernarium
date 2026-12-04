@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Sun, 8 Nov 2026 14:35:26 +0900
+Date: Thu, 3 Dec 2026 21:17:52 +0900
 Subject: [PATCH] mesa/st: skip a draw whose uploads the driver refused
 
 A state update that uploads to a buffer the driver allocates for it
@@ -34,11 +34,13 @@ paths already handle a refusal: the quad and texture-draw helpers,
 the blitter, u_vbuf, u_primconvert, util_upload_index_buffer() and
 the threaded context's uploads.
 
-Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Propagate upload failures at upstream draw hooks, the direct threaded
+draw fast path and feedback staging. Keep primitive stipple validation
+and vertex-state reference restoration.
 ---
  src/gallium/auxiliary/util/u_inlines.h     | 11 ++++++-
  src/mesa/main/compute.c                    | 19 ++++++++---
- src/mesa/main/draw.c                       | 24 +++++++++-----
+ src/mesa/main/draw.c                       |  3 +-
  src/mesa/main/mesh_shader.c                |  3 +-
  src/mesa/state_tracker/st_atom_array.cpp   | 20 ++++++++++--
  src/mesa/state_tracker/st_atom_constbuf.c  | 38 ++++++++++++++++++++++
@@ -46,23 +48,23 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  src/mesa/state_tracker/st_cb_clear.c       | 15 ++++++---
  src/mesa/state_tracker/st_cb_drawpixels.c  |  6 ++--
  src/mesa/state_tracker/st_cb_drawtex.c     |  3 +-
- src/mesa/state_tracker/st_cb_rasterpos.c   |  4 +--
+ src/mesa/state_tracker/st_cb_rasterpos.c   | 10 +++---
  src/mesa/state_tracker/st_context.h        |  6 ++++
- src/mesa/state_tracker/st_draw.c           | 22 +++++++++++--
+ src/mesa/state_tracker/st_draw.c           | 31 +++++++++++++++---
  src/mesa/state_tracker/st_draw.h           |  2 +-
+ src/mesa/state_tracker/st_draw_feedback.c  |  3 +-
  src/mesa/state_tracker/st_draw_hw_select.c |  3 +-
  src/mesa/state_tracker/st_pbo.c            |  5 ++-
  src/mesa/state_tracker/st_pbo_compute.c    |  3 +-
  src/mesa/state_tracker/st_util.h           | 29 +++++++++++++++++
- src/mesa/vbo/vbo_exec_draw.c               | 11 +++----
- src/mesa/vbo/vbo_save_draw.c               | 14 +++++---
- 20 files changed, 196 insertions(+), 45 deletions(-)
+ src/mesa/vbo/vbo_save_draw.c               |  8 ++++-
+ 20 files changed, 185 insertions(+), 36 deletions(-)
 
 diff --git a/src/gallium/auxiliary/util/u_inlines.h b/src/gallium/auxiliary/util/u_inlines.h
-index ec5631f68dd8e458bfd5d55f82a02daa75b40af0..935f2b72324794fa6045c0df3928d7e1a95c3296 100644
+index 803d3a6b15fc4e2527b3c5e84d18671c56aaeb62..18100f6ac9faebdd76fb008ec562a64641578136 100644
 --- a/src/gallium/auxiliary/util/u_inlines.h
 +++ b/src/gallium/auxiliary/util/u_inlines.h
-@@ -710,7 +710,11 @@ pipe_set_constant_buffer(struct pipe_context *pipe,
+@@ -738,7 +738,11 @@ pipe_set_constant_buffer(struct pipe_context *pipe,
     }
  }
  
@@ -75,7 +77,7 @@ index ec5631f68dd8e458bfd5d55f82a02daa75b40af0..935f2b72324794fa6045c0df3928d7e1
  pipe_upload_constant_buffer0(struct pipe_context *pipe, mesa_shader_stage stage,
                               struct pipe_constant_buffer *cb,
                               struct pipe_resource **releasebuf)
-@@ -723,6 +727,9 @@ pipe_upload_constant_buffer0(struct pipe_context *pipe, mesa_shader_stage stage,
+@@ -751,6 +755,9 @@ pipe_upload_constant_buffer0(struct pipe_context *pipe, mesa_shader_stage stage,
     if (pipe->screen->caps.prefer_real_buffer_in_constbuf0) {
        u_upload_alloc(pipe->const_uploader, 0, cbuf.buffer_size,
           alignment, &cbuf.buffer_offset, &cbuf.buffer, releasebuf, (void**)&ptr);
@@ -85,7 +87,7 @@ index ec5631f68dd8e458bfd5d55f82a02daa75b40af0..935f2b72324794fa6045c0df3928d7e1
        memcpy(ptr, cbuf.user_buffer, cbuf.buffer_size);
        cbuf.user_buffer = NULL;
  
-@@ -731,6 +738,8 @@ pipe_upload_constant_buffer0(struct pipe_context *pipe, mesa_shader_stage stage,
+@@ -759,6 +766,8 @@ pipe_upload_constant_buffer0(struct pipe_context *pipe, mesa_shader_stage stage,
     } else {
        pipe->set_constant_buffer(pipe, stage, 0, cb);
     }
@@ -154,89 +156,19 @@ index 867768c641a1525e3988cf0960f40ce2315691a5..e4153225139600637f6403b64b878694
  
     if (MESA_DEBUG_FLAGS & DEBUG_ALWAYS_FLUSH)
 diff --git a/src/mesa/main/draw.c b/src/mesa/main/draw.c
-index 992fadd3b5b32f266ecafb4f8e83f54d06549e82..b01c3787ed4301c3c1a70b86ac6610fba785a5de 100644
+index 30df0c1c84878a6625c407bd3c620190ba23d988..370963b710cc12b148417a5efa2c50fb5d221fda 100644
 --- a/src/mesa/main/draw.c
 +++ b/src/mesa/main/draw.c
-@@ -1173,7 +1173,8 @@ _mesa_draw_arrays(struct gl_context *ctx, GLenum mode, GLint start,
-    draw.count = count;
- 
-    ST_PIPELINE_RENDER_STATE_MASK(mask);
--   st_prepare_draw(ctx, mask);
-+   if (!st_prepare_draw(ctx, mask))
-+      return;
- 
-    ctx->Driver.DrawGallium(ctx, &info, ctx->DrawID, NULL, &draw, 1);
- 
-@@ -1479,7 +1480,8 @@ _mesa_MultiDrawArrays(GLenum mode, const GLint *first,
-    }
- 
-    ST_PIPELINE_RENDER_STATE_MASK(mask);
--   st_prepare_draw(ctx, mask);
-+   if (!st_prepare_draw(ctx, mask))
-+      return;
- 
-    ctx->Driver.DrawGallium(ctx, &info, 0, NULL, draw, primcount);
- 
-@@ -1612,7 +1614,8 @@ _mesa_validated_drawrangeelements(struct gl_context *ctx,
-    }
- 
-    ST_PIPELINE_RENDER_STATE_MASK(mask);
--   st_prepare_draw(ctx, mask);
-+   if (!st_prepare_draw(ctx, mask))
-+      return;
- 
-    /* Fast path for a very common DrawElements case:
-     * - there are no user indices here (always true with glthread)
-@@ -2100,7 +2103,8 @@ _mesa_validated_multidrawelements(struct gl_context *ctx,
-       }
- 
-       ST_PIPELINE_RENDER_STATE_MASK(mask);
--      st_prepare_draw(ctx, mask);
-+      if (!st_prepare_draw(ctx, mask))
-+         return;
-       if (!validate_index_bounds(ctx, &info, draw, primcount))
-          return;
- 
-@@ -2111,7 +2115,8 @@ _mesa_validated_multidrawelements(struct gl_context *ctx,
-       info.increment_draw_id = false;
- 
+@@ -1610,7 +1610,8 @@ _mesa_validated_drawrangeelements(struct gl_context *ctx,
+    if (prepared) {
+       st_prepare_stipple_input_prim(ctx->st, mode);
        ST_PIPELINE_RENDER_STATE_MASK(mask);
 -      st_prepare_draw(ctx, mask);
 +      if (!st_prepare_draw(ctx, mask))
 +         return;
  
-       for (int i = 0; i < primcount; i++) {
-          struct pipe_draw_start_count_bias draw;
-@@ -2275,7 +2280,8 @@ _mesa_DrawTransformFeedbackStreamInstanced(GLenum mode, GLuint name,
-       return;
- 
-    ST_PIPELINE_RENDER_STATE_MASK(mask);
--   st_prepare_draw(ctx, mask);
-+   if (!st_prepare_draw(ctx, mask))
-+      return;
- 
-    struct pipe_draw_indirect_info indirect;
-    memset(&indirect, 0, sizeof(indirect));
-@@ -2442,7 +2448,8 @@ _mesa_MultiDrawArraysIndirect(GLenum mode, const GLvoid *indirect,
-       /* Packed section end. */
- 
-       ST_PIPELINE_RENDER_STATE_MASK(mask);
--      st_prepare_draw(ctx, mask);
-+      if (!st_prepare_draw(ctx, mask))
-+         return;
- 
-       const uint8_t *ptr = (const uint8_t *) indirect;
-       for (unsigned i = 0; i < primcount; i++) {
-@@ -2545,7 +2552,8 @@ _mesa_MultiDrawElementsIndirect(GLenum mode, GLenum type,
-          return;
- 
-       ST_PIPELINE_RENDER_STATE_MASK(mask);
--      st_prepare_draw(ctx, mask);
-+      if (!st_prepare_draw(ctx, mask))
-+         return;
- 
-       const uint8_t *ptr = (const uint8_t *) indirect;
-       for (unsigned i = 0; i < primcount; i++) {
+       if (st->cso_context->draw_vbo == tc_draw_vbo &&
+           cso_draw_mode_supported(st->cso_context, mode, 1 << index_size_shift,
 diff --git a/src/mesa/main/mesh_shader.c b/src/mesa/main/mesh_shader.c
 index 3f5df597d8ad1ca52aa3c007746bd65c883c17c2..f8e7372bb526bdc24c0eb1ffccaaca3d28af5dcf 100644
 --- a/src/mesa/main/mesh_shader.c
@@ -252,7 +184,7 @@ index 3f5df597d8ad1ca52aa3c007746bd65c883c17c2..f8e7372bb526bdc24c0eb1ffccaaca3d
     ctx->pipe->draw_mesh_tasks(ctx->pipe, info);
  
 diff --git a/src/mesa/state_tracker/st_atom_array.cpp b/src/mesa/state_tracker/st_atom_array.cpp
-index 76de4cceec0b6c56d2ff2e49aabf1bf953bac334..4d907cd7c8a1929a837ac118aa010b14fed8f44e 100644
+index 4b5ffc567e985a9def8203c8370bae13567bc1b6..914f175539d0c38da0cb52358049e57f1d8262de 100644
 --- a/src/mesa/state_tracker/st_atom_array.cpp
 +++ b/src/mesa/state_tracker/st_atom_array.cpp
 @@ -39,6 +39,7 @@
@@ -263,7 +195,7 @@ index 76de4cceec0b6c56d2ff2e49aabf1bf953bac334..4d907cd7c8a1929a837ac118aa010b14
  
  #include "cso_cache/cso_context.h"
  #include "util/u_cpu_detect.h"
-@@ -324,7 +325,19 @@ st_setup_current(struct st_context *st,
+@@ -332,7 +333,19 @@ st_setup_current(struct st_context *st,
        u_upload_alloc(uploader, 0, max_size, 16,
                       &vbuffer[bufidx].buffer_offset,
                       &vbuffer[bufidx].buffer.resource, &releasebuf, (void**)&ptr);
@@ -284,7 +216,7 @@ index 76de4cceec0b6c56d2ff2e49aabf1bf953bac334..4d907cd7c8a1929a837ac118aa010b14
  
        if (FILL_TC_SET_VB) {
           struct pipe_context *pipe = ctx->pipe;
-@@ -346,10 +359,11 @@ st_setup_current(struct st_context *st,
+@@ -354,10 +367,11 @@ st_setup_current(struct st_context *st,
            * is always true.
            */
           assert(size % 4 == 0); /* assume a hw-friendly alignment */
@@ -362,10 +294,10 @@ index 4759c344a0008fa5eb181747eed7b1fe4c7850ce..485ee1e5d83acc37d50ea48c03062b7b
           if (uniform_bytes)
              memcpy(ptr, params->ParameterValues, uniform_bytes);
 diff --git a/src/mesa/state_tracker/st_cb_bitmap.c b/src/mesa/state_tracker/st_cb_bitmap.c
-index 1824d38f7303ae8ec22468fb20e087c11ae28254..88fd274958527ec7dd9e8c8a748ebc140b2e7dad 100644
+index b2d1121de0772622a4d10fbfa1144953aa42beca..ec31188d587ac8eab30a2f4365ac216d18478ee0 100644
 --- a/src/mesa/state_tracker/st_cb_bitmap.c
 +++ b/src/mesa/state_tracker/st_cb_bitmap.c
-@@ -652,7 +652,8 @@ st_Bitmap(struct gl_context *ctx, GLint x, GLint y,
+@@ -651,7 +651,8 @@ st_Bitmap(struct gl_context *ctx, GLint x, GLint y,
     st_state_bitset constants = {0};
     ST_SET_SHADER_STATES(constants, CONSTANTS);
     BITSET_ANDNOT(mask, mask, constants);
@@ -376,10 +308,10 @@ index 1824d38f7303ae8ec22468fb20e087c11ae28254..88fd274958527ec7dd9e8c8a748ebc14
     struct pipe_sampler_view *view = NULL;
  
 diff --git a/src/mesa/state_tracker/st_cb_clear.c b/src/mesa/state_tracker/st_cb_clear.c
-index 9d83ce47862587658babd5e55163bf8a3e9f204d..c648a0b880002b3a5e61524fee97c7ad4e41f289 100644
+index c309cc5ce0434f6bae65c370dbf3c045e0652ced..fef216f757a8432e67a614adf03ac3ae1f2622b3 100644
 --- a/src/mesa/state_tracker/st_cb_clear.c
 +++ b/src/mesa/state_tracker/st_cb_clear.c
-@@ -104,9 +104,10 @@ st_destroy_clear(struct st_context *st)
+@@ -103,9 +103,10 @@ st_destroy_clear(struct st_context *st)
  
  
  /**
@@ -392,7 +324,7 @@ index 9d83ce47862587658babd5e55163bf8a3e9f204d..c648a0b880002b3a5e61524fee97c7ad
  set_clearcolor_fs(struct st_context *st, union pipe_color_union *color,
                    struct pipe_resource **releasebuf)
  {
-@@ -114,13 +115,15 @@ set_clearcolor_fs(struct st_context *st, union pipe_color_union *color,
+@@ -113,13 +114,15 @@ set_clearcolor_fs(struct st_context *st, union pipe_color_union *color,
        .user_buffer = color->f,
        .buffer_size = 4 * sizeof(float),
     };
@@ -430,7 +362,7 @@ index 9d83ce47862587658babd5e55163bf8a3e9f204d..c648a0b880002b3a5e61524fee97c7ad
                       0.0f, 0.0f, 0.0f, 0.0f,
                       (const float *) &ctx->Color.ClearColor.f,
 diff --git a/src/mesa/state_tracker/st_cb_drawpixels.c b/src/mesa/state_tracker/st_cb_drawpixels.c
-index 8848db1d9058cf2c7c7f50298ee799fb60381021..91e89bbfad506718885321cc14fc2fe4ec162665 100644
+index 4785ff78c4b06e1f01254d7be80b3ae30807f361..b518932c1f37f7e8d7468041bfa593ef8387e6fa 100644
 --- a/src/mesa/state_tracker/st_cb_drawpixels.c
 +++ b/src/mesa/state_tracker/st_cb_drawpixels.c
 @@ -1261,7 +1261,8 @@ st_DrawPixels(struct gl_context *ctx, GLint x, GLint y,
@@ -443,7 +375,7 @@ index 8848db1d9058cf2c7c7f50298ee799fb60381021..91e89bbfad506718885321cc14fc2fe4
  
     clippedUnpack = *unpack;
     unpack = &clippedUnpack;
-@@ -1675,7 +1676,8 @@ st_CopyPixels(struct gl_context *ctx, GLint srcx, GLint srcy,
+@@ -1677,7 +1678,8 @@ st_CopyPixels(struct gl_context *ctx, GLint srcx, GLint srcy,
     st_invalidate_readpix_cache(st);
  
     ST_PIPELINE_META_STATE_MASK(mask);
@@ -454,10 +386,10 @@ index 8848db1d9058cf2c7c7f50298ee799fb60381021..91e89bbfad506718885321cc14fc2fe4
     if (blit_copy_pixels(ctx, srcx, srcy, width, height, dstx, dsty, type))
        return;
 diff --git a/src/mesa/state_tracker/st_cb_drawtex.c b/src/mesa/state_tracker/st_cb_drawtex.c
-index 1398c344cc3cb20fa07db0cd689028e0df86c653..b8c191a68cf669008152028564e8a216e0bcc4df 100644
+index 435d6a0144445c23c813791a687426db427586e5..beaa43dfb8c939169fcd57412d955085a4a7252b 100644
 --- a/src/mesa/state_tracker/st_cb_drawtex.c
 +++ b/src/mesa/state_tracker/st_cb_drawtex.c
-@@ -136,7 +136,8 @@ st_DrawTex(struct gl_context *ctx, GLfloat x, GLfloat y, GLfloat z,
+@@ -137,7 +137,8 @@ st_DrawTex(struct gl_context *ctx, GLfloat x, GLfloat y, GLfloat z,
     st_invalidate_readpix_cache(st);
  
     ST_PIPELINE_META_STATE_MASK(mask);
@@ -468,25 +400,32 @@ index 1398c344cc3cb20fa07db0cd689028e0df86c653..b8c191a68cf669008152028564e8a216
     /* determine if we need vertex color */
     if (ctx->FragmentProgram._Current->info.inputs_read & VARYING_BIT_COL0)
 diff --git a/src/mesa/state_tracker/st_cb_rasterpos.c b/src/mesa/state_tracker/st_cb_rasterpos.c
-index 98abebadc81831e0db9f4d94f8ad24bfe9d3f158..a005ce32cad2311ee621cdfe9250853290ab97e7 100644
+index f74d22805f1319411718528a76a388ca4a55c67d..55b04832a6e31f0149f3d3761c1c4e3fec8256cc 100644
 --- a/src/mesa/state_tracker/st_cb_rasterpos.c
 +++ b/src/mesa/state_tracker/st_cb_rasterpos.c
-@@ -279,8 +279,8 @@ st_RasterPos(struct gl_context *ctx, const GLfloat v[4])
-                                ctx->Array._DrawVAO->_EnabledWithMapMode);
+@@ -247,12 +247,12 @@ st_RasterPos(struct gl_context *ctx, const GLfloat v[4])
+       st->rastpos_stage = &rs->stage;
+    }
  
-    ST_PIPELINE_RENDER_STATE_MASK(pipeline_mask);
--   st_prepare_draw(ctx, pipeline_mask);
--   st_feedback_draw_vbo(ctx, &rs->info, 0, NULL, &rs->draw, 1);
-+   if (st_prepare_draw(ctx, pipeline_mask))
-+      st_feedback_draw_vbo(ctx, &rs->info, 0, NULL, &rs->draw, 1);
+-   /* plug our rastpos stage into the draw module */
+-   draw_set_rasterize_stage(st->draw, st->rastpos_stage);
+-
+-   /* make sure everything's up to date */
++   /* Make sure everything is up to date before changing the raster stage. */
+    ST_PIPELINE_RENDER_STATE_MASK(mask);
+-   st_validate_state(st, mask);
++   if (!st_validate_state(st, mask))
++      return;
++
++   draw_set_rasterize_stage(st->draw, st->rastpos_stage);
  
-    _mesa_restore_draw_vao(ctx, old_vao, old_vp_input_filter);
- 
+    /* This will get set only if rastpos_point(), above, gets called */
+    ctx->PopAttribState |= GL_CURRENT_BIT;
 diff --git a/src/mesa/state_tracker/st_context.h b/src/mesa/state_tracker/st_context.h
-index 5826952b3a721fbb95255ea5b7853e7329c7dbe9..7d8eb0650559adfe1b1d9a5ae4d0772783919b05 100644
+index 32b011aa4d30f562c4204e8477e2e32dd2890786..c4274df3ff39c45a97e934a45f473063e9038d8e 100644
 --- a/src/mesa/state_tracker/st_context.h
 +++ b/src/mesa/state_tracker/st_context.h
-@@ -176,6 +176,12 @@ struct st_context
+@@ -183,6 +183,12 @@ struct st_context
     bool draw_needs_minmax_index;
     bool is_threaded_context;
  
@@ -500,11 +439,11 @@ index 5826952b3a721fbb95255ea5b7853e7329c7dbe9..7d8eb0650559adfe1b1d9a5ae4d07727
     bool can_scissor_clear;
  
 diff --git a/src/mesa/state_tracker/st_draw.c b/src/mesa/state_tracker/st_draw.c
-index c3005f52c39fa181c0c2aeb89f8a9f03a89cba7d..58b264fbb7445b1d47683e3be99cc24e0e5651bf 100644
+index cc779bcbef9ec0e1ceb66626bfa0eef86d5a8f36..9a09a7c8b78faaadb0e0b97b4b505ab3f3a90231 100644
 --- a/src/mesa/state_tracker/st_draw.c
 +++ b/src/mesa/state_tracker/st_draw.c
-@@ -72,6 +72,20 @@ static_assert(GL_TRIANGLE_STRIP_ADJACENCY == MESA_PRIM_TRIANGLE_STRIP_ADJACENCY,
- static_assert(GL_PATCHES == MESA_PRIM_PATCHES, "enum mismatch");
+@@ -122,6 +122,20 @@ st_validate_for_multidraw_mode(struct gl_context *ctx, enum mesa_prim mode)
+ }
  
  void
 +st_report_upload_failure(struct st_context *st)
@@ -524,7 +463,7 @@ index c3005f52c39fa181c0c2aeb89f8a9f03a89cba7d..58b264fbb7445b1d47683e3be99cc24e
  st_prepare_draw(struct gl_context *ctx, const st_state_bitset state_mask)
  {
     struct st_context *st = ctx->st;
-@@ -85,8 +99,11 @@ st_prepare_draw(struct gl_context *ctx, const st_state_bitset state_mask)
+@@ -135,8 +149,11 @@ st_prepare_draw(struct gl_context *ctx, const st_state_bitset state_mask)
     st_invalidate_readpix_cache(st);
  
     /* Validate state. */
@@ -536,22 +475,52 @@ index c3005f52c39fa181c0c2aeb89f8a9f03a89cba7d..58b264fbb7445b1d47683e3be99cc24e
 +   return true;
  }
  
- void
-@@ -161,7 +178,8 @@ st_indirect_draw_vbo(struct gl_context *ctx,
+ bool
+@@ -185,7 +202,8 @@ st_draw_gallium(struct gl_context *ctx,
+    MESA_TRACE_FUNC();
  
-    assert(stride);
     ST_PIPELINE_RENDER_STATE_MASK(mask);
 -   st_prepare_draw(ctx, mask);
 +   if (!st_prepare_draw(ctx, mask))
 +      return;
  
-    memset(&indirect, 0, sizeof(indirect));
-    util_draw_init_info(&info);
+    st_draw_gallium_prepared(ctx, info, drawid_offset, indirect, draws, num_draws);
+ }
+@@ -220,7 +238,8 @@ st_draw_gallium_multimode(struct gl_context *ctx,
+    struct cso_context *cso = st->cso_context;
+ 
+    ST_PIPELINE_RENDER_STATE_MASK(mask);
+-   st_prepare_draw(ctx, mask);
++   if (!st_prepare_draw(ctx, mask))
++      return;
+ 
+    /* Find consecutive draws where mode doesn't vary. */
+    for (i = 0, first = 0; i <= num_draws; i++) {
+@@ -512,7 +531,8 @@ st_hw_select_draw_gallium(struct gl_context *ctx,
+    struct pipe_resource *releasebuf = NULL;
+ 
+    ST_PIPELINE_RENDER_STATE_MASK(mask);
+-   st_prepare_draw(ctx, mask);
++   if (!st_prepare_draw(ctx, mask))
++      return;
+ 
+    if (!st_prepare_index_bounds(ctx, info, indirect, draws, num_draws))
+       return;
+@@ -541,7 +561,8 @@ st_hw_select_draw_gallium_multimode(struct gl_context *ctx,
+    struct pipe_resource *releasebuf = NULL;
+ 
+    ST_PIPELINE_RENDER_STATE_MASK(mask);
+-   st_prepare_draw(ctx, mask);
++   if (!st_prepare_draw(ctx, mask))
++      return;
+ 
+    if (!st_draw_hw_select_prepare_common(ctx, &releasebuf))
+       goto out;
 diff --git a/src/mesa/state_tracker/st_draw.h b/src/mesa/state_tracker/st_draw.h
-index 6cf3c0e55ea6bb3a67abf0890c495b1ad0e19ce8..f5d7ed11e65ffa585391d64151753a8978b18712 100644
+index c5c298edd63b88209f7ab4fdcdd26ed60da4670b..53360ed51259048d9622408b6fb3fed8e76edc61 100644
 --- a/src/mesa/state_tracker/st_draw.h
 +++ b/src/mesa/state_tracker/st_draw.h
-@@ -74,7 +74,7 @@ pointer_to_offset(const void *ptr)
+@@ -79,7 +79,7 @@ pointer_to_offset(const void *ptr)
     return (unsigned) (((GLsizeiptr) ptr) & 0xffffffffUL);
  }
  
@@ -559,9 +528,23 @@ index 6cf3c0e55ea6bb3a67abf0890c495b1ad0e19ce8..f5d7ed11e65ffa585391d64151753a89
 +bool
  st_prepare_draw(struct gl_context *ctx, const st_state_bitset state_mask);
  
- void
+ bool
+diff --git a/src/mesa/state_tracker/st_draw_feedback.c b/src/mesa/state_tracker/st_draw_feedback.c
+index 99aa350b2a864974970b7d7ff777e57ede6e32ff..43f6acade53696474b34413f3b08faab6fdf7a60 100644
+--- a/src/mesa/state_tracker/st_draw_feedback.c
++++ b/src/mesa/state_tracker/st_draw_feedback.c
+@@ -115,7 +115,8 @@ st_feedback_draw_vbo(struct gl_context *ctx,
+       return;
+ 
+    ST_PIPELINE_RENDER_STATE_MASK(mask);
+-   st_prepare_draw(ctx, mask);
++   if (!st_prepare_draw(ctx, mask))
++      return;
+ 
+    if (!st_prepare_index_bounds(ctx, info, indirect, draws, num_draws))
+       return;
 diff --git a/src/mesa/state_tracker/st_draw_hw_select.c b/src/mesa/state_tracker/st_draw_hw_select.c
-index 6b2bb993477067392d554053223700509666dc23..0483d7b78f7bea7f00e57f7eb8adaf153ab165e2 100644
+index b5b4e4edd7e09ea274568dc59bd7c4ab0f2e341e..c5b4edf4a8d5c47526a4406e057cf548a76792e1 100644
 --- a/src/mesa/state_tracker/st_draw_hw_select.c
 +++ b/src/mesa/state_tracker/st_draw_hw_select.c
 @@ -693,7 +693,8 @@ st_draw_hw_select_prepare_common(struct gl_context *ctx,
@@ -575,10 +558,10 @@ index 6b2bb993477067392d554053223700509666dc23..0483d7b78f7bea7f00e57f7eb8adaf15
     struct pipe_shader_buffer buffer;
     memset(&buffer, 0, sizeof(buffer));
 diff --git a/src/mesa/state_tracker/st_pbo.c b/src/mesa/state_tracker/st_pbo.c
-index f4a7ba127d0ca4b9dc7f9ec88149f08fd7a58c73..97df41eff6d62b7e64f5c4a80994b622d7bf25c7 100644
+index 7d7bfc287dd087bda6a672e0e6423556120c6064..4b61b2be1b4b6af0554c33f98d812ed351891758 100644
 --- a/src/mesa/state_tracker/st_pbo.c
 +++ b/src/mesa/state_tracker/st_pbo.c
-@@ -267,7 +267,10 @@ st_pbo_draw(struct st_context *st, const struct st_pbo_addresses *addr,
+@@ -266,7 +266,10 @@ st_pbo_draw(struct st_context *st, const struct st_pbo_addresses *addr,
        cb.buffer_offset = 0;
        cb.buffer_size = sizeof(addr->constants);
  
@@ -591,7 +574,7 @@ index f4a7ba127d0ca4b9dc7f9ec88149f08fd7a58c73..97df41eff6d62b7e64f5c4a80994b622
  
     /* Rasterizer state */
 diff --git a/src/mesa/state_tracker/st_pbo_compute.c b/src/mesa/state_tracker/st_pbo_compute.c
-index 7c9ea0938b44940d331121a51fc222eb9f512ca6..45e53300b6f7d3283bd2c841f1b7540d352eb9fa 100644
+index c96f92a1bd1f1a25640d5b4303f7c75f994b7546..f6e246e9129de7470a3c3d71250388b01185e883 100644
 --- a/src/mesa/state_tracker/st_pbo_compute.c
 +++ b/src/mesa/state_tracker/st_pbo_compute.c
 @@ -996,7 +996,8 @@ download_texture_compute(struct st_context *st,
@@ -655,35 +638,13 @@ index 9958ea8eab4687189450a6963e059ac82e1c7f22..958103528bf25761d89ff23bb63f65fb
  }
  
  #ifdef __cplusplus
-diff --git a/src/mesa/vbo/vbo_exec_draw.c b/src/mesa/vbo/vbo_exec_draw.c
-index 34ef4b705127aa52f366e50ebee1b195c6b461ce..a26d60234fc0c41fcea05217288da059043ad004 100644
---- a/src/mesa/vbo/vbo_exec_draw.c
-+++ b/src/mesa/vbo/vbo_exec_draw.c
-@@ -342,12 +342,11 @@ vbo_exec_vtx_flush(struct vbo_exec_context *exec)
-                    exec->vtx.vert_count);
- 
-          ST_PIPELINE_RENDER_STATE_MASK(mask);
--         st_prepare_draw(ctx, mask);
--
--         ctx->Driver.DrawGalliumMultiMode(ctx, &exec->vtx.info,
--                                          exec->vtx.draw,
--                                          exec->vtx.mode,
--                                          exec->vtx.prim_count);
-+         if (st_prepare_draw(ctx, mask))
-+            ctx->Driver.DrawGalliumMultiMode(ctx, &exec->vtx.info,
-+                                             exec->vtx.draw,
-+                                             exec->vtx.mode,
-+                                             exec->vtx.prim_count);
- 
-          /* Get new storage -- unless asked not to. */
-          if (!persistent_mapping)
 diff --git a/src/mesa/vbo/vbo_save_draw.c b/src/mesa/vbo/vbo_save_draw.c
-index dbcef2e7cae5c55168ccf627b506f8c2b4212c7a..a8c426fb3b5b7332091f0bd51eb73e3b6e17b6ce 100644
+index 9b1fda4b6ee73c9eff1067ce6ee8ac0b5767d988..4059ab7bde2b61a464f02b9b71d1a0b12d99af54 100644
 --- a/src/mesa/vbo/vbo_save_draw.c
 +++ b/src/mesa/vbo/vbo_save_draw.c
-@@ -282,7 +282,12 @@ vbo_save_playback_vertex_list_gallium(struct gl_context *ctx,
-    _mesa_update_edgeflag_state_explicit(ctx, enabled & VERT_BIT_EDGEFLAG);
+@@ -283,7 +283,12 @@ vbo_save_playback_vertex_list_gallium(struct gl_context *ctx,
  
+    st_prepare_stipple_input_prim(ctx->st, node->modes ? node->modes[0] : node->mode);
     ST_PIPELINE_RENDER_STATE_MASK_NO_VARRAYS(mask);
 -   st_prepare_draw(ctx, mask);
 +   if (!st_prepare_draw(ctx, mask)) {
@@ -695,7 +656,7 @@ index dbcef2e7cae5c55168ccf627b506f8c2b4212c7a..a8c426fb3b5b7332091f0bd51eb73e3b
  
     struct pipe_context *pipe = ctx->pipe;
     uint32_t velem_mask = ctx->VertexProgram._Current->info.inputs_read;
-@@ -319,6 +324,7 @@ vbo_save_playback_vertex_list_gallium(struct gl_context *ctx,
+@@ -321,6 +326,7 @@ vbo_save_playback_vertex_list_gallium(struct gl_context *ctx,
                                &node->start_count, 1);
     }
  
@@ -703,16 +664,3 @@ index dbcef2e7cae5c55168ccf627b506f8c2b4212c7a..a8c426fb3b5b7332091f0bd51eb73e3b
     /* Restore edge flag state and ctx->VertexProgram._VaryingInputs. */
     _mesa_update_edgeflag_state_vao(ctx);
  
-@@ -379,9 +385,9 @@ vbo_save_playback_vertex_list(struct gl_context *ctx, void *data, bool copy_to_c
-    struct pipe_draw_info *info = (struct pipe_draw_info *) &node->cold->info;
- 
-    ST_PIPELINE_RENDER_STATE_MASK(mask);
--   st_prepare_draw(ctx, mask);
--
--   if (node->modes) {
-+   if (!st_prepare_draw(ctx, mask)) {
-+      /* Skip the draw. */
-+   } else if (node->modes) {
-       ctx->Driver.DrawGalliumMultiMode(ctx, info,
-                                        node->start_counts,
-                                        node->modes,

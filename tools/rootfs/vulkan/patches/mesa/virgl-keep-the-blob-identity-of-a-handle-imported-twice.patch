@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Sun, 25 Oct 2026 10:41:15 +0900
+Date: Thu, 3 Dec 2026 19:53:10 +0900
 Subject: [PATCH] virgl: keep the blob identity of a handle imported twice
 
 The DRM winsys keeps one virgl_hw_res per GEM handle and hands it out
@@ -20,8 +20,6 @@ GL_OUT_OF_MEMORY from glReadPixels, and the dEQP-EGL buffer_age,
 preserve_swap, color_clears and render families failed.
 
 Report res->blob_mem on the cached path as well.
-
-Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
  src/gallium/winsys/virgl/drm/virgl_drm_winsys.c | 4 ++++
  1 file changed, 4 insertions(+)

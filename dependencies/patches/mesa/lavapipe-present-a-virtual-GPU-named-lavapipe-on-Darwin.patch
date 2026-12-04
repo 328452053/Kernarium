@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Thu, 3 Dec 2026 07:37:24 +0900
+Date: Thu, 3 Dec 2026 21:17:57 +0900
 Subject: [PATCH] lavapipe: present a virtual GPU named lavapipe on Darwin
 
 ---
@@ -8,10 +8,10 @@ Subject: [PATCH] lavapipe: present a virtual GPU named lavapipe on Darwin
  1 file changed, 16 insertions(+)
 
 diff --git a/src/gallium/frontends/lavapipe/lvp_device.c b/src/gallium/frontends/lavapipe/lvp_device.c
-index 6a88967a6884096872a1bc0b87745350a84d70dd..f9da39015f1f2781412b2f555ab5f98e5ea55923 100644
+index 6ea0bce9c8f5eccee1df82969b79c588a52a1699..840961ab9c09673dceac780b31c8b0c0869183c5 100644
 --- a/src/gallium/frontends/lavapipe/lvp_device.c
 +++ b/src/gallium/frontends/lavapipe/lvp_device.c
-@@ -975,7 +975,12 @@ lvp_get_properties(const struct lvp_physical_device *device, struct vk_propertie
+@@ -993,7 +993,12 @@ lvp_get_properties(const struct lvp_physical_device *device, struct vk_propertie
        .driverVersion = vk_get_driver_version(),
        .vendorID = VK_VENDOR_ID_MESA,
        .deviceID = 0,
@@ -24,7 +24,7 @@ index 6a88967a6884096872a1bc0b87745350a84d70dd..f9da39015f1f2781412b2f555ab5f98e
        .maxImageDimension1D                      = device->pscreen->caps.max_texture_2d_size,
        .maxImageDimension2D                      = device->pscreen->caps.max_texture_2d_size,
        .maxImageDimension3D                      = (1 << device->pscreen->caps.max_texture_3d_levels),
-@@ -1422,7 +1427,18 @@ lvp_get_properties(const struct lvp_physical_device *device, struct vk_propertie
+@@ -1440,7 +1445,18 @@ lvp_get_properties(const struct lvp_physical_device *device, struct vk_propertie
        snprintf(p->deviceName, sizeof(p->deviceName), "%s",
                 instance->drirc.debug.force_vk_devicename);
     } else {

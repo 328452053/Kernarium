@@ -1,11 +1,14 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Thu, 3 Dec 2026 07:37:10 +0900
+Date: Thu, 3 Dec 2026 21:17:57 +0900
 Subject: [PATCH] lavapipe: validate linear DRM modifier layouts on Darwin
 
 Check explicit pitches, plane offsets and raster padding before a
 guest allocation can back an image. Advertise the same linear modifier
 and shape limits in format queries.
+
+Expose linear modifier properties on Darwin with the upstream typed
+pNext iteration and preserve the explicit layout validation.
 ---
  src/gallium/frontends/lavapipe/lvp_device.c  |  16 ++
  src/gallium/frontends/lavapipe/lvp_formats.c |  36 +++-
@@ -14,18 +17,18 @@ and shape limits in format queries.
  4 files changed, 230 insertions(+), 8 deletions(-)
 
 diff --git a/src/gallium/frontends/lavapipe/lvp_device.c b/src/gallium/frontends/lavapipe/lvp_device.c
-index 3d6c5cce7b28b760ec6326cf2cb23ea547852f16..6a88967a6884096872a1bc0b87745350a84d70dd 100644
+index 58dbe1efa21aa1623de482e4c1acb595a994e2e0..6ea0bce9c8f5eccee1df82969b79c588a52a1699 100644
 --- a/src/gallium/frontends/lavapipe/lvp_device.c
 +++ b/src/gallium/frontends/lavapipe/lvp_device.c
-@@ -38,6 +38,7 @@
- #include "frontend/drisw_api.h"
+@@ -40,6 +40,7 @@
+ #include "lp_screen.h"
  
  #include "util/u_inlines.h"
 +#include "util/log.h"
  #include "util/os_file.h"
  #include "util/os_memory.h"
  #include "util/os_time.h"
-@@ -1543,6 +1544,11 @@ lvp_physical_device_init(struct lvp_physical_device *device,
+@@ -1563,6 +1564,11 @@ lvp_physical_device_init(struct lvp_physical_device *device,
     if (supported_dmabuf_bits & DRM_PRIME_CAP_IMPORT)
        device->vk.supported_extensions.ANDROID_external_memory_android_hardware_buffer = true;
  #endif
@@ -35,9 +38,9 @@ index 3d6c5cce7b28b760ec6326cf2cb23ea547852f16..6a88967a6884096872a1bc0b87745350
 +   device->vk.supported_extensions.EXT_image_drm_format_modifier = true;
 +#endif
  
-    /* SNORM blending on llvmpipe fails CTS - disable by default */
-    device->snorm_blend = debug_get_bool_option("LVP_SNORM_BLEND", false);
-@@ -2566,6 +2572,16 @@ lvp_image_plane_bind(struct lvp_device *device,
+    lvp_get_features(device, &device->vk.supported_features);
+    lvp_get_properties(device, &device->vk.properties);
+@@ -2612,6 +2618,16 @@ lvp_image_plane_bind(struct lvp_device *device,
                       struct lvp_device_memory *mem,
                       VkDeviceSize memory_offset)
  {
@@ -55,10 +58,10 @@ index 3d6c5cce7b28b760ec6326cf2cb23ea547852f16..6a88967a6884096872a1bc0b87745350
                                                 plane->bo,
                                                 mem->pmem,
 diff --git a/src/gallium/frontends/lavapipe/lvp_formats.c b/src/gallium/frontends/lavapipe/lvp_formats.c
-index d8e4f3069cdf14aebfa4ee684b231f2ddbcec6ae..46b4c4df0831bbf06e94b0dc0d65a237c77c5169 100644
+index 61173e323fc1720cad888a3acbba5ed115d3f34a..f8ef23323d3af926982860a3b6c25cac2f61e1b6 100644
 --- a/src/gallium/frontends/lavapipe/lvp_formats.c
 +++ b/src/gallium/frontends/lavapipe/lvp_formats.c
-@@ -230,6 +230,19 @@ lvp_physical_device_get_format_properties(struct lvp_physical_device *physical_d
+@@ -229,6 +229,19 @@ lvp_physical_device_get_format_properties(struct lvp_physical_device *physical_d
  }
  
  
@@ -78,16 +81,16 @@ index d8e4f3069cdf14aebfa4ee684b231f2ddbcec6ae..46b4c4df0831bbf06e94b0dc0d65a237
  VKAPI_ATTR void VKAPI_CALL lvp_GetPhysicalDeviceFormatProperties2(
          VkPhysicalDevice                            physicalDevice,
          VkFormat                                    format,
-@@ -254,7 +267,7 @@ VKAPI_ATTR void VKAPI_CALL lvp_GetPhysicalDeviceFormatProperties2(
+@@ -253,7 +266,7 @@ VKAPI_ATTR void VKAPI_CALL lvp_GetPhysicalDeviceFormatProperties2(
     if (perf)
        perf->optimal = VK_FALSE;
  
 -#if DETECT_OS_LINUX
 +#if DETECT_OS_LINUX || DETECT_OS_APPLE
-    vk_foreach_struct(ext, pFormatProperties->pNext) {
-       switch ((unsigned)ext->sType) {
+    vk_foreach_struct(sType, ext, pFormatProperties->pNext) {
+       switch ((unsigned)sType) {
        case VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_EXT: {
-@@ -296,7 +309,7 @@ VKAPI_ATTR VkResult VKAPI_CALL
+@@ -295,7 +308,7 @@ VKAPI_ATTR VkResult VKAPI_CALL
  lvp_GetImageDrmFormatModifierPropertiesEXT(VkDevice _device, VkImage _image,
                                             VkImageDrmFormatModifierPropertiesEXT *pProperties)
  {
@@ -96,7 +99,7 @@ index d8e4f3069cdf14aebfa4ee684b231f2ddbcec6ae..46b4c4df0831bbf06e94b0dc0d65a237
     pProperties->drmFormatModifier = DRM_FORMAT_MOD_LINEAR;
     return VK_SUCCESS;
  #else
-@@ -317,6 +330,18 @@ static VkResult lvp_get_image_format_properties(struct lvp_physical_device *phys
+@@ -316,6 +329,18 @@ static VkResult lvp_get_image_format_properties(struct lvp_physical_device *phys
     enum pipe_format pformat = lvp_vk_format_to_pipe_format(info->format);
     lvp_physical_device_get_format_properties(physical_device, info->format,
                                               &format_props);
@@ -115,7 +118,7 @@ index d8e4f3069cdf14aebfa4ee684b231f2ddbcec6ae..46b4c4df0831bbf06e94b0dc0d65a237
     if (info->tiling == VK_IMAGE_TILING_LINEAR) {
        format_feature_flags = format_props.linearTilingFeatures;
     } else if (info->tiling == VK_IMAGE_TILING_OPTIMAL ||
-@@ -365,6 +390,13 @@ static VkResult lvp_get_image_format_properties(struct lvp_physical_device *phys
+@@ -364,6 +389,13 @@ static VkResult lvp_get_image_format_properties(struct lvp_physical_device *phys
        break;
     }
  
@@ -130,10 +133,10 @@ index d8e4f3069cdf14aebfa4ee684b231f2ddbcec6ae..46b4c4df0831bbf06e94b0dc0d65a237
        goto skip_checks;
  
 diff --git a/src/gallium/frontends/lavapipe/lvp_image.c b/src/gallium/frontends/lavapipe/lvp_image.c
-index 44d457fd454878bde30591ac7aed16154e41a071..dc947eca6112b1f70824fccb87c2e0f1ec03336f 100644
+index 6347c7190272874b4c313cb7e684c470d3c32ac0..1d48ac0bbc5b4ad14442b849b5aa767e3770fcc8 100644
 --- a/src/gallium/frontends/lavapipe/lvp_image.c
 +++ b/src/gallium/frontends/lavapipe/lvp_image.c
-@@ -30,22 +30,131 @@
+@@ -31,22 +31,131 @@
  #include "frontend/winsys_handle.h"
  #include "vk_android.h"
  
@@ -268,7 +271,7 @@ index 44d457fd454878bde30591ac7aed16154e41a071..dc947eca6112b1f70824fccb87c2e0f1
        layouts = modinfo->pPlaneLayouts;
     }
  
-@@ -60,7 +169,7 @@ lvp_image_init(struct lvp_device *device, struct lvp_image *image,
+@@ -61,7 +170,7 @@ lvp_image_init(struct lvp_device *device, struct lvp_image *image,
     image->disjoint = image->plane_count > 1 &&
                       (pCreateInfo->flags & VK_IMAGE_CREATE_DISJOINT_BIT);
  
@@ -277,7 +280,7 @@ index 44d457fd454878bde30591ac7aed16154e41a071..dc947eca6112b1f70824fccb87c2e0f1
     /* This section is removed by the optimizer for non-ANDROID builds */
     VkImageDrmFormatModifierExplicitCreateInfoEXT eci;
     VkSubresourceLayout a_plane_layouts[LVP_MAX_PLANE_COUNT];
-@@ -76,6 +185,10 @@ lvp_image_init(struct lvp_device *device, struct lvp_image *image,
+@@ -77,6 +186,10 @@ lvp_image_init(struct lvp_device *device, struct lvp_image *image,
     }
  #endif
  
@@ -288,7 +291,7 @@ index 44d457fd454878bde30591ac7aed16154e41a071..dc947eca6112b1f70824fccb87c2e0f1
     const struct vk_format_ycbcr_info *ycbcr_info =
        vk_format_get_ycbcr_info(pCreateInfo->format);
     for (unsigned p = 0; p < image->plane_count; p++) {
-@@ -143,8 +256,17 @@ lvp_image_init(struct lvp_device *device, struct lvp_image *image,
+@@ -144,8 +257,17 @@ lvp_image_init(struct lvp_device *device, struct lvp_image *image,
        template.nr_samples = pCreateInfo->samples;
        template.nr_storage_samples = pCreateInfo->samples;
  
@@ -307,7 +310,7 @@ index 44d457fd454878bde30591ac7aed16154e41a071..dc947eca6112b1f70824fccb87c2e0f1
           struct winsys_handle whandle = {
              .type = WINSYS_HANDLE_TYPE_UNBACKED,
              .plane = p,
-@@ -165,6 +287,19 @@ lvp_image_init(struct lvp_device *device, struct lvp_image *image,
+@@ -166,6 +288,19 @@ lvp_image_init(struct lvp_device *device, struct lvp_image *image,
              .offset = layouts[p].offset,
              .size = whandle.size,
           };
@@ -327,7 +330,7 @@ index 44d457fd454878bde30591ac7aed16154e41a071..dc947eca6112b1f70824fccb87c2e0f1
        } else
  #endif
        {
-@@ -198,6 +333,14 @@ lvp_image_create(VkDevice _device,
+@@ -199,6 +334,14 @@ lvp_image_create(VkDevice _device,
     VkResult result = VK_SUCCESS;
     assert(pCreateInfo->sType == VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO);
  
@@ -342,7 +345,7 @@ index 44d457fd454878bde30591ac7aed16154e41a071..dc947eca6112b1f70824fccb87c2e0f1
     image = vk_image_create(&device->vk, pCreateInfo, alloc, sizeof(*image));
     if (image == NULL)
        return vk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY);
-@@ -229,6 +372,10 @@ out_success:
+@@ -230,6 +373,10 @@ out_success:
  
     return VK_SUCCESS;
  fail:
@@ -353,7 +356,7 @@ index 44d457fd454878bde30591ac7aed16154e41a071..dc947eca6112b1f70824fccb87c2e0f1
     vk_image_destroy(&device->vk, alloc, &image->vk);
     return result;
  }
-@@ -483,7 +630,26 @@ VKAPI_ATTR void VKAPI_CALL lvp_GetImageSubresourceLayout(
+@@ -479,7 +626,26 @@ VKAPI_ATTR void VKAPI_CALL lvp_GetImageSubresourceLayout(
     VK_FROM_HANDLE(lvp_image, image, _image);
     uint64_t value;
  
@@ -382,10 +385,10 @@ index 44d457fd454878bde30591ac7aed16154e41a071..dc947eca6112b1f70824fccb87c2e0f1
  
     device->pscreen->resource_get_param(device->pscreen,
 diff --git a/src/gallium/frontends/lavapipe/lvp_private.h b/src/gallium/frontends/lavapipe/lvp_private.h
-index bdb61144beff0759021a4b71cfa9e9423cab57b9..8f8833fe8ee8afb53f472b3a3d8222e1351d9e4b 100644
+index 2eb279dad1a2ffccce2b764767f02501b08221bf..dcf77017591d58fad263850d1e5a773790481288 100644
 --- a/src/gallium/frontends/lavapipe/lvp_private.h
 +++ b/src/gallium/frontends/lavapipe/lvp_private.h
-@@ -45,9 +45,12 @@
+@@ -46,9 +46,12 @@
  #include "nir.h"
  #include "nir/nir_lower_blend.h"
  
@@ -398,7 +401,7 @@ index bdb61144beff0759021a4b71cfa9e9423cab57b9..8f8833fe8ee8afb53f472b3a3d8222e1
  #endif
  
  /* Pre-declarations needed for WSI entrypoints */
-@@ -828,6 +831,11 @@ lvp_shader_compile(struct lvp_device *device, struct lvp_shader *shader, nir_sha
+@@ -832,6 +835,11 @@ lvp_shader_compile(struct lvp_device *device, struct lvp_shader *shader, nir_sha
  enum vk_cmd_type
  lvp_nv_dgc_token_to_cmd_type(const VkIndirectCommandsLayoutTokenNV *token);
  

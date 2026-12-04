@@ -15,7 +15,7 @@ libslirp	4.9.7	macos,ios-network	https://gitlab.freedesktop.org/slirp/libslirp.g
 libvncserver	0.9.15	macos	https://github.com/LibVNC/libvncserver.git	9b54b1ec32731bd23158ca014dc18014db4194c3	.	-
 libepoxy	1.5.10	apple-gpu-vulkan-experiment	https://github.com/anholt/libepoxy.git	c84bc9459357a40e46e2fec0408d04fbdde2c973	.	patches/libepoxy/series.tsv
 virglrenderer	1.3.0-e0a1caf3	apple-gpu-vulkan-experiment	https://gitlab.freedesktop.org/virgl/virglrenderer.git	e0a1caf3b147bb26dfe524dbb85ded1177e7e49e	.	patches/virglrenderer/series.tsv
-mesa	26.2.6	apple-gpu-vulkan-experiment	https://gitlab.freedesktop.org/mesa/mesa.git	8e87a503ebd91408c88596d1b9eeb5f4c0b2088d	.	rootfs-vulkan:patches/mesa/series.tsv+patches/mesa/series.tsv
+mesa	26.3.1	apple-gpu-vulkan-experiment	https://gitlab.freedesktop.org/mesa/mesa.git	fec8830e9c94b1d67f3d8469467d5529fb2978cd	.	rootfs-vulkan:patches/mesa/series.tsv+patches/mesa/series.tsv
 vulkan-headers	1.4.363.0	apple-gpu-vulkan-experiment	https://github.com/KhronosGroup/Vulkan-Headers.git	6802bb4733b63ed5efd3adb308a6c885ef180ea1	.	-
 venus-protocol	1.1.3	apple-gpu-vulkan-experiment	https://gitlab.freedesktop.org/virgl/venus-protocol.git	ca19b6358d7cc491bc3e4de76f04c6700876a8fa	.	rootfs-vulkan:patches/venus-protocol/series.tsv
 fex	FEX-2610	macos,x86-conformance	https://github.com/FEX-Emu/FEX.git	14c92681f4d62cf84d901460e0358de09c8847a7	.	patches/fex/series.tsv
