@@ -3006,6 +3006,118 @@ class VerdictBoundaryTests(unittest.TestCase):
         self.assertEqual(watch.record.data["last_end_host"], self.record["nonce"])
         self.assertIsNone(watch.latch.read())
 
+    def adopted_start_with_later_approval_timeout(self, readable):
+        self.record.update(start_latch=None, handover=dict(self.state), start_watched=True)
+        self.watch.record.update(state=automation.STOPPED, host=self.record["nonce"],
+                                 adopted_start=self.record["nonce"], alive_at=self.clock.time())
+        with self.log.open("a") as stream:
+            stream.write(PROMPT + "\n")
+        # The first sample differs from the old receipt, but stays frozen.
+        self.state["time"] += 1
+        watch = automation.Watch(self.options, clock=self.clock)
+        with mock.patch.object(automation, "WATCH_UNKNOWN_LIMIT", 65):
+            limit = self.clock.monotonic() + (automation.WATCH_POLL if readable else 95)
+            self.clock.hooks.append(lambda clock: watch.stop.set()
+                                    if clock.monotonic() >= limit else None)
+            with (mock.patch.object(automation, "host_state",
+                                    return_value=self.state if readable else None),
+                  mock.patch.object(automation, "launch_host") as launch):
+                code = watch.run()
+            launch.assert_not_called()
+        return watch, code
+
+    def test_restart_preserves_later_approval_timeout_with_unreadable_device(self):
+        watch, code = self.adopted_start_with_later_approval_timeout(False)
+        self.assertEqual(code, automation.EXIT_WATCH_CANNOT_OBSERVE)
+        self.assertIsNotNone(watch.latch.read(), "restart lost the approval timeout")
+        self.assertEqual(watch.latch.read()["nonce"], self.record["nonce"])
+        self.assertIn(automation.APPROVAL_TIMEOUT_LINE, watch.latch.read()["detail"])
+
+    def test_restart_never_marks_frozen_heartbeat_as_approval_progress(self):
+        watch, code = self.adopted_start_with_later_approval_timeout(True)
+        self.assertEqual(code, 0)
+        self.assertNotIn("alive_at", watch.record.data)
+        with self.assertRaises(automation.ApprovalRequired):
+            automation.require_command_approval(self.options)
+
+    def test_outstanding_receipt_needs_two_current_heartbeat_samples_after_restart(self):
+        self.watch.latch.set("observed", "previous", self.log, "prompt")
+        self.record.update(start_latch=self.watch.latch.read(), handover=dict(self.state),
+                           start_watched=True)
+        watch = automation.Watch(self.options, clock=self.clock)
+        checks = []
+
+        def read(*args, **kwargs):
+            if len(checks) < 2:
+                self.assertEqual(watch.record.data["adopted_start"], self.record["nonce"])
+                self.assertNotIn("alive_at", watch.record.data)
+                with self.assertRaises(automation.ApprovalRequired):
+                    automation.require_command_approval(self.options)
+            checks.append(1)
+            return dict(self.state, time=self.state["time"] + len(checks))
+
+        limit = self.clock.monotonic() + 10
+        self.clock.hooks.append(lambda clock: watch.stop.set()
+                                if watch.record.data.get("alive_at") or
+                                clock.monotonic() >= limit else None)
+        with mock.patch.object(automation, "host_state", side_effect=read):
+            self.assertEqual(watch.run(), 0)
+        self.assertEqual(len(checks), 2)
+        self.assertIsNotNone(watch.record.data.get("alive_at"))
+        automation.require_command_approval(self.options)
+
+    def starter_disagrees_with_watch(self, starter_reads):
+        self.watch.latch.set("possible", "earlier", self.log, "previous prompt")
+        self.record.update(start_latch=self.watch.latch.read(), start_watched=True)
+        self.watch.record.update(state=automation.NEEDS_APPROVAL)
+        self.state["time"] = self.clock.time() - 60
+        supervisor = mock.Mock()
+        supervisor.poll.return_value = None
+        launch = automation.Launch(supervisor, self.log, self.record["nonce"])
+        messages = []
+
+        def sleep(seconds):
+            self.clock.advance(seconds)
+            with mock.patch.object(automation, "host_state", return_value=self.state):
+                self.watch.parked_turn()
+
+        self.options.wait = 1
+        with (mock.patch.object(automation, "launch_conflict", return_value=None),
+              mock.patch.object(automation, "launch_host", return_value=launch),
+              mock.patch.object(automation, "end_host") as end,
+              mock.patch.object(automation, "host_state", return_value=starter_reads),
+              mock.patch.object(automation, "log", side_effect=messages.append),
+              mock.patch.object(automation.time, "time", self.clock.time),
+              mock.patch.object(automation.time, "monotonic", self.clock.monotonic),
+              mock.patch.object(automation.time, "sleep", sleep)):
+            self.assertEqual(automation.command_start(self.options), automation.EXIT_NO_HOST)
+        self.assertEqual(self.watch.record.data["adopted_start"], launch.nonce)
+        end.assert_not_called()
+        self.assertTrue(any("the watch has the host" in message for message in messages))
+
+    def test_starter_timeout_preserves_adopted_host_with_device_clock_behind(self):
+        self.starter_disagrees_with_watch(self.state)
+
+    def test_starter_timeout_preserves_adopted_host_when_only_watch_reads_succeed(self):
+        self.starter_disagrees_with_watch(None)
+
+    def test_adoption_bound_covers_parked_sampling_and_the_launch_lock(self):
+        began = self.clock.monotonic()
+        watch_delay = automation.WATCH_PARKED_PULL + automation.WATCH_READ_WAIT
+        self.record.update(start_latch=None, start_watched=True)
+
+        def sleep(seconds):
+            self.clock.advance(seconds)
+            if self.clock.monotonic() - began >= watch_delay:
+                self.watch.record.update(state=automation.WATCHING, host=self.record["nonce"],
+                                         adopted_start=self.record["nonce"])
+
+        with (mock.patch.object(automation.time, "monotonic", self.clock.monotonic),
+              mock.patch.object(automation.time, "sleep", sleep)):
+            self.assertEqual(automation.complete_manual_start(self.options, self.state), 0)
+        self.assertGreaterEqual(automation.WATCH_ADOPTION_WAIT,
+                                watch_delay + automation.LAUNCH_LOCK_WAIT)
+
     def test_slow_starter_preserves_a_newer_latch_for_the_same_nonce(self):
         self.watch.latch.set("observed", "earlier", self.log, "previous prompt")
         original = self.watch.latch.read()
@@ -3058,7 +3170,7 @@ class VerdictBoundaryTests(unittest.TestCase):
         self.assertIsNone(self.watch.latch.read())
         self.assertTrue(self.watch.observer.state["finished"])
 
-    def test_replacement_outcome_tracks_a_second_launch_that_needs_approval(self):
+    def test_latest_replacement_remains_visible_after_a_backward_clock_step(self):
         self.watch.observer.verdict["reason"] = self.reason
         process = mock.Mock()
         for nonce, outcome, expected, restarts in (
@@ -3068,6 +3180,8 @@ class VerdictBoundaryTests(unittest.TestCase):
             with self.subTest(outcome=expected):
                 self.watch.observer.verdict["reason"] = self.reason
                 self.clock.advance(1)
+                if nonce == "second":
+                    self.clock.suspend(-10)
                 with (mock.patch.object(self.watch, "transition",
                                         return_value=automation.Launch(process, self.log, nonce)),
                       mock.patch.object(self.watch, "await_launch", return_value=outcome),
@@ -4836,6 +4950,19 @@ class EndEvidenceTests(unittest.TestCase):
         self.assertEqual(end["signal"], "SIGKILL")
         self.assertEqual(end["classification"], "device connection lost")
 
+    def test_unrepresentable_report_time_keeps_generic_end_and_replacement(self):
+        report = self.options.mac_diagnostic_reports_dir / "CoreDeviceService-invalid.ips"
+        report.write_text('{"app_name":"CoreDeviceService"}\n{\n'
+                          '"captureTime":"0001-01-01 00:00:00 +0900",\n')
+        block = ("2030-01-02 12:00:04.100 xcodebuild[555:666] IDELaunchReport: "
+                 "Launch session: Finished with error: remote process unavailable\n"
+                 "Domain: com.apple.dt.CoreDeviceError\nCode: 3\n")
+        watch, bundle = self.fixture("Restarting after unexpected exit\nExecuted 0 tests\n",
+                                     extra=block)
+        code, end, _ = self.replace(watch, bundle)
+        self.assertEqual(code, 0)
+        self.assertEqual(end["classification"], "device connection lost")
+
     def test_core_device_crash_is_correlated_by_capture_time_and_shown_in_status(self):
         error_at = datetime.datetime(2030, 1, 2, 0, 0, 4, 123456).astimezone()
         directory = self.options.mac_diagnostic_reports_dir
@@ -6118,11 +6245,25 @@ class SummaryTests(unittest.TestCase):
             self.assertEqual(summary["script_revision"], stamp["digest"])
             self.assertEqual(summary["script_path"], str(script))
             self.assertEqual(summary["script_revision_status"], "differs")
+            self.assertEqual(summary["script_revision_scope"], "script only")
             # A legacy successor can preserve the stamp even on same-PID exec.
             script.write_text("# original\n")
             automation.write_json(lock, {"pid": 123})
             self.assertEqual(automation.watch_summary(self.options)["script_revision_status"],
                              "unrecorded")
+
+    def test_loaded_watch_revision_predates_a_checkout_edit_during_startup(self):
+        script = Path(self.scratch.name) / "scratch-watch.py"
+        body = SCRIPT.read_text().replace(
+            "CHECKOUT = SCRIPT.parents[2]", f"CHECKOUT = pathlib.Path({str(SCRIPT.parents[2])!r})")
+        script.write_text(body)
+        spec = importlib.util.spec_from_file_location("scratch_watch", script)
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        revision = loaded.script_revision()
+        script.write_text(body + "\n# Checkout edit during watch startup.\n")
+        self.assertNotEqual(loaded.script_revision(), revision)
+        self.assertEqual(loaded.Watch(self.options).script_revision, revision)
 
     def test_approval_age_survives_a_promptless_start_and_warns_at_three_hours(self):
         now = datetime.datetime(2030, 1, 2, 3, 0, 3, tzinfo=datetime.timezone.utc).timestamp()

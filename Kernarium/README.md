@@ -325,8 +325,9 @@ runner diagnostics, including a Mac CoreDeviceService crash correlated with
 a lost connection. The last heartbeat cannot show a thermal change at kill
 time. After an approval failure, the watch waits for a manual start without
 an idle-sleep assertion. A manual start reports success once the watch adopts
-its serving host. Status reports the time since the last inferred human
-approval for that device.
+the host and sees its heartbeat advance. Status reports the time since the
+last inferred human approval for that device.
+Reload the watch with no manual start in flight.
 
 Script options live in each script's `--help` or header. Two non-obvious rules:
 `package-ios-frameworks.sh` overwrites one shared output directory, so re-run

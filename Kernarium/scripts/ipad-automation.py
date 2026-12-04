@@ -132,8 +132,8 @@ what it could not establish and ends with a status of its own.
   `status` reports. It releases its idle-sleep assertion, reads the device
   at most every 30 s and starts nothing. A manual `start` with the owner at
   the device records its serving host for the watch to adopt. It reports
-  success after adoption when a watch is running. A host's heartbeat is
-  written by the test that runs only after
+  success after adoption and heartbeat progress when a watch is running.
+  A host's heartbeat is written by the test that runs only after
   XCTest initialized the runner for UI testing, so a serving host has its
   approval; the next runner after it dies may not.
 - A replacement serves when a heartbeat with its own new nonce advances. One
@@ -339,7 +339,6 @@ WATCH_STORM_WINDOW = 3600
 # command to be sent, and how long `stop --force` lets the watch end and
 # `watch --detach` lets the new watch take its lock.
 WATCH_COMMAND_WAIT = 180
-WATCH_ADOPTION_WAIT = 30
 WATCH_PARKED_PULL = 30
 WATCH_ALIVE_FRESH = 15
 WATCH_END_WAIT = 90
@@ -390,6 +389,9 @@ REEXEC_VARIABLE = "KERNARIUM_AUTOMATION_WATCH_REEXECS"
 # How long a launch waits for another launch of the same device (`start` or
 # the watch) to finish its transition.
 LAUNCH_LOCK_WAIT = 300
+# Include the parked poll, fresh heartbeat confirmation, and a contended lock.
+WATCH_ADOPTION_WAIT = (WATCH_PARKED_PULL + 2 * WATCH_READ_WAIT + LAUNCH_LOCK_WAIT
+                       + WATCH_IDLE_HEARTBEAT_INTERVAL + 2 * WATCH_POLL)
 # How long a supervisor lets xcodebuild, and then what else is in its process
 # group, obey SIGTERM before SIGKILL; and how long what ends a supervisor
 # waits for it to be done (its two waits, with room).
@@ -1198,6 +1200,10 @@ def script_revision():
         return None
 
 
+# Capture the code this invocation loaded before startup can block.
+LOADED_SCRIPT_REVISION = script_revision()
+
+
 class WatchRecord:
     """`watch.json` in the state directory: what `status` and a later `watch`
     read."""
@@ -1259,8 +1265,9 @@ class ApprovalLatch:
 
 
 def require_command_approval(options):
-    if (ApprovalLatch(options).read()
-            or read_watch_record(options).get("state") == NEEDS_APPROVAL):
+    watch = read_watch_record(options)
+    if (ApprovalLatch(options).read() or watch.get("state") == NEEDS_APPROVAL
+            or watch.get("awaiting_start_beat")):
         raise ApprovalRequired("automation host needs approval")
 
 
@@ -1281,6 +1288,7 @@ def watch_summary(options):
             revision = stamp.get("digest")
             current = script_revision()
             summary["script_revision"] = revision
+            summary["script_revision_scope"] = "script only"
             summary["script_path"] = stamp.get("path")
             summary["script_revision_status"] = (
                 "checkout unavailable" if not revision or not current else
@@ -1306,13 +1314,11 @@ def watch_summary(options):
         for key in ("detail", "restarts", "last_replacement", "last_end", "last_stuck"):
             if record.get(key) not in (None, ""):
                 summary[key] = record[key]
-        replacement = summary.get("last_replacement")
-        if isinstance(replacement, dict) and number(replacement.get("time")):
-            # An older watch can preserve the extension while counting a
-            # more recent success it cannot describe in this field.
-            if any(number(stamp) and stamp > replacement["time"]
-                   for stamp in record.get("restart_times", [])):
-                del summary["last_replacement"]
+        if ("last_replacement_restart_times" in record
+                and record["last_replacement_restart_times"] != record.get("restart_times")):
+            # A legacy writer may count a later launch while preserving the
+            # extension. The paired accounting changed regardless of clock order.
+            summary.pop("last_replacement", None)
         if "last_end" in summary:
             summary["last_end_thermal_note"] = (
                 "The last heartbeat cannot show a thermal change at kill time.")
@@ -2207,8 +2213,12 @@ def core_device_crash(directory, lost_at):
     """Find the closest CoreDeviceService crash by capture time, reading only
     the report header. A missing or unreadable report is no evidence."""
     closest = None
-    lost_at = lost_at.astimezone(datetime.timezone.utc)
-    for path in sorted(directory.glob("CoreDeviceService-*.ips")):
+    try:
+        lost_at = lost_at.astimezone(datetime.timezone.utc)
+        reports = sorted(directory.glob("CoreDeviceService-*.ips"))
+    except (OSError, ValueError, OverflowError):
+        return None
+    for path in reports:
         try:
             with os.fdopen(open_regular(path), "rb") as report:
                 # IPS starts with a JSON metadata line, followed by the
@@ -2223,15 +2233,15 @@ def core_device_crash(directory, lost_at):
                             captured = captured.astimezone(datetime.timezone.utc)
                             delta = (captured - lost_at).total_seconds()
                             if -CORE_DEVICE_CRASH_WINDOW <= delta <= CORE_DEVICE_CRASH_SKEW:
-                                candidate = (delta > 0, abs(delta), captured)
+                                candidate = (delta > 0, abs(delta), captured.timestamp())
                                 if closest is None or candidate < closest:
                                     closest = candidate
                         break
                     if line.lstrip().startswith((b'"threads"', b'"usedImages"')):
                         break
-        except (OSError, UnicodeError):
+        except (OSError, ValueError, OverflowError):
             continue
-    return closest[2].timestamp() if closest is not None else None
+    return closest[2] if closest is not None else None
 
 
 def complete_manual_start(options, state):
@@ -2249,9 +2259,10 @@ def complete_manual_start(options, state):
                 return EXIT_NO_HOST
             if not record.get("start_watched") and watcher_pid(options) is None:
                 latch.clear()
-                if watch.get("state") == NEEDS_APPROVAL:
+                if watch.get("state") == NEEDS_APPROVAL or watch.get("awaiting_start_beat"):
                     WatchRecord(options).update(
-                        state=STOPPED, detail="cleared by a `start` that served")
+                        state=STOPPED, awaiting_start_beat=False,
+                        detail="cleared by a `start` that served")
                 return 0
             write_json(state_path(options) / "host.json", dict(record, handover=state))
     except LaunchRefused as refusal:
@@ -2260,11 +2271,35 @@ def complete_manual_start(options, state):
     while time.monotonic() < deadline:
         watch = read_watch_record(options)
         if (watch.get("adopted_start") == nonce and watch.get("host") == nonce
-                and watch.get("state") == WATCHING and not latch.read()):
+                and watch.get("state") == WATCHING and not watch.get("awaiting_start_beat")
+                and not latch.read()):
             return 0
         time.sleep(min(0.2, max(0, deadline - time.monotonic())))
-    log("the host served, but the watch did not adopt it within the wait")
+    if read_watch_record(options).get("adopted_start") == nonce:
+        log("the watch has the host; an advancing heartbeat was not confirmed within the wait")
+    else:
+        log("the host served, but the watch did not adopt it within the wait")
     return EXIT_NO_HOST
+
+
+def end_unconfirmed_start(options, launch):
+    """Under the handover lock, retire only a launch with no evidence of service."""
+    try:
+        with LaunchLock(options):
+            record = local_record(options)
+            if record.get("nonce") != launch.nonce:
+                return
+            watch = read_watch_record(options)
+            receipt = record.get("handover") or {}
+            if (watch.get("adopted_start") == launch.nonce
+                    or receipt.get("nonce") == launch.nonce):
+                log("this starter could not confirm service; the watch has the host")
+                return
+            # A supervisor that ended on its own cleared its group first.
+            if launch.process.poll() is None:
+                end_host(record, launch.process)
+    except LaunchRefused as refusal:
+        log(f"could not check the watch handover before cleanup: {refusal}")
 
 
 def command_start(options):
@@ -2315,10 +2350,8 @@ def command_start(options):
     elif supervisor.poll() is not None:
         log("xcodebuild ended before the host served; see the log")
     else:
-        log(f"the host did not serve within {options.wait} s; see the log")
-    if supervisor.poll() is None:
-        # A supervisor that ended on its own cleared its group first.
-        end_host(local_record(options), supervisor)
+        log(f"the starter did not confirm service within {options.wait} s; see the log")
+    end_unconfirmed_start(options, launch)
     return EXIT_NO_HOST
 
 
@@ -2988,7 +3021,7 @@ class Watch:
 
     def __init__(self, options, stop=None, clock=CLOCK, alive=None):
         self.options = options
-        self.script_revision = script_revision()
+        self.script_revision = LOADED_SCRIPT_REVISION
         self.stop = stop or threading.Event()
         self.clock = clock
         self.record = WatchRecord(options, clock)
@@ -3027,7 +3060,7 @@ class Watch:
         wall = self.clock.time()
         self.alive.touch()
         self.turn_written = wall
-        self.record.update(alive_at=wall, turn_at=wall,
+        self.record.update(alive_at=wall, turn_at=wall, awaiting_start_beat=False,
                            **self.recovered_end(self.observer.nonce))
 
     def turn(self):
@@ -3069,24 +3102,29 @@ class Watch:
 
     def run(self):
         self.turn_written = self.clock.time()
+        previous_start = self.record.data.get("adopted_start")
+        self.record.data.pop("alive_at", None)
         self.record.update(state=STARTING, detail="", pid=os.getpid(),
                            script_revision={"digest": self.script_revision, "path": str(SCRIPT),
                                             "pid": os.getpid(), "started": self.turn_written,
                                             "invocation": self.invocation},
                            started=self.turn_written, restarts=0,
                            restart_times=self.restart_times,
+                           awaiting_start_beat=bool(previous_start),
                            turn_at=self.turn_written, quiet_until=0,
                            reexecs=len(recent_reexecs(self.clock.time())))
         # A host another launch is still bringing up is that launch's to
         # finish: the owner may be approving it now.
         self.observer = HostObserver(self.options, None, None, clock=self.clock,
                                      on_progress=self.progress)
-        if not self.take_handover(replay=True):
-            if not self.latch.read():
-                self.settle_last_launch()
-                self.reconcile_last_launch()
-            self.recover_replacement()
-            if self.latch.read():
+        # The launch log can contain a later failure than a saved receipt.
+        failure = self.reconcile_last_launch()
+        self.recover_replacement()
+        if self.latch.read():
+            self.refuse_after_approval_failure()
+        elif not local_record(self.options).get("handover"):
+            self.settle_last_launch()
+            if self.reconcile_last_launch():
                 self.refuse_after_approval_failure()
         while not self.stop.is_set():
             self.turn()
@@ -3096,10 +3134,18 @@ class Watch:
                 self.say(late)
             if self.record.data.get("state") == NEEDS_APPROVAL:
                 self.parked_turn()
+                if failure and failure == previous_start and self.latch.read():
+                    code = self.watch_blind()
+                    if code is not None:
+                        return code
                 self.cadence.wait(self.stop, WATCH_POLL)
                 continue
+            failure = None
             self.take_handover()
-            reason = self.observer.check()
+            if self.record.data.get("awaiting_start_beat"):
+                reason = self.observer.check(read_timeout=WATCH_READ_WAIT)
+            else:
+                reason = self.observer.check()
             if self.observer.switched or (self.observer.advanced and not self.adopted):
                 self.observer.switched = False
                 self.adopt()
@@ -3142,7 +3188,7 @@ class Watch:
                     }))
         self.enrich_parked_end()
 
-    def take_handover(self, observed=None, *, replay=False):
+    def take_handover(self, observed=None):
         """A receipt belongs to one host and covers only its launch's latch.
         If the starter died before publishing, its own heartbeat is evidence
         of service, including a finished heartbeat."""
@@ -3154,7 +3200,7 @@ class Watch:
                 or heartbeat.get("nonce") != nonce or not number(heartbeat.get("time"))):
             return False
         latch = self.latch.read()
-        if (not replay and self.record.data.get("adopted_start") == nonce
+        if (self.record.data.get("adopted_start") == nonce
                 or latch and latch != record.get("start_latch")):
             return False
         try:
@@ -3170,10 +3216,10 @@ class Watch:
                 self.latch.clear()
                 scan = LogScan(current.get("log"))
                 scan.read()
-                self.observer = HostObserver(options, nonce, heartbeat, scan=scan,
+                self.observer = HostObserver(options, nonce, None, scan=scan,
                                              clock=self.clock, on_progress=self.progress)
-                # The receipt proves the host served. Start checking for its
-                # current state immediately, even if the starter already died.
+                # The receipt proves past service, not a current sample.
+                self.observer.state = heartbeat
                 self.observer.last_pull = float("-inf")
                 self.adopt(adopted_start=nonce)
         except LaunchRefused:
@@ -3254,6 +3300,7 @@ class Watch:
                     if local_record(self.options).get("nonce") == record["nonce"]:
                         self.latch.set("observed", record["nonce"], record.get("log"),
                                        scan.describe())
+                        return record["nonce"]
             except LaunchRefused:
                 # A launch owns the transition. Its outcome is checked when
                 # the observer can identify the current host.
@@ -3278,17 +3325,20 @@ class Watch:
                                   if now - t < WATCH_STORM_WINDOW] + [pending["time"]]
             self.restarts += 1
             counted = {"restart_times": self.restart_times, "restarts": self.restarts,
-                       "last_replacement": self.replacement_summary(pending, "serving")}
+                       **self.replacement_fields(pending, "serving")}
         self.adopted = True
         self.pending = None
         self.alive.touch()
         self.turn_written = now
         # A receipt proves past service. Only advancing observed beats can
         # invalidate a provisional end that may be newer than the receipt.
-        fields = ({"adopted_start": adopted_start} if adopted_start
-                  else self.recovered_end(nonce))
+        if adopted_start:
+            self.record.data.pop("alive_at", None)
+            fields = {"adopted_start": adopted_start, "awaiting_start_beat": True}
+        else:
+            fields = {"alive_at": now, "awaiting_start_beat": False, **self.recovered_end(nonce)}
         self.record.update(state=WATCHING, detail="adopted a serving host",
-                           host=nonce, pending=None, alive_at=now,
+                           host=nonce, pending=None,
                            turn_at=now, **counted, **fields)
 
     def note_pending(self, nonce, log_path, replacement):
@@ -3299,9 +3349,12 @@ class Watch:
                         "reason": (self.record.data.get("last_end") or {}).get("reason")}
         self.record.update(pending=self.pending)
 
-    def replacement_summary(self, pending, outcome):
-        return {"time": pending["time"], "reason": pending.get("reason", (
-            self.record.data.get("last_end") or {}).get("reason")), "outcome": outcome}
+    def replacement_fields(self, pending, outcome):
+        return {"last_replacement_host": pending["nonce"],
+                "last_replacement_restart_times": self.restart_times,
+                "last_replacement": {"time": pending["time"], "reason": pending.get(
+                    "reason", (self.record.data.get("last_end") or {}).get("reason")),
+                    "outcome": outcome}}
 
     def recover_replacement(self):
         pending = self.record.data.get("pending")
@@ -3311,8 +3364,7 @@ class Watch:
         host = local_record(self.options)
         nonce = pending.get("nonce")
         latch = self.latch.read() or {}
-        last = self.record.data.get("last_replacement") or {}
-        started = (last.get("time") == pending["time"] or
+        started = (self.record.data.get("last_replacement_host") == nonce or
                    (host.get("nonce") == nonce and (host.get("supervisor") or read_json(
                        supervisor_identity_path(state_path(self.options), nonce)))))
         if started:
@@ -3322,7 +3374,7 @@ class Watch:
                 outcome = "waiting for approval"
             else:
                 outcome = "failed" if scan.exit_status else "starting"
-            self.record.update(last_replacement=self.replacement_summary(pending, outcome))
+            self.record.update(**self.replacement_fields(pending, outcome))
 
     def recent_restarts(self):
         now = self.clock.time()
@@ -3425,9 +3477,11 @@ class Watch:
                     step = (self.transition(verdict) if number == 1
                             else self.restart(expected, retired))
                     if isinstance(step, Launch):
-                        pending = self.pending or {"time": self.clock.time(), "reason": reason}
-                        previous = self.record.data.get("last_replacement")
-                        self.record.update(last_replacement=self.replacement_summary(pending, "starting"))
+                        pending = self.pending or {"time": self.clock.time(), "reason": reason,
+                                                   "nonce": step.nonce}
+                        starting = self.replacement_fields(pending, "starting")
+                        previous = {key: self.record.data.get(key) for key in starting}
+                        self.record.update(**starting)
             except LaunchRefused as refusal:
                 if refusal.cancelled:
                     return self.stopped()
@@ -3461,14 +3515,13 @@ class Watch:
                     self.record.update(
                         state=WATCHING, detail="", host=step.nonce,
                         pending=None, restarts=self.restarts,
-                        last_replacement=self.replacement_summary(pending, "serving"),
                         restart_times=self.restart_times, alive_at=served,
-                        turn_at=served)
+                        awaiting_start_beat=False, turn_at=served,
+                        **self.replacement_fields(pending, "serving"))
                     return None
-                replacement = self.replacement_summary(
-                    pending, "waiting for approval" if kind == "approval" else "failed")
-                self.record.update(pending=None,
-                                   last_replacement=previous if kind == "reports" else replacement)
+                labels = {"approval": "waiting for approval", "stopped": "stopped"}
+                replacement = self.replacement_fields(pending, labels.get(kind, "failed"))
+                self.record.update(pending=None, **(previous if kind == "reports" else replacement))
                 if kind == "stopped":
                     return self.stopped()
                 if kind == "approval":

@@ -41,6 +41,7 @@ LABEL = "org.example.automation-watch"
 
 class ProcessTestCase(unittest.TestCase):
     def setUp(self) -> None:
+        self.enterContext(guard_device_tools())
         self.device = FakeDevice()
         self.addCleanup(self.device.cleanup)
         self.children: list[subprocess.Popen] = []

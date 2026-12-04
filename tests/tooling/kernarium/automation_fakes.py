@@ -680,19 +680,24 @@ class FakeDevice:
                 known[int(path.name)] = int(path.read_text())
             except (OSError, ValueError):
                 continue
-        for invocation in self.invocations():
-            group = invocation["ppid"]
-            for pid in (group, invocation["pid"], invocation.get("child")):
+        try:
+            invocations = self.invocations()
+        except (OSError, ValueError):
+            invocations = []
+        for invocation in invocations:
+            group = invocation.get("ppid")
+            for pid in (group, invocation.get("pid"), invocation.get("child")):
                 if isinstance(pid, int):
                     known[pid] = group
-        for pattern, key in (("host.json", "supervisor"), ("supervisor-*.json", "pid")):
-            for path in self.root.rglob(pattern):
-                try:
-                    pid = json.loads(path.read_text()).get(key)
-                except (OSError, ValueError, AttributeError):
-                    continue
-                if isinstance(pid, int):
-                    known[pid] = pid
+        for path in self.root.rglob("supervisor-*.json"):
+            try:
+                record = json.loads(path.read_text())
+                pid = record.get("pid")
+                nonce = record.get("nonce")
+            except (OSError, ValueError, AttributeError):
+                continue
+            if isinstance(pid, int) and path.name == f"supervisor-{nonce}.json":
+                known[pid] = pid
         for pid, group in known.items():
             if pid <= 1 or pid == os.getpid():
                 continue
