@@ -1144,12 +1144,78 @@ void the_v2_link_table_accounts_no_more_than_the_quarter_did()
 	require(walked == (component ? 96U : 48U), "a combination was not walked");
 }
 
+void every_admitted_tier_funds_v2_within_the_previous_charge()
+{
+	constexpr auto kib = 1024U;
+	using Tier = arm64::JitCacheTier;
+	const auto check = [&](const arm64::JitCacheGeometry &legacy) {
+		const auto previous = arm64::rebalance_jit_cache_geometry_for_v2(legacy);
+		const auto ceiling = previous.valid() ? arm64::jit_v2_total_bytes(previous)
+						      : legacy.total_bytes();
+		const auto current = arm64::tiered_jit_cache_geometry_for_v2(legacy);
+		require(current.valid(), "an admitted budget has no v2 tier");
+		require(arm64::jit_v2_total_bytes(current) <= ceiling,
+			"the tier grew the admitted backend's charge");
+		require(current.executable_bytes() <= legacy.executable_bytes(),
+			"the tier exceeds the prepared executable region");
+		const auto tracked = current.tracked_store_arena_bytes;
+		switch (current.tier) {
+		case Tier::tiny_linkless:
+			require(current.block_links == 0 && current.indirect_links == 0 &&
+					tracked == 16U * kib,
+				"the tiny tier keeps legacy link storage");
+			break;
+		case Tier::compact:
+		case Tier::production:
+			require(current.block_links ==
+					std::max<std::size_t>(20, current.arena_bytes / 800) &&
+					current.indirect_links ==
+						(current.tier == Tier::compact ? 256U : 1024U) &&
+					tracked == (current.tier == Tier::compact ? 64U : 128U) * kib,
+				"the linked tier has the wrong funding");
+			break;
+		case Tier::legacy:
+			require(false, "v2 selected legacy geometry");
+		}
+		return current;
+	};
+	const auto minimum = arm64::minimum_jit_cache_budget_per_executor();
+	constexpr std::array endings{
+		4U * mib - 1U, 4U * mib, 16U * mib - 1U, 16U * mib,
+	};
+	for (unsigned executors = 1; executors <= 8; ++executors) {
+		const auto charge = arm64::jit_cache_aot_charge(256U * mib, executors);
+		for (const auto allowance : {minimum, 2U * mib, 4U * mib, 16U * mib, 32U * mib}) {
+			const auto uncharged = arm64::derive_jit_cache_geometry(
+				allowance * executors, executors, allowance);
+			if (uncharged.valid())
+				check(uncharged);
+			const auto charged = arm64::derive_jit_cache_geometry(
+				charge + allowance * executors, executors, allowance);
+			require(charged.allowance == allowance, "AOT changed the intended share");
+			check(charged);
+		}
+		for (const auto allowance : endings) {
+			const auto current = check(arm64::derive_jit_cache_geometry(
+				charge + allowance * executors, executors));
+			const auto wanted = allowance < 4U * mib ? Tier::tiny_linkless
+				: allowance < 16U * mib ? Tier::compact : Tier::production;
+			require(current.tier == wanted, "the tier boundary moved");
+		}
+		for (const auto total : {160U, 192U, 224U, 256U, 272U, 304U}) {
+			check(arm64::derive_jit_cache_geometry(total * mib, executors));
+			check(arm64::derive_jit_cache_geometry(total * mib + charge, executors));
+		}
+	}
+}
+
 } // namespace
 
 int main()
 {
 	try {
 		the_context_growth_is_paid_by_the_compile_arena();
+		every_admitted_tier_funds_v2_within_the_previous_charge();
 		geometry_respects_every_supported_executor_count();
 		representative_geometry_remains_stable_and_bounded();
 		saved_words_are_charged_by_set_and_the_arena_takes_the_rest();

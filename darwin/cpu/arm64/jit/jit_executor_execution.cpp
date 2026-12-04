@@ -81,11 +81,6 @@ template <bool Aot>
     mapping_changes_ = sequences.mapping_changes;
   }
   prepare_links(generation, sequences.code_changes);
-  /* Translated A64 indirect branches look their targets up here after
-   * their site's cells; the table is the executor's, made once. */
-  if (indirect_targets_ == nullptr) [[unlikely]]
-    indirect_targets_ = std::make_unique<JitIndirectTarget[]>(
-        jit_indirect_target_count);
   /*
    * A PC with a bit that a translation key reserves for its own state is
    * no mapped address; leaving it to the lookup below would run the
@@ -285,11 +280,12 @@ template <bool V2>
       ++measurement_.compiles_legacy;
     };
 #endif
+    const auto direct = geometry_.linkless()
+                            ? nullptr : &Implementation::resolve_block_link;
+    const auto indirect = geometry_.linkless()
+                              ? nullptr : &Implementation::resolve_indirect_link;
     compile_arena_.reset();
-    JitCompiler compiler{
-        this, &Implementation::resolve_block_link, false,
-        &Implementation::resolve_indirect_link, &compile_arena_
-    };
+    JitCompiler compiler{this, direct, false, indirect, &compile_arena_};
     compiler.set_translation_mode(mode);
     // Compile once on a miss. Speculatively lowering the whole block a
     // second time for GPR residency delays cold multi-process workloads.
@@ -370,10 +366,7 @@ template <bool V2>
         /* The first compiler is still alive, so the arena is not emptied
          * under its containers: the retry's compiler takes what is left of
          * it and the heap beyond that. */
-        JitCompiler retry_compiler{
-            this, &Implementation::resolve_block_link, false,
-            &Implementation::resolve_indirect_link, &compile_arena_
-        };
+        JitCompiler retry_compiler{this, direct, false, indirect, &compile_arena_};
         retry_compiler.set_translation_mode(mode);
         const auto retry_compiled = retry_compiler.compile(
             cpu.pc, std::span{instructions}.first(count));
@@ -406,6 +399,11 @@ template <bool V2>
     charge_legacy_compile();
 #endif
   }
+  /* The legacy backend's linked indirect exits probe the executor's table
+   * on a site miss. Allocate it for those exits even after running v2. */
+  if (!geometry_.linkless() && indirect_targets_ == nullptr) [[unlikely]]
+    indirect_targets_ = std::make_unique<JitIndirectTarget[]>(
+        jit_indirect_target_count);
   if (pending_source)
     train_indirect(*pending_source, *block);
 #if UML_JIT_RUNTIME_DIAGNOSTICS

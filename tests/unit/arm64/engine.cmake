@@ -469,8 +469,10 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
     endforeach()
     # The smallest budget that funds the v2 tables; the default case is the
     # window of budgets that does not.
-    uml_add_unit_test(NAME arm64-jit-v2_budget-floor
-        COMMAND uml_arm64_jit_v2_budget_tests floor)
+    foreach(_uml_jit_tier IN ITEMS floor tiny compact phone)
+        uml_add_unit_test(NAME arm64-jit-v2_budget-${_uml_jit_tier}
+            COMMAND uml_arm64_jit_v2_budget_tests ${_uml_jit_tier})
+    endforeach()
     foreach(BUDGET_TEST IN ITEMS jit_cache_geometry jit_v2_budget)
         target_compile_definitions(uml_arm64_${BUDGET_TEST}_tests PRIVATE
             UML_JIT_BUDGET_TEST_HAS_AOT=$<TARGET_EXISTS:uml_arm64_aot_framework>)

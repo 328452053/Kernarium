@@ -77,7 +77,7 @@ the history cannot name it (a flush of the whole address space, more changes
 than one query takes, a ring that has moved on) every link of the address space
 goes, and each block is looked up and validated again before it chains.
 
-A full table of link records, of direct links or of indirect sites, does not
+In a linked tier, a full table of link records, direct links or indirect sites does not
 recycle the cache of a v2 executor: a legacy block (AArch32, or an A64 block v2
 declines) is stored with the records that fit, its own first, and runs unlinked
 where it has none. An exit whose target has no record leaves for the
@@ -157,8 +157,11 @@ default; `DARWIN_UML_A64_JIT_BACKEND=legacy` is a diagnostics switch that makes
 it use the legacy backend alone, and any word but `v2` does the same. Every word
 v2 does not lower and a guest in streaming mode run on the legacy backend, which
 compiles a block from the PC that v2 hands over; so does AArch32. An executor
-whose budget cannot fund v2's tables beside the smallest code arena runs the
-legacy backend alone.
+uses tiered v2 funding down to the minimum admitted budget. The smallest
+tier keeps its legacy blocks dispatch-only and uses transient compilation
+storage. The linked tiers fund the same direct-link density for both ISAs.
+The device region is sized for the legacy geometry while either backend can
+be selected.
 
 **Units.** A unit is a superblock of at most 64 instructions
 (`v2/v2_compiler.hpp` lists what v2 lowers and what ends a unit). It goes on past
