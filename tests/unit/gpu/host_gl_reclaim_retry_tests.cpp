@@ -274,6 +274,13 @@ int main()
         const std::uint64_t painted = used();
         producer.release();
         const std::uint64_t held = used();
+        // What the driver kept plus what the consumer asks for must pass the
+        // room, or the round proves nothing about a reclaim.
+        require((held > before ? held - before : 0) +
+                    consumerTextures * textureBytes >
+                roomBytes,
+            "the driver gave the producer's memory back by itself, so the "
+            "round needed no reclaim");
         std::vector<std::unique_ptr<Texture>> consumer;
         for (std::uint32_t index = 0; index < consumerTextures; ++index) {
             consumer.push_back(

@@ -137,16 +137,17 @@ int main()
     require(unknown != 0 && !isOutOfMemory(unknown),
         "an id the host never saw was answered out of memory");
 
-    // Released, the room is whole again, and a blob is made.
+    // Released, the room is whole again: a resource of the size the full
+    // budget refused is made, and a blob names it.
     for (const std::uint32_t resourceId : held) {
         renderer->unrefResource(resourceId);
     }
     held.clear();
     constexpr std::uint32_t goodBlobId = 42;
-    require(createInBuffer(*renderer, goodBlobId, smallSize) == 0,
+    require(createInBuffer(*renderer, goodBlobId, fillSize) == 0,
         "a resource that fits was not made");
     const std::uint32_t blobResource = nextResource++;
-    require(createBlob(*renderer, blobResource, goodBlobId, smallSize) == 0,
+    require(createBlob(*renderer, blobResource, goodBlobId, fillSize) == 0,
         "the blob of a resource that was made was refused");
     renderer->unrefResource(blobResource);
 
