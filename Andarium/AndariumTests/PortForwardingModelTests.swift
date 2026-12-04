@@ -280,16 +280,44 @@ struct PortForwardingModelTests {
         #expect(!model.session.portForwarding.busy)
     }
 
-    @Test func aRunThatEndsWhileARequestIsOutTakesItsOutcomeWithIt() async throws {
+    @Test func aRunThatEndsWhileARequestIsOutStillSavesWhatTheRuntimeApplied() async throws {
         let (model, driver, source) = running()
         source.delay = .milliseconds(200)
         let request = Task { await model.setPortForward(web.id, on: false) }
         #expect(await eventually { model.session.portForwarding.busy })
         model.session = SessionState()
         await request.value
-        #expect(model.portForward(web.id)?.on == true, "the outcome of a run that is over is not saved")
-        #expect(driver.savedGuest == nil)
+        #expect(model.portForward(web.id)?.on == false, "the runtime holds the change, so the record does")
+        #expect(driver.savedGuest?.portForward(web.id)?.on == false)
         #expect(model.alert == nil)
+    }
+
+    @Test func aRestartWhileARequestIsOutSavesItAndKeepsTheNewSessionBusyUntilItsAnswer() async throws {
+        let (model, driver, source) = running()
+        source.delay = .milliseconds(300)
+        let request = Task { await model.setPortForward(web.id, on: false) }
+        #expect(await eventually { model.session.portForwarding.busy })
+        model.restart()
+        #expect(model.session.portForwarding.busy, "the answer is still out")
+        await model.setPortForward(game.id, on: true)
+        #expect(source.requests.count == 1, "nothing is sent while the answer is out")
+        await request.value
+        #expect(model.portForward(web.id)?.on == false && driver.savedGuest?.portForward(web.id)?.on == false)
+        #expect(!model.session.portForwarding.busy)
+        await model.setPortForward(game.id, on: true)
+        #expect(source.requests.count == 2, "the next request goes out once the answer is in")
+    }
+
+    @Test func aHandOverWaitsForTheAnswerOutAndThenCarriesTheSavedList() async throws {
+        let (model, _, source) = running()
+        source.delay = .milliseconds(300)
+        let request = Task { await model.setPortForward(web.id, on: false) }
+        #expect(await eventually { model.session.portForwarding.busy })
+        model.handPortForwardsToRuntime()
+        #expect(source.handed.isEmpty, "the runtime's list is not replaced under a request that is out")
+        await request.value
+        #expect(source.handed.count == 1)
+        #expect(source.handed.first?.forwards.first { $0.id == web.id }?.on == false, "the list is the saved one")
     }
 
     // MARK: Reading what the runtime does
