@@ -259,6 +259,9 @@ struct AppEntry {
             // Home shows the Bluetooth row only in a build that has it, for a release that names it, in a launch that
             // offers Bluetooth LE (`AppModel.bluetoothOffered`).
             model.bluetoothReleaseOffers = BluetoothFeature.offered(byRelease: runtime.bluetoothOffered)
+            // Home shows the Clipboard row only for a release that names it (`AppModel.clipboardOffered`).
+            runtime.clipboardOffered = carried?.bootOptions.clipboard == true
+            model.clipboardOffered = runtime.clipboardOffered
             model.driver = runtime
             // A start with root that the last session's record shows ended
             // before Android booted was found before there was a driver.

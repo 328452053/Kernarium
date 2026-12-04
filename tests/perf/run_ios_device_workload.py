@@ -36,7 +36,7 @@ WORKLOAD_LIST = re.compile(r"[0-9]+(?:,[0-9]+)*")
 
 
 def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--device", required=True,
                         help="devicectl device identifier, UDID, or name")
     parser.add_argument("--app", type=Path,
@@ -111,12 +111,19 @@ def build_payload(options: argparse.Namespace) -> kernarium.Payload:
 
 def main(argv: list[str] | None = None) -> int:
     options = parse_arguments(argv)
+    redact = ios_device.device_redactor(options.device)
+    try:
+        ios_device_reports.preflight(options, [kernarium.APPLICATION])
+    except ios_device_reports.ReportsShort as short:
+        print("run_ios_device_workload.py: "
+              f"{ios_device_reports.refusal_line(short)}", file=sys.stderr)
+        return ios_device_reports.EXIT_REPORTS_SHORT
+    # Nothing is written before the count passes: a refused run leaves
+    # nothing, and the same command can be run again.
     artifact = options.artifact_root.resolve() / time.strftime(
         "%Y%m%d-%H%M%S"
     )
     artifact.mkdir(parents=True, exist_ok=False)
-    redact = ios_device.device_redactor(options.device)
-    ios_device_reports.preflight(options, [kernarium.APPLICATION])
     written = build_payload(options).write(
         artifact / "payload.cpio", options.initramfs_tool
     )

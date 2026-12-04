@@ -490,14 +490,14 @@ void stylusTests()
 
 /* The loader takes the table of its own version and refuses one of any other,
  * a table too short for the entries it reads, and one that lacks an entry
- * added since version 39. Versions 49, 50, 51, 52, 53, 54, 55, 56 and 57 are
+ * added since version 39. Versions 49, 50, 51, 52, 53, 54, 55, 56, 57 and 58 are
  * refused by name: 49 reads every nonzero use_jit as a JIT request, 50 is
  * another table's number, 51 has no hold that waits for quiet, 52 no way to
  * tell the guest the screen's shape, 53 no way to raise the vCPU threads'
  * quality of service, 54 no way to say that the media session is paused, 55 no
  * way to read the processes that wait on a held GPU, 56 no media cushion,
- * 57 no stylus, 58 no x86-64 flavor, 59 no image boot request and 60 no
- * memory planning setter. */
+ * 57 no stylus, 58 no clipboard bit, 59 no x86-64 flavor, 60 no image
+ * boot request and 61 no memory planning setter. */
 void tableTests()
 {
     kernarium_runtime_api api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
@@ -517,7 +517,7 @@ void tableTests()
     api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
 
     for (const uint32_t version : {39U, 40U, 41U, 42U, 43U, 44U, 45U, 46U, 47U, 48U, 49U, 50U, 51U, 52U, 53U, 54U,
-             55U, 56U, 57U, 58U, 59U, KERNARIUM_RUNTIME_API_VERSION - 1U, KERNARIUM_RUNTIME_API_VERSION + 1U}) {
+             55U, 56U, 57U, 58U, 59U, 60U, KERNARIUM_RUNTIME_API_VERSION - 1U, KERNARIUM_RUNTIME_API_VERSION + 1U}) {
         api = fullTable(version);
         check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a table of another version was taken");
     }

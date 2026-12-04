@@ -651,10 +651,19 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
     }
 
     @discardableResult
+    override func becomeFirstResponder() -> Bool {
+        let became = super.becomeFirstResponder()
+        if became { hardwareInput?.gate?.gateResponderChanged(true) }
+        return became
+    }
+
+    @discardableResult
     override func resignFirstResponder() -> Bool {
         // Keys held when the keys go elsewhere are not released by anyone else.
         hardwareInput?.releaseKeys()
-        return super.resignFirstResponder()
+        let resigned = super.resignFirstResponder()
+        if resigned { hardwareInput?.gate?.gateResponderChanged(false) }
+        return resigned
     }
 
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
@@ -672,10 +681,40 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
             }
             keys[UInt32(truncatingIfNeeded: key.keyCode.rawValue)] = key.modifierFlags.contains(.alphaShift)
         }
-        for usage in HardwareKeyboardState.ordered(Array(keys.keys), pressing: true) {
-            hardwareInput.keyDown(usage: usage, alphaShift: keys[usage] ?? false)
+        var passedUp = Set<UIPress>()
+        for usage in HardwareKeyboardState.ordered(Array(keys.keys), pressing: true)
+        where hardwareInput.keyDown(usage: usage, alphaShift: keys[usage] ?? false) {
+            // The bridge's Cmd-V: the V goes on up the responder chain, to the key command.
+            passedUp.formUnion(presses.filter { Self.usage(of: $0) == usage })
         }
+        if !passedUp.isEmpty { super.pressesBegan(passedUp, with: event) }
         if !others.isEmpty { super.pressesBegan(others, with: event) }
+    }
+
+    private static func usage(of press: UIPress) -> UInt32? {
+        press.key.map { UInt32(truncatingIfNeeded: $0.keyCode.rawValue) }
+    }
+
+    // MARK: Cmd-V for the clipboard bridge
+
+    /// Cmd-V exists only while the bridge claims it: the V that goes up the
+    /// responder chain (`GuestKeyGate`) then runs it, and `paste(_:)` is the
+    /// one place the pasteboard is read for a key. Nothing else of the view
+    /// answers a paste.
+    override var keyCommands: [UIKeyCommand]? {
+        guard hardwareInput?.gate?.gateClaimsPaste == true else { return super.keyCommands }
+        let command = UIKeyCommand(action: #selector(paste(_:)), input: "v", modifierFlags: .command)
+        command.wantsPriorityOverSystemBehavior = true
+        return (super.keyCommands ?? []) + [command]
+    }
+
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if action == #selector(paste(_:)) { return hardwareInput?.gate?.gateClaimsPaste == true }
+        return super.canPerformAction(action, withSender: sender)
+    }
+
+    override func paste(_ sender: Any?) {
+        hardwareInput?.gate?.gatePaste()
     }
 
     override func pressesChanged(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
@@ -693,9 +732,11 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
             return
         }
         let usages = presses.compactMap { $0.key.map { UInt32(truncatingIfNeeded: $0.keyCode.rawValue) } }
-        for usage in HardwareKeyboardState.ordered(usages, pressing: false) {
-            hardwareInput.keyUp(usage: usage)
+        var passedUp = Set<UIPress>()
+        for usage in HardwareKeyboardState.ordered(usages, pressing: false) where hardwareInput.keyUp(usage: usage) {
+            passedUp.formUnion(presses.filter { Self.usage(of: $0) == usage })
         }
+        if !passedUp.isEmpty { super.pressesEnded(passedUp, with: event) }
         let others = presses.filter { $0.key == nil }
         if !others.isEmpty { super.pressesEnded(others, with: event) }
     }

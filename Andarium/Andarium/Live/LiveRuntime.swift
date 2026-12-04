@@ -175,6 +175,15 @@ final class LiveRuntime: RuntimeDriver {
     private lazy var haptics = HapticsSession(opener: HapticsConnector(), player: hapticPlayer)
     /// Whether the Android release this copy carries offers Bluetooth (`ReleaseBootOptions.bluetooth`), set at launch.
     var bluetoothOffered = false
+    /// Whether the Android release this copy carries offers the clipboard (`ReleaseBootOptions.clipboard`), set at launch.
+    var clipboardOffered = false
+    /// The run's clipboard bridge, the host's half: nil in a run without the capability. It is made at the run's start
+    /// and ends with the run.
+    private(set) var clipboard: ClipboardSync?
+    /// How a run makes its bridge, given the way to hand a key to Android; a test supplies its own.
+    var makeClipboard: @MainActor (_ deliver: @escaping (UInt32, Bool) -> Void) -> ClipboardSync = {
+        ClipboardSync(capability: true, deliver: $0)
+    }
     #if ANDARIUM_BLUETOOTH
     /// The run's Bluetooth: what the run asked for, the controller's identity, the session that owns the radio and the
     /// stream to the guest's HAL.
@@ -922,9 +931,13 @@ final class LiveRuntime: RuntimeDriver {
         #else
         let bluetoothRequested = false
         #endif
+        // The run's clipboard capability is fixed here, from the stored switch and the release, and every boot of the run carries it.
+        let clipboardRequested = ClipboardStart.capability(switchOn: run.guest.clipboard, releaseOffers: clipboardOffered)
+        beginClipboard(requested: clipboardRequested)
         let hostFeatures = Self.hostFeatures(
             hapticsAvailable: hapticsAvailable, followsDeviceOrientation: model?.followsDeviceOrientation == true,
-            compassAvailable: motion.compassAvailable, highRefresh: asksForHighRefresh, bluetooth: bluetoothRequested)
+            compassAvailable: motion.compassAvailable, highRefresh: asksForHighRefresh, bluetooth: bluetoothRequested,
+            clipboard: clipboardRequested)
         let stylusRequested = stylus != nil
         let cameraMode = cameraBootMode()
         let cameraPath = cameraDirectory.map { Self.prepareCalibrationDirectory($0) }?.path
@@ -1083,17 +1096,20 @@ final class LiveRuntime: RuntimeDriver {
     /// (`android_host_features`): a vibrator, on a device with haptics, a
     /// device orientation to follow, where the guest follows it, a magnetic
     /// field, on a device that can give one, a 120 Hz display, where the
-    /// person asked for it and the screen can show it, and Bluetooth, where
-    /// the run asked for it (`BluetoothStart`).
+    /// person asked for it and the screen can show it, Bluetooth, where the
+    /// run asked for it (`BluetoothStart`), and the clipboard, where the run
+    /// copies text (`ClipboardStart`): a run states it once, and every boot of
+    /// the run carries it alike.
     nonisolated static func hostFeatures(
         hapticsAvailable: Bool, followsDeviceOrientation: Bool = false, compassAvailable: Bool = false,
-        highRefresh: Bool = false, bluetooth: Bool = false
+        highRefresh: Bool = false, bluetooth: Bool = false, clipboard: Bool = false
     ) -> UInt32 {
         (hapticsAvailable ? UInt32(KERNARIUM_RUNTIME_ANDROID_HOST_HAPTICS) : 0)
             | (followsDeviceOrientation ? UInt32(KERNARIUM_RUNTIME_ANDROID_HOST_ORIENTATION) : 0)
             | (compassAvailable ? UInt32(KERNARIUM_RUNTIME_ANDROID_HOST_COMPASS) : 0)
             | (highRefresh ? UInt32(KERNARIUM_RUNTIME_ANDROID_HOST_HIGH_REFRESH) : 0)
             | (bluetooth ? UInt32(KERNARIUM_RUNTIME_ANDROID_HOST_BLUETOOTH) : 0)
+            | (clipboard ? UInt32(KERNARIUM_RUNTIME_ANDROID_HOST_CLIPBOARD) : 0)
     }
 
     /// The camera mode the boot request states. iOS may have changed the
@@ -1522,6 +1538,7 @@ final class LiveRuntime: RuntimeDriver {
         if bootCompleted {
             reachedBootCompleted = true
             androidIsGoingDown = false
+            clipboard?.guestDidBoot()
             // First, so that the command is on its way before a player makes a track.
             audioHardening?.guestBooted(shell: audioHardeningShell())
             // Android's completion is the end of what a told boot owed (`AppModel.edgesBootMarker`): a boot that
@@ -1594,6 +1611,9 @@ final class LiveRuntime: RuntimeDriver {
         #if ANDARIUM_BLUETOOTH
         bluetooth.guestRestarted()
         #endif
+        // The guest of the clipboard's session is gone, and the one that boots next starts a new session.
+        clipboard?.guestDidStop()
+        clipboard?.guestWillStart()
         keyboardMouse.guestRestarted()
         // The stylus of the guest that restarts is gone with it.
         stylus?.release()
@@ -1618,6 +1638,7 @@ final class LiveRuntime: RuntimeDriver {
         normalRun = false
         runActive = false
         inputRunReady = false
+        endClipboard()
         stylus?.release()
         shuttingDown = false
         spaceAlertOpen = false
@@ -1917,6 +1938,48 @@ final class LiveRuntime: RuntimeDriver {
         location.update(
             enabled: model.locationShownOn, authorization: model.locationAuthorization,
             foreground: active && !holdsGuestStill, running: normalRun)
+    }
+
+    // MARK: Clipboard
+
+    /// The run begins: its bridge exists when the run has the capability, whatever the run's mode, and not otherwise. The
+    /// keyboard's keys go through it from now on, and Settings offers the Paste control.
+    private func beginClipboard(requested: Bool) {
+        endClipboard()
+        guard requested else { return }
+        let sync = makeClipboard { [keyboardMouse] usage, pressed in
+            // What Android is to see: not through the gate again.
+            keyboardMouse.hardwareKey(usage: usage, pressed: pressed)
+        }
+        clipboard = sync
+        keyboardMouse.input.gate = sync
+        model?.clipboardPaste = sync
+        // A paste that fails, and a tap of the control that went through, are said over the session.
+        sync.pasteFailed = { [weak model] in model?.clipboardPasteFailed() }
+        sync.pasteConfirmed = { [weak model] in model?.clipboardPasteSent() }
+        // H0a, before Android boots.
+        sync.guestWillStart()
+        sync.follow(pause)
+        // The run starts with the application in front and the display holding the keys, which no edge will say again.
+        if active { sync.didBecomeActive() }
+        sync.gateResponderChanged(view?.isFirstResponder == true)
+    }
+
+    /// The run is over: the guest has stopped, the keys go straight to the guest again, and the connection and the
+    /// Paste control are gone.
+    private func endClipboard() {
+        guard let sync = clipboard else { return }
+        // The end of a run says nothing of a paste it took away.
+        sync.pasteFailed = nil
+        sync.pasteConfirmed = nil
+        model?.endClipboardNotice()
+        // H5, and the keys the bridge held are let go before the gate leaves.
+        pause.onGuestCanBeAskedChanged = nil
+        sync.guestDidStop()
+        keyboardMouse.input.gate = nil
+        model?.clipboardPaste = nil
+        sync.stop()
+        clipboard = nil
     }
 
     // MARK: Bluetooth
@@ -2339,6 +2402,9 @@ final class LiveRuntime: RuntimeDriver {
     private func observeLifecycle() {
         let edges: [(Notification.Name, @MainActor (LiveRuntime) -> Void)] = [
             (UIApplication.willResignActiveNotification, {
+                // First: the rotation and keyboard updates below let go of the keys through the gate, which runs the
+                // clipboard's due work, and nothing may be written to the pasteboard once the application is inactive.
+                $0.clipboard?.willResignActive()
                 print(ConsoleReport.application(active: false))
                 $0.active = false
                 $0.model?.applicationActive = false
@@ -2398,6 +2464,7 @@ final class LiveRuntime: RuntimeDriver {
         pause.didBecomeActive()
         // Whether the guest is awake is the pause's to say, after its edges.
         updateKeyboardMouse()
+        clipboard?.didBecomeActive()
         let free = freeSpace()
         model.host.freeStorageBytes = free
         // A guest paused for space waits for the person, who may have made

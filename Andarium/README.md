@@ -306,6 +306,22 @@ show the end screen and require reopening the app.
   vsock 5557 (`HapticsProtocol`) while foregrounded; controlled by the
   per-guest Haptics switch or `ANDARIUM_HAPTICS=0` (neither governs game
   controller rumble).
+- **Clipboard.** Copies text between Android and the device's pasteboard over
+  vsock 5562 (`ClipboardProtocol`, state machine `ClipboardHost`, run glue
+  `ClipboardSync`). The per-guest Clipboard switch on Home and a release that
+  offers it fix the run's capability at start. Android's copies are written
+  while the app is in front. A sensitive one is written with iOS's local-only
+  and two-minute expiry options: the app requests that handling, and what
+  another device of the same account receives is iOS's to decide. The device's
+  pasteboard is read only where the person pastes: Cmd-V on a hardware
+  keyboard or Settings' system Paste control. A paste that cannot be made and a
+  tap of the control that went through each show a short notice. The link's
+  deadlines and its retry run only while the guest can be asked, in front or
+  kept running behind the screen for media (`PauseController.guestCanBeAsked`,
+  followed by `ClipboardSync`). Each resume gives a deadline its whole time
+  again and retries a waiting connection at once, so a pause does not end a
+  stream that survives it. Android's own autosuspend raises no signal and is
+  not covered.
 - **Heat and 120 Hz.** Reports only iOS `critical` thermal state over vsock
   5559 (`ThermalProtocol`, hysteresis in `ThermalPolicy`) to cap guest frame
   rate unless Settings' "When hot" is set to Full frame rate

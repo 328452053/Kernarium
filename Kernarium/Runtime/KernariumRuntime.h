@@ -13,10 +13,12 @@
  * 55 adds set_audio_media_paused at the end of the table; 56 adds
  * read_gpu_waiters at the end of the table; 57 adds set_audio_cushion and
  * audio_cushion_command at the end of the table; 58 adds stylus to the boot
- * request and send_stylus at the end of the table; 59 adds the x86-64 guest
- * flavour; 60 adds the image boot request's fields to the boot request;
- * 61 adds set_memory_planning_limit at the end of the table. */
-#define KERNARIUM_RUNTIME_API_VERSION 61U
+ * request and send_stylus at the end of the table; 59 adds
+ * KERNARIUM_RUNTIME_ANDROID_HOST_CLIPBOARD to the Android host options;
+ * 60 adds the x86-64 guest flavour; 61 adds the image boot request's
+ * fields to the boot request; 62 adds set_memory_planning_limit at the
+ * end of the table. */
+#define KERNARIUM_RUNTIME_API_VERSION 62U
 
 #if defined(__OBJC__)
 @class MTKView;
@@ -32,7 +34,7 @@ extern "C" {
 /* What the framework's embedded kernel boots. One framework carries exactly
  * one flavour, because the kernel ELF is fixed in its signed carrier.
  *
- * KERNARIUM_RUNTIME_GUEST_LINUX_X86_64 (runtime API 59) is a Linux guest whose
+ * KERNARIUM_RUNTIME_GUEST_LINUX_X86_64 (runtime API 60) is a Linux guest whose
  * userspace is x86-64, run on the gadget engine. It boots as a Linux guest
  * does, from rootfs_path and overlay_path, and its framework is named
  * KRuntime_X86_64_*. */
@@ -105,6 +107,13 @@ enum {
      * its Bluetooth stack against that controller; without the bit it declares
      * neither and starts no Bluetooth at all, as an image that has none does. */
     KERNARIUM_RUNTIME_ANDROID_HOST_BLUETOOTH = 1u << 4,
+    /* The application copies text between the guest's clipboard and the
+     * device's (runtime API 59): it is the application's own, which the runtime
+     * neither starts nor reaches. The guest's image then starts its clipboard
+     * monitor and relay, which wait for the application on a vsock port;
+     * without the bit it starts neither, as an image that has none does. The
+     * bit is the run's: every boot of a run states it alike. */
+    KERNARIUM_RUNTIME_ANDROID_HOST_CLIPBOARD = 1u << 5,
 };
 
 /* What the camera does for an Android guest this run (runtime API 37), the
@@ -137,7 +146,7 @@ enum {
  * guest's writable layer, so a disk that must persist is never passed there
  * (the image shape below has a data disk of its own).
  *
- * Image guests (runtime API 60) supply image_path, an EROFS image that the
+ * Image guests (runtime API 61) supply image_path, an EROFS image that the
  * guest mounts read-only as its root, and data_disk_path, the guest's
  * persistent disk. The guest boots the image's own init, image_init (an
  * absolute path inside the image, or null for the kernel's own search), with no
@@ -1674,7 +1683,7 @@ typedef struct kernarium_runtime_api {
     kernarium_runtime_set_audio_cushion_function set_audio_cushion;
     kernarium_runtime_audio_cushion_command_function audio_cushion_command;
     kernarium_runtime_send_stylus_function send_stylus;
-    /* Runtime API 61. Call before JIT preparation and a run. The limit in
+    /* Runtime API 62. Call before JIT preparation and a run. The limit in
      * bytes is used by the runtime's cache and GPU plans. Zero selects the
      * host's ordinary limit. A caller keeps its choice until the run ends. */
     void (*set_memory_planning_limit)(uint64_t bytes);

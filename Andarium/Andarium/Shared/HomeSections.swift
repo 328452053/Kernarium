@@ -433,18 +433,20 @@ struct CapabilitiesSection: View {
 
     /// The rows, top to bottom; VoiceOver reads them in this order.
     enum Row: CaseIterable {
-        case location, microphone, camera, bluetooth, haptics
+        case location, microphone, camera, bluetooth, clipboard, haptics
     }
 
     /// The rows a device shows: Haptics only where there is a Taptic Engine
     /// to switch (an iPad, a Mac and the Simulator have none, and a switch
     /// that could do nothing is not shown), and Bluetooth only where it is
-    /// offered (`AppModel.bluetoothOffered`).
-    static func rows(hapticsAvailable: Bool, bluetoothOffered: Bool) -> [Row] {
+    /// offered (`AppModel.bluetoothOffered`), and Clipboard only where the
+    /// release offers it (`AppModel.clipboardOffered`).
+    static func rows(hapticsAvailable: Bool, bluetoothOffered: Bool, clipboardOffered: Bool = false) -> [Row] {
         Row.allCases.filter { row in
             switch row {
             case .haptics: hapticsAvailable
             case .bluetooth: bluetoothOffered
+            case .clipboard: clipboardOffered
             case .location, .microphone, .camera: true
             }
         }
@@ -453,7 +455,9 @@ struct CapabilitiesSection: View {
     var body: some View {
         if model.guest != nil {
             HomeSection(title: "Capabilities") {
-                let rows = Self.rows(hapticsAvailable: model.hapticsAvailable, bluetoothOffered: model.bluetoothOffered)
+                let rows = Self.rows(
+                    hapticsAvailable: model.hapticsAvailable, bluetoothOffered: model.bluetoothOffered,
+                    clipboardOffered: model.clipboardOffered)
                 ForEach(Array(rows.enumerated()), id: \.element) { index, row in
                     if index > 0 { RowDivider() }
                     switch row {
@@ -461,6 +465,7 @@ struct CapabilitiesSection: View {
                     case .microphone: MicrophoneRow()
                     case .camera: CameraRow()
                     case .bluetooth: BluetoothRow()
+                    case .clipboard: ClipboardRow()
                     case .haptics: HapticsRow()
                     }
                 }
@@ -551,6 +556,24 @@ struct BluetoothRow: View {
             .accessibilityIdentifier("home-bluetooth-switch")
         }
         .accessibilityHint(BluetoothWords.hint(for: access))
+    }
+}
+
+/// Text copied in Android and on this device, from the next start. The switch
+/// is read when the guest starts and never during a run, so it is on Home,
+/// which shows only while no guest runs.
+struct ClipboardRow: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        OptionRow(title: ClipboardWords.title, symbol: "doc.on.clipboard", detail: ClipboardWords.detail) {
+            Toggle(ClipboardWords.title, isOn: Binding(
+                get: { model.clipboardShownOn },
+                set: { model.setClipboard($0) }
+            ))
+            .labelsHidden()
+            .accessibilityIdentifier("home-clipboard-switch")
+        }
     }
 }
 

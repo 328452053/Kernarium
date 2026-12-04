@@ -391,7 +391,7 @@ def launch_settings(
 
 def main(argv: list[str] | None = None) -> int:
     """Launch an application stopped, serve its JIT request, hold its console."""
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--device", required=True, help="devicectl identifier or UDID")
     parser.add_argument("--bundle-id", required=True)
     parser.add_argument("--process-name", required=True,
@@ -418,9 +418,14 @@ def main(argv: list[str] | None = None) -> int:
             options.bundle_id, options.env, haptics=options.haptics)
     except andarium.AndariumError as error:
         parser.error(str(error))
+    try:
+        ios_device_reports.preflight(
+            options, [], extra_processes=[options.process_name])
+    except ios_device_reports.ReportsShort as short:
+        print("ios_jit_debugger.py: "
+              f"{ios_device_reports.refusal_line(short)}", file=sys.stderr)
+        return ios_device_reports.EXIT_REPORTS_SHORT
     options.log.mkdir(parents=True, exist_ok=True)
-    ios_device_reports.preflight(
-        options, [], extra_processes=[options.process_name])
     console_log = options.log / "console.log"
     serve_log = options.log / "jit-debugger.log"
     # What the device lists before the launch is not the launch's process.
