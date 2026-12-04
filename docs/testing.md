@@ -367,11 +367,13 @@ cannot hold has focused tests whose headers say what they check
 - **Ahead-of-time code.** `arm64-aot-differential` and `arm64-aot-reporter`
   register only when configured with `UML_AOT_IMAGE`, `UML_AOT_FSCK_EROFS`, and
   `UML_AOT_DIAGNOSTICS`, which no checked-in preset sets (a local user preset
-  does); an ordinary `check-unit` does not test AOT differential execution. Opt-in `aot-guest-workloads` and
+  does); an ordinary `check-unit` does not test AOT differential execution.
+  Opt-in `aot-guest-workloads` and
   `aot-guest-workloads-jit` (`tests/integration/aot/run_aot_guest.py`) compare
   an Android guest with `DARWIN_UML_AOT=0` vs `1` across covered library
-  families, faults/patching, protobuf tombstones/debugger rows
-  (`debug_rows.py`), and multi-process sharing (`share_rows.py`). Execution
+  families, faults/patching, protobuf tombstones/debugger rows, multi-process
+  sharing, and VP9 and AV1 software decode. The rows register for an image
+  build or with an artifact and `UML_AOT_GUEST_RELEASE`. Execution
   evidence and exact page-mapping audits require a diagnostics build; product
   builds check `vmmap` text residency only, and packaging/unit audits
   (`arm64-aot-runtime-product`, `memory-product-carries-no-count-audit`,
@@ -385,6 +387,7 @@ cannot hold has focused tests whose headers say what they check
   interrupt), `arm64-instruction-corpus-invalid-encoding` (`-llvm` opt-in), the
   AArch32 corpus/decoder/semantics suites, and `guest-aarch32-engine-gadgets` /
   `-jit` gate instruction and engine contracts.
+  `arm64-instruction-corpus-bc-cond` checks the generated BC.cond record.
 - **Architecture archive freshness.** Configure with
   `-DUML_A64_ARCHITECTURE_ARCHIVE=<archive>` for
   `arm64-instruction-oracle-freshness` and `arm64-sme-encoding-table-freshness`,

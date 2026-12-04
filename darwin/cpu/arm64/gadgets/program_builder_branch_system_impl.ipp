@@ -77,11 +77,9 @@ DecodeResult decode_branch_system(DecodeContext &context)
 			emit(words, address + sizeof(instruction));
 		++compiled;
 		return DecodeResult::terminal;
-	} else if ((instruction & 0xff00'0010U) == 0x5400'0010U) {
-		/* BC.cond needs FEAT_HBC, which the virtual CPU does not
-		 * implement. */
-		return illegal_instruction(context);
-	} else if ((instruction & 0xff00'0010U) == 0x5400'0000U) {
+	} else if ((instruction & 0xff00'0000U) == 0x5400'0000U) {
+		/* B.cond and BC.cond (FEAT_HBC): bit 4 is the consistent-branch
+		 * hint, which has no architectural effect. */
 		const auto target = branch19_target(address, instruction);
 		const auto fallthrough = address + sizeof(instruction);
 		if (resolve_link) {

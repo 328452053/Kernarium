@@ -30,7 +30,8 @@ pinned by `arm64-advertised-features`. Host-dependent controls (`FEAT_AFP`,
 implements them (`darwin/cpu/arm64/floating_controls.hpp`); `FEAT_CSSC` and
 `FEAT_MOPS` (option B, `darwin/cpu/arm64/detail/memory_copy_set.hpp`) are
 always advertised. Physical counters (`CNTPCT_EL0`, `CNTPCTSS_EL0`) are
-UNDEFINED everywhere.
+UNDEFINED everywhere. Both engines always advertise `FEAT_HBC` and
+execute `BC.cond` as `B.cond`.
 
 ## SVE and SME encodings
 

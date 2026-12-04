@@ -196,10 +196,11 @@ inline constexpr std::uint32_t id_aa64mmfr2_el1 = 0xd538'0740U;
 	}
 	if (group == 6U && selector == 2U)
 		/* ID_AA64ISAR2_EL1. Both engines execute FEAT_MOPS, one host
-		 * memmove or memset per page region, and FEAT_CSSC, natively or
-		 * as base sequences, on every host; RPRES, the 12-bit estimates
+		 * memmove or memset per page region, FEAT_CSSC, natively or
+		 * as base sequences, and FEAT_HBC, BC.cond as the B.cond it is
+		 * without its hint, on every host; RPRES, the 12-bit estimates
 		 * under FPCR.AH, follows the host. */
-		return field(1, 16) | field(1, 52) |
+		return field(1, 16) | field(1, 20) | field(1, 52) |
 			(implements_rpres(host) ? field(1, 4) : 0);
 	if (group == 7U && selector == 0U)
 		/* ID_AA64MMFR0_EL1. ECV, the one field Linux shows EL0: both
@@ -275,6 +276,7 @@ inline constexpr HwcapField hwcap_fields[]{
 	{id_aa64isar1_el1, 52, 1, 64 + 13},	/* I8MM */
 	{id_aa64isar2_el1, 4, 1, 64 + 21},	/* RPRES */
 	{id_aa64isar2_el1, 16, 1, 64 + 43},	/* MOPS */
+	{id_aa64isar2_el1, 20, 1, 64 + 44},	/* BC: HBC */
 	{id_aa64isar2_el1, 52, 1, 64 + 34},	/* CSSC */
 	{id_aa64mmfr0_el1, 60, 1, 64 + 19},	/* ECV */
 	{id_aa64mmfr1_el1, 44, 1, 64 + 20},	/* AFP */
