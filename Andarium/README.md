@@ -501,8 +501,8 @@ keeps spaces before numeric units; Spanish uses the informal tú and says ordena
 and instantánea (snapshot); Apple's capability names (Increased Memory Limit,
 Extended Virtual Addressing), the unit "dpi" and the label "Root" stay English
 in every language (`required` in `Localization/english-only.json`; the check
-fails a value that translates them); logs, bug reports and technical
-identifiers stay English.
+fails a value that translates them, or holds one only inside a longer word);
+logs, bug reports and technical identifiers stay English.
 Cards/alerts pass `String.keepingTogether` (`LineBreaksTests`).
 
 Validation gate: `scripts/localization.py check` and, after building `Andarium`

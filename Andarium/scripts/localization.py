@@ -25,26 +25,30 @@ English is the development language and its text is the key. The strings live in
 key with no value, or a value that is not marked translated, in a language; a
 stale key; a format specifier (compared by argument position) or plural category
 that does not fit the source or the language, or a plural that lacks a category
-its language has (Spanish: one and other), or that the English has and the
+its language has (Spanish: one and other, and it may add many) or holds none
+as text, in any device branch it lies in, or that the English has and the
 language leaves out; an unescaped `%` (in the What's New table, whose notes are
 shown as written, an escaped one instead); a Google name, but for the notice that
 Android has no Google apps, which names Google and Google Play services (below);
 the feedback line "That's on purpose. Why", which in every language is the first
-words, nothing but spacing or punctuation, and then the table's own "Why" (the code
-colours that word), and is in the Feedback table; a language the project lists
-or a catalog carries that the application does not have, or one it has that the project
-does not list (its catalogs are never read), or a catalog file under Andarium
-that this script does not list; a leaf (a plural form and an Info.plist value
-included) left as one of the English forms of its key, or
-different from one only in case, without the key being on the list in
-Localization/english-only.json; a language that does not keep, as the English
-writes it, a text that list names under `required` (the label Root, the unit
-dpi, Apple's capability names); a localized application name that is empty or
-not the name; a word the glossary retired, in any capitalization (the guest is
-虚拟机 and 虛擬機器, never 客户机 or 客體; Chinese says 你, never 您; Spanish says
-ordenador, never computador or computadora, tú, never usted, and never calls the
-guest invitado or huésped); a space
-between Chinese or Japanese text and a Latin word or number (iOS writes none);
+words, nothing but spacing or punctuation (never a letter, a digit or a symbol),
+and then the table's own "Why" (the code colours that word), and is in the
+Feedback table; a language the project lists or a catalog carries that the
+application does not have, or one it has that the project does not list (its
+catalogs are never read), or a catalog file under Andarium that this script does
+not list; a leaf (a plural form and an Info.plist value included) left as one
+of the English forms of its key, or different from one only in case, without the
+key being on the list in Localization/english-only.json; a language that does
+not keep, as the English writes it, a text that list names under `required` (the
+label Root, the unit dpi, Apple's capability names), as a whole word, in each
+variation whose English holds it, or unchanged where the English is that label
+itself; a localized
+application name, as supplied, that is empty or not the name; a word the
+glossary retired, in any capitalization (the guest is 虚拟机 and 虛擬機器, never
+客户机 or 客體; Chinese says 你, never 您; Spanish says ordenador, never
+computador or computadora, tú, never usted, and never calls the guest invitado
+or huésped); a space between Chinese or Japanese text and a Latin word or
+number (iOS writes none);
 a half-width question mark, exclamation mark or comma after Chinese or
 Japanese text; an Info.plist permission text, or a note of either What's New
 file, without a catalog entry. A key is its English text, or a name with the English
@@ -52,9 +56,11 @@ text as its `en` value.
 
 The list in english-only.json records decisions, not a census: `identical`
 names the keys a catalog translates to their own English text on purpose, and
-`english` names texts that stay English in the code and why. A string that is
-nowhere on it and is not translated is found by the pseudo-language run
-(Andarium/README.md#languages), which no list can replace.
+`english` names texts that stay English in the code and why. An entry of the
+list that is malformed (not an object, a term that is no text) is reported and
+left out of every check. A string that is nowhere on it and is not translated is
+found by the pseudo-language run (Andarium/README.md#languages), which no list
+can replace.
 
 `sync` is Xcode's catalog update, for a build that did not run in the editor:
 it merges the strings the Swift compiler extracted (`*.stringsdata`, found
@@ -91,6 +97,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import typing
+import unicodedata
 
 # The languages of an application's catalogs, besides English: each application has its own set. The default is the
 # set of Deckarium's catalog (Kernarium has no catalog of its own); Andarium adds Spanish, and `check` holds its
@@ -98,8 +106,8 @@ import tempfile
 LANGUAGES = ("ja", "zh-Hans", "zh-Hant")
 ANDARIUM_LANGUAGES = LANGUAGES + ("es",)
 SOURCE_LANGUAGE = "en"
-# The plural categories of each language (CLDR) the catalogs use: Japanese and Chinese have only "other"; Spanish
-# writes "one" and "other" (its "many", for millions, is not used).
+# The plural categories each language (CLDR) must write wherever it varies by plural: Japanese and Chinese have only
+# "other"; Spanish has "one" and "other".
 PLURAL_CATEGORIES = {
     "en": {"one", "other"},
     "ja": {"other"},
@@ -107,6 +115,9 @@ PLURAL_CATEGORIES = {
     "zh-Hant": {"other"},
     "es": {"one", "other"},
 }
+# What a language may also write, never has to: Spanish has "many" (for millions), which Xcode may write beside
+# "one" and "other".
+OPTIONAL_PLURAL_CATEGORIES = {"es": {"many"}}
 
 CORE_CATALOG = "Andarium/AndariumCore/Sources/AndariumCore/Resources/Localizable.xcstrings"
 GUEST_HOST_CATALOG = "GuestHost/Core/Sources/GuestHostCore/Resources/Localizable.xcstrings"
@@ -281,29 +292,84 @@ def format_problem(source: str, translation: str) -> str | None:
     return None
 
 
-def leaves(localization: dict, path: str = ""):
-    """Every string unit of one language's localization: (where, unit, plural category or None)."""
+def text_of(unit: dict) -> str | None:
+    """The text of a string unit; None when its value is no text (a JSON null or a number). A unit with no value
+    has the empty text."""
+    value = unit.get("value", "")
+    return value if isinstance(value, str) else None
+
+
+def substitution_identity(name: str, substitution: dict) -> tuple:
+    """What a substitution counts, whatever its local name: the argument and the way it formats it; the name only
+    when it states neither."""
+    if isinstance(substitution, dict) and ("argNum" in substitution or "formatSpecifier" in substitution):
+        return (str(substitution.get("argNum")), str(substitution.get("formatSpecifier")))
+    return (name,)
+
+
+def walk(localization: dict, place: str = "", path: tuple = ()):
+    """Every string unit of one language's localization: (where, unit, plural category or None, its path). The path
+    is canonical: a segment per device branch, plural case and substitution (by what it counts) down to the unit, so
+    that two localizations are compared place by place."""
     if "stringUnit" in localization:
-        yield path, localization["stringUnit"], None
+        yield place, localization["stringUnit"], None, path
     # An App Shortcut's phrases: one unit for each, in the state of the set.
     string_set = localization.get("stringSet", {})
     for index, value in enumerate(string_set.get("values", []), start=1):
-        yield f"/phrase {index}", {"state": string_set.get("state"), "value": value}, None
+        yield f"{place}/phrase {index}", {"state": string_set.get("state"), "value": value}, None, path + (("phrase", str(index)),)
     for name, substitution in localization.get("substitutions", {}).items():
-        yield from leaves(substitution, f"{path}/substitution {name}")
+        segment = ("substitution", substitution_identity(name, substitution))
+        yield from walk(substitution, f"{place}/substitution {name}", path + (segment,))
     for kind, cases in localization.get("variations", {}).items():
         for case, inner in cases.items():
-            for where, unit, category in leaves(inner, f"{path}/{kind} {case}"):
-                yield where, unit, case if kind == "plural" and category is None else category
+            for where, unit, category, inner_path in walk(inner, f"{place}/{kind} {case}", path + ((kind, case),)):
+                yield where, unit, case if kind == "plural" and category is None else category, inner_path
 
 
-def plural_places(localization: dict, path: str = ""):
-    """Every place a localization varies by plural, its substitutions included: (where, the categories it carries).
-    An empty `plural` object is a place with no category."""
-    if "plural" in localization.get("variations", {}):
-        yield path, set(localization["variations"]["plural"])
-    for name, substitution in localization.get("substitutions", {}).items():
-        yield from plural_places(substitution, f"{path}/substitution {name}")
+def leaves(localization: dict):
+    """Every string unit of one language's localization: (where, unit, plural category or None)."""
+    for where, unit, category, _ in walk(localization):
+        yield where, unit, category
+
+
+class Shape(typing.NamedTuple):
+    """Where a localization varies by plural: how to say so, and each case it has with whether it holds a string unit."""
+    shown: str
+    cases: dict[str, bool]
+
+
+def plural_shapes(localization: dict) -> dict[tuple, Shape]:
+    """Every place a localization varies by plural, by the branches that place lies in (the device branches and the
+    substitutions, by what they count, in the order they nest, whichever of device or plural is outside). A plural
+    object with no case is a place with no case; a case with no string unit under it is a case that holds none."""
+    shapes: dict[tuple, Shape] = {}
+
+    def visit(node: dict, context: tuple, shown: str, case: str | None) -> None:
+        if case is not None and ("stringUnit" in node or "stringSet" in node):
+            shapes.setdefault(context, Shape(shown, {})).cases[case] = True
+        for name, substitution in node.get("substitutions", {}).items():
+            segment = ("substitution", substitution_identity(name, substitution))
+            visit(substitution, context + (segment,), f"{shown}/substitution {name}", None)
+        for kind, cases in node.get("variations", {}).items():
+            if kind == "plural":
+                if not cases:
+                    shapes.setdefault(context, Shape(shown, {}))
+                for branch, inner in cases.items():
+                    if not any(True for _ in walk(inner)):
+                        shapes.setdefault(context, Shape(shown, {})).cases.setdefault(branch, False)
+                    visit(inner, context, shown, branch)
+            else:
+                for branch, inner in cases.items():
+                    visit(inner, context + ((kind, branch),), f"{shown}/{kind} {branch}", case)
+
+    visit(localization, (), "", None)
+    return shapes
+
+
+def without_devices(context: tuple) -> tuple:
+    """A plural's place with the device branches it lies in set aside: what the English and a language share when only
+    one of them varies by device."""
+    return tuple(segment for segment in context if segment[0] != "device")
 
 
 def lone_percent(text: str) -> bool:
@@ -316,7 +382,7 @@ def lone_percent(text: str) -> bool:
 def source_text(key: str, english: dict | None) -> str:
     """The text a translation's specifiers are checked against: the key, or, for a named key, its English value."""
     if english is not None:
-        values = [unit.get("value", "") for _, unit, _ in leaves(english)]
+        values = [text_of(unit) or "" for _, unit, _ in leaves(english)]
         if values and not SPECIFIER.search(key):
             return values[-1]
     return key
@@ -326,8 +392,43 @@ def english_forms(key: str, english: dict | None) -> list[str]:
     """Every form the English text takes: the key and each leaf of its English localization."""
     forms = [key]
     if english is not None:
-        forms += [unit.get("value", "") for _, unit, _ in leaves(english)]
+        forms += [text_of(unit) or "" for _, unit, _ in leaves(english)]
     return [form for form in dict.fromkeys(forms) if form.strip()]
+
+
+def english_counterpart(path: tuple, texts: dict[tuple, str], key: str) -> str:
+    """The English text a translated leaf answers: the English leaf at its path, or at its path without the device
+    branches that the English does not vary by; with no such leaf, the plain English text: the English plain string
+    unit, else the key."""
+    if path in texts:
+        return texts[path]
+    bare = tuple(segment for segment in path if segment[0] != "device")
+    return texts[bare] if bare in texts else texts.get((), key)
+
+
+# A letter, digit or underscore that is not Chinese or Japanese: what a term must not touch. iOS writes no space
+# between Chinese or Japanese text and a Latin word, so a term may stand against that text.
+WORD_CHARACTER = rf"[^\W{CJK}]"
+
+
+def holds_term(term: str, text: str) -> bool:
+    """Whether `text` holds `term` as the English writes it, as a whole word: no letter, digit or underscore touches
+    either end (Rootear and `%lld dpix` hold neither Root nor dpi)."""
+    return re.search(rf"(?<!{WORD_CHARACTER}){re.escape(term)}(?!{WORD_CHARACTER})", text) is not None
+
+
+def required_terms(rules: list[dict], catalog: str, key: str, english_text: str) -> list[str]:
+    """The terms of the `required` list that a value must keep: those of its key, and those a term-free rule names
+    that the English text of the value's own variation holds."""
+    terms: list[str] = []
+    for rule in rules:
+        if "key" in rule:
+            applies = rule.get("catalog") == catalog and rule["key"] == key
+        else:
+            applies = holds_term(rule["term"], english_text)
+        if applies and rule["term"] not in terms:
+            terms.append(rule["term"])
+    return terms
 
 
 def has_words(text: str) -> bool:
@@ -338,7 +439,7 @@ def has_words(text: str) -> bool:
 def check_value(tag: str, language: str, key: str, source: str, forms: list[str], category: str | None,
                 value: str, allowed_identical: set[str], used_identical: set[str], problems: Problems,
                 notice: bool = False, unformatted: bool = False) -> None:
-    if category is not None and category not in PLURAL_CATEGORIES[language]:
+    if category is not None and category not in PLURAL_CATEGORIES[language] | OPTIONAL_PLURAL_CATEGORIES.get(language, set()):
         problems.add(tag, f"uses the plural category {category!r}, which {language} does not have")
     if names_google(value, notice):
         problems.add(tag, "names a Google product; no string of Andarium does")
@@ -374,12 +475,14 @@ def categories(missing: set[str]) -> str:
     return ", ".join(repr(category) for category in sorted(missing))
 
 
-def requires(entry: dict, catalog: str, key: str, forms: list[str]) -> bool:
-    """Whether a `required` entry of the list applies to a key: it names the key, or, with no key, its English text
-    holds the term."""
-    if "key" in entry:
-        return entry.get("catalog") == catalog and entry["key"] == key
-    return any(entry.get("term", "") in form for form in forms)
+def check_plural_cases(tag: str, language: str, shape: Shape, problems: Problems) -> None:
+    """One place that varies by plural has every case its language has, and each case holds a string unit."""
+    missing = PLURAL_CATEGORIES[language] - set(shape.cases)
+    if missing:
+        problems.add(tag, f"has plural variations without {categories(missing)}")
+    empty = {case for case, holds in shape.cases.items() if not holds}
+    if empty:
+        problems.add(tag, f"has the plural {categories(empty)} with no string value")
 
 
 def check_catalog(name: str, path: pathlib.Path, english_only: dict, problems: Problems,
@@ -415,9 +518,10 @@ def check_catalog(name: str, path: pathlib.Path, english_only: dict, problems: P
                                     f"({', '.join(languages)}); its catalogs are never read")
         if name == "InfoPlist" and key in INFO_PLIST_NAMES:
             # The application's name: no language translates it. A language may leave it out, but not empty or change it.
+            # The value is read as supplied: a space around the name is a different text.
             for language, localization in entry.get("localizations", {}).items():
                 for place, unit, _ in leaves(localization):
-                    if unit.get("value", "").strip() != APPLICATION_NAME:
+                    if text_of(unit) != APPLICATION_NAME:
                         problems.add(f"{label} ({language}{place})", f"is {unit.get('value', '')!r}, not the name {APPLICATION_NAME!r}")
             continue
         if entry.get("shouldTranslate") is False:
@@ -427,51 +531,68 @@ def check_catalog(name: str, path: pathlib.Path, english_only: dict, problems: P
             continue
         localizations = entry.get("localizations", {})
         english = localizations.get(SOURCE_LANGUAGE)
+        english_texts: dict[tuple, str] = {}
         if english is not None:
-            for place, unit, category in leaves(english):
+            for place, unit, category, route in walk(english):
                 if category is not None and category not in PLURAL_CATEGORIES[SOURCE_LANGUAGE]:
                     problems.add(label, f"English has the plural category {category!r}, which English does not use")
-                problem = format_problem(key, unit.get("value", ""))
+                text = text_of(unit)
+                if text is None:
+                    problems.add(f"{label} (en{place})", f"has a value that is not text: {unit.get('value')!r}")
+                    continue
+                english_texts[route] = text
+                problem = format_problem(key, text)
                 if problem and SPECIFIER.search(key) and not unformatted:
                     problems.add(f"{label} (en{place})", problem)
-        english_plurals = dict(plural_places(english)) if english is not None else {}
-        for place, cases in english_plurals.items():
-            if PLURAL_CATEGORIES[SOURCE_LANGUAGE] - cases:
-                problems.add(f"{label} (en{place})", f"has plural variations without {categories(PLURAL_CATEGORIES[SOURCE_LANGUAGE] - cases)}")
+        english_plurals = plural_shapes(english) if english is not None else {}
+        for context, shape in english_plurals.items():
+            check_plural_cases(f"{label} (en{shape.shown})", SOURCE_LANGUAGE, shape, problems)
         source = source_text(key, english)
         forms = english_forms(key, english)
-        required = [entry.get("term", "") for entry in english_only.get("required", []) if requires(entry, name, key, forms)]
         for language in languages:
             localization = localizations.get(language)
             if localization is None:
                 problems.add(label, f"has no {language} translation")
                 continue
-            values = list(leaves(localization))
+            values = list(walk(localization))
             if not values:
                 problems.add(label, f"{language} has no value")
-            for place, unit, category in values:
+            for place, unit, category, route in values:
                 tag = f"{label} ({language}{place})"
-                value = unit.get("value", "")
                 if unit.get("state") != "translated":
                     problems.add(tag, f"is in the state {unit.get('state')!r}, not 'translated'")
+                value = text_of(unit)
+                if value is None:
+                    problems.add(tag, f"has a value that is not text: {unit.get('value')!r}")
+                    continue
                 if not value.strip():
                     problems.add(tag, "is empty")
                     continue
                 check_value(tag, language, key, source, forms, category, value, allowed_identical, used_identical, problems,
                             notice, unformatted)
-                for term in required:
-                    if term not in value:
-                        problems.add(tag, f"does not keep {term!r} as the English writes it (the `required` list of {ENGLISH_ONLY})")
-            # A plural carries every category its language has; and where the English varies by "one" and the
-            # language has a "one" form, the language varies too (a plain string says "1 instantáneas").
-            places = dict(plural_places(localization))
-            for place, cases in places.items():
-                if PLURAL_CATEGORIES[language] - cases:
-                    problems.add(f"{label} ({language}{place})", f"has plural variations without {categories(PLURAL_CATEGORIES[language] - cases)}")
+                # What the value of a variation keeps is what the English of that variation holds, not the English of
+                # its siblings.
+                counterpart = english_counterpart(route, english_texts, key)
+                for term in required_terms(english_only.get("required", []), name, key, counterpart):
+                    if counterpart.strip() == term:
+                        if value != term:
+                            problems.add(tag, f"does not keep {term!r} as the English writes it: the English is that label "
+                                              f"itself, so the value is it unchanged (the `required` list of {ENGLISH_ONLY})")
+                    elif not holds_term(term, value):
+                        problems.add(tag, f"does not keep {term!r} as the English writes it, as a whole word "
+                                          f"(the `required` list of {ENGLISH_ONLY})")
+            # A plural carries every category its language has, in each of its device branches; and where the English
+            # varies by "one" and the language has a "one" form, the language varies too (a plain string says
+            # "1 instantáneas").
+            places = plural_shapes(localization)
+            for context, shape in places.items():
+                check_plural_cases(f"{label} ({language}{shape.shown})", language, shape, problems)
             if "one" in PLURAL_CATEGORIES[language]:
-                for place, cases in english_plurals.items():
-                    if "one" in cases and place not in places:
-                        problems.add(f"{label} ({language}{place})", f"has no plural variations, as the English has; {language} has a 'one' form")
+                varied = {without_devices(context) for context in places}
+                for context, shape in english_plurals.items():
+                    if "one" in shape.cases and without_devices(context) not in varied:
+                        problems.add(f"{label} ({language}{shape.shown})",
+                                     f"has no plural variations, as the English has; {language} has a 'one' form")
     for key in sorted(allowed_identical - used_identical - keys):
         problems.add(where, f"the list in {ENGLISH_ONLY} names {key!r}, which is not a key of this catalog")
     for entry in english_only.get("required", []):
@@ -483,14 +604,22 @@ def check_catalog(name: str, path: pathlib.Path, english_only: dict, problems: P
 
 
 def language_value(strings: dict, key: str, language: str) -> str | None:
-    """The text of a key's plain string unit in a language; English is the key itself unless it has a value of its own."""
+    """The text of a key's plain string unit in a language, None when it has none as text; English is the key itself
+    unless it has a value of its own."""
     entry = strings.get(key)
     if entry is None:
         return None
     localization = entry.get("localizations", {}).get(language)
     if localization is None:
         return key if language == SOURCE_LANGUAGE else None
-    return localization.get("stringUnit", {}).get("value")
+    value = localization.get("stringUnit", {}).get("value")
+    return value if isinstance(value, str) else None
+
+
+def spacing_or_punctuation(character: str) -> bool:
+    """A character of a language's own spacing or punctuation (Unicode categories Z and P, and any whitespace): a
+    letter, a digit or a symbol, an emoji included, is not."""
+    return character.isspace() or unicodedata.category(character)[0] in "PZ"
 
 
 def check_why_cue(where: str, strings: dict, languages: tuple[str, ...], problems: Problems) -> None:
@@ -509,8 +638,11 @@ def check_why_cue(where: str, strings: dict, languages: tuple[str, ...], problem
             problems.add(label, f"needs {WHY_CUE_FIRST_WORDS!r} and {WHY_CUE_WORD!r} in the same language to be checked")
         elif not (line.startswith(first) and line.endswith(word)) or len(line) < len(first) + len(word):
             problems.add(label, f"is not its first words {first!r} and its {WHY_CUE_WORD!r} {word!r}: {line!r}")
-        elif any(character.isalnum() for character in line[len(first):len(line) - len(word)]):
-            problems.add(label, f"has text between its first words {first!r} and its {WHY_CUE_WORD!r} {word!r}: {line!r}")
+        else:
+            stray = [character for character in line[len(first):len(line) - len(word)] if not spacing_or_punctuation(character)]
+            if stray:
+                problems.add(label, f"has {''.join(stray)!r} between its first words {first!r} and its {WHY_CUE_WORD!r} "
+                                    f"{word!r}, where only spacing and punctuation may lie: {line!r}")
 
 
 def check_project_languages(root: pathlib.Path, problems: Problems) -> None:
@@ -552,7 +684,33 @@ def check_catalog_inventory(root: pathlib.Path, problems: Problems) -> None:
                                                               "add it there, or it ships unchecked")
 
 
+def rule_entries(data: dict, name: str, problems: Problems) -> list:
+    """The entries of one list of english-only.json that are objects. A list that is no list, and an entry that is no
+    object, are reported and left out."""
+    entries = data.get(name, [])
+    if not isinstance(entries, list):
+        problems.add(ENGLISH_ONLY, f"the {name!r} list is not a list: {entries!r}")
+        return []
+    objects = []
+    for entry in entries:
+        if isinstance(entry, dict):
+            objects.append(entry)
+        else:
+            problems.add(ENGLISH_ONLY, f"an entry of the {name!r} list is not an object: {entry!r}")
+    return objects
+
+
+def is_text(value: object) -> bool:
+    return isinstance(value, str) and bool(value)
+
+
+def is_catalog(value: object) -> bool:
+    return isinstance(value, str) and value in CATALOGS
+
+
 def check_english_only(root: pathlib.Path, problems: Problems) -> dict:
+    """The list of decisions, with every malformed rule reported and left out: what is returned is what the checks
+    may match against."""
     path = root / ENGLISH_ONLY
     if not path.is_file():
         problems.add(ENGLISH_ONLY, "is missing")
@@ -562,20 +720,35 @@ def check_english_only(root: pathlib.Path, problems: Problems) -> dict:
     except ValueError as error:
         problems.add(ENGLISH_ONLY, f"cannot be read: {error}")
         return {}
-    for entry in data.get("identical", []):
-        if not {"catalog", "key", "reason"} <= set(entry) or entry["catalog"] not in CATALOGS:
+    if not isinstance(data, dict):
+        problems.add(ENGLISH_ONLY, f"is not a JSON object: {data!r}")
+        return {}
+    rules: dict[str, list] = {}
+    rules["identical"] = []
+    for entry in rule_entries(data, "identical", problems):
+        if not {"catalog", "key", "reason"} <= set(entry) or not is_catalog(entry["catalog"]) or not is_text(entry["key"]):
             problems.add(ENGLISH_ONLY, f"an 'identical' entry needs a catalog (one of {sorted(CATALOGS)}), a key and a reason: {entry}")
-    for entry in data.get("required", []):
+        else:
+            rules["identical"].append(entry)
+    rules["required"] = []
+    for entry in rule_entries(data, "required", problems):
         # A term every language keeps as the English writes it: in one key of a catalog, or, with no key, in every
         # value whose English text holds it.
-        valid = {"term", "reason"} <= set(entry) and entry["term"] and ("key" not in entry or entry.get("catalog") in CATALOGS)
-        if not valid or ("key" in entry and not entry["key"]):
+        valid = {"term", "reason"} <= set(entry) and is_text(entry["term"])
+        if "key" in entry:
+            valid = valid and is_text(entry["key"]) and is_catalog(entry.get("catalog"))
+        if valid:
+            rules["required"].append(entry)
+        else:
             problems.add(ENGLISH_ONLY, f"a 'required' entry needs a term and a reason, and with a key a catalog "
                                        f"(one of {sorted(CATALOGS)}): {entry}")
-    for entry in data.get("english", []):
-        if not {"text", "file", "reason"} <= set(entry):
+    rules["english"] = []
+    for entry in rule_entries(data, "english", problems):
+        if {"text", "file", "reason"} <= set(entry) and is_text(entry["text"]) and is_text(entry["file"]):
+            rules["english"].append(entry)
+        else:
             problems.add(ENGLISH_ONLY, f"an 'english' entry needs text, file and reason: {entry}")
-    return data
+    return rules
 
 
 def check_english_texts(root: pathlib.Path, english_only: dict, all_keys: dict[str, set[str]], problems: Problems) -> None:
