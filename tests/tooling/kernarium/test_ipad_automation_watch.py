@@ -1332,6 +1332,62 @@ class ClockBoundTests(unittest.TestCase):
         directory.mkdir(parents=True, exist_ok=True)
         (directory / "watch.json").write_text(json.dumps(fields))
 
+    def test_tap_waiting_for_replacement_is_refused_before_publication(self):
+        options = self.options("tap", "--id", "button")
+        self.record(state=automation.RESTARTING, turn_at=self.clock.time())
+        def fail_approval(_):
+            self.record(state=automation.NEEDS_APPROVAL)
+
+        self.clock.hooks.append(fail_approval)
+        with (mock.patch.object(automation, "watcher_pid", return_value=1),
+              mock.patch.object(automation, "host_state", return_value=None),
+              mock.patch.object(automation, "push") as push,
+              mock.patch.object(automation, "pull", return_value=False)):
+            with self.assertRaisesRegex(automation.ApprovalRequired, "stop and report"):
+                automation.send(options, {"op": "tap"}, 15, self.clock)
+            push.assert_not_called()
+        self.assertGreater(self.clock.waited, 0)
+
+    def test_approval_that_changes_during_the_heartbeat_read_blocks_publication(self):
+        options = self.options("tap", "--id", "button")
+
+        def read(*_):
+            automation.ApprovalLatch(options).set(
+                "observed", "synthetic-host", "synthetic.log", "approval timed out")
+            return {"nonce": "synthetic-host", "time": self.clock.time()}
+
+        with (mock.patch.object(automation, "wait_for_replacement"),
+              mock.patch.object(automation, "host_state", side_effect=read),
+              mock.patch.object(automation, "push") as push,
+              mock.patch.object(automation, "pull", return_value=False)):
+            with self.assertRaises(automation.ApprovalRequired):
+                automation.send(options, {"op": "tap"}, 15, self.clock)
+            push.assert_not_called()
+
+    def test_approval_that_changes_during_launch_preflight_has_its_own_status(self):
+        options = self.options("launch")
+
+        def count(*_):
+            self.record(state=automation.NEEDS_APPROVAL)
+
+        with (mock.patch.object(automation, "report_slots_refusal", side_effect=count),
+              mock.patch.object(automation, "push") as push):
+            self.assertEqual(automation.main(options.argv), automation.EXIT_NEEDS_APPROVAL)
+            push.assert_not_called()
+
+    def test_activate_does_not_publish_its_state_probe_after_approval_failure(self):
+        options = self.options("--bundle", automation.andarium.BUNDLE_ID, "activate")
+
+        def count(*_):
+            self.record(state=automation.NEEDS_APPROVAL)
+
+        with (mock.patch.object(automation, "report_slots_refusal", side_effect=count),
+              mock.patch.object(automation, "push") as push,
+              mock.patch.object(automation, "host_state", return_value=None),
+              mock.patch.object(automation, "pull", return_value=False)):
+            self.assertEqual(automation.main(options.argv), automation.EXIT_NEEDS_APPROVAL)
+            push.assert_not_called()
+
     def test_the_command_wait_is_a_hard_bound_with_no_device_read(self) -> None:
         # Rule (R9): a command waits at most WATCH_COMMAND_WAIT for a
         # replacement, however slow the device is: the wait makes no device
@@ -4350,6 +4406,233 @@ class LostConnectionTests(WatchTestCase):
         self.assertNotIn("ending xcodebuild", host.log_path.read_text())
 
 
+class EndEvidenceTests(unittest.TestCase):
+    """Replay the serving test, relaunch and result summary on a synthetic host."""
+
+    SERVING_LOG = (
+        "2030-01-02 12:00:00.000000+0000 "
+        "KernariumAutomation-Runner[111:222] [Default] Running tests...\n"
+        + automation.TEST_STARTED_LINE + "\n"
+        "    t =      nans Start Test at 2030-01-02 12:00:01.730+0000\n"
+        "    t =     2.20s Find the test button\n"
+        "    t =      nans Test ended\n"
+    )
+    RELAUNCH_LOG = (
+        "2030-01-02 12:00:05.402000+0000 "
+        "KernariumAutomation-Runner[333:444] [Default] Running tests...\n"
+    )
+    TIMEOUT = ("2030-01-02 12:01:05.438000+0000 KernariumAutomation-Runner[333:444] "
+               "Failed to initialize for UI testing: Timed out while enabling automation mode.\n")
+    CANCELLED = ("Failed to initialize for UI testing: "
+                 "Error Domain=com.apple.LocalAuthentication Code=-4\n")
+    EXIT = "ipad-automation: xcodebuild exited with status 65\n"
+    REASON = "the supervisor ended and the heartbeat did not advance"
+    KILLED = "runner killed, relaunch needed approval"
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.options = automation.parse(["--state-dir", scratch.name, "--device",
+                                         "00000000-0000000000000000", "watch"])
+        self.directory = automation.state_dir(self.options)
+        self.clock = ManualClock()
+        self.heartbeat = {"nonce": "synthetic-host", "thermal": 2,
+                          "time": self.clock.time() - 65}
+        patcher = mock.patch.object(automation, "host_state", return_value=self.heartbeat)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        patcher = mock.patch.object(automation, "log")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def fixture(self, relaunch, *, extra="", result=True, exited=True):
+        log = self.directory / "host-example.log"
+        log.write_text(self.SERVING_LOG + extra + self.RELAUNCH_LOG + relaunch
+                       + (self.EXIT if exited else ""))
+        bundle = self.directory / "recorded.xcresult"
+        if result:
+            bundle.mkdir(exist_ok=True)
+        nonce = self.heartbeat["nonce"]
+        automation.write_json(self.directory / "host.json", {
+            "nonce": nonce, "log": str(log), "result_bundle": str(bundle)})
+        watch = automation.Watch(self.options, clock=self.clock)
+        watch.observer = automation.HostObserver(
+            self.options, nonce, self.heartbeat, scan=automation.LogScan(log), clock=self.clock)
+        watch.observer.verdict = {"nonce": nonce, "record_nonce": nonce,
+                                  "beat": self.heartbeat["time"], "reason": self.REASON}
+        return watch, bundle
+
+    def summary(self, bundle, failure="Test crashed with signal kill.",
+                identifier="AutomationHost/testServe()"):
+        def xcresult(command, **kwargs):
+            self.assertEqual(command, [
+                "xcrun", "xcresulttool", "get", "test-results", "summary",
+                "--path", str(bundle)])
+            self.assertGreater(kwargs["timeout"], 0)
+            if isinstance(failure, Exception):
+                raise failure
+            if isinstance(failure, bytes):
+                return subprocess.CompletedProcess(command, 0, stdout=failure)
+            failures = [{"targetName": "KernariumAutomation",
+                         "testIdentifierString": "KernariumAutomation encountered an error",
+                         "failureText": "Timed out while enabling automation mode."},
+                        {"targetName": "KernariumAutomation",
+                         "testIdentifierString": identifier, "failureText": failure}]
+            return subprocess.CompletedProcess(
+                command, 0, stdout=json.dumps({"testFailures": failures}).encode())
+        return xcresult
+
+    def replace(self, watch, bundle, *, failure="Test crashed with signal kill.",
+                identifier="AutomationHost/testServe()", status=automation.ENDED):
+        with (mock.patch.object(watch, "end_all", return_value=status),
+              mock.patch.object(watch, "start_attempt", return_value=0),
+              mock.patch.object(automation.subprocess, "run",
+                                side_effect=self.summary(bundle, failure, identifier)) as result):
+            code = watch.replace(self.REASON)
+        return code, watch.record.data["last_end"], result.call_count
+
+    def test_killed_runner_and_relaunch_timeout_are_recorded(self):
+        watch, bundle = self.fixture(self.TIMEOUT)
+        code, end, calls = self.replace(watch, bundle)
+        self.assertEqual(code, automation.EXIT_NEEDS_APPROVAL)
+        self.assertEqual(calls, 1)
+        self.assertEqual(end, {
+            "reason": self.REASON, "time": self.clock.time(), "time_clock": "Mac wall clock",
+            "thermal": 2, "heartbeat_time": self.heartbeat["time"],
+            "heartbeat_time_clock": "device wall clock",
+            "signal": "SIGKILL", "last_runner_time": "2030-01-02 12:00:03.930+00:00",
+            "last_runner_time_clock": "XCTest log wall clock",
+            "classification": self.KILLED,
+            "approval_cause": "the approval prompt was not answered in time",
+        })
+        with (mock.patch.object(automation, "watcher_pid", return_value=None),
+              mock.patch.object(automation, "starting_watches", return_value=[])):
+            self.assertIn("cannot show a thermal change",
+                          automation.watch_summary(self.options)["last_end_thermal_note"])
+
+    def test_killed_runner_and_system_cancel_are_recorded(self):
+        watch, bundle = self.fixture(self.CANCELLED)
+        code, end, _ = self.replace(watch, bundle)
+        self.assertEqual(code, automation.EXIT_NEEDS_APPROVAL)
+        self.assertEqual(end["classification"], self.KILLED)
+        self.assertIn("system cancelled", end["approval_cause"])
+
+    def test_the_last_activity_excludes_relaunch_lines_and_uses_startup_as_fallback(self):
+        scan = automation.LogScan(None)
+        for line in (self.SERVING_LOG + self.RELAUNCH_LOG
+                     + "    t =     40.00s Initialize a second runner\n").splitlines():
+            scan.take(line)
+        self.assertEqual(scan.last_runner_time, "2030-01-02 12:00:03.930+00:00")
+        scan = automation.LogScan(None)
+        scan.take(self.SERVING_LOG.splitlines()[0])
+        self.assertEqual(scan.last_runner_time, "2030-01-02 12:00:00.000000+0000")
+
+    def test_lost_connection_takes_precedence_over_kill_and_timeout(self):
+        block = ("2030-01-02 12:00:04.100 xcodebuild[555:666] IDELaunchReport: "
+                 "Launch session: Finished with error: remote process unavailable\n"
+                 "Domain: com.apple.dt.CoreDeviceError\nCode: 3\n")
+        watch, bundle = self.fixture(self.TIMEOUT, extra=block)
+        _, end, _ = self.replace(watch, bundle)
+        self.assertEqual(end["signal"], "SIGKILL")
+        self.assertEqual(end["classification"], "device connection lost")
+
+    def test_kill_without_approval_failure_is_unclassified(self):
+        watch, bundle = self.fixture("Restarting after unexpected exit\nExecuted 0 tests\n")
+        code, end, _ = self.replace(watch, bundle)
+        self.assertEqual(code, 0)
+        self.assertEqual(end["signal"], "SIGKILL")
+        self.assertNotIn("classification", end)
+
+    def test_timeout_and_non_kill_signal_are_unclassified(self):
+        watch, bundle = self.fixture(self.TIMEOUT)
+        _, end, _ = self.replace(watch, bundle, failure="Test crashed with signal term.")
+        self.assertEqual(end["signal"], "SIGTERM")
+        self.assertNotIn("classification", end)
+
+    def test_timeout_without_a_result_bundle_is_unclassified(self):
+        watch, bundle = self.fixture(self.TIMEOUT, result=False)
+        code, end, calls = self.replace(watch, bundle)
+        self.assertEqual(code, automation.EXIT_NEEDS_APPROVAL)
+        self.assertEqual(calls, 0)
+        self.assertIsNone(end["signal"])
+        self.assertNotIn("classification", end)
+
+    def test_xtest_result_must_name_the_serving_test(self):
+        watch, bundle = self.fixture(self.TIMEOUT)
+        _, end, _ = self.replace(watch, bundle, identifier="OtherTests/testOther()")
+        self.assertIsNone(end["signal"])
+        self.assertNotIn("classification", end)
+
+    def test_crash_text_must_match_the_entire_message(self):
+        watch, bundle = self.fixture(self.TIMEOUT)
+        _, end, _ = self.replace(watch, bundle, failure="Quoted: Test crashed with signal kill.")
+        self.assertIsNone(end["signal"])
+        self.assertNotIn("classification", end)
+
+    def test_xcresulttool_failure_or_timeout_does_not_supply_a_signal(self):
+        for failure in (subprocess.CalledProcessError(1, "xcresulttool"),
+                        subprocess.TimeoutExpired("xcresulttool", 5), b"{not json"):
+            with self.subTest(failure=type(failure).__name__):
+                watch, bundle = self.fixture(self.TIMEOUT)
+                _, end, calls = self.replace(watch, bundle, failure=failure)
+                self.assertEqual(calls, 1)
+                self.assertIsNone(end["signal"])
+                self.assertNotIn("classification", end)
+                watch.latch.clear()
+
+    def test_a_remainder_is_not_queried_for_a_signal(self):
+        watch, bundle = self.fixture(self.TIMEOUT)
+        code, end, calls = self.replace(watch, bundle, status=automation.STUCK)
+        self.assertEqual(code, automation.EXIT_WATCH_REMAINDER)
+        self.assertEqual(calls, 0)
+        self.assertIsNone(end["signal"])
+
+    def test_stop_during_relaunch_wait_keeps_the_confirmed_end(self):
+        watch, _ = self.fixture("", exited=False)
+        watch.record.update(last_end={"reason": "an earlier end"})
+        self.clock.hooks.append(lambda _: watch.stop.set())
+        with mock.patch.object(watch, "end_all") as end_all:
+            self.assertEqual(watch.replace(self.REASON), 0)
+            end_all.assert_not_called()
+        self.assertEqual(watch.record.data["state"], automation.STOPPED)
+        self.assertEqual(watch.record.data["last_end"]["reason"], self.REASON)
+        self.assertEqual(watch.record.data["last_end"]["thermal"], 2)
+
+    def test_latched_approval_keeps_the_confirmed_end_and_deduplicates(self):
+        watch, _ = self.fixture("", exited=False)
+        watch.latch.set("observed", "synthetic-host", watch.observer.scan.path, "already latched")
+        before = watch.latch.read()
+        with mock.patch.object(watch, "end_all") as end_all:
+            self.assertEqual(watch.replace(self.REASON), automation.EXIT_NEEDS_APPROVAL)
+            first = watch.record.data["last_end"]
+            self.assertEqual(first["reason"], self.REASON)
+            self.clock.advance(5)
+            self.assertEqual(watch.replace(self.REASON), automation.EXIT_NEEDS_APPROVAL)
+            self.assertEqual(watch.record.data["last_end"], first)
+            end_all.assert_not_called()
+        self.assertEqual(watch.latch.read(), before)
+
+    def test_watch_started_after_the_death_records_the_host_despite_the_latch(self):
+        watch, bundle = self.fixture(self.TIMEOUT)
+        with (mock.patch.object(automation, "recorded_supervisor", return_value=None),
+              mock.patch.object(automation, "recent_reexecs", return_value=[]),
+              mock.patch.object(watch, "end_all") as end_all,
+              mock.patch.object(automation.subprocess, "run",
+                                side_effect=self.summary(bundle))):
+            self.assertEqual(watch.run(), automation.EXIT_NEEDS_APPROVAL)
+            end_all.assert_not_called()
+        self.assertEqual(watch.record.data["last_end"]["classification"], self.KILLED)
+        self.assertEqual(watch.record.data["last_end"]["heartbeat_time"],
+                         self.heartbeat["time"])
+
+    def test_an_unconfirmed_verdict_leaves_the_previous_end(self):
+        watch, _ = self.fixture(self.TIMEOUT)
+        watch.record.update(last_end={"reason": "an earlier end"})
+        with mock.patch.object(automation, "host_state", return_value=None):
+            self.assertIs(watch.replace(self.REASON), automation.AGAIN)
+        self.assertEqual(watch.record.data["last_end"], {"reason": "an earlier end"})
+
+
 class RecordTests(WatchTestCase):
     """The watch's record says why the owner is needed."""
 
@@ -4362,71 +4645,6 @@ class RecordTests(WatchTestCase):
                             "Code=-4 \"UI canceled by system.\"")),
         ("timeout", ("the approval prompt was not answered in time",
                      "Timed out while enabling automation mode")))
-
-    def test_killed_runner_and_relaunch_timeout_are_recorded(self) -> None:
-        # Reconstructed from the Xcode action log, diagnostics and test
-        # summary. Process IDs and wall times are synthetic. The first runner
-        # stopped during a test, and the second failed to initialize.
-        runner_line = "2030-01-02 12:00:03.964000+0000"
-        host_log = (
-            "2030-01-02 12:00:00.000000+0000 "
-            "KernariumAutomation-Runner[111:222] [Default] Running tests...\n"
-            + automation.TEST_STARTED_LINE + "\n"
-            + f"{runner_line} KernariumAutomation-Runner[111:222] "
-              "[Default] No matches found\n"
-            "2030-01-02 12:00:05.402000+0000 "
-            "KernariumAutomation-Runner[333:444] [Default] Running tests...\n"
-            "2030-01-02 12:01:05.438000+0000 "
-            "KernariumAutomation-Runner[333:444] [Default] "
-            "Failed to initialize for UI testing: Timed out while enabling automation mode.\n"
-            "ipad-automation: xcodebuild exited with status 65\n"
-        )
-        failures = [
-            {"targetName": "KernariumAutomation",
-             "testIdentifierString": "KernariumAutomation encountered an error",
-             "failureText": "The test runner failed to initialize for UI testing. "
-                            "Timed out while enabling automation mode."},
-            {"targetName": "KernariumAutomation",
-             "testIdentifierString": "AutomationHost/testServe()",
-             "failureText": "Test crashed with signal kill."},
-        ]
-        options = self.options("watch")
-        directory = automation.state_dir(options)
-        log_path = directory / "host-example.log"
-        bundle = log_path.with_suffix(".xcresult")
-        bundle.mkdir()
-        log_path.write_text(host_log)
-        clock = ManualClock()
-        watch = automation.Watch(options, clock=clock)
-        heartbeat = {"nonce": "example", "thermal": 2, "time": clock.time() - 65}
-        scan = automation.LogScan(log_path)
-        watch.observer = automation.HostObserver(options, "example", heartbeat,
-                                                 scan=scan, clock=clock)
-        reason = "the supervisor ended and the heartbeat did not advance"
-        watch.observer.verdict = {"nonce": "example", "record_nonce": None,
-                                  "beat": heartbeat["time"], "reason": reason}
-
-        def xcresult(command, **kwargs):
-            self.assertEqual(command, [
-                "xcrun", "xcresulttool", "get", "test-results", "summary",
-                "--path", str(bundle)])
-            self.assertGreater(kwargs["timeout"], 0)
-            return subprocess.CompletedProcess(
-                command, 0, stdout=json.dumps({"testFailures": failures}).encode())
-
-        with (mock.patch.object(automation, "host_state", return_value=heartbeat),
-              mock.patch.object(watch, "end_all", return_value=automation.ENDED),
-              mock.patch.object(watch, "start_attempt") as start,
-              mock.patch.object(automation.subprocess, "run", side_effect=xcresult)):
-            self.assertEqual(watch.replace(reason), automation.EXIT_NEEDS_APPROVAL)
-            start.assert_not_called()
-        self.assertEqual(self.record()["state"], automation.NEEDS_APPROVAL)
-        self.assertEqual(self.record()["last_end"], {
-            "reason": reason, "time": clock.time(),
-            "thermal": 2, "heartbeat_time": heartbeat["time"],
-            "signal": "SIGKILL", "last_runner_time": runner_line,
-            "classification": "runner killed, relaunch needed approval",
-        })
 
     def test_the_record_says_why_the_owner_is_needed(self) -> None:
         # Rule: the record `status` shows names the cause: a runner xcodebuild
