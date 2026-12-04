@@ -24,6 +24,8 @@ The arena also had no destructor, so a code buffer that a larger one
 replaced, and every context that was destroyed, left the links of all its
 blocks mapped for the life of the process. It now returns its buffers when
 it dies, and it cannot be copied, which would free them twice.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
  FEXCore/Source/Interface/Core/CPUBackend.h      |  6 ++++++
  FEXCore/Source/Interface/Core/Core.cpp          | 10 ++++++++++

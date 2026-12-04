@@ -87,7 +87,7 @@ index 5de5cab8c38c8c26cda219644041ff10ba8c9e8b..a5505e46ac549c084f8ab5963f0d4f59
            // and checks leave the guest's MXCSR flags, in FPSR and in the
            // state, as they were.
 diff --git a/FEXCore/Source/Interface/Core/Frontend.cpp b/FEXCore/Source/Interface/Core/Frontend.cpp
-index 0c0645657b4777ab29ba123f39f0ebfc64cb247e..98eef1fd9d7870945b33620c9ed9557d0b7258cb 100644
+index 962752889a6b81e781dc3becf1bfb77e374be2a9..666987ceb1048659b65d46e7dd6be2ade4f87988 100644
 --- a/FEXCore/Source/Interface/Core/Frontend.cpp
 +++ b/FEXCore/Source/Interface/Core/Frontend.cpp
 @@ -570,6 +570,12 @@ Decoder::DecodedBlockStatus Decoder::NormalOp(const FEXCore::X86Tables::X86InstI

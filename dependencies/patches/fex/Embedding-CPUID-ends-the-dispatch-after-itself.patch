@@ -16,6 +16,8 @@ Embedded CPUID now ends with a new EmbedderSerialize op, which leaves
 the dispatch at the next instruction with EMBEDDER_EXIT_SERIALIZE,
 the instruction retired, as SYSCALL leaves it for the host's kernel.
 It costs an exit per CPUID, which programs avoid on hot paths anyway.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp | 12 ++++++++++++
  FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp   |  9 +++++++++

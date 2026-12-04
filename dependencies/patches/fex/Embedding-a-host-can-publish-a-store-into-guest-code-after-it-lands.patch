@@ -28,6 +28,8 @@ Two ways now let the host publish after the store has landed:
   publishes. The op stays one host atomic access.
 
 Neither adds an instruction to the path of a TLB hit.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  .../Source/Interface/Core/JIT/EmbedderMemory.cpp    | 13 +++++++++++--
  FEXCore/Source/Interface/Core/JIT/JITClass.h        |  7 +++++--

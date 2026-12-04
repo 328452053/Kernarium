@@ -14,7 +14,7 @@ Several encodings decoded differently from hardware:
 - SYSEXIT outside ring 0 raises #GP, not #UD.
 - BSF and BSR ignore an F2 prefix.
 ---
- FEXCore/Source/Interface/Core/Frontend.cpp    |  5 +
+ FEXCore/Source/Interface/Core/Frontend.cpp    | 21 ++++-
  .../Interface/Core/OpcodeDispatcher.cpp       | 87 +++++++++++++----
  .../Source/Interface/Core/OpcodeDispatcher.h  |  4 +
  .../OpcodeDispatcher/SecondaryGroupTables.h   |  9 ++
@@ -24,10 +24,10 @@ Several encodings decoded differently from hardware:
  .../Core/X86Tables/SecondaryGroupTables.cpp   | 94 +++++++++----------
  .../Core/X86Tables/SecondaryTables.cpp        | 19 ++--
  .../Interface/Core/X86Tables/X87Tables.cpp    | 24 ++---
- 10 files changed, 174 insertions(+), 89 deletions(-)
+ 10 files changed, 186 insertions(+), 93 deletions(-)
 
 diff --git a/FEXCore/Source/Interface/Core/Frontend.cpp b/FEXCore/Source/Interface/Core/Frontend.cpp
-index 6f054a181ee8535223d3837f7ed0d37ffd4288a3..0c0645657b4777ab29ba123f39f0ebfc64cb247e 100644
+index 6f054a181ee8535223d3837f7ed0d37ffd4288a3..962752889a6b81e781dc3becf1bfb77e374be2a9 100644
 --- a/FEXCore/Source/Interface/Core/Frontend.cpp
 +++ b/FEXCore/Source/Interface/Core/Frontend.cpp
 @@ -855,6 +855,11 @@ Decoder::DecodedBlockStatus Decoder::NormalOpHeader(const FEXCore::X86Tables::X8
@@ -42,6 +42,55 @@ index 6f054a181ee8535223d3837f7ed0d37ffd4288a3..0c0645657b4777ab29ba123f39f0ebfc
  #define OPD(map_select, pp, opcode) (((map_select - 1) << 10) | (pp << 8) | (opcode))
      Op = OPD(map_select, pp, VEXOp);
  #undef OPD
+@@ -890,6 +895,7 @@ Decoder::DecodedBlockStatus Decoder::NormalOpHeader(const FEXCore::X86Tables::X8
+ Decoder::DecodedBlockStatus Decoder::DecodeInstructionImpl(uint64_t PC) {
+   InstructionSize = 0;
+   LastEscapePrefix = 0;
++  uint8_t LastRepeatPrefix = 0;
+   Instruction.fill(0);
+ 
+   DecodeInst = &DecodedBuffer[DecodedSize];
+@@ -993,18 +999,23 @@ Decoder::DecodedBlockStatus Decoder::DecodeInstructionImpl(uint64_t PC) {
+           const bool NoOverlay66 = (FEXCore::X86Tables::SecondBaseOps[EscapeOp].Flags & InstFlags::FLAGS_NO_OVERLAY66) != 0;
+           const bool NoPrefixOrder = (FEXCore::X86Tables::SecondBaseOps[EscapeOp].Flags & InstFlags::FLAGS_NO_PREFIX_ORDER) != 0;
+ 
++          // For B8/BC/BD, 66 controls operand size independently of which
++          // repeat prefix selects the opcode. Repeated F2/F3 use the last one.
++          const uint8_t OverlayPrefix = NoPrefixOrder && LastRepeatPrefix ? LastRepeatPrefix : LastEscapePrefix;
++          const uint32_t RepeatPrefixes = NoPrefixOrder ? DecodeFlags::FLAG_REP_PREFIX | DecodeFlags::FLAG_REPNE_PREFIX : 0;
++
+           DecodeREXIfValid(-2);
+           if (NoOverlay) { // This section of the table ignores prefix extention
+             return NormalOpHeader(&FEXCore::X86Tables::SecondBaseOps[EscapeOp], EscapeOp);
+-          } else if (LastEscapePrefix == 0xF3 || (NoPrefixOrder && DecodeInst->Flags & DecodeFlags::FLAG_REP_PREFIX)) { // REP
++          } else if (OverlayPrefix == 0xF3) { // REP
+             // Remove prefix so it doesn't effect calculations.
+             // This is only an escape prefix rather tan modifier now
+-            DecodeInst->Flags &= ~DecodeFlags::FLAG_REP_PREFIX;
++            DecodeInst->Flags &= ~(RepeatPrefixes | DecodeFlags::FLAG_REP_PREFIX);
+             return NormalOpHeader(&FEXCore::X86Tables::RepModOps[EscapeOp], EscapeOp);
+-          } else if (LastEscapePrefix == 0xF2 || (NoPrefixOrder && DecodeInst->Flags & DecodeFlags::FLAG_REPNE_PREFIX)) { // REPNE
++          } else if (OverlayPrefix == 0xF2) { // REPNE
+             // Remove prefix so it doesn't effect calculations.
+             // This is only an escape prefix rather tan modifier now
+-            DecodeInst->Flags &= ~DecodeFlags::FLAG_REPNE_PREFIX;
++            DecodeInst->Flags &= ~(RepeatPrefixes | DecodeFlags::FLAG_REPNE_PREFIX);
+             return NormalOpHeader(&FEXCore::X86Tables::RepNEModOps[EscapeOp], EscapeOp);
+           } else if ((LastEscapePrefix == 0x66 || (NoPrefixOrder && DecodeInst->Flags & DecodeFlags::FLAG_OPERAND_SIZE)) && !NoOverlay66) { // Operand Size
+             // Remove prefix so it doesn't effect calculations.
+@@ -1053,10 +1064,12 @@ Decoder::DecodedBlockStatus Decoder::DecodeInstructionImpl(uint64_t PC) {
+       break;
+     case 0xF2: // REPNE prefix
+       DecodeInst->Flags |= DecodeFlags::FLAG_REPNE_PREFIX;
++      LastRepeatPrefix = Op;
+       LastEscapePrefix = Op;
+       break;
+     case 0xF3: // REP prefix
+       DecodeInst->Flags |= DecodeFlags::FLAG_REP_PREFIX;
++      LastRepeatPrefix = Op;
+       LastEscapePrefix = Op;
+       break;
+     case 0x64: // FS prefix
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 index ab31744d712500a055348cf536524599d5509ad7..8db7f1fb83426b770a6961c71a80ca4ef12034d9 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp

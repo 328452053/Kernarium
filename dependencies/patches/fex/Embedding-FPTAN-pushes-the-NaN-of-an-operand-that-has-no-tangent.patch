@@ -15,6 +15,8 @@ push as a pair, as F80SINCOS does for FSINCOS: the second is 1.0
 unless the tangent is a NaN, in which case it is that NaN. The x87 pass
 emits it for the embedded translation, with the stack-overflow check
 unchanged on both results.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
  .../Core/Interpreter/Fallbacks/F80Fallbacks.h      | 14 ++++++++++++++
  .../Interpreter/Fallbacks/InterpreterFallbacks.cpp |  3 +++

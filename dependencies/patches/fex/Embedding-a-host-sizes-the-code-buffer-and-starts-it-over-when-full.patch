@@ -40,6 +40,8 @@ a page of the temporary buffer the unit is written in, and the unit moves into
 the code buffer to an offset that is not a whole page. The size the host sets
 is checked in a release build, and a context with a fixed buffer serves one
 thread.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
  FEXCore/Source/Interface/Context/Context.h    |   5 +
  FEXCore/Source/Interface/Core/CPUBackend.h    |   3 +

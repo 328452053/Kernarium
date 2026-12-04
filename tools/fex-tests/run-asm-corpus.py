@@ -73,6 +73,11 @@ def load_corpus(root: pathlib.Path) -> tuple[dict[str, Any], list[dict[str, Any]
             fail(f"binary hash mismatch: {record.get('test')}")
         if sha256_file(config) != record.get("config_sha256"):
             fail(f"configuration hash mismatch: {record.get('test')}")
+        host_features = record.get("host_features", [])
+        if not isinstance(host_features, list) or not all(
+            isinstance(feature, str) for feature in host_features
+        ):
+            fail(f"invalid host features: {record.get('test')}")
         if not isinstance(record.get("known_failure_host"), bool):
             fail(f"corpus predates its Known_Failures_host record: {record.get('test')}")
     return metadata, tests
@@ -218,6 +223,27 @@ def opcode_key(encoded: object) -> str:
     return data[offset : offset + length].hex()
 
 
+def contract_classification(
+    config: bytes, host_features: list[str]
+) -> dict[str, str] | None:
+    """Describe expectations outside the embedded guest model."""
+    try:
+        _, environment = fex_config.read_environment(config)
+    except ValueError:
+        return None
+    if any(key == b"FEX_JITFEATURES" and
+           b"enablex87fip" in value.lower().split(b",")
+           for key, value in environment):
+        return {
+            "kind": "requested configuration not supported",
+            "reason": "FEX_JITFEATURES=enablex87fip",
+        }
+    for feature in ("SERIALIZE", "AVX_NE_CONVERT"):
+        if feature in host_features:
+            return {"kind": "feature-model mismatch", "reason": feature}
+    return None
+
+
 def run_one(
     runner: pathlib.Path,
     root: pathlib.Path,
@@ -229,7 +255,9 @@ def run_one(
     started = time.monotonic()
     binary = str(corpus_path(root, record["binary"]))
     config = corpus_path(root, record["config"])
-    rewritten = full_precision_config(config.read_bytes())
+    raw_config = config.read_bytes()
+    classification = contract_classification(raw_config, record.get("host_features", []))
+    rewritten = full_precision_config(raw_config)
     if rewritten is not None:
         config = scratch / f"{index}.config.bin"
         config.write_bytes(rewritten)
@@ -271,6 +299,8 @@ def run_one(
             "duration_ms": round((time.monotonic() - started) * 1000, 3),
         }
     )
+    if classification is not None:
+        result["classification"] = classification
     if result["status"] == "illegal_instruction":
         result["opcode_key"] = opcode_key(result["opcode"])
     return result
@@ -374,6 +404,10 @@ def main() -> int:
     passing_set_aside = [
         entry["test"] for entry in set_aside if entry["status"] == "passed"
     ]
+    classifications = Counter(
+        result["classification"]["kind"] for result in results
+        if "classification" in result
+    )
     report = {
         "schema": 1,
         "source": metadata.get("source"),
@@ -404,6 +438,7 @@ def main() -> int:
             "set_aside": set_aside,
             "passing_set_aside_count": len(passing_set_aside),
         },
+        "classification_counts": dict(sorted(classifications.items())),
         "results": results,
     }
     atomic_json(arguments.output.resolve(), report)
@@ -426,11 +461,15 @@ def main() -> int:
             "hardware's: " + ", ".join(passing_set_aside)
         )
     print("statuses: " + ", ".join(f"{key}={value}" for key, value in sorted(status_counts.items())))
+    if classifications:
+        print("contract classifications: " + ", ".join(
+            f"{kind}={count}" for kind, count in sorted(classifications.items())
+        ))
     if opcode_counts:
         top = ", ".join(
             f"{key}={value}" for key, value in opcode_counts.most_common(12)
         )
-        print(f"top illegal opcode maps: {top}")
+        print(f"top raw illegal opcode maps: {top}")
     return 0 if policy_passed == len(policy_applicable) else 1
 
 

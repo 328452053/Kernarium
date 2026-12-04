@@ -15,6 +15,8 @@ masked.
 A full stack now exits through a block that sets the status flags and
 changes no register, with the exception unmasked. The masked case
 still pushes the indefinite pair.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
  .../Interface/Core/OpcodeDispatcher/X87.cpp   | 39 +++++++++++++++++--
  1 file changed, 36 insertions(+), 3 deletions(-)

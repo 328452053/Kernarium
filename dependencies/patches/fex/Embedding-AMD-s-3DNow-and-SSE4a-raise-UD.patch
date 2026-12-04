@@ -48,10 +48,10 @@ index a5505e46ac549c084f8ab5963f0d4f591587dc94..9db3f128ebdb32e6c3c8ab6b0dc2ecce
              Thread->OpDispatcher->EmbedderFPEndInstruction();
            }
 diff --git a/FEXCore/Source/Interface/Core/Frontend.cpp b/FEXCore/Source/Interface/Core/Frontend.cpp
-index 98eef1fd9d7870945b33620c9ed9557d0b7258cb..20dff396cfcbb1da68e6396000027187a2293a00 100644
+index 666987ceb1048659b65d46e7dd6be2ade4f87988..0726c69291fdc7bffb2f5f4cbd20b7e691b2c0f3 100644
 --- a/FEXCore/Source/Interface/Core/Frontend.cpp
 +++ b/FEXCore/Source/Interface/Core/Frontend.cpp
-@@ -926,6 +926,10 @@ Decoder::DecodedBlockStatus Decoder::DecodeInstructionImpl(uint64_t PC) {
+@@ -927,6 +927,10 @@ Decoder::DecodedBlockStatus Decoder::DecodeInstructionImpl(uint64_t PC) {
        switch (EscapeOp) {
        case 0x0F:
          [[unlikely]] { // 3DNow!

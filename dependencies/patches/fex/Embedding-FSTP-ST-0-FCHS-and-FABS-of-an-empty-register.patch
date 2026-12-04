@@ -16,6 +16,8 @@ with the QNaN indefinite in every case this change covers:
   optimization pass now keeps the indefinite as it is when the register
   was empty, as an invalid operation's response is not a number to
   change.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
  .../Interface/Core/OpcodeDispatcher/X87.cpp      |  8 +++++++-
  .../IR/Passes/x87StackOptimizationPass.cpp       | 16 ++++++++++++++++

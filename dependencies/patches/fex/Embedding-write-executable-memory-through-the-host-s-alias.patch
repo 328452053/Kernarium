@@ -28,6 +28,8 @@ the record's HostCode field, not by its address.
 
 A dispatcher whose memory could not be allocated stops the process: FEXCore's
 assertions are compiled out of a release build.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
  CodeEmitter/CodeEmitter/Buffer.h              | 18 ++++
  .../Interface/Core/Dispatcher/Dispatcher.cpp  | 95 ++++++++++---------

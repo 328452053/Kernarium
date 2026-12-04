@@ -18,6 +18,8 @@ a fixed budget.
 The size the host sets, and the mapping of the table, are checked in a release
 build too: a first level of fewer than 8k entries or of a size that is not a
 power of two stops the process with a message.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
  FEXCore/Source/Interface/Context/Context.h    |  8 +++
  FEXCore/Source/Interface/Core/LookupCache.cpp | 49 +++++++++++++------

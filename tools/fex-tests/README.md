@@ -44,3 +44,6 @@ project's [`contradicted-expectations.tsv`](contradicted-expectations.tsv), each
 row with its native Intel evidence (`run-asm-corpus.py` documents the policy).
 The engine emulates x87 only at full 80-bit precision, so the campaign removes
 FEX's reduced-precision request from the configuration it hands the runner.
+The report identifies requests for x87 instruction-pointer tracking and tests
+whose feature expectations differ from the embedded guest model. These
+classifications preserve each raw result and both pass rates.

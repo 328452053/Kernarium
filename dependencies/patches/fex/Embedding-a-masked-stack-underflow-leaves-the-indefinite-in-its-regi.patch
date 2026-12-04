@@ -23,6 +23,8 @@ register saw it empty again.
   empty: the cached value used to bypass the stack fault check, so
   FFREE followed by an operation on that register in the same block
   computed with the stale value and raised nothing.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
  .../Interface/Core/OpcodeDispatcher/X87.cpp   |  8 +++---
  .../IR/Passes/x87StackOptimizationPass.cpp    | 27 ++++++++++++++++++-
