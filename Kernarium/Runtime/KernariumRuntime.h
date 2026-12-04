@@ -13,8 +13,9 @@
  * 55 adds set_audio_media_paused at the end of the table; 56 adds
  * read_gpu_waiters at the end of the table; 57 adds set_audio_cushion and
  * audio_cushion_command at the end of the table; 58 adds stylus to the boot
- * request and send_stylus at the end of the table. */
-#define KERNARIUM_RUNTIME_API_VERSION 58U
+ * request and send_stylus at the end of the table; 59 adds
+ * KERNARIUM_RUNTIME_ANDROID_HOST_CLIPBOARD to the Android host options. */
+#define KERNARIUM_RUNTIME_API_VERSION 59U
 
 #if defined(__OBJC__)
 @class MTKView;
@@ -97,6 +98,13 @@ enum {
      * its Bluetooth stack against that controller; without the bit it declares
      * neither and starts no Bluetooth at all, as an image that has none does. */
     KERNARIUM_RUNTIME_ANDROID_HOST_BLUETOOTH = 1u << 4,
+    /* The application copies text between the guest's clipboard and the
+     * device's (runtime API 59): it is the application's own, which the runtime
+     * neither starts nor reaches. The guest's image then starts its clipboard
+     * monitor and relay, which wait for the application on a vsock port;
+     * without the bit it starts neither, as an image that has none does. The
+     * bit is the run's: every boot of a run states it alike. */
+    KERNARIUM_RUNTIME_ANDROID_HOST_CLIPBOARD = 1u << 5,
 };
 
 /* What the camera does for an Android guest this run (runtime API 37), the
