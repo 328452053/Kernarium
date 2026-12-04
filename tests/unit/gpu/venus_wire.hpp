@@ -66,6 +66,7 @@ enum Cmd : std::uint32_t {
     getImageMemoryRequirements2 = 144, getBufferMemoryRequirements2 = 145,
     enumerateInstanceVersion = 137, getDeviceQueue2 = 155,
     cmdBeginRenderPass2 = 168, queueSubmit2 = 206, cmdSetDepthClampEnableEXT = 257,
+    getRenderingAreaGranularity = 280,
     setReplyCommandStream = 178, getImageDrmFormatModifierProperties = 187,
     importSemaphoreResource = 246, copyImageToImage = 295, transitionImageLayout = 296,
     copyImageToMemory = 297, copyMemoryToImage = 298,
@@ -131,6 +132,9 @@ struct DeviceExtras {
     // A VkPhysicalDeviceVulkan13Features with synchronization2 on and every
     // other feature off.
     bool vulkan13Synchronization2 = false;
+    // A VkPhysicalDeviceVulkan14Features with maintenance5 on and every other
+    // feature off.
+    bool vulkan14Maintenance5 = false;
 };
 
 // What the fields of one chained structure of a device's create info encode.
@@ -142,6 +146,11 @@ inline void encodeChainedFields(Stream& s, std::uint32_t type)
         // robustImageAccess to maintenance4, in the order the structure has them.
         for (const VkBool32 feature : {0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0})
             s.u32(feature);
+    } else if (type == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES) {
+        // globalPriorityQuery to pushDescriptor, in the order the structure has
+        // them; maintenance5 is the sixteenth.
+        for (std::uint32_t feature = 0; feature < 21; ++feature)
+            s.u32(feature == 15 ? VK_TRUE : VK_FALSE);
     } else {
         s.u32(VK_TRUE);
     }
@@ -163,6 +172,8 @@ inline void encodeCreateDevice(Stream& s, std::uint64_t physDevId, std::uint64_t
         chain.push_back(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_BINARY_FEATURES_KHR);
     if (extras.vulkan13Synchronization2)
         chain.push_back(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES);
+    if (extras.vulkan14Maintenance5)
+        chain.push_back(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES);
     if (extras.groupOfTheNullPhysicalDevice)
         chain.push_back(VK_STRUCTURE_TYPE_DEVICE_GROUP_DEVICE_CREATE_INFO);
     for (const std::uint32_t type : chain) {

@@ -7,21 +7,36 @@
 // VkPhysicalDeviceVulkan13Features and calls vkQueueSubmit2 sends a command
 // that the renderer used to hold as missing, because it created the host
 // instance at the application's version and gated the host's core commands by
-// it; a missing command ends the guest's context.
+// it; a missing command ends the guest's context. The same holds one version
+// up on a host whose instance level is below its device level, such as
+// KosmicKrisp (instance 1.3, device 1.4): a host instance created at the
+// library's instance version leaves the 1.4 core commands missing for a
+// guest instance below 1.4.
 //
-// The renderer creates the host instance at the version the host library
-// supports. Each row brings a context up with an instance of the version it
-// names, a device with one queue that enables synchronization2 the way it
-// names, and a command buffer with no command, and submits the buffer with
-// vkQueueSubmit2:
+// The renderer creates the host instance at the highest version it serves, or
+// at the application's when that is higher; the device's own version bounds
+// the commands the table holds. Each row brings a context up with an instance
+// of the version it names and a device that enables one feature the way it
+// names, then sends the core command that feature brings and requires an
+// answer and a live context:
 //
-//  - on a 1.1 and on a 1.2 instance, the feature enabled through the Vulkan 1.3
-//    feature structure: the submit is answered with VK_SUCCESS, and the context
-//    stays live;
-//  - on a 1.3 instance, the same (the control that worked before); and
-//  - on a 1.1 instance, the feature enabled through VK_KHR_synchronization2 and
-//    its feature structure, whose vkQueueSubmit2KHR is the same Venus command
-//    (the other control that worked before).
+//  - on a 1.1 and on a 1.2 instance, synchronization2 enabled through the
+//    Vulkan 1.3 feature structure, and vkQueueSubmit2 of a buffer with no
+//    command;
+//  - on a 1.3 instance, the same (the control that worked before);
+//  - on a 1.1 instance, synchronization2 enabled through
+//    VK_KHR_synchronization2 and its feature structure, whose
+//    vkQueueSubmit2KHR is the same Venus command (the other control that
+//    worked before); and
+//  - on a 1.1 and on a 1.3 instance, maintenance5 enabled through the Vulkan
+//    1.4 feature structure, and vkGetRenderingAreaGranularity, a command that
+//    became core in 1.4; on a 1.4 instance, the same (the control that worked
+//    before).
+//
+// A row runs only when the host offers what it enables: the physical device's
+// version, the feature and the extension are probed apart, and a row whose
+// prerequisite the host lacks is skipped, with the reason. A lost context, a
+// reply to another command or any other device creation error is a failure.
 //
 // What the guest reads of the versions does not follow the version of the host
 // instance: vkEnumerateInstanceVersion and the physical device's apiVersion
@@ -29,15 +44,17 @@
 //
 // The test drives the real vkr renderer in-process against the real host Vulkan
 // driver and submits hand-encoded Venus command streams, in the style of
-// venus_bind_failure_tests.cpp. It is skipped (status 77) when the host device
-// does not offer synchronization2.
+// venus_bind_failure_tests.cpp. It is skipped (status 77) when the host offers
+// none of the rows' prerequisites.
 
 #include "require.hpp"
 #include "venus_row_runner.hpp"
 
+#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <string>
 
 namespace {
 
@@ -59,22 +76,51 @@ constexpr std::uint32_t queueRing = 1;
 
 constexpr std::uint32_t skippedExitCode = 77;
 
-// How the application turns synchronization2 on.
+// How the application turns a feature on, and the command that feature brings.
 enum class Route {
-    coreFeature,   // VkPhysicalDeviceVulkan13Features, as an application of core 1.3 does
-    extension,     // VK_KHR_synchronization2 and its feature structure
+    core13Feature,   // synchronization2 through VkPhysicalDeviceVulkan13Features; vkQueueSubmit2
+    extension,       // synchronization2 through VK_KHR_synchronization2; vkQueueSubmit2KHR
+    core14Feature,   // maintenance5 through VkPhysicalDeviceVulkan14Features;
+                     // vkGetRenderingAreaGranularity
 };
+
+constexpr std::array<Route, 3> routes {
+    Route::core13Feature, Route::extension, Route::core14Feature};
 
 [[nodiscard]] DeviceExtras extrasFor(Route route)
 {
     DeviceExtras extras;
-    if (route == Route::coreFeature) {
+    switch (route) {
+    case Route::core13Feature:
         extras.vulkan13Synchronization2 = true;
-    } else {
+        break;
+    case Route::extension:
         extras.extensions = {VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME};
         extras.features = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES};
+        break;
+    case Route::core14Feature:
+        extras.vulkan14Maintenance5 = true;
+        break;
     }
     return extras;
+}
+
+// The version a route's feature or command became core, which the host's
+// physical device must reach for the route to apply.
+[[nodiscard]] std::uint32_t deviceVersionFor(Route route)
+{
+    switch (route) {
+    case Route::core13Feature: return VK_API_VERSION_1_3;
+    case Route::extension: return VK_API_VERSION_1_1;
+    case Route::core14Feature: return VK_API_VERSION_1_4;
+    }
+    return VK_API_VERSION_1_4;
+}
+
+// The instance version of the control that shows the host offers a route.
+[[nodiscard]] std::uint32_t controlVersionFor(Route route)
+{
+    return route == Route::core14Feature ? VK_API_VERSION_1_4 : VK_API_VERSION_1_3;
 }
 
 // The queue the guest retrieves, and a command buffer with nothing recorded.
@@ -131,10 +177,25 @@ void encodeSubmit2(Stream& s)
     s.u64(0);                               // fence
 }
 
+// vkGetRenderingAreaGranularity for one colour attachment, asking for the
+// reply.
+void encodeRenderingAreaQuery(Stream& s)
+{
+    s.command(getRenderingAreaGranularity, true);
+    s.u64(deviceId);
+    s.ptr(true);
+    s.u32(VK_STRUCTURE_TYPE_RENDERING_AREA_INFO); s.ptr(false);
+    s.u32(0);                               // viewMask
+    s.u32(1); s.arraySize(1); s.u32(VK_FORMAT_R8G8B8A8_UNORM);
+    s.u32(VK_FORMAT_UNDEFINED);             // depth
+    s.u32(VK_FORMAT_UNDEFINED);             // stencil
+    s.ptr(true);                            // pGranularity, an output
+}
+
 enum class Outcome {
     passed,
     failed,
-    deviceRefused,   // the host device does not offer what the row enables
+    skipped,
 };
 
 struct Case {
@@ -143,56 +204,51 @@ struct Case {
     Route route;
 };
 
-// Brings a context up with an instance at the row's version, a device that
-// enables synchronization2 the row's way, and a command buffer; submits the
-// buffer; and returns whether the submit was answered and the context stayed
-// live.
-[[nodiscard]] Outcome runCase(std::uint32_t ctxId, const Case& row)
+// What the host's device creation said to a route, which is all the host says
+// of its feature and extension.
+enum class Creation {
+    created,
+    absent,      // VK_ERROR_FEATURE_NOT_PRESENT or VK_ERROR_EXTENSION_NOT_PRESENT
+    failed,      // the context was lost, another command answered, or another error
+};
+
+// Brings a context up with an instance at `instanceVersion` and creates the
+// device a route names on it.
+[[nodiscard]] Creation createRouteDevice(
+    Session& session, Route route, std::uint32_t instanceVersion)
 {
-    Session session(ctxId, [&](Stream& s) {
-        encodeInstance(s, row.instanceVersion, instanceId, physDevId);
-    });
-
     Stream device;
-    encodeCreateDevice(device, physDevId, deviceId, extrasFor(row.route), true);
+    encodeCreateDevice(device, physDevId, deviceId, extrasFor(route), true);
     const Answer created = session.ask(device);
-    if (!created.submitted || created.command != createDevice
-        || created.result != VK_SUCCESS) {
-        std::fprintf(stderr, "  the device was refused: submitted=%d result=%d\n",
-            created.submitted ? 1 : 0, created.result);
-        return Outcome::deviceRefused;
+    if (!created.submitted) {
+        std::fprintf(stderr, "  the renderer lost the context creating the device"
+            " (instance %u.%u)\n", VK_API_VERSION_MAJOR(instanceVersion),
+            VK_API_VERSION_MINOR(instanceVersion));
+        return Creation::failed;
     }
-
-    Stream prepare;
-    encodeQueueAndCommandBuffer(prepare);
-    if (!session.send(prepare)) {
-        std::fprintf(stderr, "  the context was lost preparing the queue and the buffer\n");
-        return Outcome::failed;
+    if (created.command != static_cast<std::int32_t>(createDevice)) {
+        std::fprintf(stderr, "  the reply to vkCreateDevice names command %d\n",
+            created.command);
+        return Creation::failed;
     }
-
-    Stream submit;
-    encodeSubmit2(submit);
-    const Answer answer = session.ask(submit);
-    std::fprintf(stderr, "  vkQueueSubmit2: submitted=%d command=%d result=%d\n",
-        answer.submitted ? 1 : 0, answer.command, answer.result);
-    if (!answer.submitted) {
-        std::fprintf(stderr, "  the renderer lost the context at vkQueueSubmit2\n");
-        return Outcome::failed;
+    if (created.result == VK_SUCCESS)
+        return Creation::created;
+    if (created.result == VK_ERROR_FEATURE_NOT_PRESENT
+        || created.result == VK_ERROR_EXTENSION_NOT_PRESENT) {
+        std::fprintf(stderr, "  vkCreateDevice answered %d\n", created.result);
+        return Creation::absent;
     }
-    return answer.command == static_cast<std::int32_t>(queueSubmit2)
-            && answer.result == VK_SUCCESS
-        ? Outcome::passed
-        : Outcome::failed;
+    std::fprintf(stderr, "  vkCreateDevice answered %d, an error that is neither a "
+        "missing feature nor a missing extension\n", created.result);
+    return Creation::failed;
 }
 
-constexpr Case cases[] = {
-    // The defect: the feature of core 1.3 on an instance of an earlier version.
-    {"core-feature-on-1-1-instance", VK_API_VERSION_1_1, Route::coreFeature},
-    {"core-feature-on-1-2-instance", VK_API_VERSION_1_2, Route::coreFeature},
-    // Controls that worked before: the host instance was at the version the
-    // command needs.
-    {"core-feature-on-1-3-instance", VK_API_VERSION_1_3, Route::coreFeature},
-    {"extension-on-1-1-instance", VK_API_VERSION_1_1, Route::extension},
+// What the host's physical device and device creation say of a route, once.
+struct Availability {
+    bool known = false;
+    bool usable = false;
+    bool failed = false;
+    std::string reason;
 };
 
 // What a guest reads of the versions, before it creates a device.
@@ -242,6 +298,111 @@ struct Versions {
         && VK_API_VERSION_MINOR(versions.device) <= 4;
 }
 
+// Probes one route: the physical device reaches the version the route needs,
+// and a device that enables the route's feature and extension can be created
+// on the control's instance.
+[[nodiscard]] Availability probeRoute(
+    std::uint32_t ctxId, Route route, std::uint32_t hostDeviceVersion)
+{
+    Availability availability;
+    availability.known = true;
+    if (hostDeviceVersion < deviceVersionFor(route)) {
+        availability.reason = "the physical device is below Vulkan "
+            + std::to_string(VK_API_VERSION_MAJOR(deviceVersionFor(route))) + "."
+            + std::to_string(VK_API_VERSION_MINOR(deviceVersionFor(route)));
+        return availability;
+    }
+    const std::uint32_t version = controlVersionFor(route);
+    Session session(ctxId, [&](Stream& s) {
+        encodeInstance(s, version, instanceId, physDevId);
+    });
+    switch (createRouteDevice(session, route, version)) {
+    case Creation::created:
+        availability.usable = true;
+        break;
+    case Creation::absent:
+        availability.reason = "the host's device lacks the feature or the extension";
+        break;
+    case Creation::failed:
+        availability.failed = true;
+        availability.reason = "the control device could not be created";
+        break;
+    }
+    return availability;
+}
+
+// Brings a context up with an instance at the row's version, a device that
+// enables the route's feature, sends the command the route names, and returns
+// whether it was answered and the context stayed live.
+[[nodiscard]] Outcome runCase(std::uint32_t ctxId, const Case& row)
+{
+    Session session(ctxId, [&](Stream& s) {
+        encodeInstance(s, row.instanceVersion, instanceId, physDevId);
+    });
+
+    // The control showed the host offers this device, so a refusal now is the
+    // renderer's.
+    if (createRouteDevice(session, row.route, row.instanceVersion) != Creation::created)
+        return Outcome::failed;
+
+    if (row.route == Route::core14Feature) {
+        Stream query;
+        encodeRenderingAreaQuery(query);
+        const Answer answer = session.ask(query);
+        // The reply: command type, the pointer to the granularity, the width
+        // and the height.
+        std::uint32_t granularity[2] {};
+        std::memcpy(granularity, answer.raw.data() + 12, sizeof(granularity));
+        std::fprintf(stderr,
+            "  vkGetRenderingAreaGranularity: submitted=%d command=%d granularity=%ux%u\n",
+            answer.submitted ? 1 : 0, answer.command, granularity[0], granularity[1]);
+        if (!answer.submitted) {
+            std::fprintf(stderr,
+                "  the renderer lost the context at vkGetRenderingAreaGranularity\n");
+            return Outcome::failed;
+        }
+        return answer.command == static_cast<std::int32_t>(getRenderingAreaGranularity)
+                && granularity[0] != 0 && granularity[1] != 0
+            ? Outcome::passed
+            : Outcome::failed;
+    }
+
+    Stream prepare;
+    encodeQueueAndCommandBuffer(prepare);
+    if (!session.send(prepare)) {
+        std::fprintf(stderr, "  the context was lost preparing the queue and the buffer\n");
+        return Outcome::failed;
+    }
+
+    Stream submit;
+    encodeSubmit2(submit);
+    const Answer answer = session.ask(submit);
+    std::fprintf(stderr, "  vkQueueSubmit2: submitted=%d command=%d result=%d\n",
+        answer.submitted ? 1 : 0, answer.command, answer.result);
+    if (!answer.submitted) {
+        std::fprintf(stderr, "  the renderer lost the context at vkQueueSubmit2\n");
+        return Outcome::failed;
+    }
+    return answer.command == static_cast<std::int32_t>(queueSubmit2)
+            && answer.result == VK_SUCCESS
+        ? Outcome::passed
+        : Outcome::failed;
+}
+
+constexpr Case cases[] = {
+    // The defects: a feature of core 1.3 on an instance of an earlier version,
+    // and one of core 1.4 on an instance below 1.4.
+    {"core-feature-on-1-1-instance", VK_API_VERSION_1_1, Route::core13Feature},
+    {"core-feature-on-1-2-instance", VK_API_VERSION_1_2, Route::core13Feature},
+    {"core-14-feature-on-1-1-instance", VK_API_VERSION_1_1, Route::core14Feature},
+    {"core-14-feature-on-1-3-instance", VK_API_VERSION_1_3, Route::core14Feature},
+    // Controls that worked before: the host instance was at the version the
+    // command needs.
+    {"core-feature-on-1-3-instance", VK_API_VERSION_1_3, Route::core13Feature},
+    {"core-14-feature-on-1-4-instance", VK_API_VERSION_1_4, Route::core14Feature},
+    {"extension-on-1-1-instance", VK_API_VERSION_1_1, Route::extension},
+};
+
 } // namespace
 
 // With no argument every row runs; with a row's name, that row alone, and
@@ -259,28 +420,38 @@ int main(int argc, char** argv)
 
     std::uint32_t ctxId = 1;
     std::uint32_t failures = 0;
+    std::uint32_t rowsRun = 0;
+    std::uint32_t rowsSkipped = 0;
     bool ran = false;
 
-    // The control that tells whether the host can run the other rows at all.
-    {
-        const Case control {"synchronization2-device", VK_API_VERSION_1_3, Route::coreFeature};
-        std::fprintf(stderr, "row: %s (the control for the host)\n", control.name);
-        if (runCase(ctxId++, control) == Outcome::deviceRefused) {
-            std::fprintf(stderr,
-                "the host device does not offer synchronization2; skipping\n");
-            vkr_renderer_fini();
-            return skippedExitCode;
-        }
-    }
+    // What a guest reads, from an instance created at each of two versions.
+    const Versions fromOld = readVersions(ctxId++, VK_API_VERSION_1_1);
+    const Versions fromNew = readVersions(ctxId++, VK_API_VERSION_1_3);
+
+    std::array<Availability, routes.size()> availability {};
 
     for (const Case& row : cases) {
         if (argc > 1 && std::strcmp(argv[1], row.name) != 0)
             continue;
         ran = true;
         std::fprintf(stderr, "row: %s\n", row.name);
+
+        Availability& route = availability[static_cast<std::size_t>(row.route)];
+        if (!route.known)
+            route = probeRoute(ctxId++, row.route, fromNew.device);
+        if (route.failed) {
+            std::fprintf(stderr, "  FAILED: %s\n", route.reason.c_str());
+            ++failures;
+            continue;
+        }
+        if (!route.usable) {
+            std::fprintf(stderr, "  skipped: %s\n", route.reason.c_str());
+            ++rowsSkipped;
+            continue;
+        }
+
+        ++rowsRun;
         const Outcome outcome = runCase(ctxId++, row);
-        require(outcome != Outcome::deviceRefused,
-            "the host refused a device the control row brought up");
         std::fprintf(stderr, "  %s\n", outcome == Outcome::passed ? "passed" : "FAILED");
         if (outcome != Outcome::passed)
             ++failures;
@@ -289,8 +460,6 @@ int main(int argc, char** argv)
     if (argc <= 1 || std::strcmp(argv[1], "versions") == 0) {
         ran = true;
         std::fprintf(stderr, "row: versions\n");
-        const Versions fromOld = readVersions(ctxId++, VK_API_VERSION_1_1);
-        const Versions fromNew = readVersions(ctxId++, VK_API_VERSION_1_3);
         std::fprintf(stderr,
             "  guest reads, instance created at 1.1: instance %u.%u device %u.%u\n",
             VK_API_VERSION_MAJOR(fromOld.instance), VK_API_VERSION_MINOR(fromOld.instance),
@@ -311,5 +480,9 @@ int main(int argc, char** argv)
     vkr_renderer_fini();
     require(failures == 0, "a core command that the host supports was refused, or "
         "the versions a guest reads depend on the instance it created");
+    if (rowsRun == 0 && rowsSkipped > 0) {
+        std::fprintf(stderr, "the host offers no row's prerequisite; skipping\n");
+        return skippedExitCode;
+    }
     return 0;
 }

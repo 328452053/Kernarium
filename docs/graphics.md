@@ -127,11 +127,13 @@ resources and the vhost-user shared-memory aperture. Over KosmicKrisp, Venus
 exposes the driver's real capabilities with no forced versions, injected
 extensions, CPU shader/rasterization fallbacks or steady-state readbacks;
 unsupported features are reported unsupported. The renderer creates the host
-instance at the host library's version whatever instance version the guest
-application asked for, so the commands of a core version whose features the
-application enables are served; the versions and properties a guest reads do
-not depend on it. Conformance is asserted only by receipt-bound
-guest CTS campaigns ([`testing.md`](testing.md#graphics-conformance-campaigns)).
+instance at the highest Vulkan version it serves, or at the application's when
+that is higher, and the physical device's version bounds the commands it
+serves, so an application that enables the features of a core version gets
+that version's commands whatever instance version it created; the versions and
+properties a guest reads do not depend on it. Conformance is asserted only by
+receipt-bound guest CTS campaigns
+([`testing.md`](testing.md#graphics-conformance-campaigns)).
 
 ### Guest memory boundary
 
