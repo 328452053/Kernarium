@@ -88,10 +88,8 @@ constexpr std::size_t v2_block_link_divisor = 2U;
  * 64 instructions, so it keeps more words than a legacy block, and the words of
  * a set run out sooner. */
 constexpr std::size_t v2_saved_guest_word_bytes_per_set = 384U;
-/* The tracked-store arena holds the legacy compiler's variants of the units
- * that run while a reservation is held: a few hundred KiB at most in the
- * workloads that hold one, so the v2 executor keeps half of what the legacy
- * backend does, and a full one is cleared and refilled. */
+/* The old v2 charge reserved half the legacy tracked-store arena. The
+ * linked tiers retain that space for legacy and AArch32 variants. */
 constexpr std::size_t v2_tracked_store_divisor = 2U;
 
 /* Darwin supports 4 KiB and 16 KiB host pages. Charging every mapping at the
@@ -338,10 +336,9 @@ JitCacheGeometry rebalance_jit_cache_geometry_for_v2(
 		}
 		return with_arena(low, block_link_divisor);
 	};
-	/* The largest arena that fits where the legacy geometry did, with a
-	 * quarter of its link records: what the executor accounts. A budget that
-	 * does not fund the tables beside the smallest arena has no v2
-	 * geometry. */
+	/* The previous v2 charge: the largest arena that fit where the legacy
+	 * geometry did, with a quarter of its link records. Smaller budgets
+	 * use the legacy charge as the ceiling for tiered funding. */
 	const auto quarter = largest(legacy.total_bytes(), v2_legacy_record_divisor);
 	if (!quarter.valid())
 		return {};
@@ -364,8 +361,8 @@ JitCacheGeometry tiered_jit_cache_geometry_for_v2(
 	const auto ceiling = previous.valid() ? jit_v2_total_bytes(previous)
 					      : legacy.total_bytes();
 	const auto executable_ceiling = legacy.executable_bytes();
+	const auto &previous_active = previous.valid() ? previous : legacy;
 	constexpr std::size_t mib = 1024U * 1024U;
-	constexpr std::size_t kib = 1024U;
 	const auto fits = [&](const JitCacheGeometry &geometry) noexcept {
 		return geometry.executable_bytes() <= executable_ceiling &&
 		       jit_v2_total_bytes(geometry) <= ceiling;
@@ -375,29 +372,30 @@ JitCacheGeometry tiered_jit_cache_geometry_for_v2(
 	 * ISAs. An unfunded linked tier can run with dispatch-only legacy code. */
 	struct Tier final {
 		std::size_t allowance;
-		std::size_t tracked;
-		std::size_t indirect;
 		JitCacheTier id;
 	};
 	constexpr std::array tiers{
-		Tier{16U * mib, 128U * kib, 1024U, JitCacheTier::production},
-		Tier{4U * mib, 64U * kib, 256U, JitCacheTier::compact},
-		Tier{0, minimum_tracked_store_bytes, 0, JitCacheTier::tiny_linkless},
+		Tier{16U * mib, JitCacheTier::production},
+		Tier{4U * mib, JitCacheTier::compact},
+		Tier{0, JitCacheTier::tiny_linkless},
 	};
 	for (const auto &tier : tiers) {
 		if (legacy.allowance < tier.allowance)
 			continue;
+		const bool linked = tier.id != JitCacheTier::tiny_linkless;
+		const auto tracked = linked ? previous_active.tracked_store_arena_bytes
+					    : minimum_tracked_store_bytes;
 		const auto with_arena = [&](std::size_t sets, std::size_t arena) noexcept {
 			constexpr auto stride = direct_link_record_budget_stride *
 						v2_block_link_divisor;
 			return JitCacheGeometry{
 				.cache_sets = sets,
-				.block_links = tier.indirect != 0
+				.block_links = linked
 					? std::max(minimum_arena_bytes / stride, arena / stride)
 					: 0U,
-				.indirect_links = tier.indirect,
+				.indirect_links = linked ? previous_active.indirect_links : 0U,
 				.arena_bytes = arena,
-				.tracked_store_arena_bytes = tier.tracked,
+				.tracked_store_arena_bytes = tracked,
 				.saved_word_bytes_per_set = v2_saved_guest_word_bytes_per_set,
 				.allowance = legacy.allowance,
 				.tier = tier.id,
@@ -405,16 +403,13 @@ JitCacheGeometry tiered_jit_cache_geometry_for_v2(
 		};
 		if (!fits(with_arena(minimum_cache_sets, minimum_arena_bytes)))
 			continue;
-		/* Give the lookup its usual share, then spend only the accounted
-		 * bytes and executable space that remain on the code arena. */
-		const auto lookup_bytes = share_of(legacy.allowance, lookup_share);
-		auto sets = std::clamp(std::bit_floor(lookup_bytes /
-					(sizeof(CacheSet) + v2_saved_guest_word_bytes_per_set)),
-					minimum_cache_sets, maximum_cache_sets);
+		/* Keep the legacy lookup capacity wherever the smallest arena
+		 * still fits under both ceilings. */
+		auto sets = legacy.cache_sets;
 		while (!fits(with_arena(sets, minimum_arena_bytes)))
 			sets /= 2U;
 		auto low = minimum_arena_bytes;
-		auto high = executable_ceiling - tier.tracked - single_instruction_arena_size;
+		auto high = executable_ceiling - tracked - single_instruction_arena_size;
 		while (low < high) {
 			const auto middle = low + (high - low + 1U) / 2U;
 			if (fits(with_arena(sets, middle)))
