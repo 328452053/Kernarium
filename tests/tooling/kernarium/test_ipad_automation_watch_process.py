@@ -7,9 +7,9 @@ manager's job, and must behave the same in each: it ends on SIGTERM and leaves
 a serving host running, `stop --force` ends it through a real signal before
 the host, and the job description the script prints is all a job manager needs
 (no login shell, and no `KeepAlive`: a watch that ended is not brought back by
-launchd, whatever the reason, and a watch that failed for approval must stay
-ended). Each test runs the real script as a subprocess against
-`automation_fakes.FakeDevice`, files that stand in for the device and Xcode.
+launchd). A watch waiting for approval keeps its lock. Each test runs the real
+script as a subprocess against `automation_fakes.FakeDevice`, files that stand
+in for the device and Xcode.
 The watch runs with its real bounds here; the logic tests scale them.
 """
 
@@ -17,6 +17,7 @@ from __future__ import annotations
 
 __import__("sys").dont_write_bytecode = True
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -188,10 +189,7 @@ class WatchProcessTests(ProcessTestCase):
         self.assertTrue(self.device.alive(supervisor))
         self.assertEqual(len(self.device.invocations()), 1)
 
-    def test_approval_ends_the_watch_with_its_own_status_and_it_stays_ended(self) -> None:
-        # Rule: when the device asks for approval the watch fails once, says so
-        # in `status`, exits 4, and a watch started again (by a job manager, a
-        # loop) starts nothing until a `start` served.
+    def test_approval_parks_the_watch_and_survives_a_process_exit(self) -> None:
         self.device.scenarios([{"kind": "serve"}, {"kind": "approval"}])
         started = self.run_script("start", "--hours", "3", "--wait", "60",
                                   *self.reports())
@@ -199,14 +197,18 @@ class WatchProcessTests(ProcessTestCase):
         child = self.spawn("watch", "--hours", "3", *self.reports())
         record = self.wait_state("watching")
         self.device.control(record["host"], "die")
-        self.assertEqual(child.wait(timeout=120), 4, self.text(child))
+        self.wait_state("needs-approval")
+        self.assertIsNone(child.poll())
         self.assertIn("needs approval at the device", self.text(child))
         self.assertEqual(len(self.device.invocations()), 2)
         # (The dead host's last beat still counts as serving for 20 s.)
         _, status = self.status()
         self.assertEqual(status["watch"]["state"], "needs-approval")
         self.assertEqual(status["watch"]["meaning"], "needs approval at the device")
-        self.assertFalse(status["watch"]["running"])
+        self.assertTrue(status["watch"]["running"])
+        self.assertEqual(status["watch"]["script_revision"],
+                         hashlib.sha256(SCRIPT.read_bytes()).hexdigest())
+        self.assertEqual(status["watch"]["script_revision_status"], "current")
         self.assertIn("since", status["watch"])
         self.assertIn("observed", status["watch"]["approval"])
         # `status` says why: the cause and the device's own words.
@@ -215,20 +217,20 @@ class WatchProcessTests(ProcessTestCase):
         self.assertIn("Timed out while enabling automation mode",
                       status["watch"]["detail"])
         again = self.run_script("watch", "--hours", "3", *self.reports())
-        self.assertEqual(again.returncode, 4, again.stderr)
-        self.assertIn("starting nothing", again.stderr)
+        self.assertEqual(again.returncode, 6, again.stderr)
         self.assertEqual(len(self.device.invocations()), 2)
         # The refusal is a file of its own: a watch killed at once, before it
         # has read anything, leaves it (R2).
         latch = self.device.state_dir / self.device.udid / "approval.json"
         self.assertTrue(latch.exists())
-        killed = self.spawn("watch", "--hours", "3", *self.reports())
-        self.device.wait(lambda: self.watcher(), 30, "the watch holds its lock")
-        killed.kill()
-        killed.wait(timeout=30)
+        child.kill()
+        child.wait(timeout=30)
         self.assertTrue(latch.exists())
-        third = self.run_script("watch", "--hours", "3", *self.reports())
-        self.assertEqual(third.returncode, 4, third.stderr)
+        third = self.spawn("watch", "--hours", "3", *self.reports())
+        self.device.wait(lambda: self.watcher() == third.pid, 30,
+                         "the next watch holds its lock")
+        self.wait_state("needs-approval")
+        self.assertIsNone(third.poll())
         self.assertEqual(len(self.device.invocations()), 2)
 
     def test_sigterm_to_the_supervisor_ends_an_xcodebuild_that_ignores_it(self) -> None:
@@ -312,11 +314,13 @@ class LostConnectionProcessTests(ProcessTestCase):
         # Rule: xcodebuild reports the connection lost; the supervisor ends it
         # before its relaunch of the runner (6 s later in the fake), and the
         # watch process replaces the host and says why in its record.
-        self.device.scenarios([{"kind": "serve"}, {"kind": "serve"}])
+        self.device.scenarios([{"kind": "serve", "enable_duration": 2.0},
+                               {"kind": "serve", "enable_duration": 0.010}])
         started = self.run_script("start", "--hours", "3", "--wait", "60",
                                   *self.reports())
         self.assertEqual(started.returncode, 0, started.stderr)
-        child = self.spawn("watch", "--hours", "3", *self.reports())
+        child = self.spawn("watch", "--hours", "3", *self.reports(),
+                           "--mac-diagnostic-reports-dir", str(self.device.root / "mac-reports"))
         first = self.wait_state("watching")["host"]
         self.device.control(first, "connection-lost")
         record = self.device.wait(
@@ -332,6 +336,11 @@ class LostConnectionProcessTests(ProcessTestCase):
         code, status = self.status()
         self.assertEqual(code, 0)
         self.assertTrue(status["serving"])
+        replacement = status["watch"]["last_replacement"]
+        self.assertEqual(replacement["time"], record["restart_times"][-1])
+        self.assertEqual(replacement["reason"], record["last_end"]["reason"])
+        self.assertEqual(status["enable_automation"]["classification"], "no prompt inferred")
+        self.assertIn("last_human_approval_age_s", status)
         self.assertIsNone(child.poll())
 
 

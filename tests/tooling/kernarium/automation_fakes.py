@@ -178,6 +178,7 @@ sys.exit(1)
 '''
 
 XCODEBUILD = r'''#!@PYTHON@
+import datetime
 import fcntl
 import json
 import os
@@ -210,8 +211,9 @@ def say(text):
     print(text, flush=True)
 
 
-def runner_up():
-    stamp = time.strftime("%Y-%m-%d %H:%M:%S") + ".123456+0900"
+def runner_up(when=None):
+    stamp = datetime.datetime.fromtimestamp(when or time.time()).astimezone().strftime(
+        "%Y-%m-%d %H:%M:%S.%f%z")
     say(f"{stamp} KernariumAutomation-Runner[1:2] [Default] Running tests...")
 
 
@@ -346,7 +348,8 @@ if kind == "exit":
     sys.exit(scenario.get("status", 70))
 if kind == "no-runner":
     time.sleep(3600)
-runner_up()
+enable_started = time.time()
+runner_up(enable_started)
 if kind == "up-silent":
     time.sleep(3600)
 if kind == "lost-during-start":
@@ -371,6 +374,9 @@ for name in os.listdir(os.path.join(channel, "inbox")):
 while scenario.get("hold") and action() != "go":
     time.sleep(0.05)
 say("Test Case '-[KernariumAutomation.AutomationHost testServe]' started.")
+if "enable_duration" in scenario:
+    enabled = datetime.datetime.fromtimestamp(enable_started + scenario["enable_duration"])
+    say(f"    t = 0.00s Start Test at {enabled.isoformat(sep=' ', timespec='milliseconds')}")
 started = time.time()
 served = [0]
 busy = None
