@@ -31,7 +31,7 @@ from unittest import mock
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from automation_fakes import FakeDevice  # noqa: E402
+from automation_fakes import FakeDevice, guard_device_tools  # noqa: E402
 
 
 SCRIPT = Path(__file__).resolve().parents[3] / "Kernarium/scripts/ipad-automation.py"
@@ -271,4 +271,5 @@ class LostConnectionTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    with guard_device_tools():
+        unittest.main()

@@ -84,6 +84,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import contextmanager
 
 # The block xcodebuild prints when the connection to the device is lost, as its
 # log shows it (the launch report ids, the pointers and the device are left
@@ -484,6 +485,31 @@ GOOD_SETTINGS = {
     "UserAttachmentLifetime": "keepNever",
 }
 
+GUARDED_TOOLS = ("xcrun", "devicectl", "xcodebuild", "caffeinate")
+
+
+@contextmanager
+def guard_device_tools():
+    """Keep a failing tool ahead of the system PATH across fixture teardown."""
+    original = os.environ["PATH"]
+    with tempfile.TemporaryDirectory(prefix="automation-tool-guard-") as scratch:
+        guard = Path(scratch)
+        violations = guard / "violations"
+        for name in GUARDED_TOOLS:
+            tool = guard / name
+            tool.write_text(f"#!{sys.executable}\n"
+                            f"with open({str(violations)!r}, 'a') as log:\n"
+                            f"    print({name!r}, file=log)\n"
+                            "raise SystemExit(125)\n")
+            tool.chmod(0o755)
+        os.environ["PATH"] = f"{guard}{os.pathsep}{original}"
+        try:
+            yield
+        finally:
+            os.environ["PATH"] = original
+            if violations.exists():
+                raise AssertionError("unmocked device tools: " + violations.read_text())
+
 
 class FakeDevice:
     """The files, scripts and environment of one fake device."""
@@ -611,7 +637,7 @@ class FakeDevice:
         owned = set()
         for row in rows:
             fields = row.split(None, 4)
-            if len(fields) != 5:
+            if len(fields) != 5 or not all(value.isdecimal() for value in fields[:3]):
                 continue
             pid, parent, group, state, command = fields
             if state.startswith("Z"):

@@ -38,7 +38,7 @@ import warnings
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import automation_shards  # noqa: E402
 from automation_fakes import (  # noqa: E402
-    FakeDevice, LAUNCH_FAILED_BLOCK, LOST_BLOCK)
+    FakeDevice, LAUNCH_FAILED_BLOCK, LOST_BLOCK, guard_device_tools)
 
 SCRIPT = Path(__file__).resolve().parents[3] / "Kernarium/scripts/ipad-automation.py"
 SPEC = importlib.util.spec_from_file_location("ipad_automation", SCRIPT)
@@ -148,6 +148,9 @@ class Running:
 
 class WatchTestCase(unittest.TestCase):
     def setUp(self) -> None:
+        # Some subtests start another fixture. Close the first one before
+        # replacing its PATH, directory and process lists.
+        self.doCleanups()
         # A watch that ends leaves the hosts it started running; the device's
         # cleanup ends them, after their Popen objects are gone.
         warnings.simplefilter("ignore", ResourceWarning)
@@ -162,7 +165,7 @@ class WatchTestCase(unittest.TestCase):
             self.patch(automation, name, value)
         self.launches: list = []
         self.watches: list[Running] = []
-        self.addCleanup(self.reap)
+        self.addCleanup(self.reap, self.watches, self.launches)
 
     def patch(self, target, name: str, value) -> None:
         patcher = mock.patch.object(target, name, value)
@@ -173,10 +176,13 @@ class WatchTestCase(unittest.TestCase):
         for name, value in constants.items():
             self.patch(automation, name, value)
 
-    def reap(self) -> None:
-        for watch in self.watches:
+    def reap(self, watches, launches) -> None:
+        for watch in watches:
+            watch.stop.set()
+        for watch in watches:
             watch.end()
-        for launch in self.launches:
+            self.assertFalse(watch.thread.is_alive(), "fake watch did not stop")
+        for launch in launches:
             automation.end_host({"nonce": launch.nonce}, launch.process, 2)
 
     def options(self, *command: str):
@@ -257,6 +263,16 @@ class WatchTestCase(unittest.TestCase):
 
     def invoked(self, count: int) -> None:
         self.assertEqual(len(self.device.invocations()), count, self.messages)
+
+
+class FixtureTests(WatchTestCase):
+    def test_replacing_a_fixture_joins_its_parked_watch(self):
+        automation.ApprovalLatch(self.options("status")).set(
+            "observed", "synthetic", "synthetic.log", "approval needed")
+        watch = self.run_watch()
+        self.parked(watch)
+        self.setUp()
+        self.assertFalse(watch.thread.is_alive())
 
 
 class AdoptionTests(WatchTestCase):
@@ -6766,4 +6782,5 @@ class LogSignalTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    automation_shards.main()
+    with guard_device_tools():
+        automation_shards.main()

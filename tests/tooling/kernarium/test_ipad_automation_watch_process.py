@@ -33,7 +33,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import automation_shards  # noqa: E402
-from automation_fakes import FakeDevice  # noqa: E402
+from automation_fakes import FakeDevice, guard_device_tools  # noqa: E402
 
 SCRIPT = Path(__file__).resolve().parents[3] / "Kernarium/scripts/ipad-automation.py"
 LABEL = "org.example.automation-watch"
@@ -1002,4 +1002,5 @@ class SignalHazardTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    automation_shards.main()
+    with guard_device_tools():
+        automation_shards.main()
