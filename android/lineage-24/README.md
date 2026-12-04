@@ -282,7 +282,8 @@ uses the legacy sender rules until the running service declares GSM 7-bit
 names. Such names use the default alphabet and its extension table and fit
 11 septets. The host keeps the legacy spelling on the wire for senders the
 legacy rule accepts, including during a capability change. For other names
-it composes Unicode accents, preserves edge spaces and refuses blank names.
+it composes Unicode accents, uses the legacy spelling if that rule then
+accepts the name, preserves edge spaces otherwise, and refuses blank names.
 Version 2 delivery and retry requests also work with earlier hosts.
 The delivered PDU preserves the sender name in its originating address, and
 Android applies its e-mail gateway rule to short senders as on a phone.

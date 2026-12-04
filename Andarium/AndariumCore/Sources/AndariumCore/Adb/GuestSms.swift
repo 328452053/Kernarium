@@ -134,9 +134,14 @@ public enum GuestSms {
         // Every legacy sender must keep the same wire bytes and draft key.
         if let legacyLength, legacyLength <= maximumNameLength { return (trimmed, nil) }
         guard rules == .gsm7 else { return (nil, legacyLength == nil ? .senderCharacters : .senderLongName) }
-        // Compose only after number and legacy classification, so canonical
-        // equivalents of ASCII cannot change the existing rules.
+        // Compose only under GSM 7-bit rules. If composition produces a
+        // legacy name, use its canonical bytes now so reopening the draft
+        // with the saved sender keeps the same retry key.
         let name = clean.precomposedStringWithCanonicalMapping
+        let composedTrimmed = name.trimmingCharacters(in: .whitespaces)
+        if let length = nameLength(composedTrimmed, rules: .legacy), length <= maximumNameLength {
+            return (composedTrimmed, nil)
+        }
         guard let length = nameLength(name, rules: .gsm7) else { return (nil, .senderCharacters) }
         guard length <= maximumNameLength else { return (nil, .senderLongName) }
         return (name, nil)

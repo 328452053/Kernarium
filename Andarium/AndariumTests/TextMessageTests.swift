@@ -1197,6 +1197,34 @@ struct TextMessageTests {
         #expect(rig.state.sender == "Second")
     }
 
+    @Test func aComposedLegacyNameRetriesAfterReopening() async throws {
+        let rig = try rig()
+        defer { rig.cleanUp() }
+        rig.driver.declaredSmsSenderRules = .gsm7
+        rig.model.openTextMessage()
+        try #require(await eventually { rig.state.senderRules == .gsm7 })
+        rig.model.setTextMessageSender(" \u{212A} ")
+        rig.model.setTextMessageText("x")
+        rig.model.sendTextMessage()
+        try #require(await eventually { rig.answers.pending == 1 })
+        rig.answers.release(.noAnswer)
+        try #require(await eventually { rig.state.progress == .notConfirmed })
+
+        rig.model.closeTextMessage()
+        rig.model.openTextMessage()
+        rig.model.setTextMessageText("x")
+        rig.model.sendTextMessage()
+        try #require(await eventually { rig.answers.pending == 1 })
+        rig.answers.release(.handedOverEarlier(1))
+        try #require(rig.driver.smsSent.count == 2)
+        let first = rig.driver.smsSent[0]
+        let retry = rig.driver.smsSent[1]
+        #expect(first.attempt == .first && retry.attempt == .retry)
+        #expect(first.identifier == retry.identifier)
+        #expect(Array(first.sender.utf8) == Array("K".utf8))
+        #expect(Array(retry.sender.utf8) == Array(first.sender.utf8))
+    }
+
     @Test func sendingFromTheFallbackKeepsTheRememberedWideSender() async throws {
         let rig = try rig()
         let rules = Held<GuestSms.SenderRules?>()

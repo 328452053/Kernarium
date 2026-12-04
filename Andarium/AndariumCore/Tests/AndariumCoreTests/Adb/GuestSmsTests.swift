@@ -110,10 +110,31 @@ struct GuestSmsTests {
             #expect(GuestSms.sender(typed, rules: .gsm7).map { Array($0.utf8) } == Array("Café".utf8))
         }
         #expect(GuestSms.sender("K", rules: .legacy) == nil)
-        var retries = GuestSms.Retries()
-        let first = retries.next(sender: " K ", text: "code", rules: .gsm7)
-        retries.settle(sender: " K ", text: "code", identifier: first.identifier, result: .notConfirmed)
-        #expect(retries.next(sender: " K ", text: "code", rules: .gsm7).identifier == first.identifier)
+        #expect(GuestSms.sender(" K ", rules: .gsm7) == "K")
+        #expect(GuestSms.sender(" K. ", rules: .gsm7) == " K. ")
+    }
+
+    @Test func classifiedSendersKeepTheirWireBytesWhenClassifiedAgain() throws {
+        let table = try SmsFixture.fixture("sms-sender-names.txt")
+        var corpus = ["K", "KABCDEFGHIJ", "K.", "Å", "A\u{30A}", "Cafe\u{301}", "+81 90-1234-5678", "Ａ．Ｂ"]
+        for line in table.split(separator: "\n") where !line.hasPrefix("#") {
+            let fields = line.split(separator: " ")
+            let hex = fields[fields.first == "alphabet" ? 2 : 1]
+            corpus.append(String(decoding: SmsFixture.bytes(ofHex: String(hex)), as: UTF8.self))
+        }
+        let edges = ["", " ", "\t", "\r", "\u{2009}", "\u{200B}", "\u{00A0}", "\u{202E}"]
+        for rules in [GuestSms.SenderRules.legacy, .gsm7] {
+            for value in corpus {
+                for leading in edges {
+                    for trailing in edges {
+                        let typed = leading + value + trailing
+                        guard let wire = GuestSms.sender(typed, rules: rules) else { continue }
+                        #expect(GuestSms.sender(wire, rules: rules).map { Array($0.utf8) } == Array(wire.utf8),
+                                Comment(rawValue: "\(rules): \(typed.debugDescription)"))
+                    }
+                }
+            }
+        }
     }
 
     @Test func aGsm7RetryKeepsTheExactOriginatingAddress() {
