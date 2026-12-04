@@ -487,6 +487,18 @@ def load_tool(path: Path):
 
 _SMS_TOOL = None
 
+# The inherited rules in the platform CIL and one permission absent from each.
+CLIPBOARD_DEVICE_RULES = (
+    ("owntty_device", "ioctl read write getattr lock append map open watch watch_reads", "setattr"),
+    ("null_device", "ioctl read write getattr lock append map open watch watch_reads", "setattr"),
+    ("zero_device", "ioctl read write getattr lock append map open watch watch_reads", "setattr"),
+    ("ptmx_device", "ioctl read write getattr lock append map open watch watch_reads", "setattr"),
+    ("random_device", "ioctl read write getattr lock append map open watch watch_reads", "setattr"),
+    ("ashmem_device", "ioctl read write getattr lock append map", "open"),
+    ("ashmem_libcutils_device", "ioctl read write getattr lock append map", "open"),
+    ("pmsg_device", "write lock append map open", "read"),
+)
+
 
 def sms_policy_fixture(verifier: Path, variant: str | None, build_variant: str = "user") -> dict[str, str]:
     """The text message service's part of the policy a target-files fixture carries: the platform's vsock
@@ -705,6 +717,54 @@ def sms_policy_fixture(verifier: Path, variant: str | None, build_variant: str =
             ("/(system_ext|system/system_ext)/bin/kernarium_sms_wake\\.sh", "kernarium_sms_wake_exec"),
             ("/dev/socket/kernarium_sms", "kernarium_sms_socket"))
         if labels.get(variant or "") != label)
+    ext += (
+        "(typeattributeset domain (kernarium_stream_relay))\n"
+        "(typeattributeset coredomain (kernarium_stream_relay))\n"
+        "(typeattributeset unconstrained_vsock_violators (kernarium_stream_relay))\n"
+        "(typeattributeset property_type (ctl_kernarium_clipboard_prop))\n"
+        "(allow kernarium_stream_relay self (vsock_socket (create bind listen accept read write shutdown getopt)))\n"
+        "(allow system_server kernarium_clipboard_socket (sock_file (write)))\n"
+        "(allow system_server kernarium_stream_relay (unix_stream_socket (connectto)))\n"
+    )
+    if variant == "clipboard-shell-connect":
+        ext += "(allow shell kernarium_stream_relay (unix_stream_socket (connectto)))\n"
+    if variant == "clipboard-relay-binder":
+        ext += "(allow kernarium_stream_relay servicemanager (binder (call)))\n"
+    if variant == "clipboard-system-server-vsock":
+        ext += "(allow system_server kernarium_stream_relay (vsock_socket (getopt)))\n"
+    # Build 4 and accepted r34 compile the same platform aiseal_use(system_server) rule.
+    aiseal_permissions = "read write getattr getopt"
+    aiseal_rule = f"(allow system_server aisealhostservice (vsock_socket ({aiseal_permissions})))\n"
+    if variant == "clipboard-aiseal-widened":
+        plat += aiseal_rule.replace(aiseal_permissions, aiseal_permissions + " connect")
+    else:
+        plat += aiseal_rule
+    if variant == "clipboard-aiseal-repeated-outside-platform":
+        ext += aiseal_rule
+    for device, permissions, extra in CLIPBOARD_DEVICE_RULES:
+        source = "domain"
+        if variant == f"clipboard-{device}-widened":
+            permissions += f" {extra}"
+        if device == "null_device" and variant == "clipboard-device-other-source":
+            source = "coredomain"
+        rule = f"(allow {source} {device} (chr_file ({permissions})))\n"
+        plat += rule
+        if variant == f"clipboard-{device}-repeated-outside-platform":
+            ext += rule
+    camera_permissions = "read getattr map open"
+    if variant == "clipboard-vendor-camera-widened":
+        camera_permissions += " write"
+    camera_source = "coredomain" if variant == "clipboard-camera-other-source" else "domain"
+    camera_target = "vendor_file" if variant == "clipboard-camera-other-target" else "vendor_camera_config"
+    camera_rule = f"(allow {camera_source} {camera_target} (file ({camera_permissions})))\n"
+    vendor = camera_rule
+    if variant == "clipboard-camera-repeated-outside-vendor":
+        ext += camera_rule
+    sepolicy = verifier.parents[1] / "overlay/sepolicy/system_ext/private"
+    property_context += "\n".join(line for line in (sepolicy / "property_contexts").read_text().splitlines()
+                                   if "kernarium_clipboard" in line) + "\n"
+    file_context += "\n".join(line for line in (sepolicy / "file_contexts").read_text().splitlines()
+                              if "kernarium_stream_relay" in line or "kernarium_clipboard" in line) + "\n"
     # What each variant adds: one defect.
     if variant == "listener-through-attribute":
         ext += ("(typeattributeset base_typeattr_77 (untrusted_app))\n"
@@ -881,7 +941,7 @@ def sms_policy_fixture(verifier: Path, variant: str | None, build_variant: str =
         ext += "(allow kernarium_sms system_app_data_file (file (read)))\n"
     elif variant == "settings-in-the-domain":
         seapp_ext += "user=system seinfo=platform name=com.android.settings domain=kernarium_sms type=kernarium_sms_data_file\n"
-    return {"plat": plat, "ext": ext, "seapp_plat": seapp_plat, "seapp_ext": seapp_ext,
+    return {"plat": plat, "ext": ext, "vendor": vendor, "seapp_plat": seapp_plat, "seapp_ext": seapp_ext,
             "property_context": property_context, "file_context": file_context}
 
 
@@ -1160,6 +1220,12 @@ def sms_service_fixture(verifier: Path, variant: str | None) -> dict[str, bytes 
         "SYSTEM_EXT/bin/kernarium_sms_listener": synthetic_aarch64_elf(),
         "SYSTEM_EXT/bin/kernarium_sms_wake.sh": script.encode(),
         "SYSTEM_EXT/etc/init/kernarium_sms_listener.rc": rc.encode(),
+        "SYSTEM_EXT/bin/kernarium_stream_relay": synthetic_aarch64_elf(),
+        "SYSTEM_EXT/etc/init/kernarium_clipboard.rc":
+            (verifier.parents[1] / "overlay/clipboard/kernarium_clipboard.rc").read_bytes().replace(
+                b"on property:ro.boot.kernarium.clipboard=1", b"on boot")
+            if variant == "clipboard-starts-unconditionally" else
+            (verifier.parents[1] / "overlay/clipboard/kernarium_clipboard.rc").read_bytes(),
     }
 
 
@@ -3454,6 +3520,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                     "(policycap open_perms)\n"
                     if missing_memfd_policy
                     else "(policycap memfd_class)\n"
+                    + sms_policy["vendor"]
                     + (
                         ""
                         if missing_spl_policy
@@ -7740,6 +7807,51 @@ def verify_target_files_fixtures(verifier: Path) -> None:
              "required entries are missing: .*SYSTEM_EXT/bin/kernarium_sms_listener"),
             ("sms-missing-waker-script", {"entries": {"SYSTEM_EXT/bin/kernarium_sms_wake.sh": None}},
              "required entries are missing: .*SYSTEM_EXT/bin/kernarium_sms_wake.sh"),
+            ("clipboard-shell-connect", {"sms_policy_variant": "clipboard-shell-connect"},
+             "clipboard relay unix_stream_socket client must be only system_server"),
+            ("clipboard-relay-binder", {"sms_policy_variant": "clipboard-relay-binder"},
+             "clipboard relay holds a forbidden binder grant"),
+            ("clipboard-system-server-vsock", {"sms_policy_variant": "clipboard-system-server-vsock"},
+             "system_server holds an unexpected vsock right"),
+            ("clipboard-aiseal-widened", {"sms_policy_variant": "clipboard-aiseal-widened"},
+             "system_server holds an unexpected vsock right"),
+            ("clipboard-aiseal-repeated-outside-platform",
+             {"sms_policy_variant": "clipboard-aiseal-repeated-outside-platform"},
+             "system_server holds an unexpected vsock right"),
+            *(
+                (f"clipboard-{device}-widened", {"sms_policy_variant": f"clipboard-{device}-widened"},
+                 "clipboard relay holds an unreviewed chr_file grant")
+                for device, _, _ in CLIPBOARD_DEVICE_RULES
+            ),
+            *(
+                (f"clipboard-{device}-repeated-outside-platform",
+                 {"sms_policy_variant": f"clipboard-{device}-repeated-outside-platform"},
+                 "clipboard relay holds a forbidden chr_file grant")
+                for device, _, _ in CLIPBOARD_DEVICE_RULES
+            ),
+            ("clipboard-device-other-source", {"sms_policy_variant": "clipboard-device-other-source"},
+             "clipboard relay holds an unreviewed chr_file grant"),
+            ("clipboard-camera-other-source", {"sms_policy_variant": "clipboard-camera-other-source"},
+             "clipboard relay holds a forbidden file grant"),
+            ("clipboard-camera-other-target", {"sms_policy_variant": "clipboard-camera-other-target"},
+             "clipboard relay holds a forbidden file grant"),
+            ("clipboard-vendor-camera-widened", {"sms_policy_variant": "clipboard-vendor-camera-widened"},
+             "clipboard relay holds a forbidden file grant"),
+            ("clipboard-camera-repeated-outside-vendor", {"sms_policy_variant": "clipboard-camera-repeated-outside-vendor"},
+             "clipboard relay holds a forbidden file grant"),
+            ("clipboard-exec-start-in-another-rc",
+             {"entries": {"SYSTEM_EXT/etc/init/clipboard-extra.rc":
+                          b'on boot\n    exec_start "kernarium_clipboard"\n'}},
+             "clipboard-extra.rc starts a second clipboard relay or bypasses its boot trigger"),
+            *(
+                (f"clipboard-{key}-in-another-rc",
+                 {"entries": {"SYSTEM_EXT/etc/init/clipboard-extra.rc":
+                              f'on boot\n    setprop {key} "kernarium_clipboard"\n'.encode()}},
+                 "clipboard-extra.rc starts a second clipboard relay or bypasses its boot trigger")
+                for key in ("ctl.start", "ctl.restart", "ctl.interface_start")
+            ),
+            ("clipboard-starts-unconditionally", {"sms_service_variant": "clipboard-starts-unconditionally"},
+             "clipboard relay init service or boot trigger differs"),
             ("sms-missing-init-script", {"entries": {"SYSTEM_EXT/etc/init/kernarium_sms_listener.rc": None}},
              "required entries are missing: .*SYSTEM_EXT/etc/init/kernarium_sms_listener.rc"),
             ("sms-rc-missing-holder", {"sms_service_variant": "rc-missing-holder"},
@@ -11680,7 +11792,11 @@ def verify_safe_mode(android_root: Path) -> None:
             fail(f"{path.relative_to(android_root)} sets ro.sys.safemode, which only kernarium_safe_mode.rc may")
     # The manifest names the option the image takes through this file.
     common = load_tool(android_root / "tools/release_common.py")
-    if common.BOOT_OPTION_ENTRIES != {"safe_mode": verifier.SAFE_MODE_RC, "bluetooth": verifier.BLUETOOTH_BINARY}:
+    if common.BOOT_OPTION_ENTRIES != {
+            "safe_mode": verifier.SAFE_MODE_RC,
+            "bluetooth": verifier.BLUETOOTH_BINARY,
+            "clipboard": verifier.CLIP_INIT_RC,
+    }:
         fail("release_common names a boot option for another file than the verifier requires")
 
 

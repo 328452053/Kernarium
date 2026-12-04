@@ -285,6 +285,18 @@ be confirmed. The product ships Messaging and TelephonyProvider (`p0034` adds
 `android.hardware.telephony.messaging` + `config_sms_capable`, without
 `android.hardware.telephony`.
 
+### Clipboard
+
+The clipboard bridge starts when the boot argument
+`androidboot.kernarium.clipboard=1` is present. Releases with the relay's
+init service advertise the `clipboard` boot option. The framework monitor
+(`p0007`) bridges literal text and HTML for the eligible foreground full
+user and uses Android's clipboard propagation rules for profiles.
+
+The relay (`overlay/clipboard/`) pairs system_server with host CID 2 on
+vsock port 5562. The target-files verifier checks the startup condition,
+socket labels and SELinux grants. Rooted guests are outside the protection.
+
 ### Networking
 
 `eth0` is the host SLiRP management NIC (10.0.2.0/24; adb via host forward to

@@ -304,10 +304,18 @@ u:r:system_app:s0              system         950    300   10000   1000 0       
         self.assertIn("kernarium_sms_listener", runner.VSOCK_TYPES & runner.RUNNING_VSOCK_TYPES)
 
     def test_the_port_inventory(self) -> None:
-        self.assertEqual(runner.port_problems(set(range(5555, 5561))), [])
-        self.assertEqual(runner.port_problems(set(range(5555, 5561)) | {5599}),
-                         ["vsock port 5599 answered and is not one of the guest's"])
-        self.assertEqual(runner.port_problems(set(range(5555, 5560))), ["vsock port 5560 did not answer"])
+        usual = set(range(5555, 5561))
+        clipboard = usual | {5562}
+        self.assertEqual(runner.port_problems(usual, False), [])
+        self.assertEqual(runner.port_problems(clipboard, True), [])
+        self.assertEqual(runner.port_problems(usual, True), ["vsock port 5562 did not answer"])
+        self.assertEqual(runner.port_problems(clipboard, False),
+                         ["vsock port 5562 answered and is not one of the guest's"])
+        for listening, enabled in ((usual, False), (clipboard, True)):
+            self.assertEqual(runner.port_problems(listening | {5563}, enabled),
+                             ["vsock port 5563 answered and is not one of the guest's"])
+            self.assertEqual(runner.port_problems(listening - {5560}, enabled),
+                             ["vsock port 5560 did not answer"])
 
     def test_adb_server_replies(self) -> None:
         self.assertEqual(runner.smart_request("host:transport:x"), b"0010host:transport:x")
@@ -1757,6 +1765,37 @@ class OnDemandTests(unittest.TestCase):
                                                   side_effect=AssertionError("the sweep ran")))
             runner.row_g6(run)
         self.assertTrue(any("port sweep is not shown" in note for note in run.notes), run.notes)
+
+    def test_g6_gets_the_clipboard_expectation_from_the_swept_guest(self) -> None:
+        class Guest6(SimulatedGuest):
+            def probe_call(self, call: str, seconds: float = 0) -> str:
+                return "vm: refused"
+
+        usual = set(range(5555, 5561))
+        for setting, listens, problem in (
+            ("1", True, None), ("0", False, None), ("", False, None),
+            ("1", False, "vsock port 5562 did not answer"),
+            ("0", True, "vsock port 5562 answered"),
+        ):
+            with self.subTest(setting=setting, listens=listens):
+                simulation = Simulation()
+                simulation.property_output = {
+                    "test -x /apex/com.android.virt/bin/vm": "", "pidof crosvm": "",
+                    "pm list packages": "", "getprop ro.boot.kernarium.clipboard": setting + "\n",
+                }
+                guest = Guest6(simulation)
+                run = runner.Run(SimpleNamespace(variant="messaging", adbd_vsock_forward=True), guest, {})
+                answering = usual | ({5562} if listens else set())
+                with contextlib.ExitStack() as stack:
+                    stack.enter_context(mock.patch.object(runner, "VSOCK_PORTS", range(5555, 5564)))
+                    stack.enter_context(mock.patch.object(runner, "open_vsock_through_adbd",
+                        side_effect=lambda serial, port: "OKAY" if port in answering else "FAIL"))
+                    stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+                    if problem:
+                        with self.assertRaisesRegex(runner.Failure, problem):
+                            runner.row_g6(run)
+                    else:
+                        runner.row_g6(run)
 
     def test_g5_reports_the_session_and_the_holder(self) -> None:
         simulation = Simulation()
