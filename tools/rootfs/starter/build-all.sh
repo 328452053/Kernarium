@@ -7,8 +7,8 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-BUILDROOT_VERSION=2026.05.3
-BUILDROOT_SHA256=f43f1627082a45848f73083b3b8d59f32bb4c77a449a8ead8a2a1f91849dea00
+BUILDROOT_VERSION=2026.11
+BUILDROOT_SHA256=55ca95e9c864403ebd87e346110a68d8c079644e9922cd886872674e4797d616
 BUSYBOX_VERSION=1.38.0
 BUSYBOX_SHA256=34f9ea6ff8636f2c9241153b9114eefa9e65674a45318ae1ef95bb5f31c53bb2
 ALPINE_VERSION=3.24.2
@@ -199,8 +199,13 @@ download_checked()
 		curl -fL --retry 3 --output "$partial" "$url"
 		mv -- "$partial" "$destination"
 	fi
-	actual=$(sha256sum "$destination" | awk '{print $1}')
-	[ "$actual" = "$expected" ] || fail "checksum mismatch for $destination"
+	verify_download "$destination" "$expected"
+}
+
+verify_download()
+{
+	actual=$(sha256sum "$1" | awk '{print $1}')
+	[ "$actual" = "$2" ] || fail "checksum mismatch for $1"
 }
 
 artifact_path()
@@ -210,22 +215,29 @@ artifact_path()
 	printf '%s\n' "$path"
 }
 
-prepare_busybox_config()
+prepare_buildroot()
 {
 	buildroot_archive=$sources_dir/buildroot-$BUILDROOT_VERSION.tar.xz
-	busybox_archive=$sources_dir/busybox-$BUSYBOX_VERSION.tar.bz2
 	download_checked \
 		"https://buildroot.org/downloads/buildroot-$BUILDROOT_VERSION.tar.xz" \
 		"$BUILDROOT_SHA256" "$buildroot_archive"
-	download_checked \
-		"https://www.busybox.net/downloads/busybox-$BUSYBOX_VERSION.tar.bz2" \
-		"$BUSYBOX_SHA256" "$busybox_archive"
 	buildroot_source=$sources_dir/buildroot-$BUILDROOT_VERSION
-	busybox_source=$sources_dir/busybox-$BUSYBOX_VERSION
 	[ -d "$buildroot_source" ] || tar -C "$sources_dir" -xf "$buildroot_archive"
+	busybox_config=$builds_dir/busybox-minimal.config
+}
+
+prepare_busybox_config()
+{
+	busybox_archive=$sources_dir/downloads/busybox/busybox-$BUSYBOX_VERSION.tar.bz2
+	if [ ! -f "$busybox_archive" ]; then
+		make -C "$buildroot_source" O="$buildroot_output" \
+			BR2_DL_DIR="$sources_dir/downloads" busybox-source
+	fi
+	[ -f "$busybox_archive" ] || fail "Buildroot did not download BusyBox $BUSYBOX_VERSION"
+	verify_download "$busybox_archive" "$BUSYBOX_SHA256"
+	busybox_source=$sources_dir/busybox-$BUSYBOX_VERSION
 	[ -d "$busybox_source" ] || tar -C "$sources_dir" -xf "$busybox_archive"
 
-	busybox_config=$builds_dir/busybox-minimal.config
 	busybox_log=$builds_dir/busybox-allnoconfig.log
 	make -s -C "$busybox_source" allnoconfig > "$busybox_log"
 	while IFS= read -r symbol; do
@@ -286,6 +298,7 @@ BR2_ARM64_PAGE_SIZE_16K=y' ;;
 	make -C "$buildroot_source" O="$buildroot_output" \
 		BR2_DL_DIR="$sources_dir/downloads" \
 		BR2_DEFCONFIG="$generated_defconfig" defconfig
+	prepare_busybox_config
 	make -C "$buildroot_source" O="$buildroot_output" \
 		BR2_DL_DIR="$sources_dir/downloads" -j"$jobs"
 
@@ -767,7 +780,7 @@ build_debian_minimal_armhf()
 }
 
 if wants boot-base-aarch64 || wants boot-base-x86_64; then
-	prepare_busybox_config
+	prepare_buildroot
 fi
 if wants boot-base-aarch64; then
 	build_boot_base aarch64
