@@ -16,12 +16,17 @@ struct PortForwardingRow: View {
             HStack(spacing: 12) {
                 IconTile(symbol: "arrow.left.arrow.right")
                 VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 8) {
-                        Text(PortForwardingWords.title)
-                            .foregroundStyle(Color.primary)
-                            .layoutPriority(1)
-                        Spacer(minLength: 0)
-                        valueText(summary.value)
+                    // The value sits beside the title, or, when it does not fit there whole, under it.
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) {
+                            title
+                            Spacer(minLength: 0)
+                            valueText(summary.value, singleLine: true)
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            title
+                            valueText(summary.value, singleLine: false)
+                        }
                     }
                     if let audience = summary.audience { audienceLine(audience) }
                 }
@@ -32,15 +37,21 @@ struct PortForwardingRow: View {
             }
         }
         .accessibilityIdentifier("settings-port-forwarding")
+        .task { model.portForwardingEntryAppeared() }
     }
 
-    private func valueText(_ value: PortForwardSummary.Value) -> some View {
+    private var title: some View {
+        Text(PortForwardingWords.title)
+            .foregroundStyle(Color.primary)
+    }
+
+    private func valueText(_ value: PortForwardSummary.Value, singleLine: Bool) -> some View {
         var isRed = false
         if case .notWorking = value { isRed = true }
         return Text(PortForwardWords.value(value))
             .font(.subheadline)
             .foregroundStyle(isRed ? Color.red : Color(.secondaryLabel))
-            .lineLimit(1)
+            .lineLimit(singleLine ? 1 : nil)
     }
 
     @ViewBuilder
@@ -52,11 +63,11 @@ struct PortForwardingRow: View {
                 Text("\(count) open to other devices")
             }
             .font(.subheadline)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(Color(.secondaryLabel))
         case .thisDeviceOnly:
             Text("This device only")
                 .font(.subheadline)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color(.secondaryLabel))
         }
     }
 }
@@ -91,7 +102,7 @@ struct PortForwardingPage: View {
         .sheet(isPresented: $adding) { PortForwardAddSheet() }
         .navigationDestination(item: $opened) { id in PortForwardPage(id: id) }
         .task {
-            model.refreshPortForwarding()
+            model.portForwardingPageAppeared()
             // A launch argument of the preview opens a page or the sheet directly, once.
             let preset = model.sessionPreset
             guard !presetApplied, preset.portForwardAdd || preset.portForwardOpen != nil else { return }
@@ -185,10 +196,11 @@ private struct PortForwardList: View {
             }
             .disabled(busy)
         }
-        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+        .swipeActions(edge: .trailing, allowsFullSwipe: !busy) {
             Button("Delete", systemImage: "trash", role: .destructive) {
                 Task { await model.deletePortForward(forward.id) }
             }
+            .disabled(busy)
             Button(
                 forward.on ? PortForwardingWords.turnOff : String(localized: "Turn On"),
                 systemImage: forward.on ? "pause.circle" : "play.circle"
@@ -196,6 +208,7 @@ private struct PortForwardList: View {
                 Task { await model.setPortForward(forward.id, on: !forward.on) }
             }
             .tint(.gray)
+            .disabled(!allOn || busy)
         }
     }
 
@@ -353,6 +366,7 @@ struct PortForwardAddSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel", systemImage: "xmark") { dismiss() }
+                        .disabled(busy)
                         .accessibilityIdentifier("portForwardAdd-cancel")
                 }
                 ToolbarItem(placement: .confirmationAction) {
@@ -363,6 +377,8 @@ struct PortForwardAddSheet: View {
             }
             .onChange(of: draft) { problem = nil }
         }
+        // An Add that is out creates its forward whether the sheet is still there or not.
+        .interactiveDismissDisabled(busy)
     }
 
     private func add() {

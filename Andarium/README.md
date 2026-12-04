@@ -446,18 +446,12 @@ authorized via `android_adb_public_key`.
   fresh vsock streams while foregrounded; guest `adbd` handles authentication.
 - **Port forwarding.** Settings > Developer > Port forwarding keeps up to 16
   forwards from a TCP, UDP or TCP and UDP port on this device to a port in
-  Android, each optionally open to other devices (`PortForward`; the guest
-  record's `portForwards` and the switch for all, `portForwardingOn`, which
-  reads off when only the forwards are stored). The runtime that carries it
-  supplies `RuntimeDriver.portForwarding` (`PortForwardingSource`); without it
-  Settings has no entry. `AppModel+PortForwarding` saves only what the runtime
-  reports applied, hands it the list at each start, asks it to check its
-  listeners at every activation, and reads the Wi-Fi address again at each path
-  report. A forward's page applies its draft through the checkmark; its
-  switches act at once; a change that restarts a served forward ends its open
-  connections. UDP replies to other devices need Local Network, and the page
-  says so when iOS refuses them. The Simulator preview plays the runtime with
-  `ScriptedPortForwarding`.
+  Android, each optionally open to other devices. The guest record's
+  `portForwards` and `portForwardingOn` (the switch for all) hold them, and
+  `AppModel+PortForwarding` saves only what the runtime reports applied. A
+  runtime carries the feature by supplying `RuntimeDriver.portForwarding`
+  (`PortForwardingSource`); without it Settings has no entry. UDP replies to
+  other devices need Local Network.
 - **Privacy.** Required-reason APIs added by these operations are DiskSpace
   (`E174.1`) and FileTimestamp (`3B52.1` on import, `C617.1` on export).
 

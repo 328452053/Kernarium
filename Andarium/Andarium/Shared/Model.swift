@@ -2615,10 +2615,12 @@ final class AppModel {
     /// probe session plays in place of the runtime's (`ScriptedAndroidApps`).
     @ObservationIgnored
     var scriptedAndroidApps: (any AndroidAppsSource)?
+    #if DEBUG || ANDARIUM_PREVIEW
     /// The port forwarding a preview or a UI test's probe session plays in
-    /// place of the runtime's (`ScriptedPortForwarding`).
+    /// place of the runtime's (`ScriptedPortForwarding`); not in a Release app.
     @ObservationIgnored
     var scriptedPortForwarding: ScriptedPortForwarding?
+    #endif
     /// The runtime's check at the latest return to the front, which a test waits for.
     @ObservationIgnored
     var portForwardingCheck: Task<Void, Never>?

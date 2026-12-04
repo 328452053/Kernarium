@@ -347,6 +347,59 @@ struct PortForwardingModelTests {
         #expect(source.checks == 0 && source.requests.isEmpty && driver.savedGuest == nil)
     }
 
+    // MARK: The Settings row, the list and a page appearing
+
+    /// Records the order of the reads and the check, and settles a failed
+    /// forward when it is asked to check.
+    @MainActor private final class Sequencing: PortForwardingSource {
+        var events: [String] = []
+        var states: [UUID: PortForwardState] = [:]
+        var afterCheck: [UUID: PortForwardState] = [:]
+        func setPortForwards(_ forwards: [PortForward], on: Bool) {}
+        func portForwardStates() -> [UUID: PortForwardState] {
+            events.append("read")
+            return states
+        }
+        func requestPortForward(_ request: PortForwardRequest) async -> PortForwardOutcome { .applied }
+        func checkPortForwards() async {
+            events.append("check")
+            states = afterCheck
+        }
+    }
+
+    @Test func theListOrAPageAppearingChecksAndThenReadsAgainWhatTheCheckSettled() async throws {
+        let (model, driver, _) = running()
+        let source = Sequencing()
+        source.states = [web.id: .failed(.inUse(.tcp))]
+        source.afterCheck = [web.id: .listening]
+        model.scriptedPortForwarding = nil
+        driver.portForwarding = source
+        model.portForwardingPageAppeared()
+        #expect(model.portForwardStatus(web).failure == .inUse(.tcp), "what the runtime says now is shown at once")
+        await model.portForwardingCheck?.value
+        #expect(source.events == ["read", "check", "read"], "the check is sent, and the states read after it")
+        #expect(model.portForwardStatus(web).state == .listening, "the retry's result is what the page shows")
+    }
+
+    @Test func aPageAppearingWithoutARunReadsAndSendsNoCheck() async throws {
+        let (model, _, source) = running(phase: .home)
+        model.portForwardingPageAppeared()
+        await model.portForwardingCheck?.value
+        #expect(source.checks == 0, "Home has no run to check")
+        #expect(model.portForwardStatus(web).state == .listening, "the states are still read")
+    }
+
+    @Test func theSettingsRowReadsTheStatesWhenItAppearsAndSendsNoCheck() async throws {
+        let (model, _, source) = running()
+        model.refreshPortForwarding()
+        #expect(model.portForwardingSummary.value == .on(2))
+        source.busyPorts[2222] = .tcp
+        #expect(model.portForwardingSummary.value == .on(2), "nothing polls the runtime")
+        model.portForwardingEntryAppeared()
+        #expect(model.portForwardingSummary.value == .notWorking(1), "the row reads again when it appears")
+        #expect(source.checks == 0, "Settings only reads")
+    }
+
     // MARK: The Wi-Fi address
 
     @Test func theAddressFollowsEveryPathReportAndEveryReturn() async throws {

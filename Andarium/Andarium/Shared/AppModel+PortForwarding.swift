@@ -11,7 +11,9 @@ import Foundation
 extension AppModel {
     /// Where the requests go: the runtime, or the source a preview or a test plays.
     var portForwardingSource: (any PortForwardingSource)? {
+        #if DEBUG || ANDARIUM_PREVIEW
         if let scriptedPortForwarding { return scriptedPortForwarding }
+        #endif
         return driver?.portForwarding
     }
 
@@ -46,9 +48,9 @@ extension AppModel {
     // MARK: Reading
 
     /// Reads what each forward is doing and this device's Wi-Fi address. The
-    /// runtime is not polled: the list and the page read when they appear, and
-    /// the model after every request, at every return to the front and at each
-    /// boot.
+    /// runtime is not polled: the Settings row, the list and the page read when
+    /// they appear, and the model after every request, at every return to the
+    /// front and at each boot.
     func refreshPortForwarding() {
         guard let source = portForwardingSource else { return }
         let state = session.portForwarding
@@ -59,7 +61,11 @@ extension AppModel {
 
     /// The Wi-Fi address, read again: at every path report, appearance and return.
     func refreshPortForwardingAddress() {
+        #if DEBUG || ANDARIUM_PREVIEW
         let address = scriptedPortForwarding.map(\.wifiAddress) ?? driver?.localNetworkAddress()
+        #else
+        let address = driver?.localNetworkAddress()
+        #endif
         let state = session.portForwarding
         if state.wifiAddress != address { state.wifiAddress = address }
     }
@@ -82,6 +88,23 @@ extension AppModel {
     /// listeners and connections, one request at every return whatever the
     /// guest holds, and the states are read after it.
     func portForwardingBecameActive() {
+        sendPortForwardingCheck()
+    }
+
+    /// The list or a forward's page appeared: the states are shown as they are,
+    /// and the runtime is asked to check, which tries a forward that is on and
+    /// does not listen again, before they are read once more.
+    func portForwardingPageAppeared() {
+        refreshPortForwarding()
+        sendPortForwardingCheck()
+    }
+
+    /// The Settings row appeared: it reads the states again; Settings only reads.
+    func portForwardingEntryAppeared() {
+        refreshPortForwarding()
+    }
+
+    private func sendPortForwardingCheck() {
         guard let source = portForwardingSource else { return }
         switch phase {
         case .booting, .running: break

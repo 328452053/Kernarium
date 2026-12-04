@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#if DEBUG || ANDARIUM_PREVIEW
+
 import AndariumCore
 import Foundation
 
@@ -126,3 +128,5 @@ final class ScriptedPortForwarding: PortForwardingSource {
         return .listening
     }
 }
+
+#endif

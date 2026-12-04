@@ -29,10 +29,9 @@ struct PortForwardIssueLabel: View {
     var symbol = "exclamationmark.circle.fill"
 
     var body: some View {
-        Label {
-            Text(text)
-        } icon: {
+        HStack(alignment: .firstTextBaseline, spacing: 4) {
             Image(systemName: symbol).accessibilityHidden(true)
+            Text(text)
         }
         .foregroundStyle(.red)
         .accessibilityElement(children: .combine)
@@ -132,7 +131,7 @@ private struct PortForwardForm: View {
         .onChange(of: draft) { problem = nil }
         .onChange(of: differs, initial: true) { _, pending in state.draftPending = pending }
         .onDisappear { state.draftPending = false }
-        .task { model.refreshPortForwarding() }
+        .task { model.portForwardingPageAppeared() }
     }
 
     // MARK: Status

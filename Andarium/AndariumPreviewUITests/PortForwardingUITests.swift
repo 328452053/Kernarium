@@ -263,7 +263,7 @@ final class PortForwardingUITests: XCTestCase {
         let app = launchList()
         XCTAssertTrue(
             showing("Other devices can connect to forwards with this mark at \(Self.wifi) on Wi-Fi.", in: app).waitForExistence(timeout: 10))
-        XCTAssertTrue(showing("including VPN and Personal Hotspot.", in: app).exists)
+        XCTAssertTrue(showing("including VPN and Personal Hotspot.", in: app).waitForExistence(timeout: 10))
     }
 
     @MainActor
@@ -323,6 +323,18 @@ final class PortForwardingUITests: XCTestCase {
     }
 
     @MainActor
+    func testASwipeCannotTurnAForwardOnOrOffWhileTheSwitchForAllIsOff() {
+        let app = launchList(["-portForwardAllOff", "YES"])
+        let web = app.buttons[Self.webServer]
+        XCTAssertTrue(web.waitForExistence(timeout: 10))
+        web.swipeLeft()
+        let turn = app.buttons["Turn off"]
+        XCTAssertTrue(turn.waitForExistence(timeout: 10), "the swipe offers the forward's own switch")
+        XCTAssertFalse(turn.isEnabled, "the switch for all is off, as in the context menu")
+        XCTAssertTrue(app.buttons["Delete"].isEnabled, "deleting stays possible")
+    }
+
+    @MainActor
     func testTheLimitStopsAdd() {
         let app = launchList(["-portForwardSample", "many"])
         let add = app.buttons["portForwarding-add"]
@@ -333,7 +345,7 @@ final class PortForwardingUITests: XCTestCase {
             swipeListUp(in: app)
             swipes += 1
         }
-        XCTAssertTrue(footer.exists, "the list says why Add is off, under the last forward")
+        XCTAssertTrue(footer.waitForExistence(timeout: 10), "the list says why Add is off, under the last forward")
     }
 
     @MainActor
@@ -390,7 +402,7 @@ final class PortForwardingUITests: XCTestCase {
         let problem = any("portForward-device-port-problem", in: app)
         XCTAssertTrue(problem.waitForExistence(timeout: 10), "a refusal shows under its field")
         XCTAssertTrue(problem.label.contains("TCP port 8090 is already in use on this device."), problem.label)
-        XCTAssertTrue(showing("Not applied. The forward keeps its previous settings.", in: app).exists)
+        XCTAssertTrue(showing("Not applied. The forward keeps its previous settings.", in: app).waitForExistence(timeout: 10))
         XCTAssertTrue(apply.isEnabled, "the draft stays")
         XCTAssertEqual(value(app.textFields["portForward-device-port"]), "8090")
         XCTAssertTrue(reading(any("portForward-address", in: app)).contains("\(Self.wifi):8080"), "the status rows show the stored forward")
@@ -526,7 +538,7 @@ final class PortForwardingUITests: XCTestCase {
     func testOnIsOffWhileTheSwitchForAllIsOff() {
         let app = launchForm(0, ["-portForwardAllOff", "YES"])
         expect(app.switches["portForward-on"], enabled: false)
-        XCTAssertTrue(showing("Port forwarding is off. This forward keeps its own setting.", in: app).exists)
+        XCTAssertTrue(showing("Port forwarding is off. This forward keeps its own setting.", in: app).waitForExistence(timeout: 10))
     }
 
     @MainActor
@@ -535,7 +547,7 @@ final class PortForwardingUITests: XCTestCase {
         let others = app.switches["portForward-other-devices"]
         reveal(others, in: app)
         XCTAssertEqual(value(others), "0")
-        XCTAssertTrue(showing("Only apps on this device can connect.", in: app).exists)
+        XCTAssertTrue(showing("Only apps on this device can connect.", in: app).waitForExistence(timeout: 10))
         XCTAssertTrue(reading(any("portForward-address", in: app)).contains("127.0.0.1:5354"))
         flip(others)
         expect(others, value: "1")
