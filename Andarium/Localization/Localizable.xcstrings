@@ -11228,25 +11228,25 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Enter a phone number or a name of up to %lld characters, including punctuation."
+            "value" : "A phone number, or a name of up to %lld letters A–Z, digits, spaces and common symbols. Some symbols, such as €, count as two."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "電話番号、または半角英数字とスペースで%lld文字以内の名前。"
+            "value" : "電話番号、または半角英数字・記号・スペースで%lld文字以内の名前。€など一部の記号は2文字として数えます。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "电话号码，或不超过%lld个英文字母、数字和空格的名称。"
+            "value" : "电话号码，或由英文字母、数字、空格和英文符号组成、不超过%lld个字符的名称。€等部分符号占两个字符。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "電話號碼，或不超過%lld個英文字母、數字和空格的名稱。"
+            "value" : "電話號碼，或由英文字母、數字、空格和半形符號組成、不超過%lld個字元的名稱。€等部分符號佔兩個字元。"
           }
         }
       }
@@ -11256,25 +11256,25 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Try a shorter name with letters, digits, or common symbols such as a period."
+            "value" : "Shorten the name, or use only letters A–Z, digits, spaces and common symbols."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "名前に使えるのは半角英数字とスペースだけです。"
+            "value" : "名前を短くするか、半角英数字・記号・スペースだけを使ってください。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "名称只能使用英文字母、数字和空格。"
+            "value" : "请缩短名称，或只使用英文字母、数字、空格和英文符号。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "名稱只能使用英文字母、數字和空格。"
+            "value" : "請縮短名稱，或只使用英文字母、數字、空格和半形符號。"
           }
         }
       }
