@@ -14,9 +14,10 @@ than a Swift package, because it depends on prebuilt XCFrameworks under
 `guest-host-core`), which includes the JIT request (`Jit/`: the request,
 answer and status, the call to StikDebug (`StikDebugLive.swift`) with its
 bounded wait, the debugger gate, and the coordinator that prepares the memory
-off the main thread and decides what a start does); the words stay in each
-application. Shared xcconfigs live in `Config/` (`Signing.xcconfig`,
-`Update.xcconfig`).
+off the main thread and decides what a start does). Each application supplies
+its console prefix and engine name. Display text stays in each application.
+The core package also owns the project links and the shared Linux key codes.
+Shared xcconfigs live in `Config/` (`Signing.xcconfig`, `Update.xcconfig`).
 
 ## Update notice
 

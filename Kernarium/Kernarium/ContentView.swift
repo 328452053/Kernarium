@@ -620,13 +620,24 @@ enum FloatingControlMetrics {
     static let spacing: CGFloat = 8
 }
 
-enum GuestSpecialKey: UInt16, CaseIterable, Identifiable {
-    case power = 116
-    case volumeUp = 115
-    case volumeDown = 114
-    case escape = 1
-    case tab = 15
-    case home = 102
+enum GuestSpecialKey: RawRepresentable, CaseIterable, Identifiable {
+    case power, volumeUp, volumeDown, escape, tab, home
+
+    init?(rawValue: UInt16) {
+        guard let key = Self.allCases.first(where: { $0.rawValue == rawValue }) else { return nil }
+        self = key
+    }
+
+    var rawValue: UInt16 {
+        switch self {
+        case .power: LinuxKeyCode.power
+        case .volumeUp: LinuxKeyCode.volumeUp
+        case .volumeDown: LinuxKeyCode.volumeDown
+        case .escape: 1
+        case .tab: 15
+        case .home: 102
+        }
+    }
 
     var id: Self { self }
     var code: UInt16 { rawValue }

@@ -123,7 +123,7 @@ struct SystemSheet: View {
 /// The app, the system it carries and the notices for what is in it. Read-only.
 struct InfoSheet: View {
     /// The project's page on GitHub.
-    static let projectURL = URL(string: "https://github.com/imxieyi/Kernarium")!
+    static let projectURL = ProjectLinks.repository
 
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss

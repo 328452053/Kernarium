@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+import AndariumCore
 import SwiftUI
 
 // Home's JIT status, the last group of the Performance section, with the note
 // beneath it. This file is self-contained: it needs only HomeGroup,
-// RowDivider, SectionNote and InfoSheet.projectURL, and the words in the `JIT`
+// RowDivider, SectionNote, ProjectLinks and the words in the `JIT`
 // table. `JitStatus.State` maps to one `JitStatusLook` (`JitStatus.look`); the
 // control that calls StikDebug is a second row of the group, beside the look
 // and not part of it.
@@ -109,8 +110,7 @@ extension JitStatusLook {
         comment: "The button under JIT is off on Home that opens StikDebug, which then turns JIT on for Andarium. JIT and StikDebug are names and stay as they are.")
 
     /// The JIT page of the project's wiki, opened as the sideloading page is.
-    static let guidePage = "wiki/JIT"
-    static let guideURL = InfoSheet.projectURL.appending(path: guidePage)
+    static let guideURL = ProjectLinks.jitGuide
     static let guideHint = String(
         localized: "Opens the JIT notes on GitHub.", table: "JIT",
         comment: "VoiceOver hint of Home's JIT status while JIT is off: the row opens the project's wiki page about JIT. JIT and GitHub are names.")
