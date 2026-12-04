@@ -323,4 +323,25 @@ final class ClipboardRunTests {
         #expect(host.currentPhase == .live, "H17'")
         await finish(rig, run)
     }
+
+    @Test func theRuntimesPauseControllerReachesTheBridgeAtEveryChangeOfWhetherTheGuestCanBeAsked() async throws {
+        let rig = try rig()
+        let run = Run()
+        try await begin(rig, run)
+        let pause = rig.runtime.pause
+        try #require(pause.guestCanBeAsked, "the run starts with the application in front")
+        // No edge of the application and no keyboard update: only the controller's own value changes.
+        pause.guestDidEnd()
+        #expect(!pause.guestCanBeAsked)
+        #expect(rig.sync.link.pauses.last == true, "the run's bridge follows the runtime's controller")
+        pause.guestDidStart()
+        #expect(pause.guestCanBeAsked)
+        #expect(rig.sync.link.pauses.last == false)
+        await finish(rig, run)
+        let told = rig.sync.link.pauses.count
+        // The end of the run takes the bridge off the controller.
+        pause.guestDidEnd()
+        pause.guestDidStart()
+        #expect(rig.sync.link.pauses.count == told)
+    }
 }

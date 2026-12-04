@@ -171,6 +171,14 @@ final class ClipboardSync: GuestKeyGate, ClipboardPasting {
         bridge.link?.setPaused(paused)
         run { host.setGuestPaused(paused) }
     }
+
+    /// The bridge's deadlines and retry run only while the guest can be asked, and `pause` says when that changes,
+    /// whatever changed it (an edge, the end of the media's grace, a remote Play, a resume finishing). This is the
+    /// one place that follows the value: the first reading is taken now.
+    func follow(_ pause: PauseController) {
+        pause.onGuestCanBeAskedChanged = { [weak self] canBeAsked in self?.setGuestPaused(!canBeAsked) }
+        setGuestPaused(!pause.guestCanBeAsked)
+    }
     func willResignActive() { run { host.willResignActive() } }
     func didBecomeActive() { run { host.didBecomeActive() } }
 

@@ -1839,7 +1839,6 @@ final class LiveRuntime: RuntimeDriver {
     /// display's keys and pointer reach them while the application is in front
     /// and the guest is not held still.
     private func updateKeyboardMouse() {
-        clipboard?.setGuestPaused(!pause.guestCanBeAsked)
         keyboardMouse.update(
             running: runActive && inputRunReady, foreground: active && !holdsGuestStill,
             overlaid: !(model?.guestHasKeys ?? true))
@@ -1960,7 +1959,7 @@ final class LiveRuntime: RuntimeDriver {
         sync.pasteConfirmed = { [weak model] in model?.clipboardPasteSent() }
         // H0a, before Android boots.
         sync.guestWillStart()
-        sync.setGuestPaused(!pause.guestCanBeAsked)
+        sync.follow(pause)
         // The run starts with the application in front and the display holding the keys, which no edge will say again.
         if active { sync.didBecomeActive() }
         sync.gateResponderChanged(view?.isFirstResponder == true)
@@ -1975,6 +1974,7 @@ final class LiveRuntime: RuntimeDriver {
         sync.pasteConfirmed = nil
         model?.endClipboardNotice()
         // H5, and the keys the bridge held are let go before the gate leaves.
+        pause.onGuestCanBeAskedChanged = nil
         sync.guestDidStop()
         keyboardMouse.input.gate = nil
         model?.clipboardPaste = nil
@@ -2412,14 +2412,12 @@ final class LiveRuntime: RuntimeDriver {
                 $0.motion.stop()
                 $0.updateGuestRotation()
                 $0.pause.willResignActive()
-                $0.clipboard?.setGuestPaused(!$0.pause.guestCanBeAsked)
             }),
             (UIApplication.didEnterBackgroundNotification, {
                 // The output's state as it is now, which the edge decides by.
                 $0.media.audio?.sync()
                 $0.stylus?.release()
                 $0.pause.didEnterBackground()
-                $0.clipboard?.setGuestPaused(!$0.pause.guestCanBeAsked)
                 $0.holdStartClock()
                 $0.updateSpaceWatch()
             }),
