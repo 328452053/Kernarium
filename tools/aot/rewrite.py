@@ -654,7 +654,7 @@ def i8mm_entry_predecessors(elf: elf64.Elf, native: set[int],
     for index, (word,) in enumerate(words):
         if word & 0x7c000000 == 0x14000000:
             displacement = sext(word & 0x3ffffff, 26)
-        elif (word & 0xff000010 == 0x54000000 or
+        elif (word & 0xff000000 == 0x54000000 or
               word & 0x7e000000 == 0x34000000):
             displacement = sext((word >> 5) & 0x7ffff, 19)
         elif word & 0x7e000000 == 0x36000000:
