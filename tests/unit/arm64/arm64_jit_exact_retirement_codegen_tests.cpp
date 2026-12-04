@@ -270,12 +270,14 @@ void compare_retry_region_uses_native_exclusives() {
   return (word & 0x3fe0'0000U) == 0x0800'0000U && ((word >> 5) & 31U) == 21U;
 }
 /* A word that touches no memory: data processing (immediate or register) or
- * a conditional branch, the only words a run's interval may hold. */
+ * a conditional branch, the only words a run's interval may hold. These are
+ * host words, which never carry B.cond's hint bit: BC.cond is translated as
+ * B.cond, so the strict mask stays. */
 [[nodiscard]] bool register_only_or_branch(std::uint32_t word) {
   const auto group = (word >> 25) & 15U;
   const bool data_processing = group == 8U || group == 9U || group == 5U ||
                                group == 13U;
-  const bool branch = (word & 0xff00'0000U) == 0x5400'0000U ||
+  const bool branch = (word & 0xff00'0010U) == 0x5400'0000U ||
                       (word & 0x7e00'0000U) == 0x3400'0000U ||
                       (word & 0x7e00'0000U) == 0x3600'0000U;
   return data_processing || branch;
@@ -340,7 +342,7 @@ void fused_runs_have_one_interval_in_both_variants() {
     std::vector<std::uint32_t> guest;
     std::uint64_t pc;
   };
-  const std::array<Shape, 4> shapes{{
+  const std::array<Shape, 5> shapes{{
       {{0xc85f'7c23U, // ldxr x3, [x1]
         0xc805'7c23U, // stxr w5, x3, [x1]
         0x35ff'ffe5U},
@@ -362,6 +364,14 @@ void fused_runs_have_one_interval_in_both_variants() {
         0xc81f'7c23U, // stxr wzr, x3, [x1]
         0x35ff'ff9fU},
        0x5b0b'0000U},
+      /* BC.NE, the guest's hinted form of the same exit: the interval holds
+       * the host's plain B.cond. */
+      {{0xc85f'7c23U, // ldxr x3, [x1]
+        0xeb04'007fU, // cmp x3, x4
+        0x5400'0071U, // bc.ne pc + 12
+        0xc805'7c22U, // stxr w5, x2, [x1]
+        0x35ff'ff85U},
+       0x5b1b'0000U},
   }};
   for (const auto &shape : shapes) {
     for (const bool tracked : {false, true}) {
@@ -453,6 +463,9 @@ void runs_that_cannot_be_fused_decline() {
   declines({load, 0x5400'006eU /* b.al */, store, retry}, 0x5b15'0000U);
   declines({load, 0x5400'0041U /* b.ne to the store: pc + 8 */, 0xd280'0027U,
             store, retry}, 0x5b16'0000U);
+  declines({load, 0x5400'007eU /* bc.al */, store, retry}, 0x5b1d'0000U);
+  declines({load, 0x5400'0051U /* bc.ne to the store: pc + 8 */, 0xd280'0027U,
+            store, retry}, 0x5b1e'0000U);
   declines({load, 0x9100'0463U, 0x9100'0463U, 0x9100'0463U, 0x9100'0463U,
             0x9100'0463U, store, retry}, 0x5b17'0000U);
   declines({load, 0x9341'0063U /* a bitfield: not a run word */, store,
