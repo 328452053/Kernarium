@@ -1019,6 +1019,8 @@ class QualificationTest(unittest.TestCase):
                 status, stdout, stderr, arm, check = self.run_main("1", *arguments)
                 self.assertEqual(status, 0, stderr)
                 self.assertIn("host FEAT_I8MM=1", stdout)
+                self.assertEqual(stdout.splitlines().count(
+                    "DotProd counterpart proof skipped on host FEAT_I8MM=1"), 1)
                 self.assertNotIn("qualified candidate", stdout)
                 self.assertEqual(arm.call_count, 2)
                 check.assert_called_once()
@@ -1041,6 +1043,7 @@ class QualificationTest(unittest.TestCase):
             runner.check_options(parser, options)
         status, stdout, stderr, _, _ = self.run_main("0")
         self.assertEqual(status, 0, stderr)
+        self.assertNotIn("DotProd counterpart proof skipped", stdout)
         self.assertNotIn("qualified candidate", stdout)
         status, stdout, stderr, _, check = self.run_main("0", *self.ARTIFACT_ARGS, "--qualify")
         self.assertEqual(status, 0, stderr)

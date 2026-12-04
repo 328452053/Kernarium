@@ -1241,6 +1241,8 @@ def main() -> int:
                 print(f"host FEAT_I8MM={options.hwcap}", flush=True)
                 if options.qualify and options.hwcap:
                     raise Failure("candidate qualification requires host FEAT_I8MM=0")
+                if options.hwcap:
+                    print("DotProd counterpart proof skipped on host FEAT_I8MM=1", flush=True)
             options.candidate = (
                 verify_candidate(options.candidate_artifact, options.framework)
                 if options.candidate_artifact else None)

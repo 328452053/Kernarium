@@ -34,7 +34,8 @@ layout at build time.
 
 Tools: building an artifact, or a generating build (`UML_AOT_IMAGE`), needs a
 Python 3 and an `fsck.erofs` that decodes Zstandard (`UML_AOT_FSCK_EROFS`,
-`--fsck-erofs`), as the Android build produces; wrapping one needs neither. The
+`--fsck-erofs`), as the Android build produces. Wrapping an artifact with
+`UML_AOT_GUEST_RELEASE` also requires `UML_AOT_FSCK_EROFS`. The
 Homebrew `erofs-utils` is built without libzstd and cannot read the release
 (CMake fails the configure step when the tool's `--help` does not list
 `zstd`).
