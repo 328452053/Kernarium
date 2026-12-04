@@ -290,7 +290,8 @@ if(TARGET uml_gpu_service)
 
     # A guest enables the features of a core version newer than the instance it
     # created and sends their commands, so the renderer creates the host instance
-    # at the version the host library supports. A guest that enabled
+    # at the highest version it serves, or the guest's when that is higher, and
+    # the device's version bounds the commands served. A guest that enabled
     # synchronization2 through the Vulkan 1.3 features on a 1.1 instance must
     # have vkQueueSubmit2 answered, not end its context, and what a guest reads
     # of the versions must not depend on the instance it created.
