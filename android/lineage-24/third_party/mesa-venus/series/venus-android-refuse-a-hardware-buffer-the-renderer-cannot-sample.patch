@@ -38,10 +38,10 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  2 files changed, 40 insertions(+)
 
 diff --git a/src/virtio/vulkan/vn_physical_device.c b/src/virtio/vulkan/vn_physical_device.c
-index 4037e52e183a92a5d4adb0ff5d79675acb42997c..010acc79c6131bdf76549eb22ccdf0b70c3f930d 100644
+index 35e542671140616f5e7e3fda55847bff0e16390d..87ea32fd84cd692292bcef5ff7a36f684d0f9d41 100644
 --- a/src/virtio/vulkan/vn_physical_device.c
 +++ b/src/virtio/vulkan/vn_physical_device.c
-@@ -2769,6 +2769,35 @@ vn_get_ahb_image_props(struct vn_physical_device *physical_dev,
+@@ -2812,6 +2812,35 @@ vn_get_ahb_image_props(struct vn_physical_device *physical_dev,
     if (result != VK_SUCCESS)
        return result;
  
@@ -78,10 +78,10 @@ index 4037e52e183a92a5d4adb0ff5d79675acb42997c..010acc79c6131bdf76549eb22ccdf0b7
  
     const struct vk_properties *vk_props = &physical_dev->base.vk.properties;
 diff --git a/src/vulkan/runtime/vk_android.c b/src/vulkan/runtime/vk_android.c
-index 7f8ac1e01156dc0fd16baa74e65783569a534ded..565b6b31db0f6dbd5ead426d64648154cbf998f1 100644
+index 08ba58d8f146bfeff37b6ba26061f64c67631825..bdf56ba7eeaa8e5609f4056e8662d0eb010cf48a 100644
 --- a/src/vulkan/runtime/vk_android.c
 +++ b/src/vulkan/runtime/vk_android.c
-@@ -995,6 +995,17 @@ finish:
+@@ -1172,6 +1172,17 @@ finish:
     p->formatFeatures = format_properties.formatProperties.optimalTilingFeatures;
     p->externalFormat = external_format;
  
