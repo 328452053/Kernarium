@@ -175,7 +175,8 @@ public final class ClipboardHost {
     var helloDeadline: Int64?
     var stateDeadline: Int64?
     var guestPaused = false
-    var pausedSince: Int64?
+    /// The number of the MARK that was out when the pause began, if one was.
+    var pausedMark: UInt64?
     /// The attempt in flight when the pause began, if there was one: its failure is not the guest's to give.
     var attemptSpansPause = false
 
@@ -399,23 +400,24 @@ public final class ClipboardHost {
     /// while the guest runs. At the resume each pending deadline starts again
     /// with its whole time (the guest needs a moment to answer, and one armed
     /// during the pause counts from the resume too), a retry that was waiting
-    /// is made at once, and a MARK sent before the pause whose time ran out
-    /// during it is sent once more. Gesture and sensitive deadlines count wall
-    /// time.
+    /// is made at once, and a MARK that was out when the pause began and whose
+    /// time ran out during it is sent once more. Gesture and sensitive
+    /// deadlines count wall time.
     public func setGuestPaused(_ paused: Bool) {
         guard paused != guestPaused else { return }
         if paused {
             // What ran out before the pause ran out on a guest that could answer.
             runDue()
-            pausedSince = env.now
+            if case .syncing(let outstanding) = phase { pausedMark = outstanding } else { pausedMark = nil }
             // After runDue: a retry that was due at once began its attempt now.
             attemptSpansPause = connecting
-        } else if let since = pausedSince {
+        } else {
             let now = env.now
-            // H15m, resumed: the MARK's wall-clock time passed during the pause.
+            // H15m, resumed: the MARK that was out at the pause is still the one in flight and its wall-clock time
+            // passed. A MARK sent during the pause counts from the resume instead.
             let markRanOut: Bool
-            if case .syncing = phase, let deadline = markDeadline {
-                markRanOut = deadline - Limits.frameWait <= since && now >= deadline
+            if case .syncing(let outstanding) = phase, outstanding == pausedMark, let deadline = markDeadline {
+                markRanOut = now >= deadline
             } else {
                 markRanOut = false
             }
@@ -425,7 +427,7 @@ public final class ClipboardHost {
             if stateDeadline != nil { stateDeadline = now + Limits.frameWait }
             if markDeadline != nil { markDeadline = now + Limits.frameWait }
             if set != nil { set?.recDeadline = now + Limits.reconcile }
-            pausedSince = nil
+            pausedMark = nil
             if markRanOut {
                 trace("H15m retry")
                 mark()
@@ -491,7 +493,7 @@ public final class ClipboardHost {
             helloDeadline = nil
             stateDeadline = nil
             markDeadline = nil
-            pausedSince = nil
+            pausedMark = nil
             guestPaused = false
         }
     }

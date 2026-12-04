@@ -89,6 +89,24 @@ struct ClipboardHostSuspendTests {
         #expect(kit.host.link == .backoff, "two seconds of a running guest, counted from the resume")
     }
 
+    @Test func aMarkSentInTheMillisecondOfTheSuspendIsNotTakenForOneThatWasOutBeforeIt() {
+        // The order, not the clock, says which MARK was out when the pause began: this one came after it.
+        let kit = ClipboardKit()
+        kit.host.willResignActive()
+        kit.host.setGuestPaused(true)
+        kit.guest.holdEchoes = true
+        let sent = marksSent(kit)
+        kit.host.didBecomeActive()
+        kit.rig.pump()
+        #expect(marksSent(kit) == sent + 1)
+        kit.rig.wait(2_000)
+        kit.host.setGuestPaused(false)
+        kit.rig.pump()
+        #expect(marksSent(kit) == sent + 1, "it could not have been answered before the resume: no retry")
+        kit.rig.wait(1_999)
+        #expect(kit.host.link == .open)
+    }
+
     @Test func aGuestThatStopsAnsweringWhileItRunsStillEndsTheConnectionAfterASuspend() {
         let kit = markPending()
         kit.rig.wait(500)
