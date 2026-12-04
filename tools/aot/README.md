@@ -40,7 +40,8 @@ layout at build time.
 
 Tools: building an artifact, or a generating build (`UML_AOT_IMAGE`), needs a
 Python 3 and an `fsck.erofs` that decodes Zstandard (`UML_AOT_FSCK_EROFS`,
-`--fsck-erofs`), as the Android build produces; wrapping one needs neither. The
+`--fsck-erofs`), as the Android build produces. Wrapping an artifact with
+`UML_AOT_GUEST_RELEASE` also requires `UML_AOT_FSCK_EROFS`. The
 Homebrew `erofs-utils` is built without libzstd and cannot read the release
 (CMake fails the configure step when the tool's `--help` does not list
 `zstd`).
@@ -48,6 +49,11 @@ Homebrew `erofs-utils` is built without libzstd and cannot read the release
 Entry points are `ctest -R '^arm64-aot-tools$'` for the encoders, decoder and
 assembler, and `ctest -R '^arm64-aot-differential(-jit)?$'` (a configuration with
 `UML_AOT_DIAGNOSTICS=ON`) for gadget and JIT differential execution.
+
+Before acceptance, set `UML_AOT_ARTIFACT` and `UML_AOT_GUEST_RELEASE` and
+require both AOT guest workload rows to report qualification on a host without
+FEAT_I8MM. When a clip or codec changes, use the image diagnostics build on a
+host without FEAT_I8MM to verify that each clip still enters a DotProd counterpart.
 
 Licence: the tool is GPL-2.0-or-later. The libraries it rewrites keep their
 own licences, and each artifact's `licences.json` records the notice every

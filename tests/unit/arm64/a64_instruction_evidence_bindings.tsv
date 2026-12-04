@@ -38,7 +38,7 @@ BASE-0032	Base	AUTIBSPPCR	arm64-base-pauth-lr-data	autibspppcr-n0	dac1941e	-	pau
 BASE-0033	Base	AXFLAG	arm64-base-flag-fixed	BASE-0033 AXFLAG nzcv=0	d500405f	-	flag_m2
 BASE-0034	Base	B	arm64-base-control-direct-branch	B displacement=0	14000000	-	baseline
 BASE-0035	Base	B.cond	arm64-base-control-conditional-branch	BASE-0035 B.cond condition=0 nzcv=0 displacement=0	54000000	-	baseline
-BASE-0036	Base	BC.cond	-	-	54000010	-	hbc
+BASE-0036	Base	BC.cond	arm64-bc-cond	bc.eq .+0 not taken	54000010	-	hbc
 BASE-0037	Base	BFC	arm64-base-bitfield-behavior	BASE-0037 BFC	b37e03e7	-	asmv8p2
 BASE-0038	Base	BFI	arm64-base-bitfield-behavior	BASE-0039 BFM	b3600027	-	baseline
 BASE-0039	Base	BFM	arm64-base-bitfield-behavior	BASE-0039 BFM	33000027	base-bfm-bfxil	baseline

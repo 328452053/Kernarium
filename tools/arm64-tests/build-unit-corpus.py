@@ -1643,6 +1643,8 @@ def metadata(corpus: Corpus, pack: bytes) -> dict[str, bytes]:
            if "exclusive_lifetime" in corpus.meta else {}),
         **({"ordered_inline": corpus.meta["ordered_inline"]}
            if "ordered_inline" in corpus.meta else {}),
+        **({"bc_cond": corpus.meta["bc_cond"]}
+           if "bc_cond" in corpus.meta else {}),
         **({"retired_16k": corpus.meta["retired_16k"]}
            if "retired_16k" in corpus.meta else {}),
         **({"invalid_encoding": corpus.meta["invalid_encoding"]}
@@ -1887,6 +1889,13 @@ def check(options: argparse.Namespace) -> int:
             ordered["sha256"]:
         stale.append(ordered["script"] + " (not the mid-block ordered-access "
                      "records' script)")
+    # And the BC.cond records.
+    conditional = corpus.meta.get("bc_cond")
+    if conditional is not None and sha256(
+            (REPOSITORY / conditional["script"]).read_bytes()) != \
+            conditional["sha256"]:
+        stale.append(conditional["script"] + " (not the BC.cond records' "
+                     "script)")
     if stale:
         fail("stale corpus files: " + ", ".join(stale))
     # Every inventory entry has a case, or an illegal-instruction case.
