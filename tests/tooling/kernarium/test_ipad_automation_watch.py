@@ -182,9 +182,10 @@ class WatchTestCase(unittest.TestCase):
             watch.stop.set()
         for watch in watches:
             watch.end()
-            self.assertFalse(watch.thread.is_alive(), "fake watch did not stop")
         for launch in launches:
             automation.end_host({"nonce": launch.nonce}, launch.process, 2)
+        self.assertFalse(any(watch.thread.is_alive() for watch in watches),
+                         "fake watch did not stop")
 
     def options(self, *command: str):
         return automation.parse([

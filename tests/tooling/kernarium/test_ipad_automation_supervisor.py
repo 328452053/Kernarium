@@ -234,6 +234,34 @@ class LostConnectionTests(unittest.TestCase):
         self.assertFalse(self.device.alive(pid))
         self.assertFalse(self.device.root.exists())
 
+    def test_census_timeout_still_ends_the_known_supervisor_and_children(self):
+        self.device.scenarios([{"kind": "serve", "child": True}])
+        process, _, _ = self.supervise(named=True)
+        invoked = self.device.invocations()[0]
+        timeout = subprocess.TimeoutExpired(["ps"], 5)
+        with (mock.patch.object(self.device, "live_processes", side_effect=timeout) as census,
+              self.assertRaises(subprocess.TimeoutExpired)):
+            self.device.cleanup()
+        census.assert_called_once()
+        self.assertEqual(process.wait(timeout=10), -signal.SIGKILL)
+        for pid in (invoked["pid"], invoked["child"]):
+            self.device.wait(lambda: not self.device.alive(pid), 10, "fake child exited")
+
+    def test_imported_fixture_denies_the_outer_device_tool(self):
+        outer = self.directory / "outer"
+        outer.mkdir()
+        tool = outer / "devicectl"
+        tool.write_text("#!/bin/sh\nexit 42\n")
+        tool.chmod(0o755)
+        with mock.patch.dict(os.environ, PATH=f"{outer}{os.pathsep}{os.environ['PATH']}"):
+            fixture = FakeDevice()
+        self.addCleanup(fixture.cleanup)
+        result = subprocess.run(["devicectl"], env=fixture.environment,
+                                stdin=subprocess.DEVNULL, timeout=10)
+        self.assertEqual(result.returncode, 125)
+        with self.assertRaisesRegex(AssertionError, "unmocked device tools: devicectl"):
+            fixture.cleanup()
+
     def test_xcodebuild_is_ended_before_it_starts_the_runner_again(self) -> None:
         # Rule: with its log named, the supervisor ends xcodebuild (SIGTERM) as
         # soon as the log reports the connection lost, says so before its own
