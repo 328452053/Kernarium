@@ -31,6 +31,7 @@
 #include "gpu_budget_plan.hpp"
 #include "guest_memory_argument.hpp"
 #include "options.hpp"
+#include "platform/guest_timer_mask.hpp"
 #include "platform/microphone_authorization.hpp"
 #include "restart_loop_guard.hpp"
 #include "sockets/socket_paths.hpp"
@@ -108,6 +109,13 @@ constexpr char host_fault_pc_prefix[] = " at pc=0x";
 constexpr char host_fault_address_prefix[] = " address=0x";
 constexpr std::size_t host_fault_hex_digits = sizeof(std::uintptr_t) * 2U;
 constexpr std::size_t host_fault_message_capacity = 128;
+
+struct AppForward final {
+	std::uint16_t host_port{};
+	std::uint16_t guest_port{};
+	bool operator==(const AppForward &) const = default;
+};
+
 class AppNetwork final {
 public:
 	AppNetwork()
@@ -166,6 +174,28 @@ public:
 #else
 		(void)specification;
 		return -ENOTSUP;
+#endif
+	}
+
+	[[nodiscard]] int app_forward(AppForward forward, std::uint64_t id) noexcept
+	{
+#if UML_APP_HAS_SLIRP
+		const uml_port_forward request{
+			id, forward.host_port, forward.guest_port, UML_PORT_FORWARD_TCP, 1, 0};
+		return uml_slirp_net_change_port_forward(context_, nullptr, &request, nullptr);
+#else
+		(void)forward;
+		(void)id;
+		return -ENOTSUP;
+#endif
+	}
+
+	void app_forward_gate(bool open) noexcept
+	{
+#if UML_APP_HAS_SLIRP
+		(void)uml_slirp_net_set_port_forward_gate(context_, open, 0);
+#else
+		(void)open;
 #endif
 	}
 
@@ -448,6 +478,7 @@ struct PreparedArguments {
 	std::string console_socket;
 	std::string serial_socket;
 	std::vector<std::string> net_forwards;
+	std::vector<AppForward> app_forwards;
 	/* --net-mac=: the hardware address of the guest's network interface, in
 	 * place of the user network's default. */
 	std::optional<std::array<unsigned char, 6>> net_mac;
@@ -492,7 +523,7 @@ struct PreparedArguments {
 				video_encoder, hardware_input, input_script, camera,
 				camera_profile, camera_layout_auto, camera_tier,
 				camera_calibration_directory, console_socket,
-				serial_socket, net_forwards, net_mac,
+				serial_socket, net_forwards, app_forwards, net_mac,
 				vsock_forwards) ==
 			std::tie(other.gpu, other.gpu_budget, other.audio,
 				 other.audio_output, other.audio_input_host,
@@ -502,7 +533,7 @@ struct PreparedArguments {
 				 other.camera_profile, other.camera_layout_auto,
 				 other.camera_tier, other.camera_calibration_directory,
 				 other.console_socket, other.serial_socket,
-				 other.net_forwards, other.net_mac,
+				 other.net_forwards, other.app_forwards, other.net_mac,
 				 other.vsock_forwards);
 	}
 };
@@ -823,6 +854,15 @@ PreparedArguments prepare_host_arguments(
 					"[PROTO:][HOSTADDR:]HOSTPORT-"
 					"[GUESTADDR:]GUESTPORT");
 			prepared.net_forwards.emplace_back(value);
+		} else if (valued("--app-net-forward=")) {
+			const auto dash = value.find('-');
+			AppForward forward{};
+			if (dash == std::string_view::npos ||
+			    !parse_host_integer(value.substr(0, dash), "", forward.host_port) ||
+			    !parse_host_integer(value.substr(dash + 1), "", forward.guest_port) ||
+			    !configuration.normal_android_boot)
+				throw std::invalid_argument("--app-net-forward requires Android and HOSTPORT-GUESTPORT");
+			prepared.app_forwards.push_back(forward);
 		} else if (valued("--net-mac=")) {
 			const auto mac = parse_mac_address(value);
 			if (!mac || (*mac)[0] % 2U != 0U ||
@@ -1281,8 +1321,10 @@ public:
 					specification.c_str());
 				return false;
 			}
-		} else if (!prepared_.net_forwards.empty()) {
-			std::fputs("--net-forward requires the user network\n", stderr);
+		} else if (!prepared_.net_forwards.empty() || !prepared_.app_forwards.empty()) {
+			std::fputs(prepared_.net_forwards.empty() ?
+				"--app-net-forward requires the user network\n" :
+				"--net-forward requires the user network\n", stderr);
 			return false;
 		} else if (prepared_.net_mac) {
 			std::fputs("--net-mac requires the user network\n", stderr);
@@ -1593,9 +1635,46 @@ public:
 private:
 	[[nodiscard]] int enter(const std::vector<const char *> &arguments)
 	{
-		return uml_emulator_run(
+		std::jthread apply_forwards;
+		const bool forwards_eligible = network_ && !prepared_.app_forwards.empty() &&
+			configuration_.normal_android_boot && configuration_.normal_android_boot();
+		if (forwards_eligible) {
+			network_->app_forward_gate(true);
+			if (!app_forwards_requested_) {
+				const uml::platform::ScopedGuestTimerBlock timer_block{
+					"blocking the UML timer around the app forward launcher"};
+				apply_forwards = std::jthread([this](std::stop_token stop) {
+					const auto deadline = std::chrono::steady_clock::now() +
+						std::chrono::minutes{5};
+					while (!stop.stop_requested() && std::chrono::steady_clock::now() < deadline) {
+						if (!uml::emulator::guest_boot_completed(emulator_.get())) {
+							std::this_thread::sleep_for(std::chrono::milliseconds{100});
+							continue;
+						}
+						std::uint64_t id = 0;
+						for (const auto forward : prepared_.app_forwards) {
+							if (stop.stop_requested())
+								return;
+							const int error = network_->app_forward(forward, ++id);
+							if (error != 0)
+								std::fprintf(stderr, "Unable to apply --app-net-forward: errno %d\n", -error);
+						}
+						app_forwards_requested_ = true;
+						return;
+					}
+				});
+			}
+		}
+		const int result = uml_emulator_run(
 			emulator_.get(), static_cast<int>(arguments.size()),
 			arguments.data(), environment_.data());
+		if (apply_forwards.joinable())
+			apply_forwards.request_stop();
+		if (forwards_eligible)
+			network_->app_forward_gate(false);
+		if (apply_forwards.joinable())
+			apply_forwards.join();
+		return result;
 	}
 
 	/* The kernel arguments of the boot after a restart: what the launcher's
@@ -2152,6 +2231,7 @@ private:
 	const bool information_only_;
 	std::vector<const char *> environment_;
 	std::unique_ptr<AppNetwork> network_;
+	bool app_forwards_requested_{};
 	uml_emulator_network_callbacks network_callbacks_{};
 	std::unique_ptr<uml_emulator, decltype(&uml_emulator_destroy)> emulator_{
 		nullptr, uml_emulator_destroy};

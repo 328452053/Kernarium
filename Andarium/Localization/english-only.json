@@ -15,7 +15,12 @@
     { "catalog": "AndariumCore", "key": "%lld vCPUs", "reason": "Japanese counts vCPUs as a number and the unit name, as it counts GiB." },
     { "catalog": "WhatsNew", "key": "JIT", "reason": "A term every language keeps in English." },
     { "catalog": "WhatsNew", "key": "AOT", "reason": "A term every language keeps in English, as JIT." },
-    { "catalog": "WhatsNew", "key": "120 Hz", "reason": "The unit of a display's refresh rate, kept by every language." }
+    { "catalog": "WhatsNew", "key": "120 Hz", "reason": "The unit of a display's refresh rate, kept by every language." },
+    { "catalog": "AndariumCore", "key": "TCP", "reason": "A protocol name every language keeps." },
+    { "catalog": "AndariumCore", "key": "UDP", "reason": "A protocol name every language keeps." },
+    { "catalog": "AndariumCore", "key": "TCP %@ → %@", "reason": "A forward's rule line: the protocol name and two port numbers, which every language keeps." },
+    { "catalog": "AndariumCore", "key": "UDP %@ → %@", "reason": "A forward's rule line: the protocol name and two port numbers, which every language keeps." },
+    { "catalog": "AndariumCore", "key": "TCP+UDP %@ → %@", "reason": "A forward's rule line: the protocol names and two port numbers, which every language keeps." }
   ],
   "required": [
     { "catalog": "Localizable", "key": "Root", "term": "Root", "reason": "The label of the section, which every language keeps as Android's own words for it do." },
