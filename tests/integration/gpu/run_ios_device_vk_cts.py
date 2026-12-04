@@ -504,7 +504,8 @@ def report(
 
 def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Run a Kernarium Vulkan CTS campaign on an iOS device"
+        description="Run a Kernarium Vulkan CTS campaign on an iOS device",
+        allow_abbrev=False,
     )
     parser.add_argument(
         "--device", required=True,
@@ -559,9 +560,16 @@ def main(argv: list[str] | None = None) -> int:
     apply_campaign_profile(options)
     if options.artifact_root.exists():
         fail(f"artifact directory already exists: {options.artifact_root}")
-    options.artifact_root.mkdir(parents=True)
     redact = ios_device.device_redactor(options.device)
-    ios_device_reports.preflight(options, [kernarium.APPLICATION])
+    try:
+        ios_device_reports.preflight(options, [kernarium.APPLICATION])
+    except ios_device_reports.ReportsShort as short:
+        print("run_ios_device_vk_cts.py: "
+              f"{ios_device_reports.refusal_line(short)}", file=sys.stderr)
+        return ios_device_reports.EXIT_REPORTS_SHORT
+    # Created only once the count passed: a refused campaign leaves no
+    # directory, so the same command can be run again.
+    options.artifact_root.mkdir(parents=True)
 
     if options.app is not None:
         app = options.app.resolve()

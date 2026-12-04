@@ -78,7 +78,33 @@ class FakeProcess:
         return 1
 
     def wait(self, timeout: float | None = None) -> int:
-        return 0
+        return self.status
+
+    status = 0
+
+    def ending(self, status: int) -> "FakeProcess":
+        self.status = status
+        return self
+
+
+class ExitedProcess(FakeProcess):
+    """A process that ended with `status`."""
+
+    def __init__(self, status: int, calls: list, command: list[str],
+                 **keywords) -> None:
+        super().__init__(calls, command, **keywords)
+        self.status = self.returncode = status
+
+    def poll(self) -> int:
+        return self.status
+
+
+def short_store() -> Exception:
+    """What the report count raises for a store short of free slots."""
+    reports = automation.ios_device_reports
+    return reports.ReportsShort(
+        "the device's report store is short of 5 free slots (JetsamEvent 2 free)",
+        reports.ReportSlots({}, {}))
 
 
 class SchemeTests(unittest.TestCase):
@@ -196,7 +222,8 @@ class StartAndSuperviseTests(unittest.TestCase):
         path.write_bytes(plistlib.dumps(plan))
         return path
 
-    def start(self, *extra: str) -> tuple[int, str, list]:
+    def start(self, *extra: str, preflight=mock.DEFAULT,
+              supervisor_status: int | None = None) -> tuple[int, str, list]:
         calls: list = []
         errors = io.StringIO()
         real = automation.subprocess.Popen
@@ -204,12 +231,15 @@ class StartAndSuperviseTests(unittest.TestCase):
         def popen(command, *positional, **keywords):
             # Only the supervisor is a stand-in; `ps` and the like are real.
             if "_supervise" in command:
+                if supervisor_status is not None:
+                    return ExitedProcess(
+                        supervisor_status, calls, command, **keywords)
                 return FakeProcess(calls, command, **keywords)
             return real(command, *positional, **keywords)
         with mock.patch.object(
             automation.subprocess, "Popen", popen,
         ), mock.patch.object(
-            automation.ios_device_reports, "preflight"
+            automation.ios_device_reports, "preflight", preflight
         ), contextlib.redirect_stderr(errors):
             status = automation.command_start(
                 self.options("start", "--wait", "1", *extra))
@@ -304,6 +334,47 @@ class StartAndSuperviseTests(unittest.TestCase):
         self.assertIn("still short of 5 free slots", errors.getvalue())
         self.assertFalse((self.state / DEVICE / "host.json").exists())
 
+    def test_start_ends_with_the_short_status_and_the_same_start_reaches_the_count_again(
+        self
+    ) -> None:
+        # A store short of free slots, with nothing moved, is no failure: it
+        # has a status of its own, printed with the refusal, and it leaves no
+        # host record behind, so the same command is run again as it was.
+        self.run_file(format_two(target()))
+        counts: list[int] = []
+
+        def count(*arguments, **keywords):
+            counts.append(1)
+            if len(counts) == 1:
+                raise short_store()
+
+        status, errors, calls = self.start(preflight=count)
+        self.assertEqual(status, automation.ios_device_reports.EXIT_REPORTS_SHORT)
+        self.assertEqual(calls, [], "no supervisor and no xcodebuild may start")
+        self.assertIn("short of 5 free slots", errors)
+        self.assertIn("(exit status 10)", errors)
+        self.assertFalse((self.state / DEVICE / "host.json").exists())
+        _, _, calls = self.start(preflight=count)
+        self.assertEqual(len(counts), 2, "the same start reaches the count again")
+        self.assertEqual(len(calls), 1, "and then starts the supervisor")
+
+    def test_start_ends_with_the_short_status_when_its_supervisor_refused(self) -> None:
+        # The supervisor counts again where xcodebuild starts; its refusal
+        # is its own exit status, and `start` hands it on.
+        self.run_file(format_two(target()))
+        status, errors, calls = self.start(
+            supervisor_status=automation.ios_device_reports.EXIT_REPORTS_SHORT)
+        self.assertEqual(status, automation.ios_device_reports.EXIT_REPORTS_SHORT)
+        self.assertEqual(len(calls), 1)
+        self.assertIn("started nothing", errors)
+        self.assertIn("(exit status 10)", errors)
+        # Any other end of the supervisor is the failure it was.
+        for ended in (1, 70):
+            with self.subTest(supervisor_status=ended):
+                status, errors, _ = self.start(supervisor_status=ended)
+                self.assertEqual(status, automation.EXIT_NO_HOST)
+                self.assertNotIn("exit status 10", errors)
+
     def test_the_supervisor_gives_xcodebuild_that_result_bundle(self) -> None:
         status, _, calls, _ = self.supervise(format_two(target()))
         self.assertEqual(status, 0)
@@ -314,7 +385,8 @@ class StartAndSuperviseTests(unittest.TestCase):
             str(self.state / "bundle.xcresult"))
         self.assertEqual(command.count("-resultBundlePath"), 1)
 
-    def supervise(self, plan: dict | None, preflight=mock.DEFAULT):
+    def supervise(self, plan: dict | None, preflight=mock.DEFAULT,
+                  xcodebuild_status: int = 0):
         """`_supervise` as a caller that skipped `start` runs it; returns the
         status, the stderr, the commands started and the preflight mock."""
         path = self.derived / "Host.xctestrun"
@@ -328,7 +400,8 @@ class StartAndSuperviseTests(unittest.TestCase):
             "--nonce", NONCE)
         with mock.patch.object(
             automation.subprocess, "Popen",
-            lambda command, **keywords: FakeProcess(calls, command, **keywords),
+            lambda command, **keywords: FakeProcess(
+                calls, command, **keywords).ending(xcodebuild_status),
         ), mock.patch.object(
             automation.ios_device_reports, "preflight", preflight
         ) as check, contextlib.redirect_stderr(errors), \
@@ -368,6 +441,24 @@ class StartAndSuperviseTests(unittest.TestCase):
         self.assertEqual(status, automation.EXIT_FAILED)
         self.assertEqual(calls, [])
         self.assertIn("still short of 5 free slots", errors)
+
+    def test_a_direct_supervisor_ends_with_the_short_status_when_the_store_is_short(
+        self
+    ) -> None:
+        status, errors, calls, _ = self.supervise(
+            format_two(target()), preflight=mock.Mock(side_effect=short_store()))
+        self.assertEqual(status, automation.ios_device_reports.EXIT_REPORTS_SHORT)
+        self.assertEqual(calls, [])
+        self.assertIn("short of 5 free slots", errors)
+        self.assertIn("(exit status 10)", errors)
+
+    def test_an_xcodebuild_that_exits_with_the_short_status_is_a_failure(self) -> None:
+        # The status is the supervisor's own, said before xcodebuild starts.
+        status, _, calls, _ = self.supervise(
+            format_two(target()),
+            xcodebuild_status=automation.ios_device_reports.EXIT_REPORTS_SHORT)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(status, automation.EXIT_FAILED)
 
     def test_a_direct_supervisor_judges_the_file_it_is_given_now(self) -> None:
         # The file `start` inspected may have changed since.
@@ -436,6 +527,7 @@ class StartingCommandTests(unittest.TestCase):
         self.order: list[str] = []
 
     def run_command(self, *command: str, preflight=None):
+        self.errors = io.StringIO()
         options = automation.parse(
             ["--device", DEVICE, "--state-dir", str(self.state), *command])
 
@@ -450,7 +542,7 @@ class StartingCommandTests(unittest.TestCase):
             automation.ios_device_reports, "preflight",
             preflight or default,
         ), contextlib.redirect_stdout(io.StringIO()), \
-                contextlib.redirect_stderr(io.StringIO()):
+                contextlib.redirect_stderr(self.errors):
             return automation.run_op(options)
 
     def test_launch_and_activate_check_the_selected_application_first(self) -> None:
@@ -486,6 +578,43 @@ class StartingCommandTests(unittest.TestCase):
         self.assertEqual(
             self.run_command("launch", preflight=refuse), automation.EXIT_FAILED)
         self.assertEqual(self.order, [], "nothing was sent to the host")
+
+    def test_a_launch_or_activation_that_finds_the_store_short_ends_with_the_short_status(
+        self
+    ) -> None:
+        def refuse(options, applications, **keywords):
+            raise short_store()
+        for command in ("launch", "activate"):
+            with self.subTest(command=command):
+                self.assertEqual(
+                    self.run_command(command, preflight=refuse),
+                    automation.ios_device_reports.EXIT_REPORTS_SHORT)
+                self.assertEqual(self.order, [], "nothing was sent to the host")
+                self.assertIn("(exit status 10)", self.errors.getvalue())
+
+    def test_an_abbreviated_option_never_selects_a_report_mode(self) -> None:
+        # `--m` would otherwise mean --move-device-reports, which empties the
+        # device's report store: refused by every command that takes the
+        # options, before anything is counted or sent.
+        takes = {"start": (), "launch": (), "activate": (), "watch": (),
+                 "_supervise": ("--xctestrun", "x", "--result-bundle", "y",
+                                "--seconds", "5", "--nonce", NONCE)}
+        for command, required in takes.items():
+            for abbreviation in ("--m", "--move", "--move-device", "--leave",
+                                 "--device-reports-d"):
+                with self.subTest(command=command, option=abbreviation), \
+                        mock.patch.object(
+                            automation.ios_device_reports, "preflight") as count, \
+                        mock.patch.object(automation, "send") as send, \
+                        contextlib.redirect_stderr(io.StringIO()) as errors, \
+                        self.assertRaises(SystemExit) as refused:
+                    automation.main(["--device", DEVICE, "--state-dir",
+                                     str(self.state), command, *required,
+                                     abbreviation])
+                self.assertEqual(refused.exception.code, 2)
+                self.assertIn("unrecognized arguments", errors.getvalue())
+                count.assert_not_called()
+                send.assert_not_called()
 
     def test_the_report_options_are_accepted_by_both(self) -> None:
         for command in ("launch", "activate"):

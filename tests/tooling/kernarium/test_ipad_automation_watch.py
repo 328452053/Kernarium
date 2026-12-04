@@ -796,6 +796,36 @@ class FailureTests(WatchTestCase):
         self.assertEqual(record["state"], automation.START_FAILED)
         self.assertIn("report store", record["detail"])
 
+    def test_a_store_short_of_report_slots_ends_the_watch_at_the_first_refusal(self) -> None:
+        # Rule: a refusal for want of free slots, with nothing moved, is
+        # recorded and ends the watch with its own status. Waiting does not
+        # free a slot, so it is not tried again; the next watch, once the
+        # owner of the device's reports made room, starts fresh.
+        calls = []
+        real = automation.check_report_slots
+
+        def short(options, processes):
+            if options.command == "watch":
+                calls.append(1)
+                raise automation.ios_device_reports.ReportsShort(
+                    "the device's report store is short of 5 free slots "
+                    "(JetsamEvent 2 free)",
+                    automation.ios_device_reports.ReportSlots({}, {}))
+            return real(options, processes)
+        self.patch(automation, "check_report_slots", short)
+        first = self.watch_over_host()
+        watch = self.last_watch
+        self.device.control(first, "die")
+        self.assertEqual(watch.join(),
+                         automation.ios_device_reports.EXIT_REPORTS_SHORT)
+        self.assertEqual(len(calls), 1)
+        self.invoked(1)
+        record = self.record()
+        self.assertEqual(record["state"], automation.REPORTS_SHORT)
+        self.assertIn("short of 5 free slots", record["detail"])
+        self.assertIn("(exit status 10)", record["detail"])
+        self.assertIsNone(automation.ApprovalLatch(self.options("status")).read())
+
     def test_no_built_host_ends_the_watch_at_once(self) -> None:
         # Rule: a failure that trying again cannot change is not retried.
         first = self.watch_over_host()
@@ -2262,6 +2292,62 @@ class VerdictBoundaryTests(unittest.TestCase):
         self.assertEqual((result, started.call_count), (0, 1))
         self.assertLess(self.clock.monotonic() - began, automation.WATCH_END_WAIT / 2)
         self.assertEqual(self.watch.record.data["state"], automation.STOPPED)
+
+    def replaced(self, **launching):
+        """What `replace` says of the host that stopped, and the launches it
+        made, with a start that `launching` shapes."""
+        with mock.patch.object(self.watch, "end_all", return_value=automation.ENDED), \
+                mock.patch.object(automation, "launch_host", **launching) as started, \
+                mock.patch.object(self.watch, "await_device", lambda detail: None):
+            return self.watch.replace(self.reason), started
+
+    def test_a_store_short_at_a_replacement_ends_the_watch_and_is_not_retried(self) -> None:
+        # Rule: nothing was started or moved, and the store does not change by
+        # waiting. The watch records it and ends with the status every tool
+        # gives that refusal, as it does for a state that needs a person; it
+        # does not make the bounded attempts a missing device gets.
+        refusal = automation.LaunchRefused("the store is short", reports_short=True)
+        result, started = self.replaced(side_effect=refusal)
+        self.assertEqual(result, automation.ios_device_reports.EXIT_REPORTS_SHORT)
+        self.assertEqual(started.call_count, 1)
+        self.assertEqual(self.watch.record.data["state"], automation.REPORTS_SHORT)
+        self.assertIn("the store is short", self.watch.record.data["detail"])
+        self.assertIn("(exit status 10)", self.watch.record.data["detail"])
+        # The status is not one the watch already ends with for something else.
+        taken = {automation.EXIT_FAILED, automation.EXIT_NO_HOST,
+                 automation.EXIT_NEEDS_APPROVAL, automation.EXIT_WATCH_GAVE_UP,
+                 automation.EXIT_WATCH_LOCKED, automation.EXIT_WATCH_CANNOT_OBSERVE,
+                 automation.EXIT_WATCH_REMAINDER, automation.EXIT_WATCH_STUCK}
+        self.assertNotIn(result, taken)
+
+    def test_a_supervisor_that_refused_for_want_of_slots_ends_the_watch_the_same_way(
+        self
+    ) -> None:
+        launch = automation.Launch(mock.Mock(), self.log, "new-launch")
+        with mock.patch.object(self.watch, "end_all", return_value=automation.ENDED), \
+                mock.patch.object(automation, "launch_host", return_value=launch) as started, \
+                mock.patch.object(self.watch, "await_launch", return_value=(
+                    "reports", "refused (exit status 10)")):
+            result = self.watch.replace(self.reason)
+        self.assertEqual(result, automation.ios_device_reports.EXIT_REPORTS_SHORT)
+        self.assertEqual(started.call_count, 1)
+        self.assertEqual(self.watch.record.data["state"], automation.REPORTS_SHORT)
+
+    def test_finish_tells_a_supervisor_that_refused_for_want_of_slots_apart(self) -> None:
+        log = Path(self.tmp.name) / "launch.log"
+        log.write_text("the supervisor said it\n")
+        for status, kind in ((automation.ios_device_reports.EXIT_REPORTS_SHORT, "reports"),
+                             (1, "failed"), (70, "failed")):
+            with self.subTest(status=status):
+                launch = automation.Launch(
+                    mock.Mock(returncode=status), log, "new-launch")
+                with mock.patch.object(automation, "end_host",
+                                       return_value=automation.ENDED), \
+                        mock.patch.object(automation, "host_state",
+                                          return_value=dict(self.state)):
+                    outcome = self.watch.finish(
+                        launch, automation.LogScan(log), "exited")
+                self.assertEqual(outcome[0], kind)
 
     def finished(self, lines, unreadable=False, device_answers=True):
         """What `finish` says of a launch whose xcodebuild exited, with a log of

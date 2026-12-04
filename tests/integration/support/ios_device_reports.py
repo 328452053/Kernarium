@@ -51,8 +51,10 @@ exactly that many reports of several kinds and none above it, and its newest
                                          --move-device-reports]
 
 checks a device on its own. Its exit status is 0 when every kind has its free
-slots after any move, 3 when a kind is short (without ``--move-device-reports``
-nothing is moved, so the state is reported as found), and 1 on a failure.
+slots after any move, ``EXIT_REPORTS_SHORT`` when a kind is short and nothing
+was moved, and 1 on a failure. Every tool that calls ``preflight`` ends with
+``EXIT_REPORTS_SHORT`` and says so in its refusal line when that refusal is
+what stopped it.
 """
 
 from __future__ import annotations
@@ -82,6 +84,10 @@ REPOSITORY = pathlib.Path(__file__).resolve().parents[3]
 REPORT_CAP = 25
 # A run starts only with this many free slots in each kind it needs.
 FREE_SLOTS = 5
+# The exit status of every tool that refuses to run, or reports, because a kind
+# is short of free slots and nothing was moved. It is not 1 (a failure), 2
+# (argparse), 3-9 (ipad-automation.py's own), or a signal's.
+EXIT_REPORTS_SHORT = 10
 JETSAM = "JetsamEvent"
 CRASH_LOG_DOMAIN = "systemCrashLogs"
 MOVE_TOOL = "idevicecrashreport"
@@ -681,13 +687,15 @@ def ensure_report_slots(
     if not move:
         slots.refused = True
         emit(summary_line(slots))
+        free = ", ".join(
+            f"{label(name)} {max(REPORT_CAP - slots.before[name], 0)} free"
+            for name in slots.short)
         raise ReportsShort(
             f"the device's report store is short of {FREE_SLOTS} free slots "
-            "for " + ", ".join(label(name) for name in slots.short)
-            + ": a process kill during the run would leave no report, and "
-            "nothing was moved; --leave-device-reports runs with the store "
-            "as it is, and --move-device-reports empties it first with "
-            f"{MOVE_TOOL}", slots)
+            f"({free}): a report past a kind's free slots is dropped, so a "
+            "process kill during the run may leave none; nothing was moved. "
+            "--leave-device-reports runs with the store as it is, and "
+            f"--move-device-reports empties it first with {MOVE_TOOL}", slots)
     assert destination is not None
     slots.destination = destination
     try:
@@ -727,8 +735,22 @@ def ensure_report_slots(
     return slots
 
 
+def refusal_line(message: object) -> str:
+    """The line a tool prints for a refusal for want of free slots: the
+    message and the exit status the tool ends with."""
+    return f"{message} (exit status {EXIT_REPORTS_SHORT})"
+
+
 def add_arguments(parser: argparse.ArgumentParser) -> None:
-    """The options every device runner takes."""
+    """The options every device runner takes.
+
+    The parser must not accept abbreviated long options: ``--m`` would
+    otherwise select ``--move-device-reports``, which empties the device's
+    report store, and nothing in a command line shows that."""
+    if parser.allow_abbrev:
+        raise ValueError(
+            "a parser with the device-report options needs "
+            "allow_abbrev=False: --m would select --move-device-reports")
     group = parser.add_argument_group("diagnostic reports")
     group.add_argument(
         "--device-reports-dir", type=pathlib.Path, metavar="DIR",
@@ -788,11 +810,13 @@ def preflight(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
+        allow_abbrev=False,
         description="Count a device's diagnostic reports against the free "
                     "slots a run needs; with --move-device-reports, free "
                     "them by moving the store. Exit status: 0 every kind has "
-                    "its free slots, 3 a kind is short (only "
-                    "--move-device-reports moves anything), 1 a failure.")
+                    f"its free slots, {EXIT_REPORTS_SHORT} a kind is short "
+                    "and nothing was moved (only --move-device-reports moves "
+                    "anything), 1 a failure.")
     parser.add_argument("--device", required=True,
                         help="a devicectl identifier (any name or UDID)")
     parser.add_argument(
@@ -814,14 +838,14 @@ def main(argv: list[str] | None = None) -> int:
             dry_run=options.dry_run,
         )
     except ReportsShort as error:
-        print(f"ios_device_reports.py: {error}", file=sys.stderr)
-        return 3
+        print(f"ios_device_reports.py: {refusal_line(error)}", file=sys.stderr)
+        return EXIT_REPORTS_SHORT
     except DeviceError as error:
         print(f"ios_device_reports.py: {error}", file=sys.stderr)
         return 1
     if not slots.counted:
         return 1
-    return 3 if slots.short_after else 0
+    return EXIT_REPORTS_SHORT if slots.short_after else 0
 
 
 if __name__ == "__main__":

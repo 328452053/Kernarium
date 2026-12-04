@@ -221,9 +221,13 @@ class AndroidRunnerTests(unittest.TestCase):
         outcome = self.run_android(
             "--app", str(self.scratch.app(automation=True)),
             "--script", str(self.scratch.script))
-        self.assertEqual(outcome.status, 1)
-        self.assertIn("short of 5 free slots for JetsamEvent", outcome.err)
+        self.assertEqual(outcome.status, runner.ios_device_reports.EXIT_REPORTS_SHORT)
+        self.assertIn("short of 5 free slots (JetsamEvent 2 free)", outcome.err)
         self.assertIn("nothing was moved", outcome.err)
+        self.assertIn("(exit status 10)", outcome.err)
+        self.assertNotIn("Traceback", outcome.err)
+        # Nothing was written before the count: no artifact directory.
+        self.assertFalse(outcome.artifacts.exists())
         self.assertEqual(outcome.tool("idevicecrashreport"), [])
         self.assertEqual(outcome.devicectl("device", "copy"), [])
         self.assertEqual(outcome.devicectl("device", "install"), [])

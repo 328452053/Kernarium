@@ -216,7 +216,9 @@ the switch to the person). Runs requesting AOT (`--setting ANDARIUM_AOT=1` or
 and crash-report slots ([preflight](../tests/integration/support/ios_device_reports.py)
 counts them and refuses a short store; `--leave-device-reports` runs anyway,
 and only `--move-device-reports` archives and clears the reports outside
-checkouts before starting). Android
+checkouts before starting). A tool that counts ends with exit status 10,
+printed with the refusal, when a kind is short and nothing was moved, and the
+iPad automation watch records it and stops instead of retrying. Android
 recovery checks use a fresh disposable bundle with
 `TEST_RUNNER_KERNARIUM_ANDROID_BOOT_MODE=recovery`; never run wipe checks
 against an existing user bundle.

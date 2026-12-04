@@ -34,7 +34,7 @@ uml_add_tooling_test(
     COMMAND ${Python3_EXECUTABLE} -B
         ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_device_report_slots.py
     LABELS andarium;kernarium
-    TIMEOUT 60)
+    TIMEOUT 120)
 
 uml_add_tooling_test(
     NAME andarium-android-runner

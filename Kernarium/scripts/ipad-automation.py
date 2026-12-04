@@ -137,8 +137,8 @@ what it could not establish and ends with a status of its own.
 - A replacement serves when a heartbeat with its own new nonce advances. One
   that was started and does not serve ends the watch; the watch starts no
   second host after one death, except after a start that asked nothing of the
-  device: one refused before anything started (device not connected, report
-  slots short), and one that ended with the device's connection lost or
+  device: one refused before anything started (device not connected), and one
+  that ended with the device's connection lost or
   unreadable before its runner came up or after its test started (a runner
   that came up and lost the connection before the test started may have asked
   for an approval, and is the owner's). After a refusal the watch waits 5, 10
@@ -219,7 +219,10 @@ device diagnostics into it). `start`, `launch` and
 (tests/integration/support/ios_device_reports.py) and refuse to run when a
 kind has fewer than five free slots, so a kill during the run leaves a report;
 nothing is moved or removed unless --move-device-reports says so, and
---leave-device-reports runs with the store as it is.
+--leave-device-reports runs with the store as it is. That refusal is exit
+status 10 (EXIT_REPORTS_SHORT, the same in every tool that counts): a `start`
+whose supervisor refused ends with it too, and the watch records the state
+reports-short and ends with it, starting nothing again.
 """
 
 import argparse
@@ -265,6 +268,9 @@ EXIT_WATCH_CANNOT_OBSERVE = 7
 EXIT_WATCH_REMAINDER = 8
 # The watch's own loop stopped turning, and it had been started again too often.
 EXIT_WATCH_STUCK = 9
+# None of these is ios_device_reports.EXIT_REPORTS_SHORT (10), which `start`,
+# `launch`, `activate`, the supervisor and the watch end with when the device's
+# report store is short of free slots and nothing was moved.
 # How long `stop` lets the supervisor end on its own before signalling it.
 SUPERVISOR_EXIT_WAIT = 60
 
@@ -434,6 +440,7 @@ WATCHING, RESTARTING, STARTING = "watching", "restarting", "starting"
 NEEDS_APPROVAL, START_FAILED = "needs-approval", "start-failed"
 RESTART_STORM, CANNOT_START = "restart-storm", "cannot-start"
 CANNOT_OBSERVE, REMAINDER = "cannot-observe", "remainder"
+REPORTS_SHORT = "reports-short"
 STOPPED, WATCH_ERROR = "stopped", "error"
 ACTIVE_STATES = (WATCHING, RESTARTING, STARTING)
 # What the watch's record says for each ended state.
@@ -444,6 +451,8 @@ STATE_TEXT = {
     CANNOT_START: "cannot start a host here",
     CANNOT_OBSERVE: "could not observe the host, and replaced nothing",
     REMAINDER: "a remainder of the old host is still there: nothing was started",
+    REPORTS_SHORT: "the device's report store is short of free slots: nothing "
+                   "was started or moved",
     STOPPED: "ended on request",
     WATCH_ERROR: "ended on an error",
 }
@@ -1674,15 +1683,32 @@ def refuse_recording(xctestrun):
 
 def check_report_slots(options, processes):
     """Counts the device's diagnostic reports before something starts an
-    application; False, after saying why, when a kind is short of free slots
-    and nothing was asked to make room (--move-device-reports)."""
+    application; False, after saying why, when they cannot be counted or the
+    move that was asked for failed. Raises ReportsShort, without saying
+    anything, when a kind is short of free slots and nothing was asked to make
+    room (--move-device-reports): what ends with that is the caller's to say."""
     try:
         ios_device_reports.preflight(options, [], extra_processes=processes,
                                      emit=log)
+    except ios_device_reports.ReportsShort:
+        raise
     except ios_device_reports.DeviceError as error:
         log(str(error))
         return False
     return True
+
+
+def report_slots_refusal(options, processes):
+    """None when the report count lets a command run, else the exit status it
+    ends with, after saying why: EXIT_REPORTS_SHORT for a short store and
+    nothing moved, EXIT_FAILED for a count or a move that failed."""
+    try:
+        if check_report_slots(options, processes):
+            return None
+    except ios_device_reports.ReportsShort as short:
+        log(ios_device_reports.refusal_line(short))
+        return ios_device_reports.EXIT_REPORTS_SHORT
+    return EXIT_FAILED
 
 
 def clear_group(wait):
@@ -1739,8 +1765,9 @@ def command_supervise(options):
     publish_supervisor_identity(options)
     if refuse_recording(options.xctestrun):
         return EXIT_FAILED
-    if not check_report_slots(options, REPORT_PROCESSES):
-        return EXIT_FAILED
+    refusal = report_slots_refusal(options, REPORT_PROCESSES)
+    if refusal is not None:
+        return refusal
     environment = dict(os.environ,
                        TEST_RUNNER_KERNARIUM_AUTOMATION_HOST="1",
                        TEST_RUNNER_KERNARIUM_AUTOMATION_HOST_SECONDS=str(options.seconds),
@@ -1778,19 +1805,25 @@ def command_supervise(options):
     status = process.wait()
     clear_group(options.term_wait)
     print(f"ipad-automation: xcodebuild exited with status {status}", flush=True)
-    return status
+    # The status of a refusal for want of report slots is the supervisor's own,
+    # said before xcodebuild starts: xcodebuild's must not read as one.
+    return EXIT_FAILED if status == ios_device_reports.EXIT_REPORTS_SHORT else status
 
 
 class LaunchRefused(Exception):
     """Nothing was started. A permanent refusal is one that trying again
     cannot change; `cancelled` says the caller asked to end first; `settle`
-    says a host another launch started is still coming up."""
+    says a host another launch started is still coming up; `reports_short`
+    that the device's report store is short of free slots and nothing was
+    moved: trying again cannot change it either, and it is not a failure."""
 
-    def __init__(self, message, permanent=False, cancelled=False, settle=False):
+    def __init__(self, message, permanent=False, cancelled=False, settle=False,
+                 reports_short=False):
         super().__init__(message)
         self.permanent = permanent
         self.cancelled = cancelled
         self.settle = settle
+        self.reports_short = reports_short
 
 
 class Launch:
@@ -1928,8 +1961,11 @@ def launch_host(options, cancelled=None, guard=None, record=None, locked=False,
                                 cancelled=True)
         # Before anything starts: a kill during the session must leave a report.
         with quiet() if quiet is not None else contextlib.nullcontext():
-            slots = check_report_slots(
-                collection_options(options, f"{name}-launch"), REPORT_PROCESSES)
+            try:
+                slots = check_report_slots(
+                    collection_options(options, f"{name}-launch"), REPORT_PROCESSES)
+            except ios_device_reports.ReportsShort as short:
+                raise LaunchRefused(str(short), reports_short=True) from None
         if not slots:
             raise LaunchRefused("the device's report store has too few free slots "
                                 "or cannot be read")
@@ -1990,6 +2026,9 @@ def command_start(options):
     try:
         launch = launch_host(options, guard=lambda: start_guard(options))
     except LaunchRefused as refusal:
+        if refusal.reports_short:
+            log(ios_device_reports.refusal_line(refusal))
+            return ios_device_reports.EXIT_REPORTS_SHORT
         log(str(refusal))
         return EXIT_FAILED
     supervisor, log_path, nonce = launch.process, launch.log_path, launch.nonce
@@ -2009,6 +2048,13 @@ def command_start(options):
             forget_approval_failure(options)
             return 0
         time.sleep(3)
+    if supervisor.poll() == ios_device_reports.EXIT_REPORTS_SHORT:
+        # The supervisor counts again where xcodebuild starts, and a report
+        # that arrived since can make the store short: it started nothing.
+        log(ios_device_reports.refusal_line(
+            f"the supervisor found the device's report store short of free "
+            f"slots and started nothing; see {log_path}"))
+        return ios_device_reports.EXIT_REPORTS_SHORT
     scan = LogScan(str(log_path))
     scan.read()
     if scan.approval_failure:
@@ -2942,6 +2988,9 @@ class Watch:
                     return self.give_up(NEEDS_APPROVAL, outcome[1], EXIT_NEEDS_APPROVAL)
                 if kind == "remainder":
                     return self.give_up(REMAINDER, outcome[1], EXIT_WATCH_REMAINDER)
+                if kind == "reports":
+                    return self.give_up(REPORTS_SHORT, outcome[1],
+                                        ios_device_reports.EXIT_REPORTS_SHORT)
                 if kind != "retry":
                     return self.give_up(START_FAILED, outcome[1], EXIT_WATCH_GAVE_UP)
                 detail = outcome[1]
@@ -3071,6 +3120,12 @@ class Watch:
         except LaunchRefused as refusal:
             if refusal.cancelled:
                 return self.stopped()
+            if refusal.reports_short:
+                # Nothing was started or moved, and the store does not change
+                # by waiting: the owner of the device's reports decides.
+                return self.give_up(
+                    REPORTS_SHORT, ios_device_reports.refusal_line(refusal),
+                    ios_device_reports.EXIT_REPORTS_SHORT)
             if refusal.permanent:
                 return self.give_up(CANNOT_START, str(refusal), EXIT_WATCH_GAVE_UP)
             return ("retry", str(refusal))
@@ -3304,6 +3359,12 @@ class Watch:
         refusal = after or risk
         if refusal:
             return ("approval", self.approval_text(refusal, launch))
+        if (why == "exited"
+                and launch.process.returncode == ios_device_reports.EXIT_REPORTS_SHORT):
+            # The supervisor's own refusal, said before it started xcodebuild.
+            return ("reports", ios_device_reports.refusal_line(
+                "the supervisor found the device's report store short of free "
+                f"slots and started nothing; log {launch.log_path}"))
         if why == "exited":
             ended = ("after its test started" if scan.test_started
                      else "before the runner came up")
@@ -3948,9 +4009,11 @@ def run_op(options):
     except ValueError as error:
         log(str(error))
         return EXIT_FAILED
-    if op in STARTING_COMMANDS and not check_report_slots(
-            options, [bundle_process(command.get("bundle") or options.bundle)]):
-        return EXIT_FAILED
+    if op in STARTING_COMMANDS:
+        refusal = report_slots_refusal(
+            options, [bundle_process(command.get("bundle") or options.bundle)])
+        if refusal is not None:
+            return refusal
     if op == "activate" and not activation_keeps_phone_silent(options):
         return EXIT_FAILED
     reply = send(options, command, options.timeout)
@@ -3996,13 +4059,15 @@ def parse(argv):
     build = commands.add_parser("build", help="build the host for iOS devices")
     build.add_argument("--xcodebuild-arg", action="append", default=[],
                        help="extra xcodebuild argument, such as a package cache path")
-    start = commands.add_parser("start", help="start the host; the device may ask for approval")
+    start = commands.add_parser(
+        "start", help="start the host; the device may ask for approval",
+        allow_abbrev=False)
     start.add_argument("--hours", type=float, default=8, help="host lifetime (default: 8)")
     start.add_argument("--wait", type=int, default=240,
                        help="seconds to wait for the host to serve (default: 240)")
     ios_device_reports.add_arguments(start)
     collections_help(start)
-    supervise = commands.add_parser("_supervise")
+    supervise = commands.add_parser("_supervise", allow_abbrev=False)
     supervise.add_argument("--xctestrun", required=True)
     supervise.add_argument("--result-bundle", required=True)
     supervise.add_argument("--log", help="xcodebuild's log (this process's own "
@@ -4013,8 +4078,9 @@ def parse(argv):
                            help=argparse.SUPPRESS)
     ios_device_reports.add_arguments(supervise)
     watch = commands.add_parser(
-        "watch", help="keep the host serving: start the next one once the old one "
-                      "is shown to be dead, and say so when that cannot be shown")
+        "watch", allow_abbrev=False,
+        help="keep the host serving: start the next one once the old one "
+             "is shown to be dead, and say so when that cannot be shown")
     watch.add_argument("--hours", type=float, default=8,
                        help="lifetime of each host the watch starts (default: 8)")
     watch.add_argument("--wait", type=int, default=240,
@@ -4050,7 +4116,8 @@ def parse(argv):
                       help="stop even though a new host must be approved at the device")
 
     commands.add_parser("ping", help="round-trip an empty command")
-    launch = commands.add_parser("launch", help="launch (or relaunch) the application")
+    launch = commands.add_parser(
+        "launch", help="launch (or relaunch) the application", allow_abbrev=False)
     launch.add_argument("--env", action="append", default=[], metavar="KEY=VALUE")
     launch.add_argument("--arg", action="append", default=[])
     launch.add_argument(
@@ -4064,7 +4131,7 @@ def parse(argv):
                        ("terminate", "terminate the application"),
                        ("state", "report the application's run state"),
                        ("tree", "print the application's element tree")):
-        sub = commands.add_parser(name, help=text)
+        sub = commands.add_parser(name, help=text, allow_abbrev=False)
         if name == "activate":
             sub.add_argument(
                 "--haptics", action="store_true",
