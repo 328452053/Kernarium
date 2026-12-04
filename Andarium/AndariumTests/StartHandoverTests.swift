@@ -2,6 +2,7 @@
 import AndariumCore
 import AndariumCoreTestSupport
 import Foundation
+import GuestHostCore
 import Testing
 import UIKit
 @testable import Andarium

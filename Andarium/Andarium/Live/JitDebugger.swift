@@ -2,6 +2,7 @@
 
 import AndariumCore
 import Foundation
+import GuestHostCore
 
 /// The debugger side of the JIT: whether one is attached to Andarium and
 /// serves the runtime's request for executable memory, and the preparation
@@ -27,8 +28,7 @@ nonisolated struct JitDebugger: Sendable {
     /// run under Xcode, so it asks only when the launch says "1" (the test
     /// harness's stand-in debugger does).
     static func serves(in environment: [String: String], debugBuild: Bool) -> Bool {
-        let setting = environment[servesSetting]
-        return debugBuild ? setting == "1" : setting != "0"
+        JitDebuggerGate(setting: servesSetting).serves(in: environment, debugBuild: debugBuild)
     }
 
     var serves: Bool {

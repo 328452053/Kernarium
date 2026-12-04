@@ -3,6 +3,7 @@
 import AndariumCore
 import AndariumCoreTestSupport
 import Foundation
+import GuestHostCore
 import Testing
 @testable import Andarium
 
@@ -1556,7 +1557,7 @@ private final class StikDebugStandIn {
             processIdentifier: { self.processIdentifier })
     }
 
-    /// The link `StikDebugLink.live` makes for a process whose executable and
+    /// The link `StikDebugLink.andariumLive` makes for a process whose executable and
     /// main bundle are at these paths, over this stand-in for the system.
     func link(executablePath: String?, mainBundlePath: String?) -> StikDebugLink {
         .making(
