@@ -644,7 +644,7 @@ struct Final final {
     if (middle.exit) {
       const auto offset =
           static_cast<std::uint32_t>(end - words.size()) & 0x7ffffU;
-      if ((word & 0xff00'0010U) == 0x5400'0000U ||
+      if ((word & 0xff00'0000U) == 0x5400'0000U ||
           (word & 0x7e00'0000U) == 0x3400'0000U)
         word = (word & ~(0x7ffffU << 5U)) | (offset << 5U);
       else
@@ -733,6 +733,15 @@ void every_word_class_matches_the_semantic_path(bool tracked) {
       /* A branch on the incoming flags. */
       {{branch_condition(eq, 0), true}, {add_sub_immediate(true, false, false, 6, 3, 2)}},
       {{branch_condition(mi, 0), true}, {add_sub_immediate(true, false, false, 6, 3, 2)}},
+      /* BC.cond, the B.cond encoding with bit 4 set, is a side exit alike. */
+      {{branch_condition(eq, 0) | 0x10U, true},
+       {add_sub_immediate(true, false, false, 6, 3, 2)}},
+      {{branch_condition(mi, 0) | 0x10U, true},
+       {add_sub_immediate(true, false, false, 6, 3, 2)}},
+      {{add_sub_register(true, true, true, 31, 3, 4)},
+       {branch_condition(lt, 0) | 0x10U, true},
+       {add_sub_immediate(true, false, false, 6, 3, 1)}},
+      {{add_sub_immediate(true, true, true, 31, 3, 5)}, {0x5400'0011U, true}},
       {{compare_branch(true, false, 4, 0), true}, {test_branch(false, 4, 0, 0), true},
        {movz(true, 6, 2)}, {movk(true, 6, 3, 1)}},
   };
@@ -822,7 +831,7 @@ run_pair_program(const PairProgram &program, std::uint64_t memory_value,
     if (middle.exit) {
       const auto offset =
           static_cast<std::uint32_t>(end - words.size()) & 0x7ffffU;
-      if ((word & 0xff00'0010U) == 0x5400'0000U ||
+      if ((word & 0xff00'0000U) == 0x5400'0000U ||
           (word & 0x7e00'0000U) == 0x3400'0000U)
         word = (word & ~(0x7ffffU << 5U)) | (offset << 5U);
       else
@@ -904,6 +913,12 @@ void pair_runs_match_the_semantic_path(bool tracked) {
         {wide, true, true,
          {{add_sub_register(wide, true, true, 31, 3, 4)},
           {0x5400'0001U, true},
+          {logical_register(wide, 2, false, 6, 3, 8)}},
+         6, 8});
+    programs.push_back(
+        {wide, true, true,
+         {{add_sub_register(wide, true, true, 31, 3, 4)},
+          {0x5400'0011U, true}, // BC.NE
           {logical_register(wide, 2, false, 6, 3, 8)}},
          6, 8});
     programs.push_back({wide, false, false,

@@ -102,6 +102,14 @@ No case pins `FPCR.AH` tininess for `FADD`, `FMUL`, `FDIV`, `FSQRT`, `FMADD`, or
 vector `FMLA`: on a `FEAT_AFP` host both engines run them natively under the
 guest `FPCR`, so a native oracle run on such a host covers them.
 
+## BC.cond cases
+
+Both engines execute BC.cond as B.cond on every host. The
+[`bc-cond-corpus.py`](../../../../tools/arm64-tests/bc-cond-corpus.py)
+generator derives the `arm64-bc-cond` record from the architecture's
+condition and flag semantics. `arm64-instruction-corpus-bc-cond` verifies
+the record.
+
 ## Invalid-encoding bits
 
 A case's invalid-encoding bit is set when no virtual-CPU configuration decodes

@@ -103,14 +103,14 @@ DecodeResult decode_data_processing(DecodeContext &context)
 			(static_cast<std::uintptr_t>(source) << 8) |
 			(immediate << 16);
 		/* Guest CMP is SUBS with an XZR destination, and it is followed by
-		 * B.cond often enough to be worth one entry rather than two. Only
-		 * the plain B.cond form is fused: BC.cond shares the top byte but
-		 * carries a different hint, and Rn == 31 means SP here, so both fall
-		 * through to the unfused pair unchanged. A condition with no fused
-		 * entry - the always forms - selects nullptr and does the same. */
+		 * B.cond often enough to be worth one entry rather than two. BC.cond
+		 * fuses alike, its hint bit being no part of the entry, but Rn == 31
+		 * means SP here and falls through to the unfused pair unchanged, and
+		 * so does a condition with no fused entry - the always forms, which
+		 * select nullptr. */
 		if (set_flags && subtract && destination == 31U &&
 		    source != 31U && !context.following.empty() &&
-		    (context.following.front() & 0xff00'0010U) == 0x5400'0000U) {
+		    (context.following.front() & 0xff00'0000U) == 0x5400'0000U) {
 			const auto branch = context.following.front();
 			if (const auto fused = compare_immediate_branch_gadget(
 				    wide, branch & 15U, resolve_link != nullptr);
@@ -182,7 +182,7 @@ DecodeResult decode_data_processing(DecodeContext &context)
 		if (set_flags && (instruction & 0x4000'0000U) != 0 && !extended &&
 		    shift == 0U && destination == 31U && !left_zero &&
 		    !right_zero && !context.following.empty() &&
-		    (context.following.front() & 0xff00'0010U) == 0x5400'0000U) {
+		    (context.following.front() & 0xff00'0000U) == 0x5400'0000U) {
 			const auto branch = context.following.front();
 			if (const auto fused = compare_register_branch_gadget(
 				    is_64_bit, branch & 15U, resolve_link != nullptr);
