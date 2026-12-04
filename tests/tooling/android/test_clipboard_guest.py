@@ -122,8 +122,10 @@ final class ClipboardBindings {{
 """
 
 
-def javac_major(javac: str) -> int:
-    """The major version of this javac. A javac that cannot say fails the run: only a JDK known to be old skips."""
+def javac_major(javac: str) -> int | None:
+    """The major version of this javac, or None for the macOS stub of a host with no JDK installed.
+
+    Any other javac that cannot say fails the run: only a JDK known to be old, or none at all, skips."""
     try:
         probe = subprocess.run([javac, "-version"], stdin=subprocess.DEVNULL, capture_output=True,
                                text=True, timeout=10, check=False)
@@ -131,6 +133,8 @@ def javac_major(javac: str) -> int:
         raise SystemExit(f"{javac} -version could not be run: {error}")
     # JDK 8 prints the version on stderr, later ones on stdout; a JAVA_TOOL_OPTIONS notice may come first.
     text = probe.stdout + probe.stderr
+    if probe.returncode == 1 and "Unable to locate a Java Runtime" in text:
+        return None
     found = re.search(r"^javac\s+(\d+)(?:\.(\d+))?", text, re.MULTILINE)
     if probe.returncode or not found:
         raise SystemExit(f"{javac} -version failed (status {probe.returncode}) or gave no version:\n{text}")
@@ -176,7 +180,11 @@ def main() -> int:
     if not clang or not java or not javac:
         print("SKIP clipboard guest checks require clang++ and a JDK")
         return 77
-    if javac_major(javac) < 17:
+    major = javac_major(javac)
+    if major is None:
+        print("SKIP clipboard guest checks require clang++ and a JDK")
+        return 77
+    if major < 17:
         print("SKIP clipboard guest checks require JDK 17 or newer")
         return 77
 

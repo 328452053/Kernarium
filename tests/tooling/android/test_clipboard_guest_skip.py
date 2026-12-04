@@ -8,7 +8,8 @@ version on. A host whose first javac is older (or absent) must end the run with
 status 77, and the registered test must declare 77 a skip: a test whose
 registration lacks SKIP_RETURN_CODE fails its suite on such a host instead. A
 javac that cannot report a version is no old JDK: it fails the run, and so
-does a JDK 17 whose compiler fails.
+does a JDK 17 whose compiler fails. The one exception is the stub macOS leaves
+at /usr/bin/javac on a host with no JDK installed, which is a host without a JDK.
 """
 
 from __future__ import annotations
@@ -95,6 +96,10 @@ def main() -> int:
         expect_skip(args.runner, tools("jdk8", 'echo "javac 1.8.0_292" >&2'), old_jdk, "JDK 8")
         expect_skip(args.runner, tools("jdk16", 'echo "javac 16.0.2"'), old_jdk, "JDK 16")
         expect_skip(args.runner, tools("no-javac", None), no_tools, "no javac")
+        # The stub of a macOS host with no JDK: status 1 and this line, on stderr.
+        expect_skip(args.runner, tools(
+            "stub", 'echo "The operation couldn\'t be completed. Unable to locate a Java Runtime." >&2\nexit 1'),
+            no_tools, "macOS stub")
 
         # JDK 17 is not a skip, whichever stream carries its version: the
         # runner goes on to its checks, whose first compiler the fake fails.
@@ -104,8 +109,7 @@ def main() -> int:
 
         # A probe that fails or says nothing useful is not an old JDK.
         expect_probe_failure(
-            args.runner, tools("broken", 'echo "Unable to locate a Java Runtime." >&2\nexit 1'),
-            "failed probe")
+            args.runner, tools("broken", 'echo "javac: internal error" >&2\nexit 1'), "failed probe")
         expect_probe_failure(args.runner, tools("silent", "exit 0"), "no version")
 
     # The registration: CTest counts 77 from the runner as a skip.
