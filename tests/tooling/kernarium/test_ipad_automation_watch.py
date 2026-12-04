@@ -1028,6 +1028,31 @@ class ReconnectTests(WatchTestCase):
         self.assertEqual(sum(self.device.alive(item["pid"])
                              for item in self.device.invocations()), 1)
 
+    def test_a_tap_can_reach_an_adopted_host_despite_the_retired_record(self):
+        options = self.options("tap", "--id", "button")
+        directory = automation.state_dir(options)
+        automation.write_json(directory / "host.json", {"nonce": "retired"})
+        automation.WatchRecord(options).update(state=automation.WATCHING, host="adopted")
+        heartbeat = {"nonce": "adopted", "time": time.time()}
+
+        def reply(_options, _source, destination, _timeout):
+            destination.write_text('{"ok": true}')
+            return True
+
+        with (mock.patch.object(automation, "wait_for_replacement"),
+              mock.patch.object(automation, "recorded_supervisor", return_value=None),
+              mock.patch.object(automation, "host_state", return_value=heartbeat),
+              mock.patch.object(automation, "push") as push,
+              mock.patch.object(automation, "pull", side_effect=reply),
+              mock.patch.object(automation, "watch_summary", return_value={}),
+              contextlib.redirect_stdout(io.StringIO()) as output):
+            self.assertEqual(automation.send(options, {"op": "tap"}, 15), {"ok": True})
+            push.assert_called_once()
+            self.assertEqual(automation.command_status(options), 0)
+        status = json.loads(output.getvalue())
+        self.assertFalse(status["serving_recorded_host"])
+        self.assertTrue(status["serving_adopted_host"])
+
     def test_a_start_refused_before_anything_began_is_tried_again_after_the_backoff(self) -> None:
         # Rule (R3): the report preflight refused once, and the dead host's
         # heartbeat file is gone from the container; the device itself is
@@ -1360,6 +1385,88 @@ class ClockBoundTests(unittest.TestCase):
               mock.patch.object(automation, "host_state", side_effect=read),
               mock.patch.object(automation, "push") as push,
               mock.patch.object(automation, "pull", return_value=False)):
+            with self.assertRaises(automation.ApprovalRequired):
+                automation.send(options, {"op": "tap"}, 15, self.clock)
+            push.assert_not_called()
+
+    def test_replacement_failure_cannot_publish_while_a_tap_holds_the_launch_lock(self):
+        options = self.options("tap", "--id", "button")
+        watcher = automation.Watch(self.options("watch"), clock=self.clock)
+        nonce = "replacement"
+        watcher.record.update(state=automation.RESTARTING, pending={"nonce": nonce})
+        path = automation.state_dir(options)
+        automation.write_json(path / "host.json", {"nonce": nonce})
+        log = path / "replacement.log"
+        log.write_text(PROMPT + "\n")
+        launch = automation.Launch(mock.Mock(), log, nonce)
+        entered = threading.Event()
+        attempted = threading.Event()
+        result = []
+        check = automation.require_command_approval
+        latch = watcher.latch.set
+        checks = 0
+
+        def check_while_locked(opts):
+            nonlocal checks
+            check(opts)
+            checks += 1
+            if checks == 3:
+                entered.set()
+                self.assertTrue(attempted.wait(3))
+                self.assertIsNone(watcher.latch.read())
+
+        def publish(*args):
+            latch(*args)
+            attempted.set()
+
+        def finish():
+            if entered.wait(4):
+                result.append(watcher.finish(launch, automation.LogScan(log), "approval"))
+
+        thread = threading.Thread(target=finish, daemon=True)
+        with (mock.patch.object(automation, "wait_for_replacement"),
+              mock.patch.object(automation, "require_command_approval", check_while_locked),
+              mock.patch.object(watcher, "turn", attempted.set),
+              mock.patch.object(watcher.latch, "set", publish),
+              mock.patch.object(automation, "host_state", return_value={
+                  "nonce": nonce, "time": self.clock.time()}),
+              mock.patch.object(automation, "end_host", return_value=automation.ENDED),
+              mock.patch.object(automation, "push") as push,
+              mock.patch.object(automation, "pull", return_value=False)):
+            thread.start()
+            try:
+                with self.assertRaisesRegex(automation.NoHost, "replacement serves"):
+                    automation.send(options, {"op": "tap"}, 15, self.clock)
+                push.assert_not_called()
+            finally:
+                thread.join(5)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(result[0][0], "approval")
+        self.assertEqual(watcher.latch.read()["nonce"], nonce)
+
+    def test_failed_first_heartbeat_read_refuses_without_publishing(self):
+        options = self.options("tap", "--id", "button")
+        automation.write_json(automation.state_dir(options) / "host.json",
+                              {"nonce": "serving"})
+        serving = {"nonce": "serving", "time": self.clock.time()}
+        with (mock.patch.object(automation, "wait_for_replacement"),
+              mock.patch.object(automation, "host_state", side_effect=[None, serving]),
+              mock.patch.object(automation, "push") as push):
+            with self.assertRaisesRegex(
+                    automation.NoHost, "heartbeat cannot be read; nothing was sent"):
+                automation.send(options, {"op": "tap"}, 15, self.clock)
+            push.assert_not_called()
+
+    def test_an_unsettled_record_is_not_the_watched_host(self):
+        options = self.options("tap", "--id", "button")
+        self.record(state=automation.WATCHING, host="adopted")
+        automation.write_json(automation.state_dir(options) / "host.json",
+                              {"nonce": "new", "started": time.time()})
+        with (mock.patch.object(automation, "wait_for_replacement"),
+              mock.patch.object(automation, "recorded_supervisor", return_value=mock.Mock()),
+              mock.patch.object(automation, "host_state", return_value={
+                  "nonce": "adopted", "time": self.clock.time()}),
+              mock.patch.object(automation, "push") as push):
             with self.assertRaises(automation.ApprovalRequired):
                 automation.send(options, {"op": "tap"}, 15, self.clock)
             push.assert_not_called()
@@ -4413,9 +4520,9 @@ class EndEvidenceTests(unittest.TestCase):
         "2030-01-02 12:00:00.000000+0000 "
         "KernariumAutomation-Runner[111:222] [Default] Running tests...\n"
         + automation.TEST_STARTED_LINE + "\n"
-        "    t =      nans Start Test at 2030-01-02 12:00:01.730+0000\n"
+        "    t =     0.00s Start Test at 2030-01-02 12:00:01.730\n"
         "    t =     2.20s Find the test button\n"
-        "    t =      nans Test ended\n"
+        "    t =      nans Interface orientation changed\n"
     )
     RELAUNCH_LOG = (
         "2030-01-02 12:00:05.402000+0000 "
@@ -4500,15 +4607,16 @@ class EndEvidenceTests(unittest.TestCase):
             "reason": self.REASON, "time": self.clock.time(), "time_clock": "Mac wall clock",
             "thermal": 2, "heartbeat_time": self.heartbeat["time"],
             "heartbeat_time_clock": "device wall clock",
-            "signal": "SIGKILL", "last_runner_time": "2030-01-02 12:00:03.930+00:00",
+            "signal": "SIGKILL", "last_runner_time": "2030-01-02 12:00:03.930",
             "last_runner_time_clock": "XCTest log wall clock",
             "classification": self.KILLED,
             "approval_cause": "the approval prompt was not answered in time",
         })
         with (mock.patch.object(automation, "watcher_pid", return_value=None),
               mock.patch.object(automation, "starting_watches", return_value=[])):
-            self.assertIn("cannot show a thermal change",
-                          automation.watch_summary(self.options)["last_end_thermal_note"])
+            summary = automation.watch_summary(self.options)
+            self.assertIn("cannot show a thermal change", summary["last_end_thermal_note"])
+            self.assertIn("last XCTest activity", summary["last_runner_time_note"])
 
     def test_killed_runner_and_system_cancel_are_recorded(self):
         watch, bundle = self.fixture(self.CANCELLED)
@@ -4522,7 +4630,7 @@ class EndEvidenceTests(unittest.TestCase):
         for line in (self.SERVING_LOG + self.RELAUNCH_LOG
                      + "    t =     40.00s Initialize a second runner\n").splitlines():
             scan.take(line)
-        self.assertEqual(scan.last_runner_time, "2030-01-02 12:00:03.930+00:00")
+        self.assertEqual(scan.last_runner_time, "2030-01-02 12:00:03.930")
         scan = automation.LogScan(None)
         scan.take(self.SERVING_LOG.splitlines()[0])
         self.assertEqual(scan.last_runner_time, "2030-01-02 12:00:00.000000+0000")
@@ -4624,6 +4732,41 @@ class EndEvidenceTests(unittest.TestCase):
         self.assertEqual(watch.record.data["last_end"]["classification"], self.KILLED)
         self.assertEqual(watch.record.data["last_end"]["heartbeat_time"],
                          self.heartbeat["time"])
+
+    def test_recovery_during_relaunch_wait_invalidates_the_provisional_end(self):
+        watch, bundle = self.fixture("", exited=False)
+        initial_beat = self.heartbeat["time"]
+
+        def recover(_):
+            self.assertEqual(watch.record.data["last_end"]["heartbeat_time"], initial_beat)
+            self.heartbeat.update(time=initial_beat + 1, thermal=3)
+
+        self.clock.hooks.append(recover)
+        self.assertIs(watch.replace(self.REASON), automation.AGAIN)
+        self.clock.hooks.clear()
+        self.assertIsNone(watch.record.data["last_end"])
+        with watch.observer.scan.path.open("a") as log:
+            log.write(self.TIMEOUT + self.EXIT)
+        watch.observer.verdict["beat"] = self.heartbeat["time"]
+        code, end, _ = self.replace(watch, bundle)
+        self.assertEqual(code, automation.EXIT_NEEDS_APPROVAL)
+        self.assertEqual(end["heartbeat_time"], initial_beat + 1)
+        self.assertEqual(end["thermal"], 3)
+
+    def test_restart_adoption_clears_only_its_own_provisional_end(self):
+        old, _ = self.fixture("", exited=False)
+        self.clock.hooks.append(lambda _: old.stop.set())
+        self.assertEqual(old.replace(self.REASON), 0)
+        self.clock.hooks.clear()
+        self.assertIn("heartbeat_time", old.record.data["last_end"])
+        new, bundle = self.fixture(self.TIMEOUT)
+        self.heartbeat.update(time=self.heartbeat["time"] + 1, thermal=3)
+        new.adopt()
+        self.assertIsNone(new.record.data["last_end"])
+        new.observer.verdict["beat"] = self.heartbeat["time"]
+        _, end, _ = self.replace(new, bundle)
+        self.assertEqual(end["heartbeat_time"], self.heartbeat["time"])
+        self.assertEqual(end["thermal"], 3)
 
     def test_an_unconfirmed_verdict_leaves_the_previous_end(self):
         watch, _ = self.fixture(self.TIMEOUT)

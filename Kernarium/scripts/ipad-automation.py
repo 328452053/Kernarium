@@ -443,6 +443,7 @@ RUNNER_CRASH = re.compile(r"Test crashed with signal ([a-z]+)\.")
 # lock; these two are gaps in what the watch has seen of the host.
 UNREADABLE_NOW = "the heartbeat cannot be read now"
 OTHER_HOST_NOW = "the heartbeat is another host's now"
+HEARTBEAT_ADVANCED = "the heartbeat advanced"
 # The watch record's states: the first three while the watch runs, the others
 # when it has ended.
 WATCHING, RESTARTING, STARTING = "watching", "restarting", "starting"
@@ -1282,6 +1283,7 @@ def watch_summary(options):
         if "last_end" in summary:
             summary["last_end_thermal_note"] = (
                 "The last heartbeat cannot show a thermal change at kill time.")
+            summary["last_runner_time_note"] = "Time of the last XCTest activity."
         if record.get("reexecs"):
             summary["reexecs"] = record["reexecs"]
         if record.get("since"):
@@ -1560,6 +1562,8 @@ def send(options, command, timeout, clock=None):
 
     sent_to = host_state(options, remaining())
     host = sent_to.get("nonce") if sent_to else None
+    if guarded and host is None:
+        raise NoHost("the host's heartbeat cannot be read; nothing was sent")
     with Inflight(options, ident, timeout + 30), \
             tempfile.TemporaryDirectory() as scratch:
         scratch = pathlib.Path(scratch)
@@ -1574,8 +1578,15 @@ def send(options, command, timeout, clock=None):
                     require_command_approval(options)
                     if clock.monotonic() >= deadline:
                         raise NoHost("the command's deadline passed before publication")
-                    if local_record(options).get("nonce") not in (None, host):
+                    record = local_record(options)
+                    watch = read_watch_record(options)
+                    if (record.get("nonce") not in (None, host)
+                            and not serving_adopted_host(record, watch, sent_to)):
                         raise ApprovalRequired("the recorded host has yet to serve")
+                    pending = watch.get("pending")
+                    if isinstance(pending, dict) and pending.get("nonce") == host:
+                        raise NoHost("the watch has not confirmed its replacement serves; "
+                                     "nothing was sent")
                     push(options, [body, marker], f"{CHANNEL}/inbox", remaining())
             except LaunchRefused as error:
                 raise NoHost(str(error)) from error
@@ -1638,6 +1649,8 @@ def command_status(options):
         summary["serving_recorded_host"] = (
             summary["serving"] and state.get("nonce") == record.get("nonce")
             and bool(record.get("nonce")))
+        summary["serving_adopted_host"] = serving_adopted_host(
+            record, read_watch_record(options), state)
     summary["watch"] = watch_summary(options)
     print(json.dumps(summary, indent=2))
     return 0 if reason is None else EXIT_NO_HOST
@@ -1930,6 +1943,15 @@ def host_unsettled(record, default_wait):
         return False
     wait = record.get("wait") or default_wait
     return time.time() < record.get("started", 0) + wait + WATCH_RUNNER_WAIT
+
+
+def serving_adopted_host(record, watch, heartbeat):
+    """A watch can follow a host started from another state directory."""
+    return (watch.get("state") == WATCHING and bool(watch.get("host"))
+            and liveness(heartbeat) is None
+            and heartbeat.get("nonce") == watch["host"]
+            and record.get("nonce") != watch["host"]
+            and not host_unsettled(record, 240))
 
 
 def launch_conflict(options):
@@ -2956,7 +2978,7 @@ class Watch:
         self.turn_written = now
         self.record.update(state=WATCHING, detail="adopted a serving host",
                            host=nonce, pending=None, alive_at=now,
-                           turn_at=now, **counted)
+                           turn_at=now, **counted, **self.recovered_end(nonce))
 
     def note_pending(self, nonce, log_path, replacement):
         """Recorded before the host starts: a watch that ends in between
@@ -2992,7 +3014,7 @@ class Watch:
             if not state.get("finished"):
                 return "the host does not say it finished now"
         elif state.get("time", 0) != verdict["beat"]:
-            return "the heartbeat advanced"
+            return HEARTBEAT_ADVANCED
         verdict["last_heartbeat"] = {"thermal": state.get("thermal"),
                                      "heartbeat_time": state.get("time")}
         return None
@@ -3261,6 +3283,12 @@ class Watch:
         self.record.update(last_end_host=nonce, last_end=last_end)
         return last_end
 
+    def recovered_end(self, nonce):
+        if (self.record.data.get("last_end_host") == nonce
+                and "signal" not in (self.record.data.get("last_end") or {})):
+            return {"last_end_host": None, "last_end": None}
+        return {}
+
     def enrich_host_end(self, last_end, scan, end_signal):
         fields = dict(last_end)
         fields["signal"] = end_signal or fields.get("signal")
@@ -3308,6 +3336,10 @@ class Watch:
             if self.stop.is_set():
                 return self.stopped()
         if why:
+            if why == HEARTBEAT_ADVANCED:
+                recovered = self.recovered_end(verdict["nonce"])
+                if recovered:
+                    self.record.update(**recovered)
             self.say(f"not replacing it: {why}; looking again")
             observer.reset(forget=why in (UNREADABLE_NOW, OTHER_HOST_NOW))
             return AGAIN
@@ -3491,19 +3523,21 @@ class Watch:
         up, or whose test started, is no risk; one of those that ended with the
         device's connection lost or unreadable ("unreadable": a read of its
         heartbeat failed while it started) is told so as ("retry", why)."""
-        scan.read()
-        scans = [(launch.nonce, scan, False)]
-        risk = self.approval_risk(scans)
-        if risk:
-            self.latch.set(risk[0], risk[1], launch.log_path, risk[2])
         remainder = []
-        with self.quiet(WATCH_END_QUIET):
-            status = end_host(local_record(self.options), launch.process,
-                              remainder=remainder,
-                              directory=state_dir(self.options))
-        after = self.approval_risk(scans)
-        if after and (not risk or after[0] != risk[0]):
-            self.latch.set(after[0], after[1], launch.log_path, after[2])
+        # A sender checks the latch and publishes under the same lock. Keep
+        # it held through both the initial and the final scan of the launch.
+        with LaunchLock(self.options, self.turn):
+            scans = [(launch.nonce, scan, False)]
+            risk = self.approval_risk(scans)
+            if risk:
+                self.latch.set(risk[0], risk[1], launch.log_path, risk[2])
+            with self.quiet(WATCH_END_QUIET):
+                status = end_host(local_record(self.options), launch.process,
+                                  remainder=remainder,
+                                  directory=state_dir(self.options))
+            after = self.approval_risk(scans)
+            if after and (not risk or after[0] != risk[0]):
+                self.latch.set(after[0], after[1], launch.log_path, after[2])
         if status != ENDED:
             pids = ", ".join(f"{pid} ({command[:120]})" for pid, command in remainder)
             return ("remainder", f"what is left of the host that was starting is "
