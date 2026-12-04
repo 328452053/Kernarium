@@ -87,6 +87,46 @@ private extension Color {
     }
 }
 
+/// SwiftUI exposes autocorrection separately from the UIKit punctuation traits.
+private struct SenderPunctuationTraits: UIViewRepresentable {
+    func makeUIView(context: Context) -> Marker { Marker() }
+
+    func updateUIView(_ view: Marker, context: Context) { view.updateTraits() }
+
+    final class Marker: UIView {
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            updateTraits()
+        }
+
+        func updateTraits() {
+            // SwiftUI can attach the field after it attaches the background.
+            Task { @MainActor [weak self] in
+                guard let self, let window else { return }
+                var ancestor = superview
+                while let view = ancestor, view !== window {
+                    if let field = senderField(in: view) {
+                        field.smartQuotesType = .no
+                        field.smartDashesType = .no
+                        return
+                    }
+                    ancestor = view.superview
+                }
+            }
+        }
+
+        private func senderField(in view: UIView) -> UITextField? {
+            if let field = view as? UITextField, field.accessibilityIdentifier == "text-message-sender" {
+                return field
+            }
+            for child in view.subviews {
+                if let field = senderField(in: child) { return field }
+            }
+            return nil
+        }
+    }
+}
+
 /// The bar's top edge: what the bar is (the Settings row's symbol, "Text
 /// message" and a line of who receives it) with Close beside it, and under
 /// that who the message is from. It is one view so that the edge can change
@@ -145,6 +185,7 @@ private struct TextMessageBarHeader: View {
                     .accessibilityLabel(SmsMessages.from)
                     .accessibilityHint(SmsMessages.senderHint(rules: state.senderRules))
                     .accessibilityIdentifier("text-message-sender")
+                    .background(SenderPunctuationTraits())
                     .frame(maxWidth: 200)
             }
             .font(.subheadline)

@@ -453,7 +453,10 @@ public final class ChannelTest {
             b.ends = false;
             final byte[] query = "2.sender-names".getBytes(StandardCharsets.US_ASCII);
             final Script probe = new Script(queue.events).sends(HostFrame.encode(query));
+            final Script suffix = new Script(queue.events).sends(HostFrame.encode(
+                    "2.sender-names.extra".getBytes(StandardCharsets.US_ASCII)));
             queue.conns.add(probe);
+            queue.conns.add(suffix);
             queue.conns.add(a);
             queue.conns.add(b);
             final Server server = server(queue, service, new ArrayList<>());
@@ -462,6 +465,9 @@ public final class ChannelTest {
             check(Arrays.equals(HostFrame.encode(capability), probe.written.toByteArray()), "GSM 7-bit capability");
             check(files.ops.isEmpty(), "capability query touches no record");
             same(0, rig.plans.get(), "capability query makes no plan");
+            server.serveOne();
+            check(Arrays.equals(frame("frame-answer-zero"), suffix.written.toByteArray()),
+                    "a suffixed capability query gets an empty answer");
             server.serveOne();
             check(Arrays.equals(frame("frame-answer-zero"), a.written.toByteArray()), "exactly the zero-length answer frame");
             check(files.ops.isEmpty(), "no record file was touched: " + files.ops);

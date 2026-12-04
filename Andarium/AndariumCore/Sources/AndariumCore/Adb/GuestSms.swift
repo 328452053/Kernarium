@@ -128,9 +128,16 @@ public enum GuestSms {
             }
             return (digits, nil)
         }
-        let name = rules == .gsm7 ? clean : trimmed
-        guard !name.isEmpty else { return (nil, .noSender) }
-        guard let length = nameLength(name, rules: rules) else { return (nil, .senderCharacters) }
+        guard !clean.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return (nil, .noSender) }
+        let legacyLength = nameLength(trimmed, rules: .legacy)
+        // A capability reply can arrive between a send and its retry.
+        // Every legacy sender must keep the same wire bytes and draft key.
+        if let legacyLength, legacyLength <= maximumNameLength { return (trimmed, nil) }
+        guard rules == .gsm7 else { return (nil, legacyLength == nil ? .senderCharacters : .senderLongName) }
+        // Compose only after number and legacy classification, so canonical
+        // equivalents of ASCII cannot change the existing rules.
+        let name = clean.precomposedStringWithCanonicalMapping
+        guard let length = nameLength(name, rules: .gsm7) else { return (nil, .senderCharacters) }
         guard length <= maximumNameLength else { return (nil, .senderLongName) }
         return (name, nil)
     }
@@ -363,9 +370,9 @@ public enum GuestSms {
             return (make(), .first)
         }
 
-        /// Records how the send with `identifier` ended.
-        public mutating func settle(sender: String, text: String, identifier: String, result: Result, rules: SenderRules = .legacy) {
-            held[Self.draft(sender, text, rules: rules)] = Held(identifier: identifier, final: result.isFinal)
+        /// Records the outcome under the sender bytes that actually went on the wire.
+        public mutating func settle(sender: String, text: String, identifier: String, result: Result) {
+            held[Draft(sender: Array(sender.utf8), text: Array(text.utf8))] = Held(identifier: identifier, final: result.isFinal)
         }
 
         /// The final result of `identifier` has been shown: it is forgotten.

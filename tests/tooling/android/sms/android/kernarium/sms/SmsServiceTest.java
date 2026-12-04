@@ -331,7 +331,7 @@ public final class SmsServiceTest {
         for (String line : Files.readAllLines(Path.of(System.getProperty("sms.senders")))) {
             if (line.isEmpty() || line.startsWith("#")) continue;
             final String[] fields = line.split(" ");
-            final String hex = fields[fields.length - 1];
+            final String hex = fields[fields[0].equals("alphabet") ? 2 : 1];
             final String sender = hex.equals("-") ? "" : new String(Golden.bytes(hex), StandardCharsets.UTF_8);
             switch (fields[0]) {
                 case "alphabet":

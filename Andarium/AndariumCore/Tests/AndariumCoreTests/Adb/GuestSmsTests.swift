@@ -32,20 +32,27 @@ struct GuestSmsTests {
         var alphabetCount = 0
         for line in table.split(separator: "\n") where !line.hasPrefix("#") {
             let fields = line.split(separator: " ")
-            let sender = String(decoding: SmsFixture.bytes(ofHex: String(try #require(fields.last))), as: UTF8.self)
+            let hex = fields[fields.first == "alphabet" ? 2 : 1]
+            let sender = String(decoding: SmsFixture.bytes(ofHex: String(hex)), as: UTF8.self)
             switch fields.first {
             case "alphabet":
                 alphabetCount += 1
                 let cost = try #require(Int(fields[1]))
                 let padding = String(repeating: "A", count: 11 - cost)
-                for name in [sender, sender + "Aa", "A" + sender + "a", "Aa" + sender, padding + sender] {
-                    #expect(GuestSms.sender(name, rules: .gsm7).map { Array($0.utf8) } == Array(name.utf8))
+                let standalone = [" ", "\r", "\n", "\u{C}"].contains(sender) ? nil : sender
+                let cases = [(sender, standalone), (sender + "Aa", sender == " " ? "Aa" : sender + "Aa"),
+                             ("A" + sender + "a", "A" + sender + "a"),
+                             ("Aa" + sender, sender == " " ? "Aa" : "Aa" + sender),
+                             (padding + sender, sender == " " ? padding : padding + sender)]
+                for (typed, expected) in cases {
+                    #expect(GuestSms.sender(typed, rules: .gsm7).map { Array($0.utf8) } == expected.map { Array($0.utf8) })
                 }
                 #expect(GuestSms.senderRefusal(padding + sender + "A", rules: .gsm7) == .senderLongName)
-            case "accept":
-                #expect(GuestSms.sender(sender, rules: .gsm7).map { Array($0.utf8) } == Array(sender.utf8))
-            case "refuse":
-                #expect(GuestSms.sender(sender, rules: .gsm7) == nil, Comment(rawValue: sender.debugDescription))
+            case "accept", "refuse":
+                let expected = fields.count == 3 ? fields[2] : (fields[0] == "accept" ? hex : "-")
+                let bytes = expected == "-" ? nil : Array(SmsFixture.bytes(ofHex: String(expected)))
+                #expect(GuestSms.sender(sender, rules: .gsm7).map { Array($0.utf8) } == bytes,
+                        Comment(rawValue: sender.debugDescription))
             default:
                 Issue.record("Unknown SMS sender vector: \(line)")
             }
@@ -66,10 +73,53 @@ struct GuestSmsTests {
         #expect(GuestSms.sender("￡￥", rules: .gsm7) == "£¥")
     }
 
+    @Test func legacySendersKeepTheirWireBytesUnderEitherRule() {
+        let cases = [("Bank ", "Bank"), (" A", "A"), (" ABCDEFGHIJK", "ABCDEFGHIJK"),
+                     ("\tA", "A"), ("A\u{2009}", "A"), ("\u{200B}A", "A"),
+                     ("A\u{205F}", "A"), ("\u{1680}A", "A")]
+        for rules in [GuestSms.SenderRules.legacy, .gsm7] {
+            for (typed, expected) in cases {
+                #expect(GuestSms.sender(typed, rules: rules).map { Array($0.utf8) } == Array(expected.utf8))
+            }
+            for blank in [" ", "  \r\n", "\r\n"] {
+                #expect(GuestSms.senderRefusal(blank, rules: rules) == .noSender)
+            }
+        }
+        #expect(GuestSms.sender(" A. ", rules: .legacy) == nil)
+        #expect(GuestSms.sender(" A. ", rules: .gsm7) == " A. ")
+    }
+
+    @Test func aLegacyDraftRetriesAfterTheRulesChange() throws {
+        let typed = "Bank "
+        let text = "code"
+        var retries = GuestSms.Retries()
+        let first = retries.next(sender: typed, text: text, rules: .legacy)
+        let sent = try #require(GuestSmsRequest(sender: typed, text: text, identifier: first.identifier,
+                                                 attempt: first.attempt, rules: .legacy))
+        retries.settle(sender: sent.sender, text: text, identifier: sent.identifier, result: .notConfirmed)
+        let again = retries.next(sender: typed, text: text, rules: .gsm7)
+        let retry = try #require(GuestSmsRequest(sender: typed, text: text, identifier: again.identifier,
+                                                  attempt: again.attempt, rules: .gsm7))
+        #expect(retry.attempt == .retry && retry.identifier == sent.identifier)
+        #expect(Array(retry.sender.utf8) == Array(sent.sender.utf8))
+    }
+
+    @Test func gsm7ComposesAccentsButKeepsTheLegacyClassifier() {
+        for typed in ["Café", "Cafe\u{301}"] {
+            #expect(GuestSms.sender(typed, rules: .legacy) == nil)
+            #expect(GuestSms.sender(typed, rules: .gsm7).map { Array($0.utf8) } == Array("Café".utf8))
+        }
+        #expect(GuestSms.sender("K", rules: .legacy) == nil)
+        var retries = GuestSms.Retries()
+        let first = retries.next(sender: " K ", text: "code", rules: .gsm7)
+        retries.settle(sender: " K ", text: "code", identifier: first.identifier, result: .notConfirmed)
+        #expect(retries.next(sender: " K ", text: "code", rules: .gsm7).identifier == first.identifier)
+    }
+
     @Test func aGsm7RetryKeepsTheExactOriginatingAddress() {
         var retries = GuestSms.Retries()
         let first = retries.next(sender: " A.Example ", text: "code", rules: .gsm7)
-        retries.settle(sender: " A.Example ", text: "code", identifier: first.identifier, result: .notConfirmed, rules: .gsm7)
+        retries.settle(sender: " A.Example ", text: "code", identifier: first.identifier, result: .notConfirmed)
         #expect(retries.next(sender: " A.Example ", text: "code", rules: .gsm7).identifier == first.identifier)
         #expect(retries.next(sender: "A.Example", text: "code", rules: .gsm7).attempt == .first)
     }

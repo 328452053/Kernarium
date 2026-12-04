@@ -4,7 +4,7 @@
 # encodable septet length and checks the originating address.
 #
 # alphabet <septet cost> <character bytes>
-# accept|refuse <sender bytes, or - for empty>
+# accept|refuse <sender bytes, or - for empty> [host expectation if different]
 alphabet 1 40
 alphabet 1 c2a3
 alphabet 1 24
@@ -152,9 +152,9 @@ accept 41424344454640
 accept 4142434445464740
 accept 41414141e282ac40
 accept 4141414141e282ac40
-accept 0d0a
-accept 2020412020
-accept 2020202020202020202020
+accept 0d0a -
+accept 2020412020 41
+accept 2020202020202020202020 -
 accept 2b3132333435363738393031323334353637383930
 refuse 4142434445464748494a4b4c
 refuse 41414141414141414141e282ac
@@ -181,6 +181,6 @@ refuse 09
 refuse 00
 refuse 7f
 refuse e2808b
-refuse 65cc81
+refuse 65cc81 c3a9
 refuse efbfbe
 refuse efbfbf

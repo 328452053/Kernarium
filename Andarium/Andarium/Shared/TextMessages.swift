@@ -215,9 +215,7 @@ final class TextMessageState {
     /// nil when the run is over and nothing is to be said.
     func finish(result: GuestSms.Result, request: GuestSmsRequest) -> String? {
         guard !ended, progress == .sending else { return nil }
-        // The request already holds the wire sender. Preserve its spaces even
-        // if the rules changed while this send was awaiting an answer.
-        retries.settle(sender: request.sender, text: request.text, identifier: request.identifier, result: result, rules: .gsm7)
+        retries.settle(sender: request.sender, text: request.text, identifier: request.identifier, result: result)
         switch result {
         case .sent:
             progress = .sent
@@ -423,7 +421,7 @@ extension AppModel {
                 state.senderRulesTask = nil
                 guard let rules else { return }
                 state.declaredSenderRules = rules
-                if state.isOpen, !state.senderEdited, state.attempt == nil, let remembered,
+                if state.isOpen, !state.senderEdited, state.attempt == nil, let remembered = smsSender.sender,
                    let validSender = GuestSms.sender(remembered, rules: rules) {
                     state.setSender(validSender)
                 }
@@ -514,7 +512,14 @@ extension AppModel {
         guard let request = GuestSmsRequest(
             sender: sender, text: text, identifier: next.identifier, attempt: next.attempt, rules: state.senderRules
         ) else { return }
-        smsSender.keep(request.sender)
+        // A remembered sender that this run cannot yet use survives a send
+        // from the automatically selected fallback.
+        let keptWideOnlySender = smsSender.sender.map {
+            GuestSms.sender($0, rules: state.senderRules) == nil && GuestSms.sender($0, rules: .gsm7) != nil
+        } ?? false
+        if state.senderEdited || request.sender != GuestSms.defaultSender || !keptWideOnlySender {
+            smsSender.keep(request.sender)
+        }
         state.begin()
         let driver = driver
         let notice = textMessageNotice

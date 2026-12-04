@@ -280,7 +280,10 @@ enforced by `verify-target-files.py`) live in `overlay/sms/` and
 Payload version 2 includes a read-only sender-name capability query. A host
 uses the legacy sender rules until the running service declares GSM 7-bit
 names. Such names use the default alphabet and its extension table and fit
-11 septets. Version 2 delivery and retry requests also work with earlier hosts.
+11 septets. The host keeps the legacy spelling on the wire for senders the
+legacy rule accepts, including during a capability change. For other names
+it composes Unicode accents, preserves edge spaces and refuses blank names.
+Version 2 delivery and retry requests also work with earlier hosts.
 The delivered PDU preserves the sender name in its originating address, and
 Android applies its e-mail gateway rule to short senders as on a phone.
 The `android17-sms-service` tooling test exercises this contract.

@@ -25,7 +25,7 @@ final class DeliveryService implements Server.Handler {
     }
 
     byte[] answer(byte[] payload) {
-        // This query never reaches the delivery record. Legacy v2 services
+        // Only the exact query bypasses request parsing and the delivery record. Legacy v2 services
         // return an empty answer to it.
         if (Arrays.equals(payload, SENDER_NAMES_QUERY)) return GSM7_NAMES;
         final Message.Parsed parsed = Message.parse(payload);

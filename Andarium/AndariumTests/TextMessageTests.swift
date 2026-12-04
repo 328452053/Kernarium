@@ -1172,6 +1172,77 @@ struct TextMessageTests {
         #expect(rig.driver.smsSent.count == 1)
     }
 
+    @Test func aLateRulesAnswerKeepsTheSenderUsedSinceTheFirstOpening() async throws {
+        let rig = try rig()
+        let rules = Held<GuestSms.SenderRules?>()
+        defer {
+            rules.release(nil)
+            rig.cleanUp()
+        }
+        rig.driver.smsRulesAnswer = { await rules.wait() }
+        rig.memory.keep("First")
+        rig.model.openTextMessage()
+        try #require(await eventually { rules.pending == 1 })
+        rig.model.setTextMessageSender("Second")
+        rig.model.setTextMessageText("one")
+        rig.model.sendTextMessage()
+        try #require(await eventually { rig.answers.pending == 1 })
+        rig.answers.release(.handedOver(1))
+        try #require(await eventually { rig.state.progress == .sent })
+        rig.model.closeTextMessage()
+        rig.model.openTextMessage()
+        #expect(rig.state.sender == "Second")
+        rules.release(.gsm7)
+        try #require(await eventually { rig.state.senderRules == .gsm7 })
+        #expect(rig.state.sender == "Second")
+    }
+
+    @Test func sendingFromTheFallbackKeepsTheRememberedWideSender() async throws {
+        let rig = try rig()
+        let rules = Held<GuestSms.SenderRules?>()
+        defer {
+            rules.release(nil)
+            rig.cleanUp()
+        }
+        rig.driver.smsRulesAnswer = { await rules.wait() }
+        rig.memory.keep("A.Example")
+        rig.model.openTextMessage()
+        try #require(await eventually { rules.pending == 1 })
+        #expect(rig.state.sender == GuestSms.defaultSender)
+        rig.model.setTextMessageText("one")
+        rig.model.sendTextMessage()
+        try #require(await eventually { rig.answers.pending == 1 })
+        #expect(rig.driver.smsSent.last?.sender == GuestSms.defaultSender)
+        #expect(rig.memory.sender == "A.Example")
+        rig.answers.release(.handedOver(1))
+        try #require(await eventually { rig.state.progress == .sent })
+        rig.model.closeTextMessage()
+        rig.model.openTextMessage()
+        rules.release(.gsm7)
+        try #require(await eventually { rig.state.senderRules == .gsm7 })
+        #expect(rig.state.sender == "A.Example")
+    }
+
+    @Test func theSenderFieldDisablesSmartPunctuation() async throws {
+        let rig = try rig()
+        defer { rig.cleanUp() }
+        rig.model.openTextMessage()
+        func senderField(in view: UIView) -> UITextField? {
+            if let field = view as? UITextField, field.accessibilityIdentifier == "text-message-sender" {
+                return field
+            }
+            for child in view.subviews {
+                if let field = senderField(in: child) { return field }
+            }
+            return nil
+        }
+        try await withHostedBar(rig.model) { root in
+            try #require(await eventually { senderField(in: root) != nil })
+            let field = try #require(senderField(in: root))
+            #expect(await eventually { field.smartQuotesType == .no && field.smartDashesType == .no })
+        }
+    }
+
     @Test func theSenderIsCleanedBeforeItIsJudged() async throws {
         let rig = try rig()
         defer { rig.cleanUp() }

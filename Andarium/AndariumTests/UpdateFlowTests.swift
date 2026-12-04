@@ -425,7 +425,11 @@ final class StubDriver: RuntimeDriver {
         return storage
     }
     var declaredSmsSenderRules: GuestSms.SenderRules? = .legacy
-    func smsSenderRules() async -> GuestSms.SenderRules? { declaredSmsSenderRules }
+    var smsRulesAnswer: (@MainActor () async -> GuestSms.SenderRules?)?
+    func smsSenderRules() async -> GuestSms.SenderRules? {
+        if let smsRulesAnswer { return await smsRulesAnswer() }
+        return declaredSmsSenderRules
+    }
     /// Each text message request the model handed over, in order.
     private(set) var smsSent: [GuestSmsRequest] = []
     /// How the stub answers a text message: a test sets it to hold the answer
