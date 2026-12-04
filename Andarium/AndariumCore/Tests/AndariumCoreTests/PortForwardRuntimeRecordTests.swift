@@ -7,7 +7,7 @@ import Testing
 
 /// How the application reads the runtime's forwards: the record it hands over,
 /// what the runtime says of a forward, how it answers a request, and the
-/// numbers the runtime knows the forwards by (runtime API 59).
+/// numbers the runtime knows the forwards by (runtime API 60).
 struct PortForwardRuntimeRecordTests {
     private func record(
         protocols: UInt8 = PortForwardRuntimeRecord.tcp, enabled: Bool = true, external: Bool = false
