@@ -623,5 +623,6 @@ uml_add_tooling_test(
     COMMAND ${Python3_EXECUTABLE} -B
         ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_clipboard_guest.py
     LABELS android
-    TIMEOUT 120
+    TIMEOUT 120)
+set_tests_properties(lineage24-clipboard-guest PROPERTIES
     SKIP_RETURN_CODE 77)
