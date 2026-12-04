@@ -97,7 +97,10 @@ private struct PortForwardForm: View {
                 footer: fieldsFooter)
             otherDevicesSection
             Section {
-                Button("Delete Port Forward", role: .destructive) { confirmingDelete = true }
+                Button("Delete Port Forward", role: .destructive) {
+                    resignKeyboard()
+                    confirmingDelete = true
+                }
                     .accessibilityIdentifier("portForward-delete")
             }
         }
@@ -108,7 +111,10 @@ private struct PortForwardForm: View {
         .toolbar {
             if differs {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Back", systemImage: "chevron.backward") { asking = true }
+                    Button("Back", systemImage: "chevron.backward") {
+                        resignKeyboard()
+                        asking = true
+                    }
                         .disabled(state.busy)
                         .accessibilityIdentifier("portForward-back")
                         .confirmationDialog("Apply changes?", isPresented: $asking, titleVisibility: .visible) {
@@ -132,6 +138,12 @@ private struct PortForwardForm: View {
         .onChange(of: differs, initial: true) { _, pending in state.draftPending = pending }
         .onDisappear { state.draftPending = false }
         .task { model.portForwardingPageAppeared() }
+    }
+
+    /// Takes the number pad down before a dialog opens: on an iPad its floating
+    /// form cannot stay up under a dialog from the toolbar (UIKit ends the app).
+    private func resignKeyboard() {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 
     // MARK: Status
