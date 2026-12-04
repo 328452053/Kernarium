@@ -89,7 +89,7 @@ if(UML_BUILD_NETWORK_PROVIDER AND UML_TARGET_MACOS)
         ${PROJECT_SOURCE_DIR}/tests/tooling/network/slirp_host_forward_probe.cpp)
     target_link_libraries(uml_slirp_host_forward_tests PRIVATE UML::ThirdPartySlirp)
 
-    foreach(_case IN ITEMS retire-tcp retire-udp reset cap idle udp-rollback udp-cleanup
+    foreach(_case IN ITEMS retire-tcp retire-udp reset cap cap-time-wait idle udp-rollback udp-cleanup
             udp-loopback udp-alternate-source udp-peer-cap udp-mixed-peers udp-overlap)
         set(_test slirp-host-forward-${_case})
         uml_add_tooling_test(

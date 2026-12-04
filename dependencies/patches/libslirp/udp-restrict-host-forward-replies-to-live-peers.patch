@@ -68,10 +68,10 @@ index 0127950d88c6a085498e8bb0bc9e2433c34b3afe..7993c8ed2220c9b66c144a8bfadfd222
  
      /* icmp states */
 diff --git a/src/socket.c b/src/socket.c
-index e32b0a8ce5eaa52eaec21dbe88cd6d7767414e4d..51ac21a5e78ad495b02e5ea756d50f9aa7d72e73 100644
+index 4b67f758368ac1817521daa7bdae64787afe5b44..5633f86688c35d2d4a051c07e91f723db02bb47f 100644
 --- a/src/socket.c
 +++ b/src/socket.c
-@@ -102,6 +102,9 @@ void sofree(struct socket *so)
+@@ -109,6 +109,9 @@ void sofree(struct socket *so)
          slirp->icmp_last_so = &slirp->icmp;
      }
      m_free(so->so_m);
@@ -81,7 +81,7 @@ index e32b0a8ce5eaa52eaec21dbe88cd6d7767414e4d..51ac21a5e78ad495b02e5ea756d50f9a
  
      if (so->so_next && so->so_prev)
          slirp_remque(so); /* crashes if so is not in a queue */
-@@ -775,7 +778,15 @@ void sorecvfrom(struct socket *so)
+@@ -782,7 +785,15 @@ void sorecvfrom(struct socket *so)
               * make it look like that's where it came from
               */
              saddr = addr;
@@ -99,7 +99,7 @@ index e32b0a8ce5eaa52eaec21dbe88cd6d7767414e4d..51ac21a5e78ad495b02e5ea756d50f9a
              /* Perform lazy guest IP address resolution if needed. */
              if (so->so_state & SS_HOSTFWD) {
 diff --git a/src/socket.h b/src/socket.h
-index 0287ee7b16ec79acef536044cb7e66433caf5fd0..f8c82ef00973ac44d20e0d1b66985b701110b49e 100644
+index f85a9bec0cf45b7669ede19333f1e379df4a527b..25c10d7e42003299f6a06c6b9bd4273bdcac7686 100644
 --- a/src/socket.h
 +++ b/src/socket.h
 @@ -69,6 +69,7 @@ struct socket {

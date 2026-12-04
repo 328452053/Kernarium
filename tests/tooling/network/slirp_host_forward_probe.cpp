@@ -266,6 +266,63 @@ void accepted_cap()
 	require(slirp_reset_hostfwd_tcp_flows(net.slirp(), second) == 64, "release all 64");
 }
 
+/* SLiRP sends its FIN first. Exercise both receiving one FIN+ACK and
+ * entering CLOSING before the guest acknowledges the FIN. */
+void close_from_host(Network &net, std::uint16_t port, bool separate_ack)
+{
+	Segment syn{};
+	{
+		const Socket client{SOCK_STREAM};
+		syn = accept_client(net, client, port);
+	}
+	net.pump(1, 20);
+	const auto fin = find_tcp(net, syn.source_port, tcp_fin);
+	require(fin.has_value(), "host close sent FIN");
+	constexpr std::uint32_t guest_fin = 5001;
+	const auto guest_ack = separate_ack ? fin->seq : fin->seq + 1;
+	net.input(tcp_frame(guest_ip, gateway_ip, guest_port, syn.source_port,
+			    guest_fin, guest_ack, tcp_fin | tcp_ack, 65535));
+	if (separate_ack)
+		net.input(tcp_frame(guest_ip, gateway_ip, guest_port, syn.source_port,
+				    guest_fin + 1, fin->seq + 1, tcp_ack, 65535));
+}
+
+void accepted_cap_excludes_time_wait()
+{
+	Network net;
+	require(net.resolve(), "resolve gateway");
+	const auto port = add_forward(net, false);
+	const auto before = net.unregistrations();
+	const auto started = net.now_ms();
+	for (unsigned index = 0; index < 64; ++index)
+		close_from_host(net, port, index % 2 == 0);
+	require(net.unregistrations() == before && net.now_ms() - started < 500,
+		"all 64 closed flows remained in TIME_WAIT");
+
+	/* The first connection is the 65th overall. Fill the cap while the
+	 * closed flows remain, then let those flows expire with the cap full. */
+	std::vector<std::unique_ptr<Socket>> active;
+	const auto baseline = net.registrations();
+	for (unsigned index = 0; index < 64; ++index) {
+		auto client = std::make_unique<Socket>(SOCK_STREAM);
+		(void)accept_client(net, *client, port);
+		active.push_back(std::move(client));
+	}
+	require(net.registrations() == baseline + 64, "closed flows consumed no seats");
+	for (unsigned tick = 0; tick < 24; ++tick)
+		net.pump(500);
+	require(net.unregistrations() == before + 64, "all TIME_WAIT flows expired");
+
+	const Socket excess{SOCK_STREAM};
+	connect_client(excess, port);
+	net.pump(1, 20);
+	require(net.registrations() == baseline + 64, "expiry did not release a seat twice");
+	pollfd ready{excess.fd(), POLLIN, 0};
+	require(poll(&ready, 1, 200) == 1, "65th live connection closed immediately");
+	char byte{};
+	require(recv(excess.fd(), &byte, 1, MSG_DONTWAIT) == 0, "65th live connection saw EOF");
+}
+
 void slow_timer()
 {
 	Network net;
@@ -612,6 +669,8 @@ int main(int argc, char **argv)
 		reset_connections();
 	else if (test == "cap")
 		accepted_cap();
+	else if (test == "cap-time-wait")
+		accepted_cap_excludes_time_wait();
 	else if (test == "idle")
 		slow_timer();
 	else if (test == "udp-rollback")

@@ -3,14 +3,15 @@ From: Yi Xie <imxieyi@users.noreply.github.com>
 Date: Fri, 4 Dec 2026 00:27:48 +0900
 Subject: [PATCH] tcp: cap connections accepted from host forwards
 
-Drain excess clients from the listener backlog. Count only successful
-host-forward accepts and balance each count on socket destruction.
+Drain excess clients from the listener backlog. Count each successful
+host-forward accept until it enters TIME_WAIT or is destroyed.
 ---
- src/slirp.h    |  1 +
- src/socket.c   |  3 +++
- src/socket.h   |  1 +
- src/tcp_subr.c | 37 ++++++++++++++-----------------------
- 4 files changed, 19 insertions(+), 23 deletions(-)
+ src/slirp.h     |  1 +
+ src/socket.c    | 10 ++++++++++
+ src/socket.h    |  3 +++
+ src/tcp_input.c |  2 ++
+ src/tcp_subr.c  | 37 ++++++++++++++-----------------------
+ 5 files changed, 30 insertions(+), 23 deletions(-)
 
 diff --git a/src/slirp.h b/src/slirp.h
 index 63330314ef9a7a6d99946e349cadddce012adb3f..0127950d88c6a085498e8bb0bc9e2433c34b3afe 100644
@@ -25,21 +26,35 @@ index 63330314ef9a7a6d99946e349cadddce012adb3f..0127950d88c6a085498e8bb0bc9e2433
      struct socket *tcp_last_so;
      tcp_seq tcp_iss; /* tcp initial send seq # */
 diff --git a/src/socket.c b/src/socket.c
-index 662eb0a298423bef58fa06a92cb8a6853efc8fcd..e32b0a8ce5eaa52eaec21dbe88cd6d7767414e4d 100644
+index 662eb0a298423bef58fa06a92cb8a6853efc8fcd..4b67f758368ac1817521daa7bdae64787afe5b44 100644
 --- a/src/socket.c
 +++ b/src/socket.c
-@@ -84,6 +84,9 @@ void sofree(struct socket *so)
+@@ -77,6 +77,14 @@ static void soqfree(const struct socket *so, struct slirp_quehead *qh)
+     }
+ }
+ 
++void so_release_hostfwd_tcp(struct socket *so)
++{
++    if (!so->counted_hostfwd_tcp)
++        return;
++    so->counted_hostfwd_tcp = false;
++    so->slirp->hostfwd_tcp_connections--;
++}
++
+ /*
+  * slirp_remque and free a socket, clobber cache
+  */
+@@ -84,6 +92,8 @@ void sofree(struct socket *so)
  {
      Slirp *slirp = so->slirp;
  
-+    if (so->counted_hostfwd_tcp)
-+        slirp->hostfwd_tcp_connections--;
++    so_release_hostfwd_tcp(so);
 +
      if (have_valid_socket(so->s_aux)) {
          closesocket(so->s_aux);
      }
 diff --git a/src/socket.h b/src/socket.h
-index 2ebf54fe1711d2ddebee27f22d61b16ebde2d474..0287ee7b16ec79acef536044cb7e66433caf5fd0 100644
+index 2ebf54fe1711d2ddebee27f22d61b16ebde2d474..f85a9bec0cf45b7669ede19333f1e379df4a527b 100644
 --- a/src/socket.h
 +++ b/src/socket.h
 @@ -72,6 +72,7 @@ struct socket {
@@ -50,6 +65,35 @@ index 2ebf54fe1711d2ddebee27f22d61b16ebde2d474..0287ee7b16ec79acef536044cb7e6643
      uint8_t so_iptos; /* Type of service */
      uint8_t so_emu; /* Is the socket emulated? */
  
+@@ -187,6 +188,8 @@ struct socket *solookup(struct socket **last, struct socket *head,
+                         const struct sockaddr_storage *fhost);
+ /* Create a new socket */
+ struct socket *socreate(Slirp *, int);
++/* Release the admission count when a forwarded TCP flow ends. */
++void so_release_hostfwd_tcp(struct socket *);
+ /* Release a socket */
+ void sofree(struct socket *);
+ /* Receive the available data from the Internet socket and queue it on the sb */
+diff --git a/src/tcp_input.c b/src/tcp_input.c
+index 898ea8fe1407bc391dfe1eaf177d180502257401..2144d7ca76a0436081f28e78502362c392275f2f 100644
+--- a/src/tcp_input.c
++++ b/src/tcp_input.c
+@@ -1198,6 +1198,7 @@ findso:
+         case TCPS_CLOSING:
+             if (ourfinisacked) {
+                 tp->t_state = TCPS_TIME_WAIT;
++                so_release_hostfwd_tcp(so);
+                 tcp_canceltimers(tp);
+                 tp->t_timer[TCPT_2MSL] = 2 * TCPTV_MSL;
+             }
+@@ -1381,6 +1382,7 @@ dodata:
+          */
+         case TCPS_FIN_WAIT_2:
+             tp->t_state = TCPS_TIME_WAIT;
++            so_release_hostfwd_tcp(so);
+             tcp_canceltimers(tp);
+             tp->t_timer[TCPT_2MSL] = 2 * TCPTV_MSL;
+             break;
 diff --git a/src/tcp_subr.c b/src/tcp_subr.c
 index e9fa74092fe77d86e7b8f13459c01502723d378b..e0fd870f6e0e19255805d8d054899eb5364c747f 100644
 --- a/src/tcp_subr.c
