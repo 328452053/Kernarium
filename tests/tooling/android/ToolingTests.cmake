@@ -618,10 +618,26 @@ uml_add_tooling_test(
     LABELS android
     TIMEOUT 30)
 
+# The guest half of the clipboard bridge, compiled and run on the host's JDK. It
+# skips (77) where the host has no C++ compiler or no JDK 17 or newer.
 uml_add_tooling_test(
     NAME lineage24-clipboard-guest
     COMMAND ${Python3_EXECUTABLE} -B
         ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_clipboard_guest.py
     LABELS android
-    TIMEOUT 120
+    TIMEOUT 120)
+set_tests_properties(lineage24-clipboard-guest PROPERTIES
     SKIP_RETURN_CODE 77)
+
+# That skip: the runner returns 77 for a missing tool or an old JDK first on
+# PATH, and the registration above declares 77 a skip rather than a failure.
+uml_add_tooling_test(
+    NAME lineage24-clipboard-guest-skips-without-jdk17
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_clipboard_guest_skip.py
+        --runner ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_clipboard_guest.py
+        --ctest ${CMAKE_CTEST_COMMAND}
+        --build-dir ${CMAKE_BINARY_DIR}
+        --test lineage24-clipboard-guest
+    LABELS android
+    TIMEOUT 60)
