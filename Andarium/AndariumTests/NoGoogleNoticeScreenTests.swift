@@ -254,6 +254,10 @@ struct NoGoogleNoticeScreenTests {
         inLatinLetters([question, short, line, why, hint, answer, dismiss])
         // The collapsed line is the first words and then the word that opens the answer, which the line colours.
         #expect(line.hasPrefix(short) && line.hasSuffix(why), "\(language): the line is not its first words and its Why")
+        // Nothing but the language's own spacing or punctuation lies between the two.
+        let between = line.dropFirst(short.count).dropLast(why.count)
+        #expect(line.count >= short.count + why.count && between.allSatisfy { !$0.isLetter && !$0.isNumber },
+                "\(language): something lies between the first words and the Why")
         #expect(answer == body, "\(language): the answer is not the panel's text")
         if language != "en" {
             #expect(question.contains("Google") && question != "Missing Google apps?", "\(language): the question")

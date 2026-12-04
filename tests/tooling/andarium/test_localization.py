@@ -32,9 +32,19 @@ NOTE = "Browse the virtual machine’s storage."
 PERMISSION = "Andarium records from the microphone only when you turn on Microphone."
 LANGS = ("ja", "zh-Hans", "zh-Hant", "es")
 PHRASE = "Open ${target} in ${applicationName}"
+APP = "Andarium"
 # A word of the fixture's permission texts, in each language.
 WORD = {"ja": "麦克风", "zh-Hans": "麦克风", "zh-Hant": "麥克風", "es": "micrófono"}
 WORD_BLUETOOTH = {"ja": "蓝牙", "zh-Hans": "蓝牙", "zh-Hant": "藍牙", "es": "Bluetooth"}
+# The feedback line "That's on purpose. Why": its first words and the table's own "Why", in every language.
+CUE = "That\u2019s on purpose. Why"
+CUE_FIRST = "That\u2019s on purpose."
+CUE_WHY = "Why"
+CUE_WORDS = {
+    "ja": ("それは意図的です。", "理由"), "zh-Hans": ("这是有意为之。", "原因"),
+    "zh-Hant": ("這是刻意的。", "原因"), "es": ("Eso es a propósito.", "¿Por qué?"),
+}
+FEEDBACK_KEYS = ("Send feedback", CUE, CUE_FIRST, CUE_WHY)
 
 
 def load_script():
@@ -62,6 +72,17 @@ def catalog(strings: dict) -> dict:
     return {"sourceLanguage": "en", "strings": strings, "version": "1.0"}
 
 
+def cue_strings(**line: str) -> dict:
+    """The three strings of the feedback line, as the Feedback table holds them, in every language."""
+    for language, (first, why) in CUE_WORDS.items():
+        line.setdefault(language.replace("-", "_"), f"{first} {why}")
+    return {
+        CUE: entry(**line),
+        CUE_FIRST: entry(**{lang.replace("-", "_"): first for lang, (first, _) in CUE_WORDS.items()}),
+        CUE_WHY: entry(**{lang.replace("-", "_"): why for lang, (_, why) in CUE_WORDS.items()}),
+    }
+
+
 class Tree:
     """A fixture repository: the paths the script reads, with one valid entry in each."""
 
@@ -85,7 +106,10 @@ class Tree:
                 "Retina": {"shouldTranslate": False},
             }),
             "JIT": catalog({"Preparing JIT": entry(ja="JITを準備中", zh_Hans="正在准备JIT", zh_Hant="正在準備JIT", es="Preparando JIT")}),
-            "Feedback": catalog({"Send feedback": entry(ja="フィードバックを送信", zh_Hans="发送反馈", zh_Hant="傳送回饋", es="Enviar comentarios")}),
+            "Feedback": catalog({
+                "Send feedback": entry(ja="フィードバックを送信", zh_Hans="发送反馈", zh_Hant="傳送回饋", es="Enviar comentarios"),
+                **cue_strings(),
+            }),
             "FollowX": catalog({"Follow developer on %@": entry(
                 ja="%@でデベロッパをフォロー", zh_Hans="在%@上关注开发者", zh_Hant="在%@上追蹤開發者", es="Sigue al desarrollador en %@")}),
             "AppShortcuts": catalog({PHRASE: {"localizations": {
@@ -107,6 +131,8 @@ class Tree:
         }
         self.english_only = {
             "identical": [{"catalog": "Localizable", "key": "Retina", "reason": "a name"}],
+            "required": [{"term": "Increased Memory Limit", "reason": "a name"},
+                         {"term": "Extended Virtual Addressing", "reason": "a name"}],
             "english": [{"text": "JIT", "file": "Andarium/Andarium/Shared/Dev.swift", "reason": "development only"}],
         }
         self.sources = {"Andarium/Andarium/Shared/Dev.swift": 'Text(verbatim: "JIT")\n'}
@@ -179,7 +205,8 @@ class CheckTests(unittest.TestCase):
                 self.assertFinds("has no es translation")
 
     def test_a_catalog_of_another_application_keeps_its_own_languages(self) -> None:
-        """Kernarium's and Deckarium's catalogs have ja, zh-Hans and zh-Hant; asking them for es would fail them."""
+        """Deckarium's catalog has ja, zh-Hans and zh-Hant; asking it for es would fail it, and an es it carried
+        would be a language its application does not have."""
         path = self.tree.root / "Other/Localizable.xcstrings"
         self.tree.put("Other/Localizable.xcstrings", json.dumps(catalog({"Virtual machine": {"localizations": {
             "ja": unit("仮想マシン"), "zh-Hans": unit("虚拟机"), "zh-Hant": unit("虛擬機器")}}}), ensure_ascii=False))
@@ -212,6 +239,89 @@ class CheckTests(unittest.TestCase):
         self.assertFinds("(es): is an English form of the key")
         self.tree.english_only["identical"].append({"catalog": "Localizable", "key": "Root", "reason": "a name"})
         self.assertEqual(self.problems(), [])
+
+    # What every language keeps as the English writes it: the label Root, the unit dpi, Apple's capability names.
+    RESTART = "Starting with root didn\u2019t finish. Turn it on again under Root."
+    CAPABILITY_NOTE = "Home now warns when Andarium was installed without the Increased Memory Limit capability"
+
+    def keep(self, key: str, term: str, **values: str) -> None:
+        """A key of the catalog every language keeps `term` in, on the `required` list, with the translations given."""
+        self.tree.files["Localizable"]["strings"][key] = entry(**values)
+        self.tree.english_only["required"].append({"catalog": "Localizable", "key": key, "term": term, "reason": "kept"})
+
+    def put_root(self, es: str) -> None:
+        self.keep("Root", "Root", ja="Root", zh_Hans="Root", zh_Hant="Root", es=es)
+        self.tree.english_only["identical"].append({"catalog": "Localizable", "key": "Root", "reason": "a name"})
+
+    def put_dpi(self, es: str) -> None:
+        self.keep("%lld dpi", "dpi", ja="%lld dpi", zh_Hans="%lld dpi", zh_Hant="%lld dpi", es=es)
+        self.tree.english_only["identical"].append({"catalog": "Localizable", "key": "%lld dpi", "reason": "a unit"})
+
+    def put_capability_note(self, es: str) -> None:
+        note = self.CAPABILITY_NOTE
+        self.tree.files["WhatsNew"]["strings"][note] = {"extractionState": "manual", **entry(
+            ja="Increased Memory Limit機能なしの場合に警告します", zh_Hans="缺少Increased Memory Limit功能时提示",
+            zh_Hant="缺少Increased Memory Limit功能時提示", es=es)}
+        self.tree.whats_new[0]["entries"].append({"title": NOTE, "text": note})
+
+    def test_the_label_root_is_required_in_every_language(self) -> None:
+        self.put_root("Root")
+        self.assertEqual(self.problems(), [])
+        self.put_root("Raíz")
+        self.assertFinds("(es): does not keep 'Root' as the English writes it")
+
+    def test_the_unit_dpi_is_required_in_every_language(self) -> None:
+        self.put_dpi("%lld dpi")
+        self.assertEqual(self.problems(), [])
+        self.put_dpi("%lld ppp")
+        self.assertFinds("(es): does not keep 'dpi' as the English writes it")
+
+    def test_a_capability_name_is_required_wherever_a_value_names_it(self) -> None:
+        self.put_capability_note("Inicio avisa si Andarium se instaló sin la capacidad Increased Memory Limit")
+        self.assertEqual(self.problems(), [])
+        self.put_capability_note("Inicio avisa si Andarium se instaló sin la capacidad Límite de memoria ampliado")
+        self.assertFinds("(es): does not keep 'Increased Memory Limit' as the English writes it")
+        # The other name, in a key of another catalog.
+        self.tree.files["AndariumCore"]["strings"]["Without Extended Virtual Addressing"] = entry(
+            ja="Extended Virtual Addressingなし", zh_Hans="没有Extended Virtual Addressing", zh_Hant="沒有Extended Virtual Addressing",
+            es="Sin direccionamiento virtual extendido")
+        self.assertFinds("(es): does not keep 'Extended Virtual Addressing' as the English writes it")
+        self.tree.string("AndariumCore", "Without Extended Virtual Addressing")["localizations"]["ja"] = unit("アドレス拡張なし")
+        self.assertFinds("(ja): does not keep 'Extended Virtual Addressing' as the English writes it")
+
+    def test_the_section_reference_of_the_restart_message_keeps_the_label(self) -> None:
+        self.keep(self.RESTART, "Root", ja="rootでの起動が完了しませんでした。“Root”でもう一度オンにできます。",
+                  zh_Hans="使用Root启动未能完成。你可以在“Root”中重新开启。", zh_Hant="使用Root啟動未能完成。你可以在「Root」中重新開啟。",
+                  es="El inicio con acceso root quedó incompleto. Puedes volver a activarlo en Root.")
+        self.assertEqual(self.problems(), [])
+        self.tree.string("Localizable", self.RESTART)["localizations"]["es"] = unit(
+            "El inicio con acceso root quedó incompleto. Puedes volver a activarlo en Raíz.")
+        self.assertFinds("(es): does not keep 'Root' as the English writes it")
+
+    def test_acceso_root_in_a_spanish_sentence_stays_allowed(self) -> None:
+        self.put_root("Root")
+        self.tree.files["Localizable"]["strings"]["Root is on"] = entry(
+            ja="rootはオンです", zh_Hans="Root已开启", zh_Hant="Root已開啟", es="El acceso root está activado")
+        self.assertEqual(self.problems(), [])
+
+    def test_a_required_key_that_is_gone_or_a_malformed_entry(self) -> None:
+        self.tree.english_only["required"].append({"catalog": "Localizable", "key": "Gone", "term": "Gone", "reason": "none"})
+        self.assertFinds("the `required` list in Andarium/Localization/english-only.json names 'Gone'")
+        self.setUp()
+        self.tree.english_only["required"].append({"term": "Root"})
+        self.assertFinds("a 'required' entry needs a term and a reason")
+        self.setUp()
+        self.tree.english_only["required"].append({"key": "Root", "term": "Root", "reason": "kept"})
+        self.assertFinds("a 'required' entry needs a term and a reason")
+
+    def test_the_real_list_requires_the_label_the_unit_the_restart_message_and_the_capabilities(self) -> None:
+        required = json.loads((REPOSITORY / self.script.ENGLISH_ONLY).read_text(encoding="utf-8"))["required"]
+        keyed = {(entry["catalog"], entry["key"]): entry["term"] for entry in required if "key" in entry}
+        self.assertEqual(keyed[("Localizable", "Root")], "Root")
+        self.assertEqual(keyed[("Localizable", "%lld dpi")], "dpi")
+        self.assertEqual(keyed[("Localizable", self.RESTART)], "Root")
+        self.assertEqual({entry["term"] for entry in required if "key" not in entry},
+                         {"Increased Memory Limit", "Extended Virtual Addressing"})
 
     def test_a_spanish_placeholder_that_is_missing_or_wrong(self) -> None:
         for text in ("%1$@", "%1$@ de %2$d", "%@ de"):
@@ -246,12 +356,86 @@ class CheckTests(unittest.TestCase):
         del plural["other"]
         self.assertFinds("(es): has plural variations without 'other'")
 
+    def test_a_spanish_plural_without_one(self) -> None:
+        # "1 instantáneas": Spanish has a singular, so a plural without it is a defect.
+        plural = self.tree.string("Localizable", "%lld snapshots")["localizations"]["es"]["variations"]["plural"]
+        del plural["one"]
+        self.assertFinds("(es): has plural variations without 'one'")
+
+    def test_a_plain_spanish_string_where_the_english_has_one_and_other(self) -> None:
+        self.tree.string("Localizable", "%lld snapshots")["localizations"]["es"] = unit("%lld instantáneas")
+        self.assertFinds("(es): has no plural variations, as the English has")
+
+    def test_an_empty_spanish_plural_object(self) -> None:
+        self.tree.string("Localizable", "%lld snapshots")["localizations"]["es"] = {"variations": {"plural": {}}}
+        self.assertFinds("(es): has plural variations without 'one', 'other'")
+
+    def test_japanese_and_chinese_may_be_plain_where_the_english_varies(self) -> None:
+        # They have no "one": a plain string is one form for every count.
+        for language in ("ja", "zh-Hans", "zh-Hant"):
+            self.tree.string("Localizable", "%lld snapshots")["localizations"][language] = unit("%lld X")
+        self.assertEqual(self.problems(), [])
+
+    def test_an_english_plural_without_one(self) -> None:
+        plural = self.tree.string("Localizable", "%lld snapshots")["localizations"]["en"]["variations"]["plural"]
+        del plural["one"]
+        self.assertFinds("(en): has plural variations without 'one'")
+
+    @staticmethod
+    def substituted(lead: str = "", **cases: dict) -> dict:
+        """A localization whose count is a substitution (`%#@files@`), as Xcode writes a plural inside a sentence."""
+        return {"stringUnit": {"state": "translated", "value": f"%#@files@{lead}"}, "substitutions": {"files": {
+            "argNum": 1, "formatSpecifier": "lld", "variations": {"plural": cases}}}}
+
+    def test_a_plural_in_a_substitution_carries_every_category_of_its_language(self) -> None:
+        self.tree.files["Localizable"]["strings"]["files.in"] = {"localizations": {
+            "en": self.substituted(one=unit("file"), other=unit("files")),
+            "ja": self.substituted("個", other=unit("ファイル")),
+            "zh-Hans": self.substituted("个", other=unit("文件")), "zh-Hant": self.substituted("個", other=unit("檔案")),
+            "es": self.substituted(" en total", one=unit("archivo"), other=unit("archivos"))}}
+        self.assertEqual(self.problems(), [])
+        del self.tree.string("Localizable", "files.in")["localizations"]["es"]["substitutions"]["files"]["variations"]["plural"]["one"]
+        self.assertFinds("(es/substitution files): has plural variations without 'one'")
+        self.tree.string("Localizable", "files.in")["localizations"]["es"] = unit("archivos en total")
+        self.assertFinds("(es/substitution files): has no plural variations, as the English has")
+
     def test_a_spanish_word_the_glossary_retired(self) -> None:
         for word in ("computador", "computadora", "invitado", "huésped", "usted"):
             with self.subTest(word=word):
                 self.setUp()
                 self.tree.string("Localizable", "Virtual machine")["localizations"]["es"] = unit(f"Un {word} de la pantalla")
                 self.assertFinds("(es): says " + ("computador" if word.startswith("computador") else word))
+
+    def test_a_spanish_retired_word_in_any_capitalization(self) -> None:
+        # A label or a sentence starts with a capital: "Usted borra", a title "Invitado".
+        for text in ("Usted borra la máquina virtual", "Invitado", "Computadora conectada", "Huésped", "COMPUTADOR"):
+            with self.subTest(text=text):
+                self.setUp()
+                self.tree.string("Localizable", "Virtual machine")["localizations"]["es"] = unit(text)
+                self.assertFinds("which the glossary retired")
+
+    def test_the_spanish_word_for_the_computer_is_fine(self) -> None:
+        self.tree.string("Localizable", "Virtual machine")["localizations"]["es"] = unit("Ordenador")
+        self.assertEqual(self.problems(), [])
+
+    def test_a_spanish_reorder_that_swaps_the_types_of_the_arguments(self) -> None:
+        """The import-conflict alert: the count first (`%lld`), the folder name second (`%@`)."""
+        key = "%lld names are already in %@"
+        self.tree.files["Localizable"]["strings"][key] = entry(
+            ja="%2$@に%1$lld件の名前があります", zh_Hans="%2$@中已有%1$lld个名称", zh_Hant="%2$@中已有%1$lld個名稱",
+            es="%1$lld nombres ya están en %2$@")
+        self.assertEqual(self.problems(), [])
+        # A legal reorder of two arguments of different types passes...
+        self.tree.string("Localizable", key)["localizations"]["es"] = unit("En %2$@ ya están %1$lld nombres")
+        self.assertEqual(self.problems(), [])
+        # ...the same text with the types swapped does not: %1 is the count, not the name.
+        self.tree.string("Localizable", key)["localizations"]["es"] = unit("En %2$lld ya están %1$@ nombres")
+        self.assertFinds("(es): its specifiers ['@', 'lld'] (by position) are not those of the source ['lld', '@']")
+        self.tree.string("Localizable", key)["localizations"]["es"] = unit("%2$lld nombres ya están en %1$@")
+        self.assertFinds("(es): its specifiers")
+        # Without positions the order of the source is the only one.
+        self.tree.string("Localizable", key)["localizations"]["es"] = unit("En %@ ya están %lld nombres")
+        self.assertFinds("are in another order than the source's")
 
     def test_a_project_that_does_not_list_a_language_of_andarium(self) -> None:
         for language in ("es", "ja", "zh-Hans", "zh-Hant"):
@@ -264,23 +448,83 @@ class CheckTests(unittest.TestCase):
         self.tree.project = self.tree.project.replace('"supported"', '"other"')
         self.assertFinds('has no "localizations" with a "supported" list')
 
+    def test_a_project_that_lists_a_language_andarium_does_not_have(self) -> None:
+        self.tree.project = self.tree.project.replace('"Base", ', '"Base", "fr", ')
+        self.assertFinds("lists fr among its supported localizations, which is no language of Andarium")
+
+    def test_a_project_whose_development_language_is_not_english(self) -> None:
+        self.tree.project = self.tree.project.replace('"development": "en"', '"development": "de"')
+        self.assertFinds("does not have 'en' as its development language")
+        self.tree.project = self.tree.project.replace('"development": "de", ', "")
+        self.assertFinds("does not have 'en' as its development language")
+
+    def test_a_project_may_name_base_and_the_development_language(self) -> None:
+        self.tree.project = self.tree.project.replace('"Base", ', '"Base", "en", ')
+        self.assertEqual(self.problems(), [])
+
+    def test_a_catalog_carrying_a_language_the_application_does_not_have(self) -> None:
+        self.tree.string("Localizable", "Virtual machine")["localizations"]["fr"] = unit("Machine virtuelle")
+        self.assertFinds("has a fr translation, which the application does not list")
+        # Also where the entry is not translated, or is the application's name.
+        self.setUp()
+        self.tree.string("InfoPlist", "NSMicrophoneUsageDescription")["localizations"]["fr"] = unit("Andarium: micro")
+        self.assertFinds("has a fr translation, which the application does not list")
+        self.setUp()
+        self.tree.files["InfoPlist"]["strings"]["CFBundleName"] = {"localizations": {"fr": unit(APP)}}
+        self.assertFinds("has a fr translation, which the application does not list")
+
+    def test_a_catalog_of_another_application_may_not_carry_spanish_either(self) -> None:
+        path = self.tree.root / "Other/Localizable.xcstrings"
+        self.tree.put("Other/Localizable.xcstrings", json.dumps(catalog({"Virtual machine": {"localizations": {
+            "ja": unit("仮想マシン"), "zh-Hans": unit("虚拟机"), "zh-Hant": unit("虛擬機器"), "es": unit("Máquina virtual")}}}),
+            ensure_ascii=False))
+        problems = self.script.Problems()
+        self.script.check_catalog("Localizable", path, {"identical": []}, problems)
+        self.assertEqual(len(problems.items), 1, problems.items)
+        self.assertIn("has a es translation, which the application does not list", problems.items[0])
+
+    def test_a_catalog_file_under_andarium_that_the_script_does_not_list(self) -> None:
+        self.tree.put("Andarium/Localization/Extra.xcstrings", json.dumps(catalog({})))
+        self.assertFinds("Andarium/Localization/Extra.xcstrings: is a String Catalog that this script does not list")
+        self.setUp()
+        self.tree.put("Andarium/AndariumCore/Sources/AndariumCore/Resources/More/Other.xcstrings", json.dumps(catalog({})))
+        self.assertFinds("Other.xcstrings: is a String Catalog that this script does not list")
+        self.setUp()
+        self.tree.put("GuestHost/Core/Sources/GuestHostCore/Resources/Extra.xcstrings", json.dumps(catalog({})))
+        self.assertFinds("Extra.xcstrings: is a String Catalog that this script does not list")
+
+    def test_a_catalog_another_application_owns_or_a_build_wrote_is_not_the_scripts(self) -> None:
+        self.tree.put("Deckarium/Localization/Localizable.xcstrings", json.dumps(catalog({})))
+        self.tree.put("Andarium/AndariumCore/.build/debug/Localizable.xcstrings", json.dumps(catalog({})))
+        self.tree.put("Andarium/build/Localizable.xcstrings", json.dumps(catalog({})))
+        self.assertEqual(self.problems(), [])
+
+    def test_a_localized_application_name_that_is_empty_or_not_the_name(self) -> None:
+        for text in ("", " ", "Andarium Móvil", "Andárium"):
+            with self.subTest(text=text):
+                self.setUp()
+                names = self.tree.files["InfoPlist"]["strings"]
+                names["CFBundleDisplayName"] = {"localizations": {"en": unit(APP), "es": unit(text)}}
+                self.assertFinds("CFBundleDisplayName' (es): is " + repr(text) + ", not the name 'Andarium'")
+        self.setUp()
+        self.tree.files["InfoPlist"]["strings"]["CFBundleName"] = {"localizations": {"ja": unit("")}}
+        self.assertFinds("CFBundleName' (ja): is '', not the name 'Andarium'")
+
+    def test_an_application_name_every_language_writes_the_same_or_leaves_out_passes(self) -> None:
+        names = self.tree.files["InfoPlist"]["strings"]
+        names["CFBundleDisplayName"] = {"localizations": {lang: unit(APP) for lang in ("en", *LANGS)}}
+        names["CFBundleName"] = {"shouldTranslate": False}
+        self.assertEqual(self.problems(), [])
+
     # The feedback line "That's on purpose. Why": its first words and the table's own "Why", in every language.
-    CUE = "That\u2019s on purpose. Why"
-    CUE_FIRST = "That\u2019s on purpose."
-    CUE_WHY = "Why"
-    CUE_WORDS = {
-        "ja": ("それは意図的です。", "理由"), "zh-Hans": ("这是有意为之。", "原因"),
-        "zh-Hant": ("這是刻意的。", "原因"), "es": ("Eso es a propósito.", "¿Por qué?"),
-    }
+    CUE = CUE
+    CUE_FIRST = CUE_FIRST
+    CUE_WHY = CUE_WHY
+    CUE_WORDS = CUE_WORDS
 
     def put_cue(self, **line: str) -> None:
         """The three strings of the line, as the Feedback table holds them, in every language."""
-        strings = self.tree.files["Feedback"]["strings"]
-        for language, (first, why) in self.CUE_WORDS.items():
-            line.setdefault(language.replace("-", "_"), f"{first} {why}")
-        strings[self.CUE] = entry(**line)
-        strings[self.CUE_FIRST] = entry(**{lang.replace("-", "_"): first for lang, (first, _) in self.CUE_WORDS.items()})
-        strings[self.CUE_WHY] = entry(**{lang.replace("-", "_"): why for lang, (_, why) in self.CUE_WORDS.items()})
+        self.tree.files["Feedback"]["strings"].update(cue_strings(**line))
 
     def test_the_feedback_line_that_is_its_first_words_and_its_why_passes_in_every_language(self) -> None:
         self.put_cue()
@@ -292,6 +536,33 @@ class CheckTests(unittest.TestCase):
                 self.setUp()
                 self.put_cue(**{language.replace("-", "_"): f"{first} {why} más" if language == "es" else f"{first}なぜ"})
                 self.assertFinds(f"({language}): is not its first words")
+
+    def test_a_feedback_line_with_text_between_its_first_words_and_its_why(self) -> None:
+        for language, (first, why) in self.CUE_WORDS.items():
+            with self.subTest(language=language):
+                self.setUp()
+                self.put_cue(**{language.replace("-", "_"): f"{first} XXX {why}" if language == "es" else f"{first}XXX{why}"})
+                self.assertFinds(f"({language}): has text between its first words")
+
+    def test_a_feedback_line_may_have_spacing_or_punctuation_between_its_first_words_and_its_why(self) -> None:
+        for separator in ("", " ", "  ", " — ", "\u00a0"):
+            with self.subTest(separator=separator):
+                self.setUp()
+                self.put_cue(es=f"Eso es a propósito.{separator}¿Por qué?")
+                self.assertEqual(self.problems(), [])
+
+    def test_the_english_line_is_held_to_the_same_rule_where_it_has_a_value_of_its_own(self) -> None:
+        self.put_cue()
+        self.tree.string("Feedback", self.CUE)["localizations"]["en"] = unit("That\u2019s on purpose. Now Why")
+        self.assertFinds("(en): has text between its first words")
+
+    def test_a_feedback_table_without_the_line_is_a_failure_not_a_skip(self) -> None:
+        del self.tree.files["Feedback"]["strings"][self.CUE]
+        self.assertFinds("Feedback.xcstrings): has no 'That\u2019s on purpose. Why' line")
+
+    def test_a_feedback_line_that_is_only_its_why_or_shorter_than_its_parts(self) -> None:
+        self.put_cue(es="¿Por qué?")
+        self.assertFinds("(es): is not its first words")
 
     def test_a_feedback_line_that_does_not_start_with_its_first_words(self) -> None:
         self.put_cue(es="Es a propósito. ¿Por qué?")
@@ -661,7 +932,7 @@ class SyncTests(unittest.TestCase):
         self.data = self.scratch / "build" / "Home.stringsdata"
 
     def extract(self, *keys: str, jit: tuple[str, ...] = ("Preparing JIT",),
-                feedback: tuple[str, ...] = ("Send feedback",),
+                feedback: tuple[str, ...] = FEEDBACK_KEYS,
                 follow: tuple[str, ...] = ("Follow developer on %@",),
                 shortcuts: tuple[str, ...] = (PHRASE,)) -> None:
         self.data.parent.mkdir(parents=True, exist_ok=True)
@@ -721,7 +992,7 @@ class SyncTests(unittest.TestCase):
 
     def test_a_missing_feedback_string_is_found(self) -> None:
         self.extract("Virtual machine", "%@ of %@", "%lld snapshots", "Retina", "storage.of",
-                     feedback=("Send feedback", "A new feedback text"))
+                     feedback=(*FEEDBACK_KEYS, "A new feedback text"))
         problems = self.sync("--check")
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("Feedback: is out of step with the code: 1 to add ['A new feedback text']", problems[0])

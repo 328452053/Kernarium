@@ -257,10 +257,14 @@ class TranslatedLibrariesTests(unittest.TestCase):
             for language, localization in entry["localizations"].items():
                 self.assertEqual(localization["stringUnit"]["state"], "translated", language)
                 self.assertTrue(localization["stringUnit"]["value"].strip(), language)
-        # The paragraph ends with the title of the row below it, as the English does: in each language's own words.
+        # The paragraph names the row below it by its title, in each language's own words. The English and the
+        # Spanish end with it and a full stop; the Chinese and Japanese sentences go on after the quoted title.
+        self.assertTrue(APPROVED_PARAGRAPH.endswith(f"{ROW_TITLE}."))
         for language, title in strings[ROW_TITLE]["localizations"].items():
             paragraph = strings[APPROVED_PARAGRAPH]["localizations"][language]["stringUnit"]["value"]
             self.assertIn(title["stringUnit"]["value"], paragraph, language)
+        spanish = strings[ROW_TITLE]["localizations"]["es"]["stringUnit"]["value"]
+        self.assertTrue(strings[APPROVED_PARAGRAPH]["localizations"]["es"]["stringUnit"]["value"].endswith(f"{spanish}."))
 
 
 class GeneratedFromTests(unittest.TestCase):

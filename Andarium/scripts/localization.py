@@ -23,16 +23,24 @@ English is the development language and its text is the key. The strings live in
 
 `check` fails on anything a person would see as a defect in a translation: a
 key with no value, or a value that is not marked translated, in a language; a
-stale key; a format specifier or plural category that does not fit the source
-or the language; an unescaped `%` (in the What's New table, whose notes are
+stale key; a format specifier (compared by argument position) or plural category
+that does not fit the source or the language, or a plural that lacks a category
+its language has (Spanish: one and other), or that the English has and the
+language leaves out; an unescaped `%` (in the What's New table, whose notes are
 shown as written, an escaped one instead); a Google name, but for the notice that
 Android has no Google apps, which names Google and Google Play services (below);
 the feedback line "That's on purpose. Why", which in every language is the first
-words and then the table's own "Why" (the code colours that word); a language the
-project does not list, so that its catalogs are never read; a leaf (a plural form and an Info.plist value included) left as one of the
-English forms of its key, or
+words, nothing but spacing or punctuation, and then the table's own "Why" (the code
+colours that word), and is in the Feedback table; a language the project lists
+or a catalog carries that the application does not have, or one it has that the project
+does not list (its catalogs are never read), or a catalog file under Andarium
+that this script does not list; a leaf (a plural form and an Info.plist value
+included) left as one of the English forms of its key, or
 different from one only in case, without the key being on the list in
-Localization/english-only.json; a word the glossary retired (the guest is
+Localization/english-only.json; a language that does not keep, as the English
+writes it, a text that list names under `required` (the label Root, the unit
+dpi, Apple's capability names); a localized application name that is empty or
+not the name; a word the glossary retired, in any capitalization (the guest is
 虚拟机 and 虛擬機器, never 客户机 or 客體; Chinese says 你, never 您; Spanish says
 ordenador, never computador or computadora, tú, never usted, and never calls the
 guest invitado or huésped); a space
@@ -76,6 +84,7 @@ __import__("sys").dont_write_bytecode = True
 import argparse
 import collections
 import json
+import os
 import pathlib
 import re
 import shutil
@@ -84,7 +93,8 @@ import sys
 import tempfile
 
 # The languages of an application's catalogs, besides English: each application has its own set. The default is the
-# set of every application of the repository; Andarium adds Spanish, and `check` holds its catalogs to that set.
+# set of Deckarium's catalog (Kernarium has no catalog of its own); Andarium adds Spanish, and `check` holds its
+# catalogs to that set.
 LANGUAGES = ("ja", "zh-Hans", "zh-Hant")
 ANDARIUM_LANGUAGES = LANGUAGES + ("es",)
 SOURCE_LANGUAGE = "en"
@@ -115,11 +125,18 @@ ENGLISH_ONLY = "Andarium/Localization/english-only.json"
 # The release notes the What's New table holds.
 WHATS_NEW = "Andarium/Andarium/Shared/WhatsNew.json"
 PROJECT = "Andarium/Andarium.xcodeproj/project.xcproj"
+# Where Andarium's catalogs are: every `.xcstrings` file under these is in CATALOGS. The shared catalog of the
+# GuestHost core is Andarium's too, as it ships in it.
+CATALOG_ROOTS = ("Andarium", "GuestHost/Core")
+# A directory a build wrote: its copies of a catalog are not sources.
+BUILD_DIRECTORIES = {"build", "DerivedData", "node_modules"}
 # The tables whose texts are looked up by their text and shown as written, never formatted: a `%` in
 # them is a percent sign, `%%` would be shown as two, and nothing in them is a format specifier.
 UNFORMATTED_TABLES = ("WhatsNew",)
 # The target of the application: its settings name the permission texts.
 APPLICATION_TARGET = "Andarium"
+# The name no language translates: a localized bundle name is this text, or none.
+APPLICATION_NAME = "Andarium"
 
 # The feedback line that collapses the no-Google-apps note: its first words and then the word that opens the answer,
 # which the code colours. The line must be those two texts, in this order, in every language.
@@ -229,19 +246,33 @@ def specifiers(text: str) -> tuple[list[str], list[int] | None]:
     return conversions, positions or None
 
 
+def in_argument_order(conversions: list[str], positions: list[int] | None) -> list[str] | None:
+    """The conversions by argument slot: a format string with positions gives each conversion the slot it names. None
+    when the positions are not 1 to the number of conversions."""
+    if positions is None:
+        return conversions
+    if sorted(positions) != list(range(1, len(conversions) + 1)):
+        return None
+    ordered = [""] * len(conversions)
+    for position, conversion in zip(positions, conversions):
+        ordered[position - 1] = conversion
+    return ordered
+
+
 def format_problem(source: str, translation: str) -> str | None:
-    """Why `translation` cannot be formatted with the arguments of `source`; None when it can."""
-    want, _ = specifiers(source)
+    """Why `translation` cannot be formatted with the arguments of `source`; None when it can. The arguments are
+    compared by slot: the caller's first argument is the one a translation's `%1$` names, whatever its type."""
+    want, want_positions = specifiers(source)
     have, positions = specifiers(translation)
     if positions == [0]:
         return "mixes positional and plain format specifiers"
+    want = in_argument_order(want, None if want_positions == [0] else want_positions) or want
     if positions is not None:
-        if sorted(positions) != list(range(1, len(have) + 1)):
-            return f"its positions {sorted(positions)} are not 1 to {len(have)}"
-        ordered = [conversion for _, conversion in sorted(zip(positions, have))]
-        have = ordered
-        if sorted(have) != sorted(want):
-            return f"its specifiers {have} are not those of the source {want}"
+        have = in_argument_order(have, positions)
+        if have is None:
+            return f"its positions {sorted(positions)} are not 1 to {len(positions)}"
+        if have != want:
+            return f"its specifiers {have} (by position) are not those of the source {want}"
         return None
     if have != want and sorted(have) != sorted(want):
         return f"its specifiers {have} are not those of the source {want}"
@@ -266,8 +297,13 @@ def leaves(localization: dict, path: str = ""):
                 yield where, unit, case if kind == "plural" and category is None else category
 
 
-def plural_cases(localization: dict) -> set[str]:
-    return set(localization.get("variations", {}).get("plural", {}))
+def plural_places(localization: dict, path: str = ""):
+    """Every place a localization varies by plural, its substitutions included: (where, the categories it carries).
+    An empty `plural` object is a place with no category."""
+    if "plural" in localization.get("variations", {}):
+        yield path, set(localization["variations"]["plural"])
+    for name, substitution in localization.get("substitutions", {}).items():
+        yield from plural_places(substitution, f"{path}/substitution {name}")
 
 
 def lone_percent(text: str) -> bool:
@@ -315,7 +351,7 @@ def check_value(tag: str, language: str, key: str, source: str, forms: list[str]
     elif lone_percent(value):
         problems.add(tag, "has a `%` that is not a format specifier; write `%%`")
     for term in RETIRED_TERMS[language]:
-        if term in value:
+        if term.casefold() in value.casefold():
             problems.add(tag, f"says {term}, which the glossary retired")
     if CJK_LATIN_SPACE.search(value):
         problems.add(tag, "has a space between Chinese or Japanese text and a Latin word or number; iOS writes none")
@@ -332,6 +368,18 @@ def check_value(tag: str, language: str, key: str, source: str, forms: list[str]
         if has_words(form) and stripped.lower() == form.strip().lower():
             problems.add(tag, f"differs from the English text {form!r} only in case")
             break
+
+
+def categories(missing: set[str]) -> str:
+    return ", ".join(repr(category) for category in sorted(missing))
+
+
+def requires(entry: dict, catalog: str, key: str, forms: list[str]) -> bool:
+    """Whether a `required` entry of the list applies to a key: it names the key, or, with no key, its English text
+    holds the term."""
+    if "key" in entry:
+        return entry.get("catalog") == catalog and entry["key"] == key
+    return any(entry.get("term", "") in form for form in forms)
 
 
 def check_catalog(name: str, path: pathlib.Path, english_only: dict, problems: Problems,
@@ -361,8 +409,17 @@ def check_catalog(name: str, path: pathlib.Path, english_only: dict, problems: P
             problems.add(label, "has a `%` that is not a format specifier; write `%%`")
         if entry.get("extractionState") == "stale":
             problems.add(label, "is stale: no code uses it")
+        for language in entry.get("localizations", {}):
+            if language != SOURCE_LANGUAGE and language not in languages:
+                problems.add(label, f"has a {language} translation, which the application does not list "
+                                    f"({', '.join(languages)}); its catalogs are never read")
         if name == "InfoPlist" and key in INFO_PLIST_NAMES:
-            continue  # the application's name: no language translates it
+            # The application's name: no language translates it. A language may leave it out, but not empty or change it.
+            for language, localization in entry.get("localizations", {}).items():
+                for place, unit, _ in leaves(localization):
+                    if unit.get("value", "").strip() != APPLICATION_NAME:
+                        problems.add(f"{label} ({language}{place})", f"is {unit.get('value', '')!r}, not the name {APPLICATION_NAME!r}")
+            continue
         if entry.get("shouldTranslate") is False:
             if key not in allowed_identical:
                 problems.add(label, f"is not translated but is not on the list in {ENGLISH_ONLY}")
@@ -377,8 +434,13 @@ def check_catalog(name: str, path: pathlib.Path, english_only: dict, problems: P
                 problem = format_problem(key, unit.get("value", ""))
                 if problem and SPECIFIER.search(key) and not unformatted:
                     problems.add(f"{label} (en{place})", problem)
+        english_plurals = dict(plural_places(english)) if english is not None else {}
+        for place, cases in english_plurals.items():
+            if PLURAL_CATEGORIES[SOURCE_LANGUAGE] - cases:
+                problems.add(f"{label} (en{place})", f"has plural variations without {categories(PLURAL_CATEGORIES[SOURCE_LANGUAGE] - cases)}")
         source = source_text(key, english)
         forms = english_forms(key, english)
+        required = [entry.get("term", "") for entry in english_only.get("required", []) if requires(entry, name, key, forms)]
         for language in languages:
             localization = localizations.get(language)
             if localization is None:
@@ -397,11 +459,24 @@ def check_catalog(name: str, path: pathlib.Path, english_only: dict, problems: P
                     continue
                 check_value(tag, language, key, source, forms, category, value, allowed_identical, used_identical, problems,
                             notice, unformatted)
-            cases = plural_cases(localization)
-            if cases and "other" not in cases:
-                problems.add(f"{label} ({language})", "has plural variations without 'other'")
+                for term in required:
+                    if term not in value:
+                        problems.add(tag, f"does not keep {term!r} as the English writes it (the `required` list of {ENGLISH_ONLY})")
+            # A plural carries every category its language has; and where the English varies by "one" and the
+            # language has a "one" form, the language varies too (a plain string says "1 instantáneas").
+            places = dict(plural_places(localization))
+            for place, cases in places.items():
+                if PLURAL_CATEGORIES[language] - cases:
+                    problems.add(f"{label} ({language}{place})", f"has plural variations without {categories(PLURAL_CATEGORIES[language] - cases)}")
+            if "one" in PLURAL_CATEGORIES[language]:
+                for place, cases in english_plurals.items():
+                    if "one" in cases and place not in places:
+                        problems.add(f"{label} ({language}{place})", f"has no plural variations, as the English has; {language} has a 'one' form")
     for key in sorted(allowed_identical - used_identical - keys):
         problems.add(where, f"the list in {ENGLISH_ONLY} names {key!r}, which is not a key of this catalog")
+    for entry in english_only.get("required", []):
+        if "key" in entry and entry.get("catalog") == name and entry["key"] not in keys:
+            problems.add(where, f"the `required` list in {ENGLISH_ONLY} names {entry.get('key')!r}, which is not a key of this catalog")
     if name == WHY_CUE_CATALOG:
         check_why_cue(where, catalog.get("strings", {}), languages, problems)
     return keys
@@ -419,9 +494,11 @@ def language_value(strings: dict, key: str, language: str) -> str | None:
 
 
 def check_why_cue(where: str, strings: dict, languages: tuple[str, ...], problems: Problems) -> None:
-    """The feedback line is the first words and the "Why" of the table, in every language: the code colours the last
-    word, so a line that ends otherwise colours something else (or nothing)."""
+    """The feedback line is the first words, nothing but the language's own spacing or punctuation, and the "Why" of
+    the table, in every language: the code colours the last word, so a line that ends otherwise colours something else
+    (or nothing). The line is in the table: without it the check has nothing to hold."""
     if WHY_CUE_LINE not in strings:
+        problems.add(where, f"has no {WHY_CUE_LINE!r} line, which the application shows collapsed")
         return
     for language in (SOURCE_LANGUAGE, *languages):
         line = language_value(strings, WHY_CUE_LINE, language)
@@ -430,23 +507,49 @@ def check_why_cue(where: str, strings: dict, languages: tuple[str, ...], problem
         label = f"{where}: {WHY_CUE_LINE!r} ({language})"
         if line is None or first is None or word is None:
             problems.add(label, f"needs {WHY_CUE_FIRST_WORDS!r} and {WHY_CUE_WORD!r} in the same language to be checked")
-        elif not (line.startswith(first) and line.endswith(word)):
+        elif not (line.startswith(first) and line.endswith(word)) or len(line) < len(first) + len(word):
             problems.add(label, f"is not its first words {first!r} and its {WHY_CUE_WORD!r} {word!r}: {line!r}")
+        elif any(character.isalnum() for character in line[len(first):len(line) - len(word)]):
+            problems.add(label, f"has text between its first words {first!r} and its {WHY_CUE_WORD!r} {word!r}: {line!r}")
 
 
 def check_project_languages(root: pathlib.Path, problems: Problems) -> None:
-    """The project lists every language of Andarium; a catalog of a language it does not list is never read."""
+    """The project's languages are the application's: it lists every language of Andarium, none besides, and the
+    development language is English. A catalog of a language it does not list is never read."""
     path = root / PROJECT
     if not path.is_file():
         return
-    match = re.search(r'"localizations":\s*\{[^}]*?"supported":\s*\[(?P<items>[^\]]*)\]', path.read_text(encoding="utf-8"))
-    if match is None:
+    match = re.search(r'"localizations":\s*\{(?P<body>[^}]*)\}', path.read_text(encoding="utf-8"))
+    supported = re.search(r'"supported":\s*\[(?P<items>[^\]]*)\]', match["body"]) if match else None
+    if supported is None:
         problems.add(PROJECT, 'has no "localizations" with a "supported" list')
         return
-    listed = set(re.findall(r'"([^"]+)"', match["items"]))
-    for language in ANDARIUM_LANGUAGES:  # the development language, English, is named by "development"
+    development = re.search(r'"development":\s*"(?P<language>[^"]*)"', match["body"])
+    if development is None or development["language"] != SOURCE_LANGUAGE:
+        problems.add(PROJECT, f"does not have {SOURCE_LANGUAGE!r} as its development language: "
+                              f"{development['language'] if development else None!r}")
+    # "Base" is Xcode's own region, and the development language is named by "development".
+    listed = set(re.findall(r'"([^"]+)"', supported["items"])) - {"Base", SOURCE_LANGUAGE}
+    for language in ANDARIUM_LANGUAGES:
         if language not in listed:
             problems.add(PROJECT, f"does not list {language} among its supported localizations; its catalogs are never read")
+    for language in sorted(listed - set(ANDARIUM_LANGUAGES)):
+        problems.add(PROJECT, f"lists {language} among its supported localizations, which is no language of Andarium "
+                              f"({', '.join(ANDARIUM_LANGUAGES)}); add its catalogs and the language to this script first")
+
+
+def check_catalog_inventory(root: pathlib.Path, problems: Problems) -> None:
+    """Every String Catalog under Andarium's directories is one this script checks: a file it does not list would
+    ship unchecked."""
+    listed = {(root / relative).resolve() for relative in CATALOGS.values()}
+    for directory in CATALOG_ROOTS:
+        for current, names, files in os.walk(root / directory):
+            names[:] = sorted(name for name in names if not name.startswith(".") and name not in BUILD_DIRECTORIES)
+            for file in sorted(files):
+                path = pathlib.Path(current) / file
+                if path.suffix == ".xcstrings" and path.resolve() not in listed:
+                    problems.add(str(path.relative_to(root)), "is a String Catalog that this script does not list in CATALOGS; "
+                                                              "add it there, or it ships unchecked")
 
 
 def check_english_only(root: pathlib.Path, problems: Problems) -> dict:
@@ -462,6 +565,13 @@ def check_english_only(root: pathlib.Path, problems: Problems) -> dict:
     for entry in data.get("identical", []):
         if not {"catalog", "key", "reason"} <= set(entry) or entry["catalog"] not in CATALOGS:
             problems.add(ENGLISH_ONLY, f"an 'identical' entry needs a catalog (one of {sorted(CATALOGS)}), a key and a reason: {entry}")
+    for entry in data.get("required", []):
+        # A term every language keeps as the English writes it: in one key of a catalog, or, with no key, in every
+        # value whose English text holds it.
+        valid = {"term", "reason"} <= set(entry) and entry["term"] and ("key" not in entry or entry.get("catalog") in CATALOGS)
+        if not valid or ("key" in entry and not entry["key"]):
+            problems.add(ENGLISH_ONLY, f"a 'required' entry needs a term and a reason, and with a key a catalog "
+                                       f"(one of {sorted(CATALOGS)}): {entry}")
     for entry in data.get("english", []):
         if not {"text", "file", "reason"} <= set(entry):
             problems.add(ENGLISH_ONLY, f"an 'english' entry needs text, file and reason: {entry}")
@@ -561,6 +671,7 @@ def check(root: pathlib.Path) -> list[str]:
             continue
         all_keys[name] = check_catalog(name, path, english_only, problems, ANDARIUM_LANGUAGES)
     check_project_languages(root, problems)
+    check_catalog_inventory(root, problems)
     check_info_plist(root, all_keys.get("InfoPlist", set()), problems)
     check_whats_new(root, all_keys.get("WhatsNew", set()), problems)
     check_english_texts(root, english_only, all_keys, problems)
