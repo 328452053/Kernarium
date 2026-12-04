@@ -15,7 +15,7 @@ PREPARE_SCRIPT="$ROOT_DIR/dependencies/prepare.sh"
 JOBS=${UML_DEPENDENCY_JOBS:-8}
 DEPLOYMENT_TARGET=27.0
 CHECK_MANIFEST_ONLY=0
-BUILD_RECIPES='zlib|1.3.2
+BUILD_RECIPES='zlib|1.4
 pcre2|10.49
 libffi|3.8.0
 gnulib|2026-10-31
@@ -326,7 +326,7 @@ cmake_build_install()
 	private_install_env "$CMAKE" --install "$build"
 }
 
-printf '%s\n' "building zlib 1.3.2"
+printf '%s\n' "building zlib 1.4"
 cmake_setup "$SOURCES/zlib" "$BUILDS/zlib" \
 	-DZLIB_BUILD_SHARED=OFF \
 	-DZLIB_BUILD_STATIC=ON \

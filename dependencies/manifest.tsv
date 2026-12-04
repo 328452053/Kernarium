@@ -2,7 +2,7 @@
 # Source identity is the exact upstream repository and full commit. Maintained
 # changes exist only as the ordered git-format-patch series in the final field.
 name	version	products	repository	commit	source_paths	patch_series
-zlib	1.3.2	macos	https://github.com/madler/zlib.git	da607da739fa6047df13e66a2af6b8bec7c2a498	.	-
+zlib	1.4	macos	https://github.com/madler/zlib.git	99623ef7097352da7993ba614161fd6a311e046e	.	-
 pcre2	10.49	macos,ios-network	https://github.com/PCRE2Project/pcre2.git	6f9d7c1373262c541324a16a358785b33ef116cf	.	-
 libffi	3.8.0	macos,ios-network	https://github.com/libffi/libffi.git	12ffd1f9dc56fcea79d2f742f424301ae668d663	.	-
 gnulib	2026-10-31	macos	https://git.savannah.gnu.org/git/gnulib.git	47c971766949d2fa1faeb7a4e2287e5e6a213b95	.	-
