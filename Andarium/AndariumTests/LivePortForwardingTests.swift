@@ -35,6 +35,9 @@ private nonisolated final class FakeForwardRuntime: @unchecked Sendable {
     private var changeWaiting = false
     /// Changes that reached the runtime while another change's answer was held.
     private var overlapping = 0
+    /// Answers set with `answer` that a change met: in place of the change's own, which committed nothing, or over a committed one.
+    private var interrupted = 0
+    private var interruptedAfterCommit = 0
     /// The gate a change is waiting at now, and the one a check is waiting at.
     private var changeWaitingAt: DispatchSemaphore?
     private var checkWaitingAt: DispatchSemaphore?
@@ -84,6 +87,9 @@ private nonisolated final class FakeForwardRuntime: @unchecked Sendable {
     var aChangeIsHeld: Bool { lock.withLock { changeWaiting } }
     /// The adapter keeps one change in flight: nothing reaches the runtime while an answer waits.
     var changesWhileAnotherWasHeld: Int { lock.withLock { overlapping } }
+    /// How many changes were answered by an `answer` that committed nothing, and how many by one that came after the commit.
+    var interruptions: Int { lock.withLock { interrupted } }
+    var interruptionsAfterCommit: Int { lock.withLock { interruptedAfterCommit } }
     /// An answer was set for a change and no change has met it yet.
     var anAnswerIsArmed: Bool { lock.withLock { !rules.isEmpty || forced != nil } }
     /// A hold is set and no change has met it yet.
@@ -243,12 +249,18 @@ private nonisolated final class FakeForwardRuntime: @unchecked Sendable {
             var replaced: Int32?
             if let index = rules.firstIndex(where: { $0.matches(before, after) }) {
                 let rule = rules.remove(at: index)
-                if !rule.commits { return (rule.answer, nil) }
+                if !rule.commits {
+                    interrupted += 1
+                    return (rule.answer, nil)
+                }
                 replaced = rule.answer
             }
             let outcome = apply(before, after)
             // A committed change answered by the bound: only its answer is the bound's.
-            if let replaced, outcome.result == 0 { return (replaced, nil) }
+            if let replaced, outcome.result == 0 {
+                interruptedAfterCommit += 1
+                return (replaced, nil)
+            }
             return outcome
         }
     }
@@ -1324,6 +1336,12 @@ struct LivePortForwardingTests {
             on = forward.on
             external = forward.otherDevices
         }
+        init(port: Int, devicePort: Int, on: Bool, external: Bool) {
+            self.port = port
+            self.devicePort = devicePort
+            self.on = on
+            self.external = external
+        }
         var description: String { "\(port)>\(devicePort)\(on ? "" : " off")\(external ? " ext" : "")" }
     }
 
@@ -1343,8 +1361,9 @@ struct LivePortForwardingTests {
         var reference: [Rule]
         var submitted = 0
         var completed = 0
-        /// The runtime answered a change as held that the application took for not decided: its list may differ until a check.
-        var disturbed = false
+        /// A change the runtime committed was answered as not decided, or two were interrupted with nothing committed:
+        /// its list may differ until a check. An answer that was set and no change met disturbs nothing.
+        var disturbed: Bool { rig.runtime.interruptionsAfterCommit > 0 || rig.runtime.interruptions > 1 }
         /// How many answers were set that make a change fail or leave it undecided.
         var perturbations = 0
         var holder = false
@@ -1411,39 +1430,60 @@ struct LivePortForwardingTests {
         case .add:
             let wide = newForward(androidPort: 8080, devicePort: 8080, otherDevices: true)
             let narrow = newForward(androidPort: 22, devicePort: 2222, otherDevices: false)
-            func port(_ before: [PortForward]) -> Int { before.contains { $0.androidPort == 8080 } ? 22 : 8080 }
+            func draft(_ rules: [Rule]) -> PortForwardDraft { rules.contains { $0.port == 8080 } ? narrow : wide }
+            // The rule the person asked for, as the draft they filled in says it: a new forward is on.
+            func asked(_ rules: [Rule]) -> Rule {
+                let draft = draft(rules)
+                return Rule(
+                    port: Int(draft.androidPortText) ?? 0, devicePort: Int(draft.devicePortText) ?? 0, on: true,
+                    external: draft.otherDevices)
+            }
             // A forward that is on is refused as the runtime refuses it when another holder has its port.
             request(
                 run, kind: "add",
-                possible: { before in !before.contains { $0.androidPort == port(before) } && !(run.holder && port(before) == 8080) }
+                possible: { before in
+                    let port = asked(before.map(Rule.init)).port
+                    return !before.contains { $0.androidPort == port } && !(run.holder && port == 8080)
+                },
+                result: { $0 + [asked($0)] }
             ) { before in
-                _ = await model.addPortForward(port(before) == 22 ? narrow : wide)
+                _ = await model.addPortForward(draft(before.map(Rule.init)))
             }
         case .delete:
-            request(run, kind: "delete", possible: { !$0.isEmpty }) { before in
+            request(run, kind: "delete", possible: { !$0.isEmpty }, result: { Array($0.dropFirst()) }) { before in
                 if let first = before.first { _ = await model.deletePortForward(first.id) }
             }
         case .toggle:
-            request(run, kind: "toggle", possible: { !$0.isEmpty }) { before in
+            request(
+                run, kind: "toggle", possible: { !$0.isEmpty },
+                result: { rules in
+                    var rules = rules
+                    if !rules.isEmpty { rules[0].on.toggle() }
+                    return rules
+                }
+            ) { before in
                 if let first = before.first { await model.setPortForward(first.id, on: !first.on) }
             }
         case .narrow:
-            request(run, kind: "narrow", possible: { $0.contains(where: \.otherDevices) }) { before in
+            request(
+                run, kind: "narrow", possible: { $0.contains(where: \.otherDevices) },
+                result: { rules in
+                    var rules = rules
+                    if let index = rules.firstIndex(where: \.external) { rules[index].external = false }
+                    return rules
+                }
+            ) { before in
                 if let wide = before.first(where: \.otherDevices) { _ = await model.narrowPortForward(wide.id) }
             }
         case .gateClose:
             rig.runtime.answer(-EADDRINUSE, whenChange: FakeForwardRuntime.aTurnOn)
             run.perturbations += 1
-            run.disturbed = run.disturbed || run.perturbations > 1
         case .cancel:
             rig.runtime.answer(-ECANCELED, whenChange: FakeForwardRuntime.anyChange)
             run.perturbations += 1
-            // One interrupted change is made up for in the same pass; a second can leave a record for the next check.
-            run.disturbed = run.disturbed || run.perturbations > 1
         case .commitTimeout:
             rig.runtime.answer(-ETIMEDOUT, whenChange: FakeForwardRuntime.anyChange, commits: true)
             run.perturbations += 1
-            run.disturbed = true
         case .hold:
             if !rig.runtime.aChangeHoldIsSet { _ = rig.runtime.holdNextChange() }
         case .release:
@@ -1460,13 +1500,14 @@ struct LivePortForwardingTests {
     }
 
     /// One request of the person, sent as the model sends it. What the saved
-    /// list shows afterwards must be exactly what the request asked, or nothing;
+    /// list shows afterwards must be exactly `result`, the list the edit the
+    /// person made gives from the one it started from, or nothing;
     /// and when it could be asked, no answer was set to fail a change before or
     /// during it, and no other request was out, it must have been done: the
     /// runtime's records are never in a state that refuses the person's Delete.
     private func request(
         _ run: Ordered, kind: String, possible: @escaping ([PortForward]) -> Bool,
-        _ send: @escaping @MainActor ([PortForward]) async -> Void
+        result: @escaping ([Rule]) -> [Rule], _ send: @escaping @MainActor ([PortForward]) async -> Void
     ) {
         run.submitted += 1
         Task { @MainActor in
@@ -1479,15 +1520,8 @@ struct LivePortForwardingTests {
                 run.problems.append("a \(kind) of \(before.map(Rule.init)) was not done though nothing was set to fail it")
             }
             if before != after {
-                var expected = before.map(Rule.init)
+                let expected = result(before.map(Rule.init))
                 let now = after.map(Rule.init)
-                switch kind {
-                case "add": expected.append(contentsOf: now.filter { rule in !expected.contains { $0.port == rule.port } })
-                case "delete": expected.removeFirst()
-                case "toggle": expected[0].on.toggle()
-                case "narrow": if let index = expected.firstIndex(where: \.external) { expected[index].external = false }
-                default: break
-                }
                 if now != expected { run.problems.append("a \(kind) changed the saved list to \(now), not \(expected)") }
                 if before.map(Rule.init) != run.reference {
                     run.problems.append("the reference \(run.reference) is not the list the \(kind) started from")
