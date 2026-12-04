@@ -76,13 +76,12 @@
 	vmsr	fpscr, r0
 	bx	lr
 
-@ ---- u32 simd_spin(const u32 *deliveries, u32 out[12], u32 target) ----
-@ Keep d0 and q8 live in one spin, and return the number of additions.
-@ out: d0 (2 words), q8 (4 words), q10 (4 words, never changed), d12 (2 words).
+@ ---- bool simd_spin(const SpinDeliveries *deliveries, u32 out[13], u32 target) ----
+@ Return true after observing target signals and at least one in the inner loop.
+@ out: d0 (2 words), q8 (4 words), q10 (4 words, never changed), d12 (2 words),
+@ and the number of additions.
 	func_arm simd_spin
-	push	{r4-r8, lr}
-	mrc	p15, 0, r5, c14, c0, 0		@ CNTFRQ: ticks in one second
-	mrrc	p15, 1, r6, r7, c14		@ CNTVCT: start
+	push	{r4, lr}
 	mov	r4, #0
 	veor	d0, d0, d0
 	vmov.f64 d1, #1.0
@@ -95,26 +94,31 @@
 	@ Count only signals whose saved PC is in this range, after all state
 	@ is live and before any results are stored.
 	.global	simd_spin_begin, simd_spin_end
+	.global	simd_spin_inner_begin, simd_spin_inner_end
 simd_spin_begin:
-1:	mov	r8, #1024
+1:	mov	r12, #1024
+simd_spin_inner_begin:
 2:	vadd.f64 d0, d0, d1
 	vadd.i32 q8, q8, q9
-	subs	r8, r8, #1
+	subs	r12, r12, #1
 	bne	2b
+simd_spin_inner_end:
 	add	r4, r4, #1024
-	cmn	r4, #1024			@ Stop before the iteration count wraps.
-	beq	3f
 	ldr	r3, [r0]
 	cmp	r3, r2
-	bhs	3f
-	mrrc	p15, 1, r3, r8, c14
-	subs	r3, r3, r6
-	sbc	r8, r8, r7
-	cmp	r8, #0
-	cmpeq	r3, r5
+	blo	3f
+	ldr	r3, [r0, #4]
+	cmp	r3, #0
+	bne	4f
+3:	@ Bound executed work so time spent descheduled does not expire the spin.
+	cmp	r4, #0x40000000
 	blo	1b
-3:
+	mov	r3, #0
+	b	5f
+4:	mov	r3, #1
+5:
 simd_spin_end:
+	str	r4, [r1, #48]
 	vstr	d0, [r1]
 	add	r1, r1, #8
 	vst1.32	{d16, d17}, [r1]
@@ -122,8 +126,8 @@ simd_spin_end:
 	vst1.32	{d20, d21}, [r1]
 	add	r1, r1, #16
 	vstr	d12, [r1]
-	mov	r0, r4
-	pop	{r4-r8, pc}
+	mov	r0, r3
+	pop	{r4, pc}
 
 @ ---- arithmetic: void fp_<op>(FpCall *call) ----
 @ FpCall: a at 0, b at 8, c at 16, result at 24, fpscr_in at 32, fpscr_out at 36.
