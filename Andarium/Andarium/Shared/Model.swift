@@ -1902,6 +1902,10 @@ final class AppModel {
             BusyState(title: String(localized: "Erasing virtual machine"), detail: String(localized: "Deleting everything the virtual machine stored."), progress: 0),
             failure: String(localized: "The virtual machine could not be erased")
         ) { progress in
+            // The answer of a port forwarding request out of the last run is
+            // saved before the files go: it would write the guest back over
+            // them, and a failed erase keeps the guest with it.
+            await self.settlePortForwardingRequest()
             // A choice saved a moment after the last change must not come
             // back after the files are gone.
             self.persistTask?.cancel()
@@ -2650,6 +2654,10 @@ final class AppModel {
     /// replace the session, not the runtime's request.
     @ObservationIgnored
     var portForwardingRequestOut = false
+    /// What an erase or a snapshot restore awaits: the answer of the request
+    /// that is out, saved (`settlePortForwardingRequest`).
+    @ObservationIgnored
+    var portForwardingSettleWaiters: [CheckedContinuation<Void, Never>] = []
     /// A run started while a request was out: the forwards are handed over once
     /// that request's answer is saved, so the runtime holds the saved list.
     @ObservationIgnored

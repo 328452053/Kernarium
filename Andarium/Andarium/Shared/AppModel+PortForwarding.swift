@@ -129,6 +129,18 @@ extension AppModel {
         }
     }
 
+    /// Returns once no request is out and its answer, if it was applied, is
+    /// saved. What takes the guest's files or reads its record (an erase, a
+    /// snapshot restore) waits for it first: a request out of an earlier run
+    /// answers into the guest saved over those files otherwise. The request's
+    /// own bounds end the wait (the engine's per-change bound; a stop of the
+    /// network answers at once).
+    func settlePortForwardingRequest() async {
+        while portForwardingRequestOut {
+            await withCheckedContinuation { portForwardingSettleWaiters.append($0) }
+        }
+    }
+
     /// A check the runtime's worker did not answer in its bound leaves what the
     /// states say as they are: no screen word fits it, so it is in the log.
     private static func reportFailedCheck() {
@@ -159,6 +171,9 @@ extension AppModel {
             state.busy = false
             session.portForwarding.busy = false
             if portForwardingHandOverWaits { handPortForwardsToRuntime() }
+            let waiters = portForwardingSettleWaiters
+            portForwardingSettleWaiters = []
+            for waiter in waiters { waiter.resume() }
         }
         let outcome = await source.requestPortForward(PortForwardRequest(change: change))
         guard guest != nil else { return nil }

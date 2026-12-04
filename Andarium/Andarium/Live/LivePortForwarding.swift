@@ -9,8 +9,11 @@ nonisolated struct PortForwardingCalls: Sendable {
     /// One saved record changes on a zero result: a nil `before` adds one and a
     /// nil `after` deletes it. `detail` is what the runtime says of the forward
     /// when it says anything. With a network it waits for the runtime's worker,
-    /// up to its own bound, so a request never calls it on the main actor; the
-    /// hand-over does, before the network exists, where it waits for nothing.
+    /// up to its own bound, so a request never calls it on the main actor. The
+    /// hand-over does: with no network it waits for nothing, and one deferred
+    /// behind a request of an earlier run may run with the network up, where a
+    /// bind the runtime refuses is kept with its reason for a check to try
+    /// again, and a stalled worker holds it up to the runtime's bound.
     var change: @Sendable (PortForwardRuntimeRecord?, PortForwardRuntimeRecord?) -> (
         result: Int32, detail: PortForwardRuntimeStatus?
     )
@@ -122,7 +125,8 @@ final class LivePortForwarding: PortForwardingSource {
     /// Makes the runtime's list the forwards that were handed over, whatever
     /// an earlier run of the process left in it, then the switch for all. The
     /// runtime has no network yet, so this binds nothing: the list is installed
-    /// with the network.
+    /// with the network. A hand-over that waited for a request may find the
+    /// network up (`add`).
     private func install() {
         guard let handed, requestsOut == 0, let held = calls.states() else { return }
         var notRemoved = 0
@@ -136,7 +140,7 @@ final class LivePortForwarding: PortForwardingSource {
                 continue
             }
             let id = book.allocate()
-            guard let record = PortForwardRuntimeRecord(forward, id: id), calls.change(nil, record).result == 0 else {
+            guard let record = PortForwardRuntimeRecord(forward, id: id), add(record) else {
                 refused += 1
                 continue
             }
@@ -147,6 +151,24 @@ final class LivePortForwarding: PortForwardingSource {
         print(
             "Andarium: port forwarding handed over (\(handed.forwards.count) forwards, \(refused) not accepted, "
                 + "\(notRemoved) of the runtime's not removed)")
+    }
+
+    /// Adds one forward to the runtime's list. With the network up (a hand-over
+    /// that waited for a request of an earlier run) a forward that is on is
+    /// refused when its port is held by another holder, and would be lost to
+    /// the list: it is added off and then turned on, which the runtime commits
+    /// with the bind's reason, for a check to try again. A forward the list
+    /// itself refuses (a duplicate, no room, a port it cannot hold) is refused
+    /// the same way.
+    private func add(_ record: PortForwardRuntimeRecord) -> Bool {
+        if calls.change(nil, record).result == 0 { return true }
+        guard record.enabled else { return false }
+        var off = record
+        off.enabled = false
+        guard calls.change(nil, off).result == 0 else { return false }
+        if calls.change(off, record).result == 0 { return true }
+        _ = calls.change(off, nil)
+        return false
     }
 
     // MARK: Reading

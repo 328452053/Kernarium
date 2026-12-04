@@ -37,9 +37,16 @@ final class StubDriver: RuntimeDriver {
     }
     private(set) var erased = 0
     var eraseFails = false
+    /// The erase, once the files are gone, goes on only when this is false:
+    /// the time a real erase takes to delete the rest, in which a save would
+    /// write the guest back. Held at most ten seconds.
+    var eraseHeld = false
     func erase(progress: @escaping @Sendable (Double) -> Void) async throws {
         if eraseFails { throw InstanceError.refused("Nothing could be deleted.") }
         erased += 1
+        savedGuest = nil
+        let deadline = ContinuousClock.now + .seconds(10)
+        while eraseHeld, ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(5)) }
     }
     /// Makes the next saves fail, as a full disk does.
     var saveError: (any Error)?

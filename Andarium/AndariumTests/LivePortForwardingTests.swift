@@ -642,6 +642,101 @@ struct LivePortForwardingTests {
         #expect(rig.runtime.saved.isEmpty)
     }
 
+    @Test func anAddAnsweredWhileTheGuestIsBeingErasedIsSavedBeforeTheFilesGoAndNeverAfter() async throws {
+        let rig = Rig()
+        let (model, driver) = running(rig, [web])
+        rig.runtime.setOnline(true)
+        let letGo = rig.runtime.holdNextChange()
+        let adding = Task { await model.addPortForward(newForward(androidPort: 7, devicePort: 7007, otherDevices: true)) }
+        #expect(await eventually { rig.runtime.aChangeIsHeld })
+        // A clean power off: the runtime's request is still out.
+        model.runEnded(RunEnd(result: 0), uptimeSeconds: 60)
+        rig.runtime.setOnline(false)
+
+        // The erase takes its time after the files are gone.
+        driver.eraseHeld = true
+        model.erase()
+        #expect(model.busy != nil)
+        // Without the wait for the answer the erase has deleted the files by now.
+        try await Task.sleep(for: .milliseconds(100))
+        letGo()
+        #expect(await adding.value == .applied)
+        driver.eraseHeld = false
+        #expect(await eventually { model.busy == nil })
+        #expect(driver.erased == 1)
+        #expect(model.guest == nil)
+        #expect(driver.savedGuest == nil, "a fresh load from the files finds no guest: the answer did not write it back")
+    }
+
+    @Test func aDeleteAnsweredAcrossAPowerOffIsSavedBeforeASnapshotRestoreTakesTheGuest() async throws {
+        let rig = Rig()
+        let (model, driver) = running(rig, [web, ssh])
+        rig.runtime.setOnline(true)
+        let letGo = rig.runtime.holdNextChange()
+        let deleting = Task { await model.deletePortForward(web.id) }
+        #expect(await eventually { rig.runtime.aChangeIsHeld })
+        model.runEnded(RunEnd(result: 0), uptimeSeconds: 60)
+        rig.runtime.setOnline(false)
+
+        let snapshots = FakeSnapshotDriver(items: [SnapshotSample.item("kept")])
+        snapshots.holding = .restore
+        model.snapshotDriver = snapshots
+        let id = try #require(snapshots.items.first?.id)
+        let restoring = Task { await model.restoreSnapshot(id) }
+        // Without the wait for the answer the restore has taken the guest by now.
+        try await Task.sleep(for: .milliseconds(100))
+        letGo()
+        #expect(await deleting.value)
+        #expect(await eventually { snapshots.activity.operation == .restore })
+        snapshots.release()
+        #expect(await restoring.value.refusal == nil)
+
+        #expect(model.portForwards == [ssh], "the deleted port is not in the guest the restore hands back")
+        #expect(driver.savedGuest?.portForwards == [ssh], "nor on disk")
+        model.phase = .running(.normal)
+        model.handPortForwardsToRuntime()
+        #expect(rig.runtime.saved.map(port) == [2222], "nor in the next run's hand-over")
+    }
+
+    @Test func aForwardWhoseDeferredHandOverMeetsAHeldPortIsKeptForACheckToBind() async throws {
+        let rig = Rig()
+        let (model, _) = running(rig, [web, ssh])
+        rig.runtime.setOnline(true)
+        let letGo = rig.runtime.holdNextChange()
+        let deleting = Task { await model.deletePortForward(ssh.id) }
+        #expect(await eventually { rig.runtime.aChangeIsHeld })
+        model.runEnded(RunEnd(result: 0), uptimeSeconds: 60)
+        rig.runtime.setOnline(false)
+        model.phase = .running(.normal)
+        model.handPortForwardsToRuntime()
+        #expect(rig.runtime.enables == [true], "the new run's hand-over waits for the answer that is out")
+
+        // The opposite order: the new run's network opens first, and another holder has the port.
+        rig.runtime.hold(8080)
+        rig.runtime.setOnline(true)
+        letGo()
+        #expect(await deleting.value)
+        #expect(model.portForwards == [web])
+        let kept = try #require(rig.runtime.status(ofHostPort: 8080), "the forward is in the runtime's list, not dropped")
+        #expect(kept.record.enabled)
+        model.refreshPortForwarding()
+        #expect(model.session.portForwarding.states[web.id] == .failed(.inUse(.tcp)), "held, with its reason")
+
+        rig.runtime.release(8080)
+        model.portForwardingBecameActive()
+        await model.portForwardingCheck?.value
+        #expect(model.session.portForwarding.states[web.id] == .listening, "the check binds the saved forward")
+    }
+
+    @Test func aHandOverWithTheNetworkUpStillRefusesWhatTheListRefuses() {
+        let rig = Rig()
+        rig.runtime.setOnline(true)
+        let twin = PortForward(name: "Twin", transport: .tcp, androidPort: 81, devicePort: 8080)
+        rig.forwarding.setPortForwards([web, twin, ssh], on: true)
+        #expect(rig.runtime.saved.map(port) == [8080, 2222], "a second forward on the port is refused as the list refuses it")
+        #expect(rig.forwarding.portForwardStates().keys.contains(twin.id) == false)
+    }
+
     @Test func aHandOverWaitsForARequestThatIsOutSoAnAnswerNeverTouchesTheNewBook() async {
         let rig = Rig()
         let forwarding = rig.forwarding
