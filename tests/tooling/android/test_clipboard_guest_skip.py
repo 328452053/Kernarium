@@ -3,10 +3,12 @@
 """The clipboard guest runner skips, and CTest counts the skip, on a host
 without a JDK 17 or newer.
 
-The runner reads the first javac on PATH. A host whose first javac is older
-(or absent) must end the run with status 77, and the registered test must
-declare 77 a skip: a test whose registration lacks SKIP_RETURN_CODE fails its
-suite on such a host instead.
+The runner reads the first javac on PATH, from whichever stream it prints its
+version on. A host whose first javac is older (or absent) must end the run with
+status 77, and the registered test must declare 77 a skip: a test whose
+registration lacks SKIP_RETURN_CODE fails its suite on such a host instead. A
+javac that cannot report a version is no old JDK: it fails the run, and so
+does a JDK 17 whose compiler fails.
 """
 
 from __future__ import annotations
@@ -39,6 +41,26 @@ def expect_skip(runner: Path, tools: Path, reason: str, label: str) -> None:
     if result.returncode != 77 or reason not in result.stdout:
         raise SystemExit(f"{label}: want status 77 and {reason!r}, got "
                          f"{result.returncode}:\n{result.stdout}{result.stderr}")
+    if (tools / "clang-ran").exists():
+        raise SystemExit(f"{label}: the runner went on to compile after it skipped")
+
+
+def expect_goes_on(runner: Path, tools: Path, label: str) -> None:
+    """The version check passes: the runner's first step, the fake C++ compiler, runs and fails."""
+    result = run_runner(runner, tools)
+    if result.returncode != 1 or "SKIP" in result.stdout or not (tools / "clang-ran").exists():
+        raise SystemExit(f"{label}: want the fake compiler to run and fail with status 1, got "
+                         f"{result.returncode}, compiler ran: {(tools / 'clang-ran').exists()}:\n"
+                         f"{result.stdout}{result.stderr}")
+
+
+def expect_probe_failure(runner: Path, tools: Path, label: str) -> None:
+    """A javac that cannot report a version is neither a skip nor a pass."""
+    result = run_runner(runner, tools)
+    if (result.returncode != 1 or "-version" not in result.stderr or "SKIP" in result.stdout
+            or (tools / "clang-ran").exists()):
+        raise SystemExit(f"{label}: want a failed version probe with status 1, got "
+                         f"{result.returncode}:\n{result.stdout}{result.stderr}")
 
 
 def main() -> int:
@@ -57,24 +79,34 @@ def main() -> int:
         def tools(name: str, javac: str | None) -> Path:
             path = base / name
             path.mkdir()
-            tool(path, "clang++", "exit 1")
+            # The runner's first step: it leaves a mark, so a run that ended early shows.
+            tool(path, "clang++", f': > "{path}/clang-ran"\nexit 1')
             tool(path, "java", "exit 1")
             if javac is not None:
                 tool(path, "javac", javac)
             return path
 
-        # A JDK 11 first on PATH, the case that broke other lanes' gates.
-        expect_skip(args.runner, tools("jdk11", 'echo "javac 11.0.32"'), old_jdk, "JDK 11")
+        # A JDK 11 first on PATH, the case that broke other lanes' gates. A
+        # notice from JAVA_TOOL_OPTIONS on stderr does not hide its version.
+        expect_skip(args.runner, tools(
+            "jdk11", 'echo "Picked up JAVA_TOOL_OPTIONS: -Xmx1g" >&2\necho "javac 11.0.32"'),
+            old_jdk, "JDK 11")
         # JDK 8 prints its version on stderr and numbers it 1.8.
         expect_skip(args.runner, tools("jdk8", 'echo "javac 1.8.0_292" >&2'), old_jdk, "JDK 8")
         expect_skip(args.runner, tools("jdk16", 'echo "javac 16.0.2"'), old_jdk, "JDK 16")
         expect_skip(args.runner, tools("no-javac", None), no_tools, "no javac")
 
-        # JDK 17 is not a skip: the runner goes on to its checks, which the
-        # fake compiler then fails.
-        result = run_runner(args.runner, tools("jdk17", 'echo "javac 17.0.2"'))
-        if result.returncode == 77 or "SKIP" in result.stdout:
-            raise SystemExit(f"JDK 17 must not skip:\n{result.stdout}{result.stderr}")
+        # JDK 17 is not a skip, whichever stream carries its version: the
+        # runner goes on to its checks, whose first compiler the fake fails.
+        expect_goes_on(args.runner, tools("jdk17", 'echo "javac 17.0.2"'), "JDK 17")
+        expect_goes_on(args.runner, tools("jdk17-stderr", 'echo "javac 17.0.2" >&2'), "JDK 17 on stderr")
+        expect_goes_on(args.runner, tools("jdk21", 'echo "javac 21"'), "JDK 21")
+
+        # A probe that fails or says nothing useful is not an old JDK.
+        expect_probe_failure(
+            args.runner, tools("broken", 'echo "Unable to locate a Java Runtime." >&2\nexit 1'),
+            "failed probe")
+        expect_probe_failure(args.runner, tools("silent", "exit 0"), "no version")
 
     # The registration: CTest counts 77 from the runner as a skip.
     listing = subprocess.run(

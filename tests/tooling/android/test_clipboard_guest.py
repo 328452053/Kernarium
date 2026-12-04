@@ -122,6 +122,23 @@ final class ClipboardBindings {{
 """
 
 
+def javac_major(javac: str) -> int:
+    """The major version of this javac. A javac that cannot say fails the run: only a JDK known to be old skips."""
+    try:
+        probe = subprocess.run([javac, "-version"], stdin=subprocess.DEVNULL, capture_output=True,
+                               text=True, timeout=10, check=False)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise SystemExit(f"{javac} -version could not be run: {error}")
+    # JDK 8 prints the version on stderr, later ones on stdout; a JAVA_TOOL_OPTIONS notice may come first.
+    text = probe.stdout + probe.stderr
+    found = re.search(r"^javac\s+(\d+)(?:\.(\d+))?", text, re.MULTILINE)
+    if probe.returncode or not found:
+        raise SystemExit(f"{javac} -version failed (status {probe.returncode}) or gave no version:\n{text}")
+    major, minor = int(found.group(1)), int(found.group(2) or 0)
+    # JDK 8 and older number themselves 1.x.
+    return minor if major == 1 else major
+
+
 def compile_or_apply(command: list[str], work: Path) -> None:
     subprocess.run(command, cwd=work, stdin=subprocess.DEVNULL, check=True, timeout=45)
 
@@ -159,10 +176,7 @@ def main() -> int:
     if not clang or not java or not javac:
         print("SKIP clipboard guest checks require clang++ and a JDK")
         return 77
-    probe = subprocess.run([javac, "-version"], stdin=subprocess.DEVNULL, capture_output=True,
-                           text=True, timeout=10, check=False)
-    version = probe.stdout.split()
-    if probe.returncode or len(version) < 2 or int(version[1].split(".")[0]) < 17:
+    if javac_major(javac) < 17:
         print("SKIP clipboard guest checks require JDK 17 or newer")
         return 77
 

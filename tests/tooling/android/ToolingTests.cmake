@@ -619,7 +619,8 @@ uml_add_tooling_test(
     TIMEOUT 30)
 
 # The guest half of the clipboard bridge, compiled and run on the host's JDK. It
-# skips (77) where the host has no C++ compiler or no JDK 17 or newer.
+# skips (77) where the host has no C++ compiler or no JDK 17 or newer; a javac
+# that cannot report its version fails.
 uml_add_tooling_test(
     NAME lineage24-clipboard-guest
     COMMAND ${Python3_EXECUTABLE} -B
