@@ -392,6 +392,15 @@ class StartAndSuperviseTests(unittest.TestCase):
         self.assertNotIn("--device-reports-dir", calls[-1][0])
         self.assertNotIn("--leave-device-reports", calls[-1][0])
 
+    def test_start_hands_the_choice_to_move_reports_to_the_supervisor(self) -> None:
+        # The default only counts; moving is the explicit option and is the
+        # only report mode that reaches the supervisor besides leaving.
+        self.run_file(format_two(target()))
+        _, _, calls = self.start("--move-device-reports")
+        command = calls[0][0]
+        self.assertIn("--move-device-reports", command)
+        self.assertNotIn("--leave-device-reports", command)
+
     def test_two_starts_in_one_second_never_share_a_result_bundle(self) -> None:
         self.run_file(format_two(target()))
         names = []
@@ -478,13 +487,32 @@ class StartingCommandTests(unittest.TestCase):
             self.run_command("launch", preflight=refuse), automation.EXIT_FAILED)
         self.assertEqual(self.order, [], "nothing was sent to the host")
 
-    def test_the_two_report_options_are_accepted_by_both(self) -> None:
+    def test_the_report_options_are_accepted_by_both(self) -> None:
         for command in ("launch", "activate"):
             options = automation.parse(
                 ["--device", DEVICE, command, "--leave-device-reports",
                  "--device-reports-dir", "/somewhere"])
             self.assertTrue(options.leave_device_reports)
+            self.assertFalse(options.move_device_reports)
             self.assertEqual(options.device_reports_dir, Path("/somewhere"))
+            options = automation.parse(
+                ["--device", DEVICE, command, "--move-device-reports"])
+            self.assertTrue(options.move_device_reports)
+            self.assertFalse(options.leave_device_reports)
+            options = automation.parse(["--device", DEVICE, command])
+            self.assertFalse(options.move_device_reports)
+            self.assertFalse(options.leave_device_reports)
+
+    def test_leaving_and_moving_reports_exclude_each_other(self) -> None:
+        for command in ("start", "watch", "launch", "activate"):
+            errors = io.StringIO()
+            with contextlib.redirect_stderr(errors), \
+                    self.assertRaises(SystemExit) as caught:
+                automation.parse(
+                    ["--device", DEVICE, command, "--leave-device-reports",
+                     "--move-device-reports"])
+            self.assertEqual(caught.exception.code, 2, command)
+            self.assertIn("not allowed with", errors.getvalue())
 
 
 if __name__ == "__main__":

@@ -214,7 +214,9 @@ the switch to the person). Runs requesting AOT (`--setting ANDARIUM_AOT=1` or
 `DARWIN_UML_AOT=1`) fail unless every guest start's captured console reports
 `Darwin AOT:` entered. Every device run requires at least five free JetsamEvent
 and crash-report slots ([preflight](../tests/integration/support/ios_device_reports.py)
-archives and clears excess reports outside checkouts before starting). Android
+counts them and refuses a short store; `--leave-device-reports` runs anyway,
+and only `--move-device-reports` archives and clears the reports outside
+checkouts before starting). Android
 recovery checks use a fresh disposable bundle with
 `TEST_RUNNER_KERNARIUM_ANDROID_BOOT_MODE=recovery`; never run wipe checks
 against an existing user bundle.

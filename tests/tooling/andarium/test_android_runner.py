@@ -214,13 +214,31 @@ class AndroidRunnerTests(unittest.TestCase):
         (self.scratch.state / "crash-logs.txt").write_text(
             "\n".join(names) + "\n")
 
-    def test_a_short_report_store_is_moved_before_anything_is_installed(
+    def test_a_short_report_store_stops_the_run_and_moves_nothing(self) -> None:
+        # The default only counts: the owner of the device's reports decides
+        # about moving them, so a run that finds the store short refuses.
+        self.hold_reports(23)
+        outcome = self.run_android(
+            "--app", str(self.scratch.app(automation=True)),
+            "--script", str(self.scratch.script))
+        self.assertEqual(outcome.status, 1)
+        self.assertIn("short of 5 free slots for JetsamEvent", outcome.err)
+        self.assertIn("nothing was moved", outcome.err)
+        self.assertEqual(outcome.tool("idevicecrashreport"), [])
+        self.assertEqual(outcome.devicectl("device", "copy"), [])
+        self.assertEqual(outcome.devicectl("device", "install"), [])
+        self.assertEqual(outcome.tool("launch"), [])
+        self.assertEqual(outcome.tool("adb"), [])
+        self.assertEqual(
+            len((self.scratch.state / "crash-logs.txt").read_text().split()), 23)
+
+    def test_a_short_report_store_is_moved_before_anything_is_installed_when_asked(
         self
     ) -> None:
         self.hold_reports(23)
         outcome = self.run_android(
             "--app", str(self.scratch.app(automation=True)),
-            "--script", str(self.scratch.script))
+            "--script", str(self.scratch.script), "--move-device-reports")
         self.assertEqual(outcome.status, 0, outcome.err)
         self.assert_only_allowed_devicectl(outcome)
         steps = [
@@ -246,7 +264,7 @@ class AndroidRunnerTests(unittest.TestCase):
         self.hold_reports(25)
         outcome = self.run_android(
             "--app", str(self.scratch.app(automation=True)),
-            "--script", str(self.scratch.script),
+            "--script", str(self.scratch.script), "--move-device-reports",
             environment={"FAKE_REPORT_MOVE": "keep"})
         self.assertEqual(outcome.status, 1)
         self.assertIn("still short of 5 free slots", outcome.err)

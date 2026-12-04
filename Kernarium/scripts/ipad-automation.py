@@ -215,9 +215,11 @@ the device shows. The KernariumAutomation scheme turns both off, `start`
 refuses a built test run file that does not say so, and the run's result
 bundle lives next to the host log in --state-dir (a failed run collects no
 device diagnostics into it). `start`, `launch` and
-`activate` first make room for diagnostic reports on the device
-(tests/integration/support/ios_device_reports.py), so a kill during the run
-leaves a report.
+`activate` first count the diagnostic reports on the device
+(tests/integration/support/ios_device_reports.py) and refuse to run when a
+kind has fewer than five free slots, so a kill during the run leaves a report;
+nothing is moved or removed unless --move-device-reports says so, and
+--leave-device-reports runs with the store as it is.
 """
 
 import argparse
@@ -1671,8 +1673,9 @@ def refuse_recording(xctestrun):
 
 
 def check_report_slots(options, processes):
-    """Makes room for diagnostic reports before something starts an
-    application; False, after saying why, when it cannot."""
+    """Counts the device's diagnostic reports before something starts an
+    application; False, after saying why, when a kind is short of free slots
+    and nothing was asked to make room (--move-device-reports)."""
     try:
         ios_device_reports.preflight(options, [], extra_processes=processes,
                                      emit=log)
@@ -1941,6 +1944,8 @@ def launch_host(options, cancelled=None, guard=None, record=None, locked=False,
             reports = ["--device-reports-dir", str(supervised.device_reports_dir)]
         if options.leave_device_reports:
             reports.append("--leave-device-reports")
+        if options.move_device_reports:
+            reports.append("--move-device-reports")
         host = {"supervisor": None, "log": str(log_path),
                 "result_bundle": str(result_bundle), "nonce": nonce,
                 "started": time.time(), "seconds": seconds, "wait": options.wait}
@@ -3412,6 +3417,8 @@ def launchd_job(options, label):
                       str(pathlib.Path(options.device_reports_dir).absolute())]
     if options.leave_device_reports:
         arguments.append("--leave-device-reports")
+    if options.move_device_reports:
+        arguments.append("--move-device-reports")
     environment = {"PATH": launchd_path()}
     if os.environ.get("DEVELOPER_DIR"):
         environment["DEVELOPER_DIR"] = str(
@@ -3962,10 +3969,11 @@ def collections_help(parser):
     host, each into a new directory beneath the one named."""
     for action in parser._actions:
         if "--device-reports-dir" in action.option_strings:
-            action.help = ("where the reports moved off the device go, outside "
-                           "every checkout and with no symlink in the path: "
-                           "each collection makes a new directory of its own "
-                           "in it (default: a per-user folder)")
+            action.help = ("with --move-device-reports: where the reports moved "
+                           "off the device go, outside every checkout and with "
+                           "no symlink in the path: each collection makes a "
+                           "new directory of its own in it (default: a "
+                           "per-user folder)")
 
 
 def parse(argv):

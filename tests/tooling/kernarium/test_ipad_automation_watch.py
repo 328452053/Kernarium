@@ -3568,13 +3568,17 @@ class LaunchTests(WatchTestCase):
                 return Process()
             return real(arguments, *positional, **keywords)
         base = self.device.root / "kept-reports"
-        options = self.options("watch", "--hours", "1", "--device-reports-dir", str(base))
+        options = self.options("watch", "--hours", "1", "--move-device-reports",
+                               "--device-reports-dir", str(base))
         self.assertFalse(options.leave_device_reports)
+        self.assertTrue(options.move_device_reports)
         with mock.patch.object(reports, "DeviceStore", lambda device: Store()), \
                 mock.patch.object(automation.subprocess, "Popen", popen):
             automation.launch_host(options)
             automation.launch_host(options)
             for arguments in spawned:
+                # The watch's choice to move reports reaches its supervisor.
+                self.assertIn("--move-device-reports", arguments)
                 supervised = automation.parse(arguments[arguments.index("--device") :])
                 self.assertTrue(automation.check_report_slots(
                     supervised, automation.REPORT_PROCESSES), self.messages)
