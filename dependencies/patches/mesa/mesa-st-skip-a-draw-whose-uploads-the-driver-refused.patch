@@ -29,6 +29,16 @@ quad fall back or skip: glClear raises GL_OUT_OF_MEMORY as it already
 does when the quad's vertices are refused. The HUD, which no host
 context shows, ignores the result.
 
+The emulated polygon stipple is a state update with the same
+assumption. It creates its 32x32 texture and the texture's sampler view
+on the first draw and fills the texture through a map, without looking at
+what the driver returned; a refused texture left a NULL pointer for the
+sampler view, and a refused map left one for the pattern. The update now
+reports the failure like the others, keeps the stored pattern as it was so
+that the next draw runs it again, and drops a texture it could not fill.
+util_pstipple_update_stipple_texture() returns whether it wrote the
+texture.
+
 Other callers of u_upload_alloc() and u_upload_data() on the host's
 paths already handle a refusal: the quad and texture-draw helpers,
 the blitter, u_vbuf, u_primconvert, util_upload_index_buffer() and
@@ -39,11 +49,14 @@ draw fast path and feedback staging. Keep primitive stipple validation
 and vertex-state reference restoration.
 ---
  src/gallium/auxiliary/util/u_inlines.h     | 11 ++++++-
+ src/gallium/auxiliary/util/u_pstipple.c    | 14 ++++++--
+ src/gallium/auxiliary/util/u_pstipple.h    |  2 +-
  src/mesa/main/compute.c                    | 19 ++++++++---
  src/mesa/main/draw.c                       |  3 +-
  src/mesa/main/mesh_shader.c                |  3 +-
  src/mesa/state_tracker/st_atom_array.cpp   | 20 ++++++++++--
  src/mesa/state_tracker/st_atom_constbuf.c  | 38 ++++++++++++++++++++++
+ src/mesa/state_tracker/st_atom_stipple.c   | 26 ++++++++++++---
  src/mesa/state_tracker/st_cb_bitmap.c      |  3 +-
  src/mesa/state_tracker/st_cb_clear.c       | 15 ++++++---
  src/mesa/state_tracker/st_cb_drawpixels.c  |  6 ++--
@@ -58,7 +71,7 @@ and vertex-state reference restoration.
  src/mesa/state_tracker/st_pbo_compute.c    |  3 +-
  src/mesa/state_tracker/st_util.h           | 29 +++++++++++++++++
  src/mesa/vbo/vbo_save_draw.c               |  8 ++++-
- 20 files changed, 185 insertions(+), 36 deletions(-)
+ 23 files changed, 218 insertions(+), 45 deletions(-)
 
 diff --git a/src/gallium/auxiliary/util/u_inlines.h b/src/gallium/auxiliary/util/u_inlines.h
 index 803d3a6b15fc4e2527b3c5e84d18671c56aaeb62..18100f6ac9faebdd76fb008ec562a64641578136 100644
@@ -96,6 +109,65 @@ index 803d3a6b15fc4e2527b3c5e84d18671c56aaeb62..18100f6ac9faebdd76fb008ec562a646
  }
  
  /**
+diff --git a/src/gallium/auxiliary/util/u_pstipple.c b/src/gallium/auxiliary/util/u_pstipple.c
+index 751ade0fe249e3f48c2c588d7f673a6192ff87d6..0cc62fe635418fa0e8b053449324aa424d07cd43 100644
+--- a/src/gallium/auxiliary/util/u_pstipple.c
++++ b/src/gallium/auxiliary/util/u_pstipple.c
+@@ -58,7 +58,7 @@
+ #define NUM_NEW_TOKENS 53
+ 
+ 
+-void
++bool
+ util_pstipple_update_stipple_texture(struct pipe_context *pipe,
+                                      struct pipe_resource *tex,
+                                      const uint32_t pattern[32])
+@@ -72,6 +72,10 @@ util_pstipple_update_stipple_texture(struct pipe_context *pipe,
+    data = pipe_texture_map(pipe, tex, 0, 0,
+                             PIPE_MAP_WRITE, 0, 0, 32, 32, &transfer);
+ 
++   /* A driver with a bounded memory budget refuses the map. */
++   if (!data)
++      return false;
++
+    /*
+     * Load alpha texture.
+     * Note: 0 means keep the fragment, 255 means kill it.
+@@ -93,6 +97,7 @@ util_pstipple_update_stipple_texture(struct pipe_context *pipe,
+ 
+    /* unmap */
+    pipe->texture_unmap(pipe, transfer);
++   return true;
+ }
+ 
+ 
+@@ -118,8 +123,11 @@ util_pstipple_create_stipple_texture(struct pipe_context *pipe,
+ 
+    tex = screen->resource_create(screen, &templat);
+ 
+-   if (tex && pattern)
+-      util_pstipple_update_stipple_texture(pipe, tex, pattern);
++   if (tex && pattern &&
++       !util_pstipple_update_stipple_texture(pipe, tex, pattern)) {
++      /* A texture that could not be filled is not the stipple. */
++      pipe_resource_reference(&tex, NULL);
++   }
+ 
+    return tex;
+ }
+diff --git a/src/gallium/auxiliary/util/u_pstipple.h b/src/gallium/auxiliary/util/u_pstipple.h
+index 9c505255077f902004fbb5063bd19c681bbb6050..62a3e0654200dc0d8edd4fcc7e981903385ec30d 100644
+--- a/src/gallium/auxiliary/util/u_pstipple.h
++++ b/src/gallium/auxiliary/util/u_pstipple.h
+@@ -40,7 +40,7 @@ struct pipe_resource;
+ struct pipe_shader_state;
+ 
+ 
+-extern void
++extern bool
+ util_pstipple_update_stipple_texture(struct pipe_context *pipe,
+                                      struct pipe_resource *tex,
+                                      const uint32_t pattern[32]);
 diff --git a/src/mesa/main/compute.c b/src/mesa/main/compute.c
 index 867768c641a1525e3988cf0960f40ce2315691a5..e4153225139600637f6403b64b878694ba0c93f9 100644
 --- a/src/mesa/main/compute.c
@@ -293,6 +365,67 @@ index 4759c344a0008fa5eb181747eed7b1fe4c7850ce..485ee1e5d83acc37d50ea48c03062b7b
           int uniform_bytes = params->UniformBytes;
           if (uniform_bytes)
              memcpy(ptr, params->ParameterValues, uniform_bytes);
+diff --git a/src/mesa/state_tracker/st_atom_stipple.c b/src/mesa/state_tracker/st_atom_stipple.c
+index 24b2d011a7c598fa4aa31a6c1ff7fff6e79a295a..48eba50567287650397e1b97ca7617f45b5975f9 100644
+--- a/src/mesa/state_tracker/st_atom_stipple.c
++++ b/src/mesa/state_tracker/st_atom_stipple.c
+@@ -37,6 +37,7 @@
+ 
+ #include "st_context.h"
+ #include "st_atom.h"
++#include "st_util.h"
+ #include "pipe/p_context.h"
+ #include "pipe/p_defines.h"
+ #include "util/u_pstipple.h"
+@@ -73,8 +74,6 @@ st_update_polygon_stipple( struct st_context *st )
+       /* state has changed */
+       struct pipe_poly_stipple newStipple;
+ 
+-      memcpy(st->state.poly_stipple, ctx->PolygonStipple, sz);
+-
+       if (!ctx->DrawBuffer->FlipY) {
+          memcpy(newStipple.stipple, ctx->PolygonStipple, sizeof(newStipple.stipple));
+       } else {
+@@ -89,19 +88,36 @@ st_update_polygon_stipple( struct st_context *st )
+           * sampling a stipple texture in the fragment shader (see
+           * nir_lower_pstipple_fs).  Keep that texture's contents up to date;
+           * st_atom_texture.c / st_atom_sampler.c bind it for stippled draws.
++          *
++          * A driver with a bounded memory budget can refuse the texture, its
++          * map or its sampler view.  The stored pattern then stays as it was,
++          * so that the next validation runs this update again, and the draw
++          * that asked for it is skipped.
+           */
+          if (!st->pstipple.texture) {
+             st->pstipple.texture =
+                util_pstipple_create_stipple_texture(st->pipe, newStipple.stipple);
+-         } else {
+-            util_pstipple_update_stipple_texture(st->pipe, st->pstipple.texture,
+-                                                 newStipple.stipple);
++            if (!st->pstipple.texture) {
++               st_note_upload_failure(st, ST_NEW_POLY_STIPPLE);
++               return;
++            }
++         } else if (!util_pstipple_update_stipple_texture(st->pipe,
++                                                          st->pstipple.texture,
++                                                          newStipple.stipple)) {
++            st_note_upload_failure(st, ST_NEW_POLY_STIPPLE);
++            return;
+          }
+ 
+          if (!st->pstipple.sampler_view) {
+             st->pstipple.sampler_view =
+                util_pstipple_create_sampler_view(st->pipe, st->pstipple.texture);
++            if (!st->pstipple.sampler_view) {
++               st_note_upload_failure(st, ST_NEW_POLY_STIPPLE);
++               return;
++            }
+          }
+       }
++
++      memcpy(st->state.poly_stipple, ctx->PolygonStipple, sz);
+    }
+ }
 diff --git a/src/mesa/state_tracker/st_cb_bitmap.c b/src/mesa/state_tracker/st_cb_bitmap.c
 index b2d1121de0772622a4d10fbfa1144953aa42beca..ec31188d587ac8eab30a2f4365ac216d18478ee0 100644
 --- a/src/mesa/state_tracker/st_cb_bitmap.c
