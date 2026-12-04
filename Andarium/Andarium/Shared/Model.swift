@@ -45,6 +45,11 @@ struct SessionPreset: Equatable {
     var addToHomeGuide: String?
     /// The text the Add to Home Screen page's search starts with (the preview).
     var addToHomeQuery: String?
+    /// Settings opens on the Port forwarding page (the preview), on the page of
+    /// the forward at this index when one is stated, or on the add sheet.
+    var portForwardPage = false
+    var portForwardOpen: Int?
+    var portForwardAdd = false
     var powerMenu = false
     var leftEdge = false
     var guestScreen: GuestScreen = .home
@@ -81,6 +86,8 @@ final class SessionState {
     var storageReady: Bool?
     /// What the session knows of Old app compatibility (`OldApps.swift`).
     let oldApps = OldAppsState()
+    /// What the session knows of port forwarding (`PortForwarding.swift`).
+    let portForwarding = PortForwardingState()
     var showStats = false
     var readout = Readout()
     /// The side keys are open. The session owns it because a touch on the
@@ -1251,6 +1258,7 @@ final class AppModel {
                 if applicationActive {
                     reopenAdbListenerIfLost()
                     androidAppsApplicationBecameActive()
+                    portForwardingBecameActive()
                 }
             }
         }
@@ -1392,6 +1400,7 @@ final class AppModel {
         didSet {
             oldValue?.setWanted(false)
             networkWatcher?.changed = { [weak self] in self?.networkWatcherChanged() }
+            networkWatcher?.reported = { [weak self] in self?.portForwardingPathReported() }
             refreshNetworkWatch()
         }
     }
@@ -1706,6 +1715,10 @@ final class AppModel {
             BusyState(title: String(localized: "Erasing virtual machine"), detail: String(localized: "Deleting everything the virtual machine stored."), progress: 0),
             failure: String(localized: "The virtual machine could not be erased")
         ) { progress in
+            // The answer of a port forwarding request out of the last run is
+            // saved before the files go: it would write the guest back over
+            // them, and a failed erase keeps the guest with it.
+            await self.settlePortForwardingRequest()
             // A choice saved a moment after the last change must not come
             // back after the files are gone.
             self.persistTask?.cancel()
@@ -2436,6 +2449,32 @@ final class AppModel {
     /// probe session plays in place of the runtime's (`ScriptedAndroidApps`).
     @ObservationIgnored
     var scriptedAndroidApps: (any AndroidAppsSource)?
+    #if DEBUG || ANDARIUM_PREVIEW
+    /// The port forwarding a preview or a UI test's probe session plays in
+    /// place of the runtime's (`ScriptedPortForwarding`); not in a Release app.
+    @ObservationIgnored
+    var scriptedPortForwarding: ScriptedPortForwarding?
+    #endif
+    /// The runtime's check at the latest return to the front, which a test waits for.
+    @ObservationIgnored
+    var portForwardingCheck: Task<Void, Never>?
+    /// Checks sent to the runtime that have not come back: a list or a page
+    /// that appears while one is out does not send another.
+    @ObservationIgnored
+    var portForwardingChecksOut = 0
+    /// A change was sent to the runtime and its answer has not been saved. It
+    /// lasts across the session that sent it: Android's restart and a power off
+    /// replace the session, not the runtime's request.
+    @ObservationIgnored
+    var portForwardingRequestOut = false
+    /// What an erase or a snapshot restore awaits: the answer of the request
+    /// that is out, saved (`settlePortForwardingRequest`).
+    @ObservationIgnored
+    var portForwardingSettleWaiters: [CheckedContinuation<Void, Never>] = []
+    /// A run started while a request was out: the forwards are handed over once
+    /// that request's answer is saved, so the runtime holds the saved list.
+    @ObservationIgnored
+    var portForwardingHandOverWaits = false
     /// The iPad-app host a test plays in place of this process's
     /// (`padAppHost`).
     @ObservationIgnored
@@ -2518,6 +2557,9 @@ final class AppModel {
                 // "Start without root" is the person's answer to a stopped start.
                 if withoutRoot, current.root.attention == .stoppedStart { guest?.root.attention = nil }
             }
+            // The runtime holds the stored forwards from the start, so they are
+            // installed with the network (`PortForwardingSource`).
+            handPortForwardsToRuntime()
             if let driver, var begun = guest {
                 // The choices are written before the runtime is handed the
                 // start. A start with root whose write failed begins without
@@ -2586,6 +2628,8 @@ final class AppModel {
         // A request to open an Android app that started this boot opens now,
         // and the app list is brought up to date once the guest has settled.
         androidAppsBootFinished(recovery: kind == .recovery)
+        // The forwards bound with the network: what each does is read now.
+        portForwardingBootFinished()
     }
 
     func powerOff() {
@@ -2635,6 +2679,7 @@ final class AppModel {
             let showStats = session.showStats
             session = SessionState()
             session.showStats = showStats
+            session.portForwarding.busy = portForwardingRequestOut
         }
         lifecycle.phase = end.phase
         lifecycle.grewFromGiB = nil
@@ -2674,6 +2719,7 @@ final class AppModel {
         let showStats = session.showStats
         session = SessionState()
         session.showStats = showStats
+        session.portForwarding.busy = portForwardingRequestOut
         statisticsMeter = StatsMeter()
         bootTracker = BootTracker()
         rootAppInstalling = false

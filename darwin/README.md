@@ -114,6 +114,10 @@ maintained libslirp series ([`../dependencies/README.md`](../dependencies/README
   the guest NIC, filesystem socket paths clean up on exit, guest MAC is
   configurable (`--net-mac`, `uml_slirp_net_set_mac`) and reflected in
   ARP/DHCP/DNS, and transmits into a full ring wait briefly (`provider.hpp`).
+  Android app forwards are reconciled by the SLiRP worker and gated by the
+  guest lifecycle. Closing the gate for a pause keeps accepted TCP flows.
+  The macOS Android launcher can submit a loopback TCP forward after boot
+  with `--app-net-forward`.
 - **DNS and path changes:** the provider answers guest DNS via the host system
   resolver with SLiRP's DNS proxy off (avoiding Local Network prompts for
   router queries; negative lookups return `SERVFAIL` while the host has no
