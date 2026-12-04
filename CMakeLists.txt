@@ -119,9 +119,20 @@ if(NOT UML_MAINLINE_KERNEL_SLICE STREQUAL "arm64" AND
     message(FATAL_ERROR
         "UML_MAINLINE_KERNEL_SLICE must be arm64 or x86_64")
 endif()
-if(UML_MAINLINE_KERNEL_SLICE STREQUAL "x86_64" AND NOT UML_TARGET_MACOS)
+# The x86_64 slice is a macOS executable and an iOS framework: on iOS the
+# Kernarium runtime is its only consumer. Its device runtime runs the x86-64
+# gadget engine and the x86-64 JIT; its Simulator runtime runs the x86-64
+# gadget engine alone.
+if(UML_MAINLINE_KERNEL_SLICE STREQUAL "x86_64" AND NOT UML_TARGET_MACOS AND
+   NOT UML_BUILD_KERNARIUM_RUNTIME)
     message(FATAL_ERROR
-        "The x86_64 mainline kernel slice is a macOS product")
+        "The x86_64 mainline kernel slice is built for iOS only as a "
+        "Kernarium runtime (UML_BUILD_KERNARIUM_RUNTIME)")
+endif()
+if(UML_MAINLINE_KERNEL_SLICE STREQUAL "x86_64" AND
+   UML_KERNEL_PRODUCT STREQUAL "android-17")
+    message(FATAL_ERROR
+        "The x86_64 mainline kernel slice does not run Android")
 endif()
 if(UML_MAINLINE_KERNEL_SLICE STREQUAL "x86_64" AND
    (UML_BUILD_UNIT_TESTS OR UML_BUILD_INTEGRATION_TESTS))
@@ -134,8 +145,8 @@ endif()
 # and the code that maps a 4 KiB guest page inside it is host-page handling.
 set(UML_GUEST_PAGE_SIZE 4096)
 set(UML_GUEST_PAGE_SHIFT 12)
-if(UML_TARGET_MACOS AND
-   (UML_MAINLINE_KERNEL_SLICE STREQUAL "x86_64" OR UML_BUILD_UNIT_TESTS))
+if(UML_MAINLINE_KERNEL_SLICE STREQUAL "x86_64" OR
+   (UML_TARGET_MACOS AND UML_BUILD_UNIT_TESTS))
     set(UML_BUILD_X86_64_GUEST ON)
 else()
     set(UML_BUILD_X86_64_GUEST OFF)
@@ -149,17 +160,43 @@ if(UML_X86_64_USERSPACE_ONLY AND NOT UML_BUILD_X86_64_GUEST)
     message(FATAL_ERROR
         "The fixed x86_64 userspace slice requires the x86_64 gadget backend")
 endif()
-# The x86-64 JIT embeds FEXCore, which only the macOS dependency prefix
-# carries. It is a macOS product by design: no iOS product, XCFramework slice
-# or Kernarium runtime may build it, and the architecture audit and the iOS
-# package checks prove that it does not.
+# The x86-64 JIT embeds FEXCore, which the macOS dependency prefix and the iOS
+# device prefix carry. It is built in two products: a macOS tree, and the iOS
+# device runtime of the x86_64 slice, which reaches executable memory only
+# through a region a debugger has prepared. No other iOS product, XCFramework
+# slice or Kernarium runtime - the Simulator's x86_64 runtime, the arm64 Linux
+# runtime and the Android runtime among them - may build it or link FEXCore;
+# the architecture audit and the iOS package checks prove that none does. The
+# Simulator's x86_64 runtime runs gadgets.
+if(UML_TARGET_MACOS OR
+   (UML_APPLE_PLATFORM STREQUAL "ios" AND UML_X86_64_USERSPACE_ONLY))
+    set(_uml_x86_64_jit_scope ON)
+else()
+    set(_uml_x86_64_jit_scope OFF)
+endif()
+if(UML_BUILD_X86_64_GUEST AND _uml_x86_64_jit_scope)
+    set(_uml_x86_64_jit_default ON)
+else()
+    set(_uml_x86_64_jit_default OFF)
+endif()
 option(UML_BUILD_X86_64_JIT
-    "Build the macOS-only x86-64 JIT engine beside the x86-64 gadget engine"
-    ${UML_BUILD_X86_64_GUEST})
-if(UML_BUILD_X86_64_JIT AND NOT UML_TARGET_MACOS)
+    "Build the x86-64 JIT engine (macOS and the iOS device x86_64 runtime) beside the x86-64 gadget engine"
+    ${_uml_x86_64_jit_default})
+if(UML_BUILD_X86_64_JIT AND NOT _uml_x86_64_jit_scope)
     message(FATAL_ERROR
-        "The x86-64 JIT is macOS-only; UML_APPLE_PLATFORM="
-        "${UML_APPLE_PLATFORM} cannot build it")
+        "The x86-64 JIT is built for macOS and for the iOS device x86_64 "
+        "runtime alone; UML_APPLE_PLATFORM=${UML_APPLE_PLATFORM} with the "
+        "${UML_MAINLINE_KERNEL_SLICE} kernel slice cannot build it")
+endif()
+# The device runtime of the x86_64 slice carries the JIT, and its packaging
+# requires it. A tree configured before the runtime built it caches the option
+# off, which a rebuild keeps, so that tree stops here and not at packaging.
+if(UML_APPLE_PLATFORM STREQUAL "ios" AND UML_X86_64_USERSPACE_ONLY AND
+   NOT UML_BUILD_X86_64_JIT)
+    message(FATAL_ERROR
+        "The iOS device x86_64 runtime carries the x86-64 JIT, which "
+        "UML_BUILD_X86_64_JIT=OFF in this tree turns off; configure with "
+        "--fresh, or with -DUML_BUILD_X86_64_JIT=ON, to rebuild it")
 endif()
 if(UML_BUILD_X86_64_JIT AND NOT UML_BUILD_X86_64_GUEST)
     message(FATAL_ERROR
@@ -254,6 +291,12 @@ endif()
 
 if(UML_BUILD_NETWORK_PROVIDER AND NOT UML_TARGET_MACOS)
     include(dependencies/cmake/IosNetworkDependencies.cmake)
+endif()
+
+# An iOS x86_64 runtime links the x86-64 gadget engine's numeric libraries from
+# their own prefix; macOS takes them from its one dependency prefix.
+if(UML_BUILD_X86_64_GUEST AND NOT UML_TARGET_MACOS)
+    include(dependencies/cmake/IosX86Dependencies.cmake)
 endif()
 
 if(UML_BUILD_CLI OR UML_BUILD_ANDROID17_CLI OR UML_BUILD_KERNARIUM_RUNTIME)

@@ -91,7 +91,8 @@ def configure(
     return run(command)
 
 
-# The x86-64 JIT's pieces, each of which only a macOS tree may configure.
+# The x86-64 JIT's pieces, each of which only a macOS tree and the iOS device
+# runtime of the x86_64 slice may configure.
 JIT_SOURCES = {
     "darwin/cpu/x86_64/jit/fex_engine.cpp": "int fixture_engine;\n",
     "darwin/runtime/x86_jit_runtime.cpp": "int fixture_seam;\n",
@@ -120,7 +121,148 @@ JIT_LINK = (
     "${CMAKE_BINARY_DIR}/prefix/lib/libFEXCore.a)"
 )
 JIT_CLEAN = "add_library(ordinary OBJECT darwin/runtime/clean.cpp)"
-JIT_PREFIX = "macOS-only x86-64 JIT in a UML_APPLE_PLATFORM="
+# The runtime compiles with the definition 0 or 1; a bare one means 1.
+JIT_DEFINE = (
+    "add_executable(product main.cpp)\n"
+    "target_compile_definitions(product PRIVATE DARWIN_UML_X86_64_JIT=1)"
+)
+JIT_DEFINE_BARE = (
+    "add_executable(product main.cpp)\n"
+    "target_compile_definitions(product PRIVATE DARWIN_UML_X86_64_JIT)"
+)
+JIT_DEFINE_OFF = (
+    "add_executable(product main.cpp)\n"
+    "target_compile_definitions(product PRIVATE DARWIN_UML_X86_64_JIT=0)"
+)
+JIT_ALL = [JIT_TARGET, JIT_SEAM, JIT_INCLUDE, JIT_LINK, JIT_CLEAN]
+# The iOS device x86_64 tree's one final target that may carry the JIT, and
+# the pieces that feed it; any other executable or shared library may not.
+JIT_RUNTIME = (
+    "add_library(KernariumRuntime SHARED main.cpp)\n"
+    "target_link_libraries(KernariumRuntime PRIVATE "
+    "${CMAKE_BINARY_DIR}/prefix/lib/libFEXCore.a)\n"
+    "target_compile_definitions(KernariumRuntime PRIVATE "
+    "DARWIN_UML_X86_64_JIT=1)"
+)
+JIT_FEEDERS = [JIT_TARGET, JIT_SEAM, JIT_INCLUDE, JIT_CLEAN]
+JIT_OTHER_LIBRARY = (
+    "add_library(OtherRuntime SHARED main.cpp)\n"
+    "target_link_libraries(OtherRuntime PRIVATE "
+    "${CMAKE_BINARY_DIR}/prefix/lib/libFEXCore.a)"
+)
+JIT_OTHER_LIBRARY_DEFINE = (
+    "add_library(OtherRuntime SHARED main.cpp)\n"
+    "target_compile_definitions(OtherRuntime PRIVATE "
+    "DARWIN_UML_X86_64_JIT=1)"
+)
+JIT_OTHER_MODULE = (
+    "add_library(OtherModule MODULE main.cpp)\n"
+    "target_link_libraries(OtherModule PRIVATE "
+    "${CMAKE_BINARY_DIR}/prefix/lib/libFEXCore.a)"
+)
+JIT_OTHER_PRODUCT_DEFINE = (
+    "add_executable(product main.cpp)\n"
+    "target_compile_definitions(product PRIVATE DARWIN_UML_X86_64_JIT=1)"
+)
+# A static framework is a final binary of its own, whatever feeds it; and
+# what KernariumRuntime consumes, a second final target may not.
+JIT_STATIC_FRAMEWORK = (
+    "add_library(Fw STATIC main.cpp)\n"
+    "set_target_properties(Fw PROPERTIES FRAMEWORK TRUE)\n"
+    "target_compile_definitions(Fw PRIVATE DARWIN_UML_X86_64_JIT=1)"
+)
+JIT_STATIC_FRAMEWORK_CLEAN = (
+    "add_library(Fw STATIC main.cpp)\n"
+    "set_target_properties(Fw PROPERTIES FRAMEWORK TRUE)"
+)
+JIT_STATIC_LIBRARY = (
+    "add_library(Plain STATIC main.cpp)\n"
+    "target_compile_definitions(Plain PRIVATE DARWIN_UML_X86_64_JIT=1)"
+)
+# An object library with the JIT on, which KernariumRuntime takes the objects
+# of.
+JIT_SHARED_OBJECTS = (
+    "add_library(sharedjit OBJECT main.cpp)\n"
+    "target_compile_definitions(sharedjit PRIVATE DARWIN_UML_X86_64_JIT=1)"
+)
+JIT_RUNTIME_OF_SHARED = (
+    "add_library(KernariumRuntime SHARED $<TARGET_OBJECTS:sharedjit>)\n"
+    "set_target_properties(KernariumRuntime PROPERTIES LINKER_LANGUAGE CXX)\n"
+    "target_link_libraries(KernariumRuntime PRIVATE "
+    "${CMAKE_BINARY_DIR}/prefix/lib/libFEXCore.a)\n"
+    "target_compile_definitions(KernariumRuntime PRIVATE "
+    "DARWIN_UML_X86_64_JIT=1)"
+)
+JIT_SECOND_OF_SHARED = (
+    "add_executable(second main.cpp)\n"
+    "target_link_libraries(second PRIVATE sharedjit)"
+)
+JIT_SECOND_OF_OBJECTS = (
+    "add_executable(second $<TARGET_OBJECTS:sharedjit>)\n"
+    "set_target_properties(second PROPERTIES LINKER_LANGUAGE CXX)"
+)
+JIT_SECOND_OF_SEAM = (
+    "add_executable(second main.cpp)\n"
+    "target_link_libraries(second PRIVATE seam)"
+)
+JIT_SECOND_THROUGH_ARCHIVE = (
+    "add_library(mid STATIC main.cpp)\n"
+    "target_link_libraries(mid PRIVATE sharedjit)\n"
+    "add_executable(second main.cpp)\n"
+    "target_link_libraries(second PRIVATE mid)"
+)
+JIT_SECOND_OF_CLEAN = (
+    "add_executable(second main.cpp)\n"
+    "target_link_libraries(second PRIVATE ordinary)"
+)
+JIT_FINAL_PREFIX = "x86-64 JIT in a final target other than KernariumRuntime of the iOS device x86_64 tree:"
+JIT_CACHE_ON = "UML_BUILD_X86_64_JIT:BOOL=ON"
+JIT_CACHE_OFF = "UML_BUILD_X86_64_JIT:BOOL=OFF"
+JIT_PREFIX = "x86-64 JIT outside macOS and the iOS device x86_64 runtime, in a UML_APPLE_PLATFORM="
+
+# The x86-64 gadget engine is in a macOS tree and in the iOS runtime of the
+# x86_64 kernel slice, and nowhere else.
+X86_SOURCES = {
+    "darwin/cpu/x86_64/decoder.cpp": "int fixture_decoder;\n",
+    "darwin/cpu/x86_64/jit/fex_engine.cpp": "int fixture_engine;\n",
+    "main.cpp": "int main() { return 0; }\n",
+}
+X86_TARGET = (
+    "add_library(uml_x86_64_gadgets OBJECT darwin/cpu/x86_64/decoder.cpp)"
+)
+X86_SOURCE = "add_library(engine OBJECT darwin/cpu/x86_64/decoder.cpp)"
+X86_GUEST = (
+    "add_executable(product main.cpp)\n"
+    "target_compile_definitions(product PRIVATE DARWIN_UML_X86_64_GUEST=1)"
+)
+X86_USERSPACE = (
+    "add_executable(product main.cpp)\n"
+    "target_compile_definitions(product PRIVATE "
+    "DARWIN_UML_X86_64_USERSPACE_ONLY)"
+)
+X86_OFF = (
+    "add_executable(product main.cpp)\n"
+    "target_compile_definitions(product PRIVATE "
+    "DARWIN_UML_X86_64_GUEST=0 DARWIN_UML_X86_64_USERSPACE_ONLY=0)"
+)
+X86_SOFTFLOAT = (
+    "add_executable(product main.cpp)\n"
+    "target_link_libraries(product PRIVATE "
+    "${CMAKE_BINARY_DIR}/prefix/lib/libsoftfloat_3e.a)"
+)
+X86_CEPHES = (
+    "add_executable(product main.cpp)\n"
+    "target_link_libraries(product PRIVATE "
+    "${CMAKE_BINARY_DIR}/prefix/lib/libcephes_128bit.a)"
+)
+X86_INSTALL = (
+    "add_library(engine STATIC main.cpp)\n"
+    "install(TARGETS engine ARCHIVE DESTINATION lib)"
+)
+X86_INSTALL_PREFIX = "x86-64 runtime tree of UML_APPLE_PLATFORM="
+X86_SLICE = "UML_MAINLINE_KERNEL_SLICE:STRING=x86_64"
+ARM64_SLICE = "UML_MAINLINE_KERNEL_SLICE:STRING=arm64"
+X86_PREFIX = "x86-64 engine in a UML_APPLE_PLATFORM="
 
 # The software GPU renderer is the iOS Simulator's. A software GPU prefix is
 # the one that carries the Simulator's platform contract.
@@ -560,40 +702,228 @@ def main() -> int:
             ):
                 failures.append(f"accepted {label}:\n{audited.stdout}")
 
-        # The x86-64 JIT is macOS-only: an iOS or unnamed platform rejects
-        # each of its pieces, and macOS accepts them all at once.
+        # The x86-64 JIT is in a macOS tree and in the iOS device runtime of
+        # the x86_64 slice: every other tree rejects each of its pieces (the
+        # arm64 Linux and Android runtimes of the device have the arm64
+        # slice, the Simulator has either slice, an unnamed platform or slice
+        # is held to the strictest rules), and the two products accept them
+        # all at once.
         jit_graphs = {
             "jit-target-ios": (
-                "ios", [JIT_TARGET], "ios configuration: target uml_x86_64_jit"
+                "ios", (), [JIT_TARGET],
+                "ios configuration of the unset kernel slice: target "
+                "uml_x86_64_jit",
             ),
             "jit-target-unset": (
-                None, [JIT_TARGET],
-                "unset configuration: target uml_x86_64_jit",
+                None, (), [JIT_TARGET],
+                "unset configuration of the unset kernel slice: target "
+                "uml_x86_64_jit",
+            ),
+            "jit-target-arm64-slice-ios": (
+                "ios", (ARM64_SLICE,), [JIT_TARGET],
+                "ios configuration of the arm64 kernel slice: target "
+                "uml_x86_64_jit",
+            ),
+            "jit-target-simulator-x86-slice": (
+                "ios-simulator", (X86_SLICE,), [JIT_TARGET],
+                "ios-simulator configuration of the x86_64 kernel slice: "
+                "target uml_x86_64_jit",
+            ),
+            "jit-target-unset-x86-slice": (
+                None, (X86_SLICE,), [JIT_TARGET],
+                "unset configuration of the x86_64 kernel slice: target "
+                "uml_x86_64_jit",
             ),
             "jit-source-simulator": (
-                "ios-simulator",
+                "ios-simulator", (),
+                ["add_library(engine OBJECT "
+                 "darwin/cpu/x86_64/jit/fex_engine.cpp)"],
+                "engine compiles darwin/cpu/x86_64/jit/fex_engine.cpp",
+            ),
+            "jit-source-simulator-x86-slice": (
+                "ios-simulator", (X86_SLICE,),
                 ["add_library(engine OBJECT "
                  "darwin/cpu/x86_64/jit/fex_engine.cpp)"],
                 "engine compiles darwin/cpu/x86_64/jit/fex_engine.cpp",
             ),
             "jit-seam-ios": (
-                "ios", [JIT_SEAM],
+                "ios", (), [JIT_SEAM],
+                "seam compiles darwin/runtime/x86_jit_runtime.cpp",
+            ),
+            "jit-seam-arm64-slice-ios": (
+                "ios", (ARM64_SLICE,), [JIT_SEAM],
+                "seam compiles darwin/runtime/x86_jit_runtime.cpp",
+            ),
+            "jit-seam-simulator-x86-slice": (
+                "ios-simulator", (X86_SLICE,), [JIT_SEAM],
                 "seam compiles darwin/runtime/x86_jit_runtime.cpp",
             ),
             "jit-include-ios": (
-                "ios", [JIT_INCLUDE],
+                "ios", (), [JIT_INCLUDE],
                 "includer compiles darwin/runtime/jit_user.cpp, which "
                 "includes cpu/x86_64/jit/",
             ),
-            "jit-link-ios": ("ios", [JIT_LINK], "product links FEXCore"),
-            "jit-clean-ios": ("ios", [JIT_CLEAN], None),
+            "jit-include-simulator-x86-slice": (
+                "ios-simulator", (X86_SLICE,), [JIT_INCLUDE],
+                "includer compiles darwin/runtime/jit_user.cpp, which "
+                "includes cpu/x86_64/jit/",
+            ),
+            "jit-link-ios": (
+                "ios", (), [JIT_LINK], "product links FEXCore",
+            ),
+            "jit-link-arm64-slice-ios": (
+                "ios", (ARM64_SLICE,), [JIT_LINK], "product links FEXCore",
+            ),
+            "jit-link-simulator-x86-slice": (
+                "ios-simulator", (X86_SLICE,), [JIT_LINK],
+                "product links FEXCore",
+            ),
+            "jit-define-ios": (
+                "ios", (ARM64_SLICE,), [JIT_DEFINE],
+                "product compiles with DARWIN_UML_X86_64_JIT=1",
+            ),
+            "jit-define-bare-ios": (
+                "ios", (ARM64_SLICE,), [JIT_DEFINE_BARE],
+                "product compiles with DARWIN_UML_X86_64_JIT",
+            ),
+            "jit-define-simulator-x86-slice": (
+                "ios-simulator", (X86_SLICE,), [JIT_DEFINE],
+                "product compiles with DARWIN_UML_X86_64_JIT=1",
+            ),
+            "jit-define-unset": (
+                None, (), [JIT_DEFINE],
+                "unset configuration of the unset kernel slice: product "
+                "compiles with DARWIN_UML_X86_64_JIT=1",
+            ),
+            "jit-cache-ios": (
+                "ios", (ARM64_SLICE, JIT_CACHE_ON),
+                ["add_executable(product main.cpp)"],
+                "cache UML_BUILD_X86_64_JIT is ON",
+            ),
+            "jit-cache-simulator-x86-slice": (
+                "ios-simulator", (X86_SLICE, JIT_CACHE_ON),
+                ["add_executable(product main.cpp)"],
+                "cache UML_BUILD_X86_64_JIT is ON",
+            ),
+            "jit-cache-unset": (
+                None, (JIT_CACHE_ON,),
+                ["add_executable(product main.cpp)"],
+                "unset configuration of the unset kernel slice: cache "
+                "UML_BUILD_X86_64_JIT is ON",
+            ),
+            "jit-clean-ios": ("ios", (), [JIT_CLEAN], None),
+            "jit-off-ios": (
+                "ios", (ARM64_SLICE, JIT_CACHE_OFF),
+                [JIT_DEFINE_OFF, JIT_CLEAN], None,
+            ),
+            "jit-off-simulator-x86-slice": (
+                "ios-simulator", (X86_SLICE, JIT_CACHE_OFF),
+                [JIT_DEFINE_OFF, JIT_CLEAN], None,
+            ),
             "jit-all-macos": (
-                "macos",
-                [JIT_TARGET, JIT_SEAM, JIT_INCLUDE, JIT_LINK, JIT_CLEAN],
+                "macos", (JIT_CACHE_ON,),
+                [*JIT_ALL, JIT_DEFINE.split("\n", 1)[1]], None,
+            ),
+            "jit-all-device-x86-slice": (
+                "ios", (X86_SLICE, JIT_CACHE_ON),
+                [*JIT_FEEDERS, JIT_RUNTIME], None,
+            ),
+            # In that tree only KernariumRuntime is a final target that may
+            # link FEXCore or compile with the JIT on, installed or not.
+            "jit-device-x86-product-link": (
+                "ios", (X86_SLICE, JIT_CACHE_ON), [JIT_LINK],
+                JIT_FINAL_PREFIX + " product links FEXCore",
+            ),
+            "jit-device-x86-product-define": (
+                "ios", (X86_SLICE, JIT_CACHE_ON), [JIT_OTHER_PRODUCT_DEFINE],
+                JIT_FINAL_PREFIX
+                + " product compiles with DARWIN_UML_X86_64_JIT=1",
+            ),
+            "jit-device-x86-library-link": (
+                "ios", (X86_SLICE, JIT_CACHE_ON),
+                [*JIT_FEEDERS, JIT_RUNTIME, JIT_OTHER_LIBRARY],
+                JIT_FINAL_PREFIX + " OtherRuntime links FEXCore",
+            ),
+            "jit-device-x86-library-define": (
+                "ios", (X86_SLICE, JIT_CACHE_ON),
+                [*JIT_FEEDERS, JIT_RUNTIME, JIT_OTHER_LIBRARY_DEFINE],
+                JIT_FINAL_PREFIX
+                + " OtherRuntime compiles with DARWIN_UML_X86_64_JIT=1",
+            ),
+            "jit-device-x86-module-link": (
+                "ios", (X86_SLICE, JIT_CACHE_ON),
+                [*JIT_FEEDERS, JIT_RUNTIME, JIT_OTHER_MODULE],
+                JIT_FINAL_PREFIX + " OtherModule links FEXCore",
+            ),
+            "jit-device-x86-installed-library": (
+                "ios", (X86_SLICE, JIT_CACHE_ON),
+                [*JIT_FEEDERS, JIT_RUNTIME, JIT_OTHER_LIBRARY
+                 + "\ninstall(TARGETS OtherRuntime LIBRARY DESTINATION lib)"],
+                JIT_FINAL_PREFIX + " OtherRuntime links FEXCore",
+            ),
+            "jit-device-x86-static-framework-define": (
+                "ios", (X86_SLICE, JIT_CACHE_ON),
+                [*JIT_FEEDERS, JIT_RUNTIME, JIT_STATIC_FRAMEWORK],
+                JIT_FINAL_PREFIX
+                + " Fw compiles with DARWIN_UML_X86_64_JIT=1",
+            ),
+            "jit-device-x86-static-framework-clean": (
+                "ios", (X86_SLICE, JIT_CACHE_ON),
+                [*JIT_FEEDERS, JIT_RUNTIME, JIT_STATIC_FRAMEWORK_CLEAN],
                 None,
             ),
+            # A static library that is no framework feeds, so it is the
+            # JIT's own.
+            "jit-device-x86-static-feeder": (
+                "ios", (X86_SLICE, JIT_CACHE_ON),
+                [*JIT_FEEDERS, JIT_RUNTIME, JIT_STATIC_LIBRARY], None,
+            ),
+            # A JIT-enabled object library that KernariumRuntime and a second
+            # final target both consume puts the JIT in the second.
+            "jit-device-x86-shared-objects-linked": (
+                "ios", (X86_SLICE, JIT_CACHE_ON),
+                [JIT_SHARED_OBJECTS, JIT_RUNTIME_OF_SHARED,
+                 JIT_SECOND_OF_SHARED],
+                JIT_FINAL_PREFIX
+                + " second consumes sharedjit, which compiles with "
+                "DARWIN_UML_X86_64_JIT=1",
+            ),
+            "jit-device-x86-shared-objects-taken": (
+                "ios", (X86_SLICE, JIT_CACHE_ON),
+                [JIT_SHARED_OBJECTS, JIT_RUNTIME_OF_SHARED,
+                 JIT_SECOND_OF_OBJECTS],
+                JIT_FINAL_PREFIX
+                + " second consumes sharedjit, which compiles with "
+                "DARWIN_UML_X86_64_JIT=1",
+            ),
+            "jit-device-x86-shared-objects-through-archive": (
+                "ios", (X86_SLICE, JIT_CACHE_ON),
+                [JIT_SHARED_OBJECTS, JIT_RUNTIME_OF_SHARED,
+                 JIT_SECOND_THROUGH_ARCHIVE],
+                JIT_FINAL_PREFIX
+                + " second consumes sharedjit, which compiles with "
+                "DARWIN_UML_X86_64_JIT=1",
+            ),
+            "jit-device-x86-shared-seam": (
+                "ios", (X86_SLICE, JIT_CACHE_ON),
+                [*JIT_FEEDERS, JIT_RUNTIME, JIT_SECOND_OF_SEAM],
+                JIT_FINAL_PREFIX
+                + " second consumes seam, which compiles "
+                "darwin/runtime/x86_jit_runtime.cpp",
+            ),
+            "jit-device-x86-shared-with-runtime-alone": (
+                "ios", (X86_SLICE, JIT_CACHE_ON),
+                [JIT_SHARED_OBJECTS, JIT_RUNTIME_OF_SHARED, JIT_CLEAN,
+                 JIT_SECOND_OF_CLEAN], None,
+            ),
+            "jit-device-x86-no-fexcore-library": (
+                "ios", (X86_SLICE, JIT_CACHE_ON),
+                [*JIT_FEEDERS, JIT_RUNTIME,
+                 "add_library(Plain SHARED main.cpp)\n"
+                 "add_executable(tool main.cpp)"], None,
+            ),
         }
-        for label, (platform, body, message) in jit_graphs.items():
+        for label, (platform, cache, body, message) in jit_graphs.items():
             fixture = root / label
             configured = configure(
                 options.cmake,
@@ -603,6 +933,7 @@ def main() -> int:
                 languages="CXX",
                 platform=platform,
                 sources=JIT_SOURCES,
+                cache=cache,
             )
             if configured.returncode != 0:
                 failures.append(
@@ -626,7 +957,8 @@ def main() -> int:
                 rejected += 1
                 if (
                     audited.returncode == 0
-                    or JIT_PREFIX not in output
+                    or (JIT_PREFIX not in output
+                        and not message.startswith(JIT_FINAL_PREFIX))
                     or message not in output
                 ):
                     failures.append(f"accepted {label}:\n{audited.stdout}")
@@ -889,6 +1221,158 @@ def main() -> int:
                     audited.returncode == 0
                     or prefix not in output
                     or any(part not in output for part in parts)
+                ):
+                    failures.append(f"accepted {label}:\n{audited.stdout}")
+
+        # The x86-64 gadget engine is a macOS tree's and the x86_64 slice's
+        # iOS runtime's: any other iOS tree rejects each of its pieces, the
+        # slice's runtime accepts them all and still rejects the JIT.
+        x86_graphs = {
+            "x86-target-ios": (
+                "ios", [X86_TARGET], (), X86_PREFIX,
+                "target uml_x86_64_gadgets",
+            ),
+            "x86-target-arm64-slice": (
+                "ios", [X86_TARGET], (ARM64_SLICE,), X86_PREFIX,
+                "target uml_x86_64_gadgets",
+            ),
+            "x86-target-unset": (
+                None, [X86_TARGET], (), X86_PREFIX,
+                "unset configuration of the unset kernel slice: target "
+                "uml_x86_64_gadgets",
+            ),
+            "x86-source-simulator": (
+                "ios-simulator", [X86_SOURCE], (), X86_PREFIX,
+                "engine compiles darwin/cpu/x86_64/decoder.cpp",
+            ),
+            "x86-guest-ios": (
+                "ios", [X86_GUEST], (), X86_PREFIX,
+                "product compiles with DARWIN_UML_X86_64_GUEST=1",
+            ),
+            "x86-userspace-simulator": (
+                "ios-simulator", [X86_USERSPACE], (), X86_PREFIX,
+                "product compiles with DARWIN_UML_X86_64_USERSPACE_ONLY",
+            ),
+            "x86-softfloat-ios": (
+                "ios", [X86_SOFTFLOAT], (), X86_PREFIX,
+                "product links prefix/lib/libsoftfloat_3e.a",
+            ),
+            "x86-cephes-simulator": (
+                "ios-simulator", [X86_CEPHES], (), X86_PREFIX,
+                "product links prefix/lib/libcephes_128bit.a",
+            ),
+            "x86-off-ios": ("ios", [X86_OFF], (ARM64_SLICE,), None, None),
+            "x86-clean-simulator": (
+                "ios-simulator", ["add_executable(product main.cpp)"], (),
+                None, None,
+            ),
+            "x86-slice-ios": (
+                "ios",
+                [X86_TARGET, X86_SOURCE, X86_GUEST,
+                 X86_USERSPACE.split("\n", 1)[1],
+                 X86_SOFTFLOAT.split("\n", 1)[1],
+                 X86_CEPHES.split("\n", 1)[1]],
+                (X86_SLICE,), None, None,
+            ),
+            "x86-slice-simulator": (
+                "ios-simulator",
+                [X86_TARGET, X86_SOURCE, X86_GUEST,
+                 X86_USERSPACE.split("\n", 1)[1],
+                 X86_SOFTFLOAT.split("\n", 1)[1],
+                 X86_CEPHES.split("\n", 1)[1]],
+                (X86_SLICE,), None, None,
+            ),
+            "x86-all-macos": (
+                "macos",
+                [X86_TARGET, X86_SOURCE, X86_GUEST,
+                 X86_USERSPACE.split("\n", 1)[1],
+                 X86_SOFTFLOAT.split("\n", 1)[1],
+                 X86_CEPHES.split("\n", 1)[1]],
+                (ARM64_SLICE,), None, None,
+            ),
+            # The iOS x86_64 runtime installs no archive of the engine; the
+            # macOS product and every arm64 tree still install theirs.
+            "x86-slice-install-ios": (
+                "ios", [X86_INSTALL], (X86_SLICE,), X86_INSTALL_PREFIX,
+                "installs target engine",
+            ),
+            "x86-slice-install-simulator": (
+                "ios-simulator", [X86_INSTALL], (X86_SLICE,),
+                X86_INSTALL_PREFIX, "installs target engine",
+            ),
+            "x86-install-macos": (
+                "macos", [X86_INSTALL], (X86_SLICE,), None, None,
+            ),
+            "arm64-install-ios": (
+                "ios", [X86_INSTALL], (ARM64_SLICE,), None, None,
+            ),
+            # The x86-64 JIT is in the iOS device runtime of this slice and
+            # nowhere else: the Simulator's runtime of the slice is refused
+            # (the jit-* rows above name each piece), the device's accepted.
+            "x86-slice-jit-ios": (
+                "ios", [JIT_TARGET], (X86_SLICE,), None, None,
+            ),
+            "x86-slice-fexcore-link-ios": (
+                "ios", [JIT_LINK], (X86_SLICE,), JIT_FINAL_PREFIX,
+                "product links FEXCore",
+            ),
+            "x86-slice-fexcore-runtime-ios": (
+                "ios", [JIT_RUNTIME], (X86_SLICE,), None, None,
+            ),
+            "x86-slice-jit-source-simulator": (
+                "ios-simulator",
+                ["add_library(engine OBJECT "
+                 "darwin/cpu/x86_64/jit/fex_engine.cpp)"],
+                (X86_SLICE,), JIT_PREFIX,
+                "engine compiles darwin/cpu/x86_64/jit/fex_engine.cpp",
+            ),
+            "x86-slice-fexcore-link-simulator": (
+                "ios-simulator", [JIT_LINK], (X86_SLICE,), JIT_PREFIX,
+                "product links FEXCore",
+            ),
+            "x86-arm64-slice-fexcore-link-ios": (
+                "ios", [JIT_LINK], (ARM64_SLICE,), JIT_PREFIX,
+                "product links FEXCore",
+            ),
+        }
+        for label, (platform, body, cache, prefix, message) in (
+            x86_graphs.items()
+        ):
+            fixture = root / label
+            configured = configure(
+                options.cmake,
+                module,
+                fixture,
+                [*body, "uml_write_architecture_manifest()"],
+                languages="CXX",
+                platform=platform,
+                sources=X86_SOURCES | JIT_SOURCES,
+                cache=cache,
+            )
+            if configured.returncode != 0:
+                failures.append(
+                    f"could not configure {label}:\n{configured.stdout}"
+                )
+                continue
+            audited = run(
+                [
+                    str(options.cmake),
+                    f"-DBUILD_ROOT={fixture / 'build'}",
+                    "-P",
+                    str(options.audit),
+                ]
+            )
+            output = normalized(audited.stdout)
+            if message is None:
+                accepted += 1
+                if audited.returncode != 0:
+                    failures.append(f"rejected {label}:\n{audited.stdout}")
+            else:
+                rejected += 1
+                if (
+                    audited.returncode == 0
+                    or prefix not in output
+                    or message not in output
                 ):
                     failures.append(f"accepted {label}:\n{audited.stdout}")
 

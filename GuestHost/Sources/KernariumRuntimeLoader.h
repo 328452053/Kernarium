@@ -53,6 +53,11 @@ int kernarium_runtime_loader_run(
     MTKView* view,
     const kernarium_runtime_boot* boot);
 
+/* Pass the same limit to the launch, GPU, and execution-engine budget plans.
+ * Zero selects ordinary planning. Before a run and its JIT preparation only. */
+void kernarium_runtime_loader_set_memory_planning_limit(uint64_t bytes);
+uint64_t kernarium_runtime_loader_live_memory_limit(void);
+
 void kernarium_runtime_loader_request_stop(void);
 /* The calls that write the guest's storage back. Each returns the number of
  * host files that could not be flushed, or what the runtime returns: -EINVAL for
@@ -159,8 +164,17 @@ typedef struct kernarium_launch_memory_set {
  * in its boot request unless it states its own. The loader answers this and
  * the functions below itself, from the same header the runtime's budget comes
  * from: the runtime is loaded once, for the flavour a launch chooses, so the
- * settings cannot ask it. */
+ * settings cannot ask it. Once the x86-64 runtime is selected
+ * (KERNARIUM_RUNTIME_GUEST_LINUX_X86_64) the answer is that runtime's set:
+ * E_rest holds the step its JIT's code cache takes under a memory limit, which
+ * a caller then never adds. An application that runs only that runtime selects
+ * it before it asks. */
 kernarium_launch_memory_set kernarium_runtime_loader_launch_memory_set(void);
+/* The same for a memory limit the caller states in bytes, zero for none, in
+ * place of the one the system sets this process: the set the selected runtime
+ * answers under that limit. */
+kernarium_launch_memory_set kernarium_runtime_loader_launch_memory_set_for_limit(
+    uint64_t limit_bytes);
 /* The parameters the most guest RAM a person may choose is measured with: they
  * count none of A, E_rest and S. Only the maximum uses them. */
 kernarium_launch_memory_set kernarium_runtime_loader_maximum_memory_set(void);

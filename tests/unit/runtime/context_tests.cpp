@@ -1115,9 +1115,25 @@ void test_jit_query_does_not_report_a_malformed_memory_limit()
 
 } // namespace
 
+void test_a_build_without_a_jit_for_its_guest_prepares_none()
+{
+	using uml::runtime::guest_jit_engine_built;
+	/* The arm64-userspace product has the arm64 JIT. */
+	require(guest_jit_engine_built(false, false) &&
+			guest_jit_engine_built(false, true),
+		"an arm64-userspace build lost its JIT");
+	/* The x86-64 userspace-only product has the x86-64 JIT or none; the arm64
+	 * one it would otherwise prepare memory for is refused by its run. */
+	require(guest_jit_engine_built(true, true),
+		"the x86-64 build with its JIT lost it");
+	require(!guest_jit_engine_built(true, false),
+		"the x86-64 build without a JIT offered one");
+}
+
 int main()
 {
 	try {
+		test_a_build_without_a_jit_for_its_guest_prepares_none();
 		test_jit_query_does_not_report_a_malformed_memory_limit();
 		test_pre_run_memory_domain_is_retired_before_run();
 		test_pre_run_execution_states_do_not_cross_run_boundary();

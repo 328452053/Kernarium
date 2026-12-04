@@ -1,8 +1,9 @@
 # GuestHost
 
-GuestHost is the iOS source shared by [Kernarium](../Kernarium/README.md) and
-[Andarium](../Andarium/README.md): hosting a guest on a Kernarium runtime
-framework, presenting its display, routing input, managing shader caches, and
+GuestHost is the iOS source shared by [Kernarium](../Kernarium/README.md),
+[Andarium](../Andarium/README.md) and [Deckarium](../Deckarium/README.md):
+hosting a guest on a Kernarium runtime framework, presenting its display,
+routing input, managing shader caches, the JIT's executable-memory request, and
 handling shared lifecycle and storage rules.
 
 `Sources/` compiles directly into each application module as a synchronized
@@ -10,7 +11,11 @@ folder (so types stay `internal` and `@testable import` reaches them) rather
 than a Swift package, because it depends on prebuilt XCFrameworks under
 `.build/` and the runtime header. Pure platform-independent logic lives in the
 `Core/` Swift package (`GuestHostCore`, tested with `swift test` /
-`guest-host-core`). Shared xcconfigs live in `Config/` (`Signing.xcconfig`,
+`guest-host-core`), which includes the JIT request (`Jit/`: the request,
+answer and status, the call to StikDebug (`StikDebugLive.swift`) with its
+bounded wait, the debugger gate, and the coordinator that prepares the memory
+off the main thread and decides what a start does); the words stay in each
+application. Shared xcconfigs live in `Config/` (`Signing.xcconfig`,
 `Update.xcconfig`).
 
 ## Update notice
@@ -95,9 +100,9 @@ team IDs.
   builds contain none of it.
 - **Boundaries and build settings.** Files here depend only on system
   frameworks and the runtime header, never on application views, settings or
-  product text. Both applications must keep matching Swift settings (Swift 5
+  product text. Every application must keep matching Swift settings (Swift 5
   language mode, main-actor default isolation, approachable concurrency).
   `GuestPictureInPicture` lives here while background policy stays in each
   application.
-- **Validation.** Any change here affects both applications; build and test
-  both.
+- **Validation.** Any change here affects every application that compiles
+  it; build and test each.

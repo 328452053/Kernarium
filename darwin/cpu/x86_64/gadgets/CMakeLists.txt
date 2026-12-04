@@ -6,6 +6,7 @@ add_library(uml_x86_64_gadgets OBJECT
     engine.S
     exception_checks.cpp
     executor.cpp
+    guest_sampler.cpp
     native_builder.cpp
     native_memory.cpp
     program.cpp
@@ -25,6 +26,23 @@ target_compile_definitions(uml_x86_64_gadgets PRIVATE
     UML_GADGET_CACHE_CENSUS=$<BOOL:${UML_GADGET_CACHE_CENSUS}>
     UML_GADGET_CACHE_SLOTS=${UML_GADGET_CACHE_SLOT_COUNT}
     UML_GADGET_RESIDENT_GENERATIONS=${UML_GADGET_RESIDENT_GENERATIONS})
+
+if(UML_BUILD_UNIT_TESTS)
+    # The guest sampler built again with its test controls and inspection
+    # (UML_X86_GUEST_SAMPLER_TESTING), the way the static MMU's test variants
+    # are (memory/CMakeLists.txt). The product object above has none of them,
+    # and no image links this one: a test links it alone.
+    add_library(uml_x86_64_guest_sampler_test_variant OBJECT guest_sampler.cpp)
+    uml_declare_architecture_target(uml_x86_64_guest_sampler_test_variant
+        cpu gadget)
+    target_link_libraries(uml_x86_64_guest_sampler_test_variant
+        PUBLIC uml_x86_64_target
+        PRIVATE UML::CpuContract)
+    target_include_directories(uml_x86_64_guest_sampler_test_variant PUBLIC
+        ${PROJECT_SOURCE_DIR}/darwin)
+    target_compile_definitions(uml_x86_64_guest_sampler_test_variant PUBLIC
+        UML_X86_GUEST_SAMPLER_TESTING=1)
+endif()
 
 # The register-baked scalar bank is enumerated by a generator: one entry
 # per operand combination is thousands of entries, which the assembler's

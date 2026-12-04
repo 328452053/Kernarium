@@ -76,6 +76,8 @@ CONFIG_VIRTIO_DMA_SHARED_BUFFER=y
 # Android implements no SysV IPC: its CTS and Bionic tests expect ENOSYS from
 # the msg, sem and shm calls and no /proc/sysvipc.
 # CONFIG_SYSVIPC is not set
+# NT synchronization belongs to the Linux product.
+# CONFIG_NTSYNC is not set
 # system_server moves apps between the cpu, cpuset and blkio groups of its
 # scheduling classes without running as root. Without this every move fails
 # with EACCES and apps never leave the groups their zygote child gave them.

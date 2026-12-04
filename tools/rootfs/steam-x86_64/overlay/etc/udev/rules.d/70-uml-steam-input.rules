@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# What Steam needs of the controllers' device nodes: /dev/uinput for the
+# virtual pads it creates and hidraw for the controllers it drives itself.
+# The session user belongs to the input group.
+KERNEL=="uinput", SUBSYSTEM=="misc", GROUP="input", MODE="0660", OPTIONS+="static_node=uinput"
+SUBSYSTEM=="hidraw", GROUP="input", MODE="0660"

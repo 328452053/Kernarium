@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Measure Steam appliance boot time to Big Picture on a fresh and a seeded disk.
+"""Measure Steam appliance boot time to Big Picture on a fresh and a used disk.
 
 One run creates a fresh GPT user-data disk, boots the image once (Steam
 downloads and installs its own update), shuts the guest down cleanly, then
@@ -22,7 +22,8 @@ before the console exists, so it is recovered from the progress file's
 modification time rather than observed live.
 
 Run ``--help`` for the measurement knobs. A campaign over two images is
-counterbalanced (ABBA) and strictly sequential.
+counterbalanced (ABBA) and strictly sequential. The guest's audio device is
+present, but its output goes to the null sink unless ``--host-audio`` is given.
 """
 
 from __future__ import annotations
@@ -73,10 +74,12 @@ INSTALL_STATUS = "/run/user/*/kernarium-install.status"
 BOOTSTRAP_LOG = "/home/uml/.local/share/Steam/logs/bootstrap_log.txt"
 READY_WINDOW = "Steam Big Picture Mode"
 
+# "Steam needs to be online" is the client's own refusal to start without its
+# web helper, and the launcher shows it as the caption.
 FAILURE_PATTERN = re.compile(
     r"Kernel panic|Oops:|detected stalls on CPUs|"
     r"SIGILL|illegal instruction|undefined instruction|"
-    r"Kernarium boot failed",
+    r"Kernarium boot failed|Steam needs to be online",
     re.IGNORECASE,
 )
 # The size probe occasionally fails a ubd open with a swallowed errno and the
@@ -93,6 +96,14 @@ FLAKE_PATTERN = re.compile(
 BOOTSTRAP_TIMESTAMP = re.compile(r"^\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\]")
 BOOTSTRAP_DOWNLOAD = re.compile(
     r"Downloading update \(([\d,]+) of ([\d,]+) KB\)", re.IGNORECASE)
+NEEDS_ONLINE = re.compile(r"needs to be online", re.IGNORECASE)
+# The update lines of the bootstrap log, read through the console. The command
+# is echoed into the console transcript, so the last pattern keeps its own
+# text from matching FAILURE_PATTERN.
+BOOTSTRAP_UPDATE_LINES = (
+    "grep -E 'Checking for available updates|Verifying installation|"
+    "Downloading update|Extracting package|Installing update|Cleaning up|"
+    "Update complete|needs to be onlin[e]' ")
 
 # One readiness probe. It prints the live installer caption and, when the
 # contract holds, the VIEWABLE token. Output stays small on purpose: the serial
@@ -211,9 +222,13 @@ class SteamGuest(ConsoleProcess):
                  userdata: pathlib.Path, memory: str, cpus: int,
                  engine: str, init: str, extra: list[str],
                  transcript_path: pathlib.Path,
-                 activity_log: pathlib.Path | None = None) -> None:
+                 activity_log: pathlib.Path | None = None,
+                 host_audio: bool = False) -> None:
+        # The guest's audio device stays, so timing is unchanged, but its
+        # output goes to the null sink unless the host's output is asked for.
         self._argv = [
-            str(emulator), f"--execution-engine={engine}", "--audio", "--video",
+            str(emulator), f"--execution-engine={engine}", "--audio",
+            *([] if host_audio else ["--audio-output=null"]), "--video",
             "--gpu-display=vnc", "--gpu-vnc-port=0",
             f"ubd0rc={rootfs}", f"ubd1={userdata}", "root=/dev/ubda",
             "rootfstype=erofs", "ro", f"init={init}", f"mem={memory}",
@@ -377,6 +392,8 @@ def bootstrap_phases(log: str, realtime_shift: float,
         for token, name in markers:
             if token.lower() in line.lower() and name not in phases:
                 phases[name] = round(at, 3)
+        if NEEDS_ONLINE.search(line):
+            phases.setdefault("steam_needs_online", round(at, 3))
     if downloads:
         phases["steam_download_start"] = round(downloads[0][0], 3)
         phases["steam_download_end"] = round(downloads[-1][0], 3)
@@ -430,9 +447,7 @@ def collect_phases(guest: SteamGuest, first_boot: bool) -> dict[str, object]:
     # The bootstrap log is small (tens of KB); read only its update lines so
     # the lossy console never has to carry the whole file.
     log = guest.run_command(
-        "grep -E 'Checking for available updates|Verifying installation|"
-        "Downloading update|Extracting package|Installing update|Cleaning up|"
-        "Update complete' " + BOOTSTRAP_LOG + " 2>/dev/null | tail -n 60", 120)
+        BOOTSTRAP_UPDATE_LINES + BOOTSTRAP_LOG + " 2>/dev/null | tail -n 60", 120)
     phases.update(bootstrap_phases(log.output, realtime_shift,
                                    guest_utc_offset(report)))
     phases["first_boot"] = first_boot
@@ -450,7 +465,8 @@ def one_boot(image: dict[str, object], userdata: pathlib.Path,
     guest = SteamGuest(
         pathlib.Path(str(image["emulator"])), pathlib.Path(str(image["rootfs"])),
         userdata, options.memory, options.cpus, options.engine, options.init,
-        list(image["extra"]), transcript, activity_log)
+        list(image["extra"]), transcript, activity_log,
+        host_audio=options.host_audio)
     record: dict[str, object] = {
         "boot": label,
         "command_line": guest.command_line,
@@ -510,6 +526,11 @@ def one_boot(image: dict[str, object], userdata: pathlib.Path,
             viewable_at - guest.started_at, 3)
         record["boot_seconds"] = record["big_picture_viewable"]
         record.update(collect_phases(guest, label == "first"))
+        if "steam_needs_online" in record:
+            # A window can be viewable while the client refuses to update.
+            raise RuntimeError(
+                f"{label} boot: Steam reported that it needs to be online "
+                f"to update (bootstrap log)")
         clean, elapsed = guest.poweroff(options.shutdown_timeout)
         record["shutdown_clean"] = clean
         record["shutdown_seconds"] = round(elapsed, 3)
@@ -695,7 +716,7 @@ def phase_medians(results: list[dict[str, object]]) -> list[str]:
     """Per-phase medians side by side, which is what locates a difference.
 
     A total says one image is slower; only the phases say whether that is the
-    kernel, the seed copy, a network-bound download, or Steam's own install.
+    kernel, the data disk's preparation, a network-bound download, or Steam's own install.
     """
     samples: dict[tuple[str, str, str], list[float]] = {}
     images: list[str] = []
@@ -773,12 +794,15 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
                              "image (default: 2.0)")
     parser.add_argument("--login-timeout", type=float, default=1800,
                         help="deadline for the ttyS0 root shell; a first boot "
-                             "seeds the bundled client before any getty exists")
+                             "prepares the data disk before any getty exists")
     parser.add_argument("--first-boot-timeout", type=float, default=3600)
     parser.add_argument("--second-boot-timeout", type=float, default=1200)
     parser.add_argument("--shutdown-timeout", type=float, default=180)
     parser.add_argument("--retries", type=int, default=2,
                         help="retries for a classified boot flake (default: 2)")
+    parser.add_argument("--host-audio", action="store_true",
+                        help="play the guest's audio on the host's output "
+                             "(default: the null sink, silent)")
     parser.add_argument("--keep-disks", action="store_true",
                         help="retain every run's user-data disk for inspection")
     parser.add_argument("--discard-failed-disks", action="store_true",

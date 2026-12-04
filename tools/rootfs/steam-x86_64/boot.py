@@ -16,9 +16,9 @@ import subprocess
 import tempfile
 
 NEW_DISK = b"KERNARIUM NEW USER DATA v1\n"
-# The x86-64 guest has one execution engine, named explicitly so the launch
-# contract never depends on the emulator's default. Virtio sound plays through
-# the Apple audio output.
+# The guest's execution engine is named explicitly so the launch contract never
+# depends on the emulator's default. Virtio sound plays through the Apple audio
+# output.
 OPTIONS = ("--execution-engine=gadgets", "--audio")
 # The launcher owns the storage, init, console and memory arguments and its own
 # emulator options, so a replacement rootfs or data disk can never be selected
@@ -66,10 +66,13 @@ def prepare_disk(path: Path, size_gib: int) -> None:
 
 def command(emulator: Path, rootfs: Path, userdata: Path, memory: str, unit: str,
             extra: list[str]) -> list[str]:
+    """The emulator's argv. The image is ubd0 (the root) and the data disk ubd1;
+    Valve's client lives on the data disk, which the image's installer starts."""
     for argument in extra:
         if argument.split("=", 1)[0] in RESERVED or argument.startswith("ubd"):
             raise ValueError(f"launcher controls this argument: {argument}")
-    return [str(emulator), *OPTIONS, f"ubd0rc={rootfs}", f"ubd1={userdata}", "root=/dev/ubda",
+    return [str(emulator), *OPTIONS, f"ubd0rc={rootfs}", f"ubd1={userdata}",
+            "root=/dev/ubda",
             "rootfstype=erofs", "ro", "init=/usr/local/libexec/kernarium-init",
             f"mem={memory}", "console=ttyS0", "ip=off", "quiet", "loglevel=3",
             "systemd.show_status=false", f"systemd.unit={unit}", *extra]
@@ -78,7 +81,7 @@ def command(emulator: Path, rootfs: Path, userdata: Path, memory: str, unit: str
 def parser() -> argparse.ArgumentParser:
     parsed = argparse.ArgumentParser(description=__doc__)
     parsed.add_argument("--emulator", required=True, type=Path)
-    parsed.add_argument("--rootfs", required=True, type=Path)
+    parsed.add_argument("--rootfs", required=True, type=Path, help="the release's system.erofs")
     parsed.add_argument("--userdata", required=True, type=Path,
                         help="persistent disk, independent of the rootfs version")
     parsed.add_argument("--size-gib", type=int, default=32, help="capacity on first creation only")

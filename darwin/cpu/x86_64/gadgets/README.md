@@ -14,6 +14,7 @@ credit for both gadget engines is [`NOTICE.md`](../../arm64/gadgets/NOTICE.md).
 | `native_builder.cpp`, `native_baked.hpp`, `native_entry.hpp` | Instruction-to-stream translation. |
 | `executor.cpp`, `program.cpp`, `translation_*` | Translation cache, sharing and budget. |
 | `native_memory.cpp`, `exception_checks.*`, `x87_math.*` | Software TLB C++ path, checked exception runs and x87 helpers. |
+| `guest_sampler.*`, `guest_sampler_core.hpp` | The guest code sampler ([profiling](#profiling)): the executor's hooks, the sampler behind them and its data types. |
 
 The target is `uml_x86_64_gadgets`. Shared x86 state, decoder, CPUID, TLB
 entries, code-page registry, split-operand lock, segmentation and SIMD FP model
@@ -135,12 +136,32 @@ budget (`cpu/gadget_cache_budget.hpp`, [`darwin/README.md`](../../../README.md))
 `UML_GADGET_CACHE_CENSUS=ON` enables cache census dumps
 ([`tests/perf/README.md`](../../../../tests/perf/README.md#cache-census)).
 
+## Profiling
+
+Every gadget build carries a statistical profiler of the guest code that needs
+nothing from the guest. `DARWIN_UML_X86_GUEST_SAMPLES=PATH[:HZ]` starts a host
+thread that suspends each carrier and reads the guest block its run is in, and
+the executor records each translation's pages and byte ranges by content
+digest (`../code_page_digest.hpp`), so a sample names the content its page held
+when it was taken. A sample that cannot be attributed to one content is counted
+as ambiguous and listed in no block. Every table is bounded, the profile says
+what each refused, and the file is replaced only by a complete new one. Off, an
+executor holds a null slot; the sampler does not survive a fork. The x86-64 JIT
+records its blocks the same way ([code map](../jit/README.md#code-map)), and
+[`tests/perf/README.md`](../../../../tests/perf/README.md) has the tool that
+ranks an image's files by them.
+
+The product object exports only the executor's hooks (a tooling test reads its
+symbols). The sampler's own tests run on `uml_x86_64_guest_sampler_test_variant`,
+the same source built with `UML_X86_GUEST_SAMPLER_TESTING`, which is linked
+into nothing else.
+
 ## Build and test
 
 ```sh
 cmake --workflow --preset check-unit
 ```
 
-Focused tests: `ctest -R '^x86-64-gadget-'`, `x86-64-masked-flags`,
-`x86-64-sse-exactness`. The corpus acceptance gate and FEX campaign are in
+Focused tests: `ctest -R '^x86-64-gadget-'`, `x86-64-guest-sampler-`,
+`x86-64-masked-flags`, `x86-64-sse-exactness`. The corpus acceptance gate and FEX campaign are in
 [`docs/testing.md`](../../../../docs/testing.md#x86-instruction-conformance).

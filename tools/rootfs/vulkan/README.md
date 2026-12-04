@@ -52,8 +52,10 @@ tools/rootfs/vulkan/verify-receipt.py \
 
 ## Relocatable guest runtime
 
-`stage-runtime.py` stages an architecture's guest runtime and receipt (without
-CTS or image identity) against a target distribution base root.
+`build-runtime.py` builds the runtime's components from the generated series in
+the Debian root whose libraries they link, with no network, and runs
+`stage-runtime.py`, which stages an architecture's guest runtime and receipt
+(without CTS or image identity) against a target distribution base root.
 `install-runtime.py` authenticates every file before modifying a target image,
 removes other ICD manifests so software drivers cannot mask Venus failures,
 refuses unresolved dynamic dependencies, and writes

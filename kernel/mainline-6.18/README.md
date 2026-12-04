@@ -75,7 +75,7 @@ loopback). `guest-kernel-config` verifies these settings.
 Every product builds in the game-controller interfaces: the shared fragment
 enables `UHID`, `HIDRAW`, `INPUT_EVDEV`, `INPUT_UINPUT`, `HID_MICROSOFT`,
 `HID_PLAYSTATION`, `NEW_LEDS`, `LEDS_CLASS`, `LEDS_CLASS_MULTICOLOR`, and
-`INPUT_FF_MEMLESS`. The Linux overlay adds `INPUT_JOYDEV` for both Linux
+`INPUT_FF_MEMLESS`. The Linux overlay adds `INPUT_JOYDEV` and `NTSYNC` for both Linux
 slices.
 
 `build/build-kernel.sh --lockdep` applies `config/lockdep.fragment` for
@@ -137,6 +137,7 @@ The LineageOS 24 (Android 17) kernel is this line's arm64 tree with
 (including `CONFIG_COMPAT` and `CONFIG_KUSER_HELPERS` for 4 KiB-aligned
 `armeabi-v7a`) and rejects
 [`config/android-forbidden-options.txt`](config/android-forbidden-options.txt).
+The Android product keeps NT synchronization disabled.
 The rootfs product is independently owned by
 [`../../android/lineage-24`](../../android/lineage-24/README.md).
 
