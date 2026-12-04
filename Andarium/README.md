@@ -152,7 +152,9 @@ actions, two gates run:
   banner), Magisk root files, AOT framework (`--aot`), and Acknowledgements
   digest (`--acknowledgements`) match the archived commit and staged/packaged
   outputs; unsigned proofs and dirty inputs fail, and pending input changes
-  require an explicit `PENDING_INPUTS_DECISION`.
+  require an explicit `PENDING_INPUTS_DECISION`. The same phase fails an
+  archive that carries FEXCore or the x86-64 gadget engine in any binary
+  (`scripts/check-no-fexcore.py`, `scripts/check-no-x86-engine.py`).
 - [`scripts/check-release-archive.py`](scripts/check-release-archive.py)
   rejects invalid or placeholder X handles, feedback receivers (including RFC
   2606/6761 domains), or update hosts; private host paths or debug maps in
@@ -467,7 +469,7 @@ authorized via `android_adb_public_key`.
   `AppModel+PortForwarding` saves only what the runtime reports applied. A
   runtime carries the feature by supplying `RuntimeDriver.portForwarding`
   (`PortForwardingSource`); without it Settings has no entry. `LiveRuntime`
-  supplies `LivePortForwarding` over runtime API 60, which keeps the runtime's
+  supplies `LivePortForwarding` over runtime API 63, which keeps the runtime's
   list the guest's forwards. The Simulator preview and Debug tests play
   `ScriptedPortForwarding` instead. UDP replies to other devices need Local
   Network.

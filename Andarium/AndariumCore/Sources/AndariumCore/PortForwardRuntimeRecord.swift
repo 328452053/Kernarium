@@ -2,7 +2,7 @@
 
 import Foundation
 
-/// A forward as the runtime holds it (runtime API 60). The runtime names a
+/// A forward as the runtime holds it (runtime API 63). The runtime names a
 /// forward by a number of its own that is never zero, and knows no name; the
 /// application keeps the two apart (`PortForwardRuntimeBook`).
 public struct PortForwardRuntimeRecord: Equatable, Sendable {

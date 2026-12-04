@@ -171,7 +171,9 @@ such as the [x86-64 LTP rootfs](../tools/rootfs/ltp-x86_64/README.md). Pass
 `--engine jit` and `UML_TEST_JIT_TIER=N` for the
 [tiered engine](../darwin/cpu/x86_64/jit/README.md#tiered-execution) when
 changes reach either engine. The
-[Steam producer](../tools/rootfs/steam-x86_64/README.md) owns the gaming image.
+[Deckarium image producer](../tools/rootfs/steam-x86_64/README.md) owns the
+gaming image and its release. The `rootfs-steam-x86-64-*` tooling tests cover
+the release and the embedded-image check without booting a guest.
 
 ## Apple builds and Kernarium
 
@@ -181,10 +183,11 @@ cmake --preset ios-simulator && cmake --build --preset ios-simulator
 scripts/build-xcframework.sh
 ```
 
-Kernarium runtime presets target Linux and Android on iOS device
-(`kernarium-ios-device*`) and Simulator (`kernarium-ios-simulator*`).
+Kernarium runtime presets target arm64 Linux, Android, and x86-64 userspace on
+iOS device (`kernarium-ios-device*`) and Simulator (`kernarium-ios-simulator*`).
+The x86-64 runtime presets require the `ios-x86` dependency prefix.
 `Kernarium/scripts/package-ios-frameworks.sh --sdk device|simulator` packages
-slices for Xcode; pass `EXCLUDED_ARCHS=x86_64` for generic Simulator
+slices for Xcode. Deckarium uses `--runtimes x86_64`. Pass `EXCLUDED_ARCHS=x86_64` for generic Simulator
 destinations. KosmicKrisp is device-only and Lavapipe Simulator-only
 (`Kernarium/scripts/embed-device-framework.sh`). Signing comes from the ignored
 `GuestHost/Config/Signing.local.xcconfig` ([setup](../GuestHost/README.md#signing));
@@ -336,6 +339,27 @@ checks CPU, frame, and memory counters against the guest's own; unit tests
 cover each host source (`ctest -N -R 'statistics'`). For Android, run
 `uml-darwin-android17 --stats=1000` under enforcing SELinux and verify memory
 reporting with no `avc` denial.
+
+### Deckarium
+
+`deckarium-core` checks the JIT card and gamepad layout in the Swift package.
+`deckarium-localization` checks the String Catalog's Japanese and Chinese text
+and the project's language list.
+`kernarium-image-boot` and `image-data-disk` check the runtime's image boot
+request and its data disk. `rootfs-steam-data-disk-golden` checks the disk
+fixtures against the image producer.
+
+[Deckarium](../Deckarium/README.md#targets) owns the hosted application tests
+and the runtime-free Preview UI tests. Run each scheme's test action on a
+Simulator dedicated to the run. The hosted scheme needs the packaged x86-64
+runtime and graphics frameworks.
+
+```sh
+xcodebuild -project Deckarium/Deckarium.xcodeproj -scheme Deckarium \
+    -destination 'platform=iOS Simulator,name=<device>' test
+xcodebuild -project Deckarium/Deckarium.xcodeproj -scheme DeckariumPreview \
+    -destination 'platform=iOS Simulator,name=<device>' test
+```
 
 ## LTP
 
@@ -491,10 +515,10 @@ the Android suites without the Linux launcher or its rootfs.
 ## x86 instruction conformance
 
 The x86 gadget engine's external campaign is the pinned FEX `x86-conformance`
-suite (x86-64 and i386 modes); for the gadget engine FEX is a test input only,
-and FEXCore is linked into nothing but the macOS-only x86-64 JIT. Materialize
-each mode with `tools/fex-tests/build-asm-corpus.py` (generated data stays
-outside the repository) and run it with `tools/fex-tests/run-asm-corpus.py`;
+suite (x86-64 and i386 modes); for the gadget engine FEX is a test input only.
+The x86-64 JIT links FEXCore on macOS and in the iOS device x86-64 runtime.
+Materialize each mode with `tools/fex-tests/build-asm-corpus.py` (generated
+data stays outside the repository) and run it with `tools/fex-tests/run-asm-corpus.py`;
 the JIT takes the same campaign through `uml_x86_64_fex_asm_jit_runner`. The
 [campaign README](../tools/fex-tests/README.md) owns the exclusion policy.
 Acceptance is every applicable case in both modes passing under that policy,
@@ -502,9 +526,13 @@ with no decoder or semantic failures. The macOS unit tree also holds the JIT to
 `tests/unit/x86_64/jit_corpus_exclusions.tsv` and
 `tier_switch_exclusions.tsv`, whose rows fail the test when they stop matching.
 `ctest -N -L x86-64` lists the other x86-64 unit tests, whose headers say what
-they check; the `x86-64-jit-*` tests exist only on macOS, and the
-`ios-products-carry-no-fexcore` tooling test keeps FEXCore out of every iOS
-product.
+they check. The macOS `x86-64-jit-*` tests include variants for the prepared
+executable-memory region. The `engine-kind-link-audit` and
+`x86-64-jit-configure-scope` tooling tests enforce the JIT's build scope.
+`ios-products-carry-no-fexcore` and `ios-products-carry-no-x86-engine` enforce
+the corresponding binary boundaries for packaged runtimes and applications.
+`andarium-embedded-artifacts` also checks Deckarium's archive gate for the
+packaged x86-64 kernel.
 
 ## Performance and external campaigns
 

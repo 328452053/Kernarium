@@ -40,12 +40,53 @@ uml_add_tooling_test(
 
 # The XCFramework, Kernarium framework and Kernarium app packaging run this
 # check on every iOS product; the fixtures show it finds FEXCore as a symbol,
-# an archive member, a nested framework and a stripped allocation name.
+# an archive member, a nested framework and a stripped allocation name, that
+# --allow-numerics accepts FEX's numeric library and nothing else of FEXCore,
+# that --present requires the x86-64 JIT's context factory in every binary, and
+# that --x86-64-runtime, which the x86_64 runtime's packaging alone gets,
+# accepts the JIT in its device slice and the numeric library in its Simulator
+# slice and refuses any other slice. Guard rows keep every other call of the
+# check, in the packager and in the other two scripts, at the default absence.
 uml_add_tooling_test(
     NAME ios-products-carry-no-fexcore
     COMMAND ${Python3_EXECUTABLE} -B
         ${PROJECT_SOURCE_DIR}/tests/tooling/cmake/test_check_no_fexcore.py
         --checker ${PROJECT_SOURCE_DIR}/scripts/check-no-fexcore.py
+    LABELS audit;package
+    TIMEOUT 120)
+
+# Only the iOS x86_64 runtime carries the x86-64 gadget engine. The packaging
+# scripts run this check on every other framework and, with --present, on the
+# x86_64 runtime; the fixtures show it finds the engine as a C++ namespace, a
+# gadget routine, SoftFloat or FEX's numeric library, in an object, an archive
+# member and a nested framework, and that the runtime's own x86 JIT tier
+# accessors and a source path are not the engine.
+uml_add_tooling_test(
+    NAME ios-products-carry-no-x86-engine
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/cmake/test_check_no_x86_engine.py
+        --checker ${PROJECT_SOURCE_DIR}/scripts/check-no-x86-engine.py
+        --fexcore-checker ${PROJECT_SOURCE_DIR}/scripts/check-no-fexcore.py
+    LABELS audit;package
+    TIMEOUT 120)
+
+# The dependency verifiers and the File API audit run as cmake -P, which sets no
+# policy version; none may use IN_LIST, which CMake before 3.27 rejects there.
+uml_add_tooling_test(
+    NAME cmake-script-mode-policy
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/cmake/test_script_mode_policy.py
+        --source-root ${PROJECT_SOURCE_DIR}
+    LABELS audit
+    TIMEOUT 60)
+
+# The packagers refuse a runtime compiled for another runtime API version than
+# the header's, which the application's loader refuses at launch.
+uml_add_tooling_test(
+    NAME runtime-api-version-check
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/cmake/test_check_runtime_api_version.py
+        --checker ${PROJECT_SOURCE_DIR}/scripts/check-runtime-api-version.py
     LABELS audit;package
     TIMEOUT 120)
 
@@ -254,6 +295,19 @@ uml_add_tooling_test(
         ${PROJECT_SOURCE_DIR}/tests/tooling/cmake/test_engine_kind_link_audit.py
         --cmake ${CMAKE_COMMAND}
         --audit ${PROJECT_SOURCE_DIR}/scripts/audit-cmake-file-api.cmake
+    LABELS audit;cpu
+    TIMEOUT 240)
+
+# The x86-64 JIT is built for a macOS tree and for the iOS device runtime of the
+# x86_64 slice. The real iOS runtime presets refuse it everywhere else (the
+# Simulator, and the arm64 Linux and Android runtimes), build it for the device
+# runtime of the slice unasked, and leave it off for the Simulator's.
+uml_add_tooling_test(
+    NAME x86-64-jit-configure-scope
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/cmake/test_x86_jit_configure_scope.py
+        --cmake ${CMAKE_COMMAND}
+        --source ${PROJECT_SOURCE_DIR}
     LABELS audit;cpu
     TIMEOUT 240)
 

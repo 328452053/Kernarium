@@ -42,7 +42,10 @@ separate x86_64-userspace kernel (`cmake --preset macos-x86_64`, defaulting to
 `cgroup.memory=nokmem`), and the Android composition, all with 4 KiB guest
 pages. Launcher `mem=` and `ncpus=` defaults live in `app/macos` (`ncpus=`
 follows the [applications' vCPU limit](../docs/architecture.md#memory-and-executable-code));
-explicit kernel arguments override them.
+explicit kernel arguments override them. The same x86_64 slice is the iOS
+device and Simulator `KRuntime_X86_64_6_18_4K` runtime, which runs the gadget
+engine and, on the device alone, the x86-64 JIT
+([Kernarium](../Kernarium/README.md#runtimes-and-runs)).
 
 Each macOS executable embeds an `Info.plist` (`app/macos/Info.plist.in`) naming
 its bundle identifier for the [Metal shader cache](../docs/graphics.md#metal-shader-cache).

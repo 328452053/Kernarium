@@ -22,11 +22,19 @@ add_library(uml_android_boot STATIC
     android_gpt.cpp
     android_identity.cpp
     android_layout.cpp
-    android_release_identity.cpp)
+    android_release_identity.cpp
+    sparse_gpt_disk.cpp)
 add_library(UML::AndroidBoot ALIAS uml_android_boot)
 uml_declare_architecture_target(uml_android_boot device)
 target_include_directories(uml_android_boot PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(uml_android_boot PUBLIC UML::DeviceUbdPath)
+
+# The persistent data disk of an image boot, which the Kernarium runtime makes.
+add_library(uml_image_boot STATIC image_data_disk.cpp)
+add_library(UML::ImageBoot ALIAS uml_image_boot)
+uml_declare_architecture_target(uml_image_boot device)
+target_include_directories(uml_image_boot PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(uml_image_boot PUBLIC UML::AndroidBoot)
 
 add_library(uml_boot_initramfs STATIC boot_initramfs.cpp)
 add_library(UML::BootInitramfs ALIAS uml_boot_initramfs)

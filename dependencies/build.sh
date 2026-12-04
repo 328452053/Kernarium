@@ -519,6 +519,9 @@ for dependency in $BUILD_DEPENDENCIES; do
 		cp "$candidate" "$LICENSE_ROOT/$dependency/"
 	done
 done
+# FEXCore holds FEX's emitter, whose source requires the VIXL licence to
+# travel with a binary.
+stage_vixl_notice "$SOURCES/fex" "$LICENSE_ROOT/fex/vixl-LICENSE"
 
 RECEIPT_DIR="$STAGE/share/uml-dependencies"
 mkdir -p -- "$RECEIPT_DIR"

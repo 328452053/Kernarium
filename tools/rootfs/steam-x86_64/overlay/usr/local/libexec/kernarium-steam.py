@@ -9,51 +9,253 @@ __import__("sys").dont_write_bytecode = True
 import os
 from pathlib import Path
 import re
+import signal
+import stat
 import subprocess
 import time
 
 
-def progress(line: str) -> tuple[str, float | None] | None:
-    downloaded = re.search(r"Downloading update \(([\d,]+) of ([\d,]+) KB\)", line, re.I)
+STEAM_COMMAND = "/usr/local/bin/steam"
+SCREEN_COMMAND = "/usr/local/libexec/kernarium-screen"
+# How long after Big Picture appears its pointer is kept out of Gamescope's parking pixel.
+POINTER_SETTLE_SECONDS = 60
+# The first start downloads the whole client. Startup ends after this long
+# without forward progress: more bytes downloaded, or a phase of the update
+# that this start has not shown before.
+STALL_SECONDS = 900
+# Steam exits within seconds when it cannot reach its servers. The launcher keeps
+# its message on screen and starts Steam again this often until the network is up.
+OFFLINE_RETRY_SECONDS = 15
+OFFLINE_TOKEN = "needs to be online"
+FATAL = re.compile(r"(?<![\w-])fatal\b", re.I)
+# A count has at most fifteen characters, commas included: anything longer is no count Steam printed.
+DOWNLOADING = re.compile(r"Downloading update \((\d[\d,]{0,14}) of (\d[\d,]{0,14}) KB\)", re.I)
+PHASES = (
+    ("Checking for available updates", "check", "Checking for Steam updates"),
+    ("Verifying installation", "verify", "Verifying Steam installation"),
+    ("Extracting package", "extract", "Installing Steam • extracting update"),
+    ("Installing update", "install", "Installing Steam update"),
+    ("Cleaning up", "cleanup", "Finishing Steam installation"),
+    ("Update complete", "complete", "Steam is ready • starting Big Picture"),
+)
+
+
+def classify(line: str) -> tuple[str, str, float | None, int | None] | None:
+    """(phase, caption, fraction, kilobytes downloaded) of a bootstrap log line, or None.
+
+    The client's refusal to start offline is matched first: its own line reads
+    "Fatal Error: Steam needs to be online", and offline is a state to wait out.
+    """
+    lowered = line.lower()
+    if OFFLINE_TOKEN in lowered:
+        return "offline", "Steam needs to be online to update. Check your connection; trying again.", None, None
+    downloaded = DOWNLOADING.search(line)
     if downloaded:
         current, total = (int(value.replace(",", "")) for value in downloaded.groups())
-        return (f"Downloading Steam • {current / 1024:.1f} of {total / 1024:.1f} MiB",
-                current / total if total else None)
-    for token, caption in (
-        ("Checking for available updates", "Checking for Steam updates"),
-        ("Verifying installation", "Verifying Steam installation"),
-        ("Extracting package", "Installing Steam • extracting update"),
-        ("Installing update", "Installing Steam update"),
-        ("Cleaning up", "Finishing Steam installation"),
-        ("Update complete", "Steam is ready • starting Big Picture"),
-        ("Fatal", "Steam could not update. Check your connection and restart."),
-    ):
-        if token.lower() in line.lower():
-            return caption, None
+        return ("download", f"Downloading Steam • {current / 1024:.1f} of {total / 1024:.1f} MiB",
+                current / total if total else None, current)
+    if FATAL.search(line):
+        return "fatal", "Steam could not update. Check your connection and restart.", None, None
+    for token, phase, caption in PHASES:
+        if token.lower() in lowered:
+            return phase, caption, None, None
     return None
 
 
+def progress(line: str) -> tuple[str, float | None] | None:
+    found = classify(line)
+    return (found[1], found[2]) if found else None
+
+
+class Startup:
+    """What one start of the client has shown: its deadline, its terminal cause, whether it updated."""
+
+    def __init__(self, now: float) -> None:
+        self.deadline = now + STALL_SECONDS
+        self.downloaded = 0
+        self.seen: set[str] = set()
+        self.terminal: str | None = None
+        self.updated = False
+
+    def note(self, line: str, now: float) -> tuple[str, float | None] | None:
+        """Take one complete log line; return the caption to show.
+
+        Only forward progress moves the deadline: a larger byte count, or a phase
+        this start has not shown before. A later line of progress ends an earlier
+        refusal; the refusal is the client's last word only if nothing followed it.
+        """
+        found = classify(line)
+        self.updated |= "Update complete, launching Steam" in line
+        if found is None:
+            return None
+        phase, caption, fraction, kilobytes = found
+        if phase in ("offline", "fatal"):
+            self.terminal = phase
+            return caption, fraction
+        self.terminal = None
+        if phase == "download":
+            if kilobytes is not None and kilobytes > self.downloaded:
+                self.downloaded = kilobytes
+                self.deadline = now + STALL_SECONDS
+        elif phase not in self.seen:
+            self.deadline = now + STALL_SECONDS
+        self.seen.add(phase)
+        return caption, fraction
+
+
+class LogReader:
+    """The complete lines Steam's bootstrap log gains, kept whole across reads.
+
+    A line without its newline waits for the next read; `final` (after the client
+    exited) also returns that last partial line.
+    """
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.offset = self.size()
+        self.pending = b""
+
+    def size(self) -> int:
+        try:
+            return self.path.stat().st_size
+        except OSError:
+            return 0
+
+    def lines(self, final: bool = False) -> list[str]:
+        if self.size() < self.offset:
+            self.offset, self.pending = 0, b""
+        out: list[bytes] = []
+        while True:
+            try:
+                with self.path.open("rb") as source:
+                    source.seek(self.offset)
+                    data = source.read(1 << 20)
+            except OSError:
+                break
+            if not data:
+                break
+            self.offset += len(data)
+            *complete, self.pending = (self.pending + data).split(b"\n")
+            out += complete
+            if not final:
+                break
+        if final and self.pending:
+            out.append(self.pending)
+            self.pending = b""
+        return [line.decode("utf-8", errors="replace").rstrip("\r") for line in out]
+
+
 def big_picture_visible() -> bool:
-    tree = subprocess.run(["xwininfo", "-root", "-tree"], capture_output=True, text=True, timeout=5)
-    for line in tree.stdout.splitlines():
-        if "Steam Big Picture Mode" not in line:
-            continue
-        window = re.search(r"0x[0-9a-f]+", line)
-        if window:
-            state = subprocess.run(["xwininfo", "-id", window[0]], capture_output=True, text=True, timeout=5)
-            if "Map State: IsViewable" in state.stdout:
-                return True
+    try:
+        tree = subprocess.run(["xwininfo", "-root", "-tree"], capture_output=True, text=True, timeout=5)
+        for line in tree.stdout.splitlines():
+            if "Steam Big Picture Mode" not in line:
+                continue
+            window = re.search(r"0x[0-9a-f]+", line)
+            if window:
+                state = subprocess.run(["xwininfo", "-id", window[0]], capture_output=True, text=True, timeout=5)
+                if "Map State: IsViewable" in state.stdout:
+                    return True
+    except (subprocess.TimeoutExpired, OSError):
+        # A stalled X server is not a reason to end the session: ask again.
+        return False
     return False
 
 
+def centre_parked_pointer() -> None:
+    """Move the X11 pointer from the screen's last pixel to the middle of the screen.
+
+    Gamescope parks the pointer in that pixel, outside Steam's content window,
+    and leaves the X11 input focus on the toplevel. X then delivers keys to the
+    window under the pointer, so Big Picture ignores the keyboard until the
+    first click. Gamescope parks it again as the windows settle, so this is
+    asked repeatedly for a while; a pointer anywhere else is left alone.
+    """
+    import ctypes
+
+    xlib = ctypes.CDLL("libX11.so.6")
+    pointer = ctypes.POINTER
+    xlib.XOpenDisplay.restype = ctypes.c_void_p
+    xlib.XOpenDisplay.argtypes = [ctypes.c_char_p]
+    display = xlib.XOpenDisplay(None)
+    if not display:
+        return
+    try:
+        xlib.XDefaultScreen.argtypes = [ctypes.c_void_p]
+        xlib.XDisplayWidth.argtypes = xlib.XDisplayHeight.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        xlib.XRootWindow.restype = ctypes.c_ulong
+        xlib.XRootWindow.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        xlib.XQueryPointer.argtypes = [ctypes.c_void_p, ctypes.c_ulong, pointer(ctypes.c_ulong),
+                                       pointer(ctypes.c_ulong), pointer(ctypes.c_int), pointer(ctypes.c_int),
+                                       pointer(ctypes.c_int), pointer(ctypes.c_int), pointer(ctypes.c_uint)]
+        xlib.XWarpPointer.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_int, ctypes.c_int,
+                                      ctypes.c_uint, ctypes.c_uint, ctypes.c_int, ctypes.c_int]
+        xlib.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        screen = xlib.XDefaultScreen(display)
+        root = xlib.XRootWindow(display, screen)
+        width, height = xlib.XDisplayWidth(display, screen), xlib.XDisplayHeight(display, screen)
+        reply = [ctypes.c_ulong(), ctypes.c_ulong(), ctypes.c_int(), ctypes.c_int(),
+                 ctypes.c_int(), ctypes.c_int(), ctypes.c_uint()]
+        xlib.XQueryPointer(display, root, *(ctypes.byref(value) for value in reply))
+        if (reply[2].value, reply[3].value) == (width - 1, height - 1):
+            xlib.XWarpPointer(display, 0, root, 0, 0, 0, 0, width // 2, height // 2)
+            xlib.XSync(display, 0)
+    finally:
+        xlib.XCloseDisplay.argtypes = [ctypes.c_void_p]
+        xlib.XCloseDisplay(display)
+
+
+def installed(binary: Path) -> bool:
+    """Whether `binary` is a client the session can run: a regular, non-empty file this user may execute.
+
+    A directory is what the storage stage leaves where it cannot place Valve's
+    installer, and executing one ends the session with status 126; so does a
+    file whose execute bit belongs to a class that is not this user's, which the
+    kernel's own access check (this process is the session user) refuses.
+    """
+    try:
+        info = binary.stat()
+    except OSError:
+        return False
+    return stat.S_ISREG(info.st_mode) and info.st_size > 0 and os.access(binary, os.X_OK)
+
+
+def start(argv: list[str]) -> subprocess.Popen:
+    """Start a child in its own session and process group, so the whole group can be stopped."""
+    return subprocess.Popen(argv, start_new_session=True)
+
+
+def signal_group(process: subprocess.Popen, number: int) -> bool:
+    """Send `number` to the child's process group; False when the group no longer exists or cannot be signalled.
+
+    A group of nothing but zombies reports EPERM on some systems: nothing in it is left to stop.
+    """
+    try:
+        os.killpg(process.pid, number)
+    except (ProcessLookupError, PermissionError):
+        return False
+    return True
+
+
 def stop(process: subprocess.Popen) -> None:
-    if process.poll() is None:
-        process.terminate()
-        try:
-            process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait(timeout=5)
+    """Stop the child and everything it started: SIGTERM to its group, SIGKILL after five seconds."""
+    alive = signal_group(process, signal.SIGTERM)
+    deadline = time.monotonic() + 5
+    while alive and time.monotonic() < deadline:
+        process.poll()
+        alive = signal_group(process, 0)
+        if alive:
+            time.sleep(0.1)
+    if alive:
+        signal_group(process, signal.SIGKILL)
+    try:
+        process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def terminate(number: int, frame: object) -> None:
+    raise SystemExit(128 + number)
 
 
 def main() -> int:
@@ -71,52 +273,75 @@ def main() -> int:
         # let its web helper decode video through VA-API in an OpenGL session.
         options.append("-cef-enable-vaapi")
 
+    # SIGTERM and SIGHUP end the session through the cleanup below, which stops
+    # the client's whole process group and the splash.
+    previous = [signal.signal(number, terminate) for number in (signal.SIGTERM, signal.SIGHUP)]
     display("Starting Steam")
-    screen = subprocess.Popen(["/usr/local/libexec/kernarium-screen", "--status", str(state)])
+    screen = start([SCREEN_COMMAND, "--status", str(state)])
     client = None
     log = steam / "logs/bootstrap_log.txt"
     try:
-        for attempt in range(4):
-            offset = log.stat().st_size if log.exists() else 0
-            updated = False
-            client = subprocess.Popen(["/usr/local/bin/steam", *options])
-            deadline = time.monotonic() + 1800
+        restarts = 0
+        while restarts < 4:
+            if screen.poll() is not None:
+                screen = start([SCREEN_COMMAND, "--status", str(state)])
+            if not installed(steam / "steamrt64/steam"):
+                # The storage stage could not place Valve's installer (it logs why).
+                display("Steam's installer is not on your data disk. Free some space and restart.")
+                time.sleep(OFFLINE_RETRY_SECONDS)
+                continue
+            reader = LogReader(log)
+            startup = Startup(time.monotonic())
+            client = start([STEAM_COMMAND, *options])
             visible = False
+            unparked_until = 0.0
+
+            def take(lines: list[str]) -> None:
+                for line in lines:
+                    change = startup.note(line, time.monotonic())
+                    if change:
+                        display(*change)
+
             while True:
-                if not visible and time.monotonic() >= deadline:
+                take(reader.lines())
+                if client.poll() is not None:
+                    take(reader.lines(final=True))
+                    break
+                if not visible and time.monotonic() >= startup.deadline:
                     display("Steam startup timed out. Check your connection and restart.")
                     stop(client)
                     return 1
-                if log.exists():
-                    if log.stat().st_size < offset:
-                        offset = 0
-                    with log.open(errors="replace") as source:
-                        source.seek(offset)
-                        for line in source:
-                            updated |= "Update complete, launching Steam" in line
-                            change = progress(line)
-                            if change:
-                                display(*change)
-                        offset = source.tell()
-                if client.poll() is not None:
-                    break
                 if not visible and big_picture_visible():
                     visible = True
                     stop(screen)
+                    unparked_until = time.monotonic() + POINTER_SETTLE_SECONDS
+                if visible and time.monotonic() < unparked_until:
+                    try:
+                        centre_parked_pointer()
+                    except OSError:
+                        pass
                 time.sleep(0.5)
+            stop(client)  # whatever the client left running in its group
+            if startup.terminal == "offline" and not visible and client.returncode >= 0:
+                # Steam could not reach its servers, and said so last: wait and ask
+                # again. Waiting for the network is not a restart request; a client
+                # killed by a signal, or one whose last word was another failure, is not offline.
+                time.sleep(OFFLINE_RETRY_SECONDS)
+                continue
             # Steam's bootstrap updater exits after replacing itself. Restart
             # that completed update, but do not override a user's normal Quit.
             # Valve's steam.sh defines 42 as MAGIC_RESTART_EXITCODE. Gamescope
             # does not propagate that child status as its own service status.
-            restart = client.returncode == 42 or (client.returncode == 0 and updated and not visible)
+            restart = client.returncode == 42 or (client.returncode == 0 and startup.updated and not visible)
             if not restart:
                 return client.returncode
             display("Steam updated • starting Big Picture")
-            if screen.poll() is not None:
-                screen = subprocess.Popen(["/usr/local/libexec/kernarium-screen", "--status", str(state)])
+            restarts += 1
         display("Steam repeatedly requested a restart. Please restart the guest.")
         return 1
     finally:
+        for number, handler in zip((signal.SIGTERM, signal.SIGHUP), previous):
+            signal.signal(number, handler)
         if client is not None:
             stop(client)
         stop(screen)

@@ -43,8 +43,8 @@ CONFIG_IP6_NF_NAT=y
 # Android product leaves them off, as GKI does (see android.fragment).
 CONFIG_POSIX_AUX_CLOCKS=y
 
-# Linux userspace reads game controllers through the joystick interface as
-# well as evdev.
+# Linux userspace uses the NT synchronization device and joystick input.
+CONFIG_NTSYNC=y
 CONFIG_INPUT_JOYDEV=y
 
 # Sxmo, which postmarketOS Linux guests run, suspends the guest on its own

@@ -82,9 +82,10 @@ updated on resume; transient failures retry with bounded attempts. Every level
 is reported in order to the application (`set_memory_pressure_callback`) with
 rate-limited stderr diagnostics.
 
-**Budgets.** Process memory limit `L` (`platform::process_memory_limit_bytes()`;
-simulated on macOS via `--memory-limit=` and `runtime/virtual_jetsam.hpp`)
-drives the fixed launch-time host GPU budget `B` (`platform/gpu_budget.hpp`):
+**Budgets.** The launch's planning limit `L` drives the fixed host GPU budget
+`B` (`platform/gpu_budget.hpp`). By default `L` is the process memory limit
+(`platform::process_memory_limit_bytes()`), simulated on macOS via
+`--memory-limit=` and `runtime/virtual_jetsam.hpp`.
 
 ```text
 B = max(L - A - G - E - S, 352 MiB)
@@ -153,7 +154,9 @@ writable-alias PTEs (`retire_written_pages`) so pages are charged once in the
 footprint. `jit_matches_prepared` checks whether a guest configuration matches
 the prepared region; starts that cannot use JIT fall back cleanly to gadgets
 (Andarium selects explicitly via `use_jit`, ignoring
-`KERNARIUM_EXECUTION_ENGINE`). The debugger protocol (`brk #0xf00d`, `P_TRACED`
+`KERNARIUM_EXECUTION_ENGINE`). The region serves the arm64 runtimes' JIT arena
+and the `KRuntime_X86_64_*` runtime's FEXCore alike, both writing through
+`writable_alias`. The debugger protocol (`brk #0xf00d`, `P_TRACED`
 and `SIGTRAP` handling) is served by StikDebug and
 `tests/integration/support/ios_jit_debugger.py`.
 
@@ -166,7 +169,7 @@ process.
 Minimum deployment targets are macOS 27.0 and iOS/Simulator 26.0
 (`cmake/toolchains/Apple.cmake`; iPad apps set `LSMinimumSystemVersion` to
 27.0); newer iOS APIs sit behind availability checks. Apple products consume
-accepted prebuilt kernel bundles (arm64 mainline, macOS x86_64 mainline slice,
+accepted prebuilt kernel bundles (arm64 mainline, x86_64 mainline slice,
 and `android-6.18` mainline Android artifact) and never invoke Kbuild.
 Kernarium and Andarium ([`../Kernarium/README.md`](../Kernarium/README.md),
 [`../Andarium/README.md`](../Andarium/README.md)) run on iOS devices, Macs in
@@ -250,19 +253,34 @@ and exposes the tagged-address ABI only while TBI is active
 
 ### x86-64 userspace
 
-The macOS 4 KiB x86 compatibility slice runs a native arm64 kernel with x86_64
-and i386 userspace (no arm64 userspace) on data-only gadgets by default
+The 4 KiB x86 compatibility slice runs a native arm64 kernel with x86_64 and
+i386 userspace (no arm64 userspace) on data-only gadgets by default
 ([`../darwin/cpu/x86_64/gadgets/README.md`](../darwin/cpu/x86_64/gadgets/README.md))
 over shared `uml_x86_64_target`, validated against the pinned FEX corpora
 (AVX-512+, RTM/MPX, 16-bit code segments and privileged/virtualization
 instructions are excluded). Normal mainline and Android kernels carry no x86_64
 overlay.
 
-On macOS only, `--execution-engine jit` selects embedded FEXCore
-([`../darwin/cpu/x86_64/jit/README.md`](../darwin/cpu/x86_64/jit/README.md)):
-only the `macos` prefix carries FEXCore, `UML_BUILD_X86_64_JIT` is rejected
-elsewhere, and `architecture-audit` plus `scripts/check-no-fexcore.py` enforce
-its absence from iOS packages.
+The slice is a macOS executable and, on the iOS device and Simulator, the
+Kernarium runtime `KRuntime_X86_64_6_18_4K` (guest flavour
+`KERNARIUM_RUNTIME_GUEST_LINUX_X86_64`), which boots as the Linux runtime does
+from the x86_64 boot base. Both iOS builds run the gadget engine. The `ios-x86`
+dependency prefix carries SoftFloat and Cephes, and on the device FEXCore.
+
+On macOS `--execution-engine jit` selects embedded FEXCore
+([`../darwin/cpu/x86_64/jit/README.md`](../darwin/cpu/x86_64/jit/README.md)),
+and the iOS device runtime also holds it, which a start uses only when a
+debugger has prepared the executable-memory region
+([Executable code](#executable-code)). Only the `macos` and the device `ios-x86`
+prefixes carry FEXCore and only those two products link it;
+`UML_BUILD_X86_64_JIT` is rejected elsewhere. `architecture-audit`,
+`scripts/check-no-fexcore.py` and `scripts/check-no-x86-engine.py` keep FEXCore
+out of every other tree and package (the Simulator runtime's slice may carry
+FEX's numeric library `FEXCore::cephes_128bit`, which the gadget engine links,
+and nothing else of it) and the x86-64 engine out of every package but the
+x86_64 runtime. The Kernarium and Andarium archives carry neither; an
+application that embeds the x86-64 runtime (Deckarium) is held to the same as
+the runtime (`--x86-64-application`).
 
 ### Translation caches and guest debugging
 
@@ -442,8 +460,8 @@ restarting guest reboots in-process under a boot-loop guard
 (`emulator/src/restart_loop_guard.hpp`,
 `Kernarium/Runtime/KernariumRestartLoop.hpp`), re-reading Android's BCB
 ([`../android/lineage-24/README.md`](../android/lineage-24/README.md)) and
-releasing the guest via `uml_emulator_release_guest` after clean Android
-power-off. Backgrounding holds GPU requests (`set_gpu_hold`,
+releasing the guest via `uml_emulator_release_guest` after clean power-off
+of an Android or image guest. Backgrounding holds GPU requests (`set_gpu_hold`,
 `hold_gpu_when_idle` in `Kernarium/Runtime/KernariumRuntime.h`) before
 quiescing—blocking restarts while held and stopping Android camera video
 streams first (`darwin/device/camera/README.md`) within the edge deadline.
