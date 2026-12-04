@@ -26,6 +26,7 @@ private nonisolated final class FakeForwardRuntime: @unchecked Sendable {
     private var held: [UInt16: UInt8] = [:]
     private var denied: Set<UInt16> = []
     private var forced: Int32?
+    private var rules: [(matches: Change, answer: Int32)] = []
     private var log: [String] = []
     private var changeThreadsOnMain: [Bool] = []
     private var changeCount = 0
@@ -48,6 +49,17 @@ private nonisolated final class FakeForwardRuntime: @unchecked Sendable {
     func setWaitingForResume(_ value: Bool) { lock.withLock { waiting = value } }
     /// The answer of the next change, in place of its own.
     func force(_ result: Int32) { lock.withLock { forced = result } }
+    typealias Change = @Sendable (PortForwardRuntimeRecord?, PortForwardRuntimeRecord?) -> Bool
+    /// The next change that `matches` is answered `result`, once, in place of
+    /// its own. A forced answer commits nothing: it is what the runtime says
+    /// when the run ended or its bound passed under the call.
+    func answer(_ result: Int32, whenChange matches: @escaping Change) {
+        lock.withLock { rules.append((matches, result)) }
+    }
+    /// A forward turned on: the record that is off, then on.
+    static let aTurnOn: Change = { before, after in before?.enabled == false && after?.enabled == true }
+    /// An off record removed.
+    static let anOffRecordRemoved: Change = { before, after in before?.enabled == false && after == nil }
     /// The answer of the next check, in place of its own (no pass is made).
     func forceCheck(_ result: Int32) { lock.withLock { forcedCheck = result } }
 
@@ -190,6 +202,9 @@ private nonisolated final class FakeForwardRuntime: @unchecked Sendable {
             if let result = forced {
                 forced = nil
                 return (result, nil)
+            }
+            if let index = rules.firstIndex(where: { $0.matches(before, after) }) {
+                return (rules.remove(at: index).answer, nil)
             }
             let invalid = validate(before, after)
             if invalid != 0 { return (invalid, after.map { PortForwardRuntimeStatus(record: $0, error: -invalid) }) }
@@ -726,6 +741,114 @@ struct LivePortForwardingTests {
         model.portForwardingBecameActive()
         await model.portForwardingCheck?.value
         #expect(model.session.portForwarding.states[web.id] == .listening, "the check binds the saved forward")
+    }
+
+    /// The new run's hand-over, deferred behind a Delete of an earlier run, meets
+    /// the network already up with another holder on `web`'s port: the Delete's
+    /// answer lets it go in. `arrange` runs after the network is up and before
+    /// the answer. Returns the model once the hand-over has run.
+    private func aHandOverMeetingAHeldPort(_ rig: Rig, arrange: () -> Void) async -> AppModel {
+        let (model, _) = running(rig, [web, ssh])
+        rig.runtime.setOnline(true)
+        let letGo = rig.runtime.holdNextChange()
+        let deleting = Task { await model.deletePortForward(ssh.id) }
+        #expect(await eventually { rig.runtime.aChangeIsHeld })
+        model.runEnded(RunEnd(result: 0), uptimeSeconds: 60)
+        rig.runtime.setOnline(false)
+        model.phase = .running(.normal)
+        model.handPortForwardsToRuntime()
+        rig.runtime.hold(8080)
+        rig.runtime.setOnline(true)
+        arrange()
+        letGo()
+        #expect(await deleting.value)
+        return model
+    }
+
+    /// The network closes and opens again with the list the runtime kept, and the other holder lets the port go.
+    private func theNetworkReopensWithThePortFree(_ rig: Rig) {
+        rig.runtime.setOnline(false)
+        rig.runtime.release(8080)
+        rig.runtime.setOnline(true)
+    }
+
+    private func aCheck(_ model: AppModel) async {
+        model.portForwardingBecameActive()
+        await model.portForwardingCheck?.value
+    }
+
+    @Test func aTurnOnThatTheEndOfTheRunInterruptsIsNotARefusalAndTheNextCheckFinishesIt() async throws {
+        let rig = Rig()
+        let model = await aHandOverMeetingAHeldPort(rig) {
+            // Only the fallback's turn-on is cancelled: the network stops under it.
+            rig.runtime.answer(-ECANCELED, whenChange: FakeForwardRuntime.aTurnOn)
+        }
+        #expect(model.portForwards == [web])
+        let kept = try #require(rig.runtime.status(ofHostPort: 8080), "the forward is not decided, and not dropped")
+        #expect(!kept.record.enabled)
+
+        theNetworkReopensWithThePortFree(rig)
+        // The check that comes first is interrupted the same way: still not decided.
+        rig.runtime.answer(-ECANCELED, whenChange: FakeForwardRuntime.aTurnOn)
+        await aCheck(model)
+        #expect(rig.runtime.saved.filter { $0.hostPort == 8080 }.count == 1, "never a second record")
+        #expect(rig.runtime.status(ofHostPort: 8080)?.record.enabled == false)
+
+        await aCheck(model)
+        #expect(rig.runtime.saved.filter { $0.hostPort == 8080 }.count == 1, "exactly one record")
+        #expect(rig.runtime.status(ofHostPort: 8080)?.record.enabled == true)
+        #expect(model.session.portForwarding.states[web.id] == .listening, "bound, and the screen reads it")
+        #expect(model.portForwards == [web], "Settings' saved rule is as it was")
+
+        let changes = rig.runtime.changes
+        await aCheck(model)
+        #expect(rig.runtime.changes == changes, "nothing is left to settle")
+    }
+
+    @Test func anAddTheEndOfTheRunInterruptsBeforeTheRuntimeHoldsItIsAddedByTheNextCheck() async {
+        let rig = Rig()
+        // The first add itself is cancelled; whether the next check finds the runtime holding it or not, one record is bound.
+        let model = await aHandOverMeetingAHeldPort(rig) {
+            rig.runtime.answer(-ECANCELED, whenChange: { before, after in before == nil && after?.enabled == true })
+        }
+        theNetworkReopensWithThePortFree(rig)
+        await aCheck(model)
+        #expect(rig.runtime.saved.filter { $0.hostPort == 8080 }.count == 1)
+        #expect(rig.runtime.status(ofHostPort: 8080)?.record.enabled == true)
+        #expect(model.session.portForwarding.states[web.id] == .listening)
+        #expect(model.portForwards == [web])
+    }
+
+    @Test func aRequestForAForwardWhoseAddIsNotDecidedIsMadeOnWhatTheRuntimeHolds() async {
+        let rig = Rig()
+        let model = await aHandOverMeetingAHeldPort(rig) {
+            rig.runtime.answer(-ECANCELED, whenChange: FakeForwardRuntime.aTurnOn)
+        }
+        theNetworkReopensWithThePortFree(rig)
+        // The switch is turned off before any check: the runtime holds the record off, the saved rule says on.
+        await model.setPortForward(web.id, on: false)
+        #expect(model.portForward(web.id)?.on == false, "applied, not refused for a record that was not the saved one")
+        #expect(rig.runtime.saved.filter { $0.hostPort == 8080 }.map(\.enabled) == [false])
+        #expect(await model.deletePortForward(web.id))
+        #expect(rig.runtime.saved.isEmpty)
+    }
+
+    @Test func anOffRecordThatTheHandOverCouldNotRemoveIsRemovedByTheNextCheck() async throws {
+        let rig = Rig()
+        let model = await aHandOverMeetingAHeldPort(rig) {
+            // The runtime refuses the turn-on, and the end of the run comes under the removal of the off record.
+            rig.runtime.answer(-EINVAL, whenChange: FakeForwardRuntime.aTurnOn)
+            rig.runtime.answer(-ECANCELED, whenChange: FakeForwardRuntime.anOffRecordRemoved)
+        }
+        #expect(model.portForwards == [web])
+        let left = try #require(rig.runtime.status(ofHostPort: 8080), "the off record is still in the runtime's list")
+        #expect(!left.record.enabled)
+        #expect(model.session.portForwarding.states[web.id] == nil, "the forward was refused: nothing tracks the record")
+
+        theNetworkReopensWithThePortFree(rig)
+        await aCheck(model)
+        #expect(rig.runtime.saved.isEmpty, "no record survives that nothing tracks")
+        #expect(model.portForwards == [web], "Settings' saved rule is as it was")
     }
 
     @Test func aHandOverWithTheNetworkUpStillRefusesWhatTheListRefuses() {
