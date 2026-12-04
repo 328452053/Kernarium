@@ -1391,6 +1391,10 @@ final class LiveRuntime: RuntimeDriver {
             sleep: { try? await Task.sleep(for: $0) })
     }
 
+    func smsSenderRules() async -> GuestSms.SenderRules? {
+        await GuestSmsChannel(connector: TextMessageConnector()).senderRules()
+    }
+
     func sendSms(_ request: GuestSmsRequest) async -> GuestSmsChannel.Outcome {
         await GuestSmsChannel(connector: TextMessageConnector()).send(request.payload)
     }

@@ -11223,6 +11223,62 @@
         }
       }
     },
+    "sms.sender.gsm7.hint" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enter a phone number or a name of up to %lld characters, including punctuation."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "電話番号、または半角英数字とスペースで%lld文字以内の名前。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "电话号码，或不超过%lld个英文字母、数字和空格的名称。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "電話號碼，或不超過%lld個英文字母、數字和空格的名稱。"
+          }
+        }
+      }
+    },
+    "sms.sender.gsm7.refusal" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Try a shorter name with letters, digits, or common symbols such as a period."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "名前に使えるのは半角英数字とスペースだけです。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "名称只能使用英文字母、数字和空格。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "名稱只能使用英文字母、數字和空格。"
+          }
+        }
+      }
+    },
     "spoken.of" : {
       "comment" : "What VoiceOver says for a part of a whole, as memory 1.4 GiB of 2.5 GiB; the meters on screen use another key.",
       "localizations" : {

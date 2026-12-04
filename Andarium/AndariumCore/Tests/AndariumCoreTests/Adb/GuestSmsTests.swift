@@ -27,6 +27,53 @@ struct GuestSmsTests {
         #expect(GuestSms.sender("") == nil)
     }
 
+    @Test func gsm7SendersMatchTheGuestVectors() throws {
+        let table = try SmsFixture.fixture("sms-sender-names.txt")
+        var alphabetCount = 0
+        for line in table.split(separator: "\n") where !line.hasPrefix("#") {
+            let fields = line.split(separator: " ")
+            let sender = String(decoding: SmsFixture.bytes(ofHex: String(try #require(fields.last))), as: UTF8.self)
+            switch fields.first {
+            case "alphabet":
+                alphabetCount += 1
+                let cost = try #require(Int(fields[1]))
+                let padding = String(repeating: "A", count: 11 - cost)
+                for name in [sender, sender + "Aa", "A" + sender + "a", "Aa" + sender, padding + sender] {
+                    #expect(GuestSms.sender(name, rules: .gsm7).map { Array($0.utf8) } == Array(name.utf8))
+                }
+                #expect(GuestSms.senderRefusal(padding + sender + "A", rules: .gsm7) == .senderLongName)
+            case "accept":
+                #expect(GuestSms.sender(sender, rules: .gsm7).map { Array($0.utf8) } == Array(sender.utf8))
+            case "refuse":
+                #expect(GuestSms.sender(sender, rules: .gsm7) == nil, Comment(rawValue: sender.debugDescription))
+            default:
+                Issue.record("Unknown SMS sender vector: \(line)")
+            }
+        }
+        #expect(alphabetCount == 137)
+    }
+
+    @Test func gsm7NamesAreEnabledOnlyWithTheNewRules() {
+        for name in ["A.Example", "X-1 & Co", "Bänk", "€"] {
+            #expect(GuestSms.senderRefusal(name, rules: .legacy) == .senderCharacters)
+            #expect(GuestSms.sender(name, rules: .gsm7) == name)
+        }
+        for rules in [GuestSms.SenderRules.legacy, .gsm7] {
+            #expect(GuestSms.sender("+81 90-1234-5678", rules: rules) == "+819012345678")
+            #expect(GuestSms.sender("(03) 1234.5678", rules: rules) == "0312345678")
+        }
+        #expect(GuestSms.sender("Ａ．Ｂ", rules: .gsm7) == "A.B")
+        #expect(GuestSms.sender("￡￥", rules: .gsm7) == "£¥")
+    }
+
+    @Test func aGsm7RetryKeepsTheExactOriginatingAddress() {
+        var retries = GuestSms.Retries()
+        let first = retries.next(sender: " A.Example ", text: "code", rules: .gsm7)
+        retries.settle(sender: " A.Example ", text: "code", identifier: first.identifier, result: .notConfirmed, rules: .gsm7)
+        #expect(retries.next(sender: " A.Example ", text: "code", rules: .gsm7).identifier == first.identifier)
+        #expect(retries.next(sender: "A.Example", text: "code", rules: .gsm7).attempt == .first)
+    }
+
     /// The service states the same numbers once (Message.MAXIMUM_UNITS and MAXIMUM_PARTS), and its own test
     /// builds the text that takes the most parts.
     @Test func theLimitsAreTheServices() {

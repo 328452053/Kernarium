@@ -143,7 +143,7 @@ private struct TextMessageBarHeader: View {
                     .focused(focus, equals: .sender)
                     .opacity(sending ? 0.5 : 1)
                     .accessibilityLabel(SmsMessages.from)
-                    .accessibilityHint(SmsMessages.senderHint)
+                    .accessibilityHint(SmsMessages.senderHint(rules: state.senderRules))
                     .accessibilityIdentifier("text-message-sender")
                     .frame(maxWidth: 200)
             }

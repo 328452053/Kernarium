@@ -1141,6 +1141,37 @@ struct TextMessageTests {
         #expect(model.session.textMessage.sender == "Andarium")
     }
 
+    @Test func expandedSenderNamesFollowTheRunningGuest() async throws {
+        let rig = try rig()
+        defer { rig.cleanUp() }
+        let model = rig.model
+        rig.driver.declaredSmsSenderRules = .gsm7
+        model.openTextMessage()
+        model.setTextMessageSender(" A.Example ")
+        model.setTextMessageText("one")
+        #expect(!model.canSendTextMessage, "the guest has not declared its rules yet")
+        #expect(rig.state.senderStatus?.words == SmsMessages.senderCharacters)
+        #expect(await eventually { rig.state.senderRules == .gsm7 })
+        #expect(model.canSendTextMessage)
+        model.sendTextMessage()
+        #expect(await eventually { rig.answers.pending == 1 })
+        #expect(rig.driver.smsSent.last?.sender == " A.Example ")
+        rig.answers.release(.handedOver(1))
+        #expect(await eventually { rig.state.progress == .sent })
+
+        model.runEnded(RunEnd(result: 0), uptimeSeconds: 1)
+        model.phase = .running(.normal)
+        rig.driver.declaredSmsSenderRules = .legacy
+        model.openTextMessage()
+        model.setTextMessageSender("A.Example")
+        model.setTextMessageText("two")
+        #expect(await eventually { model.session.textMessage.declaredSenderRules == .legacy })
+        #expect(!model.canSendTextMessage)
+        #expect(model.session.textMessage.senderStatus?.words == SmsMessages.senderCharacters)
+        model.sendTextMessage()
+        #expect(rig.driver.smsSent.count == 1)
+    }
+
     @Test func theSenderIsCleanedBeforeItIsJudged() async throws {
         let rig = try rig()
         defer { rig.cleanUp() }
