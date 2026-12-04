@@ -1187,6 +1187,24 @@
     },
     "%lld open to other devices" : {
       "localizations" : {
+        "es" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld abierto a otros dispositivos"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld abiertos a otros dispositivos"
+                }
+              }
+            }
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1793,6 +1811,12 @@
     },
     "A web server in Android" : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Un servidor web en Android"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1928,6 +1952,12 @@
     },
     "Add" : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Añadir"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1978,6 +2008,12 @@
     },
     "Add Port Forward" : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Añadir reenvío de puertos"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2056,6 +2092,12 @@
     },
     "Address" : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dirección"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2078,6 +2120,12 @@
     },
     "After you apply, other devices can reach this port in Android from any network this device is on, including VPN and Personal Hotspot." : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Después de aplicar los cambios, otros dispositivos podrán acceder a este puerto en Android desde cualquier red a la que esté conectado este dispositivo, incluidas las redes VPN y el Punto de acceso personal."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4104,6 +4152,12 @@
     },
     "answers on port 8080" : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "responde en el puerto 8080"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4268,6 +4322,12 @@
     },
     "Apply" : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aplicar"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4290,6 +4350,12 @@
     },
     "Apply Changes" : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aplicar cambios"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4312,6 +4378,12 @@
     },
     "Apply changes?" : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "¿Aplicar los cambios?"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4334,6 +4406,12 @@
     },
     "Applying changes ends open connections." : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Al aplicar los cambios, se cierran las conexiones abiertas."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5662,6 +5740,12 @@
     },
     "Copy %@" : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copiar %@"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5684,6 +5768,12 @@
     },
     "Copy Address" : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copiar dirección"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6409,6 +6499,12 @@
     },
     "Delete Port Forward" : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eliminar reenvío de puertos"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6823,6 +6919,12 @@
     },
     "Discard Changes" : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Descartar cambios"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -7497,6 +7599,12 @@
     },
     "For example" : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Por ejemplo"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -8966,6 +9074,12 @@
     },
     "is forwarded to port 8080 in Android" : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "se reenvía al puerto 8080 en Android"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -9298,6 +9412,12 @@
     },
     "Keep Editing" : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Seguir editando"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -11026,6 +11146,12 @@
     },
     "Not applied. The forward keeps its previous settings." : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se aplicó. El reenvío mantiene su configuración anterior."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -11584,6 +11710,12 @@
     },
     "On this device: %@" : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "En este dispositivo: %@"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -11718,6 +11850,12 @@
     },
     "Only apps on this device can connect." : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Solo las apps de este dispositivo pueden conectarse."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -11965,6 +12103,12 @@
     },
     "opens 127.0.0.1:8080" : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "abre 127.0.0.1:8080"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -12129,6 +12273,12 @@
     },
     "Other devices can connect" : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Otros dispositivos pueden conectarse"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -12151,6 +12301,12 @@
     },
     "Other devices can connect to forwards with this mark at %@ on Wi-Fi. They can also connect from any other network this device is on, including VPN and Personal Hotspot." : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Otros dispositivos pueden conectarse por Wi-Fi a los reenvíos que tienen este símbolo, en %@. También pueden hacerlo desde cualquier otra red a la que esté conectado este dispositivo, incluidas las redes VPN y el Punto de acceso personal."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -12173,6 +12329,12 @@
     },
     "Other devices can connect to forwards with this mark from any network this device is on, including VPN and Personal Hotspot." : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Otros dispositivos pueden conectarse a los reenvíos que tienen este símbolo desde cualquier red a la que esté conectado este dispositivo, incluidas las redes VPN y el Punto de acceso personal."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -12195,6 +12357,12 @@
     },
     "Other devices can reach this port in Android from any network this device is on, including VPN and Personal Hotspot." : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Otros dispositivos pueden acceder a este puerto en Android desde cualquier red a la que esté conectado este dispositivo, incluidas las redes VPN y el Punto de acceso personal."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -12389,6 +12557,12 @@
     },
     "Port" : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Puerto"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -12440,6 +12614,12 @@
     },
     "Port 8080 on this device" : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Puerto 8080 en este dispositivo"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -12462,6 +12642,12 @@
     },
     "Port forwarding" : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reenvío de puertos"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -12484,6 +12670,12 @@
     },
     "Port forwarding is off. Each forward keeps its own setting when you turn it back on." : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El reenvío de puertos está desactivado. Cada reenvío mantiene su propia configuración al volver a activarlo."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -12506,6 +12698,12 @@
     },
     "Port forwarding is off. This forward keeps its own setting." : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El reenvío de puertos está desactivado. Este reenvío mantiene su propia configuración."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -12528,6 +12726,12 @@
     },
     "Port in Android" : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Puerto en Android"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -12550,6 +12754,12 @@
     },
     "Port on this device" : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Puerto en este dispositivo"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -12580,6 +12790,12 @@
             "value" : "On"
           }
         },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Activado"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -12608,6 +12824,12 @@
           "stringUnit" : {
             "state" : "new",
             "value" : "Turn Off"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Desactivar"
           }
         },
         "ja" : {
@@ -12885,6 +13107,12 @@
     },
     "Protocol" : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Protocolo"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -13785,6 +14013,12 @@
     },
     "Safari on this device" : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Safari en este dispositivo"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -13836,6 +14070,12 @@
     },
     "Same" : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El mismo"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -18865,6 +19105,12 @@
     },
     "This device only" : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Solo este dispositivo"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -20672,6 +20918,12 @@
     },
     "Works while Android stays running. Turn on “Other devices can connect” to reach it from a computer too." : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Funciona mientras Android sigue en ejecución. Activa «Otros dispositivos pueden conectarse» para acceder también desde un ordenador."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",

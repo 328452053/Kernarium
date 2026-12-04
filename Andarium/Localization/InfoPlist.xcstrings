@@ -148,7 +148,7 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Las apps que se ejecutan en Andarium usan este permiso para conectarse a dispositivos de tu red local, como impresoras, servidores multimedia y ordenadores, y ADB por red lo usa para permitir que un ordenador de tu red se conecte a Andarium. El acceso a Internet no lo necesita."
+            "value" : "Las apps que se ejecutan en Andarium usan este permiso para conectarse a dispositivos de tu red local, como impresoras, servidores multimedia y ordenadores. El reenvío de puertos lo usa para enviar respuestas UDP a otros dispositivos. El acceso a Internet no lo necesita."
           }
         },
         "ja" : {

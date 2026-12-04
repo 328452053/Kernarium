@@ -9,6 +9,12 @@
             "value" : "%1$@ port %2$@ could not be opened."
           }
         },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo abrir el puerto %1$@ %2$@."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -37,6 +43,12 @@
             "value" : "%1$@ port %2$@ is already in use on this device."
           }
         },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El puerto %1$@ %2$@ ya está en uso en este dispositivo."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -59,6 +71,24 @@
     },
     "%lld not working" : {
       "localizations" : {
+        "es" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld no funciona"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld no funcionan"
+                }
+              }
+            }
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -81,6 +111,24 @@
     },
     "%lld on" : {
       "localizations" : {
+        "es" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld activado"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld activados"
+                }
+              }
+            }
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -927,6 +975,12 @@
     },
     "Enter a port from 1 to 65535." : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Introduce un puerto entre 1 y 65535."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1126,6 +1180,12 @@
           "stringUnit" : {
             "state" : "new",
             "value" : "iOS does not let apps use %1$@ port %2$@."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iOS no permite que las apps usen el puerto %1$@ %2$@."
           }
         },
         "ja" : {
@@ -1498,6 +1558,12 @@
     },
     "None" : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ninguno"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1549,6 +1615,12 @@
     },
     "Off" : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Desactivado"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1600,6 +1672,12 @@
     },
     "Other devices get no UDP replies until you allow Local Network for Andarium in Settings." : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Otros dispositivos no reciben respuestas UDP hasta que permitas Red local para Andarium en Ajustes."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1651,6 +1729,12 @@
     },
     "Port %@" : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Puerto %@"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1673,6 +1757,12 @@
     },
     "Port 5555 is reserved for ADB over network." : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El puerto 5555 está reservado para ADB por red."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1817,6 +1907,12 @@
     },
     "TCP" : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TCP"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1845,6 +1941,12 @@
             "value" : "TCP %1$@ → %2$@"
           }
         },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TCP %@ → %@"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1867,6 +1969,12 @@
     },
     "TCP and UDP" : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TCP y UDP"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1893,6 +2001,12 @@
           "stringUnit" : {
             "state" : "new",
             "value" : "TCP and UDP, port %1$@ to port %2$@"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TCP y UDP, del puerto %1$@ al puerto %2$@"
           }
         },
         "ja" : {
@@ -1923,6 +2037,12 @@
             "value" : "TCP+UDP %1$@ → %2$@"
           }
         },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TCP+UDP %@ → %@"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1949,6 +2069,12 @@
           "stringUnit" : {
             "state" : "new",
             "value" : "TCP, port %1$@ to port %2$@"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TCP, del puerto %1$@ al puerto %2$@"
           }
         },
         "ja" : {
@@ -2606,6 +2732,12 @@
     },
     "UDP" : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "UDP"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2634,6 +2766,12 @@
             "value" : "UDP %1$@ → %2$@"
           }
         },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "UDP %@ → %@"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2660,6 +2798,12 @@
           "stringUnit" : {
             "state" : "new",
             "value" : "UDP, port %1$@ to port %2$@"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "UDP, del puerto %1$@ al puerto %2$@"
           }
         },
         "ja" : {
@@ -2914,6 +3058,12 @@
     },
     "Waiting for Android to resume." : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Esperando a que Android se reanude."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2965,6 +3115,12 @@
     },
     "You can have up to 16 forwards." : {
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Puedes tener hasta 16 reenvíos."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2993,6 +3149,12 @@
             "value" : "“%1$@” already forwards UDP to port %2$@ in Android."
           }
         },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "«%1$@» ya reenvía UDP al puerto %2$@ en Android."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3019,6 +3181,12 @@
           "stringUnit" : {
             "state" : "new",
             "value" : "“%1$@” already uses %2$@ port %3$@ on this device."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "«%1$@» ya usa el puerto %2$@ %3$@ en este dispositivo."
           }
         },
         "ja" : {
