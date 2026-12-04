@@ -33,10 +33,14 @@
 //    became core in 1.4; on a 1.4 instance, the same (the control that worked
 //    before).
 //
-// A row runs only when the host offers what it enables: the physical device's
-// version, the feature and the extension are probed apart, and a row whose
-// prerequisite the host lacks is skipped, with the reason. A lost context, a
-// reply to another command or any other device creation error is a failure.
+// A row runs only when the host advertises what it enables: the physical
+// device's version, the feature (vkGetPhysicalDeviceFeatures2) and the
+// extension (vkEnumerateDeviceExtensionProperties) are read apart, the way a
+// guest reads them, and a row whose route the host does not advertise is
+// skipped, with the reason. Once the host advertises a route, the renderer has
+// to create a device that enables it: a refusal of an advertised feature or
+// extension, a lost context, a reply to another command or any other device
+// creation error is a failure.
 //
 // What the guest reads of the versions does not follow the version of the host
 // instance: vkEnumerateInstanceVersion and the physical device's apiVersion
@@ -55,6 +59,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -204,11 +209,10 @@ struct Case {
     Route route;
 };
 
-// What the host's device creation said to a route, which is all the host says
-// of its feature and extension.
+// What the renderer said to the creation of a route's device.
 enum class Creation {
     created,
-    absent,      // VK_ERROR_FEATURE_NOT_PRESENT or VK_ERROR_EXTENSION_NOT_PRESENT
+    refused,     // VK_ERROR_FEATURE_NOT_PRESENT or VK_ERROR_EXTENSION_NOT_PRESENT
     failed,      // the context was lost, another command answered, or another error
 };
 
@@ -236,18 +240,19 @@ enum class Creation {
     if (created.result == VK_ERROR_FEATURE_NOT_PRESENT
         || created.result == VK_ERROR_EXTENSION_NOT_PRESENT) {
         std::fprintf(stderr, "  vkCreateDevice answered %d\n", created.result);
-        return Creation::absent;
+        return Creation::refused;
     }
     std::fprintf(stderr, "  vkCreateDevice answered %d, an error that is neither a "
         "missing feature nor a missing extension\n", created.result);
     return Creation::failed;
 }
 
-// What the host's physical device and device creation say of a route, once.
+// What the host's physical device advertises of a route and the renderer does
+// with it, once.
 struct Availability {
     bool known = false;
-    bool usable = false;
-    bool failed = false;
+    bool usable = false;      // advertised, and a device that enables it was created
+    bool failed = false;      // the route could not be read, or the renderer refused it
     std::string reason;
 };
 
@@ -298,9 +303,212 @@ struct Versions {
         && VK_API_VERSION_MINOR(versions.device) <= 4;
 }
 
+// The VkBool32 fields of one feature structure, and VkPhysicalDeviceFeatures'
+// robustBufferAccess, which every conformant device supports.
+struct FeatureRead {
+    bool ok = false;
+    std::vector<std::uint32_t> fields;
+};
+
+// vkGetPhysicalDeviceFeatures2 with the one structure of type `type` chained,
+// whose `fieldCount` fields are all VkBool32. The reply holds the command, the
+// pointer to the features, their type, the chained structure's pointer, type
+// and own chain pointer, its fields, and VkPhysicalDeviceFeatures, which
+// starts with robustBufferAccess.
+[[nodiscard]] FeatureRead readFeatures(
+    Session& session, std::uint32_t type, std::size_t fieldCount)
+{
+    Stream query;
+    query.command(getPhysicalDeviceFeatures2, true);
+    query.u64(physDevId);
+    query.ptr(true);
+    query.u32(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2);
+    query.ptr(true); query.u32(type); query.ptr(false);
+    const Answer answer = session.ask(query);
+    FeatureRead read;
+    if (!answer.submitted
+        || answer.command != static_cast<std::int32_t>(getPhysicalDeviceFeatures2)) {
+        std::fprintf(stderr, "  vkGetPhysicalDeviceFeatures2 was not answered (submitted=%d"
+            " command=%d)\n", answer.submitted ? 1 : 0, answer.command);
+        return read;
+    }
+    const std::uint8_t* reply = session.replyData();
+    const auto u32At = [&](std::size_t offset) {
+        std::uint32_t value = 0;
+        std::memcpy(&value, reply + offset, sizeof(value));
+        return value;
+    };
+    const auto u64At = [&](std::size_t offset) {
+        std::uint64_t value = 0;
+        std::memcpy(&value, reply + offset, sizeof(value));
+        return value;
+    };
+    if (u64At(4) == 0 || u32At(12) != VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2
+        || u64At(16) == 0 || u32At(24) != type || u64At(28) != 0) {
+        std::fprintf(stderr, "  the reply to vkGetPhysicalDeviceFeatures2 is not laid out as"
+            " the protocol says\n");
+        return read;
+    }
+    for (std::size_t i = 0; i < fieldCount; ++i)
+        read.fields.push_back(u32At(36 + 4 * i));
+    read.fields.push_back(u32At(36 + 4 * fieldCount));   // robustBufferAccess
+    for (const std::uint32_t value : read.fields) {
+        if (value > 1) {
+            std::fprintf(stderr, "  a feature of the reply is %u, not a VkBool32\n", value);
+            return read;
+        }
+    }
+    if (read.fields.back() != 1) {
+        std::fprintf(stderr, "  the reply does not report robustBufferAccess, so it was not"
+            " decoded where the protocol puts the features\n");
+        return read;
+    }
+    read.fields.pop_back();
+    read.ok = true;
+    return read;
+}
+
+// The reply stream's size for a context that lists a device's extensions: each
+// property is 268 bytes in the reply, and a device lists a hundred or more.
+constexpr std::uint64_t extensionReplyBytes = 1 << 18;
+
+// The extensions the physical device lists to a guest, as the two calls of
+// vkEnumerateDeviceExtensionProperties give them: the count, then that many
+// properties. The reply holds the command, the VkResult, the pointer to the
+// count, the count, the array's size, and each property as its name array's
+// size, the 256 bytes of the name and its specVersion.
+[[nodiscard]] bool readExtensions(Session& session, std::vector<std::string>& names)
+{
+    Stream count;
+    count.command(enumerateDeviceExtensionProperties, true);
+    count.u64(physDevId);
+    count.arraySize(0);                     // no layer
+    count.ptr(true); count.u32(0);          // pPropertyCount
+    count.arraySize(0);                     // no properties
+    const Answer counted = session.ask(count);
+    if (!counted.submitted
+        || counted.command != static_cast<std::int32_t>(enumerateDeviceExtensionProperties)
+        || counted.result != VK_SUCCESS) {
+        std::fprintf(stderr, "  the count of the device's extensions was not answered\n");
+        return false;
+    }
+    std::uint32_t number = 0;
+    std::memcpy(&number, counted.raw.data() + 16, sizeof(number));
+
+    Stream list;
+    list.command(enumerateDeviceExtensionProperties, true);
+    list.u64(physDevId);
+    list.arraySize(0);
+    list.ptr(true); list.u32(number);
+    list.arraySize(number);
+    const Answer listed = session.ask(list);
+    if (!listed.submitted
+        || listed.command != static_cast<std::int32_t>(enumerateDeviceExtensionProperties)
+        || listed.result != VK_SUCCESS) {
+        std::fprintf(stderr, "  the device's extensions were not answered\n");
+        return false;
+    }
+    constexpr std::size_t firstProperty = 28;
+    constexpr std::size_t propertySize = 8 + VK_MAX_EXTENSION_NAME_SIZE + 4;
+    const std::uint8_t* reply = session.replyData();
+    std::uint64_t listedNumber = 0;
+    std::memcpy(&listedNumber, reply + 20, sizeof(listedNumber));
+    if (listedNumber != number || firstProperty + number * propertySize > extensionReplyBytes) {
+        std::fprintf(stderr, "  the reply to vkEnumerateDeviceExtensionProperties lists %llu"
+            " properties, not the %u counted\n",
+            static_cast<unsigned long long>(listedNumber), number);
+        return false;
+    }
+    for (std::uint32_t i = 0; i < number; ++i) {
+        const std::uint8_t* property = reply + firstProperty + i * propertySize;
+        std::uint64_t size = 0;
+        std::memcpy(&size, property, sizeof(size));
+        const char* name = reinterpret_cast<const char*>(property + 8);
+        if (size != VK_MAX_EXTENSION_NAME_SIZE
+            || std::memchr(name, 0, VK_MAX_EXTENSION_NAME_SIZE) == nullptr) {
+            std::fprintf(stderr, "  property %u of the extension list is not laid out as the"
+                " protocol says\n", i);
+            return false;
+        }
+        names.emplace_back(name);
+    }
+    return true;
+}
+
+// Whether the host's device advertises what a route enables, read on a context
+// whose instance is the control's. `reason` says what is missing, or what could
+// not be read.
+enum class Advertised {
+    yes,
+    no,
+    unreadable,
+};
+
+[[nodiscard]] Advertised advertisedByHost(Session& session, Route route, std::string& reason)
+{
+    switch (route) {
+    case Route::core13Feature: {
+        // robustImageAccess to maintenance4; synchronization2 is the tenth.
+        const FeatureRead read =
+            readFeatures(session, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, 15);
+        if (!read.ok) {
+            reason = "the Vulkan 1.3 features could not be read";
+            return Advertised::unreadable;
+        }
+        if (read.fields[9] != VK_TRUE) {
+            reason = "the host does not advertise synchronization2 in the Vulkan 1.3 features";
+            return Advertised::no;
+        }
+        return Advertised::yes;
+    }
+    case Route::core14Feature: {
+        // globalPriorityQuery to pushDescriptor; maintenance5 is the sixteenth.
+        const FeatureRead read =
+            readFeatures(session, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES, 21);
+        if (!read.ok) {
+            reason = "the Vulkan 1.4 features could not be read";
+            return Advertised::unreadable;
+        }
+        if (read.fields[15] != VK_TRUE) {
+            reason = "the host does not advertise maintenance5 in the Vulkan 1.4 features";
+            return Advertised::no;
+        }
+        return Advertised::yes;
+    }
+    case Route::extension: {
+        std::vector<std::string> names;
+        if (!readExtensions(session, names)) {
+            reason = "the device's extensions could not be read";
+            return Advertised::unreadable;
+        }
+        bool listed = false;
+        for (const std::string& name : names)
+            listed = listed || name == VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME;
+        if (!listed) {
+            reason = "the host does not list VK_KHR_synchronization2";
+            return Advertised::no;
+        }
+        const FeatureRead read =
+            readFeatures(session, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES, 1);
+        if (!read.ok) {
+            reason = "the synchronization2 features could not be read";
+            return Advertised::unreadable;
+        }
+        if (read.fields[0] != VK_TRUE) {
+            reason = "the host does not advertise the synchronization2 feature";
+            return Advertised::no;
+        }
+        return Advertised::yes;
+    }
+    }
+    return Advertised::unreadable;
+}
+
 // Probes one route: the physical device reaches the version the route needs,
-// and a device that enables the route's feature and extension can be created
-// on the control's instance.
+// the host advertises the route's feature and extension, and then the renderer
+// creates a device that enables them on the control's instance. A route the
+// host does not advertise is not usable; one it advertises and the renderer
+// refuses is a failure.
 [[nodiscard]] Availability probeRoute(
     std::uint32_t ctxId, Route route, std::uint32_t hostDeviceVersion)
 {
@@ -315,17 +523,28 @@ struct Versions {
     const std::uint32_t version = controlVersionFor(route);
     Session session(ctxId, [&](Stream& s) {
         encodeInstance(s, version, instanceId, physDevId);
-    });
+    }, replyResourceId, extensionReplyBytes);
+    switch (advertisedByHost(session, route, availability.reason)) {
+    case Advertised::yes:
+        break;
+    case Advertised::no:
+        return availability;
+    case Advertised::unreadable:
+        availability.failed = true;
+        return availability;
+    }
     switch (createRouteDevice(session, route, version)) {
     case Creation::created:
         availability.usable = true;
         break;
-    case Creation::absent:
-        availability.reason = "the host's device lacks the feature or the extension";
+    case Creation::refused:
+        availability.failed = true;
+        availability.reason = "the host advertises the route, and the renderer refused to "
+            "create a device that enables it";
         break;
     case Creation::failed:
         availability.failed = true;
-        availability.reason = "the control device could not be created";
+        availability.reason = "the device of an advertised route could not be created";
         break;
     }
     return availability;
@@ -340,8 +559,8 @@ struct Versions {
         encodeInstance(s, row.instanceVersion, instanceId, physDevId);
     });
 
-    // The control showed the host offers this device, so a refusal now is the
-    // renderer's.
+    // The host advertised this device and the control created it, so a refusal
+    // now is the renderer's.
     if (createRouteDevice(session, row.route, row.instanceVersion) != Creation::created)
         return Outcome::failed;
 
@@ -477,6 +696,8 @@ int main(int argc, char** argv)
     }
 
     require(ran, "no row has the name given");
+    std::fprintf(stderr, "rows: %u run, %u skipped, %u failed\n", rowsRun, rowsSkipped,
+        failures);
     vkr_renderer_fini();
     require(failures == 0, "a core command that the host supports was refused, or "
         "the versions a guest reads depend on the instance it created");

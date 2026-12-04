@@ -47,7 +47,7 @@ namespace uml::gpu::testing::venus {
 // The Venus command type numbers the tests use.
 enum Cmd : std::uint32_t {
     createInstance = 0, enumeratePhysicalDevices = 2, getPhysicalDeviceProperties = 6,
-    createDevice = 11,
+    createDevice = 11, enumerateDeviceExtensionProperties = 14,
     allocateMemory = 21, bindBufferMemory = 28, bindImageMemory = 29,
     getBufferMemoryRequirements = 30, getImageMemoryRequirements = 31,
     createSemaphore = 40, createQueryPool = 47, createBuffer = 50, destroyBuffer = 51,
@@ -64,7 +64,7 @@ enum Cmd : std::uint32_t {
     cmdCopyBufferToImage = 115, cmdBeginRenderPass = 133,
     cmdEndRenderPass = 135, bindBufferMemory2 = 138, bindImageMemory2 = 139,
     getImageMemoryRequirements2 = 144, getBufferMemoryRequirements2 = 145,
-    enumerateInstanceVersion = 137, getDeviceQueue2 = 155,
+    enumerateInstanceVersion = 137, getPhysicalDeviceFeatures2 = 147, getDeviceQueue2 = 155,
     cmdBeginRenderPass2 = 168, queueSubmit2 = 206, cmdSetDepthClampEnableEXT = 257,
     getRenderingAreaGranularity = 280,
     setReplyCommandStream = 178, getImageDrmFormatModifierProperties = 187,
