@@ -83,3 +83,22 @@ if(UML_BUILD_NETWORK_PROVIDER)
     target_link_libraries(uml_slirp_counters_tests PRIVATE
         UML::RuntimeSessionRecord)
 endif()
+
+if(UML_BUILD_NETWORK_PROVIDER AND UML_TARGET_MACOS)
+    add_executable(uml_slirp_host_forward_tests
+        ${PROJECT_SOURCE_DIR}/tests/tooling/network/slirp_host_forward_probe.cpp)
+    target_link_libraries(uml_slirp_host_forward_tests PRIVATE UML::ThirdPartySlirp)
+
+    foreach(_case IN ITEMS retire-tcp retire-udp reset cap cap-time-wait idle udp-rollback udp-cleanup
+            udp-loopback udp-alternate-source udp-peer-cap udp-mixed-peers udp-overlap)
+        set(_test slirp-host-forward-${_case})
+        uml_add_tooling_test(
+            NAME ${_test}
+            COMMAND $<TARGET_FILE:uml_slirp_host_forward_tests> ${_case}
+            LABELS network;slirp
+            TIMEOUT 15)
+        if(_case MATCHES "^udp-(mixed-peers|overlap)$")
+            set_tests_properties(${_test} PROPERTIES SKIP_RETURN_CODE 77)
+        endif()
+    endforeach()
+endif()

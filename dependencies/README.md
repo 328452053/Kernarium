@@ -143,6 +143,22 @@ Mesa); regenerate the guest segment first with
 manifest row, build recipe, or resulting tree invalidates the installed prefix;
 a series edit that keeps the same tree does not.
 
+### libslirp host forwards
+
+For IPv4 host forwards, removing a listener retires its saved bind identity
+and leaves accepted TCP flows available to the caller. The caller can reset
+those flows by host port or check each descriptor on return to the foreground.
+Libslirp admits up to 64 accepted TCP flows per instance, excluding flows
+in TIME_WAIT. An IPv4 UDP bind stages the listener. The caller commits it on the driver thread to release
+ordinary UDP sockets for the forward's guest endpoint. A UDP forward can
+reply to its 64 most recently active peers for 240 seconds after each peer's
+last datagram. Its peer table and reply status belong to the bound socket.
+
+The `slirp-host-forward-*` hosted tooling tests use a macOS configuration with
+the network provider enabled and drive libslirp directly. The provider's
+[host isolation contract](../darwin/README.md#user-network) applies before
+guest traffic reaches libslirp.
+
 ## Host prerequisites
 
 Preparation and builds require Apple Command Line Tools, CMake 3.27+, Ninja,
