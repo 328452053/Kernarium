@@ -89,7 +89,11 @@ private extension Color {
 
 /// SwiftUI exposes autocorrection separately from the UIKit punctuation traits.
 private struct SenderPunctuationTraits: UIViewRepresentable {
-    func makeUIView(context: Context) -> Marker { Marker() }
+    func makeUIView(context: Context) -> Marker {
+        let marker = Marker()
+        marker.isUserInteractionEnabled = false
+        return marker
+    }
 
     func updateUIView(_ view: Marker, context: Context) { view.updateTraits() }
 
@@ -99,15 +103,22 @@ private struct SenderPunctuationTraits: UIViewRepresentable {
             updateTraits()
         }
 
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            updateTraits()
+        }
+
         func updateTraits() {
-            // SwiftUI can attach the field after it attaches the background.
+            // The background covers the sender field. Find the UIKit input
+            // at its centre once SwiftUI has laid out both views.
             Task { @MainActor [weak self] in
-                guard let self, let window else { return }
+                guard let self, let window, !bounds.isEmpty else { return }
+                let centre = convert(CGPoint(x: bounds.midX, y: bounds.midY), to: window)
                 var ancestor = superview
                 while let view = ancestor, view !== window {
-                    if let field = senderField(in: view) {
-                        field.smartQuotesType = .no
-                        field.smartDashesType = .no
+                    if let field = senderField(in: view, at: centre, in: window) {
+                        if field.smartQuotesType != .no { field.smartQuotesType = .no }
+                        if field.smartDashesType != .no { field.smartDashesType = .no }
                         return
                     }
                     ancestor = view.superview
@@ -115,12 +126,12 @@ private struct SenderPunctuationTraits: UIViewRepresentable {
             }
         }
 
-        private func senderField(in view: UIView) -> UITextField? {
-            if let field = view as? UITextField, field.accessibilityIdentifier == "text-message-sender" {
+        private func senderField(in view: UIView, at point: CGPoint, in window: UIWindow) -> UITextField? {
+            if let field = view as? UITextField, field.bounds.contains(field.convert(point, from: window)) {
                 return field
             }
             for child in view.subviews {
-                if let field = senderField(in: child) { return field }
+                if let field = senderField(in: child, at: point, in: window) { return field }
             }
             return nil
         }

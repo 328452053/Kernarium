@@ -1228,7 +1228,7 @@ struct TextMessageTests {
         defer { rig.cleanUp() }
         rig.model.openTextMessage()
         func senderField(in view: UIView) -> UITextField? {
-            if let field = view as? UITextField, field.accessibilityIdentifier == "text-message-sender" {
+            if let field = view as? UITextField {
                 return field
             }
             for child in view.subviews {
