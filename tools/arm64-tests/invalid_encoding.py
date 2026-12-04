@@ -83,7 +83,7 @@ BITMASK_ROWS = ("and_z_zi_", "eor_z_zi_", "orr_z_zi_", "dupm_z_i_")
 OMITTED_TOKENS = frozenset({
     "cmpbr", "cpa", "d128", "f16f32dot", "f16f32mm", "f16mm", "f8f16mm",
     "f8f32mm", "faminmax", "fp8", "fp8dot2", "fp8dot4", "fp8fma", "fprcvt",
-    "gcs", "hbc", "lor", "lrcpc3", "ls64", "ls64_accdata", "ls64_v", "lscp",
+    "gcs", "lor", "lrcpc3", "ls64", "ls64_accdata", "ls64_v", "lscp",
     "lse128", "lsfe", "lsui", "lut", "mte", "mte2", "mtetc", "pauth",
     "pauth_lr", "sm3", "sm4", "ssbs", "sysinstr128", "sysreg128", "the",
     "tlbid", "wfxt", "xs",
@@ -95,7 +95,7 @@ IMPLEMENTED_TOKENS = frozenset({
     "advanced_simd", "aes", "asmv8p2", "baseline", "bf16", "brbe", "bti",
     "chk", "clrbhb", "cmh", "crc32", "cssc", "dgh", "dotprod", "f64mm",
     "fcma", "fhm", "flag_m", "flag_m2", "floating_point", "fp16", "frintts",
-    "gcie", "hinte", "i8mm", "ite", "jscvt", "lrcpc", "lrcpc2", "lse",
+    "gcie", "hbc", "hinte", "i8mm", "ite", "jscvt", "lrcpc", "lrcpc2", "lse",
     "mops", "pcdphint", "ras", "rdm", "rme_gpc3", "rprfm", "sb", "sha1",
     "sha256", "sha3", "sha512", "spe", "specres", "specres2", "trf",
 })
@@ -103,7 +103,7 @@ OMITTED_CONDITIONS = frozenset({
     "FEAT_CMPBR", "FEAT_CPA", "FEAT_D128", "FEAT_F16F32DOT", "FEAT_F16F32MM",
     "FEAT_F16MM", "FEAT_F8F16MM", "FEAT_F8F32MM", "FEAT_FAMINMAX",
     "FEAT_FP8", "FEAT_FP8DOT2", "FEAT_FP8DOT4", "FEAT_FP8FMA", "FEAT_FPRCVT",
-    "FEAT_GCS", "FEAT_HBC", "FEAT_LOR", "FEAT_LRCPC3", "FEAT_LS64",
+    "FEAT_GCS", "FEAT_LOR", "FEAT_LRCPC3", "FEAT_LS64",
     "FEAT_LS64_ACCDATA", "FEAT_LS64_V", "FEAT_LSCP", "FEAT_LSE128",
     "FEAT_LSFE", "FEAT_LSUI", "FEAT_LUT", "FEAT_MTE", "FEAT_MTE2",
     "FEAT_PAuth", "FEAT_PAuth_LR", "FEAT_SM3", "FEAT_SM4", "FEAT_SSBS",

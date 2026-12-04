@@ -25,6 +25,7 @@
 #include "cpu/arm64/aot/aot_diagnostics.hpp"
 #include "memory/count_audit.hpp"
 
+#include <charconv>
 #include <chrono>
 #include <cstdio>
 #include <mutex>
@@ -440,6 +441,14 @@ std::array<std::atomic<std::uint64_t>, step_slots> step_key{};
 std::array<std::atomic<std::uint64_t>, step_slots> step_count{};
 std::array<std::atomic<std::uint64_t>, diagnostics::library_slots>
 	library_enters{};
+/* Optional library-relative entry ranges used by the guest clip check.
+ * Published once before the reporter and vCPUs read the range table. */
+struct EntryWatch {
+	std::uint64_t library{}, low{}, high{};
+	std::atomic<std::uint64_t> enters{}, offset{};
+};
+std::array<EntryWatch, 32> entry_watches{};
+std::atomic<std::size_t> entry_watch_count{};
 std::array<std::atomic<std::uint64_t>, diagnostics::library_slots>
 	library_steps{};
 /* Pages of a library compared with their stored hash, and pages whose
@@ -789,6 +798,41 @@ void note_step(std::uint64_t key) noexcept
 	}
 }
 
+void configure_entry_watches() noexcept
+{
+	const char *cursor = std::getenv("DARWIN_UML_AOT_ENTRY_WATCH");
+	if (cursor == nullptr)
+		return;
+	const char *end = cursor + std::strlen(cursor);
+	std::size_t count = 0;
+	while (cursor != end) {
+		if (count == counters::entry_watches.size())
+			return;
+		auto &watch = counters::entry_watches[count++];
+		for (auto *field : {&watch.library, &watch.low, &watch.high}) {
+			const auto [next, error] = std::from_chars(cursor, end, *field);
+			if (error != std::errc{} || next == end || *next != ',')
+				return;
+			cursor = next + 1;
+		}
+		if (watch.library >= diagnostics::library_slots || watch.low >= watch.high)
+			return;
+	}
+	counters::entry_watch_count.store(count, std::memory_order_release);
+}
+
+void note_entry_watch(std::uint32_t library, std::uint64_t offset) noexcept
+{
+	const auto count = counters::entry_watch_count.load(std::memory_order_acquire);
+	for (std::size_t i = 0; i < count; ++i) {
+		auto &watch = counters::entry_watches[i];
+		if (watch.library == library && offset >= watch.low && offset < watch.high) {
+			watch.offset.store(offset, std::memory_order_relaxed);
+			watch.enters.fetch_add(1, std::memory_order_release);
+		}
+	}
+}
+
 /* One audit of the memory layer's executable-mapping counts: every record
  * holds exactly the executable guest-code words that name it, and no
  * departure found nothing to count out. A mismatch of an audit that held every
@@ -1034,6 +1078,13 @@ void write_report() noexcept
 				key & ((1ULL << 40) - 1), count);
 		}
 	}
+	const auto watched = counters::entry_watch_count.load(std::memory_order_acquire);
+	for (std::size_t i = 0; i < watched; ++i) {
+		const auto &watch = counters::entry_watches[i];
+		const auto enters = watch.enters.load(std::memory_order_acquire);
+		std::fprintf(file, "entry_watch %zu enters %llu offset %llu\n", i,
+			static_cast<unsigned long long>(enters), get(watch.offset));
+	}
 	if (std::fclose(file) != 0 || std::rename(part.c_str(), path) != 0)
 		(void)std::remove(part.c_str());
 }
@@ -1097,6 +1148,7 @@ void start_reporter() noexcept
 	if (std::getenv("DARWIN_UML_AOT_REPORT") == nullptr ||
 	    counters::reporter_started.exchange(true))
 		return;
+	configure_entry_watches();
 	try {
 		std::thread([] {
 			for (unsigned tick = 0;; ++tick) {
@@ -2656,6 +2708,7 @@ EnterResult enter(CpuState &cpu, ::uml::memory::Tlb &tlb, const Hit &hit,
 	if (hit.library < diagnostics::library_slots)
 		counters::library_enters[hit.library].fetch_add(
 			1, std::memory_order_relaxed);
+	note_entry_watch(hit.library, cpu.pc - hit.bias);
 #endif
 #if UML_AOT_DIAGNOSTICS
 	/* One entry in sixteen is timed by the thread's CPU time, which a

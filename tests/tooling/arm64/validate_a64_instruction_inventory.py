@@ -35,7 +35,7 @@ ENGINE_STATUSES = {"absent", "pending", "verified"}
 ABSENT_FEATURES = {
     "cmpbr", "cpa", "d128", "f16f32dot", "f16f32mm", "f16mm", "f32mm", "f64mm",
     "f8f16mm", "f8f32mm", "faminmax", "fp8", "fp8dot2", "fp8dot4", "fp8fma",
-    "fprcvt", "gcs", "hbc", "lor", "lrcpc3", "ls64", "ls64_accdata", "ls64_v",
+    "fprcvt", "gcs", "lor", "lrcpc3", "ls64", "ls64_accdata", "ls64_v",
     "lscp", "lse128", "lsfe", "lsui", "lut", "mte", "mte2", "mtetc", "pauth",
     "sm3", "sm4", "sme2p1", "sme2p2", "sme2p3", "sme_b16b16", "sme_f16f16",
     "sme_f8f16", "sme_f8f32", "sme_lutv2", "sme_mop4", "sme_tmop", "ssbs",

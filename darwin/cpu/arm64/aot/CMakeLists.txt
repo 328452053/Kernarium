@@ -90,11 +90,17 @@ set(_uml_aot_tool_sources
     ${_uml_aot_tools}/elf64.py
     ${_uml_aot_tools}/rewrite.py)
 
+set(_uml_aot_guest_release "${UML_AOT_GUEST_RELEASE}")
+set(_uml_aot_guest_image_dir "${_uml_aot_dir}/guest-image")
 if(UML_AOT_SOURCE STREQUAL "image")
-    if(NOT IS_DIRECTORY "${UML_AOT_IMAGE}" OR
-       NOT EXISTS "${UML_AOT_IMAGE}/release-manifest.json")
+    set(_uml_aot_guest_release "${UML_AOT_IMAGE}")
+    set(_uml_aot_guest_image_dir "${_uml_aot_image_dir}")
+endif()
+if(_uml_aot_guest_release)
+    if(NOT IS_DIRECTORY "${_uml_aot_guest_release}" OR
+       NOT EXISTS "${_uml_aot_guest_release}/release-manifest.json")
         message(FATAL_ERROR
-            "UML_AOT_IMAGE must name an accepted Android release directory")
+            "The AOT guest release must name an accepted Android release directory")
     endif()
     if(NOT UML_AOT_FSCK_EROFS OR NOT EXISTS "${UML_AOT_FSCK_EROFS}")
         message(FATAL_ERROR
@@ -112,6 +118,25 @@ if(UML_AOT_SOURCE STREQUAL "image")
             "with libzstd, such as the one the Android build produces "
             "(tools/aot/README.md, \"Tools\").")
     endif()
+    set(_uml_aot_extract ${Python3_EXECUTABLE} -B ${_uml_aot_tools}/extract_image.py
+        --release "${_uml_aot_guest_release}" --fsck-erofs "${UML_AOT_FSCK_EROFS}")
+    set(_uml_aot_extract_inputs ${_uml_aot_tools}/extract_image.py
+        "${_uml_aot_guest_release}/release-manifest.json"
+        "${_uml_aot_guest_release}/guest/partition-layout.json")
+    set(_uml_aot_guest_stamp "${_uml_aot_guest_image_dir}/identity.json")
+    add_custom_command(
+        OUTPUT "${_uml_aot_guest_stamp}"
+        COMMAND ${_uml_aot_extract} --out "${_uml_aot_guest_image_dir}"
+        DEPENDS ${_uml_aot_extract_inputs} "${UML_AOT_FSCK_EROFS}"
+        COMMENT "Unpacking the Android system partition for AOT"
+        VERBATIM)
+    add_custom_target(uml_aot_guest_image DEPENDS "${_uml_aot_guest_stamp}")
+    uml_declare_architecture_target(uml_aot_guest_image cpu shared)
+    set_property(GLOBAL PROPERTY UML_AOT_GUEST_ROOT "${_uml_aot_guest_image_dir}/root")
+    set_property(GLOBAL PROPERTY UML_AOT_GUEST_RELEASE_DIR "${_uml_aot_guest_release}")
+endif()
+
+if(UML_AOT_SOURCE STREQUAL "image")
     if(NOT UML_AOT_LIBRARIES)
         message(FATAL_ERROR "UML_AOT_LIBRARIES is empty")
     endif()
@@ -149,19 +174,7 @@ if(UML_AOT_SOURCE STREQUAL "image")
         list(APPEND _uml_aot_library_args --library "${_library}")
     endforeach()
 
-    # Unpack the release's system partition (a Zstandard EROFS image) once.
-    set(_uml_aot_extract ${Python3_EXECUTABLE} -B ${_uml_aot_tools}/extract_image.py
-        --release "${UML_AOT_IMAGE}" --fsck-erofs "${UML_AOT_FSCK_EROFS}")
-    set(_uml_aot_extract_inputs ${_uml_aot_tools}/extract_image.py
-        "${UML_AOT_IMAGE}/release-manifest.json"
-        "${UML_AOT_IMAGE}/guest/partition-layout.json")
-    add_custom_command(
-        OUTPUT ${_uml_aot_image_dir}/identity.json
-        COMMAND ${_uml_aot_extract} --out ${_uml_aot_image_dir}
-        DEPENDS ${_uml_aot_extract_inputs}
-        COMMENT "Unpacking the accepted release's system partition for AOT"
-        VERBATIM)
-    set(_uml_aot_trees ${_uml_aot_image_dir}/identity.json)
+    set(_uml_aot_trees "${_uml_aot_guest_stamp}")
     set(_uml_aot_mount_args)
 
     # A library outside the system partition comes from its own partition (a
@@ -291,6 +304,9 @@ else()
         list(APPEND _uml_aot_verify_args
             --accepted "${UML_AOT_ARTIFACT_ACCEPTED}")
     endif()
+    if(UML_AOT_GUEST_RELEASE)
+        list(APPEND _uml_aot_verify_args --release "${UML_AOT_GUEST_RELEASE}")
+    endif()
     set(_uml_aot_verify
         ${Python3_EXECUTABLE} -B ${_uml_aot_tools}/release_artifact.py verify
         ${_uml_aot_verify_args})
@@ -299,7 +315,7 @@ else()
         OUTPUT ${_uml_aot_artifact_stamp}
         COMMAND ${_uml_aot_verify}
         COMMAND ${CMAKE_COMMAND} -E touch ${_uml_aot_artifact_stamp}
-        DEPENDS "${_uml_aot_blob}" "${_uml_aot_artifact_json}"
+        DEPENDS ${_uml_aot_extract_inputs} "${_uml_aot_blob}" "${_uml_aot_artifact_json}"
             "${_uml_aot_manifest}" "${UML_AOT_ARTIFACT_DIR}/licences.json"
             ${_uml_aot_tool_sources} ${_uml_aot_tools}/release_artifact.py
             ${_uml_aot_tools}/libraries.txt ${_uml_aot_tools}/extract_image.py
@@ -374,6 +390,7 @@ set_property(GLOBAL PROPERTY UML_AOT_FRAMEWORK_TARGET
 set_property(GLOBAL PROPERTY UML_AOT_MANIFEST "${_uml_aot_manifest}")
 set_property(GLOBAL PROPERTY UML_AOT_SOURCE "${UML_AOT_SOURCE}")
 set_property(GLOBAL PROPERTY UML_AOT_RELEASE_ID "${_uml_aot_release_id}")
+set_property(GLOBAL PROPERTY UML_AOT_ARTIFACT_DIR "${UML_AOT_ARTIFACT_DIR}")
 if(UML_AOT_SOURCE STREQUAL "image")
     # What the tests that read the generated tables and the unpacked image
     # need; an artifact carries none of it.

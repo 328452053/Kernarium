@@ -29,6 +29,9 @@ constexpr std::uint32_t branch_forward_16 = 0x1400'0004U;
 constexpr std::uint32_t system_call = 0xd400'0001U;
 constexpr std::uint32_t breakpoint = 0xd420'0000U;
 constexpr std::uint32_t fmov_d0_one = 0x1e6e'1000U;
+constexpr std::uint32_t cmp_x6_three = 0xf100'0cdfU; // subs xzr, x6, #3
+constexpr std::uint32_t bc_eq_forward_12 = 0x5400'0070U;
+constexpr std::uint64_t compare_branch_offset = 0x100;
 
 [[noreturn]] void fail(const char *engine, const char *message) {
   std::fprintf(stderr, "arm64-single-step: %s: %s\n", engine, message);
@@ -103,6 +106,41 @@ void steps_one_instruction(EngineKind kind, const char *name) {
           name, "an unstepped entry did not run to the system call");
 }
 
+/* CMP and the BC.cond after it are one entry when a block runs whole and two
+ * steps when a debugger steps: both land on the same PC and flags, taken and
+ * not taken. */
+void steps_compare_and_bc_cond(EngineKind kind, const char *name) {
+  auto engine = ::uml::cpu::make_cpu_engine(kind);
+  require(engine != nullptr, name, "engine was not created");
+  auto memory = std::make_unique<::uml::memory::StaticGuestMemory>();
+  const auto start = code_base + compare_branch_offset;
+  constexpr std::uint64_t equal = 3;
+  constexpr std::uint64_t different = 4;
+  for (const auto x6 : {equal, different}) {
+    const bool taken = x6 == equal;
+    const auto target = start + (taken ? 0x10 : 0x8);
+    arm64::CpuState cpu{};
+    cpu.pc = start;
+    cpu.registers[6] = x6;
+    auto step = run(*engine, *memory, cpu, true);
+    require(step.reason == ExitReason::single_step && step.retired == 1 &&
+                cpu.pc == start + 4,
+            name, "CMP did not step");
+    step = run(*engine, *memory, cpu, true);
+    require(step.reason == ExitReason::single_step && step.retired == 1 &&
+                cpu.pc == target,
+            name, "BC.cond did not step to the arm it takes");
+
+    cpu = {};
+    cpu.pc = start;
+    cpu.registers[6] = x6;
+    step = run(*engine, *memory, cpu, false);
+    require(step.reason == ExitReason::system_call && step.retired == 3 &&
+                cpu.pc == target + 4,
+            name, "an unstepped CMP and BC.cond did not take the same arm");
+  }
+}
+
 } // namespace
 
 int main() {
@@ -114,14 +152,20 @@ int main() {
   backing.put32(0x18, fmov_d0_one);
   backing.put32(0x1c, system_call);
   backing.put32(0x20, breakpoint);
+  backing.put32(compare_branch_offset + 0x0, cmp_x6_three);
+  backing.put32(compare_branch_offset + 0x4, bc_eq_forward_12);
+  backing.put32(compare_branch_offset + 0x8, system_call);
+  backing.put32(compare_branch_offset + 0x10, system_call);
   JitMapping mapping{generation, code_base, backing, 1};
 
   steps_one_instruction(EngineKind::gadgets, "gadgets");
+  steps_compare_and_bc_cond(EngineKind::gadgets, "gadgets");
   if (::uml::cpu::cpu_engine_available(EngineKind::jit)) {
     const auto budget = arm64::minimum_jit_cache_budget(1);
     require(budget != 0 && arm64::set_jit_cache_budget(budget, 1), "jit",
             "could not publish the JIT cache budget");
     steps_one_instruction(EngineKind::jit, "jit");
+    steps_compare_and_bc_cond(EngineKind::jit, "jit");
   }
   return EXIT_SUCCESS;
 }

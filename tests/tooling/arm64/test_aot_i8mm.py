@@ -112,6 +112,22 @@ class I8MMTests(unittest.TestCase):
         self.assertFalse(any(start <= CALL + 4 < end
                              for start, end in unit["i8mm_excluded"]))
 
+    def test_conditional_branch_precedes_native_i8mm(self):
+        branch = 0x1000
+        loop = branch + 4
+        native = branch + 8
+        decoder = a64decode.Decoder()
+        for hint in (0, 0x10):
+            with self.subTest(hint=hint):
+                image = bytearray(fixture.build())
+                struct.pack_into("<III", image, branch,
+                                 fixture.b_cond(0, branch, native) | hint,
+                                 fixture.b(loop, loop), 0x4e80a400)  # SMMLA
+                excluded = rewrite.i8mm_entry_predecessors(
+                    elf64.Elf(image), {native}, decoder, set())
+                self.assertTrue({branch, native} <= excluded)
+                self.assertNotIn(loop, excluded)
+
     def test_stepped_words_cut_both_kinds_of_predecessor(self):
         elf = elf64.Elf(test_elf())
         e = rewrite.i8mm_entry_predecessors(
