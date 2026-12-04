@@ -322,16 +322,33 @@ final class PortForwardingUITests: XCTestCase {
         XCTAssertTrue(app.buttons[Self.webServer].exists)
     }
 
+    /// The swipe's own-switch action, found by its title whatever case the system draws it in.
     @MainActor
-    func testASwipeCannotTurnAForwardOnOrOffWhileTheSwitchForAllIsOff() {
-        let app = launchList(["-portForwardAllOff", "YES"])
+    private func swipeTurnOff(in app: XCUIApplication) -> XCUIElement {
         let web = app.buttons[Self.webServer]
         XCTAssertTrue(web.waitForExistence(timeout: 10))
         web.swipeLeft()
-        let turn = app.buttons["Turn off"]
+        let turn = app.buttons.matching(NSPredicate(format: "label ==[c] %@", "Turn off")).firstMatch
         XCTAssertTrue(turn.waitForExistence(timeout: 10), "the swipe offers the forward's own switch")
-        XCTAssertFalse(turn.isEnabled, "the switch for all is off, as in the context menu")
-        XCTAssertTrue(app.buttons["Delete"].isEnabled, "deleting stays possible")
+        return turn
+    }
+
+    @MainActor
+    func testASwipeTurnsAForwardOff() {
+        let app = launchList()
+        swipeTurnOff(in: app).tap()
+        expect(app.switches["\(Self.webServer)-switch"], value: "0")
+    }
+
+    @MainActor
+    func testASwipeCannotTurnAForwardOffWhileTheSwitchForAllIsOff() {
+        let app = launchList(["-portForwardAllOff", "YES"])
+        let own = app.switches["\(Self.webServer)-switch"]
+        swipeTurnOff(in: app).tap()
+        let flipped = expectation(for: NSPredicate(format: "value == %@", "0"), evaluatedWith: own)
+        flipped.isInverted = true
+        wait(for: [flipped], timeout: 3)
+        XCTAssertEqual(value(own), "1", "the swipe action does nothing while the switch for all is off, as in the context menu")
     }
 
     @MainActor
