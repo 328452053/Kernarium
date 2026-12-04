@@ -24,7 +24,7 @@ on the generated pack:
 The rewrite's drop, strip and replacement counts describe the export it read,
 which the repository does not keep, so they are not checked beyond bounding
 the replacements: the retirement of the 16 KiB profile removed some. The
-native SME records that sme-native-corpus.py appends after the rewrite
+native SME records, including the frame-backed GPR cases,
 exercise FEAT_SME by design, and so do the SM = 0 vector-length records of
 sm0-vl-corpus.py and the top-byte-ignore equivalence records of
 tbi-memory-corpus.py, which rerun the native SME cases with a tagged base;
@@ -52,10 +52,8 @@ import tempfile
 REPOSITORY = pathlib.Path(__file__).resolve().parents[3]
 REWRITE = REPOSITORY / "tools" / "arm64-tests" / "absent-feature-corpus.py"
 TBI_NAME = re.compile(r"^(.*) with TBI tag 0x([0-9a-f]{2})$")
-# The producers of tools/arm64-tests/sme-native-corpus.py,
-# sm0-vl-corpus.py, the equivalence section of tbi-memory-corpus.py, and
-# bc-cond-corpus.py.
-NATIVE_PRODUCERS = ("arm64-sme-native", "arm64-sm0-vl",
+# Native SME cases and the authored SM=0, TBI and BC.cond records.
+NATIVE_PRODUCERS = ("arm64-sme-native", "arm64-sme-gpr", "arm64-sm0-vl",
                     "arm64-tbi-equivalence", "arm64-bc-cond")
 
 
