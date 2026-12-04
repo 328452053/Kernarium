@@ -187,6 +187,7 @@ ABI_NAME_RE = re.compile(r"[a-z0-9_]+(?:-[a-z0-9_]+)*")
 BOOT_OPTION_ENTRIES = {
     "safe_mode": "SYSTEM_EXT/etc/init/kernarium_safe_mode.rc",
     "bluetooth": "VENDOR/bin/hw/android.hardware.bluetooth-service.andarium",
+    "clipboard": "SYSTEM_EXT/etc/init/kernarium_clipboard.rc",
 }
 BOOT_OPTION_PROPERTIES = {
     "edges": "ro.kernarium.display_edges_boot",
