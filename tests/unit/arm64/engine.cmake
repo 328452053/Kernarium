@@ -414,6 +414,13 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
     target_compile_definitions(uml_arm64_jit_measurement_tests PRIVATE
         UML_JIT_MEASUREMENT=1)
 
+    if(UML_JIT_MEASUREMENT)
+        uml_add_arm64_unit_test(jit_measurement_executor WITHOUT_HARNESS
+            OBJECTS ${UML_ARM64_RUNTIME_TEST_OBJECTS})
+        target_compile_definitions(uml_arm64_jit_measurement_executor_tests PRIVATE
+            UML_JIT_MEASUREMENT=1)
+    endif()
+
     uml_add_arm64_unit_test(jit_executor_pool WITHOUT_HARNESS
         OBJECTS ${UML_ARM64_RUNTIME_DIAGNOSTIC_TEST_OBJECTS} LABELS tsan)
     uml_add_arm64_unit_test(single_step WITHOUT_HARNESS
@@ -595,6 +602,12 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
         OBJECTS ${UML_ARM64_COUNTING_RUNTIME_TEST_OBJECTS}
         ARGS ${UML_ARM64_AARCH32_CORPUS})
     add_dependencies(uml_arm64_jit_a32_corpus_tests uml_arm64_aarch32_corpus)
+    uml_add_arm64_unit_test(jit_a32_counts NAME arm64-jit-a32-counts
+        WITHOUT_HARNESS OBJECTS ${UML_ARM64_COUNTING_RUNTIME_TEST_OBJECTS}
+        ARGS ${UML_ARM64_AARCH32_CORPUS})
+    target_compile_definitions(uml_arm64_jit_a32_counts_tests PRIVATE
+        UML_JIT_MEASUREMENT=$<BOOL:${UML_JIT_MEASUREMENT}>)
+    add_dependencies(uml_arm64_jit_a32_counts_tests uml_arm64_aarch32_corpus)
     # The exclusive records with the host interrupting the guest's thread
     # throughout. A store-exclusive may fail without cause (a host interrupt
     # ends the monitor the JIT uses) and the corpus's single attempts must

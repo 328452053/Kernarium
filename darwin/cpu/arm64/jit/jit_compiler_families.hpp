@@ -16,6 +16,22 @@ namespace a32 {
 class A32Compiler;
 }
 
+/* What the linked exits of one translation emitted, for a compiler that
+ * counts them (count_link_exits): the direct and the indirect exits apart,
+ * each with the link record it names or without one, the direct exits whose
+ * first fall-through leaves a fallback to return (first_fallbacks), and the
+ * words of the link counter's increments. Narrow, as the A32 compiler holds
+ * them in every build. */
+struct LinkExitCounts final {
+  using Count = std::uint16_t;
+  Count direct_with_record{};
+  Count direct_without_record{};
+  Count indirect_with_record{};
+  Count indirect_without_record{};
+  Count first_fallbacks{};
+  Count traffic_words{};
+};
+
 namespace arm64 = ::uml::cpu::arm64;
 using ::uml::cpu::ArmFeature;
 using ::uml::cpu::ArmFeatureSet;
@@ -79,6 +95,9 @@ protected:
   void count_link_transitions(bool count) noexcept {
     count_link_transitions_ = count;
   }
+  /* The exits and link-counter words each linked exit adds to `sink`, which
+   * the caller zeroes; null counts nothing, as the A64 compiler does. */
+  void count_link_exits(LinkExitCounts *sink) noexcept { link_exit_counts_ = sink; }
   void begin_link_observation() noexcept;
   [[nodiscard]] std::size_t direct_link_refusals() const noexcept;
   [[nodiscard]] std::size_t indirect_link_refusals() const noexcept;
@@ -449,6 +468,7 @@ private:
   bool bulk_gpr_flush_{};
   std::optional<std::size_t> bulk_flush_label_;
   bool count_link_transitions_{};
+  LinkExitCounts *link_exit_counts_{};
   unsigned link_pointer_{12U};
   unsigned link_scratch_{13U};
   std::uint32_t exit_vector_mask_{};

@@ -3,7 +3,7 @@
 import Foundation
 import Testing
 
-@testable import AndariumCore
+@testable import GuestHostCore
 
 /// Whether the application runs inside another application, which application
 /// that is, and where the system's two paths are read from: the decisions over
@@ -100,12 +100,15 @@ struct HostedRunTests {
         #expect(HostedRun.hostBundlePath(executablePath: "") == nil)
     }
 
-    private func scratch() throws -> ScratchDirectory {
-        try ScratchDirectory("andarium-hosted-")
+    private func scratch() throws -> URL {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hosted-run-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        return directory
     }
 
-    private func makeHost(in directory: ScratchDirectory, plist: [String: Any]?) throws -> String {
-        let bundle = directory.url.appendingPathComponent("Host.app", isDirectory: true)
+    private func makeHost(in directory: URL, plist: [String: Any]?) throws -> String {
+        let bundle = directory.appendingPathComponent("Host.app", isDirectory: true)
         try FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
         if let plist {
             let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .binary, options: 0)
@@ -116,6 +119,7 @@ struct HostedRunTests {
 
     @Test func theHostsIdentifierIsReadFromTheInfoPlistOfItsBundle() throws {
         let directory = try scratch()
+        defer { try? FileManager.default.removeItem(at: directory) }
         let executable = try makeHost(
             in: directory, plist: ["CFBundleIdentifier": "com.example.host.TEAM1", "CFBundleName": "Host"])
         #expect(HostedRun.hostIdentifier(executablePath: executable) == "com.example.host.TEAM1")
@@ -125,6 +129,7 @@ struct HostedRunTests {
     /// each way it cannot be read answers nil and nothing else.
     @Test func aHostWhoseIdentifierCannotBeReadHasNone() throws {
         let directory = try scratch()
+        defer { try? FileManager.default.removeItem(at: directory) }
         // No Info.plist at all.
         let executable = try makeHost(in: directory, plist: nil)
         #expect(HostedRun.hostIdentifier(executablePath: executable) == nil)
@@ -136,14 +141,14 @@ struct HostedRunTests {
             #expect(HostedRun.hostIdentifier(executablePath: executable) == nil, "\(plist)")
         }
         // An executable that is in no application.
-        #expect(HostedRun.hostIdentifier(executablePath: directory.url.appendingPathComponent("tool").path) == nil)
+        #expect(HostedRun.hostIdentifier(executablePath: directory.appendingPathComponent("tool").path) == nil)
         // A file that is no property list.
         try Data("not a property list".utf8).write(to: info)
         #expect(HostedRun.hostIdentifier(executablePath: executable) == nil)
         // A link in its place.
         let good = try PropertyListSerialization.data(
             fromPropertyList: ["CFBundleIdentifier": "com.example.host"], format: .xml, options: 0)
-        let elsewhere = directory.url.appendingPathComponent("elsewhere.plist")
+        let elsewhere = directory.appendingPathComponent("elsewhere.plist")
         try good.write(to: elsewhere)
         try FileManager.default.removeItem(at: info)
         try FileManager.default.createSymbolicLink(at: info, withDestinationURL: elsewhere)

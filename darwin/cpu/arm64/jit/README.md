@@ -368,13 +368,20 @@ family's lowering; these contracts span them.
 into the executor a product links. It counts, per path and per exit, what the
 JIT retires and what each exit costs (`jit_measurement.hpp` lists the counters)
 and reports their sum over the process's executors to stderr as one `JITMEAS`
-line every ten seconds, at exit and, tagged `snap`, whenever the process
-receives SIGINFO. The reporter's thread watches SIGINFO on a kqueue and
+line ten seconds after the wake that took the previous one (the interval
+drifts: it is no fixed rate), at exit and, tagged `snap`, whenever the
+process receives SIGINFO. The reporter's thread watches SIGINFO on a kqueue and
 installs no handler, so nothing of the host's or the guest kernel's signal
 handling changes. On macOS the line ends with the instructions and cycles the
 host counted for the process and its user and system time, which do not depend
 on the load of the machine. The sum reads the executors' counters while they
-run, so a line taken in a run is approximate. It is the build for a phone
+run. A counter that stands alone is read as it is. What a request leaves (its
+elapsed time, its parts and the work they paid for, a stored translation's
+census included) is published in one window of a few stores on the executor's
+own thread, with no lock, and the reporter copies an executor's counters
+only when no window overlapped the copy, so a line holds a request whole or
+not at all. A window that stayed open for the reporter's bound is counted in
+`torn`, which the proof runs require to be zero. It is the build for a phone
 measurement and holds no test hook. `scripts/check-no-aot-diagnostics.py`
 refuses it in every package that does not name it
 (`package-ios-frameworks.sh --jit-measurement`), the Andarium archive and the
@@ -383,6 +390,19 @@ XCFrameworks included.
 The final measurement reports A64 v2 entries, legacy handovers and
 patch-table insertion refusals for each SVCR mode. A refusal is counted even
 when a recycle lets the retry succeed.
+
+A `JITTIME` line reports the A32 and v2 compile and publication times in
+nanoseconds alongside the host uptime, wall time and process CPU time.
+`v2_guest_instructions` counts every installed unit's instructions, and
+`v2_timed_instructions` those of the compiles the outer timer
+(`compile_ticks_v2`) covers: a unit tracked under a held reservation is
+compiled with no outer timer. A rate over `compile_ticks_v2` divides by the
+second.
+`UML_JIT_MEASUREMENT_TICK_MS` sets its interval from 10 to 10000 ms, with
+the `JITMEAS` schedule as the default.
+`UML_JIT_MEASUREMENT_TRAFFIC=0` disables A32's generated traffic increments.
+`UML_JIT_MEASUREMENT_PHASES=1` adds nested emission, finish, copy and
+instruction-cache invalidation timings.
 
 ## Build and test
 

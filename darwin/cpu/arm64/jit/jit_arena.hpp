@@ -62,6 +62,10 @@ public:
 		/* Set on a failed store that recycling the link table would let
 		 * succeed, as opposed to a full arena. */
 		bool links_exhausted{};
+		/* Alignment within the arena, excluding slab head and skipped space. */
+		std::size_t placement_padding_bytes{};
+		std::uint64_t copy_ticks{};
+		std::uint64_t invalidate_ticks{};
 
 		[[nodiscard]] explicit operator bool() const noexcept
 		{
@@ -78,6 +82,7 @@ public:
 	[[nodiscard]] bool valid() const noexcept;
 	/* The bytes the arena holds. */
 	[[nodiscard]] std::size_t size() const noexcept { return size_; }
+	[[nodiscard]] bool has_slabs() const noexcept { return slab_bytes_ != 0; }
 	/* Cuts the arena into slabs of `slab_bytes`, each beginning with a copy
 	 * of `thunk` (position-independent code that the blocks of its slab
 	 * branch to), so that a branch reaches the thunks from anywhere in its
@@ -129,7 +134,8 @@ public:
 		JitBlockLinkTable &links,
 		JitBlockLink &empty_link,
 		unsigned long generation = 0,
-		bool allow_unlinked = false) noexcept;
+		bool allow_unlinked = false,
+		[[maybe_unused]] bool measure_phases = false) noexcept;
 	void activate_link(JitBlockLink &link,
 		const JitBlockLinkActivation &activation) noexcept;
 	void deactivate_links(

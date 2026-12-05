@@ -13,7 +13,7 @@ struct JitFallbackLogTests {
             "Andarium: Started without JIT: StikDebug could not prepare it.",
             "Andarium: Started without JIT: the CPU or memory changed after StikDebug prepared it. Open Andarium from StikDebug again.",
             "Andarium: Started without JIT: this copy of Andarium cannot use it.",
-            "Andarium: Started without JIT: StikDebug could not prepare it.",
+            "Andarium: Started without JIT: StikDebug had not finished preparing it.",
         ]),
         ("Deckarium", "interpreter", [
             "Deckarium: Started without JIT: the launch keeps the interpreter engine.",
@@ -21,7 +21,7 @@ struct JitFallbackLogTests {
             "Deckarium: Started without JIT: StikDebug could not prepare it.",
             "Deckarium: Started without JIT: the CPU or memory changed after StikDebug prepared it. Open Deckarium from StikDebug again.",
             "Deckarium: Started without JIT: this copy of Deckarium cannot use it.",
-            "Deckarium: Started without JIT: StikDebug could not prepare it.",
+            "Deckarium: Started without JIT: StikDebug had not finished preparing it.",
         ]),
     ])
     func consoleLines(application: String, engine: String, expected: [String]) {
