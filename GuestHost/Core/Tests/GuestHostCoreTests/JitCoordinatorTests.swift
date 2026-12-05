@@ -107,6 +107,16 @@ struct JitCoordinatorTests {
         #expect(rig.driver.asked.count == 1, "memory that is prepared is not asked for again")
     }
 
+    @Test func aRequestIsInFlightFromItsBeginningToItsAnswer() async {
+        let rig = Rig()
+        #expect(!rig.coordinator.requestInFlight)
+        rig.driver.attached = true
+        rig.coordinator.prepareIfAttached(standard: shape)
+        #expect(rig.coordinator.requestInFlight, "the request went out and has not answered")
+        await rig.coordinator.waitForJit()
+        #expect(!rig.coordinator.requestInFlight)
+    }
+
     @Test func aDebuggerThatLeftBeforeItServedLeavesNothingBehindAndIsAskedAgain() async {
         let rig = Rig()
         rig.driver.attached = true

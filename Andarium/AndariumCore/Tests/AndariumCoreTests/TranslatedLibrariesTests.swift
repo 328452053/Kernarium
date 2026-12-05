@@ -193,6 +193,74 @@ struct TranslatedLibrariesTests {
         #expect(first.text == "uml-start 1\ntranslated-libraries on\nhosted 1\nprocess 7\nat 100\norphan 1\n")
     }
 
+    /// What the start did about the JIT, and how it got past the question, are
+    /// two plain lines. The layout number stays: a reader that does not know
+    /// them ignores them, as it does any other line.
+    @Test func theStartRecordSaysWhatTheStartDidAboutTheJit() throws {
+        let directory = try scratch()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent(BugReportAttachments.startRecord)
+        #expect(
+            Set(StartRecord.Jit.allCases.map(\.rawValue))
+                == [
+                    "used", "no-debugger", "failed", "other-settings", "still-preparing", "timed-out", "unsupported",
+                    "stated",
+                ])
+        #expect(Set(StartRecord.JitChoice.allCases.map(\.rawValue)) == ["asked", "remembered"])
+        for jit in StartRecord.Jit.allCases {
+            for choice in [nil] + StartRecord.JitChoice.allCases.map(Optional.some) {
+                let record = StartRecord(
+                    translatedLibraries: .on, engine: .gadgets, processID: 7, at: Date(timeIntervalSince1970: 100),
+                    hosted: false, jit: jit, jitChoice: choice)
+                let choiceLine = choice.map { "jit-choice \($0.rawValue)\n" } ?? ""
+                #expect(
+                    record.text
+                        == "uml-start 2\ntranslated-libraries on\nengine gadgets\nhosted 0\njit \(jit.rawValue)\n"
+                        + "\(choiceLine)process 7\nat 100\n")
+                #expect(record.write(to: url))
+                #expect(StartRecord.read(at: url) == record)
+                #expect(StartRecord(text: record.text)?.jit == jit)
+                #expect(StartRecord(text: record.text)?.jitChoice == choice)
+            }
+        }
+        // The orphan mark stays the last line.
+        let orphan = StartRecord(
+            translatedLibraries: .off, engine: .gadgets, processID: 7, at: Date(timeIntervalSince1970: 200),
+            orphaned: true, jit: .failed, jitChoice: .asked)
+        #expect(
+            orphan.text
+                == "uml-start 2\ntranslated-libraries off\nengine gadgets\njit failed\njit-choice asked\n"
+                + "process 7\nat 200\norphan 1\n")
+        #expect(StartRecord(text: orphan.text) == orphan)
+    }
+
+    @Test func aRecordWithNoJitLinesReadsAsUnsaidAndAnUnknownWordHidesNothing() throws {
+        for text in [
+            "uml-start 2\ntranslated-libraries on\nengine jit\nprocess 7\nat 100\n",
+            "uml-start 1\ntranslated-libraries on\nprocess 7\nat 100\n",
+        ] {
+            let record = try #require(StartRecord(text: text))
+            #expect(record.jit == nil)
+            #expect(record.jitChoice == nil)
+            #expect(record.text == text)
+        }
+        #expect(!start(.on, process: 7, at: 100).text.contains("jit"))
+        // A word this version does not know says nothing, and hides nothing else.
+        let unknown = try #require(
+            StartRecord(
+                text: "uml-start 2\ntranslated-libraries on\nengine gadgets\njit later\njit-choice maybe\n"
+                    + "process 7\nat 100\n"))
+        #expect(unknown.jit == nil)
+        #expect(unknown.jitChoice == nil)
+        #expect(unknown.engine == .gadgets)
+        #expect(unknown.processID == 7)
+        // A choice is read without the line that says what the start did.
+        let alone = try #require(
+            StartRecord(text: "uml-start 2\ntranslated-libraries on\nengine gadgets\njit-choice remembered\nprocess 7\nat 100\n"))
+        #expect(alone.jit == nil)
+        #expect(alone.jitChoice == .remembered)
+    }
+
     @Test func aRecordThatCannotBeWrittenSaysSoAndCostsNothingElse() throws {
         let directory = try scratch()
         defer { try? FileManager.default.removeItem(at: directory) }

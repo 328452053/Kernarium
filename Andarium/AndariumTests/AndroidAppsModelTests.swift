@@ -4,6 +4,7 @@ import AndariumCore
 import AndariumCoreTestSupport
 import CoreSpotlight
 import Foundation
+import GuestHostCore
 import Testing
 @testable import Andarium
 
@@ -497,6 +498,72 @@ final class AndroidAppsModelTests {
         #expect(rig.driver.begun.isEmpty, "a request that is over has no boot to begin")
         #expect(rig.state.bootStartedBy == nil)
         #expect(rig.state.sceneWait == nil)
+        rig.stop()
+    }
+
+    // MARK: A request while Home's call to StikDebug waits
+
+    /// Home waits for StikDebug to attach: Start is held, and so is a request
+    /// that would start Android (`JitStatus.state == .waiting`).
+    private func holdingForStikDebug(_ rig: Rig) {
+        rig.model.jitAvailable = true
+        rig.model.jit.call = .waiting(until: .greatestFiniteMagnitude)
+    }
+
+    private func isHeldForStikDebug(_ rig: Rig) -> Bool {
+        if case .waiting(.stikDebug, _)? = rig.state.open.pending?.stage { return true }
+        return false
+    }
+
+    @Test func aRequestDuringTheWaitForStikDebugIsHeldAndStartsNothing() async throws {
+        let rig = try rig(phase: .home, plan: .normal)
+        holdingForStikDebug(rig)
+        rig.model.requestAndroidApp(comet.component)
+        #expect(isHeldForStikDebug(rig), "\(String(describing: rig.state.open.pending))")
+        #expect(rig.driver.begun.isEmpty)
+        rig.stop()
+    }
+
+    /// The wait ended because a debugger attached and a preparation began: the
+    /// request goes on as a start does, with the preparation under way.
+    @Test func aWaitThatEndsBecauseAPreparationBeganLetsTheRequestGoOn() async throws {
+        let rig = try rig(phase: .home, plan: .normal)
+        holdingForStikDebug(rig)
+        rig.model.requestAndroidApp(comet.component)
+        try #require(isHeldForStikDebug(rig))
+        rig.model.jit.began(.prepare(JitShape(memoryMiB: 2048, processorCount: 4)))
+        rig.model.jitAnnounceWaitEnded()
+        #expect(await eventually { rig.driver.begun.count == 1 }, "the held request never started Android")
+        #expect(!isHeldForStikDebug(rig))
+        rig.stop()
+    }
+
+    /// Any other end of the wait drops the request: nothing starts by itself
+    /// after a wait that got no JIT. Don't open drops it too.
+    @Test func aTimeoutOfTheWaitDropsTheRequestAndStartsNothing() async throws {
+        let rig = try rig(phase: .home, plan: .normal)
+        holdingForStikDebug(rig)
+        rig.model.requestAndroidApp(comet.component)
+        try #require(isHeldForStikDebug(rig))
+        rig.model.jit.call = .timedOut
+        rig.model.jitAnnounceTimeout()
+        #expect(rig.state.open.pending == nil, "the request outlived the wait that got no JIT")
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(rig.driver.begun.isEmpty)
+        rig.stop()
+    }
+
+    @Test func dontOpenDropsTheHeldRequestAndTheEndOfTheWaitStartsNothing() async throws {
+        let rig = try rig(phase: .home, plan: .normal)
+        holdingForStikDebug(rig)
+        rig.model.requestAndroidApp(comet.component)
+        try #require(isHeldForStikDebug(rig))
+        rig.model.dontOpenAndroidApp()
+        #expect(rig.state.open.pending == nil)
+        rig.model.jit.began(.prepare(JitShape(memoryMiB: 2048, processorCount: 4)))
+        rig.model.jitAnnounceWaitEnded()
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(rig.driver.begun.isEmpty)
         rig.stop()
     }
 

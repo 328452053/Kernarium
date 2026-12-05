@@ -175,6 +175,122 @@
         }
       }
     },
+    "Runs slower without JIT." : {
+      "comment" : "VoiceOver hint of the button that starts Android without JIT: what the person gives up. JIT is a name and stays as it is.",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Funciona más lento sin JIT."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JITなしでは動作が遅くなります。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不使用JIT时运行较慢。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不使用JIT時執行較慢。"
+          }
+        }
+      }
+    },
+    "Start without JIT" : {
+      "comment" : "The button of the boot screen's JIT question that starts Android without JIT. JIT is a name and stays as it is.",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Iniciar sin JIT"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JITなしで起動"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不使用JIT启动"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不使用JIT啟動"
+          }
+        }
+      }
+    },
+    "Start without JIT?" : {
+      "comment" : "The title of the boot screen's question, asked when the person turned JIT on and this start cannot use it. JIT is a name and stays as it is.",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "¿Iniciar sin JIT?"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JITなしで起動しますか？"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不使用JIT启动？"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不使用JIT啟動？"
+          }
+        }
+      }
+    },
+    "StikDebug could not prepare JIT." : {
+      "comment" : "Why the boot screen asks about JIT: the debugger answered but JIT could not be prepared. StikDebug and JIT are names and stay as they are.",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "StikDebug no pudo preparar JIT."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "StikDebugはJITを準備できませんでした。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "StikDebug无法准备JIT。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "StikDebug無法準備JIT。"
+          }
+        }
+      }
+    },
     "StikDebug did not respond. Try again." : {
       "comment" : "Under JIT is off on Home, after Turn on JIT got no answer from StikDebug in time or StikDebug could not be opened. StikDebug is another project's name and stays as it is.",
       "localizations" : {
@@ -204,6 +320,64 @@
         }
       }
     },
+    "StikDebug disconnected before JIT was ready." : {
+      "comment" : "Why the boot screen asks about JIT: the debugger left before it prepared JIT. StikDebug and JIT are names and stay as they are.",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "StikDebug se desconectó antes de que JIT estuviera listo."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JITの準備ができる前にStikDebugが切断されました。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT准备就绪前，StikDebug已断开连接。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT準備就緒前，StikDebug已中斷連線。"
+          }
+        }
+      }
+    },
+    "The CPU or memory changed after JIT was prepared." : {
+      "comment" : "Why the boot screen asks about JIT: the virtual machine's CPU or memory no longer fits the prepared JIT. JIT is a name and stays as it is.",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La CPU o la memoria cambiaron después de preparar JIT."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JITの準備後にCPUまたはメモリが変更されました。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT准备完成后，CPU或内存已更改。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JIT準備完成後，CPU或記憶體已更改。"
+          }
+        }
+      }
+    },
     "The CPU or memory changed. Close Andarium, then open it from StikDebug." : {
       "comment" : "Under JIT is off on Home: the virtual machine's CPU or memory changed after JIT was prepared, and only a new Andarium process can prepare it again. JIT and StikDebug are names and stay as they are.",
       "localizations" : {
@@ -229,6 +403,35 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "CPU或記憶體已更改。請關閉Andarium，再從StikDebug打開。"
+          }
+        }
+      }
+    },
+    "This copy of Andarium cannot use JIT." : {
+      "comment" : "Under JIT is off on Home, and the reason on the boot screen's question, when this copy of Andarium cannot prepare JIT at all: there is nothing to do about it. JIT is a name and stays as it is.",
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Esta copia de Andarium no puede usar JIT."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このAndariumではJITを使えません。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此Andarium无法使用JIT。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此Andarium無法使用JIT。"
           }
         }
       }

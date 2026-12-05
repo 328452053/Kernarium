@@ -398,6 +398,12 @@ public final class JitCoordinator {
         await jitWork?.value
     }
 
+    /// A request to the debugger is under way. The runtime stops every thread
+    /// of the process while it serves one, so a guest must not begin before
+    /// it ends; an application that waits for it can stop waiting when its
+    /// start is stopped, which `waitForJit` cannot.
+    public var requestInFlight: Bool { jitWork != nil }
+
     // MARK: Starts that ask
 
     public enum AskingStartResult: Equatable, Sendable {
