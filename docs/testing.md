@@ -534,6 +534,12 @@ the corresponding binary boundaries for packaged runtimes and applications.
 `andarium-embedded-artifacts` also checks Deckarium's archive gate for the
 packaged x86-64 kernel.
 
+The CPUID unit tests check both engines against an independent baseline
+snapshot. An isolated macOS unit build can select experimental CPUID bits
+with `-DUML_X86_CPUID_TEST_PROFILE=vaes,vpclmulqdq`. This changes the unit
+binaries' reported bits and leaves instruction handling unchanged.
+Product and integration builds reject the option.
+
 ## Performance and external campaigns
 
 Benchmarks, full LTP, external networking, KDE/VNC/WebGL desktop campaigns, GPU

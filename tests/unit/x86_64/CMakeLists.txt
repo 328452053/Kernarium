@@ -55,9 +55,15 @@ function(uml_add_x86_64_test_binary TARGET SOURCE)
     endif()
 endfunction()
 
+if(DEFINED UML_X86_CPUID_TEST_PROFILE)
+    set(_expected_cpuid_profile
+        "UML_X86_CPUID_EXPECTED_PROFILE=\"${UML_X86_CPUID_TEST_PROFILE}\"")
+endif()
+
 uml_add_x86_64_test_binary(uml_x86_64_gadget_bootstrap_tests
     x86_64_gadget_bootstrap_tests.cpp
-    GADGETS LIBRARIES uml_test_allocation_failure)
+    GADGETS LIBRARIES uml_test_allocation_failure
+    DEFINITIONS ${_expected_cpuid_profile})
 uml_add_unit_test(
     NAME x86-64-gadget-bootstrap
     COMMAND uml_x86_64_gadget_bootstrap_tests
@@ -472,7 +478,8 @@ if(TARGET uml_x86_64_jit)
     # CPUID through the JIT answers every leaf and subleaf as cpuid.hpp does,
     # AVX-VNNI's included.
     uml_add_x86_64_test_binary(uml_x86_64_jit_cpuid_tests${_t}
-        x86_64_jit_cpuid_tests.cpp JIT ${_region})
+        x86_64_jit_cpuid_tests.cpp JIT ${_region}
+        DEFINITIONS ${_expected_cpuid_profile})
     uml_add_unit_test(
         NAME x86-64-jit-cpuid${_n}
         COMMAND uml_x86_64_jit_cpuid_tests${_t}

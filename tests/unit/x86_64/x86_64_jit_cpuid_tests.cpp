@@ -1,12 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* CPUID through the x86-64 JIT. FEXCore runs CPUID in line and asks the
- * embedder for each answer, which the engine takes from cpuid.hpp, the table
- * the gadget engine's CPUID is tested against. A guest must see the same
- * answers whichever engine runs it, so this runs CPUID for every leaf and
- * subleaf the table answers, the subleaf above each enumerating leaf and a
- * leaf past the maximum, and compares all four registers with the table.
- * AVX-VNNI is leaf 7 subleaf 1 EAX bit 4, with subleaf 1 as the highest in
- * leaf 7 subleaf 0 EAX. */
+/* Execute CPUID through the embedded JIT and compare all four words with
+ * both the shared table and the recorded pre-profile CPUID answers. */
 #define UML_X86_64_SSE_LOOP_JIT 1
 #include "cpu/execution_types.hpp"
 #include "cpu/x86_64/cpu_state.hpp"
@@ -15,11 +9,11 @@
 #include "cpu/x86_64/segments.hpp"
 #include "platform/apple/host_features.hpp"
 #include "x86_64_flat_memory.hpp"
+#include "x86_64_cpuid_cases.hpp"
 
 #include <array>
 #include <cstdint>
 #include <cstdio>
-#include <utility>
 
 namespace {
 
@@ -86,9 +80,8 @@ void expect_leaf(std::uint32_t leaf, std::uint32_t subleaf)
 {
 	bool finished = false;
 	const auto got = run_cpuid(leaf, subleaf, finished);
-	const auto want = x86_64::cpuid(leaf, subleaf);
-	const bool same = finished && got.eax == want.eax && got.ebx == want.ebx &&
-		got.ecx == want.ecx && got.edx == want.edx;
+	const auto want = uml::test::x86_64_cpuid::expected(leaf, subleaf);
+	const bool same = finished && got == want && got == x86_64::cpuid(leaf, subleaf);
 	std::printf("%s leaf 0x%08x subleaf %u: %08x %08x %08x %08x\n",
 		same ? "ok" : "FAIL", leaf, subleaf, got.eax, got.ebx, got.ecx, got.edx);
 	if (!same) {
@@ -107,18 +100,7 @@ int main()
 		std::puts("SKIP the x86-64 JIT cannot run on this host");
 		return 0;
 	}
-	/* Every leaf the table answers, the subleaves of the enumerating ones
-	 * and the first leaf above each maximum. */
-	static constexpr std::array<std::pair<std::uint32_t, std::uint32_t>, 18>
-		probed{{
-			{0U, 0U}, {1U, 0U}, {7U, 0U}, {7U, 1U}, {7U, 2U},
-			{13U, 0U}, {13U, 1U}, {13U, 2U}, {13U, 3U}, {14U, 0U},
-			{0x8000'0000U, 0U}, {0x8000'0001U, 0U}, {0x8000'0002U, 0U},
-			{0x8000'0003U, 0U}, {0x8000'0004U, 0U}, {0x8000'0005U, 0U},
-			{0x8000'0008U, 0U}, {0x8000'0009U, 0U},
-		}};
-	for (const auto &[leaf, subleaf] : probed)
-		expect_leaf(leaf, subleaf);
+	uml::test::x86_64_cpuid::for_each_query(expect_leaf);
 
 	bool finished = false;
 	const auto highest = run_cpuid(7, 0, finished);
