@@ -448,8 +448,12 @@ void linked_successor_is_found_across_arena_chunks(bool fault_first)
 	const auto generation = next_generation++;
 	/* One instruction a block puts the chain past the 4,096-instruction
 	 * limit, where the walk returns to the dispatcher once and the total
-	 * stays exact. */
-	constexpr std::size_t chain = 4500;
+	 * stays exact. A limit exit reports what ran, so the walk re-enters
+	 * after 4,095 branches, and the chain is long enough that its last entry
+	 * and the faulting block lie in different arena chunks whichever was
+	 * translated last: at 4,500 they shared one when the fault was last, and
+	 * the lookup across chunks went unexercised. */
+	constexpr std::size_t chain = 7000;
 	constexpr std::size_t adds = 62;
 	constexpr auto fault_block = code_base;
 	constexpr auto first_link =

@@ -3396,8 +3396,9 @@ void note_exit_histogram(GadgetCacheDiagnostics &d, Programs &programs,
 	}
 	else if (executed + block_instruction_count >= 4096)
 		/* The chain-limit exit stops before the successor and reports only
-		 * what ran, so it sits within one block of 4096; an unlinked exit
-		 * that ends in that last block is counted with it. */
+		 * what ran, so it sits within one block of 4096. Any other
+		 * continued exit that ends in that last block-sized interval, an
+		 * unlinked one or a linked FPCR-enable one, is counted with it. */
 		++d.exits_chain_limit;
 	else
 		++d.exits_unlinked;
