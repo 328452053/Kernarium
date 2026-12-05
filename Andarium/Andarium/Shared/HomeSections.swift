@@ -757,6 +757,7 @@ extension View {
 /// translated libraries are always on.
 struct HomePerformanceSection: View {
     @Environment(AppModel.self) private var model
+    @AccessibilityFocusState private var jitRowFocused: Bool
 
     var body: some View {
         if model.guest != nil, model.highRefreshOffered || model.jitAvailable {
@@ -768,11 +769,21 @@ struct HomePerformanceSection: View {
                     }
                     if model.jitAvailable {
                         JitStatusGroup(
-                            look: model.jitStatus.state.look,
-                            turnOn: model.jitTurnOnOffered ? { model.turnOnJit() } : nil)
+                            look: model.jitLook,
+                            turnOn: model.jitTurnOnOffered ? { model.turnOnJit() } : nil,
+                            focused: $jitRowFocused)
                             // A debugger attached while Home was away, or from the
                             // computer, is served when Home shows.
                             .task { model.prepareJitIfAttached() }
+                            // After a Stop at the boot screen's question: VoiceOver
+                            // goes to the row, which says where JIT stands, once the
+                            // screen has scrolled to it (`HomeView`).
+                            .task(id: model.jitRowFocusPending) {
+                                guard model.jitRowFocusPending else { return }
+                                try? await Task.sleep(for: .milliseconds(600))
+                                jitRowFocused = true
+                                model.jitRowFocusPending = false
+                            }
                     }
                 }
             }

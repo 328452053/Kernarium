@@ -260,6 +260,32 @@ class LaunchSettingsTests(unittest.TestCase):
         self.assertNotIn(
             "ANDARIUM_JIT_DEBUGGER", debugger.launch_settings("com.example.Orchid", []))
 
+    def test_an_andarium_launch_states_its_jit_policy_unless_told_otherwise(self) -> None:
+        self.assertEqual(
+            debugger.launch_settings(andarium.BUNDLE_ID, [])["ANDARIUM_JIT"], "1")
+        # A run that wants the start question, or the gadgets, says so.
+        for value in ("auto", "0", "1"):
+            with self.subTest(value=value):
+                self.assertEqual(
+                    debugger.launch_settings(
+                        andarium.BUNDLE_ID, [f"ANDARIUM_JIT={value}"])["ANDARIUM_JIT"],
+                    value)
+        self.assertNotIn(
+            "ANDARIUM_JIT", debugger.launch_settings("com.example.Orchid", []))
+
+    def test_both_helpers_state_the_jit_policy_by_default(self) -> None:
+        # The runner's settings state it for either engine, and this helper
+        # does when the caller gives no pair, so no unattended Andarium launch
+        # waits at the start question.
+        runner = [
+            andarium.settings_for(cpus=2, memory_mib=1536, engine=engine, host_port=21100)
+            for engine in ("jit", "gadgets")
+        ]
+        for settings in (*runner, debugger.launch_settings(andarium.BUNDLE_ID, [])):
+            with self.subTest(settings=settings):
+                self.assertIn(settings[andarium.JIT_SETTING], ("0", "1"))
+        self.assertEqual(andarium.JIT_SETTING, "ANDARIUM_JIT")
+
     def test_another_application_is_launched_as_asked(self) -> None:
         self.assertEqual(
             debugger.launch_settings("com.example.Orchid", ["A=b", "C=d=e"]),

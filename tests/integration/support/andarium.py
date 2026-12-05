@@ -71,6 +71,10 @@ HAPTICS_OFF = "0"
 # request: lldb would stop at the request and never serve it, so a Debug build
 # asks only when this says "1" (a Release build asks unless it says "0").
 JIT_DEBUGGER_SETTING = "ANDARIUM_JIT_DEBUGGER"
+# The JIT policy a launch states: "1" requires the JIT and "0" keeps the
+# gadgets. A launch that states none (any other value, such as "auto") meets
+# the start question and the greyed Start of a person's launch.
+JIT_SETTING = "ANDARIUM_JIT"
 SLOT_PORT_VARIABLE = slot_ports.SLOT_PORT_VARIABLE
 
 # A launch clears every inherited setting of either family, because one would
@@ -210,12 +214,12 @@ def settings_for(
         # prepared its memory and the gadgets otherwise, so the runtime's own
         # selection stays "auto".
         settings["KERNARIUM_EXECUTION_ENGINE"] = "auto"
-        settings["ANDARIUM_JIT"] = "1"
+        settings[JIT_SETTING] = "1"
     else:
         # Andarium turns the JIT on by itself when a debugger is attached, so a
         # run that measures the gadgets says so and keeps them whatever is
         # attached; the application tells an attached debugger to leave.
-        settings["ANDARIUM_JIT"] = "0"
+        settings[JIT_SETTING] = "0"
     if erase:
         settings["ANDARIUM_ERASE"] = "1"
     if disk_size_gib is not None:

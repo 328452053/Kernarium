@@ -21,6 +21,21 @@ private func withDefaults<Result>(_ body: (UserDefaults) throws -> Result) rethr
     return try body(defaults)
 }
 
+extension AppModel {
+    /// A start's decision as the runtime reads it, for the tests of the JIT's
+    /// preparation: a start that is asked answers "Start without JIT". True
+    /// when the guest boots on the JIT. The decision's line is written as at a
+    /// hand-off.
+    func startOnJit(_ shape: JitShape) async -> Bool {
+        let result = await decideStartOnJit(shape, isCurrent: { true }) { question in
+            question.answer(.withoutJit)
+        }
+        jitCoordinator.logStartDecision(result)
+        if case .jit = result { return true }
+        return false
+    }
+}
+
 /// What a launch says about the engine: `ANDARIUM_JIT` first, then the
 /// runtime's own engine selection, and nothing for a person's launch.
 struct JitLaunchPolicyTests {
@@ -699,6 +714,68 @@ struct JitModelTests {
         #expect(!onJit)
         #expect(driver.jitAsked.isEmpty)
         #expect(model.jitStatus.state == .off)
+    }
+
+    // MARK: The words a start's record carries
+
+    /// The record's words for a start's decision, with the question answered
+    /// "Start without JIT" where it is asked.
+    private func recordWords(_ model: AppModel) async -> (jit: StartRecord.Jit, choice: StartRecord.JitChoice?)? {
+        let result = await model.decideStartOnJit(standard, isCurrent: { true }) { $0.answer(.withoutJit) }
+        guard let words = result.startRecordWords else { return nil }
+        return (words.jit, words.choice)
+    }
+
+    @Test func aStartOnTheJitIsRecordedAsUsed() async {
+        let (model, _) = model()
+        model.prepareJitIfAttached(standard: standard)
+        await model.waitForJit()
+        let words = await recordWords(model)
+        #expect(words?.jit == .used)
+        #expect(words?.choice == nil)
+    }
+
+    @Test func aStartWithNoIntentIsRecordedWithItsReasonAndNoChoice() async {
+        let (model, _) = model(attached: false)
+        let words = await recordWords(model)
+        #expect(words?.jit == .noDebugger)
+        #expect(words?.choice == nil)
+    }
+
+    @Test func aStartThatWasAskedIsRecordedAsAskedAndTheNextOneAsRemembered() async {
+        let (model, driver) = model()
+        driver.jitAnswer = .failed
+        model.prepareJitIfAttached(standard: standard)
+        await model.waitForJit()
+        let first = await recordWords(model)
+        #expect(first?.jit == .failed)
+        #expect(first?.choice == .asked)
+        let second = await recordWords(model)
+        #expect(second?.jit == .failed)
+        #expect(second?.choice == .remembered)
+    }
+
+    @Test func aStartThatTheLaunchStatesIsRecordedAsStatedAndNeverAsks() async {
+        for policy in [JitLaunchPolicy.requireJit, .forceGadgets] {
+            let (model, driver) = model(policy: policy)
+            driver.jitAnswer = .failed
+            model.prepareJitIfAttached(standard: standard)
+            await model.waitForJit()
+            var asked = false
+            let result = await model.decideStartOnJit(standard, isCurrent: { true }) { _ in asked = true }
+            #expect(!asked, "a launch that states its engine was asked")
+            #expect(result.startRecordWords?.jit == .stated)
+            #expect(result.startRecordWords?.choice == nil)
+        }
+    }
+
+    @Test func aStartThatWasStoppedHasNoRecordWords() async {
+        let (model, driver) = model()
+        driver.jitAnswer = .failed
+        model.prepareJitIfAttached(standard: standard)
+        await model.waitForJit()
+        let result = await model.decideStartOnJit(standard, isCurrent: { true }) { $0.answer(.stop) }
+        #expect(result.startRecordWords == nil)
     }
 
     // MARK: Start and the debugger that comes and goes
@@ -1831,6 +1908,26 @@ struct StikDebugCallModelTests {
         #expect(r.stik.opened == [ordinaryURL])
     }
 
+    /// A hosted process offers the call and holds Start while it waits: the
+    /// wait's 90 seconds end it, and the same Start then goes ahead.
+    @Test func inAHostedProcessStartIsHeldWhileTheCallWaitsAndFreeAtItsEnd() async {
+        let host = HostBundle(identifier: "com.example.host.TEAM1")
+        defer { host.remove() }
+        let r = rig(installed: false, paths: (host.executable, host.hostedBundle))
+        r.model.refreshPlan()
+        #expect(r.model.jitTurnOnOffered)
+        r.model.turnOnJit()
+        #expect(r.model.jitCoordinator.startWaitsForStikDebug)
+        r.model.start(.normal)
+        #expect(r.model.phase == .home, "a start went ahead while the call waited")
+        await r.model.waitForStikDebugCall()
+        #expect(r.pacer.waits.count == 180)
+        #expect(r.model.jitStatus.state == .timedOut)
+        #expect(!r.model.jitCoordinator.startWaitsForStikDebug)
+        r.model.start(.normal)
+        if case .booting = r.model.phase {} else { Issue.record("the start did not go ahead at the end of the wait: \(r.model.phase)") }
+    }
+
     /// An ordinary install behaves as it did: the query decides, call for call.
     @Test func anInstalledProcessKeepsTheQueryAndTheOrdinaryCall() async {
         await expectNoCall(rig(installed: false, paths: installedPaths), "in an installed process without StikDebug")
@@ -1919,9 +2016,10 @@ struct StikDebugCallModelTests {
 
     // MARK: A start, and Home going away
 
-    /// A Start during the wait ends it: the guest starts on the interpreter
-    /// engine as it does without the call, and nothing polls while it runs.
-    @Test func aStartDuringTheWaitEndsItAndStartsOnTheInterpreter() async {
+    /// A Start during the wait is refused: nothing is written, the wait goes on
+    /// and no guest starts (Home greys Start). The same Start goes ahead once
+    /// the wait is over.
+    @Test func aStartDuringTheWaitIsRefusedAndTheWaitGoesOn() async {
         let r = rig()
         r.pacer.holds = true
         r.model.refreshPlan()
@@ -1929,26 +2027,19 @@ struct StikDebugCallModelTests {
         for _ in 0..<50 where r.pacer.waits.isEmpty { await Task.yield() }
         #expect(r.pacer.waits.count == 1)
         #expect(r.model.jitStatus.state == .waiting)
+        #expect(r.model.jitCoordinator.startWaitsForStikDebug)
 
         r.model.start(.normal)
-        #expect(r.model.jitStatus.state == .off, "the wait went on after the start")
-        #expect(r.model.jitStatus.state.look.step == "To use JIT, open Andarium from StikDebug.")
-        await r.model.waitForStikDebugCall()
-        let onJit = await r.model.startOnJit(standard)
-        #expect(!onJit)
+        #expect(r.model.phase == .home, "a start went ahead during the wait")
+        #expect(r.model.jitStatus.state == .waiting, "the start ended the wait")
         #expect(r.driver.jitAsked.isEmpty)
 
-        // The cancelled sleep ended with it: no timer is left running.
-        let reads = r.driver.attachmentReads
-        let waits = r.pacer.waits.count
-        await settle()
-        #expect(r.driver.attachmentReads == reads)
-        #expect(r.pacer.waits.count == waits)
-        #expect(waits == 1)
-        // A debugger that attaches now is the start's to find, not the wait's.
-        r.driver.debuggerAttached = true
-        await settle()
-        #expect(r.driver.attachmentReads == reads)
+        r.pacer.holds = false
+        r.pacer.release()
+        await r.model.waitForStikDebugCall()
+        #expect(!r.model.jitCoordinator.startWaitsForStikDebug)
+        r.model.start(.normal)
+        if case .booting = r.model.phase {} else { Issue.record("the start did not go ahead after the wait: \(r.model.phase)") }
     }
 
     @Test func theWaitNeverRunsWhileAGuestRuns() async {
@@ -2144,7 +2235,7 @@ struct StikDebugCallModelTests {
 
     /// A debugger that vanished while the first poll slept, a second tap, and
     /// the first poll waking: one poll reads, not two.
-    @Test func aRetryAfterNoDebuggerLeavesOnePollAndAStartLeavesNone() async {
+    @Test func aRetryAfterNoDebuggerLeavesOnePollAndALeftHomeLeavesNone() async {
         let r = rig()
         r.pacer.holds = true
         r.model.turnOnJit()
@@ -2168,15 +2259,15 @@ struct StikDebugCallModelTests {
         #expect(r.model.jitStatus.state == .waiting)
         #expect(r.pacer.sleepers == 1, "two polls are asleep")
 
-        // A start ends the call; the poll that is left wakes to nothing.
-        r.model.refreshPlan()
-        r.model.start(.normal)
+        // Home is left (a start is refused while the call waits): the call
+        // ends, and the poll that is left wakes to nothing.
+        r.model.phase = .running(.normal)
         await settle()
         let reads = r.driver.attachmentReads
         r.pacer.holds = false
         r.pacer.release()
         await settle()
-        #expect(r.driver.attachmentReads == reads, "a poll read the attachment after the start")
+        #expect(r.driver.attachmentReads == reads, "a poll read the attachment after Home was left")
         #expect(r.pacer.sleepers == 0)
     }
 
@@ -2231,24 +2322,27 @@ struct StikDebugCallModelTests {
         nameless.stik.bundleIdentifier = nil
         nameless.model.turnOnJit()
         #expect(said.texts == [timeout, timeout, timeout])
-        // Nothing is said where the wait ends in a debugger or a start.
+        // Nothing is said where the wait ends in Home being left; where a debugger
+        // attached the row says where JIT is.
         let attached = rig()
         attached.model.announcer = { text, _, _ in said.texts.append(text) }
         attached.model.turnOnJit()
         attached.driver.debuggerAttached = true
         await attached.model.waitForStikDebugCall()
         await attached.model.waitForJit()
+        // The row says where JIT is, once (the wait ended because a debugger attached).
+        #expect(said.texts.count == 4, "said \(said.texts)")
+        #expect(said.texts.last == JitStatusLook.preparing.spoken)
         let started = rig()
         started.model.announcer = { text, _, _ in said.texts.append(text) }
         started.pacer.holds = true
         started.model.turnOnJit()
         await until { started.pacer.sleepers == 1 }
-        started.model.refreshPlan()
-        started.model.start(.normal)
+        started.model.phase = .running(.normal)
         started.pacer.holds = false
         started.pacer.release()
         await settle()
-        #expect(said.texts.count == 3, "said \(said.texts)")
+        #expect(said.texts.count == 4, "said \(said.texts)")
     }
 
     /// A timeout whose control is gone (StikDebug was removed) does not stay
