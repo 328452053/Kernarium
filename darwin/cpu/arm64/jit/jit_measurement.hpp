@@ -24,12 +24,72 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <mach/mach_time.h>
 
 namespace uml::cpu::arm64 {
 
-/* Every counter of one executor. The reporter reads them without
- * synchronisation while the executor's thread writes them: the line is a
- * measurement, not a contract. */
+#define UML_JIT_A32_REQUEST_PARTS(X) \
+  X(a32_compile_ticks) \
+  X(a32_store_ticks) \
+  X(a32_reset_ticks) \
+  X(a32_retry_compile_ticks) \
+  X(a32_retry_store_ticks) \
+  X(a32_install_ticks) \
+  X(a32_decode_ticks) \
+  X(a32_probe_ticks) \
+  X(a32_probe_compiles) \
+  X(a32_failed_ticks) \
+  X(a32_failed_compiles) \
+  X(a32_emit_ticks) \
+  X(a32_finish_ticks) \
+  X(a32_copy_ticks) \
+  X(a32_invalidate_ticks)
+
+#define UML_JIT_V2_REQUEST_PARTS(X) \
+  X(v2_length_ticks) \
+  X(v2_lower_ticks) \
+  X(v2_store_ticks) \
+  X(v2_reset_ticks) \
+  X(v2_install_ticks)
+
+// JITTIME prints ticks in nanoseconds, followed by the request and work totals.
+#define UML_JIT_TIME_TICKS(X) \
+  X(a32_request_ticks) \
+  X(a32_compile_ticks) \
+  X(a32_store_ticks) \
+  X(a32_reset_ticks) \
+  X(a32_retry_compile_ticks) \
+  X(a32_retry_store_ticks) \
+  X(a32_install_ticks) \
+  X(a32_decode_ticks) \
+  X(a32_probe_ticks) \
+  X(a32_failed_ticks) \
+  X(a32_emit_ticks) \
+  X(a32_finish_ticks) \
+  X(a32_copy_ticks) \
+  X(a32_invalidate_ticks) \
+  X(compile_ticks_v2) \
+  X(v2_length_ticks) \
+  X(v2_lower_ticks) \
+  X(v2_store_ticks) \
+  X(v2_reset_ticks) \
+  X(v2_install_ticks) \
+  X(clear_outside_ticks)
+
+#define UML_JIT_TIME_COUNTS(X) \
+  X(a32_probe_compiles) \
+  X(a32_failed_compiles) \
+  X(clears_outside) \
+  X(a32_requests) \
+  X(a32_compiled_instructions) \
+  X(a32_compiled_words) \
+  X(compiles_v2) \
+  X(v2_guest_instructions) \
+  X(arena_resets) \
+  X(link_table_resets) \
+  X(a32_stores_retried)
+
+/* Every scalar counter of one executor. */
 #define UML_JIT_MEASUREMENT_FIELDS(X)                                          \
   /* Guest instructions retired, by the path that retired them: the run of a  \
    * v2 unit, the run of anything else the executor ran (a legacy block, its  \
@@ -212,7 +272,45 @@ namespace uml::cpu::arm64 {
   /* The direct-link records the table held at each clear of the cache (their \
    * sum), against the table's capacity: how close the table came to recycling \
    * the cache before the arena did. */                                        \
-  X(link_records_at_clear)
+  X(link_records_at_clear) \
+  UML_JIT_A32_REQUEST_PARTS(X) \
+  UML_JIT_V2_REQUEST_PARTS(X) \
+  X(a32_request_ticks) \
+  X(a32_requests) \
+  X(a32_stores_retried) \
+  X(clear_outside_ticks) \
+  X(clears_outside) \
+  X(a32_sites) \
+  X(a32_sites_eligible) \
+  X(a32_sites_not_kept) \
+  X(a32_sites_scratch_window) \
+  X(a32_sites_dirty_vector) \
+  X(a32_sites_pending_shadow) \
+  X(a32_sites_address) \
+  X(a32_sites_no_head) \
+  X(a32_sites_other_slow) \
+  X(a32_needs_s) \
+  X(a32_crossing_paths) \
+  X(a32_crossing_tests) \
+  X(a32_fold_sites) \
+  X(a32_slow_eligible) \
+  X(a32_slow_excluded) \
+  X(a32_all_convert) \
+  X(a32_last_refill_read) \
+  X(a32_last_refill_write) \
+  X(a32_last_slow) \
+  X(a32_bulk_tail) \
+  X(a32_exits_with_record) \
+  X(a32_exits_without_record) \
+  X(a32_first_fallbacks) \
+  X(a32_noncanonical_targets) \
+  X(a32_kept_entry) \
+  X(a32_pool_padding_words) \
+  X(a32_traffic_words) \
+  X(a32_placement_padding_bytes)
+
+// The histogram's buckets use bit_width, including a bucket for zero.
+inline constexpr unsigned a32_relocation_buckets = 16;
 
 /* The reporter reads live counters concurrently with execution. Each field
  * is sampled independently, and executor lifetime is guarded by the registry. */
@@ -248,6 +346,7 @@ struct JitMeasurement final {
     JitMeasurementCounter traps{};
   };
   std::array<A64Mode, 4> a64_mode{};
+  std::array<JitMeasurementCounter, a32_relocation_buckets> a32_relocations{};
 #define UML_JIT_MEASUREMENT_DECLARE(name) JitMeasurementCounter name{};
   UML_JIT_MEASUREMENT_FIELDS(UML_JIT_MEASUREMENT_DECLARE)
 #undef UML_JIT_MEASUREMENT_DECLARE
@@ -279,7 +378,15 @@ void count_v2_decline(JitMeasurement &counters, std::uint32_t word) noexcept;
 /* An executor's counters count in the process's line from the first call
  * until the second, which folds them into the sum of the retired. The
  * first call starts the thread that writes the line. */
-void register_jit_measurement(const JitMeasurement *counters, bool v2);
+struct JitMeasurementOptions final {
+  bool traffic{true};
+  bool phases{};
+  unsigned tick_ms{};
+};
+
+[[nodiscard]] JitMeasurementOptions jit_measurement_options() noexcept;
+void register_jit_measurement(const JitMeasurement *counters, bool v2,
+                              unsigned tick_ms = 0);
 void unregister_jit_measurement(const JitMeasurement *counters);
 
 /* The line for `tag` (no newline), as written; the number of characters, or
@@ -288,8 +395,82 @@ std::size_t format_jit_measurement(char *out, std::size_t capacity,
                                    const char *tag, std::uint64_t wall_seconds,
                                    std::uint64_t uptime_ticks);
 
-/* The host ticks of the clock the compile counters use. */
-[[nodiscard]] std::uint64_t jit_measurement_ticks() noexcept;
+std::size_t format_jit_time(char *out, std::size_t capacity, const char *tag);
+
+[[nodiscard]] inline std::uint64_t jit_measurement_ticks() noexcept {
+  return mach_absolute_time();
+}
+
+#define UML_JIT_PART_DECLARE(name) std::uint64_t name{};
+struct A32RequestParts final {
+  UML_JIT_A32_REQUEST_PARTS(UML_JIT_PART_DECLARE)
+};
+struct V2RequestParts final {
+  UML_JIT_V2_REQUEST_PARTS(UML_JIT_PART_DECLARE)
+};
+#undef UML_JIT_PART_DECLARE
+
+// Reuse the same stamp at the boundary of two exclusive parts. A part may
+// resume after a reset. An explicit finish lets A32 end before its fallback;
+// v2 ends on return and keeps its outer stamps in the caller.
+class JitRequestClock final {
+public:
+  JitRequestClock() noexcept = default;
+  explicit JitRequestClock(std::uint64_t &first) noexcept { part(first); }
+  ~JitRequestClock() { finish(); }
+  JitRequestClock(const JitRequestClock &) = delete;
+  JitRequestClock &operator=(const JitRequestClock &) = delete;
+
+  void part(std::uint64_t &next) noexcept {
+    const auto now = jit_measurement_ticks();
+    if (current_)
+      *current_ += now - stamp_;
+    current_ = &next;
+    stamp_ = now;
+  }
+
+  void finish() noexcept {
+    if (current_)
+      finish_at(jit_measurement_ticks());
+  }
+
+  std::uint64_t finish_request(std::uint64_t start) noexcept {
+    const auto end = jit_measurement_ticks();
+    const auto request_end = jit_measurement_ticks();
+    finish_at(end);
+    return request_end - start;
+  }
+
+  [[nodiscard]] static std::uint64_t begin_nested() noexcept {
+    return jit_measurement_ticks();
+  }
+  static void end_nested(std::uint64_t &total, std::uint64_t start) noexcept {
+    total += jit_measurement_ticks() - start;
+  }
+
+private:
+  void finish_at(std::uint64_t end) noexcept {
+    *current_ += end - stamp_;
+    current_ = nullptr;
+  }
+
+  std::uint64_t *current_{};
+  std::uint64_t stamp_{};
+};
+
+class JitOutsideClear final {
+public:
+  explicit JitOutsideClear(JitMeasurement &measurement) noexcept
+      : measurement_{measurement} {}
+  ~JitOutsideClear() {
+    measurement_.clear_outside_ticks += jit_measurement_ticks() - start_;
+    ++measurement_.clears_outside;
+  }
+
+private:
+  JitMeasurement &measurement_;
+  std::uint64_t start_{jit_measurement_ticks()};
+};
 
 } // namespace uml::cpu::arm64
 

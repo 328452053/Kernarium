@@ -265,13 +265,21 @@ template <bool V2>
     /* A v2 executor lowers what v2 does, and the legacy backend the rest. */
     if constexpr (V2) {
 #if UML_JIT_MEASUREMENT
+      V2RequestParts parts{};
       const auto compile_start = jit_measurement_ticks();
 #endif
       const auto placement = compile_v2_block(generation, code_changes, key,
-                                              cpu.pc, fetched);
+                                              cpu.pc, fetched
+#if UML_JIT_MEASUREMENT
+                                              , &parts
+#endif
+                                              );
 #if UML_JIT_MEASUREMENT
       measurement_.compile_ticks_v2 += jit_measurement_ticks() - compile_start;
       ++measurement_.compiles_v2;
+#define UML_JIT_ADD_PART(name) measurement_.name += parts.name;
+      UML_JIT_V2_REQUEST_PARTS(UML_JIT_ADD_PART)
+#undef UML_JIT_ADD_PART
       measurement_.v2_declined += placement.block == nullptr;
 #endif
       if (placement.block != nullptr)
@@ -369,8 +377,15 @@ template <bool V2>
         ++(stored.links_exhausted ? measurement_.link_table_resets
                                   : measurement_.arena_resets);
 #endif
+#if UML_JIT_MEASUREMENT
+        {
+          JitOutsideClear timing{measurement_};
+#endif
         clear_cache();
         arena_.reset();
+#if UML_JIT_MEASUREMENT
+        }
+#endif
 
         /*
          * Indirect PIC operands are absolute pointers into the descriptor
@@ -557,7 +572,14 @@ JitExecutor::Implementation::tracked_store_function(CompiledBlock &block, Static
 
   auto *code = tracked_store_arena_.store(compiled.words);
   if (code == nullptr) {
+#if UML_JIT_MEASUREMENT
+    {
+      JitOutsideClear timing{measurement_};
+#endif
     clear_tracked_store_cache();
+#if UML_JIT_MEASUREMENT
+    }
+#endif
     code = tracked_store_arena_.store(compiled.words);
     if (code == nullptr)
       return nullptr;
@@ -701,7 +723,14 @@ JitExecutor::Implementation::store_single_translation(
     return std::nullopt;
   /* The arena holds only the translation about to run, so a reset cannot
    * discard code that is still executing. */
+#if UML_JIT_MEASUREMENT
+  {
+    JitOutsideClear timing{measurement_};
+#endif
   single_instruction_arena_.reset();
+#if UML_JIT_MEASUREMENT
+  }
+#endif
   auto *code = single_instruction_arena_.store(compiled.words);
   if (code == nullptr)
     return std::nullopt;

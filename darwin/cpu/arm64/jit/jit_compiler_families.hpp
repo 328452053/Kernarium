@@ -449,6 +449,10 @@ private:
   bool bulk_gpr_flush_{};
   std::optional<std::size_t> bulk_flush_label_;
   bool count_link_transitions_{};
+  unsigned link_traffic_words_{};
+  unsigned exits_with_record_{};
+  unsigned exits_without_record_{};
+  unsigned first_fallbacks_{};
   unsigned link_pointer_{12U};
   unsigned link_scratch_{13U};
   std::uint32_t exit_vector_mask_{};

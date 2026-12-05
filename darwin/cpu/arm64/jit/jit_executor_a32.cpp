@@ -256,15 +256,43 @@ JitExecutor::Implementation::translate_a32_single(
     };
     const jit::a32::Request request{
         .key = key, .bytes = std::span<const std::byte>{bytes}.first(length)};
+    const auto configure = [&](jit::a32::A32Compiler &compiler) {
+      compiler.count_prospective_head(arena_.has_slabs());
+#if UML_JIT_MEASUREMENT
+      compiler.count_link_transitions(measurement_options_.traffic);
+      compiler.measure_phases(measurement_options_.phases);
+#endif
+    };
+#if UML_JIT_MEASUREMENT
+    A32RequestParts parts{};
+    const auto request_start = jit_measurement_ticks();
+    JitRequestClock clock{parts.a32_compile_ticks};
+#endif
     compile_arena_.reset();
 #if UML_JIT_MEASUREMENT
     ++measurement_.a32_compiles;
 #endif
     auto compiler = make_compiler();
-#if UML_JIT_MEASUREMENT
-    compiler.count_link_transitions(true);
-#endif
+    configure(compiler);
     auto compiled = compiler.compile(request);
+#if UML_JIT_MEASUREMENT
+    clock.part(parts.a32_store_ticks);
+    const auto count_compile = [&](const jit::a32::Result &attempt) {
+      parts.a32_decode_ticks += attempt.decode_ticks;
+      parts.a32_probe_ticks += attempt.probe_ticks;
+      parts.a32_probe_compiles += attempt.probe_compiles;
+      parts.a32_emit_ticks += attempt.emit_ticks;
+      parts.a32_finish_ticks += attempt.finish_ticks;
+    };
+    count_compile(compiled);
+    const auto finish = [&] {
+      measurement_.a32_request_ticks += clock.finish_request(request_start);
+      ++measurement_.a32_requests;
+#define UML_JIT_ADD_PART(name) measurement_.name += parts.name;
+      UML_JIT_A32_REQUEST_PARTS(UML_JIT_ADD_PART)
+#undef UML_JIT_ADD_PART
+    };
+#endif
 #if UML_JIT_RUNTIME_DIAGNOSTICS
     cache_validation_diagnostics_.direct_link_refusals +=
         compiled.translation.direct_link_refusals;
@@ -279,8 +307,14 @@ JitExecutor::Implementation::translate_a32_single(
              valid_link_state_metadata(translation.accesses_fp_state,
                                        translation.native_fp);
     };
-    if (!valid_compilation(compiled))
+    if (!valid_compilation(compiled)) {
+#if UML_JIT_MEASUREMENT
+      parts.a32_failed_ticks = parts.a32_compile_ticks;
+      ++parts.a32_failed_compiles;
+      finish();
+#endif
       return run_a32_single(cpu, memory, executed);
+    }
     const auto elements_of = [&](const jit::a32::Result &candidate) {
       const auto bytes_used =
           candidate.guest_units * aarch32::isa_unit_bytes(isa);
@@ -296,6 +330,37 @@ JitExecutor::Implementation::translate_a32_single(
           compiled_translation.guest_instructions;
       measurement_.a32_compiled_words += compiled_translation.words.size();
       measurement_.a32_compiled_hot_words += compiled_translation.hot_words;
+      const auto &counts = candidate.counts;
+      measurement_.a32_sites_eligible += counts.sites[0];
+      measurement_.a32_sites_not_kept += counts.sites[1];
+      measurement_.a32_sites_scratch_window += counts.sites[2];
+      measurement_.a32_sites_dirty_vector += counts.sites[3];
+      measurement_.a32_sites_pending_shadow += counts.sites[4];
+      measurement_.a32_sites_address += counts.sites[5];
+      measurement_.a32_sites_no_head += counts.sites[6];
+      measurement_.a32_sites_other_slow += counts.sites[7];
+      measurement_.a32_sites += counts.memory_sites;
+      measurement_.a32_needs_s += counts.needs_s;
+      measurement_.a32_crossing_paths += counts.crossing_paths;
+      measurement_.a32_crossing_tests += counts.crossing_tests;
+      measurement_.a32_fold_sites += counts.fold_sites;
+      measurement_.a32_slow_eligible += counts.slow_eligible;
+      measurement_.a32_slow_excluded += counts.slow_excluded;
+      measurement_.a32_all_convert += counts.all_convert;
+      measurement_.a32_last_refill_read += counts.last_refill_read;
+      measurement_.a32_last_refill_write += counts.last_refill_write;
+      measurement_.a32_last_slow += counts.last_slow;
+      measurement_.a32_bulk_tail += counts.bulk_tail;
+      measurement_.a32_exits_with_record += counts.exits_with_record;
+      measurement_.a32_exits_without_record += counts.exits_without_record;
+      measurement_.a32_first_fallbacks += counts.first_fallbacks;
+      measurement_.a32_noncanonical_targets += counts.noncanonical_targets;
+      measurement_.a32_kept_entry += counts.kept_entry;
+      measurement_.a32_pool_padding_words += counts.pool_padding_words;
+      measurement_.a32_traffic_words += counts.traffic_words;
+      measurement_.a32_placement_padding_bytes += stored.placement_padding_bytes;
+      ++measurement_.a32_relocations[std::min(counts.relocation_bucket,
+                                              a32_relocation_buckets - 1)];
       measurement_.a32_cold_words_tlb += compiled_translation.cold_words[0];
       measurement_.a32_cold_words_cross += compiled_translation.cold_words[1];
       measurement_.a32_cold_words_float += compiled_translation.cold_words[2];
@@ -330,11 +395,23 @@ JitExecutor::Implementation::translate_a32_single(
      * executor of the second A64 backend, whose geometry sizes them for
      * that; the legacy backend alone recycles the cache instead. */
     jit::detail::ExecutableArena::StoredBlock stored{.links_exhausted = true};
+    const auto store = [&](const jit::a32::Result &attempt) {
+      return arena_.store_block(key, attempt.translation.words,
+                                attempt.translation.relocations, {},
+                                links_, empty_link_, generation, v2_
+#if UML_JIT_MEASUREMENT
+                                , measurement_options_.phases
+#endif
+                                );
+    };
     if (v2_ || compiled.translation.indirect_link_refusals == 0 ||
         indirect_links_.size() == 0)
-      stored = arena_.store_block(key, compiled.translation.words,
-                                  compiled.translation.relocations, {},
-                                  links_, empty_link_, generation, v2_);
+      stored = store(compiled);
+#if UML_JIT_MEASUREMENT
+    clock.part(stored ? parts.a32_install_ticks : parts.a32_reset_ticks);
+    parts.a32_copy_ticks += stored.copy_ticks;
+    parts.a32_invalidate_ticks += stored.invalidate_ticks;
+#endif
     if (stored) {
       block = install(compiled, stored);
     } else {
@@ -344,31 +421,53 @@ JitExecutor::Implementation::translate_a32_single(
              : cache_validation_diagnostics_.arena_resets);
 #endif
 #if UML_JIT_MEASUREMENT
+      ++measurement_.a32_stores_retried;
       ++(stored.links_exhausted ? measurement_.link_table_resets
                                 : measurement_.arena_resets);
 #endif
       clear_cache();
       arena_.reset();
-      auto retry_compiler = make_compiler();
 #if UML_JIT_MEASUREMENT
-      retry_compiler.count_link_transitions(true);
+      clock.part(parts.a32_retry_compile_ticks);
 #endif
+      auto retry_compiler = make_compiler();
+      configure(retry_compiler);
       auto retry = retry_compiler.compile(request);
+#if UML_JIT_MEASUREMENT
+      clock.part(parts.a32_retry_store_ticks);
+      count_compile(retry);
+#endif
 #if UML_JIT_RUNTIME_DIAGNOSTICS
       cache_validation_diagnostics_.direct_link_refusals +=
           retry.translation.direct_link_refusals;
       cache_validation_diagnostics_.indirect_link_refusals +=
           retry.translation.indirect_link_refusals;
 #endif
-      if (!valid_compilation(retry))
+      if (!valid_compilation(retry)) {
+#if UML_JIT_MEASUREMENT
+        parts.a32_failed_ticks = parts.a32_retry_compile_ticks;
+        ++parts.a32_failed_compiles;
+        finish();
+#endif
         return run_a32_single(cpu, memory, executed);
-      stored = arena_.store_block(key, retry.translation.words,
-                                  retry.translation.relocations, {}, links_,
-                                  empty_link_, generation, v2_);
-      if (!stored)
+      }
+      stored = store(retry);
+      if (!stored) {
+#if UML_JIT_MEASUREMENT
+        finish();
+#endif
         return run_a32_single(cpu, memory, executed);
+      }
+#if UML_JIT_MEASUREMENT
+      clock.part(parts.a32_install_ticks);
+      parts.a32_copy_ticks += stored.copy_ticks;
+      parts.a32_invalidate_ticks += stored.invalidate_ticks;
+#endif
       block = install(retry, stored);
     }
+#if UML_JIT_MEASUREMENT
+    finish();
+#endif
   }
   if (pending_source)
     train_indirect(*pending_source, *block);

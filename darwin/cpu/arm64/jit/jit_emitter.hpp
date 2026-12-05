@@ -152,6 +152,12 @@ public:
   void set_shared_frame(SharedFrame frame) noexcept { shared_frame_ = frame; }
   void prologue();
   void epilogue();
+  [[nodiscard]] bool has_epilogue() const noexcept {
+    return epilogue_label_ != unbound;
+  }
+  [[nodiscard]] unsigned pool_padding_words() const noexcept {
+    return pool_padding_words_;
+  }
   void return_constant(Event event, std::size_t instructions);
   void return_dynamic(std::size_t instructions);
   [[nodiscard]] std::span<const std::uint32_t> finish();
@@ -185,6 +191,7 @@ private:
   jit::ArenaVector<Patch> patches_;
   jit::ArenaVector<StablePointerPatch> literal_patches_;
   jit::ArenaVector<JitRelocation> relocations_;
+  unsigned pool_padding_words_{};
   std::size_t executable_words_{};
   std::size_t literal_range_words_{};
   bool valid_{true};

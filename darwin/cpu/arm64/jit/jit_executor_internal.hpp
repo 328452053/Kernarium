@@ -340,7 +340,11 @@ private:
   };
   [[nodiscard, gnu::noinline]] V2Placement compile_v2_block(
       unsigned long generation, std::uint64_t changes, std::uint64_t key,
-      std::uint64_t pc, std::span<const std::uint32_t> fetched);
+      std::uint64_t pc, std::span<const std::uint32_t> fetched
+#if UML_JIT_MEASUREMENT
+      , V2RequestParts *parts = nullptr
+#endif
+      );
   struct ThreadCells;
   [[nodiscard]] Event run_v2_block(CpuState &cpu, StaticGuestMemory &memory,
                                    const ThreadCells &cells,
@@ -652,6 +656,7 @@ private:
 #if UML_JIT_MEASUREMENT
   /* The counters of a phone measurement build (jit_measurement.hpp). */
   JitMeasurement measurement_{};
+  const JitMeasurementOptions measurement_options_{jit_measurement_options()};
   /* What other tables of indirect targets would have served of the misses
    * (v2/v2_probe_shadow.hpp; made at the first training, its tables are
    * large), and the round of the tags it was last fed. */

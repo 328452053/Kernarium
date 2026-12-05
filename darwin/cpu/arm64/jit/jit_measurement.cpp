@@ -10,6 +10,8 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <charconv>
+#include <cstring>
 #include <chrono>
 #include <csignal>
 #include <cstdio>
@@ -18,6 +20,7 @@
 #include <mach/mach_time.h>
 #include <mutex>
 #include <sys/event.h>
+#include <sys/resource.h>
 #include <thread>
 #include <unistd.h>
 #include <vector>
@@ -27,7 +30,6 @@
  * measurement reports its line without these four counts. */
 #if __has_include(<libproc.h>)
 #include <libproc.h>
-#include <sys/resource.h>
 #define UML_JIT_MEASUREMENT_RUSAGE 1
 #else
 #define UML_JIT_MEASUREMENT_RUSAGE 0
@@ -66,6 +68,8 @@ void add(JitMeasurement &sum, const JitMeasurement &part) {
   }
 #define UML_JIT_MEASUREMENT_ADD(name) sum.name += part.name;
   UML_JIT_MEASUREMENT_FIELDS(UML_JIT_MEASUREMENT_ADD)
+  for (unsigned index = 0; index < a32_relocation_buckets; ++index)
+    sum.a32_relocations[index] += part.a32_relocations[index];
 #undef UML_JIT_MEASUREMENT_ADD
 }
 
@@ -74,6 +78,13 @@ void add(JitMeasurement &sum, const JitMeasurement &part) {
   mach_timebase_info(&base);
   return static_cast<std::uint64_t>(static_cast<double>(ticks) * base.numer /
                                     base.denom);
+}
+
+void report_time(const char *tag) {
+  char line[1024];
+  if (format_jit_time(line, sizeof line, tag) < sizeof line)
+    std::fprintf(stderr, "%s\n", line);
+  std::fflush(stderr);
 }
 
 void report(const char *tag) {
@@ -88,7 +99,21 @@ void report(const char *tag) {
 
 } // namespace
 
-std::uint64_t jit_measurement_ticks() noexcept { return mach_absolute_time(); }
+JitMeasurementOptions jit_measurement_options() noexcept {
+  const char *traffic = std::getenv("UML_JIT_MEASUREMENT_TRAFFIC");
+  const char *phases = std::getenv("UML_JIT_MEASUREMENT_PHASES");
+  JitMeasurementOptions options{
+      .traffic = traffic == nullptr || std::strcmp(traffic, "0") != 0,
+      .phases = phases != nullptr && std::strcmp(phases, "1") == 0};
+  if (const char *tick = std::getenv("UML_JIT_MEASUREMENT_TICK_MS")) {
+    unsigned value{};
+    const auto end = tick + std::strlen(tick);
+    const auto [ptr, error] = std::from_chars(tick, end, value);
+    if (error == std::errc{} && ptr == end && value >= 10 && value <= 10000)
+      options.tick_ms = value;
+  }
+  return options;
+}
 
 V2DeclineClass classify_v2_decline(std::uint32_t word) noexcept {
   if ((word & 0xffe0'001fU) == 0xd400'0001U)
@@ -139,7 +164,8 @@ void count_v2_decline(JitMeasurement &counters, std::uint32_t word) noexcept {
   ++counters.v2_decline_other;
 }
 
-void register_jit_measurement(const JitMeasurement *counters, bool v2) {
+void register_jit_measurement(const JitMeasurement *counters, bool v2,
+                              unsigned tick_ms) {
   auto &state = registry();
   std::lock_guard lock{state.mutex};
   state.live.push_back(counters);
@@ -148,7 +174,10 @@ void register_jit_measurement(const JitMeasurement *counters, bool v2) {
   if (state.started)
     return;
   state.started = true;
-  std::atexit([] { report("final"); });
+  std::atexit([] {
+    report("final");
+    report_time("final");
+  });
   /* A SIGINFO asks the reporter for a line at once, tagged "snap", so that a
    * run can read the counters at the edges of the phase it measures. The
    * reporter's thread watches the signal on a kqueue: nothing of the host's
@@ -167,12 +196,16 @@ void register_jit_measurement(const JitMeasurement *counters, bool v2) {
       queue = -1;
     }
   }
-  std::thread{[queue] {
+  std::thread{[queue, tick_ms] {
     using namespace std::chrono;
-    auto next_tick = steady_clock::now() + seconds{10};
+    const auto interval = milliseconds{tick_ms == 0 ? 10000 : tick_ms};
+    const auto start = steady_clock::now();
+    auto next_tick = start + seconds{10};
+    auto next_time = start + interval;
     for (;;) {
       const auto now = steady_clock::now();
-      const auto left = next_tick > now ? next_tick - now : steady_clock::duration{};
+      const auto left = std::max(steady_clock::duration{},
+                                 std::min(next_tick, next_time) - now);
       bool snapshot = false;
       if (queue >= 0) {
         timespec limit{};
@@ -188,11 +221,18 @@ void register_jit_measurement(const JitMeasurement *counters, bool v2) {
       } else {
         std::this_thread::sleep_for(left);
       }
-      if (snapshot)
+      if (snapshot) {
         report("snap");
-      if (steady_clock::now() >= next_tick) {
-        next_tick += seconds{10};
+        report_time("snap");
+      }
+      const auto woke = steady_clock::now();
+      if (woke >= next_tick) {
+        next_tick = woke + seconds{10};
         report("tick");
+      }
+      if (woke >= next_time) {
+        next_time = woke + interval;
+        report_time("tick");
       }
     }
   }}.detach();
@@ -246,6 +286,9 @@ std::size_t format_jit_measurement(char *out, std::size_t capacity,
 #define UML_JIT_MEASUREMENT_PRINT(name)                                        \
   append(" %s=%llu", #name, static_cast<unsigned long long>(sum.name));
   UML_JIT_MEASUREMENT_FIELDS(UML_JIT_MEASUREMENT_PRINT)
+  for (unsigned index = 0; index < a32_relocation_buckets; ++index)
+    append(" a32_relocations_%u=%llu", index,
+           static_cast<unsigned long long>(sum.a32_relocations[index]));
 #undef UML_JIT_MEASUREMENT_PRINT
   append(" compile_ns_v2=%llu compile_ns_legacy=%llu",
          static_cast<unsigned long long>(nanoseconds(sum.compile_ticks_v2)),
@@ -263,6 +306,49 @@ std::size_t format_jit_measurement(char *out, std::size_t capacity,
            static_cast<unsigned long long>(nanoseconds(usage.ri_user_time)),
            static_cast<unsigned long long>(nanoseconds(usage.ri_system_time)));
 #endif
+  return used;
+}
+
+std::size_t format_jit_time(char *out, std::size_t capacity, const char *tag) {
+  auto &state = registry();
+  JitMeasurement sum{};
+  {
+    std::lock_guard lock{state.mutex};
+    sum = state.retired;
+    for (const auto *part : state.live)
+      add(sum, *part);
+  }
+
+  rusage usage{};
+  getrusage(RUSAGE_SELF, &usage);
+  const auto time_ns = [](const timeval &value) {
+    return static_cast<std::uint64_t>(value.tv_sec) * 1'000'000'000 +
+           static_cast<std::uint64_t>(value.tv_usec) * 1000;
+  };
+  const auto cpu = time_ns(usage.ru_utime) + time_ns(usage.ru_stime);
+  const auto up = nanoseconds(jit_measurement_ticks());
+  const auto wall = clock_gettime_nsec_np(CLOCK_REALTIME);
+  std::size_t used = 0;
+  const auto append = [&](const char *format, auto... values) {
+    if (used >= capacity)
+      return;
+    const auto wrote = std::snprintf(out + used, capacity - used, format,
+                                     values...);
+    used = wrote < 0 ? capacity
+                     : std::min(capacity, used + static_cast<std::size_t>(wrote));
+  };
+  append("JITTIME %s up_ns=%llu wall_ns=%llu cpu_ns=%llu", tag,
+         static_cast<unsigned long long>(up),
+         static_cast<unsigned long long>(wall),
+         static_cast<unsigned long long>(cpu));
+#define UML_JIT_TIME_PRINT_TICKS(name) \
+  append(" %s=%llu", #name, static_cast<unsigned long long>(nanoseconds(sum.name)));
+  UML_JIT_TIME_TICKS(UML_JIT_TIME_PRINT_TICKS)
+#undef UML_JIT_TIME_PRINT_TICKS
+#define UML_JIT_TIME_PRINT_COUNT(name) \
+  append(" %s=%llu", #name, static_cast<unsigned long long>(sum.name));
+  UML_JIT_TIME_COUNTS(UML_JIT_TIME_PRINT_COUNT)
+#undef UML_JIT_TIME_PRINT_COUNT
   return used;
 }
 

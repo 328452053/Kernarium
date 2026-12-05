@@ -24,6 +24,7 @@
 #include "cpu/arm64/memory.hpp"
 #include "memory/tlb.hpp"
 
+#include <algorithm>
 #include <bit>
 
 namespace uml::cpu::arm64::jit::a32 {
@@ -74,6 +75,24 @@ void A32Compiler::emit_translate(unsigned address, Access access,
     tag_address = 1;
     tag_checks_crossing = true;
   }
+  const bool has_crossing = crossing && bytes > 1 && aligned < bytes;
+  if (!probing_) {
+    // The slow label belongs to this instruction. A fused exclusive can
+    // have a separate fault and rollback label and share its slow label.
+    auto slow_edge = std::find_if(cold_.rbegin(), cold_.rend(),
+        [&](const ColdPath &edge) { return edge.label == fallback; });
+    const auto reason = site_reason(*slow_edge, address);
+    const bool excluded = reason != SiteReason::eligible;
+    ++counts_.memory_sites;
+    ++counts_.sites[static_cast<unsigned>(reason)];
+    counts_.needs_s += slow_edge->direct_slow || has_crossing;
+    counts_.crossing_paths += has_crossing;
+    counts_.crossing_tests += tag_checks_crossing;
+    counts_.fold_sites += fold;
+    slow_edge->memory_site = true;
+    slow_edge->unconverted_site |= excluded;
+    unconverted_refill_[access == Access::write] |= excluded;
+  }
   const unsigned page_offset = access == Access::write ? 16U : 0U;
   const auto slow = emitter_.make_label();
   const auto complete = emitter_.make_label();
@@ -101,7 +120,7 @@ void A32Compiler::emit_translate(unsigned address, Access access,
       .crossing = crossing_target,
       .fold = fold,
   });
-  if (crossing && bytes > 1 && aligned < bytes)
+  if (has_crossing)
     crossing_cold_.push_back({
         .label = *crossing,
         .continuation = complete,
@@ -198,10 +217,29 @@ void A32Compiler::emit_translation_cold(const TranslationColdPath &path) {
   emitter_.branch(path.continuation);
 }
 
+SiteReason A32Compiler::site_reason(const ColdPath &slow,
+                                    unsigned address) const noexcept {
+  if (!kept_gprs_)
+    return SiteReason::not_kept;
+  if (gpr_host_first_ != 0 || slow.scratch_window)
+    return SiteReason::scratch_window;
+  if (slow.dirty_vectors != 0)
+    return SiteReason::dirty_vector;
+  if (slow.pending_count != 0)
+    return SiteReason::pending_shadow;
+  if (address != 8)
+    return SiteReason::address;
+  if (!prospective_head_)
+    return SiteReason::no_head;
+  return slow.kind == ColdPath::Kind::slow ? SiteReason::eligible
+                                          : SiteReason::other_slow;
+}
+
 #if UML_JIT_MEASUREMENT
 void A32Compiler::count_traffic(std::size_t field, unsigned amount) {
   if (!count_link_transitions_ || probing_)
     return;
+  counts_.traffic_words += 3;
   field += sizeof(JitChainState);
   emitter_.load_x(10, 19, field);
   emitter_.add_immediate(10, 10, amount);
@@ -213,6 +251,8 @@ void A32Compiler::emit_alignment_check(unsigned address, unsigned alignment,
                                        Arm64Emitter::Label slow) {
   if (alignment <= 1U)
     return;
+  if (!probing_ && !cold_.empty() && cold_.back().label == slow)
+    cold_.back().direct_slow = true;
   emitter_.ubfm(0, address, 0,
                 static_cast<unsigned>(std::countr_zero(alignment) - 1U));
   emitter_.compare_zero(slow, 0, true, true);

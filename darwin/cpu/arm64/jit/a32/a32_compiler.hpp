@@ -33,12 +33,55 @@ struct Request final {
   bool single{};
 };
 
+enum class SiteReason : std::uint8_t {
+  eligible,
+  not_kept,
+  scratch_window,
+  dirty_vector,
+  pending_shadow,
+  address,
+  no_head,
+  other_slow,
+  count,
+};
+
+struct EmissionCounts final {
+  std::array<unsigned, static_cast<unsigned>(SiteReason::count)> sites{};
+  unsigned memory_sites{};
+  unsigned needs_s{};
+  unsigned crossing_paths{};
+  unsigned crossing_tests{};
+  unsigned fold_sites{};
+  unsigned slow_eligible{};
+  unsigned slow_excluded{};
+  unsigned all_convert{};
+  unsigned last_refill_read{};
+  unsigned last_refill_write{};
+  unsigned last_slow{};
+  unsigned bulk_tail{};
+  unsigned exits_with_record{};
+  unsigned exits_without_record{};
+  unsigned first_fallbacks{};
+  unsigned noncanonical_targets{};
+  unsigned kept_entry{};
+  unsigned pool_padding_words{};
+  unsigned traffic_words{};
+  // Bucket 0 is zero, bucket n covers [2^(n-1), 2^n).
+  unsigned relocation_bucket{};
+};
+
 struct Result final {
   JitCompiler::Result translation;
   /* The guest units the translation consumed: words for A32, halfwords for
    * T32 (aarch32::isa_unit_bytes of the key's ISA). The translation's
    * guest_instructions counts instructions. */
   std::size_t guest_units{};
+  EmissionCounts counts{};
+  std::uint64_t decode_ticks{};
+  std::uint64_t probe_ticks{};
+  unsigned probe_compiles{};
+  std::uint64_t emit_ticks{};
+  std::uint64_t finish_ticks{};
 };
 
 /* The AArch32 compiler of the JIT: a block of A32 or T32
@@ -65,6 +108,8 @@ public:
 
   [[nodiscard]] Result compile(const Request &request);
   using JitCompilerFamilies::count_link_transitions;
+  void count_prospective_head(bool present) noexcept { prospective_head_ = present; }
+  void measure_phases(bool enabled) noexcept { measure_phases_ = enabled; }
 
 private:
   using Instruction = aarch32::Instruction;
@@ -120,6 +165,10 @@ private:
      * of the slot of Q n and the slot of the shadow. */
     std::array<std::uint8_t, 12> pending{};
     std::uint8_t pending_count{};
+    bool scratch_window{};
+    bool memory_site{};
+    bool direct_slow{};
+    bool unconverted_site{};
     std::uint64_t target{};
     /* A rollback that a predecessor's registers survive (a fused run that
      * may be linked to): the hosts that hold the registers the run
@@ -600,7 +649,15 @@ private:
   [[nodiscard]] std::uint32_t link_value() const noexcept;
   [[nodiscard]] bool barrier_option_is_store() const noexcept;
 
+  [[nodiscard]] SiteReason site_reason(const ColdPath &slow,
+                                       unsigned address) const noexcept;
+
   // Per-block state.
+  EmissionCounts counts_{};
+  std::array<bool, 2> unconverted_refill_{};
+  bool unconverted_slow_{};
+  bool prospective_head_{};
+  [[maybe_unused]] bool measure_phases_{};
   CompileArena *arena_{};
   Arm64Emitter emitter_;
   ArenaVector<Decoded> block_;

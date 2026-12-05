@@ -152,7 +152,7 @@ JitExecutor::Implementation::Implementation(
 #endif
   register_jit_store_participant(store_participant_);
 #if UML_JIT_MEASUREMENT
-  register_jit_measurement(&measurement_, v2_);
+  register_jit_measurement(&measurement_, v2_, measurement_options_.tick_ms);
 #endif
 }
 

@@ -375,6 +375,14 @@ The final measurement reports A64 v2 entries, legacy handovers and
 patch-table insertion refusals for each SVCR mode. A refusal is counted even
 when a recycle lets the retry succeed.
 
+A `JITTIME` line reports the A32 and v2 compile and publication times in
+nanoseconds alongside the host uptime, wall time and process CPU time.
+`UML_JIT_MEASUREMENT_TICK_MS` sets its interval from 10 to 10000 ms, with
+the `JITMEAS` schedule as the default.
+`UML_JIT_MEASUREMENT_TRAFFIC=0` disables A32's generated traffic increments.
+`UML_JIT_MEASUREMENT_PHASES=1` adds nested emission, finish, copy and
+instruction-cache invalidation timings.
+
 ## Build and test
 
 ```sh

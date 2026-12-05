@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "a32_compiler.hpp"
-#include "cpu/arm64/jit/jit_a32_frame.hpp"
-
 #include "a32_encoders.hpp"
 #include "a32_operations.hpp"
-
+#include "cpu/arm64/jit/jit_a32_frame.hpp"
+#include "cpu/arm64/jit/jit_measurement.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cstring>
 
 namespace uml::cpu::arm64::jit::a32 {
@@ -131,6 +131,9 @@ void A32Compiler::decode_block(const Request &request) {
 }
 
 Result A32Compiler::compile(const Request &request) {
+  counts_ = {};
+  unconverted_refill_ = {};
+  unconverted_slow_ = false;
   begin_link_observation();
   key_ = request.key;
   thumb_ = aarch32::key_is_thumb(key_);
@@ -144,8 +147,14 @@ Result A32Compiler::compile(const Request &request) {
   slow_tail_.reset();
   refill_tail_ = {};
   bulk_flush_label_.reset();
-  decode_block(request);
   Result result;
+#if UML_JIT_MEASUREMENT
+  const auto decode_start = JitRequestClock::begin_nested();
+#endif
+  decode_block(request);
+#if UML_JIT_MEASUREMENT
+  JitRequestClock::end_nested(result.decode_ticks, decode_start);
+#endif
   if (block_.empty())
     return result;
   looping_ = false;
@@ -156,7 +165,18 @@ Result A32Compiler::compile(const Request &request) {
     {
       A32Compiler probe{nullptr, nullptr, false, nullptr, arena_};
       probe.probing_ = true;
+#if UML_JIT_MEASUREMENT
+      probe.measure_phases(measure_phases_);
+      const auto probe_start = JitRequestClock::begin_nested();
+      const auto probed = probe.compile(request);
+      JitRequestClock::end_nested(result.probe_ticks, probe_start);
+      result.decode_ticks += probed.decode_ticks;
+      result.emit_ticks += probed.emit_ticks;
+      result.finish_ticks += probed.finish_ticks;
+      ++result.probe_compiles;
+#else
       (void)probe.compile(request);
+#endif
       if (probe.plan_.valid) {
         plan_ = probe.plan_;
         looping_ = true;
@@ -171,11 +191,22 @@ Result A32Compiler::compile(const Request &request) {
   if (kept_gprs_)
     load_kept_gprs();
   const auto internal_entry_word = emitter_.size();
+#if UML_JIT_MEASUREMENT
+  const auto emit_start = measure_phases_ ? jit_measurement_ticks() : 0;
+#endif
   emit_block();
   const auto instructions = count_;
   const auto hot_words = emitter_.size();
   emit_cold_paths();
+#if UML_JIT_MEASUREMENT
+  const auto finish_start = measure_phases_ ? jit_measurement_ticks() : 0;
+  result.emit_ticks += finish_start - emit_start;
+#endif
   const auto words = emitter_.finish();
+#if UML_JIT_MEASUREMENT
+  if (measure_phases_)
+    JitRequestClock::end_nested(result.finish_ticks, finish_start);
+#endif
   auto &translation = result.translation;
   translation.words = words;
   translation.executable_words = emitter_.executable_words();
@@ -193,6 +224,24 @@ Result A32Compiler::compile(const Request &request) {
   translation.native_fp = native_fp_;
   translation.guest_illegal = guest_illegal_;
   result.guest_units = units_consumed_;
+  if (!probing_) {
+    counts_.all_convert = !unconverted_refill_[0] && !unconverted_refill_[1] &&
+                          counts_.slow_excluded == 0;
+    counts_.last_refill_read = refill_tail_[0] && !unconverted_refill_[0];
+    counts_.last_refill_write = refill_tail_[1] && !unconverted_refill_[1];
+    counts_.last_slow = slow_tail_ && !unconverted_slow_;
+    counts_.bulk_tail = bulk_flush_label_.has_value();
+    counts_.exits_with_record = exits_with_record_;
+    counts_.exits_without_record = exits_without_record_;
+    counts_.first_fallbacks = first_fallbacks_;
+    counts_.kept_entry = kept_gprs_;
+    counts_.pool_padding_words = emitter_.pool_padding_words();
+    counts_.traffic_words += link_traffic_words_;
+    counts_.relocation_bucket = std::bit_width(
+        translation.relocations.size() + counts_.sites[0] +
+        counts_.slow_eligible + counts_.exits_with_record);
+    result.counts = counts_;
+  }
   return result;
 }
 
@@ -597,6 +646,8 @@ void A32Compiler::exit_direct(std::uint64_t target_key, std::uint8_t it,
     exit_continue_at(target_key, it, count);
     return;
   }
+  if (!probing_)
+    counts_.noncanonical_targets += !aarch32::key_is_canonical(target_key);
   emit_linked_exit(target_key, count);
 }
 
@@ -631,6 +682,7 @@ Arm64Emitter::Label A32Compiler::cold_exit(ColdPath::Kind kind) {
                    .dirty_gprs = dirty_gpr_mask(),
                    .dirty_vectors = dirty_vector_mask(),
                    .flags = snapshot_flags()});
+  cold_.back().scratch_window = gpr_host_first_ != 0;
   snapshot_d_shadows(cold_.back());
   return label;
 }
