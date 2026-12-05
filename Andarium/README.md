@@ -471,8 +471,8 @@ authorized via `android_adb_public_key`.
   (`PortForwardingSource`); without it Settings has no entry. `LiveRuntime`
   supplies `LivePortForwarding` over runtime API 63, which keeps the runtime's
   list the guest's forwards. The Simulator preview and Debug tests play
-  `ScriptedPortForwarding` instead. UDP replies to other devices need Local
-  Network.
+  `ScriptedPortForwarding` instead. Forwards, TCP and UDP, need no Local
+  Network permission.
 - **Privacy.** Required-reason APIs added by these operations are DiskSpace
   (`E174.1`) and FileTimestamp (`3B52.1` on import, `C617.1` on export).
 
