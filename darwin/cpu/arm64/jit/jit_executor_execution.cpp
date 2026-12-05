@@ -137,8 +137,7 @@ template <bool Aot>
         pending_source.has_value();
 #endif
 #if UML_JIT_MEASUREMENT
-    /* The one instruction this path runs is v2's when it ran as a unit of
-     * its own, and the legacy backend's otherwise. */
+    /* Only an entered v2 unit contributes to the v2 step or trap counts. */
     const auto v2_before = measurement_.v2_dispatches;
     auto &mode_counts = measurement_.a64_mode[guest_sme_mode(cpu)];
     const auto stepped = run_floating_exception_mode(cpu, memory, executed);
@@ -207,34 +206,69 @@ template <bool Aot>
 }
 #endif
 
-template <bool V2>
-[[nodiscard]] Event JitExecutor::Implementation::run_translated_block_of(
+[[nodiscard]] Event JitExecutor::Implementation::run_v2_translated_block(
+    CpuState &cpu, StaticGuestMemory &memory, unsigned long generation,
+    std::uint64_t code_changes, std::uint64_t block_key,
+    const ThreadCells &cells, bool one_block, std::size_t &executed) {
+  v2_prepare_dispatch(generation, code_changes);
+  if (auto *block = find(generation, code_changes, block_key, memory)) {
+    if (!block->v2) [[unlikely]]
+      return Event::fatal;
+    if (!v2_unit_dead(*block))
+      return run_v2_block(cpu, memory, cells, *block, generation, code_changes,
+                          block_key, one_block, executed);
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+    ++cache_validation_diagnostics_.v2_retired_lookups;
+#endif
+    *block = {};
+  }
+
+  /* Speculative fetches after the first word can fail without touching the
+   * valid prefix. v2 units extend past conditional branches. */
+  std::array<std::uint32_t, maximum_block_instructions> instructions{};
+  const auto count = fetch_block_words<true>(
+      cpu.pc, instructions,
+      [&](std::uint64_t address, std::uint32_t &word) {
+        std::array<std::byte, sizeof(std::uint32_t)> encoded{};
+        if (!memory.fetch(address, encoded))
+          return false;
+        std::memcpy(&word, encoded.data(), encoded.size());
+        return true;
+      });
+  if (count == 0) {
+    record_fetch_fault(memory);
+    return Event::memory_fault;
+  }
+  const auto fetched = std::span{instructions}.first(count);
+#if UML_JIT_MEASUREMENT
+  V2RequestParts parts{};
+  V2RequestWork work{};
+  const auto compile_start = jit_measurement_ticks();
+#endif
+  const auto placement = compile_v2_block(generation, code_changes, block_key,
+                                          cpu.pc, fetched
+#if UML_JIT_MEASUREMENT
+                                          , &parts, &work
+#endif
+                                          );
+#if UML_JIT_MEASUREMENT
+  work.declined = placement.block == nullptr;
+  measurement_.publish_v2_request(jit_measurement_ticks() - compile_start,
+                                  parts, work);
+#endif
+  if (placement.block != nullptr)
+    return run_v2_block(cpu, memory, cells, *placement.block, generation,
+                        code_changes, block_key, one_block, executed);
+  return recover_v2_block(placement.status, cpu, memory, generation, cells,
+                          translation_key_mode(block_key), executed);
+}
+
+[[nodiscard]] Event JitExecutor::Implementation::run_legacy_translated_block(
     CpuState &cpu, StaticGuestMemory &memory, unsigned long generation,
     std::uint64_t code_changes, std::uint64_t block_key,
     std::optional<std::uint64_t> pending_source, const ThreadCells &cells,
     bool one_block, std::size_t &executed) {
-  if constexpr (V2)
-    v2_prepare_dispatch(generation, code_changes);
   auto *block = find(generation, code_changes, block_key, memory);
-  if constexpr (V2) {
-    /* A unit a change to guest code retired is never entered again: its
-     * block is recompiled. */
-    if (block != nullptr && block->v2 && v2_unit_dead(*block)) {
-#if UML_JIT_RUNTIME_DIAGNOSTICS
-      ++cache_validation_diagnostics_.v2_retired_lookups;
-#endif
-      *block = {};
-      block = nullptr;
-    }
-    if (block != nullptr && block->v2)
-      return run_v2_block(cpu, memory, cells, *block, generation, code_changes,
-                          block_key, one_block, executed);
-#if UML_JIT_RUNTIME_DIAGNOSTICS
-    /* A legacy block that an earlier handoff left in the cache. */
-    if (block != nullptr)
-      ++cache_validation_diagnostics_.v2_handoffs_cached;
-#endif
-  }
 #if UML_JIT_MEASUREMENT
   auto &mode_counts =
       measurement_.a64_mode[translation_key_mode(block_key) & svcr_mask];
@@ -245,11 +279,7 @@ template <bool V2>
     const auto mode = guest_translation_mode(cpu);
     const auto key = translation_key(cpu.pc, mode);
     std::array<std::uint32_t, maximum_block_instructions> instructions{};
-    /* The span ends at the first block end; a lock sequence's is read on to
-     * its store-exclusive (exclusive_run_span). A speculative fetch failure
-     * leaves the ordinary prefix intact. */
-    /* A v2 unit is a superblock: it goes on past a conditional branch. */
-    const auto count = fetch_block_words<V2>(
+    const auto count = fetch_block_words<false>(
         cpu.pc, instructions,
         [&](std::uint64_t address, std::uint32_t &word) {
           std::array<std::byte, sizeof(std::uint32_t)> encoded{};
@@ -263,36 +293,6 @@ template <bool V2>
       return Event::memory_fault;
     }
     const auto fetched = std::span{instructions}.first(count);
-    /* A v2 executor lowers what v2 does, and the legacy backend the rest. */
-    if constexpr (V2) {
-#if UML_JIT_MEASUREMENT
-      V2RequestParts parts{};
-      V2RequestWork work{};
-      const auto compile_start = jit_measurement_ticks();
-#endif
-      const auto placement = compile_v2_block(generation, code_changes, key,
-                                              cpu.pc, fetched
-#if UML_JIT_MEASUREMENT
-                                              , &parts, &work
-#endif
-                                              );
-#if UML_JIT_MEASUREMENT
-      work.declined = placement.block == nullptr;
-      measurement_.publish_v2_request(jit_measurement_ticks() - compile_start,
-                                      parts, work);
-#endif
-      if (placement.block != nullptr)
-        return run_v2_block(cpu, memory, cells, *placement.block, generation,
-                            code_changes, block_key, one_block, executed);
-      if (placement.retry_single) {
-        if (const auto single = run_v2_single(cpu, fetched.front(), mode,
-                                              false, executed))
-          return *single;
-#if UML_JIT_RUNTIME_DIAGNOSTICS
-        ++cache_validation_diagnostics_.v2_handoffs_refused;
-#endif
-      }
-    }
 #if UML_JIT_MEASUREMENT
     ++mode_counts.legacy;
     /* The legacy compile's own time, charged before anything runs. */
@@ -302,10 +302,8 @@ template <bool V2>
                                           legacy_start);
     };
 #endif
-    const auto direct = geometry_.linkless()
-                            ? nullptr : &Implementation::resolve_block_link;
-    const auto indirect = geometry_.linkless()
-                              ? nullptr : &Implementation::resolve_indirect_link;
+    const auto direct = &Implementation::resolve_block_link;
+    const auto indirect = &Implementation::resolve_indirect_link;
     compile_arena_.reset();
     JitCompiler compiler{this, direct, false, indirect, &compile_arena_};
     compiler.set_translation_mode(mode);
@@ -350,19 +348,14 @@ template <bool V2>
 #endif
         return run_single_instruction(cpu, instructions[0], executed);
       }
-      /* Link records are keyed by address-space generation and leave only
-       * with the whole cache, so exited address spaces keep theirs. In an
-       * executor of the second backend, whose geometry sizes the tables for
-       * it, a block whose links they cannot take is stored and runs
-       * unlinked; in the legacy backend alone a site refused by a table
-       * that holds records recycles the cache, as a full arena or
-       * direct-link table does. */
+      /* Links leave with the cache. A full table recycles it so the next
+       * placements can get records, as they do after a full arena. */
       jit::detail::ExecutableArena::StoredBlock stored{.links_exhausted = true};
-      if (v2_ || compiled.indirect_link_refusals == 0 ||
+      if (compiled.indirect_link_refusals == 0 ||
           indirect_links_.size() == 0)
         stored = arena_.store_block(
             key, compiled.words,
-            compiled.relocations, {}, links_, empty_link_, generation, v2_);
+            compiled.relocations, {}, links_, empty_link_, generation, false);
       if (stored) {
         block = install_compilation(compiled, stored);
       } else {
@@ -414,7 +407,7 @@ template <bool V2>
         stored = arena_.store_block(
             key, retry_compiled.words,
             retry_compiled.relocations, {}, links_, empty_link_,
-            generation, v2_);
+            generation, false);
         if (!stored) {
 #if UML_JIT_MEASUREMENT
           charge_legacy_compile();
@@ -428,8 +421,7 @@ template <bool V2>
     charge_legacy_compile();
 #endif
   }
-  /* The legacy backend's linked indirect exits probe the executor's table
-   * on a site miss. Allocate it for those exits even after running v2. */
+  /* The legacy backend's linked indirect exits probe this table. */
   if (!geometry_.linkless() && indirect_targets_ == nullptr) [[unlikely]]
     indirect_targets_ = std::make_unique<JitIndirectTarget[]>(
         jit_indirect_target_count);
@@ -601,16 +593,9 @@ void JitExecutor::Implementation::clear_tracked_store_cache() noexcept {
   if (!fetch_instruction(memory, cpu.pc, instruction))
     return Event::memory_fault;
 
-  /* An instruction that v2 does not run as a unit of its own is counted as
-   * the legacy backend's, by the reason the cold path ran it. */
-  const auto handed_off = [&] {
+  const auto count_legacy = [&] {
 #if UML_JIT_MEASUREMENT
     ++measurement_.a64_mode[guest_sme_mode(cpu)].legacy;
-#endif
-#if UML_JIT_RUNTIME_DIAGNOSTICS
-    if (v2_)
-      ++(single_step_ ? cache_validation_diagnostics_.v2_handoffs_step
-                      : cache_validation_diagnostics_.v2_handoffs_trap);
 #endif
   };
   /* The transaction below runs on a copy of CpuState, which would alias
@@ -619,10 +604,10 @@ void JitExecutor::Implementation::clear_tracked_store_cache() noexcept {
   if ((cpu.svcr & svcr_sm) != 0U ||
       !arm64::detail::needs_floating_exception_transaction(guest_fpcr,
                                                            instruction)) {
-    if (const auto event = run_v2_single(
-            cpu, instruction, guest_translation_mode(cpu), false, executed))
-      return *event;
-    handed_off();
+    if (v2_)
+      return run_v2_single(cpu, instruction, guest_translation_mode(cpu),
+                           false, executed);
+    count_legacy();
     return run_single_instruction(cpu, instruction, executed);
   }
 
@@ -640,14 +625,11 @@ void JitExecutor::Implementation::clear_tracked_store_cache() noexcept {
   isolated.gadget_fp_active = false;
   isolated.gadget_indirect_miss = nullptr;
   Event event{};
-  bool unit_ran = false;
-  if (const auto unit = run_v2_single(
-          isolated, instruction, guest_translation_mode(cpu), true,
-          executed)) {
-    event = *unit;
-    unit_ran = true;
+  if (v2_) {
+    event = run_v2_single(isolated, instruction, guest_translation_mode(cpu),
+                          true, executed);
   } else {
-    handed_off();
+    count_legacy();
     const auto translation =
         translate_single_instruction(cpu.pc, instruction, false,
                                      guest_translation_mode(cpu));
@@ -681,10 +663,8 @@ void JitExecutor::Implementation::clear_tracked_store_cache() noexcept {
   cpu = isolated;
   reconcile_reservation(cpu, executed);
 #if UML_JIT_RUNTIME_DIAGNOSTICS
-  if (unit_ran)
+  if (v2_)
     cache_validation_diagnostics_.v2_retired += executed;
-#else
-  (void)unit_ran;
 #endif
   return event;
 }

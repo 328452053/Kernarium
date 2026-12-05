@@ -5,11 +5,11 @@
  * - an executor of the second A64 backend (v2), whose tables the geometry
  *   divides because its legacy blocks leave unlinked when they are full,
  *   stores the block with the records that fit and runs it through the
- *   dispatcher where they do not, in the legacy A64 entry, the A32 and the
- *   T32 entries alike. No record is made later: records go only with the
+ *   dispatcher where they do not, in the A32 and T32 entries. No record is made later: records go only with the
  *   cache, which a full arena recycles. The table's full state never
  *   recycles the cache, the direct table's and the indirect one's, nor does
  *   the block that asks for the most records a block can;
+ * - the native v2 A64 entry recovers using its own table and arena;
  * - an executor of the legacy backend alone recycles the whole cache and
  *   counts the reset as the table's, whichever entry ran into it;
  * - a full arena recycles the cache, whatever the tables hold.
@@ -37,6 +37,7 @@
 #include <numeric>
 #include <optional>
 #include <span>
+#include <string_view>
 #include <vector>
 
 using namespace uml::emulator::tests;
@@ -240,16 +241,12 @@ private:
 	std::optional<std::size_t> indirect_links = std::nullopt,
 	std::size_t arena = 0)
 {
-	/* The A64 chains exercise the legacy linker with v2 still selected.
-	 * Give the v2 builder too few words for an entry charge so it hands
-	 * off the block before placement. AArch32 uses the legacy compiler. */
 	return JitExecutor{
 		JitExecutorOptions{.jit_backend = backend},
 		JitExecutorDiagnosticsOptions{
 			.code_arena_size = arena,
 			.direct_link_capacity = direct_links,
 			.indirect_link_capacity = indirect_links,
-			.v2_builder_words = 1U,
 		}};
 }
 
@@ -411,9 +408,6 @@ void a_full_link_table_stores_blocks_unlinked(Isa isa, unsigned long generation)
 	require(cold.direct_link_refusals == blocks - capacity,
 		"the exits without a record were not counted");
 	require(cold.direct_link_table_high_water == capacity);
-	if (isa == Isa::a64)
-		require(cold.v2_units == 0 && cold.v2_handoffs_refused >= 1,
-			"the A64 blocks were not the legacy backend's");
 	for (unsigned round = 0; round < 3; ++round) {
 		const auto pass = run_pass(executor, memory, chain);
 		require(pass.entries == entries_with(chain, capacity),
@@ -651,6 +645,87 @@ void single_steps_run_with_a_full_link_table(Isa isa, unsigned long generation)
 	std::printf("%s single steps run with a full link table\n", name(isa));
 }
 
+/* The A64 variants exercise the native v2 capacities. The AArch32
+ * variants above continue to use the shared legacy link tables. */
+void a64_capacity_row(std::string_view row, unsigned long generation)
+{
+	const bool small_arena = row == "arena" || row == "recycled";
+	constexpr std::size_t page_blocks = DARWIN_UML_GUEST_PAGE_SIZE / stride;
+	const auto count = small_arena ? 400U :
+		row == "unmap" ? page_blocks + 12U : blocks;
+	const auto flavor = row == "indirect" || row == "indirect-direct"
+				    ? Flavor::indirect : Flavor::direct;
+	Chain chain{generation, Isa::a64, flavor, count};
+	JitExecutorDiagnosticsOptions options;
+	if (small_arena)
+		options.code_arena_size = 16U * 1024U;
+	else
+		options.v2_unit_capacity = 8;
+	if (row == "table")
+		options.v2_edge_capacity = 3;
+	JitExecutor executor{JitExecutorOptions{.jit_backend = JitBackend::v2},
+			     options};
+	StaticGuestMemory memory;
+	const auto check_pass = [&](const Pass &pass) {
+		require(pass.event == EngineEvent::system_call);
+		std::size_t instructions = 0;
+		for (std::size_t index = 0; index < count; ++index)
+			instructions += chain.retired(index);
+		require(std::accumulate(pass.entries.begin(), pass.entries.end(),
+					std::size_t{0}) == instructions,
+			"the A64 chain miscounted retirement under capacity pressure");
+		require(pass.pc == code_base + (count - 1U) * stride + 12U);
+	};
+	check_pass(run_pass(executor, memory, chain));
+	const auto cold = executor.cache_validation_diagnostics();
+	require(cold.v2_units >= count && cold.v2_handoffs_refused == 0);
+	require(small_arena ? cold.arena_resets > 0
+			    : cold.v2_unit_pool_resets + cold.v2_edge_pool_resets > 0,
+		"the A64 capacity row never filled its chosen resource");
+
+	if (row == "table")
+		require(cold.v2_edge_pool_resets > 0, "the A64 edge cap never bit");
+
+	if (row == "unmap") {
+		require(darwin_uml_static_vm_unmap_generation(generation,
+			reinterpret_cast<void *>(code_base + DARWIN_UML_GUEST_PAGE_SIZE),
+			DARWIN_UML_GUEST_PAGE_SIZE) == 0);
+		auto cpu = chain.task();
+		const Execution execution{executor, chain, cpu};
+		EngineEvent event{};
+		std::size_t retired = 0;
+		for (std::size_t entry = 0; entry < count; ++entry) {
+			retired += enter(executor, memory, chain, cpu, event);
+			if (event != EngineEvent::continued)
+				break;
+		}
+		require(event == EngineEvent::memory_fault &&
+			retired == 3U * page_blocks &&
+			cpu.pc == code_base + DARWIN_UML_GUEST_PAGE_SIZE &&
+			executor.fault_address() == cpu.pc,
+			"the A64 chain executed stale code from the unmapped page");
+		return;
+	}
+	if (row == "step") {
+		executor.set_single_step(true);
+		const auto stepped = run_pass(executor, memory, chain);
+		check_pass(stepped);
+		require(stepped.entries ==
+				std::vector<std::size_t>(3U * count, 1),
+			"an A64 step retired other than one word");
+		executor.set_single_step(false);
+	} else if (row == "rewrite") {
+		chain.write_block(3, 5);
+		chain.write_block(12, 7);
+		check_pass(run_pass(executor, memory, chain, count + 4 + 6));
+		return;
+	}
+	check_pass(run_pass(executor, memory, chain));
+	if (row == "recycled")
+		require(executor.cache_validation_diagnostics().v2_links_made >
+			cold.v2_links_made, "the recycled A64 cache did not link again");
+}
+
 /* Fused exclusive runs with their predecessors and successors linked or not:
  * every run counts once whatever the table held when it was stored. */
 void exclusive_runs_run_beside_unlinked_blocks(unsigned long generation,
@@ -777,6 +852,13 @@ int main(int argc, char **argv)
 			for (const auto flavor : {Flavor::direct, Flavor::indirect})
 				a_legacy_executor_counts_the_resets_its_tables_cause(
 					isa, flavor, next());
+		if (isa == Isa::a64) {
+			for (const char *row : {"table", "indirect", "indirect-direct",
+						"arena", "recycled", "rewrite", "unmap", "step"})
+				if (selected(row))
+					a64_capacity_row(row, next());
+			continue;
+		}
 		if (selected("table"))
 			a_full_link_table_stores_blocks_unlinked(isa, next());
 		if (selected("indirect"))

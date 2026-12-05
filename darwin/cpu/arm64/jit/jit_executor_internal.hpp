@@ -334,10 +334,26 @@ private:
    * a dispatch enters at the unit, and the
    * AOT step (`one_block`) past its charge. compile_v2_block keeps its
    * unit's few KiB out of the frame of the dispatch path. */
+  struct ThreadCells;
+  enum class V2Status : std::uint8_t {
+    ready,
+    decoder_miss,
+    fetch_fault,
+    builder_full,
+    lowering_failed,
+    placement_full,
+    placement_failed,
+    metadata_failed,
+  };
   struct V2Placement final {
     CompiledBlock *block{};
-    bool retry_single{};
+    V2Status status{V2Status::ready};
   };
+  [[nodiscard]] Event recover_v2_block(
+      V2Status status, CpuState &cpu, StaticGuestMemory &memory,
+      unsigned long generation, const ThreadCells &cells, std::uint8_t mode,
+      std::size_t &executed);
+  void note_v2_status(V2Status status) noexcept;
   [[nodiscard, gnu::noinline]] V2Placement compile_v2_block(
       unsigned long generation, std::uint64_t changes, std::uint64_t key,
       std::uint64_t pc, std::span<const std::uint32_t> fetched
@@ -345,7 +361,6 @@ private:
       , V2RequestParts *parts, V2RequestWork *work
 #endif
       );
-  struct ThreadCells;
   [[nodiscard]] Event run_v2_block(CpuState &cpu, StaticGuestMemory &memory,
                                    const ThreadCells &cells,
                                    CompiledBlock &block,
@@ -388,10 +403,9 @@ private:
    * that holds SIMD or FP words, and tells the trampoline whether to load
    * them. */
   void prepare_v2_fp_state(CpuState &cpu, const CompiledBlock &block);
-  /* The two ways a v2 block runs: the unit itself, and the legacy backend's
-   * tracked variant of its words (run_v2_block publishes the block's stores
-   * as the legacy path does, and a reservation held by any vCPU tracks them).
-   * A unit entered `tracked` has no store and enters no unit that has one
+  /* run_v2_block holds store publication for store-capable chains. A
+   * reservation selects a separately lowered tracked unit when needed.
+   * A plain unit entered with the `tracked` budget has no store and enters no unit that has one
    * (v2::tracked_dispatch_budget). `reconcile` is false for a
    * floating-point transaction's copy of the state, whose reservation and
    * retirement are the real state's: its caller reconciles the one and
@@ -412,9 +426,9 @@ private:
   /* The instruction at the PC as a unit of its own, placed in the
    * single-instruction arena and described by `block` (a transient block no
    * cache holds): unlinked, or tracked when `tracked` (its stores recorded).
-   * False when v2 has no such unit: the word is not one it lowers, the unit
-   * holds more than one memory site, or it does not fit. */
-  [[nodiscard]] bool place_v2_single(const CpuState &cpu,
+   * A decoder miss emits an illegal exit. Other outcomes describe failures
+   * to build or place the unit. */
+  [[nodiscard]] V2Status place_v2_single(const CpuState &cpu,
                                      std::uint32_t instruction,
                                      std::uint8_t mode, bool tracked,
                                      CompiledBlock &block);
@@ -424,15 +438,15 @@ private:
    * `cpu` is the isolated copy of a floating-point transaction: the unit has
    * no memory access, the guest's FP environment is restored to the host
    * after it whatever it ended with, and the reservation is the caller's.
-   * Empty when v2 declines it, with nothing run: the guest is in an SME
-   * mode, or place_v2_single has no unit, or the unit's stores cannot be
-   * tracked as the reservation held needs; the legacy translation runs it
-   * then. */
-  [[nodiscard]] std::optional<Event> run_v2_single(CpuState &cpu,
+   * A build, placement or metadata failure returns fatal at this boundary
+   * with nothing retired. */
+  [[nodiscard]] Event run_v2_single(CpuState &cpu,
                                                    std::uint32_t instruction,
                                                    std::uint8_t mode,
                                                    bool transaction,
                                                    std::size_t &executed);
+  [[nodiscard]] Event enter_v2_single(CpuState &cpu, CompiledBlock &block,
+                                      bool transaction, std::size_t &executed);
   [[nodiscard]] Event enter_v2_tracked(CpuState &cpu, CompiledBlock &block,
                                        JitFunction tracked,
                                        std::size_t &executed);
@@ -559,30 +573,26 @@ private:
       std::optional<std::uint64_t> pending_source, const ThreadCells &cells,
       bool one_block, std::size_t &executed) {
 #if UML_JIT_MEASUREMENT
-    /* A run that entered a v2 unit counted a v2 dispatch. */
-    const auto v2_before = measurement_.v2_dispatches;
     const auto event =
 #else
     return
 #endif
-        v2_ ? run_translated_block_of<true>(
+        v2_ ? run_v2_translated_block(
                   cpu, memory, generation, code_changes, block_key,
-                  pending_source, cells, one_block, executed)
-            : run_translated_block_of<false>(
+                  cells, one_block, executed)
+            : run_legacy_translated_block(
                   cpu, memory, generation, code_changes, block_key,
                   pending_source, cells, one_block, executed);
 #if UML_JIT_MEASUREMENT
-    const bool ran_v2 = measurement_.v2_dispatches != v2_before;
-    (ran_v2 ? measurement_.retired_v2 : measurement_.retired_legacy) += executed;
-    measurement_.legacy_dispatches += v2_ && !ran_v2;
+    (v2_ ? measurement_.retired_v2 : measurement_.retired_legacy) += executed;
     return event;
 #endif
   }
-  /* The body of run_translated_block for an executor of one backend: the
-   * legacy instantiation holds no v2 code, so that the legacy cache hit
-   * costs the choice of instantiation and nothing in its own path. */
-  template <bool V2>
-  [[nodiscard, gnu::noinline]] Event run_translated_block_of(
+  [[nodiscard, gnu::noinline]] Event run_v2_translated_block(
+      CpuState &cpu, StaticGuestMemory &memory, unsigned long generation,
+      std::uint64_t code_changes, std::uint64_t block_key,
+      const ThreadCells &cells, bool one_block, std::size_t &executed);
+  [[nodiscard, gnu::noinline]] Event run_legacy_translated_block(
       CpuState &cpu, StaticGuestMemory &memory, unsigned long generation,
       std::uint64_t code_changes, std::uint64_t block_key,
       std::optional<std::uint64_t> pending_source, const ThreadCells &cells,
@@ -632,6 +642,10 @@ private:
   void *v2_before_history_read_context_{};
   void (*v2_on_refill_)(void *){};
   void *v2_on_refill_context_{};
+  void (*v2_before_recovery_)(void *){};
+  void *v2_before_recovery_context_{};
+  void (*v2_after_recovery_placement_)(void *, void *, std::uint64_t, bool){};
+  void *v2_after_recovery_placement_context_{};
 #endif
   PendingIndirect pending_indirect_{};
   bool preempted_{};
@@ -639,6 +653,7 @@ private:
 #if UML_JIT_RUNTIME_DIAGNOSTICS
   bool reuse_validated_stale_blocks_{};
   bool v2_refuse_first_insert_{};
+  JitExecutorDiagnosticsOptions::V2CompileFailure v2_compile_failure_{};
 #endif
   bool link_sequence_initialized_{};
   ::uml::cpu::HostCapabilities host_capabilities_;

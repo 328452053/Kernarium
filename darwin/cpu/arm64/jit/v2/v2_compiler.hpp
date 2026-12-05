@@ -42,6 +42,11 @@ namespace uml::cpu::arm64::jit::v2 {
 /* Whether `word` is B.cond, CBZ, CBNZ, TBZ or TBNZ. */
 [[nodiscard]] bool is_conditional_branch(std::uint32_t word) noexcept;
 
+struct UnitSpan final {
+	std::size_t length{};
+	bool decoder_miss{};
+};
+
 /* How many of the leading `words` one unit covers: up to
  * maximum_unit_instructions, ending after the sixth conditional branch or
  * the first other branch (or MSR FPCR) and before the first word that is not
@@ -50,9 +55,15 @@ namespace uml::cpu::arm64::jit::v2 {
  * run, or a unit of its own. An undecodable first word has a one-word illegal
  * exit unit. A tracked unit (`tracked`)
  * fuses the runs that decode_exclusive_run() accepts for one. */
-[[nodiscard]] std::size_t unit_length(std::span<const std::uint32_t> words,
-				      bool tracked = false,
-				      std::uint8_t sme_mode = 0) noexcept;
+[[nodiscard]] UnitSpan scan_unit(std::span<const std::uint32_t> words,
+				 bool tracked, std::uint8_t sme_mode) noexcept;
+
+[[nodiscard]] inline std::size_t unit_length(
+	std::span<const std::uint32_t> words, bool tracked = false,
+	std::uint8_t sme_mode = 0) noexcept
+{
+	return scan_unit(words, tracked, sme_mode).length;
+}
 
 /* Lowers `words`, whose length is the unit's, into `unit`, and finishes it:
  * the unit's last word is a branch, or the unit falls through to the word
