@@ -143,7 +143,10 @@ template <bool Aot>
     const auto stepped = run_floating_exception_mode(cpu, memory, executed);
     if (measurement_.v2_dispatches != v2_before) {
       measurement_.retired_v2 += executed;
-      ++(single_step_ ? mode_counts.steps : mode_counts.traps);
+      if (single_step_)
+        ++mode_counts.steps;
+      else if (stepped == Event::floating_point_trap)
+        ++mode_counts.traps;
     } else {
       measurement_.retired_legacy += executed;
     }
