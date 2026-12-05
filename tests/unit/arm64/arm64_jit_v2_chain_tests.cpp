@@ -21,6 +21,42 @@ using namespace v2_rows;
 
 constexpr std::uint32_t ret_x30 = 0xd65f'03c0U;
 
+void a_linked_vector_load_fault_preserves_the_committed_prefix()
+{
+	constexpr auto load_pc = code_base + 16;
+	Machine machine{next_generation++, {
+		0x4f02'e741U, // movi v1.16b, #0x5a
+		0x1400'0002U, // b +8
+		0xd420'0000U, // brk (unreachable)
+		0x4ea1'1c22U, // mov v2.16b, v1.16b (in the successor)
+		0x3dc0'0000U, // ldr q0, [x0]
+		svc,
+	}};
+	auto executor = make_executor(JitBackend::v2);
+	auto cpu = initial_state();
+	cpu.registers[0] = data_base;
+	const auto warmup = run(executor, machine, cpu);
+	require(warmup.event == Event::system_call && warmup.executed == 5 &&
+		warmup.v2_counts.links == 1, "the vector successor was not linked");
+
+	cpu = initial_state();
+	cpu.registers[0] = unmapped;
+	cpu.vectors[0].bytes.fill(std::byte{0x93});
+	const auto old_destination = cpu.vectors[0].bytes;
+	auto prefix = old_destination;
+	prefix.fill(std::byte{0x5a});
+	const auto fault = run(executor, machine, cpu);
+	require(fault.v2_counts.dispatches == 1 && fault.v2_counts.terminals == 1,
+		"the vector fault did not occur in the linked dispatch");
+	require(fault.event == Event::memory_fault && fault.executed == 3 &&
+		fault.cpu.pc == load_pc && fault.fault_address == unmapped &&
+		fault.fault_access == Access::read && !fault.fault_alignment,
+		"the linked vector load lost its exact fault and retired prefix");
+	require(fault.cpu.vectors[0].bytes == old_destination &&
+		fault.cpu.vectors[1].bytes == prefix && fault.cpu.vectors[2].bytes == prefix,
+		"the linked vector fault changed its destination or lost its prefix result");
+}
+
 void a_linked_cold_load_preserves_the_frame_and_fault_prefix()
 {
 	constexpr std::uint64_t first = 0x0123'4567'89ab'cdefULL;
@@ -1362,6 +1398,7 @@ int main(int argc, char **argv)
 		only_row = argv[1];
 	std::signal(SIGABRT, &report_row);
 	ROW(a_linked_chain_is_entered_once_and_retires_exactly);
+	ROW(a_linked_vector_load_fault_preserves_the_committed_prefix);
 	ROW(a_linked_cold_load_preserves_the_frame_and_fault_prefix);
 	ROW(a_loop_of_linked_units_returns_after_four_thousand_ninety_six);
 	ROW(a_pool_of_one_edge_refuses_the_second_link_and_the_dispatcher_resets);
