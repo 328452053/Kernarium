@@ -7,7 +7,7 @@
  * event, retired count and fault report, and states what v2 itself did, so
  * that a program that the legacy backend ran for both would not pass.
  */
-#include "arm64_jit_v2_rows.hpp"
+#include "arm64_jit_gadget_reference.hpp"
 
 #include "cpu/arm64/jit/v2/v2_runtime.hpp"
 
@@ -746,9 +746,8 @@ struct Rng final {
 }
 
 /* Programs of every shape the compiler cuts into superblocks, run by both
- * backends from the same random registers: the same registers, memory,
- * retired count and event, however the units were cut, linked and recycled
- * between them. */
+ * JIT backends and the gadget engine from the same random registers. Check
+ * registers, memory, retired count and event across every dispatch shape. */
 void random_programs_match_the_legacy_backend()
 {
 	Rng rng{std::getenv("UML_V2_ROW_SEED") != nullptr
@@ -759,6 +758,9 @@ void random_programs_match_the_legacy_backend()
 				   : 400UL;
 	auto legacy = make_executor(JitBackend::legacy);
 	auto v2 = make_executor(JitBackend::v2);
+	auto gadgets = uml::cpu::make_cpu_engine(uml::cpu::EngineKind::gadgets);
+	require(gadgets != nullptr);
+	StaticGuestMemory gadget_memory;
 	std::uint64_t superblocks = 0, units = 0, loops_run = 0;
 	for (unsigned long program = 0; program < count; ++program) {
 		const auto words = random_program(rng);
@@ -783,12 +785,44 @@ void random_programs_match_the_legacy_backend()
 		}
 		require_same(results[0], results[1]);
 		require(results[1].event == Event::system_call);
+		Machine reference_machine{next_generation++, words};
+		auto reference_cpu = cpu;
+		const auto reference = run_gadget_reference(*gadgets, gadget_memory, reference_machine,
+						       reference_cpu);
+		if (reference.reason != uml::cpu::ExitReason::system_call ||
+		    reference.retired_instructions != results[1].executed) {
+			std::fprintf(stderr, "program %lu: gadgets reason=%u PC=%#llx retired=%zu "
+				     "legacy event=%d PC=%#llx retired=%zu; "
+				     "v2 event=%d PC=%#llx retired=%zu; initial x3=%#llx\n", program,
+				     static_cast<unsigned>(reference.reason),
+				     static_cast<unsigned long long>(reference_cpu.pc),
+				     reference.retired_instructions,
+				     static_cast<int>(results[0].event),
+				     static_cast<unsigned long long>(results[0].cpu.pc),
+				     results[0].executed, static_cast<int>(results[1].event),
+				     static_cast<unsigned long long>(results[1].cpu.pc),
+				     results[1].executed,
+				     static_cast<unsigned long long>(cpu.registers[3]));
+			for (std::size_t index = 0; index < words.size(); ++index)
+				std::fprintf(stderr, "%zu %08x\n", index, words[index]);
+		}
+		require(reference.reason == uml::cpu::ExitReason::system_call,
+			"the gadget superblock reference did not reach the system call");
+		require(reference.retired_instructions == results[1].executed,
+			"the gadget superblock reference retired a different count");
+		require_same(Result{.event = Event::system_call,
+				    .executed = reference.retired_instructions,
+				    .cpu = reference_cpu,
+				    .data = reference_machine.data(),
+				    .code = reference_machine.code()}, results[1]);
 		units += results[1].v2_counts.units;
 		superblocks += results[1].v2_counts.superblock_units;
 		loops_run += results[1].executed > words.size();
 	}
 	/* The programs were the shapes the row is about. */
 	require(count < 400 || (units > 400 && superblocks * 2 > units && loops_run > 20));
+	std::printf("superblock reference: %lu programs, exact retirement on all three engines\n",
+		    count);
 }
 
 /* A loop inside a loop that outlasts a dispatch leaves at the head of the
