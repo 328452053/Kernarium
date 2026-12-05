@@ -208,6 +208,9 @@ GUEST_WIFI_ADDRESS = "10.0.2.16"
 ECHO_PORT = 7001
 FORWARD_OFFSET = 3
 DEFAULT_FORWARD_PORT = 5994
+APP_FORWARD_OFFSET = 4
+APP_ECHO_PORT = 7002
+GUEST_ETHERNET_ADDRESS = "10.0.2.15"
 ECHO_DIRECTORY = "/data/local/tmp/wifi-wake"
 ECHO_SECONDS = 10.0
 ECHO_ATTEMPTS = 20
@@ -1620,7 +1623,8 @@ class Guest:
 # ---- Starting and stopping a guest.
 
 def start_guest(options: argparse.Namespace, adb: str, private: pathlib.Path, release: pathlib.Path | None,
-                instance: pathlib.Path, provision: bool, watched: bool = False) -> Guest:
+                instance: pathlib.Path, provision: bool, watched: bool = False,
+                app_forward_port: int | None = None) -> Guest:
     boot_options = boot_android.parse_arguments([
         *(["--release", str(release)] if release else []),
         *(["--emulator", str(options.emulator)] if options.emulator else []),
@@ -1641,6 +1645,8 @@ def start_guest(options: argparse.Namespace, adb: str, private: pathlib.Path, re
         boot_options, release_directory, instance / boot_android.android_instance.DATA_DISK, emulator,
         boot_android.data_capacity(boot_options, identity))
     command.append(f"--net-forward=tcp:127.0.0.1:{options.forward_port}-{GUEST_WIFI_ADDRESS}:{ECHO_PORT}")
+    if app_forward_port is not None:
+        command.append(f"--app-net-forward={app_forward_port}-{APP_ECHO_PORT}")
     log = private / f"emulator-{instance.name}-{int(time.time())}.log"
     with log.open("wb") as stream:
         process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=stream, stderr=stream,
@@ -3127,14 +3133,49 @@ def warning_sections(guest: Guest, server: "ProbeServer", report: "Report") -> N
             print(f"     the probe settings were not deleted: {problem}", file=sys.stderr)
 
 
+def app_forward_echo(guest: Guest, port: int) -> str:
+    held = guest.shell("ip -4 -o addr show dev eth0")
+    if GUEST_ETHERNET_ADDRESS not in held:
+        raise Failure(f"eth0 does not hold {GUEST_ETHERNET_ADDRESS}")
+    pid = guest.shell(
+        f"nohup nc -s {GUEST_ETHERNET_ADDRESS} -p {APP_ECHO_PORT} -L cat "
+        "</dev/null >/dev/null 2>&1 & echo $!").strip()
+    if not pid.isascii() or not pid.isdigit() or int(pid) <= 1:
+        raise Failure("the eth0 echo server did not give its process ID")
+
+    def echo() -> str | None:
+        try:
+            connection = Echo(port, "app-forward-eth0")
+        except OSError as problem:
+            return str(problem)
+        try:
+            return connection.exchange("app-forward-eth0")
+        finally:
+            connection.close()
+
+    try:
+        wait_for("the eth0 app forward echoes", 30, echo, guest, interval=1)
+        return "the app forward delivered a TCP echo on eth0"
+    finally:
+        guest.shell(f"kill {pid} 2>/dev/null || true", timeout=10)
+
+
 def fresh(options: argparse.Namespace, adb: str, private: pathlib.Path, report: Report, waits: Waits) -> None:
     print("fresh data disk")
-    guest = start_guest(options, adb, private, options.release, private / "fresh", provision=True, watched=True)
+    app_port = slot_ports.slot_port(APP_FORWARD_OFFSET, 0)
+    if not app_port:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as reservation:
+            reservation.bind(("127.0.0.1", 0))
+            app_port = reservation.getsockname()[1]
+    guest = start_guest(options, adb, private, options.release, private / "fresh",
+                        provision=True, watched=True, app_forward_port=app_port)
     server: ProbeServer | None = None
     try:
         server = ProbeServer()
         report.section("overlay is applied", guest, lambda: check_overlay(guest))
         report.section("VirtWifi is saved and joined at the first boot", guest, lambda: check_saved_and_joined(guest))
+        report.section("the app forward reaches the guest Ethernet address", guest,
+                       lambda: app_forward_echo(guest, app_port))
         report.section("the boot script runs without SELinux denials", guest, lambda: check_no_denials(guest))
         warning_sections(guest, server, report)
         report.section("a failed internet check does not disable the network", guest,

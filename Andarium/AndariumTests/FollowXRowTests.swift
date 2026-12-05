@@ -201,7 +201,7 @@ struct FollowXRowTests {
     }
 
     @Test func theTitleReadsWithTheLogoInsteadOfTheWordInEveryLanguage() throws {
-        let languages = ["en", "ja", "zh-Hans", "zh-Hant"]
+        let languages = ["en", "ja", "zh-Hans", "zh-Hant", "es"]
         var seen: Set<String> = []
         for language in languages {
             let path = try #require(Bundle.main.path(forResource: language, ofType: "lproj"), "\(language)")
@@ -211,7 +211,7 @@ struct FollowXRowTests {
             #expect(value.contains("%@") && !value.contains("X"), "\(language): \(value)")
             seen.insert(value)
             // The language puts the logo where it puts the name, with no space between it and CJK text.
-            if language != "en" {
+            if ["ja", "zh-Hans", "zh-Hant"].contains(language) {
                 #expect(!value.contains(" "), "\(language): \(value)")
             }
         }

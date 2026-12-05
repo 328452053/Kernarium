@@ -100,7 +100,11 @@ if(UML_BUILD_INTEGRATION_TESTS)
     # add themselves to this aggregate; the finalization below adds every
     # target a registered command names.
     add_custom_target(integration-test-binaries)
-    add_subdirectory(integration)
+    if(TARGET uml-darwin-android17 AND NOT TARGET uml-darwin)
+        add_subdirectory(integration/android)
+    else()
+        add_subdirectory(integration)
+    endif()
 endif()
 
 # Suite aggregates are derived from the actual target-backed CTest commands,

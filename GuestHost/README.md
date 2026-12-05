@@ -14,9 +14,11 @@ than a Swift package, because it depends on prebuilt XCFrameworks under
 `guest-host-core`), which includes the JIT request (`Jit/`: the request,
 answer and status, the call to StikDebug (`StikDebugLive.swift`) with its
 bounded wait, the debugger gate, and the coordinator that prepares the memory
-off the main thread and decides what a start does); the words stay in each
-application. Shared xcconfigs live in `Config/` (`Signing.xcconfig`,
-`Update.xcconfig`).
+off the main thread and decides what a start does). Each application supplies
+its console prefix and engine name. Each application owns its JIT display text.
+The core package also owns the shared Linux key codes.
+`GuestHostCoreTestSupport` supplies JIT fakes to GuestHostCoreTests and
+DeckariumTests. Shared xcconfigs live in `Config/` (`Signing.xcconfig`, `Update.xcconfig`).
 
 ## Update notice
 

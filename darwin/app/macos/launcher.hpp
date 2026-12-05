@@ -33,6 +33,8 @@ struct LaunchConfiguration {
 	 * Android release's disks does; any other refuses the option, so a
 	 * caller cannot name the release a guest runs. */
 	bool states_aot_release{};
+	/* Whether the selected Android ramdisk is eligible for app forwards. */
+	std::function<bool()> normal_android_boot;
 	/* The command line of the boot after the guest restarted itself, in the
 	 * form of runEmbeddedKernel's `command_line`, or empty to boot the same
 	 * command line again. It must ask for the host devices the first command

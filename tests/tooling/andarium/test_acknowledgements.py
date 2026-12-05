@@ -247,16 +247,24 @@ class TranslatedLibrariesTests(unittest.TestCase):
         named = root / "artifact"
         self.assertEqual(ack.aot_artifact_directory(root, named), named)
 
-    def test_the_applications_text_is_the_approved_paragraph_in_four_languages(self) -> None:
+    def test_the_applications_text_is_the_approved_paragraph_in_every_language(self) -> None:
         self.assertIn(APPROVED_PARAGRAPH, SWIFT.read_text(encoding="utf-8"))
         self.assertIn(f'"{ROW_TITLE}"', SWIFT.read_text(encoding="utf-8"))
         strings = json.loads(CATALOG.read_text(encoding="utf-8"))["strings"]
         for key in (APPROVED_PARAGRAPH, ROW_TITLE):
             entry = strings[key]
-            self.assertEqual(sorted(entry["localizations"]), ["ja", "zh-Hans", "zh-Hant"])
+            self.assertEqual(sorted(entry["localizations"]), ["es", "ja", "zh-Hans", "zh-Hant"])
             for language, localization in entry["localizations"].items():
                 self.assertEqual(localization["stringUnit"]["state"], "translated", language)
                 self.assertTrue(localization["stringUnit"]["value"].strip(), language)
+        # The paragraph names the row below it by its title, in each language's own words. The English and the
+        # Spanish end with it and a full stop; the Chinese and Japanese sentences go on after the quoted title.
+        self.assertTrue(APPROVED_PARAGRAPH.endswith(f"{ROW_TITLE}."))
+        for language, title in strings[ROW_TITLE]["localizations"].items():
+            paragraph = strings[APPROVED_PARAGRAPH]["localizations"][language]["stringUnit"]["value"]
+            self.assertIn(title["stringUnit"]["value"], paragraph, language)
+        spanish = strings[ROW_TITLE]["localizations"]["es"]["stringUnit"]["value"]
+        self.assertTrue(strings[APPROVED_PARAGRAPH]["localizations"]["es"]["stringUnit"]["value"].endswith(f"{spanish}."))
 
 
 class GeneratedFromTests(unittest.TestCase):
