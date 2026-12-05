@@ -25,8 +25,6 @@ final class ScriptedPortForwarding: PortForwardingSource {
     var busyPorts: [Int: PortForwardTransport] = [:]
     /// A port on this device that iOS does not let apps use.
     var notAllowedPorts: Set<Int> = []
-    /// Forwards whose UDP replies to other devices Local Network refuses.
-    var blockedReplies: Set<UUID> = []
     /// The answer for every request in place of its own, when set.
     var outcomeOverride: PortForwardOutcome?
     /// How long each request takes.
@@ -123,9 +121,6 @@ final class ScriptedPortForwarding: PortForwardingSource {
         guard allOn, forward.on, serving else { return .notServed }
         if waitingForResume { return .failed(.waitingForResume) }
         if let failure = bindFailure(of: forward) { return .failed(failure) }
-        if forward.otherDevices, forward.transport.includesUDP, blockedReplies.contains(forward.id) {
-            return .failed(.repliesBlocked)
-        }
         return .listening
     }
 }

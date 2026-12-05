@@ -942,29 +942,6 @@ void SlirpProvider::check_forward_sockets() noexcept
 	bind_saved_forwards(true);
 }
 
-void SlirpProvider::update_udp_forward_states() noexcept
-{
-#if UML_SLIRP_FORWARD_API
-	for (auto &saved : app_forwards_) {
-		auto &state = saved.state;
-		const auto &forward = state.forward;
-		if (!state.listening || !forward.external ||
-		    (forward.protocols & UML_PORT_FORWARD_UDP) == 0)
-			continue;
-		SlirpHostfwdUdpStatus udp{};
-		if (slirp_get_hostfwd_udp_status(slirp_.get(), forward.host_port, &udp) != 0)
-			continue;
-		if (udp.reply_error_pending && udp.last_reply_errno == EHOSTUNREACH) {
-			state.error = EHOSTUNREACH;
-			state.failed_protocol = UML_PORT_FORWARD_UDP;
-		} else {
-			state.error = 0;
-			state.failed_protocol = 0;
-		}
-	}
-#endif
-}
-
 #if UML_SLIRP_TESTING
 bool SlirpProvider::staged_udp_commit_for_testing() noexcept
 {

@@ -286,9 +286,6 @@ struct PortForwardWordsTests {
         #expect(PortForwardWords.reason(.inUse(.tcp), devicePort: 2222) == "TCP port 2222 is already in use on this device.")
         #expect(PortForwardWords.reason(.inUse(.udp), devicePort: 53) == "UDP port 53 is already in use on this device.")
         #expect(PortForwardWords.reason(.notAllowed(.tcp), devicePort: 80) == "iOS does not let apps use TCP port 80.")
-        #expect(
-            PortForwardWords.reason(.repliesBlocked, devicePort: 53)
-                == "Other devices get no UDP replies until you allow Local Network for Andarium in Settings.")
         #expect(PortForwardWords.reason(.waitingForResume, devicePort: 53) == "Waiting for Android to resume.")
         #expect(PortForwardWords.reason(.other(.udp), devicePort: 19132) == "UDP port 19132 could not be opened.")
     }
@@ -512,16 +509,14 @@ struct PortForwardSummaryTests {
         #expect(summary.audience == .openToOthers(1))
     }
 
-    @Test func aForwardWhoseOnlyUdpRepliesAreRefusedIsNotWorkingButStillOpenToOthers() {
+    @Test func aForwardWaitingForAResumeIsNotWorkingAndNotOpenToOthers() {
         let some = forwards([(true, true), (true, true), (false, true)])
         var states = listening(some)
         states[some[1].id] = .failed(.inUse(.tcp))
-        states[some[0].id] = .failed(.repliesBlocked)
-        let summary = PortForwardSummary(forwards: some, allOn: true, states: states)
-        #expect(summary.value == .notWorking(2), "line 1 keeps \"not working\"")
-        #expect(summary.audience == .openToOthers(1), "it is bound for other devices: TCP and the datagrams that arrive work")
         states[some[0].id] = .failed(.waitingForResume)
-        #expect(PortForwardSummary(forwards: some, allOn: true, states: states).audience == .thisDeviceOnly)
+        let summary = PortForwardSummary(forwards: some, allOn: true, states: states)
+        #expect(summary.value == .notWorking(2))
+        #expect(summary.audience == .thisDeviceOnly)
     }
 
     @Test func aFailureOfAForwardThatIsOffIsNotCounted() {

@@ -1146,6 +1146,9 @@ def split_arch_genrules(
 
 PROTOCOL_DIRECTORY = "src/virtio/venus-protocol"
 PROTOCOL_HEADERS = "vn_protocol_driver*.h"
+# The Venus driver's own directory: it marks a Mesa checkout, so the codec
+# directory is only ever created inside one.
+MESA_CHECKOUT_MARKER = "src/virtio/vulkan"
 
 
 def pinned_checkout(path: Path, label: str, tree: str) -> Path:
@@ -1172,7 +1175,14 @@ def generate_protocol(args: argparse.Namespace, metadata: dict[str, str]) -> Non
     """Write, or with --check compare, the port's Venus protocol codec."""
     target = args.checkout / PROTOCOL_DIRECTORY
     # Mesa 26.3 dropped its own copy of the codec, so a clean base lacks the
-    # directory and the first generation creates it.
+    # directory and the first generation creates that one directory, inside a
+    # checkout that already has the Venus driver's.
+    marker = args.checkout / MESA_CHECKOUT_MARKER
+    if marker.is_symlink() or not marker.is_dir():
+        raise SystemExit(
+            f"generate-mesa-venus-port.py: {MESA_CHECKOUT_MARKER} is not a directory "
+            f"of the Mesa checkout {args.checkout}"
+        )
     if target.is_symlink() or (target.exists() and not target.is_dir()):
         raise SystemExit(
             f"generate-mesa-venus-port.py: {PROTOCOL_DIRECTORY} is not a directory"
@@ -1242,7 +1252,7 @@ def generate_protocol(args: argparse.Namespace, metadata: dict[str, str]) -> Non
                 )
             print(f"the {len(generated)} protocol headers match the pinned generation")
             return
-        target.mkdir(parents=True, exist_ok=True)
+        target.mkdir(exist_ok=True)
         for name in stale:
             existing[name].unlink()
         for name in changed:
