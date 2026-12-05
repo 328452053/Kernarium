@@ -14,6 +14,7 @@
 	mov x1, x25
 	mov x2, x19
 	mov w3, #\size
+	mov w4, #0
 	helper_call uml_x86_64_gadget_bulk_load
 	cbnz w0, Lx86_extended_load_done\@
 	add sp, sp, #Lx86_extended_size
@@ -31,7 +32,7 @@ Lx86_extended_load_done\@:
 	add w26, w26, #Lx86_extended_ymm_high
 .endm
 
-.macro extended_state_load_extent
+.macro extended_state_load_extent for_write=0
 	x86_marks_guest_memory
 	extended_state_extent
 	sub sp, sp, #Lx86_extended_size
@@ -40,6 +41,7 @@ Lx86_extended_load_done\@:
 	mov x1, x25
 	mov x2, x19
 	mov w3, w26
+	mov w4, #\for_write
 	helper_call uml_x86_64_gadget_bulk_load
 	cbnz w0, Lx86_extended_load_done\@
 	add sp, sp, #Lx86_extended_size
@@ -383,7 +385,7 @@ gadget extended_state_xsave
 	extended_state_aligned 63
 	mov x25, x7
 	extended_state_requested
-	extended_state_load_extent
+	extended_state_load_extent 1
 	ldr x9, [x19, #Lx86_extended_header]
 	orr x9, x9, x24
 	str x9, [x19, #Lx86_extended_header]

@@ -304,6 +304,7 @@ Lx86_x87_scalar_store_done\@:
 	mov x1, x25
 	mov x2, \buffer
 	mov w3, #\size
+	mov w4, #0
 	helper_call uml_x86_64_gadget_bulk_load
 	cbz w0, \fault
 .endm

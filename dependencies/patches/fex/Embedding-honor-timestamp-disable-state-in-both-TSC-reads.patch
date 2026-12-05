@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 19:19:16 +0900
+Subject: [PATCH] Embedding: honor timestamp-disable state in both TSC reads
+
+Check the runtime CR4.TSD setting before writing the result of RDTSC
+or RDTSCP. Reuse the embedded precise general-protection exit so the
+faulting instruction stays unretired.
+---
+ FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp | 4 ++++
+ FEXCore/include/FEXCore/Core/CoreState.h           | 2 ++
+ 2 files changed, 6 insertions(+)
+
+diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
+index 942fa80501d958f62ae56efe1282e698d24412a9..28471cbddf13bfd2a6756137375d3039b3cc3ced 100644
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
+@@ -3459,6 +3459,10 @@ void OpDispatchBuilder::SLDTOp(OpcodeArgs) {
+ }
+ 
+ OpDispatchBuilder::CycleCounterPair OpDispatchBuilder::CycleCounter(bool SelfSynchronizingLoads) {
++  if (CTX->Embedded) {
++    _EmbedderRaiseGP(_LoadContextGPR(OpSize::i32Bit, offsetof(Core::CpuStateFrame, Embedder.TimestampFaults)));
++  }
++
+   Ref CounterLow {};
+   Ref CounterHigh {};
+   auto Counter = _CycleCounter(SelfSynchronizingLoads);
+diff --git a/FEXCore/include/FEXCore/Core/CoreState.h b/FEXCore/include/FEXCore/Core/CoreState.h
+index b35cdba853be89d0941335cf5518e08c4a28a907..87a381a497e30a5ac6f6c044a423241e4dfade59 100644
+--- a/FEXCore/include/FEXCore/Core/CoreState.h
++++ b/FEXCore/include/FEXCore/Core/CoreState.h
+@@ -779,6 +779,8 @@ struct CpuStateFrame {
+     // the op on the operand itself and then makes the COMMIT call, which
+     // publishes and clears this.
+     uint32_t PublishAfter {};
++    // Whether userspace RDTSC and RDTSCP must raise #GP (CR4.TSD).
++    uint32_t TimestampFaults {};
+     // Bounce buffer for an access that crosses a guest page, an ordered
+     // access across a 16-byte granule, and the copy of a locked operand
+     // across one.

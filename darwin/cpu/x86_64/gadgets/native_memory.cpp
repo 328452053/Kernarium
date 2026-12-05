@@ -521,18 +521,23 @@ extern "C" std::uint32_t uml_x86_64_gadget_cross_page_vector_store(
 
 extern "C" std::uint32_t uml_x86_64_gadget_bulk_load(
 	NativeExecutionContext *context, std::uint64_t address,
-	void *destination, std::uint32_t size) noexcept
+	void *destination, std::uint32_t size, bool for_write) noexcept
 {
 	if (context == nullptr || context->memory == nullptr ||
 		destination == nullptr || size == 0U || size > maximum_bulk_size)
 		return 0;
+	const auto access = for_write ? ::uml::memory::MemoryAccess::write :
+		::uml::memory::MemoryAccess::read;
 	try {
-		if (context->memory->read(address, {
-			static_cast<std::byte *>(destination), size}))
+		/* XSAVE preserves bytes in the image by reading them into its
+		 * buffer first. The guest access that can fault is a store. */
+		if ((!for_write || context->memory->validate_access(address, size, access)) &&
+		    context->memory->read(address, {static_cast<std::byte *>(destination), size}))
 			return 1;
 	} catch (...) {
 	}
-	record_fault(*context, address, ::uml::memory::MemoryAccess::read);
+	record_fault(*context, address, access);
+	context->fault.access = access;
 	return 0;
 }
 

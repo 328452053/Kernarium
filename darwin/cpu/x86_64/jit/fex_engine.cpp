@@ -1728,6 +1728,7 @@ void load_state(Space &space, const CpuState &cpu) noexcept
 		embedder.SegmentChecks[index].Span = cpu.segments[4 + index].check_span;
 	}
 	embedder.SegmentBypass = cpu.segment_bypass;
+	embedder.TimestampFaults = cpu.timestamp_faults;
 }
 
 void save_state(Space &space, CpuState &cpu) noexcept

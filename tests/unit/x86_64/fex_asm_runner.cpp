@@ -166,8 +166,8 @@ public:
 	[[nodiscard]] bool validate_access(std::uint64_t address, std::size_t size,
 		uml::memory::MemoryAccess access) override
 	{
-		if (!mapped(address, size)) {
-			set_fault(address, access);
+		if (const auto refused = first_unmapped(address, size)) {
+			set_fault(*refused, access);
 			return false;
 		}
 		if (access == uml::memory::MemoryAccess::write) {
@@ -198,8 +198,8 @@ public:
 		std::span<const std::byte> source) override
 	{
 		clobber_caller_saved_registers();
-		if (!mapped(address, source.size())) {
-			set_fault(address, uml::memory::MemoryAccess::write);
+		if (const auto refused = first_unmapped(address, source.size())) {
+			set_fault(*refused, uml::memory::MemoryAccess::write);
 			return false;
 		}
 		if (const auto refused = first_read_only(address, source.size())) {
@@ -326,18 +326,28 @@ private:
 		std::array<std::byte, page_size> bytes{};
 	};
 
-	[[nodiscard]] bool mapped(std::uint64_t address,
+	[[nodiscard]] std::optional<std::uint64_t> first_unmapped(std::uint64_t address,
 		std::size_t size) const noexcept
 	{
 		if (size == 0)
-			return true;
+			return {};
 		if (address > std::numeric_limits<std::uint64_t>::max() - size)
-			return false;
-		const auto end = address + size;
-		return std::any_of(regions_.begin(), regions_.end(),
-			[address, end](const Region &region) {
-				return address >= region.begin && end <= region.end;
+			return address;
+		const auto region = std::find_if(regions_.begin(), regions_.end(),
+			[address](const Region &candidate) {
+				return address >= candidate.begin && address < candidate.end;
 			});
+		if (region == regions_.end())
+			return address;
+		if (size > region->end - address)
+			return region->end;
+		return {};
+	}
+
+	[[nodiscard]] bool mapped(std::uint64_t address,
+		std::size_t size) const noexcept
+	{
+		return !first_unmapped(address, size);
 	}
 
 	/* The first address in [address, address + size) that is read-only. */
@@ -360,9 +370,9 @@ private:
 		std::span<std::byte> destination, uml::memory::MemoryAccess access,
 		bool record_fault)
 	{
-		if (!mapped(address, destination.size())) {
+		if (const auto refused = first_unmapped(address, destination.size())) {
 			if (record_fault)
-				set_fault(address, access);
+				set_fault(*refused, access);
 			return false;
 		}
 		std::size_t offset{};
@@ -448,6 +458,7 @@ struct Configuration final {
 	std::vector<MemoryData> memory_data;
 	bool orders_stores{true};
 	bool force_wrap{};
+	bool timestamp_faults{};
 	std::optional<std::uint64_t> resume_at{};
 	uml::cpu::x86_64::ExecutionMode mode{
 		uml::cpu::x86_64::ExecutionMode::long64};
@@ -1218,6 +1229,7 @@ private:
 		memory.race_store(*configuration.race);
 
 	uml::cpu::x86_64::CpuState cpu{};
+	cpu.timestamp_faults = configuration.timestamp_faults;
 #if UML_FEX_ASM_JIT
 	cpu.rip = code_address;
 	cpu.rflags = 0x202;
@@ -2134,6 +2146,7 @@ struct RetirementCase final {
 	 * the image's prefill. A tiered run uses the engine that saved it. */
 	std::optional<std::uint64_t> gadget_rax{};
 	std::size_t gadget_result_after{};
+	bool timestamp_faults{};
 };
 
 [[nodiscard]] std::vector<RetirementCase> retirement_cases()
@@ -2266,7 +2279,7 @@ struct RetirementCase final {
 	std::vector<std::byte> sha_data(sizeof(sha_words));
 	std::memcpy(sha_data.data(), sha_words.data(), sizeof(sha_words));
 	constexpr auto xmm2 = 1U << 19U;
-	return {
+	std::vector<RetirementCase> cases{
 		/* nop; nop; mov $0x30000000, %rbx; mov (%rbx), %rax; nop; hlt */
 		{"load-fault", {0x90, 0x90, 0x48, 0xc7, 0xc3, 0x00, 0x00, 0x00, 0x30,
 			0x48, 0x8b, 0x03, 0x90, 0xf4}, {}, "memory_fault", 3,
@@ -2399,6 +2412,32 @@ struct RetirementCase final {
 		 .retired = 2,
 		 .address = code_address + 2,
 		 .syndrome = vector_general_protection},
+		/* PR_SET_TSC(SIGSEGV) sets CR4.TSD for user-mode timestamp reads.
+		 * Both forms fault before updating the result registers. */
+		{.name = "rdtsc-disabled",
+		 .code = {0xb8, 0x34, 0x12, 0, 0, 0x0f, 0x31, 0xf4},
+		 .status = "unexpected_event",
+		 .retired = 1,
+		 .address = code_address + 5,
+		 .stop_rax = 0x1234,
+		 .syndrome = vector_general_protection,
+		 .timestamp_faults = true},
+		{.name = "rdtscp-disabled",
+		 .code = {0xb8, 0x34, 0x12, 0, 0, 0x0f, 0x01, 0xf9, 0xf4},
+		 .status = "unexpected_event",
+		 .retired = 1,
+		 .address = code_address + 5,
+		 .stop_rax = 0x1234,
+		 .syndrome = vector_general_protection,
+		 .timestamp_faults = true},
+		{.name = "rdpid-with-tsc-disabled",
+		 .code = {0x48, 0xc7, 0xc1, 0xff, 0xff, 0xff, 0xff,
+			 0xf3, 0x0f, 0xc7, 0xf9, 0xf4},
+		 .status = "passed",
+		 .retired = 2,
+		 .address = code_address + 11,
+		 .registers = {{1U << 3U, {0}}},
+		 .timestamp_faults = true},
 		{.name = "xsetbv-66",
 		 .code = {0x90, 0x90, 0x66, 0x0f, 0x01, 0xd1, 0xf4},
 		 .status = "illegal_instruction",
@@ -2938,7 +2977,58 @@ struct RetirementCase final {
 			6, code_address + 24, {}, compat32},
 		{"compat32-code-write", code_write32, {}, "passed", 4,
 			code_address + 16, 0, compat32},
+		{.name = "xsaveopt-unaligned-image",
+		 .code = {0xbf, 1, 0, 0, 0x20, 0xb8, 7, 0, 0, 0, 0x0f, 0xae, 0x37, 0xf4},
+		 .regions = {{data, data + page_size}},
+		 .status = "unexpected_event",
+		 .retired = 2,
+		 .address = code_address + 10,
+		 .syndrome = vector_general_protection},
+		{.name = "xsaveopt-cross-page-store",
+		 .code = {0xbf, 0, 0x0d, 0, 0x20, 0xb8, 4, 0, 0, 0,
+			 0xc4, 0x41, 0x05, 0x76, 0xff, // vpcmpeqd %ymm15, %ymm15, %ymm15
+			 0x0f, 0xae, 0x37, 0xf4},
+		 .regions = {{data, data + page_size}},
+		 .status = "memory_fault",
+		 .retired = 3,
+		 .address = code_address + 15,
+		 .fault = write_at(data + page_size)},
 	};
+	struct SplitVectorLoad {
+		std::string_view name128;
+		std::string_view name256;
+		std::uint8_t map;
+		std::uint8_t opcode;
+	};
+	constexpr SplitVectorLoad loads[]{
+		{"vaesenc-xmm-cross-page", "vaesenc-ymm-cross-page", 0xe2, 0xdc},
+		{"vaesenclast-xmm-cross-page", "vaesenclast-ymm-cross-page", 0xe2, 0xdd},
+		{"vaesdec-xmm-cross-page", "vaesdec-ymm-cross-page", 0xe2, 0xde},
+		{"vaesdeclast-xmm-cross-page", "vaesdeclast-ymm-cross-page", 0xe2, 0xdf},
+		{"vpclmulqdq-xmm-cross-page", "vpclmulqdq-ymm-cross-page", 0xe3, 0x44},
+	};
+	for (const auto &load : loads) {
+		for (const bool wide : {false, true}) {
+			/* Put half the memory operand on each side of the page boundary. */
+			const auto offset = wide ? std::uint8_t{0xf0} : std::uint8_t{0xf8};
+			const auto vex = wide ? std::uint8_t{0x7d} : std::uint8_t{0x79};
+			std::vector<std::uint8_t> code{0xbf, offset, 0x0f, 0, 0x20,
+				0xb8, 0x34, 0x12, 0, 0, 0x66, 0x48, 0x0f, 0x6e, 0xc0,
+				0xc4, load.map, vex, load.opcode, 0x07};
+			if (load.opcode == 0x44)
+				code.push_back(0x11);
+			code.push_back(0xf4);
+			cases.push_back({.name = wide ? load.name256 : load.name128,
+				.code = std::move(code),
+				.regions = {{data, data + page_size}},
+				.status = "memory_fault",
+				.retired = 3,
+				.address = code_address + 15,
+				.stop_state = {.xmm0 = 0x1234},
+				.fault = next_page});
+		}
+	}
+	return cases;
 }
 
 /* The engine that ran the instruction that stopped a case. */
@@ -3006,6 +3096,7 @@ constexpr Tier first_run_tier = Tier::gadgets;
 		configuration.resume_at = test.resume_at;
 		configuration.orders_stores = test.orders_stores;
 		configuration.force_wrap = test.force_wrap;
+		configuration.timestamp_faults = test.timestamp_faults;
 		if (test.rax) {
 			/* Expectation keys: bit 0 names RIP, bit 1 RAX. */
 			const auto value = first_run_tier == Tier::gadgets && test.gadget_rax ?
