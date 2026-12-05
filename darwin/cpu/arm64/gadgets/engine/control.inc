@@ -50,7 +50,7 @@ gadget breakpoint
 	ldur x9, [_stream, #UML_GADGET_LINK_HEADER_PC]
 	str x9, [_vcpu, #UML_GADGET_CPU_PC]
 	sub x29, x29, x11
-	b Lgadget_chain_limit_exit
+	b uml_arm64_gadget_chain_limit_exit
 98:
 	br x8
 .endm

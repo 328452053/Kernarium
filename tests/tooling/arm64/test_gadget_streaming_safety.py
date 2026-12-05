@@ -21,6 +21,12 @@ mode
   which follows it and runs only outside streaming mode, or reaches a zero
   word.
 
+One place beyond the region is reachable: the chain-limit tail
+(uml_arm64_gadget_chain_limit_exit, last in the run part), the two words
+`mov w0, wzr ; b leave` that every chain-limit exit of a block link shares.
+It is walked as code like the rest, and its two words are checked to be
+those.
+
 usage: test_gadget_streaming_safety.py IMAGE...
 """
 
@@ -56,6 +62,8 @@ SMSTART_SM = {0xD503437F, 0xD503477F}  # SMSTART SM, SMSTART
 SMSTOP_SM = {0xD503427F, 0xD503467F}   # SMSTOP SM, SMSTOP
 ZERO_STRIDE = 16
 GADGET_ALIGNMENT = 16
+MOV_W0_WZR = 0x2A1F03E0
+TAIL_WORDS = 2
 
 
 def streaming_rows(source: Path) -> list[tuple[str, str | None]]:
@@ -86,6 +94,9 @@ class Walker:
                         image.symbol("uml_arm64_gadget_veneer_section_end"))
         self.suspend = image.symbols["uml_arm64_gadget_sme_suspend"]
         self.resume = image.symbols["uml_arm64_gadget_sme_resume"]
+        self.leave = image.symbols["uml_arm64_gadget_leave"]
+        tail = image.symbols["uml_arm64_gadget_chain_limit_exit"]
+        self.tail = (tail, tail + 4 * TAIL_WORDS)
         table = encodings.load()
         fp_simd = [(row.mask, row.value, row.advsimd) for row in table.fp_simd]
         # The rows that can match a word, by its top byte and in the table's order (the first row that
@@ -102,6 +113,21 @@ class Walker:
 
     def word(self, address: int) -> int:
         return self.image.words(self.text, address, address + 4)[0]
+
+    def reachable(self, address: int) -> bool:
+        return (self.region[0] <= address < self.region[1] or
+                self.tail[0] <= address < self.tail[1])
+
+    def tail_errors(self) -> list[str]:
+        """The chain-limit tail is what the walk lets code outside the
+        region reach, so it must be `mov w0, wzr ; b leave`."""
+        first, branch = self.image.words(self.text, self.tail[0],
+                                         self.tail[1])
+        if first == MOV_W0_WZR and branch & 0xFC000000 == 0x14000000 and \
+                layout.target(branch, self.tail[0] + 4) == self.leave:
+            return []
+        return [f"{self.where(self.tail[0])}: the chain-limit tail is not "
+                "`mov w0, wzr ; b leave`"]
 
     def advsimd(self, word: int) -> bool:
         known = self.advsimd_words.get(word)
@@ -131,7 +157,7 @@ class Walker:
                 if (pc, state) in self.seen:
                     break
                 self.seen.add((pc, state))
-                if not self.region[0] <= pc < self.region[1]:
+                if not self.reachable(pc):
                     errors.append(f"{self.where(pc)}: leaves the region")
                     break
                 word = self.word(pc)
@@ -206,10 +232,14 @@ def entries(image, rows: list[tuple[str, str | None]]) -> list[int]:
 
 
 def check(path: Path, rows: list[tuple[str, str | None]]) -> list[str]:
-    image = layout.Image(path)
+    return check_image(layout.Image(path), path, rows)
+
+
+def check_image(image, path: Path,
+                rows: list[tuple[str, str | None]]) -> list[str]:
     walker = Walker(image, path)
     selected = entries(image, rows)
-    errors = []
+    errors = walker.tail_errors()
     for entry in selected:
         errors.extend(walker.walk(entry, True))
     errors.extend(walker.walk(

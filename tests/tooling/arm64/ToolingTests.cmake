@@ -431,6 +431,17 @@ if(_uml_gadget_region_images AND APPLE)
             ${_uml_gadget_region_images}
         LABELS cpu
         TIMEOUT 450)
+    # The walk still reports what it reported, with the one tail it lets code
+    # beyond the region reach in the run part.
+    if(TARGET uml_arm64_gadget_hot_path_tests)
+        uml_add_tooling_test(
+            NAME arm64-gadget-streaming-safety-tail
+            COMMAND ${Python3_EXECUTABLE} -B
+                ${PROJECT_SOURCE_DIR}/tests/tooling/arm64/test_gadget_streaming_safety_tail.py
+                $<TARGET_FILE:uml_arm64_gadget_hot_path_tests>
+            LABELS cpu
+            TIMEOUT 120)
+    endif()
 endif()
 
 # Both gadget engines name their private labels with Mach-O's temporary L

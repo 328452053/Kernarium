@@ -209,9 +209,11 @@ Lveneer_\symbol:
 /* The tail every chain-limit exit of follow_block_link (engine/control.inc)
  * shares, last in the run part so that no established gadget moves for it.
  * The exit's own words restore the count and name the PC; this one reports
- * a normal exit. */
+ * a normal exit. It is two words, and tests/tooling/arm64/
+ * test_gadget_streaming_safety.py names this symbol as the one place beyond
+ * the SME part that a program translated for streaming mode may reach. */
 	.pushsection GADGET_SECTION_RUNS
-Lgadget_chain_limit_exit:
+uml_arm64_gadget_chain_limit_exit:
 	mov w0, wzr
 	b uml_arm64_gadget_leave
 	.popsection
