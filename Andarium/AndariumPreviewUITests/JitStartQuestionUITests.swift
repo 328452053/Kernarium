@@ -126,6 +126,37 @@ final class JitStartQuestionUITests: XCTestCase {
         XCTAssertTrue(app.activityIndicators.firstMatch.exists, "no spinner")
     }
 
+    // MARK: What stays reachable behind the panel
+
+    /// The boot screen replaces Home as a phase, so Home is not in the
+    /// accessibility tree behind the panel: no Start, no JIT row, and no
+    /// control but the panel's own two buttons, for VoiceOver or for touch.
+    @MainActor
+    func testOnlyThePanelsButtonsAreReachableWhileTheQuestionShows() {
+        for reason in ["no-debugger", "preparing"] {
+            let app = launch("home", ["-jitStart", reason])
+            startFromHome(app)
+            let question = element(app, "boot-jit-question")
+            XCTAssertTrue(question.waitForExistence(timeout: 20), "no question for \(reason)")
+            // Home leaves with the phase's fade.
+            XCTAssertTrue(
+                element(app, "home-start").waitForNonExistence(timeout: 10), "Start is still reachable (\(reason))")
+            XCTAssertFalse(element(app, "home-jit-status").exists, "Home's JIT row is reachable (\(reason))")
+            XCTAssertEqual(
+                app.buttons.allElementsBoundByIndex.map(\.identifier).sorted(),
+                ["boot-jit-start-without", "boot-jit-stop"], "the buttons reachable behind the panel (\(reason))")
+            for (kind, count) in [
+                ("switches", app.switches.count), ("links", app.links.count), ("text fields", app.textFields.count),
+                ("secure text fields", app.secureTextFields.count), ("sliders", app.sliders.count),
+                ("steppers", app.steppers.count), ("pickers", app.pickers.count), ("cells", app.cells.count),
+                ("menus", app.menus.count), ("tab bars", app.tabBars.count), ("toolbars", app.toolbars.count),
+            ] {
+                XCTAssertEqual(count, 0, "\(kind) are reachable behind the panel (\(reason))")
+            }
+            app.terminate()
+        }
+    }
+
     // MARK: The answers
 
     @MainActor
