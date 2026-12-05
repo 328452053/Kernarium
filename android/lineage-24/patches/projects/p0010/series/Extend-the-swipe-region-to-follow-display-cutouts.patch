@@ -9,14 +9,15 @@ prioritization to the current edge when the display geometry changes.
 ---
  .../OrientationTouchTransformer.java          |  71 +++++++--
  .../quickstep/RotationTouchHelper.java        |  11 +-
- .../OrientationTouchTransformerTest.java      | 117 +++++++++++++++
+ .../OrientationTouchTransformerTest.java      | 121 ++++++++++++++++
  .../quickstep/RotationTouchHelperTest.kt      | 137 ++++++++++++++++++
  .../quickstep/TaskViewTestDIHelpers.kt        |  12 +-
  .../display/DisplayControllerImpl.kt          |   4 +-
- .../launcher3/display/DisplayInfoContainer.kt |   8 +
+ .../launcher3/display/DisplayInfoContainer.kt |  50 ++++++-
  .../launcher3/display/LauncherDisplayInfo.kt  |   6 +-
+ .../launcher3/util/DisplayControllerTest.kt   |  85 ++++++++++-
  .../models/EmulatorDisplay.kt                 |   1 +
- 9 files changed, 347 insertions(+), 20 deletions(-)
+ 10 files changed, 471 insertions(+), 27 deletions(-)
  create mode 100644 quickstep/tests/multivalentTests/src/com/android/quickstep/RotationTouchHelperTest.kt
 
 diff --git a/quickstep/src/com/android/quickstep/OrientationTouchTransformer.java b/quickstep/src/com/android/quickstep/OrientationTouchTransformer.java
@@ -203,7 +204,7 @@ index 03d70d5c331b35a9edc4f80bec81099ec2389c7d..3a5d92e5abdec5171bfbb5fcc0f455b3
                  }
              }
 diff --git a/quickstep/tests/multivalentTests/src/com/android/quickstep/OrientationTouchTransformerTest.java b/quickstep/tests/multivalentTests/src/com/android/quickstep/OrientationTouchTransformerTest.java
-index 31e9cc37902c0ebf59f3b11f76cdf8a31f781fb4..702206e910f462cd016489038c367b0db05229dc 100644
+index 31e9cc37902c0ebf59f3b11f76cdf8a31f781fb4..e98f13d9d7c1c951d48f73322181f893e6e62dc6 100644
 --- a/quickstep/tests/multivalentTests/src/com/android/quickstep/OrientationTouchTransformerTest.java
 +++ b/quickstep/tests/multivalentTests/src/com/android/quickstep/OrientationTouchTransformerTest.java
 @@ -17,7 +17,10 @@
@@ -235,7 +236,7 @@ index 31e9cc37902c0ebf59f3b11f76cdf8a31f781fb4..702206e910f462cd016489038c367b0d
  @SmallTest
  @RunWith(AndroidJUnit4.class)
  public class OrientationTouchTransformerTest {
-@@ -291,6 +298,116 @@ public class OrientationTouchTransformerTest {
+@@ -291,6 +298,120 @@ public class OrientationTouchTransformerTest {
          assertTrue(mTouchTransformer.touchInValidSwipeRegions(inRegion2.getX(), inRegion2.getY()));
      }
  
@@ -330,9 +331,13 @@ index 31e9cc37902c0ebf59f3b11f76cdf8a31f781fb4..702206e910f462cd016489038c367b0d
 +            mTouchTransformer.setNavigationMode(TWO_BUTTONS, info, mResources);
 +            mTouchTransformer.createOrAddTouchRegion(info, "test");
 +            boolean right = rotation == Surface.ROTATION_90;
-+            float x = right ? info.currentSize.x - navbarSize - info.cutout.right + 1
-+                    : navbarSize + info.cutout.left - 1;
-+            tapAndAssertTrue(x, 100,
++            int width = navbarSize + (right ? info.cutout.right : info.cutout.left);
++            float innerEdge = right ? info.currentSize.x - width : width;
++            float inside = right ? innerEdge + 0.5f : innerEdge - 0.5f;
++            float outside = right ? innerEdge - 0.5f : innerEdge + 0.5f;
++            tapAndAssertTrue(inside, 100,
++                    event -> mTouchTransformer.touchInValidSwipeRegions(event.getX(), event.getY()));
++            tapAndAssertFalse(outside, 100,
 +                    event -> mTouchTransformer.touchInValidSwipeRegions(event.getX(), event.getY()));
 +        }
 +    }
@@ -554,24 +559,98 @@ index 0baf22964b07e6ae162ecdc4af1d3cfa59ac7629..707fbbf40625d5e77fabde5c7f60644f
      override fun onDisplayRemoved(displayId: Int) {
          if (Flags.enableTaskbarUiThread()) {
 diff --git a/src/com/android/launcher3/display/DisplayInfoContainer.kt b/src/com/android/launcher3/display/DisplayInfoContainer.kt
-index 12e1f0e5bb5944fd266a5434ec0c535fce640708..54613e063857878c0d3bfb49dbbf8af868517aa3 100644
+index 12e1f0e5bb5944fd266a5434ec0c535fce640708..dec8a5087a25dd778436fae9a64d448e7047678f 100644
 --- a/src/com/android/launcher3/display/DisplayInfoContainer.kt
 +++ b/src/com/android/launcher3/display/DisplayInfoContainer.kt
-@@ -58,6 +58,14 @@ class DisplayInfoContainer(
+@@ -20,6 +20,7 @@ import android.content.Context
+ import android.content.pm.PackageManager
+ import android.content.res.Configuration
+ import android.util.DisplayMetrics
++import android.view.DisplayInfo
+ import com.android.launcher3.Flags
+ import com.android.launcher3.display.PortraitSize.Companion.from
+ import com.android.launcher3.util.MutableDiffAwareRef
+@@ -58,12 +59,51 @@ class DisplayInfoContainer(
                  config.isNightModeActive != info.isNightModeActive
          ) {
              notifyConfigChange()
 +        } else {
 +            notifyIfCutoutChanged()
-+        }
-+    }
-+
-+    fun notifyIfCutoutChanged() {
-+        if (wmProxy.getDisplayInfo(windowContext).cutout != _info.value.displayCutout) {
-+            notifyConfigChange()
          }
      }
  
+-    fun notifyConfigChange() {
++    fun notifyIfCutoutChanged() {
++        val display = windowContext.display
++        val reported = DisplayInfo()
++        if (!display.getDisplayInfo(reported)) return
++
++        // The display event can precede the window context's configuration update.
++        val bounds = windowContext.resources.configuration.windowConfiguration.maxBounds
++        if (
++            reported.rotation != wmProxy.getRotation(windowContext) ||
++                reported.logicalWidth != bounds.width() ||
++                reported.logicalHeight != bounds.height()
++        ) {
++            return
++        }
++
++        val oldCutout = _info.value.displayCutout
++        if (
++            reported.displayCutout == oldCutout ||
++                (reported.displayCutout == null && oldCutout.isEmpty)
++        ) {
++            return
++        }
++
++        val updated = wmProxy.getDisplayInfo(windowContext)
++        if (
++            updated.cutout != oldCutout &&
++                display.getDisplayInfo(reported) &&
++                updated.rotation == reported.rotation &&
++                updated.size.x == reported.logicalWidth &&
++                updated.size.y == reported.logicalHeight
++        ) {
++            notifyConfigChange(updated)
++        }
++    }
++
++    fun notifyConfigChange() = notifyConfigChange(wmProxy.getDisplayInfo(windowContext))
++
++    private fun notifyConfigChange(displayInfo: CachedDisplayInfo) {
+         val oldInfo = _info.value
+-        var newInfo = getNewInfo(oldInfo.perDisplayBounds)
++        var newInfo = getNewInfo(oldInfo.perDisplayBounds, displayInfo)
+ 
+         if (
+             newInfo.densityDpi != oldInfo.densityDpi ||
+@@ -71,7 +111,7 @@ class DisplayInfoContainer(
+                 newInfo.navigationMode != oldInfo.navigationMode
+         ) {
+             // Bounds cache may not be valid anymore, recreate without cache
+-            newInfo = getNewInfo()
++            newInfo = getNewInfo(displayInfo = displayInfo)
+         }
+         val flags = oldInfo.diff(newInfo)
+         if (flags != 0) _info.dispatchValue(newInfo, flags)
+@@ -79,7 +119,8 @@ class DisplayInfoContainer(
+ 
+     private fun getNewInfo(
+         perDisplayBounds: Map<CachedDisplayInfo, List<WindowBounds>> =
+-            wmProxy.estimateInternalDisplayBounds(windowContext)
++            wmProxy.estimateInternalDisplayBounds(windowContext),
++        displayInfo: CachedDisplayInfo = wmProxy.getDisplayInfo(windowContext),
+     ) =
+         LauncherDisplayInfo(
+             windowContext,
+@@ -87,6 +128,7 @@ class DisplayInfoContainer(
+             isDesktopFormFactor,
+             perDisplayBounds,
+             DisplayMetrics.DENSITY_DEVICE_STABLE,
++            displayInfo,
+         )
+ 
+     override fun onLowMemory() {}
 diff --git a/src/com/android/launcher3/display/LauncherDisplayInfo.kt b/src/com/android/launcher3/display/LauncherDisplayInfo.kt
 index 0472a6533f9837ec5255bb6da69756e43fe845c0..dc6bdd2b3244ff261ce38731a4809563e24b8e68 100644
 --- a/src/com/android/launcher3/display/LauncherDisplayInfo.kt
@@ -610,6 +689,164 @@ index 0472a6533f9837ec5255bb6da69756e43fe845c0..dc6bdd2b3244ff261ce38731a4809563
                  }
                  .toString()
      }
+diff --git a/tests/multivalentTests/src/com/android/launcher3/util/DisplayControllerTest.kt b/tests/multivalentTests/src/com/android/launcher3/util/DisplayControllerTest.kt
+index 18b753094deaecd0654aaa1abf54d12b917bf5b4..16222c7cbd6b38c15baaf6680ffe8dc644231782 100644
+--- a/tests/multivalentTests/src/com/android/launcher3/util/DisplayControllerTest.kt
++++ b/tests/multivalentTests/src/com/android/launcher3/util/DisplayControllerTest.kt
+@@ -17,6 +17,7 @@ package com.android.launcher3.util
+ 
+ import android.content.res.Configuration
+ import android.content.res.Resources
++import android.graphics.Insets
+ import android.graphics.Point
+ import android.graphics.Rect
+ import android.hardware.display.DisplayManager
+@@ -24,6 +25,8 @@ import android.util.ArrayMap
+ import android.util.DisplayMetrics
+ import android.view.Display
+ import android.view.Display.DEFAULT_DISPLAY
++import android.view.DisplayCutout
++import android.view.DisplayInfo
+ import android.view.Surface
+ import androidx.test.annotation.UiThreadTest
+ import androidx.test.filters.SmallTest
+@@ -33,6 +36,7 @@ import com.android.launcher3.dagger.LauncherAppComponent
+ import com.android.launcher3.display.DisplayController
+ import com.android.launcher3.display.LauncherDisplayInfo
+ import com.android.launcher3.display.LauncherDisplayInfo.Companion.CHANGE_DENSITY
++import com.android.launcher3.display.LauncherDisplayInfo.Companion.CHANGE_DISPLAY_CUTOUT
+ import com.android.launcher3.display.LauncherDisplayInfo.Companion.CHANGE_ROTATION
+ import com.android.launcher3.testutil.rule.LazyInitRule.Companion.lazyRule
+ import com.android.launcher3.util.Executors.IMMEDIATE_EXECUTOR
+@@ -49,12 +53,16 @@ import org.junit.Test
+ import org.junit.runner.RunWith
+ import org.mockito.kotlin.any
+ import org.mockito.kotlin.anyOrNull
++import org.mockito.kotlin.argThat
++import org.mockito.kotlin.clearInvocations
+ import org.mockito.kotlin.doNothing
+ import org.mockito.kotlin.doReturn
+ import org.mockito.kotlin.eq
+ import org.mockito.kotlin.mock
++import org.mockito.kotlin.never
+ import org.mockito.kotlin.spy
+ import org.mockito.kotlin.verify
++import org.mockito.kotlin.verifyNoInteractions
+ import org.mockito.kotlin.whenever
+ import org.mockito.stubbing.Answer
+ 
+@@ -101,6 +109,7 @@ class DisplayControllerTest {
+         configuration =
+             Configuration(context.resources.configuration).apply {
+                 densityDpi = this@DisplayControllerTest.densityDpi
++                windowConfiguration.setMaxBounds(Rect(0, 0, width, height))
+                 screenWidthDp = (bounds[0].bounds.width() / density).toInt()
+                 screenHeightDp = (bounds[0].bounds.height() / density).toInt()
+                 smallestScreenWidthDp = min(screenWidthDp, screenHeightDp)
+@@ -111,7 +120,7 @@ class DisplayControllerTest {
+         whenever(launcherPrefs.get(TASKBAR_PINNING)).thenReturn(false)
+ 
+         // Mock WindowManagerProxy
+-        val displayInfo = CachedDisplayInfo(Point(width, height), Surface.ROTATION_0)
++        val displayInfo = CachedDisplayInfo(Point(width, height), Surface.ROTATION_0, densityDpi)
+         whenever(windowManagerProxy.getDisplayInfo(any())).thenReturn(displayInfo)
+         whenever(windowManagerProxy.estimateInternalDisplayBounds(any()))
+             .thenAnswer(
+@@ -156,7 +165,7 @@ class DisplayControllerTest {
+     @Test
+     @UiThreadTest
+     fun testRotation() {
+-        val displayInfo = CachedDisplayInfo(Point(height, width), Surface.ROTATION_90)
++        val displayInfo = CachedDisplayInfo(Point(height, width), Surface.ROTATION_90, densityDpi)
+         whenever(windowManagerProxy.getDisplayInfo(any())).thenReturn(displayInfo)
+         whenever(display.rotation).thenReturn(displayInfo.rotation)
+         val configuration =
+@@ -182,6 +191,76 @@ class DisplayControllerTest {
+         verify(displayInfoChangeListener).invoke(eq(CHANGE_DENSITY))
+     }
+ 
++    @Test
++    @UiThreadTest
++    fun testCutoutEventBeforeRotationConfigurationDoesNotReadWindowInsets() {
++        val cutout = DisplayCutout(Insets.of(0, 0, inset, 0), null, null, null, null)
++        reportDisplay(Surface.ROTATION_90, height, width, cutout)
++        whenever(windowManagerProxy.getDisplayInfo(any())).thenReturn(
++            CachedDisplayInfo(Point(width, height), Surface.ROTATION_0, densityDpi, cutout)
++        )
++        clearInvocations(windowManagerProxy, displayInfoChangeListener)
++
++        val container = requireNotNull(displayController.getPerDisplayInfoById(DEFAULT_DISPLAY))
++        container.notifyIfCutoutChanged()
++
++        verify(windowManagerProxy, never()).getDisplayInfo(any())
++        verifyNoInteractions(displayInfoChangeListener)
++    }
++
++    @Test
++    @UiThreadTest
++    fun testCutoutEventRejectsMismatchedWindowMetrics() {
++        val cutout = DisplayCutout(Insets.of(0, 0, 0, inset), null, null, null, null)
++        reportDisplay(Surface.ROTATION_0, width, height, cutout)
++        whenever(windowManagerProxy.getDisplayInfo(any())).thenReturn(
++            CachedDisplayInfo(Point(height, width), Surface.ROTATION_90, densityDpi, cutout)
++        )
++        clearInvocations(windowManagerProxy, displayInfoChangeListener)
++
++        val container = requireNotNull(displayController.getPerDisplayInfoById(DEFAULT_DISPLAY))
++        container.notifyIfCutoutChanged()
++
++        verify(windowManagerProxy).getDisplayInfo(any())
++        verifyNoInteractions(displayInfoChangeListener)
++    }
++
++    @Test
++    @UiThreadTest
++    fun testCutoutEventDispatchesLateInsetAndIgnoresRepeat() {
++        val cutout = DisplayCutout(Insets.of(0, 0, 0, inset), null, null, null, null)
++        reportDisplay(Surface.ROTATION_0, width, height, cutout)
++        whenever(windowManagerProxy.getDisplayInfo(any())).thenReturn(
++            CachedDisplayInfo(Point(width, height), Surface.ROTATION_0, densityDpi, cutout)
++        )
++        clearInvocations(windowManagerProxy, displayInfoChangeListener)
++        val container = requireNotNull(displayController.getPerDisplayInfoById(DEFAULT_DISPLAY))
++
++        container.notifyIfCutoutChanged()
++
++        assertThat(displayController.info.displayCutout).isEqualTo(cutout)
++        verify(displayInfoChangeListener).invoke(argThat { (this and CHANGE_DISPLAY_CUTOUT) != 0 })
++        verify(windowManagerProxy).getDisplayInfo(any())
++        clearInvocations(windowManagerProxy, displayInfoChangeListener)
++
++        container.notifyIfCutoutChanged()
++
++        verify(windowManagerProxy, never()).getDisplayInfo(any())
++        verifyNoInteractions(displayInfoChangeListener)
++    }
++
++    private fun reportDisplay(rotation: Int, width: Int, height: Int, cutout: DisplayCutout) {
++        whenever(display.getDisplayInfo(any())).thenAnswer {
++            it.getArgument<DisplayInfo>(0).apply {
++                this.rotation = rotation
++                logicalWidth = width
++                logicalHeight = height
++                displayCutout = cutout
++            }
++            true
++        }
++    }
++
+     @Test
+     fun isLargeScreen_defaultDisplayLargeScreenSize_returnsTrue() {
+         val bounds =
+@@ -280,7 +359,7 @@ class DisplayControllerTest {
+         whenever(resources.configuration).thenReturn(testConfiguration)
+ 
+         // Mock WindowManagerProxy to return the specified bounds
+-        val displayInfo = CachedDisplayInfo(Point(width, height), Surface.ROTATION_0)
++        val displayInfo = CachedDisplayInfo(Point(width, height), Surface.ROTATION_0, densityDpi)
+         whenever(windowManagerProxy.getDisplayInfo(any())).thenReturn(displayInfo)
+         val perDisplayBounds = ArrayMap<CachedDisplayInfo, List<WindowBounds>>()
+         perDisplayBounds[displayInfo] = listOf(bounds)
 diff --git a/tests/multivalentTests/src/com/android/launcher3/util/launcheremulator/models/EmulatorDisplay.kt b/tests/multivalentTests/src/com/android/launcher3/util/launcheremulator/models/EmulatorDisplay.kt
 index a08429ec69ec013beb80278c6fa8ba9cd97b04e6..c84a8e889c29f98c8121bf66357d741828ccb70d 100644
 --- a/tests/multivalentTests/src/com/android/launcher3/util/launcheremulator/models/EmulatorDisplay.kt
