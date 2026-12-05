@@ -3,6 +3,7 @@
 
 #include "native_baked.hpp"
 #include "native_symbols.hpp"
+#include "cpu/x86_64/cpuid.hpp"
 #include "cpu/x86_64/segments.hpp"
 #include "cpu/x86_64/layout/assembly_offsets.h"
 
@@ -6935,6 +6936,7 @@ UML_X86_BAKED_CARRY_TABLES(decrement)
 		return true;
 	case Operation::cpuid:
 		stream.push_back(entry_address(native::uml_x86_64_gadget_cpuid));
+		stream.push_back(reinterpret_cast<std::uintptr_t>(cpuid_table()));
 		stream.push_back(next_instruction_pointer(gadget, mode));
 		return true;
 	case Operation::read_extended_control:

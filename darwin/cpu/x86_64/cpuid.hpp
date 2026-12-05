@@ -18,4 +18,8 @@ struct CpuidResult final {
  * production capability words for /proc/cpuinfo. */
 [[nodiscard]] CpuidResult cpuid(std::uint32_t leaf, std::uint32_t subleaf) noexcept;
 
+/* A CPUID stream operand points to this table for the life of the image.
+ * Its entries use the layout in cpuid_layout.h. */
+[[nodiscard]] const void *cpuid_table() noexcept;
+
 } // namespace uml::cpu::x86_64

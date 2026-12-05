@@ -99,15 +99,18 @@ constexpr std::uint32_t any = UML_X86_CPUID_ANY_SUBLEAF;
 	return leaves;
 }
 
+constexpr auto cpuid_leaves = make_leaves();
+
 } // namespace
 
-/* The gadget loads these words directly from read-only storage. */
-extern "C" [[gnu::visibility("hidden")]] constinit const auto
-	uml_x86_64_cpuid_leaves = make_leaves();
+const void *cpuid_table() noexcept
+{
+	return cpuid_leaves.data();
+}
 
 CpuidResult cpuid(std::uint32_t leaf, std::uint32_t subleaf) noexcept
 {
-	for (const auto &entry : uml_x86_64_cpuid_leaves) {
+	for (const auto &entry : cpuid_leaves) {
 		if (entry.leaf == UML_X86_CPUID_END)
 			break;
 		if (entry.matches(leaf, subleaf))

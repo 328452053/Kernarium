@@ -47,8 +47,8 @@ gadget icebp
 gadget cpuid
 	ldr w5, [_vcpu, #UML_X86_64_CPU_REGISTERS]
 	ldr w10, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 1 * 8)]
-	adrp x11, _uml_x86_64_cpuid_leaves@PAGE
-	add x11, x11, _uml_x86_64_cpuid_leaves@PAGEOFF
+	/* The immutable table enters through the stream like other data. */
+	ldr x11, [_stream], #8
 Lx86_cpuid_lookup:
 	ldp w12, w13, [x11]
 	cmn w12, #1 // End of table.
