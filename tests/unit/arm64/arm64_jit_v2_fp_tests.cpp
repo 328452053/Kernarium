@@ -7,8 +7,9 @@
  * that v2 lowered and ran the words, so that a program the legacy backend ran
  * for both would not pass.
  */
-#include "arm64_jit_v2_rows.hpp"
 #include "arm64_jit_sme_test_support.hpp"
+#include "arm64_jit_v2_exit_test_support.hpp"
+#include "arm64_jit_v2_rows.hpp"
 
 #include "cpu/arm64/floating_controls.hpp"
 #include "cpu/arm64/jit/jit_compiler.hpp"
@@ -17,6 +18,7 @@
 #include "cpu/arm64/jit/v2/v2_fp.hpp"
 #include "cpu/engine_factory.hpp"
 
+#include <algorithm>
 #include <bit>
 #include <cstddef>
 #include <cstring>
@@ -31,6 +33,38 @@ namespace {
 using namespace v2_rows;
 namespace v2 = uml::cpu::arm64::jit::v2;
 
+void cross_domain_producers_feed_their_successors()
+{
+	const std::vector<std::uint32_t> words{
+		0xd280'00a5U, // movz x5, #5
+		0x9e67'00a5U, // fmov d5, x5
+		0x9e66'00a6U, // fmov x6, d5
+		0x9e62'00c6U, // scvtf d6, x6
+		0x9e78'00c7U, // fcvtzs x7, d6
+		svc,
+	};
+	const bool afp = arm64::implements_afp(uml::cpu::host_capabilities());
+	for (const std::uint32_t fpcr : {0U, afp ? 4U : 0U}) {
+		auto cpu = fp_state(fpcr);
+		cpu.vectors[6].bytes.fill(std::byte{0x5a});
+		auto expected = cpu.vectors[6].bytes;
+		if (fpcr == 0U)
+			expected.fill(std::byte{0});
+		const auto converted = std::bit_cast<std::uint64_t>(5.0);
+		std::memcpy(expected.data(), &converted, sizeof(converted));
+		Machine machine{next_generation++, words};
+		auto executor = make_executor(JitBackend::v2);
+		const auto result = run(executor, machine, cpu);
+		require_v2_ran(result, words.size());
+		require(result.event == Event::system_call && result.executed == words.size());
+		require(result.cpu.registers[6] == 5 && result.cpu.registers[7] == 5 &&
+			result.cpu.vectors[6].bytes == expected,
+			"cross-domain chain lost a producer result or the NEP merge");
+		if (!afp)
+			break;
+	}
+}
+
 void streaming_bitmask_immediates_reject_every_reserved_field()
 {
 	const auto host = jit_sme::injected_sme_host();
@@ -43,11 +77,17 @@ void streaming_bitmask_immediates_reject_every_reserved_field()
 				? imms == 63U : std::popcount(imms) >= 5;
 			const auto word = form | (field << 5U) | (field % 31U);
 			for (const auto mode : {arm64::svcr_sm, arm64::svcr_mask}) {
-				if (v2::lowers(word, mode) == reserved) {
+				const std::array guest{word};
+				v2::UnitBuilder unit{code_base, guest.size()};
+				v2::lower_unit(unit, guest, mode);
+				require(unit.ok());
+				const bool illegal = v2_exit_test::exits_illegal(unit);
+				const auto native = std::ranges::count(unit.words(), word);
+				if (illegal != reserved || native != (reserved ? 0 : 1)) {
 					std::fprintf(stderr, "%08x SVCR=%u: %s\n", word,
 						     static_cast<unsigned>(mode),
 						     reserved ? "lowered a reserved bitmask"
-							      : "refused a valid bitmask");
+							      : "failed to emit a valid bitmask");
 					require(false);
 				}
 			}
@@ -2174,6 +2214,7 @@ int main(int argc, char **argv)
 	ROW(the_lowering_decision_is_the_legacy_backends_over_the_class);
 	ROW(the_access_lowering_decision_is_the_legacy_backends_over_the_class);
 	ROW(streaming_bitmask_immediates_reject_every_reserved_field);
+	ROW(cross_domain_producers_feed_their_successors);
 	ROW(wrapped_vector_tables_read_aliased_inputs_before_committing);
 	ROW(narrowing_an_aliased_vector_preserves_only_the_defined_half);
 	ROW(vector_lane_operations_read_the_original_aliased_vector);
