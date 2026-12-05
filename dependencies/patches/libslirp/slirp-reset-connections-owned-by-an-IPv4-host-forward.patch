@@ -196,7 +196,7 @@ index cac7c49fdb6cf49a92d1d2583b0ffa0401753eae..4c671e6bf5466a1e4467198baf60a9d8
                            const struct sockaddr *haddr, socklen_t haddrlen,
                            int flags)
 diff --git a/src/tcp_subr.c b/src/tcp_subr.c
-index b11ae2563f4c2a93d3aca29adf979851abef4784..e9fa74092fe77d86e7b8f13459c01502723d378b 100644
+index abc473174c26c5f773f6181ef84d79cc53b03c68..b3d7cce60bebfca242bb7e95e2e69bb18126d4ca 100644
 --- a/src/tcp_subr.c
 +++ b/src/tcp_subr.c
 @@ -514,6 +514,7 @@ void tcp_connect(struct socket *inso)

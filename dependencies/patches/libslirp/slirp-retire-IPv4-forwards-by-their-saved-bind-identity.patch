@@ -39,10 +39,10 @@ index d198ca8e9495387fffbc24c0822df8f394e3ff63..cac7c49fdb6cf49a92d1d2583b0ffa04
              closesocket(so->s);
              sofree(so);
 diff --git a/src/socket.c b/src/socket.c
-index 3d72b938be4615a441a45a7df0cc61331cc9c174..662eb0a298423bef58fa06a92cb8a6853efc8fcd 100644
+index 4c25b5a0ba647f9674f544f6c0a0862046ace817..f8c35476d9d9b53e7bf52b9194efc5d954c15ded 100644
 --- a/src/socket.c
 +++ b/src/socket.c
-@@ -945,7 +945,12 @@ struct socket *tcpx_listen(Slirp *slirp,
+@@ -947,7 +947,12 @@ struct socket *tcpx_listen(Slirp *slirp,
      slirp_socket_set_nodelay(s);
  
      addrlen = sizeof(so->fhost);
