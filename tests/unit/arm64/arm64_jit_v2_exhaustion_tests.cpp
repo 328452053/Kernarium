@@ -14,6 +14,7 @@
 #include "arm64_jit_v2_rows.hpp"
 
 #include "cpu/arm64/engine_execution.hpp"
+#include "cpu/arm64/jit/jit_publication.hpp"
 #include "cpu/arm64/jit/jit_semantic_reservation.hpp"
 #include "cpu/arm64/jit/v2/v2_runtime.hpp"
 #include "cpu/arm64/jit/v2/v2_unit.hpp"
@@ -80,32 +81,36 @@ void a_unit_the_builder_cannot_hold_is_lowered_again_from_a_prefix()
 	}
 }
 
-/* A builder that cannot hold a unit of one word refuses every unit: a unit of
- * 64 instructions is lowered six times more (to 32, 16, 8, 4, 2, 1) and is then
- * the legacy backend's, whose blocks are the program's. */
+/* An artificial cap below one instruction exhausts both attempts. The
+ * default never runs a legacy translation for it, even when stepped. */
 void a_builder_that_holds_less_than_one_instruction_refuses_after_six_halvings()
 {
 	const std::vector<std::uint32_t> program(64, add_x0_one);
-	auto cpu = initial_state();
-	JitExecutorDiagnosticsOptions options;
-	options.v2_builder_words = 1;
-	{
+	require(::unsetenv("DARWIN_UML_A64_JIT_BACKEND") == 0);
+	for (const bool step : {false, true}) {
 		Machine machine{next_generation++, program};
-		auto executor = make_executor(JitBackend::v2, 0, options);
+		JitExecutor executor{JitExecutorOptions{}, {.v2_builder_words = 1}};
+		executor.set_single_step(step);
+		auto cpu = initial_state();
 		const auto first = run(executor, machine, cpu, 1);
-		require(first.event == Event::continued || first.event == Event::system_call);
-		require(first.v2_counts.prefix_relowers == 6,
-			"a 64-word unit is not lowered again six times");
-		require(first.v2_counts.refused == 1 && first.v2_counts.units == 0);
+		require(first.event == Event::fatal && first.executed == 0 &&
+			cpu.pc == code_base && cpu.registers == initial_state().registers,
+			"the exhausted builder ran guest code");
+		require(first.v2_counts.prefix_relowers == (step ? 0U : 6U),
+			"the initial prefix search was not bounded");
+		const auto counts = executor.cache_validation_diagnostics();
+		require(counts.v2_builder_failures == (step ? 1U : 2U));
+		require(counts.v2_lowering_failures == 0 && counts.v2_decoder_misses == 0);
+		require(counts.v2_handoffs_refused == 0 && counts.v2_handoffs_step == 0);
+		require(counts.v2_dispatches == 0 && counts.translations == 0);
 	}
-	/* The whole program, with its system call: the legacy backend runs it as
-	 * it runs without v2, and v2 refused whatever it was asked for. */
-	const auto result = both(adds(64), initial_state(), [](Machine &) {}, data_pages,
-				 0, 64, true, options);
-	require(result.v2.event == Event::system_call);
-	require(result.v2.cpu.registers[0] == initial_state().registers[0] + 64U);
-	require(result.v2.v2_counts.units == 0 && result.v2.v2_counts.refused >= 1);
-	require(result.v2.v2_counts.prefix_relowers >= 6);
+	/* Explicit legacy keeps working with the same v2 capacity option. */
+	Machine control{next_generation++, adds(64)};
+	auto legacy = make_executor(JitBackend::legacy, 0, {.v2_builder_words = 1});
+	auto cpu = initial_state();
+	const auto result = run(legacy, control, cpu);
+	require(result.event == Event::system_call && result.executed == 65U &&
+		cpu.registers[0] == initial_state().registers[0] + 64U);
 }
 
 /* Loads on two alternating bases each want a record of a stub of their own
@@ -268,6 +273,97 @@ void tracked_placement_recovers_one_store()
 	require(executor.cache_validation_diagnostics().v2_handoffs_tracked_single == 0);
 }
 
+void tracked_recovery_refetches_after_releasing_publication()
+{
+	auto program = adds(63);
+	for (std::size_t i = 0; i < 16; ++i)
+		program[i] = 0xf900'0023U; // str x3, [x1]
+	const auto bytes = 4U * words_of_a_whole_unit(program);
+	Machine machine{next_generation++, program};
+	struct Rewrite {
+		Machine &machine;
+		unsigned visits{};
+	} rewrite{machine};
+	const JitExecutorDiagnosticsOptions options{
+		.code_arena_size = bytes + v2::thunk_words().size_bytes() + 32U,
+		.before_v2_recovery = [](void *context) {
+			auto &probe = *static_cast<Rewrite *>(context);
+			require(arm64::current_jit_store_participant == nullptr,
+				"tracked recovery kept its old publication");
+			++probe.visits;
+			probe.machine.change_code32(0, 0xf900'0024U); // str x4, [x1]
+		},
+		.before_v2_recovery_context = &rewrite,
+	};
+	auto executor = make_executor(JitBackend::v2, 0, options);
+	auto cpu = initial_state();
+	cpu.registers[3] = 0x1234U;
+	cpu.registers[4] = 0xabcdU;
+	void *host = nullptr;
+	require(darwin_uml_static_vm_translate(machine.generation(), cpu.registers[1],
+		DARWIN_UML_STATIC_WRITE, &host) == DARWIN_UML_STATIC_TRANSLATED);
+	require(host != nullptr);
+	const auto key = reinterpret_cast<std::uintptr_t>(host) & ~std::uintptr_t{15};
+	namespace reservation = arm64::jit::semantic;
+	const auto version = reservation::reservation_version(key);
+	arm64::CpuState holder{};
+	require(arm64::begin_jit_reservation(holder));
+	const auto first = run(executor, machine, cpu, 1);
+	arm64::end_jit_reservation(holder);
+	require(rewrite.visits == 1 && first.v2_counts.single_units == 1);
+	require(first.event == Event::continued && first.executed == 1 &&
+		cpu.pc == code_base + 4);
+	std::uint64_t stored{};
+	std::memcpy(&stored, host, sizeof(stored));
+	require(stored == 0xabcdU, "recovery ran the store from before republication");
+	require(reservation::reservation_version(key) == version + 1U,
+		"the recovered store was not published as tracked");
+}
+
+void a_recovered_exclusive_runs_after_publication()
+{
+	Machine machine{next_generation++, {0xc85f'7c23U, svc}}; // ldxr x3, [x1]
+	constexpr std::uint64_t value = 0x0123'4567'89ab'cdefULL;
+	machine.put_data64(0x100, value);
+	auto executor = make_executor(JitBackend::v2, 0, {.v2_unit_capacity = 0});
+	auto cpu = initial_state();
+	const auto first = run(executor, machine, cpu, 1);
+	require(first.event == Event::continued && first.executed == 1 &&
+		cpu.pc == code_base + 4 && cpu.registers[3] == value,
+		"the recovered load-exclusive did not retire exactly once");
+	require(first.v2_counts.single_units == 1 && first.v2_counts.terminals == 1);
+	require(executor.cache_validation_diagnostics().v2_deferred_under_publication == 0,
+		"the recovered exclusive ran inside its store publication");
+}
+
+void a_known_word_with_bad_lowering_or_metadata_is_never_undefined()
+{
+	using Failure = JitExecutorDiagnosticsOptions::V2CompileFailure;
+	for (const auto failure : {Failure::lowering, Failure::metadata}) {
+		Machine machine{next_generation++, adds(1)};
+		auto executor = make_executor(JitBackend::v2, 0,
+					      {.v2_compile_failure = failure});
+		auto cpu = initial_state();
+		cpu.pc += page;
+		const auto fault = run(executor, machine, cpu, 1);
+		require(fault.event == Event::memory_fault && fault.executed == 0 &&
+			fault.fault_address == cpu.pc && fault.fault_access == Access::execute,
+			"an instruction fetch fault lost priority over compilation");
+
+		cpu = initial_state();
+		const auto result = run(executor, machine, cpu, 1);
+		require(result.event == Event::fatal && result.executed == 0 &&
+			cpu.pc == code_base && cpu.registers == initial_state().registers,
+			"a known word with internal failure ran or raised guest undefined");
+		const auto counts = executor.cache_validation_diagnostics();
+		require(counts.v2_lowering_failures == (failure == Failure::lowering) &&
+			counts.v2_metadata_failures == (failure == Failure::metadata),
+			"lowering and metadata failures were not distinguished");
+		require(counts.v2_decoder_misses == 0 && counts.v2_units == 0 &&
+			counts.v2_single_units == 0 && counts.v2_handoffs_refused == 0);
+	}
+}
+
 void a_refused_insertion_is_counted_before_retry()
 {
 	const auto words = adds(1);
@@ -340,6 +436,9 @@ int main(int argc, char **argv)
 	ROW(an_empty_unit_table_recovers_one_word);
 	ROW(an_empty_short_arena_recovers_one_word);
 	ROW(tracked_placement_recovers_one_store);
+	ROW(tracked_recovery_refetches_after_releasing_publication);
+	ROW(a_recovered_exclusive_runs_after_publication);
+	ROW(a_known_word_with_bad_lowering_or_metadata_is_never_undefined);
 	ROW(a_refused_insertion_is_counted_before_retry);
 	ROW(an_executor_compiles_in_the_arena_its_backend_is_charged_for);
 	ROW(an_unavailable_arena_fails_before_the_guest_runs);

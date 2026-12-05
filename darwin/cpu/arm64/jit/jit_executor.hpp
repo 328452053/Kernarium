@@ -40,6 +40,8 @@ struct JitExecutorDiagnosticsOptions final {
 	std::optional<std::size_t> v2_unit_capacity;
 	/* Make the first patch-table insertion refuse its unit. */
 	bool v2_refuse_first_insert{};
+	enum class V2CompileFailure { none, lowering, metadata };
+	V2CompileFailure v2_compile_failure{};
 	/* The records the table of cold stubs holds, at most. */
 	std::optional<std::size_t> v2_site_capacity;
 	/* The words and the records of stubs the builder that the compiles lower
@@ -64,6 +66,9 @@ struct JitExecutorDiagnosticsOptions final {
 	 * store publication) while a unit's access is in flight. */
 	void (*on_v2_refill)(void *){};
 	void *on_v2_refill_context{};
+	/* Before one-word recovery takes its fresh publication. */
+	void (*before_v2_recovery)(void *){};
+	void *before_v2_recovery_context{};
 };
 
 struct JitCacheValidationDiagnostics final {
@@ -105,20 +110,8 @@ struct JitCacheValidationDiagnostics final {
 	std::uint64_t reserved_dispatches{};
 	/* The v2 backend (JitBackend::v2): units compiled, the guest
 	 * instructions and the code words they hold, and the units entered (a
-	 * cache hit enters one too). What goes to the legacy backend instead is
-	 * counted by reason, one count for each dispatch it takes, in the order
-	 * the dispatch tests them: a guest in an SME mode (every dispatch, a
-	 * cached legacy block included), a single step or an enabled
-	 * floating-point trap that v2 does not run as a unit of its own (every
-	 * such dispatch; neither looks the PC up), a miss
-	 * whose first word v2 does not lower (zero length) and a miss whose unit
-	 * was refused or could not be placed (each counted at the miss that
-	 * leaves a legacy block in the cache), and a hit on that legacy block
-	 * (cached; the block does not say which of the two made it). A unit
-	 * with stores that runs while a reservation is held is entered as its
-	 * tracked unit (tracked_dispatches); only when v2 has no such unit does
-	 * it go as the legacy backend's tracked variant (tracked), or as its
-	 * single instruction when that variant cannot be had (tracked_single). */
+	 * cache hit enters one too). The handover counters remain available.
+	 * Default dispatch never enters a legacy A64 block or single instruction. */
 	std::uint64_t v2_units{};
 	std::uint64_t v2_guest_instructions{};
 	std::uint64_t v2_words{};
@@ -133,6 +126,12 @@ struct JitCacheValidationDiagnostics final {
 	/* The instructions that the cold path ran as a unit of their own
 	 * (single_units), each also a unit entered (v2_dispatches). */
 	std::uint64_t v2_single_units{};
+	std::uint64_t v2_deferred_under_publication{};
+	std::uint64_t v2_decoder_misses{};
+	std::uint64_t v2_builder_failures{};
+	std::uint64_t v2_lowering_failures{};
+	std::uint64_t v2_placement_failures{};
+	std::uint64_t v2_metadata_failures{};
 	std::uint64_t v2_handoffs_cached{};
 	std::uint64_t v2_handoffs_tracked{};
 	std::uint64_t v2_handoffs_tracked_single{};

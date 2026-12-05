@@ -192,19 +192,12 @@ JitExecutor::Implementation::compile_v2_block(
       (translation_key_mode(key) & translation_mode_tracked) != 0U;
   const auto mode = tracked ? v2::UnitMode::tracked : v2::UnitMode::linked;
   const auto sme_mode = translation_key_mode(key) & svcr_mask;
-  auto length = v2::unit_length(fetched, tracked, sme_mode);
-  if (length == 0) {
-#if UML_JIT_MEASUREMENT
-    if (!fetched.empty()) {
-      work->has_decline_word = true;
-      work->decline_word = fetched[0];
-    }
-#endif
-#if UML_JIT_RUNTIME_DIAGNOSTICS
-    ++cache_validation_diagnostics_.v2_handoffs_zero_length;
-#endif
-    return {};
-  }
+  const auto span = v2::scan_unit(fetched, tracked, sme_mode);
+  auto length = span.length;
+  if (length == 0)
+    return {.status = V2Status::fetch_fault};
+  if (span.decoder_miss)
+    note_v2_status(V2Status::decoder_miss);
 #if UML_JIT_MEASUREMENT
   if (parts != nullptr)
     clock.part(parts->v2_lower_ticks);
@@ -214,6 +207,11 @@ JitExecutor::Implementation::compile_v2_block(
   auto &unit = v2_context_->unit;
   unit.reset(pc, length, tbi, mode);
   v2::lower_unit(unit, fetched.first(length), sme_mode);
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+  if (v2_compile_failure_ ==
+      JitExecutorDiagnosticsOptions::V2CompileFailure::lowering)
+    unit.fail();
+#endif
   /* A unit the builder could not hold (its words, its fixups or the records
    * of its stubs ran out; a word that a lowering refuses is no such unit) is
    * lowered again from the first half of its words, and from the first half
@@ -226,17 +224,12 @@ JitExecutor::Implementation::compile_v2_block(
     ++cache_validation_diagnostics_.v2_prefix_relowers;
 #endif
     length = v2::unit_length(fetched.first(length / 2U), tracked, sme_mode);
-    if (length == 0U)
-      break;
     unit.reset(pc, length, tbi, mode);
     v2::lower_unit(unit, fetched.first(length), sme_mode);
   }
-  if (length == 0U || !unit.ok()) {
-#if UML_JIT_RUNTIME_DIAGNOSTICS
-    ++cache_validation_diagnostics_.v2_handoffs_refused;
-#endif
-    return {};
-  }
+  if (!unit.ok())
+    return {.status = unit.exhausted() ? V2Status::builder_full
+                                      : V2Status::lowering_failed};
 #if UML_JIT_MEASUREMENT
   if (parts != nullptr)
     clock.part(parts->v2_store_ticks);
@@ -282,12 +275,8 @@ JitExecutor::Implementation::compile_v2_block(
     } else if (!sites.reserve_more(unit.sites().size())) {
       /* A table that could not hold the unit's records when empty would only
        * recycle again for the next one. */
-      if (unit.sites().size() > sites.capacity()) {
-#if UML_JIT_RUNTIME_DIAGNOSTICS
-        ++cache_validation_diagnostics_.v2_handoffs_refused;
-#endif
-        return {};
-      }
+      if (unit.sites().size() > sites.capacity())
+        return {.status = V2Status::placement_full};
       full = Full::records;
     } else {
       const auto site_base = static_cast<std::uint32_t>(sites.size());
@@ -295,18 +284,17 @@ JitExecutor::Implementation::compile_v2_block(
       if (installed.status == v2::InstallStatus::arena_full) {
         full = Full::arena;
       } else if (installed.status != v2::InstallStatus::installed) {
+        return {.status = V2Status::placement_failed};
+      } else if (!v2::register_sites(sites, unit, installed.code, site_base)
 #if UML_JIT_RUNTIME_DIAGNOSTICS
-        ++cache_validation_diagnostics_.v2_handoffs_refused;
+                 || v2_compile_failure_ ==
+                        JitExecutorDiagnosticsOptions::V2CompileFailure::metadata
 #endif
-        return {};
-      } else if (!v2::register_sites(sites, unit, installed.code, site_base)) {
+                 ) {
         /* The table is not the one the unit was numbered from: its stubs
          * would name other units' records (it never is). */
-#if UML_JIT_RUNTIME_DIAGNOSTICS
-        ++cache_validation_diagnostics_.v2_handoffs_refused;
-#endif
         recycle();
-        return {};
+        return {.status = V2Status::metadata_failed};
       } else {
         v2::UnitInfo info{
             .key = key,
@@ -339,7 +327,7 @@ JitExecutor::Implementation::compile_v2_block(
     if (full == Full::none)
       break;
     if (recycled)
-      return {.retry_single = true};
+      return {.status = V2Status::placement_full};
 #if UML_JIT_RUNTIME_DIAGNOSTICS
     if (full == Full::units)
       ++cache_validation_diagnostics_.v2_unit_pool_resets;
@@ -401,7 +389,8 @@ JitExecutor::Implementation::compile_v2_block(
       unit.uses_fp_environment(), false);
   /* The block names its unit by the number the table gave it. */
   block.v2 = true;
-  return {&block};
+  return {&block, span.decoder_miss ? V2Status::decoder_miss
+                                    : V2Status::ready};
 }
 
 void JitExecutor::Implementation::v2_prepare_dispatch(
@@ -998,7 +987,7 @@ JitExecutor::Implementation::v2_tracked_unit(
           return true;
         });
     if (count == 0)
-      return {};
+      return {.status = V2Status::fetch_fault};
 #if UML_JIT_MEASUREMENT
     // No outer timer covers a tracked unit's compile; its work reaches the
     // reporter on its own, with no timed instruction.
@@ -1097,6 +1086,10 @@ JitExecutor::Implementation::v2_tracked_unit(
 
 [[nodiscard]] Event JitExecutor::Implementation::run_v2_deferred_exclusive(
     CpuState &cpu, std::size_t &executed) {
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+  cache_validation_diagnostics_.v2_deferred_under_publication +=
+      current_jit_store_participant != nullptr;
+#endif
   const auto deferred = v2_context_->deferred_exclusive;
   const auto retired_prefix = executed;
   /* The words before it are a dispatch of their own as far as the age of a
@@ -1113,18 +1106,21 @@ JitExecutor::Implementation::v2_tracked_unit(
   return event;
 }
 
-[[nodiscard]] bool JitExecutor::Implementation::place_v2_single(
+[[nodiscard]] JitExecutor::Implementation::V2Status
+JitExecutor::Implementation::place_v2_single(
     const CpuState &cpu, std::uint32_t instruction, std::uint8_t mode,
     bool tracked, CompiledBlock &block) {
   const std::array<std::uint32_t, 1> words{instruction};
-  if (v2::unit_length(words, tracked, mode & svcr_mask) != 1U)
-    return false;
+  const auto span = v2::scan_unit(words, tracked, mode & svcr_mask);
+  if (span.decoder_miss)
+    note_v2_status(V2Status::decoder_miss);
   auto &unit = v2_context_->unit;
   unit.reset(cpu.pc, 1U, (mode & translation_mode_tbi) != 0U,
              tracked ? v2::UnitMode::tracked : v2::UnitMode::unlinked);
   v2::lower_unit(unit, words, mode & svcr_mask);
   if (!unit.ok())
-    return false;
+    return unit.exhausted() ? V2Status::builder_full
+                            : V2Status::lowering_failed;
   /* The arena holds only the unit about to run, as it holds the legacy
    * single translation, so a reset cannot discard code that is still
    * executing. Its slabs begin with the thunk copy that a unit branches to;
@@ -1142,10 +1138,12 @@ JitExecutor::Implementation::v2_tracked_unit(
   const auto installed = v2::install(single_instruction_arena_, unit,
                                      v2::single_site_number);
   single_instruction_arena_.enable_slabs({}, 0);
-  if (installed.status != v2::InstallStatus::installed ||
-      !v2::register_single_site(*v2_context_, unit, installed.code,
+  if (installed.status != v2::InstallStatus::installed)
+    return installed.status == v2::InstallStatus::arena_full
+               ? V2Status::placement_full : V2Status::placement_failed;
+  if (!v2::register_single_site(*v2_context_, unit, installed.code,
                                 single_instruction_arena_.base()))
-    return false;
+    return V2Status::metadata_failed;
   block = {};
   block.key = translation_key(
       cpu.pc, static_cast<std::uint8_t>(
@@ -1159,60 +1157,148 @@ JitExecutor::Implementation::v2_tracked_unit(
   block.accesses_fp_state = unit.uses_vectors();
   block.native_fp = unit.uses_fp_environment();
   block.v2 = true;
-  return true;
+  return span.decoder_miss ? V2Status::decoder_miss : V2Status::ready;
 }
 
-[[nodiscard]] std::optional<Event> JitExecutor::Implementation::run_v2_single(
-    CpuState &cpu, std::uint32_t instruction, std::uint8_t mode,
-    bool transaction, std::size_t &executed) {
-  if (!v2_)
-    return std::nullopt;
-  CompiledBlock block;
-  if (!place_v2_single(cpu, instruction, mode, false, block))
-    return std::nullopt;
-  /* The transactional class is register-only FP and SIMD data processing: a
-   * unit with a memory access is one the snapshot cannot roll back, which
-   * the legacy path reports as an internal failure. */
-  if (transaction && (block.direct_memory_write_mask != 0U ||
-                      !v2_context_->unit.sites().empty()))
-    return std::nullopt;
+void JitExecutor::Implementation::note_v2_status(V2Status status) noexcept {
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+  auto &counts = cache_validation_diagnostics_;
+  switch (status) {
+  case V2Status::ready:
+  case V2Status::fetch_fault:
+    break;
+  case V2Status::decoder_miss:
+    ++counts.v2_decoder_misses;
+    break;
+  case V2Status::builder_full:
+    ++counts.v2_builder_failures;
+    break;
+  case V2Status::lowering_failed:
+    ++counts.v2_lowering_failures;
+    break;
+  case V2Status::placement_full:
+  case V2Status::placement_failed:
+    ++counts.v2_placement_failures;
+    break;
+  case V2Status::metadata_failed:
+    ++counts.v2_metadata_failures;
+    break;
+  }
+#else
+  (void)status;
+#endif
+}
+
+[[nodiscard]] Event JitExecutor::Implementation::enter_v2_single(
+    CpuState &cpu, CompiledBlock &block, bool transaction,
+    std::size_t &executed) {
   /* Nothing that an earlier unit's exit left to link names this run. */
   v2_context_->links->pending = {};
-  if (transaction) {
 #if UML_JIT_RUNTIME_DIAGNOSTICS
-    ++cache_validation_diagnostics_.v2_single_units;
+  ++cache_validation_diagnostics_.v2_single_units;
 #endif
-    const auto event =
-        enter_v2_unit(cpu, block, 0, 0, true, false, executed, false);
-    /* The host takes its own environment back whatever the unit ended with;
-     * the copy keeps the flags the unit raised. */
+  return enter_v2_unit(cpu, block, 0, 0, true, false, executed, !transaction);
+}
+
+[[nodiscard]] Event JitExecutor::Implementation::run_v2_single(
+    CpuState &cpu, std::uint32_t instruction, std::uint8_t mode,
+    bool transaction, std::size_t &executed) {
+  CompiledBlock block;
+  const auto status = place_v2_single(cpu, instruction, mode, false, block);
+  if (status != V2Status::ready && status != V2Status::decoder_miss) {
+    note_v2_status(status);
+    return Event::fatal;
+  }
+  if (transaction) {
+    /* This snapshot cannot roll back guest memory accesses. */
+    if (block.direct_memory_write_mask != 0U ||
+        !v2_context_->unit.sites().empty()) {
+      note_v2_status(V2Status::metadata_failed);
+      return Event::fatal;
+    }
+    const auto event = enter_v2_single(cpu, block, true, executed);
+    /* The copy retains the guest's flags; the host takes its environment
+     * back before the caller decides whether the transaction commits. */
     arm64::restore_native_fp_environment(cpu);
     return event;
   }
+
   Event event{};
   if (block.direct_memory_write_mask == 0U) {
-#if UML_JIT_RUNTIME_DIAGNOSTICS
-    ++cache_validation_diagnostics_.v2_single_units;
-#endif
-    event = enter_v2_unit(cpu, block, 0, 0, true, false, executed);
+    event = enter_v2_single(cpu, block, false, executed);
   } else {
-    /* The unit's stores are published as a block's are, and recorded as the
-     * unit's tracked lowering records them while a reservation is held. */
     JitBlockPublication publication{store_participant_,
                                     *thread_cells().store_participant};
     if (publication.needs_tracking()) {
       const auto stores = block.direct_memory_write_mask;
-      if (!place_v2_single(cpu, instruction, mode, true, block) ||
-          block.direct_memory_write_mask != stores)
-        return std::nullopt;
+      const auto tracked = place_v2_single(cpu, instruction, mode, true, block);
+      if (tracked != V2Status::ready) {
+        note_v2_status(tracked);
+        return Event::fatal;
+      }
+      if (block.direct_memory_write_mask != stores) {
+        note_v2_status(V2Status::metadata_failed);
+        return Event::fatal;
+      }
     }
-#if UML_JIT_RUNTIME_DIAGNOSTICS
-    ++cache_validation_diagnostics_.v2_single_units;
-#endif
-    event = enter_v2_unit(cpu, block, 0, 0, true, false, executed);
+    event = enter_v2_single(cpu, block, false, executed);
   }
-  /* An atomic whose fast path declined runs once the publication has
-   * ended. */
+  if (v2_context_->deferred_exclusive != 0U)
+    event = run_v2_deferred_exclusive(cpu, executed);
+  return event;
+}
+
+[[nodiscard]] Event JitExecutor::Implementation::recover_v2_block(
+    V2Status status, CpuState &cpu, StaticGuestMemory &memory,
+    unsigned long generation, const ThreadCells &cells, std::uint8_t mode,
+    std::size_t &executed) {
+  note_v2_status(status);
+  if (status != V2Status::placement_full && status != V2Status::builder_full &&
+      status != V2Status::fetch_fault)
+    return Event::fatal;
+
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+  if (v2_before_recovery_ != nullptr)
+    v2_before_recovery_(v2_before_recovery_context_);
+#endif
+  Event event{};
+  {
+    /* Compilation may have recycled the cache, and the prior publication
+     * is gone. Fetch with the current mappings after taking a fresh
+     * publication, then lower for its current reservation state. */
+    JitBlockPublication publication{store_participant_,
+                                    *cells.store_participant};
+    const auto sequences =
+        darwin_uml_static_vm_execution_context_sequences(execution_context_);
+    if (sequences.execution_interrupt != 0) {
+      preempted_ = true;
+      return Event::interrupt;
+    }
+    if (sequences.mapping_changes != mapping_changes_) {
+      memory.prepare(generation, sequences.mapping_changes);
+      tlb_.prepare(generation, sequences.mapping_changes);
+      mapping_changes_ = sequences.mapping_changes;
+    }
+    std::uint32_t instruction{};
+    if (!fetch_instruction(memory, cpu.pc, instruction))
+      return Event::memory_fault;
+    CompiledBlock block;
+    const auto single = place_v2_single(cpu, instruction, mode,
+                                        publication.needs_tracking(), block);
+    if (single != V2Status::ready && single != V2Status::decoder_miss) {
+      note_v2_status(single);
+      return Event::fatal;
+    }
+    const auto current =
+        darwin_uml_static_vm_execution_context_sequences(execution_context_);
+    preempted_ = current.execution_interrupt != 0;
+    if (preempted_ || current.mapping_changes != sequences.mapping_changes ||
+        current.code_changes != sequences.code_changes)
+      return Event::interrupt;
+
+    cpu.code_sequence_seen = sequences.code_changes;
+    event = enter_v2_single(cpu, block, false, executed);
+  }
   if (v2_context_->deferred_exclusive != 0U)
     event = run_v2_deferred_exclusive(cpu, executed);
   return event;
@@ -1227,8 +1313,7 @@ JitExecutor::Implementation::v2_tracked_unit(
 #endif
   v2_prepare_entry(cpu, generation, code_changes, block_key, block);
   Event event{};
-  bool tracked_unavailable = false;
-  bool retry_single = false;
+  V2Status tracked_failure = V2Status::ready;
   bool store_free_tracked = false;
 #if UML_JIT_MEASUREMENT
   bool held_store = false;
@@ -1257,16 +1342,8 @@ JitExecutor::Implementation::v2_tracked_unit(
       if (placement.block != nullptr) {
         event = enter_v2_unit(cpu, *placement.block, generation, code_changes, one_block,
                               false, executed);
-      } else if (placement.retry_single) {
-        tracked_unavailable = true;
-        retry_single = true;
-      } else if (const auto tracked = tracked_store_function_v2(block, memory);
-                 tracked != nullptr) {
-        /* The legacy backend's variant of the words, when v2 has no such
-         * unit (the compile was refused). */
-        event = enter_v2_tracked(cpu, block, tracked, executed);
       } else {
-        tracked_unavailable = true;
+        tracked_failure = placement.status;
       }
     }
   }
@@ -1282,33 +1359,20 @@ JitExecutor::Implementation::v2_tracked_unit(
   if (store_free_tracked) {
     ++measurement_.v2_held_free_dispatches;
     measurement_.v2_held_free_retired += executed;
-  } else if (held_store && !tracked_unavailable) {
+  } else if (held_store && tracked_failure == V2Status::ready) {
     ++measurement_.v2_held_store_dispatches;
     measurement_.v2_held_store_retired += executed;
   }
 #endif
-  if (!tracked_unavailable) {
+  if (tracked_failure == V2Status::ready) {
     /* An atomic whose fast path declined runs here, once the publication
      * has ended. */
     if (v2_context_->deferred_exclusive != 0U)
       event = run_v2_deferred_exclusive(cpu, executed);
     return event;
   }
-  /* The publication has ended, so the single unit can start its own. */
-  std::uint32_t instruction{};
-  if (!fetch_instruction(memory, cpu.pc, instruction))
-    return Event::memory_fault;
-  if (retry_single)
-    if (const auto single = run_v2_single(
-            cpu, instruction, translation_key_mode(block_key), false, executed))
-      return *single;
-#if UML_JIT_RUNTIME_DIAGNOSTICS
-  ++cache_validation_diagnostics_.v2_handoffs_tracked_single;
-#endif
-#if UML_JIT_MEASUREMENT
-  ++measurement_.a64_mode[cpu.svcr & svcr_mask].legacy;
-#endif
-  return run_single_instruction(cpu, instruction, executed);
+  return recover_v2_block(tracked_failure, cpu, memory, generation, cells,
+                          translation_key_mode(block_key), executed);
 }
 
 } // namespace uml::cpu::arm64

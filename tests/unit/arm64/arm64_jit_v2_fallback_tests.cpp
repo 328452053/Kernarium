@@ -223,6 +223,12 @@ void undefined_words_leave_the_default_executor_state_unchanged()
 			for (unsigned reg = 0; reg < initial.vectors.size(); ++reg)
 				require(result.cpu.vectors[reg].bytes == initial.vectors[reg].bytes);
 			require(result.data == baseline);
+			const auto diagnostics = executor.cache_validation_diagnostics();
+			require(diagnostics.v2_decoder_misses == 1 &&
+				diagnostics.v2_lowering_failures == 0 &&
+				diagnostics.v2_placement_failures == 0 &&
+				diagnostics.v2_metadata_failures == 0,
+				"the undefined word was not classified as a decoder miss");
 		}
 	}
 }

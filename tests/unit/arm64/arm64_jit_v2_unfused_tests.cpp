@@ -877,7 +877,9 @@ void casp_is_illegal_where_the_guest_has_no_lse()
 		(backend == JitBackend::legacy ? pair.legacy : pair.v2) =
 			run(executor, machine, state, blocks);
 	}
-	require_same(pair.legacy, pair.v2, false);
+	/* A caller with a forced builder limit checks its resource boundary. */
+	if (pair.v2.event != Event::fatal || !options.v2_builder_words)
+		require_same(pair.legacy, pair.v2, false);
 	return pair;
 }
 
@@ -990,6 +992,26 @@ void a_relower_that_splits_a_fused_run_completes_its_pair()
 			const auto result = both_retrying(*words, cpu, {0x30, 0x40},
 							  {.v2_builder_words = limit});
 			const auto &v2 = result.v2;
+			if (v2.event == Event::fatal) {
+				require(result.legacy.event == Event::system_call);
+				require(v2.cpu.pc >= code_base &&
+					(v2.cpu.pc - code_base) % 4U == 0);
+				const auto index = (v2.cpu.pc - code_base) / 4U;
+				require(index < words->size());
+				const auto too_small = [&](v2::UnitMode mode) {
+					v2::UnitBuilder one;
+					one.limit(limit, v2::UnitBuilder::maximum_sites);
+					one.reset(v2.cpu.pc, 1, cpu.tbi_enabled, mode);
+					v2::lower_unit(one, std::span{*words}.subspan(index, 1));
+					return one.exhausted();
+				};
+				require(too_small(v2::UnitMode::unlinked) ||
+					too_small(v2::UnitMode::tracked),
+					"a valid one-word v2 unit was lost");
+				require(v2.cpu.registers[8] == (v2.executed != 0U ? 1U : 0U));
+				require(v2.v2_counts.refused == 0);
+				continue;
+			}
 			require(v2.event == Event::system_call);
 			require(v2.cpu.registers[5] == 0);
 			require(v2.cpu.registers[8] == 1);
