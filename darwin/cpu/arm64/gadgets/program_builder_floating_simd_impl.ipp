@@ -3,6 +3,7 @@
 #include "gadget_selection.hpp"
 
 #include "../detail/simd_floating_classes.hpp"
+#include "../detail/sme_decode.hpp"
 
 namespace uml::cpu::arm64::gadgets::builder_detail {
 
@@ -84,6 +85,13 @@ DecodeResult decode_floating_simd(DecodeContext &context)
 	const auto instruction = context.instruction;
 	auto &words = context.words;
 	const auto &options = context.options;
+
+	/* Check the guest's mode before selecting a base gadget, including
+	 * encodings that the ordinary decoder can reduce to a NOP. */
+	if ((options.svcr & svcr_sm) != 0U &&
+	    detail::classify_fp_simd_streaming(instruction) ==
+		    detail::FpSimdStreaming::advsimd)
+		return illegal_instruction(context);
 
 	/* The class decoders below match only the bits that separate their own
 	 * allocations, so a word in an unallocated region of the class table

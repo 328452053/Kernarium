@@ -174,6 +174,29 @@ def main() -> int:
         raise SystemExit("the pack's native records and their provenance "
                          "disagree")
     print(check(native, records, meta))
+    supplements = list(builder.dump_records(corpus, ["arm64-sme-native-decode"]))
+    receipts = meta.get("decode", {})
+    if len(supplements) != len(receipts):
+        raise SystemExit("the native decode records and receipts disagree")
+    for record in supplements:
+        group = record["record"].split("/")[1]
+        drafts = native.decode_drafts(group)
+        wire = [draft.wire() for draft in drafts]
+        digest = hashlib.sha256(native.write_request(wire, native.SVL)).hexdigest()
+        if receipts[group]["request_sha256"] != digest:
+            raise SystemExit(f"{group}: native decode request changed")
+        for draft, request, case in zip(drafts, wire, record["cases"], strict=True):
+            program = record["programs"][case["program"]]
+            words = tuple(int(word, 16) for _, word in program["words"])
+            expected = native.case_skeleton(draft, request, case["program"])
+            if words != request.words or program["entry"] != request.entry or \
+                    any(case.get(key) != value for key, value in expected.items()):
+                raise SystemExit(f"{draft.name}: native decode input changed")
+            event, retired = ("illegal-instruction", 0) if draft.expect == "illegal" \
+                else ("system-call", 2)
+            if case["event"] != event or case["retired"] != retired:
+                raise SystemExit(f"{draft.name}: native decode outcome changed")
+        print(f"{group}: {len(drafts)} native decode cases")
     return 0
 
 

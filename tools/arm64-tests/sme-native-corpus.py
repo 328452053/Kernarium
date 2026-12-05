@@ -115,6 +115,9 @@ every case that ended in streaming mode, so this script reads none.
 A regeneration of the earlier steps that leaves this script's request
 unchanged needs no SME host: --carry PACK copies the native records of the
 current pack.
+
+--decode NAME works on a standalone decode record. It uses the same
+request and response format as the full profile corpus.
 """
 
 from __future__ import annotations
@@ -1532,6 +1535,60 @@ def carry(options: argparse.Namespace) -> int:
     return 0
 
 
+def decode_drafts(group: str) -> list[Draft]:
+    # ORR aliases can share a gadget with NOP when all three registers
+    # coincide. Include non-alias and FP controls in the same mode.
+    words = (0x4EBF1FFF, 0x4EA01C00, 0x0EBF1FFF, 0x4EA11C00,
+             0x1E604020)
+    return [
+        Draft(group, f"{word:08x} {svcr_name(mode)}", (word,), svcr=mode,
+              expect="illegal" if mode & SM and word != words[-1] else "legal")
+        for mode in (0, SM, SM | ZA)
+        for word in words
+    ]
+
+
+def decode_record(options: argparse.Namespace) -> int:
+    group = options.decode
+    drafts = decode_drafts(group)
+    cases = [draft.wire() for draft in drafts]
+    request = write_request(cases, SVL)
+    if options.request is not None:
+        options.request.write_bytes(request)
+        print(f"wrote {len(cases)} native decode cases for {group}")
+        return 0
+    if options.input is None or options.output is None or \
+            len(options.response) < 2 or options.carry is not None:
+        raise SystemExit("give INPUT OUTPUT and at least two --response files")
+    responses = [path.read_bytes() for path in options.response]
+    if any(response != responses[0] for response in responses[1:]):
+        raise SystemExit("the native decode responses differ")
+    host, results = read_response(responses[0], cases, SVL)
+    if host["svl"] != SVL or not {"FEAT_SME", "FEAT_SME2"} <= set(host["features"]):
+        raise SystemExit(f"the response requires SME2 and a {SVL}-byte SVL")
+    producer = "arm64-sme-native-decode"
+    name = f"{producer}/{group}"
+    record = {"producer": producer, "record": name, "site": SITE,
+              "profiles": ["4k"], "options": [], "svl": SVL,
+              "programs": [], "cases": []}
+    counts = {"cases": len(cases), "events": {}}
+    for index, (draft, case, result) in enumerate(zip(drafts, cases, results, strict=True)):
+        record["programs"].append({
+            "entry": case.entry,
+            "words": [[4 * i, f"{word:08x}"] for i, word in enumerate(case.words)],
+        })
+        record["cases"].append(record_case(draft, case, result, index))
+        counts["events"][result.event] = counts["events"].get(result.event, 0) + 1
+    header, lines = read_dump(options.input)
+    lines = [line for line in lines if is_blob(line) or json.loads(line).get("record") != name]
+    meta = header["meta"]["sme_native"]
+    meta["sha256"] = script_hash()
+    meta.setdefault("decode", {})[group] = native_meta(request, host, counts)
+    write_dump(options.output, header, lines, {}, [record])
+    print(f"recorded {len(cases)} native decode cases for {group}")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("input", type=pathlib.Path, nargs="?")
@@ -1543,7 +1600,11 @@ def main() -> int:
                         "several must be identical")
     parser.add_argument("--carry", type=pathlib.Path,
                         help="copy the native records of this pack instead")
+    parser.add_argument("--decode", choices=("advsimd",),
+                        help="generate a standalone native decode record")
     options = parser.parse_args()
+    if options.decode is not None:
+        return decode_record(options)
     if options.request is not None:
         data = request_bytes()
         options.request.write_bytes(data)
