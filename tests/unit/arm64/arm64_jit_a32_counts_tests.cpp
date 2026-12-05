@@ -35,6 +35,14 @@ void *operator new(std::size_t size) {
 
 void operator delete(void *pointer) noexcept { std::free(pointer); }
 
+namespace uml::cpu::arm64::jit::a32 {
+/* The compiler's friend: marks a compiler as the loop probe the compile of a
+ * loop makes of itself, to see what that nested compile counts. */
+struct A32CompilerProbeAccess final {
+  static void make_probe(A32Compiler &compiler) noexcept { compiler.probing_ = true; }
+};
+} // namespace uml::cpu::arm64::jit::a32
+
 namespace {
 
 namespace arm64 = uml::cpu::arm64;
@@ -231,6 +239,27 @@ void eligibility_and_exits() {
 #endif
 }
 
+/* The loop probe is a nested compile whose translation is thrown away: a
+ * backward branch in it is no exit of the block, and the probe's counts stay
+ * zero (the executor reads only the compile it installs). */
+void the_loop_probe_counts_no_exits() {
+  // ADD r0, r0, #1; B back to the ADD.
+  const std::array<std::uint32_t, 2> words{0xe280'0001U, 0xeaff'fffdU};
+  const Request request{.key = aarch32::a32_key(0x1000),
+                        .bytes = std::as_bytes(std::span{words})};
+  A32Compiler probe{nullptr, nullptr, false, nullptr};
+  A32CompilerProbeAccess::make_probe(probe);
+  require(probe.compile(request).translation.words.size() > 0,
+          "the probe compiles the loop too");
+  const auto &exits = probe.counts().exits;
+  require(exits.direct_with_record == 0 && exits.direct_without_record == 0 &&
+              exits.indirect_with_record == 0 &&
+              exits.indirect_without_record == 0 &&
+              exits.first_fallbacks == 0 && exits.traffic_words == 0 &&
+              probe.counts().relocation_bucket == 0,
+          "the loop probe counts no exit");
+}
+
 void pool_padding() {
   constexpr auto nop = 0xd503'201fU;
   arm64::Arm64Emitter odd;
@@ -311,6 +340,7 @@ int main(int argc, char **argv) {
   require(argc == 2, "expected AArch32 corpus path");
   ordinary_block_in_the_product_arena();
   eligibility_and_exits();
+  the_loop_probe_counts_no_exits();
   pool_padding();
   placement_padding();
   const auto pack = read_pack(read_file(argv[1]));

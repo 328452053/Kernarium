@@ -126,6 +126,9 @@ public:
   [[nodiscard]] const EmissionCounts &counts() const noexcept { return counts_; }
 
 private:
+  /* Sets the loop-probe flag for tests/unit/arm64/arm64_jit_a32_counts_tests.cpp. */
+  friend struct A32CompilerProbeAccess;
+
   using Instruction = aarch32::Instruction;
   using Form = aarch32::Form;
   using Isa = aarch32::Isa;

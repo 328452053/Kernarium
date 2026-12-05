@@ -134,7 +134,8 @@ Result A32Compiler::compile(const Request &request) {
   counts_ = {};
   unconverted_refill_ = {};
   unconverted_slow_ = false;
-  count_link_exits(&counts_.exits);
+  /* The loop probe's translation is discarded, and so are its exits. */
+  count_link_exits(probing_ ? nullptr : &counts_.exits);
   begin_link_observation();
   key_ = request.key;
   thumb_ = aarch32::key_is_thumb(key_);
