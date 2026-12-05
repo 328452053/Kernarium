@@ -258,11 +258,11 @@ void the_counter_registers_are_the_hosts_inside_the_unit()
 				require(count == 0x77);
 		}
 	}
-	/* The self-synchronized count is a word of FEAT_ECV: a host without it
-	 * leaves the word to the legacy backend. */
+	/* The self-synchronized count is an illegal exit without FEAT_ECV. */
 	if (!host_has(ArmFeature::ecv)) {
 		const auto result = both({0xd53b'e0c5U, svc}, initial_state());
-		require(result.v2.v2_counts.zero_length >= 1);
+		require(result.v2.event == Event::illegal_instruction && result.v2.executed == 0);
+		require(result.v2.v2_counts.zero_length == 0 && result.v2.v2_counts.units == 1);
 	}
 }
 
@@ -475,7 +475,7 @@ void a_word_of_an_extension_is_lowered_where_the_host_has_it_and_illegal_where_n
 			} else {
 				require(result.event == Event::illegal_instruction);
 				require(result.executed == 1U && result.cpu.pc == code_base + 4U);
-				require(result.v2_counts.zero_length >= 1);
+				require(result.v2_counts.zero_length == 0 && result.v2_counts.units == 2);
 			}
 		}
 	}

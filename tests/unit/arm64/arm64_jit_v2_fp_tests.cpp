@@ -502,14 +502,13 @@ void vectors_and_the_fp_environment_survive_a_refill_and_a_terminal()
 	require(runs.v2_warm.v2_counts.terminals == 1);
 }
 
-/* A word v2 does not lower ends the unit before it, and the dispatcher hands
- * the word to the legacy backend, which reports it: the unit's floating-point
- * results and flags are the guest's when it does. */
+/* The illegal unit follows the FP prefix. Its exit preserves the guest's
+ * floating-point results and flags from that prefix. */
 void a_unit_ends_before_a_word_it_does_not_lower()
 {
 	const std::vector<std::uint32_t> words{
 		0x1e62'2820,  // fadd d0, d1, d2
-		0xd440'0000,  // hlt #0                 (the legacy backend's)
+		0xd440'0000,  // hlt #0
 		0x1e62'0820,  // fmul d0, d1, d2
 		svc,
 	};
@@ -519,9 +518,9 @@ void a_unit_ends_before_a_word_it_does_not_lower()
 	require(result.event == Event::illegal_instruction);
 	require(result.cpu.pc == code_base + 4U);
 	require(result.executed == 1U);
-	require(result.v2_counts.guest_instructions == 1);
-	require(result.v2_counts.units == 1);
-	require(result.v2_counts.refused == 0);
+	require(result.v2_counts.guest_instructions == 2);
+	require(result.v2_counts.units == 2);
+	require(result.v2_counts.zero_length == 0 && result.v2_counts.refused == 0);
 }
 
 /* The decision of v2 is the legacy backend's: over words made by changing a

@@ -82,9 +82,8 @@ void every_crc32_form_matches_the_legacy_backend()
 	require((result.cpu.registers[24] >> 32) == 0);
 }
 
-/* A word the guest profile and the host together reserve or lack is the
- * legacy backend's, and the guest sees what it sees there. */
-void the_reserved_forms_are_the_legacy_backends()
+/* Reserved CRC32 encodings exit directly in v2 with the legacy outcome. */
+void the_reserved_forms_take_the_v2_illegal_exit()
 {
 	for (const bool castagnoli : {false, true}) {
 		for (unsigned size = 0; size < 4; ++size) {
@@ -95,15 +94,14 @@ void the_reserved_forms_are_the_legacy_backends()
 			const auto result = both({reserved, svc}, crc_state());
 			require(result.v2.event == Event::illegal_instruction &&
 				result.v2.executed == 0);
-			require(result.v2.v2_counts.zero_length == 1 &&
-				result.v2.v2_counts.guest_instructions == 0);
+			require(result.v2.v2_counts.zero_length == 0 &&
+				result.v2.v2_counts.guest_instructions == 1);
 		}
 	}
 }
 
-/* A host without the extension leaves the valid forms to the legacy backend,
- * which does them in software, and both backends agree. */
-void a_host_without_crc32_leaves_the_words_to_the_legacy_backend()
+/* The JIT profile omits CRC32 where the host lacks it. */
+void a_host_without_crc32_takes_the_v2_illegal_exit()
 {
 	auto without = uml::platform::apple::probed_host_capabilities();
 	without.crc32 = false;
@@ -115,8 +113,11 @@ void a_host_without_crc32_leaves_the_words_to_the_legacy_backend()
 			require(!v2::lowers(word));
 			const std::vector<std::uint32_t> words{word, svc};
 			const auto result = both(words, crc_state());
-			require(result.v2.event == result.legacy.event);
-			require(result.v2.v2_counts.zero_length >= 1);
+			require(result.legacy.event == Event::illegal_instruction);
+			require(result.v2.event == Event::illegal_instruction &&
+				result.v2.executed == 0 && result.v2.cpu.pc == code_base);
+			require(result.v2.v2_counts.zero_length == 0 &&
+				result.v2.v2_counts.guest_instructions == 1);
 		}
 	}
 }
@@ -172,8 +173,8 @@ int main(int argc, char **argv)
 	require(jit_available() == 1);
 	std::signal(SIGABRT, &report_row);
 	ROW(every_crc32_form_matches_the_legacy_backend);
-	ROW(the_reserved_forms_are_the_legacy_backends);
-	ROW(a_host_without_crc32_leaves_the_words_to_the_legacy_backend);
+	ROW(the_reserved_forms_take_the_v2_illegal_exit);
+	ROW(a_host_without_crc32_takes_the_v2_illegal_exit);
 	ROW(the_crc32_lowering_decision_is_the_legacy_backends);
 	if (rows_run == 0) {
 		std::fprintf(stderr, "no row matches \"%s\"\n", only_row);
