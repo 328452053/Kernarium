@@ -27,6 +27,7 @@ from __future__ import annotations
 __import__("sys").dont_write_bytecode = True
 
 import argparse
+import gzip
 import os
 import pathlib
 import subprocess
@@ -198,6 +199,26 @@ def require_loud_failure(status: int, output: str, marker: str) -> None:
     require(status != 0, "a broken boot exited successfully", output)
 
 
+def unaligned_base(base: pathlib.Path, work: pathlib.Path) -> pathlib.Path:
+    encoded = base.read_bytes()
+    if len(encoded) % 4:
+        return base
+
+    # A gzip filename changes the compressed length without changing the
+    # cpio contents. Two names of consecutive lengths guarantee a fixture
+    # for which appending the next header requires padding.
+    unpacked = gzip.decompress(encoded)
+    fixture = work / "unaligned-base.cpio.gz"
+    for filename in ("base", "base1"):
+        with fixture.open("wb") as output:
+            with gzip.GzipFile(filename=filename, mode="wb", fileobj=output,
+                               mtime=0) as compressed:
+                compressed.write(unpacked)
+        if fixture.stat().st_size % 4:
+            return fixture
+    raise CaseFailure("could not construct an unaligned boot base fixture")
+
+
 def run(arguments: argparse.Namespace) -> None:
     emulator = arguments.emulator.resolve()
     rootfs = arguments.rootfs.resolve()
@@ -261,12 +282,13 @@ def run(arguments: argparse.Namespace) -> None:
 
         # A host that drives the guest elsewhere writes the same initrd with
         # the host tool and names it itself.
+        padding_base = unaligned_base(base, work)
         composed = work / "composed.cpio"
         subprocess.run(
             [
                 str(tool),
                 f"--output={composed}",
-                f"--base={base}",
+                f"--base={padding_base}",
                 f"--init={GENERIC_INIT}",
                 f"--file=/boot.env={boot_env}",
                 f"--file=/payload{PROBE_PATH}={probe}",
@@ -350,15 +372,8 @@ def run(arguments: argparse.Namespace) -> None:
             check=True,
             timeout=60,
         )
-        base_bytes = base.read_bytes()
-        require(
-            len(base_bytes) % 4 != 0,
-            "the base archive is already four-byte aligned, so an unpadded "
-            "append cannot be told apart from a padded one",
-            "",
-        )
         unpadded = work / "unpadded.cpio"
-        unpadded.write_bytes(base_bytes + segment.read_bytes())
+        unpadded.write_bytes(padding_base.read_bytes() + segment.read_bytes())
         status, output = launch(
             emulator, rootfs, engine, scratch, [f"initrd={unpadded}"]
         )
