@@ -742,6 +742,7 @@ void a_stepped_indirect_branch_leaves_no_miss_and_trains_nothing()
 {
 	World world{v2_rows::next_generation++, 0xb0'0000U, words};
 	auto cpu = initial(world.base());
+	const auto empty_monitor = cpu;
 	const auto actual = step_program(JitBackend::v2, world, cpu, steps);
 
 	world.reset_data();
@@ -756,6 +757,13 @@ void a_stepped_indirect_branch_leaves_no_miss_and_trains_nothing()
 		require(actual.runs[index].executed == expected.retired_instructions);
 		require(state.pc == cpu.pc && state.sp == cpu.sp && state.nzcv == cpu.nzcv);
 		require(state.registers == cpu.registers);
+		require(state.exclusive_address == empty_monitor.exclusive_address &&
+			state.exclusive_size == empty_monitor.exclusive_size &&
+			state.exclusive_key == empty_monitor.exclusive_key &&
+			state.exclusive_value == empty_monitor.exclusive_value &&
+			state.exclusive_value2 == empty_monitor.exclusive_value2 &&
+			state.exclusive_version == empty_monitor.exclusive_version,
+			"an ordinary stepped access changed the exclusive monitor");
 		require(state.fpcr == cpu.fpcr && state.fpsr == cpu.fpsr);
 		require(std::memcmp(&state.vectors, &cpu.vectors, sizeof(cpu.vectors)) == 0);
 		if (expected.reason == uml::cpu::ExitReason::memory_fault) {
