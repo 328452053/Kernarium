@@ -122,7 +122,8 @@ struct JitCacheGeometry final {
 /* The geometry of the whole-process budget `total_bytes` over `executors`
  * engines, each taking at most `per_executor_bytes`: invalid where the budget
  * leaves an engine too little for the fewest spaces of the least buffers. A
- * pure function of its arguments. */
+ * pure function of its arguments, bounded by the executable-region
+ * ceiling. */
 [[nodiscard]] JitCacheGeometry derive_jit_cache_geometry(
 	std::size_t total_bytes, unsigned executors,
 	std::size_t per_executor_bytes = default_cache_budget_per_executor) noexcept;

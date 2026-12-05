@@ -213,6 +213,13 @@ namespace uml::cpu::arm64 {
   X(v2_refill_term_other)                                                      \
   X(v2_refill_site_records)                                                    \
   X(v2_terminals)                                                              \
+  X(v2_mops_resumed)                                                           \
+  X(v2_mops_declined_mode)                                                     \
+  X(v2_mops_declined_tagged)                                                   \
+  X(v2_mops_declined_crossing)                                                 \
+  X(v2_mops_declined_source_miss)                                              \
+  X(v2_mops_declined_destination_miss)                                         \
+  X(v2_mops_declined_transfer)                                                 \
   /* AArch32: the entries of the executor (each is one dispatch, which a      \
    * chain of linked blocks may run on), the guest instructions they retired,  \
    * the dispatches that began under a held reservation (they run the tracked  \
@@ -273,6 +280,7 @@ namespace uml::cpu::arm64 {
    * sum), against the table's capacity: how close the table came to recycling \
    * the cache before the arena did. */                                        \
   X(link_records_at_clear) \
+  X(v2_mops_declined_oversize) \
   UML_JIT_A32_REQUEST_PARTS(X) \
   UML_JIT_V2_REQUEST_PARTS(X) \
   X(a32_request_ticks) \

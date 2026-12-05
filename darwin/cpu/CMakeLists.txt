@@ -797,6 +797,7 @@ if(TARGET uml_x86_64_gadgets)
         UML::ThirdPartyCephes128)
     target_sources(uml_cpu_engine_objects INTERFACE
         $<TARGET_OBJECTS:uml_x86_64_target>
+        $<TARGET_OBJECTS:uml_x86_64_cpuid>
         $<TARGET_OBJECTS:uml_x86_64_gadgets>)
 endif()
 # The x86-64 product's runtime seam dispatches to the x86-64 JIT;

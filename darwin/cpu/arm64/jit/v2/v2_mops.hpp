@@ -41,6 +41,6 @@ enum class MopsStage : std::uint8_t {
 /* Lowers the sequence of `length` words (1 or 3) that begins at instruction
  * `index` of the unit with the word `first`, a prologue or an epilogue. */
 void lower_mops(UnitBuilder &unit, std::uint32_t first, std::uint32_t index,
-		std::size_t length) noexcept;
+		std::size_t length, bool streaming) noexcept;
 
 } // namespace uml::cpu::arm64::jit::v2

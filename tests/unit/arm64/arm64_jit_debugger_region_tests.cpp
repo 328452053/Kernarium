@@ -2,6 +2,7 @@
 #include "cpu/arm64/jit/jit_arena.hpp"
 #include "cpu/arm64/jit/jit_linking.hpp"
 #include "cpu/jit_memory/executable_memory.hpp"
+#include "cpu/jit_memory/executable_memory_testing.hpp"
 #include "require.hpp"
 
 #include <array>
@@ -55,6 +56,19 @@ void a_region_is_prepared_once_and_only_grows_by_a_new_process()
 	require(jit_memory::prepare_debugger_region(0) ==
 			jit_memory::RegionStatus::failed,
 		"an empty region was prepared");
+	/* Test size validation before a debugger or a mapping is needed. */
+	jit_memory::testing::set_traced_probe([]() noexcept { return false; });
+	require(jit_memory::prepare_debugger_region(
+			jit_memory::maximum_executable_region_bytes) ==
+			jit_memory::RegionStatus::no_debugger,
+		"the size check refused a region exactly at the ceiling");
+	require(jit_memory::prepare_debugger_region(
+			jit_memory::maximum_executable_region_bytes + 1) ==
+			jit_memory::RegionStatus::failed,
+		"the size check accepted a region one byte over the ceiling");
+	require(jit_memory::prepared_region_bytes() == 0,
+		"a request with no debugger retained a region");
+	jit_memory::testing::set_traced_probe(nullptr);
 	require(jit_memory::prepare_debugger_region(100 * kib) ==
 			jit_memory::RegionStatus::ready,
 		"the region was not prepared");

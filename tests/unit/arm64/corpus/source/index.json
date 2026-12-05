@@ -313,7 +313,7 @@
         "sha256": "2f0ee5e8a6132c6c57aa909c5aede8bf304a4ee6e56cb3865cded1663b31025a"
       },
       "decided_cases": 22510,
-      "illegal_cases": 31050,
+      "illegal_cases": 31051,
       "script": "tools/arm64-tests/invalid-encoding-corpus.py",
       "sha256": "97de0ee0af7ccf96143e32a5144b593fd20073a0151f54757672113b3b223d1a",
       "tables": [
@@ -342,6 +342,11 @@
       "removed_cases": 78,
       "script": "tools/arm64-tests/lse2-alignment-corpus.py",
       "sha256": "6e18fe890e0c5a36b06fe731f7db78d53e6ae114cdb011bee87ce9e0228bc631"
+    },
+    "mops_resume": {
+      "cases": 25,
+      "script": "tools/arm64-tests/mops-resume-corpus.py",
+      "sha256": "b41e3b6dbfd4ecbc4108f78d6d78c0b75f2ef0fa6ae52b49e0c52c43ab66e4e1"
     },
     "ordered_inline": {
       "cases": 79,
@@ -925,7 +930,8 @@
     "arm64-fp-environment.jsonl",
     "arm64-bc-cond.jsonl",
     "arm64-sme-native-decode.jsonl",
-    "arm64-sme-gpr.jsonl"
+    "arm64-sme-gpr.jsonl",
+    "arm64-mops-resume.jsonl"
   ],
   "records": [
     {
@@ -4703,6 +4709,10 @@
     {
       "name": "arm64-sme-native/gpr-destinations",
       "file": "arm64-sme-gpr.jsonl"
+    },
+    {
+      "name": "arm64-mops-resume/4k",
+      "file": "arm64-mops-resume.jsonl"
     }
   ]
 }
