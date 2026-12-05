@@ -160,9 +160,8 @@ PC that v2 hands over. AArch32 uses its own compiler. An executor
 uses tiered v2 funding down to the minimum admitted budget. The smallest
 tier keeps its legacy blocks dispatch-only and uses transient compilation
 storage. The tier keeps the legacy cache set count wherever the smallest
-code arena fits. The linked tiers preserve the previous v2 executor's
-indirect-site and tracked-store capacities and fund the same direct-link
-density for both ISAs.
+code arena fits. The linked tiers fund one direct-link record per 800 arena
+bytes with a minimum of 20, shared by both ISAs.
 The device region is sized for the legacy geometry while either backend can
 be selected.
 
