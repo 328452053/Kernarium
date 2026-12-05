@@ -67,9 +67,11 @@ void cached_and_stepped_units_run_at_this_budget()
 void late_a32_and_legacy_indirect_branches_run_at_this_budget()
 {
 	using arm64::aarch32::a32_key;
+	using arm64::aarch32::t32_key;
 	const std::vector<std::uint32_t> words{
 		0x9100'0400U, svc, 0xd65f'03c0U, // A64 ADD, SVC, RET
 		0xe280'0001U, 0xe12f'ff1eU, 0xef00'0000U, // A32 ADD, BX LR, SVC
+		0x4770'3001U, 0xbf00'df00U,             // T32 ADD, BX LR, SVC, NOP
 	};
 	Machine machine{next_generation++, words, data_pages, true, 1};
 	for (const auto backend : {JitBackend::v2, JitBackend::legacy}) {
@@ -98,6 +100,18 @@ void late_a32_and_legacy_indirect_branches_run_at_this_budget()
 		require(executor.run_a32_block(cpu, memory, machine.generation(), retired) ==
 			Event::system_call);
 		require(retired == 1);
+
+		cpu.pc = t32_key(code_base + 24);
+		cpu.registers[14] = (code_base + 28) | 1U;
+		require(executor.run_a32_block(cpu, memory, machine.generation(), retired) ==
+			Event::continued);
+		require(retired == 2 && cpu.registers[0] == 3 &&
+			cpu.pc == t32_key(code_base + 28),
+			"late Thumb entry did not retire through its indirect branch");
+		require(executor.run_a32_block(cpu, memory, machine.generation(), retired) ==
+			Event::system_call);
+		require(retired == 1 && cpu.pc == t32_key(code_base + 30),
+			"late Thumb SVC did not retire at the budgeted entry");
 		const auto diag = executor.cache_validation_diagnostics();
 		require((diag.v2_dispatches != 0) == (backend == JitBackend::v2));
 		const auto legacy = arm64::jit_cache_geometry();
