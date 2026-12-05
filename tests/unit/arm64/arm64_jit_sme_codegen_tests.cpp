@@ -22,6 +22,7 @@
 #include "cpu/arm64/jit/jit_sme_support.hpp"
 #include "cpu/arm64/jit/jit_sme_transition.hpp"
 #include "cpu/arm64/jit/jit_test_api.hpp"
+#include "cpu/arm64/jit/v2/v2_compiler.hpp"
 #include "cpu/arm64/detail/sm0_vector_length.hpp"
 #include "cpu/arm64/detail/sme_decode.hpp"
 #include "cpu/arm64/sme_profile.hpp"
@@ -44,6 +45,7 @@ namespace {
 
 namespace arm64 = uml::cpu::arm64;
 namespace jit_test = uml::cpu::arm64::jit::testing;
+namespace v2 = uml::cpu::arm64::jit::v2;
 using uml::testing::require;
 
 constexpr std::uint32_t system_call = 0xd400'0001U;
@@ -360,6 +362,53 @@ void streaming_translations_hold_no_fp_simd_word(const char *bindings) {
                checked.translations, checked.helper_calls);
   require(checked.translations > 70'000U);
   require(checked.helper_calls != 0U);
+}
+
+void v2_units_contain_only_host_words_permitted_in_their_mode(
+    const char *bindings) {
+  constexpr std::uint64_t pc = 0x4f00'0000U;
+  const auto host = sme_host(64);
+  const uml::cpu::HostCapabilitiesScope scope{host};
+  std::size_t units = 0;
+  for (const auto &witness : witnesses(bindings)) {
+    for (std::uint8_t mode = 0; mode <= arm64::svcr_mask; ++mode) {
+      const bool streaming = (mode & arm64::svcr_sm) != 0U;
+      for (const auto shape : {v2::UnitMode::linked, v2::UnitMode::unlinked,
+                               v2::UnitMode::tracked}) {
+        const std::array programs{
+            std::array{witness.word, system_call, system_call},
+            std::array{add_x0_one, witness.word, system_call},
+        };
+        for (const auto &program : programs) {
+          std::span<const std::uint32_t> remaining{program};
+          while (!remaining.empty()) {
+            const auto length =
+                v2::unit_length(remaining, shape == v2::UnitMode::tracked, mode);
+            require(length > 0 && length <= remaining.size());
+            v2::UnitBuilder unit{pc, length, false, shape};
+            v2::lower_unit(unit, remaining.first(length), mode);
+            require(unit.ok());
+            const auto words = unit.words();
+            for (std::size_t at = 0; at < words.size(); ++at) {
+              const auto word = words[at];
+              const auto permitted = arm64::detail::sme_encoding_space(word)
+                  ? streaming && streaming_word_runs(word, mode)
+                  : !streaming || !fp_simd_word(word) || streaming_fp(word);
+              if (!permitted) {
+                std::fprintf(stderr, "%s mode %u emits %08x at word %zu\n",
+                             witness.id.c_str(), mode, word, at);
+                require(false, "v2 unit emitted a forbidden streaming word");
+              }
+            }
+            ++units;
+            remaining = remaining.subspan(length);
+          }
+        }
+      }
+    }
+  }
+  std::fprintf(stderr, "checked %zu v2 units for streaming word legality\n", units);
+  require(units > 70'000U);
 }
 
 /* Every translation, in every mode, is the same at every SVL: whatever
@@ -827,6 +876,7 @@ int main(int argc, char **argv) {
   const uml::testing::RuntimeTestRoute runtime_route;
   require(argc == 2);
   streaming_translations_hold_no_fp_simd_word(argv[1]);
+  v2_units_contain_only_host_words_permitted_in_their_mode(argv[1]);
   translations_do_not_depend_on_the_svl(argv[1]);
   control_core_follows_profile_and_mode();
   rows_translate_exactly_where_implemented();
