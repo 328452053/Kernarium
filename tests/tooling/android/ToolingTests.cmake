@@ -355,7 +355,8 @@ set_tests_properties(android17-app-shortcuts-runner PROPERTIES
 # with the platform's own UTF-16 decoder, the request's parsing and the answers,
 # the delivery record (never twice, at every point a request can end at), and the
 # host channel's server, frame and admission over stand-ins for the platform's
-# socket classes. It skips (77) where the host has no JDK.
+# socket classes. It compiles with --release 14, the lowest its sources need, and
+# skips (77) where the first javac on PATH is older or there is none.
 uml_add_tooling_test(
     NAME android17-sms-service
     COMMAND ${Python3_EXECUTABLE} -B
@@ -364,6 +365,21 @@ uml_add_tooling_test(
     TIMEOUT 300)
 set_tests_properties(android17-sms-service PROPERTIES
     SKIP_RETURN_CODE 77)
+
+# That skip: the runner returns 77 for a missing or older JDK first on PATH, and
+# the registration above declares 77 a skip rather than a failure.
+uml_add_tooling_test(
+    NAME android17-sms-service-skips-without-jdk14
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_jdk_requirement_skip.py
+        --runner ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_sms_service.py
+        --ctest ${CMAKE_CTEST_COMMAND}
+        --build-dir ${CMAKE_BINARY_DIR}
+        --test android17-sms-service
+        --subject "sms service"
+        --minimum 14
+    LABELS android
+    TIMEOUT 60)
 
 # The display edges helper: its manifest, allowlist, module and policy sources
 # against the contract (no exported component, two permissions, one property
@@ -636,10 +652,13 @@ set_tests_properties(lineage24-clipboard-guest PROPERTIES
 uml_add_tooling_test(
     NAME lineage24-clipboard-guest-skips-without-jdk17
     COMMAND ${Python3_EXECUTABLE} -B
-        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_clipboard_guest_skip.py
+        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_jdk_requirement_skip.py
         --runner ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_clipboard_guest.py
         --ctest ${CMAKE_CTEST_COMMAND}
         --build-dir ${CMAKE_BINARY_DIR}
         --test lineage24-clipboard-guest
+        --subject "clipboard guest"
+        --minimum 17
+        --also clang++
     LABELS android
     TIMEOUT 60)
