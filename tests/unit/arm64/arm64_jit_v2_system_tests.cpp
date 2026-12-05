@@ -1192,6 +1192,7 @@ void the_legacy_probe_tells_a_rejected_word_from_a_translated_one()
 		 ((word & 0xffff'f0ffU) == 0xd503'407fU && crm >= 2U && crm <= 7U));
 	return counters_dit_and_masks || sme_controls ||
 	       (word & 0xffff'f01fU) == 0xd503'201fU ||  // hint
+	       (word & 0xffd8'f000U) == 0xd500'2000U ||  // extended hint
 	       (word & 0xffff'f0ffU) == 0xd503'309fU ||  // dsb
 	       (word & 0xffff'f0ffU) == 0xd503'30bfU ||  // dmb
 	       (word & 0xffff'f0ffU) == 0xd503'30dfU ||  // isb
