@@ -448,6 +448,43 @@ void the_incoming_flags_reach_a_side_exit()
 	require(runs[2].v2.v2_counts.units == 0 && runs[3].v2.v2_counts.units == 0);
 }
 
+/* Enter every STXR with the recorded gadget key so a host monitor loss
+ * uses the value-based completion path. Drop the software key only for the
+ * planned failure. CLREX before even a planned success exercises this
+ * completion without relying on a host preemption. */
+[[nodiscard]] Result stepped_exclusive_reference(
+	uml::cpu::CpuEngine &gadgets, StaticGuestMemory &memory,
+	const Machine &machine, arm64::CpuState cpu, std::uint64_t store_pc,
+	unsigned status_register, bool loses_first_attempt = false)
+{
+	using uml::cpu::ExitReason;
+	for (std::size_t retired = 0; retired < 256U; ++retired) {
+		const bool store = cpu.pc == store_pc;
+		const bool planned_loss = store && loses_first_attempt;
+		if (store) {
+			require(cpu.exclusive_key != 0,
+				"the gadget STXR must start with a live reservation key");
+			if (planned_loss)
+				cpu.clear_exclusive_monitor();
+			asm volatile("clrex" ::: "memory");
+			loses_first_attempt = false;
+		}
+		const auto exit = run_gadget_reference(gadgets, memory, machine, cpu, true);
+		require(exit.retired_instructions == 1);
+		if (store)
+			require(cpu.registers[status_register] == (planned_loss ? 1U : 0U),
+				"the gadget STXR status after host CLREX differs from the plan");
+		if (exit.reason == ExitReason::system_call) {
+			require(!loses_first_attempt);
+			return {.event = Event::system_call, .executed = retired + 1U,
+				.cpu = cpu, .data = machine.data(), .code = machine.code()};
+		}
+		require(exit.reason == ExitReason::single_step,
+			"the stepped gadget reference exited before SVC");
+	}
+	uml::testing::fail("the stepped gadget reference did not reach SVC");
+}
+
 /* A run discarded after it set flags, and one after it wrote registers the
  * guest keeps: the guest has the state it had before the run. */
 void a_discarded_run_restores_its_registers_and_flags()
@@ -471,12 +508,13 @@ void a_discarded_run_restores_its_registers_and_flags()
 	for (std::size_t index = 0; index < runs.size(); ++index) {
 		reference.put_data64(slot_offset, values[index]);
 		candidate.put_data64(slot_offset, values[index]);
-		const auto expected = gadget_result(*gadgets, memory, reference, cpu);
+		const auto expected = stepped_exclusive_reference(
+			*gadgets, memory, reference, cpu, code_base + 16U, 5);
 		auto state = cpu;
 		runs[index] = run(executor, candidate, state);
 		const auto &actual = runs[index];
-		/* A native STXR may fail transiently on the store path. The
-		 * branch-away paths must retire exactly what the reference did. */
+		/* The branch-away paths retire exactly. On the fused store
+		 * path v2 itself uses a native STXR that can fail transiently. */
 		require_same(expected, actual, index != 1);
 		/* Gadget LDXR records the address key and value. The JIT also
 		 * records the width, checked below on its own terms. */
@@ -1433,7 +1471,10 @@ void a_warm_retry_loop_completes_on_its_first_attempt()
 		words.push_back(svc);
 		programs.push_back(std::move(words));
 	}
-	for (const auto &words : programs)
+	for (const auto &words : programs) {
+		const auto store = std::find(words.begin(), words.end(), stxr);
+		require(store != words.end());
+		const auto store_pc = code_base + 4U * (store - words.begin());
 		for (const bool held : {false, true}) {
 			arm64::CpuState holder{};
 			if (held)
@@ -1456,7 +1497,8 @@ void a_warm_retry_loop_completes_on_its_first_attempt()
 					input.registers[0] = 0;
 					input.registers[12] = 0;
 					const auto expected =
-						gadget_result(*gadgets, memory, reference, input);
+						stepped_exclusive_reference(
+							*gadgets, memory, reference, input, store_pc, 8);
 					require(cpu.registers[12] == 1U,
 						"a warm retry loop took more than one attempt");
 					require_same(expected, result);
@@ -1465,6 +1507,7 @@ void a_warm_retry_loop_completes_on_its_first_attempt()
 			if (held)
 				arm64::end_jit_reservation(holder);
 		}
+	}
 }
 
 /* What a drive of a program under a held reservation leaves: the registers,
@@ -1500,66 +1543,6 @@ struct Drive final {
 	drive.cpu = cpu;
 	drive.data = machine.data();
 	return drive;
-}
-
-/* Drive the gadgets to the first STXR when the JIT reservation policy
- * requires a retry. Architecturally, losing the monitor at this boundary
- * forces just that attempt to fail. The reference then runs to the SVC. */
-[[nodiscard]] Result tracked_window_reference(uml::cpu::CpuEngine &gadgets,
-	StaticGuestMemory &memory, const Machine &machine, arm64::CpuState cpu,
-	bool loses_first_attempt)
-{
-	std::size_t prefix = 0;
-	if (loses_first_attempt) {
-		constexpr auto store_exclusive_pc = code_base + 4U * 4U;
-		while (cpu.pc != store_exclusive_pc && prefix < 128U) {
-			const auto step = run_gadget_reference(gadgets, memory, machine, cpu, true);
-			require(step.reason == uml::cpu::ExitReason::single_step &&
-				step.retired_instructions == 1);
-			++prefix;
-		}
-		require(cpu.pc == store_exclusive_pc && cpu.exclusive_key != 0U);
-		cpu.clear_exclusive_monitor();
-		asm volatile("clrex" ::: "memory");
-	}
-	auto result = gadget_result(gadgets, memory, machine, cpu);
-	result.executed += prefix;
-	return result;
-}
-
-/* The native gadget STXR can lose its host monitor within a dispatch. An
- * extra attempt makes that run a different scenario. Retry only the reference
- * from the same guest state and bytes, with a fresh engine and mapping. */
-[[nodiscard]] Result planned_window_reference(
-	const std::vector<std::uint32_t> &words, std::span<const std::byte> data,
-	const arm64::CpuState &initial, bool ages_out)
-{
-	constexpr unsigned max_tries = 8;
-	const unsigned planned_attempts = ages_out ? 2U : 1U;
-	for (unsigned trial = 0; trial < max_tries; ++trial) {
-		Machine reference{next_generation++, words};
-		reference.put_data(0, data);
-		auto gadgets = uml::cpu::make_cpu_engine(uml::cpu::EngineKind::gadgets);
-		StaticGuestMemory memory;
-		auto result = tracked_window_reference(
-			*gadgets, memory, reference, initial, ages_out);
-		require(result.event == Event::system_call,
-			"the gadget exclusive-window reference did not reach SVC");
-		const auto attempts = result.cpu.registers[12];
-		require(attempts >= planned_attempts,
-			"the gadget exclusive-window reference took fewer attempts than planned");
-		if (attempts == planned_attempts) {
-			if (trial != 0)
-				std::fprintf(stderr,
-					"gadget exclusive-window reference repeated %u time(s)\n",
-					trial);
-			return result;
-		}
-	}
-	std::fprintf(stderr, "gadget exclusive-window reference repeated %u time(s)\n",
-		     max_tries - 1U);
-	uml::testing::fail(
-		"the gadget exclusive-window reference exceeded the planned attempts on all 8 tries");
 }
 
 /* A store to a different granule preserves the exclusive window. The JIT's
@@ -1603,17 +1586,19 @@ void a_store_unit_inside_the_window_preserves_the_reservation()
 			arm64::CpuState holder{};
 			if (held)
 				require(arm64::begin_jit_reservation(holder));
+			Machine reference{next_generation++, words};
 			Machine candidate{next_generation++, words};
+			auto gadgets = uml::cpu::make_cpu_engine(uml::cpu::EngineKind::gadgets);
+			StaticGuestMemory memory;
 			auto executor = make_executor(JitBackend::v2);
-			auto reference_data = candidate.data();
 			for (unsigned pass = 0; pass < 3; ++pass) {
 				const bool ages_out = pass == 0 ? shape.units + 3U > 4U
 							       : 2U * shape.units + 3U > 64U;
 				auto initial = initial_state();
 				initial.registers[0] = 0;
 				initial.registers[12] = 0;
-				auto expected =
-					planned_window_reference(words, reference_data, initial, ages_out);
+				const auto expected = stepped_exclusive_reference(
+					*gadgets, memory, reference, initial, code_base + 16U, 8, ages_out);
 				auto cpu = initial;
 				const auto result = run(executor, candidate, cpu, 4000);
 				if (result.executed != expected.executed ||
@@ -1631,7 +1616,6 @@ void a_store_unit_inside_the_window_preserves_the_reservation()
 				require(arm64::reservation_site_is_long(
 					result.cpu.jit_reservation, code_base + 4U) == ages_out,
 					"the load-exclusive site did not match the planned aging");
-				reference_data = std::move(expected.data);
 			}
 			if (held)
 				arm64::end_jit_reservation(holder);
