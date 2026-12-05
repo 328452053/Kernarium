@@ -699,6 +699,7 @@ void vectors_and_the_fp_environment_survive_a_refill_and_a_terminal()
 	cpu.registers[7] = data_base + 0x40;
 	cpu.registers[8] = data_base + page - 4;
 	const auto runs = compare_cold_and_warm_with_gadgets(words, cpu);
+	require_same(runs.v2_cold, runs.v2_warm);
 	const auto &result = runs.v2_cold;
 	require(result.event == Event::system_call);
 	require(result.executed == words.size());
