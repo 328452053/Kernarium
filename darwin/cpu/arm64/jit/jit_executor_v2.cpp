@@ -175,7 +175,16 @@ std::uint64_t measured_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
 [[nodiscard]] JitExecutor::Implementation::V2Placement
 JitExecutor::Implementation::compile_v2_block(
     unsigned long generation, std::uint64_t changes, std::uint64_t key,
-    std::uint64_t pc, std::span<const std::uint32_t> fetched) {
+    std::uint64_t pc, std::span<const std::uint32_t> fetched
+#if UML_JIT_MEASUREMENT
+    , V2RequestParts *parts, V2RequestWork *work
+#endif
+    ) {
+#if UML_JIT_MEASUREMENT
+  JitRequestClock clock;
+  if (parts != nullptr)
+    clock.part(parts->v2_length_ticks);
+#endif
   /* A key with the tracked bit names the unit a dispatch runs while a
    * reservation is held: lowered unlinked, with its stores recorded. */
   const bool tracked =
@@ -185,14 +194,20 @@ JitExecutor::Implementation::compile_v2_block(
   auto length = v2::unit_length(fetched, tracked, sme_mode);
   if (length == 0) {
 #if UML_JIT_MEASUREMENT
-    if (!fetched.empty())
-      count_v2_decline(measurement_, fetched[0]);
+    if (!fetched.empty()) {
+      work->has_decline_word = true;
+      work->decline_word = fetched[0];
+    }
 #endif
 #if UML_JIT_RUNTIME_DIAGNOSTICS
     ++cache_validation_diagnostics_.v2_handoffs_zero_length;
 #endif
     return {};
   }
+#if UML_JIT_MEASUREMENT
+  if (parts != nullptr)
+    clock.part(parts->v2_lower_ticks);
+#endif
   const bool tbi = (translation_key_mode(key) & translation_mode_tbi) != 0U;
   /* The executor's own builder: its bytes are not on this frame. */
   auto &unit = v2_context_->unit;
@@ -221,6 +236,10 @@ JitExecutor::Implementation::compile_v2_block(
 #endif
     return {};
   }
+#if UML_JIT_MEASUREMENT
+  if (parts != nullptr)
+    clock.part(parts->v2_store_ticks);
+#endif
   auto &links = *v2_context_->links;
   /* The room for the unit's stubs' records is made before the unit is placed,
    * so that a placed unit always has them. A stub carries the index of its
@@ -237,6 +256,23 @@ JitExecutor::Implementation::compile_v2_block(
   v2::Installed installed;
   v2::UnitId id = v2::no_unit;
   bool recycled = false;
+  const auto recycle = [&] {
+#if UML_JIT_MEASUREMENT
+    if (parts == nullptr) {
+      // Tracked compiles have no outer timer at their call site.
+      JitOutsideClear timing{measurement_};
+      clear_cache();
+      arena_.reset();
+      return;
+    }
+    clock.part(parts->v2_reset_ticks);
+#endif
+    clear_cache();
+    arena_.reset();
+#if UML_JIT_MEASUREMENT
+    clock.part(parts->v2_store_ticks);
+#endif
+  };
   for (;;) {
     enum class Full : std::uint8_t { none, units, records, arena };
     auto full = Full::none;
@@ -268,8 +304,7 @@ JitExecutor::Implementation::compile_v2_block(
 #if UML_JIT_RUNTIME_DIAGNOSTICS
         ++cache_validation_diagnostics_.v2_handoffs_refused;
 #endif
-        clear_cache();
-        arena_.reset();
+        recycle();
         return {};
       } else {
         v2::UnitInfo info{
@@ -314,16 +349,19 @@ JitExecutor::Implementation::compile_v2_block(
 #endif
 #if UML_JIT_MEASUREMENT
     if (full == Full::units)
-      ++measurement_.v2_unit_pool_resets;
+      ++work->v2_unit_pool_resets;
     else if (full == Full::records)
-      ++measurement_.v2_site_table_resets;
+      ++work->v2_site_table_resets;
     else
-      ++measurement_.arena_resets;
+      ++work->arena_resets;
 #endif
-    clear_cache();
-    arena_.reset();
+    recycle();
     recycled = true;
   }
+#if UML_JIT_MEASUREMENT
+  if (parts != nullptr)
+    clock.part(parts->v2_install_ticks);
+#endif
 #if UML_JIT_RUNTIME_DIAGNOSTICS
   cache_validation_diagnostics_.v2_placed_after_recycle += recycled;
   if (links.patches.units() > cache_validation_diagnostics_.v2_unit_high_water)
@@ -345,9 +383,12 @@ JitExecutor::Implementation::compile_v2_block(
   cache_validation_diagnostics_.v2_words += unit.words().size();
 #endif
 #if UML_JIT_MEASUREMENT
-  ++measurement_.v2_units;
-  measurement_.v2_guest_instructions += length;
-  measurement_.v2_words += unit.words().size();
+  ++work->v2_units;
+  work->v2_guest_instructions += length;
+  work->v2_words += unit.words().size();
+  // The rate of the outer timer's compiles is over these alone.
+  if (parts != nullptr)
+    work->v2_timed_instructions += length;
 #endif
   /* A store of the unit is a direct store of its block: it is published
    * (run_v2_block), and tracked while a reservation is held. */
@@ -374,8 +415,15 @@ void JitExecutor::Implementation::v2_prepare_dispatch(
 #if UML_JIT_MEASUREMENT
     ++measurement_.v2_edge_pool_resets;
 #endif
+#if UML_JIT_MEASUREMENT
+    {
+      JitOutsideClear timing{measurement_};
+#endif
     clear_cache();
     arena_.reset();
+#if UML_JIT_MEASUREMENT
+    }
+#endif
   }
   v2_sync_links(generation, code_changes);
 }
@@ -950,9 +998,21 @@ JitExecutor::Implementation::v2_tracked_unit(
         });
     if (count == 0)
       return {};
+#if UML_JIT_MEASUREMENT
+    // No outer timer covers a tracked unit's compile; its work reaches the
+    // reporter on its own, with no timed instruction.
+    V2RequestWork work{};
+#endif
     const auto placement = compile_v2_block(
         generation, code_changes, key, cpu.pc,
-        std::span{instructions}.first(count));
+        std::span{instructions}.first(count)
+#if UML_JIT_MEASUREMENT
+        , nullptr, &work
+#endif
+        );
+#if UML_JIT_MEASUREMENT
+    measurement_.publish_v2_work(work);
+#endif
     unit = placement.block;
     if (unit == nullptr)
       return placement;
@@ -1069,7 +1129,14 @@ JitExecutor::Implementation::v2_tracked_unit(
    * executing. Its slabs begin with the thunk copy that a unit branches to;
    * they are on only while the unit is placed, as the AArch32 engine stores
    * its own single instruction in this arena. */
+#if UML_JIT_MEASUREMENT
+  {
+    JitOutsideClear timing{measurement_};
+#endif
   single_instruction_arena_.reset();
+#if UML_JIT_MEASUREMENT
+  }
+#endif
   v2::use_slabs(single_instruction_arena_);
   const auto installed = v2::install(single_instruction_arena_, unit,
                                      v2::single_site_number);
