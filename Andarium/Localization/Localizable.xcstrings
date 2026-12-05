@@ -15363,6 +15363,74 @@
         }
       }
     },
+    "sms.sender.gsm7.hint" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A phone number, or a name of up to %lld letters A–Z, digits, spaces and common symbols. Some symbols, such as €, count as two."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Un número de teléfono o un nombre de hasta %lld caracteres con letras A–Z, dígitos, espacios y símbolos comunes. Algunos símbolos, como €, cuentan como dos."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "電話番号、または半角の英数字、記号、スペースで%lld文字以内の名前。€など一部の記号は2文字として数えます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "电话号码，或不超过%lld个字符的名称，由英文字母、数字、空格和英文符号组成。€等部分符号占两个字符。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "電話號碼，或不超過%lld個字元的名稱，由英文字母、數字、空格和半形符號組成。€等部分符號佔兩個字元。"
+          }
+        }
+      }
+    },
+    "sms.sender.gsm7.refusal" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Shorten the name, or use only letters A–Z, digits, spaces and common symbols."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Acorta el nombre o usa solo letras A–Z, dígitos, espacios y símbolos comunes."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "名前を短くするか、半角の英数字、記号、スペースだけを使ってください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请缩短名称，或只使用英文字母、数字、空格和英文符号。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請縮短名稱，或只使用英文字母、數字、空格和半形符號。"
+          }
+        }
+      }
+    },
     "spoken.of" : {
       "comment" : "What VoiceOver says for a part of a whole, as memory 1.4 GiB of 2.5 GiB; the meters on screen use another key.",
       "localizations" : {
