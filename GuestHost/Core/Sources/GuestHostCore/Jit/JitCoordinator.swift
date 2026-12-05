@@ -5,8 +5,7 @@ import Observation
 
 /// What the coordinator reads from the application that owns it, live, each
 /// time it needs it: the runtime's side, the guest, the screen and whether the
-/// application is in front. The application also hears the one thing the
-/// coordinator says aloud.
+/// application is in front. The application announces when the wait ends.
 @MainActor
 public protocol JitCoordinatorHost: AnyObject {
     /// The runtime's side of the JIT, or nil where there is none (a preview, a
@@ -23,6 +22,12 @@ public protocol JitCoordinatorHost: AnyObject {
     /// The call to StikDebug ended in a timeout: the application announces it
     /// (VoiceOver), once.
     func jitAnnounceTimeout()
+    /// The wait ended because a serving debugger attached.
+    func jitAnnounceWaitEnded()
+}
+
+extension JitCoordinatorHost {
+    public func jitAnnounceWaitEnded() {}
 }
 
 /// The preparation of the JIT's executable memory and the call to StikDebug,
@@ -56,8 +61,12 @@ public final class JitCoordinator {
     /// the first. A runtime that cannot make executable memory answers
     /// `unsupported`, which the status keeps as one failure with the others.
     public private(set) var lastPrepareAnswer: JitAnswer?
-    /// Why the last start that finished did not use the JIT, or nil when it
-    /// used it, or before the first start.
+    /// The runtime reported that this copy cannot prepare JIT memory.
+    public var preparationUnsupported: Bool {
+        status.region == .failed && lastPrepareAnswer == .unsupported
+    }
+    /// Why the last `startOnJit` did not use the JIT, or nil when it used it,
+    /// or before the first start.
     public private(set) var lastStartFallback: JitAnswer?
 
     /// The application that owns this coordinator.
@@ -95,21 +104,34 @@ public final class JitCoordinator {
     /// Tells the tasks of a call that ended from the ones of the call that
     /// replaced it: a task that is still unwinding does nothing.
     @ObservationIgnored private var stikDebugGeneration = 0
+    @ObservationIgnored private var startQuestion: JitQuestion?
+    @ObservationIgnored private var remembersStartWithoutJit = false
+    @ObservationIgnored private let turningOnAgainClearsChoice: Bool
 
     /// `logPrefix` names the application on the lines it prints ("Andarium:
     /// JIT ready"), which its benchmark tooling reads, and `engineName` the
     /// engine a launch keeps instead of the JIT ("gadget"). `fallbackLine`
     /// says the sentence a start logs when it did not use the JIT, or nil for
     /// none.
-    public init(
+    public convenience init(
         status: JitStatus,
         logPrefix: String,
         engineName: String,
         fallbackLine: @escaping @MainActor (JitStatus) -> String?
     ) {
+        self.init(
+            status: status, logPrefix: logPrefix, engineName: engineName,
+            turningOnAgainClearsChoice: true, fallbackLine: fallbackLine)
+    }
+
+    init(
+        status: JitStatus, logPrefix: String, engineName: String,
+        turningOnAgainClearsChoice: Bool, fallbackLine: @escaping @MainActor (JitStatus) -> String?
+    ) {
         self.status = status
         self.logPrefix = logPrefix
         self.engineName = engineName
+        self.turningOnAgainClearsChoice = turningOnAgainClearsChoice
         self.fallbackLine = fallbackLine
         log = { print(Self.consoleLine(prefix: logPrefix, $0)) }
     }
@@ -135,6 +157,11 @@ public final class JitCoordinator {
     /// Home offers "Turn on JIT" (`JitStatus.offersTurnOn`).
     public var turnOnOffered: Bool {
         status.offersTurnOn(stikDebugOpenable: stikDebugOpenable, homeShowing: homeShowing)
+    }
+
+    /// Home must hold every automatic start while Turn on JIT waits.
+    public var startWaitsForStikDebug: Bool {
+        status.available && status.policy == .automatic && status.state == .waiting
     }
 
     /// What Home says now: the process's status with the guest as it is and
@@ -190,6 +217,7 @@ public final class JitCoordinator {
         guard let link = stikDebug else { return }
         guard status.askStikDebug(at: waitClock(), stikDebugOpenable: stikDebugOpenable, homeShowing: homeShowing)
         else { return }
+        clearRememberedChoice()
         let before = status.call
         guard let identifier = link.bundleIdentifier(),
             let url = StikDebugRequest.url(bundleIdentifier: identifier, processIdentifier: link.processIdentifier())
@@ -236,6 +264,7 @@ public final class JitCoordinator {
             return waitSleep
         case .debuggerAttached:
             prepareIfAttached()
+            host?.jitAnnounceWaitEnded()
             return nil
         case .over:
             announceTimeout(from: before)
@@ -322,7 +351,11 @@ public final class JitCoordinator {
         guard let request = status.request(for: shape) else { return nil }
         status.began(request)
         // The memory is being prepared: a call to StikDebug has done its part.
-        if case .prepare = request { stopStikDebugTasks() }
+        if case .prepare = request {
+            stopStikDebugTasks()
+            clearRememberedChoice()
+            startQuestion?.update(reason: .stillPreparing)
+        }
         let work = Task { [weak self] in
             let answer = await driver.prepareJit(wanted: request.wantsJit, shape: shape)
             self?.requestEnded(request, answer: answer, shape: shape)
@@ -344,6 +377,7 @@ public final class JitCoordinator {
             say("JIT was not prepared (\(answer))")
         }
         refresh()
+        updateStartQuestion()
     }
 
     /// A line of the coordinator's own, with the application's name.
@@ -355,6 +389,151 @@ public final class JitCoordinator {
     public func waitForJit() async {
         await jitWork?.value
     }
+
+    // MARK: Starts that ask
+
+    public enum AskingStartResult: Equatable, Sendable {
+        case jit
+        case withoutJit(JitStartFallback, JitFallbackChoice)
+        case stopped
+    }
+
+    /// Decides one start at a time, using its frozen shape. With a bound,
+    /// only the start's wait ends at the deadline. The preparation continues.
+    ///
+    /// Supply the app's launch-generation check in `isCurrent`. `present`
+    /// must answer .stop immediately if the app can no longer show the
+    /// question, and a later stop must answer any question still held by the
+    /// app. A serving attach can call `askDebugger(for: question.shape)`.
+    public func decideStartAsking(
+        _ shape: JitShape, boundSeconds: TimeInterval? = nil,
+        isCurrent: @MainActor () -> Bool = { true },
+        present: @MainActor (JitQuestion) -> Void
+    ) async -> AskingStartResult {
+        guard isCurrent() else { return .stopped }
+        let deadline = boundSeconds.map { waitClock() + $0 }
+        await waitForStartPreparation(shape, deadline: deadline, isCurrent: isCurrent)
+        guard isCurrent() else { return .stopped }
+
+        refresh()
+        let current = statusForStart(shape)
+        guard isCurrent() else { return .stopped }
+        guard !current.nextStartUsesJit else { return .jit }
+        let reason = startFallbackReason(current)
+        guard current.policy == .automatic else {
+            return fallbackResult(current, reason: reason, choice: .stated)
+        }
+        guard current.available, current.hasJitIntent, case .unavailable(let questionReason) = reason else {
+            return fallbackResult(current, reason: reason, choice: .none)
+        }
+        if remembersStartWithoutJit {
+            return fallbackResult(current, reason: reason, choice: .remembered)
+        }
+
+        let question = JitQuestion(
+            shape: shape, reason: questionReason,
+            preparationExceededBound: questionReason == .stillPreparing && (deadline.map { waitClock() >= $0 } ?? false))
+        startQuestion = question
+        defer { if startQuestion === question { startQuestion = nil } }
+        present(question)
+        let resolution = await question.waitForAnswer()
+        guard isCurrent() else { return .stopped }
+        switch resolution.answer {
+        case .jit: return .jit
+        case .stop: return .stopped
+        case .withoutJit:
+            // A new preparation can begin in the same turn as the answer.
+            if startQuestion === question { remembersStartWithoutJit = true }
+            return fallbackResult(current, reason: .unavailable(resolution.reason), choice: .asked)
+        }
+    }
+
+    /// Call once at handoff, after the app has checked that the start still
+    /// goes ahead. A decision alone writes no start line.
+    public func logStartDecision(_ result: AskingStartResult) {
+        switch result {
+        case .jit: say("JIT ready")
+        case .withoutJit(let fallback, _):
+            if let line = fallback.line { log(line) }
+        case .stopped: break
+        }
+    }
+
+    private func waitForStartPreparation(
+        _ shape: JitShape, deadline: TimeInterval?, isCurrent: @MainActor () -> Bool
+    ) async {
+        defer { preparingJit = false }
+        var retried = false
+        while let work = askDebugger(for: shape) {
+            if case .preparing = status.region { preparingJit = true }
+            if let deadline {
+                while jitWork != nil {
+                    guard isCurrent(), waitClock() < deadline else { return }
+                    await waitSleep(Self.startPollInterval)
+                }
+            } else {
+                await work.value
+            }
+            guard isCurrent(), !retried, status.region == .unprepared,
+                deadline.map({ waitClock() < $0 }) ?? true
+            else { return }
+            retried = true
+        }
+    }
+
+    private func statusForStart(_ shape: JitShape) -> JitStatus {
+        var current = status
+        current.read(
+            debuggerAttached: status.debuggerAttached, guest: shape, memoryFitsGuest: memoryFits(shape))
+        return current
+    }
+
+    private func startFallbackReason(_ current: JitStatus) -> JitStartFallback.Reason {
+        if case .preparing = current.region, current.available, !current.policy.keepsGadgets {
+            return .unavailable(.stillPreparing)
+        }
+        switch current.fallbackWhenNotUsed {
+        case .unsupported: return .unavailable(.unsupported)
+        case .disabled: return .disabled
+        case .otherSettings: return .unavailable(.otherSettings)
+        case .failed: return .unavailable(preparationUnsupported ? .unsupported : .failed)
+        case .noDebugger, .ready, nil:
+            return current.call == .timedOut && !current.hasJitIntent ? .timedOut : .unavailable(.noDebugger)
+        }
+    }
+
+    private func fallbackResult(
+        _ current: JitStatus, reason: JitStartFallback.Reason, choice: JitFallbackChoice
+    ) -> AskingStartResult {
+        let line: String?
+        switch choice {
+        case .none, .stated:
+            line = reason == .unavailable(.stillPreparing) ? JitAnswer.preparationTimedOutLog : fallbackLine(current)
+        case .asked, .remembered:
+            line = reason.log(application: logPrefix, engine: engineName, choice: choice)
+        }
+        return .withoutJit(JitStartFallback(reason: reason, line: line), choice)
+    }
+
+    private func updateStartQuestion() {
+        guard let question = startQuestion else { return }
+        let current = statusForStart(question.shape)
+        if current.nextStartUsesJit {
+            question.answer(.jit)
+        } else if case .unavailable(let reason) = startFallbackReason(current) {
+            question.update(reason: reason)
+        }
+    }
+
+    private func clearRememberedChoice() {
+        guard turningOnAgainClearsChoice else { return }
+        remembersStartWithoutJit = false
+        // An answered question may still be resuming. Its choice predates
+        // this new attempt and must not be remembered when it resumes.
+        if startQuestion?.resolution != nil { startQuestion = nil }
+    }
+
+    // MARK: Starts with the original decision API
 
     /// What a start does about the JIT for a guest of `shape`; true when the
     /// guest boots on it. A request that is under way finishes first, and the
