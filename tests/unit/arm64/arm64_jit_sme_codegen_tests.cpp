@@ -624,14 +624,7 @@ void fp_capture_follows_form_names(const char *bindings) {
         arm64::jit::implements_sme_form(row->form))
       continue;
     const auto &name = witness.form;
-    const auto starts = [&name](const char *prefix) {
-      return name.rfind(prefix, 0) == 0;
-    };
-    const bool named = (starts("F") || starts("BF") || starts("SCVTF") ||
-                        starts("UCVTF")) &&
-                       name != "FABS" && name != "FNEG" && name != "FCPY" &&
-                       name != "FDUP" && !starts("FMOV") &&
-                       !starts("FIRSTP");
+    const bool named = fp_capture_expected(name);
     if (named != arm64::jit::sve_raises_fp_exceptions(witness.word)) {
       std::fprintf(stderr, "%s %s %08x: capture %d\n", witness.id.c_str(),
                    name.c_str(), witness.word, !named);

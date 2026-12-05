@@ -10,6 +10,7 @@
 #include "cpu/arm64/sme_profile.hpp"
 #include "cpu/host_capabilities.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstdio>
@@ -257,6 +258,51 @@ inline void check_sm0_spill_builder_metadata() {
       }
     }
   }
+}
+
+[[nodiscard]] inline bool fp_capture_expected(const std::string &name) {
+  const auto starts = [&name](const char *prefix) {
+    return name.rfind(prefix, 0) == 0;
+  };
+  return (starts("F") || starts("BF") || starts("SCVTF") ||
+          starts("UCVTF")) &&
+         name != "FABS" && name != "FNEG" && name != "FCPY" &&
+         name != "FDUP" && !starts("FMOV") && !starts("FIRSTP");
+}
+
+inline void check_v2_streaming_fp_capture(const std::filesystem::path &bindings) {
+  const auto host = sme_host(64);
+  const uml::cpu::HostCapabilitiesScope scope{host};
+  const auto features = arm64::implemented_sme_features(host);
+  std::size_t raising = 0;
+  std::size_t nonraising = 0;
+  for (const auto &witness : witnesses(bindings)) {
+    if (witness.section != "SVE")
+      continue;
+    const auto *row =
+        arm64::detail::decode_sme(witness.word, features, host.sme_svl_bytes);
+    if (row == nullptr || !arm64::jit::implements_sme_row(*row) ||
+        arm64::jit::implements_sme_form(row->form))
+      continue;
+    const bool expected = fp_capture_expected(witness.form);
+    for (const auto mode : {arm64::svcr_sm, arm64::svcr_mask}) {
+      const std::array guest{witness.word};
+      v2::UnitBuilder unit{0x4f58'8000U, guest.size()};
+      v2::lower_unit(unit, guest, mode);
+      require(unit.ok() && !v2_exit_test::exits_illegal(unit));
+      constexpr auto capture_fpsr = 0xd53b'4420U | v2::scratch1;
+      const auto captures = std::ranges::count(unit.words(), capture_fpsr);
+      if (captures != static_cast<int>(expected)) {
+        std::fprintf(stderr, "%s %s %08x mode %u: %td FPSR reads, expected %u\n",
+                     witness.id.c_str(), witness.form.c_str(), witness.word,
+                     mode, captures, static_cast<unsigned>(expected));
+        require(false, "streaming FP capture did not match the instruction form");
+      }
+    }
+    raising += expected;
+    nonraising += !expected;
+  }
+  require(raising > 60U && nonraising != 0U);
 }
 
 } // namespace uml::emulator::tests::sme_translation_test
