@@ -41,9 +41,6 @@ after site cells miss, so any stale entry falls back to the ordinary miss exit.
 The ring is cleared on address-space switches and link sweeps; the table is
 retired with the address space's link state.
 
-On arm64 hosts both gadget engines use cache epochs of about 2.73 ms and an
-activity window of 64 epochs (about 175 ms) at any counter frequency.
-
 ## Software TLB
 
 TLB geometry and last-byte crossing probes are in `darwin/memory/tlb.hpp`; the

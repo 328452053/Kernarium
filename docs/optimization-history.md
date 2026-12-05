@@ -1025,4 +1025,4 @@ Shrank AArch32/T32 gadget stream words by about a fifth while keeping Geekbench 
 | Attempt | Disposition and lesson |
 | --- | --- |
 | Batch arm64 slot releases by shard and use unfair x86-64 link-shard locks to reduce contention during concurrent generation retirement | Accepted. Host tests bound arm64 retirement to one acquisition per occupied shard. Filter stale slots before grouping and rebuild an overflowed list outside shard locks. |
-| Calibrate the activity clock to preserve shared translations across host counter rates | Accepted. An Android boot on a 1 GHz counter recorded fewer retired translations and fewer retranslations after retirement. Calibrate activity windows from the counter that stamps entries. |
+| Calibrate the activity clock to preserve shared translations across host counter rates | Accepted. An Android boot recorded fewer retired translations and fewer retranslations after retirement. The counter rate varies by chip, and only CNTFRQ_EL0 reports it. |

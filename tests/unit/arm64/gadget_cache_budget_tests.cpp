@@ -70,6 +70,36 @@ void counter_ticks_have_the_same_epoch_at_every_host_frequency()
 	}
 }
 
+#if defined(__aarch64__)
+void epoch_uses_the_host_counter_frequency()
+{
+	const auto ordered_ticks = [] {
+		std::uint64_t ticks;
+		asm volatile("isb\n\tmrs %0, cntvct_el0\n\tisb"
+			: "=r"(ticks) : : "memory");
+		return ticks;
+	};
+	std::uint64_t frequency;
+	asm volatile("mrs %0, cntfrq_el0" : "=r"(frequency));
+	if (frequency == 0)
+		frequency = 24'000'000;
+	const auto exact_epoch = [frequency](std::uint64_t ticks) {
+		return static_cast<std::uint64_t>(
+			(static_cast<unsigned __int128>(ticks) * 24'000'000) /
+			(frequency * 65'536));
+	};
+
+	const auto before = ordered_ticks();
+	const auto actual = cache::epoch();
+	const auto after = ordered_ticks();
+	const auto first = exact_epoch(before);
+	const auto last = exact_epoch(after);
+	/* The reciprocal can round up by one epoch. */
+	require(actual - first <= last - first + 1,
+		"epoch() did not use the host counter frequency");
+}
+#endif
+
 /* A quarter of guest memory, at least 128 MiB, and at most an eighth of a
  * host's limit when it sets one. */
 void derived_budgets()
@@ -912,6 +942,9 @@ int main()
 {
 	require(cache::budget() == cache::fallback_budget);
 	counter_ticks_have_the_same_epoch_at_every_host_frequency();
+#if defined(__aarch64__)
+	epoch_uses_the_host_counter_frequency();
+#endif
 	derived_budgets();
 	measured_workloads_stay_well_within_their_budget();
 	an_account_remembers_the_epochs_it_ran_in();
