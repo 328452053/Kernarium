@@ -313,7 +313,7 @@
         "sha256": "2f0ee5e8a6132c6c57aa909c5aede8bf304a4ee6e56cb3865cded1663b31025a"
       },
       "decided_cases": 22510,
-      "illegal_cases": 31050,
+      "illegal_cases": 31051,
       "script": "tools/arm64-tests/invalid-encoding-corpus.py",
       "sha256": "97de0ee0af7ccf96143e32a5144b593fd20073a0151f54757672113b3b223d1a",
       "tables": [

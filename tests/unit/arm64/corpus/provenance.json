@@ -209,7 +209,7 @@
       "sha256": "2f0ee5e8a6132c6c57aa909c5aede8bf304a4ee6e56cb3865cded1663b31025a"
     },
     "decided_cases": 22510,
-    "illegal_cases": 31050,
+    "illegal_cases": 31051,
     "script": "tools/arm64-tests/invalid-encoding-corpus.py",
     "sha256": "97de0ee0af7ccf96143e32a5144b593fd20073a0151f54757672113b3b223d1a",
     "tables": [
@@ -247,7 +247,7 @@
     "sha256": "482e1acd1c35cbe9f519144abb59fc96237883cc6d1095aaef1d6f71e9a73e5d"
   },
   "pack_bytes": 11875547,
-  "pack_sha256": "ddff31d835d2f10961f92808b304d8c18bfb8af6b29b93ca7af495cf9f82ed4e",
+  "pack_sha256": "e6630ca5140d58ff2a27f0b2597f0b7567219dd7a166e22d7a4118acb7444f46",
   "producer_commit": "121d0e3191264927d6d480915d86db74cc8f1eed",
   "programs": 129758,
   "records": 945,
