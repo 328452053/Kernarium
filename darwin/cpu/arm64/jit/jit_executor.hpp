@@ -27,6 +27,7 @@ struct JitExecutorDiagnosticsOptions final {
 	bool reuse_validated_stale_blocks{true};
 	/* Zero selects the ordinary production arena size. */
 	std::size_t code_arena_size{};
+	bool unavailable_code_arena{};
 	/* Empty selects the production geometry. A supplied value, including
 	 * zero, caps the corresponding stable table for focused exhaustion tests.
 	 */

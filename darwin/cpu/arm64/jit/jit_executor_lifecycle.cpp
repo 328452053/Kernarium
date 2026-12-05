@@ -68,10 +68,12 @@ JitExecutor::Implementation::Implementation(
       indirect_links_{geometry_.indirect_links, &empty_link_},
 #endif
 #if UML_JIT_RUNTIME_DIAGNOSTICS
-      arena_{diagnostics.code_arena_size == 0
-                 ? geometry_.arena_bytes
-                 : std::min(diagnostics.code_arena_size,
-                            geometry_.arena_bytes)},
+      arena_{diagnostics.unavailable_code_arena
+                 ? 0U
+                 : diagnostics.code_arena_size == 0
+                       ? geometry_.arena_bytes
+                       : std::min(diagnostics.code_arena_size,
+                                  geometry_.arena_bytes)},
 #else
       arena_{geometry_.arena_bytes},
 #endif
@@ -161,7 +163,8 @@ JitExecutor::Implementation::~Implementation() {
 
 [[nodiscard]] bool JitExecutor::Implementation::begin_execution(unsigned long generation,
                                    std::uint64_t guest_pc) {
-  if (!cache_lease_.admitted())
+  if (!cache_lease_.admitted() || !arena_.valid() ||
+      !single_instruction_arena_.valid())
     return false;
   prepared_memory_ = nullptr;
   auto *context = execution_context(generation);

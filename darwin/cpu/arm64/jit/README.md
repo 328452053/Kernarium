@@ -165,6 +165,8 @@ bytes with a minimum of 20, shared by both ISAs.
 The device region is sized for the legacy geometry while either backend can
 be selected.
 
+Guest entry fails if the code or single-instruction arena is unavailable.
+
 **Units.** A unit is a superblock of at most 64 instructions
 (`v2/v2_compiler.hpp` lists what v2 lowers and what ends a unit). It goes on past
 a conditional branch, up to the sixth. The taken side of a forward conditional

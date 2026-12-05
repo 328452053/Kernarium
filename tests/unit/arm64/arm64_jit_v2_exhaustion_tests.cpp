@@ -13,6 +13,7 @@
  */
 #include "arm64_jit_v2_rows.hpp"
 
+#include "cpu/arm64/engine_execution.hpp"
 #include "cpu/arm64/jit/v2/v2_runtime.hpp"
 #include "cpu/arm64/jit/v2/v2_unit.hpp"
 
@@ -243,6 +244,30 @@ void an_executor_compiles_in_the_arena_its_backend_is_charged_for()
 		arm64::compile_arena_bytes);
 }
 
+void an_unavailable_arena_fails_before_the_guest_runs()
+{
+	Machine machine{next_generation++, adds(1)};
+	auto cpu = initial_state();
+	StaticGuestMemory memory;
+	for (const bool stepped : {false, true}) {
+		auto executor = make_executor(JitBackend::v2, 0,
+					      {.unavailable_code_arena = true});
+		uml::cpu::ExecutionRequest request{
+			.cpu = cpu,
+			.memory = memory,
+			.translated_memory = &memory,
+			.generation = machine.generation(),
+			.instruction_budget = 2,
+			.single_step = stepped,
+		};
+		const auto result = arm64::detail::run_translated(executor, request);
+		require(result.reason == uml::cpu::ExitReason::fatal);
+		require(result.retired_instructions == 0 && cpu.pc == code_base);
+		require(cpu.registers == initial_state().registers);
+		require(executor.cache_validation_diagnostics().v2_dispatches == 0);
+	}
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -259,6 +284,7 @@ int main(int argc, char **argv)
 	ROW(a_full_table_or_arena_recycles_once_and_the_unit_is_placed);
 	ROW(a_unit_still_not_placed_after_one_recycle_is_refused);
 	ROW(an_executor_compiles_in_the_arena_its_backend_is_charged_for);
+	ROW(an_unavailable_arena_fails_before_the_guest_runs);
 	if (rows_run == 0) {
 		std::fprintf(stderr, "no row matches \"%s\"\n", only_row);
 		return 1;
