@@ -55,7 +55,8 @@ thread_local void *refill_observer_context = nullptr;
 v2::RefillResult counting_refill(v2::RuntimeContext *context,
                                  ::uml::memory::Tlb *tlb, std::uint64_t stub,
                                  std::uint64_t address,
-                                 std::uint64_t guest_sp) noexcept {
+                                 std::uint64_t guest_sp, std::byte *frame,
+                                 std::byte *saved, std::int64_t budget) noexcept {
   if (counting != nullptr) {
     ++counting->v2_refills;
     if (const auto *site = context->sites.find(stub);
@@ -64,7 +65,14 @@ v2::RefillResult counting_refill(v2::RuntimeContext *context,
   }
   if (refill_observer != nullptr)
     refill_observer(refill_observer_context);
-  return original_entries().refill(context, tlb, stub, address, guest_sp);
+  const auto result = original_entries().refill(
+      context, tlb, stub, address, guest_sp, frame, saved, budget);
+  if (counting != nullptr && result.resume != 0) {
+    const auto *site = context->sites.find(stub);
+    if (site != nullptr && site->helper == v2::Helper::mops_resumable)
+      ++counting->v2_mops_resumed;
+  }
+  return result;
 }
 
 std::uint64_t counting_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
@@ -83,23 +91,58 @@ std::uint64_t counting_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
  * original's own checks (v2_runtime.cpp), from the site it returned. */
 thread_local JitMeasurement *measuring = nullptr;
 
+void count_mops_refill(JitMeasurement &counters, v2::MopsAdmission admission,
+                       bool resumed) noexcept {
+  switch (admission) {
+  case v2::MopsAdmission::resume:
+    ++(resumed ? counters.v2_mops_resumed
+               : counters.v2_mops_declined_transfer);
+    break;
+  case v2::MopsAdmission::mode:
+    ++counters.v2_mops_declined_mode;
+    break;
+  case v2::MopsAdmission::tagged:
+    ++counters.v2_mops_declined_tagged;
+    break;
+  case v2::MopsAdmission::crossing:
+    ++counters.v2_mops_declined_crossing;
+    break;
+  case v2::MopsAdmission::source_miss:
+    ++counters.v2_mops_declined_source_miss;
+    break;
+  case v2::MopsAdmission::destination_miss:
+    ++counters.v2_mops_declined_destination_miss;
+    break;
+  }
+}
+
 v2::RefillResult measured_refill(v2::RuntimeContext *context,
                                  ::uml::memory::Tlb *tlb, std::uint64_t stub,
                                  std::uint64_t address,
-                                 std::uint64_t guest_sp) noexcept {
-  const auto result =
-      original_entries().refill(context, tlb, stub, address, guest_sp);
+                                 std::uint64_t guest_sp, std::byte *frame,
+                                 std::byte *saved, std::int64_t budget) noexcept {
   auto *counters = measuring;
+  const auto *entry = context->sites.find(stub);
+  const bool mops = counters != nullptr && entry != nullptr &&
+                   (entry->helper == v2::Helper::mops_resumable ||
+                    entry->helper == v2::Helper::mops_sequence);
+  const auto admission = mops
+      ? v2::classify_mops_refill(*entry, *tlb, address, frame, budget)
+      : v2::MopsAdmission::mode;
+  const auto result = original_entries().refill(
+      context, tlb, stub, address, guest_sp, frame, saved, budget);
   if (counters == nullptr)
     return result;
   ++counters->v2_refills;
   counters->v2_refill_site_records += context->sites.size();
+  if (mops)
+    count_mops_refill(*counters, admission, result.resume != 0U);
   if (result.resume != 0U) {
     ++counters->v2_refill_resumed;
     return result;
   }
   const auto *site = reinterpret_cast<const v2::MemSite *>(result.value);
-  if (site->helper == v2::Helper::fatal || site->resume == 0 ||
+  if (mops || site->helper == v2::Helper::fatal || site->resume == 0 ||
       (site->sp_base && (guest_sp & 15U) != 0) ||
       (address & (site->align() - 1U)) != 0U)
     ++counters->v2_refill_term_other;

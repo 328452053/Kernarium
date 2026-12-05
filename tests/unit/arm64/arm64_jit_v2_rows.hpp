@@ -209,6 +209,7 @@ struct V2Counts final {
 	 * the legacy backend's translation. */
 	std::uint64_t single_units{};
 	std::uint64_t single_handoffs{};
+	std::uint64_t mops_resumed{};
 };
 
 [[nodiscard]] inline V2Counts counts_of(const JitExecutor &executor)
@@ -247,7 +248,8 @@ struct V2Counts final {
 		diagnostics.v2_prefix_relowers,
 		diagnostics.v2_placed_after_recycle,
 		diagnostics.v2_single_units,
-		diagnostics.v2_handoffs_step + diagnostics.v2_handoffs_trap};
+		diagnostics.v2_handoffs_step + diagnostics.v2_handoffs_trap,
+		diagnostics.v2_mops_resumed};
 }
 
 [[nodiscard]] inline V2Counts operator-(const V2Counts &after, const V2Counts &before)
@@ -285,7 +287,8 @@ struct V2Counts final {
 		after.prefix_relowers - before.prefix_relowers,
 		after.placed_after_recycle - before.placed_after_recycle,
 		after.single_units - before.single_units,
-		after.single_handoffs - before.single_handoffs};
+		after.single_handoffs - before.single_handoffs,
+		after.mops_resumed - before.mops_resumed};
 }
 
 struct Result final {

@@ -133,10 +133,20 @@ struct RuntimeContext;
 struct LinkState;
 
 /* What a refill returns: where to resume and the host address less the
- * address, or no label and the site the terminal exit runs. */
+ * address (MOPS returns the updated source instead), or no label and the
+ * site the terminal exit runs. */
 struct RefillResult final {
 	std::uint64_t resume{};
 	std::uint64_t value{};
+};
+
+enum class MopsAdmission : std::uint8_t {
+	resume,
+	mode,
+	tagged,
+	crossing,
+	source_miss,
+	destination_miss,
 };
 
 /* The two entries the thunk calls (v2_layout.h: UML_V2_CTX_*). */
@@ -149,10 +159,13 @@ struct ContextEntries final {
 	 * the site's access and resumes the unit only when that succeeded and
 	 * the whole span of the site lies in the page; every other case is the
 	 * site's terminal exit. It runs under the host's FP environment, between
-	 * the thunk's save and restore of the guest's registers. */
+	 * the thunk's save and restore of the guest's registers. For MOPS,
+	 * address carries the source, and frame and saved are the unit and
+	 * bridge save areas. The budget also identifies one-block execution. */
 	RefillResult (*refill)(RuntimeContext *, ::uml::memory::Tlb *,
 			       std::uint64_t stub, std::uint64_t address,
-			       std::uint64_t guest_sp) noexcept;
+			       std::uint64_t guest_sp, std::byte *frame,
+			       std::byte *saved, std::int64_t budget) noexcept;
 	/* The terminal exit's helper: the semantic helper of the site's
 	 * instruction, run on CpuState once the thunk has stored the state, with
 	 * the PC at the instruction; a misaligned SP of an ordinary access is the
@@ -162,6 +175,12 @@ struct ContextEntries final {
 				  ::uml::memory::Tlb *, const MemSite *,
 				  RuntimeContext *) noexcept;
 };
+
+#if UML_JIT_MEASUREMENT
+[[nodiscard]] MopsAdmission classify_mops_refill(
+	const MemSite &, const ::uml::memory::Tlb &, std::uint64_t source,
+	const std::byte *frame, std::int64_t budget) noexcept;
+#endif
 
 static_assert(offsetof(ContextEntries, refill) == UML_V2_CTX_REFILL);
 static_assert(offsetof(ContextEntries, terminal) == UML_V2_CTX_TERMINAL);

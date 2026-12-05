@@ -330,6 +330,9 @@ Lv2_mem_slow:
 	mov	x2, x28
 	mov	x3, x26
 	mov	x4, x23
+	mov	x5, x29
+	mov	x6, sp
+	mov	x7, x24
 	ldr	x16, [x0, #UML_V2_CTX_REFILL]
 	blr	x16
 	/* x0 = the label to resume at, or zero; x1 = the delta, or the site. */
@@ -401,6 +404,9 @@ Lv2_mem_slow_streaming:
 	mov	x2, x28
 	mov	x3, x26
 	mov	x4, x23
+	mov	x5, x29
+	mov	x6, sp
+	mov	x7, x24
 	ldr	x16, [x0, #UML_V2_CTX_REFILL]
 	blr	x16
 	mov	x27, x0

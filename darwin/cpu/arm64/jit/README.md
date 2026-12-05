@@ -201,6 +201,15 @@ the helper, and is placed all the same. Each stub carries the number of its
 record in the table of records, which is emptied with the arena
 (`v2/v2_runtime.hpp`).
 
+A fused FEAT_MOPS triple ends its unit at the epilogue. In a linked,
+non-streaming dispatch the memory bridge may run the triple and resume at
+its ordinary outgoing link. Zero length needs no translation. Other lengths
+require untagged operands contained in one guest page each and cached read
+and write permissions. The transfer uses the same store serialization as
+the terminal helper. A declined triple runs from its prologue through that
+helper. An independently entered epilogue uses the operands and flags
+left by prior execution.
+
 **Floating-point environment.** The refill is C++ and runs under the host's FP
 environment, so its bridge saves what the unit has live and no more: the whole
 vector file when the dispatch's flags say the unit holds it (with them clear the

@@ -4,6 +4,7 @@
 #include "cpu/arm64/jit/v2/v2_links.hpp"
 
 #include "cpu/arm64/code_synchronization.hpp"
+#include "cpu/arm64/detail/memory_copy_set.hpp"
 #include "cpu/arm64/fp_environment.hpp"
 #include "cpu/arm64/jit/jit_semantic_memory.hpp"
 #include "cpu/arm64/jit/jit_sme_transition.hpp"
@@ -11,6 +12,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <cstring>
 #include <limits>
 #include <new>
 
@@ -136,9 +138,81 @@ namespace {
 /* The site a stub that no record numbers takes the terminal exit of. */
 constexpr MemSite unknown_site{.helper = Helper::fatal};
 
+template <typename T>
+[[nodiscard]] T frame_load(const std::byte *frame, unsigned offset) noexcept
+{
+	T value;
+	std::memcpy(&value, frame + offset, sizeof(value));
+	return value;
+}
+
+[[nodiscard]] bool page_contains(std::uint64_t address,
+				 std::uint64_t size) noexcept
+{
+	constexpr std::uint64_t page = DARWIN_UML_GUEST_PAGE_SIZE;
+	return size <= page - (address & (page - 1U));
+}
+
+[[nodiscard]] MopsAdmission mops_admission(const CpuState &cpu,
+	const ::uml::memory::Tlb &tlb, arm64::detail::MopsFamily family,
+	std::uint64_t destination, std::uint64_t count, std::uint64_t source,
+	std::int64_t budget) noexcept
+{
+	if (budget < 0)
+		return MopsAdmission::mode;
+	if (count == 0)
+		return MopsAdmission::resume;
+	const bool copy = family != arm64::detail::MopsFamily::set;
+	if ((destination >> 56) != 0 || (copy && (source >> 56) != 0))
+		return MopsAdmission::tagged;
+	if (!page_contains(destination, count) ||
+	    (copy && !page_contains(source, count)))
+		return MopsAdmission::crossing;
+	const auto key = [&](std::uint64_t address) {
+		return cpu.untag_data_address(address) >> DARWIN_UML_GUEST_PAGE_SHIFT;
+	};
+	constexpr auto mask = ::uml::memory::tlb_entry_count - 1U;
+	const auto read_key = key(source);
+	if (copy && tlb.entries[read_key & mask].read_page != read_key)
+		return MopsAdmission::source_miss;
+	const auto write_key = key(destination);
+	if (tlb.entries[write_key & mask].write_page != write_key)
+		return MopsAdmission::destination_miss;
+	return MopsAdmission::resume;
+}
+
+[[nodiscard]] RefillResult resume_mops(const MemSite &site,
+	const void *base, ::uml::memory::Tlb &tlb, std::uint64_t source,
+	std::byte *frame, std::byte *saved, std::int64_t budget) noexcept
+{
+	const RefillResult terminal{0, reinterpret_cast<std::uint64_t>(&site)};
+	const auto family = arm64::detail::decode_mops(site.instruction).family;
+	auto &cpu = *frame_load<CpuState *>(frame, UML_V2_SLOT_CPU);
+	auto destination = frame_load<std::uint64_t>(frame, UML_V2_SLOT_SITE);
+	auto count = frame_load<std::uint64_t>(frame, UML_V2_SLOT_SPILL);
+	if (mops_admission(cpu, tlb, family, destination, count, source, budget) !=
+	    MopsAdmission::resume)
+		return terminal;
+
+	/* The owning executor keeps both cached translations live across this
+	 * call. The epilogue uses them for one region, with no page to resolve
+	 * after its first store. A failing epilogue has made no stores. */
+	const auto resume = reinterpret_cast<std::uint64_t>(base) + site.resume;
+	std::uint32_t flags{};
+	if (execute_resumable_mops(cpu, tlb, family, {destination, count, source, flags}) !=
+	    arm64::detail::MopsOutcome::complete)
+		return terminal;
+	std::memcpy(frame + UML_V2_SLOT_SITE, &destination, sizeof(destination));
+	std::memcpy(frame + UML_V2_SLOT_SPILL, &count, sizeof(count));
+	const std::uint64_t nzcv = flags;
+	std::memcpy(saved + UML_V2_BRIDGE_X30 + 8, &nzcv, sizeof(nzcv));
+	return {resume, source};
+}
+
 RefillResult refill(RuntimeContext *context, ::uml::memory::Tlb *tlb,
 		    std::uint64_t number, std::uint64_t address,
-		    std::uint64_t guest_sp) noexcept
+		    std::uint64_t guest_sp, std::byte *frame, std::byte *saved,
+		    std::int64_t budget) noexcept
 {
 	/* A stub of the one-instruction unit has its record in the context and
 	 * its label in the arena that unit was placed in. */
@@ -147,6 +221,9 @@ RefillResult refill(RuntimeContext *context, ::uml::memory::Tlb *tlb,
 				  : context->sites.find(number);
 	if (site == nullptr)
 		return {0, reinterpret_cast<std::uint64_t>(&unknown_site)};
+	if (site->helper == Helper::mops_resumable)
+		return resume_mops(*site, context->sites.base(), *tlb, address,
+				   frame, saved, budget);
 	const auto terminal = RefillResult{0, reinterpret_cast<std::uint64_t>(site)};
 	/* A check that failed, not a miss: SP's alignment comes before the
 	 * access, whatever the address register holds. */
@@ -232,6 +309,7 @@ std::uint64_t terminal(::uml::cpu::arm64::CpuState *cpu, ::uml::memory::Tlb *tlb
 		 * formats the registers, the epilogue transfers and restarts. */
 		return uml_arm64_jit_execute_mops(cpu, tlb, site->instruction, 1U);
 	case Helper::mops_sequence:
+	case Helper::mops_resumable:
 		/* The prologue, the main stage and the epilogue, which retires
 		 * the first two before it faults. */
 		return uml_arm64_jit_execute_mops(cpu, tlb, site->instruction, 3U);
@@ -248,6 +326,21 @@ std::uint64_t terminal(::uml::cpu::arm64::CpuState *cpu, ::uml::memory::Tlb *tlb
 }
 
 } // namespace
+
+#if UML_JIT_MEASUREMENT
+MopsAdmission classify_mops_refill(const MemSite &site,
+	const ::uml::memory::Tlb &tlb, std::uint64_t source,
+	const std::byte *frame, std::int64_t budget) noexcept
+{
+	if (site.helper != Helper::mops_resumable)
+		return MopsAdmission::mode;
+	return mops_admission(*frame_load<CpuState *>(frame, UML_V2_SLOT_CPU), tlb,
+		arm64::detail::decode_mops(site.instruction).family,
+		frame_load<std::uint64_t>(frame, UML_V2_SLOT_SITE),
+		frame_load<std::uint64_t>(frame, UML_V2_SLOT_SPILL),
+		source, budget);
+}
+#endif
 
 RuntimeContext::RuntimeContext(std::size_t site_capacity) noexcept
 	: entries{&refill, &terminal}, sme_enter{&uml_arm64_jit_sme_enter},

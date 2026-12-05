@@ -151,6 +151,13 @@ namespace uml::cpu::arm64 {
   X(v2_refill_term_other)                                                      \
   X(v2_refill_site_records)                                                    \
   X(v2_terminals)                                                              \
+  X(v2_mops_resumed)                                                           \
+  X(v2_mops_declined_mode)                                                     \
+  X(v2_mops_declined_tagged)                                                   \
+  X(v2_mops_declined_crossing)                                                 \
+  X(v2_mops_declined_source_miss)                                              \
+  X(v2_mops_declined_destination_miss)                                         \
+  X(v2_mops_declined_transfer)                                                 \
   /* AArch32: the entries of the executor (each is one dispatch, which a      \
    * chain of linked blocks may run on), the guest instructions they retired,  \
    * the dispatches that began under a held reservation (they run the tracked  \

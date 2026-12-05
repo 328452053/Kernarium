@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
  * The FEAT_MOPS words v2 lowers: a prologue or an epilogue ends its unit in
- * the terminal exit of the legacy backend's helper, a prologue with the main
- * stage and epilogue of its operation after it is one call of that helper, and
- * the main stage is no code. The same guest programs run by an executor with
+ * the terminal exit, a fused triple can resume at its outgoing link, and the
+ * main stage is no code. The same guest programs run by an executor with
  * the v2 backend and by one with the legacy backend must leave the same
  * registers, flags, memory, event, retired count and fault report; the rows
  * also state the unit shapes, which words v2 lowers, and that the three words
@@ -125,7 +124,7 @@ void warmed_transfers_keep_every_register()
 		const bool cold = (row & 4U) != 0;
 		const bool cross = (row & 8U) != 0;
 		const bool fault = (row & 16U) != 0;
-		const auto size = 8U + random() % 56U;
+		const auto size = 8U + random() % (row & 32U ? 1000U : 56U);
 		const auto from = data_base + 0x140U + random() % 8U;
 		const auto geometry = row / 3U % 3U;
 		auto to = geometry == 0 ? from - 3 : geometry == 1 ? from + 5 :
@@ -146,8 +145,10 @@ void warmed_transfers_keep_every_register()
 		const auto result = twice(words, initial, false);
 		const auto event = cross && fault ? Event::memory_fault : Event::system_call;
 		for (const auto *run : {&result.v2_cold, &result.v2_warm}) {
+			const bool admitted = !cross && (!cold || run == &result.v2_warm);
 			require(run->event == event);
-			require(run->v2_counts.terminals == 1);
+			require(run->v2_counts.mops_resumed == (admitted ? 1U : 0U));
+			require(run->v2_counts.terminals == (admitted ? 0U : 1U));
 			if (set)
 				require(run->cpu.registers[source] == initial.registers[source]);
 		}
@@ -207,7 +208,9 @@ void a_fault_in_the_epilogue_restarts_at_the_epilogue()
 		/* The restart, with a third page the second run can write, and the
 		 * bytes of the first run in the pages it had. */
 		auto again = fault.v2.cpu;
-		const auto kept = fault.v2.data;
+		auto kept = fault.v2.data;
+		const auto taken_byte = destination + done - 1U - data_base;
+		kept[taken_byte] ^= std::byte{0xff};
 		const auto restart = both(words, again, [&](Machine &machine) {
 			machine.put_data(0, kept);
 		}, 3);
@@ -215,8 +218,90 @@ void a_fault_in_the_epilogue_restarts_at_the_epilogue()
 		require(restart.v2.executed == 2);
 		require(restart.v2.cpu.registers[2] == 0);
 		require(restart.v2.cpu.registers[0] == destination + total);
-		require(restart.v2.data == after_transfer(family, 3, destination, source, total));
+		auto expected = after_transfer(family, 3, destination, source, total);
+		expected[taken_byte] = kept[taken_byte];
+		require(restart.v2.data == expected);
 	}
+}
+
+/* Keep a compiled triple across a permission change, then use the same
+ * executor in another address space with different source bytes. */
+void mops_rechecks_permissions_and_address_space()
+{
+	constexpr auto source = data_base + 0x100;
+	constexpr auto destination = data_base + page;
+	const std::vector<std::uint32_t> words{
+		0xf940'003fU, // ldr xzr, [x1]
+		0x3900'001fU, // strb wzr, [x0]
+		svc,
+		stage_word(Family::copy_general, 0),
+		stage_word(Family::copy_general, 1),
+		stage_word(Family::copy_general, 2),
+		svc,
+	};
+	Machine first{next_generation++, words};
+	Machine second{next_generation++, words};
+	auto executor = make_executor(JitBackend::v2);
+	const auto initial = operation(Family::copy_general, destination, source, 16);
+	auto cpu = initial;
+	require(run(executor, first, cpu).event == Event::system_call);
+	const auto prologue_pc = code_base + 12;
+	cpu = initial;
+	cpu.pc = prologue_pc;
+	const auto good = run(executor, first, cpu);
+	require(good.event == Event::system_call && good.v2_counts.mops_resumed == 1);
+
+	require(darwin_uml_static_vm_activate(first.generation()) == 0);
+	require(darwin_uml_static_vm_protect(
+		reinterpret_cast<void *>(destination), page, PROT_READ) == 0);
+	cpu = initial;
+	cpu.pc = prologue_pc;
+	const auto fault = run(executor, first, cpu);
+	require(fault.event == Event::memory_fault && fault.executed == 2);
+	require(fault.cpu.pc == prologue_pc + 8);
+	require(fault.fault_address == destination && fault.fault_access == Access::write);
+	require(fault.v2_counts.mops_resumed == 0 && fault.v2_counts.terminals == 1);
+	require(fault.data == good.data);
+
+	second.put_data64(source - data_base, 0x1234'5678'9abc'def0ULL);
+	cpu = initial;
+	cpu.pc = prologue_pc;
+	const auto switched = run(executor, second, cpu);
+	require(switched.event == Event::system_call && switched.v2_counts.mops_resumed == 0);
+	require(switched.v2_counts.terminals == 1);
+	require(std::equal(switched.data.begin() + (source - data_base),
+			   switched.data.begin() + (source - data_base) + 16,
+			   switched.data.begin() + (destination - data_base)));
+}
+
+void a_resumed_triple_uses_trained_direct_and_indirect_links()
+{
+	std::vector<std::uint32_t> words;
+	append_sequence(words, Family::copy_general);
+	words.push_back(0xd65f'0060U); // RET x3
+	words.push_back(svc);
+	auto initial = operation(Family::copy_general, unmapped, unmapped, 0);
+	initial.registers[3] = code_base + 16;
+	const auto pair = twice(words, initial);
+	for (const auto *run : {&pair.v2_cold, &pair.v2_warm}) {
+		require(run->event == Event::system_call && run->executed == words.size());
+		require(run->v2_counts.mops_resumed == 1 && run->v2_counts.terminals == 0);
+	}
+	require(pair.v2_cold.v2_counts.links >= 1 && pair.v2_cold.v2_counts.indirect_trains >= 1);
+	require(pair.v2_warm.v2_counts.dispatches == 1 && pair.v2_warm.v2_counts.indirect_misses == 0);
+}
+
+void a_builder_relower_retires_the_prefix_and_the_mops_triple()
+{
+	std::vector<std::uint32_t> words(48, 0x9100'0508U); // add x8, x8, #1
+	append_sequence(words, Family::set);
+	words.push_back(svc);
+	const auto initial = operation(Family::set, data_base, unmapped, 0);
+	const auto pair = both(words, initial, [](Machine &) {}, data_pages, 0, 20, true,
+			       {.v2_builder_words = 32});
+	require(pair.v2.event == Event::system_call && pair.v2.executed == words.size());
+	require(pair.v2.v2_counts.prefix_relowers > 0U);
+	require(pair.v2.v2_counts.mops_resumed == 1 && pair.v2.v2_counts.terminals == 0);
 }
 
 /* A stage entered on its own: the main stage is no code, the epilogue is the
@@ -330,6 +415,8 @@ void a_unit_with_a_store_and_a_sequence_is_tracked_while_a_reservation_is_held()
 	require(tracked.v2.v2_counts.units == 2 &&
 		tracked.v2.v2_counts.tracked_units == 1 &&
 		tracked.v2.v2_counts.tracked == 0);
+	require(tracked.v2.v2_counts.mops_resumed == 0 &&
+		tracked.v2.v2_counts.terminals == 1);
 	const auto direct = both(words, cpu, [](Machine &) {}, data_pages, 0, 1);
 	require(direct.v2.v2_counts.tracked_units == 0 && direct.v2.v2_counts.dispatches == 1);
 	require(direct.v2.data == tracked.v2.data);
@@ -602,6 +689,9 @@ int main(int argc, char **argv)
 	ROW(a_sequence_is_one_helper_call_and_matches_the_legacy_backend);
 	ROW(warmed_transfers_keep_every_register);
 	ROW(a_fault_in_the_epilogue_restarts_at_the_epilogue);
+	ROW(mops_rechecks_permissions_and_address_space);
+	ROW(a_resumed_triple_uses_trained_direct_and_indirect_links);
+	ROW(a_builder_relower_retires_the_prefix_and_the_mops_triple);
 	ROW(a_stage_entered_alone_is_the_legacy_backends);
 	ROW(a_prologue_without_its_sequence_is_a_unit_of_its_own);
 	ROW(the_main_stage_is_no_code_in_its_unit);
