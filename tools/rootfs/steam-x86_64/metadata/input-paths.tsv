@@ -53,6 +53,7 @@ input	tools/rootfs/vulkan/verify-inputs.py	verifies the pinned sources and serie
 input	tools/rootfs/vulkan/patches/mesa	the Mesa series
 input	tools/rootfs/vulkan/patches/venus-protocol	the Venus protocol series
 excluded	tools/rootfs/vulkan/README.md	documentation
+excluded	tools/rootfs/vulkan/archives.tsv	the CTS image's build-root archive, which the runtime build never reads
 excluded	tools/rootfs/vulkan/exclusions.txt	the CTS image's removal set
 excluded	tools/rootfs/vulkan/patches/vk-gl-cts	the CTS series, which never enters the image
 excluded	tools/rootfs/vulkan/rebase-patches.sh	regenerates a series, which is itself the input
