@@ -167,6 +167,14 @@ void put_function(Image &image, std::uint64_t target, unsigned immediate)
 	image.put(target - code_base, {add_x0(immediate), svc});
 }
 
+void require_indirect_function_result(const Step &result, std::uint64_t target,
+				      std::uint64_t x0, std::size_t retired = 3)
+{
+	require(result.event == Event::system_call && result.pc == target + 8U &&
+		result.executed == retired && result.x0 == x0,
+		"indirect branch did not retire its selected function");
+}
+
 /* The program: `br x1`, the target set by the script's step. */
 [[nodiscard]] arm64::CpuState jump_to(std::uint64_t target)
 {
@@ -203,9 +211,11 @@ void run_pair_twice(Pair pair, unsigned first_add, unsigned second_add,
 			script[index][run_index] = step(executor, machine, cpu);
 		}
 	}
-	for (int index = 0; index < 4; ++index)
+	for (int index = 0; index < 4; ++index) {
+		require_indirect_function_result(script[1][index], order[index],
+						 index % 2 == 0 ? first_add : second_add);
 		require_same_step(script[0][index], script[1][index]);
-	require(script[1][0].x0 == first_add && script[1][1].x0 == second_add);
+	}
 	/* The first two runs missed, and each trained its target. */
 	require(script[1][0].counts.indirect_misses == 1 &&
 		script[1][0].counts.indirect_trains == 1);
@@ -293,13 +303,14 @@ void the_probe_and_the_trainer_agree_on_every_entry()
 	for (const auto each : target) {
 		auto cpu = jump_to(each);
 		const auto result = step(executor, machine, cpu);
-		require(result.x0 == 1 && result.counts.indirect_trains == 1);
+		require_indirect_function_result(result, each, 1);
+		require(result.counts.indirect_trains == 1);
 	}
 	std::size_t misses = 0;
 	for (std::size_t item = 0; item < target.size(); ++item) {
 		auto cpu = jump_to(target[item]);
 		const auto result = step(executor, machine, cpu);
-		require(result.x0 == 1);
+		require_indirect_function_result(result, target[item], 1);
 		misses += result.counts.indirect_misses;
 		require(result.counts.indirect_misses == (expect_hit[item] ? 0U : 1U));
 		require(result.counts.indirect_trains == (expect_hit[item] ? 0U : 1U));
@@ -404,19 +415,17 @@ void a_branch_through_a_frame_register_probes_the_table()
 					script[index][run_index] = step(executor, machine, cpu);
 				}
 			}
-			for (int run_index = 0; run_index < 3; ++run_index)
-				require_same_state(script[0][run_index], script[1][run_index]);
 			/* x0 is the link register the target saw: the old x30 for BR and RET,
 			 * the return address for BLR. */
 			const auto link = kind == Branch::blr ? at(4)
 							      : (rn == 30 ? target : 0x7777'0000ULL);
-			require(script[1][0].x0 == link && script[1][2].x0 == link);
-			if (kind == Branch::blr)
-				require(script[1][2].cpu.registers[30] == at(4));
-			/* The probe leaves the flags as the branch found them, on the miss
-			 * and on the hits. */
-			for (int run_index = 0; run_index < 3; ++run_index)
-				require(script[1][run_index].cpu.nzcv == seeded_flags);
+			for (int run_index = 0; run_index < 3; ++run_index) {
+				const auto &result = script[1][run_index];
+				require_indirect_function_result(result, target, link);
+				require(result.cpu.registers[30] == link &&
+					result.cpu.nzcv == seeded_flags);
+				require_same_state(script[0][run_index], result);
+			}
 			/* The first run missed and trained, the others hit: the chain is one
 			 * dispatch, the table is not asked again. */
 			require(script[1][0].counts.indirect_misses == 1 &&
@@ -472,7 +481,8 @@ void a_target_no_entry_may_name_is_the_dispatchers_through_a_frame_register()
 					}
 					require_same_state(result[0], result[1]);
 					require(result[1].event == Event::memory_fault);
-					require(result[1].x0 == 0);
+					require(result[1].x0 == 0 && result[1].executed == 1 &&
+						result[1].pc == (clean | extra));
 					/* None of it trained the table, and no hit ran. */
 					require(result[1].counts.indirect_trains == 0);
 				}
@@ -553,7 +563,7 @@ void blr_x30_goes_to_the_old_x30_and_leaves_the_return_address()
 	for (int run_index = 0; run_index < 2; ++run_index) {
 		require_same_state(script[0][run_index], script[1][run_index]);
 		/* x0 was 4 before the branch, then the target moved x30 into it. */
-		require(script[1][run_index].x0 == at(8));
+		require_indirect_function_result(script[1][run_index], target, at(8), 4);
 		require(script[1][run_index].cpu.registers[30] == at(8));
 	}
 	require(script[1][0].counts.indirect_misses == 1);
@@ -587,10 +597,11 @@ void a_retired_target_is_not_entered_from_a_frame_register_branch()
 				script[index][run_index] = step(executor, machine, cpu);
 			}
 		}
-		for (int run_index = 0; run_index < 4; ++run_index)
+		for (int run_index = 0; run_index < 4; ++run_index) {
+			require_indirect_function_result(script[1][run_index], target,
+							 run_index < 2 ? 1 : 8);
 			require_same_step(script[0][run_index], script[1][run_index]);
-		require(script[1][1].x0 == 1 && script[1][2].x0 == 8 &&
-			script[1][3].x0 == 8);
+		}
 		/* The hit before the change, and after it a miss that trained the
 		 * rewritten unit, which the next run hit. */
 		require(script[1][1].counts.indirect_misses == 0);
@@ -628,9 +639,11 @@ void a_frame_register_branch_does_not_hit_an_entry_of_another_address_space()
 			auto cpu = through(rn, target);
 			script[index][2] = step(executor, other, cpu);
 		}
-		for (int run_index = 0; run_index < 3; ++run_index)
+		for (int run_index = 0; run_index < 3; ++run_index) {
+			require_indirect_function_result(script[1][run_index], target,
+							 run_index < 2 ? 2 : 6);
 			require_same_step(script[0][run_index], script[1][run_index]);
-		require(script[1][1].x0 == 2 && script[1][2].x0 == 6);
+		}
 		require(script[1][1].counts.indirect_misses == 0);
 		require(script[1][2].counts.indirect_misses == 1 &&
 			script[1][2].counts.indirect_trains == 1);
