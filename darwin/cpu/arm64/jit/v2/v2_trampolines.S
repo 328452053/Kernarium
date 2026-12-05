@@ -336,6 +336,10 @@ Lv2_mem_slow:
 	ldr	x16, [x0, #UML_V2_CTX_REFILL]
 	blr	x16
 	/* x0 = the label to resume at, or zero; x1 = the delta, or the site. */
+	tbz	x28, #UML_V2_MOPS_SITE_BIT, 6f
+	cbz	x0, 6f
+	orr	x0, x0, #1
+6:
 	mov	x27, x0
 	mov	x28, x1
 	ldr	x9, [x29, #UML_V2_SLOT_FLAGS]
@@ -388,6 +392,7 @@ Lv2_mem_slow_restore_ints:
 	ldp	x0, x1, [sp, #0]
 	add	sp, sp, #UML_V2_BRIDGE_BYTES
 	cbz	x27, Lv2_mem_terminal
+	tbnz	x27, #0, Lv2_mops_writeback
 	br	x27
 
 /* Leave streaming mode around the host refill. A terminal result is
@@ -427,6 +432,8 @@ Lv2_streaming_restore_host:
 /* x28 = the MemSite, the guest's integer state live. Streaming state has
  * already been spilled by the bridge, which left streaming mode. */
 Lv2_mem_terminal:
+	str	wzr, [sp, #UML_V2_SLOT_SPILL]
+Lv2_mem_terminal_site:
 	str	x28, [sp, #UML_V2_SLOT_SITE]
 	ldr	x26, [x28, #UML_V2_SITE_PC]
 	ldr	w27, [x28, #UML_V2_SITE_REFUND]
@@ -437,6 +444,7 @@ Lv2_mem_terminal:
 	V2_STORE_VECTORS
 	ldr	x2, [sp, #UML_V2_SLOT_SITE]
 	ldr	x3, [sp, #UML_V2_SLOT_CTX]
+	ldr	w4, [sp, #UML_V2_SLOT_SPILL]
 	mov	x0, x28
 	mov	x1, x25
 	ldr	x16, [x3, #UML_V2_CTX_TERMINAL]
@@ -455,6 +463,186 @@ Lv2_mem_terminal:
 	mov	w0, w0
 	orr	x0, x0, x1, lsl #32
 	V2_LEAVE
+/* Each bank addresses the live register file without spilling it. The
+ * instruction field selects a two-word entry and the entry rejoins its
+ * caller without using the guest's link register. */
+	.macro V2_MOPS_REGISTER reg, op, finish
+	.if \reg == 31
+	mov	x28, xzr
+	.elseif \reg == 18
+	.ifc \op,read
+	ldr	x28, [sp, #UML_V2_SLOT_GUEST]
+	.else
+	str	x26, [sp, #UML_V2_SLOT_GUEST]
+	.endif
+	.elseif \reg >= 23 && \reg <= 29
+	.ifc \op,read
+	ldr	x28, [sp, #UML_V2_SLOT_GUEST + 8 * (\reg - 22)]
+	.else
+	str	x26, [sp, #UML_V2_SLOT_GUEST + 8 * (\reg - 22)]
+	.endif
+	.else
+	.ifc \op,read
+	mov	x28, x\reg
+	.else
+	mov	x\reg, x26
+	.endif
+	.endif
+	b	\finish
+	.endm
+
+	.macro V2_MOPS_BANK label, op, finish
+\label:
+	.irp index,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31
+	V2_MOPS_REGISTER \index, \op, \finish
+	.endr
+	.endm
+
+	.macro V2_MOPS_OPERAND bit, bank
+	ldr	x28, [sp, #UML_V2_SLOT_SITE]
+	ldr	w28, [x28, #UML_V2_SITE_INSTRUCTION]
+	ubfx	w28, w28, #\bit, #5
+	adr	x27, \bank
+	add	x28, x27, x28, lsl #3
+	br	x28
+	.endm
+
+	.macro V2_MOPS_SPAN address
+	lsr	x27, \address, #56
+	cbnz	x27, Lv2_mops_tagged
+	and	x27, \address, #(DARWIN_UML_GUEST_PAGE_SIZE - 1)
+	add	x27, x27, x26
+	tbnz	x27, #DARWIN_UML_GUEST_PAGE_SHIFT, Lv2_mops_crossing
+	.endm
+
+	.macro V2_MOPS_PROBE address, half, miss
+	ubfx	x27, \address, #DARWIN_UML_GUEST_PAGE_SHIFT, #UML_V2_MOPS_TLB_INDEX_BITS
+	add	x27, x25, x27, lsl #5
+	ldr	x27, [x27, #\half]
+	cmp	x27, \address, lsr #DARWIN_UML_GUEST_PAGE_SHIFT
+	b.ne	\miss
+	.endm
+
+/* The index comes from the inline site. Until both page spans and both
+ * permission keys are known, the guest operands stay in their homes. */
+Lv2_mops_guard:
+	ldr	x26, [sp, #UML_V2_SLOT_CTX]
+	ldr	x27, [x26, #UML_V2_CTX_SITE_BEGIN]
+	add	x27, x27, x28, lsl #3
+	add	x27, x27, x28, lsl #4
+	ldr	x26, [x26, #UML_V2_CTX_SITE_NEXT]
+	cmp	x27, x26
+	b.hs	Lv2_mem_slow
+	str	x27, [sp, #UML_V2_SLOT_SITE]
+	tbnz	x24, #63, Lv2_mops_mode
+	V2_MOPS_OPERAND 5, Lv2_mops_read_count
+Lv2_mops_count:
+	sub	x26, x28, #1
+	cbz	x28, 1f
+	cmp	x26, #(DARWIN_UML_GUEST_PAGE_SIZE - 1)
+	b.hi	Lv2_mops_oversize
+1:
+	str	x23, [sp, #UML_V2_SLOT_SPILL]
+	V2_MOPS_OPERAND 0, Lv2_mops_read_dest
+Lv2_mops_dest:
+	mov	x23, x28
+	tbnz	x26, #63, 1f
+	V2_MOPS_SPAN x23
+1:
+	V2_MOPS_OPERAND 16, Lv2_mops_read_source
+Lv2_mops_source:
+	tbnz	x26, #63, Lv2_mops_marshal
+	ldr	x27, [sp, #UML_V2_SLOT_SITE]
+	ldr	w27, [x27, #UML_V2_SITE_INSTRUCTION]
+	tbnz	w27, #22, 1f	// SET's source is a fill value.
+	V2_MOPS_SPAN x28
+	V2_MOPS_PROBE x28, 0, Lv2_mops_read_miss
+1:
+	V2_MOPS_PROBE x23, 16, Lv2_mops_write_miss
+Lv2_mops_marshal:
+	ldr	x27, [sp, #UML_V2_SLOT_SPILL]
+	add	x26, x26, #1
+	str	x26, [sp, #UML_V2_SLOT_SPILL]
+	mov	x26, x28
+	ldr	x28, [sp, #UML_V2_SLOT_SITE]
+	str	x23, [sp, #UML_V2_SLOT_SITE]
+	mov	x23, x27
+	orr	x28, x28, #(1 << UML_V2_MOPS_SITE_BIT)
+	b	Lv2_mem_slow
+
+Lv2_mops_tagged:
+	mov	w27, #UML_V2_MOPS_TAGGED
+	b	Lv2_mops_restore_sp
+Lv2_mops_crossing:
+	mov	w27, #UML_V2_MOPS_CROSSING
+	b	Lv2_mops_restore_sp
+Lv2_mops_read_miss:
+	mov	w27, #UML_V2_MOPS_READ_MISS
+	b	Lv2_mops_restore_sp
+Lv2_mops_write_miss:
+	mov	w27, #UML_V2_MOPS_WRITE_MISS
+Lv2_mops_restore_sp:
+	ldr	x23, [sp, #UML_V2_SLOT_SPILL]
+	b	Lv2_mops_terminal
+Lv2_mops_oversize:
+	mov	w27, #UML_V2_MOPS_CROSSING
+	b	Lv2_mops_terminal
+Lv2_mops_mode:
+	mov	w27, #UML_V2_MOPS_MODE
+Lv2_mops_terminal:
+	str	w27, [sp, #UML_V2_SLOT_SPILL]
+	/* Non-streaming terminal entry without a bridge save. Finish any
+	 * inherited guest FP environment before calling the cold helper. */
+	ldr	x28, [sp, #UML_V2_SLOT_CPU]
+	ldrb	w26, [x28, #UML_ARM64_CPU_FP_ACTIVE]
+	cbz	w26, 1f
+	mrs	x26, fpsr
+	mov	w27, #(UML_ARM64_FPSR_WRITABLE & 0xffff)
+	movk	w27, #(UML_ARM64_FPSR_WRITABLE >> 16), lsl #16
+	and	w26, w26, w27
+	str	w26, [x28, #UML_ARM64_CPU_FPSR]
+	strb	wzr, [x28, #UML_ARM64_CPU_FP_ACTIVE]
+	ldr	x26, [x28, #UML_ARM64_CPU_HOST_FPCR]
+	ldr	x27, [x28, #UML_ARM64_CPU_HOST_FPSR]
+	msr	fpcr, x26
+	msr	fpsr, x27
+1:
+	ldr	x28, [sp, #UML_V2_SLOT_SITE]
+	b	Lv2_mem_terminal_site
+
+/* The bridge restored the flags produced by the epilogue. Only non-flag
+ * setting encodings can run from here to the patch word. */
+Lv2_mops_writeback:
+	str	x23, [sp, #UML_V2_SLOT_ITAB]
+	and	x23, x27, #~1
+	mov	x26, x28
+	ldr	x28, [sp, #UML_V2_SLOT_SITE]
+	ldr	w28, [x28, #UML_V2_SITE_INSTRUCTION]
+	tbnz	w28, #22, Lv2_mops_write_destination
+	V2_MOPS_OPERAND 16, Lv2_mops_write_source
+Lv2_mops_write_destination:
+	ldr	x26, [sp, #UML_V2_SLOT_SPILL]
+	V2_MOPS_OPERAND 0, Lv2_mops_write_dest
+Lv2_mops_write_remaining:
+	mov	x26, xzr
+	V2_MOPS_OPERAND 5, Lv2_mops_write_count
+Lv2_mops_link:
+	mov	x27, x23
+	ldr	x23, [sp, #UML_V2_SLOT_ITAB]
+	ldr	x28, [sp, #UML_V2_SLOT_CTX]
+	ldr	x28, [x28, #UML_V2_CTX_ITAB]
+	str	x28, [sp, #UML_V2_SLOT_ITAB]
+	ldr	x28, [sp, #UML_V2_SLOT_SITE]
+	ldr	x26, [x28, #UML_V2_SITE_PC]
+	add	x26, x26, #12
+	br	x27
+
+	V2_MOPS_BANK Lv2_mops_read_count, read, Lv2_mops_count
+	V2_MOPS_BANK Lv2_mops_read_dest, read, Lv2_mops_dest
+	V2_MOPS_BANK Lv2_mops_read_source, read, Lv2_mops_source
+	V2_MOPS_BANK Lv2_mops_write_source, write, Lv2_mops_write_destination
+	V2_MOPS_BANK Lv2_mops_write_dest, write, Lv2_mops_write_remaining
+	V2_MOPS_BANK Lv2_mops_write_count, write, Lv2_mops_link
 Lv2_thunk_end:
 
 	.p2align	2
@@ -470,3 +658,4 @@ _uml_arm64_jit_v2_thunk_layout:
 	.long	Lv2_mem_slow - _uml_arm64_jit_v2_thunk
 	.long	Lv2_exit_link - _uml_arm64_jit_v2_thunk
 	.long	Lv2_exit_indirect - _uml_arm64_jit_v2_thunk
+	.long	Lv2_mops_guard - _uml_arm64_jit_v2_thunk

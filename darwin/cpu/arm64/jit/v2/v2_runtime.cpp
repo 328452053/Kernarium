@@ -38,6 +38,7 @@ enum Layout : std::size_t {
 	layout_memory_slow,
 	layout_link,
 	layout_indirect,
+	layout_mops,
 };
 
 [[nodiscard]] bool exit_slot(Event event, std::size_t &slot) noexcept
@@ -98,39 +99,50 @@ std::uint32_t thunk_indirect_offset() noexcept
 	return uml_arm64_jit_v2_thunk_layout[layout_indirect];
 }
 
+std::uint32_t thunk_mops_offset() noexcept
+{
+	return uml_arm64_jit_v2_thunk_layout[layout_mops];
+}
+
+SiteTable::~SiteTable()
+{
+	if (begin_ != nullptr)
+		std::allocator<MemSite>{}.deallocate(begin_, capacity_);
+}
+
 bool SiteTable::reserve_more(std::size_t count) noexcept
 {
-	const auto needed = sites_.size() + count;
-	if (needed > capacity_)
+	if (begin_ != nullptr)
+		return count <= static_cast<std::size_t>(end_ - next_);
+	if (count > capacity_)
 		return false;
-	if (needed <= sites_.capacity())
+	if (count == 0)
 		return true;
 	try {
-		/* The one buffer of the table is the funded capacity, taken at
-		 * first use. A table that grew would hold its old buffer and the
-		 * new at once, which the geometry did not charge. */
-		sites_.reserve(capacity_);
+		/* Reserve the funded backing once. Only installed records are
+		 * constructed, so unused pages need no first touch. */
+		begin_ = std::allocator<MemSite>{}.allocate(capacity_);
 	} catch (const std::bad_alloc &) {
 		return false;
 	}
+	next_ = begin_;
+	end_ = begin_ + capacity_;
 	return true;
 }
 
 void SiteTable::clear() noexcept
 {
-	sites_.clear();
-	if (sites_.capacity() > capacity_)
-		std::vector<MemSite>{}.swap(sites_);
+	next_ = begin_;
 }
 
 void SiteTable::add(const MemSite &site) noexcept
 {
-	sites_.push_back(site);
+	std::construct_at(next_++, site);
 }
 
 const MemSite *SiteTable::find(std::uint64_t number) const noexcept
 {
-	return number < sites_.size() ? &sites_[number] : nullptr;
+	return number < size() ? begin_ + number : nullptr;
 }
 
 namespace {
@@ -146,53 +158,15 @@ template <typename T>
 	return value;
 }
 
-[[nodiscard]] bool page_contains(std::uint64_t address,
-				 std::uint64_t size) noexcept
-{
-	constexpr std::uint64_t page = DARWIN_UML_GUEST_PAGE_SIZE;
-	return size <= page - (address & (page - 1U));
-}
-
-[[nodiscard]] MopsAdmission mops_admission(const CpuState &cpu,
-	const ::uml::memory::Tlb &tlb, arm64::detail::MopsFamily family,
-	std::uint64_t destination, std::uint64_t count, std::uint64_t source,
-	std::int64_t budget) noexcept
-{
-	if (budget < 0)
-		return MopsAdmission::mode;
-	if (count == 0)
-		return MopsAdmission::resume;
-	const bool copy = family != arm64::detail::MopsFamily::set;
-	if ((destination >> 56) != 0 || (copy && (source >> 56) != 0))
-		return MopsAdmission::tagged;
-	if (!page_contains(destination, count) ||
-	    (copy && !page_contains(source, count)))
-		return MopsAdmission::crossing;
-	const auto key = [&](std::uint64_t address) {
-		return cpu.untag_data_address(address) >> DARWIN_UML_GUEST_PAGE_SHIFT;
-	};
-	constexpr auto mask = ::uml::memory::tlb_entry_count - 1U;
-	const auto read_key = key(source);
-	if (copy && tlb.entries[read_key & mask].read_page != read_key)
-		return MopsAdmission::source_miss;
-	const auto write_key = key(destination);
-	if (tlb.entries[write_key & mask].write_page != write_key)
-		return MopsAdmission::destination_miss;
-	return MopsAdmission::resume;
-}
-
 [[nodiscard]] RefillResult resume_mops(const MemSite &site,
 	const void *base, ::uml::memory::Tlb &tlb, std::uint64_t source,
-	std::byte *frame, std::byte *saved, std::int64_t budget) noexcept
+	std::byte *frame, std::byte *saved) noexcept
 {
 	const RefillResult terminal{0, reinterpret_cast<std::uint64_t>(&site)};
 	const auto family = arm64::detail::decode_mops(site.instruction).family;
 	auto &cpu = *frame_load<CpuState *>(frame, UML_V2_SLOT_CPU);
 	auto destination = frame_load<std::uint64_t>(frame, UML_V2_SLOT_SITE);
 	auto count = frame_load<std::uint64_t>(frame, UML_V2_SLOT_SPILL);
-	if (mops_admission(cpu, tlb, family, destination, count, source, budget) !=
-	    MopsAdmission::resume)
-		return terminal;
 
 	/* The owning executor keeps both cached translations live across this
 	 * call. The epilogue uses them for one region, with no page to resolve
@@ -202,8 +176,9 @@ template <typename T>
 	if (execute_resumable_mops(cpu, tlb, family, {destination, count, source, flags}) !=
 	    arm64::detail::MopsOutcome::complete)
 		return terminal;
-	std::memcpy(frame + UML_V2_SLOT_SITE, &destination, sizeof(destination));
-	std::memcpy(frame + UML_V2_SLOT_SPILL, &count, sizeof(count));
+	const auto *record = &site;
+	std::memcpy(frame + UML_V2_SLOT_SITE, &record, sizeof(record));
+	std::memcpy(frame + UML_V2_SLOT_SPILL, &destination, sizeof(destination));
 	const std::uint64_t nzcv = flags;
 	std::memcpy(saved + UML_V2_BRIDGE_X30 + 8, &nzcv, sizeof(nzcv));
 	return {resume, source};
@@ -212,18 +187,17 @@ template <typename T>
 RefillResult refill(RuntimeContext *context, ::uml::memory::Tlb *tlb,
 		    std::uint64_t number, std::uint64_t address,
 		    std::uint64_t guest_sp, std::byte *frame, std::byte *saved,
-		    std::int64_t budget) noexcept
+		    std::int64_t) noexcept
 {
 	/* A stub of the one-instruction unit has its record in the context and
 	 * its label in the arena that unit was placed in. */
 	const bool single = number == single_site_number;
-	const auto *site = single ? &context->single_site
-				  : context->sites.find(number);
+	const auto *site = refill_site(*context, number);
 	if (site == nullptr)
 		return {0, reinterpret_cast<std::uint64_t>(&unknown_site)};
 	if (site->helper == Helper::mops_resumable)
 		return resume_mops(*site, context->sites.base(), *tlb, address,
-				   frame, saved, budget);
+				   frame, saved);
 	const auto terminal = RefillResult{0, reinterpret_cast<std::uint64_t>(site)};
 	/* A check that failed, not a miss: SP's alignment comes before the
 	 * access, whatever the address register holds. */
@@ -250,7 +224,7 @@ RefillResult refill(RuntimeContext *context, ::uml::memory::Tlb *tlb,
 }
 
 std::uint64_t terminal(::uml::cpu::arm64::CpuState *cpu, ::uml::memory::Tlb *tlb,
-		       const MemSite *site, RuntimeContext *context) noexcept
+		       const MemSite *site, RuntimeContext *context, MopsAdmission) noexcept
 {
 	switch (site->helper) {
 	case Helper::memory:
@@ -326,21 +300,6 @@ std::uint64_t terminal(::uml::cpu::arm64::CpuState *cpu, ::uml::memory::Tlb *tlb
 }
 
 } // namespace
-
-#if UML_JIT_MEASUREMENT
-MopsAdmission classify_mops_refill(const MemSite &site,
-	const ::uml::memory::Tlb &tlb, std::uint64_t source,
-	const std::byte *frame, std::int64_t budget) noexcept
-{
-	if (site.helper != Helper::mops_resumable)
-		return MopsAdmission::mode;
-	return mops_admission(*frame_load<CpuState *>(frame, UML_V2_SLOT_CPU), tlb,
-		arm64::detail::decode_mops(site.instruction).family,
-		frame_load<std::uint64_t>(frame, UML_V2_SLOT_SITE),
-		frame_load<std::uint64_t>(frame, UML_V2_SLOT_SPILL),
-		source, budget);
-}
-#endif
 
 RuntimeContext::RuntimeContext(std::size_t site_capacity) noexcept
 	: entries{&refill, &terminal}, sme_enter{&uml_arm64_jit_sme_enter},

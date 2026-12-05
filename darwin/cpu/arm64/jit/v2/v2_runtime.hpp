@@ -12,7 +12,6 @@
 #include <cstdint>
 #include <memory>
 #include <span>
-#include <vector>
 
 namespace uml::cpu::arm64::jit::v2 {
 
@@ -104,6 +103,10 @@ public:
 	explicit SiteTable(std::size_t capacity) noexcept : capacity_{capacity}
 	{
 	}
+	~SiteTable();
+	SiteTable(const SiteTable &) = delete;
+	SiteTable &operator=(const SiteTable &) = delete;
+
 	/* Makes room for `count` more sites. False when there is none (the table
 	 * would hold more than its capacity, or the memory is not there), and no
 	 * site may be added then. */
@@ -116,7 +119,7 @@ public:
 	/* Drops every site, and the memory the table holds beyond its
 	 * capacity. */
 	void clear() noexcept;
-	[[nodiscard]] std::size_t size() const noexcept { return sites_.size(); }
+	[[nodiscard]] std::size_t size() const noexcept { return begin_ == nullptr ? 0 : static_cast<std::size_t>(next_ - begin_); }
 	[[nodiscard]] std::size_t capacity() const noexcept { return capacity_; }
 	/* The base of the arena that the records' resume offsets are from: set
 	 * once, before a unit is registered. */
@@ -126,7 +129,11 @@ public:
 private:
 	const void *base_{};
 	std::size_t capacity_;
-	std::vector<MemSite> sites_;
+	MemSite *begin_{};
+	MemSite *next_{};
+	MemSite *end_{};
+
+	friend struct RuntimeContext;
 };
 
 struct RuntimeContext;
@@ -140,13 +147,13 @@ struct RefillResult final {
 	std::uint64_t value{};
 };
 
-enum class MopsAdmission : std::uint8_t {
-	resume,
-	mode,
-	tagged,
-	crossing,
-	source_miss,
-	destination_miss,
+enum class MopsAdmission : std::uint32_t {
+	resume = 0,
+	mode = UML_V2_MOPS_MODE,
+	tagged = UML_V2_MOPS_TAGGED,
+	crossing = UML_V2_MOPS_CROSSING,
+	source_miss = UML_V2_MOPS_READ_MISS,
+	destination_miss = UML_V2_MOPS_WRITE_MISS,
 };
 
 /* The two entries the thunk calls (v2_layout.h: UML_V2_CTX_*). */
@@ -173,14 +180,8 @@ struct ContextEntries final {
 	 * pack_jit_result(event, retired) for the instruction alone. */
 	std::uint64_t (*terminal)(::uml::cpu::arm64::CpuState *,
 				  ::uml::memory::Tlb *, const MemSite *,
-				  RuntimeContext *) noexcept;
+				  RuntimeContext *, MopsAdmission) noexcept;
 };
-
-#if UML_JIT_MEASUREMENT
-[[nodiscard]] MopsAdmission classify_mops_refill(
-	const MemSite &, const ::uml::memory::Tlb &, std::uint64_t source,
-	const std::byte *frame, std::int64_t budget) noexcept;
-#endif
 
 static_assert(offsetof(ContextEntries, refill) == UML_V2_CTX_REFILL);
 static_assert(offsetof(ContextEntries, terminal) == UML_V2_CTX_TERMINAL);
@@ -199,6 +200,8 @@ struct RuntimeContext final {
 	explicit RuntimeContext(
 		std::size_t site_capacity = default_site_capacity) noexcept;
 	~RuntimeContext();
+	static constexpr auto begin_offset = offsetof(SiteTable, begin_);
+	static constexpr auto next_offset = offsetof(SiteTable, next_);
 	RuntimeContext(const RuntimeContext &) = delete;
 	RuntimeContext &operator=(const RuntimeContext &) = delete;
 
@@ -238,6 +241,30 @@ struct RuntimeContext final {
 	MemSite single_site;
 	const void *single_base{};
 };
+
+/* The guard has already resolved MOPS' site. The ordinary stubs pass a
+ * 32-bit number, including the single-instruction form. */
+[[nodiscard]] inline const MemSite *refill_site(const RuntimeContext &context,
+					       std::uint64_t stub) noexcept
+{
+	constexpr auto marker = std::uint64_t{1} << UML_V2_MOPS_SITE_BIT;
+	if ((stub & marker) != 0)
+		return reinterpret_cast<const MemSite *>(stub & ~marker);
+	return stub == single_site_number ? &context.single_site
+					 : context.sites.find(stub);
+}
+
+static_assert(offsetof(RuntimeContext, sites) + RuntimeContext::begin_offset ==
+	      UML_V2_CTX_SITE_BEGIN);
+static_assert(offsetof(RuntimeContext, sites) + RuntimeContext::next_offset ==
+	      UML_V2_CTX_SITE_NEXT);
+static_assert(offsetof(MemSite, instruction) == UML_V2_SITE_INSTRUCTION);
+static_assert(offsetof(MemSite, resume) == UML_V2_SITE_RESUME);
+static_assert(offsetof(::uml::memory::Tlb, entries) == 0);
+static_assert(::uml::memory::tlb_index_bits == UML_V2_MOPS_TLB_INDEX_BITS);
+static_assert(sizeof(::uml::memory::TlbEntry) == 32);
+static_assert(offsetof(::uml::memory::TlbEntry, read_page) == 0);
+static_assert(offsetof(::uml::memory::TlbEntry, write_page) == 16);
 
 static_assert(offsetof(RuntimeContext, entries) == 0);
 static_assert(offsetof(RuntimeContext, flags) == UML_V2_CTX_FLAGS);

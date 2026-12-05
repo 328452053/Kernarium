@@ -59,7 +59,7 @@ v2::RefillResult counting_refill(v2::RuntimeContext *context,
                                  std::byte *saved, std::int64_t budget) noexcept {
   if (counting != nullptr) {
     ++counting->v2_refills;
-    if (const auto *site = context->sites.find(stub);
+    if (const auto *site = v2::refill_site(*context, stub);
         site != nullptr && site->run)
       ++counting->v2_run_refills;
   }
@@ -68,7 +68,7 @@ v2::RefillResult counting_refill(v2::RuntimeContext *context,
   const auto result = original_entries().refill(
       context, tlb, stub, address, guest_sp, frame, saved, budget);
   if (counting != nullptr && result.resume != 0) {
-    const auto *site = context->sites.find(stub);
+    const auto *site = v2::refill_site(*context, stub);
     if (site != nullptr && site->helper == v2::Helper::mops_resumable)
       ++counting->v2_mops_resumed;
   }
@@ -77,10 +77,11 @@ v2::RefillResult counting_refill(v2::RuntimeContext *context,
 
 std::uint64_t counting_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
                                 const v2::MemSite *site,
-                                v2::RuntimeContext *context) noexcept {
+                                v2::RuntimeContext *context,
+                                v2::MopsAdmission reason) noexcept {
   if (counting != nullptr)
     ++counting->v2_terminals;
-  return original_entries().terminal(cpu, tlb, site, context);
+  return original_entries().terminal(cpu, tlb, site, context, reason);
 }
 #endif
 
@@ -122,21 +123,18 @@ v2::RefillResult measured_refill(v2::RuntimeContext *context,
                                  std::uint64_t guest_sp, std::byte *frame,
                                  std::byte *saved, std::int64_t budget) noexcept {
   auto *counters = measuring;
-  const auto *entry = context->sites.find(stub);
+  const auto *entry = v2::refill_site(*context, stub);
   const bool mops = counters != nullptr && entry != nullptr &&
                    (entry->helper == v2::Helper::mops_resumable ||
                     entry->helper == v2::Helper::mops_sequence);
-  const auto admission = mops
-      ? v2::classify_mops_refill(*entry, *tlb, address, frame, budget)
-      : v2::MopsAdmission::mode;
   const auto result = original_entries().refill(
       context, tlb, stub, address, guest_sp, frame, saved, budget);
   if (counters == nullptr)
     return result;
   ++counters->v2_refills;
   counters->v2_refill_site_records += context->sites.size();
-  if (mops)
-    count_mops_refill(*counters, admission, result.resume != 0U);
+  if (mops && entry->helper == v2::Helper::mops_resumable)
+    count_mops_refill(*counters, v2::MopsAdmission::resume, result.resume != 0U);
   if (result.resume != 0U) {
     ++counters->v2_refill_resumed;
     return result;
@@ -156,10 +154,16 @@ v2::RefillResult measured_refill(v2::RuntimeContext *context,
 
 std::uint64_t measured_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
                                 const v2::MemSite *site,
-                                v2::RuntimeContext *context) noexcept {
-  if (measuring != nullptr)
+                                v2::RuntimeContext *context,
+                                v2::MopsAdmission reason) noexcept {
+  if (measuring != nullptr) {
     ++measuring->v2_terminals;
-  return original_entries().terminal(cpu, tlb, site, context);
+    if (site->helper == v2::Helper::mops_sequence)
+      count_mops_refill(*measuring, v2::MopsAdmission::mode, false);
+    else if (reason != v2::MopsAdmission::resume)
+      count_mops_refill(*measuring, reason, false);
+  }
+  return original_entries().terminal(cpu, tlb, site, context, reason);
 }
 #endif
 

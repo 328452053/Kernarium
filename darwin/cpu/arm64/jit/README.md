@@ -202,12 +202,12 @@ record in the table of records, which is emptied with the arena
 (`v2/v2_runtime.hpp`).
 
 A fused FEAT_MOPS triple ends its unit at the epilogue. In a linked,
-non-streaming dispatch the memory bridge may run the triple and resume at
-its ordinary outgoing link. Zero length needs no translation. Other lengths
+non-streaming dispatch a shared thunk checks the live operands before
+entering the memory bridge. Zero length needs no translation. Other lengths
 require untagged operands contained in one guest page each and cached read
-and write permissions. The transfer uses the same store serialization as
-the terminal helper. A declined triple runs from its prologue through that
-helper. An independently entered epilogue uses the operands and flags
+and write permissions. The memory bridge uses the terminal helper's store
+serialization and resumes at the unit's ordinary outgoing link. A declined
+triple runs from its prologue through the terminal helper. An independently entered epilogue uses the operands and flags
 left by prior execution.
 
 **Floating-point environment.** The refill is C++ and runs under the host's FP
