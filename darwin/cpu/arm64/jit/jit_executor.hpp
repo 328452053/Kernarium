@@ -69,6 +69,11 @@ struct JitExecutorDiagnosticsOptions final {
 	/* Before one-word recovery takes its fresh publication. */
 	void (*before_v2_recovery)(void *){};
 	void *before_v2_recovery_context{};
+	/* After a recovery placement attempt, before validation or entry.
+	 * Reports the execution context, guest PC and selected tracking mode. */
+	void (*after_v2_recovery_placement)(void *, void *execution_context,
+					    std::uint64_t pc, bool tracked){};
+	void *after_v2_recovery_placement_context{};
 };
 
 struct JitCacheValidationDiagnostics final {

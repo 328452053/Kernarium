@@ -644,6 +644,8 @@ private:
   void *v2_on_refill_context_{};
   void (*v2_before_recovery_)(void *){};
   void *v2_before_recovery_context_{};
+  void (*v2_after_recovery_placement_)(void *, void *, std::uint64_t, bool){};
+  void *v2_after_recovery_placement_context_{};
 #endif
   PendingIndirect pending_indirect_{};
   bool preempted_{};

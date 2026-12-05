@@ -1285,6 +1285,12 @@ void JitExecutor::Implementation::note_v2_status(V2Status status) noexcept {
     CompiledBlock block;
     const auto single = place_v2_single(cpu, instruction, mode,
                                         publication.needs_tracking(), block);
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+    if (v2_after_recovery_placement_ != nullptr)
+      v2_after_recovery_placement_(v2_after_recovery_placement_context_,
+                                   execution_context_, cpu.pc,
+                                   publication.needs_tracking());
+#endif
     if (single != V2Status::ready && single != V2Status::decoder_miss) {
       note_v2_status(single);
       return Event::fatal;

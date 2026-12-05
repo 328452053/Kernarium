@@ -140,6 +140,9 @@ JitExecutor::Implementation::Implementation(
     v2_on_refill_context_ = diagnostics.on_v2_refill_context;
     v2_before_recovery_ = diagnostics.before_v2_recovery;
     v2_before_recovery_context_ = diagnostics.before_v2_recovery_context;
+    v2_after_recovery_placement_ = diagnostics.after_v2_recovery_placement;
+    v2_after_recovery_placement_context_ =
+        diagnostics.after_v2_recovery_placement_context;
 #endif
   }
 #if UML_AOT

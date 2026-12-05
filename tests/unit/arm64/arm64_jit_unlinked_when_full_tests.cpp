@@ -683,6 +683,9 @@ void a64_capacity_row(std::string_view row, unsigned long generation)
 			    : cold.v2_unit_pool_resets + cold.v2_edge_pool_resets > 0,
 		"the A64 capacity row never filled its chosen resource");
 
+	if (row == "table")
+		require(cold.v2_edge_pool_resets > 0, "the A64 edge cap never bit");
+
 	if (row == "unmap") {
 		require(darwin_uml_static_vm_unmap_generation(generation,
 			reinterpret_cast<void *>(code_base + DARWIN_UML_GUEST_PAGE_SIZE),
