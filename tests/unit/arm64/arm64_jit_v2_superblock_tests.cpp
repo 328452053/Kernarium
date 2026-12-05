@@ -13,9 +13,11 @@
 
 #include <algorithm>
 #include <atomic>
+#include <charconv>
 #include <cstdlib>
 #include <cstring>
 #include <new>
+#include <string_view>
 
 using namespace uml::emulator::tests;
 
@@ -753,9 +755,15 @@ void random_programs_match_the_legacy_backend()
 	Rng rng{std::getenv("UML_V2_ROW_SEED") != nullptr
 			? std::strtoull(std::getenv("UML_V2_ROW_SEED"), nullptr, 0)
 			: 0x9e37'79b9'7f4a'7c15ULL};
-	const auto count = std::getenv("UML_V2_ROW_PROGRAMS") != nullptr
-				   ? std::strtoul(std::getenv("UML_V2_ROW_PROGRAMS"), nullptr, 0)
-				   : 400UL;
+	constexpr unsigned long campaign_size = 400;
+	auto count = campaign_size;
+	if (const auto *setting = std::getenv("UML_V2_ROW_PROGRAMS")) {
+		const std::string_view digits{setting};
+		const auto end = digits.data() + digits.size();
+		const auto parsed = std::from_chars(digits.data(), end, count);
+		require(parsed.ec == std::errc{} && parsed.ptr == end && count != 0,
+			"UML_V2_ROW_PROGRAMS must be a positive decimal integer");
+	}
 	auto legacy = make_executor(JitBackend::legacy);
 	auto v2 = make_executor(JitBackend::v2);
 	auto gadgets = uml::cpu::make_cpu_engine(uml::cpu::EngineKind::gadgets);
@@ -820,7 +828,8 @@ void random_programs_match_the_legacy_backend()
 		loops_run += results[1].executed > words.size();
 	}
 	/* The programs were the shapes the row is about. */
-	require(count < 400 || (units > 400 && superblocks * 2 > units && loops_run > 20));
+	require(count < campaign_size ||
+		(units > campaign_size && superblocks * 2 > units && loops_run > 20));
 	std::printf("superblock reference: %lu programs, exact retirement on all three engines\n",
 		    count);
 }
