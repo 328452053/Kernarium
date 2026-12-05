@@ -1,11 +1,15 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
 Date: Sat, 5 Dec 2026 19:19:16 +0900
-Subject: [PATCH] Embedding: honor timestamp-disable state in both TSC reads
+Subject: [PATCH] Embedding: honor timestamp disable and share the TSC scale
 
 Check the runtime CR4.TSD setting before writing the result of RDTSC
 or RDTSCP. Reuse the embedded precise general-protection exit so the
 faulting instruction stays unretired.
+
+SetEmbedderTSCScale takes the host policy before initialization.
+Only standalone contexts compute SmallTSCScale. Shift the counter
+in 64 bits before splitting it into EAX and EDX.
 ---
  FEXCore/Source/Interface/Context/Context.h    |  3 +++
  FEXCore/Source/Interface/Core/Core.cpp        | 20 ++++++++++---------

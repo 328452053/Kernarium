@@ -42,8 +42,8 @@ patch	Embedding-a-misaligned-CMPXCHG16B-raises-GP.patch
 patch	Embedding-AMD-s-3DNow-and-SSE4a-raise-UD.patch
 patch	Embedding-CLFLUSH-CLFLUSHOPT-and-CLWB-fault-as-a-read.patch
 patch	Embedding-POPA-loads-its-registers-in-x86-s-order.patch
-patch	Embedding-a-reserved-MXCSR-bit-raises-GP.patch
-patch	x86-XSAVE-and-XRSTOR-select-components-by-RFBM.patch
+patch	Embedding-raise-GP-for-reserved-MXCSR-bits-and-XCR-indices.patch
+patch	x86-honor-RFBM-and-delegate-embedded-state-saves.patch
 patch	Embedding-a-repeated-compare-sets-the-flags-when-it-ends.patch
 patch	Embedding-masked-stores-check-their-pages-before-they-store.patch
 patch	Embedding-FXTRACT-on-a-full-stack-with-invalid-operation-unmasked.patch
@@ -58,4 +58,4 @@ patch	Embedding-CPUID-ends-the-dispatch-after-itself.patch
 patch	Embedding-write-executable-memory-through-the-host-s-alias.patch
 patch	Embedding-a-host-sizes-the-code-buffer-and-starts-it-over-when-full.patch
 patch	Embedding-a-host-bounds-the-lookup-cache.patch
-patch	Embedding-honor-timestamp-disable-state-in-both-TSC-reads.patch
+patch	Embedding-honor-timestamp-disable-and-share-the-TSC-scale.patch

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
 Date: Fri, 9 Oct 2026 23:32:48 +0900
-Subject: [PATCH] x86: XSAVE and XRSTOR select components by RFBM
+Subject: [PATCH] x86: honor RFBM and delegate embedded state saves
 
 RFBM, the requested-feature bitmap, is EAX masked by XCR0. XRSTOR
 loaded the x87, SSE and AVX components by XSTATE_BV alone: it ignored
@@ -24,6 +24,10 @@ Embedded, XRSTOR reads the legacy area and the header, and the AVX
 state only when RFBM selects it, before it loads any of them, and
 raises #GP(0) for a reserved bit in the image's MXCSR when RFBM selects
 SSE or AVX, before it changes anything.
+
+When embedded, FXSAVE, XSAVE and XSAVEOPT use the host save helper.
+The helper checks the whole selected write footprint before storing
+any bytes. Standalone saves keep the inline path described above.
 ---
  .../Core/OpcodeDispatcher/Vector.cpp          | 103 +++++++++++++-----
  1 file changed, 77 insertions(+), 26 deletions(-)
