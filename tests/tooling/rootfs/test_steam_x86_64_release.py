@@ -170,7 +170,7 @@ class Publish(ReleaseCase):
             "member_sha256": lock["steam_installer_member_sha256"]})
         self.assertEqual(manifest["kernel"]["slice"], "x86_64")
         self.assertEqual(manifest["kernel"]["release_id"], "order3-fix-x1")
-        self.assertEqual(manifest["source"]["guest_graphics"]["mesa_release"], "mesa-26.2.6")
+        self.assertEqual(manifest["source"]["guest_graphics"]["mesa_release"], "mesa-26.3.1")
         self.assertFalse(manifest["outer"]["dirty"])
         self.assertEqual(manifest["outer"]["revision"], fx.git(self.repo, "rev-parse", "HEAD"))
         self.assertEqual([entry["path"] for entry in manifest["inventory"]], sorted(image_release.PAYLOADS))

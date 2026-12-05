@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Thu, 3 Dec 2026 07:35:31 +0900
+Date: Thu, 3 Dec 2026 21:17:56 +0900
 Subject: [PATCH] kosmickrisp: link the driver library without dynamic lookup
 
 libvulkan_kosmickrisp was linked with -undefined dynamic_lookup, so
@@ -35,7 +35,8 @@ link.
 kosmickrisp_two_level_imports fails when the library binds an import by
 dynamic lookup.
 
-Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Keep the upstream driver source and dependency structure and register
+the two-level import check beside current Darwin tests.
 ---
  src/kosmickrisp/vulkan/meson.build            | 78 ++++++++++++++++---
  .../vulkan/tests/check_two_level_imports.py   | 27 +++++++
@@ -45,10 +46,10 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  create mode 100644 src/util/kk_null_entrypoints_gen.py
 
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index 354a5e5aae67a2d6877d9b4f5e0d94cd371280da..a534fad7ed7de9d2180a06212d5eb6100c4ffd02 100644
+index 2b7fa9360aa0486c7c2b12421ed65b1ba7fe9df7..7e87f48d0b7d1ff86f2c4356eca580e42afecda6 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
-@@ -189,15 +189,63 @@ libkk = static_library(
+@@ -178,15 +178,63 @@ libkk = static_library(
    gnu_symbol_visibility : 'hidden',
  )
  
@@ -121,10 +122,10 @@ index 354a5e5aae67a2d6877d9b4f5e0d94cd371280da..a534fad7ed7de9d2180a06212d5eb610
  
  icd_file_name = libname_prefix + 'vulkan_kosmickrisp.' + libname_suffix
  
-@@ -265,6 +313,18 @@ if with_tests
-     ]
-     kk_metal_frameworks = dependency('appleframeworks', modules : ['Foundation', 'Metal'])
+@@ -232,6 +280,18 @@ if with_tests
+   ]
  
+   if host_machine.system() == 'darwin'
 +    # The driver library binds every import to the library that exports it.
 +    test(
 +      'kosmickrisp_two_level_imports',
@@ -137,9 +138,9 @@ index 354a5e5aae67a2d6877d9b4f5e0d94cd371280da..a534fad7ed7de9d2180a06212d5eb610
 +      timeout : 60,
 +    )
 +
-     # Vulkan-level tests: each tests/test_<name>.cpp drives the driver through
-     # its entry points.
-     foreach kk_vulkan_test : [
+     test(
+       'kosmickrisp_offline_device_library',
+       executable(
 diff --git a/src/kosmickrisp/vulkan/tests/check_two_level_imports.py b/src/kosmickrisp/vulkan/tests/check_two_level_imports.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..0c29d4f1cb5d3bdf43ed3dc393349c73a4f64c24

@@ -33,6 +33,7 @@ SOURCES = REPOSITORY / "android" / "lineage-24" / "overlay" / "sms" / "src" / "a
 TESTS = HERE / "sms" / "android" / "kernarium" / "sms"
 STUBS = HERE / "sms" / "stubs"
 GOLDEN = REPOSITORY / "tests" / "unit" / "andarium" / "fixtures" / "sms-golden-frames.txt"
+SENDERS = GOLDEN.with_name("sms-sender-names.txt")
 ANDROID_GLUE = ("Delivery.java", "HostService.java")
 # VsockListener names only android.system, which the stubs stand in for.
 STUB_COMPILED = {"VsockListener.java"}
@@ -181,7 +182,8 @@ def main() -> int:
             print(f"FAIL: javac:\n{compiled.stdout}", file=sys.stderr)
             return 1
         for main_class in MAINS:
-            ran = subprocess.run([java, "-Dfile.encoding=UTF-8", f"-Dsms.golden={GOLDEN}", "-cp", str(classes),
+            ran = subprocess.run([java, "-Dfile.encoding=UTF-8", f"-Dsms.golden={GOLDEN}",
+                                  f"-Dsms.senders={SENDERS}", "-cp", str(classes),
                                   f"android.kernarium.sms.{main_class}"],
                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                  timeout=240, check=False)

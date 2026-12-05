@@ -702,7 +702,7 @@ void lower_memory(UnitBuilder &unit, std::uint32_t word,
 	const unsigned span = form.structure ? form.span
 			      : form.pair    ? 2U * form.bytes
 					     : form.bytes;
-	if (form.vector)
+	if (form.vector && form.slow != Helper::sme_memory)
 		unit.note_vectors();
 
 	/* SP is checked before anything else of the access is observed, once for
@@ -808,9 +808,10 @@ void lower_memory(UnitBuilder &unit, std::uint32_t word,
 	site.resume_word = resume;
 	site.instruction = word;
 	site.index = static_cast<std::uint8_t>(index);
-	site.helper = form.structure ? Helper::structure
-		      : form.pair    ? Helper::pair
-				     : Helper::memory;
+	site.helper = form.slow != Helper::memory ? form.slow
+		      : form.structure            ? Helper::structure
+		      : form.pair                 ? Helper::pair
+						  : Helper::memory;
 	site.write = write;
 	site.sp_base = sp_base;
 	site.span = static_cast<std::uint16_t>(span);
@@ -826,7 +827,8 @@ namespace {
 [[nodiscard]] bool run_form(const MemoryForm &form) noexcept
 {
 	return form.mode == MemoryForm::Mode::offset && !form.zero_block &&
-	       !form.structure && form.ordering == MemoryForm::Ordering::none;
+	       !form.structure && form.slow == Helper::memory &&
+	       form.ordering == MemoryForm::Ordering::none;
 }
 
 [[nodiscard]] constexpr std::int64_t access_span(const MemoryForm &form) noexcept

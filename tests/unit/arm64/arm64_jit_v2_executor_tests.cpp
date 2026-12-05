@@ -1005,6 +1005,56 @@ private:
 	arm64::CpuState cpu_{};
 };
 
+void streaming_tracked_stores_publish_only_their_writes()
+{
+	const auto &host = uml::cpu::host_capabilities();
+	if (!arm64::implements_sme(host) || host.sme_svl_bytes < 64U) {
+		std::puts("streaming store publication skipped: requires SME and SVL >= 64");
+		return;
+	}
+	constexpr std::uint64_t base = 0xba'0000U;
+	constexpr std::uint64_t data = base + World::page;
+	constexpr std::uint32_t st1b_z0_p0_x1 = 0xe400'e020U;
+	constexpr std::uint32_t stp_q0_q1_x1 = 0xad00'0420U;
+	for (unsigned test = 0; test < 3; ++test) {
+		const bool sparse = test < 2;
+		World world{7450U + test, base, {sparse ? st1b_z0_p0_x1 : stp_q0_q1_x1, svc}};
+		auto executor = make_executor(JitBackend::v2);
+		StaticGuestMemory memory;
+		arm64::CpuState cpu{};
+		auto file = arm64::SmeRegisterFile::for_host(host);
+		cpu.bind_sme_registers(file);
+		const auto svl = file.svl();
+		std::vector<std::byte> image(arm64::sme_storage_size(svl));
+		auto *const values = image.data() + arm64::sme_z_offset(svl, 0);
+		values[0] = values[32] = std::byte{0xaa};
+		auto *const predicate = image.data() + arm64::sme_p_offset(svl, 0);
+		predicate[0] = predicate[4] = std::byte{1};
+		cpu.defer_sme_load(image.data(), arm64::svcr_sm, 0);
+		cpu.pc = base;
+		cpu.registers[1] = data;
+		require(executor.begin_execution(world.generation(), cpu.pc));
+		std::size_t executed = 0;
+		/* Fill the write TLB before the peer takes its reservation. */
+		require(executor.run_block(cpu, memory, world.generation(), executed) ==
+			Event::system_call);
+		require(executed == 2);
+		Holder holder{world, base, data + (test == 1 ? 32U : 16U)};
+		holder.reserve();
+		cpu.pc = base;
+		const auto before = executor.cache_validation_diagnostics();
+		require(executor.run_block(cpu, memory, world.generation(), executed) ==
+			(sparse ? Event::continued : Event::system_call));
+		require(executed == (sparse ? 1U : 2U));
+		const auto after = executor.cache_validation_diagnostics();
+		require(after.v2_tracked_dispatches == before.v2_tracked_dispatches + 1U);
+		require(after.v2_terminals == before.v2_terminals + (sparse ? 1U : 0U));
+		require(holder.stores() == (test == 0));
+		executor.end_execution();
+	}
+	std::puts("native streaming tracked stores: sparse hole preserved, active lanes and STP Q invalidate");
+}
+
 /* A store-exclusive whose status is the zero register cannot tell a store
  * made from one that failed, so a dispatch tracked for another vCPU's
  * reservation does not fuse it with its load: the store still lands, and
@@ -1217,6 +1267,7 @@ int main()
 	a_stepped_exclusive_pair_runs_through_the_dispatcher();
 	a_stepped_floating_point_word_has_the_legacy_backends_state();
 	a_stepped_store_is_tracked_while_a_reservation_is_held();
+	streaming_tracked_stores_publish_only_their_writes();
 	a_store_exclusive_with_no_status_is_not_fused_while_a_reservation_is_held();
 	a_faulting_store_leaves_the_earlier_stores_drained_and_its_own_unrecorded();
 	a_step_between_an_exit_and_its_target_makes_no_link();

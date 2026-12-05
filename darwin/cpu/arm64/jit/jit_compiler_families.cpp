@@ -287,7 +287,7 @@ std::optional<unsigned> JitCompilerFamilies::constrained_vector_source(
     std::uint32_t instruction) const noexcept {
   const auto &host = host_capabilities();
 
-  if (!floating_or_vector_primary_class(instruction))
+  if (!detail::floating_or_vector_primary_class(instruction))
     return std::nullopt;
 
   const auto half_long =

@@ -50,22 +50,22 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  src/kosmickrisp/vulkan/kk_cmd_draw.c          |  18 +-
  src/kosmickrisp/vulkan/kk_device.h            |  10 +
  src/kosmickrisp/vulkan/kk_device_memory.c     |   7 +-
- .../vulkan/kk_device_memory_pool.c            |  99 ++++++++
+ .../vulkan/kk_device_memory_pool.c            |  99 ++++++
  .../vulkan/kk_device_memory_pool.h            |  25 +-
- src/kosmickrisp/vulkan/meson.build            |   3 +
- .../vulkan/tests/test_device_memory_pool.c    | 215 ++++++++++++++++++
- .../vulkan/tests/test_heap_growth.c           |  86 ++++---
- 10 files changed, 465 insertions(+), 44 deletions(-)
+ src/kosmickrisp/vulkan/meson.build            |  18 ++
+ .../vulkan/tests/test_device_memory_pool.c    | 285 ++++++++++++++++++
+ .../vulkan/tests/test_heap_growth.c           | 121 ++++++--
+ 10 files changed, 584 insertions(+), 45 deletions(-)
  create mode 100644 src/kosmickrisp/vulkan/kk_device_memory_pool.c
  create mode 100644 src/kosmickrisp/vulkan/tests/test_device_memory_pool.c
 
 diff --git a/src/kosmickrisp/vulkan/kk_bo.c b/src/kosmickrisp/vulkan/kk_bo.c
-index 6926326969ed6cbf9653a8a7085b8f897d8c0f60..b02c2cbbb4b1a1518c986f752dafe64d77a15a05 100644
+index 5562b61f1ecce9c4d3b7fbdc11947862550bd531..512bfc094421c834d5c5adcb5e8b045a3452eb19 100644
 --- a/src/kosmickrisp/vulkan/kk_bo.c
 +++ b/src/kosmickrisp/vulkan/kk_bo.c
-@@ -12,9 +12,10 @@
- 
- #include "util/u_memory.h"
+@@ -18,9 +18,10 @@
+ #include <mach/mach_vm.h>
+ #endif /* DETECT_OS_APPLE */
  
 -VkResult
 -kk_alloc_bo(struct kk_device *dev, struct vk_object_base *log_obj,
@@ -77,7 +77,7 @@ index 6926326969ed6cbf9653a8a7085b8f897d8c0f60..b02c2cbbb4b1a1518c986f752dafe64d
  {
     VkResult result = VK_SUCCESS;
  
-@@ -32,6 +33,17 @@ kk_alloc_bo(struct kk_device *dev, struct vk_object_base *log_obj,
+@@ -39,6 +40,17 @@ kk_alloc_bo(struct kk_device *dev, struct vk_object_base *log_obj,
  #endif
  
     size_B = align64(size_B, minimum_alignment);
@@ -95,7 +95,7 @@ index 6926326969ed6cbf9653a8a7085b8f897d8c0f60..b02c2cbbb4b1a1518c986f752dafe64d
     mtl_heap *handle =
        mtl_new_heap(dev->mtl_handle, size_B, KK_MTL_RESOURCE_OPTIONS);
     if (handle == NULL) {
-@@ -61,6 +73,8 @@ kk_alloc_bo(struct kk_device *dev, struct vk_object_base *log_obj,
+@@ -68,6 +80,8 @@ kk_alloc_bo(struct kk_device *dev, struct vk_object_base *log_obj,
     kk_device_add_heap_to_residency_set(dev, handle);
  
     *bo_out = bo;
@@ -104,7 +104,7 @@ index 6926326969ed6cbf9653a8a7085b8f897d8c0f60..b02c2cbbb4b1a1518c986f752dafe64d
     return result;
  
  fail_alloc:
-@@ -68,9 +82,25 @@ fail_alloc:
+@@ -75,9 +89,25 @@ fail_alloc:
  fail_map:
     mtl_release(handle);
  fail_heap:
@@ -131,10 +131,10 @@ index 6926326969ed6cbf9653a8a7085b8f897d8c0f60..b02c2cbbb4b1a1518c986f752dafe64d
  kk_destroy_bo(struct kk_device *dev, struct kk_bo *bo)
  {
 diff --git a/src/kosmickrisp/vulkan/kk_bo.h b/src/kosmickrisp/vulkan/kk_bo.h
-index 6ea5ca6693da69170cbb9b5e922239c4c10a8ece..2407a1cc7262e976b840197c1223a498a0bb7042 100644
+index d1590b991405288b334997f31b1fcdd0deb32bce..e359a9df02be81f950fac61de581963a0ac274ce 100644
 --- a/src/kosmickrisp/vulkan/kk_bo.h
 +++ b/src/kosmickrisp/vulkan/kk_bo.h
-@@ -33,9 +33,19 @@ struct kk_ptr {
+@@ -34,9 +34,19 @@ struct kk_ptr {
     uint32_t offset;
  };
  
@@ -153,12 +153,12 @@ index 6ea5ca6693da69170cbb9b5e922239c4c10a8ece..2407a1cc7262e976b840197c1223a498
 +
  void kk_destroy_bo(struct kk_device *dev, struct kk_bo *bo);
  
- #endif /* KK_BO_H */
+ VkResult kk_bo_map_placed(struct kk_device *dev, struct kk_bo *bo, void **addr);
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-index 0d455919866aa27463ab2434a215758c4a600e7b..e14b47c2e4b62c70ce59cf1219554bf0eacdb14c 100644
+index da9e10c79d19fade65c9e10de8ffa4f747a8b6cb..930c3df8682df3160f0c724b863a6ec25fbd44e4 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-@@ -1235,8 +1235,9 @@ kk_flush_pipeline(struct kk_cmd_buffer *cmd)
+@@ -1290,8 +1290,9 @@ kk_flush_pipeline(struct kk_cmd_buffer *cmd)
   * so only 1 to 4095 MiB is honoured, and any other value keeps 16 MiB. The cap
   * is 128 MiB or the starting size, whichever is larger.
   *
@@ -170,7 +170,7 @@ index 0d455919866aa27463ab2434a215758c4a600e7b..e14b47c2e4b62c70ce59cf1219554bf0
   * heap to it: it reserves a heap's size before creating the heap and never
   * creates one the pool refuses, so the heap never takes the pool past its
   * limit. A heap takes at most half of what the pool can still hold, except
-@@ -1278,7 +1279,7 @@ kk_heap_start_B(void)
+@@ -1333,7 +1334,7 @@ kk_heap_start_B(void)
  static bool
  kk_heap_pooled(const struct kk_device *dev)
  {
@@ -179,7 +179,7 @@ index 0d455919866aa27463ab2434a215758c4a600e7b..e14b47c2e4b62c70ce59cf1219554bf0
  }
  
  /* The most a heap may take of the device's pool, half of what the pool can
-@@ -1289,8 +1290,7 @@ kk_heap_pool_share_B(const struct kk_device *dev)
+@@ -1344,8 +1345,7 @@ kk_heap_pool_share_B(const struct kk_device *dev)
     if (!kk_heap_pooled(dev))
        return UINT64_MAX;
  
@@ -189,7 +189,7 @@ index 0d455919866aa27463ab2434a215758c4a600e7b..e14b47c2e4b62c70ce59cf1219554bf0
     return (headroom_B / 2u) & ~(KK_HEAP_POOL_ALIGN_B - 1u);
  }
  
-@@ -1303,8 +1303,7 @@ kk_geometry_heap_create(struct kk_device *dev, uint64_t size_B,
+@@ -1358,8 +1358,7 @@ kk_geometry_heap_create(struct kk_device *dev, uint64_t size_B,
  {
     *pool_refused = false;
     const bool pooled = kk_heap_pooled(dev);
@@ -199,7 +199,7 @@ index 0d455919866aa27463ab2434a215758c4a600e7b..e14b47c2e4b62c70ce59cf1219554bf0
        *pool_refused = true;
        return NULL;
     }
-@@ -1317,7 +1316,7 @@ kk_geometry_heap_create(struct kk_device *dev, uint64_t size_B,
+@@ -1372,7 +1371,7 @@ kk_geometry_heap_create(struct kk_device *dev, uint64_t size_B,
     }
     /* Metal counts the heap now, or it was refused. */
     if (pooled)
@@ -208,7 +208,7 @@ index 0d455919866aa27463ab2434a215758c4a600e7b..e14b47c2e4b62c70ce59cf1219554bf0
     if (heap == NULL)
        return NULL;
  
-@@ -1617,8 +1616,7 @@ kk_heap_return_idle(struct kk_device *dev)
+@@ -1677,8 +1676,7 @@ kk_heap_return_idle(struct kk_device *dev)
     struct kk_geometry_heap *heap = dev->heap;
     if (heap != NULL && heap->refcount == 1 &&
         heap->bo->size_B > dev->heap_start_B &&
@@ -219,10 +219,10 @@ index 0d455919866aa27463ab2434a215758c4a600e7b..e14b47c2e4b62c70ce59cf1219554bf0
        heap->refcount = 0;
        idle = heap;
 diff --git a/src/kosmickrisp/vulkan/kk_device.h b/src/kosmickrisp/vulkan/kk_device.h
-index cb7f1868b1c3a4edfdadf492d0eba972a111be0d..73f8c1b6be7830faf761534d2c6277593900bc65 100644
+index 9859a054e0fd561c927bc6955a8ea58a1e2f5cd1..5d45b71219516d7423c391d5f332b18b12f1c4e0 100644
 --- a/src/kosmickrisp/vulkan/kk_device.h
 +++ b/src/kosmickrisp/vulkan/kk_device.h
-@@ -224,6 +224,16 @@ VK_DEFINE_HANDLE_CASTS(kk_device, vk.base, VkDevice, VK_OBJECT_TYPE_DEVICE)
+@@ -210,6 +210,16 @@ VK_DEFINE_HANDLE_CASTS(kk_device, vk.base, VkDevice, VK_OBJECT_TYPE_DEVICE)
  #define VK_STRUCTURE_TYPE_DEVICE_MEMORY_POOL_CREATE_INFO_KK_cast                 \
     VkDeviceMemoryPoolCreateInfoKK
  
@@ -240,7 +240,7 @@ index cb7f1868b1c3a4edfdadf492d0eba972a111be0d..73f8c1b6be7830faf761534d2c627759
  kk_device_physical(const struct kk_device *dev)
  {
 diff --git a/src/kosmickrisp/vulkan/kk_device_memory.c b/src/kosmickrisp/vulkan/kk_device_memory.c
-index f504640db6f92c217b934225cfebb4820d2e0581..b75375dce7d3b90125dcfc5abaa482bce07dee11 100644
+index 442e70bc407991c0d04d6cfca63c09fab7a1ff01..04d12a05f254bbe51b7d539bc1e77f72b79c880a 100644
 --- a/src/kosmickrisp/vulkan/kk_device_memory.c
 +++ b/src/kosmickrisp/vulkan/kk_device_memory.c
 @@ -143,8 +143,11 @@ kk_AllocateMemory(VkDevice device, const VkMemoryAllocateInfo *pAllocateInfo,
@@ -406,10 +406,10 @@ index d53a32784c40172e8d95777ef3e033f88f8e11b4..bc9493f65a4d4fa7cb9b90c9588036c7
  }
  #endif
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index ddce6167b991532d38a55f3eaefec98b57bec93f..44165532c6713722fc25e3783c4e837fb3b64a78 100644
+index 0f539306c26926469411b7d8071a00088c1ff82b..828f353fbd13f63a353d655c3dcc699e93eb3b5f 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
-@@ -76,6 +76,8 @@ kk_files = files(
+@@ -77,6 +77,8 @@ kk_files = files(
    'kk_device_address.h',
    'kk_device_memory.h',
    'kk_device_memory.c',
@@ -418,20 +418,35 @@ index ddce6167b991532d38a55f3eaefec98b57bec93f..44165532c6713722fc25e3783c4e837f
    'kk_device.h',
    'kk_device.c',
    'kk_event.h',
-@@ -405,6 +407,7 @@ if with_tests
-       ['drm_plane_offset', []],
-       ['undescribed_format', []],
-       ['sysmem_heap_override', []],
-+      ['device_memory_pool', []],
-       ['query_pool_lifetime', ['NSZombieEnabled=YES']],
-     ]
-       test(
+@@ -478,6 +480,22 @@ if with_tests
+       timeout : 60,
+     )
+ 
++    # A process that states one device-memory pool has every vkAllocateMemory
++    # of its devices charged to it.
++    test(
++      'kosmickrisp_device_memory_pool',
++      executable(
++        'test_kosmickrisp_device_memory_pool',
++        files('tests/test_device_memory_pool.c'),
++        include_directories : kk_test_include_directories,
++        dependencies : [idep_vulkan_runtime_headers],
++        link_with : libvulkan_kosmickrisp,
++      ),
++      suite : ['kosmickrisp'],
++      env : ['MESA_SHADER_CACHE_DISABLE=true'],
++      timeout : 60,
++    )
++
+     # A command pool initializes and bounds its cache of storage and gives it
+     # back when a reset releases resources.
+     test(
 diff --git a/src/kosmickrisp/vulkan/tests/test_device_memory_pool.c b/src/kosmickrisp/vulkan/tests/test_device_memory_pool.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..e3e9b1349d4309cb1a106bfcb34d580335f7cb6c
+index 0000000000000000000000000000000000000000..253491aa7827930887a606900e297fe16a01dac6
 --- /dev/null
 +++ b/src/kosmickrisp/vulkan/tests/test_device_memory_pool.c
-@@ -0,0 +1,215 @@
+@@ -0,0 +1,285 @@
 +/* SPDX-License-Identifier: MIT */
 +
 +/* A process that states one device-memory pool has every vkAllocateMemory of
@@ -546,6 +561,60 @@ index 0000000000000000000000000000000000000000..e3e9b1349d4309cb1a106bfcb34d5803
 +      pool->live_B -= charge_B(size);
 +}
 +
++/* Makes the storage the device keeps for itself: an event, a query pool and
++ * a descriptor pool. */
++static void
++make_other_storage(const struct kk_test_device *t)
++{
++   PFN_vkCreateEvent create_event =
++      (PFN_vkCreateEvent)kk_test_device_proc(t, "vkCreateEvent");
++   PFN_vkDestroyEvent destroy_event =
++      (PFN_vkDestroyEvent)kk_test_device_proc(t, "vkDestroyEvent");
++   PFN_vkCreateQueryPool create_query_pool =
++      (PFN_vkCreateQueryPool)kk_test_device_proc(t, "vkCreateQueryPool");
++   PFN_vkDestroyQueryPool destroy_query_pool =
++      (PFN_vkDestroyQueryPool)kk_test_device_proc(t, "vkDestroyQueryPool");
++   PFN_vkCreateDescriptorPool create_descriptor_pool =
++      (PFN_vkCreateDescriptorPool)kk_test_device_proc(
++         t, "vkCreateDescriptorPool");
++   PFN_vkDestroyDescriptorPool destroy_descriptor_pool =
++      (PFN_vkDestroyDescriptorPool)kk_test_device_proc(
++         t, "vkDestroyDescriptorPool");
++
++   VkEventCreateInfo event_info = {
++      .sType = VK_STRUCTURE_TYPE_EVENT_CREATE_INFO,
++   };
++   VkEvent event = VK_NULL_HANDLE;
++   CHECK(create_event(t->device, &event_info, NULL, &event) == VK_SUCCESS);
++
++   VkQueryPoolCreateInfo query_info = {
++      .sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
++      .queryType = VK_QUERY_TYPE_OCCLUSION,
++      .queryCount = 4,
++   };
++   VkQueryPool queries = VK_NULL_HANDLE;
++   CHECK(create_query_pool(t->device, &query_info, NULL, &queries) ==
++         VK_SUCCESS);
++
++   VkDescriptorPoolSize size = {
++      .type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
++      .descriptorCount = 4,
++   };
++   VkDescriptorPoolCreateInfo descriptor_info = {
++      .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
++      .maxSets = 2,
++      .poolSizeCount = 1,
++      .pPoolSizes = &size,
++   };
++   VkDescriptorPool descriptors = VK_NULL_HANDLE;
++   CHECK(create_descriptor_pool(t->device, &descriptor_info, NULL,
++                                &descriptors) == VK_SUCCESS);
++
++   destroy_descriptor_pool(t->device, descriptors, NULL);
++   destroy_query_pool(t->device, queries, NULL);
++   destroy_event(t->device, event, NULL);
++}
++
 +int
 +main(void)
 +{
@@ -585,6 +654,12 @@ index 0000000000000000000000000000000000000000..e3e9b1349d4309cb1a106bfcb34d5803
 +         VK_ERROR_OUT_OF_DEVICE_MEMORY);
 +   CHECK(allocate(&t, host_type, 16384u, &extra, &process) ==
 +         VK_ERROR_OUT_OF_DEVICE_MEMORY);
++
++   /* The storage the device keeps for itself is counted once Metal does and
++    * never refused, so a full pool charges none of it. */
++   const unsigned charged = process.reserves;
++   make_other_storage(&t);
++   CHECK(process.reserves == charged);
 +
 +   /* A refusal leaves the device as it was: what is freed can be allocated
 +    * again, in pieces as well. */
@@ -641,6 +716,16 @@ index 0000000000000000000000000000000000000000..e3e9b1349d4309cb1a106bfcb34d5803
 +   CHECK(process.reserves == process_reserves);
 +   release(&t, MIB(32), memory[0], &own);
 +
++   /* An allocation the pool admits and Metal then refuses hands the
++    * reservation back: nothing stays counted against the pool. */
++   own.limit_B = (VkDeviceSize)1 << 60;
++   const unsigned own_reserves = own.reserves;
++   const VkDeviceSize impossible_B = (VkDeviceSize)1 << 50;
++   CHECK(allocate(&t, device_type, impossible_B, &large, &own) ==
++         VK_ERROR_OUT_OF_DEVICE_MEMORY);
++   CHECK(own.reserves == own_reserves + 1u && own.refusals == 1u &&
++         own.reserved_B == 0u && own.live_B == 0u);
++
 +   kk_set_device_memory_pool(NULL);
 +   kk_test_destroy(&t);
 +   printf("a pooled device charges every allocation and refuses what the "
@@ -648,10 +733,10 @@ index 0000000000000000000000000000000000000000..e3e9b1349d4309cb1a106bfcb34d5803
 +   return 0;
 +}
 diff --git a/src/kosmickrisp/vulkan/tests/test_heap_growth.c b/src/kosmickrisp/vulkan/tests/test_heap_growth.c
-index fe39c707ef440cd4321026ac363958558aa89643..a3d11418489754f54c507dcee33470281785c744 100644
+index 1fb3569023d2a6d88587c103801a2551999771a3..ab82fbe912c67a609dfaf086d6e0e8263c895b35 100644
 --- a/src/kosmickrisp/vulkan/tests/test_heap_growth.c
 +++ b/src/kosmickrisp/vulkan/tests/test_heap_growth.c
-@@ -16,7 +16,9 @@
+@@ -20,7 +20,9 @@
   * the devices it serves a guest from, charges its heaps to the pool: they
   * take at most half of what the pool can still hold, so the heap and a guest
   * allocation on another thread never take it past its limit, and a guest
@@ -662,7 +747,7 @@ index fe39c707ef440cd4321026ac363958558aa89643..a3d11418489754f54c507dcee3347028
  
  #define VK_NO_PROTOTYPES
  #include "kk_bo.h"
-@@ -95,7 +97,8 @@ enum guest_order {
+@@ -119,7 +121,8 @@ enum guest_order {
  /* A device-memory pool like the one a Venus renderer shares with the devices
   * it creates: what Metal has allocated for the process and the reservations
   * it does not count yet, within a limit. Reservations are charged in the
@@ -672,7 +757,17 @@ index fe39c707ef440cd4321026ac363958558aa89643..a3d11418489754f54c507dcee3347028
  struct test_pool {
     /* The room the pool leaves above what the device holds before it
      * records, and a guest allocation of guest_B on another thread in the
-@@ -112,6 +115,7 @@ struct test_pool {
+@@ -135,6 +138,9 @@ struct test_pool {
+     * the heap is alive while the first is freed, or a second recording is
+     * made once the first is freed. */
+    bool hold, again;
++   /* Whether the process states the pool for its devices, as a renderer's
++    * host does, and the device is created without chaining it. */
++   bool process;
+    /* The heap's reservation to refuse, counting from one, whatever the pool
+     * could hold, as a guest allocation on another thread can leave it unable
+     * to hold what the heap's share promised, or zero. */
+@@ -144,6 +150,7 @@ struct test_pool {
     pthread_cond_t cond;
     mtl_device *mtl;
     uint64_t limit_B, reserved_B;
@@ -680,7 +775,7 @@ index fe39c707ef440cd4321026ac363958558aa89643..a3d11418489754f54c507dcee3347028
     /* 1 once the first of the heap and the guest has reserved, 2 once the
      * other has. */
     unsigned stage;
-@@ -120,6 +124,17 @@ struct test_pool {
+@@ -152,6 +159,17 @@ struct test_pool {
     unsigned heap_reservations, heap_refusals;
  };
  
@@ -698,7 +793,7 @@ index fe39c707ef440cd4321026ac363958558aa89643..a3d11418489754f54c507dcee3347028
  static uint64_t
  pool_charge_B(VkDeviceSize size)
  {
-@@ -149,6 +164,31 @@ pool_reserve(void *data, VkDeviceSize size)
+@@ -181,6 +199,31 @@ pool_reserve(void *data, VkDeviceSize size)
  {
     struct test_pool *pool = data;
     pthread_mutex_lock(&pool->mutex);
@@ -727,10 +822,10 @@ index fe39c707ef440cd4321026ac363958558aa89643..a3d11418489754f54c507dcee3347028
 +      pthread_mutex_unlock(&pool->mutex);
 +      return filled;
 +   }
-    const bool admitted = pool_reserve_locked(pool, size);
-    pool->heap_reservations++;
-    pool->heap_refusals += !admitted;
-@@ -212,33 +252,23 @@ struct guest {
+    const bool admitted =
+       ++pool->heap_reservations != pool->refuse_nth &&
+       pool_reserve_locked(pool, size);
+@@ -255,33 +298,23 @@ struct guest {
     VkDeviceMemory memory;
  };
  
@@ -776,7 +871,26 @@ index fe39c707ef440cd4321026ac363958558aa89643..a3d11418489754f54c507dcee3347028
     return NULL;
  }
  
-@@ -487,6 +517,7 @@ run(struct kk_test_device *t, const struct draw_case *c)
+@@ -395,7 +428,8 @@ run(VkInstance instance, VkPhysicalDevice physical, const struct draw_case *c)
+    };
+    VkDeviceCreateInfo device_info = {
+       .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
+-      .pNext = pool != NULL ? (const void *)&pool_info : (const void *)&features13,
++      .pNext = pool != NULL && !pool->process ? (const void *)&pool_info
++                                              : (const void *)&features13,
+       .queueCreateInfoCount = 1,
+       .pQueueCreateInfos = &queue_info,
+       .enabledExtensionCount = extension_count,
+@@ -403,6 +437,8 @@ run(VkInstance instance, VkPhysicalDevice physical, const struct draw_case *c)
+       .pEnabledFeatures = &features,
+    };
+    VkDevice device = VK_NULL_HANDLE;
++   if (pool != NULL && pool->process)
++      kk_set_device_memory_pool(&pool_info);
+    VK_CHECK(vkCreateDevice(physical, &device_info, NULL, &device));
+    if (pool != NULL)
+       pool->mtl = kk_device_from_handle(device)->mtl_handle;
+@@ -713,6 +749,7 @@ run(VkInstance instance, VkPhysicalDevice physical, const struct draw_case *c)
        pthread_mutex_lock(&pool->mutex);
        pool->limit_B = mtl_device_current_allocated_size(pool->mtl) +
                        pool->reserved_B + pool->room_B;
@@ -784,7 +898,7 @@ index fe39c707ef440cd4321026ac363958558aa89643..a3d11418489754f54c507dcee3347028
        pthread_mutex_unlock(&pool->mutex);
        if (pool->guest != NO_GUEST)
           CHECK(pthread_create(&guest_thread, NULL, guest_main, &guest) == 0);
-@@ -589,20 +620,19 @@ run(struct kk_test_device *t, const struct draw_case *c)
+@@ -839,20 +876,19 @@ record:
           pool->fill_B = headroom_B > (64u << 10)
                             ? (headroom_B - (64u << 10)) & ~(uint64_t)16383u
                             : 0u;
@@ -808,3 +922,44 @@ index fe39c707ef440cd4321026ac363958558aa89643..a3d11418489754f54c507dcee3347028
              if (fill != VK_NULL_HANDLE)
                 vkFreeMemory(device, fill, NULL);
           }
+@@ -898,6 +934,8 @@ record:
+    vkDestroyImage(device, image, NULL);
+    vkFreeMemory(device, image_memory, NULL);
+    vkDestroyDevice(device, NULL);
++   if (pool != NULL && pool->process)
++      kk_set_device_memory_pool(NULL);
+    return outcome;
+ }
+ 
+@@ -1212,6 +1250,31 @@ main(void)
+          o.again_B < MIB(64) && o.over_B == 0u && pool->heap_refusals == 0u);
+    free_pool(pool);
+ 
++   /* A pool the process states for its devices is charged the same way: the
++    * heap takes half of what it leaves, and a recording that records again
++    * grows it as far as the pool allows. */
++   pool = new_pool(MIB(48), NO_GUEST, 0u);
++   pool->process = true;
++   pool->fill = true;
++   o = report(instance, physical,
++              &(struct draw_case){TESS, 256u, 1, 0, false, false, 2, pool});
++   CHECK(o.red[0] < tiles256 && o.red[1] < tiles256 && o.loss_reported &&
++         o.heap_B <= MIB(24) && o.over_B == 0u && pool->heap_reservations &&
++         pool->fill_admitted && pool->fill_B >= MIB(12));
++   free_pool(pool);
++   pool = new_pool(MIB(1024), NO_GUEST, 0u);
++   pool->process = true;
++   o = report(instance, physical,
++              &(struct draw_case){TESS, 1200u, 1, 0, true, false, 2, pool});
++   CHECK(o.red[0] < full && o.red[1] == full && o.heap_B == MIB(256) &&
++         o.loss_reported && o.over_B == 0u);
++   free_pool(pool);
++
++   /* Once the process clears its pool, devices are not pooled again. */
++   o = report(instance, physical,
++              &(struct draw_case){TESS, 1200u, 1, 0, true, false, 2});
++   CHECK(o.red[1] < full && o.heap_B == MIB(128) && o.loss_reported);
++
+    /* A heap another recording still pins stays, however little the pool has
+     * left. */
+    pool = new_pool(MIB(256), NO_GUEST, 0u);

@@ -1,38 +1,46 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Fri, 25 Sep 2026 20:46:42 +0900
+Date: Thu, 3 Dec 2026 21:17:47 +0900
 Subject: [PATCH] kosmickrisp: read a linear image's input attachment through
- an array view
+ an array
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+kosmickrisp: read a linear image's input attachment through an array
+view
 
 Android's swapchain offers VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT on every
-surface, and Unity creates its swapchain with it: Angry Birds 2's images ask
-for TRANSFER_SRC, TRANSFER_DST, COLOR_ATTACHMENT and INPUT_ATTACHMENT. Venus
-imports each of those native buffers as a DRM_FORMAT_MOD_LINEAR image, and
-this driver refused every one with VK_ERROR_INITIALIZATION_FAILED, so the
-game never got a swapchain and its window stayed black.
+surface, and Unity creates its swapchain with it: Angry Birds 2's images
+ask for TRANSFER_SRC, TRANSFER_DST, COLOR_ATTACHMENT and
+INPUT_ATTACHMENT. Venus imports each of those native buffers as a
+DRM_FORMAT_MOD_LINEAR image, and this driver refused every one with
+VK_ERROR_INITIALIZATION_FAILED, so the game never got a swapchain and
+its window stayed black.
 
-The refusal came from how input attachments are bound, not from what Metal
-can do. This driver reads every input attachment as a 2D array, and it made
-that possible by creating the image itself as a 2D array texture. Metal makes
-only a 2D texture of a buffer, so a linear layout could not be an input
-attachment at all. But every colour attachment view already carries a 2D
-array view of its image for input attachment reads, and Metal does make a 2D
-array view of a 2D texture over a buffer; it reads back the same texels.
+The refusal came from how input attachments are bound, not from what
+Metal can do. This driver reads every input attachment as a 2D array,
+and it made that possible by creating the image itself as a 2D array
+texture. Metal makes only a 2D texture of a buffer, so a linear layout
+could not be an input attachment at all. But every colour attachment
+view already carries a 2D array view of its image for input attachment
+reads, and Metal does make a 2D array view of a 2D texture over a
+buffer; it reads back the same texels.
 
 So a linear layout stays a 2D texture whatever its usage, and its input
 attachment is read through that view -- including through a one-layer 2D
-array view, whose own texture is still 2D. A modifier image, which already
-renders, now offers the input attachment Vulkan requires of any format with
-the colour attachment feature, and the image format query answers what
-vkCreateImage accepts. Plain linear tiling keeps the capabilities it has
-always had. Optimal images are unchanged.
+array view, whose own texture is still 2D. A modifier image, which
+already renders, now offers the input attachment Vulkan requires of any
+format with the colour attachment feature, and the image format query
+answers what vkCreateImage accepts. Plain linear tiling keeps the
+capabilities it has always had. Optimal images are unchanged.
 
-The Meson suite pins the policy, and a new test creates a modifier image with
-the swapchain's usage from both a modifier list and an explicit layout,
-clears it, and reads the clear back through each view's input attachment
-texture.
+The Meson suite pins the policy, and a new test creates a modifier image
+with the swapchain's usage from both a modifier list and an explicit
+layout, clears it, and reads the clear back through each view's input
+attachment texture.
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Register this topic’s test independently of skipped topics.
 ---
  src/kosmickrisp/vulkan/kk_image.c             |   9 +-
  src/kosmickrisp/vulkan/kk_image_layout.c      |  13 +-
@@ -45,10 +53,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 src/kosmickrisp/vulkan/tests/test_linear_input_attachment.m
 
 diff --git a/src/kosmickrisp/vulkan/kk_image.c b/src/kosmickrisp/vulkan/kk_image.c
-index 72b1f4c24d3a54cddfdc590480a53cc9bc1fbdbe..fc528f1c46a09eb46b9933603782e2f4ff5f1fd7 100644
+index 4a4885867759cf2e0b87ff3399a701d0ce791a6c..3e57ba18da20ff45854239c7eab0a4899c6c35db 100644
 --- a/src/kosmickrisp/vulkan/kk_image.c
 +++ b/src/kosmickrisp/vulkan/kk_image.c
-@@ -374,11 +374,10 @@ kk_GetPhysicalDeviceImageFormatProperties2(
+@@ -371,11 +371,10 @@ kk_GetPhysicalDeviceImageFormatProperties2(
     if (linear_layout && pImageFormatInfo->type == VK_IMAGE_TYPE_3D)
        return VK_ERROR_FORMAT_NOT_SUPPORTED;
  
@@ -65,10 +73,10 @@ index 72b1f4c24d3a54cddfdc590480a53cc9bc1fbdbe..fc528f1c46a09eb46b9933603782e2f4
        return VK_ERROR_FORMAT_NOT_SUPPORTED;
  
 diff --git a/src/kosmickrisp/vulkan/kk_image_layout.c b/src/kosmickrisp/vulkan/kk_image_layout.c
-index 0e47357795bd7bbfe499f30c19f55ff977afacad..18932806d63262425bbf82c4e4fbd0dc5e6def75 100644
+index 6bd524f254119b16fdc596618ef3994f2d8b88c9..67e1acfa331908897d958953676048caaac7da8f 100644
 --- a/src/kosmickrisp/vulkan/kk_image_layout.c
 +++ b/src/kosmickrisp/vulkan/kk_image_layout.c
-@@ -24,9 +24,11 @@ vk_image_to_mtl_texture_type(const struct vk_image *image)
+@@ -26,9 +26,11 @@ vk_image_to_mtl_texture_type(const struct vk_image *image)
     switch (image->image_type) {
     case VK_IMAGE_TYPE_1D:
     case VK_IMAGE_TYPE_2D:
@@ -82,7 +90,7 @@ index 0e47357795bd7bbfe499f30c19f55ff977afacad..18932806d63262425bbf82c4e4fbd0dc
           return samples > 1u ? MTL_TEXTURE_TYPE_2D_ARRAY_MULTISAMPLE
                               : MTL_TEXTURE_TYPE_2D_ARRAY;
        return samples > 1u ? MTL_TEXTURE_TYPE_2D_MULTISAMPLE
-@@ -266,9 +268,10 @@ kk_image_layout_init(const struct kk_device *dev, const struct vk_image *image,
+@@ -318,9 +320,10 @@ kk_image_layout_init(const struct kk_device *dev, const struct vk_image *image,
  
     /* A linear texture is a texture over a MTLBuffer, and Metal answers any
      * type but MTLTextureType2D for one with an assertion that ends the
@@ -97,10 +105,10 @@ index 0e47357795bd7bbfe499f30c19f55ff977afacad..18932806d63262425bbf82c4e4fbd0dc
        return VK_ERROR_INITIALIZATION_FAILED;
  
 diff --git a/src/kosmickrisp/vulkan/kk_image_view.c b/src/kosmickrisp/vulkan/kk_image_view.c
-index ed1661f14380b8ffe27ffce5c03ff20f26e58216..682a65f74e339a2e50409a9c6e7f924a5b270070 100644
+index 661f18322bbd8eddf962b86b938bf88425623142..350bc77089d54ab376962a0c32a2250a4a9f5fa5 100644
 --- a/src/kosmickrisp/vulkan/kk_image_view.c
 +++ b/src/kosmickrisp/vulkan/kk_image_view.c
-@@ -232,9 +232,13 @@ kk_image_view_init(struct kk_device *dev, struct kk_image_view *view,
+@@ -236,9 +236,13 @@ kk_image_view_init(struct kk_device *dev, struct kk_image_view *view,
  
        if (view->vk.usage & (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
                              VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT)) {
@@ -173,13 +181,13 @@ index 3e3033f8b37b45eb83f5ea105cdf492cfd04ea46..239139bb548cce76edb35a79b7420a5f
   * cannot represent has to become a Vulkan error before it reaches Metal. */
  static inline bool
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index bc714200ed446003cddb39a1c02c2ac9e17c94f8..e04961696facc4df6466f4a7b6b55b81cd4152bd 100644
+index 05eeef73d72c813b585d37bb4c5eaabdfc4aadf2..313ea878aa7b8c23bb22913e5543cefe2fd2536a 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
-@@ -954,6 +954,27 @@ if with_tests
-       env : ['MESA_SHADER_CACHE_DISABLE=true'],
-       timeout : 120,
-     )
+@@ -221,6 +221,27 @@ if with_tests
+   ]
+ 
+   if host_machine.system() == 'darwin'
 +    test(
 +      'kosmickrisp_linear_input_attachment',
 +      executable(
@@ -202,7 +210,7 @@ index bc714200ed446003cddb39a1c02c2ac9e17c94f8..e04961696facc4df6466f4a7b6b55b81
 +      timeout : 60,
 +    )
      test(
-       'kosmickrisp_command_pool_release',
+       'kosmickrisp_drm_plane_offset',
        executable(
 diff --git a/src/kosmickrisp/vulkan/tests/test_linear_input_attachment.m b/src/kosmickrisp/vulkan/tests/test_linear_input_attachment.m
 new file mode 100644

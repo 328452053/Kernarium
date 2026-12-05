@@ -836,7 +836,8 @@
     "arm64-indirect-polymorphic.jsonl",
     "arm64-lowered-words.jsonl",
     "arm64-fp-environment.jsonl",
-    "arm64-bc-cond.jsonl"
+    "arm64-bc-cond.jsonl",
+    "arm64-sme-gpr.jsonl"
   ],
   "records": [
     {
@@ -4598,6 +4599,10 @@
     {
       "name": "arm64-bc-cond/4k",
       "file": "arm64-bc-cond.jsonl"
+    },
+    {
+      "name": "arm64-sme-native/gpr-rmw",
+      "file": "arm64-sme-gpr.jsonl"
     }
   ]
 }

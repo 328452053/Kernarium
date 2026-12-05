@@ -1144,12 +1144,124 @@ void the_v2_link_table_accounts_no_more_than_the_quarter_did()
 	require(walked == (component ? 96U : 48U), "a combination was not walked");
 }
 
+void shipping_pairs_keep_the_previous_cache_capacity()
+{
+	constexpr std::array budgets{160U, 192U, 224U, 256U, 272U, 272U, 304U, 304U};
+	constexpr std::array sets{32768U, 16384U, 8192U, 8192U, 8192U, 8192U, 8192U, 4096U};
+	bool matches = true;
+	for (unsigned executors = 1; executors <= budgets.size(); ++executors) {
+		const auto budget = budgets[executors - 1U] * mib;
+		const auto charge = arm64::jit_cache_aot_charge(budget, executors);
+		const auto aot_budget = jit_budget_for_aot_fixture(budget, executors);
+		for (const bool aot : {false, true}) {
+			/* Select the allowance with or without the component's
+			 * tables, even when this binary has only one build profile. */
+			const auto total = aot ? aot_budget : budget + charge;
+			const auto legacy = arm64::derive_jit_cache_geometry(total, executors);
+			const auto previous = arm64::rebalance_jit_cache_geometry_for_v2(legacy);
+			const auto current = arm64::tiered_jit_cache_geometry_for_v2(legacy);
+			const auto expected = sets[executors - 1U];
+			require(previous.cache_sets == expected, "the previous set count changed");
+			if (current.cache_sets != expected) {
+				std::fprintf(stderr, "%u vCPUs, %zu MiB, AOT %s: "
+					"cache sets %zu, expected %u\n", executors,
+					budget / mib, aot ? "on" : "off",
+					current.cache_sets, expected);
+				matches = false;
+			}
+			if (current.indirect_links != previous.indirect_links ||
+			    current.tracked_store_arena_bytes != previous.tracked_store_arena_bytes) {
+				std::fprintf(stderr, "%u vCPUs, %zu MiB, AOT %s: "
+					"legacy indirect sites %zu, expected %zu; "
+					"tracked arena %zu B, expected %zu B\n", executors,
+					budget / mib, aot ? "on" : "off",
+					current.indirect_links, previous.indirect_links,
+					current.tracked_store_arena_bytes,
+					previous.tracked_store_arena_bytes);
+				matches = false;
+			}
+		}
+	}
+	require(matches, "shipping legacy and v2 cache capacities changed");
+}
+
+void every_admitted_tier_funds_v2_within_the_previous_charge()
+{
+	constexpr auto kib = 1024U;
+	using Tier = arm64::JitCacheTier;
+	const auto check = [&](const arm64::JitCacheGeometry &legacy) {
+		const auto previous = arm64::rebalance_jit_cache_geometry_for_v2(legacy);
+		const auto ceiling = previous.valid() ? arm64::jit_v2_total_bytes(previous)
+						      : legacy.total_bytes();
+		const auto current = arm64::tiered_jit_cache_geometry_for_v2(legacy);
+		require(current.valid(), "an admitted budget has no v2 tier");
+		require(arm64::jit_v2_total_bytes(current) <= ceiling,
+			"the tier grew the admitted backend's charge");
+		require(current.executable_bytes() <= legacy.executable_bytes(),
+			"the tier exceeds the prepared executable region");
+		require(!previous.valid() || current.cache_sets == previous.cache_sets,
+			"the tier reduced the previously funded cache set count");
+		const auto tracked = current.tracked_store_arena_bytes;
+		const auto &previous_active = previous.valid() ? previous : legacy;
+		switch (current.tier) {
+		case Tier::tiny_linkless:
+			require(current.block_links == 0 && current.indirect_links == 0 &&
+					tracked == 16U * kib,
+				"the tiny tier keeps legacy link storage");
+			break;
+		case Tier::compact:
+		case Tier::production:
+			require(current.block_links ==
+					std::max<std::size_t>(20, current.arena_bytes / 800) &&
+					current.indirect_links == previous_active.indirect_links &&
+					tracked == previous_active.tracked_store_arena_bytes,
+				"the linked tier has the wrong funding");
+			break;
+		case Tier::legacy:
+			require(false, "v2 selected legacy geometry");
+		}
+		return current;
+	};
+	const auto minimum = arm64::minimum_jit_cache_budget_per_executor();
+	constexpr std::array endings{
+		4U * mib - 1U, 4U * mib, 16U * mib - 1U, 16U * mib,
+	};
+	for (unsigned executors = 1; executors <= 8; ++executors) {
+		const auto charge = arm64::jit_cache_aot_charge(256U * mib, executors);
+		const auto check_allowance = [&](std::size_t allowance) {
+			check(arm64::derive_jit_cache_geometry(
+				allowance * executors, executors, allowance));
+			const auto charged = arm64::derive_jit_cache_geometry(
+				charge + allowance * executors, executors, allowance);
+			require(charged.allowance == allowance, "AOT changed the intended share");
+			check(charged);
+		};
+		for (auto allowance = minimum; allowance < 256U * mib;
+		     allowance += 64U * kib)
+			check_allowance(allowance);
+		check_allowance(256U * mib);
+		for (const auto allowance : endings) {
+			const auto current = check(arm64::derive_jit_cache_geometry(
+				charge + allowance * executors, executors));
+			const auto wanted = allowance < 4U * mib ? Tier::tiny_linkless
+				: allowance < 16U * mib ? Tier::compact : Tier::production;
+			require(current.tier == wanted, "the tier boundary moved");
+		}
+		for (const auto total : {160U, 192U, 224U, 256U, 272U, 304U}) {
+			check(arm64::derive_jit_cache_geometry(total * mib, executors));
+			check(arm64::derive_jit_cache_geometry(total * mib + charge, executors));
+		}
+	}
+}
+
 } // namespace
 
 int main()
 {
 	try {
 		the_context_growth_is_paid_by_the_compile_arena();
+		shipping_pairs_keep_the_previous_cache_capacity();
+		every_admitted_tier_funds_v2_within_the_previous_charge();
 		geometry_respects_every_supported_executor_count();
 		representative_geometry_remains_stable_and_bounded();
 		saved_words_are_charged_by_set_and_the_arena_takes_the_rest();

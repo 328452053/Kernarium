@@ -24,14 +24,14 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
  src/kosmickrisp/vulkan/kk_cmd_draw.c          | 50 +++++++++++++------
  .../vulkan/kk_device_memory_pool.h            |  8 ++-
- .../vulkan/tests/test_heap_growth.c           | 21 ++++++++
- 3 files changed, 61 insertions(+), 18 deletions(-)
+ .../vulkan/tests/test_heap_growth.c           | 42 +++++++++++-----
+ 3 files changed, 70 insertions(+), 30 deletions(-)
 
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-index e14b47c2e4b62c70ce59cf1219554bf0eacdb14c..1c63484c0a6afa45029f22761e7571c371094962 100644
+index 930c3df8682df3160f0c724b863a6ec25fbd44e4..2ea42439905410260c34b2162ddb013797a862d9 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-@@ -1241,14 +1241,17 @@ kk_flush_pipeline(struct kk_cmd_buffer *cmd)
+@@ -1296,14 +1296,17 @@ kk_flush_pipeline(struct kk_cmd_buffer *cmd)
   * heap to it: it reserves a heap's size before creating the heap and never
   * creates one the pool refuses, so the heap never takes the pool past its
   * limit. A heap takes at most half of what the pool can still hold, except
@@ -53,7 +53,7 @@ index e14b47c2e4b62c70ce59cf1219554bf0eacdb14c..1c63484c0a6afa45029f22761e7571c3
   * them, a pooled device frees a heap that grew past the starting size once
   * the pool's headroom has fallen below half its size, and the next draw that
   * needs a heap creates one at what it then needs and the pool leaves it.
-@@ -1256,9 +1259,9 @@ kk_flush_pipeline(struct kk_cmd_buffer *cmd)
+@@ -1311,9 +1314,9 @@ kk_flush_pipeline(struct kk_cmd_buffer *cmd)
   * them is, with or without a pool. */
  #define KK_HEAP_START_MIB   16u
  #define KK_HEAP_MIN_CAP_MIB 128u
@@ -66,7 +66,7 @@ index e14b47c2e4b62c70ce59cf1219554bf0eacdb14c..1c63484c0a6afa45029f22761e7571c3
  #define KK_HEAP_POOL_FLOOR_B (1ull << 20)
  /* Heaps sized to what the pool leaves are rounded down to this. */
  #define KK_HEAP_POOL_ALIGN_B (64ull << 10)
-@@ -1296,16 +1299,23 @@ kk_heap_pool_share_B(const struct kk_device *dev)
+@@ -1351,16 +1354,23 @@ kk_heap_pool_share_B(const struct kk_device *dev)
  
  /* Creates a heap of size_B, charged to the device's pool when it has one.
   * Returns NULL, with *pool_refused set, when the pool cannot hold it, and
@@ -95,7 +95,7 @@ index e14b47c2e4b62c70ce59cf1219554bf0eacdb14c..1c63484c0a6afa45029f22761e7571c3
     }
  
     struct kk_geometry_heap *heap = calloc(1, sizeof(*heap));
-@@ -1315,7 +1325,7 @@ kk_geometry_heap_create(struct kk_device *dev, uint64_t size_B,
+@@ -1370,7 +1380,7 @@ kk_geometry_heap_create(struct kk_device *dev, uint64_t size_B,
        heap = NULL;
     }
     /* Metal counts the heap now, or it was refused. */
@@ -104,7 +104,7 @@ index e14b47c2e4b62c70ce59cf1219554bf0eacdb14c..1c63484c0a6afa45029f22761e7571c3
        kk_device_pool_release(dev, size_B);
     if (heap == NULL)
        return NULL;
-@@ -1448,9 +1458,17 @@ kk_heap_create_first_locked(struct kk_device *dev, uint64_t bound_B)
+@@ -1503,9 +1513,17 @@ kk_heap_create_first_locked(struct kk_device *dev, uint64_t bound_B)
        MIN2(kk_heap_size_for(dev, start_B, bound_B),
             MAX2(kk_heap_pool_share_B(dev), KK_HEAP_POOL_FLOOR_B));
     bool pool_refused;
@@ -124,7 +124,7 @@ index e14b47c2e4b62c70ce59cf1219554bf0eacdb14c..1c63484c0a6afa45029f22761e7571c3
     /* Metal's refusal is final; the pool's lasts until the pool has room. */
     dev->heap_attempted = dev->heap != NULL || !pool_refused;
  }
-@@ -1480,7 +1498,7 @@ kk_heap_grow_locked(struct kk_device *dev, uint64_t bound_B)
+@@ -1535,7 +1553,7 @@ kk_heap_grow_locked(struct kk_device *dev, uint64_t bound_B)
  
     bool pool_refused;
     struct kk_geometry_heap *heap =
@@ -153,13 +153,52 @@ index bc9493f65a4d4fa7cb9b90c9588036c7274e551d..f4f6b6a01d8b777d28647d2e93b7301f
   * The callbacks may be called from any thread, with device locks held, so
   * they must not call back into the device. The structure is copied when the
 diff --git a/src/kosmickrisp/vulkan/tests/test_heap_growth.c b/src/kosmickrisp/vulkan/tests/test_heap_growth.c
-index a3d11418489754f54c507dcee33470281785c744..c7239b6097f73247cd148fbd5614cd748350b8fc 100644
+index ab82fbe912c67a609dfaf086d6e0e8263c895b35..69d15b98619c3369f88dda8cb0313ed55f7d97d0 100644
 --- a/src/kosmickrisp/vulkan/tests/test_heap_growth.c
 +++ b/src/kosmickrisp/vulkan/tests/test_heap_growth.c
-@@ -902,6 +902,27 @@ main(void)
-          o.live_after_B == 0u && o.over_B == 0u);
+@@ -762,8 +762,6 @@ run(VkInstance instance, VkPhysicalDevice physical, const struct draw_case *c)
+ 
+    /* A device whose pool refuses it its first heap fails the recording that
+     * needed it, and the next recording creates one. */
+-   unsigned attempt = 0u;
+-record:
+    VK_CHECK(vkBeginCommandBuffer(commands, &begin));
+    VkRenderingAttachmentInfo color_attachment = {
+       .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+@@ -827,12 +825,7 @@ record:
+    };
+    vkCmdCopyImageToBuffer(commands, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                           buffer, 1, &copy);
+-   const VkResult ended = vkEndCommandBuffer(commands);
+-   if (pool != NULL && pool->refuse_nth == 1u && attempt++ == 0u) {
+-      CHECK(ended == VK_ERROR_OUT_OF_DEVICE_MEMORY);
+-      goto record;
+-   }
+-   VK_CHECK(ended);
++   VK_CHECK(vkEndCommandBuffer(commands));
+ 
+    struct outcome outcome = {0};
+    VkSubmitInfo submit = {
+@@ -1328,14 +1321,39 @@ main(void)
+          o.over_B == 0u);
     free_pool(pool);
  
+-   /* A pool that refuses the first heap fails the recording that needed it
+-    * and leaves the device without one, and the next recording creates it. */
++   /* A pool that refuses the first heap still gives the device one, at the
++    * floor, so the recording is whole; the same recording grows it to what
++    * the draw needs once the pool has room. */
+    pool = new_pool(MIB(256), NO_GUEST, 0u);
+    pool->refuse_nth = 1u;
+    o = report(instance, physical,
+               &(struct draw_case){TESS, 256u, 1, 0, false, false, 1, pool});
+-   CHECK(o.red[0] == tiles256 && o.heap_B == MIB(64) &&
+-         pool->heap_refusals == 1u && pool->heap_reservations == 2u);
++   CHECK(o.red[0] == tiles256 && !o.loss_reported && o.heap_B == MIB(64) &&
++         o.peak_B == MIB(65) && pool->heap_refusals == 1u &&
++         pool->heap_reservations == 3u && o.over_B == 0u);
++   free_pool(pool);
++
 +   /* A pool with nothing to spare refuses even the 1 MiB first heap, and the
 +    * device makes it all the same: a device with no heap fails the recording
 +    * of its first draw that needs one, and the guest that recorded it, whose
@@ -169,18 +208,18 @@ index a3d11418489754f54c507dcee33470281785c744..c7239b6097f73247cd148fbd5614cd74
 +    * recording is whole. The pool admits no larger heap while it has no room,
 +    * and counts the floor, which is the only heap past it. */
 +   pool = new_pool(0u, NO_GUEST, 0u);
-+   o = report(&t, &(struct draw_case){FAN, 3, 1, 0, false, false, 1, pool});
++   o = report(instance, physical,
++              &(struct draw_case){FAN, 3, 1, 0, false, false, 1, pool});
 +   CHECK(o.red[0] == full && o.heap_B == MIB(1) && o.peak_B == MIB(1) &&
 +         !o.loss_reported && pool->heap_refusals != 0u &&
 +         o.over_B <= MIB(1));
 +   free_pool(pool);
 +   pool = new_pool(0u, NO_GUEST, 0u);
-+   o = report(&t, &(struct draw_case){FAN, FAN_VERTICES, 1, 0, false, false, 1,
-+                                      pool});
++   o = report(instance, physical,
++              &(struct draw_case){FAN, FAN_VERTICES, 1, 0, false, false, 1,
++                                  pool});
 +   CHECK(o.red[0] < full && o.heap_B == MIB(1) && o.peak_B == MIB(1) &&
 +         o.loss_reported && pool->heap_refusals != 0u && o.over_B <= MIB(1));
-+   free_pool(pool);
-+
-    kk_test_destroy(&t);
-    printf("the geometry heap grows for the draws that need it\n");
-    return 0;
+    free_pool(pool);
+ 
+    vkDestroyInstance(instance, NULL);
