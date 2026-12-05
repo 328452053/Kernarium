@@ -1837,12 +1837,16 @@ vaddsubps:mem,ymm,ymm	0	2	0
 vaddsubps:xmm,xmm,xmm	1378	2	0
 vaddsubps:ymm,ymm,ymm	1378	1	0
 vaesdec:mem,xmm,xmm	0	2	0
+vaesdec:mem,ymm,ymm	0	1	0
 vaesdec:xmm,xmm,xmm	0	1	0
 vaesdeclast:mem,xmm,xmm	0	2	0
+vaesdeclast:mem,ymm,ymm	0	1	0
 vaesdeclast:xmm,xmm,xmm	0	1	0
 vaesenc:mem,xmm,xmm	0	2	0
+vaesenc:mem,ymm,ymm	0	1	0
 vaesenc:xmm,xmm,xmm	0	1	0
 vaesenclast:mem,xmm,xmm	0	2	0
+vaesenclast:mem,ymm,ymm	0	1	0
 vaesenclast:xmm,xmm,xmm	0	1	0
 vaesimc:mem,xmm	0	2	0
 vaesimc:xmm,xmm	0	2	0
@@ -2485,7 +2489,7 @@ vmovapd:xmm,xmm	816	0	0
 vmovapd:ymm,mem	816	2	0
 vmovapd:ymm,ymm	816	23	0
 vmovaps:mem,xmm	816	107	0
-vmovaps:mem,ymm	816	292	0
+vmovaps:mem,ymm	816	296	0
 vmovaps:xmm,mem	816	12	0
 vmovaps:xmm,xmm	816	8	0
 vmovaps:ymm,mem	816	15	0

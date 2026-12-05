@@ -16,7 +16,7 @@ through the tiered engine (`x86-64-tier-switch-corpus`) against
 
 ## Profile and exactness
 
-- The profile is portable x86-64-v3 userspace plus AES, PCLMUL, XSAVE,
+- The profile is portable x86-64-v3 userspace plus AES, VAES, PCLMUL, XSAVE,
   FSGSBASE, ADX and AVX-VNNI. `excluded.tsv` records every omitted, rejected,
   invalid, or duplicate producer input; an included illegal instruction is
   always a test failure.

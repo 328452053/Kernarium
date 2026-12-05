@@ -5696,7 +5696,15 @@
       "file": "fex-VEX.jsonl"
     },
     {
+      "name": "fex/VEX/vaesdec256.asm",
+      "file": "fex-VEX.jsonl"
+    },
+    {
       "name": "fex/VEX/vaesdeclast.asm",
+      "file": "fex-VEX.jsonl"
+    },
+    {
+      "name": "fex/VEX/vaesdeclast256.asm",
       "file": "fex-VEX.jsonl"
     },
     {
@@ -5704,7 +5712,15 @@
       "file": "fex-VEX.jsonl"
     },
     {
+      "name": "fex/VEX/vaesenc256.asm",
+      "file": "fex-VEX.jsonl"
+    },
+    {
       "name": "fex/VEX/vaesenclast.asm",
+      "file": "fex-VEX.jsonl"
+    },
+    {
+      "name": "fex/VEX/vaesenclast256.asm",
       "file": "fex-VEX.jsonl"
     },
     {

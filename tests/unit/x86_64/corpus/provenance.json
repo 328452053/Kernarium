@@ -1,7 +1,7 @@
 {
-  "cases": 74445,
-  "excluded_records": 136,
-  "fex_records": 2166,
+  "cases": 74449,
+  "excluded_records": 132,
+  "fex_records": 2170,
   "inputs": {
     "fex_commit": "4f9c1f1e36443d22d7655477e34f51b95b685bf1",
     "fex_corpus_sha256": "6751eff47c3a6befd934b1244884cec8a941b384f805e1ce6a4d9bf9ee49eaf5",
@@ -19,9 +19,9 @@
     "sdm": "325462-092, June 2026"
   },
   "k_records": 188,
-  "pack_sha256": "26af65ac105bd4a5ddf4ee89dcf2b2fef37724da4fb0bd23eccd8e254ba8c232",
-  "profile": "x86-64-v3 plus AES, PCLMUL, XSAVE, FSGSBASE, ADX, and AVX-VNNI",
-  "records": 2408,
+  "pack_sha256": "d3e7011eb7160c3ff78936c6faa9f5f47ce8c26e9662f9feb8851071164c176a",
+  "profile": "x86-64-v3 plus AES, VAES, PCLMUL, XSAVE, FSGSBASE, ADX, and AVX-VNNI",
+  "records": 2412,
   "repository_records": 54,
   "schema": 1
 }
