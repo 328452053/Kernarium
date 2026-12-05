@@ -220,7 +220,7 @@ printf '%s\n' "building PCRE2 10.49 for $PLATFORM"
 "$CMAKE" --build "$BUILDS/pcre2" --parallel "$JOBS"
 "$CMAKE" --install "$BUILDS/pcre2"
 
-printf '%s\n' "building libffi 3.8.0 for $PLATFORM"
+printf '%s\n' "building libffi 3.8.2 for $PLATFORM"
 (
 	CDPATH= cd -- "$LIBFFI_SOURCE"
 	./autogen.sh
@@ -286,7 +286,7 @@ meson_setup()
 # directories in from its prefix, so it is configured with the neutral one and
 # installed into an image that is merged into the stage. The libraries that
 # are linked into the runtime hold no path of this build.
-printf '%s\n' "building GLib 2.90.1 for $PLATFORM"
+printf '%s\n' "building GLib 2.90.2 for $PLATFORM"
 meson_setup "$BUILDS/glib" "$GLIB_SOURCE" \
 	--prefix "$NO_HOST_PREFIX" --libdir=lib --buildtype=release \
 	--default-library=static --wrap-mode=nodownload \
@@ -301,7 +301,7 @@ GLIB_IMAGE="$TEMP_ROOT/glib-image"
 DESTDIR="$GLIB_IMAGE" "$MESON" install -C "$BUILDS/glib"
 merge_neutral_image "$GLIB_IMAGE" "$STAGE" "$STAGE"
 
-printf '%s\n' "building libslirp 4.9.7 for $PLATFORM"
+printf '%s\n' "building libslirp 4.9.8 for $PLATFORM"
 meson_setup "$BUILDS/libslirp" "$SOURCE_ROOT/libslirp" \
 	--prefix "$STAGE" --libdir=lib --buildtype=release \
 	--default-library=static --wrap-mode=nofallback \

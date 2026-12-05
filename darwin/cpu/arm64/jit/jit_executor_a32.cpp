@@ -212,7 +212,7 @@ JitExecutor::Implementation::translate_a32_single(
     mapping_changes_ = sequences.mapping_changes;
   }
   prepare_links(generation, sequences.code_changes);
-  if (indirect_targets_ == nullptr)
+  if (!geometry_.linkless() && indirect_targets_ == nullptr)
     indirect_targets_ = std::make_unique<JitIndirectTarget[]>(
         jit_indirect_target_count);
 
@@ -248,9 +248,11 @@ JitExecutor::Implementation::translate_a32_single(
      * the retry's compiler, made while the first is alive, takes what is
      * left of it and the heap beyond that. */
     const auto make_compiler = [&] {
-      return jit::a32::A32Compiler{
-          this, &Implementation::resolve_block_link, false,
-          &Implementation::resolve_indirect_link, &compile_arena_};
+      const auto direct = geometry_.linkless()
+                              ? nullptr : &Implementation::resolve_block_link;
+      const auto indirect = geometry_.linkless()
+                                ? nullptr : &Implementation::resolve_indirect_link;
+      return jit::a32::A32Compiler{this, direct, false, indirect, &compile_arena_};
     };
     const jit::a32::Request request{
         .key = key, .bytes = std::span<const std::byte>{bytes}.first(length)};

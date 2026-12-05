@@ -12,7 +12,7 @@ private final class Anchor {}
 /// resource bundle the package ships: a language whose catalog did not make it
 /// into the package fails here.
 struct UpdateWordsTests {
-    private static let languages = ["ja", "zh-Hans", "zh-Hant"]
+    private static let languages = ["ja", "zh-Hans", "zh-Hant", "es"]
 
     private static let resources: URL = Bundle(for: Anchor.self).bundleURL
         .deletingLastPathComponent().appendingPathComponent("GuestHostCore_GuestHostCore.bundle")
@@ -77,12 +77,12 @@ struct UpdateWordsTests {
     }
 
     /// With no language named, the words are the ones the bundle negotiates for
-    /// the process: one of the four the application ships.
-    @Test func theMachinesOwnLanguageIsOneOfTheFour() {
-        let shipped = ["en", "ja", "zh-Hans", "zh-Hant"].map { language in
+    /// the process: one of the five the application ships.
+    @Test func theMachinesOwnLanguageIsOneOfTheFive() {
+        let shipped = ["en", "ja", "zh-Hans", "zh-Hant", "es"].map { language in
             UpdateWords.$language.withValue(Locale(identifier: language)) { UpdateWords.cardTitle }
         }
-        #expect(Set(shipped).count == 4)
+        #expect(Set(shipped).count == 5)
         #expect(shipped.contains(UpdateWords.cardTitle), "\(UpdateWords.cardTitle)")
     }
 
@@ -125,6 +125,7 @@ struct UpdateWordsTests {
         #expect(line("ja") == "Andarium 1.1 (16)が公開されました。現在のバージョンは1.0 (15)です。")
         #expect(line("zh-Hans") == "Andarium 1.1 (16)已推出。你当前的版本为1.0 (15)。")
         #expect(line("zh-Hant") == "Andarium 1.1 (16)已推出。你目前的版本為1.0 (15)。")
+        #expect(line("es") == "Ya está disponible Andarium 1.1 (16). Tienes la versión 1.0 (15).")
     }
 
     @Test(arguments: UpdateWordsTests.languages)

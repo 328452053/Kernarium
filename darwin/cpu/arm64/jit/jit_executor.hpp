@@ -124,7 +124,6 @@ struct JitCacheValidationDiagnostics final {
 	std::uint64_t v2_dispatch_flags{};
 	std::uint64_t v2_handoffs_zero_length{};
 	std::uint64_t v2_handoffs_refused{};
-	std::uint64_t v2_handoffs_sme{};
 	std::uint64_t v2_handoffs_step{};
 	std::uint64_t v2_handoffs_trap{};
 	/* The instructions that the cold path ran as a unit of their own

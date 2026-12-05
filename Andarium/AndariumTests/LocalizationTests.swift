@@ -11,7 +11,9 @@ import Testing
 /// application ships. `tests/tooling/andarium` checks the catalogs' contents;
 /// these show the build carries them.
 struct LocalizationTests {
-    private static let languages = ["ja", "zh-Hans", "zh-Hant"]
+    private static let languages = ["ja", "zh-Hans", "zh-Hant", "es"]
+    /// The languages whose words the owner approved cell by cell (`bluetoothWords`, `bluetoothPermissionText`).
+    private static let approvedLanguages = ["ja", "zh-Hans", "zh-Hant"]
 
     private func text(_ key: String.LocalizationValue, table: String? = nil, in language: String) -> String {
         String(localized: LocalizedStringResource(
@@ -71,10 +73,12 @@ struct LocalizationTests {
         #expect(translated.contains("JIT"), "\(language) lost the name JIT: \(translated)")
     }
 
-    @Test func aCountIsPluralInEnglishAndInOneFormInTheOthers() {
+    @Test func aCountIsPluralInEnglishAndSpanishAndInOneFormInTheOthers() {
         #expect(text("\(1) snapshots", in: "en") == "1 snapshot")
         #expect(text("\(3) snapshots", in: "en") == "3 snapshots")
-        for language in Self.languages {
+        #expect(text("\(1) snapshots", in: "es") == "1 instantánea")
+        #expect(text("\(3) snapshots", in: "es") == "3 instantáneas")
+        for language in Self.approvedLanguages {
             let one = text("\(1) snapshots", in: language), three = text("\(3) snapshots", in: language)
             #expect(one.contains("1") && three.contains("3"), "\(language): \(one), \(three)")
             #expect(one.replacingOccurrences(of: "1", with: "3") == three, "\(language) has a form for one")
@@ -142,12 +146,22 @@ struct LocalizationTests {
           "zh-Hant": "此裝置的設定（例如「螢幕使用時間」或描述檔）不允許App使用藍牙，因此Andarium無法分享藍牙。"]),
     ]
 
-    @Test(arguments: LocalizationTests.languages)
+    @Test(arguments: LocalizationTests.approvedLanguages)
     func theBluetoothWordsAreTheApprovedOnes(language: String) {
         for (english, translations) in Self.bluetoothWords {
             #expect(text(String.LocalizationValue(english), in: "en") == english)
             #expect(text(String.LocalizationValue(english), in: language) == translations[language], "\(language): \(english)")
         }
+    }
+
+    /// Spanish has no approved cells yet: each of the words reads in Spanish. The name of the row is the one
+    /// every language but Chinese keeps.
+    @Test func theBluetoothWordsAreSaidInSpanish() {
+        for (english, _) in Self.bluetoothWords where english != "Bluetooth LE" {
+            let said = text(String.LocalizationValue(english), in: "es")
+            #expect(!said.isEmpty && said != english, "es says it in English: \(english)")
+        }
+        #expect(text("Bluetooth LE", in: "es") == "Bluetooth LE")
     }
 
     /// What the app says for each state is among the approved texts, so the table is the one that shows.
@@ -250,7 +264,7 @@ struct LocalizationTests {
     /// The text iOS's Bluetooth prompt shows is the owner's, in each language. The translations are in every
     /// build's `InfoPlist.strings`; they are read only for a key the Info.plist has, which a build without the
     /// radio does not.
-    @MainActor @Test(arguments: LocalizationTests.languages)
+    @MainActor @Test(arguments: LocalizationTests.approvedLanguages)
     func theBluetoothPromptTextIsTheApprovedOne(language: String) throws {
         let path = try #require(Bundle.main.path(
             forResource: "InfoPlist", ofType: "strings", inDirectory: nil, forLocalization: language))
@@ -260,6 +274,15 @@ struct LocalizationTests {
             let info = try #require(Bundle.main.infoDictionary)
             #expect(info[Self.bluetoothKey] as? String == Self.bluetoothPermissionText["en"])
         }
+    }
+
+    /// The prompt's text in Spanish names the row too, "Bluetooth LE", and reads as Spanish.
+    @MainActor @Test func theBluetoothPromptTextInSpanishNamesTheRow() throws {
+        let path = try #require(Bundle.main.path(
+            forResource: "InfoPlist", ofType: "strings", inDirectory: nil, forLocalization: "es"))
+        let strings = try #require(NSDictionary(contentsOfFile: path) as? [String: String])
+        let text = try #require(strings[Self.bluetoothKey])
+        #expect(text.contains("Bluetooth LE") && text != Self.bluetoothPermissionText["en"], "\(text)")
     }
 
     /// The Bluetooth key belongs to a build with the radio, and every key needs its translation.

@@ -81,11 +81,6 @@ template <bool Aot>
     mapping_changes_ = sequences.mapping_changes;
   }
   prepare_links(generation, sequences.code_changes);
-  /* Translated A64 indirect branches look their targets up here after
-   * their site's cells; the table is the executor's, made once. */
-  if (indirect_targets_ == nullptr) [[unlikely]]
-    indirect_targets_ = std::make_unique<JitIndirectTarget[]>(
-        jit_indirect_target_count);
   /*
    * A PC with a bit that a translation key reserves for its own state is
    * no mapped address; leaving it to the lookup below would run the
@@ -112,12 +107,6 @@ template <bool Aot>
     if ((cpu.pc & (alignof(std::uint32_t) - 1U)) != 0U)
       return Event::pc_alignment;
     cpu.access_sme_state();
-#if UML_JIT_RUNTIME_DIAGNOSTICS
-    /* A v2 executor hands every dispatch in an SME mode to the legacy
-     * backend, a cached translation of it included. */
-    if (v2_)
-      ++cache_validation_diagnostics_.v2_handoffs_sme;
-#endif
     /* XNU resets FPSR on every kernel entry while a thread is in streaming
      * mode, so SM=1 code keeps the guest's FPCR and FPSR in CpuState and
      * never runs with the native environment active. */
@@ -234,7 +223,7 @@ template <bool V2>
                           block_key, one_block, executed);
 #if UML_JIT_RUNTIME_DIAGNOSTICS
     /* A legacy block that an earlier handoff left in the cache. */
-    if (block != nullptr && guest_sme_mode(cpu) == 0U)
+    if (block != nullptr)
       ++cache_validation_diagnostics_.v2_handoffs_cached;
 #endif
   }
@@ -262,21 +251,19 @@ template <bool V2>
     const auto fetched = std::span{instructions}.first(count);
     /* A v2 executor lowers what v2 does, and the legacy backend the rest. */
     if constexpr (V2) {
-      if (guest_sme_mode(cpu) == 0U) {
 #if UML_JIT_MEASUREMENT
-        const auto compile_start = jit_measurement_ticks();
+      const auto compile_start = jit_measurement_ticks();
 #endif
-        auto *unit = compile_v2_block(generation, code_changes, key, cpu.pc,
-                                      fetched);
+      auto *unit = compile_v2_block(generation, code_changes, key, cpu.pc,
+                                    fetched);
 #if UML_JIT_MEASUREMENT
-        measurement_.compile_ticks_v2 += jit_measurement_ticks() - compile_start;
-        ++measurement_.compiles_v2;
-        measurement_.v2_declined += unit == nullptr;
+      measurement_.compile_ticks_v2 += jit_measurement_ticks() - compile_start;
+      ++measurement_.compiles_v2;
+      measurement_.v2_declined += unit == nullptr;
 #endif
-        if (unit != nullptr)
-          return run_v2_block(cpu, memory, cells, *unit, generation,
-                              code_changes, block_key, one_block, executed);
-      }
+      if (unit != nullptr)
+        return run_v2_block(cpu, memory, cells, *unit, generation,
+                            code_changes, block_key, one_block, executed);
     }
 #if UML_JIT_MEASUREMENT
     /* The legacy compile's own time, charged before anything runs. */
@@ -286,11 +273,12 @@ template <bool V2>
       ++measurement_.compiles_legacy;
     };
 #endif
+    const auto direct = geometry_.linkless()
+                            ? nullptr : &Implementation::resolve_block_link;
+    const auto indirect = geometry_.linkless()
+                              ? nullptr : &Implementation::resolve_indirect_link;
     compile_arena_.reset();
-    JitCompiler compiler{
-        this, &Implementation::resolve_block_link, false,
-        &Implementation::resolve_indirect_link, &compile_arena_
-    };
+    JitCompiler compiler{this, direct, false, indirect, &compile_arena_};
     compiler.set_translation_mode(mode);
     // Compile once on a miss. Speculatively lowering the whole block a
     // second time for GPR residency delays cold multi-process workloads.
@@ -371,10 +359,7 @@ template <bool V2>
         /* The first compiler is still alive, so the arena is not emptied
          * under its containers: the retry's compiler takes what is left of
          * it and the heap beyond that. */
-        JitCompiler retry_compiler{
-            this, &Implementation::resolve_block_link, false,
-            &Implementation::resolve_indirect_link, &compile_arena_
-        };
+        JitCompiler retry_compiler{this, direct, false, indirect, &compile_arena_};
         retry_compiler.set_translation_mode(mode);
         const auto retry_compiled = retry_compiler.compile(
             cpu.pc, std::span{instructions}.first(count));
@@ -407,6 +392,11 @@ template <bool V2>
     charge_legacy_compile();
 #endif
   }
+  /* The legacy backend's linked indirect exits probe the executor's table
+   * on a site miss. Allocate it for those exits even after running v2. */
+  if (!geometry_.linkless() && indirect_targets_ == nullptr) [[unlikely]]
+    indirect_targets_ = std::make_unique<JitIndirectTarget[]>(
+        jit_indirect_target_count);
   if (pending_source)
     train_indirect(*pending_source, *block);
 #if UML_JIT_RUNTIME_DIAGNOSTICS
@@ -575,7 +565,7 @@ void JitExecutor::Implementation::clear_tracked_store_cache() noexcept {
    * the legacy backend's, by the reason the cold path ran it. */
   const auto handed_off = [&] {
 #if UML_JIT_RUNTIME_DIAGNOSTICS
-    if (v2_ && guest_sme_mode(cpu) == 0U)
+    if (v2_)
       ++(single_step_ ? cache_validation_diagnostics_.v2_handoffs_step
                       : cache_validation_diagnostics_.v2_handoffs_trap);
 #endif

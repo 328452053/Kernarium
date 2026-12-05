@@ -79,23 +79,6 @@ nonisolated enum StartEngine: Equatable, Sendable {
     }
 }
 
-nonisolated extension JitAnswer {
-    /// The line a start that required the JIT and ran without it logs, in
-    /// English, for the benchmark tooling that reads it; nil for an answer
-    /// that is no such fall-back.
-    var fallbackLog: String? {
-        switch self {
-        case .ready: nil
-        case .disabled: "Started without JIT: the launch keeps the gadget engine."
-        case .noDebugger: "Started without JIT: StikDebug is not connected."
-        case .failed: "Started without JIT: StikDebug could not prepare it."
-        case .otherSettings:
-            "Started without JIT: the CPU or memory changed after StikDebug prepared it. Open Andarium from StikDebug again."
-        case .unsupported: "Started without JIT: this copy of Andarium cannot use it."
-        }
-    }
-}
-
 nonisolated extension JitStatus {
     /// Whether this build on this host can have the JIT: a device build on an
     /// iPhone or an iPad. The Simulator, the iPad app on a Mac and the iPad
@@ -110,7 +93,7 @@ nonisolated extension JitStatus {
     /// fall-back and logs nothing.
     var fallbackLogWhenNotUsed: String? {
         guard policy.requiresJit else { return nil }
-        return fallbackWhenNotUsed?.fallbackLog
+        return fallbackWhenNotUsed?.fallbackLog(application: "Andarium", engine: "gadget")
     }
 }
 
