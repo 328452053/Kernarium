@@ -35,6 +35,13 @@ class JitExecutor;
  * bytes of words, and most are a few words. */
 inline constexpr std::size_t saved_guest_word_bytes_per_set = 192U;
 
+enum class JitCacheTier {
+	legacy,
+	tiny_linkless,
+	compact,
+	production,
+};
+
 struct JitCacheGeometry final {
 	std::size_t cache_sets{};
 	std::size_t block_links{};
@@ -44,6 +51,14 @@ struct JitCacheGeometry final {
 	/* The saved-word arena's bytes for each cache set: the constant above,
 	 * and more for a geometry that the v2 backend rebalanced. */
 	std::size_t saved_word_bytes_per_set{saved_guest_word_bytes_per_set};
+	/* The private cap after the AOT charge and split among executors. */
+	std::size_t allowance{};
+	JitCacheTier tier{JitCacheTier::legacy};
+
+	[[nodiscard]] bool linkless() const noexcept
+	{
+		return tier == JitCacheTier::tiny_linkless;
+	}
 
 	[[nodiscard]] bool operator==(const JitCacheGeometry &) const noexcept =
 		default;
@@ -172,14 +187,16 @@ struct JitV2Tables final {
 [[nodiscard]] std::size_t jit_v2_total_bytes(
 	const JitCacheGeometry &geometry) noexcept;
 
-/* The geometry of an executor of the v2 backend, from the legacy geometry of
- * the same budget: the same total bytes at most (jit_v2_total_bytes), with the
- * v2 tables and context paid for out of the code arena and the legacy link
- * records, which the legacy blocks that remain need less of. A budget that
- * does not fund the tables beside the smallest arena has no v2 geometry (the
- * result is not valid): the executor of such a budget runs the legacy
- * backend, which needs none. */
+/* The previous v2 geometry, which caps the charge of the tiered geometry
+ * where it funded v2. An invalid result means that budget previously ran
+ * the legacy geometry. */
 [[nodiscard]] JitCacheGeometry rebalance_jit_cache_geometry_for_v2(
+	const JitCacheGeometry &legacy) noexcept;
+
+/* Funds v2 at every admitted legacy allowance. The preceding active
+ * geometry caps the total charge and the legacy geometry caps executable
+ * memory, including when A32 starts after A64 has filled the cache. */
+[[nodiscard]] JitCacheGeometry tiered_jit_cache_geometry_for_v2(
 	const JitCacheGeometry &legacy) noexcept;
 
 /* The per-executor geometry derived from the published budget. */

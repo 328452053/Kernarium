@@ -45,6 +45,9 @@ enum class Helper : std::uint8_t {
 	 * a prologue with the main stage and epilogue after it as one. */
 	mops,
 	mops_sequence,
+	sm0_spill,
+	sme_svcr,
+	sme_memory,
 	fatal,
 };
 

@@ -87,6 +87,13 @@ Promote an accepted pack with `tools/instruction-corpus/source.py --kind arm64
 --import-pack ...` and commit the source tables, metadata, and `forced-cases.tsv`
 together.
 
+## Streaming integer destinations
+
+The `arm64-sme-native/gpr-rmw` record pins native SME results for
+destructive scalar instructions on a frame-backed GPR, including
+CLASTA and CLASTB with an empty predicate. The native v2 CTest includes
+these rows with the SME profile corpus.
+
 ## Absent-feature cases
 
 The virtual CPU omits `FEAT_PAuth`, `FEAT_MTE`, `FEAT_GCS`, `FEAT_CPA`,

@@ -24,13 +24,14 @@ namespace {
 
 namespace {
 
-/* Whether the executor runs the v2 backend: it was asked to, and the budget
- * funds the v2 tables (rebalance_jit_cache_geometry_for_v2); otherwise it is
- * a legacy executor, as when v2 was not asked for. */
-[[nodiscard]] bool v2_funded(const JitExecutorOptions &options,
-                             const JitCacheGeometry &legacy) noexcept {
-  return options.jit_backend == ::uml::cpu::JitBackend::v2 &&
-         rebalance_jit_cache_geometry_for_v2(legacy).valid();
+[[nodiscard]] JitCacheGeometry select_geometry(
+    const JitExecutorOptions &options, const JitCacheGeometry &legacy) noexcept {
+  if (options.jit_backend == ::uml::cpu::JitBackend::v2) {
+    const auto geometry = tiered_jit_cache_geometry_for_v2(legacy);
+    if (geometry.valid())
+      return geometry;
+  }
+  return legacy;
 }
 
 } // namespace
@@ -42,10 +43,7 @@ JitExecutor::Implementation::Implementation(
 #endif
 )
     : cache_lease_{std::move(lease)},
-      geometry_{v2_funded(options, cache_lease_.geometry())
-                    ? rebalance_jit_cache_geometry_for_v2(
-                          cache_lease_.geometry())
-                    : cache_lease_.geometry()},
+      geometry_{select_geometry(options, cache_lease_.geometry())},
       block_cache_{std::make_unique<BlockCache>(geometry_.cache_sets)},
 #if UML_JIT_RUNTIME_DIAGNOSTICS
       saved_words_capacity_{diagnostic_table_capacity(
@@ -79,10 +77,10 @@ JitExecutor::Implementation::Implementation(
 #endif
       tracked_store_arena_{geometry_.tracked_store_arena_bytes},
       single_instruction_arena_{single_instruction_arena_size},
-      compile_arena_{v2_funded(options, cache_lease_.geometry())
-                         ? jit_v2_compile_arena_bytes()
-                         : compile_arena_bytes},
-      v2_{v2_funded(options, cache_lease_.geometry())},
+      compile_arena_{geometry_.linkless() ? 0U
+                     : geometry_.tier == JitCacheTier::legacy
+                         ? compile_arena_bytes : jit_v2_compile_arena_bytes()},
+      v2_{geometry_.tier != JitCacheTier::legacy},
 #if UML_JIT_RUNTIME_DIAGNOSTICS
       reuse_validated_stale_blocks_{
           diagnostics.reuse_validated_stale_blocks},

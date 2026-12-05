@@ -77,7 +77,7 @@ the history cannot name it (a flush of the whole address space, more changes
 than one query takes, a ring that has moved on) every link of the address space
 goes, and each block is looked up and validated again before it chains.
 
-A full table of link records, of direct links or of indirect sites, does not
+In a linked tier, a full table of link records, direct links or indirect sites does not
 recycle the cache of a v2 executor: a legacy block (AArch32, or an A64 block v2
 declines) is stored with the records that fit, its own first, and runs unlinked
 where it has none. An exit whose target has no record leaves for the
@@ -155,10 +155,16 @@ never reach it, and neither does a guest in an SME mode.
 An executor compiles A64 into the units of `v2/` where it can, which is the
 default; `DARWIN_UML_A64_JIT_BACKEND=legacy` is a diagnostics switch that makes
 it use the legacy backend alone, and any word but `v2` does the same. Every word
-v2 does not lower and a guest in an SME mode run on the legacy backend, which
-compiles a block from the PC that v2 hands over; so does AArch32. An executor
-whose budget cannot fund v2's tables beside the smallest code arena runs the
-legacy backend alone.
+v2 does not lower runs on the legacy backend, which compiles a block from the
+PC that v2 hands over. AArch32 uses its own compiler. An executor
+uses tiered v2 funding down to the minimum admitted budget. The smallest
+tier keeps its legacy blocks dispatch-only and uses transient compilation
+storage. The tier keeps the legacy cache set count wherever the smallest
+code arena fits. The linked tiers preserve the previous v2 executor's
+indirect-site and tracked-store capacities and fund the same direct-link
+density for both ISAs.
+The device region is sized for the legacy geometry while either backend can
+be selected.
 
 **Units.** A unit is a superblock of at most 64 instructions
 (`v2/v2_compiler.hpp` lists what v2 lowers and what ends a unit). It goes on past
@@ -246,9 +252,8 @@ word of a trap transaction (register-only floating point) runs on the isolated
 copy of the state that the executor commits or discards by the trap decision;
 the host's floating-point environment is restored after the unit, whatever it
 ended with, and the reservation is the real state's, reconciled at the commit.
-The legacy backend's single-instruction translation runs the word when v2 has no
-such unit: a guest in an SME mode, a word v2 does not lower, a unit with more
-than one memory access, or a tracked unit that cannot be had.
+The legacy backend's single-instruction translation runs a word v2 does not
+lower, a unit with more than one memory access, or an unfunded tracked unit.
 
 ## Software TLB
 
@@ -267,20 +272,29 @@ What is the JIT's own:
 
 - Every translation, link and indirect site is keyed by the guest's SVCR mode as
   well as its PC, so a block runs only in the mode it was translated for; mode 0
-  translations are unchanged. SM=0 translations run with the host's SME off and
-  hold no SVE or SME instruction.
+  translations share the non-streaming lowering with ZA-only translations.
+  SM=0 runs with the host's SME off. The v2 backend uses the 16-byte
+  non-streaming length for its VL arithmetic and Z spills, and two-byte
+  accesses for P spills. SVL arithmetic and ZA and ZT0 accesses use the
+  guest SME register file's streaming length. Writes to SVCR return to the
+  dispatcher after spilling the current vectors, so the next unit starts
+  in the new mode.
 - An SM=1 translation keeps the guest's Z, P, ZA and ZT0 in the identically
   numbered host registers: its external prologue enters streaming mode and
   fills them from the register file, and every epilogue and host helper call
   first leaves streaming mode and spills them. Helpers are terminal, so no SM=1
   code runs after one, and a TLB miss takes a streaming bridge that leaves and
-  re-enters around the walker. The transitions preserve NZCV, and SM=1 code
-  emits no AdvSIMD instruction of its own.
+  re-enters around the walker. The transitions preserve NZCV and the caller's
+  FP environment. In v2, streaming units test their own entry flag and keep
+  their FPSR in CpuState. A floating-point word retries on the saved inputs
+  when its host FPSR indicates a kernel interruption.
 - A load or store runs as the guest's own word when every byte it can span
   lies in one guest page the TLB holds; a crossing, a TLB miss, a failed
   translation or a misaligned SP base takes a terminal helper that does the
-  whole access. SME2, every other SVE and SME word, and AdvSIMD and the
-  FEAT_LSFE and FEAT_LSUI loads and stores in streaming mode are the
+  whole access. A predicated store under a held reservation uses that
+  helper to publish the granules touched by its active lanes. SME2, every
+  other SVE and SME word, AdvSIMD and the FEAT_LSFE and FEAT_LSUI loads and
+  stores in streaming mode take the
   illegal-instruction exit.
 
 ## AArch32
