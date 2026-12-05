@@ -222,6 +222,8 @@ protocol RuntimeDriver: AnyObject, OldAppsSource, AndroidAppsSource, JitDriver {
     /// Whether Android has mounted its internal storage (`InternalStorage`);
     /// nil when it cannot be read now. Android's boot ends before it does.
     func storageReady() async -> Bool?
+    /// The sender rules declared by the running SMS service.
+    func smsSenderRules() async -> GuestSms.SenderRules?
     /// Delivers a text message to the guest as if from the network, over the
     /// service's own channel (`GuestSmsChannel`), and returns what is known of
     /// the request. The request's identifier and attempt are the message's
@@ -331,6 +333,7 @@ protocol RuntimeDriver: AnyObject, OldAppsSource, AndroidAppsSource, JitDriver {
 }
 
 extension RuntimeDriver {
+    func smsSenderRules() async -> GuestSms.SenderRules? { .legacy }
     /// A driver with no image to ask lists no old app: the feature is not offered.
     func listOldApps(limit: Duration?) async -> OldAppListing { .unavailable }
     func setOldApp(_ package: String, on: Bool) async -> OldAppWrite { .failed }

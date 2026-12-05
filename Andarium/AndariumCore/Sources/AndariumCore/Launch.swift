@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 import Foundation
+import GuestHostCore
 
 /// What a harness launch asks of Andarium, for automation. The application
 /// names each setting in the environment (`LaunchEnvironment.swift`) and answers this
@@ -198,10 +199,21 @@ public struct DisplayOptions: Codable, Equatable, Sendable {
 
 /// The Linux key codes Andarium sends the guest for its side keys. Android's
 /// generic key layout maps each to the Android key of the same meaning.
-public enum GuestKey: UInt16, CaseIterable, Sendable {
-    case power = 116
-    case volumeUp = 115
-    case volumeDown = 114
-    case back = 158
-    case home = 172
+public enum GuestKey: RawRepresentable, CaseIterable, Sendable {
+    case power, volumeUp, volumeDown, back, home
+
+    public init?(rawValue: UInt16) {
+        guard let key = Self.allCases.first(where: { $0.rawValue == rawValue }) else { return nil }
+        self = key
+    }
+
+    public var rawValue: UInt16 {
+        switch self {
+        case .power: LinuxKeyCode.power
+        case .volumeUp: LinuxKeyCode.volumeUp
+        case .volumeDown: LinuxKeyCode.volumeDown
+        case .back: 158
+        case .home: 172
+        }
+    }
 }

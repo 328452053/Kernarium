@@ -5,8 +5,8 @@
 A host whose runner iOS ended is replaced by a new one the moment it stops
 serving when xcodebuild's relaunch of the runner initialized, because the
 system still holds the approval and nobody is needed at the device. The watch
-fails, once and for good, when the device asks for approval, or when the log
-does not say that it did not. Every test runs the real script (its
+parks when a runner may have asked for approval and waits for a serving host.
+Every test runs the real script (its
 supervisor included) against `automation_fakes.FakeDevice`, an `xcrun` and an
 `xcodebuild` that are files in a scratch folder, so no call reaches a device or
 Xcode; the rules about time run on a `ManualClock` that only the test moves.
@@ -19,6 +19,7 @@ from __future__ import annotations
 __import__("sys").dont_write_bytecode = True
 
 import contextlib
+import datetime
 import fcntl
 import importlib.util
 import io
@@ -38,7 +39,7 @@ import warnings
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import automation_shards  # noqa: E402
 from automation_fakes import (  # noqa: E402
-    FakeDevice, LAUNCH_FAILED_BLOCK, LOST_BLOCK)
+    FakeDevice, LAUNCH_FAILED_BLOCK, LOST_BLOCK, guard_device_tools)
 
 SCRIPT = Path(__file__).resolve().parents[3] / "Kernarium/scripts/ipad-automation.py"
 SPEC = importlib.util.spec_from_file_location("ipad_automation", SCRIPT)
@@ -50,12 +51,12 @@ SPEC.loader.exec_module(automation)
 # stays well above the fake host's 0.1 s beat, and a test that does not wait
 # for it to pass raises it further.
 SCALED = {
-    "WATCH_POLL": 0.1, "WATCH_PULL_EVERY": 0.3, "HEARTBEAT_STALE": 6.0,
+    "WATCH_POLL": 0.1, "WATCH_IDLE_HEARTBEAT_INTERVAL": 0.3, "HEARTBEAT_STALE": 6.0,
     "WATCH_GONE_AGE": 1.0, "WATCH_RUNNER_WAIT": 4.0, "WATCH_BUSY_LIMIT": 1000,
     "WATCH_ATTEMPTS": 4, "WATCH_BACKOFF": (0.05, 0.05, 0.05),
     "WATCH_COMMAND_WAIT": 30, "WATCH_ALIVE_FRESH": 2.0, "WATCH_END_WAIT": 20,
     "SUPERVISOR_TERM_WAIT": 5, "CHILD_TERM_WAIT": 1, "FOREIGN_SETTLE": 0.6, "SEND_LIVENESS_EVERY": 0.5,
-    "WATCH_UNKNOWN_LIMIT": 4.0, "WATCH_RECONNECT_WAIT": 6.0,
+    "WATCH_UNKNOWN_LIMIT": 4.0, "WATCH_RECONNECT_WAIT": 6.0, "WATCH_RECONNECT_POLL": 0.3,
 }
 SECONDS = 3 * 3600
 # A `start` that is killed between spawning the supervisor and publishing its
@@ -148,6 +149,9 @@ class Running:
 
 class WatchTestCase(unittest.TestCase):
     def setUp(self) -> None:
+        # Some subtests start another fixture. Close the first one before
+        # replacing its PATH, directory and process lists.
+        self.doCleanups()
         # A watch that ends leaves the hosts it started running; the device's
         # cleanup ends them, after their Popen objects are gone.
         warnings.simplefilter("ignore", ResourceWarning)
@@ -162,7 +166,7 @@ class WatchTestCase(unittest.TestCase):
             self.patch(automation, name, value)
         self.launches: list = []
         self.watches: list[Running] = []
-        self.addCleanup(self.reap)
+        self.addCleanup(self.reap, self.watches, self.launches)
 
     def patch(self, target, name: str, value) -> None:
         patcher = mock.patch.object(target, name, value)
@@ -173,11 +177,15 @@ class WatchTestCase(unittest.TestCase):
         for name, value in constants.items():
             self.patch(automation, name, value)
 
-    def reap(self) -> None:
-        for watch in self.watches:
+    def reap(self, watches, launches) -> None:
+        for watch in watches:
+            watch.stop.set()
+        for watch in watches:
             watch.end()
-        for launch in self.launches:
+        for launch in launches:
             automation.end_host({"nonce": launch.nonce}, launch.process, 2)
+        self.assertFalse(any(watch.thread.is_alive() for watch in watches),
+                         "fake watch did not stop")
 
     def options(self, *command: str):
         return automation.parse([
@@ -190,6 +198,7 @@ class WatchTestCase(unittest.TestCase):
 
     def watch_options(self, *extra: str):
         return self.options("watch", "--hours", "3", "--wait", "20",
+                            "--mac-diagnostic-reports-dir", str(self.device.root / "mac-reports"),
                             *self.reports(), *extra)
 
     def run_watch(self, *extra: str) -> Running:
@@ -225,6 +234,11 @@ class WatchTestCase(unittest.TestCase):
                                  for key, value in expected.items()) else None
         return self.device.wait(held, 30, f"the watch record says {expected}")
 
+    def parked(self, watch: Running) -> dict:
+        record = self.wait_record(state=automation.NEEDS_APPROVAL)
+        self.assertTrue(watch.thread.is_alive(), self.messages)
+        return record
+
     def nonces(self) -> list[str]:
         return [item["nonce"] for item in self.device.invocations()]
 
@@ -251,6 +265,16 @@ class WatchTestCase(unittest.TestCase):
 
     def invoked(self, count: int) -> None:
         self.assertEqual(len(self.device.invocations()), count, self.messages)
+
+
+class FixtureTests(WatchTestCase):
+    def test_replacing_a_fixture_joins_its_parked_watch(self):
+        automation.ApprovalLatch(self.options("status")).set(
+            "observed", "synthetic", "synthetic.log", "approval needed")
+        watch = self.run_watch()
+        self.parked(watch)
+        self.setUp()
+        self.assertFalse(watch.thread.is_alive())
 
 
 class AdoptionTests(WatchTestCase):
@@ -495,16 +519,13 @@ class ReplacementTests(WatchTestCase):
 
 
 class FailureTests(WatchTestCase):
-    def test_the_approval_prompt_fails_the_watch_once(self) -> None:
-        # Rule: when the device asks for approval the watch ends that attempt,
-        # records it, exits non-zero and does not try again. The signal is
-        # XCTest's own line; a new watch starts nothing until a `start` served.
+    def test_the_watch_parks_after_approval_and_adopts_a_manual_start(self) -> None:
         self.tune(HEARTBEAT_STALE=3.0)
         self.device.scenarios([{"kind": "serve"}, {"kind": "approval"}])
         first = self.watch_over_host()
         watch = self.last_watch
         self.device.control(first, "die")
-        self.assertEqual(watch.join(), automation.EXIT_NEEDS_APPROVAL, self.messages)
+        self.parked(watch)
         invocations = self.device.invocations()
         self.assertEqual(len(invocations), 2)
         record = self.record()
@@ -513,11 +534,11 @@ class FailureTests(WatchTestCase):
         self.assertGreater(record["since"], 0)
         self.assertFalse(self.device.alive(invocations[1]["ppid"]))
         status = automation.watch_summary(self.options("status"))
-        self.assertFalse(status["running"])
+        self.assertTrue(status["running"])
         self.assertEqual(status["meaning"], "needs approval at the device")
         self.assertIn("observed", status["approval"])
-        # A second watch does not start a host either.
-        self.assertEqual(self.run_watch().join(), automation.EXIT_NEEDS_APPROVAL)
+        # The parked watch still holds the lock.
+        self.assertEqual(self.run_watch().join(), automation.EXIT_WATCH_LOCKED)
         self.invoked(2)
         self.assertEqual(self.record()["state"], automation.NEEDS_APPROVAL)
         # A `start` the owner approved ends the refusal. The first host's last
@@ -527,31 +548,30 @@ class FailureTests(WatchTestCase):
         self.device.scenarios([{"kind": "serve"}])
         self.assertEqual(automation.command_start(self.options(
             "start", "--hours", "1", *self.reports())), 0)
+        automation.require_command_approval(self.options("status"))
         third = self.device.invocations()[-1]
-        self.assertEqual(self.record()["state"], automation.STOPPED)
+        self.assertEqual(self.wait_record(state=automation.WATCHING)["host"], third["nonce"])
         self.assertNotIn("approval", automation.watch_summary(self.options("status")))
-        again = self.run_watch()
-        record = self.wait_record(state=automation.WATCHING)
-        self.assertEqual(record["host"], third["nonce"])
-        self.assertEqual(again.end(), 0)
+        self.assertEqual(watch.end(), 0)
 
     def test_a_cancelled_authentication_fails_the_watch_like_the_timeout(self) -> None:
         # Rule (R1/R2): the device's own failure when the owner's
         # authentication for UI automation was cancelled (by the system, here)
-        # is the approval signal too: exit 4, no retry, the latch kept.
+        # is the approval signal too: park without a retry and keep the latch.
         self.tune(HEARTBEAT_STALE=3.0)
         self.device.scenarios([{"kind": "serve"},
                                {"kind": "approval", "signal": "authentication"}])
         first = self.watch_over_host()
         watch = self.last_watch
         self.device.control(first, "die")
-        self.assertEqual(watch.join(), automation.EXIT_NEEDS_APPROVAL)
+        self.parked(watch)
         self.invoked(2)
         self.assertEqual(self.record()["state"], automation.NEEDS_APPROVAL)
         latch = automation.ApprovalLatch(self.options("status")).read()
         self.assertEqual(latch["kind"], "observed")
         self.assertIn("LocalAuthentication", latch["detail"])
-        self.assertEqual(self.run_watch().join(), automation.EXIT_NEEDS_APPROVAL)
+        self.assertEqual(watch.end(), 0)
+        self.parked(self.run_watch())
         self.invoked(2)
 
     def test_start_says_a_cancelled_authentication_was_not_approved(self) -> None:
@@ -579,14 +599,14 @@ class FailureTests(WatchTestCase):
                 first = self.watch_over_host()
                 watch = self.last_watch
                 self.device.control(first, f"relaunch-{failure}")
-                self.assertEqual(watch.join(), automation.EXIT_NEEDS_APPROVAL,
-                                 self.messages)
+                self.parked(watch)
                 self.invoked(1)
                 self.assertEqual(self.record()["state"], automation.NEEDS_APPROVAL)
                 latch = automation.ApprovalLatch(self.options("status")).read()
                 self.assertEqual(latch["kind"], kind)
                 self.assertEqual(self.record()["restarts"], 0)
-                self.assertEqual(self.run_watch().join(), automation.EXIT_NEEDS_APPROVAL)
+                self.assertEqual(watch.end(), 0)
+                self.parked(self.run_watch())
                 self.invoked(1)
 
     def test_a_relaunched_runner_that_initialized_is_replaced_at_once(self) -> None:
@@ -618,7 +638,7 @@ class FailureTests(WatchTestCase):
         first = self.watch_over_host()
         watch = self.last_watch
         self.device.control(first, "relaunch-initialized")
-        self.assertEqual(watch.join(), automation.EXIT_NEEDS_APPROVAL, self.messages)
+        self.parked(watch)
         self.invoked(2)
         self.assertEqual(self.record()["state"], automation.NEEDS_APPROVAL)
         latch = automation.ApprovalLatch(self.options("status")).read()
@@ -636,8 +656,7 @@ class FailureTests(WatchTestCase):
                 first = self.watch_over_host()
                 watch = self.last_watch
                 self.device.control(first, f"relaunch-initialized-then-{failure}")
-                self.assertEqual(watch.join(), automation.EXIT_NEEDS_APPROVAL,
-                                 self.messages)
+                self.parked(watch)
                 self.invoked(1)
                 latch = automation.ApprovalLatch(self.options("status")).read()
                 self.assertEqual(latch["kind"], "observed")
@@ -654,7 +673,7 @@ class FailureTests(WatchTestCase):
         first = self.watch_over_host()
         watch = self.last_watch
         self.device.control(first, "relaunch-restarting")
-        self.assertEqual(watch.join(), automation.EXIT_NEEDS_APPROVAL, self.messages)
+        self.parked(watch)
         self.invoked(1)
         latch = automation.ApprovalLatch(self.options("status")).read()
         self.assertEqual(latch["kind"], "possible")
@@ -687,7 +706,7 @@ class FailureTests(WatchTestCase):
         first = self.watch_over_host()
         watch = self.last_watch
         self.device.control(first, "relaunch-authentication")
-        self.assertEqual(watch.join(), automation.EXIT_NEEDS_APPROVAL, self.messages)
+        self.parked(watch)
         self.invoked(1)
         latch = automation.ApprovalLatch(self.options("status")).read()
         self.assertEqual(latch["kind"], "possible")
@@ -705,7 +724,7 @@ class FailureTests(WatchTestCase):
                          "the relaunch fails and the supervisor ends")
         self.assertIn("LocalAuthentication", host.log_path.read_text())
         watch = self.run_watch()
-        self.assertEqual(watch.join(), automation.EXIT_NEEDS_APPROVAL, self.messages)
+        self.parked(watch)
         self.invoked(1)
         latch = automation.ApprovalLatch(self.options("status")).read()
         self.assertEqual(latch["kind"], "observed")
@@ -721,12 +740,13 @@ class FailureTests(WatchTestCase):
         first = self.watch_over_host()
         watch = self.last_watch
         self.device.control(first, "die")
-        self.assertEqual(watch.join(), automation.EXIT_NEEDS_APPROVAL, self.messages)
+        self.parked(watch)
         self.invoked(2)
         latch = automation.ApprovalLatch(self.options("status")).read()
         self.assertEqual(latch["kind"], "possible")
         self.assertEqual(latch["nonce"], self.device.invocations()[1]["nonce"])
-        self.assertEqual(self.run_watch().join(), automation.EXIT_NEEDS_APPROVAL)
+        self.assertEqual(watch.end(), 0)
+        self.parked(self.run_watch())
         self.invoked(2)
 
     def test_a_runner_that_comes_up_and_never_serves_may_have_asked_for_approval(self) -> None:
@@ -738,7 +758,7 @@ class FailureTests(WatchTestCase):
         first = self.watch_over_host()
         watch = self.last_watch
         self.device.control(first, "die")
-        self.assertEqual(watch.join(), automation.EXIT_NEEDS_APPROVAL, self.messages)
+        self.parked(watch)
         self.invoked(2)
         latch = automation.ApprovalLatch(self.options("status")).read()
         self.assertEqual(latch["kind"], "possible")
@@ -949,7 +969,7 @@ class ReconnectTests(WatchTestCase):
         first = self.watch_over_host()
         watch = self.last_watch
         self.device.control(first, "die")
-        self.assertEqual(watch.join(), automation.EXIT_NEEDS_APPROVAL, self.messages)
+        self.parked(watch)
         self.invoked(2)
         latch = automation.ApprovalLatch(self.options("status")).read()
         self.assertEqual(latch["kind"], "possible")
@@ -1167,7 +1187,7 @@ class ReconnectTests(WatchTestCase):
         automation.ApprovalLatch(self.options("status")).set(
             "observed", "n" * 32, "a.log", "the approval was not given")
         self.device.unreachable(False)
-        self.assertEqual(watch.join(), automation.EXIT_NEEDS_APPROVAL, self.messages)
+        self.parked(watch)
         self.invoked(2)
 
 
@@ -2237,7 +2257,7 @@ class VerdictBoundaryTests(unittest.TestCase):
             reads.append(timeout)
         with mock.patch.object(automation, "host_state", unreadable), \
                 mock.patch.object(automation, "WATCH_RECONNECT_WAIT", 5), \
-                mock.patch.object(automation, "WATCH_PULL_EVERY", 1):
+                mock.patch.object(automation, "WATCH_RECONNECT_POLL", 1):
             began = self.clock.monotonic()
             self.assertEqual(self.watch.await_device("lost"), "timeout")
         waited = self.clock.monotonic() - began
@@ -2376,7 +2396,7 @@ class VerdictBoundaryTests(unittest.TestCase):
         # Rule (R6): the first scan finds a runner that said nothing and
         # latches "possible"; the test's start line arrives while the launch is
         # ended. What was latched stands (the record blocks the next watch), so
-        # the watch ends as it does for any latched risk: needs-approval, exit 4.
+        # the replacement returns the approval signal and the watch parks.
         code, record = self.overdue("during")
         self.assertEqual(code, automation.EXIT_NEEDS_APPROVAL)
         self.assertEqual(record["state"], automation.NEEDS_APPROVAL)
@@ -2648,12 +2668,11 @@ class VerdictBoundaryTests(unittest.TestCase):
         self.assertEqual(reads, [10, 11, 12])
 
     def watch_over_a_copy_that_spans_a_sleep(self, beats_after):
-        """A watch (with an approval recorded) whose first copy of the heartbeat
+        """A watch whose first copy of the heartbeat
         (beat 10) is begun before the Mac sleeps and returns after it; the
         later copies show `beats_after`, one each, the last repeating. It is
         stopped after its reads. The reads made."""
         watch = self.watch
-        watch.latch.set("possible", "old", self.log, "an outstanding approval")
         reads = []
 
         def read(*args, **kwargs):
@@ -2678,11 +2697,10 @@ class VerdictBoundaryTests(unittest.TestCase):
         # what the host wrote before; the host wrote its last beat, 11, during
         # the sleep and died. The copy is thrown away, the next read is the
         # first one, and the frozen beat 11 after it is no progress: the host is
-        # not adopted, nothing is published, and the approval record stays.
+        # not adopted and no heartbeat progress is recorded.
         self.watch_over_a_copy_that_spans_a_sleep([11])
         self.assertNotIn("alive_at", self.watch.record.data)
         self.assertFalse(self.watch.adopted)
-        self.assertIsNotNone(self.watch.latch.read())
 
     def test_a_host_that_beats_on_after_a_copy_that_spanned_a_sleep_is_adopted(self) -> None:
         self.watch_over_a_copy_that_spans_a_sleep([11, 12])
@@ -2732,11 +2750,10 @@ class VerdictBoundaryTests(unittest.TestCase):
         self.assertIn("alive_at", self.watch.record.data)
 
     def following(self, gap):
-        """A watch that follows host A (it has an approval recorded) while host
+        """A watch that follows host A while host
         B's beats are read: A1, B10, then `gap`, then B11. The watch is stopped
         after the reads. Whether it adopted B, and published progress."""
         watch = self.watch
-        watch.latch.set("possible", "recorded", self.log, "unresolved")
         states = [dict(self.state, nonce="A", time=1),
                   dict(self.state, nonce="B", time=10)]
         if gap == "copy failed":
@@ -2761,17 +2778,15 @@ class VerdictBoundaryTests(unittest.TestCase):
         # Rule (R1): the host another start made is followed once its beat
         # advances between two reads with no gap between them. A read that
         # failed or a sleep in between starts that count again: nothing is
-        # adopted, no progress is published, and the approval record stays.
+        # adopted and no heartbeat progress is recorded.
         for gap in ("copy failed", "sleep"):
             with self.subTest(gap):
                 watch = self.following(gap)
                 self.assertNotEqual(watch.record.data.get("host"), "B")
                 self.assertNotIn("alive_at", watch.record.data)
-                self.assertIsNotNone(watch.latch.read())
 
     def test_another_hosts_beat_that_advances_with_no_gap_is_followed(self) -> None:
         watch = self.watch
-        watch.latch.set("possible", "recorded", self.log, "unresolved")
         states = [dict(self.state, nonce="A", time=1),
                   dict(self.state, nonce="B", time=10),
                   dict(self.state, nonce="B", time=11)]
@@ -2780,7 +2795,6 @@ class VerdictBoundaryTests(unittest.TestCase):
                                lambda *args, **kwargs: states.pop(0)):
             watch.run()
         self.assertEqual(watch.record.data.get("host"), "B")
-        self.assertIsNone(watch.latch.read())
 
     def test_an_unreadable_recheck_under_the_lock_is_a_gap_in_what_was_seen(self) -> None:
         # Rule (R1): the verdict was dropped because the heartbeat could not be
@@ -2929,25 +2943,255 @@ class VerdictBoundaryTests(unittest.TestCase):
                          (automation.EXIT_WATCH_GAVE_UP, 1, 1))
 
     def test_an_approval_failure_in_the_last_launch_is_latched_without_a_heartbeat(self) -> None:
-        # Rule (R1, the reviewer's final probe): the last launch's own log says
-        # the device asked and nobody answered. The watch records that whether
-        # or not it can read a heartbeat; it starts nothing, and ends with the
-        # cannot-observe status naming the recorded approval.
         with self.log.open("a") as stream:
             stream.write("Failed to initialize for UI testing: Error Domain="
                          'com.apple.LocalAuthentication Code=-2 "localized"\n')
         watch = automation.Watch(self.options, clock=self.clock)
+        deadline = self.clock.monotonic() + 2 * automation.WATCH_UNKNOWN_LIMIT
+
+        def stop_after_blind_limit(clock):
+            if clock.monotonic() >= deadline:
+                self.assertEqual(watch.record.data["state"], automation.NEEDS_APPROVAL)
+                watch.stop.set()
+
+        self.clock.hooks.append(stop_after_blind_limit)
         with mock.patch.object(automation, "host_state", return_value=None), \
                 mock.patch.object(automation, "end_host") as end, \
                 mock.patch.object(automation, "launch_host") as launch:
-            self.assertEqual(watch.run(), automation.EXIT_WATCH_CANNOT_OBSERVE)
+            self.assertEqual(watch.run(), 0)
+        self.assertGreaterEqual(self.clock.monotonic(), deadline)
         latch = watch.latch.read()
         self.assertIsNotNone(latch, "the approval failure was not recorded")
         self.assertEqual(latch["kind"], "observed")
         self.assertEqual(latch["nonce"], "same-launch")
-        self.assertIn("approval", watch.record.data.get("detail", ""))
         end.assert_not_called()
         launch.assert_not_called()
+
+    def test_parked_device_reads_are_spaced_and_the_assertion_is_released(self):
+        self.watch.latch.set("observed", "earlier", self.log, "prompt")
+        reads = []
+        awake = mock.Mock()
+        self.watch.set_awake = awake
+        limit = self.clock.monotonic() + 65
+        self.clock.hooks.append(lambda clock: self.watch.stop.set()
+                                if clock.monotonic() >= limit else None)
+
+        def read(*args, **kwargs):
+            reads.append(self.clock.monotonic())
+            return None
+
+        with (mock.patch.object(automation, "host_state", side_effect=read),
+              mock.patch.object(automation, "launch_host") as launch):
+            self.assertEqual(self.watch.run(), 0)
+        self.assertEqual(len(reads), 3)
+        self.assertEqual([b - a for a, b in zip(reads, reads[1:])], [30, 30])
+        awake.assert_called_once_with(False)
+        launch.assert_not_called()
+
+    def test_handover_of_a_host_that_already_finished_recovers_after_watch_restart(self):
+        self.watch.latch.set("observed", "earlier", self.log, "previous prompt")
+        self.record.update(start_latch=self.watch.latch.read(),
+                           handover=dict(self.state), start_watched=True)
+        self.state.update(finished=True)
+        watch = automation.Watch(self.options, clock=self.clock)
+        limit = self.clock.monotonic() + 60
+        self.clock.hooks.append(lambda clock: watch.stop.set()
+                                if clock.monotonic() >= limit else None)
+        with (mock.patch.object(watch, "end_all", return_value=automation.ENDED),
+              mock.patch.object(watch, "start_attempt",
+                                return_value=automation.EXIT_WATCH_GAVE_UP) as replacement):
+            self.assertEqual(watch.run(), automation.EXIT_WATCH_GAVE_UP)
+        replacement.assert_called_once()
+        self.assertEqual(watch.record.data["adopted_start"], self.record["nonce"])
+        self.assertEqual(watch.record.data["last_end_host"], self.record["nonce"])
+        self.assertIsNone(watch.latch.read())
+
+    def adopted_start_with_later_approval_timeout(self, readable):
+        self.record.update(start_latch=None, handover=dict(self.state), start_watched=True)
+        self.watch.record.update(state=automation.STOPPED, host=self.record["nonce"],
+                                 adopted_start=self.record["nonce"], alive_at=self.clock.time())
+        with self.log.open("a") as stream:
+            stream.write(PROMPT + "\n")
+        # The first sample differs from the old receipt, but stays frozen.
+        self.state["time"] += 1
+        watch = automation.Watch(self.options, clock=self.clock)
+        with mock.patch.object(automation, "WATCH_UNKNOWN_LIMIT", 65):
+            limit = self.clock.monotonic() + (automation.WATCH_POLL if readable else 95)
+            self.clock.hooks.append(lambda clock: watch.stop.set()
+                                    if clock.monotonic() >= limit else None)
+            with (mock.patch.object(automation, "host_state",
+                                    return_value=self.state if readable else None),
+                  mock.patch.object(automation, "launch_host") as launch):
+                code = watch.run()
+            launch.assert_not_called()
+        return watch, code
+
+    def test_restart_preserves_later_approval_timeout_with_unreadable_device(self):
+        watch, code = self.adopted_start_with_later_approval_timeout(False)
+        self.assertEqual(code, automation.EXIT_WATCH_CANNOT_OBSERVE)
+        self.assertIsNotNone(watch.latch.read(), "restart lost the approval timeout")
+        self.assertEqual(watch.latch.read()["nonce"], self.record["nonce"])
+        self.assertIn(automation.APPROVAL_TIMEOUT_LINE, watch.latch.read()["detail"])
+
+    def test_restart_never_marks_frozen_heartbeat_as_approval_progress(self):
+        watch, code = self.adopted_start_with_later_approval_timeout(True)
+        self.assertEqual(code, 0)
+        self.assertNotIn("alive_at", watch.record.data)
+        with self.assertRaises(automation.ApprovalRequired):
+            automation.require_command_approval(self.options)
+
+    def test_outstanding_receipt_needs_two_current_heartbeat_samples_after_restart(self):
+        self.watch.latch.set("observed", "previous", self.log, "prompt")
+        self.record.update(start_latch=self.watch.latch.read(), handover=dict(self.state),
+                           start_watched=True)
+        watch = automation.Watch(self.options, clock=self.clock)
+        checks = []
+
+        def read(*args, **kwargs):
+            if len(checks) < 2:
+                self.assertEqual(watch.record.data["adopted_start"], self.record["nonce"])
+                self.assertNotIn("alive_at", watch.record.data)
+                with self.assertRaises(automation.ApprovalRequired):
+                    automation.require_command_approval(self.options)
+            checks.append(1)
+            return dict(self.state, time=self.state["time"] + len(checks))
+
+        limit = self.clock.monotonic() + 10
+        self.clock.hooks.append(lambda clock: watch.stop.set()
+                                if watch.record.data.get("alive_at") or
+                                clock.monotonic() >= limit else None)
+        with mock.patch.object(automation, "host_state", side_effect=read):
+            self.assertEqual(watch.run(), 0)
+        self.assertEqual(len(checks), 2)
+        self.assertIsNotNone(watch.record.data.get("alive_at"))
+        automation.require_command_approval(self.options)
+
+    def starter_disagrees_with_watch(self, starter_reads):
+        self.watch.latch.set("possible", "earlier", self.log, "previous prompt")
+        self.record.update(start_latch=self.watch.latch.read(), start_watched=True)
+        self.watch.record.update(state=automation.NEEDS_APPROVAL)
+        self.state["time"] = self.clock.time() - 60
+        supervisor = mock.Mock()
+        supervisor.poll.return_value = None
+        launch = automation.Launch(supervisor, self.log, self.record["nonce"])
+        messages = []
+
+        def sleep(seconds):
+            self.clock.advance(seconds)
+            with mock.patch.object(automation, "host_state", return_value=self.state):
+                self.watch.parked_turn()
+
+        self.options.wait = 1
+        with (mock.patch.object(automation, "launch_conflict", return_value=None),
+              mock.patch.object(automation, "launch_host", return_value=launch),
+              mock.patch.object(automation, "end_host") as end,
+              mock.patch.object(automation, "host_state", return_value=starter_reads),
+              mock.patch.object(automation, "log", side_effect=messages.append),
+              mock.patch.object(automation.time, "time", self.clock.time),
+              mock.patch.object(automation.time, "monotonic", self.clock.monotonic),
+              mock.patch.object(automation.time, "sleep", sleep)):
+            self.assertEqual(automation.command_start(self.options), automation.EXIT_NO_HOST)
+        self.assertEqual(self.watch.record.data["adopted_start"], launch.nonce)
+        end.assert_not_called()
+        self.assertTrue(any("the watch has the host" in message for message in messages))
+
+    def test_starter_timeout_preserves_adopted_host_with_device_clock_behind(self):
+        self.starter_disagrees_with_watch(self.state)
+
+    def test_starter_timeout_preserves_adopted_host_when_only_watch_reads_succeed(self):
+        self.starter_disagrees_with_watch(None)
+
+    def test_adoption_bound_covers_parked_sampling_and_the_launch_lock(self):
+        began = self.clock.monotonic()
+        watch_delay = automation.WATCH_PARKED_PULL + automation.WATCH_READ_WAIT
+        self.record.update(start_latch=None, start_watched=True)
+
+        def sleep(seconds):
+            self.clock.advance(seconds)
+            if self.clock.monotonic() - began >= watch_delay:
+                self.watch.record.update(state=automation.WATCHING, host=self.record["nonce"],
+                                         adopted_start=self.record["nonce"])
+
+        with (mock.patch.object(automation.time, "monotonic", self.clock.monotonic),
+              mock.patch.object(automation.time, "sleep", sleep)):
+            self.assertEqual(automation.complete_manual_start(self.options, self.state), 0)
+        self.assertGreaterEqual(automation.WATCH_ADOPTION_WAIT,
+                                watch_delay + automation.LAUNCH_LOCK_WAIT)
+
+    def test_slow_starter_preserves_a_newer_latch_for_the_same_nonce(self):
+        self.watch.latch.set("observed", "earlier", self.log, "previous prompt")
+        original = self.watch.latch.read()
+        self.record.update(start_latch=original, start_watched=True)
+        self.watch.latch.set("possible", self.record["nonce"], self.log, "later prompt")
+        later = self.watch.latch.read()
+        self.assertEqual(automation.complete_manual_start(self.options, self.state),
+                         automation.EXIT_NO_HOST)
+        self.assertEqual(self.watch.latch.read(), later)
+        self.assertFalse((automation.state_path(self.options) / "host.json").exists())
+        self.assertFalse(self.watch.take_handover(self.state))
+        self.assertEqual(self.watch.latch.read(), later)
+
+    def test_manual_start_times_out_without_the_matching_watch_acknowledgment(self):
+        self.watch.latch.set("observed", "earlier", self.log, "previous prompt")
+        original = self.watch.latch.read()
+        self.record.update(start_latch=original, start_watched=True)
+        self.watch.record.update(state=automation.WATCHING, adopted_start="another",
+                                 host="another")
+        began = self.clock.monotonic()
+        with (mock.patch.object(automation, "WATCH_ADOPTION_WAIT", 1),
+              mock.patch.object(automation.time, "monotonic", self.clock.monotonic),
+              mock.patch.object(automation.time, "sleep", self.clock.sleep),
+              mock.patch.object(automation, "end_host") as end):
+            self.assertEqual(automation.complete_manual_start(self.options, self.state),
+                             automation.EXIT_NO_HOST)
+        self.assertAlmostEqual(self.clock.monotonic() - began, 1)
+        receipt = automation.read_json(automation.state_path(self.options) / "host.json")
+        self.assertEqual(receipt["handover"], self.state)
+        self.assertEqual(self.watch.latch.read(), original)
+        end.assert_not_called()
+
+    def test_parked_watch_recovers_a_finished_manual_host_without_the_starter(self):
+        self.watch.latch.set("possible", "earlier", self.log, "previous prompt")
+        original = self.watch.latch.read()
+        self.watch.record.update(state=automation.NEEDS_APPROVAL)
+        self.watch.observer = automation.HostObserver(
+            self.options, "earlier", dict(self.state, nonce="earlier"),
+            clock=self.clock)
+        # Another host's beat must leave this latch intact.
+        self.clock.advance(30)
+        self.watch.parked_turn()
+        self.assertEqual(self.watch.latch.read(), original)
+        self.assertFalse(self.watch.adopted)
+        self.record.update(start_latch=original, start_watched=True)
+        self.state.update(finished=True)
+        self.clock.advance(30)
+        self.watch.parked_turn()
+        self.assertEqual(self.watch.record.data["adopted_start"], self.record["nonce"])
+        self.assertIsNone(self.watch.latch.read())
+        self.assertTrue(self.watch.observer.state["finished"])
+
+    def test_latest_replacement_remains_visible_after_a_backward_clock_step(self):
+        self.watch.observer.verdict["reason"] = self.reason
+        process = mock.Mock()
+        for nonce, outcome, expected, restarts in (
+                ("first", ("served", self.watch.observer), "serving", 1),
+                ("second", ("approval", "prompt"), "waiting for approval", 1),
+                ("third", ("failed", "could not start the runner"), "failed", 1)):
+            with self.subTest(outcome=expected):
+                self.watch.observer.verdict["reason"] = self.reason
+                self.clock.advance(1)
+                if nonce == "second":
+                    self.clock.suspend(-10)
+                with (mock.patch.object(self.watch, "transition",
+                                        return_value=automation.Launch(process, self.log, nonce)),
+                      mock.patch.object(self.watch, "await_launch", return_value=outcome),
+                      mock.patch.object(automation, "watcher_pid", return_value=None),
+                      mock.patch.object(automation, "starting_watches", return_value=[])):
+                    self.watch.replace(self.reason)
+                    last = automation.watch_summary(self.options)["last_replacement"]
+                self.assertEqual(last, {"time": self.clock.time(), "reason": self.reason,
+                                        "outcome": expected})
+                self.assertEqual(self.watch.restarts, restarts)
 
 
 class OverrunClock(FastClock):
@@ -3138,6 +3382,65 @@ class ObserverTests(unittest.TestCase):
             return self.other
         return self.state()
 
+    def test_idle_heartbeat_interval_leaves_the_fast_observation_path_unchanged(self):
+        self.assertEqual(automation.WATCH_IDLE_HEARTBEAT_INTERVAL, 5)
+        self.observer.options = automation.parse([
+            "--device", self.UDID, "--state-dir", self.scratch.name, "watch",
+            "--idle-heartbeat-interval", "11"])
+        self.clock.advance(5)
+        self.observer.check()
+        self.assertEqual(self.reads, 0)
+        self.clock.advance(6)
+        self.observer.check()
+        self.assertEqual(self.reads, 1)
+        self.gone = True
+        self.clock.advance(automation.WATCH_POLL)
+        self.observer.check()
+        self.assertEqual(self.reads, 2)
+
+    def test_idle_setting_recovers_unreadable_pulls_and_honors_command_demand(self):
+        self.options.idle_heartbeat_interval = 15
+        self.readable = False
+        self.clock.advance(15)
+        self.observer.check()
+        self.assertEqual(self.reads, 1)
+        self.readable = True
+        for _ in range(2):
+            self.device_clock += 5
+            self.clock.advance(5)
+            self.observer.check()
+        self.assertEqual(self.reads, 3)
+        self.assertEqual(self.observer.blind_for(), 0)
+        record = automation.WatchRecord(self.options, self.clock)
+        record.update(state=automation.WATCHING, alive_at=self.clock.time() - 16,
+                      turn_at=self.clock.time())
+        self.clock.hooks.append(lambda _: self.observer.check())
+        self.device_clock += 5
+        self.observer.on_progress = lambda: record.update(alive_at=self.clock.time())
+        began = self.clock.monotonic()
+        with mock.patch.object(automation, "watcher_pid", return_value=123):
+            automation.wait_for_replacement(self.options, self.clock)
+        self.assertEqual(self.clock.monotonic() - began, 5)
+        self.assertEqual(self.reads, 4)
+
+    def test_idle_setting_preserves_the_silent_heartbeat_sampling_cadence(self):
+        self.options.idle_heartbeat_interval = 15
+        self.clock.advance(15)
+        self.assertIsNone(self.observer.check())
+        for _ in range(4):
+            self.clock.advance(5)
+            reason = self.observer.check()
+        self.assertIsNotNone(reason)
+        self.assertEqual(self.reads, 5)
+
+    def test_idle_setting_rejects_values_above_fifteen(self):
+        with contextlib.redirect_stderr(io.StringIO()) as error:
+            with self.assertRaises(SystemExit) as exit_code:
+                automation.parse(["--device", self.UDID, "watch",
+                                  "--idle-heartbeat-interval", "16"])
+        self.assertEqual(exit_code.exception.code, 2)
+        self.assertIn("between 1 and 15", error.getvalue())
+
     def run_for(self, seconds: float, step: float = 2.0):
         """Runs the watch's loop for `seconds` of the clock; the first verdict
         and when it came, or (None, seconds)."""
@@ -3162,7 +3465,7 @@ class ObserverTests(unittest.TestCase):
         self.assertIn("has not advanced", reason)
         self.assertGreaterEqual(after, automation.HEARTBEAT_STALE - 2)
         self.assertLessEqual(after, automation.HEARTBEAT_STALE
-                             + 2 * (automation.WATCH_PULL_EVERY + 2))
+                             + 2 * (automation.WATCH_IDLE_HEARTBEAT_INTERVAL + 2))
 
     def test_a_host_whose_supervisor_ended_is_dead_after_a_few_seconds(self) -> None:
         self.run_for(30)
@@ -3335,7 +3638,7 @@ class ObserverTests(unittest.TestCase):
         self.observer.pull()
         self.clock.advance(100)
         self.assertIsNone(self.observer.check())      # the second read
-        self.clock.advance(automation.WATCH_PULL_EVERY)
+        self.clock.advance(automation.WATCH_IDLE_HEARTBEAT_INTERVAL)
         self.assertIn("has not advanced", self.observer.check())   # the third
 
     def test_a_read_that_fails_starts_the_count_again(self) -> None:
@@ -3355,7 +3658,7 @@ class ObserverTests(unittest.TestCase):
         # The read that worked after the failure and this one are two reads, not
         # three (the ones before the failure do not count).
         self.assertIsNone(self.observer.check())
-        self.clock.advance(automation.WATCH_PULL_EVERY)
+        self.clock.advance(automation.WATCH_IDLE_HEARTBEAT_INTERVAL)
         self.assertIn("has not advanced", self.observer.check())
 
     def test_a_watch_that_has_just_started_reasons_like_one_that_has_run_a_day(self) -> None:
@@ -3389,11 +3692,11 @@ class ObserverTests(unittest.TestCase):
         # hung command runs under its own sender's deadline, which is gone.
         self.run_for(10)
         self.command = self.device_clock - 2500
-        self.clock.advance(automation.WATCH_PULL_EVERY)
+        self.clock.advance(automation.WATCH_IDLE_HEARTBEAT_INTERVAL)
         with automation.Inflight(self.options, "unrelated-long", 4000):
             self.assertIn("hung", self.observer.check())
         # The sender of the command the heartbeat names does extend it.
-        self.clock.advance(automation.WATCH_PULL_EVERY)
+        self.clock.advance(automation.WATCH_IDLE_HEARTBEAT_INTERVAL)
         with automation.Inflight(self.options, "wait", 4000):
             self.assertIsNone(self.observer.check())
 
@@ -3496,7 +3799,7 @@ class SettleTests(WatchTestCase):
         self.device.wait(lambda: launch.process.poll() is not None, 30,
                          "the supervisor ended")
         watch = self.run_watch()
-        self.assertEqual(watch.join(), automation.EXIT_NEEDS_APPROVAL, self.messages)
+        self.parked(watch)
         self.invoked(2)
         latch = automation.ApprovalLatch(self.options("status")).read()
         self.assertEqual(latch["kind"], "observed")
@@ -3513,7 +3816,7 @@ class SettleTests(WatchTestCase):
         self.device.wait(lambda: launch.process.poll() is not None, 10,
                          "the supervisor ended")
         watch = self.run_watch()
-        self.assertEqual(watch.join(), automation.EXIT_NEEDS_APPROVAL, self.messages)
+        self.parked(watch)
         self.invoked(2)
         latch = automation.ApprovalLatch(self.options("status")).read()
         self.assertEqual(latch["kind"], "possible")
@@ -3587,7 +3890,8 @@ class ApprovalLatchTests(WatchTestCase):
         first = self.watch_over_host()
         watch = self.last_watch
         self.device.control(first, "die")
-        self.assertEqual(watch.join(), automation.EXIT_NEEDS_APPROVAL, self.messages)
+        self.parked(watch)
+        self.assertEqual(watch.end(), 0)
         self.invoked(2)
         # The host's own log, which a later watch could read the refusal from
         # again, is no longer what the record points at: only the latch is left.
@@ -3604,7 +3908,7 @@ class ApprovalLatchTests(WatchTestCase):
         self.assertEqual(again.join(), 0)
         self.assertEqual(self.record()["state"], automation.STOPPED)
         third = self.run_watch()
-        self.assertEqual(third.join(), automation.EXIT_NEEDS_APPROVAL)
+        self.parked(third)
         self.invoked(2)
 
     def test_the_refusal_survives_a_watch_that_fails(self) -> None:
@@ -3615,7 +3919,7 @@ class ApprovalLatchTests(WatchTestCase):
             self.assertEqual(self.run_watch().join(),
                              automation.EXIT_FAILED)
         self.assertEqual(self.record()["state"], automation.WATCH_ERROR)
-        self.assertEqual(self.run_watch().join(), automation.EXIT_NEEDS_APPROVAL)
+        self.parked(self.run_watch())
         self.invoked(2)
 
     def test_the_refusal_survives_a_watch_that_was_killed(self) -> None:
@@ -3623,7 +3927,7 @@ class ApprovalLatchTests(WatchTestCase):
         self.fail_for_approval()
         automation.WatchRecord(self.options("status")).update(
             state=automation.STARTING, detail="")
-        self.assertEqual(self.run_watch().join(), automation.EXIT_NEEDS_APPROVAL)
+        self.parked(self.run_watch())
         self.invoked(2)
 
     def test_only_a_host_that_serves_clears_it(self) -> None:
@@ -4142,6 +4446,7 @@ class CountingTests(WatchTestCase):
         self.assertEqual(record["host"], host.nonce)
         self.assertEqual(record["restarts"], 1)
         self.assertEqual(len(record["restart_times"]), 1)
+        self.assertEqual(record["last_replacement"]["time"], record["restart_times"][0])
         self.assertIsNone(record["pending"])
         self.device.control(host.nonce, "die")
         self.assertEqual(watch.join(), automation.EXIT_WATCH_GAVE_UP)
@@ -4412,8 +4717,7 @@ class KeepAwakeTests(WatchTestCase):
         self.assertFalse(self.device.alive(call["pid"]))
 
     def test_the_assertion_ends_with_the_watch_however_it_ends(self) -> None:
-        # Rule: every exit path of the watch releases it before the watch
-        # returns: stopped, needs-approval, cannot-observe and an error.
+        # Both park and exit release the assertion.
         def stopped():
             self.watch_over_host()
             self.assertEqual(self.last_watch.end(), 0)
@@ -4422,8 +4726,9 @@ class KeepAwakeTests(WatchTestCase):
             self.device.scenarios([{"kind": "serve"}])
             first = self.watch_over_host()
             self.device.control(first, "relaunch-quiet")
-            self.assertEqual(self.last_watch.join(), automation.EXIT_NEEDS_APPROVAL,
-                             self.messages)
+            self.parked(self.last_watch)
+            self.assertFalse(self.device.alive(self.held()["pid"]))
+            self.assertEqual(self.last_watch.end(), 0)
 
         def cannot_observe():
             self.assertEqual(self.run_watch().join(),
@@ -4475,7 +4780,7 @@ class LostConnectionTests(WatchTestCase):
         # Rule: the host is replaced at once, with no latch and no word of an
         # approval: only one runner ever came up. Without the supervisor's
         # rule the fake xcodebuild starts a second runner 6 s later, which is
-        # an unconfirmed relaunch and ends the watch with needs-approval.
+        # an unconfirmed relaunch and parks the watch in needs-approval.
         self.device.scenarios([{"kind": "serve"}, {"kind": "serve"}])
         host = self.start_host(hours=3)
         watch = self.run_watch()
@@ -4540,7 +4845,8 @@ class EndEvidenceTests(unittest.TestCase):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
         self.options = automation.parse(["--state-dir", scratch.name, "--device",
-                                         "00000000-0000000000000000", "watch"])
+                                         "00000000-0000000000000000", "watch",
+                                         "--mac-diagnostic-reports-dir", scratch.name])
         self.directory = automation.state_dir(self.options)
         self.clock = ManualClock()
         self.heartbeat = {"nonce": "synthetic-host", "thermal": 2,
@@ -4644,6 +4950,60 @@ class EndEvidenceTests(unittest.TestCase):
         self.assertEqual(end["signal"], "SIGKILL")
         self.assertEqual(end["classification"], "device connection lost")
 
+    def test_unrepresentable_report_time_keeps_generic_end_and_replacement(self):
+        report = self.options.mac_diagnostic_reports_dir / "CoreDeviceService-invalid.ips"
+        report.write_text('{"app_name":"CoreDeviceService"}\n{\n'
+                          '"captureTime":"0001-01-01 00:00:00 +0900",\n')
+        block = ("2030-01-02 12:00:04.100 xcodebuild[555:666] IDELaunchReport: "
+                 "Launch session: Finished with error: remote process unavailable\n"
+                 "Domain: com.apple.dt.CoreDeviceError\nCode: 3\n")
+        watch, bundle = self.fixture("Restarting after unexpected exit\nExecuted 0 tests\n",
+                                     extra=block)
+        code, end, _ = self.replace(watch, bundle)
+        self.assertEqual(code, 0)
+        self.assertEqual(end["classification"], "device connection lost")
+
+    def test_core_device_crash_is_correlated_by_capture_time_and_shown_in_status(self):
+        error_at = datetime.datetime(2030, 1, 2, 0, 0, 4, 123456).astimezone()
+        directory = self.options.mac_diagnostic_reports_dir
+        offset_zone = datetime.timezone(datetime.timedelta(hours=-8))
+        block = ("2030-01-02 00:00:04.123456 xcodebuild[555:666] IDELaunchReport: "
+                 "Launch session: Finished with error: remote process unavailable\n"
+                 "Domain: com.apple.dt.CoreDeviceError\nCode: 3\n")
+        cases = (
+            ("nearest despite filename order", (-40, -9, -17), -9),
+            ("prefer a preceding capture", (-59, 1), -59),
+            ("before inclusive", (-60,), -60),
+            ("after inclusive", (5,), 5),
+            ("too early", (-60.000001,), None),
+            ("too late", (5.000001,), None),
+        )
+        with (mock.patch.object(automation, "watcher_pid", return_value=None),
+              mock.patch.object(automation, "starting_watches", return_value=[])):
+            for name, offsets, matched in cases:
+                with self.subTest(name):
+                    for path in directory.glob("CoreDeviceService-*.ips"):
+                        path.unlink()
+                    for index, offset in enumerate(offsets):
+                        capture = (error_at + datetime.timedelta(seconds=offset)).astimezone(
+                            offset_zone).strftime("%Y-%m-%d %H:%M:%S.%f %z")
+                        (directory / f"CoreDeviceService-{index}.ips").write_text(
+                            '{"app_name":"CoreDeviceService","timestamp":'
+                            '"2000-01-01 00:00:00"}\n'
+                            '{\n  "captureTime" : ' + json.dumps(capture) + ',\n'
+                            '  "threads" : [')
+                    watch, bundle = self.fixture(self.TIMEOUT, extra=block)
+                    watch.record.update(last_end=None, last_end_host=None)
+                    _, end, _ = self.replace(watch, bundle)
+                    self.assertEqual(automation.watch_summary(self.options)["last_end"], end)
+                    if matched is None:
+                        self.assertEqual(end["classification"], "device connection lost")
+                        self.assertNotIn("core_device_crash_at", end)
+                    else:
+                        self.assertEqual(end["classification"], "Mac CoreDeviceService crashed")
+                        self.assertEqual(end["core_device_crash_at"],
+                                         (error_at + datetime.timedelta(seconds=matched)).timestamp())
+
     def test_kill_without_approval_failure_is_unclassified(self):
         watch, bundle = self.fixture("Restarting after unexpected exit\nExecuted 0 tests\n")
         code, end, _ = self.replace(watch, bundle)
@@ -4722,16 +5082,52 @@ class EndEvidenceTests(unittest.TestCase):
 
     def test_watch_started_after_the_death_records_the_host_despite_the_latch(self):
         watch, bundle = self.fixture(self.TIMEOUT)
+        self.clock.hooks.append(
+            lambda _: watch.stop.set() if watch.record.data.get("last_end") else None)
         with (mock.patch.object(automation, "recorded_supervisor", return_value=None),
               mock.patch.object(automation, "recent_reexecs", return_value=[]),
               mock.patch.object(watch, "end_all") as end_all,
               mock.patch.object(automation.subprocess, "run",
                                 side_effect=self.summary(bundle))):
-            self.assertEqual(watch.run(), automation.EXIT_NEEDS_APPROVAL)
+            self.assertEqual(watch.run(), 0)
             end_all.assert_not_called()
         self.assertEqual(watch.record.data["last_end"]["classification"], self.KILLED)
         self.assertEqual(watch.record.data["last_end"]["heartbeat_time"],
                          self.heartbeat["time"])
+
+    def test_parked_restart_replaces_older_end_evidence_and_enriches_locally(self):
+        watch, bundle = self.fixture(self.TIMEOUT, exited=False)
+        watch.record.update(last_end_host="earlier", last_end={"reason": "earlier end"})
+        observed_basic = []
+
+        def finish_log(_clock):
+            last = watch.record.data["last_end"]
+            if watch.record.data["last_end_host"] != self.heartbeat["nonce"]:
+                return
+            if "signal" in last:
+                watch.stop.set()
+            elif not observed_basic:
+                observed_basic.append(dict(last))
+                with Path(watch.observer.scan.path).open("a") as stream:
+                    stream.write(self.EXIT)
+
+        deadline = self.clock.monotonic() + 95
+        self.clock.hooks.extend((finish_log, lambda clock: watch.stop.set()
+                                 if clock.monotonic() >= deadline else None))
+        with (mock.patch.object(automation, "recorded_supervisor", return_value=None),
+              mock.patch.object(automation.subprocess, "run",
+                                side_effect=self.summary(bundle)),
+              mock.patch.object(automation, "host_state", return_value=self.heartbeat) as read,
+              mock.patch.object(watch, "end_all") as end,
+              mock.patch.object(watch, "start_attempt") as start):
+            self.assertEqual(watch.run(), 0)
+        self.assertEqual(len(observed_basic), 1)
+        self.assertEqual(observed_basic[0]["heartbeat_time"], self.heartbeat["time"])
+        self.assertEqual(watch.record.data["last_end"]["classification"], self.KILLED)
+        self.assertEqual(watch.record.data["last_end"]["time"], observed_basic[0]["time"])
+        self.assertEqual(read.call_count, 3)
+        end.assert_not_called()
+        start.assert_not_called()
 
     def test_recovery_during_relaunch_wait_invalidates_the_provisional_end(self):
         watch, bundle = self.fixture("", exited=False)
@@ -4783,7 +5179,7 @@ class EndEvidenceTests(unittest.TestCase):
         with (mock.patch.object(automation, "recorded_supervisor", return_value=None),
               mock.patch.object(automation, "host_state") as read):
             for beat in (10001, 10002, 10003):
-                self.clock.advance(automation.WATCH_PULL_EVERY)
+                self.clock.advance(automation.WATCH_IDLE_HEARTBEAT_INTERVAL)
                 read.return_value = dict(self.heartbeat, time=beat, thermal=3)
                 self.assertIsNone(observer.check())
                 if beat == 10001:
@@ -4834,8 +5230,7 @@ class RecordTests(WatchTestCase):
                 self.device.scenarios([{"kind": "serve"}])
                 first = self.watch_over_host()
                 self.device.control(first, f"relaunch-{failure}")
-                self.assertEqual(self.last_watch.join(),
-                                 automation.EXIT_NEEDS_APPROVAL, self.messages)
+                self.parked(self.last_watch)
                 detail = self.record()["detail"]
                 latch = automation.ApprovalLatch(self.options("status")).read()
                 for text in expected:
@@ -4844,8 +5239,8 @@ class RecordTests(WatchTestCase):
                 self.assert_ended_for(detail)
                 summary = automation.watch_summary(self.options("status"))
                 self.assertEqual(summary["detail"], detail)
-                self.assertEqual(self.run_watch().join(),
-                                 automation.EXIT_NEEDS_APPROVAL)
+                self.assertEqual(self.last_watch.end(), 0)
+                self.parked(self.run_watch())
                 self.assertIn(expected[0], self.record()["detail"])
 
     GENERIC = "the host that ended: its heartbeat stopped"
@@ -4881,8 +5276,7 @@ class RecordTests(WatchTestCase):
                 self.device.scenarios([dict(kind="serve", **scenario)])
                 first = self.watch_over_host()
                 self.device.control(first, "relaunch-quiet")
-                self.assertEqual(self.last_watch.join(),
-                                 automation.EXIT_NEEDS_APPROVAL, self.messages)
+                self.parked(self.last_watch)
                 reason = self.assert_ended_for(self.record()["detail"])
                 self.assertTrue(reason.startswith(stem), reason)
                 latch = automation.ApprovalLatch(self.options("status")).read()
@@ -4894,8 +5288,7 @@ class RecordTests(WatchTestCase):
         self.device.scenarios([{"kind": "serve"}, {"kind": "up-silent"}])
         first = self.watch_over_host()
         self.device.control(first, "die")
-        self.assertEqual(self.last_watch.join(), automation.EXIT_NEEDS_APPROVAL,
-                         self.messages)
+        self.parked(self.last_watch)
         detail = self.record()["detail"]
         self.assertIn("a runner came up at ", detail)
         self.assertIn("that did not serve, and its log does not say why", detail)
@@ -5831,6 +6224,88 @@ class SummaryTests(unittest.TestCase):
         self.assertNotIn("starting", summary)
         self.assertIn("stuck", summary)
 
+    def test_a_running_watch_reports_its_script_revision_against_the_checkout(self):
+        script = Path(self.scratch.name) / "script.py"
+        script.write_text("# original\n")
+        with (mock.patch.object(automation, "SCRIPT", script),
+              mock.patch.object(automation, "watcher_pid", return_value=123)):
+            record = automation.WatchRecord(self.options)
+            record.update(state=automation.WATCHING)
+            self.assertEqual(automation.watch_summary(self.options)["script_revision_status"],
+                             "unrecorded")
+            lock = automation.state_dir(self.options) / "watch.lock"
+            automation.write_json(lock, {"invocation": "invocation-a"})
+            stamp = {"digest": automation.script_revision(), "pid": 123, "started": 100,
+                     "path": str(script), "invocation": "invocation-a"}
+            record.update(pid=123, started=100, script_revision=stamp)
+            self.assertEqual(automation.watch_summary(self.options)["script_revision_status"],
+                             "current")
+            script.write_text("# updated\n")
+            summary = automation.watch_summary(self.options)
+            self.assertEqual(summary["script_revision"], stamp["digest"])
+            self.assertEqual(summary["script_path"], str(script))
+            self.assertEqual(summary["script_revision_status"], "differs")
+            self.assertEqual(summary["script_revision_scope"], "script only")
+            # A legacy successor can preserve the stamp even on same-PID exec.
+            script.write_text("# original\n")
+            automation.write_json(lock, {"pid": 123})
+            self.assertEqual(automation.watch_summary(self.options)["script_revision_status"],
+                             "unrecorded")
+
+    def test_loaded_watch_revision_predates_a_checkout_edit_during_startup(self):
+        script = Path(self.scratch.name) / "scratch-watch.py"
+        body = SCRIPT.read_text().replace(
+            "CHECKOUT = SCRIPT.parents[2]", f"CHECKOUT = pathlib.Path({str(SCRIPT.parents[2])!r})")
+        script.write_text(body)
+        spec = importlib.util.spec_from_file_location("scratch_watch", script)
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        revision = loaded.script_revision()
+        script.write_text(body + "\n# Checkout edit during watch startup.\n")
+        self.assertNotEqual(loaded.script_revision(), revision)
+        self.assertEqual(loaded.Watch(self.options).script_revision, revision)
+
+    def test_approval_age_survives_a_promptless_start_and_warns_at_three_hours(self):
+        now = datetime.datetime(2030, 1, 2, 3, 0, 3, tzinfo=datetime.timezone.utc).timestamp()
+        directory = automation.state_dir(self.options)
+
+        def sample(nonce, end):
+            automation.write_json(directory / "host.json", {"nonce": nonce})
+            scan = automation.LogScan(None)
+            scan.take("2030-01-02 09:00:00.000000+0900 "
+                      "KernariumAutomation-Runner[123:456] [Default] Running tests...")
+            scan.take(automation.TEST_STARTED_LINE)
+            if end:
+                scan.take("    t = 0.00s Start Test at " + end)
+            self.options.nonce = nonce
+            automation.record_automation_enable(self.options, scan)
+
+        def status(at):
+            with (mock.patch.object(automation.time, "time", return_value=at),
+                  mock.patch.object(automation, "host_state", return_value=None),
+                  mock.patch.object(automation, "watch_summary", return_value={}),
+                  mock.patch.object(automation, "recorded_supervisor", return_value=None),
+                  contextlib.redirect_stdout(io.StringIO()) as output):
+                self.assertEqual(automation.command_status(self.options), automation.EXIT_NO_HOST)
+            return json.loads(output.getvalue())
+
+        self.assertNotIn("last_human_approval_age_s", status(now))
+        sample("human", "2030-01-02 09:00:03.000")
+        before = status(now - 1)
+        self.assertEqual(before["enable_automation"],
+                         {"classification": "human approval inferred", "duration_s": 3.0})
+        self.assertEqual(before["last_human_approval_age_s"], 10799)
+        self.assertNotIn("approval_warning", before)
+        sample("cached", "2030-01-02 09:00:00.010")
+        after = status(now)
+        self.assertEqual(after["enable_automation"],
+                         {"classification": "no prompt inferred", "duration_s": 0.010})
+        self.assertEqual(after["last_human_approval_age_s"], 10800)
+        self.assertIn("unattended replacement is unlikely", after["approval_warning"])
+        sample("unknown", None)
+        self.assertEqual(status(now)["enable_automation"]["classification"], "unknown")
+        self.assertEqual(status(now)["last_human_approval_age_s"], 10800)
+
     def test_only_this_users_processes_are_asked_for(self) -> None:
         asked: list[dict] = []
 
@@ -6650,4 +7125,5 @@ class LogSignalTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    automation_shards.main()
+    with guard_device_tools():
+        automation_shards.main()

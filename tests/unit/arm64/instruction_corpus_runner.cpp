@@ -20,6 +20,7 @@
 #include "cpu/arm64/floating_controls.hpp"
 #include "cpu/arm64/gadgets/executor.hpp"
 #include "cpu/arm64/gadgets/sme_support.hpp"
+#include "cpu/arm64/detail/sm0_vector_length.hpp"
 #include "cpu/arm64/jit/jit_sme_support.hpp"
 #include "cpu/arm64/jit/jit_cache_geometry.hpp"
 #include "cpu/arm64/jit/jit_executor.hpp"
@@ -1130,7 +1131,6 @@ struct V2Counts final {
   /* The dispatches the executor handed to the legacy backend, by reason. */
   std::uint64_t handed_zero_length{};
   std::uint64_t handed_refused{};
-  std::uint64_t handed_sme{};
   std::uint64_t handed_step{};
   std::uint64_t handed_trap{};
   /* A hit on a legacy translation that an earlier handoff left cached. */
@@ -1176,20 +1176,8 @@ struct V2Counts final {
    * floating-point trap here; a single step is no state of a case). */
   std::uint64_t single_units{};
 
-  /* Whether the handoffs these counts hold are the executor's design for a
-   * case entered in the state `entry`: an SME mode, which the executor
-   * counts on every dispatch, a cached one too. Anything else, a refused
-   * unit, a zero-length handoff, a word of an enabled floating-point trap
-   * that ran as the legacy backend's, and a hit on the legacy translation
-   * that left behind, is v2 declining a word it should lower; a handoff the
-   * entry state does not explain is not design. */
-  [[nodiscard]] bool by_design(const arm64::CpuState &entry) const noexcept {
-    const bool sme = (entry.svcr & arm64::svcr_mask) != 0U;
-    return !unexplained_handoff() && handed_sme != 0U && sme;
-  }
-  /* Whether any word went to the legacy backend for a reason that is no
-   * mode of the guest: of a program whose every word lowers, that is v2
-   * declining one it should run, whatever a later word's unit did. */
+  /* Whether any word went to the legacy backend even though the
+   * program's words lower, whatever a later word's unit did. */
   [[nodiscard]] bool unexplained_handoff() const noexcept {
     return handed_refused != 0U || handed_step != 0U || handed_trap != 0U ||
            handed_cached != 0U || handed_zero_length != 0U;
@@ -1201,7 +1189,6 @@ struct V2Counts final {
             units_entered - before.units_entered,
             handed_zero_length - before.handed_zero_length,
             handed_refused - before.handed_refused,
-            handed_sme - before.handed_sme,
             handed_step - before.handed_step,
             handed_trap - before.handed_trap,
             handed_cached - before.handed_cached,
@@ -1232,7 +1219,6 @@ struct V2Counts final {
     units_entered += other.units_entered;
     handed_zero_length += other.handed_zero_length;
     handed_refused += other.handed_refused;
-    handed_sme += other.handed_sme;
     handed_step += other.handed_step;
     handed_trap += other.handed_trap;
     handed_cached += other.handed_cached;
@@ -1258,35 +1244,6 @@ struct V2Counts final {
     return *this;
   }
 };
-
-/* The rules `by_design` applies, on the counts of a program that starts in
- * an SME mode: the handoff the mode causes is design, a zero-length handoff
- * after it is not, at whatever word (a register move v2 lowers, or the SVC
- * it ends on, which v2 lowers too), and neither is a word of an enabled
- * floating-point trap that ran as the legacy backend's. */
-[[nodiscard]] bool by_design_excuses_no_zero_length_handoff() {
-  arm64::CpuState streaming_entry{};
-  streaming_entry.svcr = arm64::svcr_sm;
-  V2Counts streaming{};
-  streaming.handed_sme = 1;
-  V2Counts then_declined = streaming;
-  then_declined.handed_zero_length = 1;
-  V2Counts trap_declined = streaming;
-  trap_declined.handed_trap = 1;
-  /* An exact FADD of an enabled trap handed to the legacy backend and the
-   * SVC behind it run as a unit: the unit does not excuse the handoff. */
-  V2Counts mixed;
-  mixed.units_entered = 1;
-  mixed.handed_trap = 1;
-  V2Counts clean;
-  clean.units_entered = 1;
-  return streaming.by_design(streaming_entry) &&
-         !then_declined.by_design(streaming_entry) &&
-         !trap_declined.by_design(streaming_entry) &&
-         !streaming.by_design(arm64::CpuState{}) &&
-         mixed.unexplained_handoff() && !clean.unexplained_handoff() &&
-         !streaming.unexplained_handoff();
-}
 
 namespace reservation = ::uml::cpu::arm64::jit::semantic;
 
@@ -1437,7 +1394,6 @@ public:
               seen.v2_dispatches,
               seen.v2_handoffs_zero_length,
               seen.v2_handoffs_refused,
-              seen.v2_handoffs_sme,
               seen.v2_handoffs_step,
               seen.v2_handoffs_trap,
               seen.v2_handoffs_cached,
@@ -2138,7 +2094,6 @@ struct Counts final {
    * no such reason, which fail the lane. */
   V2Counts v2_observed;
   std::size_t v2_entry_entered{};
-  std::size_t v2_entry_by_design{};
   std::size_t v2_not_run{};
   std::size_t v2_lane_comparisons{};
   std::size_t v2_mismatches{};
@@ -2341,6 +2296,28 @@ private:
      * implement it. */
     const auto &native = corpus_.native_sets[test_case.native];
 
+    /* The lowering classifier uses the same SME profile and entry mode
+     * as the executor. A mode write can change the mode of later words. */
+    const ::uml::cpu::HostCapabilitiesScope capabilities_scope{engines.host()};
+    auto entry = base_state(program.entry);
+    std::vector<std::byte> entry_sme;
+    if (record.svl != 0U)
+      entry_sme = sme_base_image(record.svl);
+    apply_sparse(entry, test_case.initial, record.svl, entry_sme);
+    const auto lowers = [&](std::uint32_t word) {
+      return arm64::jit::v2::lowers(word, entry.svcr);
+    };
+    /* The SM=0 family must enter v2 even if a change accidentally makes
+     * the lowering classifier decline one of the corpus's valid words. */
+    const bool requires_v2_entry =
+        ((entry.svcr & arm64::svcr_sm) == 0U &&
+         arm64::implements_sme(engines.host()) &&
+         arm64::detail::sm0_family_word(program.entry_word)) ||
+        ((record.producer == "arm64-sme-native" || record.producer == "arm64-sme-gpr") &&
+         (entry.svcr & arm64::svcr_sm) != 0U &&
+         test_case.event != Event::illegal_instruction);
+    const bool entry_lowers = lowers(program.entry_word) || requires_v2_entry;
+
     /* The v2 backend lowers a part of the A64 words (v2/v2_compiler.hpp):
      * its lane runs, with the lanes it is compared with, every case, and
      * counts the words by who runs them. */
@@ -2361,7 +2338,7 @@ private:
       }
     }
     for (const auto &word : program.words) {
-      const bool lowered = ::uml::cpu::arm64::jit::v2::lowers(word.word);
+      const bool lowered = lowers(word.word);
       lowered_words += lowered;
       /* The SIMD&FP data-processing class: op0 bits 27:25 are 111. */
       if ((word.word & 0x0e00'0000U) == 0x0e00'0000U)
@@ -2461,10 +2438,8 @@ private:
         }
       }
       if (!initial.has_value()) {
-        initial = base_state(program.entry);
-        if (record.svl != 0U)
-          initial_sme = sme_base_image(record.svl);
-        apply_sparse(*initial, test_case.initial, record.svl, initial_sme);
+        initial = entry;
+        initial_sme = std::move(entry_sme);
         streaming_view(*initial, initial_sme, record.svl);
         expected = *initial;
         expected_sme = initial_sme;
@@ -2487,7 +2462,7 @@ private:
       if (lane == Lane::jit_v2) {
         ++counts_.jit_v2;
         counts_.monitors_in_step += written_granule.has_value();
-        ++(::uml::cpu::arm64::jit::v2::lowers(program.entry_word)
+        ++(entry_lowers
                ? counts_.v2_entry_lowered
                : counts_.v2_entry_handed);
         counts_.v2_words_lowered += lowered_words;
@@ -2569,12 +2544,12 @@ private:
       if (lane == Lane::jit_v2) {
         const auto seen = engines.v2_counts().since(v2_before);
         counts_.v2_observed += seen;
-        if (::uml::cpu::arm64::jit::v2::lowers(program.entry_word)) {
+        if (entry_lowers) {
           if (seen.units_entered != 0U) {
             ++counts_.v2_entry_entered;
             /* A later word's unit excuses no handoff of a program that has
              * no word v2 declines by design. */
-            if (lowered_words == program.words.size() &&
+            if ((requires_v2_entry || lowered_words == program.words.size()) &&
                 seen.unexplained_handoff() && !failure.has_value()) {
               v2_not_run = true;
               failure = "v2 handed a word it lowers to the legacy backend "
@@ -2587,8 +2562,6 @@ private:
                         std::to_string(seen.handed_cached) + ") and ran " +
                         std::to_string(seen.units_entered) + " units";
             }
-          } else if (seen.by_design(*initial)) {
-            ++counts_.v2_entry_by_design;
           } else if (!failure.has_value()) {
             v2_not_run = true;
             failure = "v2 did not run: the entry word lowers, but the "
@@ -2597,7 +2570,6 @@ private:
                       ", handed off: zero-length " +
                       std::to_string(seen.handed_zero_length) +
                       ", refused " + std::to_string(seen.handed_refused) +
-                      ", sme " + std::to_string(seen.handed_sme) +
                       ", step " + std::to_string(seen.handed_step) +
                       ", trap " + std::to_string(seen.handed_trap) +
                       ", cached legacy " +
@@ -3523,11 +3495,6 @@ int main(int argc, char **argv) {
     }
     if (options->inject)
       return inject_faults(corpus, *options, records) ? 0 : 1;
-    if (options->run_jit_v2 && !by_design_excuses_no_zero_length_handoff()) {
-      std::fprintf(stderr, "jit-v2 lane: a handoff the entry state does not "
-                           "explain is excused\n");
-      return 1;
-    }
     /* The v2 lane runs beside the legacy JIT's, two live executors. */
     if (options->run_jit_v2 &&
         !arm64::set_jit_cache_budget(std::size_t{2} * 256U * 1024U * 1024U, 2))
@@ -3599,21 +3566,19 @@ int main(int argc, char **argv) {
       const auto &seen = counts.v2_observed;
       std::printf("jit-v2 lane, counted by its executor: "
                   "entry-lowered-and-a-unit-entered=%zu "
-                  "entry-lowered-handed-off-by-design=%zu "
                   "entry-lowered-and-no-unit-entered=%zu "
                   "units-entered=%" PRIu64 " units-compiled=%" PRIu64
                   " guest-instructions-compiled=%" PRIu64
                   " words-compiled=%" PRIu64
                   " handoffs(zero-length=%" PRIu64
                   " refused-install=%" PRIu64
-                  " sme-mode=%" PRIu64 " step=%" PRIu64 " trap=%" PRIu64
+                  " step=%" PRIu64 " trap=%" PRIu64
                   " cached-legacy=%" PRIu64 " tracked=%" PRIu64
                   " tracked-single=%" PRIu64
                   ") lane-comparisons=%zu mismatches=%zu\n",
-                  counts.v2_entry_entered, counts.v2_entry_by_design,
-                  counts.v2_not_run, seen.units_entered, seen.units_compiled,
-                  seen.guest_instructions, seen.words, seen.handed_zero_length,
-                  seen.handed_refused, seen.handed_sme, seen.handed_step,
+                  counts.v2_entry_entered, counts.v2_not_run, seen.units_entered,
+                  seen.units_compiled, seen.guest_instructions, seen.words,
+                  seen.handed_zero_length, seen.handed_refused, seen.handed_step,
                   seen.handed_trap, seen.handed_cached, seen.handed_tracked,
                   seen.handed_tracked_single, counts.v2_lane_comparisons,
                   counts.v2_mismatches);

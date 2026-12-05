@@ -149,7 +149,7 @@ struct SessionNoticesTests {
     /// with the code that shows it.
     @Test func noWordsForMemoryPressureAreInTheApplicationInAnyLanguage() throws {
         let languages = Bundle.main.localizations.filter { $0 != "Base" }
-        #expect(languages.contains("zh-Hans") && languages.contains("zh-Hant") && languages.contains("ja"), "\(languages)")
+        #expect(["ja", "zh-Hans", "zh-Hant", "es"].allSatisfy(languages.contains), "\(languages)")
         for language in languages {
             let path = try #require(Bundle.main.path(forResource: language, ofType: "lproj"), "\(language)")
             let strings = try #require(Bundle(path: path), "\(language)")

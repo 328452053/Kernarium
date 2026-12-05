@@ -228,6 +228,20 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
             --assume-host-feature sme_f64f64
             --assume-host-feature sme_i16i64 --assume-sme-svl 64)
 
+    uml_add_unit_test(NAME arm64-instruction-corpus-sm0-vl-v2
+        COMMAND uml_arm64_instruction_corpus_jit_v2_tests
+            ${UML_ARM64_INSTRUCTION_CORPUS} --engine jit-v2
+            --record arm64-sm0-vl --record arm64-absent-sve
+            --record arm64-absent-sme
+            --assume-host-feature sme --assume-host-feature sme2
+            --assume-host-feature sme_f64f64
+            --assume-host-feature sme_i16i64 --assume-sme-svl 64)
+
+    uml_add_unit_test(NAME arm64-instruction-corpus-sme-native-v2
+        COMMAND uml_arm64_instruction_corpus_jit_v2_tests
+            ${UML_ARM64_INSTRUCTION_CORPUS} --engine jit-v2
+            --record arm64-sme-native)
+
     # Neither the gadget region nor a JIT translation of the corpus names
     # x18, which Darwin clears when it interrupts a thread. The scan
     # translates through the JIT's test API.
@@ -459,10 +473,11 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
         target_compile_definitions(uml_arm64_jit_${JIT_DIAGNOSTIC_TEST}_tests
             PRIVATE UML_JIT_RUNTIME_DIAGNOSTICS=1)
     endforeach()
-    # The smallest budget that funds the v2 tables; the default case is the
-    # window of budgets that does not.
-    uml_add_unit_test(NAME arm64-jit-v2_budget-floor
-        COMMAND uml_arm64_jit_v2_budget_tests floor)
+    # Tiered v2 funding at the admission floor and representative budgets.
+    foreach(_uml_jit_tier IN ITEMS floor tiny compact phone)
+        uml_add_unit_test(NAME arm64-jit-v2_budget-${_uml_jit_tier}
+            COMMAND uml_arm64_jit_v2_budget_tests ${_uml_jit_tier})
+    endforeach()
     foreach(BUDGET_TEST IN ITEMS jit_cache_geometry jit_v2_budget)
         target_compile_definitions(uml_arm64_${BUDGET_TEST}_tests PRIVATE
             UML_JIT_BUDGET_TEST_HAS_AOT=$<TARGET_EXISTS:uml_arm64_aot_framework>)

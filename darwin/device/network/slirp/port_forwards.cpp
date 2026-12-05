@@ -4,6 +4,9 @@
 #include <arpa/inet.h>
 #include <ifaddrs.h>
 #include <netinet/tcp.h>
+#if UML_SLIRP_TESTING
+#include <poll.h>
+#endif
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -1036,6 +1039,23 @@ std::optional<in_addr> SlirpProvider::app_bind_address_for_testing(uint64_t owne
 	    address.sin_family != AF_INET)
 		return std::nullopt;
 	return address.sin_addr;
+}
+
+bool SlirpProvider::wait_app_listener_readable_for_testing(
+	uint64_t owner, int timeout_ms) noexcept
+{
+	std::lock_guard lock{transmit_pause_mutex_};
+	if (!transmit_pause_reached_for_testing_ || !transmit_pause_requested_for_testing_ ||
+	    owner == 0 || timeout_ms < 0)
+		return false;
+	const auto listener = std::ranges::find_if(listeners_, [=](const Listener &entry) {
+		return entry.owner == owner && entry.protocol == UML_PORT_FORWARD_UDP &&
+			!entry.provisional;
+	});
+	if (listener == listeners_.end())
+		return false;
+	pollfd descriptor{listener->descriptor, POLLIN, 0};
+	return ::poll(&descriptor, 1, timeout_ms) == 1 && (descriptor.revents & POLLIN) != 0;
 }
 
 bool SlirpProvider::replace_app_listener_for_testing(uint64_t owner, bool close_only) noexcept

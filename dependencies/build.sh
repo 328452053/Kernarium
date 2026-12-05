@@ -15,15 +15,15 @@ PREPARE_SCRIPT="$ROOT_DIR/dependencies/prepare.sh"
 JOBS=${UML_DEPENDENCY_JOBS:-8}
 DEPLOYMENT_TARGET=27.0
 CHECK_MANIFEST_ONLY=0
-BUILD_RECIPES='zlib|1.3.2
+BUILD_RECIPES='zlib|1.4
 pcre2|10.49
-libffi|3.8.0
+libffi|3.8.2
 gnulib|2026-10-31
 libiconv|1.19.1
 proxy-libintl|0.5
-glib|2.90.1
+glib|2.90.2
 gvdb|2b42fc7
-libslirp|4.9.7
+libslirp|4.9.8
 libvncserver|0.9.15
 fex|FEX-2610
 fmt|12.2.1
@@ -326,7 +326,7 @@ cmake_build_install()
 	private_install_env "$CMAKE" --install "$build"
 }
 
-printf '%s\n' "building zlib 1.3.2"
+printf '%s\n' "building zlib 1.4"
 cmake_setup "$SOURCES/zlib" "$BUILDS/zlib" \
 	-DZLIB_BUILD_SHARED=OFF \
 	-DZLIB_BUILD_STATIC=ON \
@@ -352,7 +352,7 @@ cmake_setup "$SOURCES/pcre2" "$BUILDS/pcre2" \
 	-DPCRE2_SUPPORT_LIBEDIT=OFF
 cmake_build_install "$BUILDS/pcre2"
 
-printf '%s\n' "building libffi 3.8.0"
+printf '%s\n' "building libffi 3.8.2"
 (
 	CDPATH= cd -- "$SOURCES/libffi"
 	private_env ./autogen.sh
@@ -393,7 +393,7 @@ mkdir -p -- "$BUILDS/libiconv"
 	private_env "$MAKE" DESTDIR="$IMAGE_ROOT" install
 )
 
-printf '%s\n' "building GLib 2.90.1"
+printf '%s\n' "building GLib 2.90.2"
 require_private_pkg_config libpcre2-8
 require_private_pkg_config libffi
 mkdir -p -- "$SOURCES/glib/subprojects/proxy-libintl-0.5"
@@ -422,7 +422,7 @@ private_env env DESTDIR="$GLIB_IMAGE" CMAKE="$MESON_CMAKE_BLOCKER" \
 	"$MESON" install -C "$BUILDS/glib"
 merge_neutral_image "$GLIB_IMAGE" "$STAGE" "$PREFIX"
 
-printf '%s\n' "building libslirp 4.9.7"
+printf '%s\n' "building libslirp 4.9.8"
 # libslirp's project-level static option selects a non-installed helper target.
 # Let Meson's default-library setting make the installable library target static.
 require_private_pkg_config glib-2.0

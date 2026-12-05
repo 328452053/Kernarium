@@ -9,6 +9,12 @@
             "value" : "Andarium"
           }
         },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -32,6 +38,12 @@
     "CFBundleName" : {
       "localizations" : {
         "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium"
+          }
+        },
+        "es" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Andarium"
@@ -65,6 +77,12 @@
             "value" : "Andarium uses Bluetooth only when you turn on Bluetooth LE, so that apps in the virtual machine can use it."
           }
         },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium solo usa Bluetooth cuando activas Bluetooth LE, para que las apps de la máquina virtual puedan usarlo."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -91,6 +109,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Andarium uses the camera only when you turn on Camera, so that apps in the virtual machine can use it."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium solo usa la cámara cuando activas Cámara, para que las apps de la máquina virtual puedan usarla."
           }
         },
         "ja" : {
@@ -121,6 +145,12 @@
             "value" : "Apps running in Andarium use this to connect to devices on your local network, such as printers, media servers and computers. Port forwarding uses it to send UDP replies to other devices. Internet access doesn't need it."
           }
         },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Las apps que se ejecutan en Andarium usan este permiso para conectarse a dispositivos de tu red local, como impresoras, servidores multimedia y ordenadores. El reenvío de puertos lo usa para enviar respuestas UDP a otros dispositivos. El acceso a Internet no lo necesita."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -149,6 +179,12 @@
             "value" : "Andarium shares this device's location only when you turn on Location, so that apps in the virtual machine can use it."
           }
         },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium solo comparte la ubicación de este dispositivo cuando activas Ubicación, para que las apps de la máquina virtual puedan usarla."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -175,6 +211,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Andarium records from the microphone only when you turn on Microphone, so that apps in the virtual machine can use it."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium solo graba con el micrófono cuando activas Micrófono, para que las apps de la máquina virtual puedan usarlo."
           }
         },
         "ja" : {
