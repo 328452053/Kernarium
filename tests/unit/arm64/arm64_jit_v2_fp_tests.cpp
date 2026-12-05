@@ -18,6 +18,7 @@
 #include "cpu/engine_factory.hpp"
 
 #include <bit>
+#include <cstddef>
 #include <cstring>
 #include <functional>
 #include <optional>
@@ -29,6 +30,97 @@ namespace {
 
 using namespace v2_rows;
 namespace v2 = uml::cpu::arm64::jit::v2;
+
+void streaming_bitmask_immediates_reject_every_reserved_field()
+{
+	const auto host = jit_sme::injected_sme_host();
+	const uml::cpu::HostCapabilitiesScope scope{host};
+	for (const auto form : {0x0500'0000U, 0x0540'0000U,
+				0x0580'0000U, 0x05c0'0000U}) {
+		for (unsigned field = 0; field < 0x2000U; ++field) {
+			const unsigned imms = field & 63U;
+			const bool reserved = (field & 0x1000U) != 0U
+				? imms == 63U : std::popcount(imms) >= 5;
+			const auto word = form | (field << 5U) | (field % 31U);
+			for (const auto mode : {arm64::svcr_sm, arm64::svcr_mask}) {
+				if (v2::lowers(word, mode) == reserved) {
+					std::fprintf(stderr, "%08x SVCR=%u: %s\n", word,
+						     static_cast<unsigned>(mode),
+						     reserved ? "lowered a reserved bitmask"
+							      : "refused a valid bitmask");
+					require(false);
+				}
+			}
+		}
+	}
+}
+
+void wrapped_vector_tables_read_aliased_inputs_before_committing()
+{
+	constexpr unsigned table = 31;
+	constexpr unsigned indices = 0;
+	for (const bool extend : {false, true}) {
+		for (unsigned count = 1; count <= 4; ++count) {
+			for (const unsigned destination : {0U, 31U}) {
+				auto cpu = fp_state(0);
+				for (unsigned reg = 0; reg < cpu.vectors.size(); ++reg)
+					for (unsigned lane = 0; lane < 16; ++lane)
+						cpu.vectors[reg].bytes[lane] =
+							static_cast<std::byte>((reg * 7U + lane * 3U) & 255U);
+				for (unsigned lane = 0; lane < 16; ++lane)
+					cpu.vectors[indices].bytes[lane] =
+						static_cast<std::byte>((lane * 29U) % (16U * count + 13U));
+				auto expected = cpu.vectors;
+				for (unsigned lane = 0; lane < 16; ++lane) {
+					const auto offset = std::to_integer<unsigned>(
+						cpu.vectors[indices].bytes[lane]);
+					if (offset < 16U * count)
+						expected[destination].bytes[lane] =
+							cpu.vectors[(table + offset / 16U) & 31U]
+								.bytes[offset % 16U];
+					else if (!extend)
+						expected[destination].bytes[lane] = std::byte{0};
+				}
+				const auto instruction = 0x4e00'0000U | (indices << 16U) |
+					((count - 1U) << 13U) | (extend ? 0x1000U : 0U) |
+					(table << 5U) | destination;
+				Machine machine{next_generation++, {instruction, svc}};
+				auto executor = make_executor(JitBackend::v2);
+				const auto result = run(executor, machine, cpu);
+				require_v2_ran(result, 2);
+				require(result.event == Event::system_call && result.executed == 2);
+				for (unsigned reg = 0; reg < expected.size(); ++reg)
+					require(result.cpu.vectors[reg].bytes == expected[reg].bytes);
+			}
+		}
+	}
+}
+
+void narrowing_an_aliased_vector_preserves_only_the_defined_half()
+{
+	for (const unsigned reg : {0U, 31U}) {
+		for (const bool upper : {false, true}) {
+			auto cpu = fp_state(0);
+			for (unsigned lane = 0; lane < 16; ++lane)
+				cpu.vectors[reg].bytes[lane] = static_cast<std::byte>(lane * 11U + 17U);
+			auto expected = cpu.vectors;
+			if (!upper)
+				expected[reg].bytes.fill(std::byte{0});
+			for (unsigned lane = 0; lane < 8; ++lane)
+				expected[reg].bytes[(upper ? 8U : 0U) + lane] =
+					cpu.vectors[reg].bytes[2U * lane];
+			const auto instruction = 0x0e21'2800U | (upper ? 0x4000'0000U : 0U) |
+				(reg << 5U) | reg;
+			Machine machine{next_generation++, {instruction, svc}};
+			auto executor = make_executor(JitBackend::v2);
+			const auto result = run(executor, machine, cpu);
+			require_v2_ran(result, 2);
+			require(result.event == Event::system_call && result.executed == 2);
+			for (unsigned other = 0; other < expected.size(); ++other)
+				require(result.cpu.vectors[other].bytes == expected[other].bytes);
+		}
+	}
+}
 
 void zero_compares_emit_the_canonical_rm()
 {
@@ -2040,6 +2132,9 @@ int main(int argc, char **argv)
 	ROW(a_unit_with_simd_stores_is_tracked_while_a_reservation_is_held);
 	ROW(the_lowering_decision_is_the_legacy_backends_over_the_class);
 	ROW(the_access_lowering_decision_is_the_legacy_backends_over_the_class);
+	ROW(streaming_bitmask_immediates_reject_every_reserved_field);
+	ROW(wrapped_vector_tables_read_aliased_inputs_before_committing);
+	ROW(narrowing_an_aliased_vector_preserves_only_the_defined_half);
 	ROW(zero_compares_emit_the_canonical_rm);
 	ROW(the_classification_names_the_users_of_the_environment);
 	ROW(the_crypto_exemption_names_the_sha512_and_sha3_words_only);
