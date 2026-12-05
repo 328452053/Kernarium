@@ -5,13 +5,35 @@
 #include "cpu/arm64/aarch32/guest_key.hpp"
 #include "cpu/arm64/jit/a32/a32_compiler.hpp"
 #include "cpu/arm64/jit/jit_arena.hpp"
+#include "cpu/arm64/jit/jit_cache_geometry.hpp"
+#include "cpu/arm64/jit/jit_compile_arena.hpp"
 #include "cpu/arm64/jit/jit_linking.hpp"
 
 #include <array>
+#include <atomic>
 #include <cstdio>
+#include <cstdlib>
 #include <initializer_list>
+#include <new>
 #include <numeric>
 #include <tuple>
+
+namespace heap_count {
+std::atomic<bool> counting{false};
+std::atomic<std::size_t> allocations{0};
+} // namespace heap_count
+
+/* Counts the global allocations made while heap_count::counting is set, and
+ * nothing else. */
+void *operator new(std::size_t size) {
+  if (heap_count::counting.load(std::memory_order_relaxed))
+    heap_count::allocations.fetch_add(1, std::memory_order_relaxed);
+  if (void *pointer = std::malloc(size == 0 ? 1 : size))
+    return pointer;
+  throw std::bad_alloc{};
+}
+
+void operator delete(void *pointer) noexcept { std::free(pointer); }
 
 namespace {
 
@@ -125,14 +147,14 @@ void eligibility_and_exits() {
   require(reason(shadow, SiteReason::dirty_vector) == 1,
           "a shadowed D write also marks its vector dirty");
   const auto direct = fixture({0xea00'0000U}).counts; // b pc+8
-  require(direct.exits_with_record == 1 && direct.first_fallbacks == 1 &&
+  require(direct.exits.with_record == 1 && direct.exits.first_fallbacks == 1 &&
               direct.bulk_tail == 1 && direct.traffic_words == 3 &&
               direct.relocation_bucket == 2,
           "direct exit record, first fallback, bulk tail and relocation count");
   const auto indirect = fixture({0xe12f'ff1eU}).counts; // bx lr
-  require(indirect.exits_with_record == 1 && indirect.traffic_words == 3,
+  require(indirect.exits.with_record == 1 && indirect.traffic_words == 3,
           "indirect dispatch emits one link increment");
-  require(fixture({0xea00'0000U}, false).counts.exits_without_record == 1,
+  require(fixture({0xea00'0000U}, false).counts.exits.without_record == 1,
           "a linkless branch has no record");
   require(fixture({0xe320'f000U}, true, true, 0x1002).counts.noncanonical_targets == 1,
           "a branch emitted from a misaligned compile key is noncanonical");
@@ -175,10 +197,56 @@ void placement_padding() {
           "the second block skips from one word to a 16-byte boundary");
 }
 
+/* The heap allocations that building a compiler and compiling one block make
+ * with the given compile arena. */
+std::size_t compile_allocations(arm64::jit::CompileArena &arena,
+                                std::span<const std::uint32_t> code,
+                                std::size_t &words) {
+  arena.reset();
+  const Request request{.key = aarch32::a32_key(0x1000),
+                        .bytes = std::as_bytes(code)};
+  heap_count::allocations = 0;
+  heap_count::counting = true;
+  {
+    A32Compiler compiler{nullptr, direct_record, false, indirect_record,
+                         &arena};
+    words = compiler.compile(request).translation.words.size();
+  }
+  heap_count::counting = false;
+  return heap_count::allocations;
+}
+
+/* An ordinary linked block of a product executor compiles in the v2 compile
+ * arena, which this one outgrows (a roomy arena holds it whole): its
+ * cold-path list takes two heap buffers, at 72 and 144 records. A cold-path
+ * record that grows pushes the other lists past the arena as well, and the
+ * block then makes a third heap allocation or more. */
+void ordinary_block_in_the_product_arena() {
+  std::array<std::uint32_t, 33> code;
+  code.fill(0xe591'0000U); // ldr r0, [r1]
+  code[31] = 0xe320'f000U; // nop
+  code[32] = 0xef00'0000U; // svc #0
+  arm64::jit::CompileArena product{arm64::jit_v2_compile_arena_bytes()};
+  arm64::jit::CompileArena roomy{4U * 1024U * 1024U};
+  std::size_t product_words = 0, roomy_words = 0;
+  // The first compile builds the decoder's static tables on the heap.
+  (void)compile_allocations(roomy, code, roomy_words);
+  const auto in_roomy = compile_allocations(roomy, code, roomy_words);
+  const auto in_product = compile_allocations(product, code, product_words);
+  std::printf("A32 ordinary block: %zu words, %zu heap allocations in the "
+              "product arena of %zu bytes\n",
+              product_words, in_product, product.capacity());
+  require(product_words == roomy_words && product_words == 722,
+          "the arena changes no word of the block");
+  require(in_roomy == 0, "a roomy arena holds the whole compilation");
+  require(in_product == 2, "an ordinary block makes two heap allocations");
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
   require(argc == 2, "expected AArch32 corpus path");
+  ordinary_block_in_the_product_arena();
   eligibility_and_exits();
   pool_padding();
   placement_padding();

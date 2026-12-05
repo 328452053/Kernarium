@@ -27,10 +27,6 @@ void JitCompilerFamilies::attach_link_resolver(
 }
 
 void JitCompilerFamilies::begin_link_observation() noexcept {
-  link_traffic_words_ = 0;
-  exits_with_record_ = 0;
-  exits_without_record_ = 0;
-  first_fallbacks_ = 0;
   direct_link_refusals_ = 0;
   indirect_link_refusals_ = 0;
 }
@@ -843,14 +839,16 @@ void JitCompilerFamilies::emit_linked_exit(std::uint64_t target,
      * currently because that table reached capacity. The fallback remains
      * correct executor-private code, but it is observably degraded.
      */
-    ++exits_without_record_;
+    if (link_exit_counts_ != nullptr)
+      ++link_exit_counts_->without_record;
     direct_link_refusals_ += link_resolver_ != nullptr;
     store_pc(target);
     emitter.return_constant(Event::continued, count);
     return;
   }
 
-  ++exits_with_record_;
+  if (link_exit_counts_ != nullptr)
+    ++link_exit_counts_->with_record;
   const auto fallback = emitter.make_label();
   const unsigned record = link_pointer_;
   const unsigned scratch = link_scratch_;
@@ -877,7 +875,8 @@ void JitCompilerFamilies::emit_linked_exit(std::uint64_t target,
   emitter.compare_register(20, 9);
   emitter.branch_condition(fallback, 3); // LO
   if (count_link_transitions_) {
-    link_traffic_words_ += 3;
+    if (link_exit_counts_ != nullptr)
+      link_exit_counts_->traffic_words += 3;
     emitter.load_x(9, 19, offsetof(JitChainState, link_transitions));
     emitter.add_immediate(9, 9, 1);
     emitter.store_x(9, 19, offsetof(JitChainState, link_transitions));
@@ -894,7 +893,8 @@ void JitCompilerFamilies::emit_linked_exit(std::uint64_t target,
 
   emitter.bind(fallback);
   emitter.add_immediate(20, 20, static_cast<unsigned>(count));
-  first_fallbacks_ += !emitter.has_epilogue();
+  if (link_exit_counts_ != nullptr)
+    link_exit_counts_->first_fallbacks += !emitter.has_epilogue();
   store_pc(target);
   emitter.return_constant(Event::continued, count);
 }
@@ -935,14 +935,16 @@ void JitCompilerFamilies::emit_indirect_linked_exit(
           : static_cast<const JitIndirectLink *>(
                 indirect_link_resolver_(indirect_link_context_, source_key));
   if (site == nullptr) {
-    ++exits_without_record_;
+    if (link_exit_counts_ != nullptr)
+      ++link_exit_counts_->without_record;
     indirect_link_refusals_ += indirect_link_resolver_ != nullptr;
     emitter.store_x(8, 15, offsetof(CpuState, pc));
     emitter.return_constant(Event::continued, count);
     return;
   }
 
-  ++exits_with_record_;
+  if (link_exit_counts_ != nullptr)
+    ++link_exit_counts_->with_record;
   const auto matched = emitter.make_label();
   const auto miss = emitter.make_label();
   const auto fallback = emitter.make_label();
@@ -1008,7 +1010,8 @@ void JitCompilerFamilies::emit_indirect_linked_exit(
   emitter.compare_register(20, 9);
   emitter.branch_condition(fallback, 3); // LO
   if (count_link_transitions_) {
-    link_traffic_words_ += 3;
+    if (link_exit_counts_ != nullptr)
+      link_exit_counts_->traffic_words += 3;
     emitter.load_x(9, 19, offsetof(JitChainState, link_transitions));
     emitter.add_immediate(9, 9, 1);
     emitter.store_x(9, 19, offsetof(JitChainState, link_transitions));

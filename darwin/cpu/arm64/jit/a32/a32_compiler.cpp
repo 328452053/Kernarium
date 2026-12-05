@@ -134,6 +134,7 @@ Result A32Compiler::compile(const Request &request) {
   counts_ = {};
   unconverted_refill_ = {};
   unconverted_slow_ = false;
+  count_link_exits(&counts_.exits);
   begin_link_observation();
   key_ = request.key;
   thumb_ = aarch32::key_is_thumb(key_);
@@ -233,15 +234,12 @@ Result A32Compiler::compile(const Request &request) {
     counts_.last_refill_write = refill_tail_[1] && !unconverted_refill_[1];
     counts_.last_slow = slow_tail_ && !unconverted_slow_;
     counts_.bulk_tail = bulk_flush_label_.has_value();
-    counts_.exits_with_record = exits_with_record_;
-    counts_.exits_without_record = exits_without_record_;
-    counts_.first_fallbacks = first_fallbacks_;
     counts_.kept_entry = kept_gprs_;
     counts_.pool_padding_words = emitter_.pool_padding_words();
-    counts_.traffic_words += link_traffic_words_;
+    counts_.traffic_words += counts_.exits.traffic_words;
     counts_.relocation_bucket = std::bit_width(
         translation.relocations.size() + counts_.sites[0] +
-        counts_.slow_eligible + counts_.exits_with_record);
+        counts_.slow_eligible + counts_.exits.with_record);
   }
   return result;
 }

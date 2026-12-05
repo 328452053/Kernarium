@@ -58,9 +58,9 @@ struct EmissionCounts final {
   Count fold_sites{};
   Count slow_eligible{};
   Count slow_excluded{};
-  Count exits_with_record{};
-  Count exits_without_record{};
-  Count first_fallbacks{};
+  /* The linked exits and the words of their link counters; traffic_words
+   * is the total of every counter increment the translation holds. */
+  LinkExitCounts exits;
   Count noncanonical_targets{};
   Count traffic_words{};
   std::uint8_t all_convert{};
@@ -176,10 +176,14 @@ private:
      * of the slot of Q n and the slot of the shadow. */
     std::array<std::uint8_t, 12> pending{};
     std::uint8_t pending_count{};
-    bool scratch_window{};
-    bool memory_site{};
-    bool direct_slow{};
-    bool unconverted_site{};
+    /* What the measurement counts see of the edge (a32_compiler_memory.cpp).
+     * Bit-fields in the padding after pending_count: the record stays 64
+     * bytes, and a compilation's cold paths come out of the compile arena,
+     * where a larger one pushes an ordinary block onto the heap. */
+    bool scratch_window : 1 {};
+    bool memory_site : 1 {};
+    bool direct_slow : 1 {};
+    bool unconverted_site : 1 {};
     std::uint64_t target{};
     /* A rollback that a predecessor's registers survive (a fused run that
      * may be linked to): the hosts that hold the registers the run
@@ -188,6 +192,8 @@ private:
     std::array<std::uint8_t, 2> restore_host{};
     std::array<std::uint8_t, 2> restore_from{};
   };
+  static_assert(sizeof(ColdPath) == 64,
+                "a cold path is one cache line of the compile arena");
 
   /* A guarded floating-point operation whose operands or result were not
    * clean: it runs under the Standard FPSCR value and returns. */
