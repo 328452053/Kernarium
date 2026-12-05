@@ -32,6 +32,7 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
     if(TARGET uml_x86_64_gadgets)
         list(APPEND UML_STATIC_RUNTIME_TEST_BASE_OBJECTS
             $<TARGET_OBJECTS:uml_x86_64_target>
+            $<TARGET_OBJECTS:uml_x86_64_cpuid>
             $<TARGET_OBJECTS:uml_x86_64_gadgets>)
         # Static-runtime test binaries compose production OBJECT carriers
         # directly, so carry the x87 archives that would otherwise propagate
@@ -390,6 +391,15 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
         NAME arm64-jit-memory-preparation WITHOUT_HARNESS NO_OBJECTS)
     target_link_libraries(uml_arm64_jit_memory_preparation_tests PRIVATE
         uml_cpu_jit_component)
+
+    # The same preparation seam with the test region owner in place of the
+    # macOS window, to exercise a size refusal before any debugger is asked.
+    get_target_property(_jit_region_objects uml_cpu_jit_component INTERFACE_SOURCES)
+    list(REMOVE_ITEM _jit_region_objects $<TARGET_OBJECTS:uml_cpu_executable_memory>)
+    uml_add_arm64_unit_test(jit_memory_preparation_region WITHOUT_HARNESS
+        OBJECTS ${_jit_region_objects} $<TARGET_OBJECTS:uml_cpu_executable_memory_region_test>)
+    target_link_libraries(uml_arm64_jit_memory_preparation_region_tests PRIVATE
+        UML::CpuContract UML::MemoryComponent)
 
     uml_add_arm64_unit_test(jit_cache_geometry WITHOUT_HARNESS NO_OBJECTS
         LABELS tsan)

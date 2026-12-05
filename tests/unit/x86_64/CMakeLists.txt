@@ -1,5 +1,23 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 
+if(TARGET uml_x86_64_test_cpuid)
+    set(_unit_cpuid uml_x86_64_test_cpuid)
+    set(_expected_cpuid_profile
+        "UML_X86_CPUID_EXPECTED_PROFILE=\"${UML_X86_CPUID_TEST_PROFILE}\"")
+else()
+    set(_unit_cpuid uml_x86_64_cpuid)
+endif()
+
+# Link the real installable archive, independently of the selected unit object.
+add_executable(uml_x86_64_cpuid_archive_tests x86_64_cpuid_archive_tests.cpp)
+target_include_directories(uml_x86_64_cpuid_archive_tests PRIVATE ${PROJECT_SOURCE_DIR}/darwin)
+target_link_libraries(uml_x86_64_cpuid_archive_tests PRIVATE $<TARGET_FILE:uml_emulator>)
+add_dependencies(uml_x86_64_cpuid_archive_tests uml_emulator)
+uml_add_unit_test(
+    NAME x86-64-cpuid-archive-baseline
+    COMMAND uml_x86_64_cpuid_archive_tests
+    LABELS cpu;x86-64)
+
 # uml_add_x86_64_test_binary(<target> <source> [GADGETS] [JIT] [REGION]
 #     [UNPREPARED] [RUNNER] [LIBRARIES <libraries>...]
 #     [DEFINITIONS <definitions>...] [DEPENDS <targets>...])
@@ -17,7 +35,7 @@ function(uml_add_x86_64_test_binary TARGET SOURCE)
     cmake_parse_arguments(PARSE_ARGV 2 _x86 "GADGETS;JIT;REGION;UNPREPARED;RUNNER" ""
         "LIBRARIES;DEFINITIONS;DEPENDS")
     add_executable(${TARGET} ${SOURCE})
-    target_link_libraries(${TARGET} PRIVATE uml_x86_64_target)
+    target_link_libraries(${TARGET} PRIVATE uml_x86_64_target ${_unit_cpuid})
     if(_x86_GADGETS)
         target_link_libraries(${TARGET} PRIVATE uml_x86_64_gadgets)
     endif()
@@ -57,7 +75,8 @@ endfunction()
 
 uml_add_x86_64_test_binary(uml_x86_64_gadget_bootstrap_tests
     x86_64_gadget_bootstrap_tests.cpp
-    GADGETS LIBRARIES uml_test_allocation_failure)
+    GADGETS LIBRARIES uml_test_allocation_failure
+    DEFINITIONS ${_expected_cpuid_profile})
 uml_add_unit_test(
     NAME x86-64-gadget-bootstrap
     COMMAND uml_x86_64_gadget_bootstrap_tests
@@ -472,7 +491,8 @@ if(TARGET uml_x86_64_jit)
     # CPUID through the JIT answers every leaf and subleaf as cpuid.hpp does,
     # AVX-VNNI's included.
     uml_add_x86_64_test_binary(uml_x86_64_jit_cpuid_tests${_t}
-        x86_64_jit_cpuid_tests.cpp JIT ${_region})
+        x86_64_jit_cpuid_tests.cpp JIT ${_region}
+        DEFINITIONS ${_expected_cpuid_profile})
     uml_add_unit_test(
         NAME x86-64-jit-cpuid${_n}
         COMMAND uml_x86_64_jit_cpuid_tests${_t}

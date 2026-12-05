@@ -86,6 +86,12 @@ option(UML_BUILD_AUDIO "Build the host Virtio Sound playback provider"
     ${UML_BUILD_GPU})
 option(UML_BUILD_KERNARIUM_RUNTIME
     "Build the Kernarium application framework for iOS" OFF)
+if(DEFINED UML_X86_CPUID_TEST_PROFILE AND NOT
+   (UML_TARGET_MACOS AND UML_BUILD_UNIT_TESTS AND NOT UML_BUILD_CLI AND
+    NOT UML_BUILD_ANDROID17_CLI AND NOT UML_BUILD_KERNEL_RUNNER AND
+    NOT UML_BUILD_INTEGRATION_TESTS AND NOT UML_BUILD_KERNARIUM_RUNTIME))
+    message(FATAL_ERROR "UML_X86_CPUID_TEST_PROFILE requires a macOS unit-only build")
+endif()
 if(UML_BUILD_KERNARIUM_RUNTIME)
     # The framework's dSYM needs debug information from its whole static
     # closure, including optimized Release objects.
