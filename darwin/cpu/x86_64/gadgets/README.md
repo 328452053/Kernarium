@@ -103,8 +103,10 @@ candidate instructions exit to `execute_checked` (`exception_checks.hpp`) and
 instructions that can change enabled masks exit the block so linked code never
 runs past them unchecked. Known deviations from x86:
 
-- Both engines zero the x87 instruction and data pointers and their selectors
-  when saving x87 state.
+- Both engines zero the saved x87 opcode, instruction and data pointers, and
+  their selectors.
+- A partly mapped `XRSTOR` reports the first inaccessible byte or the operand
+  base rather than the end of the read extent.
 - Misaligned aligned-SSE forms (e.g. `MOVAPS`) do not raise `#GP`.
 - The gadget engine checks `#AC` only on an instruction's first access; the JIT
   checks every access.
