@@ -213,6 +213,33 @@ constexpr std::uint32_t brk = 0xd420'0000U;
 	return value;
 }
 
+void counter_reads_emit_once_except_when_discarded()
+{
+	auto host = uml::cpu::host_capabilities();
+	host.supported.set(static_cast<std::size_t>(ArmFeature::ecv));
+	const uml::cpu::HostCapabilitiesScope scope{host};
+	for (const auto counter : {0xd53b'e000U, 0xd53b'e040U, 0xd53b'e0c0U}) {
+		for (const unsigned rt : {5U, 18U, 31U}) {
+			const std::array words{counter | rt, add_x0_one};
+			v2::UnitBuilder unit{code_base, words.size()};
+			require(v2::unit_length(words) == words.size());
+			v2::lower_unit(unit, words);
+			require(unit.ok());
+			const auto read = [counter](std::uint32_t word) {
+				if ((word & ~31U) != counter)
+					return false;
+				require((word & 31U) != 18U);
+				return true;
+			};
+			require(std::ranges::count_if(unit.words(), read) == (rt != 31U));
+			for (const auto word : unit.words()) {
+				require((word & 0xfc00'0000U) != 0x9400'0000U);
+				require((word & 0xffff'fc1fU) != 0xd63f'0000U);
+			}
+		}
+	}
+}
+
 /* CNTFRQ_EL0 reads the host's frequency, and CNTVCT_EL0 a count between the
  * counts the host read before and after the run, into a register that lives
  * in the host's and into one that lives in the frame; into XZR it reads
@@ -1376,6 +1403,7 @@ int main(int argc, char **argv)
 	ROW(the_flag_format_words_run_in_the_unit_for_every_flag_state);
 	ROW(rmif_moves_the_rotated_nibble_into_the_masked_flags);
 	ROW(setf_sets_the_flags_from_the_low_byte_or_halfword);
+	ROW(counter_reads_emit_once_except_when_discarded);
 	ROW(the_counter_registers_are_the_hosts_inside_the_unit);
 	ROW(dit_round_trips_between_the_register_bit_and_the_state_byte);
 	ROW(daif_moves_the_mask_bits_and_is_illegal_where_el0_may_not_use_it);
