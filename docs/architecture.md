@@ -151,7 +151,8 @@ unavailable without a debugger launch, `cpu/jit_memory/executable_memory.cpp`
 prepares one wired RX region via an attached debugger (`prepare_debugger_region`), sized
 once per process from the first guest's JIT cache budget, and retires
 writable-alias PTEs (`retire_written_pages`) so pages are charged once in the
-footprint. `jit_matches_prepared` checks whether a guest configuration matches
+footprint. The debugger-prepared region never exceeds 400 MiB.
+`jit_matches_prepared` checks whether a guest configuration matches
 the prepared region; starts that cannot use JIT fall back cleanly to gadgets
 (Andarium selects explicitly via `use_jit`, ignoring
 `KERNARIUM_EXECUTION_ENGINE`). The region serves the arm64 runtimes' JIT arena

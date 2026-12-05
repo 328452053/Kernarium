@@ -93,16 +93,17 @@ GpuBudgetPlan plan_gpu_budget(std::uint64_t guest_memory,
 	plan.guest_memory = guest_memory;
 	plan.guest_cpus = guest_cpus;
 	plan.parameters = parameters;
-	namespace budget = ::uml::runtime::guest_memory;
-	budget::LaunchMemorySet set{parameters.application, parameters.engine_rest,
-		parameters.headroom, parameters.included_x86_jit_step};
-	if (parameters.x86_64_jit_step && !parameters.engine_rest_stated)
-		set = budget::x86_launch_memory_set(plan.process_limit, set);
-	plan.engine = budget::launch_engine_memory(guest_memory, plan.process_limit,
+	/* The JIT's step is part of the guest side's memory beyond the gadget
+	 * cache; it is added here, once, for a launch whose parameters ask. */
+	const auto step = parameters.x86_64_jit_step &&
+			!parameters.engine_rest_stated ?
+		::uml::runtime::guest_memory::x86_jit_cache_extra(plan.process_limit) :
+		0;
+	plan.engine = ::uml::runtime::guest_memory::engine_memory(
 		::uml::runtime::gadget_cache_budget_for(
 			static_cast<std::size_t>(guest_memory),
 			gadget_cache_option, guest_cpus),
-		guest_cpus, set);
+		guest_cpus, parameters.engine_rest + step);
 	plan.budget = ::uml::platform::compute_gpu_budget({
 		.process_limit = plan.process_limit,
 		.guest_memory = plan.guest_memory,

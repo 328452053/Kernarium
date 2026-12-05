@@ -5,6 +5,7 @@
 #include "runtime/guest_memory_budget.hpp"
 #include "require.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
@@ -109,12 +110,45 @@ void the_ceiling_preserves_the_arm64_device_geometries()
 			}
 		}
 	}
-	const auto large = arm64::derive_jit_cache_geometry(2048 * mib, 8);
-	require(large.valid() && large.executable_bytes() * 8 >
-			uml::cpu::jit_memory::maximum_executable_region_bytes,
-		"the oversized budget does not exercise the ceiling");
-	require(arm64::jit_memory_region_bytes(2048 * mib, 8) == 0,
-		"the arm64 preparation geometry accepted an oversized region");
+}
+
+void application_planning_budgets_stay_below_the_ceiling()
+{
+	/* A shape reaching the ceiling means the memory budget must count its
+	 * clamped size. Positive limits bound the whole cache by cap(v), which
+	 * is itself below the ceiling and covers fractional-MiB budgets between
+	 * the samples. Sweep the budgets from whole-MiB limits for both builds. */
+	std::size_t with_aot = 0;
+	std::size_t without_aot = 0;
+	for (unsigned vcpus = 1; vcpus <= guest_memory::measured_vcpu_maximum; ++vcpus) {
+		const auto cap = guest_memory::gadget_cache_cap(vcpus);
+		require(cap < uml::cpu::jit_memory::maximum_executable_region_bytes,
+			"an arm64 application cache reached the executable-region ceiling");
+		const auto minimum = guest_memory::gadget_cache_budget(
+			guest_memory::guest_memory_minimum_mib * mib, 1, vcpus);
+		const auto aot_charge = arm64::jit_cache_aot_charge(512 * mib, vcpus);
+		for (auto budget = minimum; budget <= cap; budget += mib / 8) {
+			const auto verify = [vcpus](std::size_t total) {
+				const auto geometry = arm64::derive_jit_cache_geometry(total, vcpus);
+				require(geometry.valid(), "an arm64 application geometry is invalid");
+				const auto bytes = geometry.executable_bytes() * vcpus;
+				require(bytes <= total, "an arm64 region exceeds its cache budget");
+				require(arm64::jit_memory_region_bytes(total, vcpus) == bytes,
+					"an arm64 application region changed");
+				return bytes;
+			};
+			with_aot = std::max(with_aot, verify(budget));
+			/* Give back the build's charge so that the JIT's allowance is
+			 * exactly the original budget, as in a build without AOT. */
+			const auto funded = budget + aot_charge;
+			require(arm64::jit_cache_aot_charge(funded, vcpus) == aot_charge,
+				"the compensated budget did not keep the AOT charge");
+			without_aot = std::max(without_aot, verify(funded));
+		}
+	}
+	std::printf("Largest arm64 application regions with a planning limit: "
+		"%zu KiB as built, %zu KiB without AOT charge\n",
+		with_aot / kib, without_aot / kib);
 }
 
 void a_budget_is_publishable_until_another_is_published()
@@ -257,6 +291,7 @@ int main()
 		an_executors_arenas_are_whole_granules();
 		the_region_fits_the_gadget_budget_of_every_device_setting();
 		the_ceiling_preserves_the_arm64_device_geometries();
+		application_planning_budgets_stay_below_the_ceiling();
 		a_budget_is_publishable_until_another_is_published();
 		the_query_is_no_without_a_region_and_changes_nothing();
 		a_region_serves_the_budgets_it_holds_that_may_be_published();

@@ -6,7 +6,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -45,8 +44,6 @@ struct GpuBudgetParameters final {
 	 * counted once. */
 	bool x86_64_jit_step{};
 	bool engine_rest_stated{};
-	/* The caller already included the x86 step in engine_rest. */
-	std::optional<std::uint64_t> included_x86_jit_step{};
 
 	[[nodiscard]] bool operator==(const GpuBudgetParameters &) const = default;
 };
