@@ -1,15 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 
-if(DEFINED UML_X86_CPUID_TEST_PROFILE)
-    if(NOT UML_X86_CPUID_TEST_PROFILE MATCHES "^[a-z0-9_,]*$")
-        message(FATAL_ERROR "Expected a comma-separated x86 CPUID test profile")
-    endif()
-    add_library(uml_x86_64_test_cpuid OBJECT
-        ${PROJECT_SOURCE_DIR}/darwin/cpu/x86_64/cpuid.cpp)
-    target_include_directories(uml_x86_64_test_cpuid PRIVATE ${PROJECT_SOURCE_DIR}/darwin)
-    target_compile_definitions(uml_x86_64_test_cpuid PRIVATE
-        UML_X86_CPUID_TEST_OBJECT=1
-        "UML_X86_CPUID_TEST_PROFILE=\"${UML_X86_CPUID_TEST_PROFILE}\"")
+if(TARGET uml_x86_64_test_cpuid)
     set(_unit_cpuid uml_x86_64_test_cpuid)
     set(_expected_cpuid_profile
         "UML_X86_CPUID_EXPECTED_PROFILE=\"${UML_X86_CPUID_TEST_PROFILE}\"")

@@ -15,6 +15,18 @@ add_library(uml_x86_64_target OBJECT
 add_library(uml_x86_64_cpuid OBJECT cpuid.cpp)
 uml_declare_architecture_target(uml_x86_64_cpuid cpu shared)
 target_include_directories(uml_x86_64_cpuid PRIVATE ${PROJECT_SOURCE_DIR}/darwin)
+# The source owner builds the test variant. Only unit executables link it.
+if(DEFINED UML_X86_CPUID_TEST_PROFILE)
+    if(NOT UML_X86_CPUID_TEST_PROFILE MATCHES "^[a-z0-9_,]*$")
+        message(FATAL_ERROR "Expected a comma-separated x86 CPUID test profile")
+    endif()
+    add_library(uml_x86_64_test_cpuid OBJECT cpuid.cpp)
+    uml_declare_architecture_target(uml_x86_64_test_cpuid cpu shared)
+    target_include_directories(uml_x86_64_test_cpuid PRIVATE ${PROJECT_SOURCE_DIR}/darwin)
+    target_compile_definitions(uml_x86_64_test_cpuid PRIVATE
+        UML_X86_CPUID_TEST_OBJECT=1
+        "UML_X86_CPUID_TEST_PROFILE=\"${UML_X86_CPUID_TEST_PROFILE}\"")
+endif()
 uml_declare_architecture_target(uml_x86_64_target cpu shared)
 target_link_libraries(uml_x86_64_target
     PUBLIC UML::ThirdPartySoftFloat UML::MemoryHeap
