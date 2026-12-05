@@ -230,6 +230,21 @@ void an_empty_short_arena_recovers_one_word()
 	recover_first_word(options, &V2Counts::arena_resets);
 }
 
+void a_refused_insertion_is_counted_before_retry()
+{
+	const auto words = adds(1);
+	Machine machine{next_generation++, words};
+	auto executor = make_executor(JitBackend::v2, 0, {.v2_refuse_first_insert = true});
+	auto cpu = initial_state();
+	const auto result = run(executor, machine, cpu);
+	require(result.event == Event::system_call);
+	require(result.executed == 2 && cpu.registers[0] == initial_state().registers[0] + 1);
+	require_v2_ran(result, 2);
+	require(result.v2_counts.unit_pool_resets == 1);
+	require(result.v2_counts.placed_after_recycle == 1);
+	require(executor.cache_validation_diagnostics().v2_unit_insert_refusals == 1);
+}
+
 /* The compile arena of an executor is the one its backend is charged for: the
  * v2 executor's is smaller than the legacy executor's by what the v2 context
  * has grown beyond the bytes its budgets were derived with. */
@@ -283,6 +298,7 @@ int main(int argc, char **argv)
 	ROW(a_full_table_or_arena_recycles_once_and_the_unit_is_placed);
 	ROW(an_empty_unit_table_recovers_one_word);
 	ROW(an_empty_short_arena_recovers_one_word);
+	ROW(a_refused_insertion_is_counted_before_retry);
 	ROW(an_executor_compiles_in_the_arena_its_backend_is_charged_for);
 	ROW(an_unavailable_arena_fails_before_the_guest_runs);
 	if (rows_run == 0) {

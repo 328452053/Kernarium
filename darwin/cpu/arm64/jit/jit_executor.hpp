@@ -37,6 +37,8 @@ struct JitExecutorDiagnosticsOptions final {
 	std::optional<std::size_t> saved_word_capacity;
 	/* Caps the v2 backend's tables of units and of links the same way. */
 	std::optional<std::size_t> v2_unit_capacity;
+	/* Make the first patch-table insertion refuse its unit. */
+	bool v2_refuse_first_insert{};
 	/* The records the table of cold stubs holds, at most. */
 	std::optional<std::size_t> v2_site_capacity;
 	/* The words and the records of stubs the builder that the compiles lower
@@ -177,6 +179,7 @@ struct JitCacheValidationDiagnostics final {
 	std::uint64_t v2_indirect_trains{};
 	std::uint64_t v2_edge_pool_resets{};
 	std::uint64_t v2_unit_pool_resets{};
+	std::uint64_t v2_unit_insert_refusals{};
 	/* The cache recycled because the table of the stubs' records was full. */
 	std::uint64_t v2_site_table_resets{};
 	/* The units the builder could not hold, which were lowered again from a

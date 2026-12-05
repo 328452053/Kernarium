@@ -86,6 +86,7 @@ JitExecutor::Implementation::Implementation(
 #if UML_JIT_RUNTIME_DIAGNOSTICS
       reuse_validated_stale_blocks_{
           diagnostics.reuse_validated_stale_blocks},
+      v2_refuse_first_insert_{diagnostics.v2_refuse_first_insert},
 #endif
       host_capabilities_{options.host_capabilities} {
   // Leave at least 16 KiB of the fixed 64 KiB executor allowance for its

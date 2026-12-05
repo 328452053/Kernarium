@@ -55,6 +55,15 @@ Registry &registry() {
 }
 
 void add(JitMeasurement &sum, const JitMeasurement &part) {
+  for (std::size_t mode = 0; mode < sum.a64_mode.size(); ++mode) {
+    auto &total = sum.a64_mode[mode];
+    const auto &plus = part.a64_mode[mode];
+    total.entries += plus.entries;
+    total.legacy += plus.legacy;
+    total.insert_refused += plus.insert_refused;
+    total.steps += plus.steps;
+    total.traps += plus.traps;
+  }
 #define UML_JIT_MEASUREMENT_ADD(name) sum.name += part.name;
   UML_JIT_MEASUREMENT_FIELDS(UML_JIT_MEASUREMENT_ADD)
 #undef UML_JIT_MEASUREMENT_ADD
@@ -68,7 +77,7 @@ void add(JitMeasurement &sum, const JitMeasurement &part) {
 }
 
 void report(const char *tag) {
-  char line[4096];
+  char line[8192];
   const auto used = format_jit_measurement(
       line, sizeof line, tag, static_cast<std::uint64_t>(std::time(nullptr)),
       jit_measurement_ticks());
@@ -224,6 +233,16 @@ std::size_t format_jit_measurement(char *out, std::size_t capacity,
          static_cast<unsigned long long>(wall_seconds),
          static_cast<unsigned long long>(nanoseconds(uptime_ticks)), live,
          created, v2_created);
+  for (unsigned mode = 0; mode < sum.a64_mode.size(); ++mode) {
+    const auto &counts = sum.a64_mode[mode];
+    append(" mode%u_entries=%llu mode%u_legacy=%llu mode%u_insert_refused=%llu"
+           " mode%u_steps=%llu mode%u_traps=%llu",
+           mode, static_cast<unsigned long long>(counts.entries),
+           mode, static_cast<unsigned long long>(counts.legacy),
+           mode, static_cast<unsigned long long>(counts.insert_refused),
+           mode, static_cast<unsigned long long>(counts.steps),
+           mode, static_cast<unsigned long long>(counts.traps));
+  }
 #define UML_JIT_MEASUREMENT_PRINT(name)                                        \
   append(" %s=%llu", #name, static_cast<unsigned long long>(sum.name));
   UML_JIT_MEASUREMENT_FIELDS(UML_JIT_MEASUREMENT_PRINT)

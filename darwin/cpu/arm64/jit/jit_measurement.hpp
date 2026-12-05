@@ -20,6 +20,7 @@
 
 #if UML_JIT_MEASUREMENT
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 
@@ -213,6 +214,14 @@ namespace uml::cpu::arm64 {
   X(link_records_at_clear)
 
 struct JitMeasurement final {
+  struct A64Mode final {
+    std::uint64_t entries{};
+    std::uint64_t legacy{};
+    std::uint64_t insert_refused{};
+    std::uint64_t steps{};
+    std::uint64_t traps{};
+  };
+  std::array<A64Mode, 4> a64_mode{};
 #define UML_JIT_MEASUREMENT_DECLARE(name) std::uint64_t name{};
   UML_JIT_MEASUREMENT_FIELDS(UML_JIT_MEASUREMENT_DECLARE)
 #undef UML_JIT_MEASUREMENT_DECLARE

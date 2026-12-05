@@ -222,18 +222,32 @@ JitExecutor::Implementation::compile_v2_block(
         arena_.reset();
         return {};
       } else {
-        id = links.patches.add_unit(
-            {.key = key,
-             .entry = installed.code,
-             .code_bytes =
-                 static_cast<std::uint32_t>(unit.words().size_bytes()),
-             .span_bytes = static_cast<std::uint16_t>(4U * length),
-             .dispatch_only =
-                 unit.restores_entry_state() || unit.tracking()});
+        v2::UnitInfo info{
+            .key = key,
+            .entry = installed.code,
+            .code_bytes =
+                static_cast<std::uint32_t>(unit.words().size_bytes()),
+            .span_bytes = static_cast<std::uint16_t>(4U * length),
+            .dispatch_only = unit.restores_entry_state() || unit.tracking(),
+        };
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+        if (v2_refuse_first_insert_) {
+          info.entry = nullptr;
+          v2_refuse_first_insert_ = false;
+        }
+#endif
+        id = links.patches.add_unit(info);
         /* A table that has no room for the unit it had room for (it never
          * is): the code that was placed goes with the recycle. */
-        if (id == v2::no_unit)
+        if (id == v2::no_unit) {
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+          ++cache_validation_diagnostics_.v2_unit_insert_refusals;
+#endif
+#if UML_JIT_MEASUREMENT
+          ++measurement_.a64_mode[sme_mode].insert_refused;
+#endif
           full = Full::units;
+        }
       }
     }
     if (full == Full::none)
@@ -691,6 +705,7 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
 #endif
 #if UML_JIT_MEASUREMENT
   ++measurement_.v2_dispatches;
+  ++measurement_.a64_mode[cpu.svcr & svcr_mask].entries;
   /* The run before left at this PC with nothing to link, and the unit needs
    * more than that run set up: a unit it entered left at its entry. */
   {
@@ -818,6 +833,9 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
 #if UML_JIT_RUNTIME_DIAGNOSTICS
   count_dispatch();
   ++cache_validation_diagnostics_.v2_handoffs_tracked;
+#endif
+#if UML_JIT_MEASUREMENT
+  ++measurement_.a64_mode[cpu.svcr & svcr_mask].legacy;
 #endif
   /* The legacy variant of the unit's words, with no link record, as the
    * legacy backend runs it with a reservation held. */
@@ -1168,6 +1186,9 @@ JitExecutor::Implementation::v2_tracked_unit(
       return *single;
 #if UML_JIT_RUNTIME_DIAGNOSTICS
   ++cache_validation_diagnostics_.v2_handoffs_tracked_single;
+#endif
+#if UML_JIT_MEASUREMENT
+  ++measurement_.a64_mode[cpu.svcr & svcr_mask].legacy;
 #endif
   return run_single_instruction(cpu, instruction, executed);
 }

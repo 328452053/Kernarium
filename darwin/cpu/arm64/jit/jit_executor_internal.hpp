@@ -634,6 +634,7 @@ private:
   bool single_step_{};
 #if UML_JIT_RUNTIME_DIAGNOSTICS
   bool reuse_validated_stale_blocks_{};
+  bool v2_refuse_first_insert_{};
 #endif
   bool link_sequence_initialized_{};
   ::uml::cpu::HostCapabilities host_capabilities_;

@@ -139,10 +139,14 @@ template <bool Aot>
     /* The one instruction this path runs is v2's when it ran as a unit of
      * its own, and the legacy backend's otherwise. */
     const auto v2_before = measurement_.v2_dispatches;
+    auto &mode_counts = measurement_.a64_mode[guest_sme_mode(cpu)];
     const auto stepped = run_floating_exception_mode(cpu, memory, executed);
-    (measurement_.v2_dispatches != v2_before ? measurement_.retired_v2
-                                             : measurement_.retired_legacy) +=
-        executed;
+    if (measurement_.v2_dispatches != v2_before) {
+      measurement_.retired_v2 += executed;
+      ++(single_step_ ? mode_counts.steps : mode_counts.traps);
+    } else {
+      measurement_.retired_legacy += executed;
+    }
     return stepped;
 #else
     return run_floating_exception_mode(cpu, memory, executed);
@@ -227,6 +231,12 @@ template <bool V2>
       ++cache_validation_diagnostics_.v2_handoffs_cached;
 #endif
   }
+#if UML_JIT_MEASUREMENT
+  auto &mode_counts =
+      measurement_.a64_mode[translation_key_mode(block_key) & svcr_mask];
+  if (block != nullptr)
+    ++mode_counts.legacy;
+#endif
   if (block == nullptr) {
     const auto mode = guest_translation_mode(cpu);
     const auto key = translation_key(cpu.pc, mode);
@@ -274,6 +284,7 @@ template <bool V2>
       }
     }
 #if UML_JIT_MEASUREMENT
+    ++mode_counts.legacy;
     /* The legacy compile's own time, charged before anything runs. */
     const auto legacy_start = jit_measurement_ticks();
     const auto charge_legacy_compile = [&] {
@@ -572,6 +583,9 @@ void JitExecutor::Implementation::clear_tracked_store_cache() noexcept {
   /* An instruction that v2 does not run as a unit of its own is counted as
    * the legacy backend's, by the reason the cold path ran it. */
   const auto handed_off = [&] {
+#if UML_JIT_MEASUREMENT
+    ++measurement_.a64_mode[guest_sme_mode(cpu)].legacy;
+#endif
 #if UML_JIT_RUNTIME_DIAGNOSTICS
     if (v2_)
       ++(single_step_ ? cache_validation_diagnostics_.v2_handoffs_step

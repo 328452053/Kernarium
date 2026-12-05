@@ -371,6 +371,10 @@ refuses it in every package that does not name it
 (`package-ios-frameworks.sh --jit-measurement`), the Andarium archive and the
 XCFrameworks included.
 
+The final measurement reports A64 v2 entries, legacy handovers and
+patch-table insertion refusals for each SVCR mode. A refusal is counted even
+when a recycle lets the retry succeed.
+
 ## Build and test
 
 ```sh
