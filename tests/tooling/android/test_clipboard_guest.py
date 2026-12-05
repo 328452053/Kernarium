@@ -7,10 +7,11 @@ from __future__ import annotations
 import argparse
 import re
 from pathlib import Path
-import shutil
 import subprocess
 import tempfile
 import time
+
+import jdk_requirement
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
@@ -18,6 +19,8 @@ ROUTE = ROOT / "android/lineage-24/patches/projects/p0007/series"
 RELAY = ROOT / "android/lineage-24/overlay/clipboard"
 HARNESS = HERE / "clipboard"
 FIXTURE = ROOT / "tests/unit/andarium/fixtures/clipboard-golden-frames.txt"
+# The guest sources compile at this release; a host whose first javac is older skips.
+MINIMUM_JAVA = 17
 MUTANTS = {
     "stamp": ("return atUse(cached, live);", "return cached;"),
     "set": ("int eligibility = atUse(cached, live);", "int eligibility = cached;"),
@@ -122,27 +125,6 @@ final class ClipboardBindings {{
 """
 
 
-def javac_major(javac: str) -> int | None:
-    """The major version of this javac, or None for the macOS stub of a host with no JDK installed.
-
-    Any other javac that cannot say fails the run: only a JDK known to be old, or none at all, skips."""
-    try:
-        probe = subprocess.run([javac, "-version"], stdin=subprocess.DEVNULL, capture_output=True,
-                               text=True, timeout=10, check=False)
-    except (OSError, subprocess.TimeoutExpired) as error:
-        raise SystemExit(f"{javac} -version could not be run: {error}")
-    # JDK 8 prints the version on stderr, later ones on stdout; a JAVA_TOOL_OPTIONS notice may come first.
-    text = probe.stdout + probe.stderr
-    if probe.returncode == 1 and "Unable to locate a Java Runtime" in text:
-        return None
-    found = re.search(r"^javac\s+(\d+)(?:\.(\d+))?", text, re.MULTILINE)
-    if probe.returncode or not found:
-        raise SystemExit(f"{javac} -version failed (status {probe.returncode}) or gave no version:\n{text}")
-    major, minor = int(found.group(1)), int(found.group(2) or 0)
-    # JDK 8 and older number themselves 1.x.
-    return minor if major == 1 else major
-
-
 def compile_or_apply(command: list[str], work: Path) -> None:
     subprocess.run(command, cwd=work, stdin=subprocess.DEVNULL, check=True, timeout=45)
 
@@ -174,19 +156,10 @@ def main() -> int:
                         default=ROUTE / "Clipboard-bridge-the-eligible-foreground-user-in-system_server.patch")
     args = parser.parse_args()
 
-    clang = shutil.which("clang++")
-    java = shutil.which("java")
-    javac = shutil.which("javac")
-    if not clang or not java or not javac:
-        print("SKIP clipboard guest checks require clang++ and a JDK")
-        return 77
-    major = javac_major(javac)
-    if major is None:
-        print("SKIP clipboard guest checks require clang++ and a JDK")
-        return 77
-    if major < 17:
-        print("SKIP clipboard guest checks require JDK 17 or newer")
-        return 77
+    tools = jdk_requirement.find_jdk("clipboard guest", MINIMUM_JAVA, ("clang++",))
+    if tools is None:
+        return jdk_requirement.SKIP
+    clang, java, javac = tools["clang++"], tools["java"], tools["javac"]
 
     with tempfile.TemporaryDirectory(prefix="clipboard-guest-") as directory:
         work = Path(directory)
@@ -230,7 +203,7 @@ def main() -> int:
         monitor.write_text(monitor_source)
         binding = work / "ClipboardBindings.java"
         binding.write_text(bindings)
-        compile_or_apply([javac, "-J-Xmx256m", "--release", "17", "-d", str(work), *map(str, paths),
+        compile_or_apply([javac, "-J-Xmx256m", "--release", str(MINIMUM_JAVA), "-d", str(work), *map(str, paths),
                           str(binding), *(str(HARNESS / name) for name in (
                               "ClipboardWireTest.java", "ClipboardPlatformFake.java", "ClipboardMonitorTest.java"))],
                          work)
