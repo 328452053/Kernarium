@@ -3,6 +3,7 @@
 
 #include "cpu/arm64/detail/bfloat_conversion.hpp"
 #include "cpu/arm64/detail/floating_arithmetic.hpp"
+#include "cpu/arm64/detail/floating_compare.hpp"
 #include "cpu/arm64/detail/floating_conversion.hpp"
 #include "cpu/arm64/detail/floating_fused.hpp"
 #include "cpu/arm64/detail/floating_horizontal.hpp"
@@ -361,7 +362,7 @@ void JitCompilerFamilies::emit_floating_compare(std::uint32_t instruction,
         right == left ? native_left : read_native_vector(right, 1);
     native = (native & ~(31U << 16)) | (native_right.host << 16);
   }
-  emit(native);
+  emit(detail::canonical_floating_compare(native));
   store_flags();
   mark_native_fp();
 }

@@ -929,7 +929,7 @@ void lower_fp(UnitBuilder &unit, std::uint32_t word, const FpForm &form) noexcep
 			unit.store_guest(scratch0, rd);
 		return;
 	}
-	unit.emit(word);
+	unit.emit(detail::canonical_floating_compare(word));
 }
 
 } // namespace uml::cpu::arm64::jit::v2

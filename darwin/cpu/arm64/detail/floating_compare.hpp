@@ -7,11 +7,20 @@
 
 namespace uml::cpu::arm64::detail {
 
-/* FCMP and FCMPE with #0.0 ignore the Rm field. */
+/* The guest accepts FCMP and FCMPE with #0.0 regardless of Rm. */
 [[nodiscard]] constexpr bool valid_scalar_floating_compare(
 	std::uint32_t instruction) noexcept
 {
 	return ((instruction >> 22) & 3U) != 2U && (instruction & 7U) == 0U;
+}
+
+/* The host must execute the canonical zero form, for which Rm is SBZ. */
+[[nodiscard]] constexpr std::uint32_t canonical_floating_compare(
+	std::uint32_t instruction) noexcept
+{
+	if ((instruction & 0xff20'fc08U) == 0x1e20'2008U)
+		return instruction & ~(31U << 16);
+	return instruction;
 }
 
 enum class SimdFloatingCompareOperation : std::uint8_t {
