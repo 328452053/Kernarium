@@ -58,7 +58,8 @@ not use this.
 `accepted-<arch>.env` pins each base's release, file, size, and SHA-256; builds
 read from `.build/rootfs/<release>/<file>` or `UML_BOOT_BASE_ARCHIVE` and refuse
 mismatches. Publish a new release under a new name rather than replacing an
-accepted one, and verify first:
+accepted one. The verifier checks the archive's entry names, modes, owners
+and device numbers, the required link targets, and the static ELF programs:
 
 ```sh
 tools/rootfs/boot-ramdisk/verify_base.py --descriptor accepted-aarch64.env \
