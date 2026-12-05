@@ -62,6 +62,7 @@ the macOS launcher (tools/boot_android.py) at the display the fixture names (--d
   illegal instruction; the start told nothing after it shows nothing of the shape and lays the taskbar out as the control does (the
   taskbar's window height and the navigationBars frame); a start in Android's safe mode is told the shape as well; and a start
   into recovery carries none (no androidboot.kernarium.edges on its command line);
+- the launcher swipe region follows the bottom safe inset through two live band depths and back to off;
 - the framework's parser (edges_probe_dex.py, run as the shell through app_process): every cutout string of the
   golden file parses to the bounds the model gives, a string the path parser rejects reads as no cutout at all (a
   patched framework; an unpatched one throws IllegalArgumentException, which the run reports), a command letter
@@ -1976,6 +1977,70 @@ def check_live_off(run: Run) -> None:
              "away, in the 3-button and the gestural mode")
 
 
+def parse_swipe_region(dump: str) -> tuple[int, Rect]:
+    """Read the Quickstep process and its current rotation-0 swipe region."""
+    service = re.search(r"^SERVICE com\.android\.launcher3/\S*TouchInteractionService .* pid=(\d+) user=0$",
+                        dump, re.MULTILINE)
+    lines = re.findall(r"^ *currentTouchableRotations=(.*)$", dump, re.MULTILINE)
+    regions = re.findall(r"RectF\((\d+)\.0, (\d+)\.0, (\d+)\.0, (\d+)\.0\) rotation: 0(?:\s|$)",
+                         " ".join(lines))
+    if service is None or len(regions) != 1:
+        raise Failure(f"no unique rotation-0 swipe region in the launcher dump: {lines!r}")
+    left, top, right, bottom = map(int, regions[0])
+    return int(service[1]), (left, top, right, bottom)
+
+
+def swipe_region(guest: "base.Guest") -> tuple[int, Rect]:
+    return parse_swipe_region(guest.shell("dumpsys activity service TouchInteractionService", timeout=10))
+
+
+def check_swipe_region(run: Run) -> None:
+    """Quickstep follows a bottom band when it appears, changes depth, and is withdrawn."""
+    shape = next((shape for shape in display_shapes(run) if "@bottom" in shape.cutout), None)
+    if shape is None:
+        run.note("swipe region: this display has no bottom-band fixture")
+        return
+    shallower = re.sub(r"(\bbottom=\d+,)(\d+)",
+                       lambda match: match[1] + str(int(match[2]) // 2), shape.body)
+    set_navigation(run.guest, "gestural")
+    # Establish the default gestural height with a fresh process before testing live shapes.
+    restart(run)
+    guest = run.guest
+    mode = edges_boot.navigation_mode(guest.shell("cmd overlay list --user 0 android", timeout=10))
+    if mode != "gestural" or window_rotation(guest) != 0:
+        raise Failure(f"swipe region requires gestural navigation at rotation 0 (mode {mode})")
+
+    width, height = run.display.width, run.display.height
+    control: Rect | None = None
+    launcher_pid = None
+    for body in ("off", shape.body, shallower, "off"):
+        expected_state = "off" if body == "off" else "applied"
+        answered = run.edges.apply(body)
+        expected_digest = "off" if body == "off" else digest_of(body)
+        if (answered.state, answered.digest) != (expected_state, expected_digest):
+            raise Failure(f"swipe region: {body!r} answered {answered.line!r}")
+        seen = settles_to(guest, expected_for(body, run.display))
+        band = seen.insets[3]
+        if control is None:
+            launcher_pid, control = swipe_region(guest)
+            if band or control[0] != 0 or control[2:] != (width, height) or not 0 < control[1] < height:
+                raise Failure(f"invalid swipe region off control: {control}, bottom inset {band}")
+
+        expected = (0, control[1] - band, width, height)
+        deadline = time.monotonic() + LIVE_SETTLE_SECONDS
+        while True:
+            pid, region = swipe_region(guest)
+            if pid != launcher_pid:
+                raise Failure("Launcher3 restarted during the live swipe-region check")
+            if region == expected:
+                break
+            if time.monotonic() >= deadline:
+                raise Failure(f"bottom inset {band}: Launcher3 swipe region {region}, expected {expected}")
+            time.sleep(0.5)
+        run.note(f"swipe region: bottom inset {band}, region {region}")
+    run.shape_in_force = None
+
+
 def check_boot_upgrade(run: Run) -> None:
     """Data that an older image's helper left: its slot A (one shape) or slot B (two shapes) enabled, in the overlay manager's
     persisted state, then a start of this image. Told nothing, the start turns both slots off before the first hand-over (no
@@ -2099,6 +2164,7 @@ CHECKS: list[tuple[str, Callable[[Run], None]]] = [
     ("first request", check_first_request_at_boot),
     ("boot shape", check_boot_shape),
     ("live off", check_live_off),
+    ("swipe region", check_swipe_region),
     ("boot upgrade", check_boot_upgrade),
     ("boot shape in safe mode", check_boot_safe_mode),
     ("boot shape in recovery", check_boot_recovery),
