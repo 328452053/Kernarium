@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Check a completed arm64 JIT measurement run for v2 execution and referrals."""
+"""Check an arm64 JIT workload measurement for v2 execution and referrals."""
 
 import argparse
 from pathlib import Path
@@ -13,16 +13,19 @@ def main() -> int:
                         required=True, help="required SVCR mode (repeatable)")
     parser.add_argument("--path", choices=("entries", "steps", "traps"),
                         default="entries", help="required v2 execution path")
+    parser.add_argument("--snapshot", action="store_true",
+                        help="read one SIGINFO snapshot taken at workload completion")
     args = parser.parse_args()
+    tag = "snap" if args.snapshot else "final"
     with args.log.open(encoding="utf-8", errors="replace") as stream:
-        finals = [line.split()[2:] for line in stream
-                  if line.startswith("JITMEAS final ")]
-    if len(finals) != 1:
-        print(f"FAIL zero gate: expected one final measurement, got {len(finals)}")
+        reports = [line.split()[2:] for line in stream
+                   if line.startswith(f"JITMEAS {tag} ")]
+    if len(reports) != 1:
+        print(f"FAIL zero gate: expected one {tag} measurement, got {len(reports)}")
         return 1
     fields = ("entries", "legacy", "insert_refused", "steps", "traps")
     try:
-        tokens = dict(field.split("=", 1) for field in finals[0])
+        tokens = dict(field.split("=", 1) for field in reports[0])
         modes = [{field: int(tokens[f"mode{mode}_{field}"]) for field in fields}
                  for mode in range(4)]
     except (KeyError, ValueError) as exc:
