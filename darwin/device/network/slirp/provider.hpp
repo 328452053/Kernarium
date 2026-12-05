@@ -473,7 +473,6 @@ private:
 	static bool accepted_socket_failed(slirp_os_socket descriptor,
 		void *opaque) noexcept;
 	void register_forward_listener(slirp_os_socket descriptor) noexcept;
-	void update_udp_forward_states() noexcept;
 	/* Reads the host's addresses into host_addresses_; false, with the table
 	 * as it was and as old, when the system cannot list them. */
 	bool read_host_addresses_now() noexcept;

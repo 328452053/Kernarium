@@ -5,7 +5,7 @@ guest boot base archives. Default products:
 
 - `uml-boot-base-aarch64.cpio.gz` and `uml-boot-base-x86_64.cpio.gz`: static
   BusyBox/e2fsprogs bases ([boot ramdisk contract](../boot-ramdisk/README.md));
-- `alpine-3.24.2-minimal.img` (Alpine OpenRC) and `debian-13-minimal.img`
+- `alpine-3.24.4-minimal.img` (Alpine OpenRC) and `debian-13-minimal.img`
   (Debian systemd), each with an auto-logged-in root shell on `hvc0`;
 - `debian-13-plasma-wayland.img`: Plasma on Wayland (`debian`, passwordless
   sudo), Chromium, FFmpeg, PipeWire, and the

@@ -151,6 +151,52 @@ def run_campaign(
 RECORD_HEADER = "mode\ttest\texpectation\tevidence\n"
 
 
+def check_contract_classifications(arguments, scratch: pathlib.Path) -> None:
+    root = scratch / "contracts"
+    policy = scratch / "empty.tsv"
+    report = scratch / "contracts.json"
+    policy.write_text(RECORD_HEADER)
+    write_corpus(
+        root,
+        {
+            "fip": (UD2, config_expecting_rax(0, (
+                (b"FEX_JITFEATURES", b"enablex87fip"),
+                (b"FEX_X87REDUCEDPRECISION", b"1"),
+            ))),
+            "serialize": (bytes.fromhex("0f01e8"), config_expecting_rax(0)),
+            "avx_ne_convert": (bytes.fromhex("c4e27a72c1"), config_expecting_rax(0)),
+            "unclassified": (UD2, config_expecting_rax(0)),
+        },
+        frozenset(),
+    )
+    metadata_path = root / "corpus.json"
+    metadata = json.loads(metadata_path.read_text())
+    metadata["tests"][1]["host_features"] = ["SERIALIZE"]
+    metadata["tests"][2]["host_features"] = ["AVX_NE_CONVERT"]
+    metadata_path.write_text(json.dumps(metadata))
+    completed = run_campaign(arguments.campaign, arguments.runner, root, report, policy)
+    require(completed.returncode == 1, "classifications changed campaign success")
+    result = json.loads(report.read_text())
+    expected = [
+        {"kind": "requested configuration not supported",
+         "reason": "FEX_JITFEATURES=enablex87fip"},
+        {"kind": "feature-model mismatch", "reason": "SERIALIZE"},
+        {"kind": "feature-model mismatch", "reason": "AVX_NE_CONVERT"},
+        None,
+    ]
+    require([row.get("classification") for row in result["results"]] == expected,
+            f"wrong contract classifications: {result['results']}")
+    require(all(row["status"] == "illegal_instruction" for row in result["results"])
+            and result["status_counts"] == {"illegal_instruction": 4}
+            and result["policy"]["status_counts"] == result["status_counts"]
+            and not result["policy"]["set_aside"],
+            "classification changed an execution result or the pass-rate policy")
+    require(result["classification_counts"] == {
+        "feature-model mismatch": 2, "requested configuration not supported": 1,
+    }, "the classification summary lost a row")
+    print("FEX campaign classified unsupported requests and features without changing raw or policy counts")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runner", required=True, type=pathlib.Path)
@@ -218,6 +264,7 @@ def main() -> int:
         require(rejected.returncode != 0
                 and "names no x86-64 test" in rejected.stderr,
                 f"a record row naming no test was accepted: {rejected.stderr}")
+        check_contract_classifications(arguments, pathlib.Path(scratch))
     require(report["applicable_count"] == 6 and report["passed_count"] == 3,
             f"campaign counted {report['passed_count']} of "
             f"{report['applicable_count']}")

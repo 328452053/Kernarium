@@ -411,7 +411,6 @@ void SlirpProvider::event_loop(std::stop_token stop_token) noexcept
 			slirp_pollfds_poll(slirp_.get(), result < 0,
 					  get_poll_events, &state);
 			handle_expired_timers();
-			update_udp_forward_states();
 		}
 	}
 }

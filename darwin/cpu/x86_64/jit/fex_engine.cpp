@@ -172,7 +172,7 @@ void initialize_fex_once()
 	features.SupportsRAND = false;
 	/* AVX and AVX2 run as pairs of 128-bit operations on hosts without
 	 * 256-bit SVE. */
-	features.SupportsAVX = true;
+	features.ProcessFeatures.SupportsAVX = true;
 	features.SupportsSHA = host.has(ArmFeature::sha1) && host.has(ArmFeature::sha256);
 	features.SupportsPMULL_128Bit = host.has(ArmFeature::pmull);
 	features.SupportsCSSC = host.has(ArmFeature::cssc);
@@ -198,7 +198,7 @@ void initialize_fex_once()
 	features.SupportsFloatExceptions = false;
 	features.SupportsCacheMaintenanceOps = false;
 	features.SupportsCPUIndexInTPIDRRO = false;
-	features.HostType = FEXCore::HostFeatures::HostTypeEnum::Linux;
+	features.ProcessFeatures.HostType = FEXCore::HostFeatures::HostTypeEnum::Linux;
 	features.CPUMIDRs.assign(8, 0x610f0000U);
 	return features;
 }
