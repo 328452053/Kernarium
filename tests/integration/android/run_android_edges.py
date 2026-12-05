@@ -1994,12 +1994,16 @@ def swipe_region(guest: "base.Guest") -> tuple[int, Rect]:
     return parse_swipe_region(guest.shell("dumpsys activity service TouchInteractionService", timeout=10))
 
 
+def swipe_band_shape(fixture: Fixture, display: Display) -> Shape | None:
+    return next((shape for shape in fixture.shapes
+                 if shape.display == display.name and "@bottom" in shape.cutout), None)
+
+
 def check_swipe_region(run: Run) -> None:
     """Quickstep follows a bottom band when it appears, changes depth, and is withdrawn."""
-    shape = next((shape for shape in display_shapes(run) if "@bottom" in shape.cutout), None)
+    shape = swipe_band_shape(run.fixture, run.display)
     if shape is None:
-        run.note("swipe region: this display has no bottom-band fixture")
-        return
+        raise Failure("a bottom-band fixture is required")
     shallower = re.sub(r"(\bbottom=\d+,)(\d+)",
                        lambda match: match[1] + str(int(match[2]) // 2), shape.body)
     set_navigation(run.guest, "gestural")
@@ -2202,6 +2206,12 @@ def main() -> int:
         print(f"--display is one of {sorted(fixture.displays)}", file=sys.stderr)
         return 2
     display = fixture.displays[options.display]
+    checks = [(name, check) for name, check in CHECKS if not chosen or name in chosen]
+    if any(name == "swipe region" for name, _ in checks) and swipe_band_shape(fixture, display) is None:
+        print("SKIP swipe region: this display has no bottom-band fixture")
+        checks = [(name, check) for name, check in checks if name != "swipe region"]
+        if not checks:
+            return 77
     adb = str(boot_android.resolve_executable(options.adb, sdk_fallback=True))
     # Short, so the management console's socket path stays within sun_path.
     private = pathlib.Path(tempfile.mkdtemp(prefix="uml-avd-"))
@@ -2211,9 +2221,7 @@ def main() -> int:
         guest = start_guest(options, adb, private, display, instance, fresh=not options.instance)
         run = Run(options, adb, private, fixture, display, instance, guest, Edges(guest, display))
         failures = []
-        for name, check in CHECKS:
-            if chosen and name not in chosen:
-                continue
+        for name, check in checks:
             try:
                 check(run)
             except (Failure, subprocess.TimeoutExpired) as problem:

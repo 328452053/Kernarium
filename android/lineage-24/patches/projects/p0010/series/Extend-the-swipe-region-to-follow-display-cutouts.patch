@@ -4,22 +4,31 @@ Date: Sun, 6 Dec 2026 02:24:22 +0900
 Subject: [PATCH] Extend the swipe region to follow display cutouts
 
 Include the safe inset on the navigation edge in gesture modes.
-Discard regions from all rotations when the display cutout changes.
+Rebuild the active quick-switch edges as that inset changes. Hand
+prioritization to the current edge when the display geometry changes.
 ---
- .../OrientationTouchTransformer.java          | 13 ++-
- .../quickstep/RotationTouchHelper.java        |  4 +
- .../OrientationTouchTransformerTest.java      | 88 +++++++++++++++++++
- .../quickstep/TaskViewTestDIHelpers.kt        |  8 +-
- .../display/DisplayControllerImpl.kt          |  4 +-
- .../launcher3/display/DisplayInfoContainer.kt |  8 ++
- .../launcher3/display/LauncherDisplayInfo.kt  |  6 +-
- 7 files changed, 124 insertions(+), 7 deletions(-)
+ .../OrientationTouchTransformer.java          |  71 +++++++--
+ .../quickstep/RotationTouchHelper.java        |  11 +-
+ .../OrientationTouchTransformerTest.java      | 117 +++++++++++++++
+ .../quickstep/RotationTouchHelperTest.kt      | 137 ++++++++++++++++++
+ .../quickstep/TaskViewTestDIHelpers.kt        |  12 +-
+ .../display/DisplayControllerImpl.kt          |   4 +-
+ .../launcher3/display/DisplayInfoContainer.kt |   8 +
+ .../launcher3/display/LauncherDisplayInfo.kt  |   6 +-
+ .../models/EmulatorDisplay.kt                 |   1 +
+ 9 files changed, 347 insertions(+), 20 deletions(-)
+ create mode 100644 quickstep/tests/multivalentTests/src/com/android/quickstep/RotationTouchHelperTest.kt
 
 diff --git a/quickstep/src/com/android/quickstep/OrientationTouchTransformer.java b/quickstep/src/com/android/quickstep/OrientationTouchTransformer.java
-index 74b61e5454d81350c45aee17377d35970a1f0f56..56dbf550e05c649273442ce833a3d2c0ff295f4b 100644
+index 74b61e5454d81350c45aee17377d35970a1f0f56..b185a0390d32b28227126e2df1cd574f2b785f2c 100644
 --- a/quickstep/src/com/android/quickstep/OrientationTouchTransformer.java
 +++ b/quickstep/src/com/android/quickstep/OrientationTouchTransformer.java
-@@ -26,6 +26,7 @@ import static com.android.launcher3.states.RotationHelper.deltaRotation;
+@@ -23,9 +23,12 @@ import static android.view.MotionEvent.ACTION_POINTER_DOWN;
+ import static android.view.MotionEvent.ACTION_UP;
+ 
+ import static com.android.launcher3.states.RotationHelper.deltaRotation;
++import static com.android.launcher3.util.RotationUtils.rotateRect;
++import static com.android.launcher3.util.RotationUtils.rotateSize;
  
  import android.content.res.Resources;
  import android.graphics.Point;
@@ -27,29 +36,93 @@ index 74b61e5454d81350c45aee17377d35970a1f0f56..56dbf550e05c649273442ce833a3d2c0
  import android.graphics.RectF;
  import android.util.Log;
  import android.view.MotionEvent;
-@@ -182,6 +183,11 @@ class OrientationTouchTransformer {
+@@ -176,12 +179,49 @@ class OrientationTouchTransformer {
+         }
+ 
+         if (mEnableMultipleRegions) {
+-            mSwipeTouchRegions.put(mCachedDisplayInfo, createRegionForDisplay(info, reason));
++            mSwipeTouchRegions.put(mCachedDisplayInfo,
++                    createRegionForDisplay(info.currentSize, info.rotation, info.cutout, reason));
+         } else {
+             resetSwipeRegions(info, reason);
          }
      }
  
-+    void onDisplayCutoutChanged(LauncherDisplayInfo info) {
-+        mSwipeTouchRegions.clear();
-+        resetSwipeRegions(info, "onDisplayCutoutChanged");
++    /** Refreshes the swipe regions and returns whether Quickstep moved to a new display edge. */
++    boolean onDisplayGeometryChanged(LauncherDisplayInfo info) {
++        boolean handover = mEnableMultipleRegions
++                && mSwipeTouchRegions.keySet().stream().anyMatch(key -> {
++                    Point size = new Point(info.currentSize);
++                    rotateSize(size, deltaRotation(info.rotation, key.rotation));
++                    return !size.equals(key.size) || info.getDensityDpi() != key.densityDpi;
++                });
++        if (handover) {
++            mActiveTouchRotation = info.rotation;
++            mQuickStepStartingRotation = info.rotation;
++        }
++
++        String reason = "onDisplayGeometryChanged";
++        if (handover || !mEnableMultipleRegions || info.rotation == mQuickStepStartingRotation) {
++            mSwipeTouchRegions.clear();
++            resetSwipeRegions(info, reason);
++        } else {
++            // Convert the new safe insets into each retained region's coordinate space.
++            mCachedDisplayInfo = new CachedDisplayInfo(info.currentSize, info.rotation,
++                    info.getDensityDpi());
++            mSwipeTouchRegions.replaceAll((key, oldRegion) -> {
++                if (key.equals(mCachedDisplayInfo)) {
++                    return oldRegion;
++                }
++                Rect insets = new Rect(info.cutout);
++                rotateRect(insets, deltaRotation(info.rotation, key.rotation));
++                return createRegionForDisplay(key.size, key.rotation, insets, reason);
++            });
++            // Build the current region last, so auxiliary regions use the current orientation.
++            mSwipeTouchRegions.put(mCachedDisplayInfo,
++                    createRegionForDisplay(info.currentSize, info.rotation, info.cutout, reason));
++        }
++        return handover;
 +    }
 +
      /**
       * Call when we want to start tracking nav bar touch regions in multiple orientations.
       * ALSO, you BETTER call this with {@param enableMultipleRegions} set to false once you're done.
-@@ -259,7 +265,8 @@ class OrientationTouchTransformer {
+@@ -230,7 +270,8 @@ class OrientationTouchTransformer {
+                 region.getDensityDpi());
+         OrientationRectF regionToKeep = mSwipeTouchRegions.get(mCachedDisplayInfo);
+         if (regionToKeep == null) {
+-            regionToKeep = createRegionForDisplay(region, reason);
++            regionToKeep = createRegionForDisplay(
++                    region.currentSize, region.rotation, region.cutout, reason);
+         }
+         mSwipeTouchRegions.clear();
+         mSwipeTouchRegions.put(mCachedDisplayInfo, regionToKeep);
+@@ -248,18 +289,18 @@ class OrientationTouchTransformer {
+         }
+     }
  
-         Point size = display.currentSize;
-         int rotation = display.rotation;
+-    private OrientationRectF createRegionForDisplay(LauncherDisplayInfo display, String reason) {
++    private OrientationRectF createRegionForDisplay(Point size, int rotation,
++            Rect safeInsets, String reason) {
+         if (enableLog()) {
+             Log.d(TAG, "creating rotation region for: " + mCachedDisplayInfo.rotation
+-            + " with mode: " + mMode + " displayRotation: " + display.rotation +
+-                    " displaySize: " + display.currentSize +
++            + " with mode: " + mMode + " displayRotation: " + rotation +
++                    " displaySize: " + size +
+                     " navBarHeight: " + mNavBarGesturalHeight +
+                     " reason: " + reason);
+         }
+ 
+-        Point size = display.currentSize;
+-        int rotation = display.rotation;
 -        int touchHeight = mNavBarGesturalHeight;
-+        Rect cutout = mMode.hasGestures ? display.cutout : null;
++        Rect cutout = mMode.hasGestures ? safeInsets : null;
 +        int touchHeight = mNavBarGesturalHeight + (cutout == null ? 0 : cutout.bottom);
          OrientationRectF orientationRectF = new OrientationRectF(0, 0, size.x, size.y, rotation);
          if (mMode == NavigationMode.NO_BUTTON
                  || (mMode == NavigationMode.THREE_BUTTONS && Flags.threeButtonCornerSwipe())) {
-@@ -272,11 +279,11 @@ class OrientationTouchTransformer {
+@@ -272,11 +313,11 @@ class OrientationTouchTransformer {
              switch (rotation) {
                  case Surface.ROTATION_90:
                      orientationRectF.left = orientationRectF.right
@@ -63,30 +136,74 @@ index 74b61e5454d81350c45aee17377d35970a1f0f56..56dbf550e05c649273442ce833a3d2c0
                      break;
                  default:
                      orientationRectF.top = orientationRectF.bottom - touchHeight;
+@@ -351,11 +392,12 @@ class OrientationTouchTransformer {
+                     return;
+                 }
+                 if (TaskAnimationManager.SHELL_TRANSITIONS_ROTATION) {
+-                    if (event.getSurfaceRotation() != mActiveTouchRotation) {
++                    int touchRotation = mLastRectTouched.getRotation();
++                    if (event.getSurfaceRotation() != touchRotation) {
+                         // With Shell transitions, we should rotated to the orientation at the start
+                         // of the gesture not the current display rotation which will happen early
+                         mLastRectTouched.applyTransform(event,
+-                                deltaRotation(event.getSurfaceRotation(), mActiveTouchRotation),
++                                deltaRotation(event.getSurfaceRotation(), touchRotation),
+                                 true);
+                     }
+                 } else {
+@@ -370,11 +412,12 @@ class OrientationTouchTransformer {
+                     return;
+                 }
+                 if (TaskAnimationManager.SHELL_TRANSITIONS_ROTATION) {
+-                    if (event.getSurfaceRotation() != mActiveTouchRotation) {
++                    int touchRotation = mLastRectTouched.getRotation();
++                    if (event.getSurfaceRotation() != touchRotation) {
+                         // With Shell transitions, we should rotated to the orientation at the start
+                         // of the gesture not the current display rotation which will happen early
+                         mLastRectTouched.applyTransform(event,
+-                                deltaRotation(event.getSurfaceRotation(), mActiveTouchRotation),
++                                deltaRotation(event.getSurfaceRotation(), touchRotation),
+                                 true);
+                     }
+                 } else {
 diff --git a/quickstep/src/com/android/quickstep/RotationTouchHelper.java b/quickstep/src/com/android/quickstep/RotationTouchHelper.java
-index 03d70d5c331b35a9edc4f80bec81099ec2389c7d..84e21dd10c1fca78d847824a7bf7b85437ff8593 100644
+index 03d70d5c331b35a9edc4f80bec81099ec2389c7d..3a5d92e5abdec5171bfbb5fcc0f455b35143b475 100644
 --- a/quickstep/src/com/android/quickstep/RotationTouchHelper.java
 +++ b/quickstep/src/com/android/quickstep/RotationTouchHelper.java
-@@ -22,6 +22,7 @@ import static com.android.launcher3.MotionEventsUtils.isTrackpadScroll;
+@@ -22,6 +22,8 @@ import static com.android.launcher3.MotionEventsUtils.isTrackpadScroll;
  import static com.android.launcher3.concurrent.annotations.LightweightBackgroundPriority.UI;
  import static com.android.launcher3.display.LauncherDisplayInfo.CHANGE_ACTIVE_SCREEN;
  import static com.android.launcher3.display.LauncherDisplayInfo.CHANGE_ALL;
++import static com.android.launcher3.display.LauncherDisplayInfo.CHANGE_DENSITY;
 +import static com.android.launcher3.display.LauncherDisplayInfo.CHANGE_DISPLAY_CUTOUT;
  import static com.android.launcher3.display.LauncherDisplayInfo.CHANGE_NAVIGATION_MODE;
  import static com.android.launcher3.display.LauncherDisplayInfo.CHANGE_ROTATION;
  import static com.android.launcher3.display.LauncherDisplayInfo.CHANGE_SUPPORTED_BOUNDS;
-@@ -253,6 +254,9 @@ public class RotationTouchHelper {
+@@ -253,6 +255,12 @@ public class RotationTouchHelper {
      }
  
      private void onDisplayInfoChanged(@NonNull LauncherDisplayInfo displayInfo, int flags) {
-+        if ((flags & CHANGE_DISPLAY_CUTOUT) != 0 && mMode.hasGestures) {
-+            mOrientationTouchTransformer.onDisplayCutoutChanged(displayInfo);
++        boolean handedOver = mMode.hasGestures
++                && (flags & (CHANGE_DISPLAY_CUTOUT | CHANGE_ACTIVE_SCREEN | CHANGE_DENSITY)) != 0
++                && mOrientationTouchTransformer.onDisplayGeometryChanged(displayInfo);
++        if (handedOver) {
++            notifySysuiOfCurrentRotation(displayInfo.rotation);
 +        }
          if ((flags & (CHANGE_ROTATION | CHANGE_ACTIVE_SCREEN | CHANGE_NAVIGATION_MODE
                  | CHANGE_SUPPORTED_BOUNDS)) != 0) {
              mDisplayRotation = displayInfo.rotation;
+@@ -274,7 +282,8 @@ public class RotationTouchHelper {
+                         || mCurrentAppRotation == mSensorRotation)
+                         // switch to an app of orientation user is in
+                         && !mInOverview
+-                        && mTaskListFrozen) {
++                        && mTaskListFrozen
++                        && !handedOver) {
+                     toggleSecondaryNavBarsForRotation();
+                 }
+             }
 diff --git a/quickstep/tests/multivalentTests/src/com/android/quickstep/OrientationTouchTransformerTest.java b/quickstep/tests/multivalentTests/src/com/android/quickstep/OrientationTouchTransformerTest.java
-index 31e9cc37902c0ebf59f3b11f76cdf8a31f781fb4..39c9e21c03cf36de7e10c84097e2509f9f9e576c 100644
+index 31e9cc37902c0ebf59f3b11f76cdf8a31f781fb4..702206e910f462cd016489038c367b0db05229dc 100644
 --- a/quickstep/tests/multivalentTests/src/com/android/quickstep/OrientationTouchTransformerTest.java
 +++ b/quickstep/tests/multivalentTests/src/com/android/quickstep/OrientationTouchTransformerTest.java
 @@ -17,7 +17,10 @@
@@ -118,7 +235,7 @@ index 31e9cc37902c0ebf59f3b11f76cdf8a31f781fb4..39c9e21c03cf36de7e10c84097e2509f
  @SmallTest
  @RunWith(AndroidJUnit4.class)
  public class OrientationTouchTransformerTest {
-@@ -291,6 +298,87 @@ public class OrientationTouchTransformerTest {
+@@ -291,6 +298,116 @@ public class OrientationTouchTransformerTest {
          assertTrue(mTouchTransformer.touchInValidSwipeRegions(inRegion2.getX(), inRegion2.getY()));
      }
  
@@ -140,7 +257,7 @@ index 31e9cc37902c0ebf59f3b11f76cdf8a31f781fb4..39c9e21c03cf36de7e10c84097e2509f
 +    }
 +
 +    @Test
-+    public void liveCutoutChangesReplaceCachedRegions() {
++    public void liveCutoutChangesReplaceRegionsOnStartingRotation() {
 +        mTouchTransformer.createOrAddTouchRegion(mInfo, "test");
 +        mTouchTransformer.enableMultipleRegions(true, mInfo);
 +        mTouchTransformer.createOrAddTouchRegion(
@@ -154,23 +271,52 @@ index 31e9cc37902c0ebf59f3b11f76cdf8a31f781fb4..39c9e21c03cf36de7e10c84097e2509f
 +        assertTrue((deep.diff(shallow) & CHANGE_DISPLAY_CUTOUT) != 0);
 +        assertTrue((shallow.diff(mInfo) & CHANGE_DISPLAY_CUTOUT) != 0);
 +
-+        mTouchTransformer.onDisplayCutoutChanged(deep);
++        mTouchTransformer.onDisplayGeometryChanged(deep);
 +        StringWriter dump = new StringWriter();
 +        mTouchTransformer.dump(new PrintWriter(dump));
 +        assertFalse(dump.toString().contains("rotation: 1"));
 +        tapAndAssertTrue(100, originalTop - 67,
 +                event -> mTouchTransformer.touchInValidSwipeRegions(event.getX(), event.getY()));
 +
-+        mTouchTransformer.onDisplayCutoutChanged(shallow);
++        mTouchTransformer.onDisplayGeometryChanged(shallow);
 +        tapAndAssertFalse(100, originalTop - 21,
 +                event -> mTouchTransformer.touchInValidSwipeRegions(event.getX(), event.getY()));
 +        tapAndAssertTrue(100, originalTop - 19,
 +                event -> mTouchTransformer.touchInValidSwipeRegions(event.getX(), event.getY()));
 +
-+        mTouchTransformer.onDisplayCutoutChanged(mInfo);
++        mTouchTransformer.onDisplayGeometryChanged(mInfo);
 +        tapAndAssertFalse(100, originalTop - 1,
 +                event -> mTouchTransformer.touchInValidSwipeRegions(event.getX(), event.getY()));
 +        tapAndAssertTrue(100, originalTop + 1,
++                event -> mTouchTransformer.touchInValidSwipeRegions(event.getX(), event.getY()));
++    }
++
++    @Test
++    public void cutoutChangeInLandscapeKeepsThePrioritizedPortraitEdge() {
++        mTouchTransformer.enableMultipleRegions(true, mInfo);
++        LauncherDisplayInfo landscape = fakeLauncherDisplayInfo(
++                NORMAL_SCREEN_SIZE, Surface.ROTATION_90, new Rect(0, 0, 0, 68));
++        mTouchTransformer.createOrAddTouchRegion(landscape, "test");
++        tapAndAssertTrue(2260, 370,
++                event -> mTouchTransformer.touchInValidSwipeRegions(event.getX(), event.getY()));
++        // This point only belongs to the old portrait edge with the taller cutout.
++        float cutoutOnly = generateTouchRegionHeight(NORMAL_SCREEN_SIZE, Surface.ROTATION_0) - 20;
++        tapAndAssertTrue(cutoutOnly, 370,
++                event -> mTouchTransformer.touchInValidSwipeRegions(event.getX(), event.getY()));
++
++        LauncherDisplayInfo noCutout = fakeLauncherDisplayInfo(NORMAL_SCREEN_SIZE,
++                Surface.ROTATION_90);
++        assertFalse(mTouchTransformer.onDisplayGeometryChanged(noCutout));
++        assertEquals(Surface.ROTATION_0, mTouchTransformer.getQuickStepStartingRotation());
++        tapAndAssertTrue(2260, 370,
++                event -> mTouchTransformer.touchInValidSwipeRegions(event.getX(), event.getY()));
++        tapAndAssertFalse(cutoutOnly, 370,
++                event -> mTouchTransformer.touchInValidSwipeRegions(event.getX(), event.getY()));
++
++        assertFalse(mTouchTransformer.onDisplayGeometryChanged(landscape));
++        tapAndAssertTrue(cutoutOnly, 370,
++                event -> mTouchTransformer.touchInValidSwipeRegions(event.getX(), event.getY()));
++        tapAndAssertTrue(370, 1060,
 +                event -> mTouchTransformer.touchInValidSwipeRegions(event.getX(), event.getY()));
 +    }
 +
@@ -206,11 +352,162 @@ index 31e9cc37902c0ebf59f3b11f76cdf8a31f781fb4..39c9e21c03cf36de7e10c84097e2509f
      @Test
      public void testSimpleOrientationTouchTransformer() {
          final DisplayController displayController = mock(DisplayController.class);
+diff --git a/quickstep/tests/multivalentTests/src/com/android/quickstep/RotationTouchHelperTest.kt b/quickstep/tests/multivalentTests/src/com/android/quickstep/RotationTouchHelperTest.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..91af5a4860c27396430b8a180db61eef262d03dc
+--- /dev/null
++++ b/quickstep/tests/multivalentTests/src/com/android/quickstep/RotationTouchHelperTest.kt
+@@ -0,0 +1,137 @@
++/*
++ * Copyright (C) 2026 The Android Open Source Project
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++package com.android.quickstep
++
++import android.content.Context
++import android.graphics.Rect
++import android.hardware.display.DisplayManager
++import android.util.Size
++import android.view.Display.DEFAULT_DISPLAY
++import android.view.InputDevice.SOURCE_TOUCHSCREEN
++import android.view.MotionEvent
++import android.view.Surface.ROTATION_0
++import android.view.Surface.ROTATION_90
++import androidx.test.annotation.UiThreadTest
++import androidx.test.filters.SmallTest
++import com.android.launcher3.dagger.LauncherComponentProvider
++import com.android.launcher3.dagger.PerDisplayCleanupTask
++import com.android.launcher3.display.DisplayController
++import com.android.launcher3.display.LauncherDisplayInfo
++import com.android.launcher3.display.LauncherDisplayInfo.Companion.CHANGE_ACTIVE_SCREEN
++import com.android.launcher3.display.LauncherDisplayInfo.Companion.CHANGE_DISPLAY_CUTOUT
++import com.android.launcher3.testing.shared.ResourceUtils
++import com.android.launcher3.util.LauncherMultivalentJUnit
++import com.android.launcher3.util.MutableDiffAwareRef
++import com.android.launcher3.util.NavigationMode.NO_BUTTON
++import com.android.launcher3.util.SandboxApplication
++import com.android.quickstep.GestureState.GestureEndTarget.NEW_TASK
++import com.android.quickstep.TaskViewTestDIHelpers.fakeLauncherDisplayInfo
++import org.junit.After
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertTrue
++import org.junit.Before
++import org.junit.Rule
++import org.junit.Test
++import org.junit.runner.RunWith
++import org.mockito.kotlin.clearInvocations
++import org.mockito.kotlin.mock
++import org.mockito.kotlin.verify
++import org.mockito.kotlin.whenever
++
++@SmallTest
++@UiThreadTest
++@RunWith(LauncherMultivalentJUnit::class)
++class RotationTouchHelperTest {
++
++    @get:Rule val context = SandboxApplication()
++
++    private val phone = Size(1080, 2280)
++    private lateinit var windowContext: Context
++    private lateinit var changes: MutableDiffAwareRef<LauncherDisplayInfo, Int>
++    private lateinit var helper: RotationTouchHelper
++    private lateinit var cleanup: PerDisplayCleanupTask
++    private val systemUiProxy: SystemUiProxy = mock()
++
++    @Before
++    fun setUp() {
++        val display =
++            context.getSystemService(DisplayManager::class.java)!!.getDisplay(DEFAULT_DISPLAY)
++        windowContext = context.createDisplayContext(display)
++        cleanup =
++            LauncherComponentProvider.get(context).perDisplayComponentFactory.build(display).cleanupTasks
++        changes = MutableDiffAwareRef(fakeLauncherDisplayInfo(phone, navigationMode = NO_BUTTON))
++        val controller: DisplayController = mock()
++        whenever(controller.getInfoForDisplay(DEFAULT_DISPLAY)).thenAnswer { changes.value }
++        whenever(controller.getListenable(DEFAULT_DISPLAY)).thenReturn(changes.asListenable())
++        helper = RotationTouchHelper(windowContext, controller, systemUiProxy, cleanup) { it.run() }
++    }
++
++    @After
++    fun tearDown() {
++        cleanup.close()
++    }
++
++    @Test
++    fun cutoutOnlyDisplayNotificationRefreshesTheSwipeRegion() {
++        val height =
++            ResourceUtils.getNavbarSize(
++                ResourceUtils.NAVBAR_BOTTOM_GESTURE_SIZE,
++                windowContext.resources,
++            )
++        val y = (phone.height - height - 20).toFloat()
++        assertFalse(tapInSwipeRegion(100f, y))
++
++        val withCutout = fakeLauncherDisplayInfo(phone, ROTATION_0, Rect(0, 0, 0, 68), NO_BUTTON)
++        changes.dispatchValue(withCutout, CHANGE_DISPLAY_CUTOUT)
++        assertTrue(
++            "the display listener must admit a fresh swipe above the band",
++            tapInSwipeRegion(100f, y),
++        )
++    }
++
++    @Test
++    fun newDisplaySizeHandsQuickSwitchOverToTheCurrentEdge() {
++        assertTrue(tapInSwipeRegion(370f, 2270f))
++        helper.onEndTargetCalculated(NEW_TASK, null)
++        verify(systemUiProxy).notifyPrioritizedRotation(ROTATION_0)
++        clearInvocations(systemUiProxy)
++
++        val foldedLandscape =
++            fakeLauncherDisplayInfo(Size(800, 1600), ROTATION_90, navigationMode = NO_BUTTON)
++        changes.dispatchValue(foldedLandscape, CHANGE_ACTIVE_SCREEN)
++        verify(systemUiProxy).notifyPrioritizedRotation(ROTATION_90)
++        assertEquals(ROTATION_90, helper.currentActiveRotation)
++        assertFalse(tapInSwipeRegion(1580f, 370f))
++        assertTrue(tapInSwipeRegion(370f, 790f))
++    }
++
++    private fun tapInSwipeRegion(x: Float, y: Float): Boolean {
++        val down = MotionEvent.obtain(0, 0, MotionEvent.ACTION_DOWN, x, y, 0)
++        down.source = SOURCE_TOUCHSCREEN
++        val up = MotionEvent.obtain(0, 1, MotionEvent.ACTION_UP, x, y, 0)
++        up.source = SOURCE_TOUCHSCREEN
++        try {
++            helper.setOrientationTransformIfNeeded(down)
++            return helper.isInSwipeUpTouchRegion(down)
++        } finally {
++            helper.setOrientationTransformIfNeeded(up)
++            down.recycle()
++            up.recycle()
++        }
++    }
++}
 diff --git a/quickstep/tests/multivalentTests/src/com/android/quickstep/TaskViewTestDIHelpers.kt b/quickstep/tests/multivalentTests/src/com/android/quickstep/TaskViewTestDIHelpers.kt
-index e548a7e58d969be968db241d2180c4e446f467c7..36785aa98fac90da0b9b9d18df7cc328512d431d 100644
+index e548a7e58d969be968db241d2180c4e446f467c7..f7631895b508c4e48fb7704ebc50007caf5e110c 100644
 --- a/quickstep/tests/multivalentTests/src/com/android/quickstep/TaskViewTestDIHelpers.kt
 +++ b/quickstep/tests/multivalentTests/src/com/android/quickstep/TaskViewTestDIHelpers.kt
-@@ -58,7 +58,11 @@ object TaskViewTestDIHelpers {
+@@ -26,6 +26,7 @@ import com.android.launcher3.dagger.LauncherAppComponent
+ import com.android.launcher3.dagger.LauncherAppSingleton
+ import com.android.launcher3.display.LauncherDisplayInfo
+ import com.android.launcher3.util.AllModulesMinusWMProxy
++import com.android.launcher3.util.NavigationMode
+ import com.android.launcher3.util.launcheremulator.TestWindowManagerProxy
+ import com.android.launcher3.util.launcheremulator.models.DeviceEmulationData
+ import dagger.BindsInstance
+@@ -58,7 +59,12 @@ object TaskViewTestDIHelpers {
  
      @JvmStatic
      @JvmOverloads
@@ -219,11 +516,12 @@ index e548a7e58d969be968db241d2180c4e446f467c7..36785aa98fac90da0b9b9d18df7cc328
 +        size: Size,
 +        rotation: Int = Surface.ROTATION_0,
 +        cutout: Rect = Rect(),
++        navigationMode: NavigationMode? = null,
 +    ) =
          LauncherDisplayInfo(
              context = ApplicationProvider.getApplicationContext(),
              wmProxy =
-@@ -72,7 +76,7 @@ object TaskViewTestDIHelpers {
+@@ -72,7 +78,7 @@ object TaskViewTestDIHelpers {
                              densityMaxScale = 1f,
                              densityMinScale = 1f,
                              densityMinScaleInterval = 0f,
@@ -232,6 +530,14 @@ index e548a7e58d969be968db241d2180c4e446f467c7..36785aa98fac90da0b9b9d18df7cc328
                              defaultGrid = "medium",
                              resourceOverrides = emptyMap(),
                              secondDisplay = null,
+@@ -81,6 +87,6 @@ object TaskViewTestDIHelpers {
+                     ) {
+ 
+                     override fun getRotation(displayInfoContext: Context?): Int = rotation
+-                },
++                }.apply { navigationMode?.let { setNavigationMode(it) } },
+         )
+ }
 diff --git a/src/com/android/launcher3/display/DisplayControllerImpl.kt b/src/com/android/launcher3/display/DisplayControllerImpl.kt
 index 0baf22964b07e6ae162ecdc4af1d3cfa59ac7629..707fbbf40625d5e77fabde5c7f60644f290d6e29 100644
 --- a/src/com/android/launcher3/display/DisplayControllerImpl.kt
@@ -303,4 +609,16 @@ index 0472a6533f9837ec5255bb6da69756e43fe845c0..dc6bdd2b3244ff261ce38731a4809563
 +                    appendFlag(change, CHANGE_DISPLAY_CUTOUT, "CHANGE_DISPLAY_CUTOUT")
                  }
                  .toString()
+     }
+diff --git a/tests/multivalentTests/src/com/android/launcher3/util/launcheremulator/models/EmulatorDisplay.kt b/tests/multivalentTests/src/com/android/launcher3/util/launcheremulator/models/EmulatorDisplay.kt
+index a08429ec69ec013beb80278c6fa8ba9cd97b04e6..c84a8e889c29f98c8121bf66357d741828ccb70d 100644
+--- a/tests/multivalentTests/src/com/android/launcher3/util/launcheremulator/models/EmulatorDisplay.kt
++++ b/tests/multivalentTests/src/com/android/launcher3/util/launcheremulator/models/EmulatorDisplay.kt
+@@ -44,6 +44,7 @@ open class EmulatorDisplay(
+         return CachedDisplayInfo(
+             size,
+             rotation,
++            density,
+             DisplayCutout(Insets.of(cutoutRotated), null, null, null, null),
+         )
      }
