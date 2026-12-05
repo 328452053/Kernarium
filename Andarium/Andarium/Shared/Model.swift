@@ -2614,7 +2614,11 @@ final class AppModel {
             if let driver, var begun = guest {
                 // The choices are written before the runtime is handed the
                 // start. A start with root whose write failed begins without
-                // root (the alert says the settings were not saved).
+                // root (the alert says the settings were not saved). While the
+                // runtime's JIT decision is out the write leaves the root
+                // choices as they were: the hold is taken first, in the turn
+                // of the main actor that the root action's own write is in.
+                if driver.releasesRootChoicesAtJitDecision { holdRootChoicesForJitDecision() }
                 if !persistNow(), begun.root.startRooted {
                     begun.root.startRooted = false
                     begun.root.startSafe = false
@@ -2828,11 +2832,12 @@ final class AppModel {
 
     // MARK: The JIT question
 
-    /// The runtime begins the start's JIT decision: until it lets the start
-    /// go on, the file keeps the root choices as the start's action found
-    /// them (`rootHeldForJitDecision`). A start that changed none of what is
-    /// saved holds nothing.
-    func holdRootChoicesForJitDecision() {
+    /// The start is accepted, before it writes its own choices: until the
+    /// runtime's JIT decision lets the start go on, the file keeps the root
+    /// choices as the start's action found them (`rootHeldForJitDecision`), so
+    /// that a process that ends before it leaves them as a Stop does. A start
+    /// that changed none of what is saved holds nothing. The caller writes.
+    private func holdRootChoicesForJitDecision() {
         func saved(_ root: RootState) -> RootState {
             var root = root
             root.startRooted = false
@@ -2841,7 +2846,6 @@ final class AppModel {
         }
         guard let before = rootBeforeStart, let now = guest?.root, saved(before) != saved(now) else { return }
         rootHeldForJitDecision = before
-        persistNow()
     }
 
     /// The decision lets the start go on: the file holds what the start decided.

@@ -821,9 +821,6 @@ final class LiveRuntime: RuntimeDriver {
         guard let model else { return JitStartDecision(result: nil, jit: false, record: .noDebugger) }
         let shape = JitShape(memoryMiB: run.guest.memoryMiB, processorCount: run.guest.cores)
         var shown: JitQuestion?
-        // A process that ends before the decision lets the start go on (the
-        // question can stay up) leaves the root choices as a Stop does.
-        if launchGeneration == generation { model.holdRootChoicesForJitDecision() }
         let result = await model.decideStartOnJit(
             shape,
             isCurrent: { launchGeneration == generation },
@@ -1412,6 +1409,9 @@ final class LiveRuntime: RuntimeDriver {
     var rootRelease: RootRelease?
 
     var rootApkURL: URL? { rootRelease?.apkURL(in: storage.releaseDirectory) }
+
+    /// The start's decision on the JIT comes before anything else of the preparation (`decideJit`).
+    var releasesRootChoicesAtJitDecision: Bool { true }
 
     var guestShell: (any GuestShell)? { AdbGuestShell(operations: operations) }
 

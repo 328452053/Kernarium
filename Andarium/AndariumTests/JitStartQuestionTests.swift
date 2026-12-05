@@ -321,32 +321,55 @@ struct JitStartQuestionTests {
 
     // MARK: The root choices the start made
 
-    /// What the person answered to a card that the start's own action carries:
-    /// the card it answers and the action.
+    /// What the person answered on Home to a card or a row that the start's
+    /// own action carries: what the root choices offer before the action, and
+    /// the action. Each action writes the file once itself, and the start it
+    /// makes writes it again.
     enum RootAnswer: CaseIterable {
-        case tryRootAgain, startInSafeMode, startWithoutRoot
+        case tryRootAgain, startInSafeMode, startWithoutRoot, reinstallMagiskApp
 
-        var card: RootState.Attention {
-            self == .startWithoutRoot ? .stoppedStart : .failedStart
+        /// The root choices of a guest that is offered what this action answers.
+        func offer(_ root: inout RootState) {
+            switch self {
+            case .tryRootAgain, .startInSafeMode: root.attention = .failedStart
+            case .startWithoutRoot: root.attention = .stoppedStart
+            case .reinstallMagiskApp: root.appAbsentKept = true
+            }
         }
+
+        /// Whether these choices still offer what the action answers.
+        func offered(by root: RootState) -> Bool {
+            switch self {
+            case .tryRootAgain, .startInSafeMode: root.attention == .failedStart
+            case .startWithoutRoot: root.attention == .stoppedStart
+            case .reinstallMagiskApp: root.appAbsentKept
+            }
+        }
+
+        /// Whether the offer is a pause of root: the next start does not boot with root.
+        var pausesRoot: Bool { self == .tryRootAgain || self == .startInSafeMode }
 
         @MainActor func act(on model: AppModel) {
             switch self {
             case .tryRootAgain: model.tryRootAgain()
             case .startInSafeMode: model.startSafely()
             case .startWithoutRoot: model.start(.normal, withoutRoot: true)
+            case .reinstallMagiskApp: model.reinstallMagiskApp()
             }
         }
     }
 
-    /// A rig whose guest has root on and a card waiting for the person, saved
-    /// as a start leaves it, in a release that carries root.
+    /// A rig whose guest has root on and what the action answers waiting for
+    /// the person, saved as a start leaves it, in a release that carries root.
     private func rootRig(_ answer: RootAnswer) throws -> Rig {
         let rig = try rig()
         rig.model.rootAvailable = true
         rig.model.rootSafeModeAvailable = true
         rig.model.guest?.root.on = true
-        rig.model.guest?.root.attention = answer.card
+        if var root = rig.model.guest?.root {
+            answer.offer(&root)
+            rig.model.guest?.root = root
+        }
         try #require(rig.model.persistNow())
         return rig
     }
@@ -373,15 +396,17 @@ struct JitStartQuestionTests {
         layOut(rig.runtime)
         try #require(await until { rig.model.jitQuestion != nil })
         // The running process holds the decision the person made.
-        #expect(rig.model.guest?.root.attention == nil)
-        #expect(rig.model.guest?.root.on == true)
+        let running = try #require(rig.model.guest)
+        #expect(!answer.offered(by: running.root))
+        #expect(running.root.on)
 
         let saved = try #require(try rig.storage.load())
-        #expect(saved.root.attention == answer.card, "the file lost the card the start answered")
+        #expect(answer.offered(by: saved.root), "the file lost what the start answered")
         #expect(saved.root.on)
         let relaunched = try relaunched(rig)
-        #expect(relaunched.rootAttention == answer.card)
-        if answer.card == .failedStart {
+        let relaunchedGuest = try #require(relaunched.guest)
+        #expect(answer.offered(by: relaunchedGuest.root))
+        if answer.pausesRoot {
             #expect(
                 relaunched.guest?.bootsRooted(mode: .normal, releaseCarriesRoot: true) == false,
                 "the next start after the failed one boots with root")
@@ -390,16 +415,18 @@ struct JitStartQuestionTests {
         rig.model.answerJitQuestion(.withoutJit)
         try #require(await until { hold.entered == 1 })
         let started = try #require(try rig.storage.load())
-        #expect(started.root.attention == nil, "the answer did not save what the start decided")
+        #expect(!answer.offered(by: started.root), "the answer did not save what the start decided")
         #expect(started.root.on)
         hold.release()
         #expect(await until { run.hasBegun })
         await finished(rig)
-        #expect(try rig.storage.load()?.root.attention == nil)
+        let ended = try #require(try rig.storage.load())
+        #expect(!answer.offered(by: ended.root))
     }
 
-    /// Stop at the question leaves the card as it was, in memory and in the
-    /// file.
+    /// Stop at the question leaves what the action answered as it was, in
+    /// memory and in the file, and ends the hold: a root change the person
+    /// then makes on Home reaches the file.
     @Test(arguments: RootAnswer.allCases)
     func stopAtTheQuestionLeavesTheCardTheStartAnsweredInTheFile(_ answer: RootAnswer) async throws {
         let rig = try rootRig(answer)
@@ -410,9 +437,48 @@ struct JitStartQuestionTests {
         try #require(await until { rig.model.jitQuestion != nil })
         rig.model.stopJitQuestion()
         #expect(rig.model.phase == .home)
-        #expect(rig.model.guest?.root.attention == answer.card)
-        #expect(try rig.storage.load()?.root.attention == answer.card)
+        let stopped = try #require(rig.model.guest)
+        #expect(answer.offered(by: stopped.root))
+        let savedStopped = try #require(try rig.storage.load())
+        #expect(answer.offered(by: savedStopped.root))
         #expect(await until { !rig.model.snapshotActivity.runtimeActive })
+        #expect(hold.entered == 0)
+        rig.model.setRoot(false)
+        #expect(
+            try rig.storage.load()?.root.on == false,
+            "the hold outlived the stopped start: a change made on Home was not written")
+    }
+
+    /// N1: the root action and the start write before the runtime's decision
+    /// begins, which waits for the boot screen. A process that ends there
+    /// leaves what the action answered, as a Stop does, and the stop of such a
+    /// start leaves it as well.
+    @Test(arguments: RootAnswer.allCases)
+    func aProcessThatEndsBetweenTheRootActionAndTheDecisionLeavesWhatTheActionAnswered(
+        _ answer: RootAnswer
+    ) async throws {
+        let rig = try rootRig(answer)
+        defer { try? FileManager.default.removeItem(at: rig.directory) }
+        let (hold, _) = held(rig)
+        answer.act(on: rig.model)
+        // The boot screen has not laid out: the decision has not begun.
+        #expect(rig.model.jitQuestion == nil)
+        let running = try #require(rig.model.guest)
+        #expect(!answer.offered(by: running.root))
+        let saved = try #require(try rig.storage.load())
+        #expect(answer.offered(by: saved.root), "the file lost what the action answered before the decision began")
+        #expect(saved.root.on)
+        let relaunchedModel = try relaunched(rig)
+        let relaunchedGuest = try #require(relaunchedModel.guest)
+        #expect(answer.offered(by: relaunchedGuest.root))
+
+        rig.runtime.stopGuest()
+        #expect(await until { !rig.model.snapshotActivity.runtimeActive })
+        #expect(rig.model.phase == .home)
+        let stopped = try #require(rig.model.guest)
+        #expect(answer.offered(by: stopped.root))
+        let savedStopped = try #require(try rig.storage.load())
+        #expect(answer.offered(by: savedStopped.root))
         #expect(hold.entered == 0)
     }
 
