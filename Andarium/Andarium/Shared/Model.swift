@@ -3682,4 +3682,10 @@ extension AppModel: JitCoordinatorHost {
         announce(jitLook.spoken)
         androidAppsStikDebugWaitEnded()
     }
+    /// The wait ended with nothing to say (the JIT stopped being offered, the
+    /// launch keeps the engine, Home was left): a request held for it is
+    /// settled as at the timeout.
+    func jitWaitEndedQuietly() {
+        androidAppsStikDebugWaitEnded()
+    }
 }
