@@ -49,6 +49,11 @@ Linux device workloads run through `run_ios_device_workload.py`
 workloads through `run_ios_device_android.py`
 ([Andarium](../../Andarium/README.md#automation)).
 
+For x86 dispatch qualification, `inspect_x86_dispatch.py` prints selector
+instruction ranges and dynamic imports from digest-pinned guest ELF files
+without running them. Check the branch predicates and their target before
+choosing a timed workload. Instruction presence alone is not selector proof.
+
 ## Native graphics benchmarks
 
 - **RGB32 texel buffers.** `uml-kosmickrisp-rgb32-texel-bench` (manual target,
