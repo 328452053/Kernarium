@@ -587,10 +587,7 @@ JitCompiler::Action JitCompiler::emit_instruction(std::uint32_t instruction, std
       return Action::keep_going;
     }
     if ((instruction & 0xff20'fc00U) == 0x1e20'2000U) {
-      const unsigned type = (instruction >> 22) & 3U;
-      const bool compare_zero = (instruction & 8U) != 0U;
-      if (type == 2U || (instruction & 7U) != 0U ||
-          (compare_zero && ((instruction >> 16) & 31U) != 0U))
+      if (!detail::valid_scalar_floating_compare(instruction))
         return reject();
       if (!host_supports_floating_type(instruction))
         return Action::unsupported;

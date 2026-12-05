@@ -165,6 +165,24 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
     uml_add_unit_test(NAME arm64-instruction-corpus-jit-v2
         COMMAND uml_arm64_instruction_corpus_jit_v2_tests
             ${UML_ARM64_INSTRUCTION_CORPUS} --engine jit-v2)
+    set(_uml_a64_opcode_generator
+        ${PROJECT_SOURCE_DIR}/tools/arm64-tests/opcode-witnesses.py)
+    set(_uml_a64_opcode_table
+        ${CMAKE_CURRENT_BINARY_DIR}/a64-opcode-witnesses.txt)
+    add_custom_command(OUTPUT ${_uml_a64_opcode_table}
+        COMMAND ${Python3_EXECUTABLE} -B ${_uml_a64_opcode_generator}
+            ${_uml_a64_opcode_table}
+        DEPENDS ${_uml_a64_opcode_generator}
+            ${PROJECT_SOURCE_DIR}/tools/arm64-tests/build-unit-corpus.py
+            ${PROJECT_SOURCE_DIR}/tests/unit/arm64/a64_instruction_allocations.tsv
+            ${PROJECT_SOURCE_DIR}/tests/unit/arm64/a64_instruction_decode_partitions.tsv
+        VERBATIM)
+    add_custom_target(uml_a64_opcode_witnesses DEPENDS ${_uml_a64_opcode_table})
+    add_dependencies(uml_arm64_instruction_corpus_jit_v2_tests
+        uml_a64_opcode_witnesses)
+    uml_add_unit_test(NAME arm64-opcode-outcome-equivalence TIMEOUT 60
+        COMMAND uml_arm64_instruction_corpus_jit_v2_tests
+            --opcode-table ${_uml_a64_opcode_table})
     # The control: with the lane's executor made with the legacy backend the
     # lane must fail, and fail only for entering no unit where the entry word
     # lowers; the runner passes only then.

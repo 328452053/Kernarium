@@ -174,6 +174,44 @@ def main() -> int:
         raise SystemExit("the pack's native records and their provenance "
                          "disagree")
     print(check(native, records, meta))
+    supplements = list(builder.dump_records(corpus, native.DECODE_PRODUCERS))
+    receipts = meta.get("decode", {})
+    expected_groups = {"advsimd", "compare-zero", "gpr-rmw", "gpr-destinations"}
+    expected_records = sorted(native.decode_identity(group)
+                              for group in expected_groups)
+    actual_records = sorted((record["record"], record["producer"])
+                            for record in supplements)
+    if set(receipts) != expected_groups or actual_records != expected_records:
+        raise SystemExit("the native decode records or receipts are incomplete")
+    for record in supplements:
+        group = record["record"].split("/")[1]
+        if record["site"] != native.SITE or record["profiles"] != ["4k"] or \
+                record["svl"] != native.SVL or record["options"]:
+            raise SystemExit(f"{group}: invalid native decode record envelope")
+        drafts = native.decode_drafts(group)
+        wire = [draft.wire() for draft in drafts]
+        if group == "compare-zero":
+            allocation = builder.dump_records(corpus, ["arm64-simd-fcmp-allocation"])
+            history = list(native.compare_zero_history(allocation))
+            for case, draft in history:
+                if case["event"] != "system-call" or case["retired"] != 2:
+                    raise SystemExit(f"{draft.name}: stale compare-zero allocation")
+                wire.append(draft.wire())
+        digest = hashlib.sha256(native.write_request(wire, native.SVL)).hexdigest()
+        if receipts[group]["request_sha256"] != digest:
+            raise SystemExit(f"{group}: native decode request changed")
+        for draft, request, case in zip(drafts, wire[:len(drafts)], record["cases"], strict=True):
+            program = record["programs"][case["program"]]
+            words = tuple(int(word, 16) for _, word in program["words"])
+            expected = native.case_skeleton(draft, request, case["program"])
+            if words != request.words or program["entry"] != request.entry or \
+                    any(case.get(key) != value for key, value in expected.items()):
+                raise SystemExit(f"{draft.name}: native decode input changed")
+            event, retired = ("illegal-instruction", 0) if draft.expect == "illegal" \
+                else ("system-call", 2)
+            if case["event"] != event or case["retired"] != retired:
+                raise SystemExit(f"{draft.name}: native decode outcome changed")
+        print(f"{group}: {len(drafts)} native decode cases")
     return 0
 
 

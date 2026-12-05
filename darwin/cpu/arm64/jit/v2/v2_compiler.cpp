@@ -371,7 +371,9 @@ struct Decoded final {
 	 * immediate. The guest profile has none of the extensions they belong
 	 * to, so each does nothing, as the legacy backend lowers them
 	 * (emit_primary_hint). */
-	if ((word & 0xffff'f01fU) == 0xd503'201fU)
+	/* The extended hint space is also a NOP in the virtual CPU profile. */
+	if ((word & 0xffff'f01fU) == 0xd503'201fU ||
+	    (word & 0xffd8'f000U) == 0xd500'2000U)
 		return Decoded{Kind::hint, {}};
 	/* PRFM (literal, unsigned offset, register offset with a valid extend)
 	 * and PRFUM: prefetches never fault and write no register, so they do
@@ -980,8 +982,13 @@ std::size_t unit_length(std::span<const std::uint32_t> words,
 	std::size_t conditionals = 0;
 	while (length < words.size() && length < maximum_unit_instructions) {
 		const auto decoded = decode(words[length], sme_mode);
-		if (!decoded)
+		if (!decoded) {
+			/* Leave an already lowered prefix intact. A decline at the
+			 * entry PC is a terminal unit of its own in the proven modes. */
+			if (length == 0)
+				return 1;
 			break;
+		}
 		if (decoded->kind == Kind::mops_end) {
 			/* A prologue and its main stage and epilogue are one helper
 			 * call, which a unit never splits: a prologue whose words the
@@ -1044,6 +1051,11 @@ void lower_unit(UnitBuilder &unit,
 			unit.forget_sp();
 		const auto decoded = decode(words[index], sme_mode);
 		if (!decoded || ended) {
+			if (!ended && words.size() == 1) {
+				unit.exit(ExitKind::illegal, index);
+				ended = true;
+				break;
+			}
 			unit.fail();
 			return;
 		}

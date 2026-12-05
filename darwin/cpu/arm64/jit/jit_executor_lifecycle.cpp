@@ -68,15 +68,25 @@ JitExecutor::Implementation::Implementation(
       indirect_links_{geometry_.indirect_links, &empty_link_},
 #endif
 #if UML_JIT_RUNTIME_DIAGNOSTICS
-      arena_{diagnostics.code_arena_size == 0
-                 ? geometry_.arena_bytes
-                 : std::min(diagnostics.code_arena_size,
-                            geometry_.arena_bytes)},
+      arena_{diagnostics.unavailable_arena ==
+                     JitExecutorDiagnosticsOptions::UnavailableArena::code
+                 ? 0U
+                 : diagnostics.code_arena_size == 0
+                       ? geometry_.arena_bytes
+                       : std::min(diagnostics.code_arena_size,
+                                  geometry_.arena_bytes)},
 #else
       arena_{geometry_.arena_bytes},
 #endif
       tracked_store_arena_{geometry_.tracked_store_arena_bytes},
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+      single_instruction_arena_{
+          diagnostics.unavailable_arena ==
+                  JitExecutorDiagnosticsOptions::UnavailableArena::single_instruction
+              ? 0U : single_instruction_arena_size},
+#else
       single_instruction_arena_{single_instruction_arena_size},
+#endif
       compile_arena_{geometry_.linkless() ? 0U
                      : geometry_.tier == JitCacheTier::legacy
                          ? compile_arena_bytes : jit_v2_compile_arena_bytes()},
@@ -84,6 +94,7 @@ JitExecutor::Implementation::Implementation(
 #if UML_JIT_RUNTIME_DIAGNOSTICS
       reuse_validated_stale_blocks_{
           diagnostics.reuse_validated_stale_blocks},
+      v2_refuse_first_insert_{diagnostics.v2_refuse_first_insert},
 #endif
       host_capabilities_{options.host_capabilities} {
   // Leave at least 16 KiB of the fixed 64 KiB executor allowance for its
@@ -161,7 +172,8 @@ JitExecutor::Implementation::~Implementation() {
 
 [[nodiscard]] bool JitExecutor::Implementation::begin_execution(unsigned long generation,
                                    std::uint64_t guest_pc) {
-  if (!cache_lease_.admitted())
+  if (!cache_lease_.admitted() || !arena_.valid() ||
+      !single_instruction_arena_.valid())
     return false;
   prepared_memory_ = nullptr;
   auto *context = execution_context(generation);
