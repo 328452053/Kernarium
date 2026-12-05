@@ -45,29 +45,43 @@ enum class SiteReason : std::uint8_t {
   count,
 };
 
+/* What one translation emitted, counted at emission in every build. The
+ * fields are narrow because the compiler holds them in every build, on the
+ * stack of every compilation. */
 struct EmissionCounts final {
-  std::array<unsigned, static_cast<unsigned>(SiteReason::count)> sites{};
-  unsigned memory_sites{};
-  unsigned needs_s{};
-  unsigned crossing_paths{};
-  unsigned crossing_tests{};
-  unsigned fold_sites{};
-  unsigned slow_eligible{};
-  unsigned slow_excluded{};
-  unsigned all_convert{};
-  unsigned last_refill_read{};
-  unsigned last_refill_write{};
-  unsigned last_slow{};
-  unsigned bulk_tail{};
-  unsigned exits_with_record{};
-  unsigned exits_without_record{};
-  unsigned first_fallbacks{};
-  unsigned noncanonical_targets{};
-  unsigned kept_entry{};
-  unsigned pool_padding_words{};
-  unsigned traffic_words{};
+  using Count = std::uint16_t;
+  std::array<Count, static_cast<unsigned>(SiteReason::count)> sites{};
+  Count memory_sites{};
+  Count needs_s{};
+  Count crossing_paths{};
+  Count crossing_tests{};
+  Count fold_sites{};
+  Count slow_eligible{};
+  Count slow_excluded{};
+  Count exits_with_record{};
+  Count exits_without_record{};
+  Count first_fallbacks{};
+  Count noncanonical_targets{};
+  Count traffic_words{};
+  std::uint8_t all_convert{};
+  std::uint8_t last_refill_read{};
+  std::uint8_t last_refill_write{};
+  std::uint8_t last_slow{};
+  std::uint8_t bulk_tail{};
+  std::uint8_t kept_entry{};
+  std::uint8_t pool_padding_words{};
   // Bucket 0 is zero, bucket n covers [2^(n-1), 2^n).
-  unsigned relocation_bucket{};
+  std::uint8_t relocation_bucket{};
+};
+
+/* The nested compile phases of a measurement build, which the compiler adds
+ * to a sink the executor sets (collect_phase_ticks). */
+struct PhaseTicks final {
+  std::uint64_t decode{};
+  std::uint64_t probe{};
+  std::uint64_t emit{};
+  std::uint64_t finish{};
+  unsigned probe_compiles{};
 };
 
 struct Result final {
@@ -76,12 +90,6 @@ struct Result final {
    * T32 (aarch32::isa_unit_bytes of the key's ISA). The translation's
    * guest_instructions counts instructions. */
   std::size_t guest_units{};
-  EmissionCounts counts{};
-  std::uint64_t decode_ticks{};
-  std::uint64_t probe_ticks{};
-  unsigned probe_compiles{};
-  std::uint64_t emit_ticks{};
-  std::uint64_t finish_ticks{};
 };
 
 /* The AArch32 compiler of the JIT: a block of A32 or T32
@@ -110,6 +118,9 @@ public:
   using JitCompilerFamilies::count_link_transitions;
   void count_prospective_head(bool present) noexcept { prospective_head_ = present; }
   void measure_phases(bool enabled) noexcept { measure_phases_ = enabled; }
+  void collect_phase_ticks(PhaseTicks *sink) noexcept { phase_ticks_ = sink; }
+  /* What the last compile emitted; zero for the probe's and a refused one. */
+  [[nodiscard]] const EmissionCounts &counts() const noexcept { return counts_; }
 
 private:
   using Instruction = aarch32::Instruction;
@@ -658,6 +669,7 @@ private:
   bool unconverted_slow_{};
   bool prospective_head_{};
   [[maybe_unused]] bool measure_phases_{};
+  [[maybe_unused]] PhaseTicks *phase_ticks_{};
   CompileArena *arena_{};
   Arm64Emitter emitter_;
   ArenaVector<Decoded> block_;

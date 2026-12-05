@@ -43,7 +43,7 @@ Sample compile(const Request &request, bool kept, bool head, bool traffic) {
   compiler.count_prospective_head(head);
   compiler.count_link_transitions(traffic);
   const auto result = compiler.compile(request);
-  return {result.counts, result.translation.words.size(),
+  return {compiler.counts(), result.translation.words.size(),
           result.translation.executable_words};
 }
 
@@ -64,8 +64,10 @@ Sample compare(const Request &request, bool kept, bool head, Totals &totals) {
   require(on.counts.traffic_words % 3 == 0, "three words per increment");
   require(on.executable_words == off.executable_words + on.counts.traffic_words,
           "executable words differ by exactly the traffic instructions");
-  // Literal pools have independent alignment. Their padding can change
-  // when an odd number of traffic increments is emitted.
+  // Total words(on) = total words(off) + traffic words + the literal-pool
+  // padding delta. A pool is aligned on its own, so an odd number of traffic
+  // words can add or remove one padding word; each side's padding comes from
+  // the emitter's own count, never from the totals.
   require(on.words + off.counts.pool_padding_words ==
               off.words + on.counts.pool_padding_words + on.counts.traffic_words,
           "total words account for both traffic and literal-pool padding");

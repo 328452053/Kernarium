@@ -449,10 +449,12 @@ private:
   bool bulk_gpr_flush_{};
   std::optional<std::size_t> bulk_flush_label_;
   bool count_link_transitions_{};
-  unsigned link_traffic_words_{};
-  unsigned exits_with_record_{};
-  unsigned exits_without_record_{};
-  unsigned first_fallbacks_{};
+  /* What the last compilation emitted (a32::EmissionCounts); narrow, as the
+   * compiler holds them in every build. */
+  std::uint16_t link_traffic_words_{};
+  std::uint16_t exits_with_record_{};
+  std::uint16_t exits_without_record_{};
+  std::uint16_t first_fallbacks_{};
   unsigned link_pointer_{12U};
   unsigned link_scratch_{13U};
   std::uint32_t exit_vector_mask_{};

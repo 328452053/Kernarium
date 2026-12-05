@@ -191,10 +191,10 @@ private:
   jit::ArenaVector<Patch> patches_;
   jit::ArenaVector<StablePointerPatch> literal_patches_;
   jit::ArenaVector<JitRelocation> relocations_;
-  unsigned pool_padding_words_{};
   std::size_t executable_words_{};
   std::size_t literal_range_words_{};
   bool valid_{true};
+  std::uint8_t pool_padding_words_{};
   void *exit_context_{};
   ExitFlush exit_flush_{};
   void *flag_context_{};

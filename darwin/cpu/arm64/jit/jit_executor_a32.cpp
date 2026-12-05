@@ -256,11 +256,15 @@ JitExecutor::Implementation::translate_a32_single(
     };
     const jit::a32::Request request{
         .key = key, .bytes = std::span<const std::byte>{bytes}.first(length)};
+#if UML_JIT_MEASUREMENT
+    jit::a32::PhaseTicks phase_ticks{};
+#endif
     const auto configure = [&](jit::a32::A32Compiler &compiler) {
       compiler.count_prospective_head(arena_.has_slabs());
 #if UML_JIT_MEASUREMENT
       compiler.count_link_transitions(measurement_options_.traffic);
       compiler.measure_phases(measurement_options_.phases);
+      compiler.collect_phase_ticks(&phase_ticks);
 #endif
     };
 #if UML_JIT_MEASUREMENT
@@ -277,14 +281,15 @@ JitExecutor::Implementation::translate_a32_single(
     auto compiled = compiler.compile(request);
 #if UML_JIT_MEASUREMENT
     clock.part(parts.a32_store_ticks);
-    const auto count_compile = [&](const jit::a32::Result &attempt) {
-      parts.a32_decode_ticks += attempt.decode_ticks;
-      parts.a32_probe_ticks += attempt.probe_ticks;
-      parts.a32_probe_compiles += attempt.probe_compiles;
-      parts.a32_emit_ticks += attempt.emit_ticks;
-      parts.a32_finish_ticks += attempt.finish_ticks;
+    const auto count_compile = [&] {
+      parts.a32_decode_ticks += phase_ticks.decode;
+      parts.a32_probe_ticks += phase_ticks.probe;
+      parts.a32_probe_compiles += phase_ticks.probe_compiles;
+      parts.a32_emit_ticks += phase_ticks.emit;
+      parts.a32_finish_ticks += phase_ticks.finish;
+      phase_ticks = {};
     };
-    count_compile(compiled);
+    count_compile();
     const auto finish = [&] {
       measurement_.a32_request_ticks += clock.finish_request(request_start);
       ++measurement_.a32_requests;
@@ -321,16 +326,17 @@ JitExecutor::Implementation::translate_a32_single(
       return fetched_elements.first(
           (bytes_used + sizeof(std::uint32_t) - 1U) / sizeof(std::uint32_t));
     };
-    const auto install = [&](const jit::a32::Result &candidate,
-                             const jit::detail::ExecutableArena::StoredBlock
-                                 &stored) {
+    const auto install = [&]([[maybe_unused]] const jit::a32::EmissionCounts
+                                  &counts,
+                              const jit::a32::Result &candidate,
+                              const jit::detail::ExecutableArena::StoredBlock
+                                  &stored) {
       const auto &compiled_translation = candidate.translation;
 #if UML_JIT_MEASUREMENT
       measurement_.a32_compiled_instructions +=
           compiled_translation.guest_instructions;
       measurement_.a32_compiled_words += compiled_translation.words.size();
       measurement_.a32_compiled_hot_words += compiled_translation.hot_words;
-      const auto &counts = candidate.counts;
       measurement_.a32_sites_eligible += counts.sites[0];
       measurement_.a32_sites_not_kept += counts.sites[1];
       measurement_.a32_sites_scratch_window += counts.sites[2];
@@ -359,8 +365,8 @@ JitExecutor::Implementation::translate_a32_single(
       measurement_.a32_pool_padding_words += counts.pool_padding_words;
       measurement_.a32_traffic_words += counts.traffic_words;
       measurement_.a32_placement_padding_bytes += stored.placement_padding_bytes;
-      ++measurement_.a32_relocations[std::min(counts.relocation_bucket,
-                                              a32_relocation_buckets - 1)];
+      ++measurement_.a32_relocations[std::min<unsigned>(
+          counts.relocation_bucket, a32_relocation_buckets - 1)];
       measurement_.a32_cold_words_tlb += compiled_translation.cold_words[0];
       measurement_.a32_cold_words_cross += compiled_translation.cold_words[1];
       measurement_.a32_cold_words_float += compiled_translation.cold_words[2];
@@ -413,7 +419,7 @@ JitExecutor::Implementation::translate_a32_single(
     parts.a32_invalidate_ticks += stored.invalidate_ticks;
 #endif
     if (stored) {
-      block = install(compiled, stored);
+      block = install(compiler.counts(), compiled, stored);
     } else {
 #if UML_JIT_RUNTIME_DIAGNOSTICS
       ++(stored.links_exhausted
@@ -435,7 +441,7 @@ JitExecutor::Implementation::translate_a32_single(
       auto retry = retry_compiler.compile(request);
 #if UML_JIT_MEASUREMENT
       clock.part(parts.a32_retry_store_ticks);
-      count_compile(retry);
+      count_compile();
 #endif
 #if UML_JIT_RUNTIME_DIAGNOSTICS
       cache_validation_diagnostics_.direct_link_refusals +=
@@ -463,7 +469,7 @@ JitExecutor::Implementation::translate_a32_single(
       parts.a32_copy_ticks += stored.copy_ticks;
       parts.a32_invalidate_ticks += stored.invalidate_ticks;
 #endif
-      block = install(retry, stored);
+      block = install(retry_compiler.counts(), retry, stored);
     }
 #if UML_JIT_MEASUREMENT
     finish();

@@ -153,7 +153,8 @@ Result A32Compiler::compile(const Request &request) {
 #endif
   decode_block(request);
 #if UML_JIT_MEASUREMENT
-  JitRequestClock::end_nested(result.decode_ticks, decode_start);
+  if (phase_ticks_ != nullptr)
+    JitRequestClock::end_nested(phase_ticks_->decode, decode_start);
 #endif
   if (block_.empty())
     return result;
@@ -167,13 +168,13 @@ Result A32Compiler::compile(const Request &request) {
       probe.probing_ = true;
 #if UML_JIT_MEASUREMENT
       probe.measure_phases(measure_phases_);
+      probe.collect_phase_ticks(phase_ticks_);
       const auto probe_start = JitRequestClock::begin_nested();
-      const auto probed = probe.compile(request);
-      JitRequestClock::end_nested(result.probe_ticks, probe_start);
-      result.decode_ticks += probed.decode_ticks;
-      result.emit_ticks += probed.emit_ticks;
-      result.finish_ticks += probed.finish_ticks;
-      ++result.probe_compiles;
+      (void)probe.compile(request);
+      if (phase_ticks_ != nullptr) {
+        JitRequestClock::end_nested(phase_ticks_->probe, probe_start);
+        ++phase_ticks_->probe_compiles;
+      }
 #else
       (void)probe.compile(request);
 #endif
@@ -200,12 +201,13 @@ Result A32Compiler::compile(const Request &request) {
   emit_cold_paths();
 #if UML_JIT_MEASUREMENT
   const auto finish_start = measure_phases_ ? jit_measurement_ticks() : 0;
-  result.emit_ticks += finish_start - emit_start;
+  if (phase_ticks_ != nullptr)
+    phase_ticks_->emit += finish_start - emit_start;
 #endif
   const auto words = emitter_.finish();
 #if UML_JIT_MEASUREMENT
-  if (measure_phases_)
-    JitRequestClock::end_nested(result.finish_ticks, finish_start);
+  if (measure_phases_ && phase_ticks_ != nullptr)
+    JitRequestClock::end_nested(phase_ticks_->finish, finish_start);
 #endif
   auto &translation = result.translation;
   translation.words = words;
@@ -240,7 +242,6 @@ Result A32Compiler::compile(const Request &request) {
     counts_.relocation_bucket = std::bit_width(
         translation.relocations.size() + counts_.sites[0] +
         counts_.slow_eligible + counts_.exits_with_record);
-    result.counts = counts_;
   }
   return result;
 }
