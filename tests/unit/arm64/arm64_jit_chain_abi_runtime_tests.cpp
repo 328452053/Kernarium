@@ -75,13 +75,14 @@ struct AbiProbeContext final {
   unsigned long generation;
 };
 
-void host_callee_saved_registers_are_restored() {
+void host_callee_saved_registers_are_restored(uml::cpu::JitBackend backend) {
   constexpr unsigned long generation = 8300;
   constexpr std::uint64_t base = 0xdc'0000;
   JitBacking backing{1};
   backing.put32(0, system_call);
   JitMapping mapping{generation, base, backing, 1};
-  JitExecutor executor{legacy_jit_backend()};
+  JitExecutor executor{arm64::JitExecutorOptions{.jit_backend = backend},
+                        arm64::JitExecutorDiagnosticsOptions{}};
   StaticGuestMemory memory;
   arm64::CpuState cpu{};
   cpu.pc = base;
@@ -94,9 +95,12 @@ void host_callee_saved_registers_are_restored() {
   require(static_cast<Event>(static_cast<std::uint32_t>(packed)) ==
           ::uml::cpu::EngineEvent::system_call);
   require((packed >> 32U) == 1);
+  if (backend == uml::cpu::JitBackend::v2)
+    require(executor.cache_validation_diagnostics().v2_dispatches == 1);
   require(observed ==
           std::array<std::uint64_t, 5>{
-              0x1919, 0x2020, 0x2121, 0x2222, 0x2323});
+              0x1919, 0x2020, 0x2121, 0x2222, 0x2323},
+          "chain entry clobbered a caller's saved register");
   executor.end_execution();
 }
 
@@ -815,7 +819,9 @@ uml_arm64_jit_chain_abi_callback(void *opaque) {
 int main() {
   const uml::testing::RuntimeTestRoute runtime_route;
   require(jit_available() == 1);
-  host_callee_saved_registers_are_restored();
+  for (const auto backend : {uml::cpu::JitBackend::v2,
+                             uml::cpu::JitBackend::legacy})
+    host_callee_saved_registers_are_restored(backend);
   zero_one_two_three_and_many_links();
   fetch_window_blocks_chain();
   exact_fairness_commit_boundary();
