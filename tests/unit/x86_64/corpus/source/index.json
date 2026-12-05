@@ -9684,6 +9684,10 @@
       "file": "repository-cases.jsonl"
     },
     {
+      "name": "repository/lahf-sahf-long-mode.s",
+      "file": "repository-cases.jsonl"
+    },
+    {
       "name": "repository/legacy-encodings-and-system-reads-hardware-gives.s",
       "file": "repository-cases.jsonl"
     },
@@ -9705,6 +9709,10 @@
     },
     {
       "name": "repository/rdpid-rdtscp-and-lsl-name-one-processor.s",
+      "file": "repository-cases.jsonl"
+    },
+    {
+      "name": "repository/rdtscp-bracketed-by-rdtsc.s",
       "file": "repository-cases.jsonl"
     },
     {
@@ -9757,6 +9765,14 @@
     },
     {
       "name": "repository/sse-reciprocal-estimates-special-inputs.s",
+      "file": "repository-cases.jsonl"
+    },
+    {
+      "name": "repository/vaes-vex-lanes-and-operands.s",
+      "file": "repository-cases.jsonl"
+    },
+    {
+      "name": "repository/vpclmulqdq-vex-lanes-and-operands.s",
       "file": "repository-cases.jsonl"
     },
     {
@@ -9865,6 +9881,10 @@
     },
     {
       "name": "repository/xsave-moves-mxcsr-with-the-sse-and-avx-components.s",
+      "file": "repository-cases.jsonl"
+    },
+    {
+      "name": "repository/xsaveopt-at-layout-boundary.s",
       "file": "repository-cases.jsonl"
     }
   ]
