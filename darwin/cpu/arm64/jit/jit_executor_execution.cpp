@@ -572,14 +572,7 @@ JitExecutor::Implementation::tracked_store_function(CompiledBlock &block, Static
 
   auto *code = tracked_store_arena_.store(compiled.words);
   if (code == nullptr) {
-#if UML_JIT_MEASUREMENT
-    {
-      JitOutsideClear timing{measurement_};
-#endif
     clear_tracked_store_cache();
-#if UML_JIT_MEASUREMENT
-    }
-#endif
     code = tracked_store_arena_.store(compiled.words);
     if (code == nullptr)
       return nullptr;
@@ -589,6 +582,10 @@ JitExecutor::Implementation::tracked_store_function(CompiledBlock &block, Static
 }
 
 void JitExecutor::Implementation::clear_tracked_store_cache() noexcept {
+#if UML_JIT_MEASUREMENT
+  // Every caller's clear is outside any request bracket: time it here.
+  JitOutsideClear timing{measurement_};
+#endif
   for (auto &set : *block_cache_)
     for (auto &block : set.ways)
       block.tracked_function = nullptr;
