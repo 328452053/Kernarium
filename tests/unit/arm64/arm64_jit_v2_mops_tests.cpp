@@ -660,7 +660,7 @@ void a_loop_of_sequences_retires_exactly()
 void tagged_addresses_match_the_gadget_reference()
 {
 	constexpr std::size_t source = 0x100;
-	constexpr std::size_t destination = 0x1100;
+	constexpr std::size_t destination = 0x1110;
 	constexpr std::size_t count = 0x80;
 	for (const bool tbi : {false, true}) {
 		for (const auto family : families) {
