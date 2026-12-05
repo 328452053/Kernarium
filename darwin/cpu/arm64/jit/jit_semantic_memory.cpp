@@ -445,6 +445,14 @@ uml_arm64_jit_execute_mops(CpuState *cpu, Tlb *tlb, std::uint32_t instruction,
                                                       stages);
 }
 
+template <arm64::detail::MopsFamily family>
+[[nodiscard]] arm64::detail::MopsOutcome run_mops_operands(
+    CpuState &cpu, Tlb &tlb, arm64::detail::MopsRegisters registers) noexcept {
+  arm64::detail::mops_prologue<family>(registers);
+  return arm64::detail::mops_epilogue<family>(
+      cpu, tlb, registers, JitMopsStore{cpu});
+}
+
 extern "C" std::uint64_t
 uml_arm64_jit_execute_pair(CpuState *cpu, Tlb *tlb,
                            std::uint32_t instruction) noexcept {
@@ -842,4 +850,19 @@ uml_arm64_jit_execute_sm0_spill(CpuState *cpu, Tlb *tlb,
 }
 
 } // namespace
+arm64::detail::MopsOutcome execute_resumable_mops(
+    CpuState &cpu, Tlb &tlb, arm64::detail::MopsFamily family,
+    arm64::detail::MopsRegisters registers) noexcept {
+  using arm64::detail::MopsFamily;
+  switch (family) {
+  case MopsFamily::copy_forward:
+    return run_mops_operands<MopsFamily::copy_forward>(cpu, tlb, registers);
+  case MopsFamily::copy_general:
+    return run_mops_operands<MopsFamily::copy_general>(cpu, tlb, registers);
+  case MopsFamily::set:
+    return run_mops_operands<MopsFamily::set>(cpu, tlb, registers);
+  }
+  return arm64::detail::MopsOutcome::illegal;
+}
+
 } // namespace uml::cpu::arm64

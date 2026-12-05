@@ -45,6 +45,7 @@ enum class Helper : std::uint8_t {
 	 * a prologue with the main stage and epilogue after it as one. */
 	mops,
 	mops_sequence,
+	mops_resumable,
 	sm0_spill,
 	sme_svcr,
 	sme_memory,
@@ -345,6 +346,7 @@ static_assert(indirect_entry_count == (std::size_t{1} << indirect_index_bits));
  * link exit of a site whose patch word is in x27 (the executor links the
  * site when the PC's unit exists), and the exit of an indirect branch that
  * missed the table of targets. */
+[[nodiscard]] std::uint32_t thunk_mops_offset() noexcept;
 [[nodiscard]] std::uint32_t thunk_link_offset() noexcept;
 [[nodiscard]] std::uint32_t thunk_indirect_offset() noexcept;
 

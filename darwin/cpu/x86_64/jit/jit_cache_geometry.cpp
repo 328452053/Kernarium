@@ -13,6 +13,9 @@ namespace uml::cpu::x86_64::jit {
 
 static_assert(executable_granule_bytes == ::uml::cpu::jit_memory::host_page_bytes);
 static_assert(dispatcher_bytes % executable_granule_bytes == 0);
+static_assert(maximum_executors * maximum_spaces_per_executor *
+		(minimum_code_buffer_bytes + dispatcher_bytes) <=
+	::uml::cpu::jit_memory::maximum_executable_region_bytes);
 static_assert(minimum_code_buffer_bytes % executable_granule_bytes == 0 &&
 	preferred_code_buffer_bytes % executable_granule_bytes == 0 &&
 	maximum_code_buffer_bytes % executable_granule_bytes == 0);
@@ -133,10 +136,18 @@ JitCacheGeometry derive_jit_cache_geometry(std::size_t total_bytes,
 		if (buffer < preferred_code_buffer_bytes &&
 		    spaces / 2 >= minimum_spaces_per_executor)
 			continue;
+		/* Keep the context count selected by the budget and leave room
+		 * for each dispatcher inside the executable-region ceiling. */
+		const auto executable_share =
+			::uml::cpu::jit_memory::maximum_executable_region_bytes /
+			(executors * spaces) / executable_granule_bytes *
+			executable_granule_bytes;
+		const auto capped_buffer = std::min(buffer,
+			executable_share - dispatcher_bytes);
 		return {.executors = executors,
 			.spaces_per_executor = spaces,
-			.code_buffer_bytes = buffer,
-			.lookup_l1_entries = lookup_l1_entries_for(buffer)};
+			.code_buffer_bytes = capped_buffer,
+			.lookup_l1_entries = lookup_l1_entries_for(capped_buffer)};
 	}
 	return {};
 }

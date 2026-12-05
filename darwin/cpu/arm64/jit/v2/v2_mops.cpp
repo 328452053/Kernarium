@@ -30,20 +30,24 @@ std::size_t mops_sequence_length(std::span<const std::uint32_t> words) noexcept
 }
 
 void lower_mops(UnitBuilder &unit, std::uint32_t first, std::uint32_t index,
-		std::size_t length) noexcept
+		std::size_t length, bool streaming) noexcept
 {
 	if (length != 1U && length != 3U) {
 		unit.fail();
 		return;
 	}
-	/* The unit leaves for the helper, whose own exit is the unit's last. */
-	const auto leave = unit.emit_forward(encode::branch, FixupKind::branch26);
-	SiteRecord site;
-	site.instruction = first;
-	site.index = static_cast<std::uint8_t>(index);
-	site.helper = length == 3U ? Helper::mops_sequence : Helper::mops;
-	site.terminal_only = true;
-	unit.add_site(static_cast<std::uint16_t>(leave), no_word, site);
+	if (length == 3U && !unit.unlinked() && !streaming) {
+		unit.mops_exit(first, index);
+	} else {
+		const auto leave = unit.emit_forward(encode::branch, FixupKind::branch26);
+		const SiteRecord site{
+			.instruction = first,
+			.index = static_cast<std::uint8_t>(index),
+			.helper = length == 3U ? Helper::mops_sequence : Helper::mops,
+			.terminal_only = true,
+		};
+		unit.add_site(static_cast<std::uint16_t>(leave), no_word, site);
+	}
 	/* An epilogue's stores are the unit's direct stores where the legacy
 	 * backend's are: those of a sequence it fuses (the epilogue is its third
 	 * word), and not those of an epilogue it leaves to the helper alone. */
