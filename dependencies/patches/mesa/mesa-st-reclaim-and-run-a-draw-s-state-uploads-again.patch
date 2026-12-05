@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Fri, 13 Nov 2026 07:29:03 +0900
+Date: Thu, 3 Dec 2026 21:17:55 +0900
 Subject: [PATCH] mesa/st: reclaim and run a draw's state uploads again
 
 When the driver refused the memory a state update uploads into, the
@@ -14,7 +14,8 @@ runs the updates that failed once more when the room has shown. Only
 when they still fail does it skip the draw and raise the error as
 before. The updates it runs again do not reclaim in their turn.
 
-Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Keep upstream stipple-state helpers and retry failed uploads with the
+pipeline mask used by the original validation.
 ---
  src/mesa/state_tracker/st_context.h |  5 +++
  src/mesa/state_tracker/st_draw.c    | 33 +++++++++++++---
@@ -22,10 +23,10 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  3 files changed, 69 insertions(+), 29 deletions(-)
 
 diff --git a/src/mesa/state_tracker/st_context.h b/src/mesa/state_tracker/st_context.h
-index 7d8eb0650559adfe1b1d9a5ae4d0772783919b05..a2c5d02d3e4153237156c28e7ae1981c2811dcd2 100644
+index c4274df3ff39c45a97e934a45f473063e9038d8e..4dda5a388c2f8f0b24e62db47a4fa9b3a8816621 100644
 --- a/src/mesa/state_tracker/st_context.h
 +++ b/src/mesa/state_tracker/st_context.h
-@@ -182,6 +182,11 @@ struct st_context
+@@ -189,6 +189,11 @@ struct st_context
      */
     bool upload_failed;
  
@@ -38,7 +39,7 @@ index 7d8eb0650559adfe1b1d9a5ae4d0772783919b05..a2c5d02d3e4153237156c28e7ae1981c
     bool can_scissor_clear;
  
 diff --git a/src/mesa/state_tracker/st_draw.c b/src/mesa/state_tracker/st_draw.c
-index 58b264fbb7445b1d47683e3be99cc24e0e5651bf..7cfcb62e9ed44ce3a31de1e4b73017ae00fe02a9 100644
+index 9a09a7c8b78faaadb0e0b97b4b505ab3f3a90231..71ca5ce66df7755abe32e8ddf7a5a3def5739697 100644
 --- a/src/mesa/state_tracker/st_draw.c
 +++ b/src/mesa/state_tracker/st_draw.c
 @@ -58,6 +58,7 @@
@@ -49,9 +50,9 @@ index 58b264fbb7445b1d47683e3be99cc24e0e5651bf..7cfcb62e9ed44ce3a31de1e4b73017ae
  #include "util/u_draw.h"
  #include "util/u_upload_mgr.h"
  #include "util/u_threaded_context.h"
-@@ -71,13 +72,35 @@ static_assert(GL_QUADS == MESA_PRIM_QUADS, "enum mismatch");
- static_assert(GL_TRIANGLE_STRIP_ADJACENCY == MESA_PRIM_TRIANGLE_STRIP_ADJACENCY, "enum mismatch");
- static_assert(GL_PATCHES == MESA_PRIM_PATCHES, "enum mismatch");
+@@ -121,13 +122,35 @@ st_validate_for_multidraw_mode(struct gl_context *ctx, enum mesa_prim mode)
+    }
+ }
  
 -void
 -st_report_upload_failure(struct st_context *st)

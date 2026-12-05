@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Mon, 9 Nov 2026 11:11:30 +0900
+Date: Thu, 3 Dec 2026 21:17:53 +0900
 Subject: [PATCH] zink: give back command storage only once idle when a host
  refuses
 
@@ -18,8 +18,6 @@ screen's free states, and the host's request releases the storage of
 the states that have been free for a second; a context's destruction
 still releases them all. Cached buffers still go at any age: taking
 one again allocates through the host, which refuses past its bound.
-
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  src/gallium/drivers/zink/zink_batch.c   | 15 ++++++++++++---
  src/gallium/drivers/zink/zink_batch.h   |  3 ++-
@@ -30,10 +28,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  6 files changed, 30 insertions(+), 9 deletions(-)
 
 diff --git a/src/gallium/drivers/zink/zink_batch.c b/src/gallium/drivers/zink/zink_batch.c
-index b8748cca43826eac02ad0ba689db5542ea9f6c5d..c9639196ab4e1390b526ec496e8872bfc4eb86dd 100644
+index f6723b82d96edee9b3c9a7262e2472e48b576a10..313a61955fc795551f7ef28e72959e5b1103b755 100644
 --- a/src/gallium/drivers/zink/zink_batch.c
 +++ b/src/gallium/drivers/zink/zink_batch.c
-@@ -8,6 +8,7 @@
+@@ -9,6 +9,7 @@
  #include "zink_screen.h"
  #include "zink_surface.h"
  
@@ -41,7 +39,7 @@ index b8748cca43826eac02ad0ba689db5542ea9f6c5d..c9639196ab4e1390b526ec496e8872bf
  #include "util/timespec.h"
  
  #ifdef VK_USE_PLATFORM_METAL_EXT
-@@ -462,10 +463,12 @@ find_completed_batch_state(struct zink_context *ctx)
+@@ -469,10 +470,12 @@ find_completed_batch_state(struct zink_context *ctx)
  static void
  reset_active_batch_states(struct zink_screen *screen)
  {
@@ -54,7 +52,7 @@ index b8748cca43826eac02ad0ba689db5542ea9f6c5d..c9639196ab4e1390b526ec496e8872bf
        zink_batch_state_append(&screen->free_batch_states, &screen->last_free_batch_state, i);
     }
     screen->active_batch_states = NULL;
-@@ -483,15 +486,21 @@ reset_active_batch_states(struct zink_screen *screen)
+@@ -490,15 +493,21 @@ reset_active_batch_states(struct zink_screen *screen)
   * submission are not free yet: they wait for the next submission to reset
   * them, which does not come while every context is quiet or gone, and they
   * hold the storage of the batches that were just finished.  Reset them first.
@@ -80,10 +78,10 @@ index b8748cca43826eac02ad0ba689db5542ea9f6c5d..c9639196ab4e1390b526ec496e8872bf
                                VK_COMMAND_POOL_RESET_RELEASE_RESOURCES_BIT);
        VKSCR(ResetCommandPool)(screen->dev, bs->unsynchronized_cmdpool,
 diff --git a/src/gallium/drivers/zink/zink_batch.h b/src/gallium/drivers/zink/zink_batch.h
-index 19a2f45353480f679439538101afcacc2b9acd52..a81c13396d5df1954d9f1d503560cd0bf1334007 100644
+index 283cc9c42aba23b6ed44e7eda0b74d6d49286ea4..286dd055ccbf075d97ba5b431e1c8e431edf717d 100644
 --- a/src/gallium/drivers/zink/zink_batch.h
 +++ b/src/gallium/drivers/zink/zink_batch.h
-@@ -52,7 +52,8 @@ void
+@@ -51,7 +51,8 @@ void
  zink_batch_trim(struct zink_context *ctx);
  
  unsigned
@@ -94,10 +92,10 @@ index 19a2f45353480f679439538101afcacc2b9acd52..a81c13396d5df1954d9f1d503560cd0b
  void
  zink_batch_state_destroy(struct zink_screen *screen, struct zink_batch_state *bs);
 diff --git a/src/gallium/drivers/zink/zink_context.c b/src/gallium/drivers/zink/zink_context.c
-index 512b3f82eb922b14fbe4587b1015d9403966d1df..a11491f942bef612ccf9e9591ec3f749fe1c7d71 100644
+index 48013571df5c84e7172b060a28c0e0ae0c333b4c..bdd79f1e5673ec17ba85ecca7c64e2a53b51829f 100644
 --- a/src/gallium/drivers/zink/zink_context.c
 +++ b/src/gallium/drivers/zink/zink_context.c
-@@ -262,7 +262,7 @@ zink_context_destroy(struct pipe_context *pctx)
+@@ -265,7 +265,7 @@ zink_context_destroy(struct pipe_context *pctx)
        screen->last_free_batch_state = screen->last_free_batch_state->next;
     simple_mtx_unlock(&screen->free_batch_states_lock);
     /* the contexts left need fewer states than were needed with this one */
@@ -107,10 +105,10 @@ index 512b3f82eb922b14fbe4587b1015d9403966d1df..a11491f942bef612ccf9e9591ec3f749
     for (unsigned i = 0; i < 2; i++) {
        if (zink_descriptor_mode == ZINK_DESCRIPTOR_MODE_DB)
 diff --git a/src/gallium/drivers/zink/zink_screen.c b/src/gallium/drivers/zink/zink_screen.c
-index a6689c4167691016a03f07e529cdf4e075dabf59..66207c5f30b79169e795c5a134b806c84e6413af 100644
+index c354fec7bd1188289cfadc2b17f80a58058dd7dd..b485f93a650434d4c9ee9e3ae1e948456f24b4c8 100644
 --- a/src/gallium/drivers/zink/zink_screen.c
 +++ b/src/gallium/drivers/zink/zink_screen.c
-@@ -1516,12 +1516,17 @@ zink_is_format_supported(struct pipe_screen *pscreen,
+@@ -1578,12 +1578,17 @@ zink_is_format_supported(struct pipe_screen *pscreen,
     return true;
  }
  
@@ -130,10 +128,10 @@ index a6689c4167691016a03f07e529cdf4e075dabf59..66207c5f30b79169e795c5a134b806c8
  }
  
 diff --git a/src/gallium/drivers/zink/zink_types.h b/src/gallium/drivers/zink/zink_types.h
-index e432c0059a6ece36150814cb56e51ffac0d1e97c..30150fbf20e8214ebe6ff31fbdd76d1a2b8344e5 100644
+index 4a396e1be2bad79f81f4df19f4a53d38f8647f41..eeaf58ae24d028c7fa5f8b4e0e8027e86df245d1 100644
 --- a/src/gallium/drivers/zink/zink_types.h
 +++ b/src/gallium/drivers/zink/zink_types.h
-@@ -614,6 +614,8 @@ struct zink_batch_obj_list {
+@@ -622,6 +622,8 @@ struct zink_batch_obj_list {
  struct zink_batch_state {
     struct zink_fence fence;
     struct zink_batch_state *next;
@@ -143,10 +141,10 @@ index e432c0059a6ece36150814cb56e51ffac0d1e97c..30150fbf20e8214ebe6ff31fbdd76d1a
     struct zink_batch_usage usage;
     struct zink_context *ctx;
 diff --git a/src/gallium/include/pipe/p_screen.h b/src/gallium/include/pipe/p_screen.h
-index 3d9571d71484a11361dcf3b348ec6fbd7c23801a..0645f26e5b1168a7fb57199e5c0acb689b0eb580 100644
+index 8672f7f0eb46255d5b3cc8f6957a7f875a7706fd..71bae297947faffce7f5f256a76531e99374ce10 100644
 --- a/src/gallium/include/pipe/p_screen.h
 +++ b/src/gallium/include/pipe/p_screen.h
-@@ -647,9 +647,13 @@ struct pipe_screen {
+@@ -648,9 +648,13 @@ struct pipe_screen {
      * the next allocation is cheap, and holds on to it until a client frees
      * enough or the cache expires. A host that bounds the memory it gives out
      * calls this for a screen that is not the one asking, when another's

@@ -16,32 +16,32 @@ handed back, and when a command pool's resources are released.
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
  src/kosmickrisp/vulkan/kk_cmd_pool.c          |  5 ++
- src/kosmickrisp/vulkan/kk_device.c            | 12 ++-
- src/kosmickrisp/vulkan/kk_device.h            |  8 ++
- .../tests/test_command_allocator_budget.c     | 80 +++++++++++++++++++
- 4 files changed, 104 insertions(+), 1 deletion(-)
+ src/kosmickrisp/vulkan/kk_device.c            | 15 ++++-
+ src/kosmickrisp/vulkan/kk_device.h            |  8 +++
+ .../tests/test_command_allocator_budget.m     | 62 +++++++++++++++++++
+ 4 files changed, 89 insertions(+), 1 deletion(-)
 
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_pool.c b/src/kosmickrisp/vulkan/kk_cmd_pool.c
-index eba1f8d6aa08ad965775fef2332f0ed45f4d23bb..910f5c251f09fd53d1b96dd2a4791e961be725c1 100644
+index 5d7323bb5cd7542b09d95f3ae668d846650f084f..2ddca0df9b24706904321eba7e3670f370bb23ab 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_pool.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_pool.c
-@@ -148,6 +148,11 @@ kk_ResetCommandPool(VkDevice device, VkCommandPool commandPool,
-        * Also return their objects and the pool's cached upload BOs. */
+@@ -179,6 +179,11 @@ kk_ResetCommandPool(VkDevice _device, VkCommandPool commandPool,
        vk_command_pool_trim(&pool->vk, 0);
        kk_cmd_pool_destroy_bos(pool);
+       kk_cmd_pool_release_mtl_objects(pool);
 +      /* A client that releases a pool's resources wants the device's idle
 +       * storage back as well. */
 +      struct kk_device *dev = kk_cmd_pool_device(pool);
 +      kk_command_allocator_cache_trim(dev->allocator_cache,
 +                                      KK_COMMAND_ALLOCATOR_IDLE_NS);
     }
-    return result;
- }
+ 
+    return VK_SUCCESS;
 diff --git a/src/kosmickrisp/vulkan/kk_device.c b/src/kosmickrisp/vulkan/kk_device.c
-index 1300d3663a4019d52c805625c059883464743005..167d7859c8597ad3e44e00adb3cbac93f949dc36 100644
+index c4b1ff9ee3d6810fde4df0c21dfb027f97dea6a6..a7e80a9ebba043428843714bcd248880e8c84206 100644
 --- a/src/kosmickrisp/vulkan/kk_device.c
 +++ b/src/kosmickrisp/vulkan/kk_device.c
-@@ -358,20 +358,30 @@ kk_command_allocator_cache_give(struct kk_command_allocator_cache *cache,
+@@ -341,20 +341,33 @@ kk_command_allocator_cache_give(struct kk_command_allocator_cache *cache,
     mtl_command_allocator_reset(allocator);
     const uint64_t size = mtl_command_allocator_allocated_size(allocator);
  
@@ -66,18 +66,21 @@ index 1300d3663a4019d52c805625c059883464743005..167d7859c8597ad3e44e00adb3cbac93
     if (allocator)
        mtl_release(allocator);
 +
-+   /* The thread that hands an allocator back is Metal's completion thread,
-+    * not a recording one. */
++   /* The thread that hands an allocator back is Metal's completion thread
++    * when a commit ends, and the recording or submitting thread when the
++    * allocator never reached a commit (release_uncommitted_metal, a commit
++    * that could not begin): the trim and the releases it makes can run on
++    * either. */
 +   if (has_idle)
 +      kk_command_allocator_cache_trim(cache, KK_COMMAND_ALLOCATOR_IDLE_NS);
  }
  
  uint64_t
 diff --git a/src/kosmickrisp/vulkan/kk_device.h b/src/kosmickrisp/vulkan/kk_device.h
-index b601917ca76a2a4a5e87f62dd804db7658349472..aa22e62eab1d2050878966b891fcb7bd383fab87 100644
+index 344edb9f27e0b9f2e0a2eab31a97d90b4b3b138e..25e1c90d8f7d5cea2c24a6fe889e596c697a9a2d 100644
 --- a/src/kosmickrisp/vulkan/kk_device.h
 +++ b/src/kosmickrisp/vulkan/kk_device.h
-@@ -127,6 +127,14 @@ struct kk_precompiled_cache {
+@@ -113,6 +113,14 @@ struct kk_precompiled_cache {
  #define KK_COMMAND_ALLOCATOR_RECYCLE_MAX_B (16ull << 20)
  #define KK_COMMAND_ALLOCATOR_RETAIN_MAX_B (64ull << 20)
  
@@ -92,101 +95,76 @@ index b601917ca76a2a4a5e87f62dd804db7658349472..aa22e62eab1d2050878966b891fcb7bd
  struct kk_command_allocator_cache {
     int refcount;
     /* In the list of caches kk_release_cached_memory() walks, from creation
-diff --git a/src/kosmickrisp/vulkan/tests/test_command_allocator_budget.c b/src/kosmickrisp/vulkan/tests/test_command_allocator_budget.c
-index 343e3349d2da76bc5ec5f27851d5be4f7d5359f8..b6da8bc8822fb08f5ab1088216bb228fc16f1e60 100644
---- a/src/kosmickrisp/vulkan/tests/test_command_allocator_budget.c
-+++ b/src/kosmickrisp/vulkan/tests/test_command_allocator_budget.c
-@@ -6,6 +6,11 @@
-  * KK_COMMAND_ALLOCATOR_RETAIN_MAX_B, or the process stays charged for its
-  * largest recording ever. A command buffer that records nothing holds no
-  * allocator at all, so idle command buffers cannot pin the cached storage.
-+ *
-+ * A device that records fewer submissions at once than the cache holds takes
-+ * the newest allocators and never the oldest, so an allocator the cache has
-+ * kept for KK_COMMAND_ALLOCATOR_IDLE_NS is given up when another is handed
-+ * back, and when a command pool's resources are released.
-  */
- 
- #define VK_NO_PROTOTYPES
-@@ -274,6 +279,81 @@ main(void)
+diff --git a/src/kosmickrisp/vulkan/tests/test_command_allocator_budget.m b/src/kosmickrisp/vulkan/tests/test_command_allocator_budget.m
+index 26976087d8bd6d1f7fbd573ba2c9598ae13572fe..af8e7966d29ee2158075108f48f10275c3ed029e 100644
+--- a/src/kosmickrisp/vulkan/tests/test_command_allocator_budget.m
++++ b/src/kosmickrisp/vulkan/tests/test_command_allocator_budget.m
+@@ -443,6 +443,68 @@
+          CHECK(f.reset(f.commands[1], 0) == VK_SUCCESS);
        }
-    }
  
-+   /* Two recordings in flight at once take an allocator each and hand both
-+    * back. A device that then records one at a time takes the newer and
-+    * never the older, so the older one is given up once it has been cached
-+    * for a second, when the newer is handed back; a command pool's release
-+    * gives up an idle one as well. */
-+   for (unsigned round = 0; round < 2; round++) {
-+      for (unsigned i = 1; i <= 2; i++) {
-+         VkCommandBufferBeginInfo begin = {
-+            .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-+            .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
-+         CHECK(vkBeginCommandBuffer(commands[i], &begin) == VK_SUCCESS);
-+         vkCmdFillBuffer(commands[i], buffer, 0, 4096, i);
-+         CHECK(vkEndCommandBuffer(commands[i]) == VK_SUCCESS);
-+      }
-+      VkSubmitInfo both[2] = {
-+         {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
-+          .commandBufferCount = 1,
-+          .pCommandBuffers = &commands[1]},
-+         {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
-+          .commandBufferCount = 1,
-+          .pCommandBuffers = &commands[2]}};
-+      CHECK(vkQueueSubmit(queue, 2, both, VK_NULL_HANDLE) == VK_SUCCESS);
-+      CHECK(vkQueueWaitIdle(queue) == VK_SUCCESS);
++      /* Two recordings in flight at once take an allocator each and hand both
++       * back. A device that then records one at a time takes the newer and
++       * never the older, so the older is given up once it has been cached for
++       * KK_COMMAND_ALLOCATOR_IDLE_NS, when the newer is handed back; the
++       * release of a command pool's resources gives up an idle one as well,
++       * and nothing that is not idle. */
++      for (unsigned round = 0; round < 3; round++) {
++         empty_cache(&f);
++         NSPointerArray *both = [NSPointerArray weakObjectsPointerArray];
++         record_small(&f, 0, 1);
++         record_small(&f, 1, 2);
++         watch_allocator(both, f.commands[0]);
++         watch_allocator(both, f.commands[1]);
++         submit_range(&f, 0, 2);
++         KK_WAIT_UNTIL(kk_cache_count(f.cache) == 2);
++         CHECK(f.reset(f.commands[0], 0) == VK_SUCCESS);
++         CHECK(f.reset(f.commands[1], 0) == VK_SUCCESS);
++         check_cache(&f, &count, &bytes);
++         CHECK(count == 2 && live_objects(both) == 2);
 +
-+      unsigned cached;
-+      uint64_t bytes;
-+      struct timespec start, now;
-+      clock_gettime(CLOCK_MONOTONIC, &start);
-+      for (;;) {
-+         cache_state(dev, &cached, &bytes);
-+         clock_gettime(CLOCK_MONOTONIC, &now);
-+         if (cached >= 2 || now.tv_sec - start.tv_sec > 5)
-+            break;
-+         struct timespec pause = {0, 1000000};
-+         nanosleep(&pause, NULL);
-+      }
-+      CHECK(cached == 2);
-+
-+      /* Not idle yet: another allocator handed back gives up nothing. */
-+      struct timespec idle = {1, 100000000};
-+      nanosleep(&idle, NULL);
-+      if (round == 0) {
-+         VkCommandBufferBeginInfo begin = {
-+            .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-+            .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
-+         CHECK(vkBeginCommandBuffer(commands[3], &begin) == VK_SUCCESS);
-+         vkCmdFillBuffer(commands[3], buffer, 0, 4096, 3);
-+         CHECK(vkEndCommandBuffer(commands[3]) == VK_SUCCESS);
-+         VkSubmitInfo one = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
-+                             .commandBufferCount = 1,
-+                             .pCommandBuffers = &commands[3]};
-+         CHECK(vkQueueSubmit(queue, 1, &one, VK_NULL_HANDLE) == VK_SUCCESS);
-+         CHECK(vkQueueWaitIdle(queue) == VK_SUCCESS);
-+         clock_gettime(CLOCK_MONOTONIC, &start);
-+         for (;;) {
-+            cache_state(dev, &cached, &bytes);
-+            clock_gettime(CLOCK_MONOTONIC, &now);
-+            if (cached == 1 || now.tv_sec - start.tv_sec > 5)
-+               break;
-+            struct timespec pause = {0, 1000000};
-+            nanosleep(&pause, NULL);
++         if (round == 0) {
++            /* Not idle yet: an allocator handed back gives up nothing. */
++            record_small(&f, 2, 3);
++            submit_range(&f, 2, 1);
++            KK_WAIT_UNTIL(kk_cache_count(f.cache) == 2);
++            usleep(20000);
++            check_cache(&f, &count, &bytes);
++            CHECK(count == 2 && live_objects(both) == 2);
++            CHECK(f.reset(f.commands[2], 0) == VK_SUCCESS);
 +         }
-+         printf("the older allocator was given up: the cache holds %u, %.1f MiB\n",
-+                cached, bytes / 1048576.0);
-+         CHECK(cached == 1);
-+      } else {
-+         CHECK(vkResetCommandPool(device, pool,
-+                                  VK_COMMAND_POOL_RESET_RELEASE_RESOURCES_BIT) ==
-+               VK_SUCCESS);
-+         cache_state(dev, &cached, &bytes);
-+         CHECK(cached == 0 && bytes == 0);
-+      }
-+      kk_release_cached_memory();
-+   }
++         if (round < 2)
++            usleep(KK_COMMAND_ALLOCATOR_IDLE_NS / 1000 + 150000);
 +
-    vkDestroyCommandPool(device, pool, NULL);
-    vkDestroyBuffer(device, buffer, NULL);
-    vkFreeMemory(device, buffer_memory, NULL);
++         if (round == 0) {
++            /* The older allocator was never taken: the newer one's return
++             * gives it up. */
++            record_small(&f, 2, 4);
++            submit_range(&f, 2, 1);
++            KK_WAIT_UNTIL(kk_cache_count(f.cache) == 1 &&
++                          live_objects(both) == 1);
++            CHECK(f.reset(f.commands[2], 0) == VK_SUCCESS);
++         } else {
++            KK_LOAD_DEVICE_FUNCTIONS(f.t);
++            /* A reset that releases nothing leaves the cache alone. */
++            CHECK(vkResetCommandPool(device, f.pool, 0) == VK_SUCCESS);
++            check_cache(&f, &count, &bytes);
++            CHECK(count == 2 && live_objects(both) == 2);
++            CHECK(vkResetCommandPool(
++                     device, f.pool,
++                     VK_COMMAND_POOL_RESET_RELEASE_RESOURCES_BIT) ==
++                  VK_SUCCESS);
++            check_cache(&f, &count, &bytes);
++            if (round == 1) {
++               /* Idle: all of it goes. */
++               CHECK(count == 0 && bytes == 0 && live_objects(both) == 0);
++            } else {
++               /* Fresh: it stays. */
++               CHECK(count == 2 && live_objects(both) == 2);
++            }
++         }
++      }
++
+       /* Every device of the process has a cache of its own: the export
+        * releases them all and adds up what each gave back. */
+       {

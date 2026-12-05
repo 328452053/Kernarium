@@ -1,56 +1,69 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Sat, 31 Oct 2026 04:50:38 +0900
+Date: Thu, 3 Dec 2026 21:17:49 +0900
 Subject: [PATCH] zink: free a cached buffer when it expires, not only when
- another is cached
+ another is
 
-pb_cache frees an expired buffer in two places only: pb_cache_add_buffer()
-frees the expired buffers of every bucket, and pb_cache_reclaim_buffer()
-those of its own bucket.  A client that frees buffers and then stops
-allocating therefore leaves every one of them cached for as long as it stays
-idle, although Zink asks for them to expire after 500 ms.  On a KosmicKrisp
-host an idle Android guest was measured holding 25 to 30 MiB of Zink
-dedicated heaps this way, and about 75 MiB for the seconds after its apps
-closed; the same run with the cache limit set to zero held none of it.
+zink: free a cached buffer when it expires, not only when another is
+cached
+
+pb_cache frees an expired buffer in two places only:
+pb_cache_add_buffer() frees the expired buffers of every bucket, and
+pb_cache_reclaim_buffer() those of its own bucket.  A client that frees
+buffers and then stops allocating therefore leaves every one of them
+cached for as long as it stays idle, although Zink asks for them to
+expire after 500 ms.  On a KosmicKrisp host an idle Android guest was
+measured holding 25 to 30 MiB of Zink dedicated heaps this way, and
+about 75 MiB for the seconds after its apps closed; the same run with
+the cache limit set to zero held none of it.
 
 pb_cache gains the two entry points an idle cache lacks.
 pb_cache_release_expired() frees what has expired in every bucket, and
-pb_cache_next_expiry_ms() reports the time until the earliest expiry (0 when
-a buffer already has, -1 when the cache holds none).  A bucket keeps its
-buffers in the order they were added, which is the order they expire in, so
-the first buffer of each bucket is enough.  Both take the cache's mutex like
-the paths that exist.  pb_cache_add_buffer() also asserts that the cache
-holds no more than its limit after an addition.
+pb_cache_next_expiry_ms() reports the time until the earliest expiry (0
+when a buffer already has, -1 when the cache holds none).  A bucket
+keeps its buffers in the order they were added, which is the order they
+expire in, so the first buffer of each bucket is enough.  Both take the
+cache's mutex like the paths that exist.  pb_cache_add_buffer() also
+asserts that the cache holds no more than its limit after an addition.
 
-pb_cache_reaper is the thread that uses them: it sleeps until the earliest
-expiry and frees what has expired, and with an empty cache it sleeps with no
-deadline until pb_cache_reaper_wake() reports an addition.  The wake is a
-load of one flag unless the thread sleeps without a deadline, because a
-buffer added while it waits for a deadline expires after the buffer that set
-it.  The thread sets the flag under its lock, looks at the cache once more
-and then waits, while an addition is in the cache before it reads the flag,
-so one of the two always sees the other; the cache's mutex orders them.  A
-non-empty cache costs one wake-up per expiry, up to two a second at Zink's
-500 ms, and an empty one nothing.  Another driver that calls neither entry
-point is unaffected.
+pb_cache_reaper is the thread that uses them: it sleeps until the
+earliest expiry and frees what has expired, and with an empty cache it
+sleeps with no deadline until pb_cache_reaper_wake() reports an
+addition.  The wake is a load of one flag unless the thread sleeps
+without a deadline, because a buffer added while it waits for a deadline
+expires after the buffer that set it.  The thread sets the flag under
+its lock, looks at the cache once more and then waits, while an addition
+is in the cache before it reads the flag, so one of the two always sees
+the other; the cache's mutex orders them.  A non-empty cache costs one
+wake-up per expiry, up to two a second at Zink's 500 ms, and an empty
+one nothing.  Another driver that calls neither entry point is
+unaffected.
 
 Zink starts one reaper per screen in zink_bo_init() and signals it from
 bo_destroy_or_cache() once a buffer is in the cache.  zink_bo_deinit()
-stops it after the slabs are released, since releasing a slab's buffer adds
-it to the cache, and before the cache is destroyed.  A screen whose reaper
-could not start behaves as it did.
+stops it after the slabs are released, since releasing a slab's buffer
+adds it to the cache, and before the cache is destroyed.  A screen whose
+reaper could not start behaves as it did.
 
-src/gallium/auxiliary/pipebuffer/pb_cache_reaper_test.c checks the expiry
-arithmetic across buckets, that the reaper frees a buffer within a second of
-its last addition with nothing added or reclaimed, that a reaper asleep with
-an empty cache wakes for every new buffer, that a reclaimed buffer is never
-freed behind its owner, that stopping a reaper does not wait for a distant
-expiry, and that four threads adding and reclaiming against a reaper and a
-small cache destroy every buffer exactly once and never hold more than the
+src/gallium/auxiliary/pipebuffer/pb_cache_reaper_test.c checks the
+    expiry
+arithmetic across buckets, that the reaper frees a buffer within a
+    second of
+its last addition with nothing added or reclaimed, that a reaper asleep
+    with
+an empty cache wakes for every new buffer, that a reclaimed buffer is
+    never
+freed behind its owner, that stopping a reaper does not wait for a
+    distant
+expiry, and that four threads adding and reclaiming against a reaper and
+    a
+small cache destroy every buffer exactly once and never hold more than
+    the
 limit.  It is built into the gallium suite with -Dbuild-tests=true and
 -Db_ndebug=false, and runs under -Db_sanitize=thread.
 
-Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Keep both the cache reaper and upstream monotonic condition-variable
+declarations.
 ---
  src/gallium/auxiliary/meson.build             |  17 +
  src/gallium/auxiliary/pipebuffer/pb_cache.c   |  68 ++++
@@ -66,7 +79,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  create mode 100644 src/gallium/auxiliary/pipebuffer/pb_cache_reaper_test.c
 
 diff --git a/src/gallium/auxiliary/meson.build b/src/gallium/auxiliary/meson.build
-index d6730a9715aa550350cce6213287cbc18ea95915..56f8b4bbb2a703fb186d8329c18910f3f66a207e 100644
+index 07a63e0bd06d6a32aa64cc3a07b6b81410760c26..d7b5df418756287392849fd3a84a14a5a6dd2bc2 100644
 --- a/src/gallium/auxiliary/meson.build
 +++ b/src/gallium/auxiliary/meson.build
 @@ -14,6 +14,8 @@ files_libgallium = files(
@@ -78,7 +91,7 @@ index d6730a9715aa550350cce6213287cbc18ea95915..56f8b4bbb2a703fb186d8329c18910f3
    'pipebuffer/pb_validate.c',
    'pipebuffer/pb_validate.h',
    'util/u_async_debug.h',
-@@ -524,6 +526,21 @@ libgallium = static_library(
+@@ -522,6 +524,21 @@ libgallium = static_library(
  )
  
  if with_tests
@@ -760,10 +773,10 @@ index 0000000000000000000000000000000000000000..b6a3eebe72c5dec96e74f34af99cc701
 +   return 0;
 +}
 diff --git a/src/gallium/drivers/zink/zink_bo.c b/src/gallium/drivers/zink/zink_bo.c
-index a2bbc8e27ed0400f3b78a9ccef0e2a47e671e0e8..77dda0f4f862f8252cb2b7a5f557af34e6fb5875 100644
+index d78b7e30a192bb229fb464149743f231c43774b8..fcc98df0e4d46977c6185211695aaa36bc7d3a44 100644
 --- a/src/gallium/drivers/zink/zink_bo.c
 +++ b/src/gallium/drivers/zink/zink_bo.c
-@@ -214,10 +214,14 @@ bo_destroy_or_cache(struct zink_screen *screen, struct zink_bo *bo)
+@@ -228,10 +228,14 @@ bo_destroy_or_cache(struct zink_screen *screen, struct zink_bo *bo)
     bo->reads.u = NULL;
     bo->writes.u = NULL;
  
@@ -780,7 +793,7 @@ index a2bbc8e27ed0400f3b78a9ccef0e2a47e671e0e8..77dda0f4f862f8252cb2b7a5f557af34
  }
  
  static struct zink_bo *
-@@ -1371,6 +1375,9 @@ zink_bo_init(struct zink_screen *screen)
+@@ -1419,6 +1423,9 @@ zink_bo_init(struct zink_screen *screen)
                   500000, 1.5f, 0,
                   total_mem / 8, offsetof(struct zink_bo, cache_entry), screen,
                   (void*)bo_destroy, (void*)bo_can_reclaim);
@@ -790,7 +803,7 @@ index a2bbc8e27ed0400f3b78a9ccef0e2a47e671e0e8..77dda0f4f862f8252cb2b7a5f557af34
  
     if (!pb_slabs_init(&screen->pb.bo_slabs,
                          MIN_SLAB_ORDER, 20,
-@@ -1387,7 +1394,11 @@ zink_bo_init(struct zink_screen *screen)
+@@ -1435,8 +1442,12 @@ zink_bo_init(struct zink_screen *screen)
  void
  zink_bo_deinit(struct zink_screen *screen)
  {
@@ -802,19 +815,20 @@ index a2bbc8e27ed0400f3b78a9ccef0e2a47e671e0e8..77dda0f4f862f8252cb2b7a5f557af34
 +   screen->pb.bo_reaper = NULL;
     pb_cache_deinit(&screen->pb.bo_cache);
  }
+ 
 diff --git a/src/gallium/drivers/zink/zink_types.h b/src/gallium/drivers/zink/zink_types.h
-index 3bf10e877ee28a6150e0f4e9bd010de636d39948..c75722ef54053b8fcada835fe104be97f20d4562 100644
+index bd6fb00a1598466b6dae7005d0b24eedb8e1642a..77720b665c6e2e8d5135d3cfc6b45987dd6bb84e 100644
 --- a/src/gallium/drivers/zink/zink_types.h
 +++ b/src/gallium/drivers/zink/zink_types.h
-@@ -37,6 +37,7 @@
- #include "pipe/p_state.h"
+@@ -38,6 +38,7 @@
  
  #include "pipebuffer/pb_cache.h"
+ #include "util/cnd_monotonic.h"
 +#include "pipebuffer/pb_cache_reaper.h"
  #include "util/pb_slab.h"
  
  #include "util/blob.h"
-@@ -1459,6 +1460,7 @@ struct zink_screen {
+@@ -1524,6 +1525,7 @@ struct zink_screen {
  
     struct {
        struct pb_cache bo_cache;

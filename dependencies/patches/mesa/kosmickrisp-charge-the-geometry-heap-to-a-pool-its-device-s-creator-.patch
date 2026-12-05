@@ -37,30 +37,30 @@ never pass its limit together. Its heaps:
 
 A device created without a pool behaves as before.
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
- src/kosmickrisp/vulkan/kk_cmd_draw.c          | 220 ++++++++--
+ src/kosmickrisp/vulkan/kk_cmd_draw.c          | 220 +++++--
  src/kosmickrisp/vulkan/kk_device.c            |   8 +
  src/kosmickrisp/vulkan/kk_device.h            |  22 +-
- .../vulkan/kk_device_memory_pool.h            |  54 +++
- src/kosmickrisp/vulkan/meson.build            |   2 +-
- .../vulkan/tests/test_heap_growth.c           | 392 +++++++++++++++++-
- 6 files changed, 641 insertions(+), 57 deletions(-)
+ .../vulkan/kk_device_memory_pool.h            |  54 ++
+ src/kosmickrisp/vulkan/meson.build            |   1 +
+ .../vulkan/tests/test_heap_growth.c           | 559 +++++++++++++++++-
+ 6 files changed, 804 insertions(+), 60 deletions(-)
  create mode 100644 src/kosmickrisp/vulkan/kk_device_memory_pool.h
 
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-index d0f8a163cb2d04f70138fce089373f6b33f139ef..0d455919866aa27463ab2434a215758c4a600e7b 100644
+index b2aab48059a5fcd52e7b30cec9da5683190d5fe6..da9e10c79d19fade65c9e10de8ffa4f747a8b6cb 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-@@ -19,6 +19,7 @@
- #include "kk_raster_edge.h"
+@@ -21,7 +21,6 @@
  #include "kk_tess_bound.h"
  #include "kk_logic_op.h"
-+#include "kk_physical_device.h"
+ #include "kk_physical_device.h"
+-#include "kk_logic_op.h"
  #include "kk_query_pool.h"
- 
- #include "kosmickrisp/bridge/mtl_bridge.h"
-@@ -1232,9 +1233,34 @@ kk_flush_pipeline(struct kk_cmd_buffer *cmd)
+ #include "kk_draw_emulation.h"
+ #include "kk_rendering_defer.h"
+@@ -1289,9 +1288,34 @@ kk_flush_pipeline(struct kk_cmd_buffer *cmd)
   *
   * MESA_KK_HEAP_SIZE_MIB sets the starting size. The header's size is 32-bit,
   * so only 1 to 4095 MiB is honoured, and any other value keeps 16 MiB. The cap
@@ -96,7 +96,7 @@ index d0f8a163cb2d04f70138fce089373f6b33f139ef..0d455919866aa27463ab2434a215758c
  
  static uint64_t
  kk_heap_start_B(void)
-@@ -1249,17 +1275,51 @@ kk_heap_start_B(void)
+@@ -1306,17 +1330,51 @@ kk_heap_start_B(void)
     return mib << 20;
  }
  
@@ -153,7 +153,7 @@ index d0f8a163cb2d04f70138fce089373f6b33f139ef..0d455919866aa27463ab2434a215758c
  
     heap->usable_B = size_B - sizeof(struct poly_heap);
     heap->refcount = 1;
-@@ -1328,62 +1388,103 @@ kk_heap_observe_locked(struct kk_device *dev, struct kk_geometry_heap *heap)
+@@ -1385,62 +1443,103 @@ kk_heap_observe_locked(struct kk_device *dev, struct kk_geometry_heap *heap)
  
     if (!dev->heap_loss_reported) {
        dev->heap_loss_reported = true;
@@ -267,17 +267,17 @@ index d0f8a163cb2d04f70138fce089373f6b33f139ef..0d455919866aa27463ab2434a215758c
 -   if (want_B < old->usable_B || old_B >= dev->heap_cap_B)
 +   if (MAX2(bound_B, dev->heap_wanted_B) < old->usable_B ||
 +       old_B >= MAX2(dev->heap_cap_B, dev->heap_measured_cap_B))
-       return NULL;
- 
--   const uint64_t size_B = kk_heap_size_for(dev, old_B * 2u, want_B);
--   struct kk_geometry_heap *heap = kk_geometry_heap_create(dev, size_B);
++      return NULL;
++
 +   uint64_t size_B = kk_heap_size_for(dev, old_B * 2u, bound_B);
 +   if (size_B <= old_B)
 +      return NULL;
 +   size_B = MIN2(size_B, kk_heap_pool_share_B(dev));
 +   if (size_B <= old_B)
-+      return NULL;
-+
+       return NULL;
+ 
+-   const uint64_t size_B = kk_heap_size_for(dev, old_B * 2u, want_B);
+-   struct kk_geometry_heap *heap = kk_geometry_heap_create(dev, size_B);
 +   bool pool_refused;
 +   struct kk_geometry_heap *heap =
 +      kk_geometry_heap_create(dev, size_B, &pool_refused);
@@ -288,7 +288,7 @@ index d0f8a163cb2d04f70138fce089373f6b33f139ef..0d455919866aa27463ab2434a215758c
        return NULL;
     }
  
-@@ -1414,7 +1515,7 @@ kk_heap_prepare(struct kk_cmd_buffer *cmd, uint64_t direct_B)
+@@ -1472,7 +1571,7 @@ kk_heap_prepare(struct kk_cmd_buffer *cmd, uint64_t direct_B)
  
     simple_mtx_lock(&dev->heap_lock);
     if (!dev->heap_attempted)
@@ -297,7 +297,7 @@ index d0f8a163cb2d04f70138fce089373f6b33f139ef..0d455919866aa27463ab2434a215758c
     if (dev->heap == NULL) {
        simple_mtx_unlock(&dev->heap_lock);
        vk_command_buffer_set_error(&cmd->vk, VK_ERROR_OUT_OF_DEVICE_MEMORY);
-@@ -1427,8 +1528,7 @@ kk_heap_prepare(struct kk_cmd_buffer *cmd, uint64_t direct_B)
+@@ -1485,8 +1584,7 @@ kk_heap_prepare(struct kk_cmd_buffer *cmd, uint64_t direct_B)
     const uint64_t need_B = cmd->heap_in_segment && cmd->heap == dev->heap
                                ? cmd->heap_demand_B + direct_B
                                : direct_B;
@@ -307,22 +307,22 @@ index d0f8a163cb2d04f70138fce089373f6b33f139ef..0d455919866aa27463ab2434a215758c
  
     struct kk_geometry_heap *heap =
        direct_B == 0 && cmd->heap != NULL ? cmd->heap : dev->heap;
-@@ -1487,12 +1587,12 @@ kk_heap_expect(struct kk_cmd_buffer *cmd, uint64_t total_B)
+@@ -1549,12 +1647,12 @@ kk_heap_expect(struct kk_cmd_buffer *cmd, uint64_t largest_B)
     simple_mtx_lock(&dev->heap_lock);
     struct kk_geometry_heap *retired = NULL;
     if (!dev->heap_attempted) {
--      kk_heap_create_first_locked(dev, MAX2(dev->heap_wanted_B, total_B));
-+      kk_heap_create_first_locked(dev, total_B);
+-      kk_heap_create_first_locked(dev, MAX2(dev->heap_wanted_B, largest_B));
++      kk_heap_create_first_locked(dev, largest_B);
     } else if (dev->heap != NULL) {
        const uint64_t need_B = cmd->heap_in_segment && cmd->heap == dev->heap
-                                  ? cmd->heap_demand_B + total_B
-                                  : total_B;
+                                  ? cmd->heap_demand_B + largest_B
+                                  : largest_B;
 -      retired = kk_heap_grow_locked(dev, MAX2(dev->heap_wanted_B, need_B));
 +      retired = kk_heap_grow_locked(dev, need_B);
     }
     simple_mtx_unlock(&dev->heap_lock);
  
-@@ -1500,6 +1600,37 @@ kk_heap_expect(struct kk_cmd_buffer *cmd, uint64_t total_B)
+@@ -1562,6 +1660,37 @@ kk_heap_expect(struct kk_cmd_buffer *cmd, uint64_t largest_B)
        kk_geometry_heap_free(dev, retired);
  }
  
@@ -360,7 +360,7 @@ index d0f8a163cb2d04f70138fce089373f6b33f139ef..0d455919866aa27463ab2434a215758c
  void
  kk_cmd_release_heaps(struct kk_cmd_buffer *cmd)
  {
-@@ -1510,8 +1641,10 @@ kk_cmd_release_heaps(struct kk_cmd_buffer *cmd)
+@@ -1572,8 +1701,10 @@ kk_cmd_release_heaps(struct kk_cmd_buffer *cmd)
     cmd->heap = NULL;
     cmd->heap_in_segment = false;
     cmd->heap_demand_B = 0;
@@ -372,7 +372,7 @@ index d0f8a163cb2d04f70138fce089373f6b33f139ef..0d455919866aa27463ab2434a215758c
  
     /* Vulkan forbids resetting or freeing a pending command buffer, and a
      * re-record waits for the last submission, so the work that used these
-@@ -1529,6 +1662,7 @@ kk_cmd_release_heaps(struct kk_cmd_buffer *cmd)
+@@ -1591,6 +1722,7 @@ kk_cmd_release_heaps(struct kk_cmd_buffer *cmd)
     for (unsigned i = 0; i < unused; ++i)
        kk_geometry_heap_free(dev, heaps[i]);
     util_dynarray_clear(&cmd->pinned_heaps);
@@ -381,10 +381,10 @@ index d0f8a163cb2d04f70138fce089373f6b33f139ef..0d455919866aa27463ab2434a215758c
  
  /* The pinned heap's GPU address, for a stage about to reserve from it. A
 diff --git a/src/kosmickrisp/vulkan/kk_device.c b/src/kosmickrisp/vulkan/kk_device.c
-index 610112f6a98e84c25f2252a6d02adcbb4cabab47..8e6416d1168b1776aa2fdc99bf21520911900cfe 100644
+index d26746f34ae1b8bb66b7ba37f922c531addf4bc5..66d52a1027508a073fa986cae0ff53a37b9dedfc 100644
 --- a/src/kosmickrisp/vulkan/kk_device.c
 +++ b/src/kosmickrisp/vulkan/kk_device.c
-@@ -390,6 +390,14 @@ kk_CreateDevice(VkPhysicalDevice physicalDevice,
+@@ -370,6 +370,14 @@ kk_CreateDevice(VkPhysicalDevice physicalDevice,
  
     dev->vk.shader_ops = &kk_device_shader_ops;
     dev->mtl_handle = pdev->mtl_dev_handle;
@@ -400,7 +400,7 @@ index 610112f6a98e84c25f2252a6d02adcbb4cabab47..8e6416d1168b1776aa2fdc99bf215209
     dev->vk.command_dispatch_table = &dev->vk.dispatch_table;
     dev->vk.get_timestamp = kk_get_timestamp;
 diff --git a/src/kosmickrisp/vulkan/kk_device.h b/src/kosmickrisp/vulkan/kk_device.h
-index 69da569a5d8e0287165eb5e303a608406fba4c8d..cb7f1868b1c3a4edfdadf492d0eba972a111be0d 100644
+index c5d5ce9ee23ebbc7a86103c12e993f58091a64af..9859a054e0fd561c927bc6955a8ea58a1e2f5cd1 100644
 --- a/src/kosmickrisp/vulkan/kk_device.h
 +++ b/src/kosmickrisp/vulkan/kk_device.h
 @@ -8,6 +8,7 @@
@@ -408,10 +408,10 @@ index 69da569a5d8e0287165eb5e303a608406fba4c8d..cb7f1868b1c3a4edfdadf492d0eba972
  #define KK_DEVICE_H 1
  
 +#include "kk_device_memory_pool.h"
+ #include "kk_msl_library_cache.h"
  #include "kk_private.h"
  
- #include "kk_query_table.h"
-@@ -191,25 +192,38 @@ struct kk_device {
+@@ -180,22 +181,35 @@ struct kk_device {
      * fields after it. */
     simple_mtx_t heap_lock;
     struct kk_geometry_heap *heap;
@@ -436,13 +436,10 @@ index 69da569a5d8e0287165eb5e303a608406fba4c8d..cb7f1868b1c3a4edfdadf492d0eba972
      * recordings still pin, and the most there have been. */
     uint64_t heap_live_B;
     uint64_t heap_peak_B;
- 
++
 +   /* The device-memory pool the device's creator shares with it, which the
 +    * geometry heap is charged to, or all zero; see kk_device_memory_pool.h. */
 +   VkDeviceMemoryPoolCreateInfoKK memory_pool;
-+
-    uint64_t disabled_workarounds;
-    bool gpu_capture_enabled;
  };
  
  VK_DEFINE_HANDLE_CASTS(kk_device, vk.base, VkDevice, VK_OBJECT_TYPE_DEVICE)
@@ -515,28 +512,27 @@ index 0000000000000000000000000000000000000000..d53a32784c40172e8d95777ef3e033f8
 +}
 +#endif
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index c48d776ff708e9247e3c5fabb623b8c01aa687d6..5f41943785753ac3b25df372267c7dd25fae10c1 100644
+index 6aa95d446d054ab73593da8f90ff41b1085b5e97..0f539306c26926469411b7d8071a00088c1ff82b 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
-@@ -378,7 +378,7 @@ if with_tests
-       ['pipeline_statistics_gpu', 120, []],
-       ['owed_signal_bound', 60, []],
-       ['heap_size_override', 60, []],
--      ['heap_growth', 120, []],
-+      ['heap_growth', 120, [dep_thread]],
-       ['command_resubmit', 60, [dep_thread]],
-     ]
-       test(
+@@ -1576,6 +1576,7 @@ if with_tests
+           idep_vulkan_util_headers,
+           idep_vulkan_wsi_headers,
+           idep_libkk_shaders_h,
++          dep_thread,
+         ],
+         link_whole : libkk,
+         link_args : ['-Wl,-undefined,dynamic_lookup'],
 diff --git a/src/kosmickrisp/vulkan/tests/test_heap_growth.c b/src/kosmickrisp/vulkan/tests/test_heap_growth.c
-index 5c6b177f2ce0435acc4724f1e3409e299c6abb68..fe39c707ef440cd4321026ac363958558aa89643 100644
+index c09937acb9ad105cfb883613d8f11e4c256748ff..1fb3569023d2a6d88587c103801a2551999771a3 100644
 --- a/src/kosmickrisp/vulkan/tests/test_heap_growth.c
 +++ b/src/kosmickrisp/vulkan/tests/test_heap_growth.c
-@@ -10,15 +10,27 @@
-  * reports, and a later submission of the same command buffer renders whole.
+@@ -14,15 +14,27 @@
   * Each case runs on a device of its own at the default 16 MiB and reports the
   * heap it leaves and the most heap memory it held at once. A device that
-- * never draws through the heap has none. */
-+ * never draws through the heap has none.
+  * never draws through the heap has none, and a direct draw that captures
+- * transform feedback does not draw through it. */
++ * transform feedback does not draw through it.
 + *
 + * A device created with a device-memory pool, as a Venus renderer creates
 + * the devices it serves a guest from, charges its heaps to the pool: they
@@ -558,10 +554,10 @@ index 5c6b177f2ce0435acc4724f1e3409e299c6abb68..fe39c707ef440cd4321026ac36395855
  #include <string.h>
 +#include <time.h>
  
- #include "kk_test.h"
- 
-@@ -69,6 +81,167 @@ static const char *const kind_names[] = {
-    "list", "fan", "tess", "tess level 1", "tess dynamic 64", "tess dynamic 1",
+ extern PFN_vkVoidFunction vkGetInstanceProcAddr(VkInstance, const char *);
+ #define CHECK(x) do { if (!(x)) { fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #x); abort(); } } while (0)
+@@ -93,6 +105,186 @@ static const char *const kind_names[] = {
+    "tess dynamic 64", "tess dynamic 1", "tess indexed", "tess outer only",
  };
  
 +enum guest_order {
@@ -590,6 +586,14 @@ index 5c6b177f2ce0435acc4724f1e3409e299c6abb68..fe39c707ef440cd4321026ac36395855
 +    * freed. */
 +   bool fill;
 +   uint64_t shrink_room_B;
++   /* After the draws and the shrink: whether a second recording that pins
++    * the heap is alive while the first is freed, or a second recording is
++    * made once the first is freed. */
++   bool hold, again;
++   /* The heap's reservation to refuse, counting from one, whatever the pool
++    * could hold, as a guest allocation on another thread can leave it unable
++    * to hold what the heap's share promised, or zero. */
++   unsigned refuse_nth;
 +
 +   pthread_mutex_t mutex;
 +   pthread_cond_t cond;
@@ -632,8 +636,9 @@ index 5c6b177f2ce0435acc4724f1e3409e299c6abb68..fe39c707ef440cd4321026ac36395855
 +{
 +   struct test_pool *pool = data;
 +   pthread_mutex_lock(&pool->mutex);
-+   const bool admitted = pool_reserve_locked(pool, size);
-+   pool->heap_reservations++;
++   const bool admitted =
++      ++pool->heap_reservations != pool->refuse_nth &&
++      pool_reserve_locked(pool, size);
 +   pool->heap_refusals += !admitted;
 +   /* The guest's turn: after the heap has reserved, and, in HEAP_FIRST,
 +    * before the heap exists. */
@@ -671,6 +676,16 @@ index 5c6b177f2ce0435acc4724f1e3409e299c6abb68..fe39c707ef440cd4321026ac36395855
 +   const uint64_t headroom_B = pool_headroom_locked(pool);
 +   pthread_mutex_unlock(&pool->mutex);
 +   return headroom_B;
++}
++
++/* Leaves the pool shrink_room_B above what the device holds now. */
++static void
++pool_shrink(struct test_pool *pool)
++{
++   pthread_mutex_lock(&pool->mutex);
++   pool->limit_B = mtl_device_current_allocated_size(pool->mtl) +
++                   pool->reserved_B + pool->shrink_room_B;
++   pthread_mutex_unlock(&pool->mutex);
 +}
 +
 +/* Waits, for at most ten seconds, for the pool's stage to reach stage. Called
@@ -728,7 +743,7 @@ index 5c6b177f2ce0435acc4724f1e3409e299c6abb68..fe39c707ef440cd4321026ac36395855
  struct draw_case {
     enum draw_kind kind;
     /* Draws count vertices, draws times, and then second more when it is not
-@@ -78,12 +251,18 @@ struct draw_case {
+@@ -102,6 +294,8 @@ struct draw_case {
     bool indirect, multi;
     /* How many times the command buffer is submitted. */
     unsigned submissions;
@@ -737,21 +752,52 @@ index 5c6b177f2ce0435acc4724f1e3409e299c6abb68..fe39c707ef440cd4321026ac36395855
  };
  
  struct outcome {
-    uint32_t red[2];
-    uint64_t heap_B, peak_B;
+@@ -113,8 +307,41 @@ struct outcome {
+     * and nothing else. */
+    uint64_t live_B;
     bool loss_reported;
 +   /* With a pool: how far the heaps and the guest allocation together went
 +    * past the room the pool left them, and the heap bytes left once the
 +    * recording is freed. */
 +   uint64_t over_B, live_after_B;
++   /* Whether the device still had its heap after the recording that held it
++    * was freed beside another that pins it, and the heap it had once a
++    * recording made after that one was freed had recorded. */
++   bool held_kept;
++   uint64_t again_B;
  };
  
++/* Records one draw of count vertices, as another recording that pins the
++ * device's heap. */
++static void
++record_draw(VkDevice device, PFN_vkGetDeviceProcAddr vkGetDeviceProcAddr,
++            VkCommandBuffer commands, const VkRenderingInfo *rendering,
++            VkPipeline pipeline, uint32_t count)
++{
++   LOAD_D(vkBeginCommandBuffer);
++   LOAD_D(vkEndCommandBuffer);
++   LOAD_D(vkCmdBeginRendering);
++   LOAD_D(vkCmdEndRendering);
++   LOAD_D(vkCmdBindPipeline);
++   LOAD_D(vkCmdDraw);
++   VkCommandBufferBeginInfo begin = {
++      .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
++   };
++   VK_CHECK(vkBeginCommandBuffer(commands, &begin));
++   vkCmdBeginRendering(commands, rendering);
++   vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
++   vkCmdDraw(commands, count, 1, 0, 0);
++   vkCmdEndRendering(commands);
++   VK_CHECK(vkEndCommandBuffer(commands));
++}
++
  static struct outcome
-@@ -107,8 +286,19 @@ run(struct kk_test_device *t, const struct draw_case *c)
-       .tessellationShader = tess,
-    };
-    const char *const extensions[] = {VK_EXT_MULTI_DRAW_EXTENSION_NAME};
--   kk_test_create_device(t, &features13,
+ run(VkInstance instance, VkPhysicalDevice physical, const struct draw_case *c)
+ {
+@@ -157,9 +384,18 @@ run(VkInstance instance, VkPhysicalDevice physical, const struct draw_case *c)
+       extensions[extension_count++] = VK_EXT_MULTI_DRAW_EXTENSION_NAME;
+    if (xfb)
+       extensions[extension_count++] = VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME;
 +   struct test_pool *pool = c->pool;
 +   VkDeviceMemoryPoolCreateInfoKK pool_info = {
 +      .sType = VK_STRUCTURE_TYPE_DEVICE_MEMORY_POOL_CREATE_INFO_KK,
@@ -761,23 +807,51 @@ index 5c6b177f2ce0435acc4724f1e3409e299c6abb68..fe39c707ef440cd4321026ac36395855
 +      .pfnRelease = pool_release,
 +      .pfnHeadroom = pool_headroom,
 +   };
-+   kk_test_create_device(t, pool ? (const void *)&pool_info : &features13,
-                          &features, c->multi ? 1 : 0, extensions);
+    VkDeviceCreateInfo device_info = {
+       .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
+-      .pNext = &features13,
++      .pNext = pool != NULL ? (const void *)&pool_info : (const void *)&features13,
+       .queueCreateInfoCount = 1,
+       .pQueueCreateInfos = &queue_info,
+       .enabledExtensionCount = extension_count,
+@@ -168,6 +404,8 @@ run(VkInstance instance, VkPhysicalDevice physical, const struct draw_case *c)
+    };
+    VkDevice device = VK_NULL_HANDLE;
+    VK_CHECK(vkCreateDevice(physical, &device_info, NULL, &device));
 +   if (pool != NULL)
-+      pool->mtl = kk_device_from_handle(t->device)->mtl_handle;
-    KK_LOAD_DEVICE_FUNCTIONS(*t);
-    LOAD_D(vkCmdDrawIndirect);
-    PFN_vkCmdDrawMultiEXT vkCmdDrawMultiEXT =
-@@ -276,13 +466,37 @@ run(struct kk_test_device *t, const struct draw_case *c)
++      pool->mtl = kk_device_from_handle(device)->mtl_handle;
+    LOAD_D(vkDestroyDevice);
+    LOAD_D(vkGetDeviceQueue);
+    LOAD_D(vkCreateShaderModule);
+@@ -192,6 +430,7 @@ run(VkInstance instance, VkPhysicalDevice physical, const struct draw_case *c)
+    LOAD_D(vkCreateCommandPool);
+    LOAD_D(vkDestroyCommandPool);
+    LOAD_D(vkAllocateCommandBuffers);
++   LOAD_D(vkFreeCommandBuffers);
+    LOAD_D(vkBeginCommandBuffer);
+    LOAD_D(vkEndCommandBuffer);
+    LOAD_D(vkCmdBeginRendering);
+@@ -442,15 +681,15 @@ run(VkInstance instance, VkPhysicalDevice physical, const struct draw_case *c)
     VK_CHECK(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1,
                                        &pipeline_info, NULL, &pipeline));
  
+-   VkCommandPoolCreateInfo pool_info = {
++   VkCommandPoolCreateInfo command_pool_info = {
+       .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+       .queueFamilyIndex = 0,
+    };
 -   VkCommandPool pool = VK_NULL_HANDLE;
+-   VK_CHECK(vkCreateCommandPool(device, &pool_info, NULL, &pool));
 +   VkCommandPool command_pool = VK_NULL_HANDLE;
-    VkCommandBuffer commands = VK_NULL_HANDLE;
--   kk_test_command_buffer(t, 0, &pool, &commands);
-+   kk_test_command_buffer(t, 0, &command_pool, &commands);
-    /* Not one-time: a second submission records the commands again. */
++   VK_CHECK(vkCreateCommandPool(device, &command_pool_info, NULL, &command_pool));
+    VkCommandBufferAllocateInfo command_info = {
+       .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+-      .commandPool = pool,
++      .commandPool = command_pool,
+       .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+       .commandBufferCount = 1,
+    };
+@@ -460,6 +699,34 @@ run(VkInstance instance, VkPhysicalDevice physical, const struct draw_case *c)
     VkCommandBufferBeginInfo begin = {
        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
     };
@@ -805,16 +879,32 @@ index 5c6b177f2ce0435acc4724f1e3409e299c6abb68..fe39c707ef440cd4321026ac36395855
 +      }
 +   }
 +
++   /* A device whose pool refuses it its first heap fails the recording that
++    * needed it, and the next recording creates one. */
++   unsigned attempt = 0u;
++record:
     VK_CHECK(vkBeginCommandBuffer(commands, &begin));
     VkRenderingAttachmentInfo color_attachment = {
        .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
-@@ -357,12 +571,58 @@ run(struct kk_test_device *t, const struct draw_case *c)
-       }
-    }
+@@ -523,7 +790,12 @@ run(VkInstance instance, VkPhysicalDevice physical, const struct draw_case *c)
+    };
+    vkCmdCopyImageToBuffer(commands, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                           buffer, 1, &copy);
+-   VK_CHECK(vkEndCommandBuffer(commands));
++   const VkResult ended = vkEndCommandBuffer(commands);
++   if (pool != NULL && pool->refuse_nth == 1u && attempt++ == 0u) {
++      CHECK(ended == VK_ERROR_OUT_OF_DEVICE_MEMORY);
++      goto record;
++   }
++   VK_CHECK(ended);
  
--   /* Freeing the command buffer reads the refusals of the last submission. */
--   vkDestroyCommandPool(device, pool, NULL);
-    struct kk_device *dev = kk_device_from_handle(device);
+    struct outcome outcome = {0};
+    VkSubmitInfo submit = {
+@@ -549,14 +821,70 @@ run(VkInstance instance, VkPhysicalDevice physical, const struct draw_case *c)
+           records[i * 4u + 3u] == 3.0f && records[i * 4u] == (float)i)
+          outcome.captured++;
+    }
++   struct kk_device *dev = kk_device_from_handle(device);
 +   if (pool != NULL) {
 +      if (pool->guest != NO_GUEST)
 +         CHECK(pthread_join(guest_thread, NULL) == 0);
@@ -852,27 +942,51 @@ index 5c6b177f2ce0435acc4724f1e3409e299c6abb68..fe39c707ef440cd4321026ac36395855
 +      }
 +      if (guest.memory != VK_NULL_HANDLE)
 +         vkFreeMemory(device, guest.memory, NULL);
-+      if (pool->shrink_room_B != 0u) {
-+         pthread_mutex_lock(&pool->mutex);
-+         pool->limit_B = mtl_device_current_allocated_size(pool->mtl) +
-+                         pool->reserved_B + pool->shrink_room_B;
-+         pthread_mutex_unlock(&pool->mutex);
++      VkCommandBuffer second = VK_NULL_HANDLE;
++      if (pool->hold || pool->again)
++         VK_CHECK(vkAllocateCommandBuffers(device, &command_info, &second));
++      if (pool->hold)
++         record_draw(device, vkGetDeviceProcAddr, second, &rendering,
++                     pipeline, count);
++      if (pool->shrink_room_B != 0u)
++         pool_shrink(pool);
++      if (pool->hold || pool->again) {
++         vkFreeCommandBuffers(device, command_pool, 1, &commands);
++         outcome.held_kept = dev->heap != NULL;
++      }
++      if (pool->again) {
++         record_draw(device, vkGetDeviceProcAddr, second, &rendering,
++                     pipeline, count);
++         outcome.again_B = dev->heap ? dev->heap->bo->size_B : 0u;
 +      }
 +   }
-+
-+   /* Freeing the command buffer reads the refusals of the last submission. */
+ 
+    /* Freeing the command buffer reads the refusals of the last submission. */
+-   vkDestroyCommandPool(device, pool, NULL);
+-   struct kk_device *dev = kk_device_from_handle(device);
 +   vkDestroyCommandPool(device, command_pool, NULL);
     outcome.heap_B = dev->heap ? dev->heap->bo->size_B : 0u;
     outcome.peak_B = dev->heap_peak_B;
+    outcome.live_B = dev->heap_live_B;
     outcome.loss_reported = dev->heap_loss_reported;
 +   outcome.live_after_B = dev->heap_live_B;
  
     vkDestroyPipeline(device, pipeline, NULL);
     vkDestroyPipelineLayout(device, layout, NULL);
-@@ -392,13 +652,51 @@ report(struct kk_test_device *t, const struct draw_case *c)
-    printf(":");
-    for (unsigned s = 0u; s < c->submissions; s++)
+@@ -579,6 +907,9 @@ report(VkInstance instance, VkPhysicalDevice physical,
+ {
+    struct outcome outcome = run(instance, physical, c);
+    CHECK(outcome.live_B == outcome.heap_B);
++   /* Every reservation the heap made was released. */
++   if (c->pool != NULL)
++      CHECK(c->pool->reserved_B == 0u);
+    printf("%s %s %u", c->indirect ? "indirect" : "direct",
+           kind_names[c->kind], c->count);
+    if (c->draws > 1u)
+@@ -591,13 +922,51 @@ report(VkInstance instance, VkPhysicalDevice physical,
        printf(" submission %u %u red,", s + 1u, outcome.red[s]);
+    if (c->kind == XFB)
+       printf(" %u records captured,", outcome.captured);
 -   printf(" heap %llu MiB, at most %llu MiB%s\n",
 -          (unsigned long long)(outcome.heap_B >> 20),
 -          (unsigned long long)(outcome.peak_B >> 20),
@@ -924,9 +1038,9 @@ index 5c6b177f2ce0435acc4724f1e3409e299c6abb68..fe39c707ef440cd4321026ac36395855
  #define MIB(n) ((uint64_t)(n) << 20)
  
  int
-@@ -498,6 +796,82 @@ main(void)
-    CHECK(o.red[0] == 64u * TILE_TEXELS && o.heap_B == MIB(128) &&
-          o.peak_B == MIB(16 + 32 + 64 + 128) && !o.loss_reported);
+@@ -740,6 +1109,172 @@ main(void)
+    CHECK(o.red[0] == 64u * TILE_TEXELS && o.heap_B == MIB(16) &&
+          o.peak_B == MIB(16) && !o.loss_reported);
  
 +   /* With a pool, the 256 level-64 patches' 33.8 MB bound asks for 64 MiB.
 +    * Where the pool leaves 48 MiB, the heap takes half of it and loses part
@@ -935,7 +1049,7 @@ index 5c6b177f2ce0435acc4724f1e3409e299c6abb68..fe39c707ef440cd4321026ac36395855
 +   const uint32_t tiles256 = 256u * TILE_TEXELS;
 +   struct test_pool *pool = new_pool(MIB(48), NO_GUEST, 0u);
 +   pool->fill = true;
-+   o = report(&t,
++   o = report(instance, physical,
 +              &(struct draw_case){TESS, 256u, 1, 0, false, false, 2, pool});
 +   CHECK(o.red[0] < tiles256 && o.red[1] < tiles256 && o.loss_reported &&
 +         o.heap_B <= MIB(24) && o.over_B == 0u && pool->heap_reservations &&
@@ -949,13 +1063,13 @@ index 5c6b177f2ce0435acc4724f1e3409e299c6abb68..fe39c707ef440cd4321026ac36395855
 +    * takes the pool past its limit, and the heap stays, since the pool has
 +    * more room left than half the heap. */
 +   pool = new_pool(MIB(96), GUEST_FIRST, MIB(64));
-+   o = report(&t,
++   o = report(instance, physical,
 +              &(struct draw_case){TESS, 256u, 1, 0, false, false, 1, pool});
 +   CHECK(pool->guest_allocated && o.heap_B <= MIB(16) && o.over_B == 0u &&
 +         o.red[0] < tiles256 && o.loss_reported && pool->heap_reservations);
 +   free_pool(pool);
 +   pool = new_pool(MIB(96), HEAP_FIRST, MIB(64));
-+   o = report(&t,
++   o = report(instance, physical,
 +              &(struct draw_case){TESS, 256u, 1, 0, false, false, 1, pool});
 +   CHECK(!pool->guest_admitted && o.heap_B > MIB(40) &&
 +         o.heap_B <= MIB(48) && o.over_B == 0u && o.red[0] == tiles256 &&
@@ -963,19 +1077,26 @@ index 5c6b177f2ce0435acc4724f1e3409e299c6abb68..fe39c707ef440cd4321026ac36395855
 +         o.live_after_B == o.heap_B);
 +   free_pool(pool);
 +
-+   /* The 500 draws of 64 patches at a computed level grow the heap as far as
-+    * the pool lets them: further where it leaves 256 MiB than 64 MiB, and
-+    * never, with every heap the recording held, past it. */
++   /* A draw of 130 level-64 patches and then one of 256 grow the heap in two
++    * steps, and the recording holds the first heap while the second exists.
++    * They grow it as far as the pool lets them: further where it leaves
++    * 256 MiB than 64 MiB, and never, with both heaps, past it. */
 +   uint64_t heaps[2];
 +   const uint64_t rooms[2] = {MIB(64), MIB(256)};
 +   for (unsigned i = 0u; i < 2u; i++) {
 +      pool = new_pool(rooms[i], NO_GUEST, 0u);
-+      o = report(&t,
-+                 &(struct draw_case){TESS_DYNAMIC1, 64u, 500, 0, false, false,
-+                                     1, pool});
-+      CHECK(o.red[0] == 64u * TILE_TEXELS && o.over_B == 0u &&
-+            o.heap_B <= MIB(128));
-+      heaps[i] = o.heap_B;
++      o = report(instance, physical,
++                 &(struct draw_case){TESS, 130u, 1, 256u, false, false, 1,
++                                     pool});
++      CHECK(o.over_B == 0u && o.heap_B <= MIB(128));
++      /* Where the pool leaves 64 MiB, the second draw loses its output. */
++      CHECK(i == 0u ? o.red[0] < tiles256 && o.loss_reported
++                    : o.red[0] == tiles256 && !o.loss_reported);
++      /* A heap whose share cannot hold more than it has is not asked for,
++       * and the pool does not refuse one it is asked for. */
++      CHECK(pool->heap_reservations == (i == 0u ? 1u : 2u) &&
++            pool->heap_refusals == 0u);
++      heaps[i] = o.peak_B;
 +      free_pool(pool);
 +   }
 +   CHECK(heaps[0] < heaps[1]);
@@ -984,11 +1105,11 @@ index 5c6b177f2ce0435acc4724f1e3409e299c6abb68..fe39c707ef440cd4321026ac36395855
 +    * bound may grow the heap to. Without a pool the heap stops there and the
 +    * draw keeps losing its output; with a pool that has room, what the GPU
 +    * counted grows it past, and the second submission renders whole. */
-+   o = report(&t,
++   o = report(instance, physical,
 +              &(struct draw_case){TESS, 1200u, 1, 0, true, false, 2});
 +   CHECK(o.red[1] < full && o.heap_B == MIB(128) && o.loss_reported);
 +   pool = new_pool(MIB(1024), NO_GUEST, 0u);
-+   o = report(&t,
++   o = report(instance, physical,
 +              &(struct draw_case){TESS, 1200u, 1, 0, true, false, 2, pool});
 +   CHECK(o.red[0] < full && o.red[1] == full && o.heap_B == MIB(256) &&
 +         o.loss_reported && o.over_B == 0u);
@@ -998,12 +1119,95 @@ index 5c6b177f2ce0435acc4724f1e3409e299c6abb68..fe39c707ef440cd4321026ac36395855
 +    * that held it once the pool has less room left than half of it. */
 +   pool = new_pool(MIB(256), NO_GUEST, 0u);
 +   pool->shrink_room_B = MIB(16);
-+   o = report(&t,
++   o = report(instance, physical,
 +              &(struct draw_case){TESS, 256u, 1, 0, false, false, 1, pool});
 +   CHECK(o.red[0] == tiles256 && o.peak_B == MIB(64) && o.heap_B == 0u &&
 +         o.live_after_B == 0u && o.over_B == 0u);
 +   free_pool(pool);
 +
-    kk_test_destroy(&t);
++   /* With 48 MiB left, more than half the heap's 64 MiB, it stays. */
++   pool = new_pool(MIB(256), NO_GUEST, 0u);
++   pool->shrink_room_B = MIB(48);
++   o = report(instance, physical,
++              &(struct draw_case){TESS, 256u, 1, 0, false, false, 1, pool});
++   CHECK(o.red[0] == tiles256 && o.heap_B == MIB(64) &&
++         o.live_after_B == MIB(64));
++   free_pool(pool);
++
++   /* A device that lost its heap this way creates one for the next draw that
++    * needs it, at what the pool then leaves. */
++   pool = new_pool(MIB(256), NO_GUEST, 0u);
++   pool->shrink_room_B = MIB(16);
++   pool->again = true;
++   o = report(instance, physical,
++              &(struct draw_case){TESS, 256u, 1, 0, false, false, 1, pool});
++   CHECK(o.red[0] == tiles256 && !o.held_kept && o.again_B > 0u &&
++         o.again_B < MIB(64) && o.over_B == 0u && pool->heap_refusals == 0u);
++   free_pool(pool);
++
++   /* A heap another recording still pins stays, however little the pool has
++    * left. */
++   pool = new_pool(MIB(256), NO_GUEST, 0u);
++   pool->shrink_room_B = MIB(16);
++   pool->hold = true;
++   o = report(instance, physical,
++              &(struct draw_case){TESS, 256u, 1, 0, false, false, 1, pool});
++   CHECK(o.red[0] == tiles256 && o.held_kept && o.heap_B == 0u &&
++         o.live_after_B == 0u);
++   free_pool(pool);
++
++   /* A heap that did not grow past the starting size stays, whatever the
++    * pool has left. */
++   pool = new_pool(MIB(256), NO_GUEST, 0u);
++   pool->shrink_room_B = MIB(4);
++   o = report(instance, physical,
++              &(struct draw_case){FAN, 3, 1, 0, false, false, 1, pool});
++   CHECK(o.red[0] == full && o.heap_B == MIB(16) &&
++         o.live_after_B == MIB(16));
++   free_pool(pool);
++
++   /* A bound's 155 MB for 1200 patches grows a pooled heap no further than
++    * the 128 MiB cap, though the pool has room for more. */
++   pool = new_pool(MIB(1024), NO_GUEST, 0u);
++   o = report(instance, physical,
++              &(struct draw_case){TESS, 1200u, 1, 0, false, false, 1, pool});
++   CHECK(o.heap_B == MIB(128) && o.loss_reported && o.over_B == 0u);
++   free_pool(pool);
++
++   /* A pool that leaves 2 MiB gives the first heap the 1 MiB floor where half
++    * of what it has left is less, so the draw records and the GPU reports
++    * that it needs more. */
++   pool = new_pool(MIB(2), NO_GUEST, 0u);
++   o = report(instance, physical,
++              &(struct draw_case){TESS, 256u, 1, 0, false, false, 1, pool});
++   CHECK(o.heap_B == MIB(1) && o.loss_reported && o.red[0] < tiles256 &&
++         o.over_B == 0u);
++   free_pool(pool);
++
++   /* A pool that refuses the heap's second reservation, as a guest
++    * allocation on another thread can leave it unable to hold what the
++    * share promised, leaves the device the heap it has: the draw that wanted
++    * more loses its output, and the next submission, which records again,
++    * grows it. */
++   pool = new_pool(MIB(256), NO_GUEST, 0u);
++   pool->refuse_nth = 2u;
++   o = report(instance, physical,
++              &(struct draw_case){TESS, 130u, 1, 256u, false, false, 2, pool});
++   CHECK(o.red[0] < tiles256 && o.red[1] == tiles256 &&
++         o.heap_B == MIB(64) && pool->heap_refusals == 1u &&
++         o.over_B == 0u);
++   free_pool(pool);
++
++   /* A pool that refuses the first heap fails the recording that needed it
++    * and leaves the device without one, and the next recording creates it. */
++   pool = new_pool(MIB(256), NO_GUEST, 0u);
++   pool->refuse_nth = 1u;
++   o = report(instance, physical,
++              &(struct draw_case){TESS, 256u, 1, 0, false, false, 1, pool});
++   CHECK(o.red[0] == tiles256 && o.heap_B == MIB(64) &&
++         pool->heap_refusals == 1u && pool->heap_reservations == 2u);
++   free_pool(pool);
++
+    vkDestroyInstance(instance, NULL);
     printf("the geometry heap grows for the draws that need it\n");
     return 0;

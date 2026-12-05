@@ -1,8 +1,14 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Sat, 12 Sep 2026 14:50:52 +0900
+Date: Thu, 3 Dec 2026 21:17:40 +0900
 Subject: [PATCH] kosmickrisp: present a single-invocation subgroup outside the
- SIMD stages
+ SIMD
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+kosmickrisp: present a single-invocation subgroup outside the SIMD
+stages
 
 Metal declares the SIMD-group attributes and the SIMD- and quad-group
 functions in kernel and fragment functions only, which is why the driver
@@ -13,13 +19,13 @@ that reads the subgroup builtins.  A plain vertex and fragment pipeline
 then failed to create with VK_ERROR_INVALID_SHADER_NV, because a Metal
 vertex function rejects those attributes, while the same vertex shader
 inside a tessellation or geometry pipeline compiled -- those stages run
-as Metal kernels -- and reported the lane of the kernel that emulates the
-stage, which has nothing to do with the stage's own invocations.
+as Metal kernels -- and reported the lane of the kernel that emulates
+the stage, which has nothing to do with the stage's own invocations.
 
 A client that follows the advertised properties reads the opposite: zink
-compiles the GL ARB_shader_ballot builtins with a subgroup size of one in
-those stages while still reading SubgroupLocalInvocationId, so the masks
-it derives disagreed with the size it assumed and
+compiles the GL ARB_shader_ballot builtins with a subgroup size of one
+in those stages while still reading SubgroupLocalInvocationId, so the
+masks it derives disagreed with the size it assumed and
 KHR-GL46.shader_ballot_tests.ShaderBallotBitmasks failed in every run.
 
 Lower every subgroup intrinsic in those stages to the single-invocation
@@ -29,6 +35,8 @@ one invocation, and every group operation the value this invocation
 contributed.  Compute and fragment shaders keep the real SIMD group.
 
 Covered by kosmickrisp_subgroup_stages.
+
+Register this topic’s test independently of skipped topics.
 ---
  .../compiler/msl_nir_lower_subgroups.c        | 128 ++++++++++-
  src/kosmickrisp/vulkan/meson.build            |  14 ++
@@ -187,10 +195,10 @@ index 87a46649370856ba4fdf2c801dcab1b574f555bd..01bfbe41a9bda83c48a2e3d8f66a309a
              nir_metadata_control_flow, NULL);
  }
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index 28414170830c32d7e5669dca816e43bfa05e3612..baf2c30c08667e0bd109d0b0bfc08fd3d90e0953 100644
+index 94c802205a555e13bce88e3e7f542cd66b8bab18..5e6f02f0d6b1bfa3bfeb2c00a93ed4bc8bfcf0db 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
-@@ -1086,6 +1086,20 @@ if with_tests
+@@ -566,4 +566,18 @@ if with_tests
      suite : ['kosmickrisp'],
    )
  
@@ -208,9 +216,7 @@ index 28414170830c32d7e5669dca816e43bfa05e3612..baf2c30c08667e0bd109d0b0bfc08fd3
 +    suite : ['kosmickrisp'],
 +  )
 +
-   test(
-     'kosmickrisp_pipeline_statistics',
-     executable(
+ endif
 diff --git a/src/kosmickrisp/vulkan/tests/test_subgroup_stages.c b/src/kosmickrisp/vulkan/tests/test_subgroup_stages.c
 new file mode 100644
 index 0000000000000000000000000000000000000000..e8d38bd1cb8083e69d7d84ccd8f26de60b2a552b
