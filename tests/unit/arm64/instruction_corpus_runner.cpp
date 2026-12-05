@@ -87,7 +87,7 @@ using ::uml::cpu::ArmFeatureSet;
 using ::uml::cpu::EngineKind;
 using ::uml::cpu::ExitReason;
 using ::uml::memory::MemoryAccess;
-using ::uml::memory::MemoryFault;
+using ::uml::cpu::FaultInfo;
 using ::uml::memory::StaticGuestMemory;
 
 constexpr std::uint64_t code_base = 0x4f00'0000;
@@ -1176,11 +1176,11 @@ struct V2Counts final {
    * floating-point trap here; a single step is no state of a case). */
   std::uint64_t single_units{};
 
-  /* Whether any word went to the legacy backend even though the
-   * program's words lower, whatever a later word's unit did. */
+  /* Whether any dispatch went to the legacy backend. */
   [[nodiscard]] bool unexplained_handoff() const noexcept {
     return handed_refused != 0U || handed_step != 0U || handed_trap != 0U ||
-           handed_cached != 0U || handed_zero_length != 0U;
+           handed_cached != 0U || handed_zero_length != 0U ||
+           handed_tracked != 0U || handed_tracked_single != 0U;
   }
   [[nodiscard]] V2Counts since(const V2Counts &before) const noexcept {
     return {units_compiled - before.units_compiled,
@@ -1324,7 +1324,7 @@ struct Outcome final {
   ExitReason reason{ExitReason::fatal};
   arm64::CpuState cpu;
   std::size_t instructions{};
-  MemoryFault fault{};
+  FaultInfo fault{};
   std::uint32_t syndrome{};
   std::optional<std::string> store_slot_failure;
 };
@@ -1479,7 +1479,7 @@ public:
     outcome.event = event_for(result.reason);
     outcome.reason = result.reason;
     outcome.instructions = result.retired_instructions;
-    outcome.fault = {result.fault.address, result.fault.access};
+    outcome.fault = result.fault;
     outcome.syndrome = result.syndrome;
     return outcome;
   }
@@ -2265,19 +2265,32 @@ private:
     std::array<std::byte, page_size> original;
     for (std::size_t i = 0; i < original.size(); ++i)
       original[i] = fill_vector_byte(i / 16, i % 16);
-    auto initial = base_state(0U);
-    for (unsigned i = 0; i < initial.registers.size(); ++i)
-      initial.registers[i] = (i % 3U) != 0U ? data + 16U * i : 16U * i;
+    auto base = base_state(0U);
+    for (unsigned i = 0; i < base.registers.size(); ++i)
+      base.registers[i] = (i % 3U) != 0U ? data + 16U * i : 16U * i;
     if (tbi)
-      initial.registers[1] |= 0xa500'0000'0000'0000ULL;
-    initial.sp = data + 1024U;
-    initial.nzcv = 0xa000'0000;
-    initial.tbi_enabled = tbi;
-    initial.svcr = mode;
+      base.registers[1] |= 0xa500'0000'0000'0000ULL;
+    base.sp = data + 1024U;
+    base.nzcv = 0xa000'0000;
+    base.tbi_enabled = tbi;
+    base.svcr = mode;
     auto initial_sme = svl == 0U ? std::vector<std::byte>{} : sme_base_image(svl);
-    streaming_view(initial, initial_sme, svl);
+    streaming_view(base, initial_sme, svl);
     std::size_t native_units = 0, illegal_exits = 0;
     for (const auto word : words) {
+      auto initial = base;
+      const bool misaligned_atomic = word == 0xc85f'7c20U;
+      if (misaligned_atomic)
+        initial.registers[1] += 12U; // The eight-byte read crosses a granule.
+      const auto system = word & 0xffff'ffe0U;
+      const bool counter = (word & 31U) != 31U &&
+                           (system == 0xd53b'e040U || system == 0xd53b'e0c0U);
+      bool counter_in_range = true;
+      const auto host_counter = [] {
+        std::uint64_t value;
+        asm volatile("isb\n\tmrs %0, cntvct_el0" : "=r"(value) :: "memory");
+        return value;
+      };
       install(Program{0, word, {{0, word}}});
       std::array<Outcome, 3> outcomes;
       std::array<std::array<std::byte, page_size>, 3> images;
@@ -2295,7 +2308,15 @@ private:
           cpu.defer_sme_load(sme_images[i].data(), mode, 0U);
         }
         auto &out = outcomes[i];
+        const auto count_before = counter ? host_counter() : 0U;
         out = engines.run(lane, cpu, memory_, std::nullopt, true);
+        const auto count_after = counter ? host_counter() : 0U;
+        /* Counters sample different cycles, but must write a current value. */
+        if (counter && out.reason == ExitReason::single_step) {
+          auto &destination = out.cpu.registers[word & 31U];
+          counter_in_range &= count_before <= destination && destination <= count_after;
+          destination = initial.registers[word & 31U];
+        }
         if (svl != 0U)
           out.cpu.write_back_sme_state();
         streaming_view(out.cpu, sme_images[i], svl);
@@ -2303,12 +2324,6 @@ private:
          * boundary. The pack tests compare its guest-visible effect with
          * whole load/store-exclusive programs and the reservation relation. */
         out.cpu.clear_exclusive_monitor();
-        /* The counter reads sample different host cycles. Check their
-         * disposition and every field except the sampled destination. */
-        const auto system = word & 0xffff'ffe0U;
-        if (out.reason == ExitReason::single_step && (word & 31U) != 31U &&
-            (system == 0xd53b'e040U || system == 0xd53b'e0a0U))
-          out.cpu.registers[word & 31U] = initial.registers[word & 31U];
         std::ranges::copy(bytes.view(), images[i].begin());
       }
       const auto &actual = outcomes[2];
@@ -2325,11 +2340,17 @@ private:
         }
         return false;
       };
+      if (!counter_in_range)
+        return result("counter result outside the host interval");
+      if (misaligned_atomic &&
+          (actual.event != Event::memory_fault || !actual.fault.alignment))
+        return result("misaligned LDXR did not report an alignment fault");
       for (std::size_t i = 0; i < 2; ++i) {
         const auto &ref = outcomes[i];
         if (actual.reason != ref.reason || actual.instructions != ref.instructions ||
             actual.fault.address != ref.fault.address ||
-            actual.fault.access != ref.fault.access || actual.syndrome != ref.syndrome)
+            actual.fault.access != ref.fault.access ||
+            actual.fault.alignment != ref.fault.alignment || actual.syndrome != ref.syndrome)
           return result("event, retirement, or fault differs");
         if (const auto diff = first_architecture_difference(ref.cpu, actual.cpu))
           return result(diff->c_str());
@@ -2456,18 +2477,7 @@ private:
     const auto lowers = [&](std::uint32_t word) {
       return arm64::jit::v2::lowers(word, entry.svcr);
     };
-    /* Pinned cases must enter v2 even when the lowering classifier
-     * declines their entry word. */
-    const bool requires_v2_entry =
-        ((entry.svcr & arm64::svcr_sm) == 0U &&
-         arm64::implements_sme(engines.host()) &&
-         arm64::detail::sm0_family_word(program.entry_word)) ||
-        ((record.producer == "arm64-sme-native" || record.producer == "arm64-sme-gpr") &&
-         (entry.svcr & arm64::svcr_sm) != 0U &&
-         test_case.event != Event::illegal_instruction) ||
-        (record.producer == "arm64-base-extended-hints-0" &&
-         test_case.name == "HINTE in the virtual CPU profile");
-    const bool entry_lowers = lowers(program.entry_word) || requires_v2_entry;
+    const bool entry_lowers = lowers(program.entry_word);
 
     /* The v2 backend lowers a part of the A64 words (v2/v2_compiler.hpp):
      * its lane runs, with the lanes it is compared with, every case, and
@@ -2686,46 +2696,29 @@ private:
         if (!failure.has_value())
           produced[static_cast<std::size_t>(lane)] = std::move(last);
       }
-      /* The lane proves that v2 ran what it claims: the executor's own
-       * counts over the case's runs. A case whose entry word v2 lowers must
-       * have entered a unit, or been handed off for the state it entered
-       * with; otherwise the lane's outcome came from the legacy backend. */
       bool v2_not_run = false;
       bool v2_pinned_failed = false;
       if (lane == Lane::jit_v2) {
         const auto seen = engines.v2_counts().since(v2_before);
         counts_.v2_observed += seen;
-        if (entry_lowers) {
-          if (seen.units_entered != 0U) {
-            ++counts_.v2_entry_entered;
-            /* A later word's unit excuses no handoff of a program that has
-             * no word v2 declines by design. */
-            if ((requires_v2_entry || lowered_words == program.words.size()) &&
-                seen.unexplained_handoff() && !failure.has_value()) {
-              v2_not_run = true;
-              failure = "v2 handed a word it lowers to the legacy backend "
-                        "(zero-length " +
-                        std::to_string(seen.handed_zero_length) +
-                        ", refused " + std::to_string(seen.handed_refused) +
-                        ", step " + std::to_string(seen.handed_step) +
-                        ", trap " + std::to_string(seen.handed_trap) +
-                        ", cached legacy " +
-                        std::to_string(seen.handed_cached) + ") and ran " +
-                        std::to_string(seen.units_entered) + " units";
-            }
-          } else if (!failure.has_value()) {
-            v2_not_run = true;
-            failure = "v2 did not run: the entry word lowers, but the "
-                      "executor entered no unit (compiled " +
-                      std::to_string(seen.units_compiled) +
-                      ", handed off: zero-length " +
-                      std::to_string(seen.handed_zero_length) +
-                      ", refused " + std::to_string(seen.handed_refused) +
-                      ", step " + std::to_string(seen.handed_step) +
-                      ", trap " + std::to_string(seen.handed_trap) +
-                      ", cached legacy " +
-                      std::to_string(seen.handed_cached) + ")";
-          }
+        if (entry_lowers && seen.units_entered != 0U)
+          ++counts_.v2_entry_entered;
+        const auto &observed = produced[static_cast<std::size_t>(lane)];
+        const bool fetch_fault = observed && observed->event == Event::memory_fault &&
+                                 observed->fault.access == MemoryAccess::execute &&
+                                 observed->instructions == 0U;
+        if (!failure && (seen.unexplained_handoff() ||
+                         (seen.units_entered == 0U && !fetch_fault))) {
+          v2_not_run = true;
+          failure = "v2 did not own the case (entered " +
+                    std::to_string(seen.units_entered) + " units, referrals: " +
+                    std::to_string(seen.handed_zero_length) + " zero-length, " +
+                    std::to_string(seen.handed_refused) + " refused, " +
+                    std::to_string(seen.handed_step) + " step, " +
+                    std::to_string(seen.handed_trap) + " trap, " +
+                    std::to_string(seen.handed_cached) + " cached, " +
+                    std::to_string(seen.handed_tracked) + " tracked, " +
+                    std::to_string(seen.handed_tracked_single) + " tracked-single)";
         }
         /* A pinned plain access must have been v2's own. */
         if (!failure.has_value())
@@ -2977,7 +2970,8 @@ private:
              " against " + std::to_string(actual.instructions);
     if (actual.event == Event::memory_fault &&
         (actual.fault.address != expected.fault.address ||
-         actual.fault.access != expected.fault.access))
+         actual.fault.access != expected.fault.access ||
+         actual.fault.alignment != expected.fault.alignment))
       return against + "fault " + hex(expected.fault.address) + " against " +
              hex(actual.fault.address);
     if (actual.syndrome != expected.syndrome)

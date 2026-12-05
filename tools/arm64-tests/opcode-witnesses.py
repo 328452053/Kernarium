@@ -52,6 +52,11 @@ def main():
                         break
             if not samples:
                 raise SystemExit(f"no witness for {source.name} row {row}")
+    for base in (0xD518_0000, 0xD538_0000):  # MSR/MRS, op0=3, Rt=0
+        for op1 in (0, 3):
+            for register in range(1 << 11):
+                words.setdefault(base | op1 << 16 | register << 5)
+    words.setdefault(0xC85F_7C20)  # LDXR X0, [X1], with an unaligned address
     with args.output.open("w", encoding="ascii") as stream:
         stream.write(f"{allocations} {partitions} {len(words)}\n")
         stream.writelines(f"{word:08x}\n" for word in words)
