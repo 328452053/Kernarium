@@ -16,8 +16,10 @@
 #include "cpu/arm64/jit/v2/v2_compiler.hpp"
 #include "cpu/arm64/jit/v2/v2_mops.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdio>
+#include <random>
 #include <span>
 #include <vector>
 
@@ -96,6 +98,58 @@ void a_sequence_is_one_helper_call_and_matches_the_legacy_backend()
 				require(result.v2.v2_counts.units == 2 &&
 					result.v2.v2_counts.zero_length == 0);
 			}
+		}
+	}
+}
+
+/* Compare every register and both data pages on cold and warm entry.
+ * In particular guest x26-x28 occupy frame slots while the bridge uses
+ * the native registers of the same numbers. */
+void warmed_transfers_keep_every_register()
+{
+	std::mt19937 random{0x4d4f5053U};
+	for (unsigned row = 0; row < 60; ++row) {
+		const auto family = families[row % families.size()];
+		std::array<unsigned, 31> registers{};
+		for (unsigned i = 0; i < registers.size(); ++i)
+			registers[i] = i;
+		std::shuffle(registers.begin(), registers.end(), random);
+		if (row == 0)
+			registers = {18, 30, 19};
+		if (row == 1 || row == 2)
+			registers = {26, 27, 28};
+		const auto d = registers[0];
+		const auto n = registers[1];
+		const auto source = registers[2];
+		const bool set = family == Family::set;
+		const bool cold = (row & 4U) != 0;
+		const bool cross = (row & 8U) != 0;
+		const bool fault = (row & 16U) != 0;
+		const auto size = 8U + random() % 56U;
+		const auto from = data_base + 0x140U + random() % 8U;
+		const auto geometry = row / 3U % 3U;
+		auto to = geometry == 0 ? from - 3 : geometry == 1 ? from + 5 :
+			data_base + page + 0x130U + random() % 8U;
+		if (cross)
+			to = data_base + (fault ? 2U : 1U) * page - 2U;
+		auto initial = initial_state();
+		initial.registers[d] = to;
+		initial.registers[n] = size;
+		initial.registers[source] = set ? 0x123456789abcde7fULL : from;
+		std::vector<std::uint32_t> words;
+		if (!cold && !set)
+			words.push_back(0xf940'001fU | (source << 5));
+		if (!cold)
+			words.push_back(0x3900'001fU | (d << 5)); // STRB WZR
+		append_sequence(words, family, d, source, n);
+		words.push_back(svc);
+		const auto result = twice(words, initial, false);
+		const auto event = cross && fault ? Event::memory_fault : Event::system_call;
+		for (const auto *run : {&result.v2_cold, &result.v2_warm}) {
+			require(run->event == event);
+			require(run->v2_counts.terminals == 1);
+			if (set)
+				require(run->cpu.registers[source] == initial.registers[source]);
 		}
 	}
 }
@@ -546,6 +600,7 @@ int main(int argc, char **argv)
 	require(jit_available() == 1);
 	std::signal(SIGABRT, &report_row);
 	ROW(a_sequence_is_one_helper_call_and_matches_the_legacy_backend);
+	ROW(warmed_transfers_keep_every_register);
 	ROW(a_fault_in_the_epilogue_restarts_at_the_epilogue);
 	ROW(a_stage_entered_alone_is_the_legacy_backends);
 	ROW(a_prologue_without_its_sequence_is_a_unit_of_its_own);
