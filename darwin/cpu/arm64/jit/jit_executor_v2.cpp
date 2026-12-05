@@ -108,6 +108,9 @@ void count_mops_refill(JitMeasurement &counters, v2::MopsAdmission admission,
   case v2::MopsAdmission::crossing:
     ++counters.v2_mops_declined_crossing;
     break;
+  case v2::MopsAdmission::oversize:
+    ++counters.v2_mops_declined_oversize;
+    break;
   case v2::MopsAdmission::source_miss:
     ++counters.v2_mops_declined_source_miss;
     break;

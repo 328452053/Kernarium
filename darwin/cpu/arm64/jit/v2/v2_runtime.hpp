@@ -116,8 +116,7 @@ public:
 	/* The site numbered `number`, or none for a number that no record has
 	 * (a stub that was never numbered carries unnumbered_site). */
 	[[nodiscard]] const MemSite *find(std::uint64_t number) const noexcept;
-	/* Drops every site, and the memory the table holds beyond its
-	 * capacity. */
+	/* Drops every site and retains the reserved table. */
 	void clear() noexcept;
 	[[nodiscard]] std::size_t size() const noexcept { return begin_ == nullptr ? 0 : static_cast<std::size_t>(next_ - begin_); }
 	[[nodiscard]] std::size_t capacity() const noexcept { return capacity_; }
@@ -154,6 +153,7 @@ enum class MopsAdmission : std::uint32_t {
 	crossing = UML_V2_MOPS_CROSSING,
 	source_miss = UML_V2_MOPS_READ_MISS,
 	destination_miss = UML_V2_MOPS_WRITE_MISS,
+	oversize = UML_V2_MOPS_OVERSIZE,
 };
 
 /* The two entries the thunk calls (v2_layout.h: UML_V2_CTX_*). */

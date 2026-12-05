@@ -207,8 +207,8 @@ entering the memory bridge. Zero length needs no translation. Other lengths
 require untagged operands contained in one guest page each and cached read
 and write permissions. The memory bridge uses the terminal helper's store
 serialization and resumes at the unit's ordinary outgoing link. A declined
-triple runs from its prologue through the terminal helper. An independently entered epilogue uses the operands and flags
-left by prior execution.
+triple runs from its prologue through the terminal helper. An independently
+entered epilogue uses the operands and flags left by prior execution.
 
 **Floating-point environment.** The refill is C++ and runs under the host's FP
 environment, so its bridge saves what the unit has live and no more: the whole

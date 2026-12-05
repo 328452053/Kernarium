@@ -87,6 +87,17 @@ def build():
             {d: DEST, n: 8, s: SOURCE}, {d: DEST + 8, n: 0, s: SOURCE + 8},
             [region(SOURCE), region(DEST)])
 
+    source_offset, dest_offset, count = 32, 37, 74
+    source, dest = SOURCE + source_offset, SOURCE + dest_offset
+    triple = [word(0x1D000400, 0, 2, 1, stage) for stage in range(3)]
+    add("CPY warm backward overlap",
+        [0x3940003F, 0x3900007F] + triple + [SVC],  # LDRB [x1], STRB [x3]
+        {0: dest, 1: source, 2: count, 3: dest + count - 1},
+        {0: dest, 1: source, 2: 0},
+        [region(SOURCE, writes=[
+            [dest_offset, PATTERN[source_offset:source_offset + count].hex()]])],
+        nzcv=0x80000000 | C)
+
     triple = [word(0x19000400, 0, 2, 1, stage) for stage in range(3)]
     add("CPYF local edge to M re-enters E with reloaded count",
         triple + [0xB4000089, 0xAA1F03E9, 0xD2800202, 0xB5FFFF62, SVC],

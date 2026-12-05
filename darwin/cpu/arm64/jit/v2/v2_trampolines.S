@@ -585,7 +585,7 @@ Lv2_mops_restore_sp:
 	ldr	x23, [sp, #UML_V2_SLOT_SPILL]
 	b	Lv2_mops_terminal
 Lv2_mops_oversize:
-	mov	w27, #UML_V2_MOPS_CROSSING
+	mov	w27, #UML_V2_MOPS_OVERSIZE
 	b	Lv2_mops_terminal
 Lv2_mops_mode:
 	mov	w27, #UML_V2_MOPS_MODE
@@ -613,6 +613,8 @@ Lv2_mops_terminal:
 /* The bridge restored the flags produced by the epilogue. Only non-flag
  * setting encodings can run from here to the patch word. */
 Lv2_mops_writeback:
+	/* The context's table is set only when preparing a dispatch, so
+	 * SLOT_ITAB can hold guest SP until we reload the table from ctx. */
 	str	x23, [sp, #UML_V2_SLOT_ITAB]
 	and	x23, x27, #~1
 	mov	x26, x28

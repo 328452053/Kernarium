@@ -2507,10 +2507,12 @@ void a_mops_bridge_restores_fp_and_respects_the_link_budget()
 		unsigned operand;
 		std::uint64_t value;
 		v2::MopsAdmission reason;
+		unsigned source_offset{};
 	};
 	for (const auto row : {
-		Row{30, 4097, v2::MopsAdmission::crossing},
-		Row{30, 8193, v2::MopsAdmission::crossing},
+		Row{30, 8192, v2::MopsAdmission::oversize, 16},
+		Row{30, 4097, v2::MopsAdmission::oversize},
+		Row{30, 8193, v2::MopsAdmission::oversize},
 		Row{18, guest_page + 4090, v2::MopsAdmission::crossing},
 		Row{19, guest_page + 4090, v2::MopsAdmission::crossing},
 		Row{18, guest_page | 0xab00'0000'0000'0000ULL, v2::MopsAdmission::tagged},
@@ -2521,6 +2523,7 @@ void a_mops_bridge_restores_fp_and_respects_the_link_budget()
 		mops_terminal.calls = 0;
 		cpu = initial;
 		cpu.registers[row.operand] = row.value;
+		cpu.registers[19] += row.source_offset;
 		const auto expected = cpu.registers;
 		if (row.operand == 30) {
 			cpu.gadget_fp_active = true;
@@ -2535,8 +2538,13 @@ void a_mops_bridge_restores_fp_and_respects_the_link_budget()
 		} else {
 			(void)fixture.run(linked.code, cpu);
 		}
-		require(mops_terminal.calls == 1 && mops_refill.calls == 3);
-		require(mops_terminal.reason == row.reason && mops_terminal.pc == unit_pc);
+		const bool declined = mops_terminal.calls == 1 && mops_refill.calls == 3 &&
+			mops_terminal.reason == row.reason && mops_terminal.pc == unit_pc;
+		if (!declined)
+			std::fprintf(stderr, "MOPS x%u=%llu did not decline with reason %u\n",
+				     row.operand, static_cast<unsigned long long>(row.value),
+				     static_cast<unsigned>(row.reason));
+		require(declined);
 		require(mops_terminal.registers == expected && mops_terminal.sp == initial.sp);
 		require(mops_terminal.fault_address == 0);
 	}

@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <cassert>
 #include <cstring>
 #include <limits>
 #include <new>
@@ -171,6 +172,22 @@ template <typename T>
 	/* The owning executor keeps both cached translations live across this
 	 * call. The epilogue uses them for one region, with no page to resolve
 	 * after its first store. A failing epilogue has made no stores. */
+#ifndef NDEBUG
+	const auto contains = [count](std::uint64_t address) {
+		return count <= DARWIN_UML_GUEST_PAGE_SIZE -
+			(address & (DARWIN_UML_GUEST_PAGE_SIZE - 1));
+	};
+	const auto entry = [&tlb](std::uint64_t address) -> const auto & {
+		const auto key = address >> DARWIN_UML_GUEST_PAGE_SHIFT;
+		return tlb.entries[key & (::uml::memory::tlb_entry_count - 1)];
+	};
+	assert(count == 0 ||
+	       (contains(destination) && entry(destination).write_page ==
+			(destination >> DARWIN_UML_GUEST_PAGE_SHIFT)));
+	assert(count == 0 || family == arm64::detail::MopsFamily::set ||
+	       (contains(source) && entry(source).read_page ==
+			(source >> DARWIN_UML_GUEST_PAGE_SHIFT)));
+#endif
 	const auto resume = reinterpret_cast<std::uint64_t>(base) + site.resume;
 	std::uint32_t flags{};
 	if (execute_resumable_mops(cpu, tlb, family, {destination, count, source, flags}) !=

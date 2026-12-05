@@ -344,9 +344,9 @@
       "sha256": "6e18fe890e0c5a36b06fe731f7db78d53e6ae114cdb011bee87ce9e0228bc631"
     },
     "mops_resume": {
-      "cases": 24,
+      "cases": 25,
       "script": "tools/arm64-tests/mops-resume-corpus.py",
-      "sha256": "0d5f0c381f092727eda77ce0fa9c44ac68d19871f8452470f3be93fb2648c553"
+      "sha256": "b41e3b6dbfd4ecbc4108f78d6d78c0b75f2ef0fa6ae52b49e0c52c43ab66e4e1"
     },
     "ordered_inline": {
       "cases": 79,

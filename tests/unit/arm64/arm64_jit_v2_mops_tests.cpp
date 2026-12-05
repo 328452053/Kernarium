@@ -173,6 +173,57 @@ void warmed_transfers_keep_every_register()
 	return bytes;
 }
 
+void a_page_aligned_warm_copy_resumes()
+{
+	constexpr auto source = data_base;
+	constexpr auto destination = data_base + page;
+	const auto family = Family::copy_forward;
+	std::vector<std::uint32_t> words{0x3940'003fU, 0x3900'001fU}; // warm x1 and x0
+	append_sequence(words, family);
+	words.push_back(svc);
+	const auto result = both(words, operation(family, destination, source, page),
+		[](Machine &machine) {
+			std::array<std::byte, page> different;
+			different.fill(std::byte{0xa5});
+			machine.put_data(page, different);
+		});
+	require(result.v2.event == Event::system_call && result.v2.executed == 6);
+	require(result.v2.v2_counts.mops_resumed == 1 &&
+		result.v2.v2_counts.terminals == 0);
+	require(result.v2.data == after_transfer(family, data_pages, destination, source, page));
+}
+
+void a_copy_crossing_by_one_byte_declines()
+{
+	constexpr auto source = data_base + 32;
+	const auto family = Family::copy_forward;
+	std::vector<std::uint32_t> words{0x3940'003fU, 0x3900'001fU}; // warm x1 and x0
+	append_sequence(words, family);
+	words.push_back(svc);
+	for (const auto offset : {4088U, 4089U}) {
+		const auto destination = data_base + page + offset;
+		const auto result = both(words, operation(family, destination, source, 8),
+					 [](Machine &) {}, 3);
+		const bool fits = offset == 4088;
+		require(result.v2.event == Event::system_call && result.v2.executed == 6);
+		require(result.v2.v2_counts.mops_resumed == (fits ? 1U : 0U) &&
+			result.v2.v2_counts.terminals == (fits ? 0U : 1U));
+		require(result.v2.data == after_transfer(family, 3, destination, source, 8));
+	}
+}
+
+void a_zero_count_resumes_without_probing()
+{
+	const auto family = Family::copy_forward;
+	std::vector<std::uint32_t> words;
+	append_sequence(words, family);
+	words.push_back(svc);
+	const auto result = both(words, operation(family, unmapped, unmapped + page, 0));
+	require(result.v2.event == Event::system_call && result.v2.executed == 4);
+	require(result.v2.v2_counts.mops_resumed == 1 &&
+		result.v2.v2_counts.terminals == 0);
+}
+
 /* A fault in the epilogue leaves the prologue and the main stage retired, the
  * PC at the epilogue and the registers where the transfer got, the bytes it
  * made in memory, and the first byte the page does not hold as the fault's
@@ -688,6 +739,9 @@ int main(int argc, char **argv)
 	std::signal(SIGABRT, &report_row);
 	ROW(a_sequence_is_one_helper_call_and_matches_the_legacy_backend);
 	ROW(warmed_transfers_keep_every_register);
+	ROW(a_page_aligned_warm_copy_resumes);
+	ROW(a_copy_crossing_by_one_byte_declines);
+	ROW(a_zero_count_resumes_without_probing);
 	ROW(a_fault_in_the_epilogue_restarts_at_the_epilogue);
 	ROW(mops_rechecks_permissions_and_address_space);
 	ROW(a_resumed_triple_uses_trained_direct_and_indirect_links);
