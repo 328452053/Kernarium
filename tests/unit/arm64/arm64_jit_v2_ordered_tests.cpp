@@ -32,7 +32,8 @@ void ordered_and_atomic_encodings_keep_their_native_ordering()
 				   uml::cpu::ArmFeature::lrcpc2})
 		host.supported.set(static_cast<std::size_t>(feature));
 	const uml::cpu::HostCapabilitiesScope scope{host};
-	const auto check = [](std::uint32_t word, bool store, bool unscaled) {
+	const auto check = [](std::uint32_t word, bool store, bool unscaled,
+			      bool has_source = false) {
 		const std::array guest{word, svc};
 		require(v2::unit_length(guest) == guest.size());
 		v2::UnitBuilder unit{code_base, guest.size()};
@@ -44,7 +45,10 @@ void ordered_and_atomic_encodings_keep_their_native_ordering()
 		require(std::ranges::count_if(unit.words(), [&](std::uint32_t emitted) {
 			if ((emitted & ~registers) != (native & ~registers))
 				return false;
-			require(((emitted >> 5U) & 31U) != 18U);
+			require(((emitted >> 5U) & 31U) != 18U, "ordered Rn names x18");
+			require((emitted & 31U) != 18U, "ordered Rt names x18");
+			if (has_source)
+				require(((emitted >> 16U) & 31U) != 18U, "ordered Rs names x18");
 			if (unscaled)
 				require(((emitted >> 12U) & 0x1ffU) == 0U);
 			return true;
@@ -65,17 +69,19 @@ void ordered_and_atomic_encodings_keep_their_native_ordering()
 				for (const bool release : {false, true}) {
 					for (unsigned op = 0; op < 9; ++op)
 						check(atomic(size, acquire, release, op, rn, 6, 7),
-						      true, false);
+							      true, false, true);
 					check(compare_swap(size, acquire, release, rn, 6, 7),
-					      true, false);
+						      true, false, true);
 				}
 			}
 		}
 	}
-	check(atomic(3, true, true, 0, 31, 9, 9), true, false);
-	check(atomic(2, true, false, 8, 5, 31, 31), true, false);
-	check(compare_swap(3, true, true, 31, 9, 9), true, false);
-	check(compare_swap(2, true, false, 5, 31, 31), true, false);
+	check(atomic(3, true, true, 0, 31, 9, 9), true, false, true);
+	check(atomic(3, true, true, 0, 31, 18, 18), true, false, true);
+	check(atomic(2, true, false, 8, 5, 31, 31), true, false, true);
+	check(compare_swap(3, true, true, 31, 9, 9), true, false, true);
+	check(compare_swap(3, true, true, 31, 18, 18), true, false, true);
+	check(compare_swap(2, true, false, 5, 31, 31), true, false, true);
 }
 
 /* The registers a program of ordered and atomic accesses addresses: x1 and x2
