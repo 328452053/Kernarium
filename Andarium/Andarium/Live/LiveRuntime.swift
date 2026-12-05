@@ -821,6 +821,9 @@ final class LiveRuntime: RuntimeDriver {
         guard let model else { return JitStartDecision(result: nil, jit: false, record: .noDebugger) }
         let shape = JitShape(memoryMiB: run.guest.memoryMiB, processorCount: run.guest.cores)
         var shown: JitQuestion?
+        // A process that ends before the decision lets the start go on (the
+        // question can stay up) leaves the root choices as a Stop does.
+        if launchGeneration == generation { model.holdRootChoicesForJitDecision() }
         let result = await model.decideStartOnJit(
             shape,
             isCurrent: { launchGeneration == generation },
@@ -836,6 +839,7 @@ final class LiveRuntime: RuntimeDriver {
         if let shown, model.jitQuestion === shown { model.jitQuestion = nil }
         releaseStartClockForJitQuestion()
         guard let words = result.startRecordWords else { return nil }
+        if launchGeneration == generation { model.releaseRootChoicesAfterJitDecision() }
         // A start that goes on ends Home's call to StikDebug and the words of
         // its timeout; the decision above has read them.
         model.jitCoordinator.endStikDebugWait()

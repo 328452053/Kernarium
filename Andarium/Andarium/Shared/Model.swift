@@ -967,6 +967,12 @@ final class AppModel {
     /// a start that does not begin drops it.
     @ObservationIgnored private(set) var rootBeforeStart: RootState?
     @ObservationIgnored var rootActionCapture: RootState?
+    /// While a start waits at the JIT decision (the question can stay up for
+    /// as long as the person leaves it), the guest is saved with these root
+    /// choices, the ones the start's own action found: a process that ends
+    /// there leaves the card that offered the answer, as a Stop at the
+    /// question does. nil when the file holds what the start decided.
+    @ObservationIgnored private var rootHeldForJitDecision: RootState?
     /// Home brings its JIT row into view and moves VoiceOver's focus to it
     /// once it shows: set when the person stopped a start at the question
     /// (`stopJitQuestion`), cleared when the focus has moved.
@@ -1635,9 +1641,10 @@ final class AppModel {
     @discardableResult
     func persistNow() -> Bool {
         persistTask?.cancel()
-        guard let driver, let guest else { return false }
+        guard let driver, var saved = guest else { return false }
+        if let held = rootHeldForJitDecision { saved.root = held }
         do {
-            try driver.save(guest)
+            try driver.save(saved)
             return true
         } catch {
             alert = AppAlert(title: String(localized: "Settings not saved"), message: error.localizedDescription)
@@ -2722,6 +2729,7 @@ final class AppModel {
         // stands again. A run that began keeps what it decided.
         if end.beforeRuntime, let captured = rootBeforeStart { guest?.root = captured }
         rootBeforeStart = nil
+        rootHeldForJitDecision = nil
         if end.poweredOff {
             sheet = nil
             sessionPreset = SessionPreset()
@@ -2819,6 +2827,29 @@ final class AppModel {
     }
 
     // MARK: The JIT question
+
+    /// The runtime begins the start's JIT decision: until it lets the start
+    /// go on, the file keeps the root choices as the start's action found
+    /// them (`rootHeldForJitDecision`). A start that changed none of what is
+    /// saved holds nothing.
+    func holdRootChoicesForJitDecision() {
+        func saved(_ root: RootState) -> RootState {
+            var root = root
+            root.startRooted = false
+            root.startSafe = false
+            return root
+        }
+        guard let before = rootBeforeStart, let now = guest?.root, saved(before) != saved(now) else { return }
+        rootHeldForJitDecision = before
+        persistNow()
+    }
+
+    /// The decision lets the start go on: the file holds what the start decided.
+    func releaseRootChoicesAfterJitDecision() {
+        guard rootHeldForJitDecision != nil else { return }
+        rootHeldForJitDecision = nil
+        persistNow()
+    }
 
     /// The boot screen's buttons: "Start without JIT" and the question's own
     /// answer; the first answer settles the start (`JitQuestion`).
