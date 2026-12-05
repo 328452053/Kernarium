@@ -15,16 +15,22 @@ signaled and wait for all fences in one renderer wait with the timeout
 of the call. A single imported fence alone is still polled, and a call
 with only native fences makes the same one wait as before.
 
+The scratch arrays of the call come from the heap above eight fences, so
+their allocation is checked and a failure returns
+VK_ERROR_OUT_OF_HOST_MEMORY. The simulated syncobj provider, which a
+kernel without timeline syncobjs would select, still polls one handle at
+a time inside its wait; that is not changed here.
+
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
- src/virtio/vulkan/vn_sync.c | 79 ++++++++++++++++++++++++++++++-------
- 1 file changed, 64 insertions(+), 15 deletions(-)
+ src/virtio/vulkan/vn_sync.c | 85 ++++++++++++++++++++++++++++++-------
+ 1 file changed, 70 insertions(+), 15 deletions(-)
 
 diff --git a/src/virtio/vulkan/vn_sync.c b/src/virtio/vulkan/vn_sync.c
-index 6bbda3bc86287128d11c7428d465dd471c22d6fe..4d2bbc1fa11e7b815caf01a99cbb6f14dca54bfd 100644
+index 6bbda3bc86287128d11c7428d465dd471c22d6fe..08e1ddbbae5547ca698bb24a3ba204ab363dd2af 100644
 --- a/src/virtio/vulkan/vn_sync.c
 +++ b/src/virtio/vulkan/vn_sync.c
-@@ -203,23 +203,29 @@ vn_WaitForFences(VkDevice device,
+@@ -203,23 +203,35 @@ vn_WaitForFences(VkDevice device,
     if (fenceCount == 0)
        return VK_SUCCESS;
  
@@ -35,6 +41,12 @@ index 6bbda3bc86287128d11c7428d465dd471c22d6fe..4d2bbc1fa11e7b815caf01a99cbb6f14
     STACK_ARRAY(struct vn_renderer_sync *, syncs, fenceCount);
     STACK_ARRAY(uint64_t, sync_vals, fenceCount);
 +   STACK_ARRAY(int, pending_fds, fenceCount);
++
++   /* the arrays come from the heap above STACK_ARRAY_SIZE fences */
++   if (!syncs || !sync_vals || !pending_fds) {
++      result = VK_ERROR_OUT_OF_HOST_MEMORY;
++      goto out_stack_arr_fini;
++   }
  
     uint32_t sync_count = 0;
 +   uint32_t pending_fd_count = 0;
@@ -60,7 +72,7 @@ index 6bbda3bc86287128d11c7428d465dd471c22d6fe..4d2bbc1fa11e7b815caf01a99cbb6f14
           continue;
        }
  
-@@ -230,19 +236,62 @@ vn_WaitForFences(VkDevice device,
+@@ -230,19 +242,62 @@ vn_WaitForFences(VkDevice device,
        sync_count++;
     }
  
