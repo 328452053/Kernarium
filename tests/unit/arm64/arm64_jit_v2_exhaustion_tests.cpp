@@ -14,6 +14,7 @@
 #include "arm64_jit_v2_rows.hpp"
 
 #include "cpu/arm64/engine_execution.hpp"
+#include "cpu/arm64/jit/jit_semantic_reservation.hpp"
 #include "cpu/arm64/jit/v2/v2_runtime.hpp"
 #include "cpu/arm64/jit/v2/v2_unit.hpp"
 
@@ -230,6 +231,43 @@ void an_empty_short_arena_recovers_one_word()
 	recover_first_word(options, &V2Counts::arena_resets);
 }
 
+void tracked_placement_recovers_one_store()
+{
+	auto program = adds(63);
+	for (std::size_t i = 0; i < 16; ++i)
+		program[i] = 0xf900'0023U; // str x3, [x1]
+	const auto bytes = 4U * words_of_a_whole_unit(program);
+	JitExecutorDiagnosticsOptions options{
+		.code_arena_size = bytes + v2::thunk_words().size_bytes() + 32U,
+	};
+	Machine machine{next_generation++, program};
+	auto executor = make_executor(JitBackend::v2, 0, options);
+	auto cpu = initial_state();
+	cpu.registers[3] = 0x1234'5678U;
+	void *host = nullptr;
+	require(darwin_uml_static_vm_translate(machine.generation(), cpu.registers[1],
+		DARWIN_UML_STATIC_WRITE, &host) == DARWIN_UML_STATIC_TRANSLATED);
+	require(host != nullptr);
+	const auto key = reinterpret_cast<std::uintptr_t>(host) & ~std::uintptr_t{15};
+	namespace reservation = arm64::jit::semantic;
+	const auto version = reservation::reservation_version(key);
+	arm64::CpuState holder{};
+	require(arm64::begin_jit_reservation(holder));
+	const auto first = run(executor, machine, cpu, 1);
+	arm64::end_jit_reservation(holder);
+	require(first.event == Event::continued && first.executed == 1);
+	require(cpu.pc == code_base + 4U);
+	std::uint64_t stored{};
+	std::memcpy(&stored, host, sizeof(stored));
+	require(stored == cpu.registers[3]);
+	require(reservation::reservation_version(key) == version + 1U);
+	require(first.v2_counts.units == 1 && first.v2_counts.arena_resets == 1);
+	require(first.v2_counts.placed_after_recycle == 0);
+	require(first.v2_counts.single_units == 1);
+	require(first.v2_counts.tracked == 0);
+	require(executor.cache_validation_diagnostics().v2_handoffs_tracked_single == 0);
+}
+
 void a_refused_insertion_is_counted_before_retry()
 {
 	const auto words = adds(1);
@@ -263,22 +301,25 @@ void an_unavailable_arena_fails_before_the_guest_runs()
 	Machine machine{next_generation++, adds(1)};
 	auto cpu = initial_state();
 	StaticGuestMemory memory;
-	for (const bool stepped : {false, true}) {
-		auto executor = make_executor(JitBackend::v2, 0,
-					      {.unavailable_code_arena = true});
-		uml::cpu::ExecutionRequest request{
-			.cpu = cpu,
-			.memory = memory,
-			.translated_memory = &memory,
-			.generation = machine.generation(),
-			.instruction_budget = 2,
-			.single_step = stepped,
-		};
-		const auto result = arm64::detail::run_translated(executor, request);
-		require(result.reason == uml::cpu::ExitReason::fatal);
-		require(result.retired_instructions == 0 && cpu.pc == code_base);
-		require(cpu.registers == initial_state().registers);
-		require(executor.cache_validation_diagnostics().v2_dispatches == 0);
+	using Arena = JitExecutorDiagnosticsOptions::UnavailableArena;
+	for (const auto unavailable : {Arena::code, Arena::single_instruction}) {
+		for (const bool stepped : {false, true}) {
+			auto executor = make_executor(JitBackend::v2, 0,
+						      {.unavailable_arena = unavailable});
+			uml::cpu::ExecutionRequest request{
+				.cpu = cpu,
+				.memory = memory,
+				.translated_memory = &memory,
+				.generation = machine.generation(),
+				.instruction_budget = 2,
+				.single_step = stepped,
+			};
+			const auto result = arm64::detail::run_translated(executor, request);
+			require(result.reason == uml::cpu::ExitReason::fatal);
+			require(result.retired_instructions == 0 && cpu.pc == code_base);
+			require(cpu.registers == initial_state().registers);
+			require(executor.cache_validation_diagnostics().v2_dispatches == 0);
+		}
 	}
 }
 
@@ -298,6 +339,7 @@ int main(int argc, char **argv)
 	ROW(a_full_table_or_arena_recycles_once_and_the_unit_is_placed);
 	ROW(an_empty_unit_table_recovers_one_word);
 	ROW(an_empty_short_arena_recovers_one_word);
+	ROW(tracked_placement_recovers_one_store);
 	ROW(a_refused_insertion_is_counted_before_retry);
 	ROW(an_executor_compiles_in_the_arena_its_backend_is_charged_for);
 	ROW(an_unavailable_arena_fails_before_the_guest_runs);
