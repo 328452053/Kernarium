@@ -18,11 +18,8 @@ extension JitAnswer {
 
     private static let preparationFailedLog = "Started without JIT: StikDebug could not prepare it."
 
-    /// The original bounded start's console line.
-    public static let preparationTimedOutLog = preparationFailedLog
-
     /// A start that goes on while preparation is still running.
-    public static let startPreparationTimedOutLog = "Started without JIT: StikDebug had not finished preparing it."
+    public static let preparationTimedOutLog = "Started without JIT: StikDebug had not finished preparing it."
 }
 
 extension JitStartFallback.Reason {
@@ -30,7 +27,7 @@ extension JitStartFallback.Reason {
         let answer: JitAnswer
         switch self {
         case .unavailable(.stillPreparing):
-            return JitAnswer.startPreparationTimedOutLog + choice.logSuffix
+            return JitAnswer.preparationTimedOutLog + choice.logSuffix
         case .unavailable(.failed): answer = .failed
         case .unavailable(.unsupported): answer = .unsupported
         case .unavailable(.otherSettings): answer = .otherSettings

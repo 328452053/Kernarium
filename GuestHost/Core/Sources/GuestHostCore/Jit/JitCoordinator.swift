@@ -104,6 +104,7 @@ public final class JitCoordinator {
     /// Tells the tasks of a call that ended from the ones of the call that
     /// replaced it: a task that is still unwinding does nothing.
     @ObservationIgnored private var stikDebugGeneration = 0
+    @ObservationIgnored private var askingStart: AskingStart?
     @ObservationIgnored private var startQuestion: JitQuestion?
     @ObservationIgnored private var remembersStartWithoutJit = false
     @ObservationIgnored private let turningOnAgainClearsChoice: Bool
@@ -349,6 +350,7 @@ public final class JitCoordinator {
         if let jitWork { return jitWork }
         refresh()
         guard let request = status.request(for: shape) else { return nil }
+        let callBeforeRequest = status.call
         status.began(request)
         // The memory is being prepared: a call to StikDebug has done its part.
         if case .prepare = request {
@@ -361,6 +363,11 @@ public final class JitCoordinator {
             self?.requestEnded(request, answer: answer, shape: shape)
         }
         jitWork = work
+        // The poll consumes the wait before it asks. On activation the
+        // preparation itself consumes it, and the host can now see the work.
+        if case .waiting = callBeforeRequest, case .prepare = request {
+            host?.jitAnnounceWaitEnded()
+        }
         return work
     }
 
@@ -378,6 +385,7 @@ public final class JitCoordinator {
         }
         refresh()
         updateStartQuestion()
+        askingStart?.wakePreparationWait()
     }
 
     /// A line of the coordinator's own, with the application's name.
@@ -398,30 +406,57 @@ public final class JitCoordinator {
         case stopped
     }
 
-    /// Decides one start at a time, using its frozen shape. With a bound,
+    /// Decides a start using its frozen shape, superseding any active decision. With a bound,
     /// only the start's wait ends at the deadline. The preparation continues.
     ///
-    /// Supply the app's launch-generation check in `isCurrent`. `present`
-    /// must answer .stop immediately if the app can no longer show the
-    /// question, and a later stop must answer any question still held by the
-    /// app. A serving attach can call `askDebugger(for: question.shape)`.
+    /// Supply the app's launch-generation check in `isCurrent` and call
+    /// `stopAskingStart()` when invalidating a start to release it immediately.
+    /// `present` can answer .stop immediately if the app cannot show the
+    /// question. A serving attach can call `askDebugger(for: question.shape)`.
     public func decideStartAsking(
         _ shape: JitShape, boundSeconds: TimeInterval? = nil,
         isCurrent: @MainActor () -> Bool = { true },
         present: @MainActor (JitQuestion) -> Void
     ) async -> AskingStartResult {
-        guard isCurrent() else { return .stopped }
+        guard !Task.isCancelled, isCurrent() else { return .stopped }
+        stopAskingStart()
+        let start = AskingStart()
+        askingStart = start
+        defer {
+            if askingStart === start {
+                askingStart = nil
+                preparingJit = false
+            }
+        }
         let deadline = boundSeconds.map { waitClock() + $0 }
-        await waitForStartPreparation(shape, deadline: deadline, isCurrent: isCurrent)
-        guard isCurrent() else { return .stopped }
+        return await withTaskCancellationHandler {
+            await settleAskingStart(shape, start: start, deadline: deadline, isCurrent: isCurrent, present: present)
+        } onCancel: {
+            Task { @MainActor in start.stop() }
+        }
+    }
+
+    /// Releases the active decision, including a question already presented.
+    /// The shared debugger preparation can still finish for a later start.
+    public func stopAskingStart() {
+        askingStart?.stop()
+    }
+
+    private func settleAskingStart(
+        _ shape: JitShape, start: AskingStart, deadline: TimeInterval?,
+        isCurrent: @MainActor () -> Bool, present: @MainActor (JitQuestion) -> Void
+    ) async -> AskingStartResult {
+        guard !Task.isCancelled, !start.stopped else { return .stopped }
+        let timedOut = await waitForStartPreparation(shape, start: start, deadline: deadline, isCurrent: isCurrent)
+        guard !Task.isCancelled, !start.stopped, isCurrent() else { return .stopped }
 
         refresh()
         let current = statusForStart(shape)
-        guard isCurrent() else { return .stopped }
+        guard !Task.isCancelled, !start.stopped, isCurrent() else { return .stopped }
         guard !current.nextStartUsesJit else { return .jit }
         let reason = startFallbackReason(current)
         guard current.policy == .automatic else {
-            return fallbackResult(current, reason: reason, choice: .stated)
+            return fallbackResult(current, reason: reason, choice: .stated, timedOut: timedOut)
         }
         guard current.available, current.hasJitIntent, case .unavailable(let questionReason) = reason else {
             return fallbackResult(current, reason: reason, choice: .none)
@@ -434,10 +469,11 @@ public final class JitCoordinator {
             shape: shape, reason: questionReason,
             preparationExceededBound: questionReason == .stillPreparing && (deadline.map { waitClock() >= $0 } ?? false))
         startQuestion = question
+        start.question = question
         defer { if startQuestion === question { startQuestion = nil } }
         present(question)
         let resolution = await question.waitForAnswer()
-        guard isCurrent() else { return .stopped }
+        guard !Task.isCancelled, !start.stopped, isCurrent() else { return .stopped }
         switch resolution.answer {
         case .jit: return .jit
         case .stop: return .stopped
@@ -459,25 +495,56 @@ public final class JitCoordinator {
         }
     }
 
+    /// Returns true if preparation was still pending at the start's bound.
     private func waitForStartPreparation(
-        _ shape: JitShape, deadline: TimeInterval?, isCurrent: @MainActor () -> Bool
-    ) async {
-        defer { preparingJit = false }
+        _ shape: JitShape, start: AskingStart, deadline: TimeInterval?, isCurrent: @MainActor () -> Bool
+    ) async -> Bool {
+        defer { if askingStart === start { preparingJit = false } }
         var retried = false
-        while let work = askDebugger(for: shape) {
+        while askDebugger(for: shape) != nil {
             if case .preparing = status.region { preparingJit = true }
-            if let deadline {
-                while jitWork != nil {
-                    guard isCurrent(), waitClock() < deadline else { return }
-                    await waitSleep(Self.startPollInterval)
-                }
-            } else {
-                await work.value
+            while jitWork != nil {
+                guard !Task.isCancelled, !start.stopped, isCurrent() else { return false }
+                if let deadline, waitClock() >= deadline { return true }
+                await start.waitForPreparationPoll(sleep: waitSleep)
             }
-            guard isCurrent(), !retried, status.region == .unprepared,
+            guard !Task.isCancelled, !start.stopped, isCurrent(), !retried, status.region == .unprepared,
                 deadline.map({ waitClock() < $0 }) ?? true
-            else { return }
+            else { return false }
             retried = true
+        }
+        return false
+    }
+
+    @MainActor
+    private final class AskingStart {
+        private(set) var stopped = false
+        var question: JitQuestion?
+        private var preparationWaiter: CheckedContinuation<Void, Never>?
+        private var poll: Task<Void, Never>?
+
+        func waitForPreparationPoll(sleep: @escaping @MainActor (Duration) async -> Void) async {
+            guard !stopped, !Task.isCancelled else { return }
+            await withCheckedContinuation { continuation in
+                preparationWaiter = continuation
+                poll = Task { [weak self] in
+                    await sleep(JitCoordinator.startPollInterval)
+                    if !Task.isCancelled { self?.wakePreparationWait() }
+                }
+            }
+        }
+
+        func wakePreparationWait() {
+            poll?.cancel()
+            poll = nil
+            preparationWaiter?.resume()
+            preparationWaiter = nil
+        }
+
+        func stop() {
+            stopped = true
+            wakePreparationWait()
+            question?.answer(.stop)
         }
     }
 
@@ -503,12 +570,13 @@ public final class JitCoordinator {
     }
 
     private func fallbackResult(
-        _ current: JitStatus, reason: JitStartFallback.Reason, choice: JitFallbackChoice
+        _ current: JitStatus, reason: JitStartFallback.Reason, choice: JitFallbackChoice, timedOut: Bool = false
     ) -> AskingStartResult {
         let line: String?
         switch choice {
         case .none, .stated:
-            line = reason == .unavailable(.stillPreparing) ? JitAnswer.preparationTimedOutLog : fallbackLine(current)
+            line = timedOut || reason == .unavailable(.stillPreparing)
+                ? JitAnswer.preparationTimedOutLog : fallbackLine(current)
         case .asked, .remembered:
             line = reason.log(application: logPrefix, engine: engineName, choice: choice)
         }

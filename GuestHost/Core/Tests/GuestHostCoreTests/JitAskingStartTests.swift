@@ -268,7 +268,6 @@ struct JitAskingStartTests {
             "Started without JIT: StikDebug had not finished preparing it. (asked)",
             "Started without JIT: StikDebug could not prepare it. (remembered)",
         ])
-        #expect(JitAnswer.startPreparationTimedOutLog != JitAnswer.preparationTimedOutLog)
     }
 
     @Test(arguments: [Optional<Bool>.none, false, true], [false, true])
@@ -383,6 +382,216 @@ struct JitAskingStartTests {
         rig.coordinator.settleStikDebugWait()
         #expect(rig.host.waitEnds == 1)
         #expect(rig.host.timeouts == 1)
+    }
+
+    @Test(arguments: [false, true])
+    func foregroundPreparationAnnouncesTheWaitEndOnce(pollFirst: Bool) async {
+        let rig = AskingRig()
+        rig.coordinator.refresh()
+        rig.coordinator.turnOn()
+        #expect(rig.coordinator.startWaitsForStikDebug)
+        rig.host.jitApplicationActive = false
+        rig.coordinator.settleStikDebugWait()
+        rig.driver.attached = true
+        rig.driver.holds = true
+        rig.host.jitApplicationActive = true
+
+        if pollFirst {
+            rig.coordinator.settleStikDebugWait()
+            await rig.coordinator.waitForStikDebugCall()
+        }
+        rig.coordinator.prepareIfAttached()
+        rig.coordinator.settleStikDebugWait()
+        await rig.coordinator.waitForStikDebugCall()
+
+        #expect(rig.host.waitEnds == 1)
+        #expect(rig.host.timeouts == 0)
+        #expect(!rig.coordinator.startWaitsForStikDebug)
+        #expect(rig.coordinator.status.region == .preparing(rig.host.jitGuestShape!))
+        rig.driver.letGo()
+        await rig.coordinator.waitForJit()
+        #expect(rig.host.waitEnds == 1)
+    }
+
+    @Test func stoppingAnUnboundedDecisionReleasesItWithTheDriverStillHeld() async {
+        let rig = AskingRig()
+        rig.driver.attached = true
+        rig.driver.holds = true
+        var current = true
+        rig.driver.didHold = { [weak coordinator = rig.coordinator] in
+            #expect(coordinator?.preparingJit == true)
+            current = false
+            coordinator?.stopAskingStart()
+        }
+        let result = await rig.coordinator.decideStartAsking(rig.shape, isCurrent: { current }) {
+            Issue.record("A stopped start presented a question")
+            $0.answer(.stop)
+        }
+        #expect(result == .stopped)
+        #expect(!rig.coordinator.preparingJit)
+        #expect(rig.driver.holds)
+        #expect(rig.driver.asked.count == 1)
+        #expect(rig.coordinator.status.region == .preparing(rig.shape))
+        #expect(rig.coordinator.lastPrepareAnswer == nil)
+        rig.driver.letGo()
+        await rig.coordinator.waitForJit()
+        #expect(await rig.startWithoutQuestion() == .jit)
+    }
+
+    @Test func supersedingAStartReleasesItsDecisionBeforeTheSharedPreparationEnds() async {
+        let rig = AskingRig()
+        rig.driver.attached = true
+        rig.driver.holds = true
+        let (held, signal) = AsyncStream<Void>.makeStream()
+        rig.driver.didHold = {
+            signal.yield(())
+            signal.finish()
+        }
+        let old = Task { await rig.startWithoutQuestion() }
+        var events = held.makeAsyncIterator()
+        _ = await events.next()
+        let replacement = Task { await rig.startWithoutQuestion() }
+        #expect(await old.value == .stopped)
+        #expect(rig.coordinator.preparingJit)
+        #expect(rig.driver.holds)
+        #expect(rig.driver.asked.count == 1)
+        rig.driver.letGo()
+        #expect(await replacement.value == .jit)
+        #expect(!rig.coordinator.preparingJit)
+    }
+
+    @Test func invalidatedBoundedStartStopsPollingBeforeTheBound() async {
+        let rig = AskingRig()
+        rig.driver.attached = true
+        rig.driver.holds = true
+        var current = true
+        var polls = 0
+        rig.coordinator.waitSleep = { _ in
+            polls += 1
+            current = false
+            if polls > 1 { rig.clock.now += 60 }
+        }
+        let result = await rig.coordinator.decideStartAsking(rig.shape, boundSeconds: 60, isCurrent: { current }) {
+            Issue.record("A stopped start presented a question")
+            $0.answer(.stop)
+        }
+        #expect(result == .stopped)
+        #expect(polls == 1)
+        #expect(!rig.coordinator.preparingJit)
+        #expect(rig.coordinator.status.region == .preparing(rig.shape))
+        rig.driver.letGo()
+        await rig.coordinator.waitForJit()
+    }
+
+    @Test func alreadyStoppedAtEntryDoesNotAskTheDebugger() async {
+        let rig = AskingRig()
+        rig.driver.attached = true
+        let result = await rig.coordinator.decideStartAsking(rig.shape, isCurrent: { false }) {
+            Issue.record("A stopped start presented a question")
+            $0.answer(.stop)
+        }
+        await rig.coordinator.waitForJit()
+        #expect(result == .stopped)
+        #expect(rig.driver.asked.isEmpty)
+        #expect(rig.coordinator.status.region == .unprepared)
+    }
+
+    @Test func answerAfterInvalidationIsDiscarded() async {
+        let rig = AskingRig()
+        await rig.leaveBeforeServing()
+        var current = true
+        let result = await rig.coordinator.decideStartAsking(rig.shape, isCurrent: { current }) { question in
+            current = false
+            question.answer(.withoutJit)
+        }
+        #expect(result == .stopped)
+        let next = await rig.coordinator.decideStartAsking(rig.shape) { $0.answer(.stop) }
+        #expect(next == .stopped)
+    }
+
+    @Test(arguments: [false, true])
+    func preparationBetweenAnswerAndResumeClearsTheChoice(clearsChoice: Bool) async {
+        let rig = AskingRig(clearsChoice: clearsChoice)
+        await rig.leaveBeforeServing()
+        let decision = await rig.coordinator.decideStartAsking(rig.shape) { question in
+            question.answer(.withoutJit)
+            rig.driver.attached = true
+            rig.driver.answer = .failed
+            rig.coordinator.askDebugger(for: question.shape)
+        }
+        guard case .withoutJit(let fallback, .asked) = decision else {
+            Issue.record("Expected the first answer to go ahead without JIT")
+            return
+        }
+        #expect(fallback.reason == .unavailable(.noDebugger))
+        await rig.coordinator.waitForJit()
+        let next = await rig.coordinator.decideStartAsking(rig.shape) { $0.answer(.stop) }
+        if clearsChoice {
+            #expect(next == .stopped)
+        } else if case .withoutJit(let remembered, .remembered) = next {
+            #expect(remembered.reason == .unavailable(.failed))
+        } else {
+            Issue.record("Expected the choice to hold with the clearing switch off")
+        }
+    }
+
+    @Test func cancellingAfterPresentationAnswersStopWithoutATap() async {
+        let rig = AskingRig()
+        await rig.leaveBeforeServing()
+        var presented: JitQuestion?
+        var start: Task<JitCoordinator.AskingStartResult, Never>?
+        start = Task {
+            await rig.coordinator.decideStartAsking(rig.shape) { question in
+                presented = question
+                Task { start?.cancel() }
+            }
+        }
+        #expect(await start?.value == .stopped)
+        presented?.answer(.withoutJit)
+        #expect(presented?.resolution?.answer == .stop)
+        #expect(rig.lines.all.isEmpty)
+        #expect(await rig.coordinator.decideStartAsking(rig.shape) { $0.answer(.stop) } == .stopped)
+    }
+
+    @Test func cancellingDuringPreparationReleasesTheDecisionBeforeTheDriver() async {
+        let rig = AskingRig()
+        rig.driver.attached = true
+        rig.driver.holds = true
+        let (held, signal) = AsyncStream<Void>.makeStream()
+        rig.driver.didHold = {
+            signal.yield(())
+            signal.finish()
+        }
+        let start = Task { await rig.startWithoutQuestion() }
+        var events = held.makeAsyncIterator()
+        _ = await events.next()
+        start.cancel()
+        #expect(await start.value == .stopped)
+        #expect(!rig.coordinator.preparingJit)
+        #expect(rig.driver.holds)
+        #expect(rig.coordinator.status.region == .preparing(rig.shape))
+        rig.driver.letGo()
+        await rig.coordinator.waitForJit()
+        #expect(await rig.startWithoutQuestion() == .jit)
+    }
+
+    @Test(arguments: [JitLaunchPolicy.requireJit, .forceGadgets])
+    func aStatedStartThatReachesTheBoundLogsTheTimeout(policy: JitLaunchPolicy) async {
+        let rig = AskingRig(policy: policy)
+        rig.driver.attached = true
+        rig.driver.holds = true
+        rig.clock.step = 60
+        let result = await rig.startWithoutQuestion(boundSeconds: 60)
+        guard case .withoutJit(_, .stated) = result else {
+            Issue.record("Expected a stated fallback at the bound")
+            rig.driver.letGo()
+            await rig.coordinator.waitForJit()
+            return
+        }
+        rig.coordinator.logStartDecision(result)
+        #expect(rig.lines.all == ["Started without JIT: StikDebug had not finished preparing it."])
+        rig.driver.letGo()
+        await rig.coordinator.waitForJit()
     }
 
     @Test(arguments: [JitLaunchPolicy.forceGadgets, .requireJit, .requireJitBeatenByGadgets])

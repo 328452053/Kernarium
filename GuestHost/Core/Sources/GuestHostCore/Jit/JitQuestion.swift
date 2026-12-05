@@ -35,10 +35,11 @@ public final class JitQuestion {
     @ObservationIgnored private(set) var resolution: Resolution?
     @ObservationIgnored private var waiter: CheckedContinuation<Resolution, Never>?
 
-    init(shape: JitShape, reason: Reason, preparationExceededBound: Bool) {
+    /// Builds the question at a particular preparation state.
+    public init(shape: JitShape, reason: Reason, preparationExceededBound: Bool = false) {
         self.shape = shape
         self.reason = reason
-        self.preparationExceededBound = preparationExceededBound
+        self.preparationExceededBound = reason == .stillPreparing && preparationExceededBound
     }
 
     public func answer(_ answer: Answer) {
