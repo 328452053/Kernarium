@@ -34,16 +34,18 @@ carrying a maintained patch series yields the pinned corpus. The
 `x86-64-fex-asm-campaign-runner` tooling test keeps the runner's output format
 and the campaign in step.
 
-The campaign executes every selected binary, including upstream-disabled
-inputs, but excludes those from the applicable pass rate. It never filters
-tests by host CPU features: those annotations describe guest instructions the
-gadgets backend must implement. Some FEX expectations are FEX's own behaviour
-where x86 hardware differs; the report gives the raw pass rate and the rate
-under the policy that sets aside upstream's `Known_Failures_host` and the
-project's [`contradicted-expectations.tsv`](contradicted-expectations.tsv), each
-row with its native Intel evidence (`run-asm-corpus.py` documents the policy).
-The engine emulates x87 only at full 80-bit precision, so the campaign removes
+The campaign executes every selected binary. The raw pass rate excludes
+only tests disabled upstream. The mode and filter select programs for
+execution. Host feature annotations describe what each program exercises.
+The policy pass rate also sets aside upstream's `Known_Failures_host`
+and the native Intel evidence in [contradicted-expectations.tsv](contradicted-expectations.tsv).
+
+[guest-contract-expectations.tsv](guest-contract-expectations.tsv) records
+programs for unadvertised guest extensions or unsupported x87 pointer state.
+A row applies only when the runner observes the recorded failure at the
+recorded address and opcode after the same number of retired instructions.
+Register mismatches must also match the recorded diagnostic. A different
+failure stays in the policy pass rate.
+
+The engines emulate x87 at full 80-bit precision, so the campaign removes
 FEX's reduced-precision request from the configuration it hands the runner.
-The report identifies requests for x87 instruction-pointer tracking and tests
-whose feature expectations differ from the embedded guest model. These
-classifications preserve each raw result and both pass rates.

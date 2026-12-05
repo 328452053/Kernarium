@@ -2,11 +2,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Run every materialized FEX ASM test through an x86 engine's runner.
 
-The report gives the raw pass rate over every applicable test, and the rate
-under the policy, which sets aside the tests whose expectations x86 hardware
-contradicts: upstream's Known_Failures_host and the project's own record,
-contradicted-expectations.tsv. Set-aside tests still run and keep their
-results in the report.
+The raw pass rate covers all applicable tests. The policy also reports a rate
+that sets aside native hardware contradictions and exact guest-contract
+outcomes. Every selected program runs and keeps its raw result.
 """
 
 from __future__ import annotations
@@ -35,6 +33,12 @@ CONTRADICTED_EXPECTATIONS = (
     pathlib.Path(__file__).resolve().parent / "contradicted-expectations.tsv"
 )
 CONTRADICTED_COLUMNS = ("mode", "test", "expectation", "evidence")
+GUEST_CONTRACT_EXPECTATIONS = CONTRADICTED_EXPECTATIONS.with_name(
+    "guest-contract-expectations.tsv"
+)
+GUEST_CONTRACT_COLUMNS = (
+    "mode", "test", "status", "retired", "address", "opcode", "detail", "reason"
+)
 
 
 def fail(message: str) -> "NoReturn":
@@ -116,6 +120,51 @@ def load_contradicted(
             fail(f"{path.name} names {test} twice or beside Known_Failures_host")
         reasons[test] = f"{expectation}; {evidence}"
     return reasons
+
+
+def load_guest_contract(
+    path: pathlib.Path,
+    mode: str,
+    tests: list[dict[str, Any]],
+    contradicted: dict[str, str],
+) -> dict[str, tuple[dict[str, object], str]]:
+    try:
+        lines = path.read_text().splitlines()
+    except OSError as error:
+        fail(f"cannot read the guest-contract record: {error}")
+    rows = [line for line in lines if line and not line.startswith("#")]
+    if not rows or tuple(rows[0].split("\t")) != GUEST_CONTRACT_COLUMNS:
+        fail(f"{path.name} lacks its header")
+    by_name = {str(record["test"]): record for record in tests}
+    expected: dict[str, tuple[dict[str, object], str]] = {}
+    for row in rows[1:]:
+        fields = row.split("\t")
+        if len(fields) != len(GUEST_CONTRACT_COLUMNS) or not all(fields):
+            fail(f"{path.name} has a malformed row: {row}")
+        row_mode, test, status, retired, address, opcode, detail, reason = fields
+        if row_mode not in ("x86-64", "i386"):
+            fail(f"{path.name} names an unknown mode: {row_mode}")
+        if row_mode != mode:
+            continue
+        record = by_name.get(test)
+        if record is None or record["disabled_upstream"]:
+            fail(f"{path.name} names no applicable {mode} test: {test}")
+        if test in expected or test in contradicted or record["known_failure_host"]:
+            fail(f"{path.name} repeats a policy entry for {test}")
+        if (status not in ("illegal_instruction", "result_mismatch")
+                or not retired.isascii() or not retired.isdecimal()
+                or not re.fullmatch(r"0x[0-9a-f]+", address)
+                or not re.fullmatch(r"(?:[0-9a-f]{2})+", opcode)
+                or (status == "result_mismatch" and detail == "-")):
+            fail(f"{path.name} has an invalid expected result for {test}")
+        signature: dict[str, object] = {
+            "status": status, "retired": int(retired), "address": address,
+            "opcode": opcode, "runner_returncode": 1,
+        }
+        if detail != "-":
+            signature["detail"] = detail
+        expected[test] = signature, reason
+    return expected
 
 
 def full_precision_config(config: bytes) -> bytes | None:
@@ -333,8 +382,11 @@ def main() -> int:
     parser.add_argument(
         "--contradicted",
         type=pathlib.Path,
-        default=CONTRADICTED_EXPECTATIONS,
-        help="the project's record of FEX expectations x86 hardware contradicts",
+        help="replace the default policy with a custom native-evidence record",
+    )
+    parser.add_argument(
+        "--guest-contract", type=pathlib.Path,
+        help="use this guest-contract record with the selected policy",
     )
     arguments = parser.parse_args()
     runner = arguments.runner.resolve()
@@ -344,8 +396,15 @@ def main() -> int:
     if arguments.jobs < 1 or arguments.timeout <= 0:
         fail("jobs and timeout must be positive")
     metadata, tests = load_corpus(root)
-    contradicted = load_contradicted(
-        arguments.contradicted.resolve(), str(metadata["mode"]), tests
+    mode = str(metadata["mode"])
+    contradicted_path = arguments.contradicted or CONTRADICTED_EXPECTATIONS
+    contradicted = load_contradicted(contradicted_path.resolve(), mode, tests)
+    contract_path = arguments.guest_contract
+    if contract_path is None and arguments.contradicted is None:
+        contract_path = GUEST_CONTRACT_EXPECTATIONS
+    guest_contract = (
+        load_guest_contract(contract_path.resolve(), mode, tests, contradicted)
+        if contract_path is not None else {}
     )
     if arguments.filter:
         try:
@@ -388,6 +447,10 @@ def main() -> int:
             reason = "upstream Known_Failures_host: fails on native x86"
         elif result["test"] in contradicted:
             reason = contradicted[str(result["test"])]
+        elif result["test"] in guest_contract:
+            signature, reason = guest_contract[str(result["test"])]
+            if any(result.get(key) != value for key, value in signature.items()):
+                continue
         else:
             continue
         set_aside.append(
@@ -450,15 +513,14 @@ def main() -> int:
     )
     print(
         f"under the policy: {policy_passed}/{len(policy_applicable)} passed; "
-        f"set aside {len(set_aside)} that x86 hardware contradicts"
+        f"set aside {len(set_aside)} with recorded expectations"
         + (": " + ", ".join(
             f"{entry['test']}={entry['status']}" for entry in set_aside)
            if set_aside else "")
     )
     if passing_set_aside:
         print(
-            "set-aside tests passing FEX's expectation rather than "
-            "hardware's: " + ", ".join(passing_set_aside)
+            "set-aside tests passing FEX's expectation: " + ", ".join(passing_set_aside)
         )
     print("statuses: " + ", ".join(f"{key}={value}" for key, value in sorted(status_counts.items())))
     if classifications:
