@@ -45,6 +45,46 @@ std::string census() {
   return {line.data(), used};
 }
 
+void a32_executor_counts_svc_and_fault_separately(Fixture &fixture) {
+  constexpr std::size_t svc_offset = 0x1e40;
+  constexpr std::size_t fault_offset = svc_offset + 8;
+  fixture.code32(svc_offset, {0xe280'0001U, 0xef00'0000U}); // ADD, SVC
+  fixture.code32(fault_offset, {0xe591'0000U}); // LDR r0, [r1]
+  auto engine = uml::cpu::make_cpu_engine(
+      uml::cpu::EngineKind::jit,
+      uml::cpu::EngineConfiguration{.jit_backend = uml::cpu::JitBackend::v2});
+  require(engine != nullptr && engine->kind() == uml::cpu::EngineKind::jit);
+
+  auto cpu = Fixture::task(false, svc_offset);
+  const auto before = census();
+  const auto svc = fixture.run_on(*engine, cpu);
+  const auto after_svc = census();
+  require(svc.reason == uml::cpu::ExitReason::system_call &&
+              svc.retired_instructions == 2 && cpu.registers[0] == 1 &&
+              cpu.pc == aarch32::a32_key(code_base + fault_offset),
+          "the measured AArch32 ADD/SVC did not retire both words");
+  require(value(after_svc, "a32_retired") == value(before, "a32_retired") + 2 &&
+              value(after_svc, "a32_end_system_call") ==
+                  value(before, "a32_end_system_call") + 1 &&
+              value(after_svc, "a32_end_fault") == value(before, "a32_end_fault"),
+          "the live AArch32 SVC did not count two retirements and one syscall");
+
+  constexpr std::uint32_t unmapped = 0x7000'0000U;
+  cpu = Fixture::task(false, fault_offset);
+  cpu.registers[1] = unmapped;
+  const auto fault = fixture.run_on(*engine, cpu);
+  const auto after_fault = census();
+  require(fault.reason == uml::cpu::ExitReason::memory_fault &&
+              fault.retired_instructions == 0 && fault.fault.address == unmapped &&
+              cpu.pc == aarch32::a32_key(code_base + fault_offset),
+          "the measured AArch32 fault did not preserve the faulting PC");
+  require(value(after_fault, "a32_retired") == value(after_svc, "a32_retired") &&
+              value(after_fault, "a32_end_system_call") ==
+                  value(after_svc, "a32_end_system_call") &&
+              value(after_fault, "a32_end_fault") == value(after_svc, "a32_end_fault") + 1,
+          "the live AArch32 fault did not count one fault and no retirement");
+}
+
 void loop_and_retry(Fixture &fixture) {
   // add r0, r0, #1; b back to the add.
   fixture.code32(0, {0xe280'0001U, 0xeaff'fffdU});
@@ -188,5 +228,6 @@ int main() {
   loop_and_retry(fixture);
   v2_placement(fixture);
   v2_tracked_install(fixture);
+  a32_executor_counts_svc_and_fault_separately(fixture);
   std::puts("JIT measurement executor tests passed");
 }
