@@ -62,7 +62,9 @@ the macOS launcher (tools/boot_android.py) at the display the fixture names (--d
   illegal instruction; the start told nothing after it shows nothing of the shape and lays the taskbar out as the control does (the
   taskbar's window height and the navigationBars frame); a start in Android's safe mode is told the shape as well; and a start
   into recovery carries none (no androidboot.kernarium.edges on its command line);
-- the launcher swipe region follows the bottom safe inset through two live band depths and back to off;
+- the launcher swipe region follows the bottom safe inset through two live band depths and back to off, and
+  SystemUI's back gesture ends where that region starts: of two taps in the left edge, one just above the region and
+  one on its top, the back handler counts the first above its bottom exclusion and the second in it;
 - the framework's parser (edges_probe_dex.py, run as the shell through app_process): every cutout string of the
   golden file parses to the bounds the model gives, a string the path parser rejects reads as no cutout at all (a
   patched framework; an unpatched one throws IllegalArgumentException, which the run reports), a command letter
@@ -1994,13 +1996,44 @@ def swipe_region(guest: "base.Guest") -> tuple[int, Rect]:
     return parse_swipe_region(guest.shell("dumpsys activity service TouchInteractionService", timeout=10))
 
 
+# A column of the left back edge, whatever its width.
+BACK_EDGE_X = 2
+
+
+def parse_back_downs(dump: str) -> tuple[set[int], set[int]]:
+    """The times of the downs SystemUI's back handler logged: those above its bottom exclusion, and the others."""
+    logs = re.findall(r"^ *mGestureLogInsideInsets=(.*?)^ *mGestureLogOutsideInsets=(.*?)^ *mTrackpadsConnected=",
+                      dump, re.MULTILINE | re.DOTALL)
+    if len(logs) != 1:
+        raise Failure(f"SystemUI's dump holds {len(logs)} pairs of back gesture logs")
+    above, others = (set(map(int, re.findall(r"Gesture \[(\d+) ", log))) for log in logs[0])
+    return above, others
+
+
+def back_downs(guest: "base.Guest") -> tuple[set[int], set[int]]:
+    return parse_back_downs(guest.shell("dumpsys activity service com.android.systemui/.SystemUIService", timeout=30))
+
+
+def back_exclusion_problem(guest: "base.Guest", top: int) -> str | None:
+    """Taps the left back edge just above ``top`` and on it. None when the back handler counts the first above its
+    bottom exclusion and the second in it, so that the exclusion starts at ``top``; otherwise what it counted."""
+    known = set().union(*back_downs(guest))
+    for y in (top - 1, top):
+        guest.shell(f"input tap {BACK_EDGE_X} {y}", timeout=10)
+    above, others = (log - known for log in back_downs(guest))
+    if len(above) == 1 and len(others) == 1 and max(above) <= min(others):
+        return None
+    return (f"of the taps at y={top - 1} and y={top} it counted {len(above)} above its bottom exclusion and "
+            f"{len(others)} in it")
+
+
 def swipe_band_shape(fixture: Fixture, display: Display) -> Shape | None:
     return next((shape for shape in fixture.shapes
                  if shape.display == display.name and "@bottom" in shape.cutout), None)
 
 
 def check_swipe_region(run: Run) -> None:
-    """Quickstep follows a bottom band when it appears, changes depth, and is withdrawn."""
+    """Quickstep and SystemUI's back gesture follow a bottom band when it appears, changes depth, and is withdrawn."""
     shape = swipe_band_shape(run.fixture, run.display)
     if shape is None:
         raise Failure("a bottom-band fixture is required")
@@ -2017,6 +2050,8 @@ def check_swipe_region(run: Run) -> None:
     width, height = run.display.width, run.display.height
     control: Rect | None = None
     launcher_pid = None
+    systemui_pid = guest.shell("pidof com.android.systemui", timeout=10).strip()
+    guest.shell("input keyevent KEYCODE_HOME", timeout=10)
     for body in ("off", shape.body, shallower, "off"):
         expected_state = "off" if body == "off" else "applied"
         answered = run.edges.apply(body)
@@ -2041,7 +2076,18 @@ def check_swipe_region(run: Run) -> None:
             if time.monotonic() >= deadline:
                 raise Failure(f"bottom inset {band}: Launcher3 swipe region {region}, expected {expected}")
             time.sleep(0.5)
-        run.note(f"swipe region: bottom inset {band}, region {region}")
+        deadline = time.monotonic() + LIVE_SETTLE_SECONDS
+        while True:
+            problem = back_exclusion_problem(guest, region[1])
+            if problem is None:
+                break
+            if time.monotonic() >= deadline:
+                raise Failure(f"bottom inset {band}: SystemUI's back gesture does not end where the swipe region "
+                              f"starts, y={region[1]}: {problem}")
+            time.sleep(0.5)
+        if guest.shell("pidof com.android.systemui", timeout=10).strip() != systemui_pid:
+            raise Failure("SystemUI restarted during the live swipe-region check")
+        run.note(f"swipe region: bottom inset {band}, region {region}, the back gesture ends at its top")
     run.shape_in_force = None
 
 

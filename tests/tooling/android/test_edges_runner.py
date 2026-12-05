@@ -8,7 +8,7 @@ runner's own model of what a body requires (checked against the cutout strings o
 reader of this test's, so that the model and the strings, which the helper's JVM test checks against the Java
 builder, agree three ways), its comparison (containment, never short, up to two pixels beyond), its readers of the
 guest's dumps against text captured from an Android 17 guest (`edges_android17/`: `dumpsys display`, `dumpsys
-jobscheduler` and `cmd overlay list`), the padding the framework resolves (`cmd overlay lookup`), the hard-stop check on a scripted clock (the stop is timed from the
+jobscheduler`, `cmd overlay list` and SystemUI's dump of its back handler), the padding the framework resolves (`cmd overlay lookup`), the hard-stop check on a scripted clock (the stop is timed from the
 answer, every boot answer is judged, a display with one body starts from off), the request and answer protocol over a scripted guest, the checks that
 a failure of an earlier one must not turn into an exception of the next, and the parser probe's DEX (read back with an
 independent reader, as the property probe's is).
@@ -673,6 +673,61 @@ class CapturedDumpTests(unittest.TestCase):
         with self.assertRaises(runner.Failure) as raised:
             runner.check_job(run)
         self.assertIn("persisted", str(raised.exception))
+
+
+class BackExclusionTests(unittest.TestCase):
+    """The back handler check of the swipe region row against `dumpsys activity service SystemUIService` of a guest whose
+    bottom band the back gesture did not follow: the lines the reader parses, with their neighbours, after taps in the
+    left edge at y=1615 and y=1616 of the 804x1748 display (`edges_android17/dumpsys-systemui-back-gesture.txt`)."""
+
+    CAPTURE = "dumpsys-systemui-back-gesture.txt"
+
+    def logs(self, above: list[int], others: list[int]) -> str:
+        """The capture with these of its two logged downs, 0 and 1, in each log."""
+        lines = capture(self.CAPTURE).splitlines()
+        downs = [re.search(r"Gesture \[\d+ .*", line)[0] for line in lines if "Gesture [" in line]
+        self.assertEqual(len(downs), 2)
+        return (f"      mGestureLogInsideInsets={chr(10).join(downs[index] for index in above)}\n"
+                f"      mGestureLogOutsideInsets={chr(10).join(downs[index] for index in others)}\n"
+                "      mTrackpadsConnected=\n")
+
+    def problem(self, before: str, after: str) -> tuple[str | None, list[str]]:
+        taps: list[str] = []
+        dumps = [before, after]
+
+        def shell(command: str, timeout: float = 0) -> str:
+            if command.startswith("input tap "):
+                taps.append(command)
+                return ""
+            return dumps.pop(0)
+
+        return runner.back_exclusion_problem(types.SimpleNamespace(shell=shell), 1616), taps
+
+    def test_the_capture_gives_both_downs_above_the_bottom_exclusion(self) -> None:
+        self.assertEqual(runner.parse_back_downs(capture(self.CAPTURE)), ({1796503652041, 1796503652085}, set()))
+
+    def test_an_exclusion_that_starts_below_the_swipe_region_fails(self) -> None:
+        problem, taps = self.problem(self.logs([], []), capture(self.CAPTURE))
+        self.assertEqual(taps, ["input tap 2 1615", "input tap 2 1616"])
+        self.assertIn("counted 2 above its bottom exclusion and 0 in it", problem or "")
+
+    def test_an_exclusion_that_starts_at_the_swipe_region_passes(self) -> None:
+        self.assertIsNone(self.problem(self.logs([], []), self.logs([0], [1]))[0])
+
+    def test_an_exclusion_that_starts_above_the_swipe_region_fails(self) -> None:
+        problem, _ = self.problem(self.logs([], []), self.logs([], [0, 1]))
+        self.assertIn("counted 0 above its bottom exclusion and 2 in it", problem or "")
+
+    def test_downs_in_the_wrong_order_fail(self) -> None:
+        self.assertIsNotNone(self.problem(self.logs([], []), self.logs([1], [0]))[0])
+
+    def test_downs_logged_before_the_taps_do_not_count(self) -> None:
+        problem, _ = self.problem(self.logs([0], [1]), self.logs([0], [1]))
+        self.assertIn("counted 0 above its bottom exclusion and 0 in it", problem or "")
+
+    def test_a_dump_without_the_back_gesture_logs_fails_loudly(self) -> None:
+        with self.assertRaises(runner.Failure):
+            runner.parse_back_downs("SERVICE com.android.systemui/.SystemUIService\n")
 
 
 class RangeVectorTests(unittest.TestCase):
