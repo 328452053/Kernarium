@@ -97,8 +97,11 @@ void the_line_sums_live_and_retired_executors()
 	first.retired_v2 = 5;
 	first.v2_dispatches = 2;
 	first.arena_resets = 1;
+	first.a64_mode[2] = {.entries = 3, .steps = 2};
 	second.retired_v2 = 7;
 	second.retired_legacy = 11;
+	second.a64_mode[2] = {.entries = 4, .legacy = 11, .insert_refused = 1};
+	second.a64_mode[0] = {.entries = 1, .traps = 1};
 	arm64::register_jit_measurement(&first, true);
 	arm64::register_jit_measurement(&second, false);
 	auto text = line();
@@ -109,6 +112,9 @@ void the_line_sums_live_and_retired_executors()
 	require(has(text, " retired_legacy=11 "), "one executor's counter");
 	require(has(text, " v2_dispatches=2 "), "the other executor's counter");
 	require(has(text, " arena_resets=1 "), "a reset count");
+	require(has(text, " mode2_entries=7 mode2_legacy=11 mode2_insert_refused=1 mode2_steps=2 "),
+		"the ZA-only measurements");
+	require(has(text, " mode0_traps=1 "), "the trapped FP path");
 	/* An executor that has gone keeps its counts in the sum, and counts
 	 * nothing after it has. */
 	arm64::unregister_jit_measurement(&first);
@@ -129,6 +135,7 @@ void the_line_sums_live_and_retired_executors()
 			   std::to_string(base.created + 2) + " ").c_str()),
 		"the tag and the empty registry");
 	require(has(text, " retired_legacy=11 "), "both executors' counts");
+	require(has(text, " mode2_entries=7 "), "the retired ZA-only measurements");
 }
 
 void every_counter_is_named_in_the_line()

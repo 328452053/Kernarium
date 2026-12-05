@@ -122,7 +122,8 @@ std::uint64_t measured_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
 
 } // namespace
 
-[[nodiscard]] CompiledBlock *JitExecutor::Implementation::compile_v2_block(
+[[nodiscard]] JitExecutor::Implementation::V2Placement
+JitExecutor::Implementation::compile_v2_block(
     unsigned long generation, std::uint64_t changes, std::uint64_t key,
     std::uint64_t pc, std::span<const std::uint32_t> fetched) {
   /* A key with the tracked bit names the unit a dispatch runs while a
@@ -140,7 +141,7 @@ std::uint64_t measured_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
 #if UML_JIT_RUNTIME_DIAGNOSTICS
     ++cache_validation_diagnostics_.v2_handoffs_zero_length;
 #endif
-    return nullptr;
+    return {};
   }
   const bool tbi = (translation_key_mode(key) & translation_mode_tbi) != 0U;
   /* The executor's own builder: its bytes are not on this frame. */
@@ -168,7 +169,7 @@ std::uint64_t measured_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
 #if UML_JIT_RUNTIME_DIAGNOSTICS
     ++cache_validation_diagnostics_.v2_handoffs_refused;
 #endif
-    return nullptr;
+    return {};
   }
   auto &links = *v2_context_->links;
   /* The room for the unit's stubs' records is made before the unit is placed,
@@ -181,8 +182,7 @@ std::uint64_t measured_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
    * the unit recycles the cache, once: the tables go with the arena (the
    * cache's recycling is one operation, clear_cache() and the arena's reset)
    * and the unit is placed again from the top. What is still not placed after
-   * that is refused: an empty table and arena hold any unit the builder does,
-   * except in a run whose capacities a test has cut. */
+   * that is recovered by the caller in the single-instruction arena. */
   auto &sites = v2_context_->sites;
   v2::Installed installed;
   v2::UnitId id = v2::no_unit;
@@ -199,7 +199,7 @@ std::uint64_t measured_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
 #if UML_JIT_RUNTIME_DIAGNOSTICS
         ++cache_validation_diagnostics_.v2_handoffs_refused;
 #endif
-        return nullptr;
+        return {};
       }
       full = Full::records;
     } else {
@@ -211,7 +211,7 @@ std::uint64_t measured_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
 #if UML_JIT_RUNTIME_DIAGNOSTICS
         ++cache_validation_diagnostics_.v2_handoffs_refused;
 #endif
-        return nullptr;
+        return {};
       } else if (!v2::register_sites(sites, unit, installed.code, site_base)) {
         /* The table is not the one the unit was numbered from: its stubs
          * would name other units' records (it never is). */
@@ -220,30 +220,40 @@ std::uint64_t measured_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
 #endif
         clear_cache();
         arena_.reset();
-        return nullptr;
+        return {};
       } else {
-        id = links.patches.add_unit(
-            {.key = key,
-             .entry = installed.code,
-             .code_bytes =
-                 static_cast<std::uint32_t>(unit.words().size_bytes()),
-             .span_bytes = static_cast<std::uint16_t>(4U * length),
-             .dispatch_only =
-                 unit.restores_entry_state() || unit.tracking()});
+        v2::UnitInfo info{
+            .key = key,
+            .entry = installed.code,
+            .code_bytes =
+                static_cast<std::uint32_t>(unit.words().size_bytes()),
+            .span_bytes = static_cast<std::uint16_t>(4U * length),
+            .dispatch_only = unit.restores_entry_state() || unit.tracking(),
+        };
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+        if (v2_refuse_first_insert_) {
+          info.entry = nullptr;
+          v2_refuse_first_insert_ = false;
+        }
+#endif
+        id = links.patches.add_unit(info);
         /* A table that has no room for the unit it had room for (it never
          * is): the code that was placed goes with the recycle. */
-        if (id == v2::no_unit)
+        if (id == v2::no_unit) {
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+          ++cache_validation_diagnostics_.v2_unit_insert_refusals;
+#endif
+#if UML_JIT_MEASUREMENT
+          ++measurement_.a64_mode[sme_mode].insert_refused;
+#endif
           full = Full::units;
+        }
       }
     }
     if (full == Full::none)
       break;
-    if (recycled) {
-#if UML_JIT_RUNTIME_DIAGNOSTICS
-      ++cache_validation_diagnostics_.v2_handoffs_refused;
-#endif
-      return nullptr;
-    }
+    if (recycled)
+      return {.retry_single = true};
 #if UML_JIT_RUNTIME_DIAGNOSTICS
     if (full == Full::units)
       ++cache_validation_diagnostics_.v2_unit_pool_resets;
@@ -299,7 +309,7 @@ std::uint64_t measured_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
       unit.uses_fp_environment(), false);
   /* The block names its unit by the number the table gave it. */
   block.v2 = true;
-  return &block;
+  return {&block};
 }
 
 void JitExecutor::Implementation::v2_prepare_dispatch(
@@ -695,6 +705,7 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
 #endif
 #if UML_JIT_MEASUREMENT
   ++measurement_.v2_dispatches;
+  ++measurement_.a64_mode[cpu.svcr & svcr_mask].entries;
   /* The run before left at this PC with nothing to link, and the unit needs
    * more than that run set up: a unit it entered left at its entry. */
   {
@@ -823,6 +834,9 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
   count_dispatch();
   ++cache_validation_diagnostics_.v2_handoffs_tracked;
 #endif
+#if UML_JIT_MEASUREMENT
+  ++measurement_.a64_mode[cpu.svcr & svcr_mask].legacy;
+#endif
   /* The legacy variant of the unit's words, with no link record, as the
    * legacy backend runs it with a reservation held. */
   tracked_store_ranges_.fill({});
@@ -856,7 +870,8 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
   return event;
 }
 
-[[nodiscard]] CompiledBlock *JitExecutor::Implementation::v2_tracked_unit(
+[[nodiscard]] JitExecutor::Implementation::V2Placement
+JitExecutor::Implementation::v2_tracked_unit(
     CpuState &cpu, StaticGuestMemory &memory, unsigned long generation,
     std::uint64_t code_changes, std::uint64_t block_key) {
   const auto key = translation_key(
@@ -884,11 +899,13 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
           return true;
         });
     if (count == 0)
-      return nullptr;
-    unit = compile_v2_block(generation, code_changes, key, cpu.pc,
-                            std::span{instructions}.first(count));
+      return {};
+    const auto placement = compile_v2_block(
+        generation, code_changes, key, cpu.pc,
+        std::span{instructions}.first(count));
+    unit = placement.block;
     if (unit == nullptr)
-      return nullptr;
+      return placement;
   }
   /* The compile may have recycled the cache, and a unit is retired by a
    * change to guest code only while it is on its context's list. */
@@ -900,7 +917,7 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
     (void)links.patches.activate(static_cast<v2::UnitId>(unit->internal_entry),
                                  index, links.patches.context(index).epoch);
   }
-  return unit;
+  return {unit};
 }
 
 [[nodiscard]] JitFunction JitExecutor::Implementation::tracked_store_function_v2(
@@ -1093,6 +1110,7 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
   v2_prepare_entry(cpu, generation, code_changes, block_key, block);
   Event event{};
   bool tracked_unavailable = false;
+  bool retry_single = false;
   bool store_free_tracked = false;
 #if UML_JIT_MEASUREMENT
   bool held_store = false;
@@ -1116,10 +1134,14 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
 #endif
       /* The unit's tracked lowering, with its stores recorded and no link:
        * the dispatch's next unit is the dispatcher's. */
-      if (auto *unit = v2_tracked_unit(cpu, memory, generation, code_changes,
-                                       block_key)) {
-        event = enter_v2_unit(cpu, *unit, generation, code_changes, one_block,
+      const auto placement = v2_tracked_unit(cpu, memory, generation,
+                                             code_changes, block_key);
+      if (placement.block != nullptr) {
+        event = enter_v2_unit(cpu, *placement.block, generation, code_changes, one_block,
                               false, executed);
+      } else if (placement.retry_single) {
+        tracked_unavailable = true;
+        retry_single = true;
       } else if (const auto tracked = tracked_store_function_v2(block, memory);
                  tracked != nullptr) {
         /* The legacy backend's variant of the words, when v2 has no such
@@ -1154,15 +1176,20 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
       event = run_v2_deferred_exclusive(cpu, executed);
     return event;
   }
-  /* Nothing has run: the unit's first instruction runs as the legacy
-   * backend's own single translation, which republishes and tracks its
-   * stores as a tracked block does. */
-#if UML_JIT_RUNTIME_DIAGNOSTICS
-  ++cache_validation_diagnostics_.v2_handoffs_tracked_single;
-#endif
+  /* The publication has ended, so the single unit can start its own. */
   std::uint32_t instruction{};
   if (!fetch_instruction(memory, cpu.pc, instruction))
     return Event::memory_fault;
+  if (retry_single)
+    if (const auto single = run_v2_single(
+            cpu, instruction, translation_key_mode(block_key), false, executed))
+      return *single;
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+  ++cache_validation_diagnostics_.v2_handoffs_tracked_single;
+#endif
+#if UML_JIT_MEASUREMENT
+  ++measurement_.a64_mode[cpu.svcr & svcr_mask].legacy;
+#endif
   return run_single_instruction(cpu, instruction, executed);
 }
 

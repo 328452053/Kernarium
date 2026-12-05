@@ -487,12 +487,8 @@ using Form = std::optional<FpForm>;
 			       host.advanced_simd);
 	}
 	if ((w & 0xff20'fc00U) == 0x1e20'2000U) {
-		const unsigned type = (w >> 22) & 3U;
-		const bool compare_zero = (w & 8U) != 0U;
-		if (type == 2U || (w & 7U) != 0U ||
-		    (compare_zero && ((w >> 16) & 31U) != 0U))
-			return none();
-		return when(floating_type_ok(host, w));
+		return when(detail::valid_scalar_floating_compare(w) &&
+			    floating_type_ok(host, w));
 	}
 	if ((w & 0xff20'0c00U) == 0x1e20'0400U || (w & 0xff20'0c00U) == 0x1e20'0c00U ||
 	    (w & 0xff20'1fe0U) == 0x1e20'1000U || (w & 0xff3f'fc00U) == 0x1e20'4000U)
@@ -933,7 +929,7 @@ void lower_fp(UnitBuilder &unit, std::uint32_t word, const FpForm &form) noexcep
 			unit.store_guest(scratch0, rd);
 		return;
 	}
-	unit.emit(word);
+	unit.emit(detail::canonical_floating_compare(word));
 }
 
 } // namespace uml::cpu::arm64::jit::v2

@@ -196,7 +196,9 @@ void the_indexed_and_invalid_prefetch_forms_are_the_legacy_backends()
 		require(pair.legacy.event == Event::illegal_instruction);
 		require(pair.v2.event == Event::illegal_instruction);
 		require_registers_untouched(pair.v2.cpu, initial, 0);
-		require(pair.v2.v2_counts.guest_instructions == 0);
+		require(pair.v2.executed == 0 && pair.v2.cpu.pc == code_base);
+		require(pair.v2.v2_counts.guest_instructions == 1 &&
+			pair.v2.v2_counts.zero_length == 0);
 	}
 }
 
