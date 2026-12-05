@@ -3,6 +3,7 @@
 #include "cpu/engine_factory.hpp"
 #include "cpu/arm64/aarch32/guest_key.hpp"
 #include "cpu/arm64/engine_execution.hpp"
+#include "cpu/arm64/jit/v2/v2_runtime.hpp"
 #include "platform/apple/host_features.hpp"
 #include "memory/static_guest_memory.hpp"
 #include "mach_vm_region_test_support.hpp"
@@ -651,6 +652,19 @@ void test_c_bridge_preserves_fault_direction_and_retry()
 	}
 }
 
+void test_v2_site_table_allocation_failure_is_recoverable()
+{
+	uml::cpu::arm64::jit::v2::SiteTable table{4};
+	uml::testing::fail_next_allocation();
+	require(!table.reserve_more(1), "v2 site table accepted a failed allocation");
+	require(table.size() == 0 && !uml::testing::cancel_pending_allocation_failure());
+	require(table.reserve_more(4), "v2 site table could not retry allocation");
+	uml::cpu::arm64::jit::v2::MemSite record;
+	record.pc = 0x1c0'0000U;
+	table.add(record);
+	require(table.size() == 1);
+}
+
 void test_production_translated_exception_contract()
 {
 	using uml::emulator::tests::JitBacking;
@@ -664,7 +678,8 @@ void test_production_translated_exception_contract()
 	/* A short JIT target fits the executor's compilation storage, so the
 	 * injection stays pending through the system call. The long legacy
 	 * target outgrows its compile arena and meets the allocation failure,
-	 * as the gadget target does. */
+	 * as the gadget target does. The first v2 memory unit needs a site
+	 * table, and retries placement when its allocation fails. */
 	struct Case {
 		uml::cpu::EngineKind kind;
 		bool long_target;
@@ -675,7 +690,8 @@ void test_production_translated_exception_contract()
 		Case{uml::cpu::EngineKind::gadgets, false, Backend::legacy},
 		Case{uml::cpu::EngineKind::jit, false, Backend::legacy},
 		Case{uml::cpu::EngineKind::jit, true, Backend::legacy},
-		Case{uml::cpu::EngineKind::jit, false, Backend::v2}}) {
+		Case{uml::cpu::EngineKind::jit, false, Backend::v2},
+		Case{uml::cpu::EngineKind::jit, true, Backend::v2}}) {
 		const auto kind = test_case.kind;
 		const auto long_target = test_case.long_target;
 		if (!uml::cpu::cpu_engine_available(kind))
@@ -733,9 +749,22 @@ void test_production_translated_exception_contract()
 			++generation;
 			continue;
 		}
-		const auto failed = engine->run(request);
-		require(failed.reason == uml::cpu::ExitReason::fatal &&
-			failed.retired_instructions == 2 && cpu.pc == target,
+		const auto outcome = engine->run(request);
+		if (test_case.backend == Backend::v2) {
+			require(!uml::testing::cancel_pending_allocation_failure(),
+				"the long v2 memory target did not meet the allocation failure");
+			require(outcome.reason == uml::cpu::ExitReason::system_call &&
+				outcome.retired_instructions == 2U + target_instructions &&
+				cpu.pc == target + 4U * target_instructions &&
+				cpu.registers[0] == 0xf840'0020'f840'0020ULL,
+				"v2 site allocation retry lost guest progress");
+			require(!cpu.gadget_fp_active && native_fpcr() == caller_fpcr,
+				"v2 site allocation retry leaked the host FP environment");
+			++generation;
+			continue;
+		}
+		require(outcome.reason == uml::cpu::ExitReason::fatal &&
+			outcome.retired_instructions == 2 && cpu.pc == target,
 			"second-block allocation failure lost its retired prefix");
 		require(boundary.blocks == 1 &&
 			!uml::testing::cancel_pending_allocation_failure(),
@@ -1077,6 +1106,7 @@ int main()
 		test_factory_contract();
 		test_all_engines_scope_unsupported_instruction_to_guest();
 		test_all_engines_preserve_fault_direction_and_retry();
+		test_v2_site_table_allocation_failure_is_recoverable();
 		test_production_translated_exception_contract();
 		test_gadget_post_execution_failure_preserves_prefix_and_reuse();
 		/* C-bridge engines are retained by the routed test Context. Exercise
