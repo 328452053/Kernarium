@@ -206,5 +206,14 @@ Lveneer_\symbol:
 /* Only into the run part, behind the run heads, so no established gadget
  * moves. */
 #include "engine/same_base.inc"
+/* The tail every chain-limit exit of follow_block_link (engine/control.inc)
+ * shares, last in the run part so that no established gadget moves for it.
+ * The exit's own words restore the count and name the PC; this one reports
+ * a normal exit. */
+	.pushsection GADGET_SECTION_RUNS
+Lgadget_chain_limit_exit:
+	mov w0, wzr
+	b uml_arm64_gadget_leave
+	.popsection
 	afp_twin_table_end
 	gadget_bank_bounds end
