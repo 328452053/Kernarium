@@ -2,6 +2,7 @@
 #include "program_builder_decode.hpp"
 #include "gadget_selection.hpp"
 
+#include "../detail/floating_compare.hpp"
 #include "../detail/simd_floating_classes.hpp"
 #include "../detail/sme_decode.hpp"
 
@@ -133,8 +134,7 @@ DecodeResult decode_floating_simd(DecodeContext &context)
 	} else if ((instruction & 0xff20'fc00U) == 0x1e20'2000U) {
 		const auto type = (instruction >> 22) & 3U;
 		const bool zero = (instruction & 8U) != 0U;
-		if (type == 2U || (instruction & 7U) != 0U ||
-		    (zero && ((instruction >> 16) & 31U) != 0U))
+		if (!detail::valid_scalar_floating_compare(instruction))
 			return illegal_instruction(context);
 		emit(words, floating_compare_gadget(
 			type, (instruction & 16U) != 0U, zero));

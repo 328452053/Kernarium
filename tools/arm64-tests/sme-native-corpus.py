@@ -1536,6 +1536,16 @@ def carry(options: argparse.Namespace) -> int:
 
 
 def decode_drafts(group: str) -> list[Draft]:
+    if group == "compare-zero":
+        return [
+            Draft(group, f"{word:08x} {svcr_name(mode)}", (word,), svcr=mode,
+                  expect="legal", native=("sme", "fp16") if kind == 3 else ("sme",))
+            for mode in (0, SM, SM | ZA)
+            for kind in (0, 1, 3)
+            for signal in (0, 1)
+            for unused in (0, 13, 31)
+            for word in (0x1E20_23E8 | kind << 22 | signal << 4 | unused << 16,)
+        ]
     # ORR aliases can share a gadget with NOP when all three registers
     # coincide. Include non-alias and FP controls in the same mode.
     words = (0x4EBF1FFF, 0x4EA01C00, 0x0EBF1FFF, 0x4EA11C00,
@@ -1548,10 +1558,46 @@ def decode_drafts(group: str) -> list[Draft]:
     ]
 
 
+def compare_zero_history(records):
+    """Replay the original zero-compare allocation rows with nonzero Rm."""
+    for record in records:
+        if record.get("producer") != "arm64-simd-fcmp-allocation":
+            continue
+        for case in record["cases"]:
+            program = record["programs"][case["program"]]
+            word = int(program["words"][0][1], 16)
+            kind = word >> 22 & 3
+            if word & 0xFF20_FC0F != 0x1E20_2008 or kind == 2 or not (word >> 16 & 31):
+                continue
+            assert program == {"entry": 0, "words": [[0, f"{word:08x}"], [4, f"{SVC:08x}"]]}
+            start = case["initial"]
+            rn = word >> 5 & 31
+            key = f"v{rn}"
+            yield case, Draft(
+                "compare-zero", f"{word:08x} nonzero unused Rm", (word,),
+                expect="legal", native=("fp16",) if kind == 3 else (),
+                nzcv=int(start.get("nzcv", "0"), 16),
+                fpcr=int(start.get("fpcr", "0"), 16),
+                fpsr=int(start.get("fpsr", "0"), 16),
+                v={rn: bytes.fromhex(start[key])} if key in start else {},
+            )
+
+
 def decode_record(options: argparse.Namespace) -> int:
     group = options.decode
     drafts = decode_drafts(group)
-    cases = [draft.wire() for draft in drafts]
+    history_records = []
+    history = []
+    if group == "compare-zero":
+        if options.input is None:
+            raise SystemExit("compare-zero requires the corpus dump as INPUT")
+        _, lines = read_dump(options.input)
+        history_records = [json.loads(line) for line in lines
+                           if '"producer": "arm64-simd-fcmp-allocation"' in line]
+        history = list(compare_zero_history(history_records))
+        if not history:
+            raise SystemExit("the input has no zero-compare allocation cases")
+    cases = [draft.wire() for draft in drafts + [draft for _, draft in history]]
     request = write_request(cases, SVL)
     if options.request is not None:
         options.request.write_bytes(request)
@@ -1572,19 +1618,34 @@ def decode_record(options: argparse.Namespace) -> int:
               "profiles": ["4k"], "options": [], "svl": SVL,
               "programs": [], "cases": []}
     counts = {"cases": len(cases), "events": {}}
-    for index, (draft, case, result) in enumerate(zip(drafts, cases, results, strict=True)):
+    for index, (draft, case, result) in enumerate(zip(drafts, cases, results)):
         record["programs"].append({
             "entry": case.entry,
             "words": [[4 * i, f"{word:08x}"] for i, word in enumerate(case.words)],
         })
         record["cases"].append(record_case(draft, case, result, index))
         counts["events"][result.event] = counts["events"].get(result.event, 0) + 1
+    for (item, draft), case, result in zip(history, cases[len(drafts):],
+                                          results[len(drafts):], strict=True):
+        observed = record_case(draft, case, result, item["program"])
+        for key in ("event", "retired", "expected", "invalid_encoding", "native"):
+            item[key] = observed[key]
+        item["name"] = "FCMP/FCMPE ignores zero-compare Rm"
+        counts["events"][result.event] = counts["events"].get(result.event, 0) + 1
     header, lines = read_dump(options.input)
-    lines = [line for line in lines if is_blob(line) or json.loads(line).get("record") != name]
+    history_by_name = {item["record"]: item for item in history_records}
+    retained = []
+    for line in lines:
+        item = json.loads(line)
+        key = item.get("record")
+        if key == name:
+            continue
+        retained.append(json.dumps(history_by_name[key], sort_keys=True)
+                        if key in history_by_name else line)
     meta = header["meta"]["sme_native"]
     meta["sha256"] = script_hash()
     meta.setdefault("decode", {})[group] = native_meta(request, host, counts)
-    write_dump(options.output, header, lines, {}, [record])
+    write_dump(options.output, header, retained, {}, [record])
     print(f"recorded {len(cases)} native decode cases for {group}")
     return 0
 
@@ -1600,7 +1661,7 @@ def main() -> int:
                         "several must be identical")
     parser.add_argument("--carry", type=pathlib.Path,
                         help="copy the native records of this pack instead")
-    parser.add_argument("--decode", choices=("advsimd",),
+    parser.add_argument("--decode", choices=("advsimd", "compare-zero"),
                         help="generate a standalone native decode record")
     options = parser.parse_args()
     if options.decode is not None:

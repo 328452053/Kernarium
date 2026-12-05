@@ -182,10 +182,17 @@ def main() -> int:
         group = record["record"].split("/")[1]
         drafts = native.decode_drafts(group)
         wire = [draft.wire() for draft in drafts]
+        if group == "compare-zero":
+            allocation = builder.dump_records(corpus, ["arm64-simd-fcmp-allocation"])
+            history = list(native.compare_zero_history(allocation))
+            for case, draft in history:
+                if case["event"] != "system-call" or case["retired"] != 2:
+                    raise SystemExit(f"{draft.name}: stale compare-zero allocation")
+                wire.append(draft.wire())
         digest = hashlib.sha256(native.write_request(wire, native.SVL)).hexdigest()
         if receipts[group]["request_sha256"] != digest:
             raise SystemExit(f"{group}: native decode request changed")
-        for draft, request, case in zip(drafts, wire, record["cases"], strict=True):
+        for draft, request, case in zip(drafts, wire[:len(drafts)], record["cases"], strict=True):
             program = record["programs"][case["program"]]
             words = tuple(int(word, 16) for _, word in program["words"])
             expected = native.case_skeleton(draft, request, case["program"])

@@ -7,6 +7,13 @@
 
 namespace uml::cpu::arm64::detail {
 
+/* FCMP and FCMPE with #0.0 ignore the Rm field. */
+[[nodiscard]] constexpr bool valid_scalar_floating_compare(
+	std::uint32_t instruction) noexcept
+{
+	return ((instruction >> 22) & 3U) != 2U && (instruction & 7U) == 0U;
+}
+
 enum class SimdFloatingCompareOperation : std::uint8_t {
 	equal,
 	greater_equal,
