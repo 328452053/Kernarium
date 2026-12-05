@@ -12,6 +12,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <random>
 #include <thread>
@@ -25,6 +26,49 @@ namespace {
 constexpr std::size_t kib = std::size_t{1} << 10;
 constexpr std::size_t mib = std::size_t{1} << 20;
 constexpr std::size_t gib = std::size_t{1} << 30;
+
+void counter_ticks_have_the_same_epoch_at_every_host_frequency()
+{
+	using cache::detail::epoch_from_ticks;
+	using cache::detail::epoch_scale;
+	constexpr auto last_tick = std::numeric_limits<std::uint64_t>::max();
+	constexpr auto reference = epoch_scale(24'000'000);
+	static_assert(reference == (std::uint64_t{1} << 48));
+	static_assert(epoch_scale(0) == reference);
+	for (unsigned bit = 0; bit < 64; ++bit) {
+		const auto tick = std::uint64_t{1} << bit;
+		require(epoch_from_ticks(tick - 1, reference) == (tick - 1) >> 16);
+		require(epoch_from_ticks(tick, reference) == tick >> 16);
+		require(epoch_from_ticks(last_tick - tick, reference) ==
+			(last_tick - tick) >> 16);
+	}
+	require(epoch_from_ticks(last_tick, epoch_scale(0)) == last_tick >> 16);
+
+	for (const std::uint32_t frequency : {1'000'000'000U, 1'000'000'001U,
+		19'200'001U, 367U, std::numeric_limits<std::uint32_t>::max()}) {
+		const auto scale = epoch_scale(frequency);
+		const auto divisor = std::uint64_t{frequency} * 65'536;
+		/* Use rational boundaries, including fractional ticks per epoch. */
+		for (const auto epoch : {1U, 64U, 512U, 65'536U}) {
+			const auto first = (epoch * divisor + 23'999'999) / 24'000'000;
+			require(epoch_from_ticks(first - 1, scale) == epoch - 1);
+			require(epoch_from_ticks(first, scale) == epoch);
+		}
+		const auto expected = static_cast<std::uint64_t>(
+			(static_cast<unsigned __int128>(last_tick) * 24'000'000) /
+			divisor);
+		const auto actual = epoch_from_ticks(last_tick, scale);
+		require(actual >= expected && actual - expected <= 1);
+	}
+	for (const std::uint32_t frequency : {1U, 27U, 366U}) {
+		const auto scale = epoch_scale(frequency);
+		require(epoch_from_ticks(0, scale) == 0);
+		require(epoch_from_ticks(frequency, scale) == 366);
+		require(epoch_from_ticks(last_tick, scale) == static_cast<std::uint64_t>(
+			(static_cast<unsigned __int128>(last_tick) * 24'000'000) /
+			(std::uint64_t{frequency} * 65'536)));
+	}
+}
 
 /* A quarter of guest memory, at least 128 MiB, and at most an eighth of a
  * host's limit when it sets one. */
@@ -867,6 +911,7 @@ void concurrent_charges_add_up()
 int main()
 {
 	require(cache::budget() == cache::fallback_budget);
+	counter_ticks_have_the_same_epoch_at_every_host_frequency();
 	derived_budgets();
 	measured_workloads_stay_well_within_their_budget();
 	an_account_remembers_the_epochs_it_ran_in();
