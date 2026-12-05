@@ -1146,7 +1146,8 @@ void contending_vcpus_exclude_each_other(unsigned long generation)
 	std::barrier start{2};
 	std::atomic<bool> failed{false};
 	const auto worker = [&] {
-		Session session{Isa::a64, region};
+		const auto owned = std::make_unique<Session>(Isa::a64, region);
+		auto &session = *owned;
 		session.cpu().registers[7] = increments;
 		session.begin();
 		start.arrive_and_wait();
@@ -1448,7 +1449,8 @@ void a_write_in_an_exempt_pair_is_noticed(Isa isa, unsigned long generation,
 		turn.store(number + 1U, std::memory_order_release);
 	};
 	std::thread holder{[&] {
-		Session session{isa, region, holder_entry};
+		const auto owned = std::make_unique<Session>(isa, region, holder_entry);
+		auto &session = *owned;
 		/* The cut and the store-exclusive after it mark the site. */
 		if (learn) {
 			require(run_renewing(session, unbounded).reason ==
@@ -1485,7 +1487,8 @@ void a_write_in_an_exempt_pair_is_noticed(Isa isa, unsigned long generation,
 		session.end();
 	}};
 	std::thread writer{[&] {
-		Session session{isa, region, writer_entry};
+		const auto owned = std::make_unique<Session>(isa, region, writer_entry);
+		auto &session = *owned;
 		session.begin();
 		step(1, [&] {
 			(void)run_to_svc(session);
@@ -1697,7 +1700,9 @@ void a_cut_leaves_another_vcpus_reservation_tracked(unsigned long generation)
 	};
 	/* The holder: opens its reservation first, stores last. */
 	std::thread holder{[&] {
-		Session session{Isa::a64, region, holder_entry};
+		const auto owned =
+			std::make_unique<Session>(Isa::a64, region, holder_entry);
+		auto &session = *owned;
 		session.begin();
 		step(0, [&] {
 			(void)session.dispatch();
@@ -1714,7 +1719,8 @@ void a_cut_leaves_another_vcpus_reservation_tracked(unsigned long generation)
 	}};
 	/* The abandoner: its reservation is cut while the holder's stands. */
 	std::thread abandoner{[&] {
-		Session session{Isa::a64, region};
+		const auto owned = std::make_unique<Session>(Isa::a64, region);
+		auto &session = *owned;
 		session.begin();
 		step(1, [&] {
 			(void)session.dispatch();
@@ -1734,7 +1740,9 @@ void a_cut_leaves_another_vcpus_reservation_tracked(unsigned long generation)
 	}};
 	/* The writer: stores the value that is there already. */
 	std::thread writer{[&] {
-		Session session{Isa::a64, region, writer_entry};
+		const auto owned =
+			std::make_unique<Session>(Isa::a64, region, writer_entry);
+		auto &session = *owned;
 		session.begin();
 		step(3, [&] {
 			(void)run_to_svc(session);
@@ -2243,7 +2251,9 @@ void with_peer(Region &region, Peer peer, Body &&body)
 		}
 	};
 	std::thread vcpu{[&] {
-		Session session{Isa::a64, region, peer_entry};
+		const auto owned =
+			std::make_unique<Session>(Isa::a64, region, peer_entry);
+		auto &session = *owned;
 		/* Another word than the task's. */
 		session.cpu().registers[1] += 64U;
 		session.begin();
