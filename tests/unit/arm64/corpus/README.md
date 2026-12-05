@@ -23,6 +23,12 @@ lane options (including `--engine jit-v2` in diagnostics builds).
 [`docs/testing.md`](../../../../docs/testing.md#cpu-instruction-tests) lists
 the CTests gating the special records.
 
+`arm64-opcode-outcome-equivalence` steps witnesses from every allocation
+and decode partition through the three engines, with both TBI settings
+and every native SME mode. A v2 referral qualifies as an illegal disposition
+only if both reference engines return an illegal event with no architectural
+change or retirement.
+
 ## A case
 
 Each case runs a guest program at `0x4f000000` with initial architectural state

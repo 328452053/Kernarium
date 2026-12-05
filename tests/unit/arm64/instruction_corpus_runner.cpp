@@ -1321,6 +1321,7 @@ namespace reservation = ::uml::cpu::arm64::jit::semantic;
 
 struct Outcome final {
   Event event{Event::fatal};
+  ExitReason reason{ExitReason::fatal};
   arm64::CpuState cpu;
   std::size_t instructions{};
   MemoryFault fault{};
@@ -1428,7 +1429,7 @@ public:
 
   [[nodiscard]] Outcome
   run(Lane lane, const arm64::CpuState &initial, StaticGuestMemory &memory,
-      std::optional<std::uintptr_t> written_granule) {
+      std::optional<std::uintptr_t> written_granule, bool step = false) {
     const bool check_distant_monitor = step_past_pack_monitor(initial);
     const auto slot_before = written_granule ?
         reservation::reservation_version(*written_granule) : 0U;
@@ -1442,13 +1443,13 @@ public:
     outcome.cpu.defer_fp_load(saved.data(), initial.fpcr, initial.fpsr,
                               ~std::uint32_t{0});
     outcome.cpu.vectors = {};
-    auto result = run_engine(lane, outcome.cpu, memory, execution_limit);
+    auto result = run_engine(lane, outcome.cpu, memory, execution_limit, step);
     /* An engine may end a run before its budget so that the next starts with
      * a fresh one (the JIT does after the store-exclusive that learned a
      * site, jit_reservation_life.hpp), and the runtime enters again at once.
      * The guest sees nothing of it, so the case goes on, a bounded number of
      * times. */
-    for (unsigned entry = 1; entry < renewal_entries &&
+    for (unsigned entry = 1; !step && entry < renewal_entries &&
          result.reason == ::uml::cpu::ExitReason::instruction_budget &&
          result.retired_instructions < execution_limit; ++entry) {
       const auto retired = result.retired_instructions;
@@ -1476,6 +1477,7 @@ public:
     outcome.cpu.vectors = saved;
     outcome.cpu.fp_loaded = true;
     outcome.event = event_for(result.reason);
+    outcome.reason = result.reason;
     outcome.instructions = result.retired_instructions;
     outcome.fault = {result.fault.address, result.fault.access};
     outcome.syndrome = result.syndrome;
@@ -1485,7 +1487,7 @@ public:
 private:
   [[nodiscard]] ::uml::cpu::ExecutionResult
   run_engine(Lane lane, arm64::CpuState &cpu, StaticGuestMemory &memory,
-             std::size_t budget) {
+             std::size_t budget, bool step = false) {
     const auto sequences = darwin_uml_static_vm_sequences(generation);
     memory.prepare(generation, sequences.mapping_changes);
     ::uml::cpu::ExecutionRequest request{
@@ -1494,6 +1496,7 @@ private:
         .translated_memory = &memory,
         .generation = generation,
         .instruction_budget = budget,
+        .single_step = step,
     };
     if (lane == Lane::jit)
       return jit_->run(request);
@@ -2199,6 +2202,36 @@ public:
       throw std::runtime_error{"the gadget engine is unavailable"};
   }
 
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+  bool run_opcode_table(const char *path) {
+    std::ifstream input{path};
+    std::size_t allocations = 0, partitions = 0, count = 0;
+    if (!(input >> allocations >> partitions >> count) ||
+        allocations == 0 || partitions == 0 || count == 0 ||
+        count > 1'000'000U)
+      throw CorpusError{"invalid opcode table header"};
+    std::vector<std::uint32_t> words(count);
+    for (auto &word : words)
+      if (!(input >> std::hex >> word))
+        throw CorpusError{"truncated opcode table"};
+    if (input >> std::ws && !input.eof())
+      throw CorpusError{"trailing opcode table data"};
+    std::printf("A64 opcode table: %zu allocation rows, %zu partition rows, "
+                "%zu distinct words\n", allocations, partitions, count);
+    for (const auto profile : {std::uint16_t{0}, without_sme_option}) {
+      Engines engines(profile, host_, true, options_.force_legacy_v2);
+      if (!engines.jit_available())
+        throw CorpusError{"the opcode table needs both JIT backends"};
+      const auto modes = arm64::implements_sme(engines.host()) ? 4U : 1U;
+      for (unsigned mode = 0; mode < modes; ++mode)
+        for (bool tbi : {false, true})
+          if (!run_opcode_mode(words, engines, static_cast<std::uint8_t>(mode), tbi))
+            return false;
+    }
+    return true;
+  }
+#endif
+
   /* Returns false once the failure limit stops the run. */
   bool run(const std::vector<const Record *> &records) {
     std::optional<std::uint16_t> engine_options;
@@ -2220,6 +2253,126 @@ public:
   [[nodiscard]] const Counts &counts() const noexcept { return counts_; }
 
 private:
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+  bool run_opcode_mode(std::span<const std::uint32_t> words, Engines &engines,
+                       std::uint8_t mode, bool tbi) {
+    const ::uml::cpu::HostCapabilitiesScope capabilities{engines.host()};
+    const auto svl = engines.host().sme_svl_bytes;
+    constexpr auto data = code_base + 4U * page_size;
+    SharedBacking bytes{page_size};
+    GuestMapping mapping{data, bytes, page_size, PROT_READ | PROT_WRITE,
+                         false, true};
+    std::array<std::byte, page_size> original;
+    for (std::size_t i = 0; i < original.size(); ++i)
+      original[i] = fill_vector_byte(i / 16, i % 16);
+    auto initial = base_state(0U);
+    for (unsigned i = 0; i < initial.registers.size(); ++i)
+      initial.registers[i] = (i % 3U) != 0U ? data + 16U * i : 16U * i;
+    if (tbi)
+      initial.registers[1] |= 0xa500'0000'0000'0000ULL;
+    initial.sp = data + 1024U;
+    initial.nzcv = 0xa000'0000;
+    initial.tbi_enabled = tbi;
+    initial.svcr = mode;
+    auto initial_sme = svl == 0U ? std::vector<std::byte>{} : sme_base_image(svl);
+    streaming_view(initial, initial_sme, svl);
+    std::size_t native_units = 0, illegal_dispositions = 0;
+    for (const auto word : words) {
+      install(Program{0, word, {{0, word}}});
+      std::array<Outcome, 3> outcomes;
+      std::array<std::array<std::byte, page_size>, 3> images;
+      std::array<std::vector<std::byte>, 3> sme_images;
+      const auto before = engines.v2_counts();
+      for (const auto lane : {Lane::gadgets, Lane::jit, Lane::jit_v2}) {
+        const auto i = static_cast<std::size_t>(lane);
+        std::ranges::copy(original, bytes.view().begin());
+        auto cpu = initial;
+        arm64::SmeRegisterFile file;
+        if (svl != 0U) {
+          file = arm64::SmeRegisterFile{svl};
+          sme_images[i] = initial_sme;
+          cpu.bind_sme_registers(file);
+          cpu.defer_sme_load(sme_images[i].data(), mode, 0U);
+        }
+        auto &out = outcomes[i];
+        out = engines.run(lane, cpu, memory_, std::nullopt, true);
+        if (svl != 0U)
+          out.cpu.write_back_sme_state();
+        streaming_view(out.cpu, sme_images[i], svl);
+        /* A step may lose the native exclusive reservation at its
+         * boundary. The pack tests compare its guest-visible effect with
+         * whole load/store-exclusive programs and the reservation relation. */
+        out.cpu.clear_exclusive_monitor();
+        /* The counter reads sample different host cycles. Check their
+         * disposition and every field except the sampled destination. */
+        const auto system = word & 0xffff'ffe0U;
+        if (out.reason == ExitReason::single_step && (word & 31U) != 31U &&
+            (system == 0xd53b'e040U || system == 0xd53b'e0a0U))
+          out.cpu.registers[word & 31U] = initial.registers[word & 31U];
+        std::ranges::copy(bytes.view(), images[i].begin());
+      }
+      const auto &actual = outcomes[2];
+      const auto result = [&](const char *message) {
+        std::fprintf(stderr, "%08x SM=%u ZA=%u TBI=%u SME=%u: %s\n",
+                     word, mode & 1U, mode >> 1U, unsigned(tbi),
+                     unsigned(svl != 0U), message);
+        for (std::size_t i = 0; i < outcomes.size(); ++i) {
+          const auto name = lane_name(static_cast<Lane>(i));
+          std::fprintf(stderr, "  %.*s reason=%u pc=%s retired=%zu nzcv=%s\n",
+                       int(name.size()), name.data(), unsigned(outcomes[i].reason),
+                       hex(outcomes[i].cpu.pc).c_str(), outcomes[i].instructions,
+                       hex(outcomes[i].cpu.nzcv).c_str());
+        }
+        return false;
+      };
+      for (std::size_t i = 0; i < 2; ++i) {
+        const auto &ref = outcomes[i];
+        if (actual.reason != ref.reason || actual.instructions != ref.instructions ||
+            actual.fault.address != ref.fault.address ||
+            actual.fault.access != ref.fault.access || actual.syndrome != ref.syndrome)
+          return result("event, retirement, or fault differs");
+        if (const auto diff = first_architecture_difference(ref.cpu, actual.cpu))
+          return result(diff->c_str());
+        if (images[2] != images[i])
+          return result("memory differs");
+        if (svl != 0U)
+          if (const auto diff = first_sme_register_difference(
+                  svl, actual.cpu.svcr, sme_images[i], sme_images[2]))
+            return result(diff->c_str());
+      }
+      if ((actual.reason == ExitReason::system_call &&
+           (actual.instructions != 1U || actual.cpu.pc != code_base + 4U)) ||
+          (actual.reason == ExitReason::breakpoint &&
+           (actual.instructions != 1U || actual.cpu.pc != code_base)) ||
+          (actual.reason == ExitReason::illegal_instruction &&
+           (actual.instructions != 0U || actual.cpu.pc != code_base)))
+        return result("terminal PC or retirement violates the guest contract");
+      const auto seen = engines.v2_counts().since(before);
+      if (seen.single_units == 1U && !seen.unexplained_handoff()) {
+        ++native_units;
+      } else {
+        /* A v2 referral is admissible evidence for a prospective illegal
+         * exit only when both independent references produced that exit
+         * with the entire guest state intact. */
+        if (arm64::jit::v2::lowers(word, mode) ||
+            seen.single_units != 0U || seen.handed_step != 1U ||
+            actual.reason != ExitReason::illegal_instruction ||
+            first_architecture_difference(initial, actual.cpu) ||
+            images[2] != original ||
+            (svl != 0U && first_sme_register_difference(
+                              svl, mode, initial_sme, sme_images[2])))
+          return result("referral is not an independent illegal disposition");
+        ++illegal_dispositions;
+      }
+    }
+    std::printf("SM=%u ZA=%u TBI=%u SME=%u: %zu stepped v2 units, "
+                "%zu illegal dispositions, zero differences\n",
+                mode & 1U, mode >> 1U, unsigned(tbi), unsigned(svl != 0U),
+                native_units, illegal_dispositions);
+    return native_units != 0U;
+  }
+#endif
+
   [[nodiscard]] bool selected(const CorpusCase &test_case) const {
     if (!options_.ordinals.empty() &&
         std::ranges::find(options_.ordinals, test_case.ordinal_4k) ==
@@ -3451,6 +3604,26 @@ private:
 } // namespace
 
 int main(int argc, char **argv) {
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+  if (argc >= 3 && std::string_view{argv[1]} == "--opcode-table") {
+    try {
+      Options options;
+      options.force_legacy_v2 = argc == 4 &&
+          std::string_view{argv[3]} == "--force-legacy-v2";
+      if (argc != 3 && !options.force_legacy_v2)
+        throw CorpusError{"invalid opcode table arguments"};
+      const ::uml::testing::RuntimeTestRoute route;
+      if (!arm64::set_jit_cache_budget(std::size_t{2} * 64U * 1024U * 1024U, 2))
+        throw CorpusError{"cannot publish the opcode table's JIT budget"};
+      const Corpus corpus;
+      const auto runner = std::make_unique<Runner>(corpus, options);
+      return runner->run_opcode_table(argv[2]) ? 0 : 1;
+    } catch (const std::exception &error) {
+      std::fprintf(stderr, "A64 opcode table: %s\n", error.what());
+      return 2;
+    }
+  }
+#endif
   const auto options = parse_options(argc, argv);
   if (!options.has_value()) {
     usage();
