@@ -6,7 +6,7 @@
  * then states what the program must have done, so that a program that did
  * nothing in both would not pass.
  */
-#include "arm64_jit_v2_rows.hpp"
+#include "arm64_jit_gadget_reference.hpp"
 
 #include "cpu/arm64/jit/v2/v2_compiler.hpp"
 #include "cpu/arm64/jit/v2/v2_memory.hpp"
@@ -148,9 +148,8 @@ void every_addressing_mode_matches_the_legacy_backend()
 	require(result.v2.data != fresh.data());
 }
 
-/* An access that crosses a page runs through the semantic helper, which does
- * what the legacy backend does: both pages written, both read. */
-void an_access_across_a_page_end_is_the_legacy_backends()
+/* Cross-page scalar and pair accesses use both pages on the terminal path. */
+void cross_page_accesses_match_the_gadget_reference()
 {
 	const std::vector<std::uint32_t> words{
 		0xf9400025,  // ldr x5, [x1]
@@ -163,9 +162,9 @@ void an_access_across_a_page_end_is_the_legacy_backends()
 	};
 	auto cpu = initial_state();
 	cpu.registers[1] = data_base + page - 4;
-	const auto result = both(words, cpu);
-	require(result.v2.event == Event::system_call);
-	require(result.v2.executed == words.size());
+	const auto result = compare_with_gadgets(words, cpu);
+	require(result.event == Event::system_call);
+	require(result.executed == words.size());
 	/* Every access crosses: each leaves its unit through the helper, and the
 	 * run goes on in a unit of its own that begins after it, so that the
 	 * units overlap (7, 6, 5, 4, 3, 2 and 1 instructions, the SVC in each).
@@ -173,22 +172,22 @@ void an_access_across_a_page_end_is_the_legacy_backends()
 	 * third and the pair after it share one probe, whose span crosses: the
 	 * helper runs the first of them alone, and the pair is the first access
 	 * of the next unit. */
-	require(result.v2.v2_counts.refused == 0 &&
-		result.v2.v2_counts.units == 7 &&
-		result.v2.v2_counts.guest_instructions == 28);
+	require(result.v2_counts.refused == 0 &&
+		result.v2_counts.units == 7 &&
+		result.v2_counts.guest_instructions == 28);
 	/* The pair stored x3 at the page end less 12 and x4 across the page end,
 	 * after the crossing store of x3 there: the bytes are the pair's. */
 	std::uint64_t at_pair = 0;
 	std::uint64_t at_end = 0;
-	std::memcpy(&at_pair, result.v2.data.data() + page - 12, sizeof(at_pair));
-	std::memcpy(&at_end, result.v2.data.data() + page - 4, sizeof(at_end));
+	std::memcpy(&at_pair, result.data.data() + page - 12, sizeof(at_pair));
+	std::memcpy(&at_end, result.data.data() + page - 4, sizeof(at_end));
 	require(at_pair == cpu.registers[3] && at_end == cpu.registers[4]);
 	/* The loads before them saw the pattern across the end: x5 is the
 	 * pattern's eight bytes there. */
 	Machine fresh{next_generation++, words};
 	std::uint64_t pattern = 0;
 	std::memcpy(&pattern, fresh.data().data() + page - 4, sizeof(pattern));
-	require(result.v2.cpu.registers[5] == pattern);
+	require(result.cpu.registers[5] == pattern);
 }
 
 void a_store_to_an_unmapped_page_faults_with_the_instruction_not_retired()
@@ -507,10 +506,8 @@ void a_store_to_a_page_cached_for_reads_only_faults()
 	require(stored == cpu.registers[3]);
 }
 
-/* LD1 of four registers is not an integer access: the unit ends before it and
- * the legacy backend runs it. At SP = page + 4080, with the page cached by an
- * earlier access of the unit and the next unmapped, the 64 bytes leave the
- * page and the load faults at the unmapped page, nothing retired for it. */
+/* At SP = page + 4080, the earlier LDR caches the page. The 64-byte LD1
+ * reaches the next page and faults there without retiring. */
 void a_simd_structure_load_across_the_page_end_faults_on_the_second_page()
 {
 	const std::vector<std::uint32_t> words{
@@ -520,22 +517,21 @@ void a_simd_structure_load_across_the_page_end_faults_on_the_second_page()
 	};
 	auto cpu = initial_state();
 	cpu.sp = unmapped - 16;
-	const auto result = both(words, cpu);
-	require(result.v2.event == Event::memory_fault);
+	const auto result = compare_with_gadgets(words, cpu);
+	require(result.event == Event::memory_fault);
 	/* The ldr retired in the unit; the ld1 retired nothing. */
-	require(result.v2.executed == 1);
-	require(result.v2.cpu.pc == code_base + 4);
-	require(result.v2.fault_access == Access::read);
-	require(result.v2.fault_address == unmapped);
+	require(result.executed == 1);
+	require(result.cpu.pc == code_base + 4);
+	require(result.fault_access == Access::read);
+	require(result.fault_address == unmapped);
 	/* The three words are v2's, and the ld1 left through its terminal
 	 * exit. */
-	require_v2_ran(result.v2, 3);
-	require(result.v2.v2_counts.units == 1 &&
-		result.v2.v2_counts.terminals == 1);
+	require_v2_ran(result, 3);
+	require(result.v2_counts.units == 1 &&
+		result.v2_counts.terminals == 1);
 	/* The unit's ldr read the page: x5 is the data there. */
-	require(result.v2.cpu.registers[5] == result.v2.cpu.registers[5] &&
-		result.v2.cpu.registers[5] != cpu.registers[5]);
-	for (const auto &lane : result.v2.cpu.vectors)
+	require(result.cpu.registers[5] != cpu.registers[5]);
+	for (const auto &lane : result.cpu.vectors)
 		for (const auto byte : lane.bytes)
 			require(byte == std::byte{0});
 }
@@ -1502,7 +1498,7 @@ int main(int argc, char **argv)
 	ROW(every_addressing_mode_matches_the_legacy_backend);
 	ROW(comparison_flags_survive_both_paths_to_a_conditional_select);
 	ROW(grouped_memory_writes_advertise_each_store_index);
-	ROW(an_access_across_a_page_end_is_the_legacy_backends);
+	ROW(cross_page_accesses_match_the_gadget_reference);
 	ROW(a_store_to_an_unmapped_page_faults_with_the_instruction_not_retired);
 	ROW(a_full_arena_drops_its_stubs_and_the_next_units_refill);
 	ROW(a_load_into_its_own_base_keeps_the_loaded_value);

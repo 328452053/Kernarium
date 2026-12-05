@@ -9,7 +9,7 @@
  */
 #include "arm64_jit_sme_test_support.hpp"
 #include "arm64_jit_v2_exit_test_support.hpp"
-#include "arm64_jit_v2_rows.hpp"
+#include "arm64_jit_gadget_reference.hpp"
 
 #include "cpu/arm64/floating_controls.hpp"
 #include "cpu/arm64/jit/jit_compiler.hpp"
@@ -698,7 +698,8 @@ void vectors_and_the_fp_environment_survive_a_refill_and_a_terminal()
 	auto cpu = fp_state(1U << 24);
 	cpu.registers[7] = data_base + 0x40;
 	cpu.registers[8] = data_base + page - 4;
-	const auto runs = twice(words, cpu);
+	const auto runs = compare_cold_and_warm_with_gadgets(words, cpu);
+	require_same(runs.v2_cold, runs.v2_warm);
 	const auto &result = runs.v2_cold;
 	require(result.event == Event::system_call);
 	require(result.executed == words.size());
@@ -2127,12 +2128,8 @@ void a_recycled_cache_ends_the_window()
 	require(recycled_integer_units > 1);
 }
 
-/* What a helper, a fault and the end of the run read after the window: the
- * program, run on the legacy backend and on v2, leaves the same vectors and
- * the guest's FPSR with its saturation flag (a user of the environment sets
- * it; a unit entered with the flags the window carries commits it as a terminal
- * exit must). */
-void a_terminal_exit_in_the_window_leaves_the_state_the_legacy_backend_leaves()
+/* Check committed vector and FP status across a helper, a fault, and SVC. */
+void a_terminal_exit_in_the_window_preserves_architectural_state()
 {
 	/* The vectors of the guest: lanes that saturate. */
 	auto initial = fp_state(0);
@@ -2144,7 +2141,6 @@ void a_terminal_exit_in_the_window_leaves_the_state_the_legacy_backend_leaves()
 	}
 	initial.registers[6] = unmapped;
 	const std::uint32_t load = 0xf940'00c5U;  // ldr x5, [x6]
-	const auto prepare = [](Machine &) {};
 	for (const auto saturating : {sqadd_v0, fadd_d0}) {
 		for (const auto end : {load, svc}) {
 			std::vector<std::uint32_t> words{saturating, branch_next};
@@ -2152,9 +2148,9 @@ void a_terminal_exit_in_the_window_leaves_the_state_the_legacy_backend_leaves()
 				words.insert(words.end(), {add_x0_one, branch_next});
 			words.push_back(end);
 			words.push_back(svc);
-			const auto pair = both(words, initial, prepare);
+			const auto result = compare_with_gadgets(words, initial);
 			if (saturating == sqadd_v0)
-				require((pair.v2.cpu.fpsr & 0x0800'0000U) != 0);
+				require((result.cpu.fpsr & 0x0800'0000U) != 0);
 		}
 	}
 	/* A load across a page end goes to the helper and the run goes on. */
@@ -2165,9 +2161,9 @@ void a_terminal_exit_in_the_window_leaves_the_state_the_legacy_backend_leaves()
 		words.insert(words.end(), {add_x0_one, branch_next});
 		words.insert(words.end(), {load, branch_next});
 		words.insert(words.end(), {add_x0_one, branch_next, svc});
-		const auto pair = both(words, crossing, prepare);
-		require((pair.v2.cpu.fpsr & 0x0800'0000U) != 0);
-		require(pair.v2.v2_counts.terminals > 0);
+		const auto result = compare_with_gadgets(words, crossing);
+		require((result.cpu.fpsr & 0x0800'0000U) != 0);
+		require(result.v2_counts.terminals > 0);
 	}
 	/* The window's second pass: the loop chains its units, so that a fault
 	 * leaves the vectors that the chain computed. */
@@ -2183,8 +2179,8 @@ void a_terminal_exit_in_the_window_leaves_the_state_the_legacy_backend_leaves()
 			load,           // ldr x5, [x6]
 			svc,
 		};
-		const auto pair = both(words, loop, prepare);
-		require(pair.v2.event == Event::memory_fault);
+		const auto result = compare_with_gadgets(words, loop);
+		require(result.event == Event::memory_fault);
 	}
 }
 
@@ -2228,7 +2224,7 @@ int main(int argc, char **argv)
 	ROW(the_environment_that_is_installed_is_advertised_with_the_vectors);
 	ROW(the_window_ends_with_the_run_the_vcpu_and_the_cache);
 	ROW(a_recycled_cache_ends_the_window);
-	ROW(a_terminal_exit_in_the_window_leaves_the_state_the_legacy_backend_leaves);
+	ROW(a_terminal_exit_in_the_window_preserves_architectural_state);
 	if (rows_run == 0) {
 		std::fprintf(stderr, "no row matches \"%s\"\n", only_row);
 		return 1;

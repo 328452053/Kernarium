@@ -7,7 +7,7 @@
  * and ran the words, so that a program the legacy backend ran for both would
  * not pass.
  */
-#include "arm64_jit_v2_rows.hpp"
+#include "arm64_jit_gadget_reference.hpp"
 #include "arm64_ordered_encoding_test_support.hpp"
 
 #include "cpu/arm64/jit/v2/v2_compiler.hpp"
@@ -331,7 +331,7 @@ void a_misaligned_access_inside_a_block_is_done_by_the_helper()
 			const auto words = program_of(row, before, true);
 			const std::size_t retired_before = words.size() - 3U;
 			const auto cpu = state_of(row);
-			const auto runs = twice(words, cpu, false);
+			const auto runs = compare_cold_and_warm_with_gadgets(words, cpu);
 			const auto &result = runs.v2_cold;
 			if (!lse2)
 				continue;

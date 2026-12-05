@@ -11,9 +11,10 @@ namespace v2_rows {
  * engine with one StaticGuestMemory: the gadget executor prepares a memory
  * only when the address space or its mappings change, so a fresh one at a
  * later entry into the same address space fetches from none. */
-[[nodiscard]] inline uml::cpu::ExecutionResult run_gadget_reference(
+template <typename MachineType>
+[[nodiscard]] uml::cpu::ExecutionResult run_gadget_reference(
 	uml::cpu::CpuEngine &engine, StaticGuestMemory &memory,
-	const Machine &machine, arm64::CpuState &cpu)
+	const MachineType &machine, arm64::CpuState &cpu, bool single_step = false)
 {
 	uml::cpu::ExecutionRequest request{
 		.cpu = cpu,
@@ -21,8 +22,89 @@ namespace v2_rows {
 		.translated_memory = &memory,
 		.generation = machine.generation(),
 		.instruction_budget = std::size_t{1} << 24,
+		.single_step = single_step,
 	};
 	return engine.run(request);
+}
+
+[[nodiscard]] inline Event reference_event(uml::cpu::ExitReason reason)
+{
+	using enum uml::cpu::ExitReason;
+	switch (reason) {
+	case system_call: return Event::system_call;
+	case memory_fault: return Event::memory_fault;
+	case illegal_instruction: return Event::illegal_instruction;
+	case breakpoint: return Event::breakpoint;
+	case floating_point_trap: return Event::floating_point_trap;
+	case pc_alignment: return Event::pc_alignment;
+	case single_step: return Event::continued;
+	default:
+		require(false, "unexpected exit from the gadget reference");
+		return Event::fatal;
+	}
+}
+
+[[nodiscard]] inline Result gadget_result(uml::cpu::CpuEngine &engine,
+	StaticGuestMemory &memory, const Machine &machine, arm64::CpuState cpu)
+{
+	const auto exit = run_gadget_reference(engine, memory, machine, cpu);
+	return {
+		.event = reference_event(exit.reason),
+		.executed = exit.retired_instructions,
+		.fault_address = exit.fault.address,
+		.fault_access = uml::memory::translated_access(exit.fault.access),
+		.fault_alignment = exit.fault.alignment,
+		.cpu = cpu,
+		.syndrome = exit.syndrome,
+		.data = machine.data(),
+		.code = machine.code(),
+	};
+}
+
+template <typename Prepare>
+[[nodiscard]] Result compare_with_gadgets(const std::vector<std::uint32_t> &words,
+	arm64::CpuState cpu, Prepare prepare, std::size_t blocks = 64)
+{
+	Machine reference{next_generation++, words};
+	Machine candidate{next_generation++, words};
+	prepare(reference);
+	prepare(candidate);
+	auto gadgets = uml::cpu::make_cpu_engine(uml::cpu::EngineKind::gadgets);
+	StaticGuestMemory memory;
+	const auto expected = gadget_result(*gadgets, memory, reference, cpu);
+	auto executor = make_executor(JitBackend::v2);
+	const auto actual = run(executor, candidate, cpu, blocks);
+	require_same(expected, actual);
+	return actual;
+}
+
+[[nodiscard]] inline Result compare_with_gadgets(
+	const std::vector<std::uint32_t> &words, arm64::CpuState cpu)
+{
+	return compare_with_gadgets(words, cpu, [](Machine &) {});
+}
+
+struct GadgetComparedRuns final {
+	Result v2_cold;
+	Result v2_warm;
+};
+
+[[nodiscard]] inline GadgetComparedRuns compare_cold_and_warm_with_gadgets(
+	const std::vector<std::uint32_t> &words, const arm64::CpuState &initial)
+{
+	Machine reference{next_generation++, words};
+	Machine candidate{next_generation++, words};
+	auto gadgets = uml::cpu::make_cpu_engine(uml::cpu::EngineKind::gadgets);
+	auto executor = make_executor(JitBackend::v2);
+	StaticGuestMemory memory;
+	GadgetComparedRuns runs;
+	for (auto *actual : {&runs.v2_cold, &runs.v2_warm}) {
+		const auto expected = gadget_result(*gadgets, memory, reference, initial);
+		auto cpu = initial;
+		*actual = run(executor, candidate, cpu);
+		require_same(expected, *actual);
+	}
+	return runs;
 }
 
 } // namespace v2_rows
