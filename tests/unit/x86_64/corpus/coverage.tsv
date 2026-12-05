@@ -681,7 +681,7 @@ insertps:imm,xmm,xmm	0	2	0
 int3:	0	0	1
 int:imm	0	2	4
 iretqq:	0	1	4
-ja:mem	0	0	7
+ja:mem	0	0	8
 ja:rel	0	4	0
 jae:mem	0	0	1
 jae:rel	0	6	0
@@ -3272,7 +3272,7 @@ xorl:imm,mem	0	3	0
 xorl:imm,r32	321	2	3
 xorl:mem,r32	0	2	4
 xorl:r32,mem	0	3	2
-xorl:r32,r32	321	26	36
+xorl:r32,r32	321	26	37
 xorpd:mem,xmm	0	2	0
 xorpd:xmm,xmm	0	2	0
 xorps:mem,xmm	0	2	0
