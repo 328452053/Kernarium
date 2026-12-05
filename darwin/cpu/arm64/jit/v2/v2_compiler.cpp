@@ -1162,7 +1162,7 @@ void lower_unit(UnitBuilder &unit,
 				unit.fail();
 				return;
 			}
-			lower_mops(unit, words[index], index, sequence);
+			lower_mops(unit, words[index], index, sequence, streaming);
 			for (std::size_t member = 1; member < sequence; ++member)
 				unit.begin_instruction(
 					static_cast<std::uint32_t>(index + member));

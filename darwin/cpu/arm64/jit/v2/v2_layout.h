@@ -69,6 +69,20 @@
 #define UML_V2_STREAMING_MODE_SHIFT 8
 #define UML_V2_SITE_PC 0
 #define UML_V2_SITE_REFUND 8
+#define UML_V2_SITE_INSTRUCTION 12
+#define UML_V2_SITE_RESUME 16
+#define UML_V2_CTX_SITE_BEGIN 104
+#define UML_V2_CTX_SITE_NEXT 112
+
+/* The shared MOPS guard tells the terminal diagnostics why it declined. */
+#define UML_V2_MOPS_MODE 1
+#define UML_V2_MOPS_TAGGED 2
+#define UML_V2_MOPS_CROSSING 3
+#define UML_V2_MOPS_READ_MISS 4
+#define UML_V2_MOPS_WRITE_MISS 5
+#define UML_V2_MOPS_OVERSIZE 6
+#define UML_V2_MOPS_SITE_BIT 63
+#define UML_V2_MOPS_TLB_INDEX_BITS 14
 
 /* The register-save area of the refill bridge: x0-x17, then x30 and NZCV,
  * the guest's FPCR and FPSR and whether they were live in the host's

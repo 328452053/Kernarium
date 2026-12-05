@@ -153,6 +153,13 @@ namespace uml::cpu::arm64 {
   X(v2_refill_term_other)                                                      \
   X(v2_refill_site_records)                                                    \
   X(v2_terminals)                                                              \
+  X(v2_mops_resumed)                                                           \
+  X(v2_mops_declined_mode)                                                     \
+  X(v2_mops_declined_tagged)                                                   \
+  X(v2_mops_declined_crossing)                                                 \
+  X(v2_mops_declined_source_miss)                                              \
+  X(v2_mops_declined_destination_miss)                                         \
+  X(v2_mops_declined_transfer)                                                 \
   /* AArch32: the entries of the executor (each is one dispatch, which a      \
    * chain of linked blocks may run on), the guest instructions they retired,  \
    * the dispatches that began under a held reservation (they run the tracked  \
@@ -212,7 +219,8 @@ namespace uml::cpu::arm64 {
   /* The direct-link records the table held at each clear of the cache (their \
    * sum), against the table's capacity: how close the table came to recycling \
    * the cache before the arena did. */                                        \
-  X(link_records_at_clear)
+  X(link_records_at_clear)                                                    \
+  X(v2_mops_declined_oversize)
 
 /* The reporter reads live counters concurrently with execution. Each field
  * is sampled independently, and executor lifetime is guarded by the registry. */

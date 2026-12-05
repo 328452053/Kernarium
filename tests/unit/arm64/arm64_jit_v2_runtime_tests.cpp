@@ -17,6 +17,7 @@
 #include "cpu/arm64/jit/v2/v2_runtime.hpp"
 #include "cpu/arm64/jit/v2/v2_unit.hpp"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <csignal>
@@ -1023,7 +1024,8 @@ std::uintptr_t refill_host_page = 0;
 v2::RefillResult clobbering_refill(v2::RuntimeContext *context,
 				   uml::memory::Tlb *, std::uint64_t stub,
 				   std::uint64_t address,
-				   std::uint64_t guest_sp) noexcept
+				   std::uint64_t guest_sp,
+				   std::byte *, std::byte *, std::int64_t) noexcept
 {
 	const auto result = serve(context, stub, address, guest_sp);
 	asm volatile(
@@ -1091,7 +1093,8 @@ v2::RefillResult clobbering_refill(v2::RuntimeContext *context,
 v2::RefillResult plain_refill(v2::RuntimeContext *context,
 			      uml::memory::Tlb *, std::uint64_t stub,
 			      std::uint64_t address,
-			      std::uint64_t guest_sp) noexcept
+			      std::uint64_t guest_sp,
+				   std::byte *, std::byte *, std::int64_t) noexcept
 {
 	return serve(context, stub, address, guest_sp);
 }
@@ -1102,13 +1105,15 @@ bool streaming_refill_saw_host_mode;
 v2::RefillResult streaming_proof_refill(v2::RuntimeContext *context,
 				       uml::memory::Tlb *tlb,
 				       std::uint64_t stub, std::uint64_t address,
-				       std::uint64_t guest_sp) noexcept
+				       std::uint64_t guest_sp,
+				   std::byte *, std::byte *, std::int64_t) noexcept
 {
 	streaming_refill_saw_host_mode =
 		arm64::host_streaming_state_clear(uml::cpu::host_capabilities());
 	if (!streaming_refill_saw_host_mode)
 		return {0, reinterpret_cast<std::uint64_t>(context->sites.find(stub))};
-	const auto result = clobbering_refill(context, tlb, stub, address, guest_sp);
+	const auto result = clobbering_refill(context, tlb, stub, address, guest_sp,
+					      nullptr, nullptr, 0);
 	asm volatile("msr fpcr, %0" :: "r"(refill_seen.fpcr));
 	/* The ABI does not preserve FPSR across a C++ call. The terminal
 	 * path still has to return its caller's flags. */
@@ -1524,7 +1529,8 @@ void the_bridge_spills_the_vectors_only_for_a_unit_that_holds_them()
  * terminal exit of a site that no record numbers. */
 v2::RefillResult numbering_refill(v2::RuntimeContext *, uml::memory::Tlb *,
 				  std::uint64_t stub, std::uint64_t address,
-				  std::uint64_t guest_sp) noexcept
+				  std::uint64_t guest_sp,
+				   std::byte *, std::byte *, std::int64_t) noexcept
 {
 	static const v2::MemSite fatal{.helper = v2::Helper::fatal};
 	++refill_seen.calls;
@@ -1716,14 +1722,15 @@ std::size_t terminal_retired = 0;
 
 v2::RefillResult refusing_refill(v2::RuntimeContext *context,
 				 uml::memory::Tlb *, std::uint64_t stub,
-				 std::uint64_t, std::uint64_t) noexcept
+				 std::uint64_t, std::uint64_t,
+				   std::byte *, std::byte *, std::int64_t) noexcept
 {
 	return {0, reinterpret_cast<std::uint64_t>(context->sites.find(stub))};
 }
 
 std::uint64_t recording_terminal(CpuState *cpu, uml::memory::Tlb *,
 				 const v2::MemSite *site,
-				 v2::RuntimeContext *) noexcept
+				 v2::RuntimeContext *, v2::MopsAdmission) noexcept
 {
 	++terminal_seen.calls;
 	terminal_seen.pc = cpu->pc;
@@ -1894,7 +1901,7 @@ void a_site_of_the_first_slab_works_after_a_later_slab_is_filled()
  * which commits the status the hardware holds. */
 std::uint64_t materializing_terminal(CpuState *cpu, uml::memory::Tlb *,
 				     const v2::MemSite *,
-				     v2::RuntimeContext *) noexcept
+				     v2::RuntimeContext *, v2::MopsAdmission) noexcept
 {
 	arm64::restore_native_fp_environment(*cpu);
 	cpu->access_fp_state();
@@ -2280,7 +2287,7 @@ void a_one_instruction_unit_in_another_arena_refills_from_its_own_record()
 
 	const auto resumed = fixture.context.entries.refill(
 		&fixture.context, fixture.tlb.get(), v2::single_site_number,
-		guest_page + 16, 0);
+		guest_page + 16, 0, nullptr, nullptr, 0);
 	require(resumed.resume ==
 		reinterpret_cast<std::uint64_t>(single.base()) + site.resume);
 	require(resumed.resume >=
@@ -2291,14 +2298,14 @@ void a_one_instruction_unit_in_another_arena_refills_from_its_own_record()
 		reinterpret_cast<std::uint64_t>(host_page.data()) - guest_page);
 	/* The table's own number reaches the table's site, in its own arena. */
 	const auto table = fixture.context.entries.refill(
-		&fixture.context, fixture.tlb.get(), 0, guest_page, 0);
+		&fixture.context, fixture.tlb.get(), 0, guest_page, 0, nullptr, nullptr, 0);
 	require(table.resume ==
 		reinterpret_cast<std::uint64_t>(fixture.arena.base()) +
 			fixture.context.sites.find(0)->resume);
 	/* An access that crosses the page is the site's terminal exit. */
 	const auto missed = fixture.context.entries.refill(
 		&fixture.context, fixture.tlb.get(), v2::single_site_number,
-		guest_page + 4092, 0);
+		guest_page + 4092, 0, nullptr, nullptr, 0);
 	require(missed.resume == 0 &&
 		missed.value ==
 			reinterpret_cast<std::uint64_t>(&fixture.context.single_site));
@@ -2339,6 +2346,233 @@ void a_one_instruction_unit_in_another_arena_refills_from_its_own_record()
 	require(!v2::register_single_site(
 		fixture.context, unit,
 		reinterpret_cast<const void *>(std::uintptr_t{0x1000}), nullptr));
+}
+
+struct MopsRefillObservation final {
+	decltype(v2::ContextEntries::refill) original{};
+	std::uint64_t host_fpcr{};
+	std::uint64_t host_fpsr{};
+	v2::RefillResult result{};
+	unsigned calls{};
+};
+
+MopsRefillObservation mops_refill;
+
+v2::RefillResult observe_mops_refill(v2::RuntimeContext *context,
+	uml::memory::Tlb *tlb, std::uint64_t stub, std::uint64_t source,
+	std::uint64_t guest_sp, std::byte *frame, std::byte *saved,
+	std::int64_t budget) noexcept
+{
+	++mops_refill.calls;
+	asm volatile("mrs %0, fpcr" : "=r"(mops_refill.host_fpcr));
+	asm volatile("mrs %0, fpsr" : "=r"(mops_refill.host_fpsr));
+	mops_refill.result = mops_refill.original(
+		context, tlb, stub, source, guest_sp, frame, saved, budget);
+	return mops_refill.result;
+}
+
+struct MopsTerminalObservation final {
+	decltype(v2::ContextEntries::terminal) original{};
+	std::array<std::uint64_t, 31> registers{};
+	std::uint64_t pc{};
+	std::uint64_t sp{};
+	std::uint64_t fault_address{};
+	std::uint64_t host_fpcr{};
+	std::uint64_t host_fpsr{};
+	std::uint32_t guest_fpsr{};
+	v2::MopsAdmission reason{};
+	unsigned calls{};
+};
+
+MopsTerminalObservation mops_terminal;
+
+std::uint64_t observe_mops_terminal(CpuState *cpu, uml::memory::Tlb *tlb,
+	const v2::MemSite *site, v2::RuntimeContext *context,
+	v2::MopsAdmission reason) noexcept
+{
+	++mops_terminal.calls;
+	mops_terminal.registers = cpu->registers;
+	mops_terminal.pc = cpu->pc;
+	mops_terminal.sp = cpu->sp;
+	mops_terminal.fault_address = tlb->fault_address;
+	mops_terminal.guest_fpsr = cpu->fpsr;
+	asm volatile("mrs %0, fpcr" : "=r"(mops_terminal.host_fpcr));
+	asm volatile("mrs %0, fpsr" : "=r"(mops_terminal.host_fpsr));
+	mops_terminal.reason = reason;
+	return mops_terminal.original(cpu, tlb, site, context, reason);
+}
+
+/* The simulated AOT entry bypasses the charge even in a linked unit.
+ * A normal entry executes its trained successor only if it can pay. */
+void a_mops_bridge_restores_fp_and_respects_the_link_budget()
+{
+	constexpr std::uint64_t guest_page = 0x6000'0000'1000ULL;
+	constexpr std::uint64_t next_pc = unit_pc + 12;
+	constexpr auto prologue = 0x1900'0400U | (19U << 16) | (30U << 5) | 18U;
+	constexpr std::array words{prologue, prologue | (1U << 22),
+				   prologue | (2U << 22)};
+	Fixture fixture;
+	alignas(4096) std::array<std::byte, 4096> data{};
+	const auto key = guest_page >> DARWIN_UML_GUEST_PAGE_SHIFT;
+	auto &entry = fixture.tlb->entries[key & (uml::memory::tlb_entry_count - 1)];
+	const auto delta = reinterpret_cast<std::uintptr_t>(data.data()) - guest_page;
+	entry = {key, delta, key, delta};
+	UnitBuilder source{unit_pc, words.size()};
+	v2::lower_unit(source, words);
+	const auto sites = patch_sites(source.words());
+	require(sites.size() == 1);
+	const auto linked = install_unit(fixture, source);
+	record_sites(fixture.context, source, linked.code);
+	UnitBuilder successor{next_pc, 3};
+	successor.emit(mrs_fpcr(4));
+	successor.emit(mrs_fpsr(5));
+	successor.exit(ExitKind::system_call, 2);
+	successor.finish();
+	const auto target = install_unit(fixture, successor);
+	link_site(fixture, linked, sites[0], target);
+	mops_refill.original = fixture.context.entries.refill;
+	fixture.context.entries.refill = &observe_mops_refill;
+	mops_terminal.original = fixture.context.entries.terminal;
+	fixture.context.entries.terminal = &observe_mops_terminal;
+	mops_terminal.calls = 0;
+	mops_refill.calls = 0;
+	auto initial = distinct_state();
+	initial.pc = unit_pc;
+	initial.registers[18] = guest_page + 32;
+	initial.registers[19] = guest_page;
+	initial.registers[30] = 16;
+	initial.nzcv = 0x9000'0000U;
+
+	for (const auto budget : {3, 6}) {
+		data.fill(std::byte{0x5a});
+		std::fill(data.begin() + 32, data.begin() + 48, std::byte{0});
+		auto cpu = initial;
+		const auto outcome = fixture.run(linked.code, cpu, budget);
+		require(mops_refill.result.resume ==
+			reinterpret_cast<std::uint64_t>(fixture.arena.base()) +
+			fixture.context.sites.find(0)->resume);
+		require(outcome.retired == static_cast<std::size_t>(budget));
+		require(outcome.event == (budget == 3 ? Event::continued : Event::system_call));
+		require(cpu.pc == (budget == 3 ? next_pc : next_pc + 12));
+		require(cpu.registers[18] == guest_page + 48 && cpu.registers[30] == 0);
+		require(cpu.registers[19] == guest_page + 16 && cpu.nzcv == 0x2000'0000U);
+		require(std::equal(data.begin(), data.begin() + 16, data.begin() + 32));
+	}
+
+	auto cpu = initial;
+	const auto step = unpack(v2::enter(
+		cpu, *fixture.tlb, fixture.context, linked.code, words.size(), true));
+	require(step.event == Event::continued && step.retired == words.size());
+	require(cpu.pc == next_pc && cpu.registers[30] == 0);
+	require(mops_terminal.calls == 1 && mops_refill.calls == 2);
+	require(mops_terminal.reason == v2::MopsAdmission::mode);
+	require(mops_terminal.registers == initial.registers && mops_terminal.sp == initial.sp);
+
+	/* An integer unit can inherit a live guest environment. The observer
+	 * sees the host pair and the linked unit reads the restored guest pair. */
+	cpu = initial;
+	cpu.gadget_fp_active = true;
+	cpu.gadget_host_fpcr = bridge_host_fpcr;
+	cpu.gadget_host_fpsr = 0x10;
+	std::uint64_t final_fpcr{}, final_fpsr{};
+	const auto outcome = run_under_environment(
+		fixture, linked.code, cpu, bridge_guest_fpcr, bridge_guest_fpsr,
+		final_fpcr, final_fpsr);
+	require(outcome.event == Event::system_call && outcome.retired == 6);
+	require(mops_refill.host_fpcr == bridge_host_fpcr && mops_refill.host_fpsr == 0x10);
+	require(cpu.registers[4] == bridge_guest_fpcr && cpu.registers[5] == bridge_guest_fpsr);
+
+	/* Each permission miss reaches P with the original state and leaves
+	 * the fault record alone until the terminal helper resolves it. */
+	for (const bool write : {true, false}) {
+		entry = {key, delta, key, delta};
+		(write ? entry.write_page : entry.read_page) = uml::memory::tlb_empty_key;
+		fixture.tlb->fault_address = 0;
+		mops_terminal.calls = 0;
+		cpu = initial;
+		const auto fault = fixture.run(linked.code, cpu);
+		require(fault.event == Event::memory_fault && fault.retired == 2);
+		require(mops_terminal.calls == 1 && mops_refill.calls == 3);
+		require(mops_terminal.reason == (write ? v2::MopsAdmission::destination_miss
+						       : v2::MopsAdmission::source_miss));
+		require(mops_terminal.pc == unit_pc && mops_terminal.fault_address == 0);
+		require(mops_terminal.registers == initial.registers && mops_terminal.sp == initial.sp);
+		require(cpu.pc == unit_pc + 8);
+		require(cpu.registers == initial.registers && cpu.nzcv == 0x2000'0000U);
+		require(fixture.tlb->fault_address == guest_page + (write ? 32U : 0U));
+	}
+	/* Every operand-only refusal enters that same terminal helper before
+	 * the refill, including a crossing of either operand. */
+	struct Row final {
+		unsigned operand;
+		std::uint64_t value;
+		v2::MopsAdmission reason;
+		unsigned source_offset{};
+	};
+	for (const auto row : {
+		Row{30, 8192, v2::MopsAdmission::oversize, 16},
+		Row{30, 4097, v2::MopsAdmission::oversize},
+		Row{30, 8193, v2::MopsAdmission::oversize},
+		Row{18, guest_page + 4090, v2::MopsAdmission::crossing},
+		Row{19, guest_page + 4090, v2::MopsAdmission::crossing},
+		Row{18, guest_page | 0xab00'0000'0000'0000ULL, v2::MopsAdmission::tagged},
+		Row{19, guest_page | 0xab00'0000'0000'0000ULL, v2::MopsAdmission::tagged},
+	}) {
+		entry = {key, delta, key, delta};
+		fixture.tlb->fault_address = 0;
+		mops_terminal.calls = 0;
+		cpu = initial;
+		cpu.registers[row.operand] = row.value;
+		cpu.registers[19] += row.source_offset;
+		const auto expected = cpu.registers;
+		if (row.operand == 30) {
+			cpu.gadget_fp_active = true;
+			cpu.gadget_host_fpcr = bridge_host_fpcr;
+			cpu.gadget_host_fpsr = 0x10;
+			(void)run_under_environment(
+				fixture, linked.code, cpu, bridge_guest_fpcr,
+				bridge_guest_fpsr, final_fpcr, final_fpsr);
+			require(mops_terminal.host_fpcr == bridge_host_fpcr);
+			require(mops_terminal.host_fpsr == 0x10);
+			require(mops_terminal.guest_fpsr == bridge_guest_fpsr);
+		} else {
+			(void)fixture.run(linked.code, cpu);
+		}
+		const bool declined = mops_terminal.calls == 1 && mops_refill.calls == 3 &&
+			mops_terminal.reason == row.reason && mops_terminal.pc == unit_pc;
+		if (!declined)
+			std::fprintf(stderr, "MOPS x%u=%llu did not decline with reason %u\n",
+				     row.operand, static_cast<unsigned long long>(row.value),
+				     static_cast<unsigned>(row.reason));
+		require(declined);
+		require(mops_terminal.registers == expected && mops_terminal.sp == initial.sp);
+		require(mops_terminal.fault_address == 0);
+	}
+
+	/* Distinct guest pages can name overlapping host bytes. The shared
+	 * forward copy retains its sequential 64-byte block behavior. */
+	const auto alias_page = guest_page + 4096;
+	const auto alias_key = alias_page >> DARWIN_UML_GUEST_PAGE_SHIFT;
+	auto &alias = fixture.tlb->entries[alias_key & (uml::memory::tlb_entry_count - 1)];
+	alias.read_page = alias_key;
+	alias.read_data_minus_address =
+		reinterpret_cast<std::uintptr_t>(data.data()) - alias_page;
+	entry = {key, delta, key, delta};
+	for (unsigned i = 0; i < data.size(); ++i)
+		data[i] = static_cast<std::byte>(i);
+	auto expected = data;
+	std::memmove(expected.data() + 1, expected.data(), 64);
+	std::memmove(expected.data() + 65, expected.data() + 64, 10);
+	cpu = initial;
+	cpu.registers[18] = guest_page + 1;
+	cpu.registers[19] = alias_page;
+	cpu.registers[30] = 74;
+	mops_terminal.calls = 0;
+	const auto alias_result = fixture.run(linked.code, cpu, 3);
+	require(alias_result.event == Event::continued && alias_result.retired == 3);
+	require(mops_terminal.calls == 0 && mops_refill.calls == 4);
+	require(data == expected);
+
 }
 
 /* An exclusive run resolves its write and its read translation before it
@@ -2488,6 +2722,7 @@ int main(int argc, char **argv)
 	ROW(top_byte_ignore_probes_the_untagged_address);
 	ROW(a_misaligned_sp_leaves_through_the_check_when_the_page_is_cached);
 	ROW(a_step_through_a_memory_unit_retires_what_it_runs);
+	ROW(a_mops_bridge_restores_fp_and_respects_the_link_budget);
 	ROW(an_exclusive_run_whose_tlb_halves_differ_leaves_by_its_mismatch_exit);
 	ROW(a_one_instruction_unit_in_another_arena_refills_from_its_own_record);
 	if (rows_run == 0) {
