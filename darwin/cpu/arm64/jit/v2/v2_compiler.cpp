@@ -952,6 +952,12 @@ void lower_conditional(UnitBuilder &unit, std::uint32_t word,
 	       ((word & 0x4000U) != 0U && detail::sm0_spill_word(word));
 }
 
+[[nodiscard]] constexpr bool has_catch_all_illegal(std::uint8_t sme_mode) noexcept
+{
+	return sme_mode == 0U || sme_mode == svcr_sm ||
+	       sme_mode == svcr_za || sme_mode == svcr_mask;
+}
+
 } // namespace
 
 bool lowers(std::uint32_t word, std::uint8_t sme_mode) noexcept
@@ -982,8 +988,13 @@ std::size_t unit_length(std::span<const std::uint32_t> words,
 	std::size_t conditionals = 0;
 	while (length < words.size() && length < maximum_unit_instructions) {
 		const auto decoded = decode(words[length], sme_mode);
-		if (!decoded)
+		if (!decoded) {
+			/* Leave an already lowered prefix intact. A decline at the
+			 * entry PC is a terminal unit of its own in the proven modes. */
+			if (length == 0 && has_catch_all_illegal(sme_mode))
+				return 1;
 			break;
+		}
 		if (decoded->kind == Kind::mops_end) {
 			/* A prologue and its main stage and epilogue are one helper
 			 * call, which a unit never splits: a prologue whose words the
@@ -1046,6 +1057,11 @@ void lower_unit(UnitBuilder &unit,
 			unit.forget_sp();
 		const auto decoded = decode(words[index], sme_mode);
 		if (!decoded || ended) {
+			if (!ended && words.size() == 1 && has_catch_all_illegal(sme_mode)) {
+				unit.exit(ExitKind::illegal, index);
+				ended = true;
+				break;
+			}
 			unit.fail();
 			return;
 		}

@@ -154,9 +154,10 @@ never reach it, and neither does a guest in an SME mode.
 
 An executor compiles A64 into the units of `v2/` where it can, which is the
 default; `DARWIN_UML_A64_JIT_BACKEND=legacy` is a diagnostics switch that makes
-it use the legacy backend alone, and any word but `v2` does the same. Every word
-v2 does not lower runs on the legacy backend, which compiles a block from the
-PC that v2 hands over. AArch32 uses its own compiler. An executor
+it use the legacy backend alone, and any word but `v2` does the same. In
+each A64 SVCR mode, an encoding v2 does not lower exits as an illegal
+instruction from its own unit with zero retirement. AArch32 uses its own
+compiler. An executor
 uses tiered v2 funding down to the minimum admitted budget. The smallest
 tier keeps its legacy blocks dispatch-only and uses transient compilation
 storage. The tier keeps the legacy cache set count wherever the smallest

@@ -23,12 +23,11 @@ namespace uml::cpu::arm64::jit::v2 {
  * and the interrupt masks among them). A unit is a
  * superblock: it goes on past a conditional branch, up to the sixth, and
  * ends after an unconditional branch, after MSR FPCR, or at
- * maximum_unit_instructions, and it leaves through the dispatcher. Every
- * other word, and every word whose encoding is reserved or unimplemented, is
- * not lowered: a unit ends before it and the dispatcher gives the PC of that
- * word to the legacy backend. A predicate here is strict, so that a word v2
- * accepts is one the host runs as the guest's own instruction, with its
- * registers substituted. SVC, BRK, CRC32, IC IVAU, the NZCV moves, the
+ * maximum_unit_instructions, and it leaves through the dispatcher. A unit
+ * ends before a word whose encoding has no lowering. The next unit can
+ * report an illegal instruction for that word. The lowering predicate
+ * describes the decoder before applying this catch-all. SVC, BRK, CRC32,
+ * IC IVAU, the NZCV moves, the
  * data-cache cleans, the flag-manipulation words of FEAT_FlagM and FlagM2
  * (where the host has them), FEAT_CSSC (the host's own, or v2_cssc.hpp's
  * sequences without it), FEAT_MOPS (v2_mops.hpp), CLREX and UDF are lowered
@@ -48,9 +47,9 @@ namespace uml::cpu::arm64::jit::v2 {
  * the first other branch (or MSR FPCR) and before the first word that is not
  * lowered. A load-exclusive that follows other words begins the unit after
  * them, where a run of it is found; one that begins a unit is the unit of its
- * run, or a unit of its own. Zero when the first word is not lowered. A
- * tracked unit (`tracked`) fuses the runs that decode_exclusive_run() accepts
- * for one. */
+ * run, or a unit of its own. An unlowered first word has length one in the
+ * catch-all modes and length zero otherwise. A tracked unit (`tracked`)
+ * fuses the runs that decode_exclusive_run() accepts for one. */
 [[nodiscard]] std::size_t unit_length(std::span<const std::uint32_t> words,
 				      bool tracked = false,
 				      std::uint8_t sme_mode = 0) noexcept;

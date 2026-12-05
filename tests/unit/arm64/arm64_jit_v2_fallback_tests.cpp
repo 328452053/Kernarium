@@ -1,17 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/*
- * What the default JIT backend (v2) leaves to the legacy backend, and that
- * leaving it never turns a valid instruction into an illegal one. Every class
- * of word v2 does not lower is run first in a program, on a v2 executor and on
- * a legacy one: the two must leave the same registers, memory, event and
- * retired count, v2 must have compiled no unit and handed the word over, and
- * the event is an illegal instruction exactly for the words the table calls
- * undefined. The guest in an SME mode, which v2 never enters, is run the same
- * way. The other hand-offs (a single step, an enabled floating-point trap, a
- * store while a reservation is held, a unit the arena or the site table
- * refuses) have their rows in arm64-jit-v2_executor, _memory, _fp, _ordered
- * and _system; the AArch32 rows run on the default configuration.
- */
+/* Compare the catch-all A64 exits and their retirement with the legacy
+ * reference. Also exercise the default backend and ZA-only execution. */
 #include "arm64_jit_v2_rows.hpp"
 
 #include "arm64_jit_sme_test_support.hpp"
@@ -38,7 +27,7 @@ constexpr const char *variable = "DARWIN_UML_A64_JIT_BACKEND";
  * legacy backend all the same). */
 enum class Guest : std::uint8_t { valid, undefined, by_host };
 
-/* A word of a class v2 leaves to the legacy backend. */
+/* A word in a class with potentially undefined encodings. */
 struct ClassWord final {
 	std::uint32_t word;
 	const char *what;
@@ -152,7 +141,7 @@ const std::vector<ClassWord> &classes()
 	return JitExecutor{JitExecutorOptions{}, JitExecutorDiagnosticsOptions{}};
 }
 
-void every_word_v2_does_not_lower_runs_on_the_legacy_backend()
+void an_undefined_word_enters_an_illegal_v2_unit()
 {
 	std::size_t wrong = 0;
 	for (const auto &entry : classes()) {
@@ -173,27 +162,10 @@ void every_word_v2_does_not_lower_runs_on_the_legacy_backend()
 		}
 		if (!left_over)
 			continue;
-		/* The word is the first of its program: v2 handed its PC over. The
-		 * legacy block it started may end at the word (a system word
-		 * does), after which v2 takes the next dispatch, so that the add
-		 * and the system call after the word are the most v2 compiles. */
-		if (pair.v2.v2_counts.zero_length == 0 ||
-		    pair.v2.v2_counts.guest_instructions > 2)
-			std::fprintf(stderr,
-				     "%s: v2 ran %llu in %llu units, %llu dispatches, "
-				     "hand-offs %llu, executed %zu\n",
-				     entry.what,
-				     static_cast<unsigned long long>(
-					     pair.v2.v2_counts.guest_instructions),
-				     static_cast<unsigned long long>(
-					     pair.v2.v2_counts.units),
-				     static_cast<unsigned long long>(
-					     pair.v2.v2_counts.dispatches),
-				     static_cast<unsigned long long>(
-					     pair.v2.v2_counts.zero_length),
-				     pair.v2.executed);
-		require(pair.v2.v2_counts.zero_length >= 1);
-		require(pair.v2.v2_counts.guest_instructions <= 2);
+		require(illegal && pair.v2.event == Event::illegal_instruction);
+		require(pair.v2.executed == 0 && pair.v2.cpu.pc == code_base);
+		require(pair.v2.v2_counts.zero_length == 0);
+		require(pair.v2.v2_counts.units == 1 && pair.v2.v2_counts.dispatches == 1);
 	}
 	require(wrong == 0);
 }
@@ -218,27 +190,8 @@ void the_default_executor_leaves_what_the_legacy_backend_leaves()
 		require_same(reference.legacy, result);
 		if (v2::lowers(entry.word))
 			continue;
-		require(result.v2_counts.zero_length >= 1);
-		require(result.v2_counts.guest_instructions <= 2);
-	}
-}
-
-/* A word v2 lowers, then one it does not, then a lowered one again: the unit
- * ends before the word, the legacy backend runs it, and v2 takes the next
- * dispatch. */
-void a_class_word_in_the_middle_of_a_program_leaves_one_legacy_dispatch()
-{
-	for (const auto &entry : classes()) {
-		if (entry.guest != Guest::valid)
-			continue;
-		const std::vector<std::uint32_t> words{add_x0_one, entry.word,
-						       add_x0_one, svc};
-		const auto pair = both(words, class_state());
-		require(pair.legacy.event == pair.v2.event);
-		/* The first unit is the add: v2 ran it, whatever the word does next. */
-		require(pair.v2.v2_counts.units >= 1);
-		require(pair.v2.v2_counts.guest_instructions >= 1);
-		require(pair.v2.v2_counts.zero_length >= 1);
+		require(result.event == Event::illegal_instruction && result.executed == 0);
+		require(result.v2_counts.zero_length == 0 && result.v2_counts.units == 1);
 	}
 }
 
@@ -310,9 +263,8 @@ int main(int argc, char **argv)
 	require(arm64::set_jit_cache_budget(256U * 1024U * 1024U, 2));
 	require(jit_available() == 1);
 	std::signal(SIGABRT, &report_row);
-	ROW(every_word_v2_does_not_lower_runs_on_the_legacy_backend);
+	ROW(an_undefined_word_enters_an_illegal_v2_unit);
 	ROW(the_default_executor_leaves_what_the_legacy_backend_leaves);
-	ROW(a_class_word_in_the_middle_of_a_program_leaves_one_legacy_dispatch);
 	ROW(za_only_executes_cached_and_stepped_units);
 	if (rows_run == 0) {
 		std::fprintf(stderr, "no row matches \"%s\"\n", only_row);

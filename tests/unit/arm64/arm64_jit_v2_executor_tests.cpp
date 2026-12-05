@@ -91,9 +91,8 @@ private:
 	JitMapping mapping_;
 };
 
-/* A unit runs the words it lowers and leaves at the first it does not, where
- * the legacy backend compiles the rest of the run. */
-void a_word_v2_does_not_lower_is_handed_to_the_legacy_backend()
+/* The catch-all reports the illegal PC after a successful prefix. */
+void an_unlowered_word_exits_in_its_own_unit()
 {
 	Program program{7101, 0xa0'0000,
 			{add_x0_one, 0x9100'0800U, unlowered, svc}};
@@ -112,25 +111,24 @@ void a_word_v2_does_not_lower_is_handed_to_the_legacy_backend()
 	require(diagnostics.v2_guest_instructions == 2);
 	require(diagnostics.dispatches == 1);
 
-	/* The HLT is no word of v2: its PC is the legacy backend's, whose block
-	 * is the HLT alone; the guest resumes after it as a handler returns. */
+	/* HLT exits at its own PC. The guest resumes after it as a handler returns. */
 	run = run_once(executor, memory, program.generation(), cpu);
 	require(run.event == Event::illegal_instruction && run.executed == 0);
 	require(cpu.pc == program.base() + 8);
 	cpu.pc = program.base() + 12;
 	diagnostics = executor.cache_validation_diagnostics();
-	require(diagnostics.v2_units == 1 && diagnostics.v2_dispatches == 1);
-	require(diagnostics.v2_handoffs_zero_length == 1);
+	require(diagnostics.v2_units == 2 && diagnostics.v2_dispatches == 2);
+	require(diagnostics.v2_handoffs_zero_length == 0);
 	require(diagnostics.dispatches == 2);
 	/* The SVC after it is v2's own unit. */
 	run = run_once(executor, memory, program.generation(), cpu);
 	require(run.event == Event::system_call && run.executed == 1);
 	require(cpu.pc == program.base() + 16);
 	diagnostics = executor.cache_validation_diagnostics();
-	require(diagnostics.v2_units == 2 && diagnostics.v2_dispatches == 2);
-	require(diagnostics.v2_handoffs_zero_length == 1);
+	require(diagnostics.v2_units == 3 && diagnostics.v2_dispatches == 3);
+	require(diagnostics.v2_handoffs_zero_length == 0);
 	require(diagnostics.dispatches == 3);
-	/* One translation for each unit and for the legacy backend's block. */
+	/* One translation for each unit. */
 	require(diagnostics.translations == 3);
 
 	/* All three are cached: the program again compiles nothing. */
@@ -143,13 +141,12 @@ void a_word_v2_does_not_lower_is_handed_to_the_legacy_backend()
 	run = run_once(executor, memory, program.generation(), cpu);
 	require(run.event == Event::system_call && cpu.registers[0] == 3);
 	diagnostics = executor.cache_validation_diagnostics();
-	require(diagnostics.translations == 3 && diagnostics.v2_units == 2);
+	require(diagnostics.translations == 3 && diagnostics.v2_units == 3);
 	/* The v2 units entered again from the cache: a dispatch, no unit. */
-	require(diagnostics.v2_dispatches == 4);
-	/* The HLT's legacy block hit from the cache: counted again, as cached;
-	 * the zero-length count is the miss that made the block. */
-	require(diagnostics.v2_handoffs_zero_length == 1 &&
-		diagnostics.v2_handoffs_cached == 1);
+	require(diagnostics.v2_dispatches == 6);
+	/* The cached illegal exit is also a v2 dispatch. */
+	require(diagnostics.v2_handoffs_zero_length == 0 &&
+		diagnostics.v2_handoffs_cached == 0);
 	require(diagnostics.dispatches == 6);
 }
 
@@ -415,24 +412,13 @@ void a_unit_across_two_pages_is_compiled_again_when_its_second_page_changes()
 	require(diagnostics.validation_mismatches == 1);
 }
 
-/* Every dispatch a v2 executor hands to the legacy backend is counted, a
- * warm one too: a PC whose first dispatch was a counted handoff is counted
- * again when its legacy block is hit from the cache. Which reason this row
- * stands for: a first word v2 does not lower (zero length) is the one
- * produced here, and a unit that is refused or not placed leaves the same
- * kind of legacy block, counted the same way (the miss under its own reason,
- * each hit as cached, as the block does not record which made it). A single
- * step and an enabled floating-point trap never look the PC up, so each
- * dispatch of one that v2 does not lower counts under its own reason,
- * which is checked twice below. A guest in an SME mode is counted before the lookup too, so a cached
- * translation of it counts as a miss does; that needs SME hardware, and the
- * corpus lane runs it on a host that has it. */
-void a_warm_legacy_hit_is_counted_again()
+/* The illegal exit stays in v2 on cache hits, single steps and enabled FP traps. */
+void illegal_exits_use_cached_and_single_v2_units()
 {
 	Program program{7112, 0xab'0000, {add_x0_one, unlowered, svc}};
 	auto executor = make_executor(JitBackend::v2);
 	StaticGuestMemory memory;
-	const auto at_unlowered = [&] {
+	const auto at_illegal_word = [&] {
 		arm64::CpuState cpu{};
 		cpu.pc = program.base() + 4;
 		const auto run =
@@ -440,23 +426,16 @@ void a_warm_legacy_hit_is_counted_again()
 		require(run.event == Event::illegal_instruction && run.executed == 0);
 		return executor.cache_validation_diagnostics();
 	};
-	/* The first dispatch at the HLT is a miss: zero length, once. */
-	auto diagnostics = at_unlowered();
-	require(diagnostics.v2_handoffs_zero_length == 1 &&
-		diagnostics.v2_handoffs_cached == 0);
-	require(diagnostics.translations == 1);
-	/* The next two hit the legacy block, which is no new translation. */
-	diagnostics = at_unlowered();
-	require(diagnostics.v2_handoffs_zero_length == 1 &&
-		diagnostics.v2_handoffs_cached == 1);
-	diagnostics = at_unlowered();
-	require(diagnostics.v2_handoffs_zero_length == 1 &&
-		diagnostics.v2_handoffs_cached == 2);
-	require(diagnostics.translations == 1 && diagnostics.v2_dispatches == 0);
+	/* One translation serves the initial dispatch and both cache hits. */
+	for (unsigned dispatch = 1; dispatch <= 3; ++dispatch) {
+		const auto diagnostics = at_illegal_word();
+		require(diagnostics.translations == 1 &&
+			diagnostics.v2_dispatches == dispatch);
+		require(diagnostics.v2_handoffs_zero_length == 0 &&
+			diagnostics.v2_handoffs_cached == 0);
+	}
 
-	/* A single step and an enabled trap of a word v2 does not lower count at
-	 * each dispatch, as the legacy backend's own; the word never reaches
-	 * the cache. */
+	/* Stepped and transactional instruction entries use the single arena. */
 	const auto alone = [&](bool step) {
 		arm64::CpuState cpu{};
 		cpu.pc = program.base() + 4;
@@ -475,44 +454,15 @@ void a_warm_legacy_hit_is_counted_again()
 	alone(true);
 	alone(false);
 	alone(false);
-	diagnostics = executor.cache_validation_diagnostics();
-	require(diagnostics.v2_handoffs_step == 2 &&
-		diagnostics.v2_handoffs_trap == 2);
-	require(diagnostics.v2_handoffs_zero_length == 1 &&
-		diagnostics.v2_handoffs_cached == 2);
-	require(diagnostics.v2_dispatches == 0 && diagnostics.v2_units == 0);
-	require(diagnostics.v2_single_units == 0);
-
-	/* The same dispatches of a word v2 lowers are units of their own, and no
-	 * handoff. */
-	const auto lowered = [&](bool step) {
-		arm64::CpuState cpu{};
-		cpu.pc = program.base();
-		if (!step) {
-			cpu.fp_loaded = true;
-			cpu.fpcr = 0x100U;
-		}
-		executor.set_single_step(step);
-		const auto run =
-			run_once(executor, memory, program.generation(), cpu);
-		executor.set_single_step(false);
-		require(run.event == Event::continued && run.executed == 1);
-	};
-	lowered(true);
-	lowered(false);
-	diagnostics = executor.cache_validation_diagnostics();
-	require(diagnostics.v2_handoffs_step == 2 &&
-		diagnostics.v2_handoffs_trap == 2);
-	require(diagnostics.v2_dispatches == 2 && diagnostics.v2_units == 0);
-	require(diagnostics.v2_single_units == 2);
+	const auto diagnostics = executor.cache_validation_diagnostics();
+	require(diagnostics.v2_handoffs_step == 0 && diagnostics.v2_handoffs_trap == 0);
+	require(diagnostics.v2_dispatches == 7 && diagnostics.v2_units == 1);
+	require(diagnostics.v2_single_units == 4);
 }
 
-/* A word of an enabled floating-point trap that v2 does not lower is the
- * legacy backend's, counted as the trap's handoff: a reserved encoding of
- * FADD, and an unimplemented one of the 0b111 group that the transaction
- * covers too. Each is an illegal instruction that retires nothing and
- * enters no unit. */
-void a_declined_word_of_a_floating_point_trap_is_the_legacy_backends()
+/* A reserved FP encoding exits without executing a floating-point
+ * operation or retiring an instruction, including in a trap transaction. */
+void an_illegal_fp_word_exits_in_a_v2_transaction()
 {
 	unsigned long generation = 7113;
 	for (const auto word : {0x1ea0'2800U, 0x2e21'7800U}) {
@@ -530,10 +480,10 @@ void a_declined_word_of_a_floating_point_trap_is_the_legacy_backends()
 		require(run.event == Event::illegal_instruction &&
 			run.executed == 0);
 		const auto diagnostics = executor.cache_validation_diagnostics();
-		require(diagnostics.v2_handoffs_trap == 1);
+		require(diagnostics.v2_handoffs_trap == 0);
 		require(diagnostics.v2_handoffs_step == 0 &&
-			diagnostics.v2_single_units == 0);
-		require(diagnostics.v2_dispatches == 0 && diagnostics.v2_retired == 0);
+			diagnostics.v2_single_units == 1);
+		require(diagnostics.v2_dispatches == 1 && diagnostics.v2_retired == 0);
 	}
 }
 
@@ -1252,15 +1202,15 @@ int main()
 	const uml::testing::RuntimeTestRoute runtime_route;
 	require(arm64::set_jit_cache_budget(256U * 1024U * 1024U, 2));
 	require(jit_available() == 1);
-	a_word_v2_does_not_lower_is_handed_to_the_legacy_backend();
+	an_unlowered_word_exits_in_its_own_unit();
 	the_default_backend_is_v2();
 	an_unlinked_unit_returns_to_the_dispatcher_at_each_branch();
 	a_unit_of_64_instructions_runs_whole();
 	a_changed_word_compiles_the_unit_again();
 	a_warm_unit_is_not_entered_under_a_step_or_a_trap();
 	a_unit_across_two_pages_is_compiled_again_when_its_second_page_changes();
-	a_warm_legacy_hit_is_counted_again();
-	a_declined_word_of_a_floating_point_trap_is_the_legacy_backends();
+	illegal_exits_use_cached_and_single_v2_units();
+	an_illegal_fp_word_exits_in_a_v2_transaction();
 	a_stepped_branch_goes_where_the_legacy_backend_goes();
 	a_stepped_indirect_branch_leaves_no_miss_and_trains_nothing();
 	a_stepped_access_has_the_legacy_backends_data_and_faults();

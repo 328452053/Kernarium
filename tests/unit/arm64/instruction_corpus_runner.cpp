@@ -2276,7 +2276,7 @@ private:
     initial.svcr = mode;
     auto initial_sme = svl == 0U ? std::vector<std::byte>{} : sme_base_image(svl);
     streaming_view(initial, initial_sme, svl);
-    std::size_t native_units = 0, illegal_dispositions = 0;
+    std::size_t native_units = 0, illegal_exits = 0;
     for (const auto word : words) {
       install(Program{0, word, {{0, word}}});
       std::array<Outcome, 3> outcomes;
@@ -2348,27 +2348,23 @@ private:
            (actual.instructions != 0U || actual.cpu.pc != code_base)))
         return result("terminal PC or retirement violates the guest contract");
       const auto seen = engines.v2_counts().since(before);
-      if (seen.single_units == 1U && !seen.unexplained_handoff()) {
-        ++native_units;
-      } else {
-        /* A v2 referral is admissible evidence for a prospective illegal
-         * exit only when both independent references produced that exit
-         * with the entire guest state intact. */
-        if (arm64::jit::v2::lowers(word, mode) ||
-            seen.single_units != 0U || seen.handed_step != 1U ||
-            actual.reason != ExitReason::illegal_instruction ||
+      if (seen.single_units != 1U || seen.unexplained_handoff())
+        return result("the instruction did not execute in v2");
+      ++native_units;
+      if (!arm64::jit::v2::lowers(word, mode)) {
+        if (actual.reason != ExitReason::illegal_instruction ||
             first_architecture_difference(initial, actual.cpu) ||
             images[2] != original ||
             (svl != 0U && first_sme_register_difference(
                               svl, mode, initial_sme, sme_images[2])))
-          return result("referral is not an independent illegal disposition");
-        ++illegal_dispositions;
+          return result("the catch-all did not leave an unchanged illegal exit");
+        ++illegal_exits;
       }
     }
     std::printf("SM=%u ZA=%u TBI=%u SME=%u: %zu stepped v2 units, "
-                "%zu illegal dispositions, zero differences\n",
+                "%zu catch-all illegal exits, zero differences\n",
                 mode & 1U, mode >> 1U, unsigned(tbi), unsigned(svl != 0U),
-                native_units, illegal_dispositions);
+                native_units, illegal_exits);
     return native_units != 0U;
   }
 #endif
