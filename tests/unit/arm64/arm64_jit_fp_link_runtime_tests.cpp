@@ -515,7 +515,7 @@ void linked_vector_fault_is_precise_for_page_size() {
   executor.end_execution();
 }
 
-void trap_mode_runs_a_deferred_atomic() {
+void trap_mode_runs_a_deferred_atomic(uml::cpu::JitBackend backend) {
   /* A native atomic leaves its sequence for the exclusive helper when its
    * address is misaligned, and FEAT_LSE2 lets that helper complete an access
    * within one 16-byte block. */
@@ -531,7 +531,7 @@ void trap_mode_runs_a_deferred_atomic() {
   backing.put32(4, load_add);
   backing.put64(page, 40);
   JitMapping mapping{generation, base, backing, 2};
-  JitExecutor executor{legacy_jit_backend()};
+  JitExecutor executor{uml::cpu::EngineConfiguration{.jit_backend = backend}};
   StaticGuestMemory memory;
   arm64::CpuState cpu{};
   /*
@@ -547,19 +547,25 @@ void trap_mode_runs_a_deferred_atomic() {
 
   require(executor.begin_execution(generation, cpu.pc));
   auto run = run_block(executor, memory, generation, cpu);
-  require(run.event == ::uml::cpu::EngineEvent::continued && run.executed == 1);
+  require(run.event == ::uml::cpu::EngineEvent::continued && run.executed == 1,
+          "trapped deferred atomic did not retire once");
   require(cpu.pc == base + 4);
   /* The eight bytes from the second byte were zero. */
   require(cpu.registers[2] == 0);
-  require(backing.get64(page) == 40 + (2U << 8U));
+  require(backing.get64(page) == 40 + (2U << 8U),
+          "trapped deferred atomic did not update its misaligned bytes");
 
   /* Across a 16-byte block, so the alignment fault stands under LSE2. */
   cpu.registers[0] = base + page + 9;
+  cpu.registers[2] = 0x1234U;
   run = run_block(executor, memory, generation, cpu);
   require(run.event == ::uml::cpu::EngineEvent::memory_fault && run.executed == 0);
   require(cpu.pc == base + 4);
   require(executor.fault_address() == base + page + 9);
+  require(executor.fault_alignment());
+  require(cpu.registers[2] == 0x1234U);
   require(backing.get64(page) == 40 + (2U << 8U));
+  require(backing.get64(page + 8) == 0 && backing.get64(page + 16) == 0);
   executor.end_execution();
 }
 
@@ -634,7 +640,8 @@ int main() {
   stateful_store_links_require_publication();
   linked_successor_observes_dirty_constrained_binding();
   linked_vector_fault_is_precise_for_page_size();
-  trap_mode_runs_a_deferred_atomic();
+  trap_mode_runs_a_deferred_atomic(uml::cpu::JitBackend::v2);
+  trap_mode_runs_a_deferred_atomic(uml::cpu::JitBackend::legacy);
   ordered_loads_stay_native(uml::cpu::JitBackend::v2);
   ordered_loads_stay_native(uml::cpu::JitBackend::legacy);
   return 0;
