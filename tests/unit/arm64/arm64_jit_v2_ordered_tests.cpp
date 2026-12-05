@@ -8,9 +8,12 @@
  * not pass.
  */
 #include "arm64_jit_v2_rows.hpp"
+#include "arm64_ordered_encoding_test_support.hpp"
 
 #include "cpu/arm64/jit/v2/v2_compiler.hpp"
 
+#include <algorithm>
+#include <array>
 #include <cstring>
 
 using namespace uml::emulator::tests;
@@ -19,6 +22,67 @@ namespace {
 
 using namespace v2_rows;
 namespace v2 = uml::cpu::arm64::jit::v2;
+
+void ordered_and_atomic_encodings_keep_their_native_ordering()
+{
+	using namespace arm64_ordered_encoding_test;
+	auto host = uml::cpu::host_capabilities();
+	for (const auto feature : {uml::cpu::ArmFeature::lse,
+				   uml::cpu::ArmFeature::lrcpc,
+				   uml::cpu::ArmFeature::lrcpc2})
+		host.supported.set(static_cast<std::size_t>(feature));
+	const uml::cpu::HostCapabilitiesScope scope{host};
+	const auto check = [](std::uint32_t word, bool store, bool unscaled,
+			      bool has_source = false) {
+		const std::array guest{word, svc};
+		require(v2::unit_length(guest) == guest.size());
+		v2::UnitBuilder unit{code_base, guest.size()};
+		v2::lower_unit(unit, guest);
+		require(unit.ok() && unit.store_mask() == static_cast<unsigned>(store));
+		constexpr std::uint32_t registers = (31U << 16U) | (31U << 5U) | 31U;
+		const auto native = word & ~(unscaled ? 0x1ffU << 12U : 0U);
+		/* No native operand may use x18, including the translated address. */
+		require(std::ranges::count_if(unit.words(), [&](std::uint32_t emitted) {
+			if ((emitted & ~registers) != (native & ~registers))
+				return false;
+			require(((emitted >> 5U) & 31U) != 18U, "ordered Rn names x18");
+			require((emitted & 31U) != 18U, "ordered Rt names x18");
+			if (has_source)
+				require(((emitted >> 16U) & 31U) != 18U, "ordered Rs names x18");
+			if (unscaled)
+				require(((emitted >> 12U) & 0x1ffU) == 0U);
+			return true;
+		}) == 1);
+	};
+	for (const unsigned rn : {5U, 31U}) {
+		for (unsigned size = 0; size < 4; ++size) {
+			check(ordered(stlr_form, size, rn, 3), true, false);
+			check(ordered(ldar_form, size, rn, 4), false, false);
+			check(ordered(ldapr_form, size, rn, 4), false, false);
+			check(ordered_unscaled(0, size, -8, rn, 3), true, true);
+			check(ordered_unscaled(1, size, 8, rn, 4), false, true);
+			if (size < 3)
+				check(ordered_unscaled(2, size, -1, rn, 4), false, true);
+			if (size < 2)
+				check(ordered_unscaled(3, size, 1, rn, 4), false, true);
+			for (const bool acquire : {false, true}) {
+				for (const bool release : {false, true}) {
+					for (unsigned op = 0; op < 9; ++op)
+						check(atomic(size, acquire, release, op, rn, 6, 7),
+							      true, false, true);
+					check(compare_swap(size, acquire, release, rn, 6, 7),
+						      true, false, true);
+				}
+			}
+		}
+	}
+	check(atomic(3, true, true, 0, 31, 9, 9), true, false, true);
+	check(atomic(3, true, true, 0, 31, 18, 18), true, false, true);
+	check(atomic(2, true, false, 8, 5, 31, 31), true, false, true);
+	check(compare_swap(3, true, true, 31, 9, 9), true, false, true);
+	check(compare_swap(3, true, true, 31, 18, 18), true, false, true);
+	check(compare_swap(2, true, false, 5, 31, 31), true, false, true);
+}
 
 /* The registers a program of ordered and atomic accesses addresses: x1 and x2
  * pinned, x24, x26 and x27 held in the frame, SP, all in the data pages. */
@@ -543,6 +607,7 @@ int main(int argc, char **argv)
 	require(arm64::set_jit_cache_budget(256U * 1024U * 1024U, 2));
 	require(jit_available() == 1);
 	std::signal(SIGABRT, &report_row);
+	ROW(ordered_and_atomic_encodings_keep_their_native_ordering);
 	ROW(every_ordered_and_atomic_form_matches_the_legacy_backend);
 	ROW(an_ordered_access_across_a_block_is_the_alignment_fault_at_its_word);
 	ROW(a_misaligned_unscaled_or_acquire_access_faults_at_its_address);

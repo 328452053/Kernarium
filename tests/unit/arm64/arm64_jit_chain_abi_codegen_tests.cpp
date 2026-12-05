@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "a64_body_inspection.hpp"
+#include "arm64_jit_emitter_test_support.hpp"
 #include "cpu/arm64/jit/jit_test_api.hpp"
 #include "require.hpp"
 
@@ -48,27 +49,8 @@ struct LiteralLoad final {
   std::uint64_t value;
 };
 
-[[nodiscard]] std::int64_t sign_extend(std::uint32_t value,
-                                       unsigned bits) noexcept {
-  const auto shift = 32U - bits;
-  return static_cast<std::int32_t>(value << shift) >> shift;
-}
-
-[[nodiscard]] std::optional<std::int64_t>
-immediate_branch_target(std::uint32_t word, std::size_t source) {
-  std::int64_t displacement{};
-  if ((word & 0x7c00'0000U) == 0x1400'0000U)
-    displacement = sign_extend(word & 0x03ff'ffffU, 26);
-  else if ((word & 0xff00'0010U) == 0x5400'0000U)
-    displacement = sign_extend((word >> 5U) & 0x7ffffU, 19);
-  else if ((word & 0x7e00'0000U) == 0x3400'0000U)
-    displacement = sign_extend((word >> 5U) & 0x7ffffU, 19);
-  else if ((word & 0x7e00'0000U) == 0x3600'0000U)
-    displacement = sign_extend((word >> 5U) & 0x3fffU, 14);
-  else
-    return std::nullopt;
-  return static_cast<std::int64_t>(source) + displacement;
-}
+using arm64_jit_emitter_test::immediate_branch_target;
+using arm64_jit_emitter_test::sign_extend;
 
 [[nodiscard]] std::size_t
 require_unique_instruction(std::span<const std::uint32_t> words,
@@ -96,12 +78,7 @@ require_branch_target(std::span<const std::uint32_t> words,
   return static_cast<std::size_t>(*target);
 }
 
-[[nodiscard]] bool is_move_wide_to(std::uint32_t word,
-                                   unsigned destination) noexcept {
-  const auto shape = word & 0xff80'001fU;
-  return shape == (0xd280'0000U | (destination & 31U)) ||
-         shape == (0xf280'0000U | (destination & 31U));
-}
+using arm64_jit_emitter_test::is_move_wide_to;
 
 [[nodiscard]] LiteralLoad
 require_single_literal_pointer(const jit_test::CompiledCode &compiled,
@@ -177,84 +154,9 @@ void require_only_native_br_x13(std::span<const std::uint32_t> hot,
           "linked path has an unexpected native branch count");
 }
 
-void out_of_range_literal_uses_cold_absolute_fallback() {
-  constexpr std::uintptr_t pointer = 0x1234'5678'9abc'def0ULL;
-  const auto words =
-      jit_test::compile_stable_pointer_load_for_testing(pointer, 1);
-  require(words.size() == 7,
-          "out-of-range pointer fallback changed size");
-  const auto entry_target = immediate_branch_target(words[0], 0);
-  require(entry_target && *entry_target == 2,
-          "out-of-range pointer does not branch to its cold fallback");
-  require(words[1] == 0xd65f'03c0U,
-          "pointer fallback does not resume at the original continuation");
-  std::size_t materialization_words = 0;
-  std::size_t literal_loads = 0;
-  for (const auto word : words) {
-    materialization_words += is_move_wide_to(word, 12);
-    literal_loads +=
-        (word & 0xff00'001fU) == (0x5800'0000U | 12U);
-    require(!indirect_branch(word),
-            "pointer fallback introduces a register branch");
-  }
-  require(materialization_words == 4 && literal_loads == 0,
-          "out-of-range pointer does not use exact MOV-wide fallback");
-  const auto resume_target =
-      immediate_branch_target(words.back(), words.size() - 1U);
-  require(resume_target && *resume_target == 1,
-          "pointer fallback does not branch back to the hot continuation");
-}
-
-void two_pointer_literals_use_the_fixed_capacity_pool() {
-  constexpr std::uintptr_t first = 0x1234'5678'9abc'def0ULL;
-  constexpr std::uintptr_t second = 0xfedc'ba98'7654'3210ULL;
-  const auto words = jit_test::compile_two_stable_pointer_loads_for_testing(
-      first, second, std::size_t{1} << 18U);
-  constexpr std::array expected{
-      0x5800'008cU, // ldr x12, literal at word 4
-      0x5800'00adU, // ldr x13, literal at word 6
-      0xd65f'03c0U, // ret
-      0x0000'0000U, // eight-byte pool alignment
-      0x9abc'def0U,
-      0x1234'5678U,
-      0x7654'3210U,
-      0xfedc'ba98U,
-  };
-  require(std::equal(expected.begin(), expected.end(), words.begin(),
-                     words.end()),
-          "two-pointer literal pool changed its exact layout");
-}
-
-void two_out_of_range_literals_use_independent_cold_fallbacks() {
-  constexpr std::uintptr_t first = 0x1234'5678'9abc'def0ULL;
-  constexpr std::uintptr_t second = 0xfedc'ba98'7654'3210ULL;
-  const auto words = jit_test::compile_two_stable_pointer_loads_for_testing(
-      first, second, 1);
-  require(words.size() == 13,
-          "two-pointer cold fallback changed size");
-  require(immediate_branch_target(words[0], 0) == 3 &&
-              immediate_branch_target(words[1], 1) == 8,
-          "two-pointer fallbacks do not have independent entry branches");
-  require(words[2] == 0xd65f'03c0U,
-          "two-pointer fallbacks displaced the hot continuation");
-  require(immediate_branch_target(words[7], 7) == 1 &&
-              immediate_branch_target(words[12], 12) == 2,
-          "two-pointer fallbacks do not resume at their own continuations");
-  std::size_t first_materialization_words = 0;
-  std::size_t second_materialization_words = 0;
-  for (const auto word : words) {
-    first_materialization_words += is_move_wide_to(word, 12);
-    second_materialization_words += is_move_wide_to(word, 13);
-    require((word & 0xff00'001fU) != (0x5800'0000U | 12U) &&
-                (word & 0xff00'001fU) != (0x5800'0000U | 13U),
-            "out-of-range two-pointer fallback retains a literal load");
-    require(!indirect_branch(word),
-            "two-pointer fallback introduces a register branch");
-  }
-  require(first_materialization_words == 4 &&
-              second_materialization_words == 4,
-          "two-pointer fallback does not materialize both exact pointers");
-}
+using arm64_jit_emitter_test::out_of_range_literal_uses_cold_absolute_fallback;
+using arm64_jit_emitter_test::two_pointer_literals_use_the_fixed_capacity_pool;
+using arm64_jit_emitter_test::two_out_of_range_literals_use_independent_cold_fallbacks;
 
 void frame_shape_saves_and_restores_host_chain_registers() {
   constexpr std::uint64_t pc = 0x5a00'0000;

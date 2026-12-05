@@ -4,10 +4,12 @@
 // translation (run_a32_block), which finds or compiles the block for the key
 // the task's PC holds. The cache, arena and link tables are the A64 ones.
 
+#include "jit_emitter.hpp"
 #include "jit_executor_internal.hpp"
 
 #include "a32/a32_compiler.hpp"
 #include "a32/a32_helpers.hpp"
+#include "jit_semantic_memory.hpp"
 #include "jit_semantic_reservation.hpp"
 
 #include "cpu/arm64/aarch32/guest_fetch.hpp"

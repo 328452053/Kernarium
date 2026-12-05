@@ -766,6 +766,33 @@ void a_stepped_access_has_the_legacy_backends_data_and_faults()
 		trace.counts.v2_single_units == 1);
 }
 
+void stepped_scalar_and_pair_accesses_have_fixed_results()
+{
+	World world{7240, 0xe8'0000U,
+		    {0xf900'0420U,  // str x0, [x1, #8]
+		     0xa940'0c22U,  // ldp x2, x3, [x1]
+		     0xa901'0c22U}}; // stp x2, x3, [x1, #16]
+	constexpr std::uint64_t written = 0xfeed'beefU;
+	auto initial = start({{0, written}}, {{1, page_bytes + 128}})(world.base());
+	const auto trace = step_program(JitBackend::v2, world, initial, 3);
+	for (std::size_t index = 0; index < trace.runs.size(); ++index) {
+		require(trace.runs[index].event == Event::continued &&
+			trace.runs[index].executed == 1 &&
+			trace.states[index].pc == trace.base + 4U * (index + 1U));
+	}
+	require(trace.states[1].registers[2] == data_value(128) &&
+		trace.states[1].registers[3] == written,
+		"stepped load pair lost one of its values");
+	require(trace.data[128 / 8] == data_value(128) &&
+		trace.data[136 / 8] == written &&
+		trace.data[144 / 8] == data_value(128) &&
+		trace.data[152 / 8] == written &&
+		trace.data[160 / 8] == data_value(160),
+		"stepped stores wrote the wrong values or offsets");
+	require(trace.counts.v2_single_units == 3 &&
+		trace.counts.v2_handoffs_step == 0);
+}
+
 /* An atomic that the unit leaves to the dispatcher runs through the helper
  * after the unit, as the legacy backend runs it, and the pair is the same as
  * the legacy backend's whether the store is the vCPU's own or not. */
@@ -1213,6 +1240,7 @@ int main()
 	an_illegal_fp_word_exits_in_a_v2_transaction();
 	a_stepped_branch_goes_where_the_legacy_backend_goes();
 	a_stepped_indirect_branch_leaves_no_miss_and_trains_nothing();
+	stepped_scalar_and_pair_accesses_have_fixed_results();
 	a_stepped_access_has_the_legacy_backends_data_and_faults();
 	a_stepped_exclusive_pair_runs_through_the_dispatcher();
 	a_stepped_floating_point_word_has_the_legacy_backends_state();

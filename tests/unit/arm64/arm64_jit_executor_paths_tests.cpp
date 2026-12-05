@@ -528,11 +528,12 @@ void block_without_a_copy_keeps_no_tracked_variant(Isa isa,
 
 /* A step that stores runs as a one-instruction translation, and the tracked
  * form of it while another vCPU reserves. */
-void single_step_stores(Isa isa, unsigned long generation)
+void single_step_stores(Isa isa, unsigned long generation,
+	uml::cpu::JitBackend backend = uml::cpu::JitBackend::legacy)
 {
 	Region region{generation, code_base};
 	write_tracking_program(region, isa);
-	JitExecutor executor{legacy_jit_backend()};
+	JitExecutor executor{uml::cpu::EngineConfiguration{.jit_backend = backend}};
 	executor.set_single_step(true);
 	StaticGuestMemory memory;
 	for (const bool tracked : {false, true}) {
@@ -679,13 +680,14 @@ void a_stepped_store_ends_another_vcpus_reservation(Isa isa, bool intervening,
 /* An entry in the middle of an IT block runs one instruction as its own
  * translation with the ITSTATE it holds, and leaves the ITSTATE that follows.
  * ITSTATE 0xe8 is "IT AL": the store is the block's only instruction. */
-void it_block_entry_stores(bool tracked, unsigned long generation)
+void it_block_entry_stores(bool tracked, unsigned long generation,
+	uml::cpu::JitBackend backend = uml::cpu::JitBackend::legacy)
 {
 	Region region{generation, code_base};
 	region.put16(0, t32_str);
 	region.put16(2, t32_svc);
 	region.changed(0, 4);
-	JitExecutor executor{legacy_jit_backend()};
+	JitExecutor executor{uml::cpu::EngineConfiguration{.jit_backend = backend}};
 	StaticGuestMemory memory;
 	auto cpu = task(Isa::t32, code_base, code_base);
 	cpu.a32_itstate = 0xe8U;
@@ -696,6 +698,8 @@ void it_block_entry_stores(bool tracked, unsigned long generation)
 		require(outcome.executed == 1);
 		require(cpu.a32_itstate == 0);
 		require(data_word(region) == stored_value);
+		require(cpu.pc == arm64::aarch32::t32_key(code_base + 2U),
+			"IT store did not resume at its Thumb successor");
 	};
 	if (tracked) {
 		ForeignReservation foreign;
@@ -784,7 +788,8 @@ void rewritten_aarch32_code_is_found(Isa isa, bool even_units,
 /* The first instruction cannot be fetched: the fault is at the first unit
  * the fetch could not read, an execute access, and nothing retires. */
 void a_fetch_fault_is_reported(Isa isa, bool single_step,
-	unsigned long generation)
+	unsigned long generation,
+	uml::cpu::JitBackend backend = uml::cpu::JitBackend::legacy)
 {
 	/* One page of code: the instruction under test is the last word (A32) or
 	 * 32-bit pair of halfwords (T32), starting a halfword before the end. */
@@ -793,7 +798,7 @@ void a_fetch_fault_is_reported(Isa isa, bool single_step,
 	if (isa == Isa::t32)
 		region.put16(offset, t32_str_w[0]);
 	region.changed(0, page);
-	JitExecutor executor{legacy_jit_backend()};
+	JitExecutor executor{uml::cpu::EngineConfiguration{.jit_backend = backend}};
 	executor.set_single_step(single_step);
 	StaticGuestMemory memory;
 	for (const bool unmapped_entry : {true, false}) {
@@ -909,6 +914,8 @@ int main()
 				isa, intervening, generation++);
 	it_block_entry_stores(false, generation++);
 	it_block_entry_stores(true, generation++);
+	it_block_entry_stores(false, generation++, uml::cpu::JitBackend::v2);
+	it_block_entry_stores(true, generation++, uml::cpu::JitBackend::v2);
 	std::uint32_t base = code_base;
 	for (const bool rewrite_last : {false, true}) {
 		rewritten_aarch32_code_is_found(Isa::a32, false, rewrite_last,
@@ -918,8 +925,13 @@ int main()
 		rewritten_aarch32_code_is_found(Isa::t32, false, rewrite_last,
 			generation++, base += 0x10000U);
 	}
-	for (const auto isa : {Isa::a32, Isa::t32})
-		for (const bool single_step : {false, true})
+	for (const auto isa : {Isa::a32, Isa::t32}) {
+		single_step_stores(isa, generation++, uml::cpu::JitBackend::v2);
+		for (const bool single_step : {false, true}) {
 			a_fetch_fault_is_reported(isa, single_step, generation++);
+			a_fetch_fault_is_reported(isa, single_step, generation++,
+				uml::cpu::JitBackend::v2);
+		}
+	}
 	return 0;
 }

@@ -3183,13 +3183,27 @@ public:
       }
   }
 
-  [[nodiscard]] bool passed() const noexcept { return failures_ == 0U; }
+  [[nodiscard]] bool passed() const noexcept {
+    if (failures_ != 0U)
+      return false;
+    for (unsigned mode = 0; mode < v2_translations_.size(); ++mode)
+      for (unsigned tbi = 0; tbi < v2_translations_[mode].size(); ++tbi)
+        if (v2_translations_[mode][tbi] == 0U) {
+          std::fprintf(stderr, "no v2 translations for SVCR=%u TBI=%u\n",
+                       mode, tbi);
+          return false;
+        }
+    return true;
+  }
 
   void print_summary(double elapsed) const {
     std::printf("arm64 emitted registers (%zu KiB pages): region-words=%zu "
                 "translations=%zu host-words=%zu failures=%zu %.1fs\n",
                 page_size / 1024U, region_words_, translations_, host_words_,
                 failures_, elapsed);
+    for (unsigned mode = 0; mode < v2_translations_.size(); ++mode)
+      std::printf("v2 SVCR=%u translations: TBI=0 %zu, TBI=1 %zu\n", mode,
+                  v2_translations_[mode][0], v2_translations_[mode][1]);
   }
 
 private:
@@ -3203,6 +3217,57 @@ private:
 
   enum class Shapes { unlinked, linked, all };
 
+  void check_translation_words(std::span<const std::uint32_t> executable,
+                               std::span<const std::uint32_t> guest,
+                               std::uint8_t mode, std::string_view shape,
+                               const char *engine, const char *host_name) {
+    ++translations_;
+    host_words_ += executable.size();
+    for (std::size_t index = 0; index < executable.size(); ++index) {
+      const auto verdict = classify(executable[index]);
+      if (verdict.empty())
+        continue;
+      std::string guest_words;
+      for (const auto word : guest)
+        guest_words += (guest_words.empty() ? "" : " ") + hex(word);
+      fail(std::string{engine} + " translation of [" + guest_words + "] mode " +
+           std::to_string(mode) + " shape " + std::string{shape} + " (" +
+           host_name + ") word " + std::to_string(index) + ": " + verdict +
+           " " + hex(executable[index]));
+    }
+  }
+
+  void translate_v2(std::uint64_t pc, std::span<const std::uint32_t> guest,
+                    Shapes shapes, std::uint8_t mode, bool tbi,
+                    const char *host_name) {
+    namespace v2 = arm64::jit::v2;
+    for (const auto shape : {v2::UnitMode::unlinked, v2::UnitMode::linked,
+                             v2::UnitMode::tracked}) {
+      const bool unlinked = shape == v2::UnitMode::unlinked;
+      if ((shapes == Shapes::unlinked && !unlinked) ||
+          (shapes == Shapes::linked && unlinked))
+        continue;
+      const bool tracked = shape == v2::UnitMode::tracked;
+      v2::UnitBuilder unit;
+      auto length = v2::unit_length(guest, tracked, mode);
+      while (length != 0U) {
+        unit.reset(pc, length, tbi, shape);
+        v2::lower_unit(unit, guest.first(length), mode);
+        if (unit.ok()) {
+          ++v2_translations_[mode][tbi];
+          check_translation_words(unit.words(), guest.first(length), mode,
+                                  std::to_string(static_cast<int>(shape)) +
+                                      (tbi ? " TBI=1" : " TBI=0"),
+                                  "v2", host_name);
+          break;
+        }
+        if (!unit.exhausted())
+          break;
+        length = v2::unit_length(guest.first(length / 2U), tracked, mode);
+      }
+    }
+  }
+
   /* Translates in every SVCR mode the host has, in the link shapes asked
    * for. */
   void translate(const ::uml::platform::HostCapabilities &host,
@@ -3211,7 +3276,7 @@ private:
     const ::uml::cpu::HostCapabilitiesScope scope{host};
     const bool sme = host.sme_svl_bytes != 0U;
     const std::uint8_t modes = sme ? arm64::svcr_mask : 0U;
-    for (std::uint8_t mode = 0; mode <= modes; ++mode)
+    for (std::uint8_t mode = 0; mode <= modes; ++mode) {
       for (const auto shape :
            {jit_test::LinkShape::unlinked, jit_test::LinkShape::direct,
             jit_test::LinkShape::indirect, jit_test::LinkShape::tracked}) {
@@ -3221,25 +3286,16 @@ private:
           continue;
         const auto code =
             jit_test::compile_block_in_mode(pc, guest, mode, shape).code;
-        ++translations_;
         const auto executable =
             std::span<const std::uint32_t>{code.words}.first(
                 code.executable_words);
-        host_words_ += executable.size();
-        for (std::size_t index = 0; index < executable.size(); ++index) {
-          const auto verdict = classify(executable[index]);
-          if (verdict.empty())
-            continue;
-          std::string guest_words;
-          for (const auto word : guest)
-            guest_words += (guest_words.empty() ? "" : " ") + hex(word);
-          fail("JIT translation of [" + guest_words + "] mode " +
-               std::to_string(mode) + " shape " +
-               std::to_string(static_cast<int>(shape)) + " (" + host_name +
-               ") word " + std::to_string(index) + ": " + verdict + " " +
-               hex(executable[index]));
-        }
+        check_translation_words(executable, guest, mode,
+                                std::to_string(static_cast<int>(shape)),
+                                "JIT", host_name);
       }
+      for (const bool tbi : {false, true})
+        translate_v2(pc, guest, shapes, mode, tbi, host_name);
+    }
   }
 
   void fail(const std::string &message) {
@@ -3251,6 +3307,8 @@ private:
   std::size_t max_failures_;
   std::size_t region_words_{};
   std::size_t translations_{};
+  std::array<std::array<std::size_t, 2>, arm64::svcr_mask + 1U>
+      v2_translations_{};
   std::size_t host_words_{};
   std::size_t failures_{};
 };

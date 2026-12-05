@@ -97,9 +97,13 @@ void the_line_sums_live_and_retired_executors()
 	first.retired_v2 = 5;
 	first.v2_dispatches = 2;
 	first.arena_resets = 1;
+	first.a32_retired = 13;
+	first.a32_end_system_call = 2;
 	first.a64_mode[2] = {.entries = 3, .steps = 2};
 	second.retired_v2 = 7;
 	second.retired_legacy = 11;
+	second.a32_retired = 17;
+	second.a32_end_fault = 1;
 	second.a64_mode[2] = {.entries = 4, .legacy = 11, .insert_refused = 1};
 	second.a64_mode[0] = {.entries = 1, .traps = 1};
 	arm64::register_jit_measurement(&first, true);
@@ -111,6 +115,9 @@ void the_line_sums_live_and_retired_executors()
 	require(has(text, " retired_v2=12 "), "the retired counts are summed");
 	require(has(text, " retired_legacy=11 "), "one executor's counter");
 	require(has(text, " v2_dispatches=2 "), "the other executor's counter");
+	require(has(text, " a32_retired=30 ") &&
+		has(text, " a32_end_system_call=2 ") && has(text, " a32_end_fault=1 "),
+		"mixed executor AArch32 retirement and exits are not reported separately");
 	require(has(text, " arena_resets=1 "), "a reset count");
 	require(has(text, " mode2_entries=7 mode2_legacy=11 mode2_insert_refused=1 mode2_steps=2 "),
 		"the ZA-only measurements");
@@ -119,6 +126,7 @@ void the_line_sums_live_and_retired_executors()
 	 * nothing after it has. */
 	arm64::unregister_jit_measurement(&first);
 	first.retired_v2 = 1000;
+	first.a32_retired = 1000;
 	text = line();
 	require(has(text, (" live=" + std::to_string(base.live + 1) + " created=" +
 			   std::to_string(base.created + 2) + " v2_created=" +
@@ -126,6 +134,9 @@ void the_line_sums_live_and_retired_executors()
 		"the live executors after one has gone");
 	require(has(text, " retired_v2=12 "),
 		"the gone executor's counts are kept and no more are added");
+	require(has(text, " a32_retired=30 ") &&
+		has(text, " a32_end_system_call=2 ") && has(text, " a32_end_fault=1 "),
+		"retiring a v2 executor lost its AArch32 measurement");
 	require(has(text, " compile_ns_v2=0 compile_ns_legacy=0"),
 		"the compile times close the line");
 	arm64::unregister_jit_measurement(&second);

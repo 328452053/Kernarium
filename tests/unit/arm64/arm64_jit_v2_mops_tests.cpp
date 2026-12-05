@@ -9,6 +9,8 @@
  * are never split by the length of a unit. The instruction corpus holds the
  * architectural results (arm64-base-mops-*).
  */
+#include "arm64_jit_sme_test_support.hpp"
+#include "arm64_jit_v2_exit_test_support.hpp"
 #include "arm64_jit_v2_rows.hpp"
 
 #include "cpu/arm64/detail/memory_copy_set.hpp"
@@ -727,6 +729,39 @@ void the_mops_lowering_decision_is_the_shared_decoders_and_the_legacy_backends()
 	}
 }
 
+void mops_decode_is_the_same_in_all_svcr_modes()
+{
+	auto host = uml::emulator::tests::jit_sme::injected_sme_host();
+	const uml::cpu::HostCapabilitiesScope scope{host};
+	std::size_t valid_words = 0;
+	std::size_t reserved_words = 0;
+	for (unsigned size = 0; size < 4; ++size)
+		for (unsigned general = 0; general < 2; ++general)
+			for (unsigned op1 = 0; op1 < 4; ++op1)
+				for (unsigned op2 = 0; op2 < 16; ++op2) {
+					const std::uint32_t word = (size << 30) | 0x1900'0400U |
+						(general << 26) | (op1 << 22) | (1U << 16) |
+						(op2 << 12) | (2U << 5);
+					const auto form = arm64::detail::decode_mops(word);
+					require(form.recognized);
+					valid_words += form.valid;
+					reserved_words += !form.valid;
+					for (std::uint8_t mode = 0; mode <= arm64::svcr_mask; ++mode) {
+						const std::array guest{word};
+						v2::UnitBuilder unit{code_base, guest.size()};
+						v2::lower_unit(unit, guest, mode);
+						require(unit.ok());
+						if (uml::emulator::tests::v2_exit_test::exits_illegal(unit) ==
+							form.valid) {
+							std::fprintf(stderr, "%08x SVCR=%u: MOPS decode selected the wrong terminal\n",
+								     word, static_cast<unsigned>(mode));
+							require(false);
+						}
+					}
+				}
+	require(valid_words != 0U && reserved_words != 0U);
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -757,6 +792,7 @@ int main(int argc, char **argv)
 	ROW(a_loop_of_sequences_retires_what_the_legacy_backend_does);
 	ROW(tagged_addresses_are_the_helpers_as_they_are_the_legacy_backends);
 	ROW(the_mops_lowering_decision_is_the_shared_decoders_and_the_legacy_backends);
+	ROW(mops_decode_is_the_same_in_all_svcr_modes);
 	if (rows_run == 0) {
 		std::fprintf(stderr, "no row matches \"%s\"\n", only_row);
 		return 1;

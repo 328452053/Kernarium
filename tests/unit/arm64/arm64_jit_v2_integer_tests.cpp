@@ -54,6 +54,58 @@ constexpr std::array<Registers, 9> register_shapes{{
 	return cpu;
 }
 
+[[nodiscard]] std::uint32_t crc_expected(std::uint32_t accumulator,
+					 std::uint64_t data,
+					 unsigned size, bool castagnoli)
+{
+	const auto polynomial = castagnoli ? 0x82f6'3b78U : 0xedb8'8320U;
+	for (unsigned bit = 0; bit < (8U << size); ++bit) {
+		const bool low = ((accumulator ^ data) & 1U) != 0U;
+		accumulator = (accumulator >> 1U) ^ (low ? polynomial : 0U);
+		data >>= 1U;
+	}
+	return accumulator;
+}
+
+void crc_results_and_aliasing_follow_the_reflected_polynomials()
+{
+	if (!uml::cpu::host_capabilities().crc32)
+		return;
+	std::vector<std::uint32_t> words;
+	auto cpu = crc_state();
+	auto expected = cpu.registers;
+	const auto operand = [&](unsigned reg) -> std::uint64_t {
+		return reg == 31U ? 0U : expected[reg];
+	};
+	for (const bool castagnoli : {false, true}) {
+		for (unsigned size = 0; size < 4; ++size) {
+			for (const auto &r : register_shapes) {
+				words.push_back(crc32(size, castagnoli, r.rd, r.rn, r.rm));
+				if (r.rd != 31U)
+					expected[r.rd] = crc_expected(
+						static_cast<std::uint32_t>(operand(r.rn)),
+						operand(r.rm), size, castagnoli);
+			}
+		}
+	}
+	words.push_back(svc);
+	Machine machine{next_generation++, words};
+	auto executor = make_executor(JitBackend::v2);
+	for (unsigned pass = 0; pass < 2; ++pass) {
+		cpu = crc_state();
+		const auto result = run(executor, machine, cpu);
+		if (pass == 0)
+			require_v2_ran(result, words.size());
+		else
+			require(result.v2_counts.units == 0);
+		require(result.v2_counts.dispatches != 0 &&
+			result.v2_counts.zero_length == 0 &&
+			result.v2_counts.refused == 0);
+		require(result.event == Event::system_call && result.executed == words.size());
+		require(result.cpu.registers == expected, "v2 CRC changed the register result");
+	}
+}
+
 /* Every form through every shape of registers, in one unit. */
 void every_crc32_form_matches_the_legacy_backend()
 {
@@ -144,6 +196,8 @@ void the_crc32_lowering_decision_is_the_legacy_backends()
 								word = (word & 0x7fff'ffffU) |
 								       (wide ? 0x8000'0000U : 0U);
 								const bool v2_lowers = v2::lowers(word);
+								require(v2_lowers == (profile.crc32 && wide == (size == 3U)),
+									"v2 CRC lowered the wrong width or profile");
 								const bool legacy =
 									legacy_translation(word).translated;
 								if (v2_lowers != legacy)
@@ -173,6 +227,7 @@ int main(int argc, char **argv)
 	require(jit_available() == 1);
 	std::signal(SIGABRT, &report_row);
 	ROW(every_crc32_form_matches_the_legacy_backend);
+	ROW(crc_results_and_aliasing_follow_the_reflected_polynomials);
 	ROW(the_reserved_forms_take_the_v2_illegal_exit);
 	ROW(a_host_without_crc32_takes_the_v2_illegal_exit);
 	ROW(the_crc32_lowering_decision_is_the_legacy_backends);

@@ -46,7 +46,7 @@ struct Words final {
 	bool operator==(const Words &) const = default;
 };
 
-Words capture(const arm64::JitCompiler::Result &result)
+Words capture(const arm64::JitTranslation &result)
 {
 	Words captured;
 	captured.words.assign(result.words.begin(), result.words.end());

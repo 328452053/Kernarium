@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include "jit_compiler.hpp"
 #include "jit_executor_internal.hpp"
 #include "jit_exclusive_run.hpp"
 
@@ -558,7 +559,7 @@ JitExecutor::Implementation::tracked_store_function(CompiledBlock &block, Static
 }
 
 [[nodiscard]] JitFunction JitExecutor::Implementation::store_tracked_variant(
-    CompiledBlock &block, const JitCompiler::Result &compiled,
+    CompiledBlock &block, const JitTranslation &compiled,
     std::size_t guest_units) {
   if (compiled.words.empty() ||
       compiled.guest_instructions != block.instruction_count ||
@@ -711,7 +712,7 @@ JitExecutor::Implementation::translate_single_instruction(
 [[nodiscard]] std::optional<
     JitExecutor::Implementation::SingleInstructionTranslation>
 JitExecutor::Implementation::store_single_translation(
-    const JitCompiler::Result &compiled) {
+    const JitTranslation &compiled) {
   if (compiled.words.empty() || compiled.guest_instructions != 1U ||
       !valid_link_state_metadata(compiled.accesses_fp_state,
                                  compiled.native_fp))

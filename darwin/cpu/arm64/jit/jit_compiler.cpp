@@ -57,12 +57,12 @@ void JitCompiler::set_translation_mode(std::uint8_t mode) noexcept {
         sme_mode(), sme_profile(host_capabilities()) == SmeProfile::sme2));
   }
 
-JitCompiler::Result JitCompiler::compile(std::uint64_t guest_pc,
+JitTranslation JitCompiler::compile(std::uint64_t guest_pc,
                  std::span<const std::uint32_t> instructions) {
     return compile_once(guest_pc, instructions);
   }
 
-JitCompiler::Result JitCompiler::compile_once(std::uint64_t guest_pc,
+JitTranslation JitCompiler::compile_once(std::uint64_t guest_pc,
                       std::span<const std::uint32_t> instructions) {
     begin_link_observation();
     /* A streaming translation never binds a host vector register: AdvSIMD
@@ -245,7 +245,7 @@ JitCompiler::Result JitCompiler::compile_once(std::uint64_t guest_pc,
       }
     }
     const auto words = emitter_.finish();
-    Result result{
+    JitTranslation result{
         .words = words,
         .executable_words = emitter_.executable_words(),
         .relocations = emitter_.relocations(),
