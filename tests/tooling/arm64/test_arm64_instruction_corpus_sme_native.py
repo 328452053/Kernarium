@@ -174,7 +174,8 @@ def main() -> int:
         raise SystemExit("the pack's native records and their provenance "
                          "disagree")
     print(check(native, records, meta))
-    supplements = list(builder.dump_records(corpus, ["arm64-sme-native-decode"]))
+    supplements = list(builder.dump_records(corpus, ["arm64-sme-native-decode",
+                                                       "arm64-sme-gpr"]))
     receipts = meta.get("decode", {})
     if len(supplements) != len(receipts):
         raise SystemExit("the native decode records and receipts disagree")

@@ -417,6 +417,27 @@
             "file": "darwin/cpu/arm64/detail/sme_encodings.hpp",
             "sha256": "7f19856956b71484c327580b99547b0d5bba30c87f4b8d5097dd009e818509c8"
           }
+        },
+        "gpr-rmw": {
+          "cases": 90,
+          "events": {
+            "system-call": 90
+          },
+          "host_features": [
+            "FEAT_SME",
+            "FEAT_SME2",
+            "FEAT_SME_F64F64",
+            "FEAT_SME_I16I64",
+            "FEAT_SME2p1"
+          ],
+          "request_sha256": "95601f20df907e1de01e4d09352329840e4a0fd69313aa69ae96d8d5e76589d2",
+          "script": "tools/arm64-tests/sme-native-corpus.py",
+          "sha256": "cc087816407f2aa24414519d96687856d3ec74cad20a45a28d584a8ef8c9b67b",
+          "svl": 64,
+          "table": {
+            "file": "darwin/cpu/arm64/detail/sme_encodings.hpp",
+            "sha256": "7f19856956b71484c327580b99547b0d5bba30c87f4b8d5097dd009e818509c8"
+          }
         }
       },
       "events": {
@@ -432,7 +453,7 @@
       ],
       "request_sha256": "51b09afd774c8f9f43a9384a75c3d13027796a79e046ccc90d220adc1d8f16dc",
       "script": "tools/arm64-tests/sme-native-corpus.py",
-      "sha256": "dcf9e8438a318906ceeec87703c1e49a5c419dbb690c7ce948384a93e1b27c8c",
+      "sha256": "cc087816407f2aa24414519d96687856d3ec74cad20a45a28d584a8ef8c9b67b",
       "svl": 64,
       "table": {
         "file": "darwin/cpu/arm64/detail/sme_encodings.hpp",
@@ -882,8 +903,8 @@
     "arm64-lowered-words.jsonl",
     "arm64-fp-environment.jsonl",
     "arm64-bc-cond.jsonl",
-    "arm64-sme-gpr.jsonl",
-    "arm64-sme-native-decode.jsonl"
+    "arm64-sme-native-decode.jsonl",
+    "arm64-sme-gpr.jsonl"
   ],
   "records": [
     {
@@ -4647,16 +4668,16 @@
       "file": "arm64-bc-cond.jsonl"
     },
     {
-      "name": "arm64-sme-native/gpr-rmw",
-      "file": "arm64-sme-gpr.jsonl"
-    },
-    {
       "name": "arm64-sme-native-decode/advsimd",
       "file": "arm64-sme-native-decode.jsonl"
     },
     {
       "name": "arm64-sme-native-decode/compare-zero",
       "file": "arm64-sme-native-decode.jsonl"
+    },
+    {
+      "name": "arm64-sme-native/gpr-rmw",
+      "file": "arm64-sme-gpr.jsonl"
     }
   ]
 }
