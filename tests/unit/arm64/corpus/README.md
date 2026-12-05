@@ -95,10 +95,11 @@ together.
 
 ## Streaming integer destinations
 
-The `arm64-sme-native/gpr-rmw` record pins native SME results for
-destructive scalar instructions on a frame-backed GPR, including
-CLASTA and CLASTB with an empty predicate. The native v2 CTest includes
-these rows with the SME profile corpus.
+The native v2 CTest covers the streaming data rows with a frame-backed
+integer destination. The native corpus producer derives these cases from
+the SME encoding table and exercises empty and full predicates. Its
+`arm64-sme-native/gpr-rmw` record also checks destructive count sizes and
+length adds that use the same register as source and destination.
 
 ## Absent-feature cases
 

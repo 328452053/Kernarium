@@ -185,6 +185,7 @@ READ_ONLY = 0x01
 FLUSH_FPCR = 0x03C8_0000
 GROUPS = ("control", "classify", "fpsimd", "operands", "za", "memory",
           "fpsr")
+GPR_DECODE_GROUPS = ("gpr-rmw", "gpr-destinations")
 
 
 def fill_hash(index: int) -> int:
@@ -1535,7 +1536,34 @@ def carry(options: argparse.Namespace) -> int:
     return 0
 
 
+def gpr_destination_drafts() -> list[Draft]:
+    """Exercise the streaming data rows that can write a frame-backed GPR."""
+    rd = sme_table.Segment(low=0, width=5, constant=0, field=True)
+    drafts = []
+    for row in sme_table.load().rows:
+        if not row.in_profile or row.memory is not None:
+            continue
+        for operand in row.operands:
+            if operand.kind not in ("gpr", "gpr_or_sp") or operand.segments != (rd,):
+                continue
+            word = encode(row.witness, operand, 24)
+            if word is None or not row.matches(word):
+                raise Finding(f"X24 cannot be encoded in {row.encoding}")
+            predicates = (("empty predicate", b"\0"), ("full predicate", b"\xff")) \
+                if predicated(row) else (("unpredicated", b""),)
+            for label, pattern in predicates:
+                draft = base_draft("gpr-destinations", row, word,
+                                   f"frame-backed X24, {label}",
+                                   SM | mode_svcr(row), expect="legal")
+                draft.x[24] = 0x0234_5678
+                draft.p = set_predicates(row, word, pattern * (SVL // 8))
+                drafts.append(draft)
+    return drafts
+
+
 def decode_drafts(group: str) -> list[Draft]:
+    if group == "gpr-destinations":
+        return gpr_destination_drafts()
     if group == "gpr-rmw":
         drafts = []
         for row in sme_table.load().rows:
@@ -1641,8 +1669,8 @@ def decode_record(options: argparse.Namespace) -> int:
     host, results = read_response(responses[0], cases, SVL)
     if host["svl"] != SVL or not {"FEAT_SME", "FEAT_SME2"} <= set(host["features"]):
         raise SystemExit(f"the response requires SME2 and a {SVL}-byte SVL")
-    producer = "arm64-sme-gpr" if group == "gpr-rmw" else "arm64-sme-native-decode"
-    prefix = PRODUCER if group == "gpr-rmw" else producer
+    producer = "arm64-sme-gpr" if group in GPR_DECODE_GROUPS else "arm64-sme-native-decode"
+    prefix = PRODUCER if group in GPR_DECODE_GROUPS else producer
     name = f"{prefix}/{group}"
     record = {"producer": producer, "record": name, "site": SITE,
               "profiles": ["4k"], "options": [], "svl": SVL,
@@ -1691,7 +1719,7 @@ def main() -> int:
                         "several must be identical")
     parser.add_argument("--carry", type=pathlib.Path,
                         help="copy the native records of this pack instead")
-    parser.add_argument("--decode", choices=("advsimd", "compare-zero", "gpr-rmw"),
+    parser.add_argument("--decode", choices=("advsimd", "compare-zero", *GPR_DECODE_GROUPS),
                         help="generate a standalone native decode record")
     options = parser.parse_args()
     if options.decode is not None:
