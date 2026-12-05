@@ -5,8 +5,10 @@
  * compile on an injected SME profile, and the runtime ones run only GPR code
  * in the SM=0/ZA=1 mode, which never puts the host in streaming mode.
  */
+#include "arm64_jit_sme_test_support.hpp"
 #include "jit_test_support.hpp"
 #include "runtime_test_route.hpp"
+#include "cpu/arm64/detail/floating_exception.hpp"
 #include "cpu/arm64/jit/jit_executor.hpp"
 #include "cpu/arm64/jit/jit_runtime_contract.hpp"
 #include "cpu/arm64/jit/jit_test_api.hpp"
@@ -15,6 +17,8 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <cstdio>
 #include <vector>
 
 using namespace uml::emulator::tests;
@@ -91,10 +95,10 @@ struct SmeRun final {
   arm64::SmeRegisterFile registers{64};
   arm64::CpuState cpu{};
 
-  SmeRun()
+  explicit SmeRun(::uml::cpu::JitBackend backend = ::uml::cpu::JitBackend::legacy)
       : executor{arm64::JitExecutorOptions{
             .host_capabilities = sme_host(),
-            .jit_backend = ::uml::cpu::JitBackend::legacy}} {
+            .jit_backend = backend}} {
     cpu.bind_sme_registers(registers);
   }
 
@@ -216,6 +220,85 @@ void indirect_sites_train_only_their_mode() {
   run.executor.end_execution();
 }
 
+void za_only_fp_trap_runs_transactionally_in_v2() {
+  constexpr unsigned long generation = 9306;
+  constexpr std::uint64_t base = 0xd5'0000;
+  constexpr std::uint32_t fdiv_d0_d1_d2 = 0x1e62'1820U;
+  constexpr std::uint32_t divide_by_zero_enable = 1U << 9;
+  constexpr std::uint32_t divide_by_zero = 1U << 1;
+  JitBacking backing{1};
+  backing.put32(0, fdiv_d0_d1_d2);
+  JitMapping mapping{generation, base, backing, 1};
+  SmeRun run{::uml::cpu::JitBackend::v2};
+  require(run.executor.begin_execution(generation, base));
+  run.set_mode(arm64::svcr_za);
+  run.cpu.pc = base;
+  run.cpu.access_fp_state();
+  run.cpu.fpcr = divide_by_zero_enable;
+  const double one = 1.0;
+  std::memcpy(run.cpu.vectors[1].bytes.data(), &one, sizeof(one));
+  const auto original = run.cpu.vectors[0].bytes;
+  const auto original_fpsr = run.cpu.fpsr;
+  require(run.run(generation, Event::floating_point_trap) == 0);
+  require(run.cpu.pc == base && run.cpu.vectors[0].bytes == original);
+  require(run.cpu.fpsr == original_fpsr);
+  require(run.executor.floating_point_syndrome() ==
+          arm64::detail::floating_exception_syndrome(divide_by_zero));
+  require(run.cpu.svcr == arm64::svcr_za);
+  const auto counts = run.executor.cache_validation_diagnostics();
+  require(counts.v2_single_units == 1 && counts.v2_handoffs_trap == 0);
+  run.executor.end_execution();
+}
+
+void v2_dispatches_both_vector_lengths_and_rejects_streaming_advsimd() {
+  namespace sme = uml::emulator::tests::jit_sme;
+  const auto &host = uml::cpu::host_capabilities();
+  if (!arm64::implements_sme(host) || host.sme_svl_bytes != 64U) {
+    std::puts("streaming mode sequence skipped: requires SME with SVL 64");
+    return;
+  }
+  constexpr unsigned long generation = 9307;
+  constexpr std::uint64_t base = 0xd6'0000;
+  constexpr std::uint32_t cntb = 0x0420'e3e0U;
+  constexpr std::uint32_t rdsvl_x3_one = 0x04bf'5823U;
+  constexpr std::uint32_t st1_v0_x1 = 0x4c00'7020U;
+  const std::array program{
+      cntb | 4, sme::smstart_sm, cntb | 5, rdsvl_x3_one,
+      sme::smstop_sm, sme::smstart_za, cntb | 6,
+      sme::mrs_svcr(7), system_call, st1_v0_x1,
+  };
+  JitBacking backing{1};
+  for (unsigned i = 0; i < program.size(); ++i)
+    backing.put32(i * 4U, program[i]);
+  JitMapping mapping{generation, base, backing, 1};
+  SmeRun run{::uml::cpu::JitBackend::v2};
+  require(run.executor.begin_execution(generation, base));
+  auto image = std::vector<std::byte>(arm64::sme_storage_size(64));
+  run.cpu.defer_sme_load(image.data(), 0, 0);
+  run.cpu.pc = base;
+  require(run.run(generation, Event::continued) == 2);
+  require(run.run(generation, Event::continued) == 3);
+  require(run.run(generation, Event::continued) == 1);
+  require(run.run(generation, Event::system_call) == 3);
+  require(run.cpu.registers[3] == 64 && run.cpu.registers[4] == 16 &&
+          run.cpu.registers[5] == 64 && run.cpu.registers[6] == 16 &&
+          run.cpu.registers[7] == arm64::svcr_za);
+  run.set_mode(arm64::svcr_sm);
+  const auto illegal_pc = base + 9U * 4U;
+  run.cpu.pc = illegal_pc;
+  require(run.run(generation, Event::illegal_instruction) == 0);
+  require(run.cpu.pc == illegal_pc);
+  run.executor.set_single_step(true);
+  run.cpu.pc = base + 8U;
+  require(run.run(generation, Event::continued) == 1);
+  require(run.cpu.pc == base + 12U && run.cpu.registers[5] == 64);
+  const auto counts = run.executor.cache_validation_diagnostics();
+  require(counts.v2_dispatches == 6 && counts.v2_single_units == 1 &&
+          counts.v2_handoffs_zero_length == 0);
+  run.executor.end_execution();
+  std::puts("native streaming mode sequence: VL 16, SVL 64, AdvSIMD ST1 illegal");
+}
+
 } // namespace
 
 int main() {
@@ -228,5 +311,7 @@ int main() {
   links_stay_within_their_mode();
   indirect_fallback_restores_the_plain_target();
   indirect_sites_train_only_their_mode();
+  za_only_fp_trap_runs_transactionally_in_v2();
+  v2_dispatches_both_vector_lengths_and_rejects_streaming_advsimd();
   return 0;
 }

@@ -427,12 +427,12 @@ void UnitBuilder::back_edge(std::uint32_t inverse, FixupKind kind,
 	bind_forward(skip);
 }
 
-void UnitBuilder::finish() noexcept
+void UnitBuilder::finish(bool streaming) noexcept
 {
 	if (failed_)
 		return;
 	/* A unit that holds the vectors was given the words of its test. */
-	if (vectors_ && !entry_test_) {
+	if (((vectors_ || streaming) && !entry_test_) || (vectors_ && streaming)) {
 		failed_ = true;
 		return;
 	}
@@ -455,9 +455,9 @@ void UnitBuilder::finish() noexcept
 	 * set up less leaves as the charge does, before anything ran, and
 	 * the dispatcher enters the unit again with what it needs. The words a
 	 * unit that holds none keeps are the nops they were. */
-	if (entry_test_ && vectors_) {
-		const auto bit = fp_environment_ ? native_fp_flag_bit
-						 : vectors_flag_bit;
+	if (entry_test_ && (vectors_ || streaming)) {
+		const auto bit = streaming ? UML_V2_STREAMING_BIT
+				: fp_environment_ ? native_fp_flag_bit : vectors_flag_bit;
 		words_[charge_words] =
 			encode::load_w(scratch1, 31, UML_V2_SLOT_FLAGS);
 		words_[charge_words + 1] = encode::test_bit_zero_w(scratch1, bit);

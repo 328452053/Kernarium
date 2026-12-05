@@ -749,6 +749,7 @@ lssll:mem,r32	0	0	1
 lzcntll:mem,r32	0	1	0
 lzcntqq:mem,r64	0	1	0
 lzcntww:mem,r16	0	1	0
+lzcntww:r16,r16	0	1	0
 maskmovdqu:xmm,xmm	0	1	0
 maskmovqq:mm,mm	0	1	0
 maxpd:mem,xmm	0	2	0
@@ -1243,7 +1244,7 @@ popcntll:r32,r32	0	1	0
 popcntqq:mem,r64	0	1	0
 popcntqq:r64,r64	341	2	0
 popcntww:mem,r16	0	1	0
-popcntww:r16,r16	341	1	0
+popcntww:r16,r16	341	2	0
 popfqq:	0	7	1
 popfww:	0	1	0
 popq:fs	0	0	1
@@ -1540,9 +1541,9 @@ rsqrtps:xmm,xmm	868	1	1
 rsqrtss:mem,xmm	0	1	1
 rsqrtss:xmm,xmm	868	2	1
 sahf:	0	3	0
-sarb:imm,mem	0	1	5
+sarb:imm,mem	0	3	5
 sarb:imm,r8	433	1	2
-sarb:mem	0	2	0
+sarb:mem	0	3	0
 sarb:r8	433	0	0
 sarb:r8,r8	433	1	1
 sarb:r8,sil	0	1	0
@@ -1558,7 +1559,7 @@ sarq:mem	0	2	0
 sarq:r64	433	8	0
 sarq:r8,mem	0	1	0
 sarq:r8,r64	801	3	0
-sarw:imm,mem	0	1	0
+sarw:imm,mem	0	2	0
 sarw:imm,r16	433	1	0
 sarw:mem	0	2	0
 sarw:r16	433	0	0
@@ -1725,7 +1726,10 @@ shufpd:imm,xmm,xmm	0	2	0
 shufps:imm,mem,xmm	0	3	0
 shufps:imm,xmm,xmm	0	3	0
 sidtqq:mem	0	0	1
-sldtll:r32	0	0	1
+sldtll:r32	0	1	1
+sldtqq:r64	0	1	0
+sldtww:mem	0	1	0
+sldtww:r16	0	1	0
 smswll:r16	0	1	0
 smswll:r32	0	1	0
 smswqq:r64	0	1	0
@@ -1798,7 +1802,7 @@ tzcntll:r32,r32	0	1	0
 tzcntqq:mem,r64	0	1	0
 tzcntqq:r64,r64	0	1	0
 tzcntww:mem,r16	0	1	0
-tzcntww:r16,r16	0	1	0
+tzcntww:r16,r16	0	2	0
 ucomisd:mem,xmm	0	2	0
 ucomisd:xmm,xmm	1174	3	0
 ucomiss:mem,xmm	0	2	0

@@ -35,7 +35,7 @@ namespace uml::cpu::arm64::jit::v2 {
  * too, and SVC, BRK, IC IVAU, a FEAT_MOPS prologue or epilogue, an exclusive
  * no run fuses, CASP, CLREX and UDF end their unit.
  */
-[[nodiscard]] bool lowers(std::uint32_t word) noexcept;
+[[nodiscard]] bool lowers(std::uint32_t word, std::uint8_t sme_mode = 0) noexcept;
 
 /* Whether `word`, a word `lowers` accepts, is a branch: it ends a unit. */
 [[nodiscard]] bool ends_unit(std::uint32_t word) noexcept;
@@ -52,12 +52,14 @@ namespace uml::cpu::arm64::jit::v2 {
  * tracked unit (`tracked`) fuses the runs that decode_exclusive_run() accepts
  * for one. */
 [[nodiscard]] std::size_t unit_length(std::span<const std::uint32_t> words,
-				      bool tracked = false) noexcept;
+				      bool tracked = false,
+				      std::uint8_t sme_mode = 0) noexcept;
 
 /* Lowers `words`, whose length is the unit's, into `unit`, and finishes it:
  * the unit's last word is a branch, or the unit falls through to the word
  * after it. Check unit.ok() before installing. */
 void lower_unit(UnitBuilder &unit,
-		std::span<const std::uint32_t> words) noexcept;
+		std::span<const std::uint32_t> words,
+		std::uint8_t sme_mode = 0) noexcept;
 
 } // namespace uml::cpu::arm64::jit::v2

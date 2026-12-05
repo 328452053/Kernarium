@@ -2,7 +2,7 @@
 
 import Foundation
 
-/// Every sentence of the update notice, in the application's four languages.
+/// Every sentence of the update notice, in the application's languages.
 /// They are the application's own: from the version file only the version,
 /// the build, the day and the size are shown, formatted here and nowhere else.
 /// The words live in this package's catalog (`Resources/Localizable.xcstrings`)

@@ -208,6 +208,8 @@ public:
 	[[nodiscard]] bool wait_for_transmit_pause_for_testing() noexcept;
 	[[nodiscard]] std::optional<in_addr> app_bind_address_for_testing(
 		uint64_t owner) noexcept;
+	[[nodiscard]] bool wait_app_listener_readable_for_testing(
+		uint64_t owner, int timeout_ms) noexcept;
 	[[nodiscard]] bool replace_app_listener_for_testing(
 		uint64_t owner, bool close_only) noexcept;
 	[[nodiscard]] static bool patched_forward_removal_for_testing() noexcept;

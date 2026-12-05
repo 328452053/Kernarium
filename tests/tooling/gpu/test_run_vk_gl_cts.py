@@ -538,7 +538,7 @@ class VkGlCtsToolingTests(unittest.TestCase):
         self.assertEqual(contract.size, 8 * 1024 * 1024 * 1024)
         self.assertEqual(
             contract.sha256,
-            "c2030ed1d0d356a0440653ea590d6ffcefebedf14929b477e1e4892b9442b5b0",
+            "fffa838ad558193aa780c0a6caa72ce7d5a69cdc53226c1148c88574088d649f",
         )
         self.assertEqual(
             contract.glcts_sha256,

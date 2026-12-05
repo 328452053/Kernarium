@@ -28,7 +28,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  4 files changed, 65 insertions(+), 25 deletions(-)
 
 diff --git a/FEXCore/Source/Interface/Context/Context.h b/FEXCore/Source/Interface/Context/Context.h
-index dd848620943a0fd3feb166b08e83cc8587f6fadb..5ce5496b200ffb28f15ba32e696890e90ea60867 100644
+index df4bec8be6e6ad71858ae5899b7b4818facfc70c..77faf75a28ff075c6e4e68b0e678c79974f4a848 100644
 --- a/FEXCore/Source/Interface/Context/Context.h
 +++ b/FEXCore/Source/Interface/Context/Context.h
 @@ -21,6 +21,7 @@

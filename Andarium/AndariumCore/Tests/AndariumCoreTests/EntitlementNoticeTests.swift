@@ -10,7 +10,7 @@ private final class Anchor {}
 /// The card's words in each language, looked up by language so the result does
 /// not depend on the machine the tests run on.
 private enum Say {
-    static let languages = ["en", "ja", "zh-Hans", "zh-Hant"]
+    static let languages = ["en", "ja", "zh-Hans", "zh-Hant", "es"]
 
     static let resources: URL = Bundle(for: Anchor.self).bundleURL
         .deletingLastPathComponent().appendingPathComponent("AndariumCore_AndariumCore.bundle")
@@ -133,7 +133,7 @@ struct EntitlementNoticeTests {
         }
     }
 
-    @Test(arguments: ["ja", "zh-Hans", "zh-Hant"])
+    @Test(arguments: ["ja", "zh-Hans", "zh-Hant", "es"])
     func everyWordIsTranslated(language: String) {
         for notice in [EntitlementNotice.increasedMemoryLimit, .extendedVirtualAddressing] {
             #expect(Say.title(notice, in: language) != Say.title(notice, in: "en"), "\(notice) title in \(language)")

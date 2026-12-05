@@ -116,6 +116,7 @@ struct OptionRowAccessibilityTests {
         ("ja", "\u{8AAC}\u{660E}\u{3067}\u{3059}\u{3002}", "\u{3001}"),
         ("zh-Hans", "\u{8BF4}\u{660E}\u{6587}\u{5B57}\u{3002}", "\u{3001}"),
         ("zh-Hant", "\u{8AAA}\u{660E}\u{6587}\u{5B57}\u{3002}", "\u{3001}"),
+        ("es", "La nota.", ", "),
     ]
 
     @Test(arguments: languages)

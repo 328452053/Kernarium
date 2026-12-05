@@ -111,6 +111,8 @@ def assemble(
                 nasm,
                 "-i",
                 str(include_directory) + os.sep,
+                "-i",
+                str(source.parent) + os.sep,
                 str(temporary),
                 "-o",
                 str(destination),

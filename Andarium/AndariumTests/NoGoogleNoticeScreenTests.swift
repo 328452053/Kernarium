@@ -219,7 +219,7 @@ struct NoGoogleNoticeScreenTests {
 
     /// The notice names Google in Latin letters and in no other way, in every language, and says why in the
     /// owner's words.
-    @Test(arguments: ["en", "ja", "zh-Hans", "zh-Hant"])
+    @Test(arguments: ["en", "ja", "zh-Hans", "zh-Hant", "es"])
     func theNoticeSaysItsWordsInEachLanguage(language: String) {
         func text(_ key: String.LocalizationValue, table: String? = nil) -> String {
             String(localized: LocalizedStringResource(key, table: table, locale: Locale(identifier: language), bundle: .main))
@@ -254,6 +254,10 @@ struct NoGoogleNoticeScreenTests {
         inLatinLetters([question, short, line, why, hint, answer, dismiss])
         // The collapsed line is the first words and then the word that opens the answer, which the line colours.
         #expect(line.hasPrefix(short) && line.hasSuffix(why), "\(language): the line is not its first words and its Why")
+        // Nothing but the language's own spacing or punctuation lies between the two: no letter, digit or symbol.
+        let between = line.dropFirst(short.count).dropLast(why.count)
+        #expect(line.count >= short.count + why.count && between.allSatisfy { $0.isWhitespace || $0.isPunctuation },
+                "\(language): something other than spacing or punctuation lies between the first words and the Why")
         #expect(answer == body, "\(language): the answer is not the panel's text")
         if language != "en" {
             #expect(question.contains("Google") && question != "Missing Google apps?", "\(language): the question")

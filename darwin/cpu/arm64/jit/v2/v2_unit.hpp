@@ -558,7 +558,7 @@ public:
 	/* Ends the unit with the budget exit its charge leaves for, and the
 	 * cold stubs, each of which names its record by a number that
 	 * number_sites() gives it. */
-	void finish() noexcept;
+	void finish(bool streaming = false) noexcept;
 
 	/* Numbers the stubs finish() emitted `base`, `base` + 1, ... in the order
 	 * of sites(): the index of each stub's record in the table of the

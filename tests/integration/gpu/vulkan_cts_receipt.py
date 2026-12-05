@@ -30,7 +30,7 @@ METADATA_ROOT = REPO_ROOT / "tools/rootfs/vulkan"
 MANDATORY_CASES_PATH = Path(__file__).resolve().with_name(
     "vulkan_cts_mandatory_1_4_6_2.txt"
 )
-EXPECTED_IMAGE_SHA256 = "757c0222fea1bea9426213f446f8cc7e6ae5d220dcfb93be8fb82ca7ce7be8fc"
+EXPECTED_IMAGE_SHA256 = "728cc39d2456f83e8af49a6780a99250cc31175dfd3253d9ab67e29a46884483"
 EXPECTED_IMAGE_SIZE = 8_589_934_592
 EXPECTED_IMAGE_UUID = "2240061a-2b64-4626-b8bf-dd0f9993a4a9"
 EXPECTED_BASE_SHA256 = "73e36c063e8374b68bdaca992f789d41dda59e159fd4b426dbbb5515dcf84c91"
@@ -45,7 +45,7 @@ EXPECTED_MESA_FILES = {
     "/usr/lib/aarch64-linux-gnu/gbm/dri_gbm.so",
     "/usr/lib/aarch64-linux-gnu/libEGL_mesa.so.0.0.0",
     "/usr/lib/aarch64-linux-gnu/libGLX_mesa.so.0.0.0",
-    "/usr/lib/aarch64-linux-gnu/libgallium-26.2.6.so",
+    "/usr/lib/aarch64-linux-gnu/libgallium-26.3.1.so",
     "/usr/lib/aarch64-linux-gnu/libgbm.so.1.0.0",
     "/usr/lib/aarch64-linux-gnu/libvulkan_virtio.so",
     "/usr/share/drirc.d/00-mesa-defaults.conf",
@@ -61,7 +61,7 @@ EXPECTED_CLOSURE_CONSUMERS = {
     "/usr/lib/aarch64-linux-gnu/gbm/dri_gbm.so",
     "/usr/lib/aarch64-linux-gnu/libEGL_mesa.so.0.0.0",
     "/usr/lib/aarch64-linux-gnu/libGLX_mesa.so.0.0.0",
-    "/usr/lib/aarch64-linux-gnu/libgallium-26.2.6.so",
+    "/usr/lib/aarch64-linux-gnu/libgallium-26.3.1.so",
     "/usr/lib/aarch64-linux-gnu/libgbm.so.1.0.0",
     "/usr/lib/aarch64-linux-gnu/libvulkan.so.1.4.363",
     "/usr/lib/aarch64-linux-gnu/libvulkan_virtio.so",
@@ -331,7 +331,7 @@ def validate_receipt(path: Path = RECEIPT_PATH) -> dict[str, Any]:
 
     mesa = receipt["mesa"]
     if (
-        mesa.get("release") != "mesa-26.2.6"
+        mesa.get("release") != "mesa-26.3.1"
         or mesa.get("install_prefix") != "/usr"
         or mesa.get("reported_api_version") != "1.4.363"
         or mesa.get("portability_driver") is not False
