@@ -4,9 +4,14 @@
 
 import argparse
 import hashlib
+import os
 from pathlib import Path
 import re
+import selectors
+import shutil
 import subprocess
+import tempfile
+import time
 
 
 def address_range(value):
@@ -19,27 +24,75 @@ def address_range(value):
     return first, last
 
 
+def resolve_objdump(name):
+    tool = Path(name)
+    if tool.is_absolute():
+        resolved = shutil.which(name)
+    else:
+        if os.sep in name:
+            raise ValueError("objdump must be an absolute path or a tool name")
+        cwd = Path.cwd()
+        entries = [Path(entry) for entry in os.get_exec_path()]
+        safe_path = os.pathsep.join(
+            str(entry) for entry in entries
+            if entry.is_absolute() and entry.resolve() != cwd
+        )
+        resolved = shutil.which(name, path=safe_path)
+    if resolved is None:
+        raise ValueError("no executable objdump on the absolute tool path")
+    return Path(resolved).resolve()
+
+
 def objdump(tool, elf, *arguments):
-    return subprocess.run(
-        [tool, *arguments, str(elf.resolve())],
-        check=True, capture_output=True, text=True, timeout=30,
-    ).stdout
+    command = [str(tool), *arguments, str(elf)]
+    output = bytearray()
+    limit = 4 * 1024 * 1024
+    deadline = time.monotonic() + 30
+    with subprocess.Popen(command, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as child:
+        try:
+            with selectors.DefaultSelector() as ready:
+                ready.register(child.stdout, selectors.EVENT_READ)
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0 or not ready.select(remaining):
+                        raise subprocess.TimeoutExpired(command, 30)
+                    chunk = os.read(child.stdout.fileno(), 65536)
+                    if not chunk:
+                        break
+                    if len(output) + len(chunk) > limit:
+                        raise ValueError("objdump output exceeds 4 MiB")
+                    output.extend(chunk)
+            code = child.wait(timeout=max(0, deadline - time.monotonic()))
+            if code:
+                raise subprocess.CalledProcessError(code, command)
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait(timeout=5)
+    return output.decode("utf-8")
 
 
-def inspect(arguments):
-    with arguments.elf.open("rb") as source:
+def snapshot_elf(source_path, snapshot, expected_sha256):
+    with source_path.open("rb") as source, snapshot.open("xb") as copy:
         header = source.read(64)
         if header[:7] != b"\x7fELF\x02\x01\x01" or header[18:20] != b"\x3e\x00":
             raise ValueError("expected a little-endian x86-64 ELF")
         digest = hashlib.sha256(header)
+        copy.write(header)
         for block in iter(lambda: source.read(1024 * 1024), b""):
             digest.update(block)
-    if digest.hexdigest() != arguments.sha256:
+            copy.write(block)
+    if digest.hexdigest() != expected_sha256.lower():
         raise ValueError("ELF digest mismatch")
-    print(f"{arguments.elf.name} sha256 {digest.hexdigest()}")
+    return digest.hexdigest()
+
+
+def inspect_snapshot(arguments, tool, snapshot, digest):
+    print(f"{arguments.elf.name} sha256 {digest}")
 
     if arguments.imports:
-        symbols = objdump(arguments.objdump, arguments.elf, "--dynamic-syms")
+        symbols = objdump(tool, snapshot, "--dynamic-syms")
         for name in arguments.imports:
             matches = [
                 row for row in symbols.splitlines()
@@ -52,7 +105,7 @@ def inspect(arguments):
 
     for start, stop in arguments.range:
         output = objdump(
-            arguments.objdump, arguments.elf,
+            tool, snapshot,
             "--disassemble", "--x86-asm-syntax=intel",
             f"--start-address={start:#x}", f"--stop-address={stop:#x}",
         )
@@ -64,6 +117,14 @@ def inspect(arguments):
             raise ValueError(f"no instructions in {start:#x}:{stop:#x}")
         print(f"[{start:#x}, {stop:#x})")
         print("\n".join(instructions))
+
+
+def inspect(arguments):
+    tool = resolve_objdump(arguments.objdump)
+    with tempfile.TemporaryDirectory(prefix="uml-x86-dispatch-") as directory:
+        snapshot = Path(directory).resolve() / "input.elf"
+        digest = snapshot_elf(arguments.elf, snapshot, arguments.sha256)
+        inspect_snapshot(arguments, tool, snapshot, digest)
 
 
 def main():
