@@ -288,8 +288,6 @@ constinit Window window;
  * thread; the bound on the request guards a debugger that stops one.
  */
 constexpr std::size_t region_granule = host_page_bytes;
-/* The most one region holds. The JIT's budget is a few hundred MiB. */
-constexpr std::size_t region_limit = 1024U * 1024U * 1024U;
 constexpr std::uintptr_t region_address_limit = std::uintptr_t{1} << 40U;
 constexpr std::uintptr_t region_prediction_block = std::uintptr_t{1} << 29U;
 constexpr auto debugger_bound = std::chrono::minutes{10};
@@ -643,9 +641,9 @@ public:
 	[[nodiscard]] RegionStatus prepare(std::size_t wanted) noexcept
 	{
 		std::lock_guard lock{prepare_mutex_};
-		const auto granules = granules_for(wanted);
-		if (wanted == 0 || granules * region_granule > region_limit)
+		if (wanted == 0 || wanted > maximum_executable_region_bytes)
 			return RegionStatus::failed;
+		const auto granules = granules_for(wanted);
 		if (ready())
 			return granules <= granules_ ? RegionStatus::ready
 						      : RegionStatus::smaller;
@@ -820,7 +818,7 @@ public:
 	}
 
 private:
-	using Set = GranuleSet<region_limit / region_granule>;
+	using Set = GranuleSet<maximum_executable_region_bytes / region_granule>;
 
 	[[nodiscard]] static constexpr std::size_t granules_for(
 		std::size_t size) noexcept
@@ -1171,8 +1169,6 @@ bool debugger_attached() noexcept
 RegionStatus prepare_debugger_region(std::size_t bytes) noexcept
 {
 #if UML_JIT_MEMORY_REGION_ROUTE
-	if (bytes > maximum_executable_region_bytes)
-		return RegionStatus::failed;
 	return region.prepare(bytes);
 #else
 	(void)bytes;

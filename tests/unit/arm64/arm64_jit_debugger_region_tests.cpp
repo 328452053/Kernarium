@@ -55,6 +55,12 @@ void a_region_is_prepared_once_and_only_grows_by_a_new_process()
 	require(jit_memory::prepare_debugger_region(0) ==
 			jit_memory::RegionStatus::failed,
 		"an empty region was prepared");
+	require(jit_memory::prepare_debugger_region(
+			jit_memory::maximum_executable_region_bytes + 1) ==
+			jit_memory::RegionStatus::failed,
+		"an oversized region was prepared");
+	require(jit_memory::prepared_region_bytes() == 0,
+		"the oversized request retained a region");
 	require(jit_memory::prepare_debugger_region(100 * kib) ==
 			jit_memory::RegionStatus::ready,
 		"the region was not prepared");
