@@ -254,16 +254,24 @@ template <bool V2>
 #if UML_JIT_MEASUREMENT
       const auto compile_start = jit_measurement_ticks();
 #endif
-      auto *unit = compile_v2_block(generation, code_changes, key, cpu.pc,
-                                    fetched);
+      const auto placement = compile_v2_block(generation, code_changes, key,
+                                              cpu.pc, fetched);
 #if UML_JIT_MEASUREMENT
       measurement_.compile_ticks_v2 += jit_measurement_ticks() - compile_start;
       ++measurement_.compiles_v2;
-      measurement_.v2_declined += unit == nullptr;
+      measurement_.v2_declined += placement.block == nullptr;
 #endif
-      if (unit != nullptr)
-        return run_v2_block(cpu, memory, cells, *unit, generation,
+      if (placement.block != nullptr)
+        return run_v2_block(cpu, memory, cells, *placement.block, generation,
                             code_changes, block_key, one_block, executed);
+      if (placement.retry_single) {
+        if (const auto single = run_v2_single(cpu, fetched.front(), mode,
+                                              false, executed))
+          return *single;
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+        ++cache_validation_diagnostics_.v2_handoffs_refused;
+#endif
+      }
     }
 #if UML_JIT_MEASUREMENT
     /* The legacy compile's own time, charged before anything runs. */

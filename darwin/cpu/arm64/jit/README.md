@@ -188,8 +188,8 @@ address space and mode; a target with a bit set above 47 (a tag, a non-canonical
 address) leaves for the dispatcher with all of it as the PC. A change to guest
 code retires the units it touches and takes back the links to them. A full table
 of units, of the stubs' records or of links, or a full arena, recycles the cache
-once the next unit is compiled, before any unit is entered; a unit still not
-placed is the legacy backend's.
+once the next unit is compiled, before any unit is entered. If placement
+still fails, the executor runs the first word in the single-instruction arena.
 
 **Memory.** A load or store probes the TLB inline; a miss refills and resumes in
 the unit, and an access that itself crosses a page end or faults takes the

@@ -6,9 +6,9 @@
  * and from the first half of those, down to one word, at most six times, and
  * what a builder holds not even one word of is the legacy backend's. A table
  * of units, the table of stubs' records or the arena without room for a placed
- * unit recycles the cache once and places the unit again; a unit still not
- * placed is the legacy backend's, and the program is the same program either
- * way. The limits are the diagnostics executor's: the production builder is
+ * unit recycles the cache once and places the unit again. A unit still not
+ * placed executes one word in the single-instruction arena. The limits
+ * are the diagnostics executor's: the production builder is
  * the one whose bounds these rows cut.
  */
 #include "arm64_jit_v2_rows.hpp"
@@ -185,50 +185,49 @@ void a_full_table_or_arena_recycles_once_and_the_unit_is_placed()
 	}
 }
 
-/* A table of units or an arena that cannot hold a unit when it is empty is
- * recycled once for the unit, which is then the legacy backend's: the compile
- * does not recycle the cache again, and the program runs to its end. */
-void a_unit_still_not_placed_after_one_recycle_is_refused()
+/* Two ways an empty cache can refuse placement: there is no unit slot or
+ * the arena can hold the thunks but cannot take the unit. */
+void recover_first_word(JitExecutorDiagnosticsOptions options,
+			std::uint64_t V2Counts::*resets)
 {
-	/* 63 adds and the system call: one unit of 64 instructions. */
 	const auto program = adds(63);
 	auto cpu = initial_state();
 	{
-		/* A table of no unit at all. */
-		JitExecutorDiagnosticsOptions options;
-		options.v2_unit_capacity = 0;
 		Machine machine{next_generation++, program};
 		auto executor = make_executor(JitBackend::v2, 0, options);
 		const auto first = run(executor, machine, cpu, 1);
-		require(first.v2_counts.refused == 1 && first.v2_counts.units == 0);
-		require(first.v2_counts.unit_pool_resets == 1,
-			"the cache was not recycled exactly once for the unit");
+		require(first.event == Event::continued && first.executed == 1);
+		require(cpu.pc == code_base + 4U);
+		require(cpu.registers[0] == initial_state().registers[0] + 1U);
+		require(first.v2_counts.refused == 0 && first.v2_counts.units == 0);
+		require(first.v2_counts.single_units == 1);
+		require(first.v2_counts.*resets == 1);
 		require(first.v2_counts.placed_after_recycle == 0);
-		const auto whole = both(program, initial_state(), [](Machine &) {},
-					data_pages, 0, 64, true, options);
-		require(whole.v2.event == Event::system_call);
-		require(whole.v2.cpu.registers[0] == initial_state().registers[0] + 63U);
-		require(whole.v2.v2_counts.units == 0 && whole.v2.v2_counts.refused >= 1);
 	}
-	{
-		/* An arena short of the unit's words by a few: it holds the thunks
-		 * and not the unit. The legacy block that follows is smaller. */
-		const auto unit_bytes = 4U * words_of_a_whole_unit(program);
-		JitExecutorDiagnosticsOptions options;
-		options.code_arena_size =
-			unit_bytes + 4U * v2::thunk_words().size() - 256U;
-		Machine machine{next_generation++, program};
-		auto executor = make_executor(JitBackend::v2, 0, options);
-		auto fresh = initial_state();
-		const auto first = run(executor, machine, fresh, 1);
-		require(first.v2_counts.refused == 1 && first.v2_counts.units == 0);
-		require(first.v2_counts.arena_resets >= 1);
-		require(first.v2_counts.placed_after_recycle == 0);
-		const auto whole = both(program, initial_state(), [](Machine &) {},
-					data_pages, 0, 64, true, options);
-		require(whole.v2.event == Event::system_call);
-		require(whole.v2.cpu.registers[0] == initial_state().registers[0] + 63U);
-	}
+	const auto whole = both(program, initial_state(), [](Machine &) {},
+				data_pages, 0, 64, true, options);
+	require(whole.v2.event == Event::system_call);
+	require(whole.v2.cpu.registers[0] == initial_state().registers[0] + 63U);
+	require(whole.v2.executed == program.size());
+	require(whole.v2.v2_counts.guest_instructions +
+		whole.v2.v2_counts.single_units == program.size());
+	require(whole.v2.v2_counts.refused == 0);
+}
+
+void an_empty_unit_table_recovers_one_word()
+{
+	JitExecutorDiagnosticsOptions options;
+	options.v2_unit_capacity = 0;
+	recover_first_word(options, &V2Counts::unit_pool_resets);
+}
+
+void an_empty_short_arena_recovers_one_word()
+{
+	const auto unit_bytes = 4U * words_of_a_whole_unit(adds(63));
+	JitExecutorDiagnosticsOptions options;
+	options.code_arena_size =
+		unit_bytes + 4U * v2::thunk_words().size() - 256U;
+	recover_first_word(options, &V2Counts::arena_resets);
 }
 
 /* The compile arena of an executor is the one its backend is charged for: the
@@ -282,7 +281,8 @@ int main(int argc, char **argv)
 	ROW(a_builder_that_holds_less_than_one_instruction_refuses_after_six_halvings);
 	ROW(a_unit_with_more_stub_records_than_the_builder_holds_is_lowered_again);
 	ROW(a_full_table_or_arena_recycles_once_and_the_unit_is_placed);
-	ROW(a_unit_still_not_placed_after_one_recycle_is_refused);
+	ROW(an_empty_unit_table_recovers_one_word);
+	ROW(an_empty_short_arena_recovers_one_word);
 	ROW(an_executor_compiles_in_the_arena_its_backend_is_charged_for);
 	ROW(an_unavailable_arena_fails_before_the_guest_runs);
 	if (rows_run == 0) {

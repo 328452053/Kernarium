@@ -329,12 +329,16 @@ private:
 
   /* The v2 backend (jit_executor_v2.cpp). compile_v2_block lowers the words
    * of `fetched` that v2 lowers and stores them as the cache's block for
-   * `key`, or returns null when v2 has none (the PC's first word is not one
-   * it lowers, or the unit cannot be placed) and the legacy backend compiles
-   * it. run_v2_block runs the block: a dispatch enters at the unit, and the
+   * `key`. A unit still too large after a recycle can recover using the
+   * first word as a single-instruction unit. run_v2_block runs the block:
+   * a dispatch enters at the unit, and the
    * AOT step (`one_block`) past its charge. compile_v2_block keeps its
    * unit's few KiB out of the frame of the dispatch path. */
-  [[nodiscard, gnu::noinline]] CompiledBlock *compile_v2_block(
+  struct V2Placement final {
+    CompiledBlock *block{};
+    bool retry_single{};
+  };
+  [[nodiscard, gnu::noinline]] V2Placement compile_v2_block(
       unsigned long generation, std::uint64_t changes, std::uint64_t key,
       std::uint64_t pc, std::span<const std::uint32_t> fetched);
   struct ThreadCells;
@@ -431,9 +435,9 @@ private:
   /* The unit that a dispatch runs, in place of the unit at `block_key`, while
    * a reservation is held and the unit has a store: the same words lowered
    * with its stores recorded and with no link, cached under the key with the
-   * tracked bit. Null when v2 has no such unit. A compile may recycle the
+   * tracked bit. A compile may recycle the
    * cache, so a block reference taken before it names nothing after. */
-  [[nodiscard]] CompiledBlock *v2_tracked_unit(CpuState &cpu,
+  [[nodiscard]] V2Placement v2_tracked_unit(CpuState &cpu,
                                                StaticGuestMemory &memory,
                                                unsigned long generation,
                                                std::uint64_t code_changes,
