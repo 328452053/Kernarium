@@ -15,6 +15,11 @@ the renderer and the guest rootfs generate their own halves from. Both are
 pinned by tree, and the codec's first line must name exactly those trees, so
 a protocol or registry change that the port has not been regenerated for is
 refused here.
+
+`MESA_VENUS_UPSTREAM_RELEASE` must name the release of the `mesa` row of
+`tools/rootfs/vulkan/sources.tsv`, which owns the upstream pin.
+`MESA_VENUS_GUEST_EPOCH` is a label for the guest series pin: nothing beside
+the series' tree records an epoch, so the label is required but not compared.
 """
 
 from __future__ import annotations
@@ -127,6 +132,21 @@ def verify_guest_pin(repository_root: Path, values: dict[str, str]) -> int:
             "replay the port, and regenerate its series"
         )
     return len(series.names)
+
+
+def verify_upstream_release(repository_root: Path, values: dict[str, str]) -> None:
+    """The release label names the release its owner pins."""
+    rows = pinned_source.table(
+        repository_root / VULKAN_SOURCES, VULKAN_SOURCES_HEADER, VerificationError
+    )
+    mesa = [row for row in rows if row[0] == "mesa"]
+    if len(mesa) != 1:
+        raise VerificationError(f"{VULKAN_SOURCES} must pin exactly one mesa source")
+    if mesa[0][4] != values["MESA_VENUS_UPSTREAM_RELEASE"]:
+        raise VerificationError(
+            f"MESA_VENUS_UPSTREAM_RELEASE is {values['MESA_VENUS_UPSTREAM_RELEASE']} "
+            f"but {VULKAN_SOURCES} pins {mesa[0][4]}; move the label with the pin"
+        )
 
 
 def verify_protocol_pins(repository_root: Path, values: dict[str, str]) -> None:
@@ -249,6 +269,7 @@ def main() -> None:
         values = parse_metadata(metadata_path)
         validate_metadata(values)
         guest_count = verify_guest_pin(root.parents[1], values)
+        verify_upstream_release(root.parents[1], values)
         verify_protocol_pins(root.parents[1], values)
         count = verify_series(root, values)
         if args.aosp_source is not None:
