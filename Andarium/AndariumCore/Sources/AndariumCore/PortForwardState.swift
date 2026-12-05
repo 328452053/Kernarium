@@ -9,8 +9,6 @@ public enum PortForwardFailure: Equatable, Sendable {
     case inUse(PortForwardTransport)
     /// iOS does not let apps use the port.
     case notAllowed(PortForwardTransport)
-    /// An "other devices" UDP forward whose replies Local Network refuses.
-    case repliesBlocked
     /// The last resume did not confirm Android's wake.
     case waitingForResume
     /// Any other error, a listener iOS took back included; an expired request
@@ -101,13 +99,9 @@ public struct PortForwardSummary: Equatable, Sendable {
         }
         let broken = on.filter(failing).count
         value = broken > 0 ? .notWorking(broken) : .on(on.count)
-        // Bound for other devices: listening, or listening with only its UDP replies refused.
+        // Bound for other devices: listening.
         func boundForOthers(_ forward: PortForward) -> Bool {
-            guard forward.otherDevices else { return false }
-            switch states[forward.id] ?? .notServed {
-            case .listening, .failed(.repliesBlocked): return true
-            default: return false
-            }
+            forward.otherDevices && states[forward.id] == .listening
         }
         let open = on.filter(boundForOthers).count
         audience = open > 0 ? .openToOthers(open) : .thisDeviceOnly

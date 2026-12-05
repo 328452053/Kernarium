@@ -61,8 +61,7 @@ public struct PortForwardRuntimeRecord: Equatable, Sendable {
 /// What the runtime says one of its forwards is doing.
 public struct PortForwardRuntimeStatus: Equatable, Sendable {
     public var record: PortForwardRuntimeRecord
-    /// A positive errno, or zero. `EHOSTUNREACH` on a listening UDP forward is a
-    /// refused reply; `EAGAIN` is a bind not yet made, or, with
+    /// A positive errno, or zero. `EAGAIN` is a bind not yet made, or, with
     /// `waitingForResume`, an Android whose wake the last resume did not confirm.
     public var error: Int32
     /// The protocol the error belongs to (`PortForwardRuntimeRecord.tcp` or
@@ -99,13 +98,7 @@ public struct PortForwardRuntimeStatus: Equatable, Sendable {
     public var state: PortForwardState {
         if !record.enabled { return .notServed }
         if waitingForResume { return .failed(.waitingForResume) }
-        if listening {
-            // A refused reply is the one error a listening forward carries.
-            if error == EHOSTUNREACH, record.protocols & PortForwardRuntimeRecord.udp != 0 {
-                return .failed(.repliesBlocked)
-            }
-            return .listening
-        }
+        if listening { return .listening }
         switch error {
         case 0: return .notServed
         // A change committed before the runtime's loopback bind: it is read

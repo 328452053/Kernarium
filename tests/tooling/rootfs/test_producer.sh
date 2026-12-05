@@ -57,6 +57,14 @@ if [ "$1" = install ]; then
 fi
 exec "$@"
 EOF
+cat > "$STUBS/curl" <<'EOF'
+#!/bin/sh
+printf '%s\n' 'fixture: stopped at the source download' >&2
+exit 17
+EOF
+# The starter requires cpio during preflight. The entry-point rows stop
+# before a download or build can complete.
+printf '%s\n' '#!/bin/sh' 'exit 64' > "$STUBS/cpio"
 # GNU mv 9.x -n skips an existing destination and still exits 0, which is
 # what producer_publish must detect.
 cat > "$STUBS/mv" <<EOF
@@ -67,7 +75,8 @@ if [ -e "\$5" ] || [ -L "\$5" ]; then
 fi
 exec "$REAL_MV" -- "\$4" "\$5"
 EOF
-chmod 0755 "$STUBS/uname" "$STUBS/id" "$STUBS/sudo" "$STUBS/mv"
+chmod 0755 "$STUBS/uname" "$STUBS/id" "$STUBS/sudo" "$STUBS/mv" \
+	"$STUBS/curl" "$STUBS/cpio"
 
 PRELUDE='set -eu
 fail()
@@ -115,6 +124,17 @@ expect_failure()
 mode_of()
 {
 	ls -lnd -- "$1" | cut -c1-10
+}
+
+run_starter()
+{
+	: > "$LOG"
+	status=0
+	STARTER_STUBS=$STUBS STUB_MACHINE=aarch64 STUB_UID=1000 \
+		STUB_LOG=$LOG STUB_SUDO_FAILS=1 \
+		"$shell" "$P/source/starter/build-all.sh" \
+		--work "$P/starter-work" --output "$P/starter-out/release" "$@" \
+		> "$TEST_ROOT/out" 2> "$TEST_ROOT/err" || status=$?
 }
 
 run_cases()
@@ -190,6 +210,28 @@ producer_require_host x86_64'
 export STUB_MACHINE=aarch64
 producer_require_host aarch64 cat sh'
 	grep -qx 'sudo -n true' "$LOG" || fail "$shell: sudo was not probed with -n"
+	expect_success "an unprivileged host check" '
+export STUB_SUDO_FAILS=1
+producer_require_host --unprivileged x86_64 cat sh'
+	[ ! -s "$LOG" ] || fail "$shell: unprivileged host check called sudo"
+
+	# Use the real starter entry point with only its fixed PATH prefixed
+	# by the stubs. The download stub exits after staging was armed.
+	mkdir -p "$P/source/starter"
+	cp "$HELPERS" "$P/source/producer.sh"
+	sed 's|^PATH=|PATH="$STARTER_STUBS":|' \
+		"$ROOT_DIR/tools/rootfs/starter/build-all.sh" > "$P/source/starter/build-all.sh"
+	run_starter --product boot-base-aarch64 --product alpine
+	[ "$status" -eq 1 ] &&
+		grep -qF 'passwordless sudo is required' "$TEST_ROOT/err" &&
+		grep -qx 'sudo -n true' "$LOG" && [ ! -e "$P/starter-work" ] ||
+		fail "$shell: a mixed starter build did not require sudo before staging"
+	run_starter --product boot-base-aarch64
+	[ "$status" -eq 17 ] &&
+		grep -qx 'fixture: stopped at the source download' "$TEST_ROOT/err" &&
+		[ -d "$P/starter-out" ] && [ -z "$(ls -A "$P/starter-out")" ] &&
+		[ ! -s "$LOG" ] ||
+		fail "$shell: a boot-base-only build did not use unprivileged staging"
 
 	# The root-file writer installs its input with the mode, creates the
 	# parents, removes its temporary file and keeps the caller's variables.
@@ -247,6 +289,16 @@ producer_run_captured sh -c "echo failed; exit 3" || printf "%s\n" "$?"'
 	[ "$(tail -c 16 "$P/captured-log")" = "$(printf 'captured\nfailed')" ] ||
 		fail "$shell: a captured command's output did not reach standard error"
 
+	mkdir "$P/unprivileged"
+	run_fixture '
+export STUB_SUDO_FAILS=1
+producer_stage "$P/unprivileged" release --unprivileged
+printf artifact > "$staging_dir/file"
+exit 7'
+	[ "$status" -eq 7 ] && [ -z "$(ls -A "$P/unprivileged")" ] ||
+		fail "$shell: unprivileged cleanup failed ($status)"
+	[ ! -s "$LOG" ] || fail "$shell: unprivileged cleanup called sudo"
+
 	# Publication renames onto an absent name and fails when a concurrent
 	# run took the name first, leaving that run's output alone.
 	expect_success "publication" '
@@ -280,6 +332,8 @@ fail "build failed"'
 	esac
 	[ -e "$P/hook-ran" ] || fail "$shell: a failing run skipped the exit hook"
 	[ -z "$(ls -A "$P/stage-fail")" ] || fail "$shell: a failing run left its staging"
+	grep -Fxq "sudo -n rm -rf -- $(cat "$TEST_ROOT/out")" "$LOG" ||
+		fail "$shell: privileged staging cleanup did not use sudo"
 	mkdir -p "$P/stage-signal"
 	run_fixture '
 producer_stage "$P/stage-signal" out.erofs

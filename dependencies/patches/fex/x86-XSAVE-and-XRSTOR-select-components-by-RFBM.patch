@@ -29,7 +29,7 @@ SSE or AVX, before it changes anything.
  1 file changed, 67 insertions(+), 26 deletions(-)
 
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
-index 3b609f25fe324633371aa58f9ea447285bf5840d..b6e974e3f48dab068174b40cf27c0425957545d8 100644
+index a948656022b91b77192c8a4a613a5544560e7434..0a91e420f47add60c2f5d8bc4f751dc9d82929f8 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
 @@ -3368,20 +3368,24 @@ void OpDispatchBuilder::XSaveOpImpl(OpcodeArgs) {
@@ -37,7 +37,7 @@ index 3b609f25fe324633371aa58f9ea447285bf5840d..b6e974e3f48dab068174b40cf27c0425
    // We need to save MXCSR and MXCSR_MASK if either SSE or AVX are requested to be saved
    {
 -    StoreIfFlagSet(1, [this, Op] { SaveMXCSRState(XSaveBase(Op)); }, 2);
-+    StoreIfFlagSet(1, [this, Op] { SaveMXCSRState(XSaveBase(Op)); }, CTX->HostFeatures.SupportsAVX ? 2 : 1);
++    StoreIfFlagSet(1, [this, Op] { SaveMXCSRState(XSaveBase(Op)); }, CTX->HostFeatures.SupportsAVX() ? 2 : 1);
    }
  
    // Update XSTATE_BV region of the XSAVE header
@@ -49,7 +49,7 @@ index 3b609f25fe324633371aa58f9ea447285bf5840d..b6e974e3f48dab068174b40cf27c0425
 +    // AVX components.
      Ref Mask = LoadGPRRegister(X86State::REG_RAX);
 -    Ref RequestedFeatures = _Bfe(OpSize, 3, 0, Mask);
-+    Ref RequestedFeatures = _Bfe(OpSize, CTX->HostFeatures.SupportsAVX ? 3 : 2, 0, Mask);
++    Ref RequestedFeatures = _Bfe(OpSize, CTX->HostFeatures.SupportsAVX() ? 3 : 2, 0, Mask);
  
 -    // XSTATE_BV section of the header is 8 bytes in size, but we only really
 -    // care about setting at most 3 bits in the first byte. We zero out the rest.
@@ -63,7 +63,7 @@ index 3b609f25fe324633371aa58f9ea447285bf5840d..b6e974e3f48dab068174b40cf27c0425
    }
  }
  
-@@ -3541,24 +3545,51 @@ void OpDispatchBuilder::XRstorOpImpl(OpcodeArgs) {
+@@ -3547,24 +3551,51 @@ void OpDispatchBuilder::XRstorOpImpl(OpcodeArgs) {
    EmbedderRequireAlignment(Op, XSaveBase(Op), 64);
    EmbedderAlignmentCheck(XSaveBase(Op), 1, true);
    if (CTX->Embedded) {
@@ -76,7 +76,7 @@ index 3b609f25fe324633371aa58f9ea447285bf5840d..b6e974e3f48dab068174b40cf27c0425
 +    // components.
 +    Ref Base = XSaveBase(Op);
 +    _EmbedderProbe(Base, 576);
-+    if (CTX->HostFeatures.SupportsAVX) {
++    if (CTX->HostFeatures.SupportsAVX()) {
 +      Ref AVXBytes = _Lshl(OpSize::i64Bit, _And(OpSize::i64Bit, LoadGPRRegister(X86State::REG_RAX), Constant(4)), Constant(6));
 +      _EmbedderProbe(Add(OpSize::i64Bit, _Add(OpSize::i64Bit, Base, AVXBytes), 575), 1);
 +    }
@@ -85,8 +85,8 @@ index 3b609f25fe324633371aa58f9ea447285bf5840d..b6e974e3f48dab068174b40cf27c0425
 +    // selects the SSE or the AVX component.
 +    // The flags are the guest's, so this selects without setting them: bits
 +    // 2:1 of RFBM as a number, plus 3, shifted right by 2.
-+    Ref Selected = _Bfe(OpSize::i32Bit, CTX->HostFeatures.SupportsAVX ? 2 : 1, 1, LoadGPRRegister(X86State::REG_RAX));
-+    if (CTX->HostFeatures.SupportsAVX) {
++    Ref Selected = _Bfe(OpSize::i32Bit, CTX->HostFeatures.SupportsAVX() ? 2 : 1, 1, LoadGPRRegister(X86State::REG_RAX));
++    if (CTX->HostFeatures.SupportsAVX()) {
 +      Selected = _Lshr(OpSize::i32Bit, _Add(OpSize::i32Bit, Selected, Constant(3)), Constant(2));
 +    }
 +    EmbedderCheckMXCSR(_LoadMemGPR(OpSize::i32Bit, Base, Constant(24), OpSize::i32Bit, MemOffsetType::SXTX, 1), Selected);
@@ -123,7 +123,7 @@ index 3b609f25fe324633371aa58f9ea447285bf5840d..b6e974e3f48dab068174b40cf27c0425
      auto CondJump_ = CondJump(BitFlag, CondClass::NEQ);
  
      auto RestoreBlock = CreateNewCodeBlockAfter(GetCurrentBlock());
-@@ -3571,6 +3602,7 @@ void OpDispatchBuilder::XRstorOpImpl(OpcodeArgs) {
+@@ -3577,6 +3608,7 @@ void OpDispatchBuilder::XRstorOpImpl(OpcodeArgs) {
      auto ExitBlock = CreateNewCodeBlockAfter(DefaultBlock);
      SetJumpTarget(RestoreExitJump, ExitBlock);
      SetFalseJumpTarget(CondJump_, DefaultBlock);
@@ -131,12 +131,12 @@ index 3b609f25fe324633371aa58f9ea447285bf5840d..b6e974e3f48dab068174b40cf27c0425
      SetCurrentCodeBlock(DefaultBlock);
      StartNewBlock();
      { default_fn(); }
-@@ -3582,28 +3614,37 @@ void OpDispatchBuilder::XRstorOpImpl(OpcodeArgs) {
+@@ -3588,28 +3620,37 @@ void OpDispatchBuilder::XRstorOpImpl(OpcodeArgs) {
  
    // x87
    {
--    RestoreIfFlagSetOrDefault(0, [this, Op] { RestoreX87State(XSaveBase(Op)); }, [this, Op] { DefaultX87State(Op); });
-+    RestoreIfSelected(0, [this, Op] { RestoreX87State(XSaveBase(Op)); }, [this, Op] { DefaultX87State(Op); });
+-    RestoreIfFlagSetOrDefault(0, [this, Op] { RestoreX87State(Op, XSaveBase(Op)); }, [this, Op] { DefaultX87State(Op); });
++    RestoreIfSelected(0, [this, Op] { RestoreX87State(Op, XSaveBase(Op)); }, [this, Op] { DefaultX87State(Op); });
    }
    // SSE
    {
@@ -144,7 +144,7 @@ index 3b609f25fe324633371aa58f9ea447285bf5840d..b6e974e3f48dab068174b40cf27c0425
 +    RestoreIfSelected(1, [this, Op] { RestoreSSEState(XSaveBase(Op)); }, [this] { DefaultSSEState(); });
    }
    // AVX
-   if (CTX->HostFeatures.SupportsAVX) {
+   if (CTX->HostFeatures.SupportsAVX()) {
 -    RestoreIfFlagSetOrDefault(
 +    RestoreIfSelected(
        2, [this, Op] { std::invoke(RestoreAVXStateFunc, this, XSaveBase(Op)); }, [this] { std::invoke(DefaultAVXStateFunc, this); });
@@ -162,7 +162,7 @@ index 3b609f25fe324633371aa58f9ea447285bf5840d..b6e974e3f48dab068174b40cf27c0425
 -      [] { /* Intentionally do nothing*/ }, 2);
 +    // MXCSR belongs to the SSE and the AVX components alike: XRSTOR loads it
 +    // from the image when RFBM selects either, whatever XSTATE_BV says.
-+    Ref RFBM = _Bfe(OpSize, CTX->HostFeatures.SupportsAVX ? 2 : 1, 1, LoadGPRRegister(X86State::REG_RAX));
++    Ref RFBM = _Bfe(OpSize, CTX->HostFeatures.SupportsAVX() ? 2 : 1, 1, LoadGPRRegister(X86State::REG_RAX));
 +    auto SelectedJump = CondJump(RFBM, CondClass::NEQ);
 +
 +    auto LoadBlock = CreateNewCodeBlockAfter(GetCurrentBlock());

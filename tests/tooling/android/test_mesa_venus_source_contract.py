@@ -113,6 +113,12 @@ def write_fixture(
     )
     upstream_commit = run("git", "rev-parse", "HEAD", cwd=topic)
     upstream_tree = run("git", "rev-parse", "HEAD^{tree}", cwd=topic)
+    # The source table's mesa row owns the upstream pin and its release label.
+    with (source_root / VULKAN_SOURCES).open("a") as sources:
+        sources.write(
+            f"mesa\thttps://example.invalid/mesa.git\t{upstream_commit}\t"
+            f"{upstream_tree}\tmesa-26.2.1\t{upstream_commit}\tpatches/mesa/series.tsv\n"
+        )
     commit(topic, "src/virtio/vulkan/vn_a.c", "a\n", "venus: fixture", 1700000010)
     commit(topic, "src/virtio/vulkan/vn_b.c", "b\n", "venus: fixture two", 1700000020)
     guest_tree = run("git", "rev-parse", "HEAD^{tree}", cwd=topic)
@@ -186,6 +192,100 @@ def refused(command: tuple[str, ...], expected: str, case: str) -> None:
         raise SystemExit(
             f"{case} was not refused with '{expected}': {result.stdout.strip()}"
         )
+
+
+def snapshot(root: Path) -> dict[str, tuple]:
+    """Every entry below root: a directory, a file's bytes or a link's target."""
+    entries: dict[str, tuple] = {}
+    for path in sorted(root.rglob("*")):
+        key = str(path.relative_to(root))
+        if path.is_symlink():
+            entries[key] = ("link", os.readlink(path))
+        elif path.is_dir():
+            entries[key] = ("dir",)
+        else:
+            entries[key] = ("file", path.read_bytes())
+    return entries
+
+
+def check_codec_target(
+    generator: Path, android_root: Path, protocol: Path, headers: Path, scratch: Path
+) -> None:
+    """The protocol subcommand writes one directory, inside a Mesa checkout."""
+    def command(checkout: Path, *extra: str) -> tuple[str, ...]:
+        return (
+            sys.executable, "-B", str(generator), "protocol",
+            "--android-root", str(android_root), "--checkout", str(checkout),
+            "--protocol-source", str(protocol), "--vulkan-headers", str(headers), *extra,
+        )
+
+    def untouched(checkout: Path, expected: str, case: str, *extra: str) -> None:
+        before = snapshot(checkout)
+        refused(command(checkout, *extra), expected, case)
+        if snapshot(checkout) != before:
+            raise SystemExit(f"{case} changed the checkout")
+
+    # A clean Mesa base has the Venus driver's directory and no codec directory.
+    mesa = scratch / "mesa"
+    (mesa / "src/virtio/vulkan").mkdir(parents=True)
+    (mesa / "src/virtio/vulkan/vn_device.c").write_text("device\n")
+    untouched(mesa, "differs from the pinned generation", "--check of a missing codec", "--check")
+    if (mesa / CODEC).exists():
+        raise SystemExit("--check created the codec directory")
+    run(*command(mesa))
+    created = set(snapshot(mesa)) - {
+        "src", "src/virtio", "src/virtio/vulkan", "src/virtio/vulkan/vn_device.c"
+    }
+    if not created or any(not name.startswith(f"{CODEC}") for name in created):
+        raise SystemExit(f"the first generation wrote beyond the codec directory: {sorted(created)}")
+    run(*command(mesa, "--check"))
+    before = snapshot(mesa)
+    (mesa / CODEC / "vn_protocol_driver_types.h").write_text("/* edited */\n")
+    edited = snapshot(mesa)
+    refused(command(mesa, "--check"), "differs from the pinned generation", "--check of an edited codec")
+    if snapshot(mesa) != edited:
+        raise SystemExit("--check of an edited codec wrote")
+    run(*command(mesa))
+    if snapshot(mesa) != before:
+        raise SystemExit("regenerating the edited codec did not restore it")
+
+    # Nothing is created where there is no Mesa checkout to write into.
+    missing = scratch / "no-checkout"
+    refused(command(missing), "is not a directory of the Mesa checkout", "a missing checkout")
+    if missing.exists():
+        raise SystemExit("a missing checkout was created")
+    empty = scratch / "empty"
+    empty.mkdir()
+    untouched(empty, "is not a directory of the Mesa checkout", "an empty directory")
+    no_driver = scratch / "no-driver"
+    (no_driver / "src/virtio").mkdir(parents=True)
+    untouched(no_driver, "is not a directory of the Mesa checkout", "a checkout without the driver")
+    file_driver = scratch / "file-driver"
+    (file_driver / "src/virtio").mkdir(parents=True)
+    (file_driver / "src/virtio/vulkan").write_text("file\n")
+    untouched(file_driver, "is not a directory of the Mesa checkout", "a file for the driver")
+    link_driver = scratch / "link-driver"
+    (link_driver / "src/virtio").mkdir(parents=True)
+    (scratch / "elsewhere").mkdir()
+    (link_driver / "src/virtio/vulkan").symlink_to(scratch / "elsewhere")
+    untouched(link_driver, "is not a directory of the Mesa checkout", "a link for the driver")
+    if list((scratch / "elsewhere").iterdir()):
+        raise SystemExit("a link for the driver was written through")
+
+    # A link or a file at the codec path is refused and never written through.
+    linked = scratch / "linked"
+    (linked / "src/virtio/vulkan").mkdir(parents=True)
+    (scratch / "target").mkdir()
+    (linked / CODEC).symlink_to(scratch / "target")
+    untouched(linked, f"{CODEC} is not a directory", "a link at the codec path")
+    untouched(linked, f"{CODEC} is not a directory", "--check of a link at the codec path", "--check")
+    if list((scratch / "target").iterdir()):
+        raise SystemExit("a link at the codec path was written through")
+    filed = scratch / "filed"
+    (filed / "src/virtio/vulkan").mkdir(parents=True)
+    (filed / CODEC).write_text("file\n")
+    untouched(filed, f"{CODEC} is not a directory", "a file at the codec path")
+    untouched(filed, f"{CODEC} is not a directory", "--check of a file at the codec path", "--check")
 
 
 def main() -> None:
@@ -283,6 +383,7 @@ def main() -> None:
             "--check",
         )
         run(*check)
+        check_codec_target(generator, android_root, protocol, headers, root / "codec-target")
 
         # A guest series that moves under the recorded pin must be refused.
         guest = root / GUEST_SERIES / "series.tsv"
@@ -300,6 +401,28 @@ def main() -> None:
             metadata_path.write_text(
                 metadata_text.replace(f"{key}='{metadata[key]}'", f"{key}='{value}'")
             )
+
+        # The release label follows the source table's mesa row, whichever of
+        # the two went stale; the epoch is a label and is not compared.
+        pin("MESA_VENUS_UPSTREAM_RELEASE", "mesa-26.2.0")
+        refused(verify, "MESA_VENUS_UPSTREAM_RELEASE is mesa-26.2.0", "a stale release label")
+        metadata_path.write_text(metadata_text)
+        sources = root / VULKAN_SOURCES
+        original_sources = sources.read_text()
+        sources.write_text(original_sources.replace("\tmesa-26.2.1\t", "\tmesa-26.2.2\t"))
+        refused(verify, "pins mesa-26.2.2", "a mesa row that moved past the label")
+        sources.write_text("".join(
+            line for line in original_sources.splitlines(keepends=True)
+            if not line.startswith("mesa\t")
+        ))
+        refused(verify, "exactly one mesa source", "a source table without a mesa row")
+        sources.write_text(original_sources + original_sources.splitlines()[-1] + "\n")
+        refused(verify, "exactly one mesa source", "a source table with two mesa rows")
+        sources.write_text(original_sources)
+        pin("MESA_VENUS_GUEST_EPOCH", "source-99")
+        run(*verify)
+        metadata_path.write_text(metadata_text)
+        run(*verify)
 
         # A protocol topic the port has not been regenerated for is refused,
         # before and after the pin follows it. The generator refuses a source

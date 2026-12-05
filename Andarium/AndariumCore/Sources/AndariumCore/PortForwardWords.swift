@@ -52,10 +52,6 @@ public enum PortForwardWords {
         case .notAllowed(let transport):
             let name = protocolName(transport)
             return String(localized: "iOS does not let apps use \(name) port \(port).", bundle: .module)
-        case .repliesBlocked:
-            return String(
-                localized: "Other devices get no UDP replies until you allow Local Network for Andarium in Settings.",
-                bundle: .module)
         case .waitingForResume:
             return String(localized: "Waiting for Android to resume.", bundle: .module)
         case .other(let transport):

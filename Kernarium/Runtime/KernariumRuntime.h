@@ -1634,8 +1634,7 @@ typedef struct kernarium_runtime_port_forward {
 
 typedef struct kernarium_runtime_port_forward_state {
     kernarium_runtime_port_forward forward;
-    /* A positive errno, or zero. EHOSTUNREACH on a listening UDP forward
-     * describes a refused reply. EAGAIN after a failed resume indicates
+    /* A positive errno, or zero. EAGAIN after a failed resume indicates
      * the gate is waiting for a confirmed wake. */
     int error;
     uint8_t failed_protocol;

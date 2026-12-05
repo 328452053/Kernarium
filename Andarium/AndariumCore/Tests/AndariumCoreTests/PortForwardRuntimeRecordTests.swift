@@ -72,11 +72,11 @@ struct PortForwardRuntimeRecordTests {
         #expect(status(2, error: EADDRINUSE).state == .failed(.inUse(.udp)))
     }
 
-    @Test func aRefusedReplyIsTheErrorOfAListeningUDPForwardOnly() {
-        #expect(status(2, error: EHOSTUNREACH, listening: true).state == .failed(.repliesBlocked))
-        #expect(status(3, error: EHOSTUNREACH, listening: true).state == .failed(.repliesBlocked))
-        // A TCP forward has no replies to refuse; one that does not listen has another reason.
-        #expect(status(1, error: EHOSTUNREACH, listening: true).state == .listening)
+    @Test func aListeningForwardIsWorkingWhateverErrnoItStillCarries() {
+        for protocols in [UInt8(1), 2, 3] {
+            #expect(status(protocols, error: EHOSTUNREACH, listening: true).state == .listening)
+        }
+        // One that does not listen reads its errno as a reason.
         #expect(status(2, error: EHOSTUNREACH, failed: 2).state == .failed(.other(.udp)))
     }
 

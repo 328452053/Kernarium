@@ -16,10 +16,10 @@ index lies outside them. A register operand is still undefined, and
  3 files changed, 44 insertions(+), 1 deletion(-)
 
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-index 1277c674bbabfef573dcd5ddc47254e8f2448a22..bc90217605c6ac37a30f05a8730330e9939aecee 100644
+index b05a8f5d5e1582c429744ae03e0bd9006dd03f15..323f3bbb65016d10d51425b78a75fdb739b9b738 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-@@ -1145,6 +1145,42 @@ void OpDispatchBuilder::ARPLOp(OpcodeArgs) {
+@@ -1146,6 +1146,42 @@ void OpDispatchBuilder::ARPLOp(OpcodeArgs) {
    StoreResultGPR_WithOpSize(Op, Op->Dest, FinalDest, Size);
  }
  
@@ -63,10 +63,10 @@ index 1277c674bbabfef573dcd5ddc47254e8f2448a22..bc90217605c6ac37a30f05a8730330e9
    // This instruction is a bit special
    // if SrcSize == 2
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
-index 37b159f31dabe734528636c6aad61464a9fcad2b..1e4a22f1cbab383f80d3a644cea90a0a0717b15f 100644
+index 81dc955a80da39f6e81265818d522cbdb52580a5..f9b7908dcf359051d4d21bd7e38ba940d05db412 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
-@@ -403,6 +403,7 @@ public:
+@@ -408,6 +408,7 @@ public:
    void RETFARIndirectOp(OpcodeArgs);
    void TESTOp(OpcodeArgs, uint32_t SrcIndex, bool DestRAX);
    void ARPLOp(OpcodeArgs);

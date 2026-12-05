@@ -56,7 +56,7 @@ index 5c0e656c42a7d9b9e3d193a3de5e25f3d68e21a1..e7159d6e20e974850d0715377125fbdf
      sincos(src, &sin, &cos);
  #endif
 diff --git a/FEXCore/Source/Interface/Core/JIT/MiscOps.cpp b/FEXCore/Source/Interface/Core/JIT/MiscOps.cpp
-index 6e8df955385749794e9907316424a1d8da5093d8..7d71c91799cab051698f6f8767a122b8c1f01436 100644
+index 137c99c6015ddce119e1dd69e3f984b46e4d28fa..05da0fc742c7b47d61a200ebba9ae88b17accc60 100644
 --- a/FEXCore/Source/Interface/Core/JIT/MiscOps.cpp
 +++ b/FEXCore/Source/Interface/Core/JIT/MiscOps.cpp
 @@ -5,7 +5,7 @@ tags: backend|arm64
@@ -68,7 +68,7 @@ index 6e8df955385749794e9907316424a1d8da5093d8..7d71c91799cab051698f6f8767a122b8
  #include <syscall.h>
  #endif
  
-@@ -234,7 +234,10 @@ DEF_OP(ProcessorID) {
+@@ -245,7 +245,10 @@ DEF_OP(ProcessorID) {
      mrs(GetReg(Node), ARMEmitter::SystemRegister::TPIDRRO_EL0);
      return;
    }
@@ -109,7 +109,7 @@ index e29595a583ec37f786e6aa232301d5929960bf50..b53a523ad44d77bf5d98ca1fc2d7faf9
  #include <mutex>
  
 diff --git a/FEXCore/Source/Utils/AllocatorHooks.cpp b/FEXCore/Source/Utils/AllocatorHooks.cpp
-index e85f09a0916e4cdf75b61f9f258c30b04e05d65a..d99dccc7d95efa9490a283c5ebc159747c52368b 100644
+index 63f84a824c25858ec175b0bad99823cb85628225..88e5bf48734db720eb6786377470f197501822d3 100644
 --- a/FEXCore/Source/Utils/AllocatorHooks.cpp
 +++ b/FEXCore/Source/Utils/AllocatorHooks.cpp
 @@ -13,7 +13,11 @@
@@ -124,7 +124,7 @@ index e85f09a0916e4cdf75b61f9f258c30b04e05d65a..d99dccc7d95efa9490a283c5ebc15974
  #include <stdlib.h>
  #include <stdio.h>
  #include <string.h>
-@@ -211,7 +215,12 @@ void* calloc(size_t n, size_t size) {
+@@ -227,7 +231,12 @@ void* calloc(size_t n, size_t size) {
    return ::calloc(n, size);
  }
  void* memalign(size_t align, size_t s) {
@@ -137,7 +137,7 @@ index e85f09a0916e4cdf75b61f9f258c30b04e05d65a..d99dccc7d95efa9490a283c5ebc15974
  }
  void* valloc(size_t size) {
    return ::valloc(size);
-@@ -226,10 +235,21 @@ void free(void* ptr) {
+@@ -242,10 +251,21 @@ void free(void* ptr) {
    return ::free(ptr);
  }
  size_t malloc_usable_size(void* ptr) {
@@ -375,7 +375,7 @@ index d81c376c0aac10d6bbf1df94f0ee97396e954396..5fccd81f9de1506f553509a7f1c396b9
  public:
    bool Wait(struct timespec* Timeout = nullptr) {
 diff --git a/FEXCore/include/FEXCore/Utils/PrctlUtils.h b/FEXCore/include/FEXCore/Utils/PrctlUtils.h
-index f0211fc4c6756afcb4969928e6108e803ab2c12b..5e8f0ad0b82f92b6354dea9a0f940710dc8805bb 100644
+index a819e1aded820de256190b96e1c295317df862e8..cfc87218dc45c542e2b951f59b4d8a2ab2b4068f 100644
 --- a/FEXCore/include/FEXCore/Utils/PrctlUtils.h
 +++ b/FEXCore/include/FEXCore/Utils/PrctlUtils.h
 @@ -3,7 +3,16 @@
