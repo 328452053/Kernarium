@@ -246,8 +246,8 @@
     "script": "tools/arm64-tests/ordered-inline-corpus.py",
     "sha256": "482e1acd1c35cbe9f519144abb59fc96237883cc6d1095aaef1d6f71e9a73e5d"
   },
-  "pack_bytes": 11874443,
-  "pack_sha256": "f1fe3d6e289f1dc41714ad048948d186066802b616f59615d6023e45e2192b20",
+  "pack_bytes": 11874371,
+  "pack_sha256": "cf4bb4b65dca83cb8822e0065b12f0243b8d5e1ca6a2bcd93d367a1c06665f8f",
   "producer_commit": "121d0e3191264927d6d480915d86db74cc8f1eed",
   "programs": 129733,
   "records": 944,
@@ -376,7 +376,7 @@
     ],
     "request_sha256": "51b09afd774c8f9f43a9384a75c3d13027796a79e046ccc90d220adc1d8f16dc",
     "script": "tools/arm64-tests/sme-native-corpus.py",
-    "sha256": "552b19561d9afaa84e6345b90772b85ff4a5a7c3a4f1b0895f62d185326ba3be",
+    "sha256": "d392bf38f809ad3cdb2a9932675d99d8185dd1b52ca729ec4cf0913a6c1654cd",
     "svl": 64,
     "table": {
       "file": "darwin/cpu/arm64/detail/sme_encodings.hpp",

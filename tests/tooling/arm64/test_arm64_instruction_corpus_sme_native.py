@@ -174,13 +174,20 @@ def main() -> int:
         raise SystemExit("the pack's native records and their provenance "
                          "disagree")
     print(check(native, records, meta))
-    supplements = list(builder.dump_records(corpus, ["arm64-sme-native-decode",
-                                                       "arm64-sme-gpr"]))
+    supplements = list(builder.dump_records(corpus, native.DECODE_PRODUCERS))
     receipts = meta.get("decode", {})
-    if len(supplements) != len(receipts):
-        raise SystemExit("the native decode records and receipts disagree")
+    expected_groups = {"advsimd", "compare-zero", "gpr-rmw", "gpr-destinations"}
+    expected_records = sorted(native.decode_identity(group)
+                              for group in expected_groups)
+    actual_records = sorted((record["record"], record["producer"])
+                            for record in supplements)
+    if set(receipts) != expected_groups or actual_records != expected_records:
+        raise SystemExit("the native decode records or receipts are incomplete")
     for record in supplements:
         group = record["record"].split("/")[1]
+        if record["site"] != native.SITE or record["profiles"] != ["4k"] or \
+                record["svl"] != native.SVL or record["options"]:
+            raise SystemExit(f"{group}: invalid native decode record envelope")
         drafts = native.decode_drafts(group)
         wire = [draft.wire() for draft in drafts]
         if group == "compare-zero":

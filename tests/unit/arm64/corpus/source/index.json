@@ -474,7 +474,7 @@
       ],
       "request_sha256": "51b09afd774c8f9f43a9384a75c3d13027796a79e046ccc90d220adc1d8f16dc",
       "script": "tools/arm64-tests/sme-native-corpus.py",
-      "sha256": "552b19561d9afaa84e6345b90772b85ff4a5a7c3a4f1b0895f62d185326ba3be",
+      "sha256": "d392bf38f809ad3cdb2a9932675d99d8185dd1b52ca729ec4cf0913a6c1654cd",
       "svl": 64,
       "table": {
         "file": "darwin/cpu/arm64/detail/sme_encodings.hpp",

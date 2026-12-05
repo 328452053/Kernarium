@@ -186,6 +186,8 @@ FLUSH_FPCR = 0x03C8_0000
 GROUPS = ("control", "classify", "fpsimd", "operands", "za", "memory",
           "fpsr")
 GPR_DECODE_GROUPS = ("gpr-rmw", "gpr-destinations")
+DECODE_GROUPS = ("advsimd", "compare-zero", *GPR_DECODE_GROUPS)
+DECODE_PRODUCERS = ("arm64-sme-native-decode", "arm64-sme-gpr")
 
 
 def fill_hash(index: int) -> int:
@@ -1449,6 +1451,10 @@ def strip_native(lines: list[str]) -> tuple[list[str], int | None]:
 def append(options: argparse.Namespace) -> int:
     header, lines = read_dump(options.input)
     lines, position = strip_native(lines)
+    receipts = header["meta"].get("sme_native", {}).get("decode", {})
+    supplements = records_from(lines, DECODE_PRODUCERS)
+    history = history_records(lines) if "compare-zero" in receipts else []
+    validate_decode_receipts(supplements, receipts, history)
     request = request_bytes()
     cases = [draft.wire() for draft in drafts()]
     responses = [path.read_bytes() for path in options.response]
@@ -1464,6 +1470,8 @@ def append(options: argparse.Namespace) -> int:
     host, results = read_response(responses[0], cases, SVL)
     records, blobs, counts = build_records(host, results)
     header["meta"]["sme_native"] = native_meta(request, host, counts)
+    if receipts:
+        header["meta"]["sme_native"]["decode"] = receipts
     write_dump(options.output, header, lines, blobs, records, position)
     print(f"appended {counts['cases']} native SME cases in {len(records)} "
           f"records: " + ", ".join(f"{name} {count}" for name, count in
@@ -1527,9 +1535,29 @@ def carry(options: argparse.Namespace) -> int:
         raise SystemExit("sme-native-corpus: the pack holds native cases "
                          "the request lacks")
     records = assemble(carried)
+    receipts = meta.get("decode", {})
+    supplements = list(corpus.dump_records(pack, DECODE_PRODUCERS))
+    source_history = list(corpus.dump_records(pack, ["arm64-simd-fcmp-allocation"]))
+    validate_decode_receipts(supplements, receipts, source_history)
+    target_history = history_records(lines) if "compare-zero" in receipts else []
+    validate_decode_receipts(supplements, receipts, target_history)
+    if target_history:
+        source = compare_zero_history(source_history)
+        target = compare_zero_history(target_history)
+        for (source_case, _), (target_case, _) in zip(source, target, strict=True):
+            for key in ("name", "event", "retired", "expected", "invalid_encoding", "native"):
+                target_case[key] = source_case[key]
+    replacements = {item["record"]: json.dumps(item, sort_keys=True)
+                    for item in target_history}
+    retained = []
+    for line in lines:
+        item = json.loads(line)
+        if item.get("producer") not in DECODE_PRODUCERS:
+            retained.append(replacements.get(item.get("record"), line))
     header["meta"]["sme_native"] = dict(meta, sha256=script_hash())
-    write_dump(options.output, header, lines,
-               {digest: blobs[digest] for digest in sorted(used)}, records,
+    write_dump(options.output, header, retained,
+               {digest: blobs[digest] for digest in sorted(used)},
+               records + supplements,
                position)
     print(f"carried {sum(len(item['cases']) for item in records)} native SME "
           f"cases in {len(records)} records")
@@ -1640,18 +1668,48 @@ def compare_zero_history(records):
             )
 
 
+def decode_identity(group: str) -> tuple[str, str]:
+    if group in GPR_DECODE_GROUPS:
+        return f"{PRODUCER}/{group}", "arm64-sme-gpr"
+    producer = "arm64-sme-native-decode"
+    return f"{producer}/{group}", producer
+
+
+def records_from(lines, producers):
+    return [record for line in lines if not is_blob(line)
+            if (record := json.loads(line)).get("producer") in producers]
+
+
+def history_records(lines):
+    return records_from(lines, ("arm64-simd-fcmp-allocation",))
+
+
+def validate_decode_receipts(records, receipts, history):
+    identities = [decode_identity(group) for group in receipts
+                  if group in DECODE_GROUPS]
+    if len(identities) != len(receipts) or sorted(identities) != sorted(
+            (record["record"], record["producer"]) for record in records):
+        raise SystemExit("the native decode records and receipts disagree")
+    for group, receipt in receipts.items():
+        wire = [draft.wire() for draft in decode_drafts(group)]
+        if group == "compare-zero":
+            wire.extend(draft.wire() for _, draft in compare_zero_history(history))
+        digest = hashlib.sha256(write_request(wire, SVL)).hexdigest()
+        if receipt["request_sha256"] != digest:
+            raise SystemExit(f"{group}: native decode request changed")
+
+
 def decode_record(options: argparse.Namespace) -> int:
     group = options.decode
     drafts = decode_drafts(group)
-    history_records = []
+    allocations = []
     history = []
     if group == "compare-zero":
         if options.input is None:
             raise SystemExit("compare-zero requires the corpus dump as INPUT")
         _, lines = read_dump(options.input)
-        history_records = [json.loads(line) for line in lines
-                           if '"producer": "arm64-simd-fcmp-allocation"' in line]
-        history = list(compare_zero_history(history_records))
+        allocations = history_records(lines)
+        history = list(compare_zero_history(allocations))
         if not history:
             raise SystemExit("the input has no zero-compare allocation cases")
     cases = [draft.wire() for draft in drafts + [draft for _, draft in history]]
@@ -1669,9 +1727,7 @@ def decode_record(options: argparse.Namespace) -> int:
     host, results = read_response(responses[0], cases, SVL)
     if host["svl"] != SVL or not {"FEAT_SME", "FEAT_SME2"} <= set(host["features"]):
         raise SystemExit(f"the response requires SME2 and a {SVL}-byte SVL")
-    producer = "arm64-sme-gpr" if group in GPR_DECODE_GROUPS else "arm64-sme-native-decode"
-    prefix = PRODUCER if group in GPR_DECODE_GROUPS else producer
-    name = f"{prefix}/{group}"
+    name, producer = decode_identity(group)
     record = {"producer": producer, "record": name, "site": SITE,
               "profiles": ["4k"], "options": [], "svl": SVL,
               "programs": [], "cases": []}
@@ -1691,7 +1747,7 @@ def decode_record(options: argparse.Namespace) -> int:
         item["name"] = "FCMP/FCMPE ignores zero-compare Rm"
         counts["events"][result.event] = counts["events"].get(result.event, 0) + 1
     header, lines = read_dump(options.input)
-    history_by_name = {item["record"]: item for item in history_records}
+    history_by_name = {item["record"]: item for item in allocations}
     retained = []
     for line in lines:
         item = json.loads(line)
@@ -1719,7 +1775,7 @@ def main() -> int:
                         "several must be identical")
     parser.add_argument("--carry", type=pathlib.Path,
                         help="copy the native records of this pack instead")
-    parser.add_argument("--decode", choices=("advsimd", "compare-zero", *GPR_DECODE_GROUPS),
+    parser.add_argument("--decode", choices=DECODE_GROUPS,
                         help="generate a standalone native decode record")
     options = parser.parse_args()
     if options.decode is not None:
