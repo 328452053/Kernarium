@@ -6,6 +6,7 @@
  * in the SM=0/ZA=1 mode, which never puts the host in streaming mode.
  */
 #include "arm64_jit_sme_test_support.hpp"
+#include "arm64_jit_sme_translation_test_support.hpp"
 #include "jit_test_support.hpp"
 #include "runtime_test_route.hpp"
 #include "cpu/arm64/detail/floating_exception.hpp"
@@ -17,8 +18,9 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <cstdio>
+#include <cstring>
+#include <filesystem>
 #include <vector>
 
 using namespace uml::emulator::tests;
@@ -346,6 +348,12 @@ void v2_dispatches_both_vector_lengths_and_rejects_streaming_advsimd() {
 
 int main() {
   const uml::testing::RuntimeTestRoute runtime_route;
+  namespace translation = uml::emulator::tests::sme_translation_test;
+  translation::scan_v2_streaming_units(
+      std::filesystem::path{__FILE__}.parent_path() /
+      "a64_instruction_evidence_bindings.tsv");
+  translation::check_sm0_spill_builder_metadata();
+  translation::check_streaming_fp_memory_classes();
   link_keys_carry_the_mode();
   mode_zero_is_the_translation_without_sme();
   if (jit_available() != 1)
