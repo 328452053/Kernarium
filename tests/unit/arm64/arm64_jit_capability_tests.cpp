@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#include "arm64_jit_v2_exit_test_support.hpp"
 #include "jit_test_support.hpp"
 #include "cpu/arm64/jit/jit_test_api.hpp"
+#include "cpu/arm64/jit/v2/v2_compiler.hpp"
 #include "cpu/arm64/sme_profile.hpp"
 
-#include <array>
 #include <algorithm>
+#include <array>
 #include <span>
 
 using namespace uml::emulator::tests;
 
 namespace {
+
+namespace v2 = uml::cpu::arm64::jit::v2;
 
 constexpr std::uint64_t feature_gate_pc = 0x4f90'0000;
 
@@ -64,10 +68,18 @@ void pointer_authentication_compiles_as_absent()
 			uml::cpu::arm64::jit::testing::compile_block(pc, guest);
 		require(compiled.guest_instructions == 1);
 		require(compiled.words == reference.words);
+		v2::UnitBuilder v2_unit{pc, guest.size()};
+		v2::lower_unit(v2_unit, guest);
+		require(v2_unit.ok() && v2_exit_test::exits_illegal(v2_unit),
+			"v2 accepted a non-hint pointer authentication instruction");
+		require(std::ranges::none_of(v2_unit.words(), is_host_key_operation));
 	}
 	const std::array nop{0xd503'201fU, 0xd400'0001U};
 	const auto nop_code =
 		uml::cpu::arm64::jit::testing::compile_block(pc, nop);
+	v2::UnitBuilder v2_nop{pc, nop.size()};
+	v2::lower_unit(v2_nop, nop);
+	require(v2_nop.ok());
 	for (const auto immediate :
 	     {7U, 8U, 10U, 12U, 14U, 24U, 25U, 26U, 27U, 28U, 29U, 30U, 31U,
 	      39U}) {
@@ -79,7 +91,28 @@ void pointer_authentication_compiles_as_absent()
 		require(compiled.words == nop_code.words);
 		for (const auto word : compiled.words)
 			require(!is_host_key_operation(word));
+		v2::UnitBuilder v2_unit{pc, guest.size()};
+		v2::lower_unit(v2_unit, guest);
+		require(v2_unit.ok() && std::ranges::equal(v2_unit.words(), v2_nop.words()),
+			"v2 pointer authentication hint did more work than NOP");
+		require(std::ranges::none_of(v2_unit.words(), is_host_key_operation));
 	}
+}
+
+void v2_feature_gates(std::uint32_t instruction, uml::cpu::ArmFeature feature,
+		      bool available, bool expected)
+{
+	auto host = uml::cpu::host_capabilities();
+	host.supported.set(static_cast<std::size_t>(feature), available);
+	if (feature == uml::cpu::ArmFeature::sme && !available)
+		host.sme_svl_bytes = 0;
+	const uml::cpu::HostCapabilitiesScope scope{host};
+	const std::array guest{instruction};
+	v2::UnitBuilder unit{feature_gate_pc, guest.size()};
+	v2::lower_unit(unit, guest);
+	require(unit.ok() && v2_exit_test::exits_illegal(unit) != expected,
+		"v2 feature gate selected the wrong terminal");
+	require(!unit.uses_vectors() && !unit.uses_fp_environment());
 }
 
 void require_translation_feature_gate(std::uint32_t instruction,
@@ -99,6 +132,8 @@ void require_translation_feature_gate(std::uint32_t instruction,
 	require(!available.guest_illegal);
 	require(available.guest_instructions == 1);
 	require(!available.native_fp);
+	v2_feature_gates(instruction, feature, false, false);
+	v2_feature_gates(instruction, feature, true, true);
 }
 
 void stateful_system_instructions_are_translation_feature_gated()
@@ -120,6 +155,7 @@ void stateful_system_instructions_are_translation_feature_gated()
 				feature_gate_pc, unallocated, ArmFeature::mte, true);
 		require(compiled.guest_instructions == 1);
 		require(compiled.words == reference.words);
+		v2_feature_gates(tco[0], ArmFeature::mte, true, false);
 	}
 
 	/* The virtual CPU implements neither FEAT_SSBS nor FEAT_FP8: MSR SSBS
@@ -140,9 +176,13 @@ void stateful_system_instructions_are_translation_feature_gated()
 				feature_gate_pc, guest, feature, true);
 		require(compiled.guest_instructions == 1);
 		require(compiled.words == reference.words);
+		if (feature != ArmFeature::sme)
+			v2_feature_gates(instruction, feature, true, false);
 	};
 	for (unsigned immediate = 0; immediate < 16; ++immediate) {
 		require_absent(pstate_immediate(immediate, 1), ArmFeature::ssbs);
+		v2_feature_gates(pstate_immediate(immediate, 3), ArmFeature::sme,
+				 false, false);
 		if (!uml::cpu::arm64::implements_sme(
 			    uml::cpu::host_capabilities()))
 			require_absent(pstate_immediate(immediate, 3),
@@ -175,6 +215,8 @@ void ordered_accesses_need_their_host_feature()
 		const auto ldapr = rebased(0x38bf'c0c4U, base); // ldaprb w4, [x6]
 		require(compile(ArmFeature::lrcpc, ldapr).guest_illegal);
 		require(!compile(ArmFeature::lrcpc2, ldapr).guest_illegal);
+		v2_feature_gates(ldapr, ArmFeature::lrcpc, false, false);
+		v2_feature_gates(ldapr, ArmFeature::lrcpc, true, true);
 		for (const auto form :
 		     {0xd900'00c2U,    // stlur x2, [x6]
 		      0xd940'00c4U,    // ldapur x4, [x6]
@@ -184,12 +226,16 @@ void ordered_accesses_need_their_host_feature()
 			const auto word = rebased(form, base);
 			require(compile(ArmFeature::lrcpc2, word).guest_illegal);
 			require(!compile(ArmFeature::lrcpc, word).guest_illegal);
+			v2_feature_gates(word, ArmFeature::lrcpc2, false, false);
+			v2_feature_gates(word, ArmFeature::lrcpc2, true, true);
 		}
 		for (const auto form : {0xc89f'fcc2U, 0xc8df'fcc4U}) { // stlr, ldar
 			for (const auto missing :
-			     {ArmFeature::lrcpc, ArmFeature::lrcpc2})
+			     {ArmFeature::lrcpc, ArmFeature::lrcpc2}) {
 				require(!compile(missing, rebased(form, base))
 						 .guest_illegal);
+				v2_feature_gates(rebased(form, base), missing, false, true);
+			}
 		}
 	}
 }
