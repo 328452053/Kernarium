@@ -260,6 +260,67 @@ inline void check_sm0_spill_builder_metadata() {
   }
 }
 
+struct SmeControlForm final {
+  std::uint32_t word;
+  bool needs_za;
+  bool needs_sme2;
+};
+inline constexpr std::array sme_control_forms{
+    SmeControlForm{0x04bf'5823U, false, false}, // rdsvl x3, #1
+    SmeControlForm{0x0424'5fe3U, false, false}, // addsvl x3, x4, #-1
+    SmeControlForm{0x047f'585fU, false, false}, // addspl sp, sp, #2
+    SmeControlForm{0xd503'477fU, false, false}, // smstart
+    SmeControlForm{0xd503'467fU, false, false}, // smstop
+    SmeControlForm{0xd503'437fU, false, false}, // smstart sm
+    SmeControlForm{0xd503'447fU, false, false}, // smstop za
+    SmeControlForm{0xd51b'4240U, false, false}, // msr svcr, x0
+    SmeControlForm{0xd53b'4240U, false, false}, // mrs x0, svcr
+    SmeControlForm{0xd53b'd0a1U, false, false}, // mrs x1, tpidr2_el0
+    SmeControlForm{0xd51b'd0a1U, false, false}, // msr tpidr2_el0, x1
+    SmeControlForm{0xe100'2043U, true, false},  // ldr za[w13, 3], [x2, #3, mul vl]
+    SmeControlForm{0xe120'03e0U, true, false},  // str za[w12, 0], [sp]
+    SmeControlForm{0xc008'00ffU, true, false},  // zero {za}
+    SmeControlForm{0xe11f'80a0U, true, true},   // ldr zt0, [x5]
+    SmeControlForm{0xe13f'83e0U, true, true},   // str zt0, [sp]
+    SmeControlForm{0xc048'0001U, true, true},   // zero {zt0}
+};
+
+inline void check_sme_control_profiles(const auto &is_illegal) {
+  for (const bool sme2 : {true, false}) {
+    const auto host = sme_host(64, sme2);
+    const uml::cpu::HostCapabilitiesScope scope{host};
+    for (const auto &form : sme_control_forms)
+      for (std::uint8_t mode = 0; mode <= arm64::svcr_mask; ++mode) {
+        const bool expected = (form.needs_sme2 && !sme2) ||
+                              (form.needs_za && (mode & arm64::svcr_za) == 0U);
+        if (is_illegal(form.word, mode) != expected) {
+          std::fprintf(stderr, "%08x mode %u sme2 %d: expected %s\n",
+                       form.word, mode, sme2, expected ? "illegal" : "legal");
+          require(false, "wrong SME control-form disposition");
+        }
+      }
+    /* MSR SVCR immediates outside SM, ZA and SMZA stay unallocated. */
+    for (const std::uint32_t unallocated :
+         {0xd503'407fU, 0xd503'417fU, 0xd503'487fU, 0xd503'4f7fU})
+      require(is_illegal(unallocated, 0));
+  }
+}
+
+inline void check_v2_sme_control_forms() {
+  const auto is_illegal = [](std::uint32_t word, std::uint8_t mode) {
+    const std::array guest{word};
+    v2::UnitBuilder unit{0x4f30'0000U, guest.size()};
+    v2::lower_unit(unit, guest, mode);
+    require(unit.ok(), "SME control-form translation could not be built");
+    return v2_exit_test::exits_illegal(unit);
+  };
+  check_sme_control_profiles(is_illegal);
+  const auto bare = sme_host(0);
+  const uml::cpu::HostCapabilitiesScope scope{bare};
+  for (const auto &form : sme_control_forms)
+    require(is_illegal(form.word, 0), "SME control form was legal without SME");
+}
+
 [[nodiscard]] inline bool fp_capture_expected(const std::string &name) {
   const auto starts = [&name](const char *prefix) {
     return name.rfind(prefix, 0) == 0;

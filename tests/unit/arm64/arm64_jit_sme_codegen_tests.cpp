@@ -328,53 +328,12 @@ void translations_do_not_depend_on_the_svl(const char *bindings) {
 /* The control core translates on the SME profile, each form only in the
  * modes its checks allow, and nothing of it without the profile. */
 void control_core_follows_profile_and_mode() {
-  struct Form final {
-    std::uint32_t word;
-    bool needs_za;
-    bool needs_sme2;
-  };
-  constexpr std::array control{
-      Form{0x04bf'5823U, false, false}, // rdsvl x3, #1
-      Form{0x0424'5fe3U, false, false}, // addsvl x3, x4, #-1
-      Form{0x047f'585fU, false, false}, // addspl sp, sp, #2
-      Form{0xd503'477fU, false, false}, // smstart
-      Form{0xd503'467fU, false, false}, // smstop
-      Form{0xd503'437fU, false, false}, // smstart sm
-      Form{0xd503'447fU, false, false}, // smstop za
-      Form{0xd51b'4240U, false, false}, // msr svcr, x0
-      Form{0xd53b'4240U, false, false}, // mrs x0, svcr
-      Form{0xd53b'd0a1U, false, false}, // mrs x1, tpidr2_el0
-      Form{0xd51b'd0a1U, false, false}, // msr tpidr2_el0, x1
-      Form{0xe100'2043U, true, false},  // ldr za[w13, 3], [x2, #3, mul vl]
-      Form{0xe120'03e0U, true, false},  // str za[w12, 0], [sp]
-      Form{0xc008'00ffU, true, false},  // zero {za}
-      Form{0xe11f'80a0U, true, true},   // ldr zt0, [x5]
-      Form{0xe13f'83e0U, true, true},   // str zt0, [sp]
-      Form{0xc048'0001U, true, true},   // zero {zt0}
-  };
-  for (const bool sme2 : {true, false}) {
-    const auto host = sme_host(64, sme2);
-    const uml::cpu::HostCapabilitiesScope scope{host};
-    for (const auto &form : control)
-      for (std::uint8_t mode = 0; mode <= arm64::svcr_mask; ++mode) {
-        const bool expected = (form.needs_sme2 && !sme2) ||
-                              (form.needs_za && (mode & arm64::svcr_za) == 0U);
-        if (illegal_in(form.word, mode) != expected) {
-          std::fprintf(stderr, "%08x mode %u sme2 %d\n", form.word, mode,
-                       sme2);
-          require(false);
-        }
-      }
-    /* MSR SVCR immediates outside SM, ZA and SMZA stay unallocated. */
-    for (const std::uint32_t unallocated :
-         {0xd503'407fU, 0xd503'417fU, 0xd503'487fU, 0xd503'4f7fU})
-      require(illegal_in(unallocated, 0));
-  }
+  check_sme_control_profiles(illegal_in);
   const auto bare = sme_host(0);
   const uml::cpu::HostCapabilitiesScope scope{bare};
   const std::array unknown{0xffff'ffffU};
   const auto reference = jit_test::compile_block(0x4f30'0000U, unknown);
-  for (const auto &form : control) {
+  for (const auto &form : sme_control_forms) {
     const std::array program{form.word};
     require(jit_test::compile_block(0x4f30'0000U, program).words ==
             reference.words);

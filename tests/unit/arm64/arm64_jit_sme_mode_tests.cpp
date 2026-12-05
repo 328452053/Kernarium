@@ -365,6 +365,7 @@ int main() {
                         "a64_instruction_evidence_bindings.tsv";
   translation::scan_v2_streaming_units(bindings);
   translation::check_sm0_spill_builder_metadata();
+  translation::check_v2_sme_control_forms();
   translation::check_streaming_fp_memory_classes();
   translation::check_v2_streaming_fp_capture(bindings);
   link_keys_carry_the_mode();
