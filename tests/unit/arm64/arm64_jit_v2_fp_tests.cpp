@@ -122,6 +122,47 @@ void narrowing_an_aliased_vector_preserves_only_the_defined_half()
 	}
 }
 
+void vector_lane_operations_read_the_original_aliased_vector()
+{
+	using Lanes = std::array<std::uint32_t, 4>;
+	constexpr Lanes input{0x1020'3080U, 0x8070'6040U,
+			      0x7654'3201U, 0xfedc'ba98U};
+	struct Case {
+		std::uint32_t word;
+		Lanes expected;
+	};
+	constexpr std::array cases{
+		Case{0x4e04'0400U, {input[0], input[0], input[0], input[0]}}, // DUP .4s
+		Case{0x6e08'4400U, {input[2], input[3], input[2], input[3]}}, // INS d[0], d[1]
+		Case{0x4f38'1400U, {0x1030'50b0U, 0x7ff0'd0a0U,
+				    0x76ca'8633U, 0xfedb'9752U}}, // SSRA .4s, #8
+		Case{0x4f18'8400U, {input[0], input[1],
+				    0x7060'2030U, 0xdcba'5432U}}, // SHRN2 .8h, #8
+		Case{0x4f0c'a400U, {0x0320'0010U, 0x0760'0540U,
+				    0xfba0'f980U, 0xffe0'fdc0U}}, // SSHLL2 .8h, #4
+	};
+	for (const unsigned reg : {0U, 31U}) {
+		for (const auto &entry : cases) {
+			auto cpu = fp_state(0);
+			cpu.vectors[reg].bytes = std::bit_cast<decltype(cpu.vectors[reg].bytes)>(input);
+			auto expected = cpu.vectors;
+			expected[reg].bytes = std::bit_cast<decltype(cpu.vectors[reg].bytes)>(entry.expected);
+			const auto word = entry.word | (reg << 5U) | reg;
+			Machine machine{next_generation++, {word, svc}};
+			auto executor = make_executor(JitBackend::v2);
+			const auto result = run(executor, machine, cpu);
+			require_v2_ran(result, 2);
+			require(result.event == Event::system_call && result.executed == 2);
+			for (unsigned other = 0; other < expected.size(); ++other) {
+				if (result.cpu.vectors[other].bytes != expected[other].bytes)
+					std::fprintf(stderr, "%08x changed vector %u incorrectly\n",
+						     word, other);
+				require(result.cpu.vectors[other].bytes == expected[other].bytes);
+			}
+		}
+	}
+}
+
 void zero_compares_emit_the_canonical_rm()
 {
 	auto host = jit_sme::injected_sme_host();
@@ -2135,6 +2176,7 @@ int main(int argc, char **argv)
 	ROW(streaming_bitmask_immediates_reject_every_reserved_field);
 	ROW(wrapped_vector_tables_read_aliased_inputs_before_committing);
 	ROW(narrowing_an_aliased_vector_preserves_only_the_defined_half);
+	ROW(vector_lane_operations_read_the_original_aliased_vector);
 	ROW(zero_compares_emit_the_canonical_rm);
 	ROW(the_classification_names_the_users_of_the_environment);
 	ROW(the_crypto_exemption_names_the_sha512_and_sha3_words_only);
