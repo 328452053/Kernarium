@@ -28,6 +28,11 @@ public struct StikDebugLink {
         self.bundleIdentifier = bundleIdentifier
         self.processIdentifier = processIdentifier
     }
+
+    /// The installed application's call names its own bundle identifier.
+    public static func canOpenFromInstalledApp(hosted: Bool, canOpenURL: (URL) -> Bool) -> Bool {
+        !hosted && canOpenURL(StikDebugRequest.probe)
+    }
 }
 
 /// What the runtime side of the JIT gives an application: whether a debugger

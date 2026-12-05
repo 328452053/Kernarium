@@ -26,6 +26,8 @@ void A32Compiler::emit_cold_paths() {
     counted(1);
   }
   for (const auto &path : float_cold_) {
+    if (!probing_)
+      ++counts_.slow_excluded;
     bind(path.label);
     emit_fp_write(true);
     emit_vec3(path.base, path.dest, path.a, path.b);
@@ -39,6 +41,20 @@ void A32Compiler::emit_cold_paths() {
       std::size_t kind;
       ~Counter() { count(kind); }
     } counter{counted, 3U + static_cast<std::size_t>(cold.kind)};
+    if (!probing_) {
+      const bool uses_tail = cold.kind == ColdPath::Kind::slow;
+      if (!cold.memory_site &&
+          (uses_tail || cold.kind == ColdPath::Kind::exclusive_slow ||
+           cold.kind == ColdPath::Kind::exclusive_rollback)) {
+        const bool eligible = site_reason(cold, 8) == SiteReason::eligible;
+        counts_.slow_eligible += eligible;
+        counts_.slow_excluded += !eligible;
+        if (uses_tail)
+          unconverted_slow_ |= !eligible;
+      } else if (uses_tail) {
+        unconverted_slow_ |= cold.unconverted_site;
+      }
+    }
     set_exit_gpr_mask(cold.dirty_gprs);
     set_exit_vector_mask(cold.dirty_vectors);
     for (std::size_t index = 0; index < 2U * cold.pending_count; ++index)

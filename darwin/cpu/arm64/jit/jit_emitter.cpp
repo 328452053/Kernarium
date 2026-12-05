@@ -561,7 +561,8 @@ void Arm64Emitter::return_dynamic(std::size_t instructions) {
      * deliberately appended after the final cold branch/return and are never
      * executable branch targets.
      */
-    if ((words_.size() & 1U) != 0U)
+    pool_padding_words_ = static_cast<std::uint8_t>(words_.size() & 1U);
+    if (pool_padding_words_ != 0U)
       emit(0);
     for (std::size_t index = 0; index < literal_patches_.size(); ++index) {
       if (!literal_mask[index])

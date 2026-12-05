@@ -33,6 +33,60 @@ struct Request final {
   bool single{};
 };
 
+enum class SiteReason : std::uint8_t {
+  eligible,
+  not_kept,
+  scratch_window,
+  dirty_vector,
+  pending_shadow,
+  address,
+  no_head,
+  other_slow,
+  count,
+};
+
+/* What one translation emitted, counted at emission in every build. The
+ * fields are narrow because the compiler holds them in every build, on the
+ * stack of every compilation. */
+struct EmissionCounts final {
+  using Count = std::uint16_t;
+  std::array<Count, static_cast<unsigned>(SiteReason::count)> sites{};
+  Count memory_sites{};
+  /* Of the dirty-vector sites, those that also hold a pending D shadow
+   * (which the reason order reports as the dirty vector). */
+  Count dirty_vector_shadowed{};
+  Count needs_s{};
+  Count crossing_paths{};
+  Count crossing_tests{};
+  Count fold_sites{};
+  Count slow_eligible{};
+  Count slow_excluded{};
+  /* The linked exits and the words of their link counters; traffic_words
+   * is the total of every counter increment the translation holds. */
+  LinkExitCounts exits;
+  Count noncanonical_targets{};
+  Count traffic_words{};
+  std::uint8_t all_convert{};
+  std::uint8_t last_refill_read{};
+  std::uint8_t last_refill_write{};
+  std::uint8_t last_slow{};
+  std::uint8_t bulk_tail{};
+  std::uint8_t kept_entry{};
+  std::uint8_t pool_padding_words{};
+  // Bucket 0 is zero, bucket n covers [2^(n-1), 2^n).
+  std::uint8_t relocation_bucket{};
+};
+
+/* The nested compile phases of a measurement build, which the compiler adds
+ * to a sink the executor sets (collect_phase_ticks). */
+struct PhaseTicks final {
+  std::uint64_t decode{};
+  std::uint64_t probe{};
+  std::uint64_t emit{};
+  std::uint64_t finish{};
+  unsigned probe_compiles{};
+};
+
 struct Result final {
   JitCompiler::Result translation;
   /* The guest units the translation consumed: words for A32, halfwords for
@@ -65,8 +119,16 @@ public:
 
   [[nodiscard]] Result compile(const Request &request);
   using JitCompilerFamilies::count_link_transitions;
+  void count_prospective_head(bool present) noexcept { prospective_head_ = present; }
+  void measure_phases(bool enabled) noexcept { measure_phases_ = enabled; }
+  void collect_phase_ticks(PhaseTicks *sink) noexcept { phase_ticks_ = sink; }
+  /* What the last compile emitted; zero for the probe's and a refused one. */
+  [[nodiscard]] const EmissionCounts &counts() const noexcept { return counts_; }
 
 private:
+  /* Sets the loop-probe flag for tests/unit/arm64/arm64_jit_a32_counts_tests.cpp. */
+  friend struct A32CompilerProbeAccess;
+
   using Instruction = aarch32::Instruction;
   using Form = aarch32::Form;
   using Isa = aarch32::Isa;
@@ -120,6 +182,14 @@ private:
      * of the slot of Q n and the slot of the shadow. */
     std::array<std::uint8_t, 12> pending{};
     std::uint8_t pending_count{};
+    /* What the measurement counts see of the edge (a32_compiler_memory.cpp).
+     * Bit-fields in the padding after pending_count: the record stays 64
+     * bytes, and a compilation's cold paths come out of the compile arena,
+     * where a larger one pushes an ordinary block onto the heap. */
+    bool scratch_window : 1 {};
+    bool memory_site : 1 {};
+    bool direct_slow : 1 {};
+    bool unconverted_site : 1 {};
     std::uint64_t target{};
     /* A rollback that a predecessor's registers survive (a fused run that
      * may be linked to): the hosts that hold the registers the run
@@ -128,6 +198,8 @@ private:
     std::array<std::uint8_t, 2> restore_host{};
     std::array<std::uint8_t, 2> restore_from{};
   };
+  static_assert(sizeof(ColdPath) == 64,
+                "a cold path is one cache line of the compile arena");
 
   /* A guarded floating-point operation whose operands or result were not
    * clean: it runs under the Standard FPSCR value and returns. */
@@ -600,7 +672,18 @@ private:
   [[nodiscard]] std::uint32_t link_value() const noexcept;
   [[nodiscard]] bool barrier_option_is_store() const noexcept;
 
+  /* The edge made for `label`, which later edges do not displace. */
+  [[nodiscard]] ColdPath *cold_edge(Arm64Emitter::Label label) noexcept;
+  [[nodiscard]] SiteReason site_reason(const ColdPath &slow,
+                                       unsigned address) const noexcept;
+
   // Per-block state.
+  EmissionCounts counts_{};
+  std::array<bool, 2> unconverted_refill_{};
+  bool unconverted_slow_{};
+  bool prospective_head_{};
+  [[maybe_unused]] bool measure_phases_{};
+  [[maybe_unused]] PhaseTicks *phase_ticks_{};
   CompileArena *arena_{};
   Arm64Emitter emitter_;
   ArenaVector<Decoded> block_;

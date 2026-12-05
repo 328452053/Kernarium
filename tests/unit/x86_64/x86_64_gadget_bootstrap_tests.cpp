@@ -1974,6 +1974,48 @@ void cache_chains_direct_branches()
 		"validated native target was not reactivated");
 }
 
+/* MOV ECX, 500; DEC ECX; JNZ -4; SYSCALL retires 2 * 500 + 2. The loop is a
+ * block that links to itself, so each budget ends it at a link. The runs add
+ * up to the instructions that ran whatever the budget: a link that is not
+ * followed leaves its target's count out of what the run reports. */
+void counted_loop_retires_exactly_across_budgets()
+{
+	using namespace uml::cpu::x86_64;
+	constexpr std::size_t passes = 500;
+	TestMemory memory;
+	memory.load(0, {
+		0xb9, 0xf4, 0x01, 0x00, 0x00, // mov ecx, 500
+		0xff, 0xc9,                   // dec ecx
+		0x75, 0xfc,                   // jnz -4
+		0x0f, 0x05,                   // syscall
+	});
+	for (const std::size_t budget :
+	     {std::size_t{7}, std::size_t{64}, std::size_t{4096}}) {
+		gadgets::Executor executor;
+		executor.prepare(memory, 42, 1, 1);
+		CpuState cpu{};
+		std::size_t retired = 0;
+		auto event = uml::cpu::EngineEvent::continued;
+		for (std::size_t round = 0;
+		     round < 4 * passes && event == uml::cpu::EngineEvent::continued;
+		     ++round) {
+			const auto selected = executor.select_program(
+				memory, cpu.rip, ExecutionMode::long64);
+			require(selected.program != nullptr,
+				"the counted loop did not build");
+			const auto result = gadgets::execute(
+				*selected.program, cpu, memory, executor, budget);
+			require(result.retired_instructions <= budget,
+				"a run of the counted loop retired past its budget");
+			retired += result.retired_instructions;
+			event = result.event;
+		}
+		require(event == uml::cpu::EngineEvent::system_call &&
+				cpu.rip == 11 && retired == 2 * passes + 2,
+			"the counted loop did not retire exactly across its budgets");
+	}
+}
+
 /* Every indirect branch in an address space shares one tier keyed on the
  * target, and a block publishes itself into that tier when the cache hands it
  * out. So a RET enters a return site it has never returned to, and a site that
@@ -13385,6 +13427,7 @@ int main(int argc, char **argv)
 	a_validation_does_not_outlive_the_epochs_it_counts();
 	cache_links_common_successors();
 	cache_chains_direct_branches();
+	counted_loop_retires_exactly_across_budgets();
 	cache_chains_indirect_transfers();
 	indirect_transfers_to_the_all_ones_address_leave_like_a_cold_site();
 	an_unrelated_code_change_leaves_a_link_armed();
