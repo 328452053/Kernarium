@@ -1975,10 +1975,9 @@ void cache_chains_direct_branches()
 }
 
 /* MOV ECX, 500; DEC ECX; JNZ -4; SYSCALL retires 2 * 500 + 2. The loop is a
- * block that links to itself, so each budget ends it at a link, and what the
- * runs report adds up to the instructions that ran, whatever the budget: the
- * link adds the target's count to nothing it reports unless the target runs.
- */
+ * block that links to itself, so each budget ends it at a link. The runs add
+ * up to the instructions that ran whatever the budget: a link that is not
+ * followed leaves its target's count out of what the run reports. */
 void counted_loop_retires_exactly_across_budgets()
 {
 	using namespace uml::cpu::x86_64;
