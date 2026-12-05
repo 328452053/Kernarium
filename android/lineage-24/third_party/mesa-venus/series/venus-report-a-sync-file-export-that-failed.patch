@@ -22,10 +22,13 @@ payload that has already signaled stays a success. The simulated
 provider told a failed duplication of its pending fd from a payload that
 has signaled, as it did not before.
 
-vk_common_QueueSignalReleaseImageANDROID passes the failure on. It
-returns -1 with it, so a consumer that ignores the error reads a frame
-that is complete: the queue waits for the frame's signal first, which
-also consumes it and leaves the semaphore ready for the next frame.
+vk_common_QueueSignalReleaseImageANDROID then has no fence to hand
+out. It waits for the frame's signal on the queue instead, which also
+consumes it and leaves the semaphore ready for the next frame. When that
+wait and the queue-idle wait both work, the frame is complete, so -1 is
+true and the call succeeds: a present does not fail with a code that
+vkQueuePresentKHR does not list. When either fails, the call returns the
+export error with -1.
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
@@ -33,8 +36,8 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  src/virtio/vulkan/vn_renderer_sim_syncobj.c | 11 +++++--
  src/virtio/vulkan/vn_renderer_virtgpu.c     | 18 ++++++++---
  src/virtio/vulkan/vn_sync.c                 | 35 +++++++++++++++++----
- src/vulkan/runtime/vk_android.c             | 27 ++++++++++++++--
- 5 files changed, 94 insertions(+), 20 deletions(-)
+ src/vulkan/runtime/vk_android.c             | 31 ++++++++++++++++--
+ 5 files changed, 98 insertions(+), 20 deletions(-)
 
 diff --git a/src/virtio/vulkan/vn_renderer.h b/src/virtio/vulkan/vn_renderer.h
 index ea224ead2b4dd4349de1b9df3236389e867c6f2e..788a871a0b400e335401be78598ab45dee5d17e2 100644
@@ -201,10 +204,10 @@ index f05fa899993a9933e4afe5ab9b689c12b4852f01..6bbda3bc86287128d11c7428d465dd47
        if (fd >= 0)
           vn_wsi_sync_wait(dev, fd);
 diff --git a/src/vulkan/runtime/vk_android.c b/src/vulkan/runtime/vk_android.c
-index bdf56ba7eeaa8e5609f4056e8662d0eb010cf48a..e9dd5f68198ef5ae3202ad4a6c873e94f9eb73e8 100644
+index bdf56ba7eeaa8e5609f4056e8662d0eb010cf48a..2dd2c2d022c14b22710e97f99c8cf9f99cbbe489 100644
 --- a/src/vulkan/runtime/vk_android.c
 +++ b/src/vulkan/runtime/vk_android.c
-@@ -622,8 +622,31 @@ vk_common_QueueSignalReleaseImageANDROID(VkQueue _queue,
+@@ -622,8 +622,35 @@ vk_common_QueueSignalReleaseImageANDROID(VkQueue _queue,
        .handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT,
        .semaphore = queue->anb_semaphore,
     };
@@ -215,9 +218,10 @@ index bdf56ba7eeaa8e5609f4056e8662d0eb010cf48a..e9dd5f68198ef5ae3202ad4a6c873e94
 +                                                     pNativeFenceFd);
 +   if (result != VK_SUCCESS) {
 +      /* There is no fence to hand out, and -1 tells the consumer that the
-+       * frame is complete. Wait for the signal on the queue instead, which
-+       * also leaves the semaphore ready for the next frame, and report the
-+       * failure with that -1.
++       * frame is complete. Wait for the signal on the queue first, which
++       * also leaves the semaphore ready for the next frame. When both
++       * waits work the frame is complete and -1 is true, so the call
++       * succeeds; otherwise report the failure with the -1.
 +       */
 +      const VkSemaphoreSubmitInfo wait_info = {
 +         .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
@@ -229,10 +233,13 @@ index bdf56ba7eeaa8e5609f4056e8662d0eb010cf48a..e9dd5f68198ef5ae3202ad4a6c873e94
 +         .waitSemaphoreInfoCount = 1,
 +         .pWaitSemaphoreInfos = &wait_info,
 +      };
-+      if (device->dispatch_table.QueueSubmit2(_queue, 1, &submit_info,
-+                                              VK_NULL_HANDLE) == VK_SUCCESS)
-+         device->dispatch_table.QueueWaitIdle(_queue);
++      const bool complete =
++         device->dispatch_table.QueueSubmit2(_queue, 1, &submit_info,
++                                             VK_NULL_HANDLE) == VK_SUCCESS &&
++         device->dispatch_table.QueueWaitIdle(_queue) == VK_SUCCESS;
 +      *pNativeFenceFd = -1;
++      if (complete)
++         result = VK_SUCCESS;
 +   }
 +   return result;
  }
