@@ -71,6 +71,39 @@ private struct AskingRig {
     }
 }
 
+/// The result of `task`, or nil after `seconds` with an issue recorded. A start
+/// that a regression leaves waiting fails its test in seconds, not at the
+/// CTest timeout; the task is cancelled so that the test can end.
+@MainActor
+private func finished(
+    _ task: Task<JitCoordinator.AskingStartResult, Never>, within seconds: Double = 5,
+    sourceLocation: SourceLocation = #_sourceLocation
+) async -> JitCoordinator.AskingStartResult? {
+    final class Settled { var done = false }
+    let settled = Settled()
+    let result: JitCoordinator.AskingStartResult? = await withCheckedContinuation { continuation in
+        Task { @MainActor in
+            let value = await task.value
+            if !settled.done {
+                settled.done = true
+                continuation.resume(returning: value)
+            }
+        }
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(seconds))
+            if !settled.done {
+                settled.done = true
+                continuation.resume(returning: nil)
+            }
+        }
+    }
+    if result == nil {
+        Issue.record("The start did not finish within \(seconds) s", sourceLocation: sourceLocation)
+        task.cancel()
+    }
+    return result
+}
+
 @MainActor
 @Suite(.serialized)
 struct JitAskingStartTests {
@@ -451,12 +484,12 @@ struct JitAskingStartTests {
         var events = held.makeAsyncIterator()
         _ = await events.next()
         let replacement = Task { await rig.startWithoutQuestion() }
-        #expect(await old.value == .stopped)
+        #expect(await finished(old) == .stopped)
         #expect(rig.coordinator.preparingJit)
         #expect(rig.driver.holds)
         #expect(rig.driver.asked.count == 1)
         rig.driver.letGo()
-        #expect(await replacement.value == .jit)
+        #expect(await finished(replacement) == .jit)
         #expect(!rig.coordinator.preparingJit)
     }
 
@@ -546,11 +579,64 @@ struct JitAskingStartTests {
                 Task { start?.cancel() }
             }
         }
-        #expect(await start?.value == .stopped)
+        #expect(await finished(start!) == .stopped)
         presented?.answer(.withoutJit)
         #expect(presented?.resolution?.answer == .stop)
         #expect(rig.lines.all.isEmpty)
         #expect(await rig.coordinator.decideStartAsking(rig.shape) { $0.answer(.stop) } == .stopped)
+    }
+
+    @Test(arguments: [JitQuestion.Answer.jit, .withoutJit, .stop], [false, true])
+    func anAnswerRacingACancellationStartsNothingAndIsNotRemembered(
+        answer: JitQuestion.Answer, answersFirst: Bool
+    ) async {
+        let rig = AskingRig()
+        await rig.leaveBeforeServing()
+        var start: Task<JitCoordinator.AskingStartResult, Never>?
+        start = Task {
+            await rig.coordinator.decideStartAsking(rig.shape) { question in
+                // Both land in this one turn, before the start resumes.
+                if answersFirst {
+                    question.answer(answer)
+                    start?.cancel()
+                } else {
+                    start?.cancel()
+                    question.answer(answer)
+                }
+            }
+        }
+        #expect(await finished(start!) == .stopped)
+        #expect(rig.lines.all.isEmpty)
+        // The answer was not remembered: the next start asks again.
+        var asked = false
+        let next = await rig.coordinator.decideStartAsking(rig.shape) { question in
+            asked = true
+            question.answer(.stop)
+        }
+        #expect(asked)
+        #expect(next == .stopped)
+    }
+
+    @Test(arguments: [JitQuestion.Reason.noDebugger, .failed, .otherSettings, .stillPreparing, .unsupported], [false, true])
+    func theQuestionsBoundNoticeBelongsToAPreparationThatExceededIt(
+        reason: JitQuestion.Reason, exceeded: Bool
+    ) {
+        let shape = JitShape(memoryMiB: 6144, processorCount: 6)
+        let question = JitQuestion(shape: shape, reason: reason, preparationExceededBound: exceeded)
+        #expect(question.preparing == (reason == .stillPreparing))
+        // Another reason cannot carry the notice, however it is asked for.
+        #expect(question.preparationExceededBound == (reason == .stillPreparing && exceeded))
+
+        question.update(reason: .noDebugger)
+        #expect(question.reason == .noDebugger)
+        #expect(!question.preparationExceededBound)
+
+        question.answer(.withoutJit)
+        question.update(reason: .failed)
+        #expect(question.reason == .noDebugger)
+        #expect(question.resolution?.reason == .noDebugger)
+        question.answer(.jit)
+        #expect(question.resolution?.answer == .withoutJit)
     }
 
     @Test func cancellingDuringPreparationReleasesTheDecisionBeforeTheDriver() async {
@@ -566,7 +652,7 @@ struct JitAskingStartTests {
         var events = held.makeAsyncIterator()
         _ = await events.next()
         start.cancel()
-        #expect(await start.value == .stopped)
+        #expect(await finished(start) == .stopped)
         #expect(!rig.coordinator.preparingJit)
         #expect(rig.driver.holds)
         #expect(rig.coordinator.status.region == .preparing(rig.shape))
