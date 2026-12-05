@@ -952,12 +952,6 @@ void lower_conditional(UnitBuilder &unit, std::uint32_t word,
 	       ((word & 0x4000U) != 0U && detail::sm0_spill_word(word));
 }
 
-[[nodiscard]] constexpr bool has_catch_all_illegal(std::uint8_t sme_mode) noexcept
-{
-	return sme_mode == 0U || sme_mode == svcr_sm ||
-	       sme_mode == svcr_za || sme_mode == svcr_mask;
-}
-
 } // namespace
 
 bool lowers(std::uint32_t word, std::uint8_t sme_mode) noexcept
@@ -991,7 +985,7 @@ std::size_t unit_length(std::span<const std::uint32_t> words,
 		if (!decoded) {
 			/* Leave an already lowered prefix intact. A decline at the
 			 * entry PC is a terminal unit of its own in the proven modes. */
-			if (length == 0 && has_catch_all_illegal(sme_mode))
+			if (length == 0)
 				return 1;
 			break;
 		}
@@ -1057,7 +1051,7 @@ void lower_unit(UnitBuilder &unit,
 			unit.forget_sp();
 		const auto decoded = decode(words[index], sme_mode);
 		if (!decoded || ended) {
-			if (!ended && words.size() == 1 && has_catch_all_illegal(sme_mode)) {
+			if (!ended && words.size() == 1) {
 				unit.exit(ExitKind::illegal, index);
 				ended = true;
 				break;

@@ -154,9 +154,12 @@ never reach it, and neither does a guest in an SME mode.
 
 An executor compiles A64 into the units of `v2/` where it can, which is the
 default; `DARWIN_UML_A64_JIT_BACKEND=legacy` is a diagnostics switch that makes
-it use the legacy backend alone, and any word but `v2` does the same. In
-each A64 SVCR mode, an encoding v2 does not lower exits as an illegal
-instruction from its own unit with zero retirement. AArch32 uses its own
+it use the legacy backend alone, and any word but `v2` does the same. An
+entry word v2 does not decode exits from its own illegal unit with zero
+retirement in every A64 SVCR mode. Legacy fallback handles a decoded word
+whose lowering fails, placement failures that single-word recovery cannot
+resolve, unsupported FP transactions, and unavailable tracked variants.
+AArch32 uses its own
 compiler. An executor
 uses tiered v2 funding down to the minimum admitted budget. The smallest
 tier keeps its legacy blocks dispatch-only and uses transient compilation
@@ -177,9 +180,8 @@ leaves for the dispatcher at its target when the budget cannot pay, so a
 dispatch retires at most 4,096 instructions whatever a unit holds, and the
 ahead-of-time step returns at a back-edge's target. A unit that overflows the
 builder it is lowered into (its words, fixups or stub records) is lowered again
-from a shorter prefix, down to one word; the words after the prefix are the next
-units, and a builder that holds not even one word hands the word to the legacy
-backend.
+from a shorter prefix, down to one word. The words after the prefix start
+subsequent units.
 
 **Links.** The dispatcher links a unit's direct exits to the units they lead to,
 patching only `nop` to `b` words through the arena's writer and only between
@@ -237,8 +239,7 @@ back-edge, so every exit leaves to the dispatcher, and each store writes the
 host range it wrote into the context's 64 store records (`UML_V2_CTX_STORES`) at
 its instruction's index, after the access and before a writeback. The executor
 zeroes the records before the entry and publishes them when the unit returns,
-before the reservation is looked at. When the compile of the tracked unit is
-refused, the dispatch runs the legacy backend's tracked variant of the words.
+before the reservation is looked at.
 Load-exclusive and store-exclusive words that no run fuses, and CASP, end their
 unit, and the dispatcher runs the word once the unit's publication has ended.
 
@@ -254,8 +255,6 @@ word of a trap transaction (register-only floating point) runs on the isolated
 copy of the state that the executor commits or discards by the trap decision;
 the host's floating-point environment is restored after the unit, whatever it
 ended with, and the reservation is the real state's, reconciled at the commit.
-The legacy backend's single-instruction translation runs a word v2 does not
-lower, a unit with more than one memory access, or an unfunded tracked unit.
 
 ## Software TLB
 
