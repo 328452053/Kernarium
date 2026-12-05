@@ -132,9 +132,11 @@ void v2_uses_the_guest_svl_for_arithmetic_in_both_nonstreaming_modes() {
   for (unsigned index = 0; index < program.size(); ++index)
     backing.put32(index * 4U, program[index]);
   JitMapping mapping{generation, base, backing, 1};
-  for (const unsigned svl : {16U, 32U, 64U, 128U, 256U}) {
-    SmeRun run{::uml::cpu::JitBackend::v2, svl};
-    require(run.executor.begin_execution(generation, base));
+  SmeRun run{Backend::v2, 64U};
+  require(run.executor.begin_execution(generation, base));
+  const auto check_svl = [&](const arm64::SmeRegisterFile &registers) {
+    run.cpu.bind_sme_registers(registers);
+    const auto svl = registers.svl();
     for (const auto mode : {std::uint8_t{0}, arm64::svcr_za}) {
       run.set_mode(mode);
       run.cpu.pc = base;
@@ -146,10 +148,20 @@ void v2_uses_the_guest_svl_for_arithmetic_in_both_nonstreaming_modes() {
               run.cpu.registers[7] == 16U,
               "v2 used the wrong vector length for SME arithmetic");
     }
-    const auto counts = run.executor.cache_validation_diagnostics();
-    require(counts.v2_dispatches == 2 && counts.v2_handoffs_zero_length == 0);
-    run.executor.end_execution();
+  };
+  check_svl(run.registers);
+  const auto cold = run.executor.cache_validation_diagnostics();
+  require(cold.v2_units == 2 && cold.v2_dispatches == 2);
+  for (const unsigned svl : {16U, 32U, 128U, 256U}) {
+    arm64::SmeRegisterFile registers{svl};
+    check_svl(registers);
   }
+  run.cpu.bind_sme_registers(run.registers);
+  const auto warm = run.executor.cache_validation_diagnostics();
+  require(warm.v2_units == cold.v2_units && warm.v2_dispatches == 10 &&
+              warm.v2_handoffs_zero_length == 0,
+          "changing the guest SVL did not reuse both cached translations");
+  run.executor.end_execution();
 }
 
 void each_mode_has_its_own_translation(Backend backend) {
