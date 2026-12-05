@@ -1071,6 +1071,26 @@ void a_conditional_compare_immediate_is_no_register()
 	}
 }
 
+void register_conditional_compare_reads_both_produced_operands()
+{
+	Runner runner;
+	for (const unsigned cond : {0U, 14U, 15U}) {
+		for (const bool equal : {false, true}) {
+			auto cpu = state();
+			cpu.registers[1] = 5;
+			cpu.registers[2] = 8;
+			cpu.registers[3] = 6;
+			cpu.registers[4] = equal ? 7 : 8;
+			cpu.nzcv = 0x4000'0000U;
+			runner.run({0x8b02'0038U,  // add x24, x1, x2
+				    0x8b04'0072U,  // add x18, x3, x4
+				    0xfa52'0305U | (cond << 12U)}, cpu);
+			require(cpu.nzcv == (equal ? 0x6000'0000U : 0x8000'0000U),
+				"CCMP did not read both produced register values");
+		}
+	}
+}
+
 /* The link register: BL writes it, BLR reads its target first, and RET
  * through x30 leaves for the value x30 held. */
 void the_link_register_is_written_after_the_target_is_read()
@@ -1775,6 +1795,7 @@ int main()
 	register_31_is_the_zero_register_or_the_stack_pointer_by_form();
 	the_guest_registers_of_the_frame_are_read_and_written_in_place();
 	a_conditional_compare_immediate_is_no_register();
+	register_conditional_compare_reads_both_produced_operands();
 	the_link_register_is_written_after_the_target_is_read();
 	conditional_branches_leave_by_the_exit_their_condition_picks();
 	an_unlinked_unit_leaves_as_a_linked_one_does_with_nothing_to_patch();
