@@ -305,7 +305,7 @@ void a_unit_ends_at_a_branch_and_before_a_word_that_is_not_lowered()
 	constexpr std::uint32_t svc = 0xd400'0001U;
 	constexpr std::uint32_t brk = 0xd420'0000U;
 	constexpr std::uint32_t clrex = 0xd503'305fU;
-	/* HLT: no word of v2's. */
+	/* HLT: a catch-all illegal exit in its own unit. */
 	constexpr std::uint32_t hlt = 0xd440'0000U;
 	/* LDXR, STXR and CASP: the dispatcher's words, each a unit's last. */
 	constexpr std::uint32_t load = 0xc85f'7c00U;
@@ -318,7 +318,7 @@ void a_unit_ends_at_a_branch_and_before_a_word_that_is_not_lowered()
 		return v2::unit_length(words);
 	};
 	require(length({}) == 0);
-	require(length({hlt}) == 0 && length({add, add, hlt, add}) == 2);
+	require(length({hlt, add}) == 1 && length({add, add, hlt, add}) == 2);
 	/* CLREX, UDF and the exclusives end their unit. */
 	require(length({clrex}) == 1 && length({add, add, clrex, add}) == 3);
 	require(length({udf}) == 1 && length({add, udf, add}) == 2);

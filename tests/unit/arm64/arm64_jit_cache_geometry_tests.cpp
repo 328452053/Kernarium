@@ -1195,6 +1195,10 @@ void every_admitted_tier_funds_v2_within_the_previous_charge()
 						      : legacy.total_bytes();
 		const auto current = arm64::tiered_jit_cache_geometry_for_v2(legacy);
 		require(current.valid(), "an admitted budget has no v2 tier");
+		const auto allowance = legacy.allowance;
+		const auto wanted = allowance < 4U * mib ? Tier::tiny_linkless
+			: allowance < 16U * mib ? Tier::compact : Tier::production;
+		require(current.tier == wanted, "the allowance selected the wrong tier");
 		require(arm64::jit_v2_total_bytes(current) <= ceiling,
 			"the tier grew the admitted backend's charge");
 		require(current.executable_bytes() <= legacy.executable_bytes(),
@@ -1220,7 +1224,6 @@ void every_admitted_tier_funds_v2_within_the_previous_charge()
 		case Tier::legacy:
 			require(false, "v2 selected legacy geometry");
 		}
-		return current;
 	};
 	const auto minimum = arm64::minimum_jit_cache_budget_per_executor();
 	constexpr std::array endings{
@@ -1240,13 +1243,9 @@ void every_admitted_tier_funds_v2_within_the_previous_charge()
 		     allowance += 64U * kib)
 			check_allowance(allowance);
 		check_allowance(256U * mib);
-		for (const auto allowance : endings) {
-			const auto current = check(arm64::derive_jit_cache_geometry(
+		for (const auto allowance : endings)
+			check(arm64::derive_jit_cache_geometry(
 				charge + allowance * executors, executors));
-			const auto wanted = allowance < 4U * mib ? Tier::tiny_linkless
-				: allowance < 16U * mib ? Tier::compact : Tier::production;
-			require(current.tier == wanted, "the tier boundary moved");
-		}
 		for (const auto total : {160U, 192U, 224U, 256U, 272U, 304U}) {
 			check(arm64::derive_jit_cache_geometry(total * mib, executors));
 			check(arm64::derive_jit_cache_geometry(total * mib + charge, executors));

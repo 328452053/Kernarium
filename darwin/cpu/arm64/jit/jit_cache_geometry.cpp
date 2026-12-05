@@ -88,8 +88,8 @@ constexpr std::size_t v2_block_link_divisor = 2U;
  * 64 instructions, so it keeps more words than a legacy block, and the words of
  * a set run out sooner. */
 constexpr std::size_t v2_saved_guest_word_bytes_per_set = 384U;
-/* The old v2 charge reserved half the legacy tracked-store arena. The
- * linked tiers retain that space for legacy and AArch32 variants. */
+/* The v2 ceiling charges half the legacy tracked-store arena, with a
+ * minimum of one mapping granule. */
 constexpr std::size_t v2_tracked_store_divisor = 2U;
 
 /* Darwin supports 4 KiB and 16 KiB host pages. Charging every mapping at the

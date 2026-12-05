@@ -154,17 +154,22 @@ never reach it, and neither does a guest in an SME mode.
 
 An executor compiles A64 into the units of `v2/` where it can, which is the
 default; `DARWIN_UML_A64_JIT_BACKEND=legacy` is a diagnostics switch that makes
-it use the legacy backend alone, and any word but `v2` does the same. Every word
-v2 does not lower runs on the legacy backend, which compiles a block from the
-PC that v2 hands over. AArch32 uses its own compiler. An executor
+it use the legacy backend alone, and any word but `v2` does the same. An
+entry word v2 does not decode exits from its own illegal unit with zero
+retirement in every A64 SVCR mode. Legacy fallback handles a decoded word
+whose lowering fails, placement failures that single-word recovery cannot
+resolve, unsupported FP transactions, and unavailable tracked variants.
+AArch32 uses its own
+compiler. An executor
 uses tiered v2 funding down to the minimum admitted budget. The smallest
 tier keeps its legacy blocks dispatch-only and uses transient compilation
 storage. The tier keeps the legacy cache set count wherever the smallest
-code arena fits. The linked tiers preserve the previous v2 executor's
-indirect-site and tracked-store capacities and fund the same direct-link
-density for both ISAs.
+code arena fits. The linked tiers fund one direct-link record per 800 arena
+bytes with a minimum of 20, shared by both ISAs.
 The device region is sized for the legacy geometry while either backend can
 be selected.
+
+Guest entry fails if the code or single-instruction arena is unavailable.
 
 **Units.** A unit is a superblock of at most 64 instructions
 (`v2/v2_compiler.hpp` lists what v2 lowers and what ends a unit). It goes on past
@@ -175,9 +180,8 @@ leaves for the dispatcher at its target when the budget cannot pay, so a
 dispatch retires at most 4,096 instructions whatever a unit holds, and the
 ahead-of-time step returns at a back-edge's target. A unit that overflows the
 builder it is lowered into (its words, fixups or stub records) is lowered again
-from a shorter prefix, down to one word; the words after the prefix are the next
-units, and a builder that holds not even one word hands the word to the legacy
-backend.
+from a shorter prefix, down to one word. The words after the prefix start
+subsequent units.
 
 **Links.** The dispatcher links a unit's direct exits to the units they lead to,
 patching only `nop` to `b` words through the arena's writer and only between
@@ -187,8 +191,8 @@ address space and mode; a target with a bit set above 47 (a tag, a non-canonical
 address) leaves for the dispatcher with all of it as the PC. A change to guest
 code retires the units it touches and takes back the links to them. A full table
 of units, of the stubs' records or of links, or a full arena, recycles the cache
-once the next unit is compiled, before any unit is entered; a unit still not
-placed is the legacy backend's.
+once the next unit is compiled, before any unit is entered. If placement
+still fails, the executor runs the first word in the single-instruction arena.
 
 **Memory.** A load or store probes the TLB inline; a miss refills and resumes in
 the unit, and an access that itself crosses a page end or faults takes the
@@ -244,8 +248,7 @@ back-edge, so every exit leaves to the dispatcher, and each store writes the
 host range it wrote into the context's 64 store records (`UML_V2_CTX_STORES`) at
 its instruction's index, after the access and before a writeback. The executor
 zeroes the records before the entry and publishes them when the unit returns,
-before the reservation is looked at. When the compile of the tracked unit is
-refused, the dispatch runs the legacy backend's tracked variant of the words.
+before the reservation is looked at.
 Load-exclusive and store-exclusive words that no run fuses, and CASP, end their
 unit, and the dispatcher runs the word once the unit's publication has ended.
 
@@ -261,8 +264,6 @@ word of a trap transaction (register-only floating point) runs on the isolated
 copy of the state that the executor commits or discards by the trap decision;
 the host's floating-point environment is restored after the unit, whatever it
 ended with, and the reservation is the real state's, reconciled at the commit.
-The legacy backend's single-instruction translation runs a word v2 does not
-lower, a unit with more than one memory access, or an unfunded tracked unit.
 
 ## Software TLB
 
@@ -378,6 +379,10 @@ measurement and holds no test hook. `scripts/check-no-aot-diagnostics.py`
 refuses it in every package that does not name it
 (`package-ios-frameworks.sh --jit-measurement`), the Andarium archive and the
 XCFrameworks included.
+
+The final measurement reports A64 v2 entries, legacy handovers and
+patch-table insertion refusals for each SVCR mode. A refusal is counted even
+when a recycle lets the retry succeed.
 
 ## Build and test
 

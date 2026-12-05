@@ -8,8 +8,10 @@
  * for both would not pass.
  */
 #include "arm64_jit_v2_rows.hpp"
+#include "arm64_jit_sme_test_support.hpp"
 
 #include "cpu/arm64/floating_controls.hpp"
+#include "cpu/arm64/jit/jit_compiler.hpp"
 #include "cpu/arm64/jit/jit_semantic_memory.hpp"
 #include "cpu/arm64/jit/v2/v2_compiler.hpp"
 #include "cpu/arm64/jit/v2/v2_fp.hpp"
@@ -27,6 +29,42 @@ namespace {
 
 using namespace v2_rows;
 namespace v2 = uml::cpu::arm64::jit::v2;
+
+void zero_compares_emit_the_canonical_rm()
+{
+	auto host = jit_sme::injected_sme_host();
+	host.fp16 = true;
+	const uml::cpu::HostCapabilitiesScope scope{host};
+	const auto check = [](std::span<const std::uint32_t> native,
+			      std::uint32_t canonical) {
+		constexpr auto rn = 31U << 5;
+		constexpr auto rm = 31U << 16;
+		unsigned compares = 0;
+		for (const auto word : native) {
+			if ((word & ~(rn | rm)) != (canonical & ~rn))
+				continue;
+			require((word & rm) == 0U);
+			++compares;
+		}
+		require(compares == 1U);
+	};
+	for (const auto mode : {std::uint8_t{0}, arm64::svcr_sm}) {
+		for (const auto type : {0U, 1U, 3U}) {
+			for (const auto signal : {0U, 16U}) {
+				const auto canonical = 0x1e20'23e8U | type << 22 | signal;
+				const std::array words{canonical | (13U << 16)};
+				arm64::JitCompiler legacy;
+				legacy.set_translation_mode(mode);
+				const auto result = legacy.compile(code_base, words);
+				check(result.words.first(result.executable_words), canonical);
+				v2::UnitBuilder unit{code_base, 1};
+				v2::lower_unit(unit, words, mode);
+				require(unit.ok());
+				check(unit.words(), canonical);
+			}
+		}
+	}
+}
 
 /* The program of every class v2 lowers: scalar and vector floating point,
  * conversions, compares, the integer SIMD arithmetic, shifts, permutes and
@@ -502,14 +540,13 @@ void vectors_and_the_fp_environment_survive_a_refill_and_a_terminal()
 	require(runs.v2_warm.v2_counts.terminals == 1);
 }
 
-/* A word v2 does not lower ends the unit before it, and the dispatcher hands
- * the word to the legacy backend, which reports it: the unit's floating-point
- * results and flags are the guest's when it does. */
+/* The illegal unit follows the FP prefix. Its exit preserves the guest's
+ * floating-point results and flags from that prefix. */
 void a_unit_ends_before_a_word_it_does_not_lower()
 {
 	const std::vector<std::uint32_t> words{
 		0x1e62'2820,  // fadd d0, d1, d2
-		0xd440'0000,  // hlt #0                 (the legacy backend's)
+		0xd440'0000,  // hlt #0
 		0x1e62'0820,  // fmul d0, d1, d2
 		svc,
 	};
@@ -519,9 +556,9 @@ void a_unit_ends_before_a_word_it_does_not_lower()
 	require(result.event == Event::illegal_instruction);
 	require(result.cpu.pc == code_base + 4U);
 	require(result.executed == 1U);
-	require(result.v2_counts.guest_instructions == 1);
-	require(result.v2_counts.units == 1);
-	require(result.v2_counts.refused == 0);
+	require(result.v2_counts.guest_instructions == 2);
+	require(result.v2_counts.units == 2);
+	require(result.v2_counts.zero_length == 0 && result.v2_counts.refused == 0);
 }
 
 /* The decision of v2 is the legacy backend's: over words made by changing a
@@ -2003,6 +2040,7 @@ int main(int argc, char **argv)
 	ROW(a_unit_with_simd_stores_is_tracked_while_a_reservation_is_held);
 	ROW(the_lowering_decision_is_the_legacy_backends_over_the_class);
 	ROW(the_access_lowering_decision_is_the_legacy_backends_over_the_class);
+	ROW(zero_compares_emit_the_canonical_rm);
 	ROW(the_classification_names_the_users_of_the_environment);
 	ROW(the_crypto_exemption_names_the_sha512_and_sha3_words_only);
 	ROW(the_classification_of_the_extension_words_is_the_documented_one);
