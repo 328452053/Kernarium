@@ -688,6 +688,10 @@
       "file": "fex-FEX_bugs.jsonl"
     },
     {
+      "name": "fex/FEX_bugs/two_byte_0xbx.asm",
+      "file": "fex-FEX_bugs.jsonl"
+    },
+    {
       "name": "fex/FEX_bugs/vcvtdq2ps_incorrect_size.asm",
       "file": "fex-FEX_bugs.jsonl"
     },
@@ -2676,6 +2680,14 @@
       "file": "fex-PrimaryGroup.jsonl"
     },
     {
+      "name": "fex/PrimaryGroup/2_C0_07_3.asm",
+      "file": "fex-PrimaryGroup.jsonl"
+    },
+    {
+      "name": "fex/PrimaryGroup/2_C0_07_4.asm",
+      "file": "fex-PrimaryGroup.jsonl"
+    },
+    {
       "name": "fex/PrimaryGroup/2_C1_00.asm",
       "file": "fex-PrimaryGroup.jsonl"
     },
@@ -2697,6 +2709,10 @@
     },
     {
       "name": "fex/PrimaryGroup/2_C1_07.asm",
+      "file": "fex-PrimaryGroup.jsonl"
+    },
+    {
+      "name": "fex/PrimaryGroup/2_C1_07_2.asm",
       "file": "fex-PrimaryGroup.jsonl"
     },
     {
@@ -2733,6 +2749,10 @@
     },
     {
       "name": "fex/PrimaryGroup/2_D0_07.asm",
+      "file": "fex-PrimaryGroup.jsonl"
+    },
+    {
+      "name": "fex/PrimaryGroup/2_D0_07_2.asm",
       "file": "fex-PrimaryGroup.jsonl"
     },
     {
@@ -4266,6 +4286,10 @@
     {
       "name": "fex/STOS_REPNE.asm",
       "file": "fex-..jsonl"
+    },
+    {
+      "name": "fex/Secondary/06_XX_00.asm",
+      "file": "fex-Secondary.jsonl"
     },
     {
       "name": "fex/Secondary/07_XX_00.asm",
