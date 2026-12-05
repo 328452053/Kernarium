@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include "jit_compiler.hpp"
 #include "jit_arena.hpp"
 #include "jit_cache.hpp"
 #include "jit_publication.hpp"
@@ -24,7 +25,7 @@ namespace jit::testing {
 
 namespace {
 
-[[nodiscard]] CompiledCode copied_code(const JitCompiler::Result &compiled) {
+[[nodiscard]] CompiledCode copied_code(const JitTranslation &compiled) {
   CompiledCode result{
       .words = std::vector<std::uint32_t>{compiled.words.begin(),
                                          compiled.words.end()},
@@ -659,7 +660,7 @@ CompiledCode compile_block(
 namespace {
 
 [[nodiscard]] ::uml::cpu::EngineEvent
-run_translation_on_tlb(const JitCompiler::Result &compiled, CpuState &cpu,
+run_translation_on_tlb(const JitTranslation &compiled, CpuState &cpu,
                        ::uml::memory::Tlb &tlb) {
   if (compiled.words.empty() || !compiled.relocations.empty())
     return ::uml::cpu::EngineEvent::fatal;

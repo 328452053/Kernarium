@@ -3,8 +3,10 @@
 
 #include "cpu/arm64/aarch32/decode.hpp"
 #include "cpu/arm64/aarch32/guest_key.hpp"
-#include "cpu/arm64/jit/jit_compiler.hpp"
+#include "cpu/arm64/jit/jit_emitter.hpp"
+#include "cpu/arm64/jit/jit_runtime_contract.hpp"
 #include "cpu/arm64/jit/jit_compiler_families.hpp"
+#include "memory/tlb.hpp"
 #include "a32_operations.hpp"
 #include "a32_transfer.hpp"
 #include "a32_vector_operations.hpp"
@@ -88,7 +90,7 @@ struct PhaseTicks final {
 };
 
 struct Result final {
-  JitCompiler::Result translation;
+  JitTranslation translation;
   /* The guest units the translation consumed: words for A32, halfwords for
    * T32 (aarch32::isa_unit_bytes of the key's ISA). The translation's
    * guest_instructions counts instructions. */
@@ -102,9 +104,6 @@ struct Result final {
  * integer arithmetic is on W registers, so every result keeps that form. */
 class A32Compiler final : private JitCompilerFamilies {
 public:
-  using JitCompilerFamilies::IndirectLinkResolver;
-  using JitCompilerFamilies::LinkResolver;
-
   /* `arena`, when set, holds the compilation's containers
    * (jit_compile_arena.hpp). The Result's spans point into them, so they are
    * valid while the compiler lives, as without an arena (a container that

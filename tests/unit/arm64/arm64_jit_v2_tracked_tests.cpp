@@ -137,7 +137,8 @@ void require_record(const Fixture &fixture, std::size_t index,
 
 void require_no_record(const Fixture &fixture, std::size_t index)
 {
-	require(fixture.stores[index].address == 0 && fixture.stores[index].size == 0);
+	require(fixture.stores[index].address == 0 && fixture.stores[index].size == 0,
+		"an instruction that wrote nothing left a store record");
 }
 
 /* Every form of store records the host range it wrote, at its instruction's

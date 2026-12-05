@@ -8,6 +8,7 @@
  */
 #include "arm64_jit_v2_rows.hpp"
 
+#include "cpu/arm64/jit/v2/v2_compiler.hpp"
 #include "cpu/arm64/jit/v2/v2_memory.hpp"
 
 #include <cstring>
@@ -18,6 +19,55 @@ namespace {
 
 using namespace v2_rows;
 namespace v2 = uml::cpu::arm64::jit::v2;
+
+void comparison_flags_survive_both_paths_to_a_conditional_select()
+{
+	constexpr std::uint64_t load_value = 0x2299'4433'6677'88aaULL;
+	for (const bool equal : {false, true}) {
+		Machine machine{next_generation++, {0xeb02'003fU,  // cmp x1, x2
+						    0xf940'0003U,  // ldr x3, [x0]
+						    0x9a86'00a4U,  // csel x4, x5, x6, eq
+						    svc}};
+		machine.put_data64(0x100, load_value);
+		auto executor = make_executor(JitBackend::v2);
+		for (const bool warm : {false, true}) {
+			auto cpu = initial_state();
+			cpu.registers[0] = data_base + 0x100;
+			cpu.registers[1] = 7;
+			cpu.registers[2] = equal ? 7 : 8;
+			cpu.registers[5] = 29;
+			cpu.registers[6] = 31;
+			const auto result = run(executor, machine, cpu);
+			require(result.event == Event::system_call && result.executed == 4);
+			require(result.cpu.registers[3] == load_value);
+			require(result.cpu.registers[4] == (equal ? 29U : 31U) &&
+				result.cpu.nzcv == (equal ? 0x6000'0000U : 0x8000'0000U),
+				"memory access changed the flags feeding the conditional select");
+			require(result.v2_counts.dispatches == 1 &&
+				result.v2_counts.refills == (warm ? 0U : 1U));
+		}
+	}
+}
+
+void grouped_memory_writes_advertise_each_store_index()
+{
+	for (const bool vectors : {false, true}) {
+		const auto store = vectors ? 0x3d80'0000U : 0xf900'0000U;
+		const auto load = store | 0x0040'0000U;
+		for (const unsigned base : {1U, 31U}) {
+			const auto operand = base << 5U;
+			const std::array guest{add_x0_one, store | operand | 3U,
+				store | operand | 0x404U, load | operand | 0x805U, svc};
+			for (const auto mode : {v2::UnitMode::linked, v2::UnitMode::tracked}) {
+				v2::UnitBuilder unit{code_base, guest.size(), false, mode};
+				v2::lower_unit(unit, guest);
+				require(unit.ok() && unit.uses_vectors() == vectors);
+				require(unit.store_mask() == 0b00110U,
+					"grouped memory mask lost a store or included a non-store");
+			}
+		}
+	}
+}
 
 /* Every integer load and store form, with every base and every register in
  * the guest map (the pinned ones, SP, x18 and x23-x29 that live in the
@@ -1422,6 +1472,8 @@ int main(int argc, char **argv)
 	require(jit_available() == 1);
 	std::signal(SIGABRT, &report_row);
 	ROW(every_addressing_mode_matches_the_legacy_backend);
+	ROW(comparison_flags_survive_both_paths_to_a_conditional_select);
+	ROW(grouped_memory_writes_advertise_each_store_index);
 	ROW(an_access_across_a_page_end_is_the_legacy_backends);
 	ROW(a_store_to_an_unmapped_page_faults_with_the_instruction_not_retired);
 	ROW(a_full_arena_drops_its_stubs_and_the_next_units_refill);

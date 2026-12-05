@@ -757,6 +757,97 @@ void an_exclusive_run_is_a_unit_of_its_own()
 		v2::lowers(pair_store));
 }
 
+void exclusive_integer_words_stay_inside_the_native_interval()
+{
+	constexpr std::uint32_t load = 0xc85f'7c23U;  // ldxr x3, [x1]
+	constexpr std::uint32_t store = 0xc805'7c23U; // stxr w5, x3, [x1]
+	for (const auto middle : {0U, 0x8b04'0063U, 0xaa04'0063U,
+				  0xab04'0063U, 0x9100'0442U}) {
+		std::vector<std::uint32_t> guest{load};
+		if (middle != 0U)
+			guest.push_back(middle);
+		guest.push_back(store);
+		for (const auto mode : {v2::UnitMode::linked, v2::UnitMode::tracked}) {
+			require(v2::unit_length(guest, mode == v2::UnitMode::tracked) ==
+				guest.size());
+			v2::UnitBuilder unit{unit_pc, guest.size(), false, mode};
+			v2::lower_unit(unit, guest);
+			require(unit.ok());
+			const auto native_load = std::ranges::find_if(unit.words(), [](auto word) {
+				return (word & ~0x3ffU) == (load & ~0x3ffU);
+			});
+			const auto native_store = std::ranges::find_if(unit.words(), [](auto word) {
+				return (word & ~0x1f03ffU) == (store & ~0x1f03ffU);
+			});
+			require(native_load != unit.words().end() && native_store != unit.words().end());
+			require(((*native_load ^ *native_store) & 0x3e0U) == 0);
+			require(native_store - native_load == static_cast<std::ptrdiff_t>(guest.size() - 1U));
+			if (middle != 0U)
+				require(native_load[1] == middle,
+					"exclusive interval changed the integer word");
+		}
+	}
+}
+
+void exclusive_compare_can_reuse_the_load_destination_for_status()
+{
+	constexpr std::array guest{
+		0x885f'fc9bU, // ldaxr w27, [x4]
+		0x6b02'037fU, // cmp w27, w2
+		0x5400'0061U, // b.ne out of the run
+		0x881b'fc83U, // stlxr w27, w3, [x4]
+	};
+	for (const auto mode : {v2::UnitMode::linked, v2::UnitMode::tracked}) {
+		require(v2::unit_length(guest, mode == v2::UnitMode::tracked) == guest.size(),
+			"exclusive shared result and status must fuse");
+		v2::UnitBuilder unit{unit_pc, guest.size(), false, mode};
+		v2::lower_unit(unit, guest);
+		require(unit.ok());
+		const auto words = unit.words();
+		const auto load = std::ranges::find_if(words, [](auto word) {
+			return (word & ~0x3ffU) == 0x885f'fc00U;
+		});
+		const auto store = std::ranges::find_if(words, [](auto word) {
+			return (word & ~0x1f03ffU) == 0x8800'fc00U;
+		});
+		require(load != words.end() && store != words.end() && store - load == 3);
+		require(((*load ^ *store) & 0x3e0U) == 0);
+		const auto shared = *load & 31U;
+		require(shared != 31U && ((load[1] >> 5U) & 31U) == shared);
+		require(((*store >> 16U) & 31U) == shared,
+			"exclusive store status must replace the load result");
+	}
+}
+
+void a_branch_into_the_exclusive_interval_declines_fusion()
+{
+	constexpr std::uint32_t load = 0xc85f'7c23U;
+	constexpr std::uint32_t store = 0xc805'7c23U;
+	for (const auto middle : {0x5400'0041U, 0x5400'0051U}) {
+		const std::array guest{load, middle, 0xd280'0027U, store};
+		for (const bool tracked : {false, true})
+			require(v2::unit_length(guest, tracked) == 1U,
+				"exclusive fusion accepted a branch into the interval");
+	}
+}
+
+void exclusive_units_decline_non_register_work_and_reserved_middles()
+{
+	constexpr std::uint32_t load = 0xc85f'7c23U;
+	constexpr std::uint32_t store = 0xc805'7c23U;
+	for (const auto middle : {0x9100'0421U, // writes the base
+				  0x9100'03e3U, // reads SP
+				  0x5400'006eU, 0x5400'007eU, // B.AL and BC.AL
+				  0x9341'0063U, // bitfield
+				  0x1200'7c20U, // reserved logical immediate
+				  0x0bc4'0060U}) { // reserved ADD shift
+		const std::array guest{load, middle, store};
+		for (const bool tracked : {false, true})
+			require(v2::unit_length(guest, tracked) == 1U,
+				"exclusive fusion accepted an incompatible middle");
+	}
+}
+
 /* A run with a side exit leaves through a rollback block whose first word is
  * CLREX, which ends the host's monitor before the dispatcher runs the load as
  * the semantic instruction. Nothing observable depends on it (every host
@@ -977,6 +1068,26 @@ void a_conditional_compare_immediate_is_no_register()
 		cpu.nzcv = 0;
 		runner.run({0xfa40'0800U | (immediate << 16U) | 5U}, cpu);
 		require(cpu.nzcv == 0x5000'0000U);
+	}
+}
+
+void register_conditional_compare_reads_both_produced_operands()
+{
+	Runner runner;
+	for (const unsigned cond : {0U, 14U, 15U}) {
+		for (const bool equal : {false, true}) {
+			auto cpu = state();
+			cpu.registers[1] = 5;
+			cpu.registers[2] = 8;
+			cpu.registers[3] = 6;
+			cpu.registers[4] = equal ? 7 : 8;
+			cpu.nzcv = 0x4000'0000U;
+			runner.run({0x8b02'0038U,  // add x24, x1, x2
+				    0x8b04'0072U,  // add x18, x3, x4
+				    0xfa52'0305U | (cond << 12U)}, cpu);
+			require(cpu.nzcv == (equal ? 0x6000'0000U : 0x8000'0000U),
+				"CCMP did not read both produced register values");
+		}
 	}
 }
 
@@ -1676,10 +1787,15 @@ int main()
 	a_unit_reports_the_room_that_finish_needs();
 	a_builder_out_of_room_is_exhausted_and_a_refusal_is_not();
 	an_exclusive_run_is_a_unit_of_its_own();
+	exclusive_integer_words_stay_inside_the_native_interval();
+	exclusive_compare_can_reuse_the_load_destination_for_status();
+	a_branch_into_the_exclusive_interval_declines_fusion();
+	exclusive_units_decline_non_register_work_and_reserved_middles();
 	a_run_with_a_side_exit_rolls_back_through_a_clrex();
 	register_31_is_the_zero_register_or_the_stack_pointer_by_form();
 	the_guest_registers_of_the_frame_are_read_and_written_in_place();
 	a_conditional_compare_immediate_is_no_register();
+	register_conditional_compare_reads_both_produced_operands();
 	the_link_register_is_written_after_the_target_is_read();
 	conditional_branches_leave_by_the_exit_their_condition_picks();
 	an_unlinked_unit_leaves_as_a_linked_one_does_with_nothing_to_patch();

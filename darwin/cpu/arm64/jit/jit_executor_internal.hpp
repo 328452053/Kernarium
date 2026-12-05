@@ -154,7 +154,7 @@ private:
    * reset. */
   [[nodiscard]] JitFunction
   store_tracked_variant(CompiledBlock &block,
-                        const JitCompiler::Result &compiled,
+                        const JitTranslation &compiled,
                         std::size_t guest_units);
   void clear_tracked_store_cache() noexcept;
   [[nodiscard]] Event run_floating_exception_mode(
@@ -201,7 +201,7 @@ private:
    * in the single-instruction arena. Empty when it is not exactly one
    * instruction with a usable link state, or does not fit. */
   [[nodiscard]] std::optional<SingleInstructionTranslation>
-  store_single_translation(const JitCompiler::Result &compiled);
+  store_single_translation(const JitTranslation &compiled);
   [[nodiscard]] Event invoke_single_instruction(
       const SingleInstructionTranslation &translation, CpuState &target,
       bool tracked_stores, bool restore_environment, std::size_t &executed,

@@ -257,6 +257,7 @@ private:
 struct Pass final {
 	std::vector<std::size_t> entries;
 	EngineEvent event{};
+	std::uint64_t pc{};
 };
 
 /* A run of the executor: the entries of one pass belong to it, as the
@@ -314,6 +315,7 @@ private:
 		if (pass.event == EngineEvent::system_call) {
 			require(cpu.registers[0] == added,
 				"the chain computed another value");
+			pass.pc = cpu.pc;
 			return pass;
 		}
 		require(pass.event == EngineEvent::continued);
@@ -386,7 +388,17 @@ void a_full_link_table_stores_blocks_unlinked(Isa isa, unsigned long generation)
 	Chain chain{generation, isa, Flavor::direct};
 	auto executor = make_executor(JitBackend::v2, capacity);
 	StaticGuestMemory memory;
-	require_cold(run_pass(executor, memory, chain), chain);
+	const auto check_aarch32_pc = [isa](const Pass &pass) {
+		const auto terminal = code_base + (blocks - 1U) * stride;
+		if (isa == Isa::a64)
+			return;
+		const auto expected = isa == Isa::t32 ?
+			key::t32_key(terminal + 4U) : key::a32_key(terminal + 8U);
+		require(pass.pc == expected, "linkless AArch32 did not resume after its SVC");
+	};
+	const auto first = run_pass(executor, memory, chain);
+	require_cold(first, chain);
+	check_aarch32_pc(first);
 	const auto cold = executor.cache_validation_diagnostics();
 	require(cold.translations == blocks, "a block was translated again");
 	require(cold.link_table_resets == 0 && cold.arena_resets == 0,
@@ -402,10 +414,12 @@ void a_full_link_table_stores_blocks_unlinked(Isa isa, unsigned long generation)
 	if (isa == Isa::a64)
 		require(cold.v2_units == 0 && cold.v2_handoffs_refused >= 1,
 			"the A64 blocks were not the legacy backend's");
-	for (unsigned round = 0; round < 3; ++round)
-		require(run_pass(executor, memory, chain).entries ==
-				entries_with(chain, capacity),
+	for (unsigned round = 0; round < 3; ++round) {
+		const auto pass = run_pass(executor, memory, chain);
+		require(pass.entries == entries_with(chain, capacity),
 			"the chain did not end where the records ran out");
+		check_aarch32_pc(pass);
+	}
 	const auto warm = executor.cache_validation_diagnostics();
 	require(warm.translations == blocks && warm.link_table_resets == 0 &&
 			warm.arena_resets == 0 &&

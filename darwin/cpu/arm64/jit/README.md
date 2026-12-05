@@ -17,6 +17,7 @@ file records the lowering contracts that are not obvious from the code.
 | `jit_arena.cpp` | The executable arena. It reaches executable memory only through `cpu/jit_memory/executable_memory.cpp`. |
 | `jit_compiler*.cpp` | Lower A64. |
 | `jit_compile_arena.hpp` | The storage a compilation's working containers use, one per executor. |
+| `jit_runtime_contract.hpp` | The shared compiler result, relocation records and link ABI. |
 | `a32/` | Lowers A32 and T32 beside the A64 compiler and without changing it. |
 | `jit_executor*.cpp`, `jit_linking.*` | The translation cache and the links. |
 | `jit_semantic_*.cpp` | The semantic slow path for what the compiler does not lower. |

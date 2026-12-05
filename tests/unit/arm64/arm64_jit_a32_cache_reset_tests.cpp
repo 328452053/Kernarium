@@ -32,6 +32,7 @@ namespace {
 namespace arm64 = ::uml::cpu::arm64;
 namespace key = ::uml::cpu::arm64::aarch32;
 using ::uml::cpu::EngineEvent;
+using ::uml::cpu::JitBackend;
 using ::uml::cpu::arm64::JitExecutor;
 using ::uml::cpu::arm64::JitExecutorDiagnosticsOptions;
 
@@ -122,13 +123,13 @@ struct Result final {
   bool fault_alignment{};
   ::uml::memory::Access fault_access{};
   std::vector<std::byte> data;
-  std::uint64_t translations{};
+  std::uint64_t arena_resets{};
 };
 
 [[nodiscard]] Result run_chain(Region &region, bool thumb, bool single_step,
-                               std::size_t arena_bytes) {
+                               std::size_t arena_bytes, JitBackend backend) {
   JitExecutor executor{
-      legacy_jit_backend(),
+      arm64::JitExecutorOptions{.jit_backend = backend},
       JitExecutorDiagnosticsOptions{.code_arena_size = arena_bytes}};
   ::uml::memory::StaticGuestMemory memory;
   arm64::CpuState cpu{};
@@ -154,7 +155,7 @@ struct Result final {
   result.fault_address = executor.fault_address();
   result.fault_alignment = executor.fault_alignment();
   result.fault_access = executor.fault_access();
-  result.translations = executor.cache_validation_diagnostics().translations;
+  result.arena_resets = executor.cache_validation_diagnostics().arena_resets;
   executor.end_execution();
   result.data = region.get(data_page * page, 3U * page);
   return result;
@@ -182,17 +183,28 @@ void cache_clear_moves_the_tails(unsigned long generation) {
     // The first run's arena holds a few dozen of these blocks, not three
     // hundred and sixty, so the cache is cleared in the middle of the chain
     // (and again); the second run's has room for them all.
-    const auto native = run_chain(region, thumb, false, 4096U);
+    const auto native = run_chain(region, thumb, false, 4096U, JitBackend::legacy);
     region.put(data_page * page, memory);
-    const auto whole = run_chain(region, thumb, false, 0U);
+    const auto whole = run_chain(region, thumb, false, 0U, JitBackend::legacy);
     region.put(data_page * page, memory);
-    const auto control = run_chain(region, thumb, true, 0U);
-    for (const auto *run : {&native, &whole}) {
+    const auto control = run_chain(region, thumb, true, 0U, JitBackend::legacy);
+    region.put(data_page * page, memory);
+    const auto v2 = run_chain(region, thumb, false, 4096U, JitBackend::v2);
+    if (v2.arena_resets == 0)
+      fail(thumb, "the v2 executor did not report an AArch32 arena reset");
+    const auto fault_pc = static_cast<std::uint32_t>(base + (blocks - 1U) * stride);
+    const auto tagged_fault_pc = thumb ? key::t32_key(fault_pc) : key::a32_key(fault_pc);
+    auto expected = memory;
+    for (std::size_t slot = 0; slot < 8; ++slot)
+      std::memcpy(expected.data() + 2U * page + 4U * slot,
+                  memory.data() + page - 2U, 4U);
+    for (const auto *run : {&native, &whole, &v2}) {
       if (run->event != EngineEvent::memory_fault ||
           control.event != EngineEvent::memory_fault)
         fail(thumb, "the chain did not end in the fault");
       if (run->fault_address != unmapped ||
           run->fault_address != control.fault_address ||
+          run->fault_alignment ||
           run->fault_alignment != control.fault_alignment ||
           run->fault_access != control.fault_access ||
           run->fault_access != ::uml::memory::Access::read)
@@ -200,12 +212,13 @@ void cache_clear_moves_the_tails(unsigned long generation) {
       if (run->retired != control.retired || run->retired != 4U * (blocks - 1U))
         fail(thumb, "the instructions retired differ from the control");
       if (run->cpu.registers != control.cpu.registers ||
-          run->cpu.pc != control.cpu.pc || run->cpu.nzcv != control.cpu.nzcv)
+          run->cpu.pc != control.cpu.pc || run->cpu.pc != tagged_fault_pc ||
+          run->cpu.nzcv != control.cpu.nzcv)
         fail(thumb, "the registers differ from the control");
       if (run->cpu.registers[5] != blocks - 1U)
         fail(thumb, "a block of the chain was skipped or run twice");
-      if (run->data != control.data)
-        fail(thumb, "memory differs from the control");
+      if (run->data != expected || run->data != control.data)
+        fail(thumb, "the chain did not preserve the expected memory");
     }
   }
 }

@@ -16,6 +16,7 @@
 #include "cpu/arm64/code_synchronization.hpp"
 #include "cpu/arm64/id_registers.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstring>
 
@@ -25,6 +26,54 @@ namespace {
 
 using namespace v2_rows;
 namespace v2 = uml::cpu::arm64::jit::v2;
+
+void barrier_words_preserve_options_and_select_the_host_sb_form()
+{
+	constexpr std::uint32_t sb = 0xd503'30ffU;
+	constexpr std::array portable_sb{0xd503'3f9fU, 0xd503'3fdfU};
+	for (const bool native_sb : {false, true}) {
+		auto host = uml::cpu::host_capabilities();
+		host.supported.set(static_cast<std::size_t>(uml::cpu::ArmFeature::sb),
+				   native_sb);
+		const uml::cpu::HostCapabilitiesScope scope{host};
+		for (const auto opcode : {0xd503'309fU, 0xd503'30bfU, 0xd503'30dfU}) {
+			for (unsigned option = 0; option < 16; ++option) {
+				const std::array guest{opcode | (option << 8U), add_x0_one};
+				require(v2::unit_length(guest) == guest.size());
+				v2::UnitBuilder unit{code_base, guest.size()};
+				v2::lower_unit(unit, guest);
+				require(unit.ok());
+				require(std::ranges::count(unit.words(), guest.front()) == 1);
+			}
+		}
+		const std::array guest{sb, add_x0_one};
+		v2::UnitBuilder unit{code_base, guest.size()};
+		v2::lower_unit(unit, guest);
+		require(unit.ok());
+		const auto emitted = unit.words();
+		require(std::ranges::count(emitted, sb) == static_cast<int>(native_sb));
+		const auto substitute = std::ranges::search(emitted, portable_sb);
+		require(substitute.empty() == native_sb);
+	}
+}
+
+void restricted_completion_barriers_exit_without_retiring()
+{
+	for (unsigned scope = 0; scope < 4; ++scope) {
+		const auto word = 0xd503'323fU | (scope << 10U);
+		Machine machine{next_generation++, {word, add_x0_one, svc}};
+		auto executor = make_executor(JitBackend::v2);
+		const auto initial = initial_state();
+		auto cpu = initial;
+		const auto result = run(executor, machine, cpu);
+		require(result.event == Event::illegal_instruction);
+		require(result.executed == 0 && result.cpu.pc == initial.pc);
+		require(result.cpu.registers == initial.registers &&
+			result.cpu.nzcv == initial.nzcv);
+		require_v2_ran(result, 1);
+		require(result.v2_counts.dispatches == 1);
+	}
+}
 
 /* The words of every system form v2 lowers, through every kind of guest
  * register (pinned, SP-free, the frame's, the zero register), with floating
@@ -1307,6 +1356,8 @@ int main(int argc, char **argv)
 	require(arm64::set_jit_cache_budget(256U * 1024U * 1024U, 2));
 	require(jit_available() == 1);
 	std::signal(SIGABRT, &report_row);
+	ROW(barrier_words_preserve_options_and_select_the_host_sb_form);
+	ROW(restricted_completion_barriers_exit_without_retiring);
 	ROW(every_system_form_matches_the_legacy_backend);
 	ROW(the_thread_register_follows_the_guest_registers);
 	ROW(fpsr_is_the_guests_in_a_unit_of_system_words_alone);

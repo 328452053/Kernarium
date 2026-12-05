@@ -7,8 +7,9 @@
  * that v2 lowered and ran the words, so that a program the legacy backend ran
  * for both would not pass.
  */
-#include "arm64_jit_v2_rows.hpp"
 #include "arm64_jit_sme_test_support.hpp"
+#include "arm64_jit_v2_exit_test_support.hpp"
+#include "arm64_jit_v2_rows.hpp"
 
 #include "cpu/arm64/floating_controls.hpp"
 #include "cpu/arm64/jit/jit_compiler.hpp"
@@ -17,7 +18,9 @@
 #include "cpu/arm64/jit/v2/v2_fp.hpp"
 #include "cpu/engine_factory.hpp"
 
+#include <algorithm>
 #include <bit>
+#include <cstddef>
 #include <cstring>
 #include <functional>
 #include <optional>
@@ -29,6 +32,176 @@ namespace {
 
 using namespace v2_rows;
 namespace v2 = uml::cpu::arm64::jit::v2;
+
+void cross_domain_producers_feed_their_successors()
+{
+	const std::vector<std::uint32_t> words{
+		0xd280'00a5U, // movz x5, #5
+		0x9e67'00a5U, // fmov d5, x5
+		0x9e66'00a6U, // fmov x6, d5
+		0x9e62'00c6U, // scvtf d6, x6
+		0x9e78'00c7U, // fcvtzs x7, d6
+		svc,
+	};
+	const bool afp = arm64::implements_afp(uml::cpu::host_capabilities());
+	for (const std::uint32_t fpcr : {0U, afp ? 4U : 0U}) {
+		auto cpu = fp_state(fpcr);
+		cpu.vectors[6].bytes.fill(std::byte{0x5a});
+		auto expected = cpu.vectors[6].bytes;
+		if (fpcr == 0U)
+			expected.fill(std::byte{0});
+		const auto converted = std::bit_cast<std::uint64_t>(5.0);
+		std::memcpy(expected.data(), &converted, sizeof(converted));
+		Machine machine{next_generation++, words};
+		auto executor = make_executor(JitBackend::v2);
+		const auto result = run(executor, machine, cpu);
+		require_v2_ran(result, words.size());
+		require(result.event == Event::system_call && result.executed == words.size());
+		require(result.cpu.registers[6] == 5 && result.cpu.registers[7] == 5 &&
+			result.cpu.vectors[6].bytes == expected,
+			"cross-domain chain lost a producer result or the NEP merge");
+		if (!afp)
+			break;
+	}
+}
+
+void streaming_bitmask_immediates_reject_every_reserved_field()
+{
+	const auto host = jit_sme::injected_sme_host();
+	const uml::cpu::HostCapabilitiesScope scope{host};
+	for (const auto form : {0x0500'0000U, 0x0540'0000U,
+				0x0580'0000U, 0x05c0'0000U}) {
+		for (unsigned field = 0; field < 0x2000U; ++field) {
+			const unsigned imms = field & 63U;
+			const bool reserved = (field & 0x1000U) != 0U
+				? imms == 63U : std::popcount(imms) >= 5;
+			const auto word = form | (field << 5U) | (field % 31U);
+			for (const auto mode : {arm64::svcr_sm, arm64::svcr_mask}) {
+				const std::array guest{word};
+				v2::UnitBuilder unit{code_base, guest.size()};
+				v2::lower_unit(unit, guest, mode);
+				require(unit.ok());
+				const bool illegal = v2_exit_test::exits_illegal(unit);
+				const auto native = std::ranges::count(unit.words(), word);
+				if (illegal != reserved || native != (reserved ? 0 : 1)) {
+					std::fprintf(stderr, "%08x SVCR=%u: %s\n", word,
+						     static_cast<unsigned>(mode),
+						     reserved ? "lowered a reserved bitmask"
+							      : "failed to emit a valid bitmask");
+					require(false);
+				}
+			}
+		}
+	}
+}
+
+void wrapped_vector_tables_read_aliased_inputs_before_committing()
+{
+	constexpr unsigned table = 31;
+	constexpr unsigned indices = 0;
+	for (const bool extend : {false, true}) {
+		for (unsigned count = 1; count <= 4; ++count) {
+			for (const unsigned destination : {0U, 31U}) {
+				auto cpu = fp_state(0);
+				for (unsigned reg = 0; reg < cpu.vectors.size(); ++reg)
+					for (unsigned lane = 0; lane < 16; ++lane)
+						cpu.vectors[reg].bytes[lane] =
+							static_cast<std::byte>((reg * 7U + lane * 3U) & 255U);
+				for (unsigned lane = 0; lane < 16; ++lane)
+					cpu.vectors[indices].bytes[lane] =
+						static_cast<std::byte>((lane * 29U) % (16U * count + 13U));
+				auto expected = cpu.vectors;
+				for (unsigned lane = 0; lane < 16; ++lane) {
+					const auto offset = std::to_integer<unsigned>(
+						cpu.vectors[indices].bytes[lane]);
+					if (offset < 16U * count)
+						expected[destination].bytes[lane] =
+							cpu.vectors[(table + offset / 16U) & 31U]
+								.bytes[offset % 16U];
+					else if (!extend)
+						expected[destination].bytes[lane] = std::byte{0};
+				}
+				const auto instruction = 0x4e00'0000U | (indices << 16U) |
+					((count - 1U) << 13U) | (extend ? 0x1000U : 0U) |
+					(table << 5U) | destination;
+				Machine machine{next_generation++, {instruction, svc}};
+				auto executor = make_executor(JitBackend::v2);
+				const auto result = run(executor, machine, cpu);
+				require_v2_ran(result, 2);
+				require(result.event == Event::system_call && result.executed == 2);
+				for (unsigned reg = 0; reg < expected.size(); ++reg)
+					require(result.cpu.vectors[reg].bytes == expected[reg].bytes);
+			}
+		}
+	}
+}
+
+void narrowing_an_aliased_vector_preserves_only_the_defined_half()
+{
+	for (const unsigned reg : {0U, 31U}) {
+		for (const bool upper : {false, true}) {
+			auto cpu = fp_state(0);
+			for (unsigned lane = 0; lane < 16; ++lane)
+				cpu.vectors[reg].bytes[lane] = static_cast<std::byte>(lane * 11U + 17U);
+			auto expected = cpu.vectors;
+			if (!upper)
+				expected[reg].bytes.fill(std::byte{0});
+			for (unsigned lane = 0; lane < 8; ++lane)
+				expected[reg].bytes[(upper ? 8U : 0U) + lane] =
+					cpu.vectors[reg].bytes[2U * lane];
+			const auto instruction = 0x0e21'2800U | (upper ? 0x4000'0000U : 0U) |
+				(reg << 5U) | reg;
+			Machine machine{next_generation++, {instruction, svc}};
+			auto executor = make_executor(JitBackend::v2);
+			const auto result = run(executor, machine, cpu);
+			require_v2_ran(result, 2);
+			require(result.event == Event::system_call && result.executed == 2);
+			for (unsigned other = 0; other < expected.size(); ++other)
+				require(result.cpu.vectors[other].bytes == expected[other].bytes);
+		}
+	}
+}
+
+void vector_lane_operations_read_the_original_aliased_vector()
+{
+	using Lanes = std::array<std::uint32_t, 4>;
+	constexpr Lanes input{0x1020'3080U, 0x8070'6040U,
+			      0x7654'3201U, 0xfedc'ba98U};
+	struct Case {
+		std::uint32_t word;
+		Lanes expected;
+	};
+	constexpr std::array cases{
+		Case{0x4e04'0400U, {input[0], input[0], input[0], input[0]}}, // DUP .4s
+		Case{0x6e08'4400U, {input[2], input[3], input[2], input[3]}}, // INS d[0], d[1]
+		Case{0x4f38'1400U, {0x1030'50b0U, 0x7ff0'd0a0U,
+				    0x76ca'8633U, 0xfedb'9752U}}, // SSRA .4s, #8
+		Case{0x4f18'8400U, {input[0], input[1],
+				    0x7060'2030U, 0xdcba'5432U}}, // SHRN2 .8h, #8
+		Case{0x4f0c'a400U, {0x0320'0010U, 0x0760'0540U,
+				    0xfba0'f980U, 0xffe0'fdc0U}}, // SSHLL2 .8h, #4
+	};
+	for (const unsigned reg : {0U, 31U}) {
+		for (const auto &entry : cases) {
+			auto cpu = fp_state(0);
+			cpu.vectors[reg].bytes = std::bit_cast<decltype(cpu.vectors[reg].bytes)>(input);
+			auto expected = cpu.vectors;
+			expected[reg].bytes = std::bit_cast<decltype(cpu.vectors[reg].bytes)>(entry.expected);
+			const auto word = entry.word | (reg << 5U) | reg;
+			Machine machine{next_generation++, {word, svc}};
+			auto executor = make_executor(JitBackend::v2);
+			const auto result = run(executor, machine, cpu);
+			require_v2_ran(result, 2);
+			require(result.event == Event::system_call && result.executed == 2);
+			for (unsigned other = 0; other < expected.size(); ++other) {
+				if (result.cpu.vectors[other].bytes != expected[other].bytes)
+					std::fprintf(stderr, "%08x changed vector %u incorrectly\n",
+						     word, other);
+				require(result.cpu.vectors[other].bytes == expected[other].bytes);
+			}
+		}
+	}
+}
 
 void zero_compares_emit_the_canonical_rm()
 {
@@ -2040,6 +2213,11 @@ int main(int argc, char **argv)
 	ROW(a_unit_with_simd_stores_is_tracked_while_a_reservation_is_held);
 	ROW(the_lowering_decision_is_the_legacy_backends_over_the_class);
 	ROW(the_access_lowering_decision_is_the_legacy_backends_over_the_class);
+	ROW(streaming_bitmask_immediates_reject_every_reserved_field);
+	ROW(cross_domain_producers_feed_their_successors);
+	ROW(wrapped_vector_tables_read_aliased_inputs_before_committing);
+	ROW(narrowing_an_aliased_vector_preserves_only_the_defined_half);
+	ROW(vector_lane_operations_read_the_original_aliased_vector);
 	ROW(zero_compares_emit_the_canonical_rm);
 	ROW(the_classification_names_the_users_of_the_environment);
 	ROW(the_crypto_exemption_names_the_sha512_and_sha3_words_only);
