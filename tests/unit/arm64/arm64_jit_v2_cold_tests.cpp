@@ -246,30 +246,36 @@ void counter_reads_emit_once_except_when_discarded()
  * nothing and changes nothing. */
 void the_counter_registers_are_the_hosts_inside_the_unit()
 {
-	for (const unsigned rt : {5U, 24U, 31U}) {
+	struct Operand {
+		unsigned rt;
+		std::uint32_t consume;
+	};
+	constexpr std::array operands{
+		Operand{5U, 0xaa05'03e0U}, // mov x0, x5
+		Operand{24U, mov_x0_x24},
+		Operand{31U, add_x0_one},
+	};
+	for (const auto [rt, consume] : operands) {
 		const std::uint32_t frequency = 0xd53b'e000U | rt;
 		const auto cpu = state_with(rt == 31U ? 5U : rt, 0x77);
-		const std::vector<std::uint32_t> program{
-			add_x0_one, frequency, rt == 24U ? mov_x0_x24 : add_x0_one, svc};
+		const std::vector<std::uint32_t> program{add_x0_one, frequency, consume, svc};
 		const auto result = both(program, cpu);
 		require(result.v2.event == Event::system_call);
 		require_v2_ran(result.v2, 4);
 		if (rt == 31U) {
 			require(result.v2.cpu.registers[5] == 0x77);
-		} else if (rt == 24U) {
-			require(result.v2.cpu.registers[24] == host_counter_frequency());
-			require(result.v2.cpu.registers[0] == host_counter_frequency());
 		} else {
-			require(result.v2.cpu.registers[5] == host_counter_frequency());
+			require(result.v2.cpu.registers[rt] == host_counter_frequency());
+			require(result.v2.cpu.registers[0] == host_counter_frequency());
 		}
 	}
 	/* The count itself: one run, v2 alone, read between two host reads. */
-	for (const unsigned rt : {5U, 24U, 31U}) {
+	for (const auto [rt, consume] : operands) {
 		for (const std::uint32_t base : {0xd53b'e040U, 0xd53b'e0c0U}) {
 			if (base == 0xd53b'e0c0U && !host_has(ArmFeature::ecv))
 				continue;
 			const std::vector<std::uint32_t> program{
-				add_x0_one, base | rt, rt == 24U ? mov_x0_x24 : add_x0_one, svc};
+				add_x0_one, base | rt, consume, svc};
 			Machine machine{next_generation++, program};
 			auto executor = make_executor(JitBackend::v2);
 			auto cpu = state_with(rt == 31U ? 5U : rt, 0x77);
@@ -278,11 +284,14 @@ void the_counter_registers_are_the_hosts_inside_the_unit()
 			const auto after = host_counter();
 			require(result.event == Event::system_call);
 			require_v2_ran(result, 4);
-			const auto count = rt == 31U ? 0x77 : result.cpu.registers[rt == 24U ? 24U : 5U];
-			if (rt != 31U)
+			if (rt == 31U) {
+				require(result.cpu.registers[5] == 0x77);
+			} else {
+				const auto count = result.cpu.registers[rt];
 				require(count >= before && count <= after);
-			else
-				require(count == 0x77);
+				require(result.cpu.registers[0] == count,
+					"dependent read missed the live counter value");
+			}
 		}
 	}
 	/* The self-synchronized count is an illegal exit without FEAT_ECV. */
