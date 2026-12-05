@@ -5,6 +5,7 @@
 #include "cpu/execution_types.hpp"
 #include "cpu/x86_64/cpu_state.hpp"
 #include "cpu/x86_64/segments.hpp"
+#include "platform/apple/host_features.hpp"
 #if UML_FEX_ASM_SWITCH && !UML_FEX_ASM_JIT
 #error "UML_FEX_ASM_SWITCH extends the JIT runner"
 #endif
@@ -16,7 +17,6 @@
 #if UML_FEX_ASM_JIT
 #include "cpu/x86_64/jit/fex_engine.hpp"
 #include "fex_emitted_registers.hpp"
-#include "platform/apple/host_features.hpp"
 #endif
 #if UML_FEX_ASM_GADGETS
 #include "cpu/x86_64/gadgets/program.hpp"
@@ -446,6 +446,9 @@ struct Configuration final {
 	std::optional<RaceStore> race;
 	std::vector<RegisterExpectation> registers;
 	std::vector<MemoryData> memory_data;
+	bool orders_stores{true};
+	bool force_wrap{};
+	std::optional<std::uint64_t> resume_at{};
 	uml::cpu::x86_64::ExecutionMode mode{
 		uml::cpu::x86_64::ExecutionMode::long64};
 };
@@ -668,6 +671,12 @@ struct ReportedResult final {
 	std::uint64_t flags{};
 	std::uint16_t x87_status{};
 	std::uint32_t mxcsr{};
+	std::uint32_t syndrome{};
+	bool floating_point_trap{};
+	std::uint64_t xmm0{};
+	std::array<uml::cpu::x86_64::X87Register, 2> x87{};
+	bool wrapped{};
+	bool resumed{};
 };
 ReportedResult reported;
 bool capture_results = false;
@@ -681,8 +690,12 @@ void report_stop_state(uml::cpu::x86_64::CpuState &cpu,
 	uml::cpu::x86_64::materialize_flags(cpu);
 	reported.rax = cpu.gpr(uml::cpu::x86_64::Register::rax);
 	reported.flags = cpu.rflags;
-	reported.x87_status = cpu.x87_status;
+	reported.x87_status = static_cast<std::uint16_t>(
+		(cpu.x87_status & ~0x3800U) | (cpu.x87_top << 11U));
 	reported.mxcsr = cpu.mxcsr;
+	std::memcpy(&reported.xmm0, cpu.vectors[0].data(), sizeof(reported.xmm0));
+	for (std::size_t i = 0; i != reported.x87.size(); ++i)
+		reported.x87[i] = cpu.x87[(cpu.x87_top + i) & 7U];
 }
 
 void print_result(std::string_view status, std::size_t retired,
@@ -849,7 +862,7 @@ void linux_segments(uml::cpu::x86_64::CpuState &cpu,
  * marker. */
 [[nodiscard]] std::optional<int> finish_at_marker(
 	const Configuration &configuration,
-	const uml::cpu::x86_64::CpuState &cpu, std::span<const std::byte> opcode,
+	uml::cpu::x86_64::CpuState &cpu, std::span<const std::byte> opcode,
 	std::size_t retired, bool quiet_success, std::string_view test)
 {
 	if (opcode.empty() || opcode.front() != std::byte{0xf4})
@@ -857,8 +870,11 @@ void linux_segments(uml::cpu::x86_64::CpuState &cpu,
 	std::string status;
 	std::string detail;
 	const auto passed = compare_registers(configuration, cpu, status, detail);
-	if (!passed || !quiet_success)
+	if (!passed || !quiet_success) {
 		print_result(status, retired, cpu.rip, opcode, detail, test);
+		if (capture_results)
+			report_stop_state(cpu, {});
+	}
 	return passed ? 0 : 1;
 }
 
@@ -934,8 +950,10 @@ bool check_emitted_registers = false;
  * runs in a fresh address-space generation, so no translation, software-TLB
  * entry or code-page registration crosses cases. */
 struct JitHarness final {
-	uml::cpu::x86_64::jit::FexEngine engine{
-		uml::platform::apple::probed_host_capabilities(), jit_options};
+	explicit JitHarness(const uml::cpu::x86_64::jit::FexEngineOptions &options = jit_options)
+		: engine{uml::platform::apple::probed_host_capabilities(), options} {}
+
+	uml::cpu::x86_64::jit::FexEngine engine;
 	unsigned long generation{};
 	uml::cpu::InterruptToken interrupt{};
 
@@ -959,13 +977,14 @@ struct JitHarness final {
 
 	[[nodiscard]] uml::cpu::x86_64::jit::JitRunResult run(
 		uml::cpu::x86_64::CpuState &cpu, SparseMemory &memory,
-		unsigned long run_generation, std::size_t budget)
+		unsigned long run_generation, std::size_t budget, bool orders_stores = true)
 	{
 		return engine.run(cpu, memory, {
 			.generation = run_generation,
 			.instruction_budget = budget,
 			.execution_context = nullptr,
 			.interrupt = &interrupt,
+			.orders_stores = orders_stores,
 		});
 	}
 };
@@ -978,8 +997,8 @@ JitHarness &jit_harness()
 
 constexpr std::uint64_t rflags_trap = 1ULL << 8U;
 constexpr std::uint64_t rflags_resume = 1ULL << 16U;
-constexpr std::uint32_t vector_general_protection = 13;
 #endif
+constexpr std::uint32_t vector_general_protection = 13;
 #if UML_FEX_ASM_GADGETS
 [[nodiscard]] const char *event_name(uml::cpu::EngineEvent event) noexcept
 {
@@ -1091,6 +1110,7 @@ public:
 				const auto selected = executor_.select_program(memory_,
 					cpu.rip, cpu.execution_mode);
 				built.status = selected.status;
+				built.fault_address = selected.fault_address;
 				program = selected.program;
 			} else {
 				built = build(memory_, cpu.rip, cpu.execution_mode);
@@ -1101,6 +1121,8 @@ public:
 				out.reason = built.status == BuildStatus::fetch_fault ?
 					ExitReason::memory_fault :
 					ExitReason::illegal_instruction;
+				if (built.status == BuildStatus::fetch_fault)
+					out.fault = {built.fault_address, uml::memory::MemoryAccess::execute};
 				break;
 			}
 			const auto result = execute(*program, cpu, memory_, executor_,
@@ -1200,7 +1222,13 @@ private:
 	cpu.rip = code_address;
 	cpu.rflags = 0x202;
 	linux_segments(cpu, configuration.mode);
-	auto &harness = jit_harness();
+	std::optional<JitHarness> small_buffer;
+	if (configuration.force_wrap) {
+		auto options = jit_options;
+		options.code_buffer_bytes = 65536;
+		small_buffer.emplace(options);
+	}
+	auto &harness = small_buffer ? *small_buffer : jit_harness();
 	const auto generation = harness.begin(configuration.mode,
 		sequences.code_changes);
 #if UML_FEX_ASM_SWITCH
@@ -1225,12 +1253,12 @@ private:
 			uml::cpu::x86_64::materialize_flags(cpu);
 			switch_taken = switch_taken || gadgets.has_value();
 			dispatched = harness.run(cpu, memory, generation,
-				instruction_limit - retired).execution;
+				instruction_limit - retired, configuration.orders_stores).execution;
 		}
 		const auto &result = dispatched;
 #else
 		const auto &result = harness.run(cpu, memory, generation,
-			instruction_limit - retired).execution;
+			instruction_limit - retired, configuration.orders_stores).execution;
 #endif
 		retired += result.retired_instructions;
 		if (result.reason == uml::cpu::ExitReason::instruction_budget) {
@@ -1257,6 +1285,18 @@ private:
 		print_result(status, retired, cpu.rip,
 			memory.snapshot(cpu.rip, 15), detail, test);
 		report_stop_state(cpu, result.fault);
+		reported.syndrome = result.syndrome;
+		reported.floating_point_trap =
+			result.reason == uml::cpu::ExitReason::floating_point_trap;
+		reported.wrapped = small_buffer && harness.engine.code_buffer_wraps() != 0;
+		if (configuration.resume_at) {
+			// Resume at a known NOP, followed by HLT, using the same context.
+			cpu.rip = *configuration.resume_at;
+			const auto follow = harness.run(cpu, memory, generation, 4).execution;
+			reported.resumed = follow.reason == uml::cpu::ExitReason::breakpoint &&
+				follow.syndrome == vector_general_protection &&
+				follow.retired_instructions == 1 && cpu.rip == *configuration.resume_at + 1;
+		}
 		return 1;
 	}
 #else
@@ -1294,6 +1334,7 @@ private:
 			const auto selected = executor.select_program(
 				memory, cpu.rip, cpu.execution_mode);
 			built.status = selected.status;
+			built.fault_address = selected.fault_address;
 			program = selected.program;
 		} else {
 			built = uml::cpu::x86_64::gadgets::build(
@@ -1314,6 +1355,7 @@ private:
 				detail = "gadget allocation failed";
 			}
 			print_result(status, retired, cpu.rip, opcode, detail, test);
+			report_stop_state(cpu, {built.fault_address, uml::memory::MemoryAccess::execute});
 			return 1;
 		}
 		const auto remaining = instruction_limit - retired;
@@ -1339,6 +1381,10 @@ private:
 			print_result(status, retired, cpu.rip,
 				memory.snapshot(cpu.rip, 15), event_name(result.event), test);
 			report_stop_state(cpu, result.fault);
+			reported.floating_point_trap =
+				result.event == uml::cpu::EngineEvent::floating_point_trap;
+			reported.syndrome = result.event == uml::cpu::EngineEvent::general_protection ?
+				vector_general_protection : result.vector;
 			return 1;
 		}
 		if (result.instruction_budget_exhausted)
@@ -2001,6 +2047,9 @@ struct StopState final {
 	std::optional<MaskedValue> x87_status;
 	std::optional<MaskedValue> mxcsr;
 	std::optional<MaskedValue> rax;
+	std::optional<std::uint64_t> xmm0{};
+	std::optional<std::array<std::uint64_t, 2>> x87_significands{};
+	std::optional<std::array<std::uint16_t, 2>> x87_exponents{};
 
 	[[nodiscard]] bool matches(const ReportedResult &stop) const noexcept
 	{
@@ -2010,7 +2059,12 @@ struct StopState final {
 		};
 		return holds(flags, stop.flags) &&
 			holds(x87_status, stop.x87_status) && holds(mxcsr, stop.mxcsr) &&
-			holds(rax, stop.rax);
+			holds(rax, stop.rax) &&
+			(!xmm0 || stop.xmm0 == *xmm0) &&
+			(!x87_significands || *x87_significands == std::array{
+				stop.x87[0].significand, stop.x87[1].significand}) &&
+			(!x87_exponents || *x87_exponents == std::array{
+				stop.x87[0].sign_exponent, stop.x87[1].sign_exponent});
 	}
 };
 
@@ -2039,7 +2093,7 @@ struct FaultSite final {
 struct RetirementCase final {
 	std::string_view name;
 	std::vector<std::uint8_t> code;
-	std::vector<Region> regions;
+	std::vector<Region> regions{};
 	std::string_view status;
 	std::size_t retired{};
 	std::uint64_t address{};
@@ -2069,6 +2123,17 @@ struct RetirementCase final {
 	 * handover after it holds the state although the JIT ran the stop. Zero
 	 * names none. */
 	std::size_t gadgets_settle{};
+	std::vector<MemoryData> memory_data{};
+	std::vector<RegisterExpectation> registers{};
+	std::optional<std::uint32_t> syndrome{};
+	std::optional<std::uint64_t> resume_at{};
+	bool orders_stores{true};
+	bool force_wrap{};
+	bool requires_sha{};
+	/* The gadget FXSAVE writes zero to FIP. The embedded JIT preserves
+	 * the image's prefill. A tiered run uses the engine that saved it. */
+	std::optional<std::uint64_t> gadget_rax{};
+	std::size_t gadget_result_after{};
 };
 
 [[nodiscard]] std::vector<RetirementCase> retirement_cases()
@@ -2161,6 +2226,46 @@ struct RetirementCase final {
 		0x20, 0xc7, 0x02, target[0], target[1], target[2], target[3], 0x66,
 		0xc7, 0x42, 0x04, 0x23, 0x00, 0xbc, 0x00, 0x08, 0x00, 0x20, 0xff,
 		0x1a, 0xf4, 0xcb};
+	constexpr FaultSite absent{0x3000'0000, uml::memory::MemoryAccess::read};
+	constexpr FaultSite next_page{data + page_size, uml::memory::MemoryAccess::read};
+	constexpr std::size_t wrap_blocks = 3000;
+	std::vector<std::uint8_t> wrap_divide;
+	for (std::size_t block = 0; block != wrap_blocks; ++block)
+		wrap_divide.insert(wrap_divide.end(), {0xeb, 1, 0x90});
+	// RDX:RAX = 1:0 divided by RCX = 1 overflows a 64-bit quotient.
+	const auto divide_offset = wrap_divide.size() + 12;
+	wrap_divide.insert(wrap_divide.end(), {0xba, 1, 0, 0, 0, 0xb9, 1, 0, 0, 0,
+		0x31, 0xc0, 0x48, 0xf7, 0xf1, 0x90, 0xf4});
+	std::vector<std::byte> invalid_mxcsr(512);
+	invalid_mxcsr[24] = std::byte{0x80};
+	invalid_mxcsr[25] = std::byte{0x1f};
+	invalid_mxcsr[26] = std::byte{1};
+	auto fp_unchanged = mxcsr_is(~std::uint32_t{}, 0x1f80);
+	fp_unchanged.x87_status = MaskedValue{0xffff, 0x3800};
+	fp_unchanged.xmm0 = data;
+	fp_unchanged.x87_significands = std::array<std::uint64_t, 2>{1ULL << 63, 0};
+	fp_unchanged.x87_exponents = std::array<std::uint16_t, 2>{0x3fff, 0};
+	auto full_stack = x87_status_is(0xffff, 0x82c1);
+	full_stack.x87_significands = std::array<std::uint64_t, 2>{1ULL << 63, 0};
+	full_stack.x87_exponents = std::array<std::uint16_t, 2>{0x3fff, 0};
+	std::vector<std::byte> fip_images(1024);
+	fip_images[0] = std::byte{0x7f};
+	fip_images[1] = std::byte{3};
+	fip_images[8] = std::byte{0x11};
+	fip_images[24] = std::byte{0x80};
+	fip_images[25] = std::byte{0x1f};
+	fip_images[512 + 8] = std::byte{0x22};
+	fip_images[512 + 12] = std::byte{0x33};
+	// SHA-256 round inputs in x86 lane order (FEBA and HGDC). The two
+	// XMM2 results were computed with the scalar SHA-256 round function.
+	constexpr std::array<std::uint32_t, 16> sha_words{
+		0xa5b6c7d8, 0x12349876, 0xf1239000, 0x4a1234bc,
+		0x76543210, 0xfedcba98, 0xdecafbad, 0x87654321,
+		0x01234567, 0x89abcdef, 0xdeadbeef, 0x12345678,
+		0xfedc0123, 0x1234abcd, 0x55aa55aa, 0xa5a5a5a5};
+	std::vector<std::byte> sha_data(sizeof(sha_words));
+	std::memcpy(sha_data.data(), sha_words.data(), sizeof(sha_words));
+	constexpr auto xmm2 = 1U << 19U;
 	return {
 		/* nop; nop; mov $0x30000000, %rbx; mov (%rbx), %rax; nop; hlt */
 		{"load-fault", {0x90, 0x90, 0x48, 0xc7, 0xc3, 0x00, 0x00, 0x00, 0x30,
@@ -2283,6 +2388,385 @@ struct RetirementCase final {
 		/* nop; xor %ecx, %ecx; xor %edx, %edx; div %ecx; nop; hlt */
 		{"divide-error", {0x90, 0x31, 0xc9, 0x31, 0xd2, 0xf7, 0xf1, 0x90,
 			0xf4}, {}, "unexpected_event", 3, code_address + 5},
+		{.name = "serialize",
+		 .code = {0x90, 0x90, 0x0f, 0x01, 0xe8, 0xf4},
+		 .status = "illegal_instruction",
+		 .retired = 2,
+		 .address = code_address + 2},
+		{.name = "xsetbv",
+		 .code = {0x90, 0x90, 0x0f, 0x01, 0xd1, 0xf4},
+		 .status = "unexpected_event",
+		 .retired = 2,
+		 .address = code_address + 2,
+		 .syndrome = vector_general_protection},
+		{.name = "xsetbv-66",
+		 .code = {0x90, 0x90, 0x66, 0x0f, 0x01, 0xd1, 0xf4},
+		 .status = "illegal_instruction",
+		 .retired = 2,
+		 .address = code_address + 2},
+		{.name = "xsetbv-f2",
+		 .code = {0x90, 0x90, 0xf2, 0x0f, 0x01, 0xd1, 0xf4},
+		 .status = "illegal_instruction",
+		 .retired = 2,
+		 .address = code_address + 2},
+		{.name = "xsetbv-f3",
+		 .code = {0x90, 0x90, 0xf3, 0x0f, 0x01, 0xd1, 0xf4},
+		 .status = "illegal_instruction",
+		 .retired = 2,
+		 .address = code_address + 2},
+		{.name = "swapgs",
+		 .code = {0x90, 0x90, 0x0f, 0x01, 0xf8, 0xf4},
+		 .status = "unexpected_event",
+		 .retired = 2,
+		 .address = code_address + 2,
+		 .syndrome = vector_general_protection},
+		{.name = "compat32-swapgs",
+		 .code = {0x90, 0x90, 0x0f, 0x01, 0xf8, 0xf4},
+		 .status = "illegal_instruction",
+		 .retired = 2,
+		 .address = code_address + 2,
+		 .mode = compat32},
+		{.name = "long64-alu-82",
+		 .code = {0x90, 0x90, 0x82, 0xc0, 0x05, 0xf4},
+		 .status = "illegal_instruction",
+		 .retired = 2,
+		 .address = code_address + 2},
+		{.name = "compat32-alu-82",
+		 .code = {0x90, 0x90, 0x82, 0xc0, 0x05, 0xf4},
+		 .status = "passed",
+		 .retired = 3,
+		 .address = code_address + 5,
+		 .rax = 5,
+		 .mode = compat32},
+		/* With an LDT, 66 SLDT writes AX and leaves EAX's high half. */
+		{"compat32-sldt-66", {0xb8, 0xff, 0xff, 0x34, 0x12, 0x90, 0x66,
+			0x0f, 0x00, 0xc0, 0xf4}, {}, "passed", 3, code_address + 10,
+			0x12340050, compat32},
+		{.name = "vcvtneps2bf16",
+		 .code = {0x90, 0x90, 0xc4, 0xe2, 0x7a, 0x72, 0xc1, 0xf4},
+		 .status = "illegal_instruction",
+		 .retired = 2,
+		 .address = code_address + 2},
+		{.name = "vcvtneoph2ps",
+		 .code = {0x90, 0x90, 0xc4, 0xe2, 0x78, 0xb0, 0x00, 0xf4},
+		 .status = "illegal_instruction",
+		 .retired = 2,
+		 .address = code_address + 2},
+		{.name = "vcvtneeph2ps",
+		 .code = {0x90, 0x90, 0xc4, 0xe2, 0x79, 0xb0, 0x00, 0xf4},
+		 .status = "illegal_instruction",
+		 .retired = 2,
+		 .address = code_address + 2},
+		{.name = "vcvtneebf162ps",
+		 .code = {0x90, 0x90, 0xc4, 0xe2, 0x7a, 0xb0, 0x00, 0xf4},
+		 .status = "illegal_instruction",
+		 .retired = 2,
+		 .address = code_address + 2},
+		{.name = "vcvtneobf162ps",
+		 .code = {0x90, 0x90, 0xc4, 0xe2, 0x7b, 0xb0, 0x00, 0xf4},
+		 .status = "illegal_instruction",
+		 .retired = 2,
+		 .address = code_address + 2},
+		{.name = "vbcstnesh2ps",
+		 .code = {0x90, 0x90, 0xc4, 0xe2, 0x79, 0xb1, 0x00, 0xf4},
+		 .status = "illegal_instruction",
+		 .retired = 2,
+		 .address = code_address + 2},
+		{.name = "vbcstnebf162ps",
+		 .code = {0x90, 0x90, 0xc4, 0xe2, 0x7a, 0xb1, 0x00, 0xf4},
+		 .status = "illegal_instruction",
+		 .retired = 2,
+		 .address = code_address + 2},
+		// ECX=0x8001 distinguishes POPCNT, TZCNT, LZCNT and BSF/BSR.
+		// SETZ also distinguishes TZCNT from BSF, whose nonzero input clears ZF.
+		{.name = "prefix-f3f2-b8",
+		 .code = {0xb9, 0x01, 0x80, 0x00, 0x00, 0xb8, 0x00, 0x00, 0x34, 0x12, 0xf3, 0xf2,
+			 0x0f, 0xb8, 0xc1, 0xf4},
+		 .status = "illegal_instruction",
+		 .retired = 2,
+		 .address = code_address + 10},
+		{.name = "prefix-f2f3-b8",
+		 .code = {0xb9, 0x01, 0x80, 0x00, 0x00, 0xb8, 0x00, 0x00, 0x34, 0x12, 0xf2, 0xf3,
+			 0x0f, 0xb8, 0xc1, 0x0f, 0x94, 0xc2, 0xf4},
+		 .status = "passed",
+		 .retired = 4,
+		 .address = code_address + 18,
+		 .rax = 0x2,
+		 .registers = {{1U << 4U, {0}}}},
+		{.name = "prefix-f366-b8",
+		 .code = {0xb9, 0x01, 0x80, 0x00, 0x00, 0xb8, 0x00, 0x00, 0x34, 0x12, 0xf3, 0x66,
+			 0x0f, 0xb8, 0xc1, 0x0f, 0x94, 0xc2, 0xf4},
+		 .status = "passed",
+		 .retired = 4,
+		 .address = code_address + 18,
+		 .rax = 0x12340002,
+		 .registers = {{1U << 4U, {0}}}},
+		{.name = "prefix-66f3-b8",
+		 .code = {0xb9, 0x01, 0x80, 0x00, 0x00, 0xb8, 0x00, 0x00, 0x34, 0x12, 0x66, 0xf3,
+			 0x0f, 0xb8, 0xc1, 0x0f, 0x94, 0xc2, 0xf4},
+		 .status = "passed",
+		 .retired = 4,
+		 .address = code_address + 18,
+		 .rax = 0x12340002,
+		 .registers = {{1U << 4U, {0}}}},
+		{.name = "prefix-f266-b8",
+		 .code = {0xb9, 0x01, 0x80, 0x00, 0x00, 0xb8, 0x00, 0x00, 0x34, 0x12, 0xf2, 0x66,
+			 0x0f, 0xb8, 0xc1, 0xf4},
+		 .status = "illegal_instruction",
+		 .retired = 2,
+		 .address = code_address + 10},
+		{.name = "prefix-66f2-b8",
+		 .code = {0xb9, 0x01, 0x80, 0x00, 0x00, 0xb8, 0x00, 0x00, 0x34, 0x12, 0x66, 0xf2,
+			 0x0f, 0xb8, 0xc1, 0xf4},
+		 .status = "illegal_instruction",
+		 .retired = 2,
+		 .address = code_address + 10},
+		{.name = "prefix-f3f2-bc",
+		 .code = {0xb9, 0x01, 0x80, 0x00, 0x00, 0xb8, 0x00, 0x00, 0x34, 0x12, 0xf3, 0xf2,
+			 0x0f, 0xbc, 0xc1, 0x0f, 0x94, 0xc2, 0xf4},
+		 .status = "passed",
+		 .retired = 4,
+		 .address = code_address + 18,
+		 .rax = 0x0,
+		 .registers = {{1U << 4U, {0}}}},
+		{.name = "prefix-f2f3-bc",
+		 .code = {0xb9, 0x01, 0x80, 0x00, 0x00, 0xb8, 0x00, 0x00, 0x34, 0x12, 0xf2, 0xf3,
+			 0x0f, 0xbc, 0xc1, 0x0f, 0x94, 0xc2, 0xf4},
+		 .status = "passed",
+		 .retired = 4,
+		 .address = code_address + 18,
+		 .rax = 0x0,
+		 .registers = {{1U << 4U, {1}}}},
+		{.name = "prefix-f366-bc",
+		 .code = {0xb9, 0x01, 0x80, 0x00, 0x00, 0xb8, 0x00, 0x00, 0x34, 0x12, 0xf3, 0x66,
+			 0x0f, 0xbc, 0xc1, 0x0f, 0x94, 0xc2, 0xf4},
+		 .status = "passed",
+		 .retired = 4,
+		 .address = code_address + 18,
+		 .rax = 0x12340000,
+		 .registers = {{1U << 4U, {1}}}},
+		{.name = "prefix-66f3-bc",
+		 .code = {0xb9, 0x01, 0x80, 0x00, 0x00, 0xb8, 0x00, 0x00, 0x34, 0x12, 0x66, 0xf3,
+			 0x0f, 0xbc, 0xc1, 0x0f, 0x94, 0xc2, 0xf4},
+		 .status = "passed",
+		 .retired = 4,
+		 .address = code_address + 18,
+		 .rax = 0x12340000,
+		 .registers = {{1U << 4U, {1}}}},
+		{.name = "prefix-f266-bc",
+		 .code = {0xb9, 0x01, 0x80, 0x00, 0x00, 0xb8, 0x00, 0x00, 0x34, 0x12, 0xf2, 0x66,
+			 0x0f, 0xbc, 0xc1, 0x0f, 0x94, 0xc2, 0xf4},
+		 .status = "passed",
+		 .retired = 4,
+		 .address = code_address + 18,
+		 .rax = 0x12340000,
+		 .registers = {{1U << 4U, {0}}}},
+		{.name = "prefix-66f2-bc",
+		 .code = {0xb9, 0x01, 0x80, 0x00, 0x00, 0xb8, 0x00, 0x00, 0x34, 0x12, 0x66, 0xf2,
+			 0x0f, 0xbc, 0xc1, 0x0f, 0x94, 0xc2, 0xf4},
+		 .status = "passed",
+		 .retired = 4,
+		 .address = code_address + 18,
+		 .rax = 0x12340000,
+		 .registers = {{1U << 4U, {0}}}},
+		{.name = "prefix-f3f2-bd",
+		 .code = {0xb9, 0x01, 0x80, 0x00, 0x00, 0xb8, 0x00, 0x00, 0x34, 0x12, 0xf3, 0xf2,
+			 0x0f, 0xbd, 0xc1, 0x0f, 0x94, 0xc2, 0xf4},
+		 .status = "passed",
+		 .retired = 4,
+		 .address = code_address + 18,
+		 .rax = 0xf,
+		 .registers = {{1U << 4U, {0}}}},
+		{.name = "prefix-f2f3-bd",
+		 .code = {0xb9, 0x01, 0x80, 0x00, 0x00, 0xb8, 0x00, 0x00, 0x34, 0x12, 0xf2, 0xf3,
+			 0x0f, 0xbd, 0xc1, 0x0f, 0x94, 0xc2, 0xf4},
+		 .status = "passed",
+		 .retired = 4,
+		 .address = code_address + 18,
+		 .rax = 0x10,
+		 .registers = {{1U << 4U, {0}}}},
+		{.name = "prefix-f366-bd",
+		 .code = {0xb9, 0x01, 0x80, 0x00, 0x00, 0xb8, 0x00, 0x00, 0x34, 0x12, 0xf3, 0x66,
+			 0x0f, 0xbd, 0xc1, 0x0f, 0x94, 0xc2, 0xf4},
+		 .status = "passed",
+		 .retired = 4,
+		 .address = code_address + 18,
+		 .rax = 0x12340000,
+		 .registers = {{1U << 4U, {1}}}},
+		{.name = "prefix-66f3-bd",
+		 .code = {0xb9, 0x01, 0x80, 0x00, 0x00, 0xb8, 0x00, 0x00, 0x34, 0x12, 0x66, 0xf3,
+			 0x0f, 0xbd, 0xc1, 0x0f, 0x94, 0xc2, 0xf4},
+		 .status = "passed",
+		 .retired = 4,
+		 .address = code_address + 18,
+		 .rax = 0x12340000,
+		 .registers = {{1U << 4U, {1}}}},
+		{.name = "prefix-f266-bd",
+		 .code = {0xb9, 0x01, 0x80, 0x00, 0x00, 0xb8, 0x00, 0x00, 0x34, 0x12, 0xf2, 0x66,
+			 0x0f, 0xbd, 0xc1, 0x0f, 0x94, 0xc2, 0xf4},
+		 .status = "passed",
+		 .retired = 4,
+		 .address = code_address + 18,
+		 .rax = 0x1234000f,
+		 .registers = {{1U << 4U, {0}}}},
+		{.name = "prefix-66f2-bd",
+		 .code = {0xb9, 0x01, 0x80, 0x00, 0x00, 0xb8, 0x00, 0x00, 0x34, 0x12, 0x66, 0xf2,
+			 0x0f, 0xbd, 0xc1, 0x0f, 0x94, 0xc2, 0xf4},
+		 .status = "passed",
+		 .retired = 4,
+		 .address = code_address + 18,
+		 .rax = 0x1234000f,
+		 .registers = {{1U << 4U, {0}}}},
+		// The later write kills the loaded value or the flags computed from it.
+		{.name = "unused-mov-ordinary",
+		 .code = {0xbb, 0x00, 0x00, 0x00, 0x30, 0x48, 0x8b, 0x03, 0xb8, 0x01, 0x00, 0x00,
+			 0x00, 0xf4},
+		 .status = "memory_fault",
+		 .retired = 1,
+		 .address = code_address + 5,
+		 .fault = absent,
+		 .orders_stores = false},
+		{.name = "unused-mov-tso",
+		 .code = {0xbb, 0x00, 0x00, 0x00, 0x30, 0x48, 0x8b, 0x03, 0xb8, 0x01, 0x00, 0x00,
+			 0x00, 0xf4},
+		 .status = "memory_fault",
+		 .retired = 1,
+		 .address = code_address + 5,
+		 .fault = absent,
+		 .orders_stores = true},
+		{.name = "unused-cmp-ordinary",
+		 .code = {0xbb, 0x00, 0x00, 0x00, 0x30, 0x48, 0x3b, 0x03, 0x31, 0xc0, 0xf4},
+		 .status = "memory_fault",
+		 .retired = 1,
+		 .address = code_address + 5,
+		 .fault = absent,
+		 .orders_stores = false},
+		{.name = "unused-cmp-tso",
+		 .code = {0xbb, 0x00, 0x00, 0x00, 0x30, 0x48, 0x3b, 0x03, 0x31, 0xc0, 0xf4},
+		 .status = "memory_fault",
+		 .retired = 1,
+		 .address = code_address + 5,
+		 .fault = absent,
+		 .orders_stores = true},
+		{.name = "unused-vbroadcastss",
+		 .code = {0xbb, 0x00, 0x00, 0x00, 0x30, 0xc4, 0xe2, 0x79, 0x18, 0x03, 0xc5, 0xf8,
+			 0x57, 0xc0, 0xf4},
+		 .status = "memory_fault",
+		 .retired = 1,
+		 .address = code_address + 5,
+		 .fault = absent},
+		{.name = "unused-vmaskmovps-active",
+		 .code = {0xbb, 0xfc, 0x0f, 0x00, 0x20, 0xc5, 0xf1, 0x76, 0xc9, 0xc5, 0xf1, 0x73,
+			 0xf9, 0x04, 0xc4, 0xe2, 0x71, 0x2c, 0x03, 0xc5, 0xf8, 0x57, 0xc0, 0xf4},
+		 .regions = {{data, data + page_size}},
+		 .status = "memory_fault",
+		 .retired = 3,
+		 .address = code_address + 14,
+		 .fault = next_page},
+		{.name = "unused-vmaskmovps-inactive",
+		 .code = {0xbb, 0xfc, 0x0f, 0x00, 0x20, 0xc5, 0xf1, 0xef, 0xc9, 0xc4, 0xe2, 0x71,
+			 0x2c, 0x03, 0xc5, 0xf8, 0x57, 0xc0, 0xf4},
+		 .regions = {{data, data + page_size}},
+		 .status = "passed",
+		 .retired = 4,
+		 .address = code_address + 18},
+		{.name = "ldmxcsr-reserved-bit",
+		 .code = {0xd9, 0xe8, 0xb8, 0x00, 0x00, 0x00, 0x20, 0x66, 0x0f, 0x6e, 0xc0, 0x0f,
+			 0xae, 0x10, 0x90, 0xf4},
+		 .regions = {{data, data + page_size}},
+		 .status = "unexpected_event",
+		 .retired = 3,
+		 .address = code_address + 11,
+		 .stop_state = fp_unchanged,
+		 .memory_data = {{data, {std::byte{0x80}, std::byte{0x1f}, std::byte{1}, std::byte{0}}}},
+		 .syndrome = vector_general_protection,
+		 .resume_at = code_address + 14},
+		{.name = "fxrstor-reserved-bit",
+		 .code = {0xd9, 0xe8, 0xb8, 0x00, 0x00, 0x00, 0x20, 0x66, 0x0f, 0x6e, 0xc0, 0x0f,
+			 0xae, 0x08, 0x90, 0xf4},
+		 .regions = {{data, data + page_size}},
+		 .status = "unexpected_event",
+		 .retired = 3,
+		 .address = code_address + 11,
+		 .stop_state = fp_unchanged,
+		 .memory_data = {{data, invalid_mxcsr}},
+		 .syndrome = vector_general_protection,
+		 .resume_at = code_address + 14},
+		{.name = "fxtract-full-unmasked",
+		 .code = {0xb8, 0x00, 0x00, 0x00, 0x20, 0xd9, 0xe8, 0xd9, 0xe8, 0xd9, 0xe8, 0xd9,
+			 0xe8, 0xd9, 0xe8, 0xd9, 0xe8, 0xd9, 0xee, 0xd9, 0xe8, 0xd9, 0x28, 0xd9,
+			 0xf4, 0xf4},
+		 .regions = {{data, data + page_size}},
+		 .status = "passed",
+		 .retired = 11,
+		 .address = code_address + 25,
+		 .stop_state = full_stack,
+		 .memory_data = {{data, {std::byte{0x7e}, std::byte{3}}}}},
+		{.name = "long-divide-after-wrap",
+		 .code = std::move(wrap_divide),
+		 .status = "unexpected_event",
+		 .retired = wrap_blocks + 3,
+		 .address = code_address + divide_offset,
+		 .syndrome = 0,
+		 .force_wrap = true},
+		{.name = "fxsave-fip-prefill",
+		 .code = {0xb8, 0x00, 0x00, 0x00, 0x20, 0x0f, 0xae, 0x08, 0xd9, 0xe8, 0x0f, 0xae,
+			 0x80, 0x00, 0x02, 0x00, 0x00, 0x8b, 0x80, 0x08, 0x02, 0x00, 0x00,
+			 0xf4},
+		 .regions = {{data, data + page_size}},
+		 .status = "passed",
+		 .retired = 5,
+		 .address = code_address + 23,
+		 .rax = 0x22,
+		 .memory_data = {{data, fip_images}},
+		 .gadget_rax = 0, .gadget_result_after = 4},
+		{.name = "fnstenv-fip-zero",
+		 .code = {0xb8, 0x00, 0x00, 0x00, 0x20, 0x0f, 0xae, 0x08, 0xd9, 0xe8, 0xd9, 0xb0,
+			 0x00, 0x02, 0x00, 0x00, 0x8b, 0x80, 0x0c, 0x02, 0x00, 0x00, 0xf4},
+		 .regions = {{data, data + page_size}},
+		 .status = "passed",
+		 .retired = 5,
+		 .address = code_address + 22,
+		 .rax = 0,
+		 .memory_data = {{data, fip_images}}},
+		/* Exercise the block-local SHA peephole across intermediate writes
+		 * and every instruction boundary where a tier handover can land. */
+		{.name = "sha256rnds2-copy-before-write",
+		 .code = {0xb8, 0x00, 0x00, 0x00, 0x20, 0xf3, 0x0f, 0x6f, 0x00, 0xf3, 0x0f, 0x6f,
+			 0x50, 0x10, 0xf3, 0x0f, 0x6f, 0x58, 0x20, 0xf3, 0x0f, 0x6f, 0x68, 0x30,
+			 0x0f, 0x38, 0xcb, 0xda, 0x0f, 0x28, 0xcb, 0x0f, 0x28, 0xd5, 0x66, 0x0f,
+			 0x70, 0xc0, 0x0e, 0x0f, 0x38, 0xcb, 0xd1, 0xf4},
+		 .regions = {{data, data + page_size}},
+		 .status = "passed",
+		 .retired = 10,
+		 .address = code_address + 43,
+		 .memory_data = {{data, sha_data}},
+		 .registers = {{xmm2, {0xa4a403a8058190e5, 0x7a6632761049eb34}}},
+		 .requires_sha = true},
+		{.name = "sha256rnds2-no-copy",
+		 .code = {0xb8, 0x00, 0x00, 0x00, 0x20, 0xf3, 0x0f, 0x6f, 0x00, 0xf3, 0x0f, 0x6f,
+			 0x50, 0x10, 0xf3, 0x0f, 0x6f, 0x58, 0x20, 0xf3, 0x0f, 0x6f, 0x68, 0x30,
+			 0x0f, 0x38, 0xcb, 0xda, 0x66, 0x0f, 0x70, 0xc0, 0x0e, 0x0f, 0x38, 0xcb,
+			 0xd3, 0xf4},
+		 .regions = {{data, data + page_size}},
+		 .status = "passed",
+		 .retired = 8,
+		 .address = code_address + 37,
+		 .memory_data = {{data, sha_data}},
+		 .registers = {{xmm2, {0xa1e5fd9772c26795, 0x77cda8bcd4a999e1}}},
+		 .requires_sha = true},
+		{.name = "sha256rnds2-write-before-copy",
+		 .code = {0xb8, 0x00, 0x00, 0x00, 0x20, 0xf3, 0x0f, 0x6f, 0x00, 0xf3, 0x0f, 0x6f,
+			 0x50, 0x10, 0xf3, 0x0f, 0x6f, 0x58, 0x20, 0xf3, 0x0f, 0x6f, 0x68, 0x30,
+			 0x0f, 0x38, 0xcb, 0xda, 0x0f, 0x28, 0xd5, 0x0f, 0x28, 0xcb, 0x66, 0x0f,
+			 0x70, 0xc0, 0x0e, 0x0f, 0x38, 0xcb, 0xd1, 0xf4},
+		 .regions = {{data, data + page_size}},
+		 .status = "passed",
+		 .retired = 10,
+		 .address = code_address + 43,
+		 .memory_data = {{data, sha_data}},
+		 .registers = {{xmm2, {0xa4a403a8058190e5, 0x7a6632761049eb34}}},
+		 .requires_sha = true},
 		/* nop; nop; ud2; nop; hlt */
 		{"ud2", {0x90, 0x90, 0x0f, 0x0b, 0x90, 0xf4}, {},
 			"illegal_instruction", 2, code_address + 2},
@@ -2330,8 +2814,10 @@ struct RetirementCase final {
 		{"rep-stosb-fault", {0x48, 0xc7, 0xc7, 0xf0, 0x0f, 0x00, 0x20, 0xb9,
 			0x64, 0x00, 0x00, 0x00, 0x31, 0xc0, 0xfc, 0xf3, 0xaa, 0x90, 0xf4},
 			{{data, data + 0x1000}}, "memory_fault", 4, code_address + 15},
-		{"fetch-fault", std::move(straddle), {}, "memory_fault", 4,
-			code_address + 0xffe},
+		{.name = "fetch-fault", .code = std::move(straddle), .regions = {},
+			.status = "memory_fault", .retired = 4, .address = code_address + 0xffe,
+			.fault = FaultSite{code_address + page_size,
+				uml::memory::MemoryAccess::execute}},
 		/* movb $0x90, 1f(%rip); movb $0x90, 1f+1(%rip); 1: inc %eax; hlt:
 		 * each store rewrites the block it runs in. */
 		{"code-write", {0xc6, 0x05, 0x07, 0x00, 0x00, 0x00, 0x90, 0xc6, 0x05,
@@ -2472,6 +2958,10 @@ enum class Tier {
 		reported.retired == test.retired &&
 		reported.address == test.address &&
 		(!test.stop_rax || reported.rax == *test.stop_rax) &&
+		(!test.syndrome || reported.syndrome == *test.syndrome) &&
+		(!test.force_wrap || reported.floating_point_trap) &&
+		(tier == Tier::gadgets || ((!test.force_wrap || reported.wrapped) &&
+			(!test.resume_at || reported.resumed))) &&
 		(!test.fault || (reported.fault_address == test.fault->address &&
 			reported.fault_access == test.fault->access));
 	if (tier != Tier::gadgets && !test.jit_gap.empty()) {
@@ -2495,7 +2985,14 @@ constexpr Tier first_run_tier = Tier::gadgets;
 {
 	std::uint32_t failures{};
 	const auto cases = retirement_cases();
+	std::size_t executed{};
 	for (const auto &test : cases) {
+		if (test.requires_sha &&
+			!uml::platform::apple::probed_host_capabilities().sha2) {
+			std::cout << "status=unavailable\ttest=" << test.name << "\thost=SHA2\n";
+			continue;
+		}
+		++executed;
 		std::vector<std::byte> code(test.code.size());
 		std::transform(test.code.begin(), test.code.end(), code.begin(),
 			[](std::uint8_t byte) { return std::byte{byte}; });
@@ -2504,9 +3001,16 @@ constexpr Tier first_run_tier = Tier::gadgets;
 		configuration.read_only_regions = test.read_only;
 		configuration.race = test.race;
 		configuration.mode = test.mode;
+		configuration.memory_data = test.memory_data;
+		configuration.registers = test.registers;
+		configuration.resume_at = test.resume_at;
+		configuration.orders_stores = test.orders_stores;
+		configuration.force_wrap = test.force_wrap;
 		if (test.rax) {
 			/* Expectation keys: bit 0 names RIP, bit 1 RAX. */
-			configuration.registers.push_back({1U << 1U, {*test.rax}});
+			const auto value = first_run_tier == Tier::gadgets && test.gadget_rax ?
+				*test.gadget_rax : *test.rax;
+			configuration.registers.push_back({1U << 1U, {value}});
 		}
 		capture_results = true;
 		reported = {};
@@ -2519,10 +3023,12 @@ constexpr Tier first_run_tier = Tier::gadgets;
 		 * instruction that stops the case is the one after the `retired`
 		 * the case names, and the gadgets run it when the handover comes
 		 * after them. */
-		for (switch_after = 1; switch_sweep && passed &&
+		for (switch_after = 1; switch_sweep && passed && !test.force_wrap &&
 			switch_after <= instruction_limit;
 			switch_after = next_switch_point(switch_after)) {
 			switch_taken = false;
+			if (test.gadget_rax && switch_after >= test.gadget_result_after)
+				configuration.registers.back().values[0] = *test.gadget_rax;
 			capture_results = true;
 			reported = {};
 			(void)run_configured_case(code, configuration, test.name, false,
@@ -2554,11 +3060,12 @@ constexpr Tier first_run_tier = Tier::gadgets;
 		if (!test.jit_gap.empty())
 			std::cout << '\t' << "jit-gap=" << test.jit_gap;
 #endif
-		if (test.fault)
+		if (test.fault) {
+			constexpr std::array fault_access_names{"read", "write", "execute"};
 			std::cout << '\t' << "fault=0x" << std::hex <<
-				reported.fault_address << std::dec <<
-				(reported.fault_access ==
-					uml::memory::MemoryAccess::write ? ",write" : ",other");
+				reported.fault_address << std::dec << ',' <<
+				fault_access_names[static_cast<std::size_t>(reported.fault_access)];
+		}
 		if (test.stop_state.rax)
 			std::cout << '\t' << "stop_rax=0x" << std::hex <<
 				(reported.rax & test.stop_state.rax->mask) << std::dec;
@@ -2597,7 +3104,7 @@ constexpr Tier first_run_tier = Tier::gadgets;
 		std::cout << '\n';
 	}
 	std::cout << "status=" << (failures == 0 ? "passed" : "failed") << '\t'
-		<< "cases=" << cases.size() << '\t' << "failures=" << failures << '\n';
+		<< "cases=" << executed << '\t' << "failures=" << failures << '\n';
 	return failures == 0 ? 0 : 1;
 }
 
