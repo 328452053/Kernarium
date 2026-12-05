@@ -61,6 +61,7 @@
  */
 
 #include "../cpu/gadget_cache_budget.hpp"
+#include "../cpu/jit_memory/x86_cache_layout.hpp"
 #include "../memory/heap_region_size.hpp"
 #include "../platform/gpu_budget.hpp"
 
@@ -279,6 +280,8 @@ struct LaunchMemorySet final {
 	std::uint64_t application;
 	std::uint64_t engine_rest;
 	std::uint64_t headroom;
+	/* Portion of engine_rest added by x86_launch_memory_set. */
+	std::optional<std::uint64_t> x86_jit_step{};
 };
 
 [[nodiscard]] constexpr LaunchMemorySet launch_memory_mib(
@@ -318,17 +321,15 @@ inline constexpr LaunchMemorySet maximum_memory_set =
  * Android and every host that sets no limit keep c(v, G) alone.
  *
  *     J(v, G, L) = c(v, G) + j(L)
- *     E_x86(v, G, L) = E(v, G) + j(L)
+ *     E_x86(v, G, L) = E(v, G) + j(L) - executable_region_savings(J, v)
  *
  * j(L) is read from ONE table, below: the largest step whose limit is at most
  * L, and zero under the first. The table is the whole policy: moving to
  * another amount or another threshold changes its entries and nothing else.
  * J is the whole-process budget the JIT's geometry divides among the vCPUs
- * (cpu/x86_64/jit/jit_cache_geometry.hpp). E_x86 is E with j(L) added to
- * E_rest, which is what x86_launch_memory_set returns: the GPU budget, the
- * default guest RAM and the offered maximum of the x86-64 runtime take their
- * launch set from there, so a step that raises j lowers B and, from a step
- * large enough, the default. */
+ * (cpu/jit_memory/x86_cache_layout.hpp). x86_launch_memory_set carries j(L)
+ * in E_rest and identifies it so the engine charge can reflect the region
+ * sized for the guest. */
 struct X86JitCacheStep final {
 	/* The process limit L, in MiB, from which the step applies. */
 	std::uint32_t limit_mib;
@@ -419,9 +420,10 @@ template<std::size_t Steps>
 	const std::array<X86JitCacheStep, Steps> &table,
 	const LaunchMemorySet &set = launch_memory_set) noexcept
 {
+	const auto step = x86_jit_cache_extra(memory_limit, table);
 	return {set.application,
-		set.engine_rest + x86_jit_cache_extra(memory_limit, table),
-		set.headroom};
+		set.engine_rest + step,
+		set.headroom, step};
 }
 
 [[nodiscard]] constexpr LaunchMemorySet x86_launch_memory_set(
@@ -443,6 +445,34 @@ template<std::size_t Steps>
 	return x86_64_jit ? x86_launch_memory_set(memory_limit, set) : set;
 }
 
+/* The loader's size-independent launch allowance crosses the app interface
+ * in whole MiB. Recover its x86 step when that allowance comes back, keeping
+ * a caller-supplied engine allowance as stated. */
+[[nodiscard]] constexpr std::optional<std::uint64_t> x86_jit_step_in_allowance(
+	std::uint64_t engine_rest, std::uint64_t memory_limit) noexcept
+{
+	const auto standard = x86_launch_memory_set(memory_limit);
+	return engine_rest == standard.engine_rest ?
+		standard.x86_jit_step : std::nullopt;
+}
+
+/* Apply the executable-region savings only after the guest's shape is known.
+ * The JIT still gets its original budget for sizing all of its caches. */
+[[nodiscard]] constexpr std::uint64_t launch_engine_memory(
+	std::uint64_t guest_bytes, std::uint64_t memory_limit,
+	std::uint64_t cache_budget, unsigned executors,
+	const LaunchMemorySet &set) noexcept
+{
+	const auto charge = engine_memory(cache_budget, executors, set.engine_rest);
+	if (!set.x86_jit_step || memory_limit == 0)
+		return charge;
+	const auto jit_budget = gadget_cache_budget(guest_bytes, memory_limit,
+		executors) + *set.x86_jit_step;
+	const auto savings = ::uml::cpu::x86_64::jit::executable_region_savings(
+		jit_budget, executors);
+	return charge - std::min(charge, static_cast<std::uint64_t>(savings));
+}
+
 /* B: the host GPU's budget a launch of `guest_mib` MiB of guest RAM gets at
  * `executors` vCPUs under `memory_limit` bytes (zero for none, which gives the
  * guest's RAM) with `set`, and whether the limit leaves it less than its
@@ -460,7 +490,7 @@ template<std::size_t Steps>
 		.process_limit = memory_limit,
 		.guest_memory = guest,
 		.application = set.application,
-		.engine = engine_memory(cache, executors, set.engine_rest),
+		.engine = launch_engine_memory(guest, memory_limit, cache, executors, set),
 		.headroom = set.headroom,
 	});
 }

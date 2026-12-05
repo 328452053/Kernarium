@@ -2479,7 +2479,7 @@ kernarium::imagejit::Reservation imageJitReservation;
  * `usesPreparedJitMemory` says whether the guest runs on the executable memory
  * a debugger prepared for this process. That memory is wired from the moment
  * it is prepared, which may be long before the start, and it stays so. A JIT
- * run's cache term is that memory, so the plan holds it already. A run that
+ * run's cache allowance includes the executable region. A run that
  * does not use it (the JIT is off, or the guest changed after the memory was
  * prepared) carries it beside its own cache, and the plan counts it as engine
  * memory so the GPU does not take what it holds. The application's estimate
@@ -2502,6 +2502,7 @@ uml::emulator::GpuBudgetPlan planGpuBudget(
 #else
         unusedJitMemory = uml::runtime::prepared_jit_region_bytes();
 #endif
+    const auto engineRest = boot->gpu_budget_engine_mib * mebibyte;
     auto plan = uml::emulator::plan_gpu_budget(
         static_cast<std::uint64_t>(guestMemoryMiB) * mebibyte,
         /* The host sets the limit; a launch states neither it nor the
@@ -2511,9 +2512,13 @@ uml::emulator::GpuBudgetPlan planGpuBudget(
         guestProcessorCount,
         {
             .application = boot->gpu_budget_application_mib * mebibyte,
-            .engine_rest =
-                boot->gpu_budget_engine_mib * mebibyte + unusedJitMemory,
+            .engine_rest = engineRest + unusedJitMemory,
             .headroom = boot->gpu_budget_headroom_mib * mebibyte,
+#if DARWIN_UML_X86_64_USERSPACE_ONLY && DARWIN_UML_X86_64_JIT
+            .included_x86_jit_step =
+                uml::runtime::guest_memory::x86_jit_step_in_allowance(
+                    engineRest, uml::platform::memory_planning_limit_bytes()),
+#endif
         });
 #if UML_GPU_SOFTWARE_RENDERER
     /* The Simulator's renderer draws on the CPU and holds no device memory,

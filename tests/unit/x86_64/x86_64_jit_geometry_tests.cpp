@@ -66,6 +66,8 @@ void expect_well_formed(const jit::JitCacheGeometry &geometry, std::size_t total
 		what + ": an engine's contexts fit its share");
 	expect(geometry.total_bytes() <= total,
 		what + ": the geometry charges no more than the budget");
+	expect(geometry.executable_bytes() <= owner::maximum_executable_region_bytes,
+		what + ": the region fits the shared ceiling");
 	expect(geometry.executable_bytes() <= geometry.total_bytes(),
 		what + ": the region is part of what is charged");
 	expect(geometry.executable_bytes() % jit::executable_granule_bytes == 0 &&
@@ -81,7 +83,8 @@ void expect_well_formed(const jit::JitCacheGeometry &geometry, std::size_t total
 		larger.lookup_l1_entries =
 			jit::lookup_l1_entries_for(larger.code_buffer_bytes);
 		expect(larger.retained_bytes_per_space() *
-					geometry.spaces_per_executor > each,
+					geometry.spaces_per_executor > each ||
+					larger.executable_bytes() > owner::maximum_executable_region_bytes,
 			what + ": a larger buffer would not fit");
 	}
 }
@@ -198,34 +201,38 @@ void the_per_executor_cap_and_the_buffer_limit_stop_a_large_budget()
 struct Device {
 	std::uint32_t limit_mib;
 	unsigned vcpus;
+	std::size_t guest_mib;
 	std::size_t spaces;
 	std::size_t buffer_kib;
 	std::size_t region_kib;
 };
 
 constexpr Device devices[] = {
-	{2867, 6, 4, 7616, 6 * 4 * 7648},
-	{4096, 6, 4, 7616, 6 * 4 * 7648},
-	{4608, 6, 4, 7616, 6 * 4 * 7648},
-	{5632, 6, 4, 11408, 6 * 4 * 11440},
-	{6144, 8, 4, 9040, 8 * 4 * 9072},
-	{8192, 6, 4, 15376, 6 * 4 * 15408},
-	{12288, 8, 4, 12032, 8 * 4 * 12064},
+	{2867, 6, 1536, 4, 7616, 183552},
+	{4096, 6, 2560, 4, 7616, 183552},
+	{4608, 6, 3072, 4, 7616, 183552},
+	{5632, 6, 3584, 4, 10880, 261888},
+	{6144, 6, 4096, 4, 10880, 261888},
+	{6144, 8, 4096, 4, 8160, 262144},
+	{8192, 6, 4096, 4, 10880, 261888},
+	{8192, 8, 4096, 4, 8160, 262144},
+	{12288, 8, 4096, 4, 8160, 262144},
+	{6144, 8, 1024, 4, 8112, 260608},
+	{6144, 6, 1024, 4, 10880, 261888},
 };
 
 void every_device_class_has_a_geometry_inside_its_budget()
 {
 	for (const auto &device : devices) {
 		const std::uint64_t limit = std::uint64_t{device.limit_mib} * mib;
-		const auto set = budget::x86_launch_memory_set(limit);
-		const auto guest = budget::default_guest_memory(
-			limit, device.vcpus, set).mib;
 		const auto total = budget::x86_jit_cache_budget(
-			std::size_t{guest} * mib, static_cast<std::size_t>(limit),
+			device.guest_mib * mib, static_cast<std::size_t>(limit),
 			device.vcpus);
 		const auto geometry =
 			jit::derive_jit_cache_geometry(total, device.vcpus);
-		const auto what = std::to_string(device.limit_mib) + " MiB";
+		const auto what = std::to_string(device.limit_mib) + " MiB limit, " +
+			std::to_string(device.guest_mib) + " MiB guest, " +
+			std::to_string(device.vcpus) + " vCPUs";
 		expect_well_formed(geometry, total, device.vcpus,
 			jit::default_cache_budget_per_executor, what);
 		expect(geometry.spaces_per_executor == device.spaces, what + ": spaces");
@@ -247,12 +254,6 @@ void every_device_class_has_a_geometry_inside_its_budget()
 		expect(engine.maximum_tracked_pages() ==
 				jit::maximum_tracked_pages_for(geometry.code_buffer_bytes),
 			what + ": the pages a space may count");
-		/* The step is the part of the budget the larger device gains. */
-		if (device.limit_mib >= 5632)
-			expect(geometry.executable_bytes() >
-					jit::derive_jit_cache_geometry(
-						total - 128 * mib, device.vcpus).executable_bytes(),
-				what + ": the step did not reach the region");
 	}
 }
 

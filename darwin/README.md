@@ -94,7 +94,8 @@ lowering contracts are in each engine's README. Shared cache contracts:
 - **JIT.** Per-executor caches derive from one process budget
   (`cpu/arm64/jit/jit_cache_geometry.hpp`) with address-space-scoped links in
   private writable data; semantic slow-path atomic/exclusive/ordered accesses
-  are single-copy atomic host accesses.
+  are single-copy atomic host accesses. The executable region sized for
+  debugger preparation never exceeds 256 MiB.
 
 ## Devices
 

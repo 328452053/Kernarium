@@ -1171,6 +1171,8 @@ bool debugger_attached() noexcept
 RegionStatus prepare_debugger_region(std::size_t bytes) noexcept
 {
 #if UML_JIT_MEMORY_REGION_ROUTE
+	if (bytes > maximum_executable_region_bytes)
+		return RegionStatus::failed;
 	return region.prepare(bytes);
 #else
 	(void)bytes;

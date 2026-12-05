@@ -362,23 +362,23 @@ void aLaunchOfTheX86JitRuntimeCountsItsStepOnce()
 		std::uint32_t limit_mib;
 		unsigned vcpus;
 		std::uint32_t guest_mib;
+		std::uint64_t charge_kib;
 	};
-	for (const Launch launch : {Launch{2867, 6, 1536}, Launch{4096, 6, 2560},
-		     Launch{5632, 6, 3584}, Launch{6144, 8, 4096},
-		     Launch{8192, 6, 4096}, Launch{12288, 8, 4096}}) {
+	for (const Launch launch : {Launch{2867, 6, 1536, 0}, Launch{4096, 6, 2560, 0},
+		     Launch{5632, 6, 3584, 118400}, Launch{6144, 8, 4096, 102912},
+		     Launch{8192, 6, 4096, 154240}, Launch{12288, 8, 4096, 138240}}) {
 		const std::uint64_t limit = std::uint64_t{launch.limit_mib} * mib;
 		const std::vector<std::string> arguments{"uml-darwin",
 			"mem=" + std::to_string(launch.guest_mib) + "M",
 			"--memory-limit=" + std::to_string(launch.limit_mib) + "M",
 			"ncpus=" + std::to_string(launch.vcpus)};
 		const std::string what = std::to_string(launch.limit_mib) + " MiB";
-		const auto step = budget::x86_jit_cache_extra(limit);
 		const auto set = budget::x86_launch_memory_set(limit);
 		const auto baseline = emulator::plan_gpu_budget(arguments, {});
 		const auto flagged = emulator::plan_gpu_budget(
 			arguments, {.x86_64_jit_step = true});
-		require(flagged.engine == baseline.engine + step,
-			what + ": the step is added to the engine's memory");
+		require(flagged.engine == baseline.engine + launch.charge_kib * 1024,
+			what + ": the engine budget counts the capped executable region");
 		require(flagged.budget.bytes ==
 				budget::gpu_budget(limit, launch.guest_mib, launch.vcpus, set)
 					.bytes,
@@ -387,7 +387,9 @@ void aLaunchOfTheX86JitRuntimeCountsItsStepOnce()
 		 * and the plan adds none of its own for it. */
 		const auto carried = emulator::plan_gpu_budget(arguments,
 			{.application = set.application, .engine_rest = set.engine_rest,
-				.headroom = set.headroom});
+				.headroom = set.headroom,
+				.included_x86_jit_step = budget::x86_jit_step_in_allowance(
+					set.engine_rest, limit)});
 		require(carried.engine == flagged.engine &&
 				carried.budget.bytes == flagged.budget.bytes,
 			what + ": one step, whichever way it arrives");
@@ -400,7 +402,7 @@ void aLaunchOfTheX86JitRuntimeCountsItsStepOnce()
 		require(stated.engine == stated_plain.engine &&
 				stated.budget.bytes == stated_plain.budget.bytes,
 			what + ": a stated allowance is kept as given");
-		if (step == 0)
+		if (launch.charge_kib == 0)
 			require(flagged.budget.bytes == baseline.budget.bytes,
 				what + ": a limit under the table's thresholds has no step");
 	}

@@ -25,6 +25,10 @@ namespace uml::cpu::jit_memory {
  * on an iOS device. */
 inline constexpr std::size_t host_page_bytes = 16U * 1024U;
 
+/* Leave margin below the region sizes where an attached iOS debugger
+ * reported success but the last prepared granule could not run code. */
+inline constexpr std::size_t maximum_executable_region_bytes = 256U * 1024U * 1024U;
+
 /* Whether this process can run JIT code. On macOS: a publication route exists
  * and a JIT mapping succeeds; the answer is probed once per process, and a
  * process that can claims the window allocate serves from then, before other

@@ -1307,20 +1307,20 @@ struct X86Class final {
 };
 
 constexpr std::array<X86Class, 7> x86_classes{{
-	{2867, 6, {1536, 501, 272, false}, {1536, 373, 400, false},
+	{2867, 6, {1536, 501, 272, false}, {1536, 385, 400, false},
 		{1536, 352, 528, true}},
-	{4096, 6, {2560, 706, 272, false}, {2560, 578, 400, false},
-		{2560, 450, 528, false}},
-	{4608, 6, {3072, 706, 272, false}, {3072, 578, 400, false},
-		{3072, 450, 528, false}},
-	{5632, 6, {3584, 1218, 272, false}, {3584, 1090, 400, false},
-		{3072, 1474, 528, false}},
-	{6144, 8, {4096, 1177, 304, false}, {4096, 1049, 432, false},
-		{3584, 1433, 560, false}},
-	{8192, 6, {4096, 3266, 272, false}, {4096, 3138, 400, false},
-		{4096, 3010, 528, false}},
-	{12288, 8, {4096, 7321, 304, false}, {4096, 7193, 432, false},
-		{4096, 7065, 560, false}},
+	{4096, 6, {2560, 706, 272, false}, {2560, 590, 400, false},
+		{2560, 555, 528, false}},
+	{4608, 6, {3072, 706, 272, false}, {3072, 590, 400, false},
+		{3072, 555, 528, false}},
+	{5632, 6, {3584, 1218, 272, false}, {3584, 1102, 400, false},
+		{3584, 1067, 528, false}},
+	{6144, 8, {4096, 1177, 304, false}, {4096, 1076, 432, false},
+		{4096, 1042, 560, false}},
+	{8192, 6, {4096, 3266, 272, false}, {4096, 3150, 400, false},
+		{4096, 3115, 528, false}},
+	{12288, 8, {4096, 7321, 304, false}, {4096, 7220, 432, false},
+		{4096, 7186, 560, false}},
 }};
 
 template<std::size_t Steps>
@@ -1471,9 +1471,9 @@ void nothingButTheX86JitSeesTheStep()
 				"a host with no limit got the step");
 }
 
-/* The cache the run sets and the memory the launch set counts are the same
- * step, so the GPU budget a launch shows is the one the run holds. */
-void theCacheAndTheLaunchSetCountTheSameStep()
+/* The nominal cache budget and the launch allowance carry the same step
+ * before the executable-region savings are applied to the charge. */
+void theCacheAndTheLaunchAllowanceCarryTheSameStep()
 {
 	for (const auto &device : x86_classes) {
 		const std::uint64_t limit = std::uint64_t{device.limit_mib} * mib;
@@ -1817,7 +1817,7 @@ int main()
 		{"the-launch-set-follows-the-runtime-that-is-loaded",
 			theLaunchSetFollowsTheRuntimeThatIsLoaded},
 		{"the-cache-and-the-launch-set-count-the-same-step",
-			theCacheAndTheLaunchSetCountTheSameStep},
+			theCacheAndTheLaunchAllowanceCarryTheSameStep},
 		{"a-limited-address-space-is-offered-at-most-the-cap",
 			aLimitedAddressSpaceIsOfferedAtMostTheCap},
 		{"a-process-that-is-not-limited-is-not-held-to-the-cap",

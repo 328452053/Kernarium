@@ -763,12 +763,17 @@ kernarium_launch_memory_set launchMemorySet(
 }
 
 uml::runtime::guest_memory::LaunchMemorySet launchMemorySet(
-    kernarium_launch_memory_set parameters)
+    kernarium_launch_memory_set parameters, uint64_t limitBytes)
 {
-    return uml::runtime::guest_memory::launch_memory_mib(
+    namespace budget = uml::runtime::guest_memory;
+    auto set = budget::launch_memory_mib(
         parameters.application_mib,
         parameters.engine_mib,
         parameters.headroom_mib);
+    if (api() != nullptr && selectedFlavor == KERNARIUM_RUNTIME_GUEST_LINUX_X86_64)
+        set.x86_jit_step = budget::x86_jit_step_in_allowance(
+            set.engine_rest, limitBytes);
+    return set;
 }
 
 /* Whether the process is a macOS process (a Mac application, or an iOS
@@ -926,7 +931,7 @@ extern "C" uint32_t kernarium_runtime_loader_maximum_guest_memory_mib_for_limit(
     return uml::runtime::guest_memory::maximum_guest_memory_mib(
         limitBytes,
         guestProcessorCount,
-        launchMemorySet(parameters),
+        launchMemorySet(parameters, limitBytes),
         guestMemoryCeilingMiB());
 }
 
@@ -996,7 +1001,7 @@ extern "C" uint32_t kernarium_runtime_loader_default_guest_memory_mib_for_limit(
     return uml::runtime::guest_memory::default_guest_memory_mib(
         limitBytes,
         guestProcessorCount,
-        launchMemorySet(parameters),
+        launchMemorySet(parameters, limitBytes),
         guestMemoryCeilingMiB());
 }
 
@@ -1019,7 +1024,7 @@ kernarium_runtime_loader_default_guest_memory_holds_gpu_budget_for_limit(
     return uml::runtime::guest_memory::default_guest_memory(
                limitBytes,
                guestProcessorCount,
-               launchMemorySet(parameters),
+               launchMemorySet(parameters, limitBytes),
                guestMemoryCeilingMiB())
                    .holds_gpu_budget
         ? 1
@@ -1046,7 +1051,7 @@ kernarium_runtime_loader_conservative_guest_memory_mib_for_limit(
     return uml::runtime::guest_memory::conservative_guest_memory_mib(
         limitBytes,
         guestProcessorCount,
-        launchMemorySet(parameters),
+        launchMemorySet(parameters, limitBytes),
         guestMemoryCeilingMiB());
 }
 
@@ -1072,7 +1077,7 @@ extern "C" uint32_t kernarium_runtime_loader_gpu_budget_mib_for_limit(
             limitBytes,
             guestMemoryMiB,
             guestProcessorCount,
-            launchMemorySet(parameters))
+            launchMemorySet(parameters, limitBytes))
             .bytes /
         budget::mebibyte);
 }

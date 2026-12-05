@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "cpu/arm64/jit/jit_cache_geometry.hpp"
 #include "cpu/arm64/jit/jit_memory_preparation.hpp"
+#include "cpu/jit_memory/executable_memory.hpp"
 #include "runtime/guest_memory_budget.hpp"
 #include "require.hpp"
 
@@ -83,6 +84,37 @@ void the_region_fits_the_gadget_budget_of_every_device_setting()
 			}
 		}
 	}
+}
+
+void the_ceiling_preserves_the_arm64_device_geometries()
+{
+	/* These bounds also cover intermediate device limits: the gadget
+	 * budget is monotone in the limit and plateaus at the vCPU cap. */
+	for (const std::size_t limit_mib :
+	     {2867U, 3376U, 3584U, 3862U, 4096U, 4608U, 5632U, 6144U,
+	      8192U, 12288U, 16384U, 24576U}) {
+		for (unsigned vcpus = 1; vcpus <= guest_memory::measured_vcpu_maximum;
+		     ++vcpus) {
+			for (auto guest = guest_memory::guest_memory_minimum_mib;
+			     guest <= guest_memory::device_window_guest_memory_maximum_mib;
+			     guest += guest_memory::guest_memory_step_mib) {
+				const auto budget = guest_memory::gadget_cache_budget(
+					guest * mib, limit_mib * mib, vcpus);
+				const auto geometry = arm64::derive_jit_cache_geometry(
+					budget, vcpus);
+				require(geometry.valid(), "an arm64 device geometry is invalid");
+				require(arm64::jit_memory_region_bytes(budget, vcpus) ==
+						geometry.executable_bytes() * vcpus,
+					"the ceiling changed an arm64 device region");
+			}
+		}
+	}
+	const auto large = arm64::derive_jit_cache_geometry(2048 * mib, 8);
+	require(large.valid() && large.executable_bytes() * 8 >
+			uml::cpu::jit_memory::maximum_executable_region_bytes,
+		"the oversized budget does not exercise the ceiling");
+	require(arm64::jit_memory_region_bytes(2048 * mib, 8) == 0,
+		"the arm64 preparation geometry accepted an oversized region");
 }
 
 void a_budget_is_publishable_until_another_is_published()
@@ -224,6 +256,7 @@ int main()
 	try {
 		an_executors_arenas_are_whole_granules();
 		the_region_fits_the_gadget_budget_of_every_device_setting();
+		the_ceiling_preserves_the_arm64_device_geometries();
 		a_budget_is_publishable_until_another_is_published();
 		the_query_is_no_without_a_region_and_changes_nothing();
 		a_region_serves_the_budgets_it_holds_that_may_be_published();
