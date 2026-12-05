@@ -2307,15 +2307,17 @@ private:
     const auto lowers = [&](std::uint32_t word) {
       return arm64::jit::v2::lowers(word, entry.svcr);
     };
-    /* The SM=0 family must enter v2 even if a change accidentally makes
-     * the lowering classifier decline one of the corpus's valid words. */
+    /* Pinned cases must enter v2 even when the lowering classifier
+     * declines their entry word. */
     const bool requires_v2_entry =
         ((entry.svcr & arm64::svcr_sm) == 0U &&
          arm64::implements_sme(engines.host()) &&
          arm64::detail::sm0_family_word(program.entry_word)) ||
         ((record.producer == "arm64-sme-native" || record.producer == "arm64-sme-gpr") &&
          (entry.svcr & arm64::svcr_sm) != 0U &&
-         test_case.event != Event::illegal_instruction);
+         test_case.event != Event::illegal_instruction) ||
+        (record.producer == "arm64-base-extended-hints-0" &&
+         test_case.name == "HINTE in the virtual CPU profile");
     const bool entry_lowers = lowers(program.entry_word) || requires_v2_entry;
 
     /* The v2 backend lowers a part of the A64 words (v2/v2_compiler.hpp):

@@ -371,7 +371,9 @@ struct Decoded final {
 	 * immediate. The guest profile has none of the extensions they belong
 	 * to, so each does nothing, as the legacy backend lowers them
 	 * (emit_primary_hint). */
-	if ((word & 0xffff'f01fU) == 0xd503'201fU)
+	/* The extended hint space is also a NOP in the virtual CPU profile. */
+	if ((word & 0xffff'f01fU) == 0xd503'201fU ||
+	    (word & 0xffd8'f000U) == 0xd500'2000U)
 		return Decoded{Kind::hint, {}};
 	/* PRFM (literal, unsigned offset, register offset with a valid extend)
 	 * and PRFUM: prefetches never fault and write no register, so they do
