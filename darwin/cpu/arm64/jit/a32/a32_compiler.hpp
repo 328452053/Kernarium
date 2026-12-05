@@ -52,6 +52,9 @@ struct EmissionCounts final {
   using Count = std::uint16_t;
   std::array<Count, static_cast<unsigned>(SiteReason::count)> sites{};
   Count memory_sites{};
+  /* Of the dirty-vector sites, those that also hold a pending D shadow
+   * (which the reason order reports as the dirty vector). */
+  Count dirty_vector_shadowed{};
   Count needs_s{};
   Count crossing_paths{};
   Count crossing_tests{};
@@ -666,6 +669,8 @@ private:
   [[nodiscard]] std::uint32_t link_value() const noexcept;
   [[nodiscard]] bool barrier_option_is_store() const noexcept;
 
+  /* The edge made for `label`, which later edges do not displace. */
+  [[nodiscard]] ColdPath *cold_edge(Arm64Emitter::Label label) noexcept;
   [[nodiscard]] SiteReason site_reason(const ColdPath &slow,
                                        unsigned address) const noexcept;
 

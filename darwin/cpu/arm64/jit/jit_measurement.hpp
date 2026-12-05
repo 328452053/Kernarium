@@ -297,6 +297,7 @@ namespace uml::cpu::arm64 {
   X(a32_sites_address) \
   X(a32_sites_no_head) \
   X(a32_sites_other_slow) \
+  X(a32_sites_dirty_vector_shadowed) \
   X(a32_needs_s) \
   X(a32_crossing_paths) \
   X(a32_crossing_tests) \

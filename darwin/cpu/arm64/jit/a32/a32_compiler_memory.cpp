@@ -25,6 +25,7 @@
 #include "memory/tlb.hpp"
 
 #include <algorithm>
+#include <cassert>
 #include <bit>
 
 namespace uml::cpu::arm64::jit::a32 {
@@ -77,21 +78,26 @@ void A32Compiler::emit_translate(unsigned address, Access access,
   }
   const bool has_crossing = crossing && bytes > 1 && aligned < bytes;
   if (!probing_) {
-    // The slow label belongs to this instruction. A fused exclusive can
-    // have a separate fault and rollback label and share its slow label.
-    auto slow_edge = std::find_if(cold_.rbegin(), cold_.rend(),
-        [&](const ColdPath &edge) { return edge.label == fallback; });
-    const auto reason = site_reason(*slow_edge, address);
-    const bool excluded = reason != SiteReason::eligible;
-    ++counts_.memory_sites;
-    ++counts_.sites[static_cast<unsigned>(reason)];
-    counts_.needs_s += slow_edge->direct_slow || has_crossing;
-    counts_.crossing_paths += has_crossing;
-    counts_.crossing_tests += tag_checks_crossing;
-    counts_.fold_sites += fold;
-    slow_edge->memory_site = true;
-    slow_edge->unconverted_site |= excluded;
-    unconverted_refill_[access == Access::write] |= excluded;
+    // The slow label belongs to this instruction (every caller makes it with
+    // cold_exit just before). A fused exclusive can have a separate fault and
+    // rollback label made after it and share its slow label between sites.
+    auto *slow_edge = cold_edge(fallback);
+    assert(slow_edge != nullptr);
+    if (slow_edge != nullptr) {
+      const auto reason = site_reason(*slow_edge, address);
+      const bool excluded = reason != SiteReason::eligible;
+      ++counts_.memory_sites;
+      ++counts_.sites[static_cast<unsigned>(reason)];
+      counts_.dirty_vector_shadowed +=
+          reason == SiteReason::dirty_vector && slow_edge->pending_count != 0;
+      counts_.needs_s += slow_edge->direct_slow || has_crossing;
+      counts_.crossing_paths += has_crossing;
+      counts_.crossing_tests += tag_checks_crossing;
+      counts_.fold_sites += fold;
+      slow_edge->memory_site = true;
+      slow_edge->unconverted_site |= excluded;
+      unconverted_refill_[access == Access::write] |= excluded;
+    }
   }
   const unsigned page_offset = access == Access::write ? 16U : 0U;
   const auto slow = emitter_.make_label();
@@ -217,12 +223,27 @@ void A32Compiler::emit_translation_cold(const TranslationColdPath &path) {
   emitter_.branch(path.continuation);
 }
 
+A32Compiler::ColdPath *
+A32Compiler::cold_edge(Arm64Emitter::Label label) noexcept {
+  const auto edge = std::find_if(cold_.rbegin(), cold_.rend(),
+      [&](const ColdPath &candidate) { return candidate.label == label; });
+  return edge == cold_.rend() ? nullptr : &*edge;
+}
+
 SiteReason A32Compiler::site_reason(const ColdPath &slow,
                                     unsigned address) const noexcept {
-  if (!kept_gprs_)
-    return SiteReason::not_kept;
+  // A scratch window opens only in the store-tracked compile, which keeps
+  // nothing across links: the window comes first so that compile can be
+  // classified at all. Its counts are never published, so every compile the
+  // census reads sees the order of the other reasons unchanged.
   if (gpr_host_first_ != 0 || slow.scratch_window)
     return SiteReason::scratch_window;
+  if (!kept_gprs_)
+    return SiteReason::not_kept;
+  // A D write marks its Q slot dirty before it holds a shadow, so a pending
+  // shadow always comes with a dirty vector: dirty_vector_shadowed counts
+  // those, and the pending-shadow reason stays at zero. The address register
+  // is the constant 8, so that reason stays at zero as well.
   if (slow.dirty_vectors != 0)
     return SiteReason::dirty_vector;
   if (slow.pending_count != 0)
@@ -251,8 +272,14 @@ void A32Compiler::emit_alignment_check(unsigned address, unsigned alignment,
                                        Arm64Emitter::Label slow) {
   if (alignment <= 1U)
     return;
-  if (!probing_ && !cold_.empty() && cold_.back().label == slow)
-    cold_.back().direct_slow = true;
+  if (!probing_) {
+    // The branch goes to the instruction's slow label, which a fault or
+    // rollback label made after it does not replace as the latest edge.
+    auto *slow_edge = cold_edge(slow);
+    assert(slow_edge != nullptr);
+    if (slow_edge != nullptr)
+      slow_edge->direct_slow = true;
+  }
   emitter_.ubfm(0, address, 0,
                 static_cast<unsigned>(std::countr_zero(alignment) - 1U));
   emitter_.compare_zero(slow, 0, true, true);

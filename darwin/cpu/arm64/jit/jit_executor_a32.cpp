@@ -345,6 +345,8 @@ JitExecutor::Implementation::translate_a32_single(
       measurement_.a32_sites_address += counts.sites[5];
       measurement_.a32_sites_no_head += counts.sites[6];
       measurement_.a32_sites_other_slow += counts.sites[7];
+      measurement_.a32_sites_dirty_vector_shadowed +=
+          counts.dirty_vector_shadowed;
       measurement_.a32_sites += counts.memory_sites;
       measurement_.a32_needs_s += counts.needs_s;
       measurement_.a32_crossing_paths += counts.crossing_paths;

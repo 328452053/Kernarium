@@ -99,6 +99,15 @@ Sample compare(const Request &request, bool kept, bool head, Totals &totals) {
   require(off.counts.sites == on.counts.sites, "traffic preserves site counts");
   require(std::accumulate(on.counts.sites.begin(), on.counts.sites.end(), 0U) ==
               on.counts.memory_sites, "each emitted site has one reason");
+  // A pending D shadow comes with a dirty vector, which the reason order
+  // reports first, and the address register is the constant x8: neither
+  // reason can occur, whatever the translation.
+  require(reason(on.counts, SiteReason::pending_shadow) == 0 &&
+              reason(on.counts, SiteReason::address) == 0,
+          "pending shadow and address are zero by construction");
+  require(on.counts.dirty_vector_shadowed <=
+              reason(on.counts, SiteReason::dirty_vector),
+          "a shadowed site is a dirty-vector site");
   return on;
 }
 
@@ -113,9 +122,25 @@ Sample fixture(std::initializer_list<std::uint32_t> words, bool kept = true,
   return result;
 }
 
+/* The counts of the store-tracked compile, as the executor makes it. The
+ * executor discards them: only the ordinary compile's reach the census. */
+EmissionCounts tracked(std::initializer_list<std::uint32_t> words) {
+  A32Compiler compiler{nullptr, nullptr, true, nullptr};
+  compiler.count_prospective_head(true);
+  const auto result = compiler.compile(
+      {.key = aarch32::a32_key(0x1000),
+       .bytes = std::as_bytes(std::span{words.begin(), words.size()})});
+  require(result.translation.words.size() > 0, "tracked fixture compiles");
+  return compiler.counts();
+}
+
 void eligibility_and_exits() {
   constexpr auto ldr = 0xe591'0000U;
   constexpr auto svc = 0xef00'0000U;
+  // LDREX r0, [r1]; ADD r0, r0, #1; STREX r2, r0, [r1]: one fused run.
+  constexpr auto ldrex = 0xe191'0f9fU;
+  constexpr auto add = 0xe280'0001U;
+  constexpr auto strex = 0xe181'2f90U;
   for (const auto &[kept, head, expected] : std::array{
            std::tuple{false, true, SiteReason::not_kept},
            std::tuple{true, false, SiteReason::no_head},
@@ -135,6 +160,27 @@ void eligibility_and_exits() {
   const auto exclusive = fixture({0xe1b0'2f9fU, 0xf57f'f01fU, svc}).counts;
   require(reason(exclusive, SiteReason::other_slow) == 1,
           "the fused LDREXD/CLREX uses a separate exclusive slow edge");
+  // The alignment branch goes to that slow edge, which the fault edge made
+  // after it does not displace as the latest.
+  require(exclusive.memory_sites == 1 && exclusive.needs_s == 1,
+          "the doubleword's alignment branch needs the slow edge");
+  // The fused run shares one slow edge between its store and load sites, and
+  // each site is counted with its alignment branch.
+  const auto fused = fixture({ldrex, add, strex, svc}).counts;
+  require(fused.memory_sites == 2 && reason(fused, SiteReason::other_slow) == 2 &&
+              fused.needs_s == 2,
+          "both sites of a fused run reach the shared slow edge with a branch");
+  // The same run in the store-tracked compile holds its registers in a
+  // window of scratch hosts; the window outranks that compile's not-kept.
+  const auto windowed = tracked({ldrex, add, strex, svc});
+  require(windowed.memory_sites == 2 &&
+              reason(windowed, SiteReason::scratch_window) == 2 &&
+              reason(windowed, SiteReason::not_kept) == 0,
+          "a fused run in a scratch window reports the window");
+  const auto untracked_window = fixture({ldrex, add, strex, svc}, false).counts;
+  require(reason(untracked_window, SiteReason::not_kept) == 2 &&
+              reason(untracked_window, SiteReason::scratch_window) == 0,
+          "an unlinked compile opens no window");
   const auto vector = fixture({0xf422'070fU, svc}).counts; // vld1.8 {d0}, [r2]
   require(vector.needs_s == 1 && vector.crossing_paths == 1 &&
               vector.crossing_tests == 1,
@@ -144,8 +190,11 @@ void eligibility_and_exits() {
   // VADD.F64 D1, D0, D0 can hold D1 in a shadow, but the write also
   // dirties its Q slot, which is the earlier exclusion.
   const auto shadow = fixture({0xee30'1b00U, ldr, svc}).counts;
-  require(reason(shadow, SiteReason::dirty_vector) == 1,
+  require(reason(shadow, SiteReason::dirty_vector) == 1 &&
+              shadow.dirty_vector_shadowed == 1,
           "a shadowed D write also marks its vector dirty");
+  require(dirty.dirty_vector_shadowed == 0,
+          "a dirty vector without a shadow is not counted as shadowed");
   const auto direct = fixture({0xea00'0000U}).counts; // b pc+8
   require(direct.exits.with_record == 1 && direct.exits.first_fallbacks == 1 &&
               direct.bulk_tail == 1 && direct.traffic_words == 3 &&
