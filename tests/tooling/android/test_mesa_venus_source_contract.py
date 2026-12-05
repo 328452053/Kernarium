@@ -113,6 +113,12 @@ def write_fixture(
     )
     upstream_commit = run("git", "rev-parse", "HEAD", cwd=topic)
     upstream_tree = run("git", "rev-parse", "HEAD^{tree}", cwd=topic)
+    # The source table's mesa row owns the upstream pin and its release label.
+    with (source_root / VULKAN_SOURCES).open("a") as sources:
+        sources.write(
+            f"mesa\thttps://example.invalid/mesa.git\t{upstream_commit}\t"
+            f"{upstream_tree}\tmesa-26.2.1\t{upstream_commit}\tpatches/mesa/series.tsv\n"
+        )
     commit(topic, "src/virtio/vulkan/vn_a.c", "a\n", "venus: fixture", 1700000010)
     commit(topic, "src/virtio/vulkan/vn_b.c", "b\n", "venus: fixture two", 1700000020)
     guest_tree = run("git", "rev-parse", "HEAD^{tree}", cwd=topic)
@@ -395,6 +401,28 @@ def main() -> None:
             metadata_path.write_text(
                 metadata_text.replace(f"{key}='{metadata[key]}'", f"{key}='{value}'")
             )
+
+        # The release label follows the source table's mesa row, whichever of
+        # the two went stale; the epoch is a label and is not compared.
+        pin("MESA_VENUS_UPSTREAM_RELEASE", "mesa-26.2.0")
+        refused(verify, "MESA_VENUS_UPSTREAM_RELEASE is mesa-26.2.0", "a stale release label")
+        metadata_path.write_text(metadata_text)
+        sources = root / VULKAN_SOURCES
+        original_sources = sources.read_text()
+        sources.write_text(original_sources.replace("\tmesa-26.2.1\t", "\tmesa-26.2.2\t"))
+        refused(verify, "pins mesa-26.2.2", "a mesa row that moved past the label")
+        sources.write_text("".join(
+            line for line in original_sources.splitlines(keepends=True)
+            if not line.startswith("mesa\t")
+        ))
+        refused(verify, "exactly one mesa source", "a source table without a mesa row")
+        sources.write_text(original_sources + original_sources.splitlines()[-1] + "\n")
+        refused(verify, "exactly one mesa source", "a source table with two mesa rows")
+        sources.write_text(original_sources)
+        pin("MESA_VENUS_GUEST_EPOCH", "source-99")
+        run(*verify)
+        metadata_path.write_text(metadata_text)
+        run(*verify)
 
         # A protocol topic the port has not been regenerated for is refused,
         # before and after the pin follows it. The generator refuses a source

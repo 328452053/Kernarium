@@ -490,7 +490,10 @@ contacts on iOS, single pointer on VNC).
 ([`../../tools/rootfs/vulkan/`](../../tools/rootfs/vulkan/README.md)), and the
 Android Soong port series; changing Venus protocol or Vulkan-Headers requires
 regenerating codecs (`tools/generate-mesa-venus-port.py protocol`), verified by
-`tools/verify-mesa-venus-source.py`.
+`tools/verify-mesa-venus-source.py`. The verifier requires
+`MESA_VENUS_UPSTREAM_RELEASE` to name the release of the `mesa` row in
+`tools/rootfs/vulkan/sources.tsv`; `MESA_VENUS_GUEST_EPOCH` is a label for the
+guest series pin (its tree) and is not compared.
 
 The product declares OpenGL ES 3.2 (`androidboot.opengles.version=196610`),
 `android.hardware.opengles.aep`, and pinned `opengles.deqp.level` 132776705
