@@ -22,6 +22,7 @@ constexpr std::size_t mib = 1024U * 1024U;
 
 struct Outcome final {
 	std::uint64_t x0{};
+	std::uint64_t pc{};
 	Event event{};
 	std::uint64_t v2_dispatches{};
 	std::uint64_t single_units{};
@@ -37,7 +38,7 @@ struct Outcome final {
 	auto cpu = initial_state();
 	cpu.registers[0] = 0;
 	const auto result = run(executor, machine, cpu);
-	return {result.cpu.registers[0], result.event,
+	return {result.cpu.registers[0], result.cpu.pc, result.event,
 		result.v2_counts.dispatches, result.v2_counts.single_units,
 		result.executed};
 }
@@ -46,12 +47,18 @@ void cached_and_stepped_units_run_at_this_budget()
 {
 	const auto legacy = run_program(JitBackend::legacy);
 	const auto v2 = run_program(JitBackend::v2);
+	require(v2.x0 == 2 && v2.event == Event::system_call &&
+		v2.executed == 3 && v2.pc == code_base + 12,
+		"budgeted v2 unit lost architectural progress");
 	require(legacy.x0 == 2 && v2.x0 == legacy.x0 && v2.event == legacy.event);
 	require(v2.v2_dispatches != 0);
 	/* Stepped, each word of the program (the system call too) is a unit of
 	 * its own. */
 	const auto legacy_stepped = run_program(JitBackend::legacy, true);
 	const auto stepped = run_program(JitBackend::v2, true);
+	require(stepped.event == Event::system_call && stepped.executed == 3 &&
+		stepped.pc == code_base + 12,
+		"budgeted v2 stepping lost architectural progress");
 	require(stepped.x0 == 2 && stepped.event == legacy_stepped.event &&
 		stepped.executed == legacy_stepped.executed);
 	require(stepped.single_units == 3);
