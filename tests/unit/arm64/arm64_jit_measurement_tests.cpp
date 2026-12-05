@@ -461,7 +461,10 @@ void a_reader_takes_a_request_whole_or_not_at_all()
 	for (;;) {
 		const bool finished = done.load(std::memory_order_acquire);
 		arm64::JitMeasurement sample{};
-		require(counters.read(sample), "a window stayed open");
+		/* Whole or not at all is the test's meaning, not how soon: a writer
+		 * that the host preempts inside a window is waited for. */
+		require(counters.read(sample, std::chrono::seconds{30}),
+			"a window stayed open");
 		require_whole_requests(sample);
 		/* The interval between two samples is whole requests as well. */
 		require_whole_requests(difference(sample, earlier));
@@ -478,7 +481,9 @@ void a_reader_takes_a_request_whole_or_not_at_all()
 	 * nothing. */
 	arm64::JitMeasurement first{};
 	arm64::JitMeasurement second{};
-	require(counters.read(first) && counters.read(second), "idle reads");
+	require(counters.read(first, std::chrono::seconds{30}) &&
+			counters.read(second, std::chrono::seconds{30}),
+		"idle reads");
 	const auto idle = difference(second, first);
 	require(idle.a32_requests == 0 && idle.a32_request_ticks == 0 &&
 			idle.a32_compile_ticks == 0 && idle.a32_compiled_words == 0 &&
@@ -527,6 +532,51 @@ void a_window_left_open_is_torn()
 	counters.sequence.close(open_again);
 	arm64::unregister_jit_measurement(&counters);
 	require(has(torn_text, " torn=1 "), "the line does not count a torn snapshot");
+}
+
+/* The number after `name=` in a JITTIME line. */
+[[nodiscard]] std::uint64_t timing_value(const std::string &text, const char *name)
+{
+	const auto key = std::string{" "} + name + "=";
+	const auto at = text.find(key);
+	require(at != std::string::npos, "the timing line lacks a field");
+	return std::strtoull(text.c_str() + at + key.size(), nullptr, 10);
+}
+
+[[nodiscard]] std::string timing_text()
+{
+	std::array<char, 8192> text{};
+	const auto used = arm64::format_jit_time(text.data(), text.size(), "torn");
+	require(used > 0 && used < text.size(), "the timing line did not fit");
+	return {text.data(), used};
+}
+
+/* An executor whose window stays open for the whole bound is counted as
+ * torn and adds nothing: the sum holds the whole executor before it once, not
+ * twice. */
+void a_torn_executor_adds_nothing_to_the_sum()
+{
+	const auto before = timing_value(timing_text(), "a32_requests");
+	arm64::JitMeasurement first{};
+	arm64::JitMeasurement second{};
+	for (unsigned index = 0; index < 7; ++index)
+		publish_one_a32_request(first);
+	for (unsigned index = 0; index < 11; ++index)
+		publish_one_a32_request(second);
+	arm64::register_jit_measurement(&first, false);
+	arm64::register_jit_measurement(&second, false);
+	const auto whole = timing_text();
+	require(timing_value(whole, "torn") == 0 &&
+			timing_value(whole, "a32_requests") == before + 18,
+		"two whole executors add up");
+	const auto open = second.sequence.open();
+	const auto torn = timing_text();
+	second.sequence.close(open);
+	arm64::unregister_jit_measurement(&second);
+	arm64::unregister_jit_measurement(&first);
+	require(timing_value(torn, "torn") == 1, "the open window is counted");
+	require(timing_value(torn, "a32_requests") == before + 7,
+		"the executor before it is added once, the torn one not at all");
 }
 
 void timing_line_names_its_fields_in_order()
@@ -849,6 +899,7 @@ int main()
 	a_reader_takes_a_request_whole_or_not_at_all();
 	a_tracked_unit_is_not_a_timed_instruction();
 	a_window_left_open_is_torn();
+	a_torn_executor_adds_nothing_to_the_sum();
 	timing_line_names_its_fields_in_order();
 	the_shadows_agree_on_where_the_three_targets_collide();
 	a_second_way_and_a_wider_table_serve_what_the_real_one_lost();

@@ -197,9 +197,13 @@ void collect(JitMeasurement &sum, unsigned &live, unsigned &created,
   JitMeasurement snapshot{};
   std::lock_guard lock{state.mutex};
   sum = state.retired;
+  /* A snapshot that was not whole is counted as torn and not added: what
+   * `read` leaves in `snapshot` then is not a copy to use. */
   for (const auto *part : state.live) {
-    torn += !part->read(snapshot);
-    add(sum, snapshot);
+    if (part->read(snapshot))
+      add(sum, snapshot);
+    else
+      ++torn;
   }
   live = static_cast<unsigned>(state.live.size());
   created = state.created;
