@@ -659,15 +659,33 @@ void a_loop_of_sequences_retires_exactly()
  * resolve. */
 void tagged_addresses_match_the_gadget_reference()
 {
+	constexpr std::size_t source = 0x100;
+	constexpr std::size_t destination = 0x1100;
+	constexpr std::size_t count = 0x80;
 	for (const bool tbi : {false, true}) {
 		for (const auto family : families) {
 			std::vector<std::uint32_t> words;
 			append_sequence(words, family);
 			words.push_back(svc);
-			auto cpu = operation(family, tag | (data_base + 0x1100),
-					     tag | (data_base + 0x100), 0x80);
+			auto cpu = operation(family, tag | (data_base + destination),
+					     tag | (data_base + source), count);
 			cpu.tbi_enabled = tbi;
+			auto expected = Machine{next_generation++, words}.data();
 			const auto result = compare_with_gadgets(words, cpu);
+			if (tbi) {
+				require(result.event == Event::system_call && result.executed == 4,
+					"tagged MOPS with TBI enabled must retire through SVC");
+				if (family == Family::set)
+					std::fill_n(expected.begin() + destination, count, std::byte{0xa5});
+				else
+					std::copy_n(expected.begin() + source, count,
+						    expected.begin() + destination);
+			} else {
+				require(result.event == Event::memory_fault && result.executed == 2 &&
+					result.cpu.pc == code_base + 8U,
+					"tagged MOPS with TBI disabled must fault at the epilogue");
+			}
+			require(result.data == expected, "tagged MOPS changed the wrong data bytes");
 			/* The sequence ran in v2's unit, whatever it did with the
 			 * address: a fault retires two of its three words. */
 			require(result.v2_counts.units != 0 &&
