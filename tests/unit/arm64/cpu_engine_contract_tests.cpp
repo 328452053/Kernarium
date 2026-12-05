@@ -661,28 +661,27 @@ void test_production_translated_exception_contract()
 		(static_cast<std::uint32_t>(branch_delta >> 2U) & 0x03ff'ffffU);
 	unsigned long generation = 0x7800;
 
-	/* The JIT compiles in its executor's arena, so a fresh translation that
-	 * fits it allocates nothing for the injected failure to take
-	 * (arm64-jit-compile-arena proves it). It is tested twice: a two
-	 * instruction target that fits, where the failure stays pending and the
-	 * run goes on to the system call, and a target of 64 instructions with
-	 * memory accesses, whose translation outgrows the arena and meets the
-	 * failure like a gadget translation does. */
+	/* A short JIT target fits the executor's compilation storage, so the
+	 * injection stays pending through the system call. The long legacy
+	 * target outgrows its compile arena and meets the allocation failure,
+	 * as the gadget target does. */
 	struct Case {
 		uml::cpu::EngineKind kind;
 		bool long_target;
+		uml::cpu::JitBackend backend;
 	};
-	for (const auto test_case : {Case{uml::cpu::EngineKind::gadgets, false},
-		Case{uml::cpu::EngineKind::jit, false},
-		Case{uml::cpu::EngineKind::jit, true}}) {
+	using Backend = uml::cpu::JitBackend;
+	for (const auto test_case : {
+		Case{uml::cpu::EngineKind::gadgets, false, Backend::legacy},
+		Case{uml::cpu::EngineKind::jit, false, Backend::legacy},
+		Case{uml::cpu::EngineKind::jit, true, Backend::legacy},
+		Case{uml::cpu::EngineKind::jit, false, Backend::v2}}) {
 		const auto kind = test_case.kind;
 		const auto long_target = test_case.long_target;
 		if (!uml::cpu::cpu_engine_available(kind))
 			continue;
-		/* The subject is the legacy backend's compile arena and its heap
-		 * fallback; the default backend builds its units elsewhere. */
 		auto engine = uml::cpu::make_cpu_engine(
-			kind, uml::emulator::tests::legacy_jit_backend());
+			kind, uml::cpu::EngineConfiguration{.jit_backend = test_case.backend});
 		JitBacking first{1};
 		JitBacking second{1};
 		first.put32(0, 0x1e22'2820U); // fadd s0, s1, s2
