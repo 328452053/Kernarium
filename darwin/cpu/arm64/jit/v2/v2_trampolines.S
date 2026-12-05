@@ -110,7 +110,9 @@
  * The caller's d8-d15 first, when the unit held the guest's vectors. */
 	.macro	V2_LEAVE
 	ldr	x9, [sp, #UML_V2_SLOT_FLAGS]
+	tbnz	x9, #UML_V2_STREAMING_BIT, 0f
 	tbz	x9, #0, 1f
+0:
 	ldp	d8, d9, [sp, #UML_V2_SLOT_D8 + 0]
 	ldp	d10, d11, [sp, #UML_V2_SLOT_D8 + 16]
 	ldp	d12, d13, [sp, #UML_V2_SLOT_D8 + 32]
@@ -149,11 +151,14 @@ _uml_arm64_jit_v2_enter:
 	 * file back. */
 	ldr	x6, [x5, #UML_V2_CTX_FLAGS]
 	str	x6, [sp, #UML_V2_SLOT_FLAGS]
+	tbnz	x6, #UML_V2_STREAMING_BIT, 0f
 	tbz	x6, #0, 1f
+0:
 	stp	d8, d9, [sp, #UML_V2_SLOT_D8 + 0]
 	stp	d10, d11, [sp, #UML_V2_SLOT_D8 + 16]
 	stp	d12, d13, [sp, #UML_V2_SLOT_D8 + 32]
 	stp	d14, d15, [sp, #UML_V2_SLOT_D8 + 48]
+	tbnz	x6, #UML_V2_STREAMING_BIT, 1f
 	ldp	q0, q1, [x0, #(UML_GADGET_CPU_V0 + 0 * 16)]
 	ldp	q2, q3, [x0, #(UML_GADGET_CPU_V0 + 2 * 16)]
 	ldp	q4, q5, [x0, #(UML_GADGET_CPU_V0 + 4 * 16)]
@@ -174,6 +179,16 @@ _uml_arm64_jit_v2_enter:
 	mov	x25, x1
 	mov	x24, x3
 	mov	x26, x2
+	tbz	x6, #UML_V2_STREAMING_BIT, 2f
+	/* The transition keeps the host FPCR; also keep its original FPSR
+	 * outside the streaming region, where kernel entries can reset it. */
+	mrs	x10, fpsr
+	str	x10, [x0, #UML_ARM64_CPU_HOST_FPSR]
+	mov	x15, x0
+	ubfx	w9, w6, #UML_V2_STREAMING_MODE_SHIFT, #8
+	ldr	x16, [x5, #UML_V2_CTX_SME_ENTER]
+	blr	x16
+2:
 	/* The guest registers that live in the frame. */
 	ldr	x1, [x0, #(18 * 8)]
 	str	x1, [sp, #UML_V2_SLOT_GUEST + 0]
@@ -242,6 +257,14 @@ Lv2_exit:
 	str	x26, [x28, #UML_GADGET_CPU_PC]
 	V2_STORE_REGISTERS
 	V2_STORE_VECTORS
+	tbz	x9, #UML_V2_STREAMING_BIT, 1f
+	mov	x15, x28
+	ldr	x16, [sp, #UML_V2_SLOT_CTX]
+	ldr	x16, [x16, #UML_V2_CTX_SME_LEAVE]
+	blr	x16
+	ldr	x10, [x15, #UML_ARM64_CPU_HOST_FPSR]
+	msr	fpsr, x10
+1:
 	/* retired = b0 - budget, with the event under it. */
 	ldr	x0, [sp, #UML_V2_SLOT_B0]
 	sub	x0, x0, x24
@@ -267,6 +290,8 @@ Lv2_mem_slow:
 	stp	x16, x17, [sp, #128]
 	mrs	x9, nzcv
 	stp	x30, x9, [sp, #UML_V2_BRIDGE_X30]
+	ldr	x9, [x29, #UML_V2_SLOT_FLAGS]
+	tbnz	x9, #UML_V2_STREAMING_BIT, Lv2_mem_slow_streaming
 	/* C++ runs under the host's FP environment while the guest's is live. */
 	ldr	x9, [x29, #UML_V2_SLOT_CPU]
 	ldrb	w10, [x9, #UML_ARM64_CPU_FP_ACTIVE]
@@ -346,6 +371,7 @@ Lv2_mem_slow:
 	str	w11, [x9, #UML_ARM64_CPU_FPSR]
 	strb	wzr, [x9, #UML_ARM64_CPU_FP_ACTIVE]
 5:
+Lv2_mem_slow_restore_ints:
 	ldp	x30, x9, [sp, #UML_V2_BRIDGE_X30]
 	msr	nzcv, x9
 	ldp	x16, x17, [sp, #128]
@@ -361,7 +387,39 @@ Lv2_mem_slow:
 	cbz	x27, Lv2_mem_terminal
 	br	x27
 
-/* x28 = the MemSite, the guest's state live. */
+/* Leave streaming mode around the host refill. A terminal result is
+ * still on the bridge frame and needs the same integer restore and unwind. */
+Lv2_mem_slow_streaming:
+	ldr	x15, [x29, #UML_V2_SLOT_CPU]
+	ldr	x16, [x29, #UML_V2_SLOT_CTX]
+	ldr	x16, [x16, #UML_V2_CTX_SME_LEAVE]
+	blr	x16
+	ldr	x10, [x15, #UML_ARM64_CPU_HOST_FPSR]
+	msr	fpsr, x10
+	ldr	x0, [x29, #UML_V2_SLOT_CTX]
+	mov	x1, x25
+	mov	x2, x28
+	mov	x3, x26
+	mov	x4, x23
+	ldr	x16, [x0, #UML_V2_CTX_REFILL]
+	blr	x16
+	mov	x27, x0
+	mov	x28, x1
+	ldr	x15, [x29, #UML_V2_SLOT_CPU]
+	cbz	x27, Lv2_streaming_restore_host
+	ldr	w9, [x29, #UML_V2_SLOT_FLAGS]
+	ubfx	w9, w9, #UML_V2_STREAMING_MODE_SHIFT, #8
+	ldr	x16, [x29, #UML_V2_SLOT_CTX]
+	ldr	x16, [x16, #UML_V2_CTX_SME_ENTER]
+	blr	x16
+	b	Lv2_mem_slow_restore_ints
+Lv2_streaming_restore_host:
+	ldr	x10, [x15, #UML_ARM64_CPU_HOST_FPSR]
+	msr	fpsr, x10
+	b	Lv2_mem_slow_restore_ints
+
+/* x28 = the MemSite, the guest's integer state live. Streaming state has
+ * already been spilled by the bridge, which left streaming mode. */
 Lv2_mem_terminal:
 	str	x28, [sp, #UML_V2_SLOT_SITE]
 	ldr	x26, [x28, #UML_V2_SITE_PC]
@@ -377,6 +435,12 @@ Lv2_mem_terminal:
 	mov	x1, x25
 	ldr	x16, [x3, #UML_V2_CTX_TERMINAL]
 	blr	x16
+	ldr	x9, [sp, #UML_V2_SLOT_FLAGS]
+	tbz	x9, #UML_V2_STREAMING_BIT, 1f
+	ldr	x15, [sp, #UML_V2_SLOT_CPU]
+	ldr	x10, [x15, #UML_ARM64_CPU_HOST_FPSR]
+	msr	fpsr, x10
+1:
 	/* retired = the instructions before the site's, and the helper's own. */
 	ldr	x1, [sp, #UML_V2_SLOT_B0]
 	sub	x1, x1, x24

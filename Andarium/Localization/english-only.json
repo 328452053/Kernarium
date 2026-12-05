@@ -22,6 +22,13 @@
     { "catalog": "AndariumCore", "key": "UDP %@ → %@", "reason": "A forward's rule line: the protocol name and two port numbers, which every language keeps." },
     { "catalog": "AndariumCore", "key": "TCP+UDP %@ → %@", "reason": "A forward's rule line: the protocol names and two port numbers, which every language keeps." }
   ],
+  "required": [
+    { "catalog": "Localizable", "key": "Root", "term": "Root", "reason": "The label of the section, which every language keeps as Android's own words for it do." },
+    { "catalog": "Localizable", "key": "Starting with root didn’t finish. Turn it on again under Root.", "term": "Root", "reason": "The message points to the section by its label." },
+    { "catalog": "Localizable", "key": "%lld dpi", "term": "dpi", "reason": "The unit of a pixel density, kept by every language as Android writes it." },
+    { "term": "Increased Memory Limit", "reason": "Apple's name of the capability, which every language keeps verbatim wherever a text names it." },
+    { "term": "Extended Virtual Addressing", "reason": "Apple's name of the capability, which every language keeps verbatim wherever a text names it." }
+  ],
   "english": [
     { "text": "JIT", "file": "Andarium/Andarium/Shared/HomeSections.swift", "reason": "A section only development builds have." },
     { "text": "Input probe", "file": "Andarium/Andarium/Shared/Settings.swift", "reason": "The field UI tests type into." },

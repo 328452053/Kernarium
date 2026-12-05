@@ -276,7 +276,7 @@ if [ "$WITH_FEXCORE" -eq 1 ]; then
 			"$LICENSES/$source_name/"
 	done
 
-	printf '%s\n' "building FEXCore FEX-2610 with fmt, xxHash and unordered_dense for $PLATFORM"
+	printf '%s\n' "building FEXCore FEX-2611.1 with fmt, xxHash and unordered_dense for $PLATFORM"
 	# Only FEXCore and those libraries are built: the shared library,
 	# frontends and install rules stay out of the prefix. FEXCore takes the
 	# default directories of its thunks from CMAKE_INSTALL_PREFIX, which
@@ -287,7 +287,7 @@ if [ "$WITH_FEXCORE" -eq 1 ]; then
 		"$ROOT_DIR/dependencies/manifest.tsv")
 	cmake_setup "$FEX_SOURCE" "$BUILDS/fex" "$NO_HOST_PREFIX" \
 		-DFEXCORE_EMBEDDED=ON \
-		-DOVERRIDE_VERSION=FEX-2610 \
+		-DOVERRIDE_VERSION=FEX-2611.1 \
 		-DOVERRIDE_HASH="$FEX_COMMIT" \
 		-DPython_EXECUTABLE="$PYTHON" \
 		-DTUNE_CPU=none -DTUNE_ARCH=generic \

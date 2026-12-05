@@ -68,7 +68,7 @@ index 0127950d88c6a085498e8bb0bc9e2433c34b3afe..7993c8ed2220c9b66c144a8bfadfd222
  
      /* icmp states */
 diff --git a/src/socket.c b/src/socket.c
-index 4b67f758368ac1817521daa7bdae64787afe5b44..5633f86688c35d2d4a051c07e91f723db02bb47f 100644
+index 75dfaca296521ad358d5d8c9866e8ca0f139af5d..6e535200ccb721dbc3bd35b5b5503176baf70ef1 100644
 --- a/src/socket.c
 +++ b/src/socket.c
 @@ -109,6 +109,9 @@ void sofree(struct socket *so)
@@ -81,7 +81,7 @@ index 4b67f758368ac1817521daa7bdae64787afe5b44..5633f86688c35d2d4a051c07e91f723d
  
      if (so->so_next && so->so_prev)
          slirp_remque(so); /* crashes if so is not in a queue */
-@@ -782,7 +785,15 @@ void sorecvfrom(struct socket *so)
+@@ -784,7 +787,15 @@ void sorecvfrom(struct socket *so)
               * make it look like that's where it came from
               */
              saddr = addr;

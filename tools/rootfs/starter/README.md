@@ -5,7 +5,7 @@ guest boot base archives. Default products:
 
 - `uml-boot-base-aarch64.cpio.gz` and `uml-boot-base-x86_64.cpio.gz`: static
   BusyBox/e2fsprogs bases ([boot ramdisk contract](../boot-ramdisk/README.md));
-- `alpine-3.24.2-minimal.img` (Alpine OpenRC) and `debian-13-minimal.img`
+- `alpine-3.24.4-minimal.img` (Alpine OpenRC) and `debian-13-minimal.img`
   (Debian systemd), each with an auto-logged-in root shell on `hvc0`;
 - `debian-13-plasma-wayland.img`: Plasma on Wayland (`debian`, passwordless
   sudo), Chromium, FFmpeg, PipeWire, and the
@@ -25,20 +25,28 @@ tool enlarged the partition.
 
 ## Building
 
-Run natively on arm64 Linux with `sudo`, Buildroot prerequisites, `debootstrap`,
-`e2fsprogs`, GPT fdisk, and `qemu-user` for armhf (no fakeroot path; containers
-must allow device-node creation and `proc`/`sysfs` mounts):
+Run natively on arm64 Linux with the Buildroot prerequisites. Disk products
+require `sudo`, `debootstrap`, `e2fsprogs`, GPT fdisk, and `qemu-user` for
+armhf. Containers building disks must allow device-node creation and
+`proc`/`sysfs` mounts.
 
 ```sh
 tools/rootfs/starter/build-all.sh \
   --work /path/to/work --output /path/to/release
 ```
 
-`--product NAME` (repeatable) builds selected products; `build-all.sh` pins
-inputs, runs the 4 KiB ELF audit (`audit-elf.py`), and writes
-`release-manifest.json` and package inventories outside the source tree. For
-armhf, only `debootstrap`'s second stage runs ARM code, offline under
-`armhf-run.sh` (`qemu-user` without host `binfmt_misc`).
+`--product NAME` (repeatable) builds selected products. A selection containing
+only boot bases runs unprivileged. Buildroot cross-compiles the x86-64 base
+on the same arm64 host. Each Buildroot release uses its own build outputs
+and the maintained Linux 6.18 header series. The boot-base build checks ELF
+alignment and required archive members. Run the
+[boot base verifier](../boot-ramdisk/README.md#accepting-a-base) before
+accepting an archive.
+
+`build-all.sh` pins inputs and writes `release-manifest.json` and package
+inventories outside the source tree. The armhf disk runs the 4 KiB ELF
+audit (`audit-elf.py`). Only `debootstrap`'s second stage runs ARM code,
+offline under `armhf-run.sh` (`qemu-user` without host `binfmt_misc`).
 
 `grow-image.py` transactionally enlarges a copy and its GPT partition (ext4
 grows on next boot). Boot a disk with

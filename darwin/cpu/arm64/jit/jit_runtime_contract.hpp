@@ -105,12 +105,6 @@ static_assert(!aarch32::key_is_aarch32(
     translation_key(0x4000'1000U, translation_mode_tracked)));
 
 [[nodiscard]] constexpr bool
-floating_or_vector_primary_class(std::uint32_t instruction) noexcept {
-  const auto op0 = (instruction >> 25U) & 15U;
-  return op0 == 7U || op0 == 15U;
-}
-
-[[nodiscard]] constexpr bool
 obvious_translated_block_terminator(std::uint32_t instruction) noexcept {
   return (instruction & 0x7c00'0000U) == 0x1400'0000U ||
          (instruction & 0xff00'0000U) == 0x5400'0000U ||
@@ -120,12 +114,6 @@ obvious_translated_block_terminator(std::uint32_t instruction) noexcept {
          (instruction & 0xff00'0000U) == 0xd400'0000U;
 }
 
-static_assert(floating_or_vector_primary_class(0x6f40'0000U));
-static_assert(floating_or_vector_primary_class(0x4f00'1000U));
-static_assert(!floating_or_vector_primary_class(0x8b02'0020U));
-static_assert(!floating_or_vector_primary_class(0xf940'0000U));
-static_assert(!floating_or_vector_primary_class(0x5400'0000U));
-static_assert(!floating_or_vector_primary_class(0xd400'0001U));
 static_assert(obvious_translated_block_terminator(0x1400'0000U));
 static_assert(obvious_translated_block_terminator(0x9400'0000U));
 static_assert(obvious_translated_block_terminator(0x5400'0000U));

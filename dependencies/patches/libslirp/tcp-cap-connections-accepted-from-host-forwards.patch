@@ -26,7 +26,7 @@ index 63330314ef9a7a6d99946e349cadddce012adb3f..0127950d88c6a085498e8bb0bc9e2433
      struct socket *tcp_last_so;
      tcp_seq tcp_iss; /* tcp initial send seq # */
 diff --git a/src/socket.c b/src/socket.c
-index 662eb0a298423bef58fa06a92cb8a6853efc8fcd..4b67f758368ac1817521daa7bdae64787afe5b44 100644
+index f8c35476d9d9b53e7bf52b9194efc5d954c15ded..75dfaca296521ad358d5d8c9866e8ca0f139af5d 100644
 --- a/src/socket.c
 +++ b/src/socket.c
 @@ -77,6 +77,14 @@ static void soqfree(const struct socket *so, struct slirp_quehead *qh)
@@ -75,10 +75,10 @@ index 2ebf54fe1711d2ddebee27f22d61b16ebde2d474..f85a9bec0cf45b7669ede19333f1e379
  void sofree(struct socket *);
  /* Receive the available data from the Internet socket and queue it on the sb */
 diff --git a/src/tcp_input.c b/src/tcp_input.c
-index 898ea8fe1407bc391dfe1eaf177d180502257401..2144d7ca76a0436081f28e78502362c392275f2f 100644
+index d40fb1c1ece02bf893c3e650ca9be65d1b0fdaa8..b62e05cddab6e1de648f9b2c44772ca2ffc4b432 100644
 --- a/src/tcp_input.c
 +++ b/src/tcp_input.c
-@@ -1198,6 +1198,7 @@ findso:
+@@ -1200,6 +1200,7 @@ findso:
          case TCPS_CLOSING:
              if (ourfinisacked) {
                  tp->t_state = TCPS_TIME_WAIT;
@@ -86,7 +86,7 @@ index 898ea8fe1407bc391dfe1eaf177d180502257401..2144d7ca76a0436081f28e78502362c3
                  tcp_canceltimers(tp);
                  tp->t_timer[TCPT_2MSL] = 2 * TCPTV_MSL;
              }
-@@ -1381,6 +1382,7 @@ dodata:
+@@ -1386,6 +1387,7 @@ dodata:
           */
          case TCPS_FIN_WAIT_2:
              tp->t_state = TCPS_TIME_WAIT;
@@ -95,7 +95,7 @@ index 898ea8fe1407bc391dfe1eaf177d180502257401..2144d7ca76a0436081f28e78502362c3
              tp->t_timer[TCPT_2MSL] = 2 * TCPTV_MSL;
              break;
 diff --git a/src/tcp_subr.c b/src/tcp_subr.c
-index e9fa74092fe77d86e7b8f13459c01502723d378b..e0fd870f6e0e19255805d8d054899eb5364c747f 100644
+index b3d7cce60bebfca242bb7e95e2e69bb18126d4ca..14a737cf07d8584109f5483c64efdf098da26fca 100644
 --- a/src/tcp_subr.c
 +++ b/src/tcp_subr.c
 @@ -458,6 +458,7 @@ void tcp_connect(struct socket *inso)
@@ -145,10 +145,10 @@ index e9fa74092fe77d86e7b8f13459c01502723d378b..e0fd870f6e0e19255805d8d054899eb5
      }
  
      /*
-@@ -527,6 +514,10 @@ void tcp_connect(struct socket *inso)
-         tcp_close(sototcpcb(so)); /* This will sofree() as well */
-         return;
+@@ -541,6 +528,10 @@ void tcp_connect(struct socket *inso)
+         /* We can now replace the socket in so */
      }
+ 
 +    if (hostfwd) {
 +        so->counted_hostfwd_tcp = true;
 +        slirp->hostfwd_tcp_connections++;

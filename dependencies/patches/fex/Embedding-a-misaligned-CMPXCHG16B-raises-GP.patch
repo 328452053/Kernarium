@@ -12,10 +12,10 @@ gets the fault through EmbedderRequireAlignment.
  1 file changed, 6 insertions(+)
 
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-index d08371117aa8ee33ea1277c0094d64231a8598c2..b8437997fd7993649bd371ac178d48ab108525d7 100644
+index eef6c95252459d1ee3d01c5321642dcbfd2be0e0..513105106783e6caf30fb8daa4d8070ac0e950d0 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-@@ -4272,6 +4272,12 @@ void OpDispatchBuilder::CMPXCHGPairOp(OpcodeArgs) {
+@@ -4370,6 +4370,12 @@ void OpDispatchBuilder::CMPXCHGPairOp(OpcodeArgs) {
  
    HandledLock = (Op->Flags & FEXCore::X86Tables::DecodeFlags::FLAG_LOCK) != 0;
  
