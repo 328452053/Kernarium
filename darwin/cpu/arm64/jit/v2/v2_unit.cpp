@@ -310,6 +310,30 @@ void UnitBuilder::exit_indirect(ExitKind kind, std::uint32_t index,
 		exhaust();
 }
 
+void UnitBuilder::mops_exit(std::uint32_t instruction, std::uint32_t index) noexcept
+{
+	const auto first = static_cast<std::uint16_t>(here());
+	emit(encode::movz(scratch2, 0, 0));
+	emit(encode::movk(scratch2, 0, 1));
+	const auto branch = static_cast<std::uint16_t>(here());
+	emit(encode::branch);
+	if (!fixups_.add({.word = branch, .kind = FixupKind::branch26,
+			  .external = true, .target = thunk_mops_offset()}))
+		exhaust();
+	const auto patch = static_cast<std::uint16_t>(here());
+	emit(encode::nop);
+	const auto cold = static_cast<std::uint16_t>(here());
+	emit(encode::branch);
+	if (!fixups_.add({.word = cold, .kind = FixupKind::branch26,
+			  .external = true, .target = thunk_link_offset()}))
+		exhaust();
+	const SiteRecord site{
+		.stub_word = first, .resume_word = patch, .instruction = instruction,
+		.index = static_cast<std::uint8_t>(index), .helper = Helper::mops_resumable,
+	};
+	add_site(no_word, no_word, site);
+}
+
 void UnitBuilder::add_site(std::uint16_t first, std::uint16_t second,
 			   const SiteRecord &site, std::uint16_t third) noexcept
 {
@@ -494,6 +518,10 @@ void UnitBuilder::finish(bool streaming) noexcept
 	 * that the thunk finds its record, and leaves for the thunk. */
 	for (std::size_t index = 0; index < pending_count_ && !failed_; ++index) {
 		auto site = pending_[index].site;
+		if (site.helper == Helper::mops_resumable) {
+			sites_[site_count_++] = site;
+			continue;
+		}
 		site.stub_word = static_cast<std::uint16_t>(count_);
 		for (const auto branch : {pending_[index].first,
 					  pending_[index].second,

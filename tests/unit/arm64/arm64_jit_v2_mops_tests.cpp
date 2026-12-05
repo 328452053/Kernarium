@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
  * The FEAT_MOPS words v2 lowers: a prologue or an epilogue ends its unit in
- * the terminal exit of the legacy backend's helper, a prologue with the main
- * stage and epilogue of its operation after it is one call of that helper, and
- * the main stage is no code. The same guest programs run by an executor with
+ * the terminal exit, a fused triple can resume at its outgoing link, and the
+ * main stage is no code. The same guest programs run by an executor with
  * the v2 backend and by one with the legacy backend must leave the same
  * registers, flags, memory, event, retired count and fault report; the rows
  * also state the unit shapes, which words v2 lowers, and that the three words
@@ -16,8 +15,10 @@
 #include "cpu/arm64/jit/v2/v2_compiler.hpp"
 #include "cpu/arm64/jit/v2/v2_mops.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdio>
+#include <random>
 #include <span>
 #include <vector>
 
@@ -100,6 +101,60 @@ void a_sequence_is_one_helper_call_and_matches_the_legacy_backend()
 	}
 }
 
+/* Compare every register and both data pages on cold and warm entry.
+ * In particular guest x26-x28 occupy frame slots while the bridge uses
+ * the native registers of the same numbers. */
+void warmed_transfers_keep_every_register()
+{
+	std::mt19937 random{0x4d4f5053U};
+	for (unsigned row = 0; row < 60; ++row) {
+		const auto family = families[row % families.size()];
+		std::array<unsigned, 31> registers{};
+		for (unsigned i = 0; i < registers.size(); ++i)
+			registers[i] = i;
+		std::shuffle(registers.begin(), registers.end(), random);
+		if (row == 0)
+			registers = {18, 30, 19};
+		if (row == 1 || row == 2)
+			registers = {26, 27, 28};
+		const auto d = registers[0];
+		const auto n = registers[1];
+		const auto source = registers[2];
+		const bool set = family == Family::set;
+		const bool cold = (row & 4U) != 0;
+		const bool cross = (row & 8U) != 0;
+		const bool fault = (row & 16U) != 0;
+		const auto size = 8U + random() % (row & 32U ? 1000U : 56U);
+		const auto from = data_base + 0x140U + random() % 8U;
+		const auto geometry = row / 3U % 3U;
+		auto to = geometry == 0 ? from - 3 : geometry == 1 ? from + 5 :
+			data_base + page + 0x130U + random() % 8U;
+		if (cross)
+			to = data_base + (fault ? 2U : 1U) * page - 2U;
+		auto initial = initial_state();
+		initial.registers[d] = to;
+		initial.registers[n] = size;
+		initial.registers[source] = set ? 0x123456789abcde7fULL : from;
+		std::vector<std::uint32_t> words;
+		if (!cold && !set)
+			words.push_back(0xf940'001fU | (source << 5));
+		if (!cold)
+			words.push_back(0x3900'001fU | (d << 5)); // STRB WZR
+		append_sequence(words, family, d, source, n);
+		words.push_back(svc);
+		const auto result = twice(words, initial, false);
+		const auto event = cross && fault ? Event::memory_fault : Event::system_call;
+		for (const auto *run : {&result.v2_cold, &result.v2_warm}) {
+			const bool admitted = !cross && (!cold || run == &result.v2_warm);
+			require(run->event == event);
+			require(run->v2_counts.mops_resumed == (admitted ? 1U : 0U));
+			require(run->v2_counts.terminals == (admitted ? 0U : 1U));
+			if (set)
+				require(run->cpu.registers[source] == initial.registers[source]);
+		}
+	}
+}
+
 /* The data pages as an operation of `family` leaves them when `done` bytes of
  * its transfer have been made: the fill value, or the source's bytes, in the
  * bytes from the destination on. */
@@ -116,6 +171,57 @@ void a_sequence_is_one_helper_call_and_matches_the_legacy_backend()
 			family == Family::set ? std::byte{0xa5}
 					      : from[source - data_base + offset];
 	return bytes;
+}
+
+void a_page_aligned_warm_copy_resumes()
+{
+	constexpr auto source = data_base;
+	constexpr auto destination = data_base + page;
+	const auto family = Family::copy_forward;
+	std::vector<std::uint32_t> words{0x3940'003fU, 0x3900'001fU}; // warm x1 and x0
+	append_sequence(words, family);
+	words.push_back(svc);
+	const auto result = both(words, operation(family, destination, source, page),
+		[](Machine &machine) {
+			std::array<std::byte, page> different;
+			different.fill(std::byte{0xa5});
+			machine.put_data(page, different);
+		});
+	require(result.v2.event == Event::system_call && result.v2.executed == 6);
+	require(result.v2.v2_counts.mops_resumed == 1 &&
+		result.v2.v2_counts.terminals == 0);
+	require(result.v2.data == after_transfer(family, data_pages, destination, source, page));
+}
+
+void a_copy_crossing_by_one_byte_declines()
+{
+	constexpr auto source = data_base + 32;
+	const auto family = Family::copy_forward;
+	std::vector<std::uint32_t> words{0x3940'003fU, 0x3900'001fU}; // warm x1 and x0
+	append_sequence(words, family);
+	words.push_back(svc);
+	for (const auto offset : {4088U, 4089U}) {
+		const auto destination = data_base + page + offset;
+		const auto result = both(words, operation(family, destination, source, 8),
+					 [](Machine &) {}, 3);
+		const bool fits = offset == 4088;
+		require(result.v2.event == Event::system_call && result.v2.executed == 6);
+		require(result.v2.v2_counts.mops_resumed == (fits ? 1U : 0U) &&
+			result.v2.v2_counts.terminals == (fits ? 0U : 1U));
+		require(result.v2.data == after_transfer(family, 3, destination, source, 8));
+	}
+}
+
+void a_zero_count_resumes_without_probing()
+{
+	const auto family = Family::copy_forward;
+	std::vector<std::uint32_t> words;
+	append_sequence(words, family);
+	words.push_back(svc);
+	const auto result = both(words, operation(family, unmapped, unmapped + page, 0));
+	require(result.v2.event == Event::system_call && result.v2.executed == 4);
+	require(result.v2.v2_counts.mops_resumed == 1 &&
+		result.v2.v2_counts.terminals == 0);
 }
 
 /* A fault in the epilogue leaves the prologue and the main stage retired, the
@@ -153,7 +259,9 @@ void a_fault_in_the_epilogue_restarts_at_the_epilogue()
 		/* The restart, with a third page the second run can write, and the
 		 * bytes of the first run in the pages it had. */
 		auto again = fault.v2.cpu;
-		const auto kept = fault.v2.data;
+		auto kept = fault.v2.data;
+		const auto taken_byte = destination + done - 1U - data_base;
+		kept[taken_byte] ^= std::byte{0xff};
 		const auto restart = both(words, again, [&](Machine &machine) {
 			machine.put_data(0, kept);
 		}, 3);
@@ -161,8 +269,90 @@ void a_fault_in_the_epilogue_restarts_at_the_epilogue()
 		require(restart.v2.executed == 2);
 		require(restart.v2.cpu.registers[2] == 0);
 		require(restart.v2.cpu.registers[0] == destination + total);
-		require(restart.v2.data == after_transfer(family, 3, destination, source, total));
+		auto expected = after_transfer(family, 3, destination, source, total);
+		expected[taken_byte] = kept[taken_byte];
+		require(restart.v2.data == expected);
 	}
+}
+
+/* Keep a compiled triple across a permission change, then use the same
+ * executor in another address space with different source bytes. */
+void mops_rechecks_permissions_and_address_space()
+{
+	constexpr auto source = data_base + 0x100;
+	constexpr auto destination = data_base + page;
+	const std::vector<std::uint32_t> words{
+		0xf940'003fU, // ldr xzr, [x1]
+		0x3900'001fU, // strb wzr, [x0]
+		svc,
+		stage_word(Family::copy_general, 0),
+		stage_word(Family::copy_general, 1),
+		stage_word(Family::copy_general, 2),
+		svc,
+	};
+	Machine first{next_generation++, words};
+	Machine second{next_generation++, words};
+	auto executor = make_executor(JitBackend::v2);
+	const auto initial = operation(Family::copy_general, destination, source, 16);
+	auto cpu = initial;
+	require(run(executor, first, cpu).event == Event::system_call);
+	const auto prologue_pc = code_base + 12;
+	cpu = initial;
+	cpu.pc = prologue_pc;
+	const auto good = run(executor, first, cpu);
+	require(good.event == Event::system_call && good.v2_counts.mops_resumed == 1);
+
+	require(darwin_uml_static_vm_activate(first.generation()) == 0);
+	require(darwin_uml_static_vm_protect(
+		reinterpret_cast<void *>(destination), page, PROT_READ) == 0);
+	cpu = initial;
+	cpu.pc = prologue_pc;
+	const auto fault = run(executor, first, cpu);
+	require(fault.event == Event::memory_fault && fault.executed == 2);
+	require(fault.cpu.pc == prologue_pc + 8);
+	require(fault.fault_address == destination && fault.fault_access == Access::write);
+	require(fault.v2_counts.mops_resumed == 0 && fault.v2_counts.terminals == 1);
+	require(fault.data == good.data);
+
+	second.put_data64(source - data_base, 0x1234'5678'9abc'def0ULL);
+	cpu = initial;
+	cpu.pc = prologue_pc;
+	const auto switched = run(executor, second, cpu);
+	require(switched.event == Event::system_call && switched.v2_counts.mops_resumed == 0);
+	require(switched.v2_counts.terminals == 1);
+	require(std::equal(switched.data.begin() + (source - data_base),
+			   switched.data.begin() + (source - data_base) + 16,
+			   switched.data.begin() + (destination - data_base)));
+}
+
+void a_resumed_triple_uses_trained_direct_and_indirect_links()
+{
+	std::vector<std::uint32_t> words;
+	append_sequence(words, Family::copy_general);
+	words.push_back(0xd65f'0060U); // RET x3
+	words.push_back(svc);
+	auto initial = operation(Family::copy_general, unmapped, unmapped, 0);
+	initial.registers[3] = code_base + 16;
+	const auto pair = twice(words, initial);
+	for (const auto *run : {&pair.v2_cold, &pair.v2_warm}) {
+		require(run->event == Event::system_call && run->executed == words.size());
+		require(run->v2_counts.mops_resumed == 1 && run->v2_counts.terminals == 0);
+	}
+	require(pair.v2_cold.v2_counts.links >= 1 && pair.v2_cold.v2_counts.indirect_trains >= 1);
+	require(pair.v2_warm.v2_counts.dispatches == 1 && pair.v2_warm.v2_counts.indirect_misses == 0);
+}
+
+void a_builder_relower_retires_the_prefix_and_the_mops_triple()
+{
+	std::vector<std::uint32_t> words(48, 0x9100'0508U); // add x8, x8, #1
+	append_sequence(words, Family::set);
+	words.push_back(svc);
+	const auto initial = operation(Family::set, data_base, unmapped, 0);
+	const auto pair = both(words, initial, [](Machine &) {}, data_pages, 0, 20, true,
+			       {.v2_builder_words = 32});
+	require(pair.v2.event == Event::system_call && pair.v2.executed == words.size());
+	require(pair.v2.v2_counts.prefix_relowers > 0U);
+	require(pair.v2.v2_counts.mops_resumed == 1 && pair.v2.v2_counts.terminals == 0);
 }
 
 /* A stage entered on its own: the main stage is no code, the epilogue is the
@@ -276,6 +466,8 @@ void a_unit_with_a_store_and_a_sequence_is_tracked_while_a_reservation_is_held()
 	require(tracked.v2.v2_counts.units == 2 &&
 		tracked.v2.v2_counts.tracked_units == 1 &&
 		tracked.v2.v2_counts.tracked == 0);
+	require(tracked.v2.v2_counts.mops_resumed == 0 &&
+		tracked.v2.v2_counts.terminals == 1);
 	const auto direct = both(words, cpu, [](Machine &) {}, data_pages, 0, 1);
 	require(direct.v2.v2_counts.tracked_units == 0 && direct.v2.v2_counts.dispatches == 1);
 	require(direct.v2.data == tracked.v2.data);
@@ -546,7 +738,14 @@ int main(int argc, char **argv)
 	require(jit_available() == 1);
 	std::signal(SIGABRT, &report_row);
 	ROW(a_sequence_is_one_helper_call_and_matches_the_legacy_backend);
+	ROW(warmed_transfers_keep_every_register);
+	ROW(a_page_aligned_warm_copy_resumes);
+	ROW(a_copy_crossing_by_one_byte_declines);
+	ROW(a_zero_count_resumes_without_probing);
 	ROW(a_fault_in_the_epilogue_restarts_at_the_epilogue);
+	ROW(mops_rechecks_permissions_and_address_space);
+	ROW(a_resumed_triple_uses_trained_direct_and_indirect_links);
+	ROW(a_builder_relower_retires_the_prefix_and_the_mops_triple);
 	ROW(a_stage_entered_alone_is_the_legacy_backends);
 	ROW(a_prologue_without_its_sequence_is_a_unit_of_its_own);
 	ROW(the_main_stage_is_no_code_in_its_unit);

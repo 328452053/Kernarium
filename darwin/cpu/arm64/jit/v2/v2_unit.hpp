@@ -422,7 +422,7 @@ public:
 		vectors_ = true;
 		fp_environment_ = true;
 	}
-	/* The cold stubs finish() emitted, in the order of their words. */
+	/* The numbered sites, including the inline site of a fused triple. */
 	[[nodiscard]] std::span<const SiteRecord> sites() const noexcept
 	{
 		return {sites_.data(), site_count_};
@@ -476,6 +476,9 @@ public:
 	 * so the table is neither read nor trained. */
 	void exit_indirect(ExitKind kind, std::uint32_t index,
 			   unsigned host) noexcept;
+
+	/* The inline numbered entry and patchable exit of a linked triple. */
+	void mops_exit(std::uint32_t instruction, std::uint32_t index) noexcept;
 
 	/* Records the cold stub of a memory access: the conditional branches at
 	 * words `first`, `second` and `third` (each but the first is no_word

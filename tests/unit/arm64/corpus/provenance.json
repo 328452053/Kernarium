@@ -91,18 +91,18 @@
     "sha256": "fa7cca111090f7ef6468998bae9c67109592af5d065496e24e90d401dfc862b1",
     "taken_cases": 970
   },
-  "cases": 160159,
+  "cases": 160184,
   "cases_by_event": {
     "breakpoint": 81,
     "floating-point-trap": 85,
-    "illegal-instruction": 31050,
+    "illegal-instruction": 31051,
     "instruction-budget": 145,
-    "memory-fault": 8646,
+    "memory-fault": 8651,
     "pc-alignment": 15,
-    "system-call": 120137
+    "system-call": 120156
   },
   "cases_by_profile": {
-    "4k": 160159
+    "4k": 160184
   },
   "control_target": {
     "alignment_cases": 15,
@@ -209,7 +209,7 @@
       "sha256": "2f0ee5e8a6132c6c57aa909c5aede8bf304a4ee6e56cb3865cded1663b31025a"
     },
     "decided_cases": 22510,
-    "illegal_cases": 31050,
+    "illegal_cases": 31051,
     "script": "tools/arm64-tests/invalid-encoding-corpus.py",
     "sha256": "97de0ee0af7ccf96143e32a5144b593fd20073a0151f54757672113b3b223d1a",
     "tables": [
@@ -239,18 +239,18 @@
     "script": "tools/arm64-tests/lse2-alignment-corpus.py",
     "sha256": "6e18fe890e0c5a36b06fe731f7db78d53e6ae114cdb011bee87ce9e0228bc631"
   },
-  "memory_blobs": 1116,
+  "memory_blobs": 1117,
   "ordered_inline": {
     "cases": 79,
     "fault_cases": 32,
     "script": "tools/arm64-tests/ordered-inline-corpus.py",
     "sha256": "482e1acd1c35cbe9f519144abb59fc96237883cc6d1095aaef1d6f71e9a73e5d"
   },
-  "pack_bytes": 11874371,
-  "pack_sha256": "cf4bb4b65dca83cb8822e0065b12f0243b8d5e1ca6a2bcd93d367a1c06665f8f",
+  "pack_bytes": 11875547,
+  "pack_sha256": "e6630ca5140d58ff2a27f0b2597f0b7567219dd7a166e22d7a4118acb7444f46",
   "producer_commit": "121d0e3191264927d6d480915d86db74cc8f1eed",
-  "programs": 129733,
-  "records": 944,
+  "programs": 129758,
+  "records": 945,
   "retired_16k": {
     "carried_cases": 603,
     "dropped_cases": 27562,
@@ -384,7 +384,7 @@
     }
   },
   "state_minimization": {
-    "full": 40641,
+    "full": 40666,
     "narrow": 119518
   },
   "tbi_memory": {
