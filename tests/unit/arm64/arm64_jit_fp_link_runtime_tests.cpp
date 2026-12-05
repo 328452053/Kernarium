@@ -563,7 +563,7 @@ void trap_mode_runs_a_deferred_atomic() {
   executor.end_execution();
 }
 
-void ordered_loads_stay_native() {
+void ordered_loads_stay_native(uml::cpu::JitBackend backend) {
   /* LDAR and LDAPR run as host load-acquires inside the block: the block
    * retires whole in one dispatch with the native FP environment still
    * active, and a load from an unmapped page faults precisely. */
@@ -583,9 +583,11 @@ void ordered_loads_stay_native() {
   backing.put32(20, system_call);
   backing.put64(page, value);
   JitMapping mapping{generation, base, backing, 2};
-  JitExecutor executor{legacy_jit_backend()};
+  JitExecutor executor{uml::cpu::EngineConfiguration{.jit_backend = backend}};
   StaticGuestMemory memory;
   arm64::CpuState cpu{};
+  constexpr std::uint32_t guest_fpcr = 1U << 24U;
+  cpu.fpcr = guest_fpcr;
   set_vector_lanes(cpu.vectors[1], 0x3f80'0000U);
   set_vector_lanes(cpu.vectors[2], 0);
   cpu.registers[4] = base + page;
@@ -602,7 +604,10 @@ void ordered_loads_stay_native() {
   require(cpu.gadget_fp_active);
   executor.end_execution();
   require(!cpu.gadget_fp_active);
-  require(native_fpcr() == host_fpcr && native_fpsr() == host_fpsr);
+  require(cpu.fpcr == guest_fpcr && (cpu.fpsr & 2U) != 0U,
+          "ordered access lost the guest divide-by-zero status");
+  require(native_fpcr() == host_fpcr && native_fpsr() == host_fpsr,
+          "ordered access leaked the guest FP environment");
 
   cpu.pc = base + 4;
   cpu.registers[4] = base + 2U * page;
@@ -630,6 +635,7 @@ int main() {
   linked_successor_observes_dirty_constrained_binding();
   linked_vector_fault_is_precise_for_page_size();
   trap_mode_runs_a_deferred_atomic();
-  ordered_loads_stay_native();
+  ordered_loads_stay_native(uml::cpu::JitBackend::v2);
+  ordered_loads_stay_native(uml::cpu::JitBackend::legacy);
   return 0;
 }
