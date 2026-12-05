@@ -836,6 +836,7 @@ final class LiveRuntime: RuntimeDriver {
         if let shown, model.jitQuestion === shown { model.jitQuestion = nil }
         releaseStartClockForJitQuestion()
         guard let words = result.startRecordWords else { return nil }
+        if launchGeneration == generation { model.releaseRootChoicesAfterJitDecision() }
         // A start that goes on ends Home's call to StikDebug and the words of
         // its timeout; the decision above has read them.
         model.jitCoordinator.endStikDebugWait()
@@ -1408,6 +1409,9 @@ final class LiveRuntime: RuntimeDriver {
     var rootRelease: RootRelease?
 
     var rootApkURL: URL? { rootRelease?.apkURL(in: storage.releaseDirectory) }
+
+    /// The start's decision on the JIT comes before anything else of the preparation (`decideJit`).
+    var releasesRootChoicesAtJitDecision: Bool { true }
 
     var guestShell: (any GuestShell)? { AdbGuestShell(operations: operations) }
 

@@ -387,8 +387,10 @@ show the end screen and require reopening the app.
   startup/app launches than gadgets
   ([cold code](../darwin/cpu/arm64/jit/README.md#cold-code)). A start by a
   person who turned JIT on that cannot use it asks on the boot screen
-  whether to start without JIT (`JitQuestionPanel.swift`), and Start is
-  greyed on Home while Home's call to StikDebug waits. A process whose
+  whether to start without JIT (`JitQuestionPanel.swift`); the saved root
+  choices stay as the start's action found them until the start goes on, so a
+  Stop, or a process that ends there, leaves the card that action answered.
+  Start is greyed on Home while Home's call to StikDebug waits. A process whose
   executable is outside its main bundle runs inside a host application
   (`HostedRun`): the "Turn on JIT" call is offered without the `canOpenURL`
   check and names the host's bundle identifier. AOT

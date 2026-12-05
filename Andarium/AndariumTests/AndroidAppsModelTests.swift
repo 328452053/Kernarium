@@ -553,6 +553,55 @@ final class AndroidAppsModelTests {
         rig.stop()
     }
 
+    /// Home's call to StikDebug waits for real (its poll is held by the test).
+    private func waitingForStikDebug(_ rig: Rig) throws -> HeldWaits {
+        let polls = HeldWaits()
+        rig.model.jitAvailable = true
+        rig.model.stikDebug = StikDebugLink(
+            canOpen: { true }, open: { _ in true }, bundleIdentifier: { "com.example.app" }, processIdentifier: { 4242 })
+        rig.model.jitWaitClock = { 0 }
+        rig.model.jitWaitSleep = { await polls.wait($0) }
+        rig.model.refreshJit()
+        rig.model.turnOnJit()
+        try #require(rig.model.jitStatus.state == .waiting)
+        return polls
+    }
+
+    /// The wait ends with nothing said when the JIT stops being offered: the
+    /// request it held is dropped as at every other end, so that Start is
+    /// not free while a card still says "Opens once JIT is ready."
+    @Test func aWaitThatEndsQuietlyBecauseJitIsNoLongerOfferedDropsTheRequestAndStartsNothing() async throws {
+        let rig = try rig(phase: .home, plan: .normal)
+        let polls = try waitingForStikDebug(rig)
+        rig.model.requestAndroidApp(comet.component)
+        try #require(isHeldForStikDebug(rig))
+        try #require(await eventually { polls.holding == 1 })
+        rig.model.jitAvailable = false
+        polls.releaseAll()
+        await rig.model.waitForStikDebugCall()
+        #expect(!rig.model.jitCoordinator.startWaitsForStikDebug)
+        #expect(rig.state.open.pending == nil, "the request outlived the wait: \(String(describing: rig.state.open.pending))")
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(rig.driver.begun.isEmpty)
+        rig.stop()
+    }
+
+    /// The same quiet end where the memory came to be prepared some other way:
+    /// the request goes on as it does when the debugger attached.
+    @Test func aWaitThatEndsQuietlyBecauseTheMemoryWasPreparedLetsTheRequestGoOn() async throws {
+        let rig = try rig(phase: .home, plan: .normal)
+        let polls = try waitingForStikDebug(rig)
+        rig.model.requestAndroidApp(comet.component)
+        try #require(isHeldForStikDebug(rig))
+        try #require(await eventually { polls.holding == 1 })
+        rig.model.jit.region = .prepared
+        polls.releaseAll()
+        await rig.model.waitForStikDebugCall()
+        #expect(await eventually { rig.driver.begun.count == 1 }, "the held request never started Android")
+        #expect(!isHeldForStikDebug(rig))
+        rig.stop()
+    }
+
     @Test func dontOpenDropsTheHeldRequestAndTheEndOfTheWaitStartsNothing() async throws {
         let rig = try rig(phase: .home, plan: .normal)
         holdingForStikDebug(rig)
