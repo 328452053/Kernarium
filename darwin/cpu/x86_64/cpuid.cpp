@@ -85,9 +85,11 @@ constexpr std::uint32_t any = UML_X86_CPUID_ANY_SUBLEAF;
 	};
 
 #ifdef UML_X86_CPUID_TEST_PROFILE
-	constexpr auto profile = cpuid_profile(UML_X86_CPUID_TEST_PROFILE);
+	constexpr std::string_view names = UML_X86_CPUID_TEST_PROFILE;
+	constexpr auto profile = cpuid_profile(names);
 	static_assert(profile.valid, "unknown, empty or repeated x86 CPUID test feature");
 #else
+	constexpr std::string_view names{};
 	constexpr CpuidProfile profile{};
 #endif
 
@@ -100,7 +102,7 @@ constexpr std::uint32_t any = UML_X86_CPUID_ANY_SUBLEAF;
 			auto &word = entry.words.*feature.word;
 			if ((word & feature.mask) != 0)
 				throw "duplicate or already advertised CPUID feature";
-			if (profile.contains(index))
+			if (names.empty() ? feature.default_enabled : profile.contains(index))
 				word |= feature.mask;
 			found = true;
 			break;

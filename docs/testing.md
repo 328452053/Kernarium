@@ -535,9 +535,9 @@ the corresponding binary boundaries for packaged runtimes and applications.
 packaged x86-64 kernel.
 
 The CPUID unit tests check both engines against an independent baseline
-snapshot. An isolated macOS unit build can select experimental CPUID bits
-with `-DUML_X86_CPUID_TEST_PROFILE=vaes,vpclmulqdq`. The profile changes x86 unit
-runners' reported bits. The installable emulator archive uses baseline
+snapshot. An isolated macOS unit build can select just the listed candidate
+bits in x86 unit runners with `-DUML_X86_CPUID_TEST_PROFILE=vaes,vpclmulqdq`.
+The installable emulator archive uses baseline
 CPUID in the same build. Product and integration configurations reject
 the option.
 
