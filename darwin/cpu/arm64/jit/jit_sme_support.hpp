@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 
+#include "cpu/arm64/detail/floating_compare.hpp"
 #include "cpu/arm64/detail/instruction_primitives.hpp"
 #include "cpu/arm64/detail/sme_decode.hpp"
 #include "cpu/arm64/sme_profile.hpp"
@@ -559,6 +560,7 @@ plan_streaming_fp_simd(std::uint32_t instruction) {
         } else if ((instruction & 0x3c00U) == 0x2000U) {
           vector_destination = false; // compare
           plan.writes_flags = true;
+          plan.word = detail::canonical_floating_compare(instruction);
         } else if ((instruction & 0x7c00U) == 0x4000U) {
           /* One source: FMOV, FABS and FNEG raise nothing. */
           plan.raises = ((instruction >> 15) & 63U) > 2U;

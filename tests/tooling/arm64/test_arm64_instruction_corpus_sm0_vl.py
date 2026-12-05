@@ -19,8 +19,7 @@ contract from the current script and encoding table:
 - the model agrees with values written out here by hand;
 - the control cases, words that stay UNDEFINED beside the spills, hold no
   family word;
-- no arm64-sme-native case holds a family word at PSTATE.SM = 0, whose
-  results are the M4's trap; and
+- native SME records hold family words only with PSTATE.SM = 1; and
 - the family words are undefined only where SME is not implemented: they
   are in the arm64-absent-sve record under without_sme, and in no other
   record that expects them undefined, so no other SVE word has moved.
@@ -246,8 +245,9 @@ def check_others(gen, records: list[dict]) -> None:
             streaming = int(case["initial"].get("svcr", "0x0"), 16) & 1
             undefined = case["event"] == "illegal-instruction"
             where = f"{item['record']}: {case['name']}"
-            if item["producer"] == "arm64-sme-native" and not streaming:
-                raise SystemExit(f"{where}: an M4 result for a word the "
+            if (item["producer"] in ("arm64-sme-native", "arm64-sme-gpr")
+                    and not streaming):
+                raise SystemExit(f"{where}: a native result for a word the "
                                  "virtual CPU executes")
             if undefined and not streaming and (
                     item["producer"] != "arm64-absent-sve" or
