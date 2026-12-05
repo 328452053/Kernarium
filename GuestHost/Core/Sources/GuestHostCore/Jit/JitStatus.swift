@@ -6,8 +6,8 @@ import Foundation
 /// the launch allow, what the process has done about the executable memory,
 /// and what is read now (a debugger attached, the guest, whether it fits the
 /// memory). The JIT turns on by itself when a compatible debugger answers;
-/// there is no switch, so the value holds nothing the person set. What the
-/// person can do is call StikDebug from Home (`call`), which only waits for a
+/// intent lasts for the running process once a serving debugger is read or
+/// preparation begins. Calling StikDebug from Home (`call`) waits for a
 /// debugger to attach.
 ///
 /// The model feeds it only through `read`, `began`, `ended` and the steps of
@@ -47,12 +47,16 @@ public struct JitStatus: Equatable, Sendable {
     /// attached and no memory is prepared or being prepared: a debugger that
     /// attaches ends it (`waited`, `began`).
     public var call = StikDebugCall.none
+    /// This automatic launch has seen a serving debugger or begun preparation.
+    public private(set) var hasJitIntent = false
     /// A debugger that serves the request is attached now. One that leaves
     /// ends the attachment the detach request was made for, so the next one
     /// is told to leave too.
     public var debuggerAttached = false {
         didSet {
-            if !debuggerAttached {
+            if debuggerAttached {
+                noteJitIntent()
+            } else {
                 detachAsked = false
                 detachRearmed = false
             }
@@ -73,6 +77,10 @@ public struct JitStatus: Equatable, Sendable {
     public init(available: Bool, policy: JitLaunchPolicy = .automatic) {
         self.available = available
         self.policy = policy
+    }
+
+    private mutating func noteJitIntent() {
+        if available, policy == .automatic { hasJitIntent = true }
     }
 
     /// What Home shows.
@@ -121,6 +129,7 @@ public struct JitStatus: Equatable, Sendable {
     public mutating func began(_ request: JitRequest) {
         switch request {
         case .prepare(let shape):
+            noteJitIntent()
             region = .preparing(shape)
             call = .none
         case .detach: detachAsked = true

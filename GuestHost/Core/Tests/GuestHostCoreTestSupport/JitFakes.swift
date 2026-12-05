@@ -11,6 +11,8 @@ public final class FakeDriver: JitDriver {
     public var answer = JitAnswer.ready
     /// The preparation does not answer until `letGo`.
     public var holds = false
+    /// Runs when a held request can be released.
+    public var didHold: (() -> Void)?
     /// A runtime that answers that no debugger is attached has none; a test
     /// may keep it attached to see what a start asks again.
     public var detaches = true
@@ -24,7 +26,12 @@ public final class FakeDriver: JitDriver {
 
     public func prepareJit(wanted: Bool, shape: JitShape) async -> JitAnswer {
         asked.append((wanted, shape))
-        if holds { await withCheckedContinuation { held = $0 } }
+        if holds {
+            await withCheckedContinuation {
+                held = $0
+                didHold?()
+            }
+        }
         if answer == .noDebugger, detaches { attached = false }
         return answer
     }

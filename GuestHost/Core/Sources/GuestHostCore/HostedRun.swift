@@ -8,7 +8,7 @@ import Foundation
 /// (`Bundle.main`) is then the hosted application's own, whose Info.plist the
 /// system never read. Everything here is a decision over paths, so that a test
 /// drives it without a host; the application reads the two paths from the
-/// system (`Live/HostedStikDebugLive.swift`).
+/// system (`GuestHost/Sources/HostedRunLive.swift`).
 public enum HostedRun {
     /// Whether the executable at `executablePath` is outside the bundle at
     /// `mainBundlePath`: the process was started from another bundle than the

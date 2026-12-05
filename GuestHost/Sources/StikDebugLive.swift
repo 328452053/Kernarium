@@ -8,7 +8,9 @@ extension StikDebugLink {
     /// `LSApplicationQueriesSchemes` (its `Config/Info.plist`).
     static var live: StikDebugLink {
         StikDebugLink(
-            canOpen: { UIApplication.shared.canOpenURL(StikDebugRequest.probe) },
+            canOpen: {
+                canOpenFromInstalledApp(hosted: HostedRun.current) { UIApplication.shared.canOpenURL($0) }
+            },
             open: { await UIApplication.shared.open($0, options: [:]) },
             bundleIdentifier: { Bundle.main.bundleIdentifier },
             processIdentifier: { getpid() })
