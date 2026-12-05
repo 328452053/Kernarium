@@ -44,15 +44,15 @@ branch_register(unsigned source) noexcept {
   return 0xd61f'0000U | ((source & 31U) << 5U);
 }
 
-/* The host's own profile with the SME profile tokens at SVL 64. It never
+/* The host's own profile with the SME profile tokens at the given SVL. It never
  * claims sme_hardware, so nothing reads the host's SVCR. */
-[[nodiscard]] uml::cpu::HostCapabilities sme_host() {
+[[nodiscard]] uml::cpu::HostCapabilities sme_host(unsigned svl = 64) {
   auto host = uml::cpu::host_capabilities();
   for (const auto feature :
        {uml::cpu::ArmFeature::sme, uml::cpu::ArmFeature::sme_f64f64,
         uml::cpu::ArmFeature::sme_i16i64})
     host.supported.set(static_cast<std::size_t>(feature));
-  host.sme_svl_bytes = 64;
+  host.sme_svl_bytes = static_cast<std::uint16_t>(svl);
   return host;
 }
 
@@ -90,15 +90,17 @@ void mode_zero_is_the_translation_without_sme() {
 }
 
 struct SmeRun final {
-  JitExecutor executor{legacy_jit_backend()};
+  JitExecutor executor;
   StaticGuestMemory memory;
-  arm64::SmeRegisterFile registers{64};
+  arm64::SmeRegisterFile registers;
   arm64::CpuState cpu{};
 
-  explicit SmeRun(::uml::cpu::JitBackend backend = ::uml::cpu::JitBackend::legacy)
+  explicit SmeRun(::uml::cpu::JitBackend backend = ::uml::cpu::JitBackend::legacy,
+                  unsigned svl = 64)
       : executor{arm64::JitExecutorOptions{
-            .host_capabilities = sme_host(),
-            .jit_backend = backend}} {
+            .host_capabilities = sme_host(svl),
+            .jit_backend = backend}},
+        registers{svl} {
     cpu.bind_sme_registers(registers);
   }
 
@@ -113,6 +115,40 @@ struct SmeRun final {
     return executed;
   }
 };
+
+void v2_uses_the_guest_svl_for_arithmetic_in_both_nonstreaming_modes() {
+  constexpr unsigned long generation = 9308;
+  constexpr std::uint64_t base = 0xd7'0000;
+  constexpr std::array program{
+      0x04bf'5823U, // rdsvl x3, #1
+      0x0424'5fe5U, // addsvl x5, x4, #-1
+      0x0464'5846U, // addspl x6, x4, #2
+      0x0420'e3e7U, // cntb x7 (non-streaming VL)
+      system_call,
+  };
+  JitBacking backing{1};
+  for (unsigned index = 0; index < program.size(); ++index)
+    backing.put32(index * 4U, program[index]);
+  JitMapping mapping{generation, base, backing, 1};
+  for (const unsigned svl : {16U, 32U, 64U, 128U, 256U}) {
+    SmeRun run{::uml::cpu::JitBackend::v2, svl};
+    require(run.executor.begin_execution(generation, base));
+    for (const auto mode : {std::uint8_t{0}, arm64::svcr_za}) {
+      run.set_mode(mode);
+      run.cpu.pc = base;
+      run.cpu.registers[4] = 1024;
+      require(run.run(generation, Event::system_call) == program.size());
+      require(run.cpu.registers[3] == svl &&
+              run.cpu.registers[5] == 1024U - svl &&
+              run.cpu.registers[6] == 1024U + svl / 4U &&
+              run.cpu.registers[7] == 16U,
+              "v2 used the wrong vector length for SME arithmetic");
+    }
+    const auto counts = run.executor.cache_validation_diagnostics();
+    require(counts.v2_dispatches == 2 && counts.v2_handoffs_zero_length == 0);
+    run.executor.end_execution();
+  }
+}
 
 void each_mode_has_its_own_translation() {
   constexpr unsigned long generation = 9301;
@@ -312,6 +348,7 @@ int main() {
   indirect_fallback_restores_the_plain_target();
   indirect_sites_train_only_their_mode();
   za_only_fp_trap_runs_transactionally_in_v2();
+  v2_uses_the_guest_svl_for_arithmetic_in_both_nonstreaming_modes();
   v2_dispatches_both_vector_lengths_and_rejects_streaming_advsimd();
   return 0;
 }
