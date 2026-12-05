@@ -150,6 +150,12 @@ uml_add_unit_test(
     NAME x86-64-gadget-alias
     COMMAND uml_x86_64_gadget_alias_tests
     LABELS cpu;x86-64)
+foreach(_save_case IN ITEMS save-alias save-data)
+    uml_add_unit_test(
+        NAME x86-64-gadget-${_save_case}
+        COMMAND uml_x86_64_gadget_alias_tests ${_save_case}
+        LABELS cpu;x86-64)
+endforeach()
 
 # The guest code sampler as the product has it: off unless its variable is
 # set, and the sample of a known loop and the page it ran from.
@@ -461,6 +467,12 @@ if(TARGET uml_x86_64_jit)
         COMMAND uml_x86_64_jit_alias_tests${_t}
         LABELS cpu;x86-64
         TIMEOUT 300)
+    foreach(_save_case IN ITEMS save-alias save-data)
+        uml_add_unit_test(
+            NAME x86-64-jit-${_save_case}${_n}
+            COMMAND uml_x86_64_jit_alias_tests${_t} ${_save_case}
+            LABELS cpu;x86-64)
+    endforeach()
     # The lookup cache's first level grows under indirect branches that keep
     # missing it, and a branch to guest address 0 afterwards is the guest's
     # fault.

@@ -84,8 +84,8 @@ void refresh_segment_checks(CpuState &cpu) noexcept;
 enum class SegmentOutcome : std::uint8_t {
 	/* The instruction retired; RIP names the next one. */
 	retired,
-	/* It retired and changed the execution mode or `flat_segments`, so
-	 * code built for the old ones must not run on. */
+	/* It retired and changed the execution mode, `flat_segments` or
+	 * translated code. Dispatch must synchronize before continuing. */
 	retired_changed,
 	/* An access faulted, as the memory recorded; nothing committed. */
 	memory_fault,
@@ -138,9 +138,8 @@ private:
 };
 
 /* The segment model's accesses through a guest address space, for a runtime
- * that runs it between dispatches: a failed one keeps its fault, and a store
- * to an executable page publishes the change, which each engine's next
- * preparation retires its code for. */
+ * that runs it between dispatches. Failed accesses keep their fault.
+ * Stores publish to all frame holders for the next dispatch to synchronize. */
 class AddressSpaceSegmentMemory final : public SegmentMemory {
 public:
 	AddressSpaceSegmentMemory(::uml::memory::GuestAddressSpace &memory,
@@ -159,14 +158,17 @@ public:
 	{
 		return fault_;
 	}
+	[[nodiscard]] bool published_code() const noexcept { return published_code_; }
 
 private:
 	void record(std::uint64_t address,
 		::uml::memory::MemoryAccess access) noexcept;
+	void publish_write(std::uint64_t address, std::size_t size) noexcept;
 
 	::uml::memory::GuestAddressSpace &memory_;
 	void *execution_context_{};
 	::uml::cpu::FaultInfo fault_{};
+	bool published_code_{};
 };
 
 /* What the segment model made of the instruction RIP names, run between an

@@ -59,6 +59,7 @@
 #include "scratch_backing.hpp"
 #include "uml_darwin_guest.h"
 #include "uml_darwin_static_mmu.h"
+#include "x86_64_save_alias_cases.hpp"
 
 #include <array>
 #include <atomic>
@@ -1543,6 +1544,20 @@ int main(int argc, char **argv)
 	const auto selected = [&](const char *name) {
 		return only == nullptr || std::strcmp(only, name) == 0;
 	};
+	if (only != nullptr && (selected("save-alias") || selected("save-data"))) {
+		namespace saves = uml::test::x86_64_save_alias;
+		saves::check<Space>(selected("save-alias"),
+			[](Space &space, CpuState &cpu) {
+				const auto result = space.step(cpu);
+				return saves::Dispatch{result.event == EngineEvent::system_call,
+					result.event == EngineEvent::continued, result.retired};
+			},
+			[](const Space &space, const ScratchBacking &frame, std::uint64_t address) {
+				return held_at(holders_of(uml::memory::testing::mapped_backing(frame.descriptor()), 0),
+					space.generation(), address);
+			});
+		return EXIT_SUCCESS;
+	}
 	const auto start = FrameAccounting::diagnostics();
 	if (selected("store")) {
 		test_store();

@@ -31,6 +31,7 @@
 #include "scratch_backing.hpp"
 #include "uml_darwin_guest.h"
 #include "uml_darwin_static_mmu.h"
+#include "x86_64_save_alias_cases.hpp"
 
 #include <array>
 #include <atomic>
@@ -1013,6 +1014,22 @@ void test_helper_stores_reach_the_next_instruction()
 
 int main(int argc, char **argv)
 {
+	if (argc == 2 && (std::strcmp(argv[1], "save-alias") == 0 ||
+		std::strcmp(argv[1], "save-data") == 0)) {
+		namespace saves = uml::test::x86_64_save_alias;
+		saves::check<Space>(std::strcmp(argv[1], "save-alias") == 0,
+			[](Space &space, x86_64::CpuState &cpu) {
+				const auto result = space.run(cpu).execution;
+				using uml::cpu::ExitReason;
+				return saves::Dispatch{result.reason == ExitReason::system_call,
+					result.reason == ExitReason::instruction_budget, result.retired_instructions};
+			},
+			[](const Space &space, const ScratchBacking &frame, std::uint64_t address) {
+				return held_at(uml::memory::testing::mapped_backing(frame.descriptor()),
+					space.generation(), address);
+			});
+		return EXIT_SUCCESS;
+	}
 	/* A row's name as the first argument runs that row alone: "writer",
 	 * "remote". */
 	if (argc > 1 && std::strcmp(argv[1], "writer") == 0) {

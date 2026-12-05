@@ -1569,7 +1569,7 @@ namespace {
 	if (!memory.write_image(std::span{fragments}.first(count)))
 		return {SegmentOutcome::memory_fault, {}, false};
 	cpu.rip = next_rip(cpu, instruction);
-	return {SegmentOutcome::retired_changed, {}, false};
+	return {SegmentOutcome::retired, {}, false};
 }
 
 } // namespace
@@ -1700,12 +1700,7 @@ bool AddressSpaceSegmentMemory::write(std::uint64_t address,
 		record(address, ::uml::memory::MemoryAccess::write);
 		return false;
 	}
-	/* x86 guests use 4 KiB pages. */
-	constexpr std::uint64_t page = 4096;
-	for (auto at = address & ~(page - 1U); at < address + source.size();
-		at += page)
-		if (memory_.is_executable(at))
-			memory_.invalidate_code(at, execution_context_);
+	publish_write(address, source.size());
 	return true;
 }
 
@@ -1717,20 +1712,44 @@ bool AddressSpaceSegmentMemory::write_image(
 		fault_.access = ::uml::memory::MemoryAccess::write;
 		return false;
 	}
-	constexpr std::uint64_t page = 4096;
-	std::uint64_t previous = ~std::uint64_t{};
-	for (const auto &field : fragments) {
-		for (auto at = field.address & ~(page - 1U);
-		     at < field.address + field.bytes.size(); at += page) {
-			if (at != previous && memory_.is_executable(at))
-				memory_.invalidate_code(at, execution_context_);
-			previous = at;
-		}
-	}
+	for (const auto &field : fragments)
+		publish_write(field.address, field.bytes.size());
 	return true;
 }
 
+void AddressSpaceSegmentMemory::publish_write(std::uint64_t address,
+	std::size_t size) noexcept
+{
+	constexpr std::uint64_t page_size = 4096;
+	while (size != 0) {
+		const auto offset = address & (page_size - 1);
+		const auto length = std::min<std::size_t>(size, page_size - offset);
+		const auto page = address - offset;
+		/* An executable alias is a holder even when this mapping is data.
+		 * The next dispatch consumes the notifications and retires its
+		 * translations, so the addresses need not be returned here. */
+		::uml::memory::FramePublication publication{};
+		if (memory_.publish_frame_store(address, length, execution_context_,
+			nullptr, 0, publication)) {
+			published_code_ = true;
+		} else if (memory_.is_executable(page)) {
+			memory_.invalidate_code(page, execution_context_);
+			published_code_ = true;
+		}
+		size -= length;
+		address += length;
+	}
+}
+
 namespace {
+
+void finish_step(SegmentStep &step, const AddressSpaceSegmentMemory &memory) noexcept
+{
+	if (step.result.outcome == SegmentOutcome::memory_fault)
+		step.fault = memory.fault();
+	else if (step.result.outcome == SegmentOutcome::retired && memory.published_code())
+		step.result.outcome = SegmentOutcome::retired_changed;
+}
 
 /* The instruction RIP names, or why there is none. */
 [[nodiscard]] bool decode_step(CpuState &cpu,
@@ -1763,8 +1782,7 @@ SegmentStep check_segment_step(CpuState &cpu,
 	AddressSpaceSegmentMemory segment_memory{memory, execution_context};
 	step.result = prepare_segment_step(cpu, segment_memory,
 		step.instruction, string_elements);
-	if (step.result.outcome == SegmentOutcome::memory_fault)
-		step.fault = segment_memory.fault();
+	finish_step(step, segment_memory);
 	if (step.result.outcome == SegmentOutcome::run && !cpu.flat_segments)
 		for (auto *operand : {&step.instruction.destination,
 			&step.instruction.source, &step.instruction.auxiliary})
@@ -1787,8 +1805,7 @@ SegmentStep run_segment_step(CpuState &cpu,
 	AddressSpaceSegmentMemory segment_memory{memory, execution_context};
 	step.result = execute_segment_instruction(cpu, segment_memory,
 		step.instruction);
-	if (step.result.outcome == SegmentOutcome::memory_fault)
-		step.fault = segment_memory.fault();
+	finish_step(step, segment_memory);
 	return step;
 }
 
