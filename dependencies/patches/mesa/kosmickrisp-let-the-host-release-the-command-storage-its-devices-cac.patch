@@ -27,33 +27,36 @@ checks that the new recording's allocator reaches the cache.
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
- src/kosmickrisp/vulkan/kk_device.c            | 60 +++++++++++++++++++
- src/kosmickrisp/vulkan/kk_device.h            | 14 +++++
- .../vulkan/kk_device_memory_pool.h            | 12 ++++
- .../tests/test_command_allocator_budget.c     | 41 +++++++++++++
- 4 files changed, 127 insertions(+)
+ src/kosmickrisp/vulkan/kk_device.c            |  63 +++++++++++
+ src/kosmickrisp/vulkan/kk_device.h            |   8 ++
+ .../vulkan/kk_device_memory_pool.h            |  10 ++
+ .../tests/test_command_allocator_budget.m     | 100 ++++++++++++++++++
+ 4 files changed, 181 insertions(+)
 
 diff --git a/src/kosmickrisp/vulkan/kk_device.c b/src/kosmickrisp/vulkan/kk_device.c
-index f28456a4350ed568d9899372a38ed8bc6ba27af0..89f170d9baa083d073e6d50cfbdf0898f213000e 100644
+index 66d52a1027508a073fa986cae0ff53a37b9dedfc..c44fb948579a9e84a299c53887ee9c810aa47f90 100644
 --- a/src/kosmickrisp/vulkan/kk_device.c
 +++ b/src/kosmickrisp/vulkan/kk_device.c
-@@ -17,6 +17,7 @@
- #include "kosmickrisp/bridge/mtl_device.h"
+@@ -22,6 +22,9 @@
  #include "kosmickrisp/bridge/ns_process_info.h"
+ #include "kosmickrisp/compiler/nir_to_msl.h"
  
 +#include "util/macros.h"
- #include "util/u_atomic.h"
- 
++#include "util/u_atomic.h"
++
  #include "kk_dispatch_cmd.h"
-@@ -27,6 +28,7 @@
+ #include "vk_cmd_enqueue_entrypoints.h"
+ #include "vk_common_entrypoints.h"
+@@ -29,6 +32,8 @@
+ #include "vulkan/wsi/wsi_common.h"
  #include "vk_pipeline_cache.h"
  
- #include <stdlib.h>
++#include <stdlib.h>
 +#include <string.h>
  #include <time.h>
  
  struct kk_mtl_compiler {
-@@ -273,6 +275,16 @@ kk_get_timestamp(struct vk_device *device, uint64_t *timestamp)
+@@ -253,6 +258,16 @@ kk_get_timestamp(struct vk_device *device, uint64_t *timestamp)
     return VK_SUCCESS;
  }
  
@@ -70,7 +73,7 @@ index f28456a4350ed568d9899372a38ed8bc6ba27af0..89f170d9baa083d073e6d50cfbdf0898
  struct kk_command_allocator_cache *
  kk_command_allocator_cache_create(void)
  {
-@@ -281,6 +293,10 @@ kk_command_allocator_cache_create(void)
+@@ -261,6 +276,10 @@ kk_command_allocator_cache_create(void)
        return NULL;
     cache->refcount = 1;
     simple_mtx_init(&cache->mutex, mtx_plain);
@@ -81,7 +84,7 @@ index f28456a4350ed568d9899372a38ed8bc6ba27af0..89f170d9baa083d073e6d50cfbdf0898
     return cache;
  }
  
-@@ -297,6 +313,10 @@ kk_command_allocator_cache_unref(struct kk_command_allocator_cache *cache)
+@@ -277,6 +296,10 @@ kk_command_allocator_cache_unref(struct kk_command_allocator_cache *cache)
     if (!p_atomic_dec_zero(&cache->refcount))
        return;
  
@@ -92,7 +95,7 @@ index f28456a4350ed568d9899372a38ed8bc6ba27af0..89f170d9baa083d073e6d50cfbdf0898
     for (unsigned i = 0; i < cache->count; i++)
        mtl_release(cache->entries[i]);
     simple_mtx_destroy(&cache->mutex);
-@@ -345,6 +365,46 @@ kk_command_allocator_cache_give(struct kk_command_allocator_cache *cache,
+@@ -325,6 +348,46 @@ kk_command_allocator_cache_give(struct kk_command_allocator_cache *cache,
        mtl_release(allocator);
  }
  
@@ -140,10 +143,10 @@ index f28456a4350ed568d9899372a38ed8bc6ba27af0..89f170d9baa083d073e6d50cfbdf0898
  kk_CreateDevice(VkPhysicalDevice physicalDevice,
                  const VkDeviceCreateInfo *pCreateInfo,
 diff --git a/src/kosmickrisp/vulkan/kk_device.h b/src/kosmickrisp/vulkan/kk_device.h
-index 947d9c4358629c7e462b009d4369b46da4024663..2c08ef87c40a6c4d5c6204a058ebe861bd3c58fe 100644
+index 7c97b4de82da346f10cdfc2c15555baae780b7ef..513f981d73909101e3f361321ba21fae0343c175 100644
 --- a/src/kosmickrisp/vulkan/kk_device.h
 +++ b/src/kosmickrisp/vulkan/kk_device.h
-@@ -129,6 +129,9 @@ struct kk_precompiled_cache {
+@@ -115,6 +115,9 @@ struct kk_precompiled_cache {
  
  struct kk_command_allocator_cache {
     int refcount;
@@ -153,8 +156,8 @@ index 947d9c4358629c7e462b009d4369b46da4024663..2c08ef87c40a6c4d5c6204a058ebe861
     simple_mtx_t mutex;
     unsigned count;
     uint64_t bytes;
-@@ -147,6 +150,11 @@ kk_command_allocator_cache_take(struct kk_command_allocator_cache *cache);
-  * is full. Safe to call from Metal's completion thread. */
+@@ -134,6 +137,11 @@ kk_command_allocator_cache_take(struct kk_command_allocator_cache *cache);
+  * thread. */
  void kk_command_allocator_cache_give(struct kk_command_allocator_cache *cache,
                                       mtl_command_allocator *allocator);
 +/* Releases every allocator the cache keeps and returns how many bytes of
@@ -165,35 +168,13 @@ index 947d9c4358629c7e462b009d4369b46da4024663..2c08ef87c40a6c4d5c6204a058ebe861
  
  struct kk_device {
     struct vk_device vk;
-@@ -236,6 +244,12 @@ bool kk_device_pooled(const struct kk_device *dev);
- bool kk_device_pool_reserve(const struct kk_device *dev, VkDeviceSize size);
- void kk_device_pool_release(const struct kk_device *dev, VkDeviceSize size);
- VkDeviceSize kk_device_pool_headroom(const struct kk_device *dev);
-+/* The process-wide count of host memory the devices import by pointer: added
-+ * once Metal has made its buffer over the memory and subtracted before the
-+ * buffer is released, so Metal's allocation counter never holds an import
-+ * the count does not. */
-+void kk_imported_host_memory_add(uint64_t bytes);
-+void kk_imported_host_memory_sub(uint64_t bytes);
- 
- static inline struct kk_physical_device *
- kk_device_physical(const struct kk_device *dev)
 diff --git a/src/kosmickrisp/vulkan/kk_device_memory_pool.h b/src/kosmickrisp/vulkan/kk_device_memory_pool.h
-index f4f6b6a01d8b777d28647d2e93b7301f3851e8fa..98314ff2379420c0b1776186e08225edb7f7f46a 100644
+index 050e5cd3f8c1cb5c549bc717b2b181d99d9e4811..db168ea382b17c44a589cd7ea19a0ef98a392171 100644
 --- a/src/kosmickrisp/vulkan/kk_device_memory_pool.h
 +++ b/src/kosmickrisp/vulkan/kk_device_memory_pool.h
-@@ -43,6 +43,8 @@
- 
- #pragma once
- 
-+#include <stdint.h>
-+
- #include <vulkan/vulkan_core.h>
- 
- #ifdef __cplusplus
-@@ -76,6 +78,16 @@ typedef struct VkDeviceMemoryPoolCreateInfoKK {
-  * pUserData may be released after it. Exported by the driver library. */
- void kk_set_device_memory_pool(const VkDeviceMemoryPoolCreateInfoKK *pPool);
+@@ -125,6 +125,16 @@ uint64_t kk_resident_heap_bytes(void);
+  * the calling thread may hold no lock of a device or of the pool. */
+ bool kk_wait_for_pool_headroom(uint32_t timeout_ms);
  
 +/* Releases the memory every device of the process keeps for reuse and no
 + * recording holds, which the pool counts against the host: the command
@@ -208,69 +189,128 @@ index f4f6b6a01d8b777d28647d2e93b7301f3851e8fa..98314ff2379420c0b1776186e08225ed
  #ifdef __cplusplus
  }
  #endif
-diff --git a/src/kosmickrisp/vulkan/tests/test_command_allocator_budget.c b/src/kosmickrisp/vulkan/tests/test_command_allocator_budget.c
-index 26a3d8da18e8a4526e110ea901aec576c9b47363..b6f128deb16fa1b78a0fefa9a58bc52fba899bae 100644
---- a/src/kosmickrisp/vulkan/tests/test_command_allocator_budget.c
-+++ b/src/kosmickrisp/vulkan/tests/test_command_allocator_budget.c
-@@ -11,6 +11,7 @@
- #define VK_NO_PROTOTYPES
- #include "kosmickrisp/vulkan/kk_cmd_buffer.h"
- #include "kosmickrisp/vulkan/kk_device.h"
-+#include "kosmickrisp/vulkan/kk_device_memory_pool.h"
+diff --git a/src/kosmickrisp/vulkan/tests/test_command_allocator_budget.m b/src/kosmickrisp/vulkan/tests/test_command_allocator_budget.m
+index b5078a1b69d248c224eb6dfc9a7a6e2428e44c9f..7a2e707305b19293d7a169e06e14ba5ca532c598 100644
+--- a/src/kosmickrisp/vulkan/tests/test_command_allocator_budget.m
++++ b/src/kosmickrisp/vulkan/tests/test_command_allocator_budget.m
+@@ -18,6 +18,7 @@
+ #include "kk_cmd_buffer.h"
+ #include "kk_cmd_pool.h"
+ #include "kk_device.h"
++#include "kk_device_memory_pool.h"
  #include "kosmickrisp/bridge/mtl_command_buffer.h"
  
  #include <stdio.h>
-@@ -221,6 +222,44 @@ main(void)
+@@ -357,6 +358,102 @@
+          CHECK(count == 1);
        }
-    }
  
-+   /* The host asks for the cached storage back, as it does when the memory
-+    * pool is about to refuse an allocation: every allocator the cache keeps
-+    * is released and counted, and the device records again, taking a fresh
-+    * allocator that reaches the cache when its recording completes. */
-+   for (unsigned round = 0; round < 2; round++) {
-+      VkCommandBufferBeginInfo small_begin = {
-+         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-+         .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
-+      CHECK(vkBeginCommandBuffer(commands[2], &small_begin) == VK_SUCCESS);
-+      vkCmdFillBuffer(commands[2], buffer, 0, 4096, 7);
-+      CHECK(vkEndCommandBuffer(commands[2]) == VK_SUCCESS);
-+      VkSubmitInfo small = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
-+                            .commandBufferCount = 1,
-+                            .pCommandBuffers = &commands[2]};
-+      CHECK(vkQueueSubmit(queue, 1, &small, VK_NULL_HANDLE) == VK_SUCCESS);
-+      CHECK(vkQueueWaitIdle(queue) == VK_SUCCESS);
-+
-+      unsigned cached;
-+      uint64_t bytes;
-+      struct timespec start, now;
-+      clock_gettime(CLOCK_MONOTONIC, &start);
-+      for (;;) {
-+         cache_state(dev, &cached, &bytes);
-+         clock_gettime(CLOCK_MONOTONIC, &now);
-+         if (cached > 0 || now.tv_sec - start.tv_sec > 5)
-+            break;
-+         struct timespec pause = {0, 1000000};
-+         nanosleep(&pause, NULL);
++      /* The host asks for the cached storage back, as it does when the memory
++       * pool is about to refuse an allocation: every allocator the cache keeps
++       * is released and counted, and the device records again, taking a fresh
++       * allocator that reaches the cache when its recording completes. */
++      {
++         empty_cache(&f);
++         for (unsigned round = 0; round < 2; round++) {
++            NSPointerArray *watched = [NSPointerArray weakObjectsPointerArray];
++            record_small(&f, 0, 7);
++            watch_allocator(watched, f.commands[0]);
++            submit_range(&f, 0, 1);
++            KK_WAIT_UNTIL(kk_cache_count(f.cache) > 0);
++            CHECK(f.reset(f.commands[0], 0) == VK_SUCCESS);
++            check_cache(&f, &count, &bytes);
++            CHECK(count == 1 && bytes > 0 && live_objects(watched) == 1);
++            if (round == 0) {
++               CHECK(kk_release_cached_memory() == bytes);
++               check_cache(&f, &count, &bytes);
++               CHECK(count == 0 && bytes == 0);
++               /* Released, not just forgotten. */
++               CHECK(live_objects(watched) == 0);
++               CHECK(kk_release_cached_memory() == 0);
++            }
++         }
++         empty_cache(&f);
 +      }
-+      CHECK(cached > 0 && bytes > 0);
-+      if (round == 0) {
-+         CHECK(kk_release_cached_memory() >= bytes);
-+         cache_state(dev, &cached, &bytes);
-+         CHECK(cached == 0 && bytes == 0);
-+         CHECK(kk_release_cached_memory() == 0);
-+      }
-+   }
 +
-    vkDestroyCommandPool(device, pool, NULL);
-    vkDestroyBuffer(device, buffer, NULL);
-    vkFreeMemory(device, buffer_memory, NULL);
-@@ -228,6 +267,8 @@ main(void)
-    vkDestroyImage(device, image, NULL);
-    vkFreeMemory(device, image_memory, NULL);
-    kk_test_destroy(&t);
-+   /* The caches of a destroyed device leave the list the host walks. */
-+   kk_release_cached_memory();
++      /* Every device of the process has a cache of its own: the export
++       * releases them all and adds up what each gave back. */
++      {
++         empty_cache(&f);
++         record_small(&f, 0, 9);
++         submit_range(&f, 0, 1);
++         KK_WAIT_UNTIL(kk_cache_count(f.cache) > 0);
++         CHECK(f.reset(f.commands[0], 0) == VK_SUCCESS);
++
++         struct kk_test_device second = {0};
++         kk_test_create_instance(&second, NULL);
++         kk_test_create_device(&second, &features13, NULL, 0, NULL);
++         {
++            KK_LOAD_DEVICE_FUNCTIONS(second);
++            LOAD_D(vkCmdFillBuffer);
++            struct kk_command_allocator_cache *other_cache =
++               kk_device_from_handle(device)->allocator_cache;
++            VkBuffer other_buffer;
++            VkDeviceMemory other_memory;
++            kk_test_buffer(&second, 4096, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
++                           VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &other_buffer,
++                           &other_memory, NULL);
++            VkCommandPoolCreateInfo other_pool_info = {
++               .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
++               .queueFamilyIndex = second.queue_family};
++            VkCommandPool other_pool;
++            CHECK(vkCreateCommandPool(device, &other_pool_info, NULL,
++                                      &other_pool) == VK_SUCCESS);
++            VkCommandBufferAllocateInfo other_info = {
++               .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
++               .commandPool = other_pool,
++               .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
++               .commandBufferCount = 1};
++            VkCommandBuffer other_command;
++            CHECK(vkAllocateCommandBuffers(device, &other_info,
++                                           &other_command) == VK_SUCCESS);
++            VkCommandBufferBeginInfo begin = {
++               .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
++               .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
++            CHECK(vkBeginCommandBuffer(other_command, &begin) == VK_SUCCESS);
++            vkCmdFillBuffer(other_command, other_buffer, 0, 4096, 1);
++            CHECK(vkEndCommandBuffer(other_command) == VK_SUCCESS);
++            VkSubmitInfo submit = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
++                                   .commandBufferCount = 1,
++                                   .pCommandBuffers = &other_command};
++            CHECK(vkQueueSubmit(second.queue, 1, &submit, VK_NULL_HANDLE) ==
++                  VK_SUCCESS);
++            CHECK(vkQueueWaitIdle(second.queue) == VK_SUCCESS);
++            KK_WAIT_UNTIL(kk_cache_count(other_cache) > 0);
++
++            unsigned other_count;
++            uint64_t other_bytes;
++            check_cache(&f, &count, &bytes);
++            simple_mtx_lock(&other_cache->mutex);
++            other_count = other_cache->count;
++            other_bytes = other_cache->bytes;
++            simple_mtx_unlock(&other_cache->mutex);
++            CHECK(count == 1 && other_count == 1);
++            CHECK(kk_release_cached_memory() == bytes + other_bytes);
++            CHECK(kk_cache_count(f.cache) == 0);
++            CHECK(kk_cache_count(other_cache) == 0);
++
++            vkDestroyCommandPool(device, other_pool, NULL);
++            vkDestroyBuffer(device, other_buffer, NULL);
++            vkFreeMemory(device, other_memory, NULL);
++         }
++         kk_test_destroy(&second);
++      }
++
+       vkDestroyCommandPool(device, f.pool, NULL);
+       vkDestroyBuffer(device, f.buffer, NULL);
+       vkFreeMemory(device, f.buffer_memory, NULL);
+@@ -365,6 +462,9 @@
+       vkFreeMemory(device, f.image_memory, NULL);
+       kk_test_destroy(&f.t);
+    }
++   /* A cache leaves the list with its last reference: no device is left, and
++    * the walk finds nothing it could release. */
++   CHECK(kk_release_cached_memory() == 0);
     printf("command allocator budget ok\n");
     return 0;
  }

@@ -1,26 +1,26 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Sat, 31 Oct 2026 10:50:19 +0900
+Date: Thu, 3 Dec 2026 21:17:50 +0900
 Subject: [PATCH] zink: release a completed batch's objects when its context
  goes idle
 
-A context that is flushed and left alone keeps its completed batch states, and
-every resource object they reference, until its next batch asks for a state;
-the states it has already handed to the screen wait for the next submission of
-any context.  With every context quiet, that is render targets and textures no
-live object names, held for minutes: the whole of Android's idle orphan heaps
-once the buffer cache no longer hides them.
+A context that is flushed and left alone keeps its completed batch
+states, and every resource object they reference, until its next batch
+asks for a state; the states it has already handed to the screen wait
+for the next submission of any context.  With every context quiet, that
+is render targets and textures no live object names, held for minutes:
+the whole of Android's idle orphan heaps once the buffer cache no longer
+hides them.
 
 pipe_context::trim does now what that next batch would do.  It hands the
-context's completed batch states to the screen in submission order, polling
-the timeline for a state whose completion nobody has observed and stopping at
-the first that has not completed, so it never waits.  It then resets every
-state the screen holds, which submit_queue already does after every
-submission; the loop moves into a helper both use, under the same two locks.
-The states are kept and become free states, so a later batch reuses them.  A
-copy context's states are not interchangeable, so it does nothing.
-
-Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+context's completed batch states to the screen in submission order,
+polling the timeline for a state whose completion nobody has observed
+and stopping at the first that has not completed, so it never waits.  It
+then resets every state the screen holds, which submit_queue already
+does after every submission; the loop moves into a helper both use,
+under the same two locks. The states are kept and become free states, so
+a later batch reuses them.  A copy context's states are not
+interchangeable, so it does nothing.
 ---
  src/gallium/drivers/zink/zink_batch.c   | 65 +++++++++++++++++++++----
  src/gallium/drivers/zink/zink_batch.h   |  3 ++
@@ -28,10 +28,10 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  3 files changed, 66 insertions(+), 10 deletions(-)
 
 diff --git a/src/gallium/drivers/zink/zink_batch.c b/src/gallium/drivers/zink/zink_batch.c
-index 81e9a063ae3e0922ad2f7a898980997d8c6dd788..226d29a183b8dd795009515c1198c163c1bc34d4 100644
+index 497cd5a4131ce04ee16c8b4075391b2b1bad33b8..9133ba9f5281e9155940278c248e51d14769b2b1 100644
 --- a/src/gallium/drivers/zink/zink_batch.c
 +++ b/src/gallium/drivers/zink/zink_batch.c
-@@ -457,6 +457,60 @@ find_completed_batch_state(struct zink_context *ctx)
+@@ -464,6 +464,60 @@ find_completed_batch_state(struct zink_context *ctx)
     return NULL;
  }
  
@@ -92,9 +92,9 @@ index 81e9a063ae3e0922ad2f7a898980997d8c6dd788..226d29a183b8dd795009515c1198c163
  /* find a "free" batch state */
  static struct zink_batch_state *
  get_batch_state(struct zink_context *ctx)
-@@ -852,16 +906,7 @@ end:
- 
-    p_atomic_set(&bs->fence.submitted, true);
+@@ -871,16 +925,7 @@ end:
+    mtx_unlock(&bs->usage.mtx);
+    p_atomic_inc(&ctx->submitted_batches);
  
 -   simple_mtx_lock(&screen->active_batch_states_lock);
 -   simple_mtx_lock(&screen->free_batch_states_lock);
@@ -111,10 +111,10 @@ index 81e9a063ae3e0922ad2f7a898980997d8c6dd788..226d29a183b8dd795009515c1198c163
  
  /* called during flush */
 diff --git a/src/gallium/drivers/zink/zink_batch.h b/src/gallium/drivers/zink/zink_batch.h
-index 027536d6873a057e01f4603cedbff01e91d1700e..35e41b099f102f086a064960a1aca1a89cab37ef 100644
+index 0af30e6e1bdae0969e6456b09be660f260d96023..95995e8c1beaf1270a4209daabd3d53d07472d49 100644
 --- a/src/gallium/drivers/zink/zink_batch.h
 +++ b/src/gallium/drivers/zink/zink_batch.h
-@@ -48,6 +48,9 @@ zink_clear_batch_state(struct zink_context *ctx, struct zink_batch_state *bs);
+@@ -47,6 +47,9 @@ zink_clear_batch_state(struct zink_context *ctx, struct zink_batch_state *bs);
  void
  zink_batch_reset_all(struct zink_context *ctx);
  
@@ -125,10 +125,10 @@ index 027536d6873a057e01f4603cedbff01e91d1700e..35e41b099f102f086a064960a1aca1a8
  zink_batch_state_destroy(struct zink_screen *screen, struct zink_batch_state *bs);
  
 diff --git a/src/gallium/drivers/zink/zink_context.c b/src/gallium/drivers/zink/zink_context.c
-index ebd6b5414814b9babfa1274d1cec366afa2be5a8..a4382ff9d62b36bb4551d5df58eb509e05454230 100644
+index b7277874e004556158e3e3006ce6d5e5b847d08f..171ba836448ccbd9ea99af91a1b3dffe1ebe05b4 100644
 --- a/src/gallium/drivers/zink/zink_context.c
 +++ b/src/gallium/drivers/zink/zink_context.c
-@@ -4785,6 +4785,13 @@ zink_check_batch_completion(struct zink_context *ctx, uint64_t batch_id)
+@@ -4820,6 +4820,13 @@ zink_check_batch_completion(struct zink_context *ctx, uint64_t batch_id)
     return success;
  }
  
@@ -142,7 +142,7 @@ index ebd6b5414814b9babfa1274d1cec366afa2be5a8..a4382ff9d62b36bb4551d5df58eb509e
  static void
  zink_texture_barrier(struct pipe_context *pctx, unsigned flags)
  {
-@@ -6098,6 +6105,7 @@ zink_context_create(struct pipe_screen *pscreen, void *priv, unsigned flags)
+@@ -6157,6 +6164,7 @@ zink_context_create(struct pipe_screen *pscreen, void *priv, unsigned flags)
     ctx->base.flush = zink_flush;
     ctx->base.memory_barrier = zink_memory_barrier;
     ctx->base.texture_barrier = zink_texture_barrier;
