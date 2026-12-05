@@ -1,25 +1,23 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Sat, 31 Oct 2026 10:50:19 +0900
+Date: Thu, 3 Dec 2026 21:17:50 +0900
 Subject: [PATCH] egl: let a client trim the context current to its thread
 
 EGL_MESA_context_trim adds eglTrimContextMESA(), found through
-eglGetProcAddress.  A client that has flushed a context and left it idle calls
-it to have the context release what it holds for completed work; the call
-reaches pipe_context::trim through the DRI frontend and the state tracker.
-Nothing current is nothing to trim, and a driver that cannot is an error
-(EGL_BAD_ACCESS).
+eglGetProcAddress.  A client that has flushed a context and left it idle
+calls it to have the context release what it holds for completed work;
+the call reaches pipe_context::trim through the DRI frontend and the
+state tracker. Nothing current is nothing to trim, and a driver that
+cannot is an error (EGL_BAD_ACCESS).
 
-The state tracker first runs what glthread still has queued, so the objects it
-was going to delete are no longer referenced when the driver looks, and then
-asks the pipe context, which is the threaded context's driver thread when
-there is one.  Nothing waits for the device.
+The state tracker first runs what glthread still has queued, so the
+objects it was going to delete are no longer referenced when the driver
+looks, and then asks the pipe context, which is the threaded context's
+driver thread when there is one.  Nothing waits for the device.
 
-The function takes no arguments, like eglWaitClient, and is not exported:
-extension functions of the library are reached by name, and the GLVND lists
-carry it so that the entrypoint check stays whole.
-
-Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+The function takes no arguments, like eglWaitClient, and is not
+exported: extension functions of the library are reached by name, and
+the GLVND lists carry it so that the entrypoint check stays whole.
 ---
  include/EGL/eglmesaext.h             |  5 +++++
  src/egl/drivers/dri2/egl_dri2.c      | 11 ++++++++++
@@ -52,10 +50,10 @@ index 00a8515f932df4ec5f7a13a37bf20440244f3085..1cf02885425e08b7f0adae34f2a1061e
  #define EGL_MESA_drm_image_formats 1
  #define EGL_DRM_BUFFER_FORMAT_ARGB2101010_MESA  0x3290
 diff --git a/src/egl/drivers/dri2/egl_dri2.c b/src/egl/drivers/dri2/egl_dri2.c
-index 6521513c73fc78ac86da74ea9636de4bcc92b8c0..934b66507a5a7810bf8a5dd0ac9660cde9033349 100644
+index 1916a33337e63ce406191aedb23b75fa7d0f11ae..0d2f0d35c33a7ac6c1541e928fc32f98256ad07c 100644
 --- a/src/egl/drivers/dri2/egl_dri2.c
 +++ b/src/egl/drivers/dri2/egl_dri2.c
-@@ -662,6 +662,7 @@ dri2_setup_screen(_EGLDisplay *disp)
+@@ -679,6 +679,7 @@ dri2_setup_screen(_EGLDisplay *disp)
     disp->Extensions.KHR_no_config_context = EGL_TRUE;
     disp->Extensions.KHR_surfaceless_context = EGL_TRUE;
  
@@ -63,7 +61,7 @@ index 6521513c73fc78ac86da74ea9636de4bcc92b8c0..934b66507a5a7810bf8a5dd0ac9660cd
     disp->Extensions.MESA_gl_interop = EGL_TRUE;
  
     disp->Extensions.MESA_query_driver = EGL_TRUE;
-@@ -1762,6 +1763,15 @@ dri2_wait_client(_EGLDisplay *disp, _EGLContext *ctx)
+@@ -1759,6 +1760,15 @@ dri2_wait_client(_EGLDisplay *disp, _EGLContext *ctx)
     return EGL_TRUE;
  }
  
@@ -79,7 +77,7 @@ index 6521513c73fc78ac86da74ea9636de4bcc92b8c0..934b66507a5a7810bf8a5dd0ac9660cd
  static EGLBoolean
  dri2_wait_native(EGLint engine)
  {
-@@ -3230,6 +3240,7 @@ const _EGLDriver _eglDriver = {
+@@ -3227,6 +3237,7 @@ const _EGLDriver _eglDriver = {
     .CreatePbufferSurface = dri2_create_pbuffer_surface,
     .DestroySurface = dri2_destroy_surface,
     .WaitClient = dri2_wait_client,
@@ -181,10 +179,10 @@ index d081422d32dc55a8fc85d3aad2848ed0886140f4..db39d2fc9f31039acf912d2a93b6fd26
     EGLBoolean MESA_image_dma_buf_export;
     EGLBoolean MESA_image_host_pointer;
 diff --git a/src/egl/main/egldriver.h b/src/egl/main/egldriver.h
-index 0cdeb90fac4085c694d251d464969c355e70ba84..681a75ce65f597264992d4f42a06c904d2ca5a57 100644
+index 9f679cfe09627dfe888d5a1628066ffee510abc3..e36bdc6baa1b00815da8a899b749ef85bc33aecb 100644
 --- a/src/egl/main/egldriver.h
 +++ b/src/egl/main/egldriver.h
-@@ -205,6 +205,9 @@ struct _egl_driver {
+@@ -208,6 +208,9 @@ struct _egl_driver {
     bool (*QueryDeviceInfo)(const void* driver_device_identifier,
                             struct egl_device_info *device_info);
  
@@ -207,10 +205,10 @@ index a6def87dead9112a02cdefee7aeb648a428d6141..d691fefc8f395cc53f0bcc03e10f81e7
  EGL_ENTRYPOINT(eglUnbindWaylandDisplayWL)
  #endif
 diff --git a/src/gallium/frontends/dri/dri2.c b/src/gallium/frontends/dri/dri2.c
-index d22162f8a45e9de47e558a5eca725b1c08404970..f8e004556fe3ba61a0e8044dc029bc044d737b4d 100644
+index bb27157437efce0acd0bc7aa1cb4fc8975ca6734..43797caf3144c2342dbfb493c67da663af78b7c7 100644
 --- a/src/gallium/frontends/dri/dri2.c
 +++ b/src/gallium/frontends/dri/dri2.c
-@@ -1729,6 +1729,12 @@ dri2_unmap_image(struct dri_context *ctx, struct dri_image *image, void *data)
+@@ -1676,6 +1676,12 @@ dri2_unmap_image(struct dri_context *ctx, struct dri_image *image, void *data)
     pipe_texture_unmap(pipe, (struct pipe_transfer *)data);
  }
  
@@ -224,10 +222,10 @@ index d22162f8a45e9de47e558a5eca725b1c08404970..f8e004556fe3ba61a0e8044dc029bc04
  dri_interop_query_device_info(struct dri_context *ctx,
                                 struct mesa_glinterop_device_info *out)
 diff --git a/src/gallium/frontends/dri/dri_util.h b/src/gallium/frontends/dri/dri_util.h
-index 1ff5a43b8c3f176d3828d6d777e7b32ad2044fea..7ae09cca8a61f78b65d1f431f6db16d1fe20ee2e 100644
+index e328c1ecd31d8f4c5a577cdcc1243ff311ce2f62..87a96fa956df448c942c0fd10da4dd4150e24faf 100644
 --- a/src/gallium/frontends/dri/dri_util.h
 +++ b/src/gallium/frontends/dri/dri_util.h
-@@ -212,6 +212,9 @@ PUBLIC void
+@@ -164,6 +164,9 @@ PUBLIC void
  dri_throttle(struct dri_context *cPriv, struct dri_drawable *dPriv,
               enum __DRI2throttleReason reason);
  
@@ -238,10 +236,10 @@ index 1ff5a43b8c3f176d3828d6d777e7b32ad2044fea..7ae09cca8a61f78b65d1f431f6db16d1
  dri_interop_query_device_info(struct dri_context *ctx,
                                struct mesa_glinterop_device_info *out);
 diff --git a/src/mesa/state_tracker/st_context.h b/src/mesa/state_tracker/st_context.h
-index 6e97ddd46485c1fffcc134060c47606ffa391ca6..5826952b3a721fbb95255ea5b7853e7329c7dbe9 100644
+index e926b8771ffad15f3e57acbfe92fa1340c1972be..32b011aa4d30f562c4204e8477e2e32dd2890786 100644
 --- a/src/mesa/state_tracker/st_context.h
 +++ b/src/mesa/state_tracker/st_context.h
-@@ -427,6 +427,9 @@ st_context_flush(struct st_context *st, unsigned flags,
+@@ -467,6 +467,9 @@ st_context_flush(struct st_context *st, unsigned flags,
                   struct pipe_fence_handle **fence,
                   void (*before_flush_cb) (void*), void* args);
  
@@ -252,10 +250,10 @@ index 6e97ddd46485c1fffcc134060c47606ffa391ca6..5826952b3a721fbb95255ea5b7853e73
  st_context_teximage(struct st_context *st, GLenum target,
                      int level, enum pipe_format pipe_format,
 diff --git a/src/mesa/state_tracker/st_manager.c b/src/mesa/state_tracker/st_manager.c
-index 9af523a90a962a6e026a188e924646c34bfcdc6b..149c871cda0ac05c86d8bb5817afeeee38f3ea5e 100644
+index 2841b782c04e5ec30feb4446a04c9f3a7c6742e4..13075b1d279b48bc0e6dd3271a37f48b90694585 100644
 --- a/src/mesa/state_tracker/st_manager.c
 +++ b/src/mesa/state_tracker/st_manager.c
-@@ -818,6 +818,27 @@ st_context_flush(struct st_context *st, unsigned flags,
+@@ -825,6 +825,27 @@ st_context_flush(struct st_context *st, unsigned flags,
        st_manager_flush_frontbuffer(st);
  }
  

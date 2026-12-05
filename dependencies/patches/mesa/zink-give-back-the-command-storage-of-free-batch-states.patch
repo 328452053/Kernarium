@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Sun, 8 Nov 2026 18:55:03 +0900
+Date: Thu, 3 Dec 2026 21:17:52 +0900
 Subject: [PATCH] zink: give back the command storage of free batch states
 
 The screen keeps every batch state a context has needed and hands it
@@ -27,9 +27,6 @@ the release did not reach them: with the submission thread and the
 client's thread racing, a destroyed heavy context kept the storage of
 up to all of its batches, 300 MiB in the host GL test, in about one run
 in ten under load. The release resets those states first.
-
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
-Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
  src/gallium/drivers/zink/zink_batch.c   | 28 +++++++++++++++++++++++++
  src/gallium/drivers/zink/zink_batch.h   |  3 +++
@@ -38,10 +35,10 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  4 files changed, 37 insertions(+), 1 deletion(-)
 
 diff --git a/src/gallium/drivers/zink/zink_batch.c b/src/gallium/drivers/zink/zink_batch.c
-index 226d29a183b8dd795009515c1198c163c1bc34d4..b8748cca43826eac02ad0ba689db5542ea9f6c5d 100644
+index 9133ba9f5281e9155940278c248e51d14769b2b1..f6723b82d96edee9b3c9a7262e2472e48b576a10 100644
 --- a/src/gallium/drivers/zink/zink_batch.c
 +++ b/src/gallium/drivers/zink/zink_batch.c
-@@ -474,6 +474,34 @@ reset_active_batch_states(struct zink_screen *screen)
+@@ -481,6 +481,34 @@ reset_active_batch_states(struct zink_screen *screen)
     simple_mtx_unlock(&screen->active_batch_states_lock);
  }
  
@@ -77,10 +74,10 @@ index 226d29a183b8dd795009515c1198c163c1bc34d4..b8748cca43826eac02ad0ba689db5542
   * states, and every resource object they reference, until its next batch asks
   * for a state; the states it already handed to the screen wait for the next
 diff --git a/src/gallium/drivers/zink/zink_batch.h b/src/gallium/drivers/zink/zink_batch.h
-index 35e41b099f102f086a064960a1aca1a89cab37ef..19a2f45353480f679439538101afcacc2b9acd52 100644
+index 95995e8c1beaf1270a4209daabd3d53d07472d49..283cc9c42aba23b6ed44e7eda0b74d6d49286ea4 100644
 --- a/src/gallium/drivers/zink/zink_batch.h
 +++ b/src/gallium/drivers/zink/zink_batch.h
-@@ -51,6 +51,9 @@ zink_batch_reset_all(struct zink_context *ctx);
+@@ -50,6 +50,9 @@ zink_batch_reset_all(struct zink_context *ctx);
  void
  zink_batch_trim(struct zink_context *ctx);
  
@@ -91,10 +88,10 @@ index 35e41b099f102f086a064960a1aca1a89cab37ef..19a2f45353480f679439538101afcacc
  zink_batch_state_destroy(struct zink_screen *screen, struct zink_batch_state *bs);
  
 diff --git a/src/gallium/drivers/zink/zink_context.c b/src/gallium/drivers/zink/zink_context.c
-index a4382ff9d62b36bb4551d5df58eb509e05454230..512b3f82eb922b14fbe4587b1015d9403966d1df 100644
+index 171ba836448ccbd9ea99af91a1b3dffe1ebe05b4..48013571df5c84e7172b060a28c0e0ae0c333b4c 100644
 --- a/src/gallium/drivers/zink/zink_context.c
 +++ b/src/gallium/drivers/zink/zink_context.c
-@@ -261,6 +261,8 @@ zink_context_destroy(struct pipe_context *pctx)
+@@ -264,6 +264,8 @@ zink_context_destroy(struct pipe_context *pctx)
     while (screen->last_free_batch_state && screen->last_free_batch_state->next)
        screen->last_free_batch_state = screen->last_free_batch_state->next;
     simple_mtx_unlock(&screen->free_batch_states_lock);
@@ -104,10 +101,10 @@ index a4382ff9d62b36bb4551d5df58eb509e05454230..512b3f82eb922b14fbe4587b1015d940
     for (unsigned i = 0; i < 2; i++) {
        if (zink_descriptor_mode == ZINK_DESCRIPTOR_MODE_DB)
 diff --git a/src/gallium/drivers/zink/zink_screen.c b/src/gallium/drivers/zink/zink_screen.c
-index baeaade195538fb3cd26d0766707c7032dfbaf59..a6689c4167691016a03f07e529cdf4e075dabf59 100644
+index e33793a71d138b2f4ef5dccc07488c9ecfbd206c..c354fec7bd1188289cfadc2b17f80a58058dd7dd 100644
 --- a/src/gallium/drivers/zink/zink_screen.c
 +++ b/src/gallium/drivers/zink/zink_screen.c
-@@ -1519,7 +1519,10 @@ zink_is_format_supported(struct pipe_screen *pscreen,
+@@ -1581,7 +1581,10 @@ zink_is_format_supported(struct pipe_screen *pscreen,
  static unsigned
  zink_release_cached_memory(struct pipe_screen *pscreen)
  {

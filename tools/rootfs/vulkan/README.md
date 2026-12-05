@@ -50,6 +50,11 @@ tools/rootfs/vulkan/verify-receipt.py \
   --image .build/rootfs/rootfs-vulkan-venus.ext4
 ```
 
+The build root supplies the pkg-config inputs that Debian 13 lacks, each in a
+private prefix on `PKG_CONFIG_PATH`: the pinned `venus-protocol` checkout, and the
+`wayland-protocols` release of [`archives.tsv`](archives.tsv), fetched with
+`dependencies/prepare.sh --archive-manifest`.
+
 ## Relocatable guest runtime
 
 `build-runtime.py` builds the runtime's components from the generated series in

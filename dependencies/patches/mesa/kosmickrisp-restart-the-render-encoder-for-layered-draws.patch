@@ -63,15 +63,18 @@ kosmickrisp_layered_draw_geometry reproduce the same 908672-point loss through
 a two-entry multi-draw and through a layer a geometry shader writes, and
 kosmickrisp_multiview_clear_attachments reproduces the misrouted multiview
 clear without the recorded amplification mapping.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
  docs/drivers/kosmickrisp/workarounds.rst      |  71 +++
- src/kosmickrisp/vulkan/kk_cmd_buffer.c        |  39 +-
- src/kosmickrisp/vulkan/kk_cmd_buffer.h        |  14 +
- src/kosmickrisp/vulkan/kk_cmd_draw.c          |  40 ++
- src/kosmickrisp/vulkan/kk_cmd_meta.c          |   8 +-
+ src/kosmickrisp/vulkan/kk_cmd_buffer.c        |  37 +-
+ src/kosmickrisp/vulkan/kk_cmd_buffer.h        |  12 +-
+ src/kosmickrisp/vulkan/kk_cmd_draw.c          |  37 ++
+ src/kosmickrisp/vulkan/kk_cmd_meta.c          |  13 +-
+ src/kosmickrisp/vulkan/kk_layered_draw.h      |  39 ++
  src/kosmickrisp/vulkan/kk_shader.c            |   4 +
  src/kosmickrisp/vulkan/kk_shader.h            |   3 +
- src/kosmickrisp/vulkan/meson.build            |  46 ++
+ src/kosmickrisp/vulkan/meson.build            |  56 ++
  .../tests/layered_draw_shaders/draw_id.vert   |  25 +
  .../tests/layered_draw_shaders/draw_id.vert.h |  74 +++
  .../tests/layered_draw_shaders/generate.sh    |   7 +
@@ -88,10 +91,12 @@ clear without the recorded amplification mapping.
  .../tests/multiview_clear_shaders/quad.frag.h |  20 +
  .../tests/multiview_clear_shaders/quad.vert   |  16 +
  .../tests/multiview_clear_shaders/quad.vert.h |  57 ++
+ .../vulkan/tests/test_layered_draw_restart.c  |  64 +++
  .../vulkan/tests/test_layered_draw_routes.cpp | 512 ++++++++++++++++++
  .../tests/test_layered_draw_sequence.cpp      | 448 +++++++++++++++
  .../test_multiview_clear_attachments.cpp      | 450 +++++++++++++++
- 27 files changed, 2126 insertions(+), 9 deletions(-)
+ 29 files changed, 2232 insertions(+), 14 deletions(-)
+ create mode 100644 src/kosmickrisp/vulkan/kk_layered_draw.h
  create mode 100644 src/kosmickrisp/vulkan/tests/layered_draw_shaders/draw_id.vert
  create mode 100644 src/kosmickrisp/vulkan/tests/layered_draw_shaders/draw_id.vert.h
  create mode 100755 src/kosmickrisp/vulkan/tests/layered_draw_shaders/generate.sh
@@ -108,19 +113,20 @@ clear without the recorded amplification mapping.
  create mode 100644 src/kosmickrisp/vulkan/tests/multiview_clear_shaders/quad.frag.h
  create mode 100644 src/kosmickrisp/vulkan/tests/multiview_clear_shaders/quad.vert
  create mode 100644 src/kosmickrisp/vulkan/tests/multiview_clear_shaders/quad.vert.h
+ create mode 100644 src/kosmickrisp/vulkan/tests/test_layered_draw_restart.c
  create mode 100644 src/kosmickrisp/vulkan/tests/test_layered_draw_routes.cpp
  create mode 100644 src/kosmickrisp/vulkan/tests/test_layered_draw_sequence.cpp
  create mode 100644 src/kosmickrisp/vulkan/tests/test_multiview_clear_attachments.cpp
 
 diff --git a/docs/drivers/kosmickrisp/workarounds.rst b/docs/drivers/kosmickrisp/workarounds.rst
-index 4e1a6c004110588e9b28418c0993361cf94c7121..8137ea4564d99f43f80fc29a3a63ecd33039ea88 100644
+index f5cc443cb381309b96764d42ad3065f018a96fc4..83c4d259f1988442521e167a3dabfd8023e1fe83 100644
 --- a/docs/drivers/kosmickrisp/workarounds.rst
 +++ b/docs/drivers/kosmickrisp/workarounds.rst
 @@ -49,6 +49,77 @@ info on what was updated.
  Workarounds
  ===========
  
-+KK_WORKAROUND_18
++KK_WORKAROUND_26
 +----------------
 +| macOS version: 27.0
 +| Metal ticket: Not reported
@@ -191,16 +197,16 @@ index 4e1a6c004110588e9b28418c0993361cf94c7121..8137ea4564d99f43f80fc29a3a63ecd3
 +| Log:
 +| 2026-09-12: Workaround implemented
 +
- KK_WORKAROUND_17
+ KK_WORKAROUND_25
  ----------------
- | macOS version: 27.0
+ | macOS version: 26.x
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
-index abbc91e87599113cc3452c09800663b2dbb26e11..ddd8da4fe0b709afab3950c38f12d55c4b3b8ff4 100644
+index a16a28f3621e6c4d4ee8b6d818f8b14bd8089d21..837d4a5ba47522991ae4aedb265cc7cb111bf12a 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
-@@ -334,14 +334,20 @@ cs_start_render(struct kk_cmd_buffer *cmd)
-    cmd->gfx.encoder = mtl_new_render_command_encoder_with_descriptor(
-       cmd->gfx.cmd_buf, state->render_pass_descriptor);
+@@ -370,14 +370,18 @@ cs_start_render(struct kk_cmd_buffer *cmd)
+    state->render.ds_write_available = false;
+    state->render.storage_write_available = false;
  
 -   uint32_t layer_ids[KK_MAX_MULTIVIEW_VIEW_COUNT] = {};
 -   uint32_t count = 0u;
@@ -208,8 +214,6 @@ index abbc91e87599113cc3452c09800663b2dbb26e11..ddd8da4fe0b709afab3950c38f12d55c
 -      layer_ids[count++] = id;
 -   if (view_mask == 0u) {
 -      layer_ids[count++] = 0;
-+   cmd->state.gfx.draws_since_encoder_start = 0u;
-+
 +   if (state->vertex_amplification_count == 0u) {
 +      uint32_t count = 0u;
 +      u_foreach_bit(id, view_mask)
@@ -219,14 +223,14 @@ index abbc91e87599113cc3452c09800663b2dbb26e11..ddd8da4fe0b709afab3950c38f12d55c
 +      }
 +      state->vertex_amplification_count = count;
     }
--   mtl_set_vertex_amplification_count(cmd->gfx.encoder, layer_ids, count);
-+   mtl_set_vertex_amplification_count(cmd->gfx.encoder,
+-   mtl_set_vertex_amplification_count(cmd->metal.render, layer_ids, count);
++   mtl_set_vertex_amplification_count(cmd->metal.render,
 +                                      state->vertex_amplification_ids,
 +                                      state->vertex_amplification_count);
  
     /* Argument table won't ever change */
     mtl_render_set_argument_table(
-@@ -351,6 +357,25 @@ cs_start_render(struct kk_cmd_buffer *cmd)
+@@ -387,6 +391,25 @@ cs_start_render(struct kk_cmd_buffer *cmd)
     kk_cmd_buffer_dirty_all_gfx(cmd);
  }
  
@@ -244,26 +248,22 @@ index abbc91e87599113cc3452c09800663b2dbb26e11..ddd8da4fe0b709afab3950c38f12d55c
 +
 +   /* A restarted encoder replays this in cs_start_render, so an encoder that
 +    * is not open yet needs nothing more than the recorded state. */
-+   if (cmd->gfx.encoder != NULL)
++   if (cmd->metal.render != NULL)
 +      mtl_set_vertex_amplification_count(
-+         cmd->gfx.encoder, state->vertex_amplification_ids, count);
++         cmd->metal.render, state->vertex_amplification_ids, count);
 +}
 +
  mtl_render_encoder *
  cs_get_render(struct kk_cmd_buffer *cmd)
  {
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.h b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
-index a83e9a6d575aa57da52255b11d0307dc1bfd04d2..25d7aecc45c04ad280e222555cd1271b5edaf963 100644
+index ffd373b91734692c7a8e7d4c3a0c8294fe1269e0..bfb486396acd18508abf0d1eae6623729b73e11b 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.h
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
-@@ -207,6 +207,17 @@ struct kk_graphics_state {
-    bool is_cull_front_and_back;
-    bool need_to_start_render_pass;
+@@ -232,6 +232,13 @@ struct kk_graphics_state {
+     * not start one. */
+    bool launch_before_encoder;
  
-+   /* Draws issued into the render encoder that is currently open. Reset every
-+    * time a render encoder starts. KK_WORKAROUND_18 uses it. */
-+   uint32_t draws_since_encoder_start;
-+
 +   /* Vertex amplification the open render encoder must carry. Every encoder
 +    * start applies it, so an encoder restarted mid-pass keeps the view
 +    * mapping the pass, or kk_CmdClearAttachments, installed. A zero count
@@ -274,21 +274,38 @@ index a83e9a6d575aa57da52255b11d0307dc1bfd04d2..25d7aecc45c04ad280e222555cd1271b
     enum kk_dirty dirty;
     uint32_t pipeline_sample_count;
  
-@@ -412,6 +423,9 @@ kk_get_descriptors_state(struct kk_cmd_buffer *cmd,
- void kk_reset_cmd_buffer_internal(struct kk_cmd_buffer *cmd);
+@@ -385,7 +392,7 @@ struct kk_cmd_buffer {
+    /* Timestamps already sampled by the current render encoder. (struct
+     * kk_ts_stage_entry). */
+    struct util_dynarray ts_stage_map;
+-   /* Draws recorded in the current render encoder. */
++   /* Draws recorded in the current render encoder. KK_WORKAROUND_26 reads it. */
+    uint32_t render_draws;
+    /* Timestamp writes of the current render encoder that sample after the
+     * pass (struct kk_ts_resolve, retained). The list belongs to the recording,
+@@ -475,6 +482,9 @@ kk_get_descriptors_state(struct kk_cmd_buffer *cmd,
+ bool kk_cmd_buffer_open(struct kk_cmd_buffer *cmd);
  void cs_start_render(struct kk_cmd_buffer *cmd);
  mtl_render_encoder *cs_get_render(struct kk_cmd_buffer *cmd);
 +void kk_cmd_buffer_set_vertex_amplification(struct kk_cmd_buffer *cmd,
 +                                            const uint32_t *layer_ids,
 +                                            uint32_t count);
- mtl_compute_encoder *cs_get_compute(struct kk_cmd_buffer *cmd, bool pre_gfx);
+ mtl_compute_encoder *cs_get_compute(struct kk_cmd_buffer *cmd);
  void cs_end(struct kk_cmd_buffer *cmd);
- void kk_cmd_bind_root_to_argument_table(struct kk_cmd_buffer *cmd,
+ uint32_t kk_cmd_timestamp_compute_slot(struct kk_cmd_buffer *cmd,
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-index 6f61cd6e72688228ac0a9062e576dba0b798c2a0..a1457b264e611f9f164c7781f920b54d6e1d05b6 100644
+index 6c0804fb025d49a3e342d0a91f999d8c1f29851c..7f785eef46e07e4bfc59d1e39fb13bb227ac54cb 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-@@ -355,6 +355,7 @@ kk_CmdBeginRendering(VkCommandBuffer commandBuffer,
+@@ -15,6 +15,7 @@
+ #include "kk_depth_clip.h"
+ #include "kk_format.h"
+ #include "kk_image_view.h"
++#include "kk_layered_draw.h"
+ #include "kk_line_raster.h"
+ #include "kk_raster_edge.h"
+ #include "kk_logic_op.h"
+@@ -415,6 +416,7 @@ kk_CmdBeginRendering(VkCommandBuffer commandBuffer,
     struct kk_rendering_state *render = &cmd->state.gfx.render;
  
     memset(render, 0, sizeof(*render));
@@ -296,21 +313,20 @@ index 6f61cd6e72688228ac0a9062e576dba0b798c2a0..a1457b264e611f9f164c7781f920b54d
  
     render->flags = pRenderingInfo->flags;
     render->area = pRenderingInfo->renderArea;
-@@ -644,6 +645,7 @@ kk_CmdEndRendering2KHR(VkCommandBuffer commandBuffer,
-       need_resolve = false;
+@@ -750,6 +752,7 @@ kk_CmdEndRendering2KHR(VkCommandBuffer commandBuffer,
+       need_meta_resolve = false;
  
     memset(render, 0, sizeof(*render));
 +   cmd->state.gfx.vertex_amplification_count = 0u;
  
-    if (need_resolve) {
+    if (need_meta_resolve) {
        kk_meta_resolve_rendering(cmd, &vk_render);
-@@ -983,6 +985,35 @@ kk_force_attachment_load(struct kk_cmd_buffer *cmd)
+@@ -1105,6 +1108,33 @@ kk_force_attachment_load(struct kk_cmd_buffer *cmd)
     }
  }
  
-+/* Whether the stage that feeds the rasterizer selects the layer: the
-+ * emulated geometry shader's raster draw, else the tessellation evaluation
-+ * shader, else the vertex shader. */
++/* KK_WORKAROUND_26: whether the stage that feeds the rasterizer selects the
++ * layer. */
 +static bool
 +kk_raster_writes_layer(const struct kk_cmd_buffer *cmd)
 +{
@@ -319,28 +335,27 @@ index 6f61cd6e72688228ac0a9062e576dba0b798c2a0..a1457b264e611f9f164c7781f920b54d
 +
 +   if (vs == NULL)
 +      return false;
-+   if (vs->info.vs.geometry_shader_emulation)
-+      return vs->info.vs.geometry_writes_layer;
-+   const uint64_t outputs =
-+      tes ? tes->info.tess.outputs_written : vs->info.vs.outputs_written;
-+   return (outputs & VARYING_BIT_LAYER) != 0u;
++
++   return kk_raster_stage_writes_layer(
++      vs->info.vs.geometry_shader_emulation, vs->info.vs.geometry_writes_layer,
++      tes != NULL, tes ? tes->info.tess.outputs_written : 0u,
++      vs->info.vs.outputs_written);
 +}
 +
-+/* KK_WORKAROUND_18: a layer-selecting Metal draw must be the first in its
++/* KK_WORKAROUND_26: a layer-selecting Metal draw must be the first in its
 + * render encoder. */
 +static bool
 +kk_layered_draw_needs_encoder_restart(const struct kk_cmd_buffer *cmd)
 +{
-+   const struct kk_graphics_state *gfx = &cmd->state.gfx;
-+
-+   return gfx->render.layer_count > 1u &&
-+          gfx->draws_since_encoder_start > 0u && kk_raster_writes_layer(cmd);
++   return kk_layered_draw_restart_needed(cmd->state.gfx.render.layer_count,
++                                         cmd->render_draws,
++                                         kk_raster_writes_layer(cmd));
 +}
 +
  static void
  kk_flush_render_pass(struct kk_cmd_buffer *cmd)
  {
-@@ -990,6 +1021,7 @@ kk_flush_render_pass(struct kk_cmd_buffer *cmd)
+@@ -1112,6 +1142,7 @@ kk_flush_render_pass(struct kk_cmd_buffer *cmd)
     struct vk_dynamic_graphics_state *dyn = &cmd->vk.dynamic_graphics_state;
     struct kk_rendering_state *render = &gfx->render;
     bool needs_restart = kk_flush_sample_locations(cmd);
@@ -348,20 +363,11 @@ index 6f61cd6e72688228ac0a9062e576dba0b798c2a0..a1457b264e611f9f164c7781f920b54d
     bool color_map_changed = false;
  
     if (IS_DIRTY(COLOR_ATTACHMENT_MAP)) {
-@@ -2290,6 +2322,8 @@ kk_dispatch_draw(struct kk_cmd_buffer *cmd, struct kk_draw_data data)
- {
-    mtl_render_encoder *enc = cs_get_render(cmd);
- 
-+   cmd->state.gfx.draws_since_encoder_start++;
-+
-    if (kk_grid_is_indirect(data.grid)) {
-       if (data.index.el_size_B) {
-          struct kk_addr_range index_range =
-@@ -3459,6 +3493,12 @@ kk_draw(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
+@@ -3733,6 +3764,12 @@ kk_draw_flushed(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
     }
  
     for (uint32_t i = 0; i < data->draw_count; i++) {
-+      /* KK_WORKAROUND_18: every entry of a multi-draw is a Metal draw of its
++      /* KK_WORKAROUND_26: every entry of a multi-draw is a Metal draw of its
 +       * own, so one that follows a draw in the same encoder restarts it just
 +       * as a separate draw call's flush would. */
 +      if (i > 0u && kk_layered_draw_needs_encoder_restart(cmd))
@@ -371,14 +377,18 @@ index 6f61cd6e72688228ac0a9062e576dba0b798c2a0..a1457b264e611f9f164c7781f920b54d
  
        if (data->upload_mask &&
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_meta.c b/src/kosmickrisp/vulkan/kk_cmd_meta.c
-index 30c4e4a82998744ef4c1ec52e9cc08c044ab2ecc..11ceccbd098bd813f962e718e949db6f43a52114 100644
+index 2467c91e6fadae6498b7f6f1a59b569a89c1d3ba..fe32f8b6f8d5f67e9a9c587f0b7066c6f06288b3 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_meta.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_meta.c
-@@ -298,7 +298,11 @@ kk_CmdClearAttachments(VkCommandBuffer commandBuffer, uint32_t attachmentCount,
+@@ -286,10 +286,13 @@ kk_CmdClearAttachments(VkCommandBuffer commandBuffer, uint32_t attachmentCount,
  
     uint32_t view_mask = cmd->state.gfx.render.view_mask;
     uint32_t layer_ids[KK_MAX_MULTIVIEW_VIEW_COUNT] = {};
--   mtl_set_vertex_amplification_count(cmd->gfx.encoder, layer_ids, 1u);
+-   mtl_render_encoder *render = cs_get_render(cmd);
+-   if (!render)
++   if (!cs_get_render(cmd))
+       return;
+-   mtl_set_vertex_amplification_count(render, layer_ids, 1u);
 +   /* The meta clear routes its own layers, so it runs unamplified. Record it
 +    * instead of touching the encoder directly: the encoder can be restarted
 +    * while the meta draw is being flushed, and cs_start_render replays the
@@ -387,20 +397,67 @@ index 30c4e4a82998744ef4c1ec52e9cc08c044ab2ecc..11ceccbd098bd813f962e718e949db6f
  
     /* Preserve conditional rendering state for clearing attachments */
     struct kk_conditional_rendering_state cond_render = cmd->state.cond_render;
-@@ -316,7 +320,7 @@ kk_CmdClearAttachments(VkCommandBuffer commandBuffer, uint32_t attachmentCount,
+@@ -308,9 +311,7 @@ kk_CmdClearAttachments(VkCommandBuffer commandBuffer, uint32_t attachmentCount,
     if (view_mask == 0u) {
        layer_ids[count++] = 0;
     }
--   mtl_set_vertex_amplification_count(cmd->gfx.encoder, layer_ids, count);
+-   render = cs_get_render(cmd);
+-   if (render)
+-      mtl_set_vertex_amplification_count(render, layer_ids, count);
 +   kk_cmd_buffer_set_vertex_amplification(cmd, layer_ids, count);
  }
  
  void
+diff --git a/src/kosmickrisp/vulkan/kk_layered_draw.h b/src/kosmickrisp/vulkan/kk_layered_draw.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..392853e5d8ee63abb05717c161b6fc4c76749a00
+--- /dev/null
++++ b/src/kosmickrisp/vulkan/kk_layered_draw.h
+@@ -0,0 +1,39 @@
++/*
++ * Copyright 2026 Google LLC
++ * SPDX-License-Identifier: MIT
++ */
++
++#pragma once
++
++#include "compiler/shader_enums.h"
++
++#include <stdbool.h>
++#include <stdint.h>
++
++/* KK_WORKAROUND_26: a Metal draw that selects a layer must be the first in
++ * its render encoder. Whether the stage that feeds the rasterizer selects the
++ * layer: the emulated geometry shader's raster draw, else the tessellation
++ * evaluation shader, else the vertex shader.
++ */
++static inline bool
++kk_raster_stage_writes_layer(bool geometry_shader_emulation,
++                             bool geometry_writes_layer, bool has_tess_eval,
++                             uint64_t tess_eval_outputs_written,
++                             uint64_t vertex_outputs_written)
++{
++   if (geometry_shader_emulation)
++      return geometry_writes_layer;
++
++   const uint64_t outputs =
++      has_tess_eval ? tess_eval_outputs_written : vertex_outputs_written;
++   return (outputs & VARYING_BIT_LAYER) != 0u;
++}
++
++/* The render encoder restarts before a layer-selecting draw that follows
++ * another draw of the same layered pass. */
++static inline bool
++kk_layered_draw_restart_needed(uint32_t layer_count, uint32_t render_draws,
++                               bool raster_writes_layer)
++{
++   return layer_count > 1u && render_draws > 0u && raster_writes_layer;
++}
 diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
-index 6a5e3ea4f75f3cc99baec3b0866ade5d4e7fea43..969e22bf1033d129b243745e7e9f86f8adaa638e 100644
+index a3a3718de030896c8a21c6888db007974995d8db..7bbb3f69364dbe2feea5db58808887379853b41e 100644
 --- a/src/kosmickrisp/vulkan/kk_shader.c
 +++ b/src/kosmickrisp/vulkan/kk_shader.c
-@@ -4352,6 +4352,7 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
+@@ -4617,6 +4617,7 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
     uint32_t geometry_pre_gs_shader = UINT32_MAX;
     struct poly_gs_info transform_feedback_info = {0};
     struct poly_gs_info geometry_info = {0};
@@ -408,7 +465,7 @@ index 6a5e3ea4f75f3cc99baec3b0866ade5d4e7fea43..969e22bf1033d129b243745e7e9f86f8
     nir_shader *line_source = nir_shaders[0];
     nir_shader *line_source_clone = NULL;
     uint64_t line_raster_outputs = 0;
-@@ -4362,6 +4363,8 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
+@@ -4627,6 +4628,8 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
        const struct vk_shader_compile_info *gs_compile =
           &infos[geometry_shader];
        nir_shader *main = nir_shaders[geometry_shader];
@@ -417,7 +474,7 @@ index 6a5e3ea4f75f3cc99baec3b0866ade5d4e7fea43..969e22bf1033d129b243745e7e9f86f8
        nir_shader *count = NULL;
        nir_shader *raster = NULL;
        nir_shader *pre_gs = NULL;
-@@ -4672,6 +4675,7 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
+@@ -4937,6 +4940,7 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
        struct kk_shader *vs = shaders[0];
        vs->info.vs.geometry_shader_emulation = true;
        vs->info.vs.geometry = geometry_info;
@@ -426,24 +483,32 @@ index 6a5e3ea4f75f3cc99baec3b0866ade5d4e7fea43..969e22bf1033d129b243745e7e9f86f8
        struct kk_shader *main = shaders[geometry_main_shader];
        vs->geometry_main_msl = main->msl_data[MESA_SHADER_COMPUTE];
 diff --git a/src/kosmickrisp/vulkan/kk_shader.h b/src/kosmickrisp/vulkan/kk_shader.h
-index a57bbe651f864cc13836ab7f5849baf3c60f6e89..b8a5ad1cec6b3fddbd26c0cba8774775dbdd0762 100644
+index 12cf5786430cf0f6b2d9ca059d98567601050fec..757ec8f8ada68f76942a6289928b15c1c1ee404c 100644
 --- a/src/kosmickrisp/vulkan/kk_shader.h
 +++ b/src/kosmickrisp/vulkan/kk_shader.h
-@@ -99,6 +99,9 @@ struct kk_shader_info {
+@@ -100,6 +100,9 @@ struct kk_shader_info {
           uint64_t line_raster_outputs;
           bool transform_feedback_emulation;
           bool geometry_shader_emulation;
 +         /* The emulated geometry shader writes the layer, so its raster
-+          * draw selects one. KK_WORKAROUND_18 needs to know. */
++          * draw selects one. KK_WORKAROUND_26 needs to know. */
 +         bool geometry_writes_layer;
           struct poly_gs_info transform_feedback;
           struct poly_gs_info geometry;
           uint64_t flat_outputs;
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index cc1b67350ff6d7633b360673e826946e288081f4..28414170830c32d7e5669dca816e43bfa05e3612 100644
+index d0e3a8dd1c7954415f8f83ce820ad14e025686ff..436bd05750dea7f9c43f9a41e9cd481994813f8c 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
-@@ -368,6 +368,52 @@ if with_tests
+@@ -94,6 +94,7 @@ kk_files = files(
+   'kk_image.h',
+   'kk_image.c',
+   'kk_compute_thread_limit.h',
++  'kk_layered_draw.h',
+   'kk_line_raster.h',
+   'kk_linked_graphics_pipeline.h',
+   'kk_raster_variant.h',
+@@ -688,6 +689,52 @@ if with_tests
        env : ['MESA_SHADER_CACHE_DISABLE=true'],
        timeout : 120,
      )
@@ -496,6 +561,22 @@ index cc1b67350ff6d7633b360673e826946e288081f4..28414170830c32d7e5669dca816e43bf
      test(
        'kosmickrisp_alpha_to_coverage_no_attachment',
        executable(
+@@ -1577,6 +1624,15 @@ if with_tests
+     ),
+     suite : ['kosmickrisp'],
+   )
++  test(
++    'kosmickrisp_layered_draw_restart',
++    executable(
++      'test_kosmickrisp_layered_draw_restart',
++      files('tests/test_layered_draw_restart.c'),
++      include_directories : [inc_include, inc_src],
++    ),
++    suite : ['kosmickrisp'],
++  )
+   test(
+     'kosmickrisp_raster_variant',
+     executable(
 diff --git a/src/kosmickrisp/vulkan/tests/layered_draw_shaders/draw_id.vert b/src/kosmickrisp/vulkan/tests/layered_draw_shaders/draw_id.vert
 new file mode 100644
 index 0000000000000000000000000000000000000000..c95e0f1c3106576d712bfa390fc9433ebce5d105
@@ -1092,9 +1173,79 @@ index 0000000000000000000000000000000000000000..e8270da2979ac5e8cd01f2cf4c88b317
 +0x0000002d,0x0000002b,0x0000001b,0x0004003d,
 +0x00000017,0x0000002e,0x0000002d,0x0003003e,
 +0x00000028,0x0000002e,0x000100fd,0x00010038}
+diff --git a/src/kosmickrisp/vulkan/tests/test_layered_draw_restart.c b/src/kosmickrisp/vulkan/tests/test_layered_draw_restart.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..a7dfa704d91bfd52e891016646ec734bc5084731
+--- /dev/null
++++ b/src/kosmickrisp/vulkan/tests/test_layered_draw_restart.c
+@@ -0,0 +1,64 @@
++/*
++ * Copyright 2026 Google LLC
++ * SPDX-License-Identifier: MIT
++ */
++
++/* KK_WORKAROUND_26 restarts the render encoder before a layer-selecting draw
++ * that follows another draw of a layered pass. The GPU tests show the loss
++ * only on a Metal that has it, so the decision is also checked here: which
++ * stage selects the layer, and when the restart is due. */
++
++#include "kosmickrisp/vulkan/kk_layered_draw.h"
++
++#include <stdio.h>
++#include <stdlib.h>
++
++#define CHECK(condition)                                                       \
++   do {                                                                        \
++      if (!(condition)) {                                                      \
++         fprintf(stderr, "%s:%d: check failed: %s\n", __FILE__, __LINE__,      \
++                 #condition);                                                  \
++         abort();                                                              \
++      }                                                                        \
++   } while (0)
++
++int
++main(void)
++{
++   const uint64_t layer = VARYING_BIT_LAYER;
++   const uint64_t others = VARYING_BIT_POS | VARYING_BIT_PSIZ |
++                           VARYING_BIT_VAR(0) | VARYING_BIT_VIEWPORT;
++
++   /* An emulated geometry shader decides alone, whatever the stages before
++    * it write. */
++   CHECK(kk_raster_stage_writes_layer(true, true, false, 0, others));
++   CHECK(kk_raster_stage_writes_layer(true, true, true, others, others));
++   CHECK(!kk_raster_stage_writes_layer(true, false, false, 0, layer));
++   CHECK(!kk_raster_stage_writes_layer(true, false, true, layer, layer));
++
++   /* Without one, the tessellation evaluation shader decides when there is
++    * one, and the vertex shader otherwise. */
++   CHECK(kk_raster_stage_writes_layer(false, false, true, layer, others));
++   CHECK(kk_raster_stage_writes_layer(false, true, true, layer | others, 0));
++   CHECK(!kk_raster_stage_writes_layer(false, false, true, others, layer));
++   CHECK(!kk_raster_stage_writes_layer(false, true, true, 0, layer));
++   CHECK(kk_raster_stage_writes_layer(false, false, false, 0, layer));
++   CHECK(kk_raster_stage_writes_layer(false, false, false, layer,
++                                      layer | others));
++   CHECK(!kk_raster_stage_writes_layer(false, false, false, layer, others));
++   CHECK(!kk_raster_stage_writes_layer(false, false, false, 0, 0));
++
++   /* The restart is due for a layered pass, after its first draw, for a
++    * stage that selects the layer: every condition is needed. */
++   CHECK(kk_layered_draw_restart_needed(2, 1, true));
++   CHECK(kk_layered_draw_restart_needed(4, 7, true));
++   CHECK(kk_layered_draw_restart_needed(UINT32_MAX, UINT32_MAX, true));
++   CHECK(!kk_layered_draw_restart_needed(1, 1, true));
++   CHECK(!kk_layered_draw_restart_needed(0, 1, true));
++   CHECK(!kk_layered_draw_restart_needed(2, 0, true));
++   CHECK(!kk_layered_draw_restart_needed(2, 1, false));
++   CHECK(!kk_layered_draw_restart_needed(1, 0, false));
++
++   printf("layered draw restart PASS\n");
++   return 0;
++}
 diff --git a/src/kosmickrisp/vulkan/tests/test_layered_draw_routes.cpp b/src/kosmickrisp/vulkan/tests/test_layered_draw_routes.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..9ff35085d14d6115368734d3c6d98fa9d806f60e
+index 0000000000000000000000000000000000000000..b6eb5ad2231a419c51334f9de3a22688dc358881
 --- /dev/null
 +++ b/src/kosmickrisp/vulkan/tests/test_layered_draw_routes.cpp
 @@ -0,0 +1,512 @@
@@ -1102,7 +1253,7 @@ index 0000000000000000000000000000000000000000..9ff35085d14d6115368734d3c6d98fa9
 + * SPDX-License-Identifier: MIT
 + */
 +
-+/* KK_WORKAROUND_18 has to see every Metal draw that selects a layer, however
++/* KK_WORKAROUND_26 has to see every Metal draw that selects a layer, however
 + * the application reaches it. kosmickrisp_layered_draw_sequence covers one
 + * draw call per layer with a vertex-shader layer; this test covers the other
 + * two routes, each in a fresh process because only the first affected pass of
@@ -1612,7 +1763,7 @@ index 0000000000000000000000000000000000000000..9ff35085d14d6115368734d3c6d98fa9
 +}
 diff --git a/src/kosmickrisp/vulkan/tests/test_layered_draw_sequence.cpp b/src/kosmickrisp/vulkan/tests/test_layered_draw_sequence.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..49abc983536d7bff19b40e827768e37e649d7445
+index 0000000000000000000000000000000000000000..d932b8e7d3f91550d90ecd00d7507257f4cd0282
 --- /dev/null
 +++ b/src/kosmickrisp/vulkan/tests/test_layered_draw_sequence.cpp
 @@ -0,0 +1,448 @@
@@ -1620,7 +1771,7 @@ index 0000000000000000000000000000000000000000..49abc983536d7bff19b40e827768e37e
 + * SPDX-License-Identifier: MIT
 + */
 +
-+/* KK_WORKAROUND_18: a render command encoder that already ran one draw drops
++/* KK_WORKAROUND_26: a render command encoder that already ran one draw drops
 + * most of the primitives of a later draw that selects a different
 + * render_target_array_index. Draw one point per texel into each layer of a
 + * two-layer attachment with one draw per layer, then require every texel of
@@ -2066,7 +2217,7 @@ index 0000000000000000000000000000000000000000..49abc983536d7bff19b40e827768e37e
 +}
 diff --git a/src/kosmickrisp/vulkan/tests/test_multiview_clear_attachments.cpp b/src/kosmickrisp/vulkan/tests/test_multiview_clear_attachments.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..7c81b169aa4e9373728ac62754bb6c5a0fd0efbb
+index 0000000000000000000000000000000000000000..b3c7a9b0d72d42644df2a30db76af121ed6dd415
 --- /dev/null
 +++ b/src/kosmickrisp/vulkan/tests/test_multiview_clear_attachments.cpp
 @@ -0,0 +1,450 @@
@@ -2074,7 +2225,7 @@ index 0000000000000000000000000000000000000000..7c81b169aa4e9373728ac62754bb6c5a
 + * SPDX-License-Identifier: MIT
 + */
 +
-+/* KK_WORKAROUND_18 restarts the render encoder mid-pass, and every encoder
++/* KK_WORKAROUND_26 restarts the render encoder mid-pass, and every encoder
 + * start has to replay the vertex amplification the pass is carrying.
 + * vkCmdClearAttachments turns amplification off because the meta clear routes
 + * its own layers, so a restart that reinstates the multiview mapping sends the

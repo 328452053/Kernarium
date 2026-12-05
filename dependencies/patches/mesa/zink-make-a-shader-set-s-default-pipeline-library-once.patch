@@ -1,14 +1,15 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Wed, 4 Nov 2026 05:22:08 +0900
+Date: Thu, 3 Dec 2026 21:17:51 +0900
 Subject: [PATCH] zink: make a shader set's default pipeline library once
 
-A shader set's pipeline libraries live in a screen-wide cache that outlives
-the per-context programs linking the set, and the set compares only the
-optimal key. The link-time precompile added its default-key library without
-looking, so each later context that linked the same shaders replaced the
-entry and orphaned the earlier library, its pipeline and its compiled
-shaders, for the life of the screen. Search the set first.
+A shader set's pipeline libraries live in a screen-wide cache that
+outlives the per-context programs linking the set, and the set compares
+only the optimal key. The link-time precompile added its default-key
+library without looking, so each later context that linked the same
+shaders replaced the entry and orphaned the earlier library, its
+pipeline and its compiled shaders, for the life of the screen. Search
+the set first.
 ---
  src/gallium/drivers/zink/zink_program.c | 10 +++++++++-
  1 file changed, 9 insertions(+), 1 deletion(-)
