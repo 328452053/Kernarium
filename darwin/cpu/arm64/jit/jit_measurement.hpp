@@ -21,6 +21,7 @@
 #if UML_JIT_MEASUREMENT
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 
@@ -213,16 +214,41 @@ namespace uml::cpu::arm64 {
    * the cache before the arena did. */                                        \
   X(link_records_at_clear)
 
+/* The reporter reads live counters concurrently with execution. Each field
+ * is sampled independently, and executor lifetime is guarded by the registry. */
+class JitMeasurementCounter final {
+public:
+  JitMeasurementCounter() noexcept = default;
+  JitMeasurementCounter(std::uint64_t value) noexcept : value_{value} {}
+  JitMeasurementCounter(const JitMeasurementCounter &other) noexcept
+      : value_{static_cast<std::uint64_t>(other)} {}
+  JitMeasurementCounter &operator=(const JitMeasurementCounter &other) noexcept {
+    value_.store(other, std::memory_order_relaxed);
+    return *this;
+  }
+  operator std::uint64_t() const noexcept {
+    return value_.load(std::memory_order_relaxed);
+  }
+  void operator+=(std::uint64_t amount) noexcept {
+    value_.fetch_add(amount, std::memory_order_relaxed);
+  }
+  void operator++() noexcept { *this += 1U; }
+
+private:
+  std::atomic<std::uint64_t> value_{};
+};
+static_assert(sizeof(JitMeasurementCounter) == sizeof(std::uint64_t));
+
 struct JitMeasurement final {
   struct A64Mode final {
-    std::uint64_t entries{};
-    std::uint64_t legacy{};
-    std::uint64_t insert_refused{};
-    std::uint64_t steps{};
-    std::uint64_t traps{};
+    JitMeasurementCounter entries{};
+    JitMeasurementCounter legacy{};
+    JitMeasurementCounter insert_refused{};
+    JitMeasurementCounter steps{};
+    JitMeasurementCounter traps{};
   };
   std::array<A64Mode, 4> a64_mode{};
-#define UML_JIT_MEASUREMENT_DECLARE(name) std::uint64_t name{};
+#define UML_JIT_MEASUREMENT_DECLARE(name) JitMeasurementCounter name{};
   UML_JIT_MEASUREMENT_FIELDS(UML_JIT_MEASUREMENT_DECLARE)
 #undef UML_JIT_MEASUREMENT_DECLARE
 };
