@@ -148,6 +148,7 @@ struct JitCacheValidationDiagnostics final {
 	 * not those of the accesses of a straddle, each behind a probe of its own. */
 	std::uint64_t v2_run_refills{};
 	std::uint64_t v2_terminals{};
+	std::uint64_t v2_mops_resumed{};
 	/* The units compiled that are a fused exclusive run, and the entries
 	 * into them (a cache hit included); a run that went as a tracked
 	 * variant or as a single instruction is not an entry. */

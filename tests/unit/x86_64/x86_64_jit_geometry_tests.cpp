@@ -14,6 +14,7 @@
 #include "platform/apple/host_features.hpp"
 #include "runtime/guest_memory_budget.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -66,6 +67,8 @@ void expect_well_formed(const jit::JitCacheGeometry &geometry, std::size_t total
 		what + ": an engine's contexts fit its share");
 	expect(geometry.total_bytes() <= total,
 		what + ": the geometry charges no more than the budget");
+	expect(geometry.executable_bytes() <= owner::maximum_executable_region_bytes,
+		what + ": the region fits the shared ceiling");
 	expect(geometry.executable_bytes() <= geometry.total_bytes(),
 		what + ": the region is part of what is charged");
 	expect(geometry.executable_bytes() % jit::executable_granule_bytes == 0 &&
@@ -81,7 +84,8 @@ void expect_well_formed(const jit::JitCacheGeometry &geometry, std::size_t total
 		larger.lookup_l1_entries =
 			jit::lookup_l1_entries_for(larger.code_buffer_bytes);
 		expect(larger.retained_bytes_per_space() *
-					geometry.spaces_per_executor > each,
+					geometry.spaces_per_executor > each ||
+					larger.executable_bytes() > owner::maximum_executable_region_bytes,
 			what + ": a larger buffer would not fit");
 	}
 }
@@ -194,38 +198,40 @@ void the_per_executor_cap_and_the_buffer_limit_stop_a_large_budget()
 
 /* The device classes of the memory table (runtime/guest_memory_budget.hpp)
  * under the named step: the region each needs fits the budget the class
- * gives, so the memory a launch counts is the memory it prepares. */
+ * gives without shrinking its code buffers. */
 struct Device {
 	std::uint32_t limit_mib;
 	unsigned vcpus;
+	std::size_t guest_mib;
 	std::size_t spaces;
 	std::size_t buffer_kib;
 	std::size_t region_kib;
 };
 
 constexpr Device devices[] = {
-	{2867, 6, 4, 7616, 6 * 4 * 7648},
-	{4096, 6, 4, 7616, 6 * 4 * 7648},
-	{4608, 6, 4, 7616, 6 * 4 * 7648},
-	{5632, 6, 4, 11408, 6 * 4 * 11440},
-	{6144, 8, 4, 9040, 8 * 4 * 9072},
-	{8192, 6, 4, 15376, 6 * 4 * 15408},
-	{12288, 8, 4, 12032, 8 * 4 * 12064},
+	{2867, 6, 1536, 4, 7616, 183552},
+	{4096, 6, 2560, 4, 7616, 183552},
+	{4608, 6, 3072, 4, 7616, 183552},
+	{5632, 6, 3584, 4, 11408, 274560},
+	{6144, 6, 4096, 4, 11408, 274560},
+	{6144, 8, 4096, 4, 9040, 290304},
+	{8192, 6, 4096, 4, 15376, 369792},
+	{8192, 8, 4096, 4, 12032, 386048},
+	{12288, 8, 4096, 4, 12032, 386048},
 };
 
 void every_device_class_has_a_geometry_inside_its_budget()
 {
 	for (const auto &device : devices) {
 		const std::uint64_t limit = std::uint64_t{device.limit_mib} * mib;
-		const auto set = budget::x86_launch_memory_set(limit);
-		const auto guest = budget::default_guest_memory(
-			limit, device.vcpus, set).mib;
 		const auto total = budget::x86_jit_cache_budget(
-			std::size_t{guest} * mib, static_cast<std::size_t>(limit),
+			device.guest_mib * mib, static_cast<std::size_t>(limit),
 			device.vcpus);
 		const auto geometry =
 			jit::derive_jit_cache_geometry(total, device.vcpus);
-		const auto what = std::to_string(device.limit_mib) + " MiB";
+		const auto what = std::to_string(device.limit_mib) + " MiB limit, " +
+			std::to_string(device.guest_mib) + " MiB guest, " +
+			std::to_string(device.vcpus) + " vCPUs";
 		expect_well_formed(geometry, total, device.vcpus,
 			jit::default_cache_budget_per_executor, what);
 		expect(geometry.spaces_per_executor == device.spaces, what + ": spaces");
@@ -247,13 +253,84 @@ void every_device_class_has_a_geometry_inside_its_budget()
 		expect(engine.maximum_tracked_pages() ==
 				jit::maximum_tracked_pages_for(geometry.code_buffer_bytes),
 			what + ": the pages a space may count");
-		/* The step is the part of the budget the larger device gains. */
-		if (device.limit_mib >= 5632)
-			expect(geometry.executable_bytes() >
-					jit::derive_jit_cache_geometry(
-						total - 128 * mib, device.vcpus).executable_bytes(),
-				what + ": the step did not reach the region");
 	}
+}
+
+void application_planning_budgets_stay_below_the_ceiling()
+{
+	/* A shape reaching the ceiling means the memory budget must count its
+	 * clamped size. Cover every positive planning limit and guest RAM step
+	 * by sweeping the interval that contains all their budgets. A geometry
+	 * can change only at a whole multiple of the per-context charge quantum. */
+	constexpr std::size_t quantum = 2 * kib;
+	for (auto buffer = jit::minimum_code_buffer_bytes;
+	     buffer <= jit::maximum_code_buffer_bytes;
+	     buffer += jit::executable_granule_bytes) {
+		const jit::JitCacheGeometry space{1, jit::maximum_spaces_per_executor,
+			buffer, jit::lookup_l1_entries_for(buffer)};
+		expect(space.retained_bytes_per_space() % quantum == 0,
+			"the sweep quantum must divide every context's charge");
+	}
+	std::size_t maximum = 0;
+	for (unsigned vcpus = 1; vcpus <= budget::measured_vcpu_maximum; ++vcpus) {
+		const auto minimum = budget::x86_jit_cache_budget(
+			budget::guest_memory_minimum_mib * mib, 1, vcpus);
+		const auto largest = budget::gadget_cache_cap(vcpus) +
+			budget::x86_jit_cache_extra(budget::guest_memory_range_maximum_mib * mib);
+		/* A ceiling that falls between buffer steps can bind without any
+		 * result equaling it. Check the first uncapped buffer that could
+		 * reach it with each supported context count. */
+		for (const auto spaces :
+		     {jit::minimum_spaces_per_executor, jit::maximum_spaces_per_executor}) {
+			const auto step = vcpus * spaces * jit::executable_granule_bytes;
+			const auto granules =
+				(owner::maximum_executable_region_bytes + step - 1) / step;
+			const auto buffer = granules * jit::executable_granule_bytes -
+				jit::dispatcher_bytes;
+			const jit::JitCacheGeometry first{vcpus, spaces, buffer,
+				jit::lookup_l1_entries_for(buffer)};
+			expect(!first.valid() || first.total_bytes() > largest,
+				"an x86-64 application budget can fund a region at the ceiling");
+		}
+		for (auto total = minimum / quantum * quantum; total <= largest;
+		     total += quantum)
+			maximum = std::max(maximum,
+				jit::derive_jit_cache_geometry(total, vcpus).executable_bytes());
+	}
+	std::printf("Largest x86-64 application region with a planning limit: %zu KiB\n",
+		maximum / kib);
+	expect(maximum != 0 && maximum < owner::maximum_executable_region_bytes,
+		"an x86-64 application shape reached the executable-region ceiling");
+}
+
+void explicit_vcpus_fit_the_ceiling_at_its_edges()
+{
+	/* At 16 vCPUs, four contexts each add exactly 1 MiB to the region
+	 * when each context takes one more granule. */
+	for (const auto region_mib : {399U, 400U, 401U}) {
+		const auto buffer = region_mib * mib / (16 * 4) - jit::dispatcher_bytes;
+		const jit::JitCacheGeometry uncapped{16, 4,
+			buffer, jit::lookup_l1_entries_for(buffer)};
+		const auto total = uncapped.total_bytes();
+		const auto geometry = jit::derive_jit_cache_geometry(total, 16);
+		expect_well_formed(geometry, total, 16,
+			jit::default_cache_budget_per_executor, "explicit 16 vCPUs");
+		expect(geometry.spaces_per_executor == uncapped.spaces_per_executor &&
+				geometry.executable_bytes() == std::min(region_mib, 400U) * mib,
+			"16-vCPU geometry at the ceiling boundary");
+	}
+
+	const jit::JitCacheGeometry minimum{64, 2, jit::minimum_code_buffer_bytes,
+		jit::minimum_lookup_l1_entries};
+	expect(minimum.executable_bytes() == 68 * mib &&
+			jit::derive_jit_cache_geometry(minimum.total_bytes(), 64) == minimum &&
+			!jit::derive_jit_cache_geometry(minimum.total_bytes() - 1, 64).valid(),
+		"64 vCPUs fit at the minimum budget");
+	const auto capped = jit::derive_jit_cache_geometry(16 * 1024 * mib, 64);
+	expect(capped.spaces_per_executor == 4 &&
+			capped.code_buffer_bytes == 1568 * kib &&
+			capped.executable_bytes() == 400 * mib,
+		"64 vCPUs retain four usable contexts at the ceiling");
 }
 
 void the_published_options_are_the_geometrys()
@@ -384,6 +461,8 @@ int main()
 	more_budget_never_makes_a_smaller_buffer_or_fewer_spaces();
 	the_per_executor_cap_and_the_buffer_limit_stop_a_large_budget();
 	every_device_class_has_a_geometry_inside_its_budget();
+	application_planning_budgets_stay_below_the_ceiling();
+	explicit_vcpus_fit_the_ceiling_at_its_edges();
 	the_published_options_are_the_geometrys();
 #if UML_X86_JIT_REGION
 	the_region_route_publishes_prepares_and_admits();
