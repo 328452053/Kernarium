@@ -342,7 +342,7 @@ private:
       unsigned long generation, std::uint64_t changes, std::uint64_t key,
       std::uint64_t pc, std::span<const std::uint32_t> fetched
 #if UML_JIT_MEASUREMENT
-      , V2RequestParts *parts = nullptr
+      , V2RequestParts *parts, V2RequestWork *work
 #endif
       );
   struct ThreadCells;

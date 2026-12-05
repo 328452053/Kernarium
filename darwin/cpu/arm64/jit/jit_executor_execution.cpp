@@ -266,21 +266,19 @@ template <bool V2>
     if constexpr (V2) {
 #if UML_JIT_MEASUREMENT
       V2RequestParts parts{};
+      V2RequestWork work{};
       const auto compile_start = jit_measurement_ticks();
 #endif
       const auto placement = compile_v2_block(generation, code_changes, key,
                                               cpu.pc, fetched
 #if UML_JIT_MEASUREMENT
-                                              , &parts
+                                              , &parts, &work
 #endif
                                               );
 #if UML_JIT_MEASUREMENT
-      measurement_.compile_ticks_v2 += jit_measurement_ticks() - compile_start;
-      ++measurement_.compiles_v2;
-#define UML_JIT_ADD_PART(name) measurement_.name += parts.name;
-      UML_JIT_V2_REQUEST_PARTS(UML_JIT_ADD_PART)
-#undef UML_JIT_ADD_PART
-      measurement_.v2_declined += placement.block == nullptr;
+      work.declined = placement.block == nullptr;
+      measurement_.publish_v2_request(jit_measurement_ticks() - compile_start,
+                                      parts, work);
 #endif
       if (placement.block != nullptr)
         return run_v2_block(cpu, memory, cells, *placement.block, generation,
@@ -299,8 +297,8 @@ template <bool V2>
     /* The legacy compile's own time, charged before anything runs. */
     const auto legacy_start = jit_measurement_ticks();
     const auto charge_legacy_compile = [&] {
-      measurement_.compile_ticks_legacy += jit_measurement_ticks() - legacy_start;
-      ++measurement_.compiles_legacy;
+      measurement_.publish_legacy_compile(jit_measurement_ticks() -
+                                          legacy_start);
     };
 #endif
     const auto direct = geometry_.linkless()

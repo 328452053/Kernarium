@@ -5,6 +5,7 @@
 
 #include "cpu/arm64/jit/jit_cache_geometry.hpp"
 #include "cpu/arm64/jit/jit_measurement.hpp"
+#include "cpu/arm64/jit/jit_publication.hpp"
 
 #include <array>
 #include <charconv>
@@ -30,9 +31,17 @@ std::uint64_t value(std::string_view line, const char *field) {
 }
 
 std::string timing() {
-  std::array<char, 1024> line{};
+  std::array<char, 8192> line{};
   const auto used = arm64::format_jit_time(line.data(), line.size(), "snap");
   require(used < line.size(), "timing report fits");
+  return {line.data(), used};
+}
+
+std::string census() {
+  std::array<char, 8192> line{};
+  const auto used =
+      arm64::format_jit_measurement(line.data(), line.size(), "snap", 0, 0);
+  require(used < line.size(), "census report fits");
   return {line.data(), used};
 }
 
@@ -124,6 +133,50 @@ void v2_placement(Fixture &fixture) {
           "the SVC placed as one unit");
 }
 
+/* A reservation held: the unit is compiled under the outer timer, and the
+ * unit tracked for the held reservation after it, with none. The instructions
+ * of both are installed (v2_guest_instructions) and those of the first alone
+ * were timed, which is what a rate of the outer timer divides by. */
+void v2_tracked_install(Fixture &fixture) {
+  constexpr std::size_t offset = 0x1f00;
+  fixture.code32(offset, {0xf900'0023U,    // str x3, [x1]
+                          0xd400'0001U});  // svc #0
+  arm64::CpuState cpu{};
+  cpu.pc = code_base + offset;
+  cpu.registers[1] = data_base;
+  auto engine = Fixture::new_engine();
+  uml::memory::StaticGuestMemory memory;
+  const auto generation = fixture.generation();
+  memory.prepare(generation, darwin_uml_static_vm_sequences(generation).mapping_changes);
+  uml::cpu::ExecutionRequest request{.cpu = cpu, .memory = memory,
+                                      .translated_memory = &memory,
+                                      .generation = generation,
+                                      .instruction_budget = 8};
+  const auto before_time = timing();
+  const auto before_census = census();
+  arm64::CpuState holder{};
+  require(arm64::begin_jit_reservation(holder), "a reservation to hold");
+  const auto result = engine->run(request);
+  arm64::end_jit_reservation(holder);
+  require(result.reason == uml::cpu::ExitReason::system_call,
+          "the stored word and the SVC exit with a system call");
+  const auto after_time = timing();
+  const auto after_census = census();
+  const auto time_delta = [&](const char *field) {
+    return value(after_time, field) - value(before_time, field);
+  };
+  const auto census_delta = [&](const char *field) {
+    return value(after_census, field) - value(before_census, field);
+  };
+  require(census_delta("v2_units") == 2 && time_delta("compiles_v2") == 1,
+          "the unit and its tracked unit were placed, one under the timer");
+  require(time_delta("v2_guest_instructions") == 4 &&
+              time_delta("v2_timed_instructions") == 2,
+          "the timed instructions are the first compile's alone");
+  require(time_delta("compile_ticks_v2") > 0,
+          "the timed compile has time");
+}
+
 } // namespace
 
 int main() {
@@ -134,5 +187,6 @@ int main() {
   Fixture fixture{0x1a32'0000, 2};
   loop_and_retry(fixture);
   v2_placement(fixture);
+  v2_tracked_install(fixture);
   std::puts("JIT measurement executor tests passed");
 }

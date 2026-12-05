@@ -22,6 +22,7 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <mach/mach_time.h>
@@ -51,6 +52,74 @@ namespace uml::cpu::arm64 {
   X(v2_store_ticks) \
   X(v2_reset_ticks) \
   X(v2_install_ticks)
+
+/* What one request leaves besides its time: the counts of the work it did,
+ * which a reader takes together with the request's ticks. The A32 request
+ * stages them while it runs and publishes them once, with its parts; the
+ * install fields are those of the translation it stored. */
+#define UML_JIT_A32_REQUEST_WORK(X) \
+  X(a32_compiles) \
+  X(a32_stores_retried) \
+  X(link_table_resets) \
+  X(arena_resets) \
+  X(a32_compiled_instructions) \
+  X(a32_compiled_words) \
+  X(a32_compiled_hot_words) \
+  X(a32_compiled_fp_blocks) \
+  X(a32_compiled_fp_words) \
+  X(a32_cold_words_tlb) \
+  X(a32_cold_words_cross) \
+  X(a32_cold_words_float) \
+  X(a32_cold_words_fault) \
+  X(a32_cold_words_slow) \
+  X(a32_cold_words_excl_slow) \
+  X(a32_cold_words_excl_rollback) \
+  X(a32_cold_words_illegal) \
+  X(a32_cold_words_branch) \
+  X(a32_cold_words_code_changed) \
+  X(a32_sites) \
+  X(a32_sites_eligible) \
+  X(a32_sites_not_kept) \
+  X(a32_sites_scratch_window) \
+  X(a32_sites_dirty_vector) \
+  X(a32_sites_pending_shadow) \
+  X(a32_sites_address) \
+  X(a32_sites_no_head) \
+  X(a32_sites_other_slow) \
+  X(a32_sites_dirty_vector_shadowed) \
+  X(a32_needs_s) \
+  X(a32_crossing_paths) \
+  X(a32_crossing_tests) \
+  X(a32_fold_sites) \
+  X(a32_slow_eligible) \
+  X(a32_slow_excluded) \
+  X(a32_all_convert) \
+  X(a32_last_refill_read) \
+  X(a32_last_refill_write) \
+  X(a32_last_slow) \
+  X(a32_bulk_tail) \
+  X(a32_direct_exits_with_record) \
+  X(a32_direct_exits_without_record) \
+  X(a32_indirect_exits_with_record) \
+  X(a32_indirect_exits_without_record) \
+  X(a32_first_fallbacks) \
+  X(a32_noncanonical_targets) \
+  X(a32_kept_entry) \
+  X(a32_pool_padding_words) \
+  X(a32_traffic_words) \
+  X(a32_placement_padding_bytes)
+
+/* The v2 request's work: the units it placed and what they hold, the
+ * instructions of the placement an outer timer covered (a tracked unit is
+ * placed with none), and the tables it recycled. */
+#define UML_JIT_V2_REQUEST_WORK(X) \
+  X(v2_units) \
+  X(v2_guest_instructions) \
+  X(v2_words) \
+  X(v2_timed_instructions) \
+  X(v2_unit_pool_resets) \
+  X(v2_site_table_resets) \
+  X(arena_resets)
 
 // JITTIME prints ticks in nanoseconds, followed by the request and work totals.
 #define UML_JIT_TIME_TICKS(X) \
@@ -85,6 +154,7 @@ namespace uml::cpu::arm64 {
   X(a32_compiled_words) \
   X(compiles_v2) \
   X(v2_guest_instructions) \
+  X(v2_timed_instructions) \
   X(arena_resets) \
   X(link_table_resets) \
   X(a32_stores_retried)
@@ -113,6 +183,9 @@ namespace uml::cpu::arm64 {
    * backend then lowers the block). */                                        \
   X(v2_units)                                                                  \
   X(v2_guest_instructions)                                                     \
+  /* Of those instructions, the ones whose compile an outer timer covered:   \
+   * the unit tracked under a held reservation is compiled without one. */    \
+  X(v2_timed_instructions)                                                     \
   X(v2_words)                                                                  \
   X(v2_dispatches)                                                             \
   X(v2_declined)                                                               \
@@ -323,8 +396,35 @@ namespace uml::cpu::arm64 {
 // The histogram's buckets use bit_width, including a bucket for zero.
 inline constexpr unsigned a32_relocation_buckets = 16;
 
-/* The reporter reads live counters concurrently with execution. Each field
- * is sampled independently, and executor lifetime is guarded by the registry. */
+#define UML_JIT_PART_DECLARE(name) std::uint64_t name{};
+struct A32RequestParts final {
+  UML_JIT_A32_REQUEST_PARTS(UML_JIT_PART_DECLARE)
+};
+struct V2RequestParts final {
+  UML_JIT_V2_REQUEST_PARTS(UML_JIT_PART_DECLARE)
+};
+#undef UML_JIT_PART_DECLARE
+
+#define UML_JIT_WORK_DECLARE(name) std::uint32_t name{};
+struct A32RequestWork final {
+  UML_JIT_A32_REQUEST_WORK(UML_JIT_WORK_DECLARE)
+  /* The histogram bucket of the translation stored, plus one (0: none). */
+  std::uint8_t relocation_bucket_plus_one{};
+};
+struct V2RequestWork final {
+  UML_JIT_V2_REQUEST_WORK(UML_JIT_WORK_DECLARE)
+  /* The compile declined, and the word it found first when it had one. */
+  bool declined{};
+  bool has_decline_word{};
+  std::uint32_t decline_word{};
+};
+#undef UML_JIT_WORK_DECLARE
+
+/* The reporter reads live counters concurrently with execution. A counter
+ * that stands alone is sampled by itself. What must be read together (a
+ * request's ticks, its parts and the work they paid for) is written in one
+ * publication window and read as one snapshot (JitMeasurement::read);
+ * executor lifetime is guarded by the registry. */
 class JitMeasurementCounter final {
 public:
   JitMeasurementCounter() noexcept = default;
@@ -348,6 +448,47 @@ private:
 };
 static_assert(sizeof(JitMeasurementCounter) == sizeof(std::uint64_t));
 
+/* A sequence number around the publications of one executor: odd while a
+ * window is open. A copy starts a counter of its own. */
+class JitMeasurementSequence final {
+public:
+  JitMeasurementSequence() noexcept = default;
+  JitMeasurementSequence(const JitMeasurementSequence &) noexcept {}
+  JitMeasurementSequence &operator=(const JitMeasurementSequence &) noexcept {
+    return *this;
+  }
+
+  /* Opens a window, waiting for any other that is open (a few stores long),
+   * and returns the number close() stores. */
+  [[nodiscard]] std::uint64_t open() noexcept {
+    auto seen = value_.load(std::memory_order_relaxed);
+    for (;;) {
+      if ((seen & 1U) == 0U &&
+          value_.compare_exchange_weak(seen, seen + 1U,
+                                       std::memory_order_relaxed)) {
+        std::atomic_thread_fence(std::memory_order_release);
+        return seen + 2U;
+      }
+      if ((seen & 1U) != 0U)
+        seen = value_.load(std::memory_order_relaxed);
+    }
+  }
+  void close(std::uint64_t closed) noexcept {
+    value_.store(closed, std::memory_order_release);
+  }
+  [[nodiscard]] std::uint64_t acquire() const noexcept {
+    return value_.load(std::memory_order_acquire);
+  }
+  /* Whether the number is still `seen`, after the reads it brackets. */
+  [[nodiscard]] bool unchanged(std::uint64_t seen) const noexcept {
+    std::atomic_thread_fence(std::memory_order_acquire);
+    return value_.load(std::memory_order_relaxed) == seen;
+  }
+
+private:
+  std::atomic<std::uint64_t> value_{};
+};
+
 struct JitMeasurement final {
   struct A64Mode final {
     JitMeasurementCounter entries{};
@@ -361,6 +502,34 @@ struct JitMeasurement final {
 #define UML_JIT_MEASUREMENT_DECLARE(name) JitMeasurementCounter name{};
   UML_JIT_MEASUREMENT_FIELDS(UML_JIT_MEASUREMENT_DECLARE)
 #undef UML_JIT_MEASUREMENT_DECLARE
+  JitMeasurementSequence sequence;
+
+  /* Runs `body`, whose counter updates a reader takes together or not at
+   * all. The executor's thread does it; the window is a few stores long and
+   * decode and emission are never inside one. */
+  template <class Body> void publish(Body &&body) noexcept {
+    const auto closed = sequence.open();
+    body();
+    sequence.close(closed);
+  }
+  /* A request's bracket, its parts and its work, in one window. */
+  void publish_a32_request(std::uint64_t request_ticks,
+                           const A32RequestParts &parts,
+                           const A32RequestWork &work) noexcept;
+  void publish_v2_request(std::uint64_t request_ticks,
+                          const V2RequestParts &parts,
+                          const V2RequestWork &work) noexcept;
+  /* The work of a placement that no timer covers. */
+  void publish_v2_work(const V2RequestWork &work) noexcept;
+  void publish_legacy_compile(std::uint64_t ticks) noexcept;
+  void publish_outside_clear(std::uint64_t ticks) noexcept;
+
+  /* A copy of every counter that no publication window overlapped. Waits for
+   * an open window for `bound`; false when one stayed open (the copy is then
+   * the last attempt's and may mix two states). */
+  [[nodiscard]] bool read(JitMeasurement &into,
+                          std::chrono::milliseconds bound =
+                              std::chrono::milliseconds{50}) const noexcept;
 };
 
 /* The calls of the AArch32 helper on this thread since the executor last
@@ -385,6 +554,66 @@ enum class V2DeclineClass : std::uint8_t {
 
 /* Counts one compile that handed `word` over (a v2_decline_* counter). */
 void count_v2_decline(JitMeasurement &counters, std::uint32_t word) noexcept;
+
+inline void JitMeasurement::publish_a32_request(
+    std::uint64_t request_ticks, const A32RequestParts &parts,
+    const A32RequestWork &work) noexcept {
+  publish([&] {
+    a32_request_ticks += request_ticks;
+    ++a32_requests;
+#define UML_JIT_ADD_PART(name) name += parts.name;
+    UML_JIT_A32_REQUEST_PARTS(UML_JIT_ADD_PART)
+#undef UML_JIT_ADD_PART
+#define UML_JIT_ADD_WORK(name) name += work.name;
+    UML_JIT_A32_REQUEST_WORK(UML_JIT_ADD_WORK)
+#undef UML_JIT_ADD_WORK
+    if (work.relocation_bucket_plus_one != 0U)
+      ++a32_relocations[work.relocation_bucket_plus_one - 1U];
+  });
+}
+
+inline void JitMeasurement::publish_v2_work(const V2RequestWork &work) noexcept {
+  publish([&] {
+#define UML_JIT_ADD_WORK(name) name += work.name;
+    UML_JIT_V2_REQUEST_WORK(UML_JIT_ADD_WORK)
+#undef UML_JIT_ADD_WORK
+    v2_declined += work.declined;
+    if (work.has_decline_word)
+      count_v2_decline(*this, work.decline_word);
+  });
+}
+
+inline void JitMeasurement::publish_v2_request(
+    std::uint64_t request_ticks, const V2RequestParts &parts,
+    const V2RequestWork &work) noexcept {
+  publish([&] {
+    compile_ticks_v2 += request_ticks;
+    ++compiles_v2;
+#define UML_JIT_ADD_PART(name) name += parts.name;
+    UML_JIT_V2_REQUEST_PARTS(UML_JIT_ADD_PART)
+#undef UML_JIT_ADD_PART
+#define UML_JIT_ADD_WORK(name) name += work.name;
+    UML_JIT_V2_REQUEST_WORK(UML_JIT_ADD_WORK)
+#undef UML_JIT_ADD_WORK
+    v2_declined += work.declined;
+    if (work.has_decline_word)
+      count_v2_decline(*this, work.decline_word);
+  });
+}
+
+inline void JitMeasurement::publish_legacy_compile(std::uint64_t ticks) noexcept {
+  publish([&] {
+    compile_ticks_legacy += ticks;
+    ++compiles_legacy;
+  });
+}
+
+inline void JitMeasurement::publish_outside_clear(std::uint64_t ticks) noexcept {
+  publish([&] {
+    clear_outside_ticks += ticks;
+    ++clears_outside;
+  });
+}
 
 /* An executor's counters count in the process's line from the first call
  * until the second, which folds them into the sum of the retired. The
@@ -411,15 +640,6 @@ std::size_t format_jit_time(char *out, std::size_t capacity, const char *tag);
 [[nodiscard]] inline std::uint64_t jit_measurement_ticks() noexcept {
   return mach_absolute_time();
 }
-
-#define UML_JIT_PART_DECLARE(name) std::uint64_t name{};
-struct A32RequestParts final {
-  UML_JIT_A32_REQUEST_PARTS(UML_JIT_PART_DECLARE)
-};
-struct V2RequestParts final {
-  UML_JIT_V2_REQUEST_PARTS(UML_JIT_PART_DECLARE)
-};
-#undef UML_JIT_PART_DECLARE
 
 // Reuse the same stamp at the boundary of two exclusive parts. A part may
 // resume after a reset. An explicit finish lets A32 end before its fallback;
@@ -474,8 +694,7 @@ public:
   explicit JitOutsideClear(JitMeasurement &measurement) noexcept
       : measurement_{measurement} {}
   ~JitOutsideClear() {
-    measurement_.clear_outside_ticks += jit_measurement_ticks() - start_;
-    ++measurement_.clears_outside;
+    measurement_.publish_outside_clear(jit_measurement_ticks() - start_);
   }
 
 private:

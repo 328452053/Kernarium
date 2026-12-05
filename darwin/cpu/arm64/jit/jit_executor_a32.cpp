@@ -269,12 +269,13 @@ JitExecutor::Implementation::translate_a32_single(
     };
 #if UML_JIT_MEASUREMENT
     A32RequestParts parts{};
+    A32RequestWork work{};
     const auto request_start = jit_measurement_ticks();
     JitRequestClock clock{parts.a32_compile_ticks};
 #endif
     compile_arena_.reset();
 #if UML_JIT_MEASUREMENT
-    ++measurement_.a32_compiles;
+    ++work.a32_compiles;
 #endif
     auto compiler = make_compiler();
     configure(compiler);
@@ -290,12 +291,10 @@ JitExecutor::Implementation::translate_a32_single(
       phase_ticks = {};
     };
     count_compile();
+    // The request's bracket, parts and work reach the reporter together.
     const auto finish = [&] {
-      measurement_.a32_request_ticks += clock.finish_request(request_start);
-      ++measurement_.a32_requests;
-#define UML_JIT_ADD_PART(name) measurement_.name += parts.name;
-      UML_JIT_A32_REQUEST_PARTS(UML_JIT_ADD_PART)
-#undef UML_JIT_ADD_PART
+      measurement_.publish_a32_request(clock.finish_request(request_start),
+                                       parts, work);
     };
 #endif
 #if UML_JIT_RUNTIME_DIAGNOSTICS
@@ -333,61 +332,62 @@ JitExecutor::Implementation::translate_a32_single(
                                   &stored) {
       const auto &compiled_translation = candidate.translation;
 #if UML_JIT_MEASUREMENT
-      measurement_.a32_compiled_instructions +=
+      work.a32_compiled_instructions +=
           compiled_translation.guest_instructions;
-      measurement_.a32_compiled_words += compiled_translation.words.size();
-      measurement_.a32_compiled_hot_words += compiled_translation.hot_words;
-      measurement_.a32_sites_eligible += counts.sites[0];
-      measurement_.a32_sites_not_kept += counts.sites[1];
-      measurement_.a32_sites_scratch_window += counts.sites[2];
-      measurement_.a32_sites_dirty_vector += counts.sites[3];
-      measurement_.a32_sites_pending_shadow += counts.sites[4];
-      measurement_.a32_sites_address += counts.sites[5];
-      measurement_.a32_sites_no_head += counts.sites[6];
-      measurement_.a32_sites_other_slow += counts.sites[7];
-      measurement_.a32_sites_dirty_vector_shadowed +=
+      work.a32_compiled_words += compiled_translation.words.size();
+      work.a32_compiled_hot_words += compiled_translation.hot_words;
+      work.a32_sites_eligible += counts.sites[0];
+      work.a32_sites_not_kept += counts.sites[1];
+      work.a32_sites_scratch_window += counts.sites[2];
+      work.a32_sites_dirty_vector += counts.sites[3];
+      work.a32_sites_pending_shadow += counts.sites[4];
+      work.a32_sites_address += counts.sites[5];
+      work.a32_sites_no_head += counts.sites[6];
+      work.a32_sites_other_slow += counts.sites[7];
+      work.a32_sites_dirty_vector_shadowed +=
           counts.dirty_vector_shadowed;
-      measurement_.a32_sites += counts.memory_sites;
-      measurement_.a32_needs_s += counts.needs_s;
-      measurement_.a32_crossing_paths += counts.crossing_paths;
-      measurement_.a32_crossing_tests += counts.crossing_tests;
-      measurement_.a32_fold_sites += counts.fold_sites;
-      measurement_.a32_slow_eligible += counts.slow_eligible;
-      measurement_.a32_slow_excluded += counts.slow_excluded;
-      measurement_.a32_all_convert += counts.all_convert;
-      measurement_.a32_last_refill_read += counts.last_refill_read;
-      measurement_.a32_last_refill_write += counts.last_refill_write;
-      measurement_.a32_last_slow += counts.last_slow;
-      measurement_.a32_bulk_tail += counts.bulk_tail;
-      measurement_.a32_direct_exits_with_record +=
+      work.a32_sites += counts.memory_sites;
+      work.a32_needs_s += counts.needs_s;
+      work.a32_crossing_paths += counts.crossing_paths;
+      work.a32_crossing_tests += counts.crossing_tests;
+      work.a32_fold_sites += counts.fold_sites;
+      work.a32_slow_eligible += counts.slow_eligible;
+      work.a32_slow_excluded += counts.slow_excluded;
+      work.a32_all_convert += counts.all_convert;
+      work.a32_last_refill_read += counts.last_refill_read;
+      work.a32_last_refill_write += counts.last_refill_write;
+      work.a32_last_slow += counts.last_slow;
+      work.a32_bulk_tail += counts.bulk_tail;
+      work.a32_direct_exits_with_record +=
           counts.exits.direct_with_record;
-      measurement_.a32_direct_exits_without_record +=
+      work.a32_direct_exits_without_record +=
           counts.exits.direct_without_record;
-      measurement_.a32_indirect_exits_with_record +=
+      work.a32_indirect_exits_with_record +=
           counts.exits.indirect_with_record;
-      measurement_.a32_indirect_exits_without_record +=
+      work.a32_indirect_exits_without_record +=
           counts.exits.indirect_without_record;
-      measurement_.a32_first_fallbacks += counts.exits.first_fallbacks;
-      measurement_.a32_noncanonical_targets += counts.noncanonical_targets;
-      measurement_.a32_kept_entry += counts.kept_entry;
-      measurement_.a32_pool_padding_words += counts.pool_padding_words;
-      measurement_.a32_traffic_words += counts.traffic_words;
-      measurement_.a32_placement_padding_bytes += stored.placement_padding_bytes;
-      ++measurement_.a32_relocations[std::min<unsigned>(
-          counts.relocation_bucket, a32_relocation_buckets - 1)];
-      measurement_.a32_cold_words_tlb += compiled_translation.cold_words[0];
-      measurement_.a32_cold_words_cross += compiled_translation.cold_words[1];
-      measurement_.a32_cold_words_float += compiled_translation.cold_words[2];
-      measurement_.a32_cold_words_fault += compiled_translation.cold_words[3];
-      measurement_.a32_cold_words_slow += compiled_translation.cold_words[4];
-      measurement_.a32_cold_words_excl_slow += compiled_translation.cold_words[5];
-      measurement_.a32_cold_words_excl_rollback += compiled_translation.cold_words[6];
-      measurement_.a32_cold_words_illegal += compiled_translation.cold_words[7];
-      measurement_.a32_cold_words_branch += compiled_translation.cold_words[8];
-      measurement_.a32_cold_words_code_changed += compiled_translation.cold_words[9];
+      work.a32_first_fallbacks += counts.exits.first_fallbacks;
+      work.a32_noncanonical_targets += counts.noncanonical_targets;
+      work.a32_kept_entry += counts.kept_entry;
+      work.a32_pool_padding_words += counts.pool_padding_words;
+      work.a32_traffic_words += counts.traffic_words;
+      work.a32_placement_padding_bytes += stored.placement_padding_bytes;
+      work.relocation_bucket_plus_one = static_cast<std::uint8_t>(
+          std::min<unsigned>(counts.relocation_bucket,
+                             a32_relocation_buckets - 1) + 1U);
+      work.a32_cold_words_tlb += compiled_translation.cold_words[0];
+      work.a32_cold_words_cross += compiled_translation.cold_words[1];
+      work.a32_cold_words_float += compiled_translation.cold_words[2];
+      work.a32_cold_words_fault += compiled_translation.cold_words[3];
+      work.a32_cold_words_slow += compiled_translation.cold_words[4];
+      work.a32_cold_words_excl_slow += compiled_translation.cold_words[5];
+      work.a32_cold_words_excl_rollback += compiled_translation.cold_words[6];
+      work.a32_cold_words_illegal += compiled_translation.cold_words[7];
+      work.a32_cold_words_branch += compiled_translation.cold_words[8];
+      work.a32_cold_words_code_changed += compiled_translation.cold_words[9];
       if (compiled_translation.accesses_fp_state) {
-        ++measurement_.a32_compiled_fp_blocks;
-        measurement_.a32_compiled_fp_words += compiled_translation.words.size();
+        ++work.a32_compiled_fp_blocks;
+        work.a32_compiled_fp_words += compiled_translation.words.size();
       }
 #endif
       const auto internal_entry =
@@ -435,9 +435,8 @@ JitExecutor::Implementation::translate_a32_single(
              : cache_validation_diagnostics_.arena_resets);
 #endif
 #if UML_JIT_MEASUREMENT
-      ++measurement_.a32_stores_retried;
-      ++(stored.links_exhausted ? measurement_.link_table_resets
-                                : measurement_.arena_resets);
+      ++work.a32_stores_retried;
+      ++(stored.links_exhausted ? work.link_table_resets : work.arena_resets);
 #endif
       clear_cache();
       arena_.reset();

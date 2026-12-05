@@ -351,9 +351,187 @@ void request_parts_cover_early_returns_and_retries()
 	}
 }
 
+/* ---- a request is published whole --------------------------------------- */
+
+/* One A32 request as a writer leaves it: 100 ticks of bracket, 60 of them
+ * compiling and 40 storing, and the work those ticks paid for. */
+void publish_one_a32_request(arm64::JitMeasurement &counters)
+{
+	arm64::A32RequestParts parts{};
+	parts.a32_compile_ticks = 60;
+	parts.a32_store_ticks = 40;
+	arm64::A32RequestWork work{};
+	work.a32_compiles = 1;
+	work.a32_compiled_instructions = 7;
+	work.a32_compiled_words = 31;
+	work.a32_traffic_words = 3;
+	work.relocation_bucket_plus_one = 3;
+	counters.publish_a32_request(100, parts, work);
+}
+
+/* A request whose time an outer timer covers (90 ticks: 50 lowering, 40
+ * storing) and the unit a held reservation tracks, which no timer covers. */
+void publish_one_timed_v2_request(arm64::JitMeasurement &counters)
+{
+	arm64::V2RequestParts parts{};
+	parts.v2_lower_ticks = 50;
+	parts.v2_store_ticks = 40;
+	arm64::V2RequestWork work{};
+	work.v2_units = 1;
+	work.v2_guest_instructions = 5;
+	work.v2_timed_instructions = 5;
+	work.v2_words = 11;
+	counters.publish_v2_request(90, parts, work);
+}
+
+void publish_one_tracked_v2_unit(arm64::JitMeasurement &counters)
+{
+	arm64::V2RequestWork work{};
+	work.v2_units = 1;
+	work.v2_guest_instructions = 3;
+	work.v2_words = 7;
+	counters.publish_v2_work(work);
+}
+
+/* What every snapshot of a writer that publishes only the three above
+ * holds, whenever it is taken: a request's time and the work paid for it
+ * come in the same proportion as in one request. */
+void require_whole_requests(const arm64::JitMeasurement &sample)
+{
+	const std::uint64_t a32 = sample.a32_requests;
+	require(sample.a32_request_ticks == 100 * a32 &&
+			sample.a32_compile_ticks == 60 * a32 &&
+			sample.a32_store_ticks == 40 * a32 &&
+			sample.a32_compiles == a32 &&
+			sample.a32_compiled_instructions == 7 * a32 &&
+			sample.a32_compiled_words == 31 * a32 &&
+			sample.a32_traffic_words == 3 * a32 &&
+			sample.a32_relocations[2] == a32,
+		"a snapshot took part of an A32 request");
+	const std::uint64_t timed = sample.compiles_v2;
+	const std::uint64_t units = sample.v2_units;
+	require(units >= timed, "a tracked unit counted before its place");
+	require(sample.compile_ticks_v2 == 90 * timed &&
+			sample.v2_lower_ticks == 50 * timed &&
+			sample.v2_store_ticks == 40 * timed &&
+			sample.v2_timed_instructions == 5 * timed &&
+			sample.v2_guest_instructions == 5 * timed + 3 * (units - timed) &&
+			sample.v2_words == 11 * timed + 7 * (units - timed),
+		"a snapshot took part of a v2 request");
+}
+
+/* Fills the difference of two snapshots (every counter the test reads). */
+[[nodiscard]] arm64::JitMeasurement difference(const arm64::JitMeasurement &after,
+					       const arm64::JitMeasurement &before)
+{
+	arm64::JitMeasurement delta{};
+#define UML_JIT_DELTA(name)                                                    \
+	delta.name = static_cast<std::uint64_t>(after.name) -                  \
+		     static_cast<std::uint64_t>(before.name);
+	UML_JIT_MEASUREMENT_FIELDS(UML_JIT_DELTA)
+#undef UML_JIT_DELTA
+	for (std::size_t index = 0; index < delta.a32_relocations.size(); ++index)
+		delta.a32_relocations[index] =
+			static_cast<std::uint64_t>(after.a32_relocations[index]) -
+			static_cast<std::uint64_t>(before.a32_relocations[index]);
+	return delta;
+}
+
+/* A reader that overlaps the publications of a writer takes each request
+ * whole or not at all, and the interval that follows the last one, in which
+ * the executor is idle, adds nothing: the work and the time of a request are
+ * never apart, in a sample or between two. */
+void a_reader_takes_a_request_whole_or_not_at_all()
+{
+	arm64::JitMeasurement counters{};
+	constexpr unsigned publications = 40000;
+	std::atomic<bool> done{false};
+	std::thread writer{[&] {
+		for (unsigned index = 0; index < publications; ++index) {
+			publish_one_a32_request(counters);
+			publish_one_timed_v2_request(counters);
+			if (index % 3 == 0)
+				publish_one_tracked_v2_unit(counters);
+		}
+		done.store(true, std::memory_order_release);
+	}};
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{30};
+	arm64::JitMeasurement earlier{};
+	unsigned sampled = 0;
+	for (;;) {
+		const bool finished = done.load(std::memory_order_acquire);
+		arm64::JitMeasurement sample{};
+		require(counters.read(sample), "a window stayed open");
+		require_whole_requests(sample);
+		/* The interval between two samples is whole requests as well. */
+		require_whole_requests(difference(sample, earlier));
+		earlier = sample;
+		++sampled;
+		if (finished)
+			break;
+		require(std::chrono::steady_clock::now() < deadline,
+			"the writer did not finish");
+	}
+	writer.join();
+	require(sampled > 1, "the reader never overlapped the writer");
+	/* The idle interval: the writer is gone, and two samples differ in
+	 * nothing. */
+	arm64::JitMeasurement first{};
+	arm64::JitMeasurement second{};
+	require(counters.read(first) && counters.read(second), "idle reads");
+	const auto idle = difference(second, first);
+	require(idle.a32_requests == 0 && idle.a32_request_ticks == 0 &&
+			idle.a32_compile_ticks == 0 && idle.a32_compiled_words == 0 &&
+			idle.compiles_v2 == 0 && idle.compile_ticks_v2 == 0 &&
+			idle.v2_lower_ticks == 0 && idle.v2_guest_instructions == 0,
+		"an idle interval gained work or time");
+	require(first.a32_requests == publications &&
+			first.compiles_v2 == publications &&
+			first.v2_units == publications + (publications + 2) / 3,
+		"every publication is in the last sample");
+	require_whole_requests(first);
+}
+
+/* The matched count: an ordinary install and then a tracked one leave the
+ * instructions of both in v2_guest_instructions and those of the first in
+ * v2_timed_instructions, the count the outer timer covers. */
+void a_tracked_unit_is_not_a_timed_instruction()
+{
+	arm64::JitMeasurement counters{};
+	publish_one_timed_v2_request(counters);
+	publish_one_tracked_v2_unit(counters);
+	require(counters.v2_units == 2 && counters.compiles_v2 == 1 &&
+			counters.v2_guest_instructions == 8 &&
+			counters.v2_timed_instructions == 5,
+		"the timed instructions are those of the timed compile");
+	require(counters.compile_ticks_v2 == 90, "the tracked unit has no time");
+}
+
+/* A window that stays open is reported as such, with the last attempt's
+ * copy, and a closed one reads whole. */
+void a_window_left_open_is_torn()
+{
+	arm64::JitMeasurement counters{};
+	publish_one_a32_request(counters);
+	arm64::JitMeasurement sample{};
+	const auto closed = counters.sequence.open();
+	require(!counters.read(sample, std::chrono::milliseconds{5}),
+		"a read inside an open window claimed to be whole");
+	counters.sequence.close(closed);
+	require(counters.read(sample) && sample.a32_requests == 1,
+		"the closed window reads");
+	/* The reporter's line says how many of its snapshots were not whole. */
+	arm64::register_jit_measurement(&counters, false);
+	const auto open_again = counters.sequence.open();
+	const auto torn_text = line("torn");
+	counters.sequence.close(open_again);
+	arm64::unregister_jit_measurement(&counters);
+	require(has(torn_text, " torn=1 "), "the line does not count a torn snapshot");
+}
+
 void timing_line_names_its_fields_in_order()
 {
-	std::array<char, 1024> text{};
+	std::array<char, 8192> text{};
 	const auto used = arm64::format_jit_time(text.data(), text.size(), "snap");
 	require(used < text.size(), "JITTIME fits");
 	std::istringstream input{std::string{text.data(), used}};
@@ -372,6 +550,7 @@ void timing_line_names_its_fields_in_order()
 	field("up_ns");
 	field("wall_ns");
 	field("cpu_ns");
+	field("torn");
 	for (const auto *name : {
 		"a32_request_ticks", "a32_compile_ticks", "a32_store_ticks",
 		"a32_reset_ticks", "a32_retry_compile_ticks", "a32_retry_store_ticks",
@@ -382,7 +561,8 @@ void timing_line_names_its_fields_in_order()
 		"v2_install_ticks", "clear_outside_ticks", "a32_probe_compiles",
 		"a32_failed_compiles", "clears_outside", "a32_requests",
 		"a32_compiled_instructions", "a32_compiled_words", "compiles_v2",
-		"v2_guest_instructions", "arena_resets", "link_table_resets",
+		"v2_guest_instructions", "v2_timed_instructions", "arena_resets",
+		"link_table_resets",
 		"a32_stores_retried"})
 		field(name);
 	require(!(input >> token), "no other fields");
@@ -666,6 +846,9 @@ int main()
 	the_reporter_takes_no_signal();
 	a_line_that_does_not_fit_is_the_capacity();
 	request_parts_cover_early_returns_and_retries();
+	a_reader_takes_a_request_whole_or_not_at_all();
+	a_tracked_unit_is_not_a_timed_instruction();
+	a_window_left_open_is_torn();
 	timing_line_names_its_fields_in_order();
 	the_shadows_agree_on_where_the_three_targets_collide();
 	a_second_way_and_a_wider_table_serve_what_the_real_one_lost();
