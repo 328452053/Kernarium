@@ -13,7 +13,9 @@ image's module is compiled against stubs without @hide members; surface_problems
 compile here without the Android glue (Delivery and HostService, which need the framework); the glue is compiled
 by the image build. The golden
 bytes are tests/unit/andarium/fixtures/sms-golden-frames.txt, which the host's tests read too.
-Skipped (status 77) where the host has no JDK.
+Skipped (status 77) where the first javac on PATH is older than JDK 14 or there is none. The sources compile
+with --release 14, the lowest the test needs: SmsServiceTest.java uses switch expressions, which Java 14 added,
+and the service's own sources compile down to Java 8.
 """
 
 from __future__ import annotations
@@ -21,11 +23,12 @@ __import__("sys").dont_write_bytecode = True
 
 import pathlib
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
 import xml.etree.ElementTree as ElementTree
+
+import jdk_requirement
 
 HERE = pathlib.Path(__file__).resolve().parent
 REPOSITORY = HERE.parents[2]
@@ -43,7 +46,7 @@ PLATFORM_FREE = {"Answer.java", "DeliverPdu.java", "DeliveryRecord.java", "Deliv
 MAINS = ("SmsServiceTest", "RecordTest", "ChannelTest")
 MANIFEST = SOURCES.parents[3] / "AndroidManifest.xml"
 ANDROID = "{http://schemas.android.com/apk/res/android}"
-SKIP = 77
+MINIMUM_JAVA = 14
 
 # What the service may use of android.system. The image compiles it against the platform's stubs, which leave out
 # everything @hide, and nothing here compiles against them, so the stubs in sms/stubs state the public surface
@@ -137,25 +140,15 @@ def surface_problems(sources: list[pathlib.Path]) -> list[str]:
     return problems
 
 
-def jdk_tool(name: str) -> str | None:
-    """A working javac or java: the macOS /usr/bin stubs exist without a JDK, so ask it."""
-    path = shutil.which(name)
-    if path is None:
-        return None
-    probe = subprocess.run([path, "-version"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                           stderr=subprocess.STDOUT, text=True, timeout=60, check=False)
-    return path if probe.returncode == 0 else None
-
-
 def main() -> int:
     problems = manifest_problems()
     if problems:
         print(f"FAIL: the service's manifest {', '.join(problems)}", file=sys.stderr)
         return 1
-    javac, java = jdk_tool("javac"), jdk_tool("java")
-    if javac is None or java is None:
-        print("SKIP: no JDK (javac and java) on PATH")
-        return SKIP
+    tools = jdk_requirement.find_jdk("sms service", MINIMUM_JAVA)
+    if tools is None:
+        return jdk_requirement.SKIP
+    javac, java = tools["javac"], tools["java"]
     sources = sorted(path for path in SOURCES.glob("*.java") if path.name not in ANDROID_GLUE)
     if {path.name for path in sources} != PLATFORM_FREE | STUB_COMPILED:
         print(f"FAIL: the sources outside the Android glue are {sorted(path.name for path in sources)}, "
@@ -173,7 +166,8 @@ def main() -> int:
         classes = pathlib.Path(scratch) / "classes"
         classes.mkdir()
         compiled = subprocess.run(
-            [javac, "-Xlint:all", "-Werror", "-encoding", "UTF-8", "-d", str(classes),
+            [javac, "--release", str(MINIMUM_JAVA), "-Xlint:all", "-Werror", "-encoding", "UTF-8",
+             "-d", str(classes),
              *(str(path) for path in sources), *(str(path) for path in sorted(STUBS.rglob("*.java"))),
              *(str(path) for path in sorted(TESTS.glob("*.java")))],
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=240,
