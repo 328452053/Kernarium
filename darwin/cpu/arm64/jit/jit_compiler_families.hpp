@@ -51,8 +51,6 @@ class JitCompilerFamilies {
 protected:
   using Event = ::uml::cpu::EngineEvent;
   using Label = std::size_t;
-  using LinkResolver = const void *(*)(void *, std::uint64_t);
-  using IndirectLinkResolver = const void *(*)(void *, std::uint64_t);
 
   JitCompilerFamilies() = default;
 
