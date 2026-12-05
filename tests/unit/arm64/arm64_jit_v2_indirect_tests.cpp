@@ -258,6 +258,28 @@ void a_fold_collision_is_a_miss_and_never_a_wrong_jump()
 	run_pair_twice({first, partner}, 1, 2, false);
 }
 
+void a_valid_indirect_target_trains_separately_when_tbi_changes()
+{
+	const auto target = at(0x1000);
+	Image image;
+	image.put(0, {branch_register(1)});
+	put_function(image, target, 7);
+	Machine machine{next_generation++, image.words, data_pages, true, 2};
+	auto executor = make_with(JitBackend::v2);
+	for (const bool tbi : {false, true}) {
+		for (const bool warm : {false, true}) {
+			auto cpu = jump_to(target);
+			cpu.tbi_enabled = tbi;
+			const auto result = step(executor, machine, cpu);
+			require_indirect_function_result(result, target, 7);
+			const unsigned expected = warm ? 0 : 1;
+			require(result.counts.indirect_misses == expected &&
+				result.counts.indirect_trains == expected,
+				"indirect entry reused a target from the other TBI mode");
+		}
+	}
+}
+
 /* The unit's probe and the dispatcher's trainer use one index: over many
  * targets, each of which maps wherever the fold sends it (to an entry of its
  * own, or to one of another that was trained after it), the second pass hits
@@ -663,6 +685,7 @@ int main(int argc, char **argv)
 	ROW(the_index_folds_the_bits_above_the_span_of_the_entry);
 	ROW(two_targets_a_page_and_sixteen_kib_apart_stay_trained);
 	ROW(a_fold_collision_is_a_miss_and_never_a_wrong_jump);
+	ROW(a_valid_indirect_target_trains_separately_when_tbi_changes);
 	ROW(the_probe_and_the_trainer_agree_on_every_entry);
 	ROW(a_branch_through_a_frame_register_probes_the_table);
 	ROW(a_target_no_entry_may_name_is_the_dispatchers_through_a_frame_register);
