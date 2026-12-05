@@ -196,15 +196,29 @@ void eligibility_and_exits() {
   require(dirty.dirty_vector_shadowed == 0,
           "a dirty vector without a shadow is not counted as shadowed");
   const auto direct = fixture({0xea00'0000U}).counts; // b pc+8
-  require(direct.exits.with_record == 1 && direct.exits.first_fallbacks == 1 &&
-              direct.bulk_tail == 1 && direct.traffic_words == 3 &&
-              direct.relocation_bucket == 2,
-          "direct exit record, first fallback, bulk tail and relocation count");
+  require(direct.exits.direct_with_record == 1 &&
+              direct.exits.indirect_with_record == 0 &&
+              direct.exits.direct_without_record == 0 &&
+              direct.exits.indirect_without_record == 0 &&
+              direct.exits.first_fallbacks == 1 && direct.bulk_tail == 1 &&
+              direct.traffic_words == 3,
+          "direct exit record, first fallback and bulk tail");
   const auto indirect = fixture({0xe12f'ff1eU}).counts; // bx lr
-  require(indirect.exits.with_record == 1 && indirect.traffic_words == 3,
-          "indirect dispatch emits one link increment");
-  require(fixture({0xea00'0000U}, false).counts.exits.without_record == 1,
+  require(indirect.exits.indirect_with_record == 1 &&
+              indirect.exits.direct_with_record == 0 &&
+              indirect.exits.direct_without_record == 0 &&
+              indirect.exits.indirect_without_record == 0 &&
+              indirect.exits.first_fallbacks == 0 &&
+              indirect.traffic_words == 3,
+          "indirect dispatch emits one link increment and no direct exit");
+  // A direct exit gains a relocation for its constant target when converted;
+  // an indirect exit holds its link record as a relocation already.
+  require(direct.relocation_bucket == 2 && indirect.relocation_bucket == 1,
+          "only a direct exit with a record adds a prospective relocation");
+  require(fixture({0xea00'0000U}, false).counts.exits.direct_without_record == 1,
           "a linkless branch has no record");
+  require(fixture({0xe12f'ff1eU}, false).counts.exits.indirect_without_record == 1,
+          "a linkless indirect branch has no record");
   require(fixture({0xe320'f000U}, true, true, 0x1002).counts.noncanonical_targets == 1,
           "a branch emitted from a misaligned compile key is noncanonical");
 #if UML_JIT_MEASUREMENT

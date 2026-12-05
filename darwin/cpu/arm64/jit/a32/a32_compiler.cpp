@@ -237,9 +237,13 @@ Result A32Compiler::compile(const Request &request) {
     counts_.kept_entry = kept_gprs_;
     counts_.pool_padding_words = emitter_.pool_padding_words();
     counts_.traffic_words += counts_.exits.traffic_words;
+    // The relocations the translation holds, plus those a conversion would
+    // add: one for each eligible site and slow exit, and one for the constant
+    // target of each direct exit with a record. An indirect exit has no
+    // constant target, and its link record is one of the relocations held.
     counts_.relocation_bucket = std::bit_width(
         translation.relocations.size() + counts_.sites[0] +
-        counts_.slow_eligible + counts_.exits.with_record);
+        counts_.slow_eligible + counts_.exits.direct_with_record);
   }
   return result;
 }

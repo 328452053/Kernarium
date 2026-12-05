@@ -359,8 +359,14 @@ JitExecutor::Implementation::translate_a32_single(
       measurement_.a32_last_refill_write += counts.last_refill_write;
       measurement_.a32_last_slow += counts.last_slow;
       measurement_.a32_bulk_tail += counts.bulk_tail;
-      measurement_.a32_exits_with_record += counts.exits.with_record;
-      measurement_.a32_exits_without_record += counts.exits.without_record;
+      measurement_.a32_direct_exits_with_record +=
+          counts.exits.direct_with_record;
+      measurement_.a32_direct_exits_without_record +=
+          counts.exits.direct_without_record;
+      measurement_.a32_indirect_exits_with_record +=
+          counts.exits.indirect_with_record;
+      measurement_.a32_indirect_exits_without_record +=
+          counts.exits.indirect_without_record;
       measurement_.a32_first_fallbacks += counts.exits.first_fallbacks;
       measurement_.a32_noncanonical_targets += counts.noncanonical_targets;
       measurement_.a32_kept_entry += counts.kept_entry;

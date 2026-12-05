@@ -309,8 +309,10 @@ namespace uml::cpu::arm64 {
   X(a32_last_refill_write) \
   X(a32_last_slow) \
   X(a32_bulk_tail) \
-  X(a32_exits_with_record) \
-  X(a32_exits_without_record) \
+  X(a32_direct_exits_with_record) \
+  X(a32_direct_exits_without_record) \
+  X(a32_indirect_exits_with_record) \
+  X(a32_indirect_exits_without_record) \
   X(a32_first_fallbacks) \
   X(a32_noncanonical_targets) \
   X(a32_kept_entry) \

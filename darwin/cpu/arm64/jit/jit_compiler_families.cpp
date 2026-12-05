@@ -840,7 +840,7 @@ void JitCompilerFamilies::emit_linked_exit(std::uint64_t target,
      * correct executor-private code, but it is observably degraded.
      */
     if (link_exit_counts_ != nullptr)
-      ++link_exit_counts_->without_record;
+      ++link_exit_counts_->direct_without_record;
     direct_link_refusals_ += link_resolver_ != nullptr;
     store_pc(target);
     emitter.return_constant(Event::continued, count);
@@ -848,7 +848,7 @@ void JitCompilerFamilies::emit_linked_exit(std::uint64_t target,
   }
 
   if (link_exit_counts_ != nullptr)
-    ++link_exit_counts_->with_record;
+    ++link_exit_counts_->direct_with_record;
   const auto fallback = emitter.make_label();
   const unsigned record = link_pointer_;
   const unsigned scratch = link_scratch_;
@@ -936,7 +936,7 @@ void JitCompilerFamilies::emit_indirect_linked_exit(
                 indirect_link_resolver_(indirect_link_context_, source_key));
   if (site == nullptr) {
     if (link_exit_counts_ != nullptr)
-      ++link_exit_counts_->without_record;
+      ++link_exit_counts_->indirect_without_record;
     indirect_link_refusals_ += indirect_link_resolver_ != nullptr;
     emitter.store_x(8, 15, offsetof(CpuState, pc));
     emitter.return_constant(Event::continued, count);
@@ -944,7 +944,7 @@ void JitCompilerFamilies::emit_indirect_linked_exit(
   }
 
   if (link_exit_counts_ != nullptr)
-    ++link_exit_counts_->with_record;
+    ++link_exit_counts_->indirect_with_record;
   const auto matched = emitter.make_label();
   const auto miss = emitter.make_label();
   const auto fallback = emitter.make_label();
