@@ -3183,13 +3183,27 @@ public:
       }
   }
 
-  [[nodiscard]] bool passed() const noexcept { return failures_ == 0U; }
+  [[nodiscard]] bool passed() const noexcept {
+    if (failures_ != 0U)
+      return false;
+    for (unsigned mode = 0; mode < v2_translations_.size(); ++mode)
+      for (unsigned tbi = 0; tbi < v2_translations_[mode].size(); ++tbi)
+        if (v2_translations_[mode][tbi] == 0U) {
+          std::fprintf(stderr, "no v2 translations for SVCR=%u TBI=%u\n",
+                       mode, tbi);
+          return false;
+        }
+    return true;
+  }
 
   void print_summary(double elapsed) const {
     std::printf("arm64 emitted registers (%zu KiB pages): region-words=%zu "
                 "translations=%zu host-words=%zu failures=%zu %.1fs\n",
                 page_size / 1024U, region_words_, translations_, host_words_,
                 failures_, elapsed);
+    for (unsigned mode = 0; mode < v2_translations_.size(); ++mode)
+      std::printf("v2 SVCR=%u translations: TBI=0 %zu, TBI=1 %zu\n", mode,
+                  v2_translations_[mode][0], v2_translations_[mode][1]);
   }
 
 private:
@@ -3224,7 +3238,8 @@ private:
   }
 
   void translate_v2(std::uint64_t pc, std::span<const std::uint32_t> guest,
-                    Shapes shapes, std::uint8_t mode, const char *host_name) {
+                    Shapes shapes, std::uint8_t mode, bool tbi,
+                    const char *host_name) {
     namespace v2 = arm64::jit::v2;
     for (const auto shape : {v2::UnitMode::unlinked, v2::UnitMode::linked,
                              v2::UnitMode::tracked}) {
@@ -3236,11 +3251,13 @@ private:
       v2::UnitBuilder unit;
       auto length = v2::unit_length(guest, tracked, mode);
       while (length != 0U) {
-        unit.reset(pc, length, false, shape);
+        unit.reset(pc, length, tbi, shape);
         v2::lower_unit(unit, guest.first(length), mode);
         if (unit.ok()) {
+          ++v2_translations_[mode][tbi];
           check_translation_words(unit.words(), guest.first(length), mode,
-                                  std::to_string(static_cast<int>(shape)),
+                                  std::to_string(static_cast<int>(shape)) +
+                                      (tbi ? " TBI=1" : " TBI=0"),
                                   "v2", host_name);
           break;
         }
@@ -3276,7 +3293,8 @@ private:
                                 std::to_string(static_cast<int>(shape)),
                                 "JIT", host_name);
       }
-      translate_v2(pc, guest, shapes, mode, host_name);
+      for (const bool tbi : {false, true})
+        translate_v2(pc, guest, shapes, mode, tbi, host_name);
     }
   }
 
@@ -3289,6 +3307,8 @@ private:
   std::size_t max_failures_;
   std::size_t region_words_{};
   std::size_t translations_{};
+  std::array<std::array<std::size_t, 2>, arm64::svcr_mask + 1U>
+      v2_translations_{};
   std::size_t host_words_{};
   std::size_t failures_{};
 };
