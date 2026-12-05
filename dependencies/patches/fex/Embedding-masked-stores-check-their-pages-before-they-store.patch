@@ -127,7 +127,7 @@ index b75a0b4db68bd5a0494fe41851076b44be3b2443..bfc81cba6f0e6333a1637c4093e2d5f0
    Ref XMMReg = _LoadMemFPR(Size, MemDest, OpSize::i8Bit);
  
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
-index 0a91e420f47add60c2f5d8bc4f751dc9d82929f8..e4c98fd8852d1475e836f5b5d1ab98ef2c0503a3 100644
+index e3202fbc65115dc049f630af7134d9fb80419a5d..8cd99456437a35da3c3a074e949381ccfca34072 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
 @@ -3041,6 +3041,19 @@ void OpDispatchBuilder::XMM_To_MMX_Vector_CVT_Float_To_Int(OpcodeArgs, IR::OpSiz

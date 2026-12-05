@@ -65,17 +65,18 @@ constexpr std::uint32_t any = UML_X86_CPUID_ANY_SUBLEAF;
 		 * AVX, F16C and RDRAND. */
 		CpuidLeaf{1, any, {0x0003'06c3, 0x0000'0800, 0x7ed8'3203, 0x0788'8111}},
 		/* FSGSBASE, BMI1/2, AVX2, ERMS, RDSEED, ADX, CLFLUSHOPT, CLWB,
-		 * SHA, RDPID and FSRM. Page-bounded REP MOVSB beats the vector
-		 * copies a resolver would choose, including at short sizes. */
+		 * SHA, PREFETCHWT1, VAES, VPCLMULQDQ, RDPID and FSRM. Page-bounded
+		 * REP MOVSB beats the resolver's vector copies, even at short sizes. */
 		CpuidLeaf{7, 0, {1, 0x218c'0329, 0x0040'0000, 0x0000'0010}},
 		// AVX-VNNI, the VEX byte and word dot products.
 		CpuidLeaf{7, 1, {0x10, 0, 0, 0}},
 		// XCR0 is x87+SSE+AVX. YMM_Hi128 occupies 256 bytes at offset 576.
 		CpuidLeaf{13, 0, {7, 832, 832, 0}},
+		// XSAVEOPT.
 		CpuidLeaf{13, 1, {}},
 		CpuidLeaf{13, 2, {256, 576, 0, 0}},
 		CpuidLeaf{0x8000'0000U, any, {0x8000'0008U, 0, 0, 0}},
-		// LZCNT, SYSCALL, NX and long mode.
+		// LAHF_LM, LZCNT, PREFETCHW, SYSCALL, NX, RDTSCP and long mode.
 		CpuidLeaf{0x8000'0001U, any, {0, 0, 0x20, 0x2010'0800}},
 		CpuidLeaf{0x8000'0002U, any, brand_leaf(0)},
 		CpuidLeaf{0x8000'0003U, any, brand_leaf(16)},

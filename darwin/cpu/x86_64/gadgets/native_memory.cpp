@@ -394,6 +394,19 @@ public:
 		return false;
 	}
 
+	[[nodiscard]] bool write_image(std::span<const ::uml::memory::GuestWriteFragment>
+		fragments) noexcept override
+	{
+		if (!context_.memory->write_image(fragments)) {
+			record_fault(context_, fragments.front().address, ::uml::memory::MemoryAccess::write);
+			context_.fault.access = ::uml::memory::MemoryAccess::write;
+			return false;
+		}
+		for (const auto &field : fragments)
+			publish_code_write(context_, field.address, field.bytes.size());
+		return true;
+	}
+
 private:
 	NativeExecutionContext &context_;
 };
@@ -521,23 +534,18 @@ extern "C" std::uint32_t uml_x86_64_gadget_cross_page_vector_store(
 
 extern "C" std::uint32_t uml_x86_64_gadget_bulk_load(
 	NativeExecutionContext *context, std::uint64_t address,
-	void *destination, std::uint32_t size, bool for_write) noexcept
+	void *destination, std::uint32_t size) noexcept
 {
 	if (context == nullptr || context->memory == nullptr ||
 		destination == nullptr || size == 0U || size > maximum_bulk_size)
 		return 0;
-	const auto access = for_write ? ::uml::memory::MemoryAccess::write :
-		::uml::memory::MemoryAccess::read;
 	try {
-		/* XSAVE preserves bytes in the image by reading them into its
-		 * buffer first. The guest access that can fault is a store. */
-		if ((!for_write || context->memory->validate_access(address, size, access)) &&
-		    context->memory->read(address, {static_cast<std::byte *>(destination), size}))
+		if (context->memory->read(address,
+			{static_cast<std::byte *>(destination), size}))
 			return 1;
 	} catch (...) {
 	}
-	record_fault(*context, address, access);
-	context->fault.access = access;
+	record_fault(*context, address, ::uml::memory::MemoryAccess::read);
 	return 0;
 }
 

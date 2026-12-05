@@ -20,10 +20,10 @@ ends.
  3 files changed, 151 insertions(+), 47 deletions(-)
 
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-index fbbe9a86ebceb44fd326a9e628e7c3138037d1c8..50ad4d2d4ae3c8a15b5b8a8de2e32012dcc52537 100644
+index 106e6e4f208729417cf04300050da1c614c02e79..cae91f0c2fca5acdcc90f0451ef44ad93916d1e6 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-@@ -3664,6 +3664,16 @@ IR::OpSize OpDispatchBuilder::GetStringOpSize(X86Tables::DecodedOp Op) const {
+@@ -3668,6 +3668,16 @@ IR::OpSize OpDispatchBuilder::GetStringOpSize(X86Tables::DecodedOp Op) const {
    return !Is64BitMode || (Op->Flags & FEXCore::X86Tables::DecodeFlags::FLAG_ADDRESS_SIZE) ? OpSize::i32Bit : OpSize::i64Bit;
  }
  
@@ -40,7 +40,7 @@ index fbbe9a86ebceb44fd326a9e628e7c3138037d1c8..50ad4d2d4ae3c8a15b5b8a8de2e32012
  void OpDispatchBuilder::CMPSOp(OpcodeArgs) {
    if (!Is64BitMode && (Op->Flags & FEXCore::X86Tables::DecodeFlags::FLAG_ADDRESS_SIZE)) {
      LogMan::Msg::EFmt("CMPSOp: Address size override (0x67) not supported in 32-bit mode (OP: 0x{:04X}).", Op->OP);
-@@ -3703,73 +3713,89 @@ void OpDispatchBuilder::CMPSOp(OpcodeArgs) {
+@@ -3707,73 +3717,89 @@ void OpDispatchBuilder::CMPSOp(OpcodeArgs) {
        StoreGPRRegister(X86State::REG_RSI, Dest_RSI, AddrSize);
      }
    } else if (CTX->Embedded) {
@@ -177,7 +177,7 @@ index fbbe9a86ebceb44fd326a9e628e7c3138037d1c8..50ad4d2d4ae3c8a15b5b8a8de2e32012
    } else {
      // Calculate flags early.
      CalculateDeferredFlags();
-@@ -3993,6 +4019,76 @@ void OpDispatchBuilder::SCASOp(OpcodeArgs) {
+@@ -3997,6 +4023,76 @@ void OpDispatchBuilder::SCASOp(OpcodeArgs) {
      } else {
        StoreGPRRegister(X86State::REG_RDI, TailDest_RDI, AddrSize);
      }

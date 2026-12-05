@@ -456,6 +456,7 @@ struct Configuration final {
 	std::optional<RaceStore> race;
 	std::vector<RegisterExpectation> registers;
 	std::vector<MemoryData> memory_data;
+	std::vector<MemoryData> expected_memory;
 	bool orders_stores{true};
 	bool force_wrap{};
 	bool timestamp_faults{};
@@ -677,6 +678,7 @@ struct ReportedResult final {
 	uml::memory::MemoryAccess fault_access{uml::memory::MemoryAccess::read};
 	/* RAX where a fault or other stop left it. */
 	std::uint64_t rax{};
+	std::uint64_t rdx{};
 	/* RFLAGS, the x87 status word and MXCSR there, as the runtime saves
 	 * them into the guest's signal frame. */
 	std::uint64_t flags{};
@@ -688,6 +690,7 @@ struct ReportedResult final {
 	std::array<uml::cpu::x86_64::X87Register, 2> x87{};
 	bool wrapped{};
 	bool resumed{};
+	bool memory_matches{true};
 };
 ReportedResult reported;
 bool capture_results = false;
@@ -700,6 +703,7 @@ void report_stop_state(uml::cpu::x86_64::CpuState &cpu,
 	reported.fault_access = fault.access;
 	uml::cpu::x86_64::materialize_flags(cpu);
 	reported.rax = cpu.gpr(uml::cpu::x86_64::Register::rax);
+	reported.rdx = cpu.gpr(uml::cpu::x86_64::Register::rdx);
 	reported.flags = cpu.rflags;
 	reported.x87_status = static_cast<std::uint16_t>(
 		(cpu.x87_status & ~0x3800U) | (cpu.x87_top << 11U));
@@ -1186,6 +1190,17 @@ private:
 	bool quiet_success, Dispatch dispatch)
 {
 	SparseMemory memory;
+	struct CheckMemoryAtExit {
+		const SparseMemory &memory;
+		std::span<const MemoryData> expected;
+
+		~CheckMemoryAtExit()
+		{
+			for (const auto &range : expected)
+				if (memory.snapshot(range.address, range.bytes.size()) != range.bytes)
+					reported.memory_matches = false;
+		}
+	} check_memory{memory, configuration.expected_memory};
 	CodeSequences sequences;
 #if UML_FEX_ASM_JIT
 	/* The engine fetches through is_executable: every mapped page may hold
@@ -2142,11 +2157,9 @@ struct RetirementCase final {
 	bool orders_stores{true};
 	bool force_wrap{};
 	bool requires_sha{};
-	/* The gadget FXSAVE writes zero to FIP. The embedded JIT preserves
-	 * the image's prefill. A tiered run uses the engine that saved it. */
-	std::optional<std::uint64_t> gadget_rax{};
-	std::size_t gadget_result_after{};
 	bool timestamp_faults{};
+	std::optional<std::uint64_t> stop_rdx{};
+	std::vector<MemoryData> expected_memory{};
 };
 
 [[nodiscard]] std::vector<RetirementCase> retirement_cases()
@@ -2269,6 +2282,8 @@ struct RetirementCase final {
 	fip_images[25] = std::byte{0x1f};
 	fip_images[512 + 8] = std::byte{0x22};
 	fip_images[512 + 12] = std::byte{0x33};
+	fip_images[512 + 16] = std::byte{0x44};
+	fip_images[512 + 20] = std::byte{0x55};
 	// SHA-256 round inputs in x86 lane order (FEBA and HGDC). The two
 	// XMM2 results were computed with the scalar SHA-256 round function.
 	constexpr std::array<std::uint32_t, 16> sha_words{
@@ -2438,6 +2453,19 @@ struct RetirementCase final {
 		 .address = code_address + 11,
 		 .registers = {{1U << 3U, {0}}},
 		 .timestamp_faults = true},
+		{.name = "xgetbv-zero",
+		 .code = {0x31, 0xc9, 0x0f, 0x01, 0xd0, 0xf4},
+		 .status = "passed", .retired = 2, .address = code_address + 5,
+		 .rax = 7, .registers = {{1U << 4U, {0}}}},
+		{.name = "xgetbv-ignores-rcx-high",
+		 .code = {0x48, 0xb9, 0, 0, 0, 0, 1, 0, 0, 0, 0x0f, 0x01, 0xd0, 0xf4},
+		 .status = "passed", .retired = 2, .address = code_address + 13,
+		 .rax = 7, .registers = {{1U << 4U, {0}}}},
+		{.name = "xgetbv-unadvertised-index",
+		 .code = {0xb8, 0x34, 0x12, 0, 0, 0xba, 0x78, 0x56, 0, 0,
+			 0xb9, 1, 0, 0, 0, 0x0f, 0x01, 0xd0, 0xf4},
+		 .status = "unexpected_event", .retired = 3, .address = code_address + 15,
+		 .stop_rax = 0x1234, .syndrome = vector_general_protection, .stop_rdx = 0x5678},
 		{.name = "xsetbv-66",
 		 .code = {0x90, 0x90, 0x66, 0x0f, 0x01, 0xd1, 0xf4},
 		 .status = "illegal_instruction",
@@ -2756,9 +2784,16 @@ struct RetirementCase final {
 		 .status = "passed",
 		 .retired = 5,
 		 .address = code_address + 23,
-		 .rax = 0x22,
+		 .rax = 0,
 		 .memory_data = {{data, fip_images}},
-		 .gadget_rax = 0, .gadget_result_after = 4},
+		 .expected_memory = {{data + 520, std::vector<std::byte>(16)}}},
+		{.name = "xsaveopt64-x87-pointers-zero",
+		 .code = {0xbf, 0, 0, 0, 0x20, 0xb8, 1, 0, 0, 0, 0xd9, 0xe8,
+			0x48, 0x0f, 0xae, 0x37, 0xf4},
+		 .regions = {{data, data + page_size}},
+		 .status = "passed", .retired = 4, .address = code_address + 16,
+		 .memory_data = {{data + 8, std::vector<std::byte>(16, std::byte{0xa5})}},
+		 .expected_memory = {{data + 8, std::vector<std::byte>(16)}}},
 		{.name = "fnstenv-fip-zero",
 		 .code = {0xb8, 0x00, 0x00, 0x00, 0x20, 0x0f, 0xae, 0x08, 0xd9, 0xe8, 0xd9, 0xb0,
 			 0x00, 0x02, 0x00, 0x00, 0x8b, 0x80, 0x0c, 0x02, 0x00, 0x00, 0xf4},
@@ -2992,7 +3027,64 @@ struct RetirementCase final {
 		 .status = "memory_fault",
 		 .retired = 3,
 		 .address = code_address + 15,
-		 .fault = write_at(data + page_size)},
+		 .fault = write_at(data + page_size),
+		 .expected_memory = {{data + 0xd00, std::vector<std::byte>(768)}}},
+		{.name = "xsaveopt-x87-fault-is-atomic",
+		 .code = {0xbf, 0, 0x0e, 0, 0x20, 0xb8, 1, 0, 0, 0, 0x0f, 0xae, 0x37, 0xf4},
+		 .regions = {{data, data + page_size}},
+		 .status = "memory_fault", .retired = 2, .address = code_address + 10,
+		 .fault = write_at(data + page_size),
+		 .expected_memory = {{data + 0xe00, std::vector<std::byte>(512)}}},
+		{.name = "xsave-full-fault-is-atomic",
+		 .code = {0xbf, 0x40, 0x0e, 0, 0x20, 0xb8, 7, 0, 0, 0, 0x0f, 0xae, 0x27, 0xf4},
+		 .regions = {{data, data + 2 * page_size}},
+		 .status = "memory_fault", .retired = 2, .address = code_address + 10,
+		 .read_only = {{data + page_size, data + 2 * page_size}},
+		 .fault = write_at(data + page_size),
+		 .expected_memory = {{data + 0xe40, std::vector<std::byte>(448)}}},
+		{.name = "xsaveopt-empty-mask-only-header",
+		 .code = {0xbf, 0, 0xfe, 0xff, 0x1f, 0x31, 0xc0, 0x0f, 0xae, 0x37, 0xf4},
+		 .regions = {{data, data + page_size}},
+		 .status = "passed", .retired = 3, .address = code_address + 10,
+		 .memory_data = {{data, {std::byte{0xa5}}}},
+		 .expected_memory = {{data, {std::byte{0xa5}}}}},
+		{.name = "xsaveopt-empty-mask-missing-header",
+		 .code = {0xbf, 0, 0x0e, 0, 0x20, 0x31, 0xc0, 0x0f, 0xae, 0x37, 0xf4},
+		 .regions = {{data, data + page_size}},
+		 .status = "memory_fault", .retired = 2, .address = code_address + 7,
+		 .fault = write_at(data + page_size),
+		 .expected_memory = {{data + 0xe00, std::vector<std::byte>(512)}}},
+		{.name = "xsaveopt-compat32-eight-ymm",
+		 .code = {0xbf, 0x40, 0x0d, 0, 0x20, 0xb8, 4, 0, 0, 0,
+			 0xc5, 0xfd, 0x76, 0xc0, 0x0f, 0xae, 0x37, 0xf4},
+		 .regions = {{data, data + page_size}},
+		 .status = "passed", .retired = 4, .address = code_address + 17,
+		 .mode = compat32,
+		 .expected_memory = {{data + 0xd40 + 576, std::vector<std::byte>(16, std::byte{0xff})}}},
+		{.name = "xsaveopt-compat32-eight-xmm",
+		 .code = {0xbf, 0, 0, 0, 0x20, 0xb8, 2, 0, 0, 0, 0x0f, 0xae, 0x37,
+			 0x8b, 0x87, 0x20, 1, 0, 0, 0xf4},
+		 .regions = {{data, data + page_size}},
+		 .status = "passed", .retired = 4, .address = code_address + 19,
+		 .rax = 0x12345678, .mode = compat32,
+		 .memory_data = {{data + 288, {std::byte{0x78}, std::byte{0x56},
+			 std::byte{0x34}, std::byte{0x12}}}}},
+		{.name = "fxsave-cross-page-store",
+		 .code = {0xbf, 0, 0x0f, 0, 0x20, 0x0f, 0xae, 0x07, 0xf4},
+		 .regions = {{data, data + page_size}},
+		 .status = "memory_fault", .retired = 1, .address = code_address + 5,
+		 .fault = write_at(data + page_size),
+		 .expected_memory = {{data + 0xf00, std::vector<std::byte>(256)}}},
+		{.name = "fxsave-whole-image-unmapped",
+		 .code = {0xbf, 0, 0, 0, 0x20, 0x0f, 0xae, 0x07, 0xf4},
+		 .status = "memory_fault", .retired = 1, .address = code_address + 5,
+		 .fault = write_at(data)},
+		{.name = "vaesimc-reserved-vvvv",
+		 .code = {0xc4, 0xe2, 0x71, 0xdb, 0xc0, 0xf4},
+		 .status = "illegal_instruction", .address = code_address},
+		{.name = "vaeskeygenassist-reserved-vvvv",
+		 .code = {0xc4, 0xe3, 0x71, 0xdf, 0xc0, 1, 0xf4},
+		 .status = "illegal_instruction", .address = code_address},
 	};
 	struct SplitVectorLoad {
 		std::string_view name128;
@@ -3048,6 +3140,8 @@ enum class Tier {
 		reported.retired == test.retired &&
 		reported.address == test.address &&
 		(!test.stop_rax || reported.rax == *test.stop_rax) &&
+		(!test.stop_rdx || reported.rdx == *test.stop_rdx) &&
+		reported.memory_matches &&
 		(!test.syndrome || reported.syndrome == *test.syndrome) &&
 		(!test.force_wrap || reported.floating_point_trap) &&
 		(tier == Tier::gadgets || ((!test.force_wrap || reported.wrapped) &&
@@ -3092,6 +3186,7 @@ constexpr Tier first_run_tier = Tier::gadgets;
 		configuration.race = test.race;
 		configuration.mode = test.mode;
 		configuration.memory_data = test.memory_data;
+		configuration.expected_memory = test.expected_memory;
 		configuration.registers = test.registers;
 		configuration.resume_at = test.resume_at;
 		configuration.orders_stores = test.orders_stores;
@@ -3099,9 +3194,7 @@ constexpr Tier first_run_tier = Tier::gadgets;
 		configuration.timestamp_faults = test.timestamp_faults;
 		if (test.rax) {
 			/* Expectation keys: bit 0 names RIP, bit 1 RAX. */
-			const auto value = first_run_tier == Tier::gadgets && test.gadget_rax ?
-				*test.gadget_rax : *test.rax;
-			configuration.registers.push_back({1U << 1U, {value}});
+			configuration.registers.push_back({1U << 1U, {*test.rax}});
 		}
 		capture_results = true;
 		reported = {};
@@ -3118,8 +3211,6 @@ constexpr Tier first_run_tier = Tier::gadgets;
 			switch_after <= instruction_limit;
 			switch_after = next_switch_point(switch_after)) {
 			switch_taken = false;
-			if (test.gadget_rax && switch_after >= test.gadget_result_after)
-				configuration.registers.back().values[0] = *test.gadget_rax;
 			capture_results = true;
 			reported = {};
 			(void)run_configured_case(code, configuration, test.name, false,
@@ -3147,6 +3238,12 @@ constexpr Tier first_run_tier = Tier::gadgets;
 		if (test.stop_rax)
 			std::cout << '\t' << "rax=0x" << std::hex << reported.rax <<
 				std::dec;
+		if (test.stop_rdx)
+			std::cout << '\t' << "rdx=0x" << std::hex << reported.rdx <<
+				std::dec;
+		if (!test.expected_memory.empty())
+			std::cout << '\t' << "memory=" <<
+				(reported.memory_matches ? "expected" : "different");
 #if UML_FEX_ASM_JIT
 		if (!test.jit_gap.empty())
 			std::cout << '\t' << "jit-gap=" << test.jit_gap;

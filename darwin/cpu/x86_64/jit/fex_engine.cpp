@@ -6,6 +6,7 @@
 #include "cpu/x86_64/code_page_digest.hpp"
 #include "cpu/x86_64/code_page_registry.hpp"
 #include "cpu/x86_64/cpuid.hpp"
+#include "cpu/x86_64/timestamp.hpp"
 #include "cpu/x86_64/decoder.hpp"
 #include "cpu/x86_64/fp_model.hpp"
 #include "cpu/x86_64/segments.hpp"
@@ -1929,6 +1930,7 @@ Space *FexEngine::Impl::create(unsigned long generation, ExecutionMode mode, boo
 		space->context->SetSignalDelegator(&signal_delegator);
 		space->context->SetSyscallHandler(space->syscalls.get());
 		space->context->EnableEmbedding();
+		space->context->SetEmbedderTSCScale(timestamp_shift());
 		space->context->SetEmbedderFPMode(fp_mode & ~space_segmented);
 		space->context->SetEmbedderSegmented((fp_mode & space_segmented) != 0);
 		space->context->SetEmbedderCodeBufferBytes(code_buffer_bytes);

@@ -54,6 +54,8 @@ public:
 		std::span<std::byte> destination) noexcept = 0;
 	[[nodiscard]] virtual bool write(std::uint64_t address,
 		std::span<const std::byte> source) noexcept = 0;
+	[[nodiscard]] virtual bool write_image(
+		std::span<const ::uml::memory::GuestWriteFragment> fragments) noexcept = 0;
 
 protected:
 	~SegmentMemory() = default;
@@ -151,6 +153,8 @@ public:
 		std::span<std::byte> destination) noexcept override;
 	[[nodiscard]] bool write(std::uint64_t address,
 		std::span<const std::byte> source) noexcept override;
+	[[nodiscard]] bool write_image(
+		std::span<const ::uml::memory::GuestWriteFragment> fragments) noexcept override;
 	[[nodiscard]] ::uml::cpu::FaultInfo fault() const noexcept
 	{
 		return fault_;

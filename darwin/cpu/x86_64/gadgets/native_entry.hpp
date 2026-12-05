@@ -139,7 +139,7 @@ extern "C" std::uint32_t uml_x86_64_gadget_cross_page_vector_store(
 	const void *source, std::uint32_t size) noexcept;
 extern "C" std::uint32_t uml_x86_64_gadget_bulk_load(
 	NativeExecutionContext *context, std::uint64_t address,
-	void *destination, std::uint32_t size, bool for_write) noexcept;
+	void *destination, std::uint32_t size) noexcept;
 extern "C" std::uint32_t uml_x86_64_gadget_bulk_store(
 	NativeExecutionContext *context, std::uint64_t address,
 	const void *source, std::uint32_t size) noexcept;

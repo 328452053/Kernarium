@@ -12,11 +12,12 @@ flags as the instruction found them; FXRSTOR checks the MXCSR it would
 load once it has read the whole image.
 ---
  .../Interface/Core/JIT/EmbedderMemory.cpp     | 20 +++++++++++++++++++
+ .../Interface/Core/OpcodeDispatcher.cpp       |  6 +++++-
  .../Source/Interface/Core/OpcodeDispatcher.h  |  4 ++++
  .../Core/OpcodeDispatcher/Vector.cpp          | 17 ++++++++++++++--
  FEXCore/Source/Interface/IR/IR.json           |  7 +++++++
  .../IR/Passes/RegisterAllocationPass.cpp      |  1 +
- 5 files changed, 47 insertions(+), 2 deletions(-)
+ 6 files changed, 52 insertions(+), 3 deletions(-)
 
 diff --git a/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp b/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp
 index ac59f5c42f19c85a5ffc17e95abf02f06c25e811..00e324d102706b9409ef4c3e6ba168040476858a 100644
@@ -49,6 +50,23 @@ index ac59f5c42f19c85a5ffc17e95abf02f06c25e811..00e324d102706b9409ef4c3e6ba16804
  void Arm64JITCore::EmbedderAtomic(ARMEmitter::Register Address, uint32_t Size, std::function<void(ARMEmitter::Register)> Op) {
    const auto Host = EmbedderTranslate(Address, Size, Core::EMBEDDER_ACCESS_ATOMIC);
    auto* Site = EmbedderColdSites.back().get();
+diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
+index fbbe9a86ebceb44fd326a9e628e7c3138037d1c8..106e6e4f208729417cf04300050da1c614c02e79 100644
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
+@@ -1603,7 +1603,11 @@ void OpDispatchBuilder::XGetBVOp(OpcodeArgs) {
+     UnimplementedOp(Op);
+     return;
+   }
+-  Ref Function = LoadGPRRegister(X86State::REG_RCX);
++  Ref Function = LoadGPRRegister(X86State::REG_RCX, OpSize::i32Bit);
++  if (CTX->Embedded) {
++    // The host advertises XCR0 and leaves CPUID.0Dh.1:EAX[2] clear.
++    _EmbedderRaiseGP(Function);
++  }
+ 
+   auto RAX = _AllocateGPR(false);
+   auto RDX = _AllocateGPR(false);
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
 index 1c25804b14461d9831d4a4859e5591afbe1b39b8..da75cc79a272ca7ef4cfa05991f1e6bdc95f0f7b 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
