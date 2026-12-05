@@ -274,7 +274,7 @@
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "StikDebugがJITを準備できませんでした。"
+            "value" : "StikDebugはJITを準備できませんでした。"
           }
         },
         "zh-Hans" : {
@@ -332,7 +332,7 @@
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "JITの準備が整う前にStikDebugが切断されました。"
+            "value" : "JITの準備ができる前にStikDebugが切断されました。"
           }
         },
         "zh-Hans" : {
