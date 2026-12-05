@@ -1670,34 +1670,6 @@
         }
       }
     },
-    "Other devices get no UDP replies until you allow Local Network for Andarium in Settings." : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Otros dispositivos no reciben respuestas UDP hasta que permitas Red local para Andarium en Ajustes."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "“設定”でAndariumの“ローカルネットワーク”を許可するまで、ほかのデバイスにはUDPの応答が届きません。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在“设置”中允许Andarium使用“本地网络”之前，其他设备收不到UDP回复。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在「設定」中允許Andarium使用「區域網路」之前，其他裝置收不到UDP回覆。"
-          }
-        }
-      }
-    },
     "Parts may sit under the corners or the bottom bar. Restart Android to try again." : {
       "comment" : "The sentence of the session notice that Android may be partly covered: Android could not be told the screen's corners and the bar at the bottom in this run.",
       "localizations" : {
