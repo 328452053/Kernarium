@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "jit_arena.hpp"
+#include "jit_measurement.hpp"
 
 #include "cpu/jit_memory/executable_memory.hpp"
 
@@ -137,7 +138,8 @@ ExecutableArena::StoredBlock ExecutableArena::store_block(
 	JitBlockLinkTable &links,
 	JitBlockLink &empty_link,
 	unsigned long generation,
-	bool allow_unlinked) noexcept
+	bool allow_unlinked,
+	[[maybe_unused]] bool measure_phases) noexcept
 {
 	if (!values.empty() && relocations.size() != values.size())
 		return {};
@@ -178,13 +180,20 @@ ExecutableArena::StoredBlock ExecutableArena::store_block(
 	if (!allow_unlinked && links.size() != 0 &&
 	    missing_count > links.capacity() - links.size())
 		return {.links_exhausted = true};
+	const auto padding = (16U - used_ % 16U) % 16U;
 	const auto code_end = aligned + bytes;
 	for (std::size_t index = 0; index < missing_count; ++index)
 		(void)links.find_or_create(missing_keys[index], generation);
 	auto *destination = static_cast<std::byte *>(mapping_) + aligned;
 	jit_memory::set_writable(true);
 	const auto thunk = write_thunk(aligned);
+#if UML_JIT_MEASUREMENT
+	const auto copy_start = measure_phases ? jit_measurement_ticks() : 0;
+#endif
 	std::memcpy(writable_ + aligned, words.data(), bytes);
+#if UML_JIT_MEASUREMENT
+	const auto copy_ticks = measure_phases ? jit_measurement_ticks() - copy_start : 0;
+#endif
 	auto *stored = reinterpret_cast<std::uint32_t *>(writable_ + aligned);
 	auto *target_link = links.find(key, generation);
 	std::size_t direct_refusals = 0;
@@ -209,16 +218,28 @@ ExecutableArena::StoredBlock ExecutableArena::store_block(
 			static_cast<std::uint32_t>(value >> 32U);
 	}
 	jit_memory::set_writable(false);
+#if UML_JIT_MEASUREMENT
+	const auto invalidate_start = measure_phases ? jit_measurement_ticks() : 0;
+#endif
 	if (thunk.bytes != 0)
 		jit_memory::invalidate_instruction_cache(
 			static_cast<std::byte *>(mapping_) + thunk.offset, thunk.bytes);
 	jit_memory::invalidate_instruction_cache(destination, bytes);
+#if UML_JIT_MEASUREMENT
+	const auto invalidate_ticks =
+		measure_phases ? jit_measurement_ticks() - invalidate_start : 0;
+#endif
 	used_ = code_end;
 	retire_completed();
 	return {
 		.code = destination,
 		.target_link = target_link,
 		.direct_link_refusals = direct_refusals,
+		.placement_padding_bytes = padding,
+#if UML_JIT_MEASUREMENT
+		.copy_ticks = copy_ticks,
+		.invalidate_ticks = invalidate_ticks,
+#endif
 	};
 }
 

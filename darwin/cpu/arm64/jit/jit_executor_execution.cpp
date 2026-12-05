@@ -265,14 +265,20 @@ template <bool V2>
     /* A v2 executor lowers what v2 does, and the legacy backend the rest. */
     if constexpr (V2) {
 #if UML_JIT_MEASUREMENT
+      V2RequestParts parts{};
+      V2RequestWork work{};
       const auto compile_start = jit_measurement_ticks();
 #endif
       const auto placement = compile_v2_block(generation, code_changes, key,
-                                              cpu.pc, fetched);
+                                              cpu.pc, fetched
 #if UML_JIT_MEASUREMENT
-      measurement_.compile_ticks_v2 += jit_measurement_ticks() - compile_start;
-      ++measurement_.compiles_v2;
-      measurement_.v2_declined += placement.block == nullptr;
+                                              , &parts, &work
+#endif
+                                              );
+#if UML_JIT_MEASUREMENT
+      work.declined = placement.block == nullptr;
+      measurement_.publish_v2_request(jit_measurement_ticks() - compile_start,
+                                      parts, work);
 #endif
       if (placement.block != nullptr)
         return run_v2_block(cpu, memory, cells, *placement.block, generation,
@@ -291,8 +297,8 @@ template <bool V2>
     /* The legacy compile's own time, charged before anything runs. */
     const auto legacy_start = jit_measurement_ticks();
     const auto charge_legacy_compile = [&] {
-      measurement_.compile_ticks_legacy += jit_measurement_ticks() - legacy_start;
-      ++measurement_.compiles_legacy;
+      measurement_.publish_legacy_compile(jit_measurement_ticks() -
+                                          legacy_start);
     };
 #endif
     const auto direct = geometry_.linkless()
@@ -369,8 +375,15 @@ template <bool V2>
         ++(stored.links_exhausted ? measurement_.link_table_resets
                                   : measurement_.arena_resets);
 #endif
+#if UML_JIT_MEASUREMENT
+        {
+          JitOutsideClear timing{measurement_};
+#endif
         clear_cache();
         arena_.reset();
+#if UML_JIT_MEASUREMENT
+        }
+#endif
 
         /*
          * Indirect PIC operands are absolute pointers into the descriptor
@@ -567,6 +580,10 @@ JitExecutor::Implementation::tracked_store_function(CompiledBlock &block, Static
 }
 
 void JitExecutor::Implementation::clear_tracked_store_cache() noexcept {
+#if UML_JIT_MEASUREMENT
+  // Every caller's clear is outside any request bracket: time it here.
+  JitOutsideClear timing{measurement_};
+#endif
   for (auto &set : *block_cache_)
     for (auto &block : set.ways)
       block.tracked_function = nullptr;
@@ -701,7 +718,14 @@ JitExecutor::Implementation::store_single_translation(
     return std::nullopt;
   /* The arena holds only the translation about to run, so a reset cannot
    * discard code that is still executing. */
+#if UML_JIT_MEASUREMENT
+  {
+    JitOutsideClear timing{measurement_};
+#endif
   single_instruction_arena_.reset();
+#if UML_JIT_MEASUREMENT
+  }
+#endif
   auto *code = single_instruction_arena_.store(compiled.words);
   if (code == nullptr)
     return std::nullopt;
