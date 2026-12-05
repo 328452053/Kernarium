@@ -10,6 +10,8 @@
 #include "slirp_tcp_harness.hpp"
 
 #include <arpa/inet.h>
+#include <ifaddrs.h>
+#include <net/if.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <sys/resource.h>
@@ -262,9 +264,10 @@ uint16_t unused_udp_port()
 }
 
 void send_udp(int socket_fd, uint16_t port,
-	      std::array<char, 4> message = {'S', 'L', 'I', 'R'})
+	      std::array<char, 4> message = {'S', 'L', 'I', 'R'},
+	      uint32_t interface = INADDR_LOOPBACK)
 {
-	const auto address = local_address(port);
+	const auto address = local_address(port, interface);
 	expect(sendto(socket_fd, message.data(), message.size(), 0,
 		   reinterpret_cast<const sockaddr *>(&address), sizeof(address)) ==
 	           static_cast<ssize_t>(message.size()), "could not send UDP control bytes");
@@ -413,6 +416,38 @@ void check_healthy_connection_through_refusal_and_pause()
 	std::puts("Forward healthy TCP row exercised: checked, refused edit, paused, resumed, reset");
 }
 
+void check_narrowed_udp_listener(Provider &provider, int client, uint16_t port)
+{
+	constexpr std::array loopback_message{'L', 'O', 'C', '+'};
+	send_udp(client, port, loopback_message);
+	expect(received_udp_bytes(provider, loopback_message, std::chrono::seconds{2}),
+	       "narrow: replacement listener did not deliver loopback bytes");
+
+	ifaddrs *interfaces = nullptr;
+	if (getifaddrs(&interfaces) != 0) {
+		expect(false, "narrow: could not read local interfaces");
+		return;
+	}
+	std::optional<uint32_t> address;
+	for (const auto *entry = interfaces; entry != nullptr; entry = entry->ifa_next) {
+		if (entry->ifa_addr && entry->ifa_addr->sa_family == AF_INET &&
+		    (entry->ifa_flags & (IFF_UP | IFF_LOOPBACK)) == IFF_UP) {
+			const auto *ipv4 = reinterpret_cast<const sockaddr_in *>(entry->ifa_addr);
+			address = ntohl(ipv4->sin_addr.s_addr);
+			break;
+		}
+	}
+	freeifaddrs(interfaces);
+	if (!address) {
+		std::fputs("SKIP narrow address check: no local non-loopback IPv4 address\n", stderr);
+		return;
+	}
+	constexpr std::array external_message{'L', 'A', 'N', '-'};
+	send_udp(client, port, external_message, *address);
+	expect(!received_udp_bytes(provider, external_message),
+	       "narrow: bytes sent to a local non-loopback address reached the guest");
+}
+
 /* The positive control proves that the queued host datagram generates a
  * guest UDP frame after the guest's ARP request learned its address. */
 void revoke_before_poll_dispatch(Revocation kind, const char *label)
@@ -464,11 +499,19 @@ void revoke_before_poll_dispatch(Revocation kind, const char *label)
 		       "saved forward retained its old exposure");
 	constexpr std::array<char, 4> stalled_message{'R', 'V', 'O', 'K'};
 	send_udp(client.get(), port, stalled_message);
+	/* macOS can deliver loopback UDP after sendto returns. Wait for the old
+	 * socket to receive the datagram before the worker can replace it. */
+	const bool queued = provider.wait_app_listener_readable_for_testing(initial.id, 1000);
+	expect(queued, "revocation datagram did not queue on the old listener");
 	provider.resume_transmit_for_testing();
+	if (!queued)
+		return;
 	if (received_udp_bytes(provider, stalled_message)) {
 		std::fprintf(stderr, "%s: bytes through revoked listener reached the guest\n", label);
 		++failures;
 	}
+	if (kind == Revocation::narrow)
+		check_narrowed_udp_listener(provider, client.get(), port);
 	provider.stop();
 
 	Provider relaunched;
