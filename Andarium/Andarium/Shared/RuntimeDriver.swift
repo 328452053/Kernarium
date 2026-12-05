@@ -300,6 +300,11 @@ protocol RuntimeDriver: AnyObject, OldAppsSource, AndroidAppsSource, JitDriver {
     /// Seconds the guest has run in this session; nil while none runs.
     func runningSeconds() -> Int?
     #endif
+    /// Whether the runtime decides the start's JIT question before it lets the
+    /// start go on and says so to the model (`releaseRootChoicesAfterJitDecision`):
+    /// only then does the start hold the root choices until that decision
+    /// (`AppModel.holdRootChoicesForJitDecision`), since nothing else lets them go.
+    var releasesRootChoicesAtJitDecision: Bool { get }
     /// The root the carried release holds (`RootRelease`), nil when it holds
     /// none: the boot screen's Magisk app step needs it.
     var rootRelease: RootRelease? { get }
@@ -350,6 +355,8 @@ extension RuntimeDriver {
     /// A driver with no thermal session tells Android nothing either way.
     func setHeatLimit(_ on: Bool) {}
     func backgroundModeChanged() {}
+    /// A driver with no JIT decision of its own holds no root choices for one.
+    var releasesRootChoicesAtJitDecision: Bool { false }
     /// A driver with no release to read has no root to offer.
     var rootRelease: RootRelease? { nil }
     var rootApkURL: URL? { nil }

@@ -16,6 +16,7 @@ private final class FakeHost: JitCoordinatorHost {
     var home = true
     var active = true
     private(set) var timeouts = 0
+    private(set) var quietEnds = 0
 
     var jitDriver: (any JitDriver)? { driver }
     var jitGuestShape: JitShape? { guest }
@@ -23,6 +24,7 @@ private final class FakeHost: JitCoordinatorHost {
     var jitHomeShowingWithGuest: Bool { home && guest != nil }
     var jitApplicationActive: Bool { active }
     func jitAnnounceTimeout() { timeouts += 1 }
+    func jitWaitEndedQuietly() { quietEnds += 1 }
 }
 
 /// A sleep that lasts until the test says so.
@@ -78,6 +80,11 @@ private struct Rig {
     }
 }
 
+/// Why a wait of Home's call to StikDebug may not go on.
+enum WaitStops: CaseIterable {
+    case jitNotOffered, launchKeepsTheEngine, homeLeft, memoryPreparedElsewhere
+}
+
 /// The preparation, the wait and the start, as an application drives them.
 @MainActor
 @Suite(.serialized)
@@ -105,6 +112,16 @@ struct JitCoordinatorTests {
         rig.coordinator.prepareIfAttached(standard: shape)
         await rig.coordinator.waitForJit()
         #expect(rig.driver.asked.count == 1, "memory that is prepared is not asked for again")
+    }
+
+    @Test func aRequestIsInFlightFromItsBeginningToItsAnswer() async {
+        let rig = Rig()
+        #expect(!rig.coordinator.requestInFlight)
+        rig.driver.attached = true
+        rig.coordinator.prepareIfAttached(standard: shape)
+        #expect(rig.coordinator.requestInFlight, "the request went out and has not answered")
+        await rig.coordinator.waitForJit()
+        #expect(!rig.coordinator.requestInFlight)
     }
 
     @Test func aDebuggerThatLeftBeforeItServedLeavesNothingBehindAndIsAskedAgain() async {
@@ -425,6 +442,7 @@ struct JitCoordinatorTests {
         await rig.coordinator.waitForJit()
         #expect(rig.coordinator.currentStatus.state == .active)
         #expect(rig.host.timeouts == 0)
+        #expect(rig.host.quietEnds == 0, "an attached debugger is not a quiet end")
     }
 
     @Test func aWaitThatGetsNoDebuggerTimesOutOnceAndTheCallCanBeMadeAgain() async {
@@ -434,10 +452,33 @@ struct JitCoordinatorTests {
         await rig.coordinator.waitForStikDebugCall()
         #expect(rig.coordinator.currentStatus.state == .timedOut)
         #expect(rig.host.timeouts == 1)
+        #expect(rig.host.quietEnds == 0, "a timeout is announced, not quiet")
         #expect(rig.coordinator.turnOnOffered)
         rig.coordinator.turnOn()
         #expect(rig.coordinator.currentStatus.state == .waiting)
         rig.coordinator.endStikDebugWait()
+    }
+
+    /// A wait that may not go on ends with nothing said, and the host is told
+    /// once: what waited for it (a held request) is settled as at a timeout.
+    @Test(arguments: WaitStops.allCases)
+    func aWaitThatMayNotGoOnEndsQuietlyAndTheHostIsToldOnce(_ stop: WaitStops) async {
+        let rig = Rig()
+        rig.coordinator.refresh()
+        rig.coordinator.waitSleep = { _ in
+            switch stop {
+            case .jitNotOffered: rig.coordinator.status.available = false
+            case .launchKeepsTheEngine: rig.coordinator.status.policy = .forceGadgets
+            case .homeLeft: rig.host.home = false
+            case .memoryPreparedElsewhere: rig.coordinator.status.region = .prepared
+            }
+        }
+        rig.coordinator.turnOn()
+        #expect(rig.coordinator.status.state == .waiting)
+        await rig.coordinator.waitForStikDebugCall()
+        #expect(rig.coordinator.status.call == .none, "\(stop): the call stayed")
+        #expect(rig.host.quietEnds == 1, "\(stop): told \(rig.host.quietEnds) times")
+        #expect(rig.host.timeouts == 0)
     }
 
     @Test func aCallThatTheSystemDoesNotOpenTimesOutAtOnce() async {

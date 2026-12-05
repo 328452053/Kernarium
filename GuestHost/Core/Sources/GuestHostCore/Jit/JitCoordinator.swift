@@ -24,10 +24,16 @@ public protocol JitCoordinatorHost: AnyObject {
     func jitAnnounceTimeout()
     /// The wait ended because a serving debugger attached.
     func jitAnnounceWaitEnded()
+    /// The wait ended with nothing to announce: the JIT stopped being
+    /// offered, the launch keeps the engine, Home went away, or the memory
+    /// came to be prepared some other way. What held on for the wait is
+    /// settled here, as it is at the timeout.
+    func jitWaitEndedQuietly()
 }
 
 extension JitCoordinatorHost {
     public func jitAnnounceWaitEnded() {}
+    public func jitWaitEndedQuietly() {}
 }
 
 /// The preparation of the JIT's executable memory and the call to StikDebug,
@@ -269,6 +275,7 @@ public final class JitCoordinator {
             return nil
         case .over:
             announceTimeout(from: before)
+            if case .waiting = before, case .none = status.call { host?.jitWaitEndedQuietly() }
             return nil
         }
     }
@@ -397,6 +404,12 @@ public final class JitCoordinator {
     public func waitForJit() async {
         await jitWork?.value
     }
+
+    /// A request to the debugger is under way. The runtime stops every thread
+    /// of the process while it serves one, so a guest must not begin before
+    /// it ends; an application that waits for it can stop waiting when its
+    /// start is stopped, which `waitForJit` cannot.
+    public var requestInFlight: Bool { jitWork != nil }
 
     // MARK: Starts that ask
 

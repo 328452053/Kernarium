@@ -26,11 +26,8 @@ namespace {
 
 [[nodiscard]] JitCacheGeometry select_geometry(
     const JitExecutorOptions &options, const JitCacheGeometry &legacy) noexcept {
-  if (options.jit_backend == ::uml::cpu::JitBackend::v2) {
-    const auto geometry = tiered_jit_cache_geometry_for_v2(legacy);
-    if (geometry.valid())
-      return geometry;
-  }
+  if (options.jit_backend == ::uml::cpu::JitBackend::v2)
+    return tiered_jit_cache_geometry_for_v2(legacy);
   return legacy;
 }
 
@@ -95,6 +92,7 @@ JitExecutor::Implementation::Implementation(
       reuse_validated_stale_blocks_{
           diagnostics.reuse_validated_stale_blocks},
       v2_refuse_first_insert_{diagnostics.v2_refuse_first_insert},
+      v2_compile_failure_{diagnostics.v2_compile_failure},
 #endif
       host_capabilities_{options.host_capabilities} {
   // Leave at least 16 KiB of the fixed 64 KiB executor allowance for its
@@ -140,6 +138,11 @@ JitExecutor::Implementation::Implementation(
     v2_before_history_read_context_ = diagnostics.before_v2_history_read_context;
     v2_on_refill_ = diagnostics.on_v2_refill;
     v2_on_refill_context_ = diagnostics.on_v2_refill_context;
+    v2_before_recovery_ = diagnostics.before_v2_recovery;
+    v2_before_recovery_context_ = diagnostics.before_v2_recovery_context;
+    v2_after_recovery_placement_ = diagnostics.after_v2_recovery_placement;
+    v2_after_recovery_placement_context_ =
+        diagnostics.after_v2_recovery_placement_context;
 #endif
   }
 #if UML_AOT

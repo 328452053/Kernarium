@@ -155,7 +155,10 @@ final class AppModel {
             if (lifecycle.guest == nil) != (oldValue.guest == nil) { refreshNetworkWatch() }
             // A call to StikDebug that waits for a debugger has nothing to start
             // once Home is left or the virtual machine is erased.
-            if case .waiting = jit.call, lifecycle.phase != .home || lifecycle.guest == nil { jitCoordinator.endStikDebugWait() }
+            if case .waiting = jit.call, lifecycle.phase != .home || lifecycle.guest == nil {
+                jitCoordinator.endStikDebugWait()
+                androidAppsStikDebugWaitEnded()
+            }
         }
     }
     var host: HostDevice
@@ -794,6 +797,12 @@ final class AppModel {
     /// What Home says now: the process's status with the guest as it is and
     /// whether the memory that was prepared holds it.
     var jitStatus: JitStatus { jitCoordinator.currentStatus }
+    /// The row's look for that state, where a runtime that cannot prepare
+    /// JIT memory says so (it has nothing to be mended by).
+    var jitLook: JitStatusLook {
+        let state = jitStatus.state
+        return state == .failed && jitCoordinator.preparationUnsupported ? .unsupported : state.look
+    }
     /// Reads whether a debugger that serves the request is attached now. The
     /// preview and a test without a driver play one through `jit` itself.
     func refreshJit() { jitCoordinator.refresh() }
@@ -817,12 +826,14 @@ final class AppModel {
     func waitForJit() async {
         await jitCoordinator.waitForJit()
     }
-    /// What a start does about the JIT for a guest of `shape`; true when the
-    /// guest boots on it (`JitCoordinator.startOnJit`). A start that cannot
-    /// have the JIT runs on gadgets and never fails; a launch that required
-    /// the JIT logs why.
-    func startOnJit(_ shape: JitShape) async -> Bool {
-        await jitCoordinator.startOnJit(shape)
+    /// A start's JIT decision for a guest of `shape` (`JitCoordinator.
+    /// decideStartAsking`): `.jit`, a start without it that says why and how
+    /// the choice was made, or `.stopped`. A person who turned JIT on is
+    /// asked before the start goes without it, on the boot screen.
+    func decideStartOnJit(
+        _ shape: JitShape, isCurrent: @MainActor () -> Bool, present: @MainActor (JitQuestion) -> Void
+    ) async -> JitCoordinator.AskingStartResult {
+        await jitCoordinator.decideStartAsking(shape, isCurrent: isCurrent, present: present)
     }
     /// How the last run ended, for the screen that says so.
     var runEnd = RunEnd(result: 0)
@@ -945,6 +956,33 @@ final class AppModel {
     var slowStart = SlowStart()
     /// The notice's Stop asked first (`askToStop`): the dialog is up.
     var confirmingStop = false
+    /// The question the boot screen asks while a start waits at the JIT
+    /// decision: the start's own, which the screen answers (`JitQuestion`).
+    /// nil when no start asks.
+    var jitQuestion: JitQuestion?
+    /// What a start changed of the guest's root choices, to give back when
+    /// the start ends before the runtime ran (`RunEnd.beforeRuntime`): the
+    /// state as the start's own action found it. A root action sets
+    /// `rootActionCapture` before it writes, and the start it makes takes it;
+    /// a start that does not begin drops it.
+    @ObservationIgnored private(set) var rootBeforeStart: RootState?
+    @ObservationIgnored var rootActionCapture: RootState?
+    /// While a start waits at the JIT decision (the question can stay up for
+    /// as long as the person leaves it), the guest is saved with these root
+    /// choices, the ones the start's own action found: a process that ends
+    /// there leaves the card that offered the answer, as a Stop at the
+    /// question does. nil when the file holds what the start decided.
+    @ObservationIgnored private var rootHeldForJitDecision: RootState?
+    /// Home brings its JIT row into view and moves VoiceOver's focus to it
+    /// once it shows: set when the person stopped a start at the question
+    /// (`stopJitQuestion`), cleared when the focus has moved.
+    var jitRowFocusPending = false
+    #if ANDARIUM_PREVIEW
+    /// The preview's stand-in for the runtime's part of a start (no driver):
+    /// the boot screen waits for it before its steps play, and plays none when
+    /// it says the start ended.
+    @ObservationIgnored var previewBootGate: (@MainActor (BootKind) async -> Bool)?
+    #endif
     /// The preview's frozen boot screen shows the start's own clock, which runs.
     @ObservationIgnored var previewClockRuns = false
     #if ANDARIUM_PREVIEW
@@ -1253,6 +1291,9 @@ final class AppModel {
                 // the return, with Home showing; a guest that runs is left
                 // alone.
                 if applicationActive, phase == .home { prepareJitIfAttached() } else { refreshJit() }
+                // A debugger that attached while the question shows is asked for the
+                // start's guest, as Home asks for its own: nothing else would.
+                if applicationActive, let question = jitQuestion { jitCoordinator.askDebugger(for: question.shape) }
                 jitCoordinator.settleStikDebugWait()
                 refreshLocationNotice()
                 if applicationActive {
@@ -1378,6 +1419,8 @@ final class AppModel {
     /// whatever the start asked).
     func runStarted(withHighRefresh granted: Bool) {
         runHasHighRefresh = granted
+        // The runtime runs the guest now: the root choices the start made stand.
+        rootBeforeStart = nil
     }
 
     /// The thermal policy holds the device hot (iOS's critical state, the
@@ -1598,9 +1641,10 @@ final class AppModel {
     @discardableResult
     func persistNow() -> Bool {
         persistTask?.cancel()
-        guard let driver, let guest else { return false }
+        guard let driver, var saved = guest else { return false }
+        if let held = rootHeldForJitDecision { saved.root = held }
         do {
-            try driver.save(guest)
+            try driver.save(saved)
             return true
         } catch {
             alert = AppAlert(title: String(localized: "Settings not saved"), message: error.localizedDescription)
@@ -2511,6 +2555,12 @@ final class AppModel {
     /// ignored, as the screens offer none while one runs (`snapshotGate`); a
     /// rename is not one, and the start waits for it.
     func start(_ mode: StartMode, withoutRoot: Bool = false, safeMode: Bool = false) {
+        // What a root action captured belongs to this start, or to none.
+        let rootCaptured = rootActionCapture
+        rootActionCapture = nil
+        // Home's call to StikDebug is waiting for a debugger: no start goes
+        // while it does, and nothing is written for one (`startWaitsForStikDebug`).
+        guard !jitCoordinator.startWaitsForStikDebug else { return }
         guard !snapshotActivity.holdsGuestFiles else { return }
         // A pause of root decided from the previous session's record and not
         // saved yet is settled first: the run's own record replaces that one.
@@ -2519,8 +2569,9 @@ final class AppModel {
         guard !rootStateUnsaved else { return }
         switch lifecycle.start(mode, host: host, plan: plan) {
         case let .allowed(kind):
-            // A call to StikDebug that is still waiting ends with the start.
-            jitCoordinator.endStikDebugWait()
+            // A start that ends before the runtime ran gives the root choices
+            // back as they were (`runEnded`).
+            rootBeforeStart = rootCaptured ?? guest?.root
             // A request to open an Android app that waited for this answer starts with it.
             androidAppsPersonStarted()
             restoredSnapshot = nil
@@ -2563,7 +2614,11 @@ final class AppModel {
             if let driver, var begun = guest {
                 // The choices are written before the runtime is handed the
                 // start. A start with root whose write failed begins without
-                // root (the alert says the settings were not saved).
+                // root (the alert says the settings were not saved). While the
+                // runtime's JIT decision is out the write leaves the root
+                // choices as they were: the hold is taken first, in the turn
+                // of the main actor that the root action's own write is in.
+                if driver.releasesRootChoicesAtJitDecision { holdRootChoicesForJitDecision() }
                 if !persistNow(), begun.root.startRooted {
                     begun.root.startRooted = false
                     begun.root.startSafe = false
@@ -2576,7 +2631,7 @@ final class AppModel {
                 // accepted: the layout and the disk work that come before the
                 // runtime's own check can outlast a debugger that the system
                 // ends after about a minute. The start joins this request
-                // (`startOnJit`).
+                // (`decideStartOnJit`).
                 jitCoordinator.askDebugger(for: JitShape(memoryMiB: begun.memoryMiB, processorCount: begun.cores))
                 // What Android is told of the screen's shape at this boot is decided here, before the
                 // guest's view lays out: the guest then takes the area the shape gives it from its first
@@ -2673,6 +2728,12 @@ final class AppModel {
         runUptimeSeconds = uptimeSeconds
         rootAppInstalling = false
         bootRun &+= 1
+        // A start that ended before the runtime ran leaves the root choices
+        // as its own action found them: the card that offered the answer
+        // stands again. A run that began keeps what it decided.
+        if end.beforeRuntime, let captured = rootBeforeStart { guest?.root = captured }
+        rootBeforeStart = nil
+        rootHeldForJitDecision = nil
         if end.poweredOff {
             sheet = nil
             sessionPreset = SessionPreset()
@@ -2767,6 +2828,58 @@ final class AppModel {
         } else {
             runEnded(RunEnd(result: -5, stoppedByUser: true), uptimeSeconds: bootElapsedSeconds())
         }
+    }
+
+    // MARK: The JIT question
+
+    /// The start is accepted, before it writes its own choices: until the
+    /// runtime's JIT decision lets the start go on, the file keeps the root
+    /// choices as the start's action found them (`rootHeldForJitDecision`), so
+    /// that a process that ends before it leaves them as a Stop does. A start
+    /// that changed none of what is saved holds nothing. The caller writes.
+    private func holdRootChoicesForJitDecision() {
+        func saved(_ root: RootState) -> RootState {
+            var root = root
+            root.startRooted = false
+            root.startSafe = false
+            return root
+        }
+        guard let before = rootBeforeStart, let now = guest?.root, saved(before) != saved(now) else { return }
+        rootHeldForJitDecision = before
+    }
+
+    /// The decision lets the start go on: the file holds what the start decided.
+    func releaseRootChoicesAfterJitDecision() {
+        guard rootHeldForJitDecision != nil else { return }
+        rootHeldForJitDecision = nil
+        persistNow()
+    }
+
+    /// The boot screen's buttons: "Start without JIT" and the question's own
+    /// answer; the first answer settles the start (`JitQuestion`).
+    func answerJitQuestion(_ answer: JitQuestion.Answer) {
+        guard let question = jitQuestion else { return }
+        question.answer(answer)
+        #if ANDARIUM_PREVIEW
+        // The preview has no runtime that takes the answer: the question is gone.
+        if driver == nil { jitQuestion = nil }
+        #endif
+    }
+
+    /// The question's Stop: the start ends here, with no end screen, and Home
+    /// shows its JIT row to the person. Unlike the slow notice's Stop it asks
+    /// nothing first: nothing has run, and the app need not be reopened.
+    func stopJitQuestion() {
+        guard let question = jitQuestion else { return }
+        if let driver {
+            driver.stopGuest()
+        } else {
+            question.answer(.stop)
+            jitQuestion = nil
+            runEnded(RunEnd(result: 0, stoppedByUser: true, beforeRuntime: true), uptimeSeconds: nil)
+        }
+        jitRowFocusPending = true
+        announce(jitLook.spoken)
     }
 
     func factoryReset() {
@@ -3565,5 +3678,18 @@ extension AppModel: JitCoordinatorHost {
     var jitApplicationActive: Bool { applicationActive }
     func jitAnnounceTimeout() {
         announce(JitStatusLook.timedOut.spoken)
+        androidAppsStikDebugWaitEnded()
+    }
+    /// The wait ended because a debugger attached and a preparation began (or
+    /// it was prepared already): Start is back, and the row says where JIT is.
+    func jitAnnounceWaitEnded() {
+        announce(jitLook.spoken)
+        androidAppsStikDebugWaitEnded()
+    }
+    /// The wait ended with nothing to say (the JIT stopped being offered, the
+    /// launch keeps the engine, Home was left): a request held for it is
+    /// settled as at the timeout.
+    func jitWaitEndedQuietly() {
+        androidAppsStikDebugWaitEnded()
     }
 }

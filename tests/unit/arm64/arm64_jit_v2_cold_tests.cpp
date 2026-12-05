@@ -213,36 +213,69 @@ constexpr std::uint32_t brk = 0xd420'0000U;
 	return value;
 }
 
+void counter_reads_emit_once_except_when_discarded()
+{
+	auto host = uml::cpu::host_capabilities();
+	host.supported.set(static_cast<std::size_t>(ArmFeature::ecv));
+	const uml::cpu::HostCapabilitiesScope scope{host};
+	for (const auto counter : {0xd53b'e000U, 0xd53b'e040U, 0xd53b'e0c0U}) {
+		for (const unsigned rt : {5U, 18U, 31U}) {
+			const std::array words{counter | rt, add_x0_one};
+			v2::UnitBuilder unit{code_base, words.size()};
+			require(v2::unit_length(words) == words.size());
+			v2::lower_unit(unit, words);
+			require(unit.ok());
+			const auto read = [counter](std::uint32_t word) {
+				if ((word & ~31U) != counter)
+					return false;
+				require((word & 31U) != 18U);
+				return true;
+			};
+			require(std::ranges::count_if(unit.words(), read) == (rt != 31U));
+			for (const auto word : unit.words()) {
+				require((word & 0xfc00'0000U) != 0x9400'0000U);
+				require((word & 0xffff'fc1fU) != 0xd63f'0000U);
+			}
+		}
+	}
+}
+
 /* CNTFRQ_EL0 reads the host's frequency, and CNTVCT_EL0 a count between the
  * counts the host read before and after the run, into a register that lives
  * in the host's and into one that lives in the frame; into XZR it reads
  * nothing and changes nothing. */
 void the_counter_registers_are_the_hosts_inside_the_unit()
 {
-	for (const unsigned rt : {5U, 24U, 31U}) {
+	struct Operand {
+		unsigned rt;
+		std::uint32_t consume;
+	};
+	constexpr std::array operands{
+		Operand{5U, 0xaa05'03e0U}, // mov x0, x5
+		Operand{24U, mov_x0_x24},
+		Operand{31U, add_x0_one},
+	};
+	for (const auto [rt, consume] : operands) {
 		const std::uint32_t frequency = 0xd53b'e000U | rt;
 		const auto cpu = state_with(rt == 31U ? 5U : rt, 0x77);
-		const std::vector<std::uint32_t> program{
-			add_x0_one, frequency, rt == 24U ? mov_x0_x24 : add_x0_one, svc};
+		const std::vector<std::uint32_t> program{add_x0_one, frequency, consume, svc};
 		const auto result = both(program, cpu);
 		require(result.v2.event == Event::system_call);
 		require_v2_ran(result.v2, 4);
 		if (rt == 31U) {
 			require(result.v2.cpu.registers[5] == 0x77);
-		} else if (rt == 24U) {
-			require(result.v2.cpu.registers[24] == host_counter_frequency());
-			require(result.v2.cpu.registers[0] == host_counter_frequency());
 		} else {
-			require(result.v2.cpu.registers[5] == host_counter_frequency());
+			require(result.v2.cpu.registers[rt] == host_counter_frequency());
+			require(result.v2.cpu.registers[0] == host_counter_frequency());
 		}
 	}
 	/* The count itself: one run, v2 alone, read between two host reads. */
-	for (const unsigned rt : {5U, 24U, 31U}) {
+	for (const auto [rt, consume] : operands) {
 		for (const std::uint32_t base : {0xd53b'e040U, 0xd53b'e0c0U}) {
 			if (base == 0xd53b'e0c0U && !host_has(ArmFeature::ecv))
 				continue;
 			const std::vector<std::uint32_t> program{
-				add_x0_one, base | rt, rt == 24U ? mov_x0_x24 : add_x0_one, svc};
+				add_x0_one, base | rt, consume, svc};
 			Machine machine{next_generation++, program};
 			auto executor = make_executor(JitBackend::v2);
 			auto cpu = state_with(rt == 31U ? 5U : rt, 0x77);
@@ -251,11 +284,14 @@ void the_counter_registers_are_the_hosts_inside_the_unit()
 			const auto after = host_counter();
 			require(result.event == Event::system_call);
 			require_v2_ran(result, 4);
-			const auto count = rt == 31U ? 0x77 : result.cpu.registers[rt == 24U ? 24U : 5U];
-			if (rt != 31U)
+			if (rt == 31U) {
+				require(result.cpu.registers[5] == 0x77);
+			} else {
+				const auto count = result.cpu.registers[rt];
 				require(count >= before && count <= after);
-			else
-				require(count == 0x77);
+				require(result.cpu.registers[0] == count,
+					"dependent read missed the live counter value");
+			}
 		}
 	}
 	/* The self-synchronized count is an illegal exit without FEAT_ECV. */
@@ -1376,6 +1412,7 @@ int main(int argc, char **argv)
 	ROW(the_flag_format_words_run_in_the_unit_for_every_flag_state);
 	ROW(rmif_moves_the_rotated_nibble_into_the_masked_flags);
 	ROW(setf_sets_the_flags_from_the_low_byte_or_halfword);
+	ROW(counter_reads_emit_once_except_when_discarded);
 	ROW(the_counter_registers_are_the_hosts_inside_the_unit);
 	ROW(dit_round_trips_between_the_register_bit_and_the_state_byte);
 	ROW(daif_moves_the_mask_bits_and_is_illegal_where_el0_may_not_use_it);

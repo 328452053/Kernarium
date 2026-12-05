@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "jit_test_support.hpp"
+#include "arm64_jit_emitter_test_support.hpp"
 #include "cpu/arm64/jit/jit_test_api.hpp"
 
 #include <algorithm>
@@ -22,20 +23,7 @@ constexpr std::uint32_t system_call = 0xd400'0001U;
 constexpr std::uint32_t add_packed_result = 0x8b01'0000U;
 constexpr std::uint32_t old_merge_packed_result = 0xaa01'0000U;
 
-[[nodiscard]] constexpr std::uint32_t
-move_wide(bool keep, unsigned destination, unsigned immediate,
-          unsigned half) noexcept {
-  return (keep ? 0xf280'0000U : 0xd280'0000U) |
-         ((half & 3U) << 21U) | ((immediate & 0xffffU) << 5U) |
-         (destination & 31U);
-}
-
-[[nodiscard]] constexpr std::uint32_t
-move_not_wide(unsigned destination, unsigned immediate,
-              unsigned half) noexcept {
-  return 0x9280'0000U | ((half & 3U) << 21U) |
-         ((immediate & 0xffffU) << 5U) | (destination & 31U);
-}
+using arm64_jit_emitter_test::move_wide;
 
 [[nodiscard]] std::span<const std::uint32_t>
 hot(const jit_test::CompiledCode &compiled) {
@@ -49,76 +37,8 @@ hot(const jit_test::CompiledCode &compiled) {
                                              value));
 }
 
-void constant_materialization_starts_at_the_first_nonzero_half() {
-  constexpr unsigned destination = 7;
-  const auto zero =
-      jit_test::materialize_constant_for_testing(destination, 0);
-  constexpr std::array zero_expected{
-      move_wide(false, destination, 0, 0),
-  };
-  require(zero.size() == zero_expected.size() &&
-          std::equal(zero_expected.begin(), zero_expected.end(), zero.begin()));
-
-  const auto upper = jit_test::materialize_constant_for_testing(
-      destination, std::uint64_t{0x1234} << 32U);
-  constexpr std::array upper_expected{
-      move_wide(false, destination, 0x1234, 2),
-  };
-  require(upper.size() == upper_expected.size() &&
-          std::equal(upper_expected.begin(), upper_expected.end(),
-                     upper.begin()));
-
-  const auto sparse = jit_test::materialize_constant_for_testing(
-      destination, 0xabcd'0000'5678'0000ULL);
-  constexpr std::array sparse_expected{
-      move_wide(false, destination, 0x5678, 1),
-      move_wide(true, destination, 0xabcd, 3),
-  };
-  require(sparse.size() == sparse_expected.size() &&
-          std::equal(sparse_expected.begin(), sparse_expected.end(),
-                     sparse.begin()));
-}
-
-void constant_materialization_uses_inversion_only_when_shorter() {
-  constexpr unsigned destination = 7;
-  const auto all_ones = jit_test::materialize_constant_for_testing(
-      destination, ~std::uint64_t{0});
-  constexpr std::array all_ones_expected{
-      move_not_wide(destination, 0, 0),
-  };
-  require(all_ones.size() == all_ones_expected.size() &&
-          std::equal(all_ones_expected.begin(), all_ones_expected.end(),
-                     all_ones.begin()));
-
-  const auto complement_63 = jit_test::materialize_constant_for_testing(
-      destination, ~std::uint64_t{63});
-  constexpr std::array complement_63_expected{
-      move_not_wide(destination, 63, 0),
-  };
-  require(complement_63.size() == complement_63_expected.size() &&
-          std::equal(complement_63_expected.begin(),
-                     complement_63_expected.end(), complement_63.begin()));
-
-  const auto sparse_complement = jit_test::materialize_constant_for_testing(
-      destination, 0xffff'1234'ffff'5678ULL);
-  constexpr std::array sparse_complement_expected{
-      move_not_wide(destination, 0xa987, 0),
-      move_wide(true, destination, 0x1234, 2),
-  };
-  require(
-      sparse_complement.size() == sparse_complement_expected.size() &&
-      std::equal(sparse_complement_expected.begin(),
-                 sparse_complement_expected.end(), sparse_complement.begin()));
-
-  const auto tie = jit_test::materialize_constant_for_testing(
-      destination, 0xffff'0000'ffff'0000ULL);
-  constexpr std::array tie_expected{
-      move_wide(false, destination, 0xffff, 1),
-      move_wide(true, destination, 0xffff, 3),
-  };
-  require(tie.size() == tie_expected.size() &&
-          std::equal(tie_expected.begin(), tie_expected.end(), tie.begin()));
-}
+using arm64_jit_emitter_test::constant_materialization_starts_at_the_first_nonzero_half;
+using arm64_jit_emitter_test::constant_materialization_uses_inversion_only_when_shorter;
 
 void continued_result_uses_one_upper_half_move() {
   constexpr std::uint64_t pc = 0x5aff'0000;

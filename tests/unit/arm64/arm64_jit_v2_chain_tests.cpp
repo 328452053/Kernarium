@@ -21,6 +21,88 @@ using namespace v2_rows;
 
 constexpr std::uint32_t ret_x30 = 0xd65f'03c0U;
 
+void a_linked_vector_load_fault_preserves_the_committed_prefix()
+{
+	constexpr auto load_pc = code_base + 16;
+	Machine machine{next_generation++, {
+		0x4f02'e741U, // movi v1.16b, #0x5a
+		0x1400'0002U, // b +8
+		0xd420'0000U, // brk (unreachable)
+		0x4ea1'1c22U, // mov v2.16b, v1.16b (in the successor)
+		0x3dc0'0000U, // ldr q0, [x0]
+		svc,
+	}};
+	auto executor = make_executor(JitBackend::v2);
+	auto cpu = initial_state();
+	cpu.registers[0] = data_base;
+	const auto warmup = run(executor, machine, cpu);
+	require(warmup.event == Event::system_call && warmup.executed == 5 &&
+		warmup.v2_counts.links == 1, "the vector successor was not linked");
+
+	cpu = initial_state();
+	cpu.registers[0] = unmapped;
+	cpu.vectors[0].bytes.fill(std::byte{0x93});
+	const auto old_destination = cpu.vectors[0].bytes;
+	auto prefix = old_destination;
+	prefix.fill(std::byte{0x5a});
+	const auto fault = run(executor, machine, cpu);
+	require(fault.v2_counts.dispatches == 1 && fault.v2_counts.terminals == 1,
+		"the vector fault did not occur in the linked dispatch");
+	require(fault.event == Event::memory_fault && fault.executed == 3 &&
+		fault.cpu.pc == load_pc && fault.fault_address == unmapped &&
+		fault.fault_access == Access::read && !fault.fault_alignment,
+		"the linked vector load lost its exact fault and retired prefix");
+	require(fault.cpu.vectors[0].bytes == old_destination &&
+		fault.cpu.vectors[1].bytes == prefix && fault.cpu.vectors[2].bytes == prefix,
+		"the linked vector fault changed its destination or lost its prefix result");
+}
+
+void a_linked_cold_load_preserves_the_frame_and_fault_prefix()
+{
+	constexpr std::uint64_t first = 0x0123'4567'89ab'cdefULL;
+	constexpr std::uint64_t second = 0xfedc'ba98'7654'3210ULL;
+	Machine machine{next_generation++, {
+		0x1400'0002U, // b +8
+		0xd420'0000U, // brk (unreachable)
+		0x9100'0463U, // add x3, x3, #1
+		0xf940'0002U, // ldr x2, [x0]
+		0x9100'0464U, // add x4, x3, #1
+		svc,
+	}};
+	machine.put_data64(0, first);
+	machine.put_data64(page, second);
+	auto executor = make_executor(JitBackend::v2);
+	auto cpu = initial_state();
+	cpu.registers[0] = data_base;
+	cpu.registers[3] = 1;
+	const auto warmup = run(executor, machine, cpu);
+	require(warmup.event == Event::system_call && warmup.executed == 5 &&
+		warmup.cpu.registers[2] == first && warmup.v2_counts.links == 1);
+
+	cpu = initial_state();
+	cpu.registers[0] = data_base + page;
+	cpu.registers[3] = 10;
+	const auto resumed = run(executor, machine, cpu);
+	require(resumed.v2_counts.dispatches == 1 && resumed.v2_counts.refills == 1,
+		"linked successor did not take its cold refill in the same dispatch");
+	require(resumed.event == Event::system_call && resumed.executed == 5 &&
+		resumed.cpu.pc == code_base + 24 && resumed.cpu.registers[2] == second &&
+		resumed.cpu.registers[3] == 11 && resumed.cpu.registers[4] == 12,
+		"linked refill lost a guest register or the resume PC");
+
+	cpu = initial_state();
+	cpu.registers[0] = unmapped;
+	cpu.registers[3] = 20;
+	cpu.registers[4] = 0x55;
+	const auto fault = run(executor, machine, cpu);
+	require(fault.v2_counts.dispatches == 1 && fault.v2_counts.terminals == 1);
+	require(fault.event == Event::memory_fault && fault.executed == 2 &&
+		fault.cpu.pc == code_base + 12 && fault.fault_address == unmapped &&
+		fault.fault_access == Access::read && !fault.fault_alignment &&
+		fault.cpu.registers[3] == 21 && fault.cpu.registers[4] == 0x55,
+		"linked cold fault lost the committed prefix");
+}
+
 [[nodiscard]] constexpr std::uint32_t add_x0(unsigned immediate) noexcept
 {
 	return 0x9100'0000U | (immediate << 10U);
@@ -1316,6 +1398,8 @@ int main(int argc, char **argv)
 		only_row = argv[1];
 	std::signal(SIGABRT, &report_row);
 	ROW(a_linked_chain_is_entered_once_and_retires_exactly);
+	ROW(a_linked_vector_load_fault_preserves_the_committed_prefix);
+	ROW(a_linked_cold_load_preserves_the_frame_and_fault_prefix);
 	ROW(a_loop_of_linked_units_returns_after_four_thousand_ninety_six);
 	ROW(a_pool_of_one_edge_refuses_the_second_link_and_the_dispatcher_resets);
 	ROW(a_changed_target_is_recompiled_and_its_source_unlinked);
