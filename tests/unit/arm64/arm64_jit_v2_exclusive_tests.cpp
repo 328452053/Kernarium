@@ -10,7 +10,7 @@
  * terminal exit, which runs the load as the deferred semantic instruction. A
  * program that the legacy backend ran for both would not pass.
  */
-#include "arm64_jit_v2_rows.hpp"
+#include "arm64_jit_gadget_reference.hpp"
 
 #include "jit_exclusive_run_support.hpp"
 
@@ -460,23 +460,42 @@ void a_discarded_run_restores_its_registers_and_flags()
 		compare_branch(false, true, 5, -5),
 		system_call, system_call};
 	const auto cpu = start({{1, slot}, {4, 0x77U}, {6, 0xdead'beefU}, {7, 0xfeed'faceU}});
-	const auto runs = sequence(words, {{0x1111U, 0, cpu}, {0x77U, 0, cpu},
-					   {0x1111U, 0, cpu}});
+	Machine reference{next_generation++, words};
+	Machine candidate{next_generation++, words};
+	auto gadgets = uml::cpu::make_cpu_engine(uml::cpu::EngineKind::gadgets);
+	auto executor = make_executor(JitBackend::v2);
+	StaticGuestMemory memory;
+	std::array<Result, 3> runs;
+	const std::array<std::uint64_t, 3> values{0x1111U, 0x77U, 0x1111U};
+	for (std::size_t index = 0; index < runs.size(); ++index) {
+		reference.put_data64(slot_offset, values[index]);
+		candidate.put_data64(slot_offset, values[index]);
+		const auto expected = gadget_result(*gadgets, memory, reference, cpu);
+		auto state = cpu;
+		runs[index] = run(executor, candidate, state);
+		const auto &actual = runs[index];
+		/* A native STXR may fail transiently on the store path. The
+		 * branch-away paths must retire exactly what the reference did. */
+		require_same(expected, actual, index != 1);
+		/* Gadget LDXR records the address key and value. The JIT also
+		 * records the width, checked below on its own terms. */
+		require((actual.cpu.exclusive_key != 0U) ==
+			(expected.cpu.exclusive_key != 0U));
+	}
 	/* The loaded value differs from x4: the run is discarded and the branch
 	 * taken on the flags the semantic path sets. */
 	for (const std::size_t index : {0U, 2U}) {
-		const auto &result = runs[index].v2;
+		const auto &result = runs[index];
 		require(result.event == Event::system_call);
-		require(result.executed == runs[index].legacy.executed);
 		require(result.v2_counts.terminals >= 1);
 		require(result.cpu.exclusive_size == 8U);
 		require_fused(result);
 	}
 	/* Equal: the store goes through. */
-	require(runs[1].v2.cpu.exclusive_size == 0U);
-	require(runs[1].v2.v2_counts.terminals == 0);
-	require(slot_value(runs[1].v2, 3) == 3U);
-	require_fused(runs[1].v2);
+	require(runs[1].cpu.exclusive_size == 0U);
+	require(runs[1].v2_counts.terminals == 0);
+	require(slot_value(runs[1], 3) == 3U);
+	require_fused(runs[1]);
 }
 
 /* A discarded run is re-executed from its load, so what it wrote is observable
@@ -1373,15 +1392,10 @@ void a_store_free_chain_stops_at_an_indirect_store_while_a_reservation_is_held()
 	a_store_free_chain_stops_at_a_store_while_a_reservation_is_held(true);
 }
 
-/* The reviewers' retry loops, warm: a call into K units with no store between
- * an unfused LDXR and its STXR, and six taken branches between them. Each run
- * starts from a new CpuState (a vCPU's first run of the site, which has
- * learned nothing), and x12 counts the attempts. Once both backends' caches
- * are warm, v2 completes at the attempt the legacy backend does, with its
- * own reservation alone and with another vCPU's held too: the units of the
- * window chain in one dispatch, as the legacy blocks do, so the bound does
- * not cut it. */
-void a_warm_retry_loop_completes_at_the_attempt_legacy_does()
+/* Calls and taken branches in the exclusive window must be linked once
+ * warm. Even with another vCPU's reservation held, the first attempt
+ * completes, with the guest results of the gadget engine. */
+void a_warm_retry_loop_completes_on_its_first_attempt()
 {
 	constexpr std::uint32_t add_x12_one = 0x9100'058cU;
 	constexpr std::uint32_t add_x11_one = 0x9100'056bU;
@@ -1423,26 +1437,32 @@ void a_warm_retry_loop_completes_at_the_attempt_legacy_does()
 			arm64::CpuState holder{};
 			if (held)
 				require(arm64::begin_jit_reservation(holder));
-			std::array<std::array<std::uint64_t, 3>, 2> attempts{};
-			for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
-				Machine machine{next_generation++, words};
-				auto executor = make_executor(backend);
-				for (std::size_t index = 0; index < 3; ++index) {
-					auto cpu = initial_state();
-					cpu.registers[0] = 0;
-					cpu.registers[12] = 0;
-					const auto result = run(executor, machine, cpu, 4000);
-					require(result.event == Event::system_call);
-					attempts[backend == JitBackend::v2 ? 1 : 0][index] =
-						cpu.registers[12];
+			Machine reference{next_generation++, words};
+			Machine candidate{next_generation++, words};
+			auto gadgets = uml::cpu::make_cpu_engine(uml::cpu::EngineKind::gadgets);
+			auto executor = make_executor(JitBackend::v2);
+			StaticGuestMemory memory;
+			for (unsigned pass = 0; pass < 3; ++pass) {
+				auto cpu = initial_state();
+				cpu.registers[0] = 0;
+				cpu.registers[12] = 0;
+				if (pass != 0)
+					reference.put_data(0, candidate.data());
+				const auto result = run(executor, candidate, cpu, 4000);
+				require(result.event == Event::system_call);
+				if (pass != 0) {
+					auto input = initial_state();
+					input.registers[0] = 0;
+					input.registers[12] = 0;
+					const auto expected =
+						gadget_result(*gadgets, memory, reference, input);
+					require(cpu.registers[12] == 1U,
+						"a warm retry loop took more than one attempt");
+					require_same(expected, result);
 				}
 			}
 			if (held)
 				arm64::end_jit_reservation(holder);
-			for (std::size_t index = 1; index < 3; ++index)
-				require(attempts[0][index] == 1U &&
-					attempts[1][index] == 1U,
-					"a warm retry loop took more attempts on v2");
 		}
 }
 
@@ -1481,16 +1501,44 @@ struct Drive final {
 	return drive;
 }
 
-/* A unit with a store between the load-exclusive and the store-exclusive of
- * a retry loop, in a call of units with none, as a lock's critical path may
- * hold one. The store goes to a granule other than the pair's, so the
- * reservation survives it. The legacy backend refuses the link to the store's
- * block, the dispatch ends there and the block runs tracked; the units of v2
- * chain up to the store unit the same way, and the loop takes the attempts
- * and retires the instructions the legacy backend does, cold and from the
- * cache, with the reservation of another vCPU held and without. */
-void a_store_unit_inside_the_window_takes_the_attempts_legacy_takes()
+/* Drive the gadgets to the first STXR when the JIT reservation policy
+ * requires a retry. Architecturally, losing the monitor at this boundary
+ * forces just that attempt to fail. The reference then runs to the SVC. */
+[[nodiscard]] Result tracked_window_reference(uml::cpu::CpuEngine &gadgets,
+	StaticGuestMemory &memory, const Machine &machine, arm64::CpuState cpu,
+	bool loses_first_attempt)
 {
+	std::size_t prefix = 0;
+	if (loses_first_attempt) {
+		constexpr auto store_exclusive_pc = code_base + 4U * 4U;
+		while (cpu.pc != store_exclusive_pc && prefix < 128U) {
+			const auto step = run_gadget_reference(gadgets, memory, machine, cpu, true);
+			require(step.reason == uml::cpu::ExitReason::single_step &&
+				step.retired_instructions == 1);
+			++prefix;
+		}
+		require(cpu.pc == store_exclusive_pc && cpu.exclusive_key != 0U);
+		cpu.clear_exclusive_monitor();
+		asm volatile("clrex" ::: "memory");
+	}
+	auto result = gadget_result(gadgets, memory, machine, cpu);
+	result.executed += prefix;
+	return result;
+}
+
+/* A store to a different granule preserves the exclusive window. The JIT's
+ * lifetime bound can still clear the monitor once per vCPU and site, past
+ * four dispatches or 64 instructions after the load-exclusive's dispatch.
+ * Cold, the call, each body unit, the return and the prefix before the
+ * deferred store-exclusive each age it: units + 3 dispatches. The prefix
+ * counts on its own, as it did when the store-exclusive started a block.
+ * Warm, three dispatches leave only the 2 * units + 3 instruction bound.
+ * Gadgets supply the architectural outcome with the monitor cleared at
+ * the store-exclusive when the JIT's bound requires it. */
+void a_store_unit_inside_the_window_preserves_the_reservation()
+{
+	static_assert(arm64::reservation_bound_dispatches == 4U &&
+		      arm64::reservation_bound_instructions == 64U);
 	constexpr std::uint32_t add_x12_one = 0x9100'058cU;
 	constexpr std::uint32_t add_x11_one = 0x9100'056bU;
 	constexpr std::uint32_t nop_word = 0xd503'201fU;
@@ -1501,8 +1549,8 @@ void a_store_unit_inside_the_window_takes_the_attempts_legacy_takes()
 		unsigned units;
 		unsigned store_unit;
 	};
-	for (const auto shape : {Shape{2, 0}, Shape{3, 1}, Shape{6, 0}, Shape{6, 3},
-				 Shape{6, 5}, Shape{20, 10}, Shape{40, 20}}) {
+	for (const auto shape : {Shape{1, 0}, Shape{2, 0}, Shape{3, 1}, Shape{6, 0},
+				 Shape{6, 3}, Shape{6, 5}, Shape{20, 10}, Shape{40, 20}}) {
 		std::vector<std::uint32_t> words{add_x12_one, load_exclusive(3, false, 0, 1),
 						 0x9400'0008U, add_x0_one, stxr,
 						 0x3500'0000U |
@@ -1519,43 +1567,39 @@ void a_store_unit_inside_the_window_takes_the_attempts_legacy_takes()
 			arm64::CpuState holder{};
 			if (held)
 				require(arm64::begin_jit_reservation(holder));
-			std::array<std::array<std::uint64_t, 3>, 2> attempts{};
-			std::array<std::array<std::size_t, 3>, 2> retired{};
-			std::array<std::vector<std::byte>, 2> data;
-			for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
-				Machine machine{next_generation++, words};
-				auto executor = make_executor(backend);
-				const auto which = backend == JitBackend::v2 ? 1U : 0U;
-				for (std::size_t index = 0; index < 3; ++index) {
-					auto cpu = initial_state();
-					cpu.registers[0] = 0;
-					cpu.registers[12] = 0;
-					const auto result = run(executor, machine, cpu, 4000);
-					require(result.event == Event::system_call);
-					attempts[which][index] = cpu.registers[12];
-					retired[which][index] = result.executed;
-					data[which] = result.data;
-				}
+			Machine reference{next_generation++, words};
+			Machine candidate{next_generation++, words};
+			auto gadgets = uml::cpu::make_cpu_engine(uml::cpu::EngineKind::gadgets);
+			auto executor = make_executor(JitBackend::v2);
+			StaticGuestMemory memory;
+			for (unsigned pass = 0; pass < 3; ++pass) {
+				const bool ages_out = pass == 0 ? shape.units + 3U > 4U
+							       : 2U * shape.units + 3U > 64U;
+				auto initial = initial_state();
+				initial.registers[0] = 0;
+				initial.registers[12] = 0;
+				const auto expected = tracked_window_reference(
+					*gadgets, memory, reference, initial, ages_out);
+				auto cpu = initial;
+				const auto result = run(executor, candidate, cpu, 4000);
+				if (result.executed != expected.executed ||
+				    result.cpu.registers[12] != expected.cpu.registers[12])
+					std::fprintf(stderr, "units %u store %u held %d pass %u: "
+						     "reference %llu attempts %zu retired; v2 %llu %zu\n",
+						     shape.units, shape.store_unit, held, pass,
+						     static_cast<unsigned long long>(expected.cpu.registers[12]),
+						     expected.executed,
+						     static_cast<unsigned long long>(result.cpu.registers[12]),
+						     result.executed);
+				require(expected.cpu.registers[12] == (ages_out ? 2U : 1U),
+					"the gadget reference did not exercise the planned attempts");
+				require_same(expected, result);
+				require(arm64::reservation_site_is_long(
+					result.cpu.jit_reservation, code_base + 4U) == ages_out,
+					"the load-exclusive site did not match the planned aging");
 			}
 			if (held)
 				arm64::end_jit_reservation(holder);
-			for (std::size_t index = 0; index < 3; ++index) {
-				if (attempts[0][index] != attempts[1][index] ||
-				    retired[0][index] != retired[1][index])
-					std::fprintf(stderr,
-						     "units %u store %u held %d run %zu: legacy "
-						     "%llu attempts %zu retired, v2 %llu %zu\n",
-						     shape.units, shape.store_unit, held, index,
-						     static_cast<unsigned long long>(attempts[0][index]),
-						     retired[0][index],
-						     static_cast<unsigned long long>(attempts[1][index]),
-						     retired[1][index]);
-				require(attempts[0][index] == attempts[1][index],
-					"the attempts of the window differ from legacy's");
-				require(retired[0][index] == retired[1][index],
-					"the retired count of the window differs from legacy's");
-			}
-			require(data[0] == data[1]);
 		}
 	}
 }
@@ -1983,12 +2027,12 @@ int main(int argc, char **argv)
 	ROW(a_run_under_a_held_reservation_is_tracked);
 	ROW(a_store_free_chain_stops_at_a_linked_store_while_a_reservation_is_held);
 	ROW(a_store_free_chain_stops_at_an_indirect_store_while_a_reservation_is_held);
-	ROW(a_warm_retry_loop_completes_at_the_attempt_legacy_does);
+	ROW(a_warm_retry_loop_completes_on_its_first_attempt);
 	ROW(a_store_free_dispatch_holds_the_publication_across_a_linked_store);
 	ROW(a_store_free_chain_under_a_held_reservation_holds_no_publication);
 	ROW(a_tracked_store_free_chain_ends_at_the_budget_an_untracked_one_does);
 	ROW(a_loop_inside_one_unit_ends_at_the_budget_under_a_held_reservation);
-	ROW(a_store_unit_inside_the_window_takes_the_attempts_legacy_takes);
+	ROW(a_store_unit_inside_the_window_preserves_the_reservation);
 	ROW(every_word_that_may_write_stops_a_tracked_chain_at_its_entry);
 	ROW(a_tracked_unit_fuses_a_run_the_legacy_variant_could_not_hold);
 	if (rows_run == 0) {

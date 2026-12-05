@@ -11,7 +11,7 @@
  */
 #include "arm64_jit_sme_test_support.hpp"
 #include "arm64_jit_v2_exit_test_support.hpp"
-#include "arm64_jit_v2_rows.hpp"
+#include "arm64_jit_gadget_reference.hpp"
 
 #include "cpu/arm64/detail/memory_copy_set.hpp"
 #include "cpu/arm64/jit/v2/v2_compiler.hpp"
@@ -360,7 +360,7 @@ void a_builder_relower_retires_the_prefix_and_the_mops_triple()
 /* A stage entered on its own: the main stage is no code, the epilogue is the
  * helper's with the registers the prologue left, or the architecture's illegal
  * instruction where they are not. */
-void a_stage_entered_alone_is_the_legacy_backends()
+void a_stage_entered_alone_matches_the_gadget_reference()
 {
 	for (const auto family : families) {
 		for (const unsigned stage : {1U, 2U}) {
@@ -370,19 +370,18 @@ void a_stage_entered_alone_is_the_legacy_backends()
 				svc,
 			};
 			const auto cpu = operation(family, data_base + 0x1100, data_base + 0x100, 0x40);
-			const auto result = both(words, cpu);
-			require(result.v2.event == result.legacy.event);
+			const auto result = compare_with_gadgets(words, cpu);
 			/* The words ran in v2's units, none handed over. The main
 			 * stage is no code and the program runs to its SVC; the
 			 * epilogue, with the flags and count of no prologue, is the
 			 * architecture's illegal instruction. */
-			require(result.v2.v2_counts.units != 0 && result.v2.v2_counts.refused == 0);
+			require(result.v2_counts.units != 0 && result.v2_counts.refused == 0);
 			if (stage == 1U) {
-				require(result.v2.event == Event::system_call);
-				require_v2_ran(result.v2, 3);
+				require(result.event == Event::system_call);
+				require_v2_ran(result, 3);
 			} else {
-				require(result.v2.event == Event::illegal_instruction &&
-					result.v2.executed == 0);
+				require(result.event == Event::illegal_instruction &&
+					result.executed == 0);
 			}
 		}
 		/* After a prologue of its own, in another unit. */
@@ -390,10 +389,10 @@ void a_stage_entered_alone_is_the_legacy_backends()
 			stage_word(family, 0), stage_word(family, 1), add_x0_one,
 			stage_word(family, 2), svc,
 		};
-		const auto result = both(words, operation(family, data_base + 0x1100, data_base + 0x100, 0x40));
-		require(result.v2.event == Event::system_call);
-		require_v2_ran(result.v2, result.v2.executed);
-		require(result.v2.v2_counts.units != 0);
+		const auto result = compare_with_gadgets(words, operation(family, data_base + 0x1100, data_base + 0x100, 0x40));
+		require(result.event == Event::system_call);
+		require_v2_ran(result, result.executed);
+		require(result.v2_counts.units != 0);
 	}
 }
 
@@ -639,8 +638,8 @@ void the_length_of_a_unit_never_splits_a_sequence()
 	}
 }
 
-/* A loop of sequences retires and spends budget as the legacy backend does. */
-void a_loop_of_sequences_retires_what_the_legacy_backend_does()
+/* A loop of sequences retires every iteration and the final call. */
+void a_loop_of_sequences_retires_exactly()
 {
 	std::vector<std::uint32_t> words{0x9100'0508U};  // add x8, x8, #1
 	append_sequence(words, Family::set);
@@ -651,14 +650,14 @@ void a_loop_of_sequences_retires_what_the_legacy_backend_does()
 	auto cpu = operation(Family::set, data_base + 0x1000, 0, 0x20);
 	cpu.registers[3] = 0;
 	cpu.registers[4] = 30;
-	const auto result = both(words, cpu, [](Machine &) {}, data_pages, 0, 400);
-	require(result.v2.event == Event::system_call);
-	require(result.v2.executed == 30U * 7U + 1U);
+	const auto result = compare_with_gadgets(words, cpu, [](Machine &) {}, 400);
+	require(result.event == Event::system_call);
+	require(result.executed == 30U * 7U + 1U);
 }
 
 /* Tagged addresses, where the guest ignores the top byte, are the helper's to
  * resolve. */
-void tagged_addresses_are_the_helpers_as_they_are_the_legacy_backends()
+void tagged_addresses_match_the_gadget_reference()
 {
 	for (const bool tbi : {false, true}) {
 		for (const auto family : families) {
@@ -668,15 +667,14 @@ void tagged_addresses_are_the_helpers_as_they_are_the_legacy_backends()
 			auto cpu = operation(family, tag | (data_base + 0x1100),
 					     tag | (data_base + 0x100), 0x80);
 			cpu.tbi_enabled = tbi;
-			const auto result = both(words, cpu);
-			require(result.v2.event == result.legacy.event);
+			const auto result = compare_with_gadgets(words, cpu);
 			/* The sequence ran in v2's unit, whatever it did with the
 			 * address: a fault retires two of its three words. */
-			require(result.v2.v2_counts.units != 0 &&
-				result.v2.v2_counts.refused == 0);
-			require(result.v2.v2_counts.guest_instructions ==
-				(result.v2.event == Event::system_call ? result.v2.executed
-								      : result.v2.executed + 1U));
+			require(result.v2_counts.units != 0 &&
+				result.v2_counts.refused == 0);
+			require(result.v2_counts.guest_instructions ==
+				(result.event == Event::system_call ? result.executed
+								      : result.executed + 1U));
 		}
 	}
 }
@@ -781,7 +779,7 @@ int main(int argc, char **argv)
 	ROW(mops_rechecks_permissions_and_address_space);
 	ROW(a_resumed_triple_uses_trained_direct_and_indirect_links);
 	ROW(a_builder_relower_retires_the_prefix_and_the_mops_triple);
-	ROW(a_stage_entered_alone_is_the_legacy_backends);
+	ROW(a_stage_entered_alone_matches_the_gadget_reference);
 	ROW(a_prologue_without_its_sequence_is_a_unit_of_its_own);
 	ROW(the_main_stage_is_no_code_in_its_unit);
 	ROW(a_unit_with_a_store_and_a_sequence_is_tracked_while_a_reservation_is_held);
@@ -789,8 +787,8 @@ int main(int argc, char **argv)
 	ROW(a_lone_epilogue_ends_the_reservation_of_the_granules_it_writes);
 	ROW(a_sequence_in_the_middle_of_a_unit_resumes_after_it);
 	ROW(the_length_of_a_unit_never_splits_a_sequence);
-	ROW(a_loop_of_sequences_retires_what_the_legacy_backend_does);
-	ROW(tagged_addresses_are_the_helpers_as_they_are_the_legacy_backends);
+	ROW(a_loop_of_sequences_retires_exactly);
+	ROW(tagged_addresses_match_the_gadget_reference);
 	ROW(the_mops_lowering_decision_is_the_shared_decoders_and_the_legacy_backends);
 	ROW(mops_decode_is_the_same_in_all_svcr_modes);
 	if (rows_run == 0) {

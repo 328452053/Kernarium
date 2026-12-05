@@ -7,7 +7,7 @@
  * the same script on the legacy backend and on v2, and states what v2's own
  * counters say about the run.
  */
-#include "arm64_jit_v2_rows.hpp"
+#include "arm64_jit_gadget_reference.hpp"
 
 #include <algorithm>
 #include <csignal>
@@ -190,21 +190,38 @@ struct Step final {
 	arm64::CpuState cpu{};
 };
 
-/* One run of a program from `pc` in a fresh x0, as the engine's loop runs
- * it: blocks until one ends with an event that is not a continued run. */
+[[nodiscard]] Step step_result(const Result &result)
+{
+	return {result.event, result.executed, result.cpu.registers[0],
+		result.cpu.pc, result.v2_counts.dispatches,
+		result.v2_counts, result.cpu};
+}
+
+/* One run of a program from `pc` in a fresh x0. */
 [[nodiscard]] Step step(JitExecutor &executor, const Machine &machine,
 			arm64::CpuState &cpu, std::size_t blocks = 64)
 {
-	const auto result = run(executor, machine, cpu, blocks);
-	Step out;
-	out.event = result.event;
-	out.executed = result.executed;
-	out.x0 = cpu.registers[0];
-	out.pc = cpu.pc;
-	out.dispatches = result.v2_counts.dispatches;
-	out.counts = result.v2_counts;
-	out.cpu = cpu;
-	return out;
+	return step_result(run(executor, machine, cpu, blocks));
+}
+
+template <std::size_t Count>
+[[nodiscard]] std::array<Step, Count> linked_fp_script(
+	const Image &image, std::size_t pages, const arm64::CpuState &initial)
+{
+	Machine reference{next_generation++, image.words, data_pages, true, pages};
+	Machine candidate{next_generation++, image.words, data_pages, true, pages};
+	auto gadgets = uml::cpu::make_cpu_engine(uml::cpu::EngineKind::gadgets);
+	auto executor = make_executor(JitBackend::v2);
+	StaticGuestMemory memory;
+	std::array<Step, Count> script;
+	for (auto &entry : script) {
+		const auto expected = gadget_result(*gadgets, memory, reference, initial);
+		auto cpu = initial;
+		const auto actual = run(executor, candidate, cpu);
+		require_same(expected, actual);
+		entry = step_result(actual);
+	}
+	return script;
 }
 
 void require_same_step(const Step &legacy, const Step &v2)
@@ -421,8 +438,8 @@ void a_unit_on_a_changed_page_with_its_own_words_unchanged_is_recompiled()
  * tests what its dispatch set up at its entry. Entered from the integer unit
  * it leaves before it ran anything, refunding its charge, and the dispatcher
  * enters it again with what it needs; the unit after it, entered from it, runs
- * in the same dispatch. The run is the legacy backend's to the instruction:
- * the count, the PC and the state, vectors included. */
+ * in the same dispatch. The gadget reference checks the count, PC and
+ * architectural state, including the vectors. */
 void a_unit_that_needs_the_fp_state_is_linked_and_leaves_at_its_entry_without_it()
 {
 	constexpr std::uint32_t fadd_d0_d2_d1 = 0x1e61'2840U;
@@ -430,37 +447,24 @@ void a_unit_that_needs_the_fp_state_is_linked_and_leaves_at_its_entry_without_it
 	image.put(0, {add_x0(1), branch_to(at(4), at(page))});
 	image.put(page, {fadd_d0_d2_d1, branch_to(at(page + 4), at(page_two))});
 	image.put(page_two, {add_x0(4), svc});
-	Step script[2][3];
-	for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
-		Machine machine{next_generation++, image.words, data_pages, true, 3};
-		auto executor = make_executor(backend);
-		const auto index = backend == JitBackend::v2 ? 1 : 0;
-		for (auto &entry : script[index]) {
-			/* Round toward plus infinity: the sum is inexact. */
-			auto cpu = fp_state(0x0040'0000U);
-			cpu.registers[0] = 0;
-			entry = step(executor, machine, cpu);
-		}
-	}
-	for (int index = 0; index < 3; ++index) {
-		require_same_step(script[0][index], script[1][index]);
-		require_same_state(script[0][index], script[1][index]);
-	}
+	auto cpu = fp_state(0x0040'0000U);  // Round the inexact sum upward.
+	cpu.registers[0] = 0;
+	const auto script = linked_fp_script<3>(image, 3, cpu);
 	/* The three units' five instructions and the system call. */
-	require(script[1][0].x0 == 5 && script[1][0].executed == 6);
+	require(script[0].x0 == 5 && script[0].executed == 6);
 	/* The first run passed both sites and made both links: the dispatcher
 	 * entered each unit with what it needs. */
-	require(script[1][0].counts.link_site_exits == 2 &&
-		script[1][0].counts.links == 2 &&
-		script[1][0].counts.link_refusals == 0 &&
-		script[1][0].dispatches == 3);
+	require(script[0].counts.link_site_exits == 2 &&
+		script[0].counts.links == 2 &&
+		script[0].counts.link_refusals == 0 &&
+		script[0].dispatches == 3);
 	/* The next runs entered the first unit alone, went through the link to
 	 * the FP unit, which left at its entry (nothing retired), and the
 	 * dispatcher entered it: the two dispatches carry the three units. */
 	for (int run = 1; run < 3; ++run)
-		require(script[1][run].dispatches == 2 &&
-			script[1][run].counts.links == 0 &&
-			script[1][run].counts.link_refusals == 0);
+		require(script[run].dispatches == 2 &&
+			script[run].counts.links == 0 &&
+			script[run].counts.link_refusals == 0);
 }
 
 /* A chain through an integer unit, entered by a dispatch that set up the
@@ -474,29 +478,14 @@ void a_chain_with_the_vectors_links_through_an_integer_unit_into_a_vector_unit()
 	image.put(0, {fadd_d0_d2_d1, branch_to(at(4), at(page))});
 	image.put(page, {add_x0(1), branch_to(at(page + 4), at(page_two))});
 	image.put(page_two, {fadd_d4_d2_d1, svc});
-	Step cold[2];
-	Step warm[2];
-	for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
-		Machine machine{next_generation++, image.words, data_pages, true, 3};
-		auto executor = make_executor(backend);
-		const auto index = backend == JitBackend::v2 ? 1 : 0;
-		for (auto *out : {&cold[index], &warm[index]}) {
-			auto cpu = fp_state(0x0040'0000U);
-			cpu.registers[0] = 0;
-			*out = step(executor, machine, cpu);
-		}
-	}
-	for (int index = 0; index < 2; ++index) {
-		require_same_step(index == 0 ? cold[0] : warm[0],
-				  index == 0 ? cold[1] : warm[1]);
-		require_same_state(index == 0 ? cold[0] : warm[0],
-				   index == 0 ? cold[1] : warm[1]);
-	}
-	require(cold[1].counts.links == 2 && cold[1].counts.link_refusals == 0);
+	auto cpu = fp_state(0x0040'0000U);
+	cpu.registers[0] = 0;
+	const auto [cold, warm] = linked_fp_script<2>(image, 3, cpu);
+	require(cold.counts.links == 2 && cold.counts.link_refusals == 0);
 	/* One dispatch for the three units, and nothing more to link. */
-	require(warm[1].event == Event::system_call && warm[1].x0 == 1);
-	require(warm[1].dispatches == 1 && warm[1].counts.links == 0 &&
-		warm[1].counts.link_refusals == 0);
+	require(warm.event == Event::system_call && warm.x0 == 1);
+	require(warm.dispatches == 1 && warm.counts.links == 0 &&
+		warm.counts.link_refusals == 0);
 }
 
 /* A unit that computes natively in floating point, entered through a link
@@ -512,31 +501,18 @@ void a_native_fp_unit_entered_from_a_vectors_only_dispatch_leaves_at_its_entry()
 	Image image;
 	image.put(0, {ldr_q4_x1, branch_to(at(4), at(page))});
 	image.put(page, {fadd_d0_d2_d1, svc});
-	Step script[2][3];
-	for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
-		Machine machine{next_generation++, image.words, data_pages, true, 2};
-		auto executor = make_executor(backend);
-		const auto index = backend == JitBackend::v2 ? 1 : 0;
-		for (auto &entry : script[index]) {
-			/* Round toward plus infinity: 1.0 plus the smallest
-			 * denormal is the next double after 1.0. */
-			auto cpu = fp_state(0x0040'0000U);
-			entry = step(executor, machine, cpu);
-		}
-	}
-	for (int index = 0; index < 3; ++index) {
-		require_same_step(script[0][index], script[1][index]);
-		require_same_state(script[0][index], script[1][index]);
-	}
+	/* Round 1.0 plus the smallest denormal up to the next double. */
+	const auto cpu = fp_state(0x0040'0000U);
+	const auto script = linked_fp_script<3>(image, 2, cpu);
 	std::uint64_t sum = 0;
-	std::memcpy(&sum, script[1][2].cpu.vectors[0].bytes.data(), sizeof(sum));
+	std::memcpy(&sum, script[2].cpu.vectors[0].bytes.data(), sizeof(sum));
 	require(sum == 0x3ff0'0000'0000'0001ULL);
-	require(script[1][0].counts.links == 1);
+	require(script[0].counts.links == 1);
 	/* Each later run was two dispatches: the vector load, and the FP unit the
 	 * dispatcher entered after it left at its entry. */
 	for (int run = 1; run < 3; ++run)
-		require(script[1][run].dispatches == 2 &&
-			script[1][run].counts.links == 0);
+		require(script[run].dispatches == 2 &&
+			script[run].counts.links == 0);
 }
 
 /* CBNZ Xrt, to. */
@@ -563,32 +539,17 @@ void a_loop_whose_unit_holds_fp_words_after_its_exit_is_linked()
 	image.put(page, {sub_x2_one,
 			 compare_branch_nonzero(2, at(page + 4), at(0)),
 			 scvtf_d0_x2, svc});
-	Step cold[2];
-	Step warm[2];
-	for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
-		Machine machine{next_generation++, image.words, data_pages, true, 2};
-		auto executor = make_executor(backend);
-		const auto index = backend == JitBackend::v2 ? 1 : 0;
-		for (auto *out : {&cold[index], &warm[index]}) {
-			auto cpu = fp_state(0);
-			cpu.registers[0] = 0;
-			cpu.registers[2] = 3000;
-			*out = step(executor, machine, cpu);
-		}
-	}
-	for (int index = 0; index < 2; ++index) {
-		require_same_step(index == 0 ? cold[0] : warm[0],
-				  index == 0 ? cold[1] : warm[1]);
-		require_same_state(index == 0 ? cold[0] : warm[0],
-				   index == 0 ? cold[1] : warm[1]);
-	}
-	require(warm[1].event == Event::system_call && warm[1].x0 == 3000);
+	auto cpu = fp_state(0);
+	cpu.registers[0] = 0;
+	cpu.registers[2] = 3000;
+	const auto [cold, warm] = linked_fp_script<2>(image, 2, cpu);
+	require(warm.event == Event::system_call && warm.x0 == 3000);
 	/* 4 instructions a pass, then the exit's two: 12,002 in all, over three
 	 * dispatches of 4,096, with a guard exit after each. */
-	require(warm[1].executed == 12'002);
-	require(cold[1].counts.link_refusals == 0 &&
-		warm[1].counts.link_refusals == 0);
-	require(warm[1].dispatches <= 8);
+	require(warm.executed == 12'002);
+	require(cold.counts.link_refusals == 0 &&
+		warm.counts.link_refusals == 0);
+	require(warm.dispatches <= 8);
 }
 
 /* A unit with no store is linked to one that has them: the dispatch holds the
