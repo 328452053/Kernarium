@@ -21,6 +21,7 @@
 #include <array>
 #include <cstring>
 #include <initializer_list>
+#include <span>
 
 using namespace uml::emulator::tests;
 
@@ -1526,6 +1527,41 @@ struct Drive final {
 	return result;
 }
 
+/* The native gadget STXR can lose its host monitor within a dispatch. An
+ * extra attempt makes that run a different scenario. Retry only the reference
+ * from the same guest state and bytes, with a fresh engine and mapping. */
+[[nodiscard]] Result planned_window_reference(
+	const std::vector<std::uint32_t> &words, std::span<const std::byte> data,
+	const arm64::CpuState &initial, bool ages_out)
+{
+	constexpr unsigned max_tries = 8;
+	const unsigned planned_attempts = ages_out ? 2U : 1U;
+	for (unsigned trial = 0; trial < max_tries; ++trial) {
+		Machine reference{next_generation++, words};
+		reference.put_data(0, data);
+		auto gadgets = uml::cpu::make_cpu_engine(uml::cpu::EngineKind::gadgets);
+		StaticGuestMemory memory;
+		auto result = tracked_window_reference(
+			*gadgets, memory, reference, initial, ages_out);
+		require(result.event == Event::system_call,
+			"the gadget exclusive-window reference did not reach SVC");
+		const auto attempts = result.cpu.registers[12];
+		require(attempts >= planned_attempts,
+			"the gadget exclusive-window reference took fewer attempts than planned");
+		if (attempts == planned_attempts) {
+			if (trial != 0)
+				std::fprintf(stderr,
+					"gadget exclusive-window reference repeated %u time(s)\n",
+					trial);
+			return result;
+		}
+	}
+	std::fprintf(stderr, "gadget exclusive-window reference repeated %u time(s)\n",
+		     max_tries - 1U);
+	uml::testing::fail(
+		"the gadget exclusive-window reference exceeded the planned attempts on all 8 tries");
+}
+
 /* A store to a different granule preserves the exclusive window. The JIT's
  * lifetime bound can still clear the monitor once per vCPU and site, past
  * four dispatches or 64 instructions after the load-exclusive's dispatch.
@@ -1567,19 +1603,17 @@ void a_store_unit_inside_the_window_preserves_the_reservation()
 			arm64::CpuState holder{};
 			if (held)
 				require(arm64::begin_jit_reservation(holder));
-			Machine reference{next_generation++, words};
 			Machine candidate{next_generation++, words};
-			auto gadgets = uml::cpu::make_cpu_engine(uml::cpu::EngineKind::gadgets);
 			auto executor = make_executor(JitBackend::v2);
-			StaticGuestMemory memory;
+			auto reference_data = candidate.data();
 			for (unsigned pass = 0; pass < 3; ++pass) {
 				const bool ages_out = pass == 0 ? shape.units + 3U > 4U
 							       : 2U * shape.units + 3U > 64U;
 				auto initial = initial_state();
 				initial.registers[0] = 0;
 				initial.registers[12] = 0;
-				const auto expected = tracked_window_reference(
-					*gadgets, memory, reference, initial, ages_out);
+				auto expected =
+					planned_window_reference(words, reference_data, initial, ages_out);
 				auto cpu = initial;
 				const auto result = run(executor, candidate, cpu, 4000);
 				if (result.executed != expected.executed ||
@@ -1597,6 +1631,7 @@ void a_store_unit_inside_the_window_preserves_the_reservation()
 				require(arm64::reservation_site_is_long(
 					result.cpu.jit_reservation, code_base + 4U) == ages_out,
 					"the load-exclusive site did not match the planned aging");
+				reference_data = std::move(expected.data);
 			}
 			if (held)
 				arm64::end_jit_reservation(holder);
