@@ -536,9 +536,10 @@ packaged x86-64 kernel.
 
 The CPUID unit tests check both engines against an independent baseline
 snapshot. An isolated macOS unit build can select experimental CPUID bits
-with `-DUML_X86_CPUID_TEST_PROFILE=vaes,vpclmulqdq`. This changes the unit
-binaries' reported bits and leaves instruction handling unchanged.
-Product and integration builds reject the option.
+with `-DUML_X86_CPUID_TEST_PROFILE=vaes,vpclmulqdq`. The profile changes x86 unit
+runners' reported bits. The installable emulator archive uses baseline
+CPUID in the same build. Product and integration configurations reject
+the option.
 
 ## Performance and external campaigns
 

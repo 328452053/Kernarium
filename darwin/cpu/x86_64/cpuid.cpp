@@ -8,6 +8,10 @@
 #include <array>
 #include <cstddef>
 
+#if defined(UML_X86_CPUID_TEST_PROFILE) && !defined(UML_X86_CPUID_TEST_OBJECT)
+#error UML_X86_CPUID_TEST_PROFILE is restricted to the unit test CPUID object
+#endif
+
 namespace uml::cpu::x86_64 {
 namespace {
 
@@ -52,18 +56,26 @@ constexpr std::uint32_t any = UML_X86_CPUID_ANY_SUBLEAF;
 
 [[nodiscard]] consteval auto make_leaves()
 {
+	// Every advertised instruction feature is covered by the corpus.
 	std::array leaves{
 		// GenuineIntel, followed by family 6, model 0x3c, stepping 3.
 		CpuidLeaf{0, any, {13, 0x756e'6547, 0x6c65'746e, 0x4965'6e69}},
+		/* x87, TSC, CX8, CMOV, CLFLUSH, MMX, FXSR, SSE, SSE2, SSE3,
+		 * SSSE3, SSE4.1, SSE4.2, PCLMULQDQ, FMA, CX16, MOVBE, POPCNT, AES, XSAVE/OSXSAVE,
+		 * AVX, F16C and RDRAND. */
 		CpuidLeaf{1, any, {0x0003'06c3, 0x0000'0800, 0x7ed8'3203, 0x0788'8111}},
-		// Leaf 7 includes ERMS, FSRM and AVX-VNNI in the baseline.
+		/* FSGSBASE, BMI1/2, AVX2, ERMS, RDSEED, ADX, CLFLUSHOPT, CLWB,
+		 * SHA, RDPID and FSRM. Page-bounded REP MOVSB beats the vector
+		 * copies a resolver would choose, including at short sizes. */
 		CpuidLeaf{7, 0, {1, 0x218c'0329, 0x0040'0000, 0x0000'0010}},
+		// AVX-VNNI, the VEX byte and word dot products.
 		CpuidLeaf{7, 1, {0x10, 0, 0, 0}},
 		// XCR0 is x87+SSE+AVX. YMM_Hi128 occupies 256 bytes at offset 576.
 		CpuidLeaf{13, 0, {7, 832, 832, 0}},
 		CpuidLeaf{13, 1, {}},
 		CpuidLeaf{13, 2, {256, 576, 0, 0}},
 		CpuidLeaf{0x8000'0000U, any, {0x8000'0008U, 0, 0, 0}},
+		// LZCNT, SYSCALL, NX and long mode.
 		CpuidLeaf{0x8000'0001U, any, {0, 0, 0x20, 0x2010'0800}},
 		CpuidLeaf{0x8000'0002U, any, brand_leaf(0)},
 		CpuidLeaf{0x8000'0003U, any, brand_leaf(16)},

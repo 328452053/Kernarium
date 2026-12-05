@@ -7,19 +7,14 @@
 # linking another engine.
 add_library(uml_x86_64_target OBJECT
     cpu_state.cpp
-    cpuid.cpp
     decoder.cpp
     code_page_registry.cpp
     fp_model.cpp
     segments.cpp
     split_operand_lock.cpp)
-if(DEFINED UML_X86_CPUID_TEST_PROFILE)
-    if(NOT UML_X86_CPUID_TEST_PROFILE MATCHES "^[a-z0-9_,]*$")
-        message(FATAL_ERROR "Expected a comma-separated x86 CPUID test profile")
-    endif()
-    set_source_files_properties(cpuid.cpp PROPERTIES COMPILE_DEFINITIONS
-        "UML_X86_CPUID_TEST_PROFILE=\"${UML_X86_CPUID_TEST_PROFILE}\"")
-endif()
+add_library(uml_x86_64_cpuid OBJECT cpuid.cpp)
+uml_declare_architecture_target(uml_x86_64_cpuid cpu shared)
+target_include_directories(uml_x86_64_cpuid PRIVATE ${PROJECT_SOURCE_DIR}/darwin)
 uml_declare_architecture_target(uml_x86_64_target cpu shared)
 target_link_libraries(uml_x86_64_target
     PUBLIC UML::ThirdPartySoftFloat UML::MemoryHeap

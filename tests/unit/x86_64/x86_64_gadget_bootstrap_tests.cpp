@@ -8023,27 +8023,21 @@ void cpuid_table_matches_the_gadget()
 		gadgets::build(memory, 0, ExecutionMode::long64, 1),
 		"CPUID did not build");
 
-	uml::test::x86_64_cpuid::for_each_query([&](std::uint32_t leaf,
-			std::uint32_t subleaf) {
-		CpuState cpu{};
-		cpu.gpr(Register::rax) = leaf;
-		cpu.gpr(Register::rcx) = subleaf;
-		const auto result =
-			gadgets::execute(built.program, cpu, memory, 1);
-		const CpuidResult got{
-			static_cast<std::uint32_t>(cpu.gpr(Register::rax)),
-			static_cast<std::uint32_t>(cpu.gpr(Register::rbx)),
-			static_cast<std::uint32_t>(cpu.gpr(Register::rcx)),
-			static_cast<std::uint32_t>(cpu.gpr(Register::rdx)),
-		};
-		char message[140];
+	namespace probe = uml::test::x86_64_cpuid;
+	probe::for_each_query([&](std::uint32_t leaf, std::uint32_t subleaf) {
+		const auto want = probe::expected(leaf, subleaf);
+		char message[144];
 		std::snprintf(message, sizeof message,
 			"CPUID leaf 0x%08x subleaf %u disagrees with table or snapshot",
 			leaf, subleaf);
-		require(result.event == uml::cpu::EngineEvent::continued &&
-				got == cpuid(leaf, subleaf) &&
-				got == uml::test::x86_64_cpuid::expected(leaf, subleaf),
-			message);
+		for (const auto flags : probe::input_flags) {
+			CpuState cpu{};
+			probe::seed(cpu, leaf, subleaf, flags);
+			const auto result = gadgets::execute(built.program, cpu, memory, 1);
+			require(result.event == uml::cpu::EngineEvent::continued &&
+				cpu.rip == 2 && want == cpuid(leaf, subleaf) &&
+				probe::matches(cpu, want, flags), message);
+		}
 	});
 
 	/* The brand string is what a guest prints as the model name, so it is

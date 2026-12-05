@@ -44,6 +44,13 @@ gadget icebp
 
 #include "cpu/x86_64/cpuid_layout.h"
 
+	.if UML_X86_CPUID_END != 0xffffffff
+	.error "CPUID end sentinel must match cmn #1"
+	.endif
+	.if UML_X86_CPUID_ANY_SUBLEAF != 0xffffffff
+	.error "CPUID wildcard sentinel must match cmn #1"
+	.endif
+
 gadget cpuid
 	ldr w5, [_vcpu, #UML_X86_64_CPU_REGISTERS]
 	ldr w10, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 1 * 8)]
