@@ -280,6 +280,41 @@ void a_valid_indirect_target_trains_separately_when_tbi_changes()
 	}
 }
 
+void a_trained_target_losing_execute_permission_faults_at_its_pc()
+{
+	const auto target = at(page);
+	Image image;
+	image.put(0, {branch_register(1)});
+	put_function(image, target, 7);
+	Machine machine{next_generation++, image.words, data_pages, true, 2};
+	auto executor = make_with(JitBackend::v2);
+	for (const bool warm : {false, true}) {
+		auto cpu = jump_to(target);
+		const auto result = step(executor, machine, cpu);
+		require_indirect_function_result(result, target, 7);
+		require(result.counts.indirect_misses == (warm ? 0 : 1));
+	}
+	require(darwin_uml_static_vm_activate(machine.generation()) == 0);
+	require(darwin_uml_static_vm_protect(reinterpret_cast<void *>(target),
+					     page, PROT_READ | PROT_WRITE) == 0);
+	auto cpu = jump_to(target);
+	const auto fault = run(executor, machine, cpu);
+	require(fault.event == Event::memory_fault && fault.executed == 1 &&
+		fault.cpu.pc == target && fault.cpu.registers[0] == 0 &&
+		fault.fault_address == target &&
+		fault.fault_access == Access::execute,
+		"indirect hit ran code after execute permission was removed");
+	require(fault.v2_counts.indirect_clears == 1 &&
+		fault.v2_counts.indirect_trains == 0);
+	require(darwin_uml_static_vm_protect(reinterpret_cast<void *>(target),
+					     page, PROT_READ | PROT_WRITE | PROT_EXEC) == 0);
+	cpu = jump_to(target);
+	const auto restored = step(executor, machine, cpu);
+	require_indirect_function_result(restored, target, 7);
+	require(restored.counts.indirect_misses == 1 &&
+		restored.counts.indirect_trains == 1);
+}
+
 /* The unit's probe and the dispatcher's trainer use one index: over many
  * targets, each of which maps wherever the fold sends it (to an entry of its
  * own, or to one of another that was trained after it), the second pass hits
@@ -501,12 +536,13 @@ void a_target_no_entry_may_name_is_the_dispatchers_through_a_frame_register()
 						result[backend == JitBackend::v2 ? 1 : 0] =
 							step(executor, machine, cpu);
 					}
-					require_same_state(result[0], result[1]);
 					require(result[1].event == Event::memory_fault);
 					require(result[1].x0 == 0 && result[1].executed == 1 &&
-						result[1].pc == (clean | extra));
+						result[1].pc == (clean | extra),
+						"a rejected indirect target lost its full PC or branch retirement");
 					/* None of it trained the table, and no hit ran. */
 					require(result[1].counts.indirect_trains == 0);
+					require_same_state(result[0], result[1]);
 				}
 			}
 		}
@@ -686,6 +722,7 @@ int main(int argc, char **argv)
 	ROW(two_targets_a_page_and_sixteen_kib_apart_stay_trained);
 	ROW(a_fold_collision_is_a_miss_and_never_a_wrong_jump);
 	ROW(a_valid_indirect_target_trains_separately_when_tbi_changes);
+	ROW(a_trained_target_losing_execute_permission_faults_at_its_pc);
 	ROW(the_probe_and_the_trainer_agree_on_every_entry);
 	ROW(a_branch_through_a_frame_register_probes_the_table);
 	ROW(a_target_no_entry_may_name_is_the_dispatchers_through_a_frame_register);
