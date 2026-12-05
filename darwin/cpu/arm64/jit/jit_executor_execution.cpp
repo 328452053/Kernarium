@@ -139,10 +139,17 @@ template <bool Aot>
     /* The one instruction this path runs is v2's when it ran as a unit of
      * its own, and the legacy backend's otherwise. */
     const auto v2_before = measurement_.v2_dispatches;
+    auto &mode_counts = measurement_.a64_mode[guest_sme_mode(cpu)];
     const auto stepped = run_floating_exception_mode(cpu, memory, executed);
-    (measurement_.v2_dispatches != v2_before ? measurement_.retired_v2
-                                             : measurement_.retired_legacy) +=
-        executed;
+    if (measurement_.v2_dispatches != v2_before) {
+      measurement_.retired_v2 += executed;
+      if (single_step_)
+        ++mode_counts.steps;
+      else if (stepped == Event::floating_point_trap)
+        ++mode_counts.traps;
+    } else {
+      measurement_.retired_legacy += executed;
+    }
     return stepped;
 #else
     return run_floating_exception_mode(cpu, memory, executed);
@@ -227,6 +234,12 @@ template <bool V2>
       ++cache_validation_diagnostics_.v2_handoffs_cached;
 #endif
   }
+#if UML_JIT_MEASUREMENT
+  auto &mode_counts =
+      measurement_.a64_mode[translation_key_mode(block_key) & svcr_mask];
+  if (block != nullptr)
+    ++mode_counts.legacy;
+#endif
   if (block == nullptr) {
     const auto mode = guest_translation_mode(cpu);
     const auto key = translation_key(cpu.pc, mode);
@@ -254,18 +267,27 @@ template <bool V2>
 #if UML_JIT_MEASUREMENT
       const auto compile_start = jit_measurement_ticks();
 #endif
-      auto *unit = compile_v2_block(generation, code_changes, key, cpu.pc,
-                                    fetched);
+      const auto placement = compile_v2_block(generation, code_changes, key,
+                                              cpu.pc, fetched);
 #if UML_JIT_MEASUREMENT
       measurement_.compile_ticks_v2 += jit_measurement_ticks() - compile_start;
       ++measurement_.compiles_v2;
-      measurement_.v2_declined += unit == nullptr;
+      measurement_.v2_declined += placement.block == nullptr;
 #endif
-      if (unit != nullptr)
-        return run_v2_block(cpu, memory, cells, *unit, generation,
+      if (placement.block != nullptr)
+        return run_v2_block(cpu, memory, cells, *placement.block, generation,
                             code_changes, block_key, one_block, executed);
+      if (placement.retry_single) {
+        if (const auto single = run_v2_single(cpu, fetched.front(), mode,
+                                              false, executed))
+          return *single;
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+        ++cache_validation_diagnostics_.v2_handoffs_refused;
+#endif
+      }
     }
 #if UML_JIT_MEASUREMENT
+    ++mode_counts.legacy;
     /* The legacy compile's own time, charged before anything runs. */
     const auto legacy_start = jit_measurement_ticks();
     const auto charge_legacy_compile = [&] {
@@ -564,6 +586,9 @@ void JitExecutor::Implementation::clear_tracked_store_cache() noexcept {
   /* An instruction that v2 does not run as a unit of its own is counted as
    * the legacy backend's, by the reason the cold path ran it. */
   const auto handed_off = [&] {
+#if UML_JIT_MEASUREMENT
+    ++measurement_.a64_mode[guest_sme_mode(cpu)].legacy;
+#endif
 #if UML_JIT_RUNTIME_DIAGNOSTICS
     if (v2_)
       ++(single_step_ ? cache_validation_diagnostics_.v2_handoffs_step

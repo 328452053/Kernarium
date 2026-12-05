@@ -23,6 +23,12 @@ lane options (including `--engine jit-v2` in diagnostics builds).
 [`docs/testing.md`](../../../../docs/testing.md#cpu-instruction-tests) lists
 the CTests gating the special records.
 
+`arm64-opcode-outcome-equivalence` steps witnesses from every allocation
+and decode partition through the three engines, with both TBI settings
+and every native SME mode. A v2 referral qualifies as an illegal disposition
+only if both reference engines return an illegal event with no architectural
+change or retirement.
+
 ## A case
 
 Each case runs a guest program at `0x4f000000` with initial architectural state
@@ -89,10 +95,11 @@ together.
 
 ## Streaming integer destinations
 
-The `arm64-sme-native/gpr-rmw` record pins native SME results for
-destructive scalar instructions on a frame-backed GPR, including
-CLASTA and CLASTB with an empty predicate. The native v2 CTest includes
-these rows with the SME profile corpus.
+The native v2 CTest covers the streaming data rows with a frame-backed
+integer destination. The native corpus producer derives these cases from
+the SME encoding table and exercises empty and full predicates. Its
+`arm64-sme-native/gpr-rmw` record also checks destructive count sizes and
+length adds that use the same register as source and destination.
 
 ## Absent-feature cases
 
