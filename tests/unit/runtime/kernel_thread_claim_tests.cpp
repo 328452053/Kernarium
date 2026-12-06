@@ -47,6 +47,17 @@ struct PausedScan {
 	std::atomic<bool> resume{false};
 };
 
+/* The system's calls this binary defines for itself, looked up before any
+ * thread starts: a lookup takes the loader's locks, which a thread that a
+ * fence has stopped could hold. */
+const auto real_mach_wait_until = reinterpret_cast<decltype(&mach_wait_until)>(
+	dlsym(RTLD_NEXT, "mach_wait_until"));
+const auto real_thread_info = reinterpret_cast<decltype(&thread_info)>(
+	dlsym(RTLD_NEXT, "thread_info"));
+const auto real_mach_port_deallocate =
+	reinterpret_cast<decltype(&mach_port_deallocate)>(
+		dlsym(RTLD_NEXT, "mach_port_deallocate"));
+
 thread_local ParkedWait *parked_wait = nullptr;
 thread_local CountedWaits *counted_waits = nullptr;
 thread_local PausedScan *paused_scan = nullptr;
@@ -72,9 +83,7 @@ extern "C" kern_return_t mach_wait_until(std::uint64_t deadline)
 	}
 	if (CountedWaits *const counter = counted_waits)
 		counter->polls.fetch_add(1);
-	static const auto real = reinterpret_cast<decltype(&mach_wait_until)>(
-		dlsym(RTLD_NEXT, "mach_wait_until"));
-	return real(deadline);
+	return real_mach_wait_until(deadline);
 }
 
 /* Pause the marked scan at the one live port it is asked about. The slot of
@@ -82,15 +91,13 @@ extern "C" kern_return_t mach_wait_until(std::uint64_t deadline)
 extern "C" kern_return_t thread_info(thread_act_t thread,
 	thread_flavor_t flavor, thread_info_t info, mach_msg_type_number_t *count)
 {
-	static const auto real = reinterpret_cast<decltype(&thread_info)>(
-		dlsym(RTLD_NEXT, "thread_info"));
 	if (PausedScan *const probe = paused_scan;
 	    probe != nullptr && thread == probe->port &&
 	    flavor == THREAD_BASIC_INFO) {
 		paused_scan = nullptr;
 		pause_here(*probe);
 	}
-	return real(thread, flavor, info, count);
+	return real_thread_info(thread, flavor, info, count);
 }
 
 /* Pause the marked scan after it has claimed the slot of a departed thread
@@ -98,14 +105,12 @@ extern "C" kern_return_t thread_info(thread_act_t thread,
 extern "C" kern_return_t mach_port_deallocate(ipc_space_t task,
 	mach_port_name_t name)
 {
-	static const auto real = reinterpret_cast<decltype(&mach_port_deallocate)>(
-		dlsym(RTLD_NEXT, "mach_port_deallocate"));
 	if (PausedScan *const probe = paused_free;
 	    probe != nullptr && name == probe->port) {
 		paused_free = nullptr;
 		pause_here(*probe);
 	}
-	return real(task, name);
+	return real_mach_port_deallocate(task, name);
 }
 
 namespace {
@@ -189,12 +194,13 @@ mach_port_t start_and_join_registered_child()
 
 void creators_waiting_for_reclaim_can_be_held()
 {
-	mach_port_t last = MACH_PORT_NULL;
 	for (std::size_t index = 0; index < kernel_thread_capacity; ++index)
-		last = start_and_join_registered_child();
-	wait_for_exit(last);
-	require(snapshot().thread_count == kernel_thread_capacity,
+		(void)start_and_join_registered_child();
+	const auto registry = snapshot();
+	require(registry.thread_count == kernel_thread_capacity,
 		"the registry must be full");
+	for (std::size_t index = 0; index < registry.thread_count; ++index)
+		wait_for_exit(registry.threads[index]);
 
 	uml::runtime::ThreadFence fence;
 	uml::runtime::set_kernel_thread_reclaim_inhibited(true);
@@ -411,6 +417,8 @@ void a_creator_gives_up_only_on_a_confirmed_full_table()
 int main(int argc, char **argv)
 {
 	require(argc == 2, "select a claim test");
+	require(real_mach_wait_until != nullptr && real_thread_info != nullptr &&
+		real_mach_port_deallocate != nullptr, "find the system's calls");
 	const std::string_view test = argv[1];
 	if (test == "held-wait") {
 		creators_waiting_for_reclaim_can_be_held();
